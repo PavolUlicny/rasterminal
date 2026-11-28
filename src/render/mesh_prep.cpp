@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-bool prepare_mesh(Mesh &mesh, bool ao, int n_threads)
+bool prepare_mesh(Mesh &mesh, bool ao, int n_threads, const std::vector<vec3> *authored_tangents)
 {
     // Non-finite positions poison camera fitting; non-finite UV-to-int conversion is undefined
     // and can create out-of-bounds texel offsets. Check once here instead of per sample.
@@ -72,6 +72,17 @@ bool prepare_mesh(Mesh &mesh, bool ao, int n_threads)
     mesh.has_transparent = mesh.has_transparent || mesh.has_vertex_alpha;
 
     compute_tangents(mesh);
+    if (authored_tangents != nullptr && authored_tangents->size() == mesh.vertices.size())
+    {
+        for (size_t i = 0; i < mesh.vertices.size(); i++)
+        {
+            const vec3 &tangent = (*authored_tangents)[i];
+            if (tangent.x != 0.0f || tangent.y != 0.0f || tangent.z != 0.0f)
+            {
+                mesh.tangents[i] = tangent;
+            }
+        }
+    }
     if (ao)
     {
         compute_ao(mesh, n_threads);
@@ -109,7 +120,8 @@ void compute_normals(
     float crease_cos,
     const std::vector<uint32_t> *weld,
     size_t n_groups,
-    const std::vector<uint32_t> *smooth_groups
+    const std::vector<uint32_t> *smooth_groups,
+    bool group_masks
 )
 {
     const size_t n_verts = mesh.vertices.size();
@@ -268,7 +280,8 @@ void compute_normals(
                     if (has_groups)
                     {
                         const uint32_t gi = (*smooth_groups)[ti];
-                        unite = (gi != 0u) && (gi == (*smooth_groups)[tj]);
+                        const uint32_t gj = (*smooth_groups)[tj];
+                        unite = group_masks ? (gi & gj) != 0u : (gi != 0u) && (gi == gj);
                     }
                     else
                     {

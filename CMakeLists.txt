@@ -326,6 +326,7 @@ add_executable(rasterminal
   src/terminal/sixel_palette.cpp
   src/render/mesh_prep.cpp
   src/render/load_mesh.cpp
+  src/render/mesh_bake.cpp
   src/loaders/mesh_obj.cpp
   src/loaders/mesh_ply.cpp
   src/loaders/mesh_stl.cpp
@@ -338,6 +339,13 @@ add_executable(rasterminal
   src/render/texture.cpp
   src/import/decode/ktx2.cpp
   src/import/decode/webp.cpp
+  src/scene/validate.cpp
+  src/import/resources.cpp
+  src/import/registry.cpp
+  src/import/import.cpp
+  src/import/images.cpp
+  src/import/decode/image_decode.cpp
+  src/import/decode/dds.cpp
   vendor/meshoptimizer/meshoptimizer_impl.cpp
   vendor/draco/draco_impl.cpp
   vendor/basisu/basisu_impl.cpp
@@ -445,6 +453,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/renderer/test_renderer_unlit.cpp
     tests/renderer/test_renderer_tiled.cpp
     tests/renderer/test_transparency.cpp
+    tests/render/test_bake.cpp
     tests/pipeline/test_camera.cpp
     tests/pipeline/test_clip.cpp
     tests/pipeline/test_clip_near.cpp
@@ -462,6 +471,7 @@ if(RASTERMINAL_BUILD_TESTS)
     src/render/renderer.cpp
     src/render/mesh_prep.cpp
     src/render/load_mesh.cpp
+    src/render/mesh_bake.cpp
     src/loaders/mesh_obj.cpp
     src/loaders/mesh_ply.cpp
     src/loaders/mesh_stl.cpp
