@@ -31,6 +31,9 @@ cmake --build build --target check -j
 | zstd decode amalgamation | bundled with basis_universal `v2_50` | `9bebe16726b3a61c8c213eeee3b7cffb462ef34e` | <https://github.com/BinomialLLC/basis_universal> with a vendored copy of <https://github.com/facebook/zstd> | BSD-3-Clause |
 | libwebp decode subset, `vendor/libwebp/` | v1.6.0 | `4fa21912338357f89e4fd51cf2368325b59e9bd9` | <https://chromium.googlesource.com/webm/libwebp> | BSD-3-Clause + PATENTS |
 | miniz release amalgamation | 3.1.2 | `77d0dce8627735138c51770d1799a1ef48f2117d` | <https://github.com/richgel999/miniz> | MIT |
+| ufbx | v0.23.1 | `26a482ae66871d7de36eb722aa060bce95bce274` | <https://github.com/ufbx/ufbx> | MIT / Unlicense, dual-licensed |
+| jsmn | master, post-v1.1.0 | `25647e692c7906b96ffd2b05ca54c097948e879c` | <https://github.com/zserge/jsmn> | MIT |
+| bcdec | v0.985, untagged | `80859ed3b7afb1c527a2a99d70c61457bea72d0c` | <https://github.com/iOrange/bcdec> | MIT / Unlicense, dual-licensed |
 
 ## Update libraries
 
@@ -229,3 +232,75 @@ git rev-parse HEAD   # record the commit SHA in the table above
 
 Keep `WEBP_DEC_SRCS` synchronized with the C closure. Update `THIRD_PARTY_NOTICES` when
 the license or PATENTS changes.
+
+### ufbx
+
+ufbx is the `ufbx.c` and `ufbx.h` pair from a release tag. Record the peeled tag commit:
+
+```bash
+TAG=v0.23.1
+for f in ufbx.c ufbx.h LICENSE; do
+    curl -fsSL "https://raw.githubusercontent.com/ufbx/ufbx/${TAG}/$f" -o "vendor/ufbx/$f"
+done
+git ls-remote https://github.com/ufbx/ufbx.git "refs/tags/${TAG}^{}"
+```
+
+`ufbx.c` builds in `rasterminal_c`, whose flags omit fast math because upstream's animation
+tests fail under `-ffast-math`. CMake sets `UFBX_UBSAN`, `UFBX_NO_FORMAT_OBJ`,
+`UFBX_NO_SUBDIVISION`, `UFBX_NO_SCENE_EVALUATION` and `UFBX_NO_SKINNING_EVALUATION` on
+`ufbx.c` only. Check that each macro still exists upstream, because ufbx ignores unknown
+macros and a renamed one silently stops applying. `UFBX_UBSAN` keeps the undefined x86-64
+shift out of release builds.
+
+Run the upstream suite with the project's release flags before committing an update. It
+needs the full feature set, so leave the `UFBX_NO_*` macros out. Every test must pass:
+
+```bash
+git clone --depth 1 --branch "$TAG" https://github.com/ufbx/ufbx.git /tmp/ufbx && cd /tmp/ufbx
+cc -std=gnu11 -O2 -DUFBX_DEV -c test/runner.c -o runner.o
+cc -std=c11 -O3 -funroll-loops -DNDEBUG -DUFBX_DEV -DUFBX_UBSAN -c ufbx.c -o ufbx.o
+cc runner.o ufbx.o -lm -pthread -o runner && ./runner -d data
+```
+
+### jsmn
+
+jsmn tokenizes the glTF JSON that cgltf does not parse. Upstream's last tag, v1.1.0, predates
+its warning fixes, so the pin is a `master` commit:
+
+```bash
+COMMIT=<commit>
+for f in jsmn.h LICENSE; do
+    curl -fsSL "https://raw.githubusercontent.com/zserge/jsmn/${COMMIT}/$f" -o "vendor/jsmn/$f"
+done
+git ls-remote https://github.com/zserge/jsmn.git HEAD
+```
+
+Every translation unit that includes `jsmn.h` defines `JSMN_STATIC`, `JSMN_PARENT_LINKS` and
+`JSMN_STRICT` first, as cgltf does for its private copy. Parent links keep parsing linear in
+the input size, and strict mode rejects invalid JSON. Such a unit must not also define
+`CGLTF_IMPLEMENTATION`, because cgltf's copy declares the same names. jsmn stores offsets in
+`int`, so callers reject input longer than `INT_MAX` bytes.
+
+### bcdec
+
+bcdec decodes BC1 to BC7 blocks for DDS textures. Upstream has no tags. The header states its
+version, and the pin is a `main` commit:
+
+```bash
+COMMIT=<commit>
+for f in bcdec.h LICENSE; do
+    curl -fsSL "https://raw.githubusercontent.com/iOrange/bcdec/${COMMIT}/$f" -o "vendor/bcdec/$f"
+done
+git ls-remote https://github.com/iOrange/bcdec.git HEAD
+```
+
+`bcdec_impl.c` is project-owned and builds the implementation in `rasterminal_c`.
+`BCDEC_BC4BC5_PRECISE` is a global define because it changes the BC4 and BC5 declarations,
+and it adds signed-format support. CMake builds `bcdec_impl.c` with `-fsigned-char` because
+the signed paths sign-extend through plain `char`. Check after an update that both still apply.
+
+bcdec reads blocks as little-endian on any host. BC1, BC2 and BC3 store each RGBA pixel as one
+host-order 32-bit word, so the destination must be 4-byte aligned with a pitch that is a
+multiple of 4. On a big-endian host that store reverses the channel order, so callers swap
+each BC1 pixel. BC2 and BC3 write alpha over the red byte there, so callers decode their color
+half through the BC1 path and their alpha half on their own.

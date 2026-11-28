@@ -279,12 +279,10 @@ bool Mesh::load_gltf(const std::string &path, int n_threads, float crease_cos)
     {
         size_t operator()(const TexKey &k) const
         {
-            // Mix wide, then accept normal size_t truncation on ILP32.
-            const uint64_t wrap = (static_cast<uint64_t>(k.wrap_s) << 2U) | static_cast<uint64_t>(k.wrap_t);
-            return static_cast<size_t>(
-                ((std::hash<const void *>{}(k.primary) * 1099511628211ULL) ^ std::hash<const void *>{}(k.fallback)) +
-                wrap
-            );
+            // ILP32 keeps only the low bits of the 64-bit FNV prime.
+            constexpr size_t prime = 1099511628211ULL & SIZE_MAX;
+            const size_t wrap = (static_cast<size_t>(k.wrap_s) << 2U) | static_cast<size_t>(k.wrap_t);
+            return ((std::hash<const void *>{}(k.primary) * prime) ^ std::hash<const void *>{}(k.fallback)) + wrap;
         }
     };
     std::unordered_map<TexKey, int, TexKeyHash> tex_cache;

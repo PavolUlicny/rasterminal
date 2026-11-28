@@ -7,6 +7,7 @@ vendor/README.md diff merge
 vendor/.clang-format diff merge
 vendor/.clang-tidy diff merge
 vendor/basisu/basisu_impl.cpp diff merge
+vendor/bcdec/bcdec_impl.c diff merge
 vendor/draco/draco_impl.cpp diff merge
 vendor/meshoptimizer/meshoptimizer_impl.cpp diff merge
 # The refresh recipe strips this generated header by hand, so its diffs carry meaning.

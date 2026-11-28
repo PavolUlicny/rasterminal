@@ -413,6 +413,9 @@ jobs:
           -I vendor/basisu/zstd
           -I vendor/libwebp
           -I vendor/miniz
+          -I vendor/ufbx
+          -I vendor/jsmn
+          -I vendor/bcdec
           $(find src -name '*.cpp')
 
   sanitizers:

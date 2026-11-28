@@ -326,6 +326,9 @@ All third-party libraries are included under [`vendor/`](vendor/). See the [vend
 | [stl_reader](https://github.com/sreiter/stl_reader) | v2.0 | BSD-2 | STL parsing |
 | [tinyobjloader](https://github.com/tinyobjloader/tinyobjloader) | v2.0.0rc13 | MIT | OBJ / MTL parsing |
 | [tinyply](https://github.com/ddiakopoulos/tinyply) | 3.0 | Public domain | PLY parsing |
+| [ufbx](https://github.com/ufbx/ufbx) | v0.23.1 | MIT / Unlicense | FBX parsing |
+| [jsmn](https://github.com/zserge/jsmn) | master, post-v1.1.0 | MIT | glTF extension JSON that cgltf does not parse |
+| [bcdec](https://github.com/iOrange/bcdec) | v0.985 | MIT / Unlicense | BC1 to BC7 decoding for DDS textures |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer) | v1.1 | MIT | Vertex cache / overdraw / fetch optimization |
 | [draco](https://github.com/google/draco) | 1.5.9 | Apache-2.0 | Draco mesh decompression for `KHR_draco_mesh_compression` |
 | [basis_universal](https://github.com/BinomialLLC/basis_universal) | v2_50 | Apache-2.0 | KTX2 / Basis Universal texture transcoding for `KHR_texture_basisu` |

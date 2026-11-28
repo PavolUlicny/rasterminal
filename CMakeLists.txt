@@ -72,7 +72,7 @@ add_compile_definitions(_FILE_OFFSET_BITS=64)
 # Vendored libraries
 add_library(rasterminal_vendor INTERFACE)
 foreach(lib cgltf stb stl_reader tinyobjloader tinyply meshoptimizer/src draco/src
-            basisu/transcoder basisu/zstd libwebp miniz)
+            basisu/transcoder basisu/zstd libwebp miniz ufbx jsmn bcdec)
   target_include_directories(rasterminal_vendor SYSTEM INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/${lib})
 endforeach()
@@ -128,6 +128,9 @@ rasterminal_add_assimp()
 # Every miniz consumer must see the same API configuration. The project uses only direct
 # deflate and inflate, including mz_uncompress in tests.
 add_compile_definitions(MINIZ_NO_ZLIB_COMPATIBLE_NAMES MINIZ_NO_STDIO MINIZ_NO_ARCHIVE_APIS)
+# The precise BC4 and BC5 decoders add the signed-format argument to their declarations, so
+# bcdec's implementation and every caller must agree on this define.
+add_compile_definitions(BCDEC_BC4BC5_PRECISE)
 
 # List libwebp sources separately because a unity include collides on file-local symbols.
 # SIMD implementations self-gate on architecture macros. Portable builds keep the SSE2
@@ -189,6 +192,8 @@ set(WEBP_DEC_SRCS
 add_library(rasterminal_c OBJECT
   vendor/basisu/zstd/zstddeclib.c
   vendor/miniz/miniz.c
+  vendor/ufbx/ufbx.c
+  vendor/bcdec/bcdec_impl.c
   ${WEBP_DEC_SRCS})
 # Preserve MSVC's default C mode.
 if(NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
@@ -201,14 +206,27 @@ target_include_directories(rasterminal_c SYSTEM PRIVATE
 # WEBP_USE_THREAD guards libwebp's lazy DSP initialization on POSIX. cpu.h excludes Windows,
 # where concurrent initialization remains unsynchronized and writes the same function pointers.
 target_compile_definitions(rasterminal_c PRIVATE WEBP_USE_THREAD)
-# Vendored C code gets the common speed flags but none of the aggressive C++ flags.
+# ufbx reads its configuration only in ufbx.c, so these do not have to reach ufbx.h users.
+# UFBX_UBSAN selects masked shifts and byte-wise loads instead of the x86-64 shift wrap the
+# default relies on, which is undefined in C. The cost was within measurement noise. OBJ
+# belongs to tinyobjloader, and subdivision and scene and skinning evaluation are renderer
+# work with no caller here.
+set_property(SOURCE vendor/ufbx/ufbx.c APPEND PROPERTY COMPILE_DEFINITIONS
+  UFBX_UBSAN UFBX_NO_FORMAT_OBJ UFBX_NO_SUBDIVISION UFBX_NO_SCENE_EVALUATION
+  UFBX_NO_SKINNING_EVALUATION)
+# Signed BC4 and BC5 sign-extend through plain char, which is unsigned on ARM, PowerPC and
+# s390x Linux. MSVC's char is signed.
+set_property(SOURCE vendor/bcdec/bcdec_impl.c APPEND PROPERTY COMPILE_OPTIONS
+  $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-fsigned-char>)
+# Vendored C code gets the common speed flags but none of the aggressive C++ flags. ufbx needs
+# exact IEEE arithmetic for animation key times, so fast math is left out. The integer codecs
+# compile to identical code either way.
 target_compile_options(rasterminal_c PRIVATE
   $<IF:$<C_COMPILER_ID:MSVC>,/w,-w>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:
-    -O3;-funroll-loops;-ffast-math;-fno-finite-math-only;
-    -ffunction-sections;-fdata-sections;-pipe>
+    -O3;-funroll-loops;-ffunction-sections;-fdata-sections;-pipe>
   $<$<AND:$<CONFIG:Debug>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:-O0;-pipe>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<C_COMPILER_ID:MSVC>>:/O2;/fp:fast;/Gy>
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<C_COMPILER_ID:MSVC>>:/O2;/Gy>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:-march=native>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<C_COMPILER_ID:MSVC>>:/arch:AVX2>)
 
