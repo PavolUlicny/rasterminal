@@ -3,6 +3,7 @@
 #include "src/import/context.h"
 #include "src/import/formats/ply_reader.h"
 #include "src/import/images.h"
+#include "src/import/triangulate.h"
 #include "src/scene/attributes.h"
 #include "src/scene/image.h"
 #include "src/scene/material.h"
@@ -135,7 +136,7 @@ namespace importer
             return bits;
         }
 
-        // Matches MeshLab's TextureFile comment, exactly as the legacy loader did.
+        // MeshLab names the texture in a header line `comment TextureFile <path>`.
         std::string ply_texture_file(const std::vector<std::string> &comments)
         {
             const auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
@@ -740,6 +741,9 @@ namespace importer
             const ply::Column &indices = columns[faces.indices];
             const size_t face_count = indices.offsets.empty() ? 0 : indices.offsets.size() - 1;
             const ply::Column *texcoords = faces.texcoords == kMissing ? nullptr : &columns[faces.texcoords];
+            PolygonTriangulator triangulator;
+            std::vector<vec3> polygon;
+            std::vector<uint32_t> triangles;
 
             for (size_t face = 0; face < face_count; face++)
             {
@@ -787,11 +791,26 @@ namespace importer
                 {
                     const size_t begin = indices.offsets[face];
                     const size_t end = indices.offsets[face + 1];
-                    for (size_t k = begin + 1; k + 1 < end; k++)
+                    const size_t corners = end - begin;
+                    if (corners == 3)
                     {
                         out.indices.push_back(static_cast<uint32_t>(indices.value(begin)));
-                        out.indices.push_back(static_cast<uint32_t>(indices.value(k)));
-                        out.indices.push_back(static_cast<uint32_t>(indices.value(k + 1)));
+                        out.indices.push_back(static_cast<uint32_t>(indices.value(begin + 1)));
+                        out.indices.push_back(static_cast<uint32_t>(indices.value(begin + 2)));
+                    }
+                    else
+                    {
+                        polygon.resize(corners);
+                        for (size_t k = 0; k < corners; k++)
+                        {
+                            polygon[k] = read.positions[static_cast<size_t>(indices.value(begin + k))];
+                        }
+                        triangles.clear();
+                        triangulator.triangulate(polygon.data(), polygon.size(), triangles);
+                        for (const uint32_t corner : triangles)
+                        {
+                            out.indices.push_back(static_cast<uint32_t>(indices.value(begin + corner)));
+                        }
                     }
                 }
             }
@@ -866,11 +885,25 @@ namespace importer
                         }
                         corner_vertices[corner] = found->second;
                     }
-                    for (size_t k = 1; k + 1 < corners; k++)
+                    if (corners == 3)
                     {
                         out.indices.push_back(corner_vertices[0]);
-                        out.indices.push_back(corner_vertices[k]);
-                        out.indices.push_back(corner_vertices[k + 1]);
+                        out.indices.push_back(corner_vertices[1]);
+                        out.indices.push_back(corner_vertices[2]);
+                    }
+                    else
+                    {
+                        polygon.resize(corners);
+                        for (size_t k = 0; k < corners; k++)
+                        {
+                            polygon[k] = read.positions[static_cast<size_t>(indices.value(begin + k))];
+                        }
+                        triangles.clear();
+                        triangulator.triangulate(polygon.data(), polygon.size(), triangles);
+                        for (const uint32_t corner : triangles)
+                        {
+                            out.indices.push_back(corner_vertices[corner]);
+                        }
                     }
                 }
                 out.vertices = std::move(vertices);

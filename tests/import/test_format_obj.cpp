@@ -8,7 +8,6 @@
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
 
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +40,19 @@ namespace
         ASSERT_EQ(scene.materials.size(), size_t{ 1 });
         return scene.materials[0];
     }
+
+    double primitive_area(const scene::Primitive &primitive)
+    {
+        double total = 0.0;
+        for (size_t i = 0; i + 2 < primitive.indices.size(); i += 3)
+        {
+            const vec3 &a = primitive.vertices.positions[primitive.indices[i]];
+            const vec3 &b = primitive.vertices.positions[primitive.indices[i + 1]];
+            const vec3 &c = primitive.vertices.positions[primitive.indices[i + 2]];
+            total += 0.5 * static_cast<double>(cross(b - a, c - a).length());
+        }
+        return total;
+    }
 } // namespace
 
 TEST(obj_scene, objects_become_named_primitives_of_one_mesh)
@@ -66,7 +78,7 @@ TEST(obj_scene, objects_become_named_primitives_of_one_mesh)
     ASSERT_TRUE(scene.source.format == "Wavefront OBJ");
 }
 
-TEST(obj_scene, polygons_fan_and_keep_sizes)
+TEST(obj_scene, polygons_triangulate_and_keep_sizes)
 {
     TmpFile obj(
         tmp_path("obj_scene_polygons.obj"), "v 0 0 0\nv 1 0 0\nv 2 1 0\nv 1 2 0\nv 0 1 0\n"
@@ -83,13 +95,26 @@ TEST(obj_scene, polygons_fan_and_keep_sizes)
     ASSERT_EQ(primitive.polygon_sizes[0], uint32_t{ 5 });
     ASSERT_EQ(primitive.polygon_sizes[1], uint32_t{ 3 });
     ASSERT_EQ(primitive.indices.size(), size_t{ 12 });
-
-    const std::array<uint32_t, 12> expected = { 0, 1, 2, 0, 2, 3, 0, 3, 4, 5, 6, 7 };
-    for (size_t i = 0; i < expected.size(); i++)
-    {
-        ASSERT_EQ(primitive.indices[i], expected[i]);
-    }
+    ASSERT_EQ(primitive.indices[9], uint32_t{ 5 });
+    ASSERT_EQ(primitive.indices[10], uint32_t{ 6 });
+    ASSERT_EQ(primitive.indices[11], uint32_t{ 7 });
+    ASSERT_NEAR(primitive_area(primitive), 3.0, 1e-5);
     ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 8 });
+}
+
+TEST(obj_scene, concave_polygon_area)
+{
+    TmpFile obj(
+        tmp_path("obj_scene_concave.obj"), "v 0 0 0\nv 2 0 0\nv 2 1 0\nv 1 1 0\nv 1 2 0\nv 0 2 0\n"
+                                           "f 1 2 3 4 5 6\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Primitive &primitive = scene.meshes[0].primitives[0];
+    ASSERT_EQ(primitive.polygon_sizes.size(), size_t{ 1 });
+    ASSERT_EQ(primitive.polygon_sizes[0], uint32_t{ 6 });
+    ASSERT_EQ(primitive.indices.size(), size_t{ 12 });
+    ASSERT_NEAR(primitive_area(primitive), 3.0, 1e-5);
 }
 
 TEST(obj_scene, primitives_split_by_material)

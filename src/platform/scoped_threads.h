@@ -5,9 +5,10 @@
 #include <utility>
 #include <vector>
 
-namespace loader_detail
+namespace platform
 {
-    // Joins every successfully launched thread when a loading phase leaves its scope.
+    // Joins every successfully launched thread when the scope that launched them ends, including
+    // during unwinding.
     class ScopedThreads
     {
       public:
@@ -34,4 +35,4 @@ namespace loader_detail
       private:
         std::vector<std::thread> m_threads;
     };
-} // namespace loader_detail
+} // namespace platform

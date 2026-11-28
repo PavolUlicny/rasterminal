@@ -1,0 +1,163 @@
+#include "src/import/formats/gltf_meshopt.h"
+
+#include "src/import/byte_reader.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+#include "cgltf.h"
+#include "meshoptimizer.h"
+
+namespace importer::gltf
+{
+    namespace
+    {
+        // meshopt's index decoders write host-order elements and its filters read and write
+        // host-order components, while a decoded view must hold the little-endian bytes glTF
+        // defines, so every width-byte element is swapped in place around those calls. The
+        // whole body compiles to nothing on little-endian hosts.
+        void swap_elements(void *buffer, size_t count, size_t stride, size_t width) noexcept
+        {
+            if constexpr (HOST_ORDER == ByteOrder::Big)
+            {
+                if (width != 2 && width != 4)
+                {
+                    return; // byte components have no order to fix
+                }
+                auto *element = static_cast<uint8_t *>(buffer);
+                for (size_t i = 0; i < count; ++i)
+                {
+                    for (size_t off = 0; off + width <= stride; off += width)
+                    {
+                        // The one host-typed memcpy of decoded data that is correct: the value
+                        // is swapped in place, so neither side assumes a byte order.
+                        if (width == 2)
+                        {
+                            uint16_t value = 0;
+                            std::memcpy(&value, element + off, sizeof(value));
+                            value = byteswap(value);
+                            std::memcpy(element + off, &value, sizeof(value));
+                        }
+                        else
+                        {
+                            uint32_t value = 0;
+                            std::memcpy(&value, element + off, sizeof(value));
+                            value = byteswap(value);
+                            std::memcpy(element + off, &value, sizeof(value));
+                        }
+                    }
+                    element += stride;
+                }
+            }
+        }
+
+        // Applies one filter to a decoded vertex buffer. The swap widths follow the filters'
+        // documented layouts: octahedral and color hold stride/4-byte integers (bytes at
+        // stride 4), quaternion 2-byte and exponential 4-byte components.
+        void apply_filter(cgltf_meshopt_compression_filter filter, void *dst, size_t count, size_t stride) noexcept
+        {
+            switch (filter)
+            {
+            case cgltf_meshopt_compression_filter_octahedral:
+                swap_elements(dst, count, stride, stride / 4);
+                meshopt_decodeFilterOct(dst, count, stride);
+                swap_elements(dst, count, stride, stride / 4);
+                break;
+            case cgltf_meshopt_compression_filter_quaternion:
+                swap_elements(dst, count, stride, 2);
+                meshopt_decodeFilterQuat(dst, count, stride);
+                swap_elements(dst, count, stride, 2);
+                break;
+            case cgltf_meshopt_compression_filter_exponential:
+                swap_elements(dst, count, stride, 4);
+                meshopt_decodeFilterExp(dst, count, stride);
+                swap_elements(dst, count, stride, 4);
+                break;
+            case cgltf_meshopt_compression_filter_color:
+                swap_elements(dst, count, stride, stride / 4);
+                meshopt_decodeFilterColor(dst, count, stride);
+                swap_elements(dst, count, stride, stride / 4);
+                break;
+            case cgltf_meshopt_compression_filter_none:
+            default:
+                break;
+            }
+        }
+    } // namespace
+
+    bool decode_meshopt(cgltf_data &data, std::string &error)
+    {
+        for (cgltf_size i = 0; i < data.buffer_views_count; ++i)
+        {
+            cgltf_buffer_view &view = data.buffer_views[i];
+            if (!view.has_meshopt_compression)
+            {
+                continue;
+            }
+            const cgltf_meshopt_compression &mc = view.meshopt_compression;
+            const auto named = [&i](const char *reason) { return "buffer view " + std::to_string(i) + ": " + reason; };
+            const size_t offset = mc.offset;
+            const size_t size = mc.size;
+            const size_t stride = mc.stride;
+            const size_t count = mc.count;
+            size_t dst_size = 0;
+            if (!checked_mul(count, stride, dst_size))
+            {
+                error = named("size overflow");
+                return false;
+            }
+            if (dst_size == 0)
+            {
+                continue; // empty view: nothing to decode, leave data unset
+            }
+            if (mc.buffer == nullptr || mc.buffer->data == nullptr)
+            {
+                error = named("compressed buffer not loaded");
+                return false;
+            }
+            void *dst = data.memory.alloc_func(data.memory.user_data, dst_size);
+            if (dst == nullptr)
+            {
+                error = "out of memory";
+                return false;
+            }
+            // The block must belong to the view before decoding: cgltf_free releases every
+            // view's data through data.memory on any exit.
+            view.data = dst;
+            const auto *src = static_cast<const uint8_t *>(mc.buffer->data) + offset;
+            int rc = 0;
+            switch (mc.mode)
+            {
+            case cgltf_meshopt_compression_mode_attributes:
+                rc = meshopt_decodeVertexBuffer(dst, count, stride, src, size);
+                break;
+            case cgltf_meshopt_compression_mode_triangles:
+                rc = meshopt_decodeIndexBuffer(dst, count, stride, src, size);
+                break;
+            case cgltf_meshopt_compression_mode_indices:
+                rc = meshopt_decodeIndexSequence(dst, count, stride, src, size);
+                break;
+            default:
+                error = named("unsupported meshopt mode");
+                return false;
+            }
+            if (rc != 0)
+            {
+                error = named("corrupt meshopt stream");
+                return false;
+            }
+            if (mc.mode == cgltf_meshopt_compression_mode_attributes)
+            {
+                apply_filter(mc.filter, dst, count, stride);
+            }
+            else
+            {
+                // The index decoders write host-order elements; the view holds little-endian.
+                swap_elements(dst, count, stride, stride);
+            }
+        }
+        return true;
+    }
+} // namespace importer::gltf

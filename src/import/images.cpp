@@ -4,7 +4,7 @@
 #include "src/import/decode/image_decode.h"
 #include "src/import/diagnostics.h"
 #include "src/import/resources.h"
-#include "src/loaders/scoped_threads.h"
+#include "src/platform/scoped_threads.h"
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
@@ -113,7 +113,7 @@ namespace importer
                     run_item(scene, items[i], outcomes[i]);
                 }
             };
-            loader_detail::ScopedThreads pool(static_cast<size_t>(usable - 1));
+            platform::ScopedThreads pool(static_cast<size_t>(usable - 1));
             for (int t = 0; t < usable - 1; t++)
             {
                 pool.launch(worker);

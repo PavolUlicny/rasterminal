@@ -2,6 +2,7 @@
 
 #include "src/import/context.h"
 #include "src/import/images.h"
+#include "src/import/triangulate.h"
 #include "src/math/linalg.h"
 #include "src/scene/attributes.h"
 #include "src/scene/image.h"
@@ -211,8 +212,8 @@ namespace importer
                 return ref;
             }
             ref.texture = cache.texture(name, options.clamp);
-            // KHR_texture_transform's convention. The bake flips the offset back into the
-            // renderer's v-up matrix, matching today's baked MTL affine.
+            // MTL -o and -s act on v-up coordinates; scene transforms use KHR_texture_transform's
+            // v-down convention, so the v offset becomes 1 - o_v - s_v.
             if (options.origin_offset[0] != 0.0f || options.origin_offset[1] != 0.0f || options.scale[0] != 1.0f ||
                 options.scale[1] != 1.0f)
             {
@@ -498,26 +499,41 @@ namespace importer
             }
             build.primitive.faces.smoothing_kind = scene::SmoothingKind::Ids;
 
+            PolygonTriangulator triangulator;
+            std::vector<vec3> polygon;
+            std::vector<uint32_t> triangles;
+            std::vector<uint32_t> corner_vertices;
             for (const size_t face_index : group.faces)
             {
                 const FaceInfo &face = faces[face_index];
-                uint32_t first = 0;
-                if (!vertex_index(build, attrib, shape.mesh.indices[face.corner], ctx, first))
+                corner_vertices.resize(face.corners);
+                for (uint32_t k = 0; k < face.corners; k++)
                 {
-                    return false;
-                }
-                for (uint32_t k = 1; k + 1 < face.corners; k++)
-                {
-                    uint32_t second = 0;
-                    uint32_t third = 0;
-                    if (!vertex_index(build, attrib, shape.mesh.indices[face.corner + k], ctx, second) ||
-                        !vertex_index(build, attrib, shape.mesh.indices[face.corner + k + 1], ctx, third))
+                    if (!vertex_index(build, attrib, shape.mesh.indices[face.corner + k], ctx, corner_vertices[k]))
                     {
                         return false;
                     }
-                    build.primitive.indices.push_back(first);
-                    build.primitive.indices.push_back(second);
-                    build.primitive.indices.push_back(third);
+                }
+                if (face.corners == 3)
+                {
+                    build.primitive.indices.push_back(corner_vertices[0]);
+                    build.primitive.indices.push_back(corner_vertices[1]);
+                    build.primitive.indices.push_back(corner_vertices[2]);
+                }
+                else
+                {
+                    polygon.resize(face.corners);
+                    for (uint32_t k = 0; k < face.corners; k++)
+                    {
+                        const size_t p = static_cast<size_t>(shape.mesh.indices[face.corner + k].vertex_index) * 3;
+                        polygon[k] = { attrib.vertices[p], attrib.vertices[p + 1], attrib.vertices[p + 2] };
+                    }
+                    triangles.clear();
+                    triangulator.triangulate(polygon.data(), polygon.size(), triangles);
+                    for (const uint32_t corner : triangles)
+                    {
+                        build.primitive.indices.push_back(corner_vertices[corner]);
+                    }
                 }
                 if (use_smoothing_groups)
                 {
@@ -730,8 +746,8 @@ namespace importer
         const bool smoothing_directive = obj_has_smoothing_directive(ctx.path);
 
         // One mesh for the whole file: OBJ positions and smoothing groups are global, so faces
-        // of different `o` / `g` shapes can share a smoothing group, and the bake generates
-        // normals per mesh. Each primitive keeps its shape's name.
+        // of different `o` / `g` shapes can share a smoothing group, and a consumer generating
+        // normals per mesh must see them together. Each primitive keeps its shape's name.
         scene::Mesh mesh;
         for (const tinyobj::shape_t &shape : shapes)
         {

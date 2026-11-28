@@ -1,6 +1,6 @@
 #include "src/render/mesh_prep.h"
 #include "src/render/mesh.h"
-#include "src/loaders/scoped_threads.h"
+#include "src/platform/scoped_threads.h"
 #include "src/math/light.h"
 #include "src/math/linalg.h"
 #include "meshoptimizer.h"
@@ -541,7 +541,7 @@ void compute_ao(Mesh &mesh, int n_threads)
     }
     else
     {
-        loader_detail::ScopedThreads threads(static_cast<size_t>(eff_threads - 1));
+        platform::ScopedThreads threads(static_cast<size_t>(eff_threads - 1));
         for (int t = 0; t < eff_threads - 1; t++)
         {
             const size_t begin = static_cast<size_t>(t) * n / static_cast<size_t>(eff_threads);
@@ -651,7 +651,7 @@ void optimize_vertex_cache(Mesh &mesh, int n_threads)
             };
             // The main thread participates; never spawn more workers than groups.
             const size_t spawn = std::min<size_t>(static_cast<size_t>(n_threads), n_buckets) - 1;
-            loader_detail::ScopedThreads threads(spawn);
+            platform::ScopedThreads threads(spawn);
             for (size_t t = 0; t < spawn; t++)
             {
                 threads.launch(worker);

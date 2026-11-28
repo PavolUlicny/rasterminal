@@ -1,4 +1,4 @@
-#include "src/loaders/scoped_threads.h"
+#include "src/platform/scoped_threads.h"
 #include "tests/test.h"
 
 #include <atomic>
@@ -11,7 +11,7 @@ TEST(scoped_threads, joins_started_workers_during_unwinding)
 
     try
     {
-        loader_detail::ScopedThreads threads(2);
+        platform::ScopedThreads threads(2);
         threads.launch([&finished] { finished.store(true, std::memory_order_release); });
         // Model a later std::thread constructor failing after this worker became joinable.
         throw std::runtime_error("launch failed");

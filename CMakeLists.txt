@@ -343,6 +343,7 @@ add_executable(rasterminal
   src/import/decode/webp.cpp
   src/scene/validate.cpp
   src/import/resources.cpp
+  src/import/triangulate.cpp
   src/import/registry.cpp
   src/import/import.cpp
   src/import/images.cpp
@@ -403,6 +404,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/platform/test_terminal_session.cpp
     tests/platform/test_file.cpp
     tests/platform/test_input_reader.cpp
+    tests/platform/test_scoped_threads.cpp
     tests/terminal/test_framebuffer.cpp
     tests/terminal/test_graphics.cpp
     tests/terminal/test_geometry.cpp
@@ -417,6 +419,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_byte_reader.cpp
     tests/import/test_resources.cpp
     tests/import/test_import.cpp
+    tests/import/test_triangulate.cpp
     tests/import/test_images.cpp
     tests/import/test_image_decode.cpp
     tests/import/test_dds.cpp
@@ -426,6 +429,9 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_format_obj.cpp
     tests/import/test_gltf_document.cpp
     tests/import/test_gltf_accessors.cpp
+    tests/import/test_gltf_validate.cpp
+    tests/import/test_gltf_meshopt.cpp
+    tests/import/test_draco.cpp
     tests/scene/test_validate.cpp
     tests/loaders/test_obj.cpp
     tests/loaders/test_ply.cpp
@@ -444,7 +450,6 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/loaders/test_mesh_geometry.cpp
     tests/loaders/test_mesh_vcache.cpp
     tests/loaders/test_model_paths.cpp
-    tests/loaders/test_scoped_threads.cpp
     tests/texture/test_texture.cpp
     tests/texture/test_ktx2.cpp
     tests/texture/test_webp.cpp
@@ -470,6 +475,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/math/test_light.cpp
     src/args.cpp
     src/import/resources.cpp
+    src/import/triangulate.cpp
     src/import/registry.cpp
     src/import/import.cpp
     src/import/images.cpp
@@ -487,6 +493,9 @@ if(RASTERMINAL_BUILD_TESTS)
     src/import/formats/ply_reader.cpp
     src/import/formats/gltf_document.cpp
     src/import/formats/gltf_accessors.cpp
+    src/import/formats/gltf_validate.cpp
+    src/import/formats/gltf_meshopt.cpp
+    src/import/decode/draco.cpp
     src/loaders/mesh_gltf.cpp
     src/loaders/mesh_assimp.cpp
     src/loaders/draco_decode.cpp

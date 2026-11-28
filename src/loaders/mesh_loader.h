@@ -1,7 +1,7 @@
 #pragma once
 
 #include "src/render/mesh.h"
-#include "src/loaders/scoped_threads.h"
+#include "src/platform/scoped_threads.h"
 
 #include <algorithm>
 #include <atomic>
@@ -113,7 +113,7 @@ inline void decode_textures(
                 decoded[i] = decode(i);
             }
         };
-        loader_detail::ScopedThreads threads(static_cast<size_t>(eff - 1));
+        platform::ScopedThreads threads(static_cast<size_t>(eff - 1));
         for (int t = 0; t < eff - 1; t++)
         {
             threads.launch(worker);

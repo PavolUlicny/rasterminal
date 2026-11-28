@@ -7,6 +7,7 @@
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -42,6 +43,19 @@ namespace
         ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
         ASSERT_EQ(scene.meshes[0].primitives.size(), size_t{ 1 });
         return scene.meshes[0].primitives[0];
+    }
+
+    double primitive_area(const scene::Primitive &primitive)
+    {
+        double total = 0.0;
+        for (size_t i = 0; i + 2 < primitive.indices.size(); i += 3)
+        {
+            const vec3 &a = primitive.vertices.positions[primitive.indices[i]];
+            const vec3 &b = primitive.vertices.positions[primitive.indices[i + 1]];
+            const vec3 &c = primitive.vertices.positions[primitive.indices[i + 2]];
+            total += 0.5 * static_cast<double>(cross(b - a, c - a).length());
+        }
+        return total;
     }
 
     const scene::CustomAttribute *custom_attribute(const scene::Primitive &primitive, const char *name)
@@ -123,11 +137,30 @@ TEST(ply_scene, polygons_keep_their_sizes)
     const importer::ImportResult result = import_scene_or_fail(file.path);
     const scene::Primitive &primitive = only_primitive(result.scene);
     ASSERT_EQ(primitive.indices.size(), size_t{ 9 });
-    const std::vector<uint32_t> expected = { 0, 1, 2, 0, 2, 3, 4, 5, 6 };
-    ASSERT_TRUE(primitive.indices == expected);
+    ASSERT_NEAR(primitive_area(primitive), 1.5, 1e-5);
     ASSERT_EQ(primitive.polygon_sizes.size(), size_t{ 2 });
     ASSERT_EQ(primitive.polygon_sizes[0], uint32_t{ 4 });
     ASSERT_EQ(primitive.polygon_sizes[1], uint32_t{ 3 });
+}
+
+TEST(ply_scene, concave_polygon_area)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 6\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "element face 1\n"
+                             "property list uchar int vertex_indices\n"
+                             "end_header\n"
+                             "0 0 0\n2 0 0\n2 1 0\n1 1 0\n1 2 0\n0 2 0\n"
+                             "6 0 1 2 3 4 5\n";
+    const TmpFile file(tmp_path("ply_scene_concave.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    const scene::Primitive &primitive = only_primitive(result.scene);
+    ASSERT_EQ(primitive.polygon_sizes.size(), size_t{ 1 });
+    ASSERT_EQ(primitive.polygon_sizes[0], uint32_t{ 6 });
+    ASSERT_EQ(primitive.indices.size(), size_t{ 12 });
+    ASSERT_NEAR(primitive_area(primitive), 3.0, 1e-5);
 }
 
 TEST(ply_scene, edges_become_lines)
