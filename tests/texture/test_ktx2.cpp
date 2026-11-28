@@ -1,6 +1,6 @@
 #include "tests/test.h"
 #include "tests/ktx2_fixtures.h"
-#include "src/loaders/ktx2_decode.h"
+#include "src/import/decode/ktx2.h"
 #include "src/render/texture.h"
 
 #include <cstdint>
@@ -25,7 +25,7 @@ TEST(ktx2_decode, etc1s_solid_decodes_to_expected_color)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_TRUE(decode_ktx2_rgba(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len, rgba, w, h));
+    ASSERT_TRUE(importer::decode_ktx2_rgba(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len, rgba, w, h));
     ASSERT_EQ(w, 4);
     ASSERT_EQ(h, 4);
     ASSERT_EQ(rgba.size(), size_t{ 4 } * 4 * 4);
@@ -53,7 +53,7 @@ TEST(ktx2_decode, uastc_zstd_quad_decodes_with_correct_layout)
     int h = 0;
     // A successful decode of this fixture proves BASISD_SUPPORT_KTX2_ZSTD is wired and
     // the zstd amalgam linked: the payload is Zstd-supercompressed.
-    ASSERT_TRUE(decode_ktx2_rgba(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad_len, rgba, w, h));
+    ASSERT_TRUE(importer::decode_ktx2_rgba(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad_len, rgba, w, h));
     ASSERT_EQ(w, 4);
     ASSERT_EQ(h, 4);
     ASSERT_EQ(rgba.size(), size_t{ 4 } * 4 * 4);
@@ -84,7 +84,7 @@ TEST(ktx2_decode, null_data_returns_false)
     std::vector<uint8_t> rgba;
     int w = -1;
     int h = -1;
-    ASSERT_FALSE(decode_ktx2_rgba(nullptr, 16, rgba, w, h));
+    ASSERT_FALSE(importer::decode_ktx2_rgba(nullptr, 16, rgba, w, h));
 }
 
 TEST(ktx2_decode, zero_size_returns_false)
@@ -93,7 +93,7 @@ TEST(ktx2_decode, zero_size_returns_false)
     int w = 0;
     int h = 0;
     const uint8_t dummy = 0;
-    ASSERT_FALSE(decode_ktx2_rgba(&dummy, 0, rgba, w, h));
+    ASSERT_FALSE(importer::decode_ktx2_rgba(&dummy, 0, rgba, w, h));
 }
 
 TEST(ktx2_decode, garbage_returns_false)
@@ -102,7 +102,7 @@ TEST(ktx2_decode, garbage_returns_false)
     int w = 0;
     int h = 0;
     const uint8_t garbage[] = { 0x00, 0x01, 0x02, 0x03, 0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44 };
-    ASSERT_FALSE(decode_ktx2_rgba(garbage, sizeof(garbage), rgba, w, h));
+    ASSERT_FALSE(importer::decode_ktx2_rgba(garbage, sizeof(garbage), rgba, w, h));
 }
 
 TEST(ktx2_decode, valid_magic_truncated_body_returns_false)
@@ -113,7 +113,7 @@ TEST(ktx2_decode, valid_magic_truncated_body_returns_false)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_FALSE(decode_ktx2_rgba(truncated.data(), truncated.size(), rgba, w, h));
+    ASSERT_FALSE(importer::decode_ktx2_rgba(truncated.data(), truncated.size(), rgba, w, h));
 }
 
 TEST(ktx2_decode, oversized_declared_dimension_fails_loud)
@@ -128,7 +128,7 @@ TEST(ktx2_decode, oversized_declared_dimension_fails_loud)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_FALSE(decode_ktx2_rgba(bad.data(), bad.size(), rgba, w, h));
+    ASSERT_FALSE(importer::decode_ktx2_rgba(bad.data(), bad.size(), rgba, w, h));
 }
 
 TEST(ktx2_decode, failure_leaves_outputs_untouched)
@@ -137,7 +137,7 @@ TEST(ktx2_decode, failure_leaves_outputs_untouched)
     int w = 7;
     int h = 9;
     const uint8_t garbage[] = { 0xDE, 0xAD, 0xBE, 0xEF };
-    ASSERT_FALSE(decode_ktx2_rgba(garbage, sizeof(garbage), rgba, w, h));
+    ASSERT_FALSE(importer::decode_ktx2_rgba(garbage, sizeof(garbage), rgba, w, h));
     // out params must be untouched on failure.
     ASSERT_EQ(rgba.size(), size_t{ 3 });
     ASSERT_EQ(w, 7);
@@ -198,7 +198,7 @@ TEST(ktx2_decode, concurrent_decode_is_thread_safe)
                 int w = 0;
                 int h = 0;
                 oks[static_cast<size_t>(i)] =
-                    decode_ktx2_rgba(
+                    importer::decode_ktx2_rgba(
                         k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad_len, results[static_cast<size_t>(i)], w, h
                     )
                         ? 1

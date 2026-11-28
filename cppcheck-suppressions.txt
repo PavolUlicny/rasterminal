@@ -8,6 +8,10 @@ toomanyconfigs
 unusedFunction:src/terminal/framebuffer.h
 unusedFunction:src/math/linalg.h
 
+// The importer lands before the format loaders that call it. The loader ports remove this
+// line, and the final cleanup deletes any function still unused.
+unusedFunction:src/import/*
+
 // Platform stubs make checks constant in individual configurations. Permit their inline
 // suppressions to become unmatched if a later cppcheck version stops reporting them.
 unmatchedSuppression:src/main.cpp
@@ -18,7 +22,7 @@ unmatchedSuppression:src/terminal/framebuffer.cpp
 // Header suppressions have no unmatched pair because headers are not primary inputs.
 
 // Keep these explicit loops; some must remain constexpr.
-useStlAlgorithm:src/loaders/mesh.cpp
+useStlAlgorithm:src/render/mesh_prep.cpp
 useStlAlgorithm:src/loaders/mesh_obj.cpp
 useStlAlgorithm:src/loaders/mesh_ply.cpp
 useStlAlgorithm:src/platform/control.h

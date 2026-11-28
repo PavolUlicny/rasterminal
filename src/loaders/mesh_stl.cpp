@@ -1,7 +1,8 @@
-#include "src/loaders/mesh.h"
+#include "src/render/mesh.h"
 #include "src/loaders/mesh_loader.h"
 #include "src/math/light.h"
 #include "src/platform/file.h"
+#include "src/render/mesh_prep.h"
 
 #define STL_READER_NO_EXCEPTIONS
 #include "stl_reader.h"
@@ -175,7 +176,7 @@ bool Mesh::load_stl(const std::string &path, float crease_cos)
         t.material_idx = 0;
         triangles.push_back(t);
     }
-    compute_normals(crease_cos);
+    compute_normals(*this, crease_cos);
 
     snap.commit();
     return true;

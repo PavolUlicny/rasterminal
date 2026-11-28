@@ -2,7 +2,7 @@
 #include "tests/gltf_test_util.h"
 #include "tests/inline_bmp.h"
 #include "tests/loader_util.h"
-#include "src/loaders/mesh.h"
+#include "src/render/mesh.h"
 
 #include <cstddef>
 #include <cstdio>

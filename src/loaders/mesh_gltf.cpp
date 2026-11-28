@@ -1,10 +1,11 @@
-#include "src/loaders/mesh.h"
+#include "src/render/mesh.h"
 #include "src/loaders/draco_decode.h"
 #include "src/loaders/image_sniff.h"
 #include "src/loaders/mesh_loader.h"
 #include "src/math/light.h"
 #include "src/math/linalg.h"
 #include "src/platform/file.h"
+#include "src/render/mesh_prep.h"
 #include "src/render/texture.h"
 
 #include <algorithm>
@@ -976,7 +977,7 @@ bool Mesh::load_gltf(const std::string &path, int n_threads, float crease_cos)
 
     if (!has_normals)
     {
-        compute_normals(crease_cos);
+        compute_normals(*this, crease_cos);
     }
 
     // Choose KTX2, WebP or stb_image by content so embedded and external images behave alike.

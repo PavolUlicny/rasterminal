@@ -1,10 +1,11 @@
 #include "tests/loader_util.h"
+#include "src/render/load_mesh.h"
 #include "tests/test.h"
 
 #include <cmath>
 #include <vector>
 
-// Exercise private Mesh::optimize_vertex_cache() through load_model().
+// Exercise Mesh::optimize_vertex_cache() through load_render_mesh().
 //
 // Code paths covered:
 //   n_tris < 2 early exit     -> early_exit_single_triangle
@@ -198,7 +199,7 @@ TEST(vcache, vertex_colors_remapped_correctly)
                             "3 0 2 3\n";
     TmpFile f(tmp_path("rast_vc_vcol.ply"), ply);
     Mesh m;
-    ASSERT_TRUE(m.load_model(f.path, /*ao=*/false));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false }, m));
     ASSERT_TRUE(m.has_vertex_colors);
     ASSERT_TRUE(m.vertex_colors.size() == m.vertices.size());
 

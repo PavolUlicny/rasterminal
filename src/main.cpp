@@ -1,12 +1,13 @@
 #include "src/args.h"
 #include "src/bench.h"
-#include "src/loaders/mesh.h"
 #include "src/math/linalg.h"
 #include "src/platform/console.h"
 #include "src/platform/control.h"
 #include "src/platform/input_reader.h"
 #include "src/platform/terminal_io.h"
 #include "src/platform/terminal_query.h"
+#include "src/render/load_mesh.h"
+#include "src/render/mesh.h"
 #include "src/render/renderer.h"
 #include "src/shading.h"
 #include "src/terminal/color.h"
@@ -327,7 +328,7 @@ namespace
         const int n_threads = Renderer::resolve_thread_count(args.n_threads);
         Mesh mesh;
         const auto load_t0 = std::chrono::steady_clock::now();
-        if (!mesh.load_model(args.model_path, args.ao, n_threads, args.smooth_angle))
+        if (!load_render_mesh(args.model_path, MeshLoadOptions{ args.ao, n_threads, args.smooth_angle }, mesh))
         {
             std::fprintf(
                 stderr,

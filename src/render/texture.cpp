@@ -1,7 +1,7 @@
 #include "src/render/texture.h"
 
-#include "src/loaders/ktx2_decode.h"
-#include "src/loaders/webp_decode.h"
+#include "src/import/decode/ktx2.h"
+#include "src/import/decode/webp.h"
 #include "src/math/linalg.h"
 
 #include <algorithm>
@@ -84,7 +84,7 @@ bool Texture::load_ktx2_from_memory(const uint8_t *data, size_t size)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    if (!decode_ktx2_rgba(data, size, rgba, w, h))
+    if (!importer::decode_ktx2_rgba(data, size, rgba, w, h))
     {
         return false;
     }
@@ -263,7 +263,7 @@ bool Texture::load_webp_from_memory(const uint8_t *data, size_t size)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    if (!decode_webp_rgba(data, size, rgba, w, h))
+    if (!importer::decode_webp_rgba(data, size, rgba, w, h))
     {
         return false;
     }

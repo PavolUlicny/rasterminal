@@ -1,4 +1,5 @@
 #include "tests/gltf_test_util.h"
+#include "src/render/load_mesh.h"
 
 #include <cmath>
 #include <vector>
@@ -469,7 +470,7 @@ TEST(gltf_valid, unused_vertex_keeps_ao_at_one)
 
     TmpFile f(tmp_path("rast_unused_ao.glb"), glb.data(), glb.size());
     Mesh m;
-    ASSERT_TRUE(m.load_model(f.path, /*ao=*/true));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/true }, m));
     ASSERT_EQ(m.vertices.size(), static_cast<size_t>(4));
     ASSERT_NEAR(m.vertices[3].ao, 1.0f, 1e-6f);
 }

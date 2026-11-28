@@ -1,6 +1,6 @@
 #pragma once
 
-#include "src/loaders/mesh.h"
+#include "src/render/mesh.h"
 #include "src/math/light.h"
 #include "src/math/linalg.h"
 #include "src/render/camera.h"

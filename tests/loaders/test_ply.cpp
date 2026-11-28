@@ -1,5 +1,6 @@
 #include "tests/inline_bmp.h"
 #include "tests/loader_util.h"
+#include "src/render/load_mesh.h"
 
 #include <string>
 
@@ -749,7 +750,7 @@ TEST(reject, ply_missing_xyz_properties)
 TEST(reject, ply_non_finite_vertex)
 {
     // A genuine +inf float (0x7F800000) in a binary-LE vertex must be rejected by
-    // Exercise load_model's finiteness scan with a raw bit pattern. The ASCII parser rejects
+    // Exercise prepare_mesh's finiteness scan with a raw bit pattern. The ASCII parser rejects
     // "inf" and "nan" before that guard.
     std::string s = "ply\n"
                     "format binary_little_endian 1.0\n"
@@ -1423,7 +1424,7 @@ TEST(ply_valid, ascii_face_color_with_uv_coords)
 
 TEST(ply_valid, crease_smoothing_splits_hard_edge)
 {
-    // No normals + a 90 deg fold: load_model's default crease angle (60) is
+    // No normals + a 90 deg fold: load_render_mesh's default crease angle (60) is
     // forwarded through load_ply to compute_normals, so the shared edge splits.
     TmpFile t(
         tmp_path("rast_ply_crease.ply"), "ply\nformat ascii 1.0\n"
@@ -1508,11 +1509,15 @@ TEST(ply_valid, crease_threshold_controls_split)
     };
 
     Mesh smooth;
-    ASSERT_TRUE(smooth.load_model(t.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/180.0f));
+    ASSERT_TRUE(
+        load_render_mesh(t.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/180.0f }, smooth)
+    );
     ASSERT_EQ(count_origin(smooth), 1); // 90 deg < 180 deg threshold → merged
 
     Mesh hard;
-    ASSERT_TRUE(hard.load_model(t.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/45.0f));
+    ASSERT_TRUE(
+        load_render_mesh(t.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/45.0f }, hard)
+    );
     ASSERT_EQ(count_origin(hard), 2); // 90 deg > 45 deg threshold → split
 }
 

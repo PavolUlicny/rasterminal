@@ -1,9 +1,9 @@
 #include "src/bench.h"
 
 #include "src/args.h"
-#include "src/loaders/mesh.h"
 #include "src/math/linalg.h"
 #include "src/render/camera.h"
+#include "src/render/mesh.h"
 #include "src/render/renderer.h"
 #include "src/shading.h"
 #include "src/terminal/color.h"

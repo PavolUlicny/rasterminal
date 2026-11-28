@@ -1,6 +1,6 @@
 #include "src/loaders/mesh_assimp.h"
 #include "src/loaders/image_sniff.h"
-#include "src/loaders/mesh.h"
+#include "src/render/mesh.h"
 #include "src/loaders/mesh_loader.h"
 #include "src/math/light.h"
 #include "src/math/linalg.h"
@@ -1268,7 +1268,7 @@ namespace
 
     Texture decode_texture(const TextureSource &source)
     {
-        // Worker exceptions cannot reach load_model's outer guard.
+        // Worker exceptions cannot reach load_render_mesh's outer guard.
         try
         {
             return decode_texture_impl(source);

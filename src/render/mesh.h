@@ -27,7 +27,7 @@ struct Mesh
     std::vector<Triangle> triangles;
     std::vector<Material> materials; // index 0 is always the default white material
     std::vector<Texture> textures;   // loaded on demand; Material::diffuse_map.tex / normal_map.tex index here
-    std::vector<vec3> tangents;      // per-vertex tangents; always vertices.size() after load_model()
+    std::vector<vec3> tangents;      // per-vertex tangents; always vertices.size() after load_render_mesh()
     std::vector<vec3> vertex_colors; // per-vertex RGB; populated only when has_vertex_colors is true
     std::vector<float> vertex_alpha; // per-vertex opacity (COLOR_0 / PLY alpha); only when has_vertex_alpha
     std::vector<vec2> uv1;           // second UV set; parallel, populated only when has_uv1
@@ -53,12 +53,10 @@ struct Mesh
         return (idx >= 0 && idx < static_cast<int>(textures.size())) ? &textures[static_cast<size_t>(idx)] : nullptr;
     }
 
-    // Clear existing state, dispatch by extension, and run shared post-processing.
-    // crease_angle_deg applies only when the format provides no normals or smoothing groups.
-    [[nodiscard]] bool
-    load_model(const std::string &path, bool ao = true, int n_threads = 1, float crease_angle_deg = 60.0f);
+    void clear() { *this = Mesh{}; }
 
-    void clear();
+    // Pre-importer loaders. Each moves to src/import/formats/ as a free function in its
+    // own port, and these declarations go with it.
 
     // Load OBJ and any referenced MTL. Texture decoding may run in parallel.
     bool load_obj(const std::string &path, int n_threads = 1, float crease_cos = -1.0f);
@@ -74,24 +72,4 @@ struct Mesh
 
     // Compatibility loader for non-native formats. Native-load failures are not retried here.
     bool load_assimp(const std::string &path, int n_threads = 1, float crease_angle_deg = 60.0f);
-
-  private:
-    // Compute area-weighted normals and split vertices across hard edges or bowties.
-    // `weld` groups distinct vertices that share a position, such as OBJ UV seams.
-    // When present, nonzero OBJ smoothing groups override crease_cos; group zero stays faceted.
-    void compute_normals(
-        float crease_cos,
-        const std::vector<uint32_t> *weld = nullptr,
-        size_t n_groups = 0,
-        const std::vector<uint32_t> *smooth_groups = nullptr
-    );
-
-    // Compute per-vertex tangents for normal mapping.
-    void compute_tangents();
-
-    // Bake curvature-based per-vertex ambient occlusion.
-    void compute_ao(int n_threads = 1);
-
-    // Run meshoptimizer without separating triangles from their material metadata.
-    void optimize_vertex_cache(int n_threads = 1);
 };

@@ -258,18 +258,21 @@ jobs:
           cmake --build build -j"$(nproc)" --target rasterminal rasterminal_tests
 
       # Known failures make the suite exit nonzero, so the job compares the failing set with
-      # the expected list instead. The summary line proves the run finished.
+      # the expected list instead. The summary line proves the run finished. Loader notes go
+      # to stderr unbuffered while stdout is block-buffered, so a shared log can split a FAIL
+      # line; the streams stay separate.
       - name: Test against the expected failures
         env:
           QEMU_LD_PREFIX: /usr/s390x-linux-gnu
         run: |
-          ./build/rasterminal_tests > test.log 2>&1 || true
+          ./build/rasterminal_tests > test.log 2> stderr.log || true
           sed 's/\x1b\[[0-9;]*m//g' test.log > test.txt
           grep -E '^[0-9]+ passed, [0-9]+ failed' test.txt
           awk '$1 == "FAIL" { print $2 }' test.txt | sort > failed.txt
           grep -v -e '^#' -e '^$' tests/big_endian_expected_failures.txt | sort > expected.txt
           if ! diff -u expected.txt failed.txt; then
             grep -A3 '^  FAIL' test.txt
+            tail -n 50 stderr.log
             exit 1
           fi
 

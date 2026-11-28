@@ -1,4 +1,5 @@
-#include "src/loaders/mesh.h"
+#include "src/render/mesh_prep.h"
+#include "src/render/mesh.h"
 #include "src/loaders/scoped_threads.h"
 #include "src/math/light.h"
 #include "src/math/linalg.h"
@@ -11,186 +12,108 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <exception>
-#include <string>
 #include <utility>
 #include <vector>
 
-void Mesh::clear()
+bool prepare_mesh(Mesh &mesh, bool ao, int n_threads)
 {
-    vertices.clear();
-    triangles.clear();
-    materials.clear();
-    textures.clear();
-    tangents.clear();
-    vertex_colors.clear();
-    vertex_alpha.clear();
-    uv1.clear();
-    has_vertex_colors = false;
-    has_vertex_alpha = false;
-    has_uv1 = false;
-    has_transparent = false;
-    opaque_count = 0;
-    has_double_sided = false;
-    has_metallic = false;
-    has_emissive = false;
-    has_normal_scale = false;
-    has_occlusion = false;
-    has_unlit = false;
-}
-
-bool Mesh::load_model(const std::string &path, bool ao, int n_threads, float crease_angle_deg)
-{
-    clear();
-
-    const float crease_cos = std::cos(to_radians(crease_angle_deg));
-
-    const size_t ext_pos = path.find_last_of('.');
-    if (ext_pos == std::string::npos)
-    {
-        return false;
-    }
-
-    std::string ext = path.substr(ext_pos + 1);
-    for (char &c : ext)
-    {
-        if (c >= 'A' && c <= 'Z')
-        {
-            c += 32;
-        }
-    }
-
-    // Convert allocation, thread and post-processing exceptions into a clean load failure.
-    try
-    {
-        bool ok = false;
-        if (ext == "obj")
-        {
-            ok = load_obj(path, n_threads, crease_cos);
-        }
-        else if (ext == "ply")
-        {
-            ok = load_ply(path, crease_cos);
-        }
-        else if (ext == "stl")
-        {
-            ok = load_stl(path, crease_cos);
-        }
-        else if (ext == "gltf" || ext == "glb")
-        {
-            ok = load_gltf(path, n_threads, crease_cos);
-        }
-        else
-        {
-            ok = load_assimp(path, n_threads, crease_angle_deg);
-        }
-
-        if (!ok)
-        {
-            clear();
-            return false;
-        }
-
-        // Non-finite positions poison camera fitting; non-finite UV-to-int conversion is undefined
-        // and can create out-of-bounds texel offsets. Check once here instead of per sample.
-        if (std::any_of(
-                vertices.begin(), vertices.end(),
-                [](const Vertex &v)
-                {
-                    return !std::isfinite(v.pos.x) || !std::isfinite(v.pos.y) || !std::isfinite(v.pos.z) ||
-                           !std::isfinite(v.uv.x) || !std::isfinite(v.uv.y);
-                }
-            ))
-        {
-            clear();
-            return false;
-        }
-        // The parallel second UV set reaches the same sampler.
-        if (std::any_of(
-                uv1.begin(), uv1.end(), [](const vec2 &t) { return !std::isfinite(t.x) || !std::isfinite(t.y); }
-            ))
-        {
-            clear();
-            return false;
-        }
-
-        has_double_sided =
-            std::any_of(materials.begin(), materials.end(), [](const Material &m) { return m.double_sided; });
-        has_metallic =
-            std::any_of(materials.begin(), materials.end(), [](const Material &m) { return m.metallic > 0.0f; });
-        has_normal_scale = std::any_of(
-            materials.begin(), materials.end(),
-            [](const Material &m) { return m.normal_map.tex >= 0 && m.normal_scale != 1.0f; }
-        );
-        has_occlusion =
-            std::any_of(materials.begin(), materials.end(), [](const Material &m) { return m.occlusion_map.tex >= 0; });
-        has_unlit = std::any_of(materials.begin(), materials.end(), [](const Material &m) { return m.unlit; });
-        has_transparent = std::any_of(materials.begin(), materials.end(), [](const Material &m) { return m.blend; });
-
-        // A zero emissive factor nullifies any emissive texture.
-        has_emissive = std::any_of(
-            materials.begin(), materials.end(),
-            [](const Material &m) { return m.emissive.x > 0.0f || m.emissive.y > 0.0f || m.emissive.z > 0.0f; }
-        );
-
-        // Drop all-opaque vertex alpha so later remaps and fragments do not multiply by one.
-        if (has_vertex_alpha &&
-            std::none_of(vertex_alpha.begin(), vertex_alpha.end(), [](float a) { return a < 1.0f; }))
-        {
-            vertex_alpha.clear();
-            has_vertex_alpha = false;
-        }
-
-        // Translucent vertex colors require the transparent path even without a blend material.
-        has_transparent = has_transparent || has_vertex_alpha;
-
-        compute_tangents();
-        if (ao)
-        {
-            compute_ao(n_threads);
-        }
-
-        optimize_vertex_cache(n_threads);
-
-        // Partition by triangle, not material, so opaque regions retain the fast pass.
-        // stable_partition preserves meshoptimizer's within-group order.
-        opaque_count = static_cast<uint32_t>(triangles.size());
-        if (has_transparent)
-        {
-            const float *va = has_vertex_alpha ? vertex_alpha.data() : nullptr;
-            const auto is_opaque_tri = [&](const Triangle &t)
+    // Non-finite positions poison camera fitting; non-finite UV-to-int conversion is undefined
+    // and can create out-of-bounds texel offsets. Check once here instead of per sample.
+    if (std::any_of(
+            mesh.vertices.begin(), mesh.vertices.end(),
+            [](const Vertex &v)
             {
-                if (mat_at(t.material_idx).blend)
-                {
-                    return false;
-                }
-                if (va && (va[t.v[0]] < 1.0f || va[t.v[1]] < 1.0f || va[t.v[2]] < 1.0f))
-                {
-                    return false;
-                }
-                return true;
-            };
-            const auto mid = std::stable_partition(triangles.begin(), triangles.end(), is_opaque_tri);
-            opaque_count = static_cast<uint32_t>(mid - triangles.begin());
-        }
-
-        return true;
-    }
-    catch (const std::exception &e)
+                return !std::isfinite(v.pos.x) || !std::isfinite(v.pos.y) || !std::isfinite(v.pos.z) ||
+                       !std::isfinite(v.uv.x) || !std::isfinite(v.uv.y);
+            }
+        ))
     {
-        // Preserve the exception detail; main prints the common load-failure summary.
-        std::fprintf(stderr, "note: loading '%s' threw an exception: %s\n", path.c_str(), e.what());
-        clear();
         return false;
     }
+    // The parallel second UV set reaches the same sampler.
+    if (std::any_of(
+            mesh.uv1.begin(), mesh.uv1.end(), [](const vec2 &t) { return !std::isfinite(t.x) || !std::isfinite(t.y); }
+        ))
+    {
+        return false;
+    }
+
+    mesh.has_double_sided =
+        std::any_of(mesh.materials.begin(), mesh.materials.end(), [](const Material &m) { return m.double_sided; });
+    mesh.has_metallic =
+        std::any_of(mesh.materials.begin(), mesh.materials.end(), [](const Material &m) { return m.metallic > 0.0f; });
+    mesh.has_normal_scale = std::any_of(
+        mesh.materials.begin(), mesh.materials.end(),
+        [](const Material &m) { return m.normal_map.tex >= 0 && m.normal_scale != 1.0f; }
+    );
+    mesh.has_occlusion = std::any_of(
+        mesh.materials.begin(), mesh.materials.end(), [](const Material &m) { return m.occlusion_map.tex >= 0; }
+    );
+    mesh.has_unlit =
+        std::any_of(mesh.materials.begin(), mesh.materials.end(), [](const Material &m) { return m.unlit; });
+    mesh.has_transparent =
+        std::any_of(mesh.materials.begin(), mesh.materials.end(), [](const Material &m) { return m.blend; });
+
+    // A zero emissive factor nullifies any emissive texture.
+    mesh.has_emissive = std::any_of(
+        mesh.materials.begin(), mesh.materials.end(),
+        [](const Material &m) { return m.emissive.x > 0.0f || m.emissive.y > 0.0f || m.emissive.z > 0.0f; }
+    );
+
+    // Drop all-opaque vertex alpha so later remaps and fragments do not multiply by one.
+    if (mesh.has_vertex_alpha &&
+        std::none_of(mesh.vertex_alpha.begin(), mesh.vertex_alpha.end(), [](float a) { return a < 1.0f; }))
+    {
+        mesh.vertex_alpha.clear();
+        mesh.has_vertex_alpha = false;
+    }
+
+    // Translucent vertex colors require the transparent path even without a blend material.
+    mesh.has_transparent = mesh.has_transparent || mesh.has_vertex_alpha;
+
+    compute_tangents(mesh);
+    if (ao)
+    {
+        compute_ao(mesh, n_threads);
+    }
+
+    optimize_vertex_cache(mesh, n_threads);
+
+    // Partition by triangle, not material, so opaque regions retain the fast pass.
+    // stable_partition preserves meshoptimizer's within-group order.
+    mesh.opaque_count = static_cast<uint32_t>(mesh.triangles.size());
+    if (mesh.has_transparent)
+    {
+        const float *va = mesh.has_vertex_alpha ? mesh.vertex_alpha.data() : nullptr;
+        const auto is_opaque_tri = [&](const Triangle &t)
+        {
+            if (mesh.mat_at(t.material_idx).blend)
+            {
+                return false;
+            }
+            if (va && (va[t.v[0]] < 1.0f || va[t.v[1]] < 1.0f || va[t.v[2]] < 1.0f))
+            {
+                return false;
+            }
+            return true;
+        };
+        const auto mid = std::stable_partition(mesh.triangles.begin(), mesh.triangles.end(), is_opaque_tri);
+        mesh.opaque_count = static_cast<uint32_t>(mid - mesh.triangles.begin());
+    }
+
+    return true;
 }
 
-void Mesh::compute_normals(
-    float crease_cos, const std::vector<uint32_t> *weld, size_t n_groups, const std::vector<uint32_t> *smooth_groups
+void compute_normals(
+    Mesh &mesh,
+    float crease_cos,
+    const std::vector<uint32_t> *weld,
+    size_t n_groups,
+    const std::vector<uint32_t> *smooth_groups
 )
 {
-    const size_t n_verts = vertices.size();
-    const size_t n_tris = triangles.size();
+    const size_t n_verts = mesh.vertices.size();
+    const size_t n_tris = mesh.triangles.size();
     if (n_verts == 0 || n_tris == 0)
     {
         return;
@@ -227,9 +150,11 @@ void Mesh::compute_normals(
     std::vector<float> face_inv_len(n_tris);
     for (size_t t = 0; t < n_tris; t++)
     {
-        const Triangle &tri = triangles[t];
-        const vec3 fn =
-            cross(vertices[tri.v[1]].pos - vertices[tri.v[0]].pos, vertices[tri.v[2]].pos - vertices[tri.v[0]].pos);
+        const Triangle &tri = mesh.triangles[t];
+        const vec3 fn = cross(
+            mesh.vertices[tri.v[1]].pos - mesh.vertices[tri.v[0]].pos,
+            mesh.vertices[tri.v[2]].pos - mesh.vertices[tri.v[0]].pos
+        );
         face_n[t] = fn;
         const float len_sq = fn.length_sq();
         face_inv_len[t] = (len_sq > 1e-24f) ? (1.0f / std::sqrt(len_sq)) : 0.0f;
@@ -239,7 +164,7 @@ void Mesh::compute_normals(
     std::vector<uint32_t> offsets(n_groups + 1, 0);
     for (size_t t = 0; t < n_tris; t++)
     {
-        for (const uint32_t vi : triangles[t].v)
+        for (const uint32_t vi : mesh.triangles[t].v)
         {
             offsets[grp(vi) + 1]++;
         }
@@ -257,7 +182,7 @@ void Mesh::compute_normals(
         {
             for (uint8_t c = 0; c < 3; c++)
             {
-                const uint32_t slot = cursor[grp(triangles[t].v[c])]++;
+                const uint32_t slot = cursor[grp(mesh.triangles[t].v[c])]++;
                 corner_tri[slot] = static_cast<uint32_t>(t);
                 corner_c[slot] = c;
             }
@@ -289,9 +214,9 @@ void Mesh::compute_normals(
     };
 
     // Propagate only length-matched parallel attributes.
-    const bool has_vcol = (vertex_colors.size() == n_verts);
-    const bool has_valpha = (vertex_alpha.size() == n_verts);
-    const bool has_uv1_arr = (uv1.size() == n_verts);
+    const bool has_vcol = (mesh.vertex_colors.size() == n_verts);
+    const bool has_valpha = (mesh.vertex_alpha.size() == n_verts);
+    const bool has_uv1_arr = (mesh.uv1.size() == n_verts);
 
     for (size_t g = 0; g < n_groups; g++)
     {
@@ -315,7 +240,7 @@ void Mesh::compute_normals(
             {
                 continue;
             }
-            const Triangle &tri = triangles[t];
+            const Triangle &tri = mesh.triangles[t];
             const uint8_t c = corner_c[start + k];
             edges.emplace_back(grp(tri.v[(c + 1u) % 3u]), k);
             edges.emplace_back(grp(tri.v[(c + 2u) % 3u]), k);
@@ -380,7 +305,7 @@ void Mesh::compute_normals(
         {
             const uint32_t t = corner_tri[start + k];
             const uint8_t c = corner_c[start + k];
-            const uint32_t ov = triangles[t].v[c]; // original vertex (its UV/ao)
+            const uint32_t ov = mesh.triangles[t].v[c]; // original vertex (its UV/ao)
             const uint32_t r = roots[k];
 
             uint32_t out_v = UINT32_MAX;
@@ -405,20 +330,20 @@ void Mesh::compute_normals(
                 }
                 else
                 {
-                    out_v = static_cast<uint32_t>(vertices.size());
-                    const Vertex split = vertices[ov]; // copies pos/uv/ao
-                    vertices.push_back(split);
+                    out_v = static_cast<uint32_t>(mesh.vertices.size());
+                    const Vertex split = mesh.vertices[ov]; // copies pos/uv/ao
+                    mesh.vertices.push_back(split);
                     if (has_vcol)
                     {
-                        vertex_colors.push_back(vertex_colors[ov]);
+                        mesh.vertex_colors.push_back(mesh.vertex_colors[ov]);
                     }
                     if (has_valpha)
                     {
-                        vertex_alpha.push_back(vertex_alpha[ov]);
+                        mesh.vertex_alpha.push_back(mesh.vertex_alpha[ov]);
                     }
                     if (has_uv1_arr)
                     {
-                        uv1.push_back(uv1[ov]);
+                        mesh.uv1.push_back(mesh.uv1[ov]);
                     }
                     if (has_weld)
                     {
@@ -426,14 +351,14 @@ void Mesh::compute_normals(
                         group_of.push_back(group_of[ov]);
                     }
                 }
-                vertices[out_v].normal = wedge_n[r];
+                mesh.vertices[out_v].normal = wedge_n[r];
                 out_map.push_back({ ov, r, out_v });
             }
-            triangles[t].v[c] = out_v;
+            mesh.triangles[t].v[c] = out_v;
         }
     }
 
-    for (auto &vert : vertices)
+    for (auto &vert : mesh.vertices)
     {
         const float len_sq = vert.normal.length_sq();
         if (len_sq > 1e-12f)
@@ -443,26 +368,26 @@ void Mesh::compute_normals(
     }
 }
 
-void Mesh::compute_tangents()
+void compute_tangents(Mesh &mesh)
 {
-    tangents.assign(vertices.size(), vec3{});
+    mesh.tangents.assign(mesh.vertices.size(), vec3{});
 
     // Loaders do not share vertices across different material UV bindings, so each vertex has
     // one normal-map UV set.
-    const vec2 *p_uv1 = has_uv1 ? uv1.data() : nullptr;
+    const vec2 *p_uv1 = mesh.has_uv1 ? mesh.uv1.data() : nullptr;
 
     // Accumulate tangent vectors from each triangle's UV layout.
     // For triangle (P0,P1,P2) with UVs (u0,v0),(u1,v1),(u2,v2):
     //   T = (dP1*dv2 - dP2*dv1) / (du1*dv2 - du2*dv1)
-    for (const auto &tri : triangles)
+    for (const auto &tri : mesh.triangles)
     {
-        const Vertex &v0 = vertices[tri.v[0]];
-        const Vertex &v1 = vertices[tri.v[1]];
-        const Vertex &v2 = vertices[tri.v[2]];
+        const Vertex &v0 = mesh.vertices[tri.v[0]];
+        const Vertex &v1 = mesh.vertices[tri.v[1]];
+        const Vertex &v2 = mesh.vertices[tri.v[2]];
 
         // Do not fold KHR_texture_transform into TBN. The glTF spec does not define rotating
         // the tangent frame, and reference viewers apply the transform only while sampling.
-        const bool s1 = p_uv1 && mat_at(tri.material_idx).normal_map.uv_set != 0;
+        const bool s1 = p_uv1 && mesh.mat_at(tri.material_idx).normal_map.uv_set != 0;
         const vec2 uv0 = s1 ? p_uv1[tri.v[0]] : v0.uv;
         const vec2 uv1v = s1 ? p_uv1[tri.v[1]] : v1.uv;
         const vec2 uv2 = s1 ? p_uv1[tri.v[2]] : v2.uv;
@@ -482,17 +407,17 @@ void Mesh::compute_tangents()
 
         const vec3 T = (dp1 * dv2 - dp2 * dv1) * (1.0f / det);
 
-        tangents[tri.v[0]] += T;
-        tangents[tri.v[1]] += T;
-        tangents[tri.v[2]] += T;
+        mesh.tangents[tri.v[0]] += T;
+        mesh.tangents[tri.v[1]] += T;
+        mesh.tangents[tri.v[2]] += T;
     }
 
     // Gram-Schmidt orthonormalize each tangent against its vertex normal.
     // If no UV data produced a tangent, fall back to an arbitrary perpendicular.
-    for (size_t i = 0; i < vertices.size(); i++)
+    for (size_t i = 0; i < mesh.vertices.size(); i++)
     {
-        const vec3 &n = vertices[i].normal;
-        vec3 &t = tangents[i];
+        const vec3 &n = mesh.vertices[i].normal;
+        vec3 &t = mesh.tangents[i];
 
         if (t.length_sq() < 1e-12f)
         {
@@ -511,14 +436,14 @@ void Mesh::compute_tangents()
 // Bake scale-independent curvature AO from centroid depth divided by local RMS edge length.
 // Normalizing the offset loses cavity depth and exaggerates scan noise.
 
-void Mesh::compute_ao(int n_threads)
+void compute_ao(Mesh &mesh, int n_threads)
 {
-    const size_t n = vertices.size();
+    const size_t n = mesh.vertices.size();
 
     // CSR keeps edge neighbors contiguous without one allocation per vertex. Duplicates
     // intentionally weight denser connectivity.
     std::vector<int> adj_count(n, 0);
-    for (const auto &tri : triangles)
+    for (const auto &tri : mesh.triangles)
     {
         for (int i = 0; i < 3; i++)
         {
@@ -536,7 +461,7 @@ void Mesh::compute_ao(int n_threads)
     std::vector<uint32_t> adj_list(static_cast<size_t>(adj_start[n]));
     {
         std::vector<int> cursor(adj_start.begin(), adj_start.begin() + static_cast<std::ptrdiff_t>(n));
-        for (const auto &tri : triangles)
+        for (const auto &tri : mesh.triangles)
         {
             for (int i = 0; i < 3; i++)
             {
@@ -561,12 +486,12 @@ void Mesh::compute_ao(int n_threads)
             const int deg = adj_start[i + 1] - adj_start[i];
             if (deg == 0)
             {
-                vertices[i].ao = 1.0f;
+                mesh.vertices[i].ao = 1.0f;
                 continue;
             }
 
-            const vec3 &p = vertices[i].pos;
-            const vec3 &N = vertices[i].normal;
+            const vec3 &p = mesh.vertices[i].pos;
+            const vec3 &N = mesh.vertices[i].normal;
 
             // Centroid of neighboring positions, plus the summed squared edge length so the
             // curvature can be normalized by spacing instead of by its own magnitude.
@@ -574,7 +499,7 @@ void Mesh::compute_ao(int n_threads)
             float edge_sq_sum = 0.0f;
             for (int ai = adj_start[i]; ai < adj_start[i + 1]; ai++)
             {
-                const vec3 &q = vertices[adj_list[static_cast<size_t>(ai)]].pos;
+                const vec3 &q = mesh.vertices[adj_list[static_cast<size_t>(ai)]].pos;
                 centroid += q;
                 edge_sq_sum += (q - p).length_sq();
             }
@@ -586,14 +511,14 @@ void Mesh::compute_ao(int n_threads)
             const float mean_edge = std::sqrt(edge_sq_sum * inv_deg);
             if (mean_edge < 1e-12f)
             {
-                vertices[i].ao = 1.0f;
+                mesh.vertices[i].ao = 1.0f;
                 continue;
             }
 
             // Positive signed depth/width means a concave cavity; reduce AO.
             // Clamp so convex surfaces stay at 1 and deep cavities don't go fully black.
             const float curvature = dot(centroid - p, N) / mean_edge;
-            vertices[i].ao = 1.0f - clamp(curvature * 0.5f, 0.0f, 0.15f);
+            mesh.vertices[i].ao = 1.0f - clamp(curvature * 0.5f, 0.0f, 0.15f);
         }
     };
 
@@ -614,21 +539,21 @@ void Mesh::compute_ao(int n_threads)
     }
 }
 
-void Mesh::optimize_vertex_cache(int n_threads)
+void optimize_vertex_cache(Mesh &mesh, int n_threads)
 {
-    if (triangles.size() < 2)
+    if (mesh.triangles.size() < 2)
     {
         return;
     }
 
-    const size_t nv = vertices.size();
-    const size_t nt = triangles.size();
+    const size_t nv = mesh.vertices.size();
+    const size_t nt = mesh.triangles.size();
     const size_t ni = nt * 3;
 
     // meshopt exposes no triangle permutation. Optimize one material range at a time so
     // reordering cannot detach material_idx from its triangle.
-    const bool multi_material = materials.size() > 1;
-    const size_t n_buckets = std::max<size_t>(materials.size(), 1);
+    const bool multi_material = mesh.materials.size() > 1;
+    const size_t n_buckets = std::max<size_t>(mesh.materials.size(), 1);
     std::vector<uint32_t> bucket_start;
 
     if (multi_material)
@@ -636,7 +561,7 @@ void Mesh::optimize_vertex_cache(int n_threads)
         bucket_start.assign(n_buckets + 1, 0);
         bool already_sorted = true;
         uint32_t prev_mat = 0;
-        for (const auto &t : triangles)
+        for (const auto &t : mesh.triangles)
         {
             bucket_start[t.material_idx + 1]++;
             already_sorted &= (t.material_idx >= prev_mat);
@@ -654,11 +579,11 @@ void Mesh::optimize_vertex_cache(int n_threads)
             std::vector<uint32_t> cursor(
                 bucket_start.begin(), bucket_start.begin() + static_cast<std::ptrdiff_t>(n_buckets)
             );
-            for (const auto &t : triangles)
+            for (const auto &t : mesh.triangles)
             {
                 sorted[cursor[t.material_idx]++] = t;
             }
-            triangles = std::move(sorted);
+            mesh.triangles = std::move(sorted);
         }
     }
 
@@ -667,7 +592,7 @@ void Mesh::optimize_vertex_cache(int n_threads)
     {
         for (size_t j = 0; j < 3; j++)
         {
-            idx[(i * 3) + j] = triangles[i].v[j];
+            idx[(i * 3) + j] = mesh.triangles[i].v[j];
         }
     }
 
@@ -676,7 +601,7 @@ void Mesh::optimize_vertex_cache(int n_threads)
     const auto optimize_range = [&](uint32_t *buf, size_t count)
     {
         meshopt_optimizeVertexCache(buf, buf, count, nv);
-        meshopt_optimizeOverdraw(buf, buf, count, &vertices[0].pos.x, nv, sizeof(Vertex), 1.05f);
+        meshopt_optimizeOverdraw(buf, buf, count, &mesh.vertices[0].pos.x, nv, sizeof(Vertex), 1.05f);
     };
 
     if (multi_material)
@@ -730,37 +655,37 @@ void Mesh::optimize_vertex_cache(int n_threads)
     const size_t new_nv = meshopt_optimizeVertexFetchRemap(remap.data(), idx.data(), ni, nv);
 
     // Some glTF primitives have no COLOR_0, leaving vertex_colors shorter than nv.
-    if (has_vertex_colors && vertex_colors.size() < nv)
+    if (mesh.has_vertex_colors && mesh.vertex_colors.size() < nv)
     {
-        vertex_colors.resize(nv, { 1.0f, 1.0f, 1.0f });
+        mesh.vertex_colors.resize(nv, { 1.0f, 1.0f, 1.0f });
     }
-    if (has_vertex_alpha && vertex_alpha.size() < nv)
+    if (mesh.has_vertex_alpha && mesh.vertex_alpha.size() < nv)
     {
-        vertex_alpha.resize(nv, 1.0f);
+        mesh.vertex_alpha.resize(nv, 1.0f);
     }
     // Missing uv1 entries inherit each vertex's uv0, so resize cannot supply the fill value.
-    if (has_uv1 && uv1.size() < nv)
+    if (mesh.has_uv1 && mesh.uv1.size() < nv)
     {
-        for (size_t v = uv1.size(); v < nv; v++)
+        for (size_t v = mesh.uv1.size(); v < nv; v++)
         {
-            uv1.push_back(vertices[v].uv);
+            mesh.uv1.push_back(mesh.vertices[v].uv);
         }
     }
 
     std::vector<Vertex> new_verts(new_nv);
     std::vector<vec3> new_tans(new_nv);
     std::vector<vec3> new_vcols;
-    if (has_vertex_colors)
+    if (mesh.has_vertex_colors)
     {
         new_vcols.resize(new_nv);
     }
     std::vector<float> new_valpha;
-    if (has_vertex_alpha)
+    if (mesh.has_vertex_alpha)
     {
         new_valpha.resize(new_nv);
     }
     std::vector<vec2> new_uv1;
-    if (has_uv1)
+    if (mesh.has_uv1)
     {
         new_uv1.resize(new_nv);
     }
@@ -771,19 +696,19 @@ void Mesh::optimize_vertex_cache(int n_threads)
         {
             continue;
         }
-        new_verts[remap[v]] = vertices[v];
-        new_tans[remap[v]] = tangents[v];
-        if (has_vertex_colors)
+        new_verts[remap[v]] = mesh.vertices[v];
+        new_tans[remap[v]] = mesh.tangents[v];
+        if (mesh.has_vertex_colors)
         {
-            new_vcols[remap[v]] = vertex_colors[v];
+            new_vcols[remap[v]] = mesh.vertex_colors[v];
         }
-        if (has_vertex_alpha)
+        if (mesh.has_vertex_alpha)
         {
-            new_valpha[remap[v]] = vertex_alpha[v];
+            new_valpha[remap[v]] = mesh.vertex_alpha[v];
         }
-        if (has_uv1)
+        if (mesh.has_uv1)
         {
-            new_uv1[remap[v]] = uv1[v];
+            new_uv1[remap[v]] = mesh.uv1[v];
         }
     }
 
@@ -791,22 +716,22 @@ void Mesh::optimize_vertex_cache(int n_threads)
     {
         for (size_t j = 0; j < 3; j++)
         {
-            triangles[i].v[j] = remap[idx[(i * 3) + j]];
+            mesh.triangles[i].v[j] = remap[idx[(i * 3) + j]];
         }
     }
 
-    vertices = std::move(new_verts);
-    tangents = std::move(new_tans);
-    if (has_vertex_colors)
+    mesh.vertices = std::move(new_verts);
+    mesh.tangents = std::move(new_tans);
+    if (mesh.has_vertex_colors)
     {
-        vertex_colors = std::move(new_vcols);
+        mesh.vertex_colors = std::move(new_vcols);
     }
-    if (has_vertex_alpha)
+    if (mesh.has_vertex_alpha)
     {
-        vertex_alpha = std::move(new_valpha);
+        mesh.vertex_alpha = std::move(new_valpha);
     }
-    if (has_uv1)
+    if (mesh.has_uv1)
     {
-        uv1 = std::move(new_uv1);
+        mesh.uv1 = std::move(new_uv1);
     }
 }

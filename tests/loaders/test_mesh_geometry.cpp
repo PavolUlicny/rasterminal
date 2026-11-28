@@ -1,11 +1,12 @@
 #include "tests/loader_util.h"
+#include "src/render/load_mesh.h"
 #include "tests/test.h"
 
 #include <cmath>
 #include <string>
 
-// All three functions (compute_normals, compute_tangents, compute_ao) are private
-// and exercised indirectly through load_model with crafted OBJ strings.
+// All three functions (compute_normals, compute_tangents, compute_ao) are exercised
+// through load_render_mesh with crafted OBJ strings.
 
 // compute_normals
 // The OBJ loader calls compute_normals when the file contains no normal data.
@@ -57,7 +58,7 @@ TEST(normals, two_coplanar_triangles_normal_consistent)
 }
 
 // compute_tangents
-// Called by load_model after every successful load.
+// Called by load_render_mesh after every successful load.
 
 TEST(tangents, all_tangents_have_unit_length)
 {
@@ -153,7 +154,7 @@ TEST(ao, all_values_in_unit_range)
                             "f 1 2 3\n";
     TmpFile f(tmp_path("rast_ao_range.obj"), obj);
     Mesh m;
-    bool ok = m.load_model(f.path, /*ao=*/true);
+    bool ok = load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/true }, m);
     ASSERT_TRUE(ok);
     for (const auto &v : m.vertices)
     {
@@ -170,7 +171,7 @@ TEST(ao, flat_triangle_vertices_are_one)
                             "f 1 2 3\n";
     TmpFile f(tmp_path("rast_ao_flat.obj"), obj);
     Mesh m;
-    bool ok = m.load_model(f.path, /*ao=*/true);
+    bool ok = load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/true }, m);
     ASSERT_TRUE(ok);
     for (const auto &v : m.vertices)
     {
@@ -198,7 +199,7 @@ TEST(ao, isolated_vertex_is_one_and_finite)
                             "3 0 1 2\n";
     TmpFile f(tmp_path("rast_ao_isolated.ply"), ply);
     Mesh m;
-    bool ok = m.load_model(f.path, /*ao=*/true);
+    bool ok = load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/true }, m);
     ASSERT_TRUE(ok);
     ASSERT_NEAR(m.vertices[3].ao, 1.0f, 1e-5f);
     ASSERT_TRUE(std::isfinite(m.vertices[3].ao));
@@ -380,11 +381,15 @@ TEST(normals, crease_threshold_controls_split)
     };
 
     Mesh smooth;
-    ASSERT_TRUE(smooth.load_model(f.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/180.0f));
+    ASSERT_TRUE(
+        load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/180.0f }, smooth)
+    );
     ASSERT_EQ(count_origin(smooth), 1); // 90 deg < 180 deg threshold → merged
 
     Mesh hard;
-    ASSERT_TRUE(hard.load_model(f.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/45.0f));
+    ASSERT_TRUE(
+        load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/45.0f }, hard)
+    );
     ASSERT_EQ(count_origin(hard), 2); // 90 deg > 45 deg threshold → split
 }
 
@@ -414,11 +419,15 @@ TEST(normals, crease_boundary_brackets_threshold)
     };
 
     Mesh just_below;
-    ASSERT_TRUE(just_below.load_model(f.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/89.0f));
+    ASSERT_TRUE(
+        load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/89.0f }, just_below)
+    );
     ASSERT_EQ(count_origin(just_below), 2); // 90 deg > 89 deg threshold → split
 
     Mesh just_above;
-    ASSERT_TRUE(just_above.load_model(f.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/91.0f));
+    ASSERT_TRUE(
+        load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/91.0f }, just_above)
+    );
     ASSERT_EQ(count_origin(just_above), 1); // 90 deg < 91 deg threshold → merged
 }
 
@@ -436,7 +445,8 @@ TEST(normals, bowtie_point_share_splits)
                             "f 1 4 5\n"; // -X
     TmpFile f(tmp_path("rast_norm_bowtie.obj"), obj);
     Mesh m;
-    ASSERT_TRUE(m.load_model(f.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/180.0f));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/180.0f }, m)
+    );
     int at_origin = 0;
     for (const auto &v : m.vertices)
     {
@@ -806,7 +816,8 @@ TEST(ao, concave_vertex_darkened)
     Mesh m;
     // crease_angle 180 = full smoothing: the pit's faces stay merged at v0 so its
     // averaged normal is (0,0,1) and the curvature/AO calc matches the comment.
-    ASSERT_TRUE(m.load_model(f.path, /*ao=*/true, /*n_threads=*/1, /*crease_angle_deg=*/180.0f));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/true, /*threads=*/1, /*crease_angle_deg=*/180.0f }, m)
+    );
     ASSERT_NEAR(m.vertices[0].ao, 0.85f, 1e-4f);
 }
 
@@ -816,7 +827,7 @@ TEST(ao, all_neighbors_coincident_fallback)
     const std::string obj = "v 0 0 0\nv 0 0 0\nv 0 0 0\nf 1 2 3\n";
     TmpFile f(tmp_path("rast_ao_coinc.obj"), obj);
     Mesh m;
-    ASSERT_TRUE(m.load_model(f.path, /*ao=*/true));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/true }, m));
     for (const auto &v : m.vertices)
     {
         ASSERT_NEAR(v.ao, 1.0f, 1e-5f);
@@ -839,7 +850,7 @@ TEST(ao, disabled_skips_computation)
                             "f 1 5 2\n";
     TmpFile f(tmp_path("rast_ao_off.obj"), obj);
     Mesh m;
-    ASSERT_TRUE(m.load_model(f.path, /*ao=*/false));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false }, m));
     for (const auto &v : m.vertices)
     {
         ASSERT_NEAR(v.ao, 1.0f, 1e-5f);
@@ -860,7 +871,8 @@ TEST(ao, stl_load_runs_compute_ao)
     TmpFile f(tmp_path("rast_ao_stl_concave.stl"), stl);
     Mesh m;
     // crease_angle 180 = full smoothing so the pit faces stay merged at the center (see above).
-    ASSERT_TRUE(m.load_model(f.path, /*ao=*/true, /*n_threads=*/1, /*crease_angle_deg=*/180.0f));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/true, /*threads=*/1, /*crease_angle_deg=*/180.0f }, m)
+    );
 
     // stl_reader sorts coords, so the center isn't vertices[0]; find it by position.
     int center = -1;
@@ -902,7 +914,8 @@ TEST(ao, ply_load_runs_compute_ao)
     TmpFile f(tmp_path("rast_ao_ply_concave.ply"), ply);
     Mesh m;
     // crease_angle 180 = full smoothing so v0's pit faces stay merged (see above).
-    ASSERT_TRUE(m.load_model(f.path, /*ao=*/true, /*n_threads=*/1, /*crease_angle_deg=*/180.0f));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/true, /*threads=*/1, /*crease_angle_deg=*/180.0f }, m)
+    );
     ASSERT_NEAR(m.vertices[0].ao, 0.85f, 1e-4f);
 }
 
@@ -922,7 +935,7 @@ TEST(ao, convex_vertex_stays_at_one)
                             "f 1 5 2\n";
     TmpFile f(tmp_path("rast_ao_convex.obj"), obj);
     Mesh m;
-    ASSERT_TRUE(m.load_model(f.path, /*ao=*/true));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/true }, m));
     ASSERT_NEAR(m.vertices[0].ao, 1.0f, 1e-5f);
 }
 
@@ -939,27 +952,31 @@ TEST(ao, shallow_concavity_darkens_less_than_deep)
     // Deep pit, rim z=1: curvature 1/sqrt(2)=0.707 → clamps to 0.15 → ao 0.85 (as the sibling test).
     TmpFile deep_f(tmp_path("rast_ao_deep.obj"), pit("1"));
     Mesh deep;
-    ASSERT_TRUE(deep.load_model(deep_f.path, /*ao=*/true, /*n_threads=*/1, /*crease_angle_deg=*/180.0f));
+    ASSERT_TRUE(
+        load_render_mesh(deep_f.path, MeshLoadOptions{ /*ao=*/true, /*threads=*/1, /*crease_angle_deg=*/180.0f }, deep)
+    );
     ASSERT_NEAR(deep.vertices[0].ao, 0.85f, 1e-4f);
 
     // Shallow pit, rim z=0.1: centroid offset 0.1, RMS edge sqrt(1.01)=1.005, curvature 0.0995,
     // *0.5=0.0497 (below the 0.15 clamp) → ao = 1 - 0.0497 = 0.9503.
     TmpFile shallow_f(tmp_path("rast_ao_shallow.obj"), pit("0.1"));
     Mesh shallow;
-    ASSERT_TRUE(shallow.load_model(shallow_f.path, /*ao=*/true, /*n_threads=*/1, /*crease_angle_deg=*/180.0f));
+    ASSERT_TRUE(load_render_mesh(
+        shallow_f.path, MeshLoadOptions{ /*ao=*/true, /*threads=*/1, /*crease_angle_deg=*/180.0f }, shallow
+    ));
     ASSERT_NEAR(shallow.vertices[0].ao, 0.9503f, 1e-3f);
 
     // The shallow dip must be visibly lighter than the deep one.
     ASSERT_TRUE(shallow.vertices[0].ao > deep.vertices[0].ao + 0.05f);
 }
 
-TEST(mesh, load_model_sets_has_double_sided_false_for_obj)
+TEST(mesh, load_render_mesh_sets_has_double_sided_false_for_obj)
 {
     // OBJ never sets double_sided, so the aggregate flag remains false.
     const std::string obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     TmpFile f(tmp_path("rast_ds_obj.obj"), obj);
     Mesh m;
-    ASSERT_TRUE(m.load_model(f.path, /*ao=*/false));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false }, m));
     ASSERT_FALSE(m.has_double_sided);
 }
 
@@ -970,7 +987,7 @@ TEST(mesh_clear, failed_load_clears_previous_state)
     Mesh m = load_ok(f.path);
     ASSERT_FALSE(m.vertices.empty());
 
-    bool ok = m.load_model(tmp_path("rast_does_not_exist_xyz.obj"));
+    bool ok = load_render_mesh(tmp_path("rast_does_not_exist_xyz.obj"), MeshLoadOptions{}, m);
     ASSERT_FALSE(ok);
     ASSERT_TRUE(m.vertices.empty());
     ASSERT_TRUE(m.triangles.empty());
@@ -1034,8 +1051,8 @@ TEST(ao, mt_matches_single_threaded)
     TmpFile f(tmp_path("rast_ao_mt.obj"), obj);
     Mesh m1;
     Mesh m4;
-    ASSERT_TRUE(m1.load_model(f.path, /*ao=*/true, /*n_threads=*/1));
-    ASSERT_TRUE(m4.load_model(f.path, /*ao=*/true, /*n_threads=*/4));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/true, /*threads=*/1 }, m1));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/true, /*threads=*/4 }, m4));
 
     ASSERT_TRUE(m1.vertices.size() == m4.vertices.size());
     for (size_t i = 0; i < m1.vertices.size(); i++)

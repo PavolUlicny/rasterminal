@@ -1,4 +1,5 @@
 #include "tests/loader_util.h"
+#include "src/render/load_mesh.h"
 
 // Appends one binary-STL triangle record (50 bytes): a zero normal (the loader
 // ignores file normals), the three given corners, and the 2 attribute bytes.
@@ -158,7 +159,7 @@ TEST(reject, stl_binary_zero_triangles)
 TEST(reject, stl_non_finite_vertex)
 {
     // A NaN position (0x7FC00000) in an otherwise valid 1-triangle binary STL. The binary
-    // parse succeeds, but load_model's post-load finiteness scan rejects it before the NaN
+    // parse succeeds, but prepare_mesh's post-load finiteness scan rejects it before the NaN
     // can poison normals/bbox/camera-fit.
     std::string s(80, 'X');
     emit_u32_le(s, 1); // tri_count = 1
@@ -337,9 +338,13 @@ TEST(stl_valid, smooth_angle_controls_crease)
     TmpFile t(tmp_path("rasterminal_test_stl_facet.stl"), stl_90deg_fold());
 
     Mesh faceted;
-    ASSERT_TRUE(faceted.load_model(t.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/0.0f));
+    ASSERT_TRUE(
+        load_render_mesh(t.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/0.0f }, faceted)
+    );
     Mesh smoothed;
-    ASSERT_TRUE(smoothed.load_model(t.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/180.0f));
+    ASSERT_TRUE(
+        load_render_mesh(t.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/180.0f }, smoothed)
+    );
 
     // At 0 degrees, shared vertices split into six per-face wedges with +Y or -Z normals.
     ASSERT_EQ(faceted.vertices.size(), size_t{ 6 });
@@ -374,11 +379,15 @@ TEST(stl_valid, crease_threshold_brackets_split_stl)
     TmpFile t(tmp_path("rasterminal_test_stl_crease_bracket.stl"), stl_90deg_fold());
 
     Mesh just_below; // crease 89 < 90 deg dihedral -> split
-    ASSERT_TRUE(just_below.load_model(t.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/89.0f));
+    ASSERT_TRUE(
+        load_render_mesh(t.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/89.0f }, just_below)
+    );
     ASSERT_EQ(just_below.vertices.size(), size_t{ 6 });
 
     Mesh just_above; // crease 91 > 90 deg dihedral -> merge
-    ASSERT_TRUE(just_above.load_model(t.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/91.0f));
+    ASSERT_TRUE(
+        load_render_mesh(t.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/91.0f }, just_above)
+    );
     ASSERT_EQ(just_above.vertices.size(), size_t{ 4 });
 }
 

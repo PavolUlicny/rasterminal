@@ -1,5 +1,6 @@
 #include "tests/inline_bmp.h"
 #include "tests/gltf_test_util.h"
+#include "src/render/load_mesh.h"
 
 #include <cmath>
 #include <vector>
@@ -445,7 +446,7 @@ TEST(gltf_valid, parallel_decode_two_distinct_textures)
 
     TmpFile f(tmp_path("rast_par_tex.glb"), make_glb(json, bin));
     Mesh m;
-    const bool ok = m.load_model(f.path, /*ao=*/false, /*n_threads=*/4);
+    const bool ok = load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/4 }, m);
     ASSERT_TRUE(ok);
     ASSERT_EQ(m.textures.size(), size_t{ 2 });
     ASSERT_TRUE(m.textures[0].valid());
@@ -493,7 +494,7 @@ TEST(gltf_valid, parallel_decode_failure_compacts_and_remaps)
 
     TmpFile f(tmp_path("rast_par_fail.glb"), make_glb(json, bin));
     Mesh m;
-    const bool ok = m.load_model(f.path, /*ao=*/false, /*n_threads=*/4);
+    const bool ok = load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/4 }, m);
     ASSERT_TRUE(ok);
     ASSERT_EQ(m.textures.size(), size_t{ 1 });
     ASSERT_TRUE(m.textures[0].valid());

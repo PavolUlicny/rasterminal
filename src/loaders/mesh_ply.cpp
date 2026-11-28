@@ -1,6 +1,7 @@
-#include "src/loaders/mesh.h"
+#include "src/render/mesh.h"
 #include "src/loaders/mesh_loader.h"
 #include "src/math/light.h"
+#include "src/render/mesh_prep.h"
 #include "src/render/texture.h"
 
 #include <array>
@@ -772,11 +773,11 @@ bool Mesh::load_ply(const std::string &path, float crease_cos)
     {
         if (use_weld)
         {
-            compute_normals(crease_cos, &ply_weld, n_verts);
+            compute_normals(*this, crease_cos, &ply_weld, n_verts);
         }
         else
         {
-            compute_normals(crease_cos);
+            compute_normals(*this, crease_cos);
         }
     }
 

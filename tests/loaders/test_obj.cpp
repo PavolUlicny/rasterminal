@@ -1,4 +1,5 @@
 #include "tests/loader_util.h"
+#include "src/render/load_mesh.h"
 #include "tests/inline_bmp.h"
 
 #include <cmath>
@@ -258,8 +259,8 @@ TEST(reject, obj_oob_texcoord_index)
 TEST(reject, obj_non_finite_vertex)
 {
     // An overflowing exponent (1e400) parses to +inf in tinyobjloader's float reader. A
-    // non-finite position must be rejected: load_model scans positions after the loader
-    // returns and fails loud (mesh.cpp), since inf would poison normals/bbox/camera-fit.
+    // non-finite position must be rejected: prepare_mesh scans positions after the loader
+    // returns and fails loud (mesh_prep.cpp), since inf would poison normals/bbox/camera-fit.
     // (A bare "nan"/"inf" token can't be used: tinyobj's parser fails them to 0.0.)
     TmpFile t(
         tmp_path("rasterminal_test_inf.obj"), "v 1e400 0 0\n"
@@ -1174,7 +1175,8 @@ TEST(obj_valid, uv_seam_bowtie_point_share_splits)
                             "f 1/4 4/5 5/6\n";
     TmpFile f(tmp_path("rast_seam_bowtie.obj"), obj);
     Mesh m;
-    ASSERT_TRUE(m.load_model(f.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/180.0f));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/180.0f }, m)
+    );
     ASSERT_EQ(origin_normals(m).size(), size_t{ 2 });
 }
 
@@ -1215,7 +1217,7 @@ TEST(obj_valid, faceted_cube_appends_stay_in_bounds)
                             "f 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n";
     TmpFile f(tmp_path("rast_faceted_cube.obj"), obj);
     Mesh m;
-    ASSERT_TRUE(m.load_model(f.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/0.0f));
+    ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/0.0f }, m));
     ASSERT_EQ(m.triangles.size(), size_t{ 12 });
     for (const auto &v : m.vertices)
     {
@@ -1266,13 +1268,17 @@ TEST(obj_valid, uv_seam_smooth_angle_extremes)
     TmpFile f(tmp_path("rast_seam_extremes.obj"), obj);
 
     Mesh faceted;
-    ASSERT_TRUE(faceted.load_model(f.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/0.0f));
+    ASSERT_TRUE(
+        load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/0.0f }, faceted)
+    );
     const std::vector<vec3> fn = origin_normals(faceted);
     ASSERT_EQ(fn.size(), size_t{ 2 });
     ASSERT_TRUE((fn[0].z > 0.99f && fn[1].y > 0.99f) || (fn[1].z > 0.99f && fn[0].y > 0.99f));
 
     Mesh smooth;
-    ASSERT_TRUE(smooth.load_model(f.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/180.0f));
+    ASSERT_TRUE(
+        load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/180.0f }, smooth)
+    );
     const std::vector<vec3> sn = origin_normals(smooth);
     ASSERT_EQ(sn.size(), size_t{ 2 });
     ASSERT_NEAR(sn[0].x, sn[1].x, 1e-5f);
@@ -1563,7 +1569,7 @@ TEST(obj_valid, parallel_decode_two_distinct_textures)
                                   "usemtl B\nf 1 2 3\n"
     );
     Mesh m;
-    const bool ok = m.load_model(obj.path, /*ao=*/false, /*n_threads=*/4);
+    const bool ok = load_render_mesh(obj.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/4 }, m);
     ASSERT_TRUE(ok);
     ASSERT_EQ(m.textures.size(), size_t{ 2 });
     ASSERT_TRUE(m.materials.size() >= 3);

@@ -324,7 +324,8 @@ add_executable(rasterminal
   src/terminal/kitty.cpp
   src/terminal/sixel.cpp
   src/terminal/sixel_palette.cpp
-  src/loaders/mesh.cpp
+  src/render/mesh_prep.cpp
+  src/render/load_mesh.cpp
   src/loaders/mesh_obj.cpp
   src/loaders/mesh_ply.cpp
   src/loaders/mesh_stl.cpp
@@ -335,8 +336,8 @@ add_executable(rasterminal
   src/render/rasterize.cpp
   src/render/renderer.cpp
   src/render/texture.cpp
-  src/loaders/ktx2_decode.cpp
-  src/loaders/webp_decode.cpp
+  src/import/decode/ktx2.cpp
+  src/import/decode/webp.cpp
   vendor/meshoptimizer/meshoptimizer_impl.cpp
   vendor/draco/draco_impl.cpp
   vendor/basisu/basisu_impl.cpp
@@ -403,6 +404,13 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/terminal/test_hud.cpp
     tests/viewer/test_viewer.cpp
     tests/viewer/test_viewer_setup.cpp
+    tests/import/test_byte_reader.cpp
+    tests/import/test_resources.cpp
+    tests/import/test_import.cpp
+    tests/import/test_images.cpp
+    tests/import/test_image_decode.cpp
+    tests/import/test_dds.cpp
+    tests/scene/test_validate.cpp
     tests/loaders/test_obj.cpp
     tests/loaders/test_ply.cpp
     tests/loaders/test_stl.cpp
@@ -444,10 +452,16 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/math/test_linalg.cpp
     tests/math/test_light.cpp
     src/args.cpp
+    src/import/resources.cpp
+    src/import/registry.cpp
+    src/import/import.cpp
+    src/import/images.cpp
+    src/scene/validate.cpp
     src/bench.cpp
     src/terminal/color.cpp
     src/render/renderer.cpp
-    src/loaders/mesh.cpp
+    src/render/mesh_prep.cpp
+    src/render/load_mesh.cpp
     src/loaders/mesh_obj.cpp
     src/loaders/mesh_ply.cpp
     src/loaders/mesh_stl.cpp
@@ -455,8 +469,10 @@ if(RASTERMINAL_BUILD_TESTS)
     src/loaders/mesh_assimp.cpp
     src/loaders/draco_decode.cpp
     src/render/texture.cpp
-    src/loaders/ktx2_decode.cpp
-    src/loaders/webp_decode.cpp
+    src/import/decode/ktx2.cpp
+    src/import/decode/webp.cpp
+    src/import/decode/image_decode.cpp
+    src/import/decode/dds.cpp
     src/render/camera.cpp
     src/render/rasterize.cpp
     src/terminal/framebuffer.cpp

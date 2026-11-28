@@ -4,6 +4,7 @@
 #include "tests/draco_tri_uv1.h"
 #include "tests/inline_bmp.h"
 #include "tests/loader_util.h"
+#include "src/render/load_mesh.h"
 
 #include <cmath>
 #include <cstddef>
@@ -166,7 +167,8 @@ TEST(gltf_draco, corrupt_bitstream_fails_load)
     );
     TmpFile f(tmp_path("rast_draco_bad.glb"), glb.data(), glb.size());
     Mesh m;
-    ASSERT_FALSE(m.load_model(f.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/60.0f));
+    ASSERT_FALSE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/60.0f }, m)
+    );
 }
 
 // COLOR_0 vertex colours (RGBA fixture → RGB, alpha dropped).
@@ -435,7 +437,8 @@ TEST(gltf_draco, missing_position_fails)
     );
     TmpFile f(tmp_path("rast_draco_nopos.glb"), glb.data(), glb.size());
     Mesh m;
-    ASSERT_FALSE(m.load_model(f.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/60.0f));
+    ASSERT_FALSE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/60.0f }, m)
+    );
 }
 
 TEST(gltf_draco, missing_accessors_array_fails)
@@ -457,7 +460,8 @@ TEST(gltf_draco, missing_accessors_array_fails)
     const std::string glb = assemble_glb(json, bin);
     TmpFile f(tmp_path("rast_draco_noacc.glb"), glb.data(), glb.size());
     Mesh m;
-    ASSERT_FALSE(m.load_model(f.path, /*ao=*/false, /*n_threads=*/1, /*crease_angle_deg=*/60.0f));
+    ASSERT_FALSE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false, /*threads=*/1, /*crease_angle_deg=*/60.0f }, m)
+    );
 }
 
 // Defensive paths without practical fixtures: cgltf cannot expose null buffer data

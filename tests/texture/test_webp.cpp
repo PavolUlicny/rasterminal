@@ -1,7 +1,7 @@
 #include "tests/test.h"
 #include "tests/webp_fixtures.h"
 #include "src/render/texture.h"
-#include "src/loaders/webp_decode.h"
+#include "src/import/decode/webp.h"
 
 #include <cstdint>
 #include <thread>
@@ -25,7 +25,7 @@ TEST(webp_decode, lossy_solid_decodes_to_expected_color)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_TRUE(decode_webp_rgba(k_webp_lossy_solid, k_webp_lossy_solid_len, rgba, w, h));
+    ASSERT_TRUE(importer::decode_webp_rgba(k_webp_lossy_solid, k_webp_lossy_solid_len, rgba, w, h));
     ASSERT_EQ(w, 4);
     ASSERT_EQ(h, 4);
     ASSERT_EQ(rgba.size(), size_t{ 4 } * 4 * 4);
@@ -51,7 +51,7 @@ TEST(webp_decode, lossless_quad_decodes_with_correct_layout)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_TRUE(decode_webp_rgba(k_webp_lossless_quad, k_webp_lossless_quad_len, rgba, w, h));
+    ASSERT_TRUE(importer::decode_webp_rgba(k_webp_lossless_quad, k_webp_lossless_quad_len, rgba, w, h));
     ASSERT_EQ(w, 4);
     ASSERT_EQ(h, 4);
     ASSERT_EQ(rgba.size(), size_t{ 4 } * 4 * 4);
@@ -90,7 +90,7 @@ TEST(webp_decode, alpha_decodes_transparency)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_TRUE(decode_webp_rgba(k_webp_alpha, k_webp_alpha_len, rgba, w, h));
+    ASSERT_TRUE(importer::decode_webp_rgba(k_webp_alpha, k_webp_alpha_len, rgba, w, h));
     ASSERT_EQ(w, 4);
     ASSERT_EQ(h, 4);
 
@@ -109,7 +109,7 @@ TEST(webp_decode, one_pixel_decodes)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_TRUE(decode_webp_rgba(k_webp_one_pixel, k_webp_one_pixel_len, rgba, w, h));
+    ASSERT_TRUE(importer::decode_webp_rgba(k_webp_one_pixel, k_webp_one_pixel_len, rgba, w, h));
     ASSERT_EQ(w, 1);
     ASSERT_EQ(h, 1);
     ASSERT_EQ(rgba.size(), size_t{ 4 });
@@ -126,7 +126,7 @@ TEST(webp_decode, non_square_decodes_with_correct_dimensions_and_layout)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_TRUE(decode_webp_rgba(k_webp_rect, k_webp_rect_len, rgba, w, h));
+    ASSERT_TRUE(importer::decode_webp_rgba(k_webp_rect, k_webp_rect_len, rgba, w, h));
     // A transposed decode would report 2x6; the asymmetric size pins width vs height.
     ASSERT_EQ(w, 6);
     ASSERT_EQ(h, 2);
@@ -147,7 +147,7 @@ TEST(webp_decode, lossy_alpha_decodes_color_and_alpha)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_TRUE(decode_webp_rgba(k_webp_lossy_alpha, k_webp_lossy_alpha_len, rgba, w, h));
+    ASSERT_TRUE(importer::decode_webp_rgba(k_webp_lossy_alpha, k_webp_lossy_alpha_len, rgba, w, h));
     ASSERT_EQ(w, 4);
     ASSERT_EQ(h, 4);
 
@@ -167,7 +167,7 @@ TEST(webp_decode, null_data_returns_false)
     std::vector<uint8_t> rgba;
     int w = -1;
     int h = -1;
-    ASSERT_FALSE(decode_webp_rgba(nullptr, 16, rgba, w, h));
+    ASSERT_FALSE(importer::decode_webp_rgba(nullptr, 16, rgba, w, h));
 }
 
 TEST(webp_decode, zero_size_returns_false)
@@ -176,7 +176,7 @@ TEST(webp_decode, zero_size_returns_false)
     int w = 0;
     int h = 0;
     const uint8_t dummy = 0;
-    ASSERT_FALSE(decode_webp_rgba(&dummy, 0, rgba, w, h));
+    ASSERT_FALSE(importer::decode_webp_rgba(&dummy, 0, rgba, w, h));
 }
 
 TEST(webp_decode, garbage_returns_false)
@@ -185,7 +185,7 @@ TEST(webp_decode, garbage_returns_false)
     int w = 0;
     int h = 0;
     const uint8_t garbage[] = { 0x00, 0x01, 0x02, 0x03, 0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44 };
-    ASSERT_FALSE(decode_webp_rgba(garbage, sizeof(garbage), rgba, w, h));
+    ASSERT_FALSE(importer::decode_webp_rgba(garbage, sizeof(garbage), rgba, w, h));
 }
 
 TEST(webp_decode, valid_magic_truncated_body_returns_false)
@@ -196,7 +196,7 @@ TEST(webp_decode, valid_magic_truncated_body_returns_false)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_FALSE(decode_webp_rgba(truncated.data(), truncated.size(), rgba, w, h));
+    ASSERT_FALSE(importer::decode_webp_rgba(truncated.data(), truncated.size(), rgba, w, h));
 }
 
 TEST(webp_decode, failure_leaves_outputs_untouched)
@@ -205,7 +205,7 @@ TEST(webp_decode, failure_leaves_outputs_untouched)
     int w = 7;
     int h = 9;
     const uint8_t garbage[] = { 0xDE, 0xAD, 0xBE, 0xEF };
-    ASSERT_FALSE(decode_webp_rgba(garbage, sizeof(garbage), rgba, w, h));
+    ASSERT_FALSE(importer::decode_webp_rgba(garbage, sizeof(garbage), rgba, w, h));
     // out params must be untouched on failure.
     ASSERT_EQ(rgba.size(), size_t{ 3 });
     ASSERT_EQ(w, 7);
@@ -220,7 +220,7 @@ TEST(webp_decode, animated_webp_is_rejected)
     std::vector<uint8_t> rgba;
     int w = -1;
     int h = -1;
-    ASSERT_FALSE(decode_webp_rgba(k_webp_animated, k_webp_animated_len, rgba, w, h));
+    ASSERT_FALSE(importer::decode_webp_rgba(k_webp_animated, k_webp_animated_len, rgba, w, h));
     ASSERT_TRUE(rgba.empty());
     ASSERT_EQ(w, -1);
     ASSERT_EQ(h, -1);
@@ -233,7 +233,7 @@ TEST(webp_decode, valid_header_corrupt_body_returns_false)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_FALSE(decode_webp_rgba(k_webp_corrupt_body, k_webp_corrupt_body_len, rgba, w, h));
+    ASSERT_FALSE(importer::decode_webp_rgba(k_webp_corrupt_body, k_webp_corrupt_body_len, rgba, w, h));
 }
 
 // Texture::load_webp_from_memory
@@ -290,7 +290,7 @@ TEST(webp_decode, concurrent_decode_is_thread_safe)
                 int w = 0;
                 int h = 0;
                 oks[static_cast<size_t>(i)] =
-                    decode_webp_rgba(
+                    importer::decode_webp_rgba(
                         k_webp_lossless_quad, k_webp_lossless_quad_len, results[static_cast<size_t>(i)], w, h
                     )
                         ? 1

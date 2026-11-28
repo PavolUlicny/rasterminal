@@ -1,6 +1,6 @@
 #pragma once
 
-#include "src/loaders/mesh.h"
+#include "src/render/mesh.h"
 #include "src/loaders/scoped_threads.h"
 
 #include <algorithm>

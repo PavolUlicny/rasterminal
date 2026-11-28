@@ -1,6 +1,7 @@
-#include "src/loaders/mesh.h"
+#include "src/render/mesh.h"
 #include "src/loaders/mesh_loader.h"
 #include "src/math/light.h"
+#include "src/render/mesh_prep.h"
 #include "src/render/texture.h"
 
 #include <algorithm>
@@ -362,7 +363,7 @@ bool Mesh::load_obj(const std::string &path, int n_threads, float crease_cos)
                 }
             }
         }
-        compute_normals(crease_cos, &weld, n_pos, use_groups ? &smooth_groups : nullptr);
+        compute_normals(*this, crease_cos, &weld, n_pos, use_groups ? &smooth_groups : nullptr);
     }
 
     // Decode resolved texture requests in parallel.
