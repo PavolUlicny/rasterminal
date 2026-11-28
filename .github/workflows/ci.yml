@@ -237,6 +237,42 @@ jobs:
           cmake --build build --config Release -j --target rasterminal rasterminal_tests
           ctest --test-dir build -C Release --output-on-failure
 
+  # s390x is big-endian. qemu-user runs the cross-built tests, and its binfmt registration lets
+  # the pty tests launch the s390x viewer binary.
+  big-endian:
+    name: big-endian / s390x
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install s390x toolchain and qemu
+        run: >
+          sudo apt-get update &&
+          sudo apt-get install -y g++-s390x-linux-gnu qemu-user qemu-user-binfmt
+
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
+            -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++
+          cmake --build build -j"$(nproc)" --target rasterminal rasterminal_tests
+
+      # Known failures make the suite exit nonzero, so the job compares the failing set with
+      # the expected list instead. The summary line proves the run finished.
+      - name: Test against the expected failures
+        env:
+          QEMU_LD_PREFIX: /usr/s390x-linux-gnu
+        run: |
+          ./build/rasterminal_tests > test.log 2>&1 || true
+          sed 's/\x1b\[[0-9;]*m//g' test.log > test.txt
+          grep -E '^[0-9]+ passed, [0-9]+ failed' test.txt
+          awk '$1 == "FAIL" { print $2 }' test.txt | sort > failed.txt
+          grep -v -e '^#' -e '^$' tests/big_endian_expected_failures.txt | sort > expected.txt
+          if ! diff -u expected.txt failed.txt; then
+            grep -A3 '^  FAIL' test.txt
+            exit 1
+          fi
+
   # Exercise commands documented for users and packagers.
   workflows:
     name: documented workflows

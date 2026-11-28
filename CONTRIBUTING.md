@@ -66,6 +66,11 @@ under different releases.
 Run `clang-format -i` on every C or C++ source and header you change under `src/`
 or `tests/`, using clang-format 18 as CI does (`pip install clang-format==18.1.3`). Do not format `vendor/`. CI also runs clang-tidy, cppcheck, sanitizers and 32-bit builds.
 
+CI runs the tests on big-endian s390x under qemu-user and compares the failures with
+`tests/big_endian_expected_failures.txt`. Remove a test from that list when a change makes it
+pass. Fix a new big-endian failure instead of listing it, unless its cause is outside the
+project, such as a vendored library or qemu.
+
 ## Pull requests
 
 Open pull requests against `main`. All CI jobs must pass before merge.
