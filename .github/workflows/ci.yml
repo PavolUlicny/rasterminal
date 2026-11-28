@@ -445,7 +445,6 @@ jobs:
           -I vendor/meshoptimizer/src
           -I vendor/stb
           -I vendor/tinyobjloader
-          -I vendor/tinyply
           -I vendor/draco/src
           -I vendor/basisu/transcoder
           -I vendor/basisu/zstd

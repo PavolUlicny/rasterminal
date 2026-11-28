@@ -324,7 +324,6 @@ All third-party libraries are included under [`vendor/`](vendor/). See the [vend
 | [cgltf](https://github.com/jkuhlmann/cgltf) | master, post-v1.15 | MIT | glTF / GLB parsing |
 | [stb_image](https://github.com/nothings/stb) | v2.30 | MIT / Unlicense | Image loading |
 | [tinyobjloader](https://github.com/tinyobjloader/tinyobjloader) | v2.0.0rc13 | MIT | OBJ / MTL parsing |
-| [tinyply](https://github.com/ddiakopoulos/tinyply) | 3.0 | Public domain | PLY parsing |
 | [ufbx](https://github.com/ufbx/ufbx) | v0.23.1 | MIT / Unlicense | FBX parsing |
 | [jsmn](https://github.com/zserge/jsmn) | master, post-v1.1.0 | MIT | glTF extension JSON that cgltf does not parse |
 | [bcdec](https://github.com/iOrange/bcdec) | v0.985 | MIT / Unlicense | BC1 to BC7 decoding for DDS textures |

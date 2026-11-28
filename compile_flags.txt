@@ -19,8 +19,6 @@ vendor/stb
 -isystem
 vendor/tinyobjloader
 -isystem
-vendor/tinyply
--isystem
 vendor/draco/src
 -isystem
 vendor/basisu/transcoder
