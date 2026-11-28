@@ -159,13 +159,12 @@ namespace importer::gltf
                     buffer.data = bin.data;
                 }
                 // A URI-less buffer otherwise stays empty: an EXT_meshopt_compression fallback
-                // carries no data, and the views that need it are decoded in a later task.
+                // carries no data, and decode_meshopt fills the views that need it.
                 buffer.data_free_method = cgltf_data_free_method_none;
                 return true;
             }
-            // cgltf keeps JSON strings escaped; writers may escape '/' even inside base64.
-            std::string uri(buffer.uri);
-            uri.resize(cgltf_decode_string(uri.data()));
+            // Writers may escape '/' even inside base64.
+            const std::string uri = json_text(buffer.uri);
             if (is_data_uri(uri))
             {
                 DataUri decoded;
@@ -277,5 +276,16 @@ namespace importer::gltf
             }
         }
         return true;
+    }
+
+    std::string json_text(const char *text)
+    {
+        if (text == nullptr)
+        {
+            return {};
+        }
+        std::string decoded(text);
+        decoded.resize(cgltf_decode_string(decoded.data()));
+        return decoded;
     }
 } // namespace importer::gltf

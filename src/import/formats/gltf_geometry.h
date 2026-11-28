@@ -1,0 +1,14 @@
+#pragma once
+
+#include "src/import/context.h"
+#include "src/scene/scene.h"
+
+struct cgltf_data;
+struct cgltf_mesh;
+
+namespace importer::gltf
+{
+    // One glTF mesh with every primitive, attribute set and morph target, in the scene's
+    // conventions. False with ctx.fail(reason) on malformed data.
+    [[nodiscard]] bool read_mesh(const cgltf_data &data, size_t index, scene::Mesh &out, ImportContext &ctx);
+} // namespace importer::gltf

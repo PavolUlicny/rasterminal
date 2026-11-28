@@ -432,6 +432,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_gltf_validate.cpp
     tests/import/test_gltf_meshopt.cpp
     tests/import/test_draco.cpp
+    tests/import/test_format_gltf.cpp
     tests/scene/test_validate.cpp
     tests/loaders/test_obj.cpp
     tests/loaders/test_ply.cpp
@@ -496,6 +497,9 @@ if(RASTERMINAL_BUILD_TESTS)
     src/import/formats/gltf_validate.cpp
     src/import/formats/gltf_meshopt.cpp
     src/import/decode/draco.cpp
+    src/import/formats/gltf.cpp
+    src/import/formats/gltf_geometry.cpp
+    src/import/formats/gltf_materials.cpp
     src/loaders/mesh_gltf.cpp
     src/loaders/mesh_assimp.cpp
     src/loaders/draco_decode.cpp

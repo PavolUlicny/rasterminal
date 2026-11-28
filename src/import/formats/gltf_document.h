@@ -35,4 +35,8 @@ namespace importer::gltf
         std::vector<uint8_t> file_;               // the file as read; cgltf's JSON points into it
         std::vector<std::vector<uint8_t>> owned_; // external and data-URI buffer contents
     };
+
+    // An authored glTF string with its JSON escapes decoded; cgltf copies strings verbatim.
+    // Empty for null. A surrogate pair comes out as two 3-byte sequences, as cgltf decodes it.
+    [[nodiscard]] std::string json_text(const char *text);
 } // namespace importer::gltf
