@@ -36,7 +36,7 @@ TEST(vcache, early_exit_single_triangle)
 
 TEST(vcache, fully_unshared_stl_optimises_correctly)
 {
-    // Six distinct STL positions keep nv == nt*3 after stl_reader deduplication.
+    // Six distinct STL positions keep nv == nt*3 after the loader shares equal positions.
     // All cache passes must still handle this fully unshared layout.
     TmpFile f(
         tmp_path("rast_vc_stl.stl"), "solid s\n"

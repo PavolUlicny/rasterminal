@@ -24,7 +24,6 @@ cmake --build build --target check -j
 | cgltf | master, post-v1.15 | `85cd62382dfea638278962690cf515023f33ed00` | <https://github.com/jkuhlmann/cgltf> | MIT |
 | tinyply | 3.0 | `c9bb690dfe5e9105961e9e28120c48c9ae084bc6` | <https://github.com/ddiakopoulos/tinyply> | public domain |
 | tinyobjloader | v2.0.0rc13 | `2945a967c5303b2c8c14174117c45f3302591150` | <https://github.com/tinyobjloader/tinyobjloader> | MIT |
-| stl_reader | v2.0 | `a130fe0b2ac15d7c2fd642bf1dcbdec600e69151` | <https://github.com/sreiter/stl_reader> | BSD-2-Clause |
 | meshoptimizer | v1.1 | `dc9d09ed83e1004aef47a1c3c597e0ec64848a37` | <https://github.com/zeux/meshoptimizer> | MIT |
 | draco | 1.5.9 | `554628821c3448319d7d4ae48db170b8c63e1aaf` | <https://github.com/google/draco> | Apache-2.0 |
 | basis_universal, `vendor/basisu/` | v2_50 | `9bebe16726b3a61c8c213eeee3b7cffb462ef34e` | <https://github.com/BinomialLLC/basis_universal> | Apache-2.0 |
@@ -100,15 +99,6 @@ stb has no per-file tags. Use `master` and record the resolved HEAD SHA:
 curl -sL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o vendor/stb/stb_image.h
 curl -sL https://raw.githubusercontent.com/nothings/stb/master/LICENSE      -o vendor/stb/LICENSE
 git ls-remote https://github.com/nothings/stb HEAD
-```
-
-### stl_reader
-
-Flatten stl_reader's `include/stl_reader/stl_reader.h` to `vendor/stl_reader/stl_reader.h`:
-
-```bash
-curl -sL https://raw.githubusercontent.com/sreiter/stl_reader/<tag>/include/stl_reader/stl_reader.h -o vendor/stl_reader/stl_reader.h
-curl -sL https://raw.githubusercontent.com/sreiter/stl_reader/<tag>/LICENSE -o vendor/stl_reader/LICENSE
 ```
 
 ### miniz

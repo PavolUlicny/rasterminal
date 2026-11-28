@@ -61,19 +61,7 @@ bool load_render_mesh(const std::string &path, const MeshLoadOptions &options, M
         }
 
         bool ok = false;
-        if (ext == "obj")
-        {
-            ok = mesh.load_obj(path, options.threads, crease_cos);
-        }
-        else if (ext == "ply")
-        {
-            ok = mesh.load_ply(path, crease_cos);
-        }
-        else if (ext == "stl")
-        {
-            ok = mesh.load_stl(path, crease_cos);
-        }
-        else if (ext == "gltf" || ext == "glb")
+        if (ext == "gltf" || ext == "glb")
         {
             ok = mesh.load_gltf(path, options.threads, crease_cos);
         }

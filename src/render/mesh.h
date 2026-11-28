@@ -58,15 +58,6 @@ struct Mesh
     // Pre-importer loaders. Each moves to src/import/formats/ as a free function in its
     // own port, and these declarations go with it.
 
-    // Load OBJ and any referenced MTL. Texture decoding may run in parallel.
-    bool load_obj(const std::string &path, int n_threads = 1, float crease_cos = -1.0f);
-
-    // Load ASCII or binary PLY, including common UV and TextureFile conventions.
-    bool load_ply(const std::string &path, float crease_cos = -1.0f);
-
-    // Load ASCII or binary STL and recompute normals over deduplicated vertices.
-    bool load_stl(const std::string &path, float crease_cos = -1.0f);
-
     // Load glTF or GLB. Texture decoding may run in parallel.
     bool load_gltf(const std::string &path, int n_threads = 1, float crease_cos = -1.0f);
 

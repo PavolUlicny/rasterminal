@@ -444,7 +444,6 @@ jobs:
           -I vendor/cgltf
           -I vendor/meshoptimizer/src
           -I vendor/stb
-          -I vendor/stl_reader
           -I vendor/tinyobjloader
           -I vendor/tinyply
           -I vendor/draco/src

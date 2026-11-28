@@ -632,19 +632,19 @@ TEST(normals, smoothing_group_smooths_across_object_boundary)
                             "f 2 1 4\n";
     TmpFile f(tmp_path("rast_sg_obj_boundary.obj"), obj);
     Mesh m = load_ok(f.path);
+    // Each shape is its own primitive, so the origin appears once per shape; smoothing across
+    // the boundary shows as every copy carrying the same blended normal.
     int at_origin = 0;
-    vec3 n{};
     for (const auto &v : m.vertices)
     {
         if (v.pos.x == 0.0f && v.pos.y == 0.0f && v.pos.z == 0.0f)
         {
             at_origin++;
-            n = v.normal;
+            ASSERT_NEAR(v.normal.length(), 1.0f, 1e-5f);
+            ASSERT_TRUE(v.normal.y > 0.4f && v.normal.z > 0.4f); // blend of +Z and +Y
         }
     }
-    ASSERT_EQ(at_origin, 1); // same global group across `g` → merged, not split
-    ASSERT_NEAR(n.length(), 1.0f, 1e-5f);
-    ASSERT_TRUE(n.y > 0.4f && n.z > 0.4f); // blend of +Z and +Y
+    ASSERT_EQ(at_origin, 2);
 }
 
 TEST(normals, smoothing_scan_ignores_comments_and_bare_s)
@@ -874,7 +874,7 @@ TEST(ao, stl_load_runs_compute_ao)
     ASSERT_TRUE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/true, /*threads=*/1, /*crease_angle_deg=*/180.0f }, m)
     );
 
-    // stl_reader sorts coords, so the center isn't vertices[0]; find it by position.
+    // Vertex-cache ordering moves the center away from vertices[0]; find it by position.
     int center = -1;
     for (size_t i = 0; i < m.vertices.size(); i++)
     {

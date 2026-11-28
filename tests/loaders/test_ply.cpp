@@ -272,7 +272,7 @@ TEST(ply_valid, vertex_color_alias_r_g_b_is_supported)
 
 TEST(ply_valid, float_vertex_colors)
 {
-    // FLOAT32 colors are in 0..1 and pass through rd_col unchanged (no /255). Guards
+    // float colors are 0..1 and pass through unchanged (no /255). Guards
     // that the type predicate keeps FLOAT32 accepted, not just UINT8.
     TmpFile t(
         tmp_path("rast_vcol_float.ply"), "ply\nformat ascii 1.0\n"
@@ -318,7 +318,7 @@ TEST(reject, ply_no_end_header)
     assert_rejects(t.path);
 }
 
-// tinyply otherwise treats this unknown format as ASCII.
+// An unknown format token must not default to ASCII.
 TEST(reject, ply_unknown_format_token)
 {
     TmpFile t(
@@ -371,7 +371,7 @@ TEST(reject, ply_no_format_line)
     assert_rejects(t.path);
 }
 
-// Match tinyply's permissive header rules outside the format token.
+// An uppercase FORMAT keyword is an ignored line, so no format remains.
 TEST(reject, ply_uppercase_format_keyword)
 {
     TmpFile t(
@@ -526,11 +526,9 @@ TEST(reject, ply_unknown_property_type)
     assert_rejects(t.path);
 }
 
-TEST(reject, ply_vertex_color_unsupported_type)
+TEST(ply_valid, ushort_vertex_colors_normalized)
 {
-    // ushort vertex colors: rd_col handles only UINT8/FLOAT32/FLOAT64. A 2-byte-per-
-    // element buffer indexed with rd_col's 4-byte stride would read out of bounds, so
-    // the loader must reject rather than misread.
+    // ushort vertex colors are normalized by 65535, like uint8 by 255.
     TmpFile t(
         tmp_path("rasterminal_test_vcol_ushort.ply"),
         "ply\nformat ascii 1.0\n"
@@ -545,13 +543,17 @@ TEST(reject, ply_vertex_color_unsupported_type)
         "0 1 0 65535 32768 0\n"
         "3 0 1 2\n"
     );
-    assert_rejects(t.path);
+    Mesh m = load_ok(t.path);
+    ASSERT_TRUE(m.has_vertex_colors);
+    ASSERT_EQ(m.vertex_colors.size(), size_t{ 3 });
+    ASSERT_NEAR(m.vertex_colors[0].x, 1.0f, 1e-6f);
+    ASSERT_NEAR(m.vertex_colors[0].y, 32768.0f / 65535.0f, 1e-6f);
+    ASSERT_NEAR(m.vertex_colors[0].z, 0.0f, 1e-6f);
 }
 
-TEST(reject, ply_vertex_alpha_unsupported_type)
+TEST(ply_valid, ushort_vertex_alpha_normalized)
 {
-    // Valid uchar RGB but a ushort alpha property: alpha rides the same rd_col
-    // decode path, so an unsupported alpha type must reject too.
+    // ushort alpha uses the same normalization as the color channels.
     TmpFile t(
         tmp_path("rasterminal_test_valpha_ushort.ply"),
         "ply\nformat ascii 1.0\n"
@@ -561,18 +563,21 @@ TEST(reject, ply_vertex_alpha_unsupported_type)
         "element face 1\n"
         "property list uchar int vertex_indices\n"
         "end_header\n"
-        "0 0 0 255 128 0 65535\n"
-        "1 0 0 255 128 0 65535\n"
-        "0 1 0 255 128 0 65535\n"
+        "0 0 0 255 128 0 32768\n"
+        "1 0 0 255 128 0 32768\n"
+        "0 1 0 255 128 0 32768\n"
         "3 0 1 2\n"
     );
-    assert_rejects(t.path);
+    Mesh m = load_ok(t.path);
+    ASSERT_TRUE(m.has_vertex_alpha);
+    ASSERT_EQ(m.vertex_alpha.size(), size_t{ 3 });
+    ASSERT_NEAR(m.vertex_alpha[0], 32768.0f / 65535.0f, 1e-6f);
 }
 
 TEST(reject, ply_face_color_unsupported_type)
 {
-    // int (INT32) face colors with no vertex colors selects the face-color path,
-    // which also decodes via rd_col. Unsupported type must reject.
+    // int face colors are outside the supported uchar/ushort/float/double set and
+    // reject the file.
     TmpFile t(
         tmp_path("rasterminal_test_fcol_int.ply"), "ply\nformat ascii 1.0\n"
                                                    "element vertex 3\n"
@@ -729,8 +734,7 @@ TEST(reject, ply_zero_face_count_with_vertices)
 
 TEST(reject, ply_missing_xyz_properties)
 {
-    // Vertex element present but no x/y/z: tinyply throws on
-    // request_properties_from_element, which load_ply catches and returns false.
+    // A vertex element without x, y or z rejects the file.
     TmpFile t(
         tmp_path("rasterminal_test_noxyz.ply"), "ply\n"
                                                 "format ascii 1.0\n"
@@ -781,7 +785,7 @@ TEST(reject, ply_non_finite_vertex)
 TEST(reject, ply_non_finite_uv)
 {
     // Reject binary NaN UVs before the sampler's undefined float-to-int conversion.
-    // ASCII tinyply rejects "nan" itself and would not reach this guard.
+    // The scene's finiteness check rejects a non-finite UV.
     std::string s = "ply\n"
                     "format binary_little_endian 1.0\n"
                     "element vertex 3\n"
@@ -960,8 +964,8 @@ TEST(ply_valid, ascii_uv_u_v_property_names)
 
 TEST(ply_valid, ascii_vertex_colors_float32)
 {
-    // "property float red/green/blue" exercises the FLOAT32 default path in
-    // rd_col. Prior tests only cover the UINT8 (÷255) path.
+    // "property float red/green/blue" exercises float colors. Prior tests only
+    // cover the uint8 (÷255) path.
     TmpFile t(
         tmp_path("rast_vcol_f32.ply"), "ply\nformat ascii 1.0\n"
                                        "element vertex 3\n"
@@ -985,7 +989,7 @@ TEST(ply_valid, ascii_vertex_colors_float32)
 
 TEST(ply_valid, binary_le_vertex_colors_float64)
 {
-    // "property double red/green/blue" exercises the FLOAT64 path in rd_col.
+    // "property double red/green/blue" exercises double colors.
     std::string s = "ply\n"
                     "format binary_little_endian 1.0\n"
                     "element vertex 3\n"
@@ -1041,11 +1045,10 @@ TEST(ply_valid, ascii_face_colors_r_g_b_alias)
 
 // Face colours with file normals
 
-TEST(ply_valid, face_colors_with_file_normals_recomputes)
+TEST(ply_valid, face_colors_keep_authored_normals)
 {
-    // When face colors are present, compute_normals() always runs regardless
-    // of whether the file also supplies vertex normals. Deliberate wrong file
-    // normal (0,0,-1) verifies the recompute path overwrites it with (0,0,+1).
+    // The loader keeps authored vertex normals; the bake no longer replaces them when face
+    // colors are present, so the deliberately wrong file normal survives.
     TmpFile t(
         tmp_path("rast_fcol_norm.ply"), "ply\nformat ascii 1.0\n"
                                         "element vertex 3\n"
@@ -1061,10 +1064,9 @@ TEST(ply_valid, face_colors_with_file_normals_recomputes)
                                         "3 0 1 2 255 0 0\n"
     );
     Mesh m = load_ok(t.path);
-    // Geometry (0,0,0)→(1,0,0)→(0,1,0) CCW from +Z → computed normal is (0,0,+1).
     for (const Vertex &v : m.vertices)
     {
-        ASSERT_NEAR(v.normal.z, 1.0f, 1e-4f);
+        ASSERT_NEAR(v.normal.z, -1.0f, 1e-4f);
     }
 }
 
@@ -1094,7 +1096,7 @@ TEST(ply_valid, face_color_path_no_uv_properties_zero_uvs)
 
 TEST(reject, ply_face_list_count_below_3)
 {
-    // Face list with only 2 indices per face → ipf=2 < 3 → load_ply returns false.
+    // A face with fewer than three indices rejects the file.
     TmpFile t(
         tmp_path("rast_ipf2.ply"), "ply\nformat ascii 1.0\n"
                                    "element vertex 3\n"
@@ -1112,8 +1114,7 @@ TEST(reject, ply_face_list_count_below_3)
 
 TEST(reject, ply_all_faces_have_oob_indices_standard_path)
 {
-    // All faces reference an out-of-bounds vertex index → every triangle
-    // skipped → triangles empty → load_ply returns false.
+    // An out-of-range vertex index rejects the file.
     TmpFile t(
         tmp_path("rast_oob_std.ply"), "ply\nformat ascii 1.0\n"
                                       "element vertex 3\n"
@@ -1145,10 +1146,9 @@ TEST(reject, ply_all_faces_have_oob_indices_face_color_path)
     assert_rejects(t.path);
 }
 
-TEST(ply_valid, partial_oob_indices_valid_faces_survive)
+TEST(reject, partial_oob_indices_reject_the_file)
 {
-    // Two faces: first has valid indices, second has one OOB index. Only the
-    // valid face produces a triangle; the bad one is silently skipped.
+    // Out-of-range indices now reject the whole file instead of dropping that face.
     TmpFile t(
         tmp_path("rast_partial_oob.ply"), "ply\nformat ascii 1.0\n"
                                           "element vertex 3\n"
@@ -1160,15 +1160,14 @@ TEST(ply_valid, partial_oob_indices_valid_faces_survive)
                                           "3 0 1 2\n"
                                           "3 0 1 99\n"
     );
-    Mesh m = load_ok(t.path);
-    ASSERT_EQ(m.triangles.size(), size_t{ 1 });
+    assert_rejects(t.path);
 }
 
 // UINT16 and UINT32 face indices
 
 TEST(ply_valid, binary_le_uint16_face_indices)
 {
-    // "property list uchar ushort" exercises the UINT16 case in rd_idx.
+    // "property list uchar ushort" exercises ushort face indices.
     // Most PLY files use "int" (INT32); ushort is common in compact meshes.
     std::string s = "ply\n"
                     "format binary_little_endian 1.0\n"
@@ -1203,8 +1202,7 @@ TEST(ply_valid, binary_le_uint16_face_indices)
 
 TEST(ply_valid, binary_le_uint32_face_indices)
 {
-    // "property list uchar uint" exercises the UINT32 default case in rd_idx.
-    // Prior tests all use "int" (INT32); the default branch is different.
+    // "property list uchar uint" exercises uint face indices; prior tests use int.
     std::string s = "ply\n"
                     "format binary_little_endian 1.0\n"
                     "element vertex 3\n"
@@ -1369,14 +1367,13 @@ TEST(ply_valid, binary_le_face_colors_float64)
 
 TEST(reject, ply_file_open_failure)
 {
-    // Non-existent .ply path → !ss.is_open() → load_ply returns false.
+    // A path that does not exist fails to open.
     assert_rejects(tmp_path("rast_ply_no_such.ply"));
 }
 
-TEST(ply_valid, face_color_mixed_valid_invalid_indices)
+TEST(reject, face_color_mixed_valid_invalid_indices)
 {
-    // Two faces with face colors: face 1 valid (0,1,2), face 2 has OOB index (0,1,99).
-    // The continue in the face-color expansion skips face 2; face 1's triangle survives.
+    // Out-of-range indices reject the file even when the valid face has a color.
     TmpFile t(
         tmp_path("rast_fcol_mixed.ply"), "ply\nformat ascii 1.0\n"
                                          "element vertex 3\n"
@@ -1389,10 +1386,7 @@ TEST(ply_valid, face_color_mixed_valid_invalid_indices)
                                          "3 0 1 2 255 0 0\n"
                                          "3 0 1 99 0 255 0\n"
     );
-    Mesh m = load_ok(t.path);
-    ASSERT_EQ(m.triangles.size(), size_t{ 1 });
-    ASSERT_EQ(m.vertices.size(), size_t{ 3 });
-    ASSERT_TRUE(m.has_vertex_colors);
+    assert_rejects(t.path);
 }
 
 // Face colours with UV coordinates
@@ -1425,7 +1419,8 @@ TEST(ply_valid, ascii_face_color_with_uv_coords)
 TEST(ply_valid, crease_smoothing_splits_hard_edge)
 {
     // No normals + a 90 deg fold: load_render_mesh's default crease angle (60) is
-    // forwarded through load_ply to compute_normals, so the shared edge splits.
+    // forwarded through the loader and the bake to compute_normals, so the shared
+    // edge splits.
     TmpFile t(
         tmp_path("rast_ply_crease.ply"), "ply\nformat ascii 1.0\n"
                                          "element vertex 4\n"
@@ -1943,9 +1938,9 @@ TEST(reject, ply_face_texcoord_wrong_corner_count)
     assert_rejects(t.path);
 }
 
-TEST(reject, ply_face_texcoord_mixed_face_sizes)
+TEST(ply_valid, face_texcoord_mixed_face_sizes)
 {
-    // A triangle and quad invalidate the uniform per-corner indexing assumption.
+    // Mixed face sizes load as polygons: the triangle makes one face and the quad two.
     TmpFile t(
         tmp_path("rast_ftc_mixed.ply"), "ply\nformat ascii 1.0\n"
                                         "element vertex 4\n"
@@ -1958,7 +1953,7 @@ TEST(reject, ply_face_texcoord_mixed_face_sizes)
                                         "3 0 1 2  6 0 0 1 0 1 1\n"
                                         "4 0 1 2 3  8 0 0 1 0 1 1 0 1\n"
     );
-    assert_rejects(t.path);
+    ASSERT_EQ(load_ok(t.path).triangles.size(), size_t{ 3 });
 }
 
 TEST(ply_valid, face_texcoord_with_face_colors_smooths_seam)
@@ -2006,9 +2001,9 @@ TEST(reject, ply_face_texcoord_all_oob_indices)
     assert_rejects(t.path);
 }
 
-TEST(reject, ply_mixed_size_index_lists)
+TEST(ply_valid, mixed_size_index_lists)
 {
-    // A triangle and quad make the index stride non-uniform even though both UV lists have six values.
+    // Mixed face sizes load as polygons; the quad's texcoord list must cover all four corners.
     TmpFile t(
         tmp_path("rast_mixed_idx.ply"), "ply\nformat ascii 1.0\n"
                                         "element vertex 4\n"
@@ -2019,14 +2014,14 @@ TEST(reject, ply_mixed_size_index_lists)
                                         "end_header\n"
                                         "0 0 0\n1 0 0\n1 1 0\n0 1 0\n"
                                         "3 0 1 2  6 0 0 1 0 1 1\n"
-                                        "4 0 1 2 3  6 0 0 1 0 1 1\n"
+                                        "4 0 1 2 3  8 0 0 1 0 1 1 0 1\n"
     );
-    assert_rejects(t.path);
+    ASSERT_EQ(load_ok(t.path).triangles.size(), size_t{ 3 });
 }
 
-TEST(reject, ply_mixed_size_index_lists_no_texcoord)
+TEST(ply_valid, mixed_size_index_lists_no_texcoord)
 {
-    // Reject mixed face sizes independently of the texcoord path.
+    // Mixed face sizes load as polygons independently of the texcoord path.
     TmpFile t(
         tmp_path("rast_mixed_idx_notc.ply"), "ply\nformat ascii 1.0\n"
                                              "element vertex 4\n"
@@ -2038,7 +2033,7 @@ TEST(reject, ply_mixed_size_index_lists_no_texcoord)
                                              "3 0 1 2\n"
                                              "4 0 1 2 3\n"
     );
-    assert_rejects(t.path);
+    ASSERT_EQ(load_ok(t.path).triangles.size(), size_t{ 3 });
 }
 
 TEST(ply_valid, binary_le_face_texcoord_float64)
@@ -2084,6 +2079,13 @@ TEST(ply_valid, binary_le_face_texcoord_float64)
 // TextureFile comment: MeshLab/photogrammetry albedo binding
 // Resolve the bare BMP name beside the temporary PLY; the inline fixture decodes red.
 
+// The bake keeps its own default material at index 0 and appends the imported Phong material,
+// which the primitive uses.
+static const Material &ply_material(const Mesh &m)
+{
+    return m.materials[m.triangles[0].material_idx];
+}
+
 TEST(ply_valid, texturefile_with_uvs_loads)
 {
     // Per-vertex UVs + a TextureFile comment → diffuse texture bound to material 0.
@@ -2103,7 +2105,7 @@ TEST(ply_valid, texturefile_with_uvs_loads)
                                        "3 0 1 2\n"
     );
     Mesh m = load_ok(t.path);
-    ASSERT_EQ(m.materials[0].diffuse_map.tex, 0);
+    ASSERT_EQ(ply_material(m).diffuse_map.tex, 0);
     ASSERT_EQ(m.textures.size(), size_t{ 1 });
     ASSERT_TRUE(m.textures[0].valid());
     const vec3 c = m.textures[0].sample_rgb(0.0f, 0.0f);
@@ -2129,7 +2131,7 @@ TEST(ply_valid, texturefile_face_list_texcoord)
                                      "3 0 1 2  6 0.1 0.2 0.3 0.4 0.5 0.6\n"
     );
     Mesh m = load_ok(t.path);
-    ASSERT_EQ(m.materials[0].diffuse_map.tex, 0);
+    ASSERT_EQ(ply_material(m).diffuse_map.tex, 0);
     ASSERT_EQ(m.textures.size(), size_t{ 1 });
     ASSERT_TRUE(m.textures[0].valid());
 }
@@ -2153,7 +2155,7 @@ TEST(ply_valid, texturefile_missing_file_silent_drop)
                                          "3 0 1 2\n"
     );
     Mesh m = load_ok(t.path);
-    ASSERT_EQ(m.materials[0].diffuse_map.tex, -1);
+    ASSERT_EQ(ply_material(m).diffuse_map.tex, -1);
     ASSERT_TRUE(m.textures.empty());
 }
 
@@ -2174,7 +2176,7 @@ TEST(ply_valid, texturefile_without_uvs_ignored)
                                       "3 0 1 2\n"
     );
     Mesh m = load_ok(t.path);
-    ASSERT_EQ(m.materials[0].diffuse_map.tex, -1);
+    ASSERT_EQ(ply_material(m).diffuse_map.tex, -1);
     ASSERT_TRUE(m.textures.empty());
 }
 
@@ -2199,7 +2201,7 @@ TEST(ply_valid, texturefile_first_wins)
                                        "3 0 1 2\n"
     );
     Mesh m = load_ok(t.path);
-    ASSERT_EQ(m.materials[0].diffuse_map.tex, 0);
+    ASSERT_EQ(ply_material(m).diffuse_map.tex, 0);
     ASSERT_EQ(m.textures.size(), size_t{ 1 });
     ASSERT_TRUE(m.textures[0].valid());
 }
@@ -2224,7 +2226,7 @@ TEST(ply_valid, texturefile_name_with_spaces)
                                         "3 0 1 2\n"
     );
     Mesh m = load_ok(t.path);
-    ASSERT_EQ(m.materials[0].diffuse_map.tex, 0);
+    ASSERT_EQ(ply_material(m).diffuse_map.tex, 0);
     ASSERT_TRUE(m.textures[0].valid());
 }
 
@@ -2245,7 +2247,7 @@ TEST(ply_valid, texturefile_no_comment_no_texture)
                                       "3 0 1 2\n"
     );
     Mesh m = load_ok(t.path);
-    ASSERT_EQ(m.materials[0].diffuse_map.tex, -1);
+    ASSERT_EQ(ply_material(m).diffuse_map.tex, -1);
     ASSERT_TRUE(m.textures.empty());
 }
 
@@ -2283,6 +2285,6 @@ TEST(ply_valid, texturefile_binary_le)
     TmpFile bmp(tmp_path("rast_tf_bin.bmp"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
     TmpFile t(tmp_path("rast_tf_bin.ply"), s);
     Mesh m = load_ok(t.path);
-    ASSERT_EQ(m.materials[0].diffuse_map.tex, 0);
+    ASSERT_EQ(ply_material(m).diffuse_map.tex, 0);
     ASSERT_TRUE(m.textures[0].valid());
 }

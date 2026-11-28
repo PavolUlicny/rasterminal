@@ -727,6 +727,8 @@ namespace scene
                 const std::pair<const char *, const TextureRef *> slots[] = {
                     { "base_color_texture", &m.base_color_texture },
                     { "metallic_roughness_texture", &m.metallic_roughness_texture },
+                    { "roughness_texture", &m.roughness_texture },
+                    { "metallic_texture", &m.metallic_texture },
                     { "normal_texture", &m.normal_texture },
                     { "occlusion_texture", &m.occlusion_texture },
                     { "emissive_texture", &m.emissive_texture },

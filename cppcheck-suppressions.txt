@@ -23,7 +23,5 @@ unmatchedSuppression:src/terminal/framebuffer.cpp
 
 // Keep these explicit loops; some must remain constexpr.
 useStlAlgorithm:src/render/mesh_prep.cpp
-useStlAlgorithm:src/loaders/mesh_obj.cpp
-useStlAlgorithm:src/loaders/mesh_ply.cpp
 useStlAlgorithm:src/platform/control.h
 useStlAlgorithm:src/platform/terminal_io.h

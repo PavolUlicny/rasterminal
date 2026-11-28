@@ -1,0 +1,408 @@
+#include "tests/loader_util.h"
+#include "tests/test.h"
+
+#include "src/import/import.h"
+#include "src/math/linalg.h"
+#include "src/scene/scene.h"
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    // Binary STL payload built record by record; finish() writes the triangle count at offset 80.
+    struct BinaryStl
+    {
+        std::string bytes;
+        uint32_t triangles = 0;
+
+        explicit BinaryStl(std::string header = "test binary") : bytes(std::move(header))
+        {
+            bytes.resize(80, ' ');
+            emit_u32_le(bytes, 0);
+        }
+
+        void add(const std::array<float, 3> &normal, const std::array<float, 9> &corners, uint16_t attribute = 0)
+        {
+            for (float value : normal)
+            {
+                emit_f32_le(bytes, value);
+            }
+            for (float value : corners)
+            {
+                emit_f32_le(bytes, value);
+            }
+            bytes.push_back(static_cast<char>(attribute & 0xFFU));
+            bytes.push_back(static_cast<char>(attribute >> 8U));
+            triangles++;
+        }
+
+        [[nodiscard]] std::string finish() const
+        {
+            std::string out = bytes;
+            out[80] = static_cast<char>(triangles & 0xFFU);
+            out[81] = static_cast<char>((triangles >> 8U) & 0xFFU);
+            out[82] = static_cast<char>((triangles >> 16U) & 0xFFU);
+            out[83] = static_cast<char>((triangles >> 24U) & 0xFFU);
+            return out;
+        }
+    };
+
+    std::string ascii_facet(const std::string &normal, const std::string &a, const std::string &b, const std::string &c)
+    {
+        return "facet normal " + normal + "\n  outer loop\n    vertex " + a + "\n    vertex " + b + "\n    vertex " +
+               c + "\n  endloop\nendfacet\n";
+    }
+
+    scene::Scene import_scene_or_fail(const std::string &path)
+    {
+        importer::ImportResult result = importer::import_scene(path, importer::ImportOptions{});
+        if (!result.ok)
+        {
+            ASSERT_FAIL("import_scene(\"" + path + "\") failed: " + result.error);
+        }
+        return std::move(result.scene);
+    }
+
+    void assert_import_rejects(const std::string &path)
+    {
+        const importer::ImportResult result = importer::import_scene(path, importer::ImportOptions{});
+        if (result.ok)
+        {
+            ASSERT_FAIL("import_scene(\"" + path + "\") should have failed");
+        }
+        if (result.error.empty())
+        {
+            ASSERT_FAIL("import_scene(\"" + path + "\") failed without a reason");
+        }
+    }
+
+    const scene::Primitive &only_primitive(const scene::Scene &scene)
+    {
+        ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
+        ASSERT_EQ(scene.meshes[0].primitives.size(), size_t{ 1 });
+        return scene.meshes[0].primitives[0];
+    }
+} // namespace
+
+TEST(stl_scene, binary_shares_equal_positions)
+{
+    BinaryStl file;
+    file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 1, 0, 0, 1, 1, 0 });
+    file.add({ 0.0f, 0.0f, 2.0f }, { 0, 0, 0, 1, 1, 0, 0, 1, 0 });
+    TmpFile stl(tmp_path("stl_scene_share.stl"), file.finish());
+
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.topology, scene::Topology::Triangles);
+    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 4 });
+    ASSERT_EQ(primitive.indices.size(), size_t{ 6 });
+
+    const std::array<uint32_t, 6> expected = { 0, 1, 2, 0, 2, 3 };
+    for (size_t i = 0; i < expected.size(); i++)
+    {
+        ASSERT_EQ(primitive.indices[i], expected[i]);
+    }
+
+    ASSERT_EQ(primitive.faces.normals.size(), size_t{ 2 });
+    ASSERT_NEAR(primitive.faces.normals[0].z, 1.0f, 1e-6f);
+    ASSERT_NEAR(primitive.faces.normals[1].z, 2.0f, 1e-6f);
+}
+
+TEST(stl_scene, degenerate_and_repeated_triangles_are_kept)
+{
+    BinaryStl file;
+    file.add({ 0.0f, 0.0f, 1.0f }, { 5, 5, 5, 5, 5, 5, 5, 5, 5 });
+    file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 1, 0, 0, 0, 1, 0 });
+    file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 1, 0, 0, 0, 1, 0 });
+    TmpFile stl(tmp_path("stl_scene_degenerate.stl"), file.finish());
+
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 4 });
+    ASSERT_EQ(primitive.indices.size(), size_t{ 9 });
+
+    const std::array<uint32_t, 9> expected = { 0, 0, 0, 1, 2, 3, 1, 2, 3 };
+    for (size_t i = 0; i < expected.size(); i++)
+    {
+        ASSERT_EQ(primitive.indices[i], expected[i]);
+    }
+}
+
+TEST(stl_scene, negative_zero_shares_with_zero)
+{
+    BinaryStl file;
+    file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 0, 0, 0, 0, 0, 0 });
+    file.add({ 0.0f, 0.0f, 1.0f }, { -0.0f, 0, 0, -0.0f, 0, 0, -0.0f, 0, 0 });
+    TmpFile stl(tmp_path("stl_scene_negative_zero.stl"), file.finish());
+
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 1 });
+    ASSERT_EQ(primitive.indices.size(), size_t{ 6 });
+}
+
+TEST(stl_scene, root_node_carries_the_zup_rotation)
+{
+    BinaryStl binary;
+    binary.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 1, 1, 0, 0, 0, 1, 0 });
+    TmpFile binary_file(tmp_path("stl_scene_rotation_bin.stl"), binary.finish());
+
+    const std::string ascii = "solid part\n" + ascii_facet("0 0 1", "0 0 1", "1 0 0", "0 1 0") + "endsolid part\n";
+    TmpFile ascii_file(tmp_path("stl_scene_rotation_ascii.stl"), ascii);
+
+    const auto check = [](const scene::Scene &scene, const char *version)
+    {
+        ASSERT_TRUE(scene.source.format == "STL");
+        ASSERT_TRUE(scene.source.version == version);
+        ASSERT_EQ(scene.source.up, scene::Axis::PosZ);
+        ASSERT_EQ(scene.source.handedness, scene::Handedness::Right);
+
+        ASSERT_EQ(scene.scenes.size(), size_t{ 1 });
+        ASSERT_EQ(scene.scenes[0].nodes.size(), size_t{ 1 });
+        ASSERT_EQ(scene.scenes[0].nodes[0], uint32_t{ 0 });
+        ASSERT_EQ(scene.default_scene, uint32_t{ 0 });
+
+        ASSERT_EQ(scene.nodes.size(), size_t{ 1 });
+        ASSERT_EQ(scene.nodes[0].mesh, uint32_t{ 0 });
+        ASSERT_NEAR(scene.nodes[0].local.trs.rotation.x, -std::sqrt(0.5), 1e-12);
+        ASSERT_NEAR(scene.nodes[0].local.trs.rotation.y, 0.0, 1e-12);
+        ASSERT_NEAR(scene.nodes[0].local.trs.rotation.z, 0.0, 1e-12);
+        ASSERT_NEAR(scene.nodes[0].local.trs.rotation.w, std::sqrt(0.5), 1e-12);
+
+        // The rotation belongs to the node; the primitive keeps the file's coordinates.
+        const scene::Primitive &primitive = only_primitive(scene);
+        ASSERT_NEAR(primitive.vertices.positions[0].z, 1.0f, 1e-6f);
+    };
+
+    check(import_scene_or_fail(binary_file.path), "binary");
+    check(import_scene_or_fail(ascii_file.path), "ASCII");
+}
+
+TEST(stl_scene, ascii_solids_become_named_primitives)
+{
+    const std::string first = ascii_facet("0 0 1", "0 0 0", "1 0 0", "0 1 0");
+    const std::string second = ascii_facet("0 0 1", "2 0 0", "3 0 0", "2 1 0");
+    const std::string text =
+        "solid a\n" + first + "endsolid a\n" + "solid b\n" + second + "endsolid b\n" + "solid empty\nendsolid empty\n";
+    TmpFile stl(tmp_path("stl_scene_solids.stl"), text);
+
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
+    ASSERT_EQ(scene.meshes[0].primitives.size(), size_t{ 2 });
+    ASSERT_TRUE(scene.meshes[0].primitives[0].name == "a");
+    ASSERT_TRUE(scene.meshes[0].primitives[1].name == "b");
+}
+
+TEST(stl_scene, ascii_strict_numbers)
+{
+    const std::string prefix = "solid s\n";
+    const std::string suffix = "  endloop\nendfacet\nendsolid s\n";
+
+    TmpFile bad_vertex(
+        tmp_path("stl_scene_bad_vertex.stl"), prefix + "facet normal 0 0 1\n  outer loop\n    vertex 1 2 abc\n" + suffix
+    );
+    assert_import_rejects(bad_vertex.path);
+
+    TmpFile comma(
+        tmp_path("stl_scene_comma.stl"), prefix +
+                                             "facet normal 0 0 1\n  outer loop\n    vertex 1,5 0 0\n    vertex 1 0 0\n"
+                                             "    vertex 0 1 0\n" +
+                                             suffix
+    );
+    assert_import_rejects(comma.path);
+
+    TmpFile short_normal(
+        tmp_path("stl_scene_short_normal.stl"),
+        prefix +
+            "facet normal 0 0\n  outer loop\n    vertex 0 0 0\n    vertex 1 0 0\n"
+            "    vertex 0 1 0\n" +
+            suffix
+    );
+    assert_import_rejects(short_normal.path);
+
+    TmpFile good(
+        tmp_path("stl_scene_numbers.stl"),
+        prefix + ascii_facet("1.0 -0.5 0", "1e2 -0.5 +3", "1 0 0", "0 1 0") + "endsolid s\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(good.path);
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_NEAR(primitive.vertices.positions[0].x, 100.0f, 1e-4f);
+    ASSERT_NEAR(primitive.vertices.positions[0].y, -0.5f, 1e-6f);
+    ASSERT_NEAR(primitive.vertices.positions[0].z, 3.0f, 1e-6f);
+}
+
+TEST(stl_scene, ascii_grammar_errors)
+{
+    TmpFile vertex_outside(tmp_path("stl_scene_vertex_outside.stl"), "solid s\nvertex 0 0 0\nendsolid s\n");
+    assert_import_rejects(vertex_outside.path);
+
+    TmpFile nested(
+        tmp_path("stl_scene_nested.stl"),
+        "solid s\nfacet normal 0 0 1\nfacet normal 0 0 1\n  outer loop\n    vertex 0 0 0\n"
+        "    vertex 1 0 0\n    vertex 0 1 0\n  endloop\nendfacet\nendsolid s\n"
+    );
+    assert_import_rejects(nested.path);
+
+    TmpFile four_vertices(
+        tmp_path("stl_scene_four_vertices.stl"),
+        "solid s\nfacet normal 0 0 1\n  outer loop\n    vertex 0 0 0\n    vertex 1 0 0\n"
+        "    vertex 0 1 0\n    vertex 1 1 0\n  endloop\nendfacet\nendsolid s\n"
+    );
+    assert_import_rejects(four_vertices.path);
+
+    const std::string facet_open = "solid s\nfacet normal 0 0 1\n  outer loop\n";
+    TmpFile two_vertices(
+        tmp_path("stl_scene_two_vertices.stl"),
+        facet_open + "    vertex 0 0 0\n    vertex 1 0 0\n  endloop\nendfacet\nendsolid s\n"
+    );
+    assert_import_rejects(two_vertices.path);
+
+    TmpFile outer_box(
+        tmp_path("stl_scene_outer_box.stl"), facet_open +
+                                                 "    vertex 0 0 0\n    vertex 1 0 0\n    vertex 0 1 0\n  outer box\n"
+                                                 "  endloop\nendfacet\nendsolid s\n"
+    );
+    assert_import_rejects(outer_box.path);
+
+    TmpFile unterminated(
+        tmp_path("stl_scene_unterminated.stl"),
+        facet_open + "    vertex 0 0 0\n    vertex 1 0 0\n    vertex 0 1 0\n  endloop\n"
+    );
+    assert_import_rejects(unterminated.path);
+}
+
+TEST(stl_scene, viscam_colors)
+{
+    BinaryStl file;
+    file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 1, 0, 0, 0, 1, 0 }, static_cast<uint16_t>(0x8000U | (31U << 10U)));
+    file.add({ 0.0f, 0.0f, 1.0f }, { 2, 0, 0, 3, 0, 0, 2, 1, 0 }, static_cast<uint16_t>(0x8000U | (15U << 5U)));
+    file.add({ 0.0f, 0.0f, 1.0f }, { 4, 0, 0, 5, 0, 0, 4, 1, 0 });
+    TmpFile stl(tmp_path("stl_scene_viscam.stl"), file.finish());
+
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.faces.colors.size(), size_t{ 3 });
+    ASSERT_NEAR(primitive.faces.colors[0].x, 1.0f, 1e-6f);
+    ASSERT_NEAR(primitive.faces.colors[0].y, 0.0f, 1e-6f);
+    ASSERT_NEAR(primitive.faces.colors[0].z, 0.0f, 1e-6f);
+    ASSERT_NEAR(primitive.faces.colors[1].y, 15.0f / 31.0f, 1e-6f);
+    ASSERT_NEAR(primitive.faces.colors[2].x, 1.0f, 1e-6f);
+    ASSERT_NEAR(primitive.faces.colors[2].y, 1.0f, 1e-6f);
+    ASSERT_NEAR(primitive.faces.colors[2].z, 1.0f, 1e-6f);
+}
+
+TEST(stl_scene, magics_colors)
+{
+    std::string header = "COLOR=";
+    header.push_back(static_cast<char>(255));
+    header.push_back(static_cast<char>(128));
+    header.push_back('\0');
+    header.push_back(static_cast<char>(255));
+
+    BinaryStl file(header);
+    file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 1, 0, 0, 0, 1, 0 }, static_cast<uint16_t>(31U << 10U));
+    file.add({ 0.0f, 0.0f, 1.0f }, { 2, 0, 0, 3, 0, 0, 2, 1, 0 }, static_cast<uint16_t>(0x8000U));
+    TmpFile stl(tmp_path("stl_scene_magics.stl"), file.finish());
+
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.faces.colors.size(), size_t{ 2 });
+    ASSERT_NEAR(primitive.faces.colors[0].x, 0.0f, 1e-6f);
+    ASSERT_NEAR(primitive.faces.colors[0].y, 0.0f, 1e-6f);
+    ASSERT_NEAR(primitive.faces.colors[0].z, 1.0f, 1e-6f);
+    ASSERT_NEAR(primitive.faces.colors[1].x, 1.0f, 1e-6f);
+    ASSERT_NEAR(primitive.faces.colors[1].y, 128.0f / 255.0f, 1e-6f);
+    ASSERT_NEAR(primitive.faces.colors[1].z, 0.0f, 1e-6f);
+}
+
+TEST(stl_scene, no_colors_without_extensions)
+{
+    BinaryStl file;
+    file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 1, 0, 0, 0, 1, 0 });
+    TmpFile stl(tmp_path("stl_scene_no_colors.stl"), file.finish());
+
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_TRUE(primitive.faces.colors.empty());
+}
+
+TEST(stl_scene, binary_streams_across_chunks)
+{
+    constexpr uint32_t TRIANGLES = 10000;
+    BinaryStl file;
+    for (uint32_t i = 0; i < TRIANGLES; i++)
+    {
+        const auto base = static_cast<float>(i * 3U);
+        file.add({ 0.0f, 0.0f, 1.0f }, { base, 0, 0, base + 1, 0, 0, base + 2, 0, 0 });
+    }
+    TmpFile stl(tmp_path("stl_scene_chunks.stl"), file.finish());
+
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 30000 });
+    ASSERT_EQ(primitive.indices.size(), size_t{ 30000 });
+    ASSERT_NEAR(primitive.vertices.positions[29997].x, 29997.0f, 1e-3f);
+    ASSERT_NEAR(primitive.vertices.positions[29998].x, 29998.0f, 1e-3f);
+    ASSERT_NEAR(primitive.vertices.positions[29999].x, 29999.0f, 1e-3f);
+    ASSERT_EQ(primitive.indices[29997], uint32_t{ 29997 });
+    ASSERT_EQ(primitive.indices[29998], uint32_t{ 29998 });
+    ASSERT_EQ(primitive.indices[29999], uint32_t{ 29999 });
+}
+
+TEST(stl_scene, ascii_lines_across_chunks)
+{
+    constexpr size_t FACETS = 2500;
+    std::string text = "solid big\n";
+    std::vector<size_t> starts;
+    for (size_t i = 0; i < FACETS; i++)
+    {
+        starts.push_back(text.size());
+        const std::string x = std::to_string(i);
+        text += ascii_facet("0 0 1", x + " 0 0", x + " 1 0", x + " 0 1");
+    }
+    text += "endsolid big\n";
+    ASSERT_TRUE(text.size() > size_t{ 200 } * 1024);
+
+    // The facet whose text spans the first 64 KB boundary proves that lines carried across
+    // chunks are reassembled rather than split.
+    size_t straddling = starts.size();
+    for (size_t i = 0; i < starts.size(); i++)
+    {
+        const size_t end = i + 1 < starts.size() ? starts[i + 1] : text.size();
+        if (starts[i] < size_t{ 64 } * 1024 && end > size_t{ 64 } * 1024)
+        {
+            straddling = i;
+            break;
+        }
+    }
+    ASSERT_TRUE(straddling < starts.size());
+
+    TmpFile stl(tmp_path("stl_scene_ascii_chunks.stl"), text);
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.indices.size(), FACETS * 3);
+    ASSERT_EQ(primitive.vertices.positions.size(), FACETS * 3);
+    ASSERT_EQ(primitive.indices[straddling * 3], static_cast<uint32_t>(straddling * 3));
+    ASSERT_NEAR(primitive.vertices.positions[straddling * 3].x, static_cast<float>(straddling), 1e-3f);
+}
+
+TEST(stl_scene, truncated_and_inflated_binary)
+{
+    BinaryStl truncated_file;
+    truncated_file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 1, 0, 0, 0, 1, 0 });
+    std::string truncated = truncated_file.finish();
+    truncated[80] = 2; // declares two triangles but holds one
+    TmpFile truncated_stl(tmp_path("stl_scene_truncated.stl"), truncated);
+    assert_import_rejects(truncated_stl.path);
+
+    std::string inflated(80, 'X');
+    emit_u32_le(inflated, 0xFFFFFFFFU);
+    TmpFile inflated_stl(tmp_path("stl_scene_inflated.stl"), inflated);
+    assert_import_rejects(inflated_stl.path);
+}

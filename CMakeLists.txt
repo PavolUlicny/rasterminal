@@ -71,7 +71,7 @@ add_compile_definitions(_FILE_OFFSET_BITS=64)
 
 # Vendored libraries
 add_library(rasterminal_vendor INTERFACE)
-foreach(lib cgltf stb stl_reader tinyobjloader tinyply meshoptimizer/src draco/src
+foreach(lib cgltf stb tinyobjloader tinyply meshoptimizer/src draco/src
             basisu/transcoder basisu/zstd libwebp miniz ufbx jsmn bcdec)
   target_include_directories(rasterminal_vendor SYSTEM INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/${lib})
@@ -327,9 +327,11 @@ add_executable(rasterminal
   src/render/mesh_prep.cpp
   src/render/load_mesh.cpp
   src/render/mesh_bake.cpp
-  src/loaders/mesh_obj.cpp
-  src/loaders/mesh_ply.cpp
-  src/loaders/mesh_stl.cpp
+  src/render/mesh_bake_materials.cpp
+  src/import/formats/obj.cpp
+  src/import/formats/ply.cpp
+  src/import/formats/stl.cpp
+  src/import/formats/ply_reader.cpp
   src/loaders/mesh_gltf.cpp
   src/loaders/mesh_assimp.cpp
   src/loaders/draco_decode.cpp
@@ -418,6 +420,10 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_images.cpp
     tests/import/test_image_decode.cpp
     tests/import/test_dds.cpp
+    tests/import/test_format_stl.cpp
+    tests/import/test_ply_reader.cpp
+    tests/import/test_format_ply.cpp
+    tests/import/test_format_obj.cpp
     tests/scene/test_validate.cpp
     tests/loaders/test_obj.cpp
     tests/loaders/test_ply.cpp
@@ -472,9 +478,11 @@ if(RASTERMINAL_BUILD_TESTS)
     src/render/mesh_prep.cpp
     src/render/load_mesh.cpp
     src/render/mesh_bake.cpp
-    src/loaders/mesh_obj.cpp
-    src/loaders/mesh_ply.cpp
-    src/loaders/mesh_stl.cpp
+    src/render/mesh_bake_materials.cpp
+    src/import/formats/obj.cpp
+    src/import/formats/ply.cpp
+    src/import/formats/stl.cpp
+    src/import/formats/ply_reader.cpp
     src/loaders/mesh_gltf.cpp
     src/loaders/mesh_assimp.cpp
     src/loaders/draco_decode.cpp

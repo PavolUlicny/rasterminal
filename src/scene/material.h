@@ -201,8 +201,12 @@ namespace scene
         float metallic = 1.0f;
         float roughness = 1.0f;
         TextureRef metallic_roughness_texture; // G roughness, B metallic
-        TextureRef normal_texture;             // tangent space, scale is normalTexture.scale
-        TextureRef occlusion_texture;          // R, scale is occlusionTexture.strength
+        // Separate single-channel maps (MTL map_Pr / map_Pm, FBX and Standard Surface), read
+        // through `channel` (Default: R). They apply where metallic_roughness_texture is empty.
+        TextureRef roughness_texture;
+        TextureRef metallic_texture;
+        TextureRef normal_texture;    // tangent space, scale is normalTexture.scale
+        TextureRef occlusion_texture; // R, scale is occlusionTexture.strength
         vec3 emissive = { 0.0f, 0.0f, 0.0f };
         TextureRef emissive_texture;    // RGB, sRGB
         float emissive_strength = 1.0f; // KHR_materials_emissive_strength

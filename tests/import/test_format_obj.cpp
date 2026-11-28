@@ -1,0 +1,453 @@
+#include "tests/inline_bmp.h"
+#include "tests/loader_util.h"
+#include "tests/test.h"
+
+#include "src/import/import.h"
+#include "src/scene/attributes.h"
+#include "src/scene/image.h"
+#include "src/scene/material.h"
+#include "src/scene/scene.h"
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    scene::Scene import_scene_or_fail(const std::string &path)
+    {
+        importer::ImportResult result = importer::import_scene(path, importer::ImportOptions{});
+        if (!result.ok)
+        {
+            ASSERT_FAIL("import_scene(\"" + path + "\") failed: " + result.error);
+        }
+        return std::move(result.scene);
+    }
+
+    std::string image_uri(const scene::Scene &scene, const scene::TextureRef &ref)
+    {
+        ASSERT_TRUE(ref.texture < scene.textures.size());
+        const scene::Texture &texture = scene.textures[ref.texture];
+        ASSERT_TRUE(texture.image < scene.images.size());
+        return scene.images[texture.image].uri;
+    }
+
+    const scene::Material &only_material(const scene::Scene &scene)
+    {
+        ASSERT_EQ(scene.materials.size(), size_t{ 1 });
+        return scene.materials[0];
+    }
+} // namespace
+
+TEST(obj_scene, objects_become_named_primitives_of_one_mesh)
+{
+    // OBJ smoothing groups span objects, and the bake generates normals per mesh, so the
+    // whole file is one mesh and each object keeps its name on its primitives.
+    TmpFile obj(
+        tmp_path("obj_scene_nodes.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                         "o a\nf 1 2 3\n"
+                                         "o b\nf 1 2 3\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.default_scene, uint32_t{ 0 });
+    ASSERT_EQ(scene.scenes.size(), size_t{ 1 });
+    ASSERT_EQ(scene.scenes[0].nodes.size(), size_t{ 1 });
+    ASSERT_EQ(scene.nodes.size(), size_t{ 1 });
+    ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
+    ASSERT_EQ(scene.nodes[0].mesh, uint32_t{ 0 });
+    ASSERT_EQ(scene.meshes[0].primitives.size(), size_t{ 2 });
+    ASSERT_TRUE(scene.meshes[0].primitives[0].name == "a");
+    ASSERT_TRUE(scene.meshes[0].primitives[1].name == "b");
+    ASSERT_TRUE(scene.source.format == "Wavefront OBJ");
+}
+
+TEST(obj_scene, polygons_fan_and_keep_sizes)
+{
+    TmpFile obj(
+        tmp_path("obj_scene_polygons.obj"), "v 0 0 0\nv 1 0 0\nv 2 1 0\nv 1 2 0\nv 0 1 0\n"
+                                            "v 3 0 0\nv 4 0 0\nv 3 1 0\n"
+                                            "f 1 2 3 4 5\n"
+                                            "f 6 7 8\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.meshes[0].primitives.size(), size_t{ 1 });
+    const scene::Primitive &primitive = scene.meshes[0].primitives[0];
+    ASSERT_EQ(primitive.topology, scene::Topology::Triangles);
+    ASSERT_EQ(primitive.polygon_sizes.size(), size_t{ 2 });
+    ASSERT_EQ(primitive.polygon_sizes[0], uint32_t{ 5 });
+    ASSERT_EQ(primitive.polygon_sizes[1], uint32_t{ 3 });
+    ASSERT_EQ(primitive.indices.size(), size_t{ 12 });
+
+    const std::array<uint32_t, 12> expected = { 0, 1, 2, 0, 2, 3, 0, 3, 4, 5, 6, 7 };
+    for (size_t i = 0; i < expected.size(); i++)
+    {
+        ASSERT_EQ(primitive.indices[i], expected[i]);
+    }
+    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 8 });
+}
+
+TEST(obj_scene, primitives_split_by_material)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_split.mtl"), "newmtl A\nKd 1 0 0\n"
+                                         "newmtl B\nKd 0 0 1\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_split.obj"), "mtllib obj_scene_split.mtl\n"
+                                         "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nv 1 1 0\n"
+                                         "usemtl A\nf 1 2 3\n"
+                                         "usemtl B\nf 1 2 4\n"
+                                         "usemtl off\nf 1 2 5\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.materials.size(), size_t{ 2 });
+    ASSERT_EQ(scene.meshes[0].primitives.size(), size_t{ 3 });
+    ASSERT_EQ(scene.meshes[0].primitives[0].material, uint32_t{ 0 });
+    ASSERT_EQ(scene.meshes[0].primitives[1].material, uint32_t{ 1 });
+    ASSERT_EQ(scene.meshes[0].primitives[2].material, scene::NONE);
+    for (const scene::Primitive &primitive : scene.meshes[0].primitives)
+    {
+        ASSERT_EQ(primitive.topology, scene::Topology::Triangles);
+        ASSERT_EQ(primitive.indices.size(), size_t{ 3 });
+    }
+}
+
+TEST(obj_scene, lines_and_points)
+{
+    TmpFile obj(
+        tmp_path("obj_scene_lines.obj"), "v 0 0 0\nv 1 0 0\nv 2 0 0\n"
+                                         "l 1 2 3\n"
+                                         "p 1 2\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.meshes[0].primitives.size(), size_t{ 2 });
+    const scene::Primitive &lines = scene.meshes[0].primitives[0];
+    ASSERT_EQ(lines.topology, scene::Topology::Lines);
+    ASSERT_EQ(lines.indices.size(), size_t{ 4 });
+    ASSERT_EQ(lines.indices[0], uint32_t{ 0 });
+    ASSERT_EQ(lines.indices[1], uint32_t{ 1 });
+    ASSERT_EQ(lines.indices[2], uint32_t{ 1 });
+    ASSERT_EQ(lines.indices[3], uint32_t{ 2 });
+
+    const scene::Primitive &points = scene.meshes[0].primitives[1];
+    ASSERT_EQ(points.topology, scene::Topology::Points);
+    ASSERT_EQ(points.indices.size(), size_t{ 2 });
+    ASSERT_EQ(points.indices[0], uint32_t{ 0 });
+    ASSERT_EQ(points.indices[1], uint32_t{ 1 });
+}
+
+TEST(obj_scene, vertices_dedupe_by_index_tuple_and_keep_source_points)
+{
+    TmpFile obj(
+        tmp_path("obj_scene_dedupe.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                          "vt 0 0\nvt 1 0\nvt 0 1\nvt 0.5 0.5\n"
+                                          "f 1/1 2/2 3/3\n"
+                                          "f 1/4 3/3 2/2\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Primitive &primitive = scene.meshes[0].primitives[0];
+    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 4 });
+    ASSERT_EQ(primitive.vertices.source_position.size(), size_t{ 4 });
+    ASSERT_EQ(primitive.indices.size(), size_t{ 6 });
+    ASSERT_EQ(primitive.vertices.uvs.size(), size_t{ 1 });
+
+    size_t origin_vertices = 0;
+    for (size_t i = 0; i < primitive.vertices.positions.size(); i++)
+    {
+        const vec3 &position = primitive.vertices.positions[i];
+        if (position.x == 0.0f && position.y == 0.0f && position.z == 0.0f)
+        {
+            origin_vertices++;
+            ASSERT_EQ(primitive.vertices.source_position[i], uint32_t{ 0 });
+            const vec2 &uv = primitive.vertices.uvs[0].values[i];
+            const bool first_seam = uv.x == 0.0f && uv.y == 0.0f;
+            const bool second_seam = uv.x == 0.5f && uv.y == 0.5f;
+            ASSERT_TRUE(first_seam || second_seam);
+        }
+    }
+    ASSERT_EQ(origin_vertices, size_t{ 2 });
+}
+
+TEST(obj_scene, smoothing_groups_and_colors)
+{
+    TmpFile grouped(
+        tmp_path("obj_scene_smoothing.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n"
+                                             "s 1\nf 1 2 3\n"
+                                             "s off\nf 2 4 3\n"
+    );
+    const scene::Scene groups_scene = import_scene_or_fail(grouped.path);
+    const scene::Primitive &groups = groups_scene.meshes[0].primitives[0];
+    ASSERT_EQ(groups.faces.smoothing_groups.size(), size_t{ 2 });
+    ASSERT_EQ(groups.faces.smoothing_groups[0], uint32_t{ 1 });
+    ASSERT_EQ(groups.faces.smoothing_groups[1], uint32_t{ 0 });
+    ASSERT_EQ(groups.faces.smoothing_kind, scene::SmoothingKind::Ids);
+
+    TmpFile plain(
+        tmp_path("obj_scene_no_smoothing.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n"
+                                                "f 1 2 3\nf 2 4 3\n"
+    );
+    const scene::Scene plain_scene = import_scene_or_fail(plain.path);
+    ASSERT_TRUE(plain_scene.meshes[0].primitives[0].faces.smoothing_groups.empty());
+
+    TmpFile colored(
+        tmp_path("obj_scene_colors.obj"), "v 0 0 0 1 0 0\n"
+                                          "v 1 0 0 0 1 0\n"
+                                          "v 0 1 0 0 0 1\n"
+                                          "f 1 2 3\n"
+    );
+    const scene::Scene color_scene = import_scene_or_fail(colored.path);
+    const scene::VertexData &vertices = color_scene.meshes[0].primitives[0].vertices;
+    ASSERT_EQ(vertices.colors.size(), size_t{ 1 });
+    ASSERT_EQ(vertices.colors[0].space, scene::ColorSpace::Unknown);
+    ASSERT_FALSE(vertices.colors[0].has_alpha);
+    ASSERT_EQ(vertices.colors[0].values.size(), size_t{ 3 });
+    ASSERT_NEAR(vertices.colors[0].values[0].x, 1.0f, 1e-6f);
+    ASSERT_NEAR(vertices.colors[0].values[1].y, 1.0f, 1e-6f);
+    ASSERT_NEAR(vertices.colors[0].values[2].z, 1.0f, 1e-6f);
+
+    TmpFile white(
+        tmp_path("obj_scene_white_colors.obj"), "v 0 0 0 1 1 1\n"
+                                                "v 1 0 0 1 1 1\n"
+                                                "v 0 1 0 1 1 1\n"
+                                                "f 1 2 3\n"
+    );
+    const scene::Scene white_scene = import_scene_or_fail(white.path);
+    ASSERT_TRUE(white_scene.meshes[0].primitives[0].vertices.colors.empty());
+}
+
+TEST(obj_scene, phong_material)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_phong.mtl"), "newmtl every\n"
+                                         "Ka 0.1 0.2 0.3\n"
+                                         "Kd 0.4 0.5 0.6\n"
+                                         "Ks 0.7 0.8 0.9\n"
+                                         "Ns 42\n"
+                                         "d 0.75\n"
+                                         "Ni 1.33\n"
+                                         "Tf 0.9 0.8 0.7\n"
+                                         "Ke 0.2 0.3 0.4\n"
+                                         "illum 2\n"
+                                         "map_Ka ka.png\n"
+                                         "map_Kd kd.png\n"
+                                         "map_Ks ks.png\n"
+                                         "map_Ns ns.png\n"
+                                         "map_d d.png\n"
+                                         "map_Bump b.png\n"
+                                         "norm n.png\n"
+                                         "disp disp.png\n"
+                                         "refl refl.png\n"
+                                         "map_Ke ke.png\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_phong.obj"), "mtllib obj_scene_phong.mtl\n"
+                                         "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                         "usemtl every\nf 1 2 3\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.name == "every");
+    ASSERT_EQ(material.model, scene::ShadingModel::Phong);
+    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Unspecified);
+    ASSERT_TRUE(material.phong.has_value());
+    const scene::Phong &phong = *material.phong;
+
+    ASSERT_NEAR(phong.ambient.x, 0.1f, 1e-6f);
+    ASSERT_NEAR(phong.ambient.y, 0.2f, 1e-6f);
+    ASSERT_NEAR(phong.ambient.z, 0.3f, 1e-6f);
+    ASSERT_NEAR(phong.diffuse.x, 0.4f, 1e-6f);
+    ASSERT_NEAR(phong.diffuse.y, 0.5f, 1e-6f);
+    ASSERT_NEAR(phong.diffuse.z, 0.6f, 1e-6f);
+    ASSERT_NEAR(phong.specular.x, 0.7f, 1e-6f);
+    ASSERT_NEAR(phong.specular.y, 0.8f, 1e-6f);
+    ASSERT_NEAR(phong.specular.z, 0.9f, 1e-6f);
+    ASSERT_NEAR(phong.shininess, 42.0f, 1e-6f);
+    ASSERT_NEAR(phong.opacity, 0.75f, 1e-6f);
+    ASSERT_NEAR(phong.optical_density, 1.33f, 1e-6f);
+    ASSERT_NEAR(phong.transmission_filter.x, 0.9f, 1e-6f);
+    ASSERT_NEAR(phong.transmission_filter.y, 0.8f, 1e-6f);
+    ASSERT_NEAR(phong.transmission_filter.z, 0.7f, 1e-6f);
+    ASSERT_EQ(phong.illum, 2);
+
+    ASSERT_TRUE(image_uri(scene, phong.ambient_texture) == "ka.png");
+    ASSERT_TRUE(image_uri(scene, phong.diffuse_texture) == "kd.png");
+    ASSERT_TRUE(image_uri(scene, phong.specular_texture) == "ks.png");
+    ASSERT_TRUE(image_uri(scene, phong.shininess_texture) == "ns.png");
+    ASSERT_TRUE(image_uri(scene, phong.opacity_texture) == "d.png");
+    ASSERT_TRUE(image_uri(scene, phong.bump_texture) == "b.png");
+    ASSERT_TRUE(image_uri(scene, phong.normal_texture) == "n.png");
+    ASSERT_TRUE(image_uri(scene, phong.displacement_texture) == "disp.png");
+    ASSERT_TRUE(image_uri(scene, phong.reflection_texture) == "refl.png");
+
+    ASSERT_NEAR(material.base_color.x, 0.4f, 1e-6f);
+    ASSERT_NEAR(material.base_color.y, 0.5f, 1e-6f);
+    ASSERT_NEAR(material.base_color.z, 0.6f, 1e-6f);
+    ASSERT_NEAR(material.base_color.w, 0.75f, 1e-6f);
+    ASSERT_NEAR(material.roughness, 0.0f, 1e-6f);
+    ASSERT_NEAR(material.metallic, 0.0f, 1e-6f);
+    ASSERT_TRUE(image_uri(scene, material.base_color_texture) == "kd.png");
+    ASSERT_TRUE(image_uri(scene, material.normal_texture) == "n.png");
+    ASSERT_NEAR(material.emissive.x, 0.2f, 1e-6f);
+    ASSERT_NEAR(material.emissive.y, 0.3f, 1e-6f);
+    ASSERT_NEAR(material.emissive.z, 0.4f, 1e-6f);
+    ASSERT_TRUE(image_uri(scene, material.emissive_texture) == "ke.png");
+    ASSERT_NEAR(material.ior, 1.33f, 1e-6f);
+
+    ASSERT_EQ(scene.textures.size(), size_t{ 10 });
+    ASSERT_EQ(scene.meshes[0].primitives[0].material, uint32_t{ 0 });
+}
+
+TEST(obj_scene, pbr_keys_switch_the_model)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_pbr.mtl"), "newmtl pbr\nKd 0.5 0.5 0.5\nPr 0.3\nmap_Pm m.png\n"
+                                       "newmtl classic\nKd 0.9 0.8 0.7\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_pbr.obj"), "mtllib obj_scene_pbr.mtl\n"
+                                       "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n"
+                                       "usemtl pbr\nf 1 2 3\n"
+                                       "usemtl classic\nf 1 2 4\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.materials.size(), size_t{ 2 });
+    const scene::Material &pbr = scene.materials[0];
+    ASSERT_EQ(pbr.model, scene::ShadingModel::MetallicRoughness);
+    ASSERT_NEAR(pbr.roughness, 0.3f, 1e-6f);
+    ASSERT_TRUE(pbr.phong.has_value());
+    ASSERT_TRUE(image_uri(scene, pbr.metallic_texture) == "m.png");
+    ASSERT_FALSE(pbr.roughness_texture.valid());
+
+    const scene::Material &classic = scene.materials[1];
+    ASSERT_EQ(classic.model, scene::ShadingModel::Phong);
+}
+
+TEST(obj_scene, extension_blocks)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_extensions.mtl"), "newmtl ext\nPs 0.4\nmap_Ps s.png\n"
+                                              "Pc 0.6\nPcr 0.25\n"
+                                              "aniso 0.5\nanisor 0.125\n"
+                                              "newmtl sheen_only\nPs 0\nmap_Ps s2.png\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_extensions.obj"), "mtllib obj_scene_extensions.mtl\n"
+                                              "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n"
+                                              "usemtl ext\nf 1 2 3\n"
+                                              "usemtl sheen_only\nf 1 2 4\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.materials.size(), size_t{ 2 });
+
+    const scene::Material &ext = scene.materials[0];
+    ASSERT_TRUE(ext.sheen.has_value());
+    ASSERT_NEAR(ext.sheen->color.x, 0.4f, 1e-6f);
+    ASSERT_NEAR(ext.sheen->color.y, 0.4f, 1e-6f);
+    ASSERT_NEAR(ext.sheen->color.z, 0.4f, 1e-6f);
+    ASSERT_TRUE(image_uri(scene, ext.sheen->color_texture) == "s.png");
+    ASSERT_TRUE(ext.clearcoat.has_value());
+    ASSERT_NEAR(ext.clearcoat->factor, 0.6f, 1e-6f);
+    ASSERT_NEAR(ext.clearcoat->roughness, 0.25f, 1e-6f);
+    ASSERT_TRUE(ext.anisotropy.has_value());
+    ASSERT_NEAR(ext.anisotropy->strength, 0.5f, 1e-6f);
+    bool found_anisor = false;
+    for (const scene::Property &property : ext.extras.properties)
+    {
+        if (property.name == "anisor")
+        {
+            found_anisor = true;
+            ASSERT_TRUE(property.value == std::to_string(0.125f));
+        }
+    }
+    ASSERT_TRUE(found_anisor);
+
+    const scene::Material &sheen_only = scene.materials[1];
+    ASSERT_TRUE(sheen_only.sheen.has_value());
+    ASSERT_NEAR(sheen_only.sheen->color.x, 0.0f, 1e-6f);
+    ASSERT_TRUE(image_uri(scene, sheen_only.sheen->color_texture) == "s2.png");
+    ASSERT_FALSE(sheen_only.clearcoat.has_value());
+    ASSERT_FALSE(sheen_only.anisotropy.has_value());
+}
+
+TEST(obj_scene, texture_options)
+{
+    // tinyobjloader's -o/-s parsers read up to three values, so the unused third component is
+    // explicit before the next option.
+    TmpFile mtl(
+        tmp_path("obj_scene_texopt.mtl"), "newmtl M\n"
+                                          "map_Kd -clamp on -o 0.25 0.5 0 -s 2 3 1 d.png\n"
+                                          "map_Bump -bm 0.5 -imfchan z h.png\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_texopt.obj"), "mtllib obj_scene_texopt.mtl\n"
+                                          "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                          "usemtl M\nf 1 2 3\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    const scene::Phong &phong = *material.phong;
+
+    ASSERT_TRUE(phong.diffuse_texture.valid());
+    ASSERT_TRUE(phong.diffuse_texture.transform.has_value());
+    const scene::UvTransform &transform = *phong.diffuse_texture.transform;
+    ASSERT_NEAR(transform.offset.x, 0.25f, 1e-6f);
+    ASSERT_NEAR(transform.offset.y, 1.0f - 0.5f - 3.0f, 1e-6f);
+    ASSERT_NEAR(transform.rotation, 0.0f, 1e-6f);
+    ASSERT_NEAR(transform.scale.x, 2.0f, 1e-6f);
+    ASSERT_NEAR(transform.scale.y, 3.0f, 1e-6f);
+
+    const scene::Texture &diffuse = scene.textures[phong.diffuse_texture.texture];
+    ASSERT_TRUE(diffuse.sampler != scene::NONE);
+    ASSERT_EQ(scene.samplers[diffuse.sampler].wrap_s, scene::Wrap::ClampToEdge);
+    ASSERT_EQ(scene.samplers[diffuse.sampler].wrap_t, scene::Wrap::ClampToEdge);
+
+    ASSERT_TRUE(phong.bump_texture.valid());
+    ASSERT_NEAR(phong.bump_texture.scale, 0.5f, 1e-6f);
+    ASSERT_EQ(phong.bump_texture.channel, scene::Channel::B);
+    ASSERT_FALSE(phong.bump_texture.transform.has_value());
+    ASSERT_EQ(scene.textures[phong.bump_texture.texture].sampler, scene::NONE);
+}
+
+TEST(obj_scene, texture_paths_use_fallbacks)
+{
+    TmpFile bmp(tmp_path("wood.png"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    TmpFile mtl(tmp_path("obj_scene_fallback.mtl"), "newmtl M\nKd 1 1 1\nmap_Kd C:\\textures\\wood.png\n");
+    TmpFile obj(
+        tmp_path("obj_scene_fallback.obj"), "mtllib obj_scene_fallback.mtl\n"
+                                            "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                            "usemtl M\nf 1 2 3\n"
+    );
+
+    const importer::ImportResult result = importer::import_scene(obj.path, importer::ImportOptions{});
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.textures.size(), size_t{ 1 });
+    const scene::Texture &texture = result.scene.textures[0];
+    ASSERT_TRUE(texture.image < result.scene.images.size());
+    const std::string &resolved = result.scene.images[texture.image].path;
+    ASSERT_FALSE(resolved.empty());
+    ASSERT_TRUE(resolved.size() >= 8 && resolved.compare(resolved.size() - 8, 8, "wood.png") == 0);
+
+    bool fallback_noted = false;
+    for (const std::string &message : result.diagnostics.messages())
+    {
+        if (message.find("not found as written") != std::string::npos)
+        {
+            fallback_noted = true;
+        }
+    }
+    ASSERT_TRUE(fallback_noted);
+}

@@ -65,7 +65,7 @@ TEST(stl_valid, binary_header_starts_with_solid_disambiguates_via_size)
 {
     // 80-byte header beginning with "solid " would trigger the ASCII path,
     // but a file size satisfying the binary layout (>= 84 + 50 × tri_count)
-    // forces the binary interpretation. Pinned by load_stl's disambiguation
+    // forces the binary interpretation. Pinned by the importer's classification
     // logic; binary_solid_header_trailing_bytes pins the >= (surplus) case.
     std::string s = "solid binary-stl-masquerading-as-ascii";
     s.resize(80, ' '); // pad to exactly 80 bytes
@@ -123,7 +123,7 @@ TEST(reject, stl_binary_short_file_nonzero_count)
 TEST(reject, stl_binary_truncated_mid_triangle)
 {
     // Declare two triangles but provide one plus 20 bytes. The 154-byte file must
-    // fail load_stl's 184-byte size guard before stl_reader runs.
+    // fail the loader's declared-size check before any record is read.
     std::string s(80, 'X');
     emit_u32_le(s, 2);
     // First triangle (complete, 50 bytes).
@@ -149,7 +149,7 @@ TEST(reject, stl_binary_truncated_mid_triangle)
 TEST(reject, stl_binary_zero_triangles)
 {
     // tri_count = 0, exact size match: header takes the binary path and
-    // produces an empty mesh, which load_stl rejects.
+    // produces an empty mesh, which the loader rejects.
     std::string s(80, 'X');
     emit_u32_le(s, 0);
     TmpFile t(tmp_path("rasterminal_test_zero.stl"), s);
@@ -193,7 +193,7 @@ TEST(reject, stl_ascii_no_facets)
 
 TEST(reject, stl_ascii_missing_third_vertex)
 {
-    // outer loop with only two vertex lines: stl_reader fails to parse the facet.
+    // outer loop with only two vertex lines: the loader rejects the facet.
     TmpFile t(
         tmp_path("rasterminal_test_2v.stl"), "solid test\n"
                                              "facet normal 0 0 1\n"
@@ -232,15 +232,15 @@ TEST(stl_valid, ascii_vertex_positions_and_defaults)
     ASSERT_EQ(m.triangles[0].material_idx, 0u);
     ASSERT_FALSE(m.has_vertex_colors);
 
-    // stl_reader sorts deduplicated positions, so keep these coordinates ascending
-    // unless assertions are reordered. Z-up (1,2,3) remaps to Y-up (1,3,-2).
+    // The new STL loader keeps file order and shares equal positions, so keep these
+    // coordinates ascending unless assertions are reordered. Z-up (1,2,3) remaps to Y-up (1,3,-2).
     ASSERT_NEAR(m.vertices[0].pos.x, 1.0f, 1e-5f);
     ASSERT_NEAR(m.vertices[0].pos.y, 3.0f, 1e-5f);
     ASSERT_NEAR(m.vertices[0].pos.z, -2.0f, 1e-5f);
     ASSERT_NEAR(m.vertices[1].pos.x, 4.0f, 1e-5f);
     ASSERT_NEAR(m.vertices[2].pos.x, 7.0f, 1e-5f);
 
-    // ao is hardcoded to 1.0 when copying stl_reader's vertices (STL has no AO data).
+    // STL carries no AO; the bake leaves every vertex fully lit.
     for (const Vertex &v : m.vertices)
     {
         ASSERT_NEAR(v.ao, 1.0f, 1e-6f);
@@ -266,17 +266,17 @@ TEST(stl_valid, zup_remapped_to_yup)
     Mesh m = load_ok(t.path);
     ASSERT_EQ(m.vertices.size(), size_t{ 3 });
 
-    // stl_reader sorts positions lexicographically on the raw file coords:
-    // (0,0,0) < (0,0,1) < (1,0,0), so the file's +Z vertex is index 1.
-    ASSERT_NEAR(m.vertices[1].pos.x, 0.0f, 1e-6f);
-    ASSERT_NEAR(m.vertices[1].pos.y, 1.0f, 1e-6f);
-    ASSERT_NEAR(m.vertices[1].pos.z, 0.0f, 1e-6f);
+    // The new STL loader keeps file order and shares equal positions: the file's
+    // (0,0,1) vertex is index 2, and it remaps to Y-up (0,1,0).
+    ASSERT_NEAR(m.vertices[2].pos.x, 0.0f, 1e-6f);
+    ASSERT_NEAR(m.vertices[2].pos.y, 1.0f, 1e-6f);
+    ASSERT_NEAR(m.vertices[2].pos.z, 0.0f, 1e-6f);
 }
 
 TEST(stl_valid, ascii_file_normal_ignored_compute_normals_runs)
 {
-    // Supply the wrong file normal -Z. Recomputed geometry normal +Z remaps to +Y,
-    // proving stl_reader normals are discarded.
+    // Supply the wrong file normal -Z. The bake ignores authored facet normals and
+    // recomputes the geometry normal +Z, which remaps to +Y.
     TmpFile t(
         tmp_path("rasterminal_test_wrongnorm.stl"), "solid test\n"
                                                     "facet normal 0 0 -1\n"
@@ -297,8 +297,8 @@ TEST(stl_valid, ascii_file_normal_ignored_compute_normals_runs)
 
 TEST(stl_valid, binary_two_triangles_dedup_shared_edge)
 {
-    // Two coplanar triangles tile a square and share its diagonal. stl_reader's
-    // deduplication must yield four positions, not six re-expanded corners.
+    // Two coplanar triangles tile a square and share its diagonal. The loader's
+    // exact-position sharing must yield four positions, not six re-expanded corners.
     std::string s(80, 'X');
     emit_u32_le(s, 2); // two triangles
     stl_append_tri(s, 0, 0, 0, 1, 0, 0, 1, 1, 0);
@@ -420,7 +420,7 @@ TEST(stl_valid, binary_surplus_trailing_bytes_accepted)
 
 TEST(reject, stl_file_open_failure)
 {
-    // Non-existent .stl path → !f (fopen returns null) → load_stl returns false.
+    // Non-existent .stl path makes fopen return null, so the loader fails.
     assert_rejects(tmp_path("rast_stl_no_such.stl"));
 }
 
@@ -464,8 +464,8 @@ TEST(stl_valid, ascii_header_leading_crlf)
 
 TEST(stl_valid, ascii_first_newline_past_256_bytes)
 {
-    // A long solid name puts the first newline after byte 256. Explicit ASCII
-    // dispatch must bypass stl_reader's short sniffer and load it successfully.
+    // A long solid name puts the first newline after byte 256. Classification
+    // must still pick ASCII and load it successfully.
     TmpFile t(tmp_path("rast_longname.stl"), stl_ascii_one_facet("solid " + std::string(300, 'n')));
     Mesh m = load_ok(t.path);
     ASSERT_EQ(m.triangles.size(), size_t{ 1 });
@@ -474,7 +474,7 @@ TEST(stl_valid, ascii_first_newline_past_256_bytes)
 TEST(stl_valid, binary_chatty_header_text)
 {
     // A binary header contains ASCII keywords and a newline but does not start with
-    // "solid". Explicit binary dispatch must bypass stl_reader's substring sniffer.
+    // "solid", so classification must still pick binary.
     std::string s = "STL export of solid part; facet normal data included\n";
     s.resize(80, '\0');
     emit_u32_le(s, 1); // tri_count = 1
@@ -502,7 +502,7 @@ TEST(stl_valid, binary_solid_header_trailing_bytes)
 
 TEST(stl_valid, binary_skips_ascii_line_scan)
 {
-    // A 70 KB binary STL with no newline must bypass the ASCII line-length scan.
+    // A 70 KB binary STL with no newline must not be checked against the ASCII line bound.
     // Unit-triangle float bytes guarantee the fixture contains no accidental 0x0A.
     std::string s(80, 'X');
     emit_u32_le(s, 1400); // 1400 x 50 bytes = 70000 bytes of triangle data
@@ -540,8 +540,7 @@ TEST(stl_valid, ascii_larger_than_line_bound_loads)
 
 TEST(reject, stl_ascii_line_exceeds_bound)
 {
-    // Reject a 70,000-character ignored ASCII line before the vendored parser
-    // tokenizes it into excessive temporary allocations.
+    // Reject a 70,000-character ignored ASCII line while reading it, before tokenizing.
     std::string s = "solid test\n"
                     "facet normal 0 0 1\n"
                     "  outer loop\n"
@@ -581,7 +580,7 @@ TEST(stl_valid, ascii_under_80_bytes)
 
 TEST(stl_valid, ascii_utf8_bom_before_solid)
 {
-    // Skip a UTF-8 BOM before classifying "solid" as ASCII. stl_reader ignores the
+    // Skip a UTF-8 BOM before classifying "solid" as ASCII. The parser ignores the
     // BOM-prefixed first token and still parses following facets.
     TmpFile t(tmp_path("rast_bom_hdr.stl"), stl_ascii_one_facet("\xEF\xBB\xBFsolid test"));
     Mesh m = load_ok(t.path);

@@ -3,6 +3,7 @@
 #include "src/math/light.h"
 #include "src/math/linalg.h"
 #include "src/render/mesh.h"
+#include "src/render/mesh_bake_materials.h"
 #include "src/render/mesh_prep.h"
 #include "src/scene/attributes.h"
 #include "src/scene/material.h"
@@ -44,6 +45,7 @@ namespace
         std::vector<VertexRange> ranges;
         bool has_colors = false;
         bool has_alpha = false;
+        bool has_uv1 = false;
     };
 
     struct PositionKey
@@ -308,7 +310,42 @@ namespace
         }
     }
 
-    void append_triangles(std::vector<Triangle> &triangles, const scene::Primitive &primitive, uint32_t base, bool flip)
+    // uv1 stays parallel to vertices: vertices written before the first set-1 use copy their
+    // first set.
+    void begin_uv1(Mesh &mesh, bool &has_uv1, size_t start)
+    {
+        if (has_uv1)
+        {
+            return;
+        }
+        mesh.uv1.resize(start);
+        for (size_t i = 0; i < start; i++)
+        {
+            mesh.uv1[i] = mesh.vertices[i].uv;
+        }
+        has_uv1 = true;
+    }
+
+    void attach_uv1(
+        Mesh &mesh, bool &has_uv1, size_t start, size_t count, const scene::Primitive &primitive, bool use_second
+    )
+    {
+        if (!has_uv1 && !use_second)
+        {
+            return;
+        }
+        begin_uv1(mesh, has_uv1, start);
+        mesh.uv1.resize(start + count);
+        const bool second = use_second && primitive.vertices.uvs.size() >= 2;
+        for (size_t i = 0; i < count; i++)
+        {
+            mesh.uv1[start + i] = second ? primitive.vertices.uvs[1].values[i] : mesh.vertices[start + i].uv;
+        }
+    }
+
+    void append_triangles(
+        std::vector<Triangle> &triangles, const scene::Primitive &primitive, uint32_t base, uint32_t material, bool flip
+    )
     {
         const size_t count = primitive.vertices.positions.size();
         const size_t index_count = primitive.indices.empty() ? count : primitive.indices.size();
@@ -333,12 +370,107 @@ namespace
             triangle.v[0] = base + i0;
             triangle.v[1] = base + (flip ? i2 : i1);
             triangle.v[2] = base + (flip ? i1 : i2);
+            triangle.material_idx = material;
             triangles.push_back(triangle);
         }
     }
 
+    bool has_only_face_colors(const scene::Primitive &primitive)
+    {
+        return primitive.vertices.colors.empty() && !primitive.faces.colors.empty();
+    }
+
+    // The renderer's color stream is per vertex, so a face-colored triangle becomes one vertex
+    // per corner, each carrying its triangle's color. Faces stay per source polygon.
+    scene::Primitive split_face_colors(const scene::Primitive &primitive)
+    {
+        scene::Primitive result = primitive;
+        const scene::VertexData &source = primitive.vertices;
+        const std::vector<vec4> &face_colors = primitive.faces.colors;
+        const size_t index_count = primitive.indices.empty() ? source.positions.size() : primitive.indices.size();
+        const size_t corners = (index_count / 3) * 3;
+
+        std::vector<uint32_t> face_of_triangle;
+        if (!primitive.polygon_sizes.empty())
+        {
+            face_of_triangle.reserve(corners / 3);
+            for (size_t k = 0; k < primitive.polygon_sizes.size(); k++)
+            {
+                face_of_triangle.insert(
+                    face_of_triangle.end(), primitive.polygon_sizes[k] - 2, static_cast<uint32_t>(k)
+                );
+            }
+        }
+
+        scene::VertexData &vertices = result.vertices;
+        vertices.positions.resize(corners);
+        vertices.normals.resize(source.normals.empty() ? 0 : corners);
+        vertices.tangents.resize(source.tangents.empty() ? 0 : corners);
+        vertices.source_position.resize(source.source_position.empty() ? 0 : corners);
+        for (scene::UvSet &set : vertices.uvs)
+        {
+            set.values.resize(corners);
+        }
+        for (scene::CustomAttribute &attribute : vertices.custom)
+        {
+            attribute.values.resize(corners * attribute.components);
+        }
+        for (scene::JointSet &set : vertices.joints)
+        {
+            set.joints.resize(corners);
+            set.weights.resize(corners);
+        }
+        vertices.colors.clear();
+        vertices.colors.emplace_back();
+        scene::ColorSet &colors = vertices.colors.front();
+        colors.space = primitive.faces.color_space;
+        colors.has_alpha = true;
+        colors.values.resize(corners);
+
+        for (size_t corner = 0; corner < corners; corner++)
+        {
+            const size_t source_index = primitive.indices.empty() ? corner : primitive.indices[corner];
+            const size_t face = primitive.polygon_sizes.empty() ? corner / 3 : face_of_triangle[corner / 3];
+            colors.values[corner] = face_colors[face];
+            vertices.positions[corner] = source.positions[source_index];
+            if (!vertices.normals.empty())
+            {
+                vertices.normals[corner] = source.normals[source_index];
+            }
+            if (!vertices.tangents.empty())
+            {
+                vertices.tangents[corner] = source.tangents[source_index];
+            }
+            if (!vertices.source_position.empty())
+            {
+                vertices.source_position[corner] = source.source_position[source_index];
+            }
+            for (size_t set = 0; set < vertices.uvs.size(); set++)
+            {
+                vertices.uvs[set].values[corner] = source.uvs[set].values[source_index];
+            }
+            for (size_t attribute = 0; attribute < vertices.custom.size(); attribute++)
+            {
+                const size_t components = vertices.custom[attribute].components;
+                for (size_t component = 0; component < components; component++)
+                {
+                    vertices.custom[attribute].values[(corner * components) + component] =
+                        source.custom[attribute].values[(source_index * components) + component];
+                }
+            }
+            for (size_t set = 0; set < vertices.joints.size(); set++)
+            {
+                vertices.joints[set].joints[corner] = source.joints[set].joints[source_index];
+                vertices.joints[set].weights[corner] = source.joints[set].weights[source_index];
+            }
+        }
+        result.indices.clear();
+        return result;
+    }
+
     bool append_primitive(
         const scene::Primitive &primitive,
+        const PrimitiveMaterial &material,
         bool wants_alpha,
         const Mat4 &world,
         const Mat3 &normal,
@@ -347,7 +479,8 @@ namespace
         Mesh &mesh,
         std::vector<vec3> &authored_tangents,
         bool &has_colors,
-        bool &has_alpha
+        bool &has_alpha,
+        bool &has_uv1
     )
     {
         const size_t count = primitive.vertices.positions.size();
@@ -378,12 +511,18 @@ namespace
             primitive.vertices.colors.empty() ? nullptr : &primitive.vertices.colors.front();
         attach_colors(mesh, has_colors, base, count, colors);
         attach_alpha(mesh, has_alpha, base, count, wants_alpha ? colors : nullptr);
-        append_triangles(mesh.triangles, primitive, static_cast<uint32_t>(base), flip);
+        attach_uv1(mesh, has_uv1, base, count, primitive, material.uses_uv1);
+        append_triangles(mesh.triangles, primitive, static_cast<uint32_t>(base), material.index, flip);
         return true;
     }
 
     void append_to_batch(
-        const scene::Scene &scene, Batch &batch, const scene::Primitive &primitive, const Mat4 &world, bool flip
+        const scene::Scene &scene,
+        Batch &batch,
+        const scene::Primitive &primitive,
+        const PrimitiveMaterial &material,
+        const Mat4 &world,
+        bool flip
     )
     {
         const size_t count = primitive.vertices.positions.size();
@@ -401,7 +540,8 @@ namespace
             primitive.vertices.colors.empty() ? nullptr : &primitive.vertices.colors.front();
         attach_colors(batch.mesh, batch.has_colors, base, count, colors);
         attach_alpha(batch.mesh, batch.has_alpha, base, count, wants_vertex_alpha(scene, primitive) ? colors : nullptr);
-        append_triangles(batch.mesh.triangles, primitive, static_cast<uint32_t>(base), flip);
+        attach_uv1(batch.mesh, batch.has_uv1, base, count, primitive, material.uses_uv1);
+        append_triangles(batch.mesh.triangles, primitive, static_cast<uint32_t>(base), material.index, flip);
         batch.ranges.push_back({ &primitive, base });
     }
 
@@ -482,7 +622,12 @@ namespace
     }
 
     bool append_scratch(
-        Mesh &mesh, std::vector<vec3> &authored_tangents, bool &has_colors, bool &has_alpha, const Mesh &scratch
+        Mesh &mesh,
+        std::vector<vec3> &authored_tangents,
+        bool &has_colors,
+        bool &has_alpha,
+        bool &has_uv1,
+        const Mesh &scratch
     )
     {
         const size_t count = scratch.vertices.size();
@@ -532,6 +677,16 @@ namespace
                 mesh.vertex_alpha[base + i] = scratch.vertex_alpha[i];
             }
         }
+        if (!scratch.uv1.empty() || has_uv1)
+        {
+            begin_uv1(mesh, has_uv1, base);
+            mesh.uv1.resize(base + count);
+            const bool parallel = scratch.uv1.size() == count;
+            for (size_t i = 0; i < count; i++)
+            {
+                mesh.uv1[base + i] = parallel ? scratch.uv1[i] : scratch.vertices[i].uv;
+            }
+        }
         return true;
     }
 
@@ -540,10 +695,12 @@ namespace
         const scene::Mesh &source,
         const Mat4 &world,
         float crease_cos,
+        MaterialBaker &material_baker,
         Mesh &mesh,
         std::vector<vec3> &authored_tangents,
         bool &has_colors,
-        bool &has_alpha
+        bool &has_alpha,
+        bool &has_uv1
     )
     {
         const Mat3 linear = upper_three_by_three(world);
@@ -551,17 +708,23 @@ namespace
         const Mat3 normal = normal_matrix(linear);
 
         std::array<Batch, 3> batches;
-        for (const scene::Primitive &primitive : source.primitives)
+        // Copies live until the batches below stop pointing at them.
+        std::vector<scene::Primitive> split;
+        split.reserve(source.primitives.size());
+        for (const scene::Primitive &authored : source.primitives)
         {
-            if (primitive.topology != scene::Topology::Triangles)
+            if (authored.topology != scene::Topology::Triangles)
             {
                 continue;
             }
+            const scene::Primitive &primitive =
+                has_only_face_colors(authored) ? split.emplace_back(split_face_colors(authored)) : authored;
+            const PrimitiveMaterial material = material_baker.material_for(primitive);
             if (!primitive.vertices.normals.empty())
             {
                 if (!append_primitive(
-                        primitive, wants_vertex_alpha(scene, primitive), world, normal, linear, flip, mesh,
-                        authored_tangents, has_colors, has_alpha
+                        primitive, material, wants_vertex_alpha(scene, primitive), world, normal, linear, flip, mesh,
+                        authored_tangents, has_colors, has_alpha, has_uv1
                     ))
                 {
                     return false;
@@ -574,7 +737,7 @@ namespace
             {
                 batch_index = primitive.faces.smoothing_kind == scene::SmoothingKind::Masks ? 1 : 0;
             }
-            append_to_batch(scene, batches[batch_index], primitive, world, flip);
+            append_to_batch(scene, batches[batch_index], primitive, material, world, flip);
         }
 
         for (size_t batch_index = 0; batch_index < batches.size(); batch_index++)
@@ -595,7 +758,7 @@ namespace
             compute_normals(
                 batch.mesh, crease_cos, &weld, n_groups, groups.empty() ? nullptr : &groups, batch_index == 1
             );
-            if (!append_scratch(mesh, authored_tangents, has_colors, has_alpha, batch.mesh))
+            if (!append_scratch(mesh, authored_tangents, has_colors, has_alpha, has_uv1, batch.mesh))
             {
                 return false;
             }
@@ -610,6 +773,8 @@ bool bake_legacy_mesh(
 {
     mesh.clear();
     authored_tangents.clear();
+    mesh.materials = { Material{} };
+    MaterialBaker material_baker(scene, mesh);
 
     const auto fail = [&mesh, &authored_tangents]()
     {
@@ -672,6 +837,7 @@ bool bake_legacy_mesh(
     const float crease_cos = std::cos(to_radians(options.crease_angle_deg));
     bool has_colors = false;
     bool has_alpha = false;
+    bool has_uv1 = false;
 
     while (!stack.empty())
     {
@@ -693,7 +859,8 @@ bool bake_legacy_mesh(
             if (node.instances.empty())
             {
                 if (!bake_mesh_instance(
-                        scene, source, entry.world, crease_cos, mesh, authored_tangents, has_colors, has_alpha
+                        scene, source, entry.world, crease_cos, material_baker, mesh, authored_tangents, has_colors,
+                        has_alpha, has_uv1
                     ))
                 {
                     return fail();
@@ -705,7 +872,8 @@ bool bake_legacy_mesh(
                 {
                     const Mat4 world = multiply(entry.world, trs_matrix(instance));
                     if (!bake_mesh_instance(
-                            scene, source, world, crease_cos, mesh, authored_tangents, has_colors, has_alpha
+                            scene, source, world, crease_cos, material_baker, mesh, authored_tangents, has_colors,
+                            has_alpha, has_uv1
                         ))
                     {
                         return fail();
@@ -730,6 +898,6 @@ bool bake_legacy_mesh(
 
     mesh.has_vertex_colors = has_colors;
     mesh.has_vertex_alpha = has_alpha;
-    mesh.materials = { Material{} };
+    mesh.has_uv1 = has_uv1;
     return true;
 }

@@ -183,7 +183,7 @@ namespace
                                         "0 0 0 0 0\n1 0 0 1 0\n0 1 0 0 1\n3 0 1 2\n"
         );
         const Mesh m = load_ok(d.path(d.names.model + ".ply"));
-        assert_red_texture(m, 0);
+        assert_red_texture(m, 1);
     }
 
     // The two STL forms open the file through different readers.

@@ -353,6 +353,8 @@ TEST(validate, every_material_texture_slot_is_checked)
     const TextureSlot slots[] = {
         { "base_color_texture", [](scene::Material &m) { m.base_color_texture.texture = 3; } },
         { "metallic_roughness_texture", [](scene::Material &m) { m.metallic_roughness_texture.texture = 3; } },
+        { "roughness_texture", [](scene::Material &m) { m.roughness_texture.texture = 3; } },
+        { "metallic_texture", [](scene::Material &m) { m.metallic_texture.texture = 3; } },
         { "normal_texture", [](scene::Material &m) { m.normal_texture.texture = 3; } },
         { "occlusion_texture", [](scene::Material &m) { m.occlusion_texture.texture = 3; } },
         { "emissive_texture", [](scene::Material &m) { m.emissive_texture.texture = 3; } },

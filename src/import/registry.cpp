@@ -1,7 +1,10 @@
 #include "src/import/registry.h"
 
+#include "src/import/formats/formats.h"
+
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <string_view>
 
 namespace importer
@@ -30,11 +33,17 @@ namespace importer
             const size_t slash = path.find_last_of("/\\");
             return slash == std::string_view::npos ? path : path.substr(slash + 1);
         }
+
+        const FormatHandler BUILTIN[] = {
+            { "STL", { ".stl" }, &load_stl },
+            { "PLY", { ".ply" }, &load_ply },
+            { "Wavefront OBJ", { ".obj" }, &load_obj },
+        };
     } // namespace
 
     HandlerTable builtin_handlers() noexcept
     {
-        return {};
+        return { BUILTIN, std::size(BUILTIN) };
     }
 
     const FormatHandler *find_handler(HandlerTable table, std::string_view path, std::string_view *matched) noexcept

@@ -353,8 +353,9 @@ TEST(obj_valid, mtl_map_ks_parses_alongside_neighbors)
 
 // map_Bump / bump → height-map classification
 // A real height map (grayscale, or an explicit -imfchan channel) is converted to a
-// tangent-space normal map at load; an RGB texture mislabeled under map_Bump (common
-// from Blender's legacy exporter) is kept as a normal map. See mesh_obj.cpp / texture.cpp.
+// tangent-space normal map by the legacy bake; an RGB texture mislabeled under map_Bump
+// (common from Blender's legacy exporter) is kept as a normal map. See
+// mesh_bake_materials.cpp / texture.cpp.
 
 // 1×1 BMP of an arbitrary RGB colour (built from the inline red template; pixel bytes
 // are BGR at offset 54). stb_image decodes it to RGBA = {r, g, b, 255}.
@@ -787,14 +788,15 @@ TEST(obj_texopt, shared_image_distinct_transforms_dedup_one_texture)
 
 TEST(obj_texopt, missing_file_leaves_orphan_transform_harmless)
 {
-    // A failed image leaves tex=-1. The unused transform may remain on the unbound slot.
+    // The transform lives on the scene's texture reference; the bake applies it only when the
+    // image decodes, so a failed image leaves an unbound slot with no transform.
     TmpFile mtl(tmp_path("texopt.mtl"), "newmtl M\nKd 1 1 1\nmap_Kd -s 2 2 1 does_not_exist.bmp\n");
     TmpFile obj(tmp_path("texopt.obj"), kTexoptObj);
 
     Mesh m = load_ok(obj.path);
     ASSERT_TRUE(m.materials.size() >= 2);
     ASSERT_EQ(m.materials[1].diffuse_map.tex, -1);
-    ASSERT_TRUE(m.materials[1].diffuse_map.has_transform);
+    ASSERT_FALSE(m.materials[1].diffuse_map.has_transform);
 }
 
 TEST(obj_valid, mtl_ke_emissive_parsed)
@@ -986,29 +988,10 @@ TEST(obj_valid, all_white_vertex_colors_flag_is_false)
     ASSERT_TRUE(m.vertex_colors.empty());
 }
 
-TEST(obj_valid, failed_load_rollback_preserves_previous_mesh_state)
+TEST(obj_valid, failed_load_leaves_no_partial_mesh)
 {
-    Mesh m;
-    m.vertices.push_back({ vec3{ 1.0f, 2.0f, 3.0f }, vec3{ 0.0f, 0.0f, 1.0f }, vec2{ 0.25f, 0.75f }, 0.9f });
-    m.vertices.push_back({ vec3{ 4.0f, 5.0f, 6.0f }, vec3{ 0.0f, 1.0f, 0.0f }, vec2{ 0.5f, 0.5f }, 0.8f });
-    m.triangles.push_back({ { 0, 0, 0 }, 0 });
-    m.materials.push_back(Material{});
-    Material mat{};
-    mat.diffuse = { 0.2f, 0.3f, 0.4f };
-    mat.ambient = { 0.1f, 0.2f, 0.3f };
-    mat.specular = { 0.4f, 0.5f, 0.6f };
-    mat.shininess = 16.0f;
-    m.materials.push_back(mat);
-    m.textures.push_back(Texture{});
-    m.tangents.emplace_back(1.0f, 0.0f, 0.0f);
-    m.tangents.emplace_back(0.0f, 1.0f, 0.0f);
-    m.vertex_colors.emplace_back(0.1f, 0.2f, 0.3f);
-    m.vertex_colors.emplace_back(0.4f, 0.5f, 0.6f);
-    m.has_vertex_colors = true;
-    m.has_double_sided = true;
-
-    const Mesh before = m;
-
+    // The old loader mutated this mesh and rolled back through a snapshot. import_scene builds
+    // a local scene, and load_render_mesh clears its output before loading.
     TmpFile bad(
         tmp_path("rast_obj_rollback.obj"), "v 0 0 0\n"
                                            "v 1 0 0\n"
@@ -1016,20 +999,12 @@ TEST(obj_valid, failed_load_rollback_preserves_previous_mesh_state)
                                            "f 1 2 9\n"
     );
 
-    ASSERT_FALSE(m.load_obj(bad.path));
-
-    ASSERT_EQ(m.vertices.size(), before.vertices.size());
-    ASSERT_EQ(m.triangles.size(), before.triangles.size());
-    ASSERT_EQ(m.materials.size(), before.materials.size());
-    ASSERT_EQ(m.textures.size(), before.textures.size());
-    ASSERT_EQ(m.tangents.size(), before.tangents.size());
-    ASSERT_EQ(m.vertex_colors.size(), before.vertex_colors.size());
-    ASSERT_TRUE(m.has_vertex_colors);
-    ASSERT_TRUE(m.has_double_sided);
-    ASSERT_NEAR(m.vertices[0].pos.x, before.vertices[0].pos.x, 1e-6f);
-    ASSERT_NEAR(m.vertices[1].normal.y, before.vertices[1].normal.y, 1e-6f);
-    ASSERT_NEAR(m.vertex_colors[0].x, before.vertex_colors[0].x, 1e-6f);
-    ASSERT_NEAR(m.tangents[1].y, before.tangents[1].y, 1e-6f);
+    Mesh m;
+    ASSERT_FALSE(load_render_mesh(bad.path, MeshLoadOptions{ /*ao=*/false }, m));
+    ASSERT_TRUE(m.vertices.empty());
+    ASSERT_TRUE(m.triangles.empty());
+    ASSERT_TRUE(m.materials.empty());
+    ASSERT_TRUE(m.textures.empty());
 }
 
 TEST(obj_valid, mtl_map_kn_normal_tex_missing_file)
