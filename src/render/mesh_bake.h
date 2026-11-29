@@ -16,7 +16,7 @@ struct BakeOptions
 // in world space, generating missing normals. `authored_tangents` gets one entry per output
 // vertex: the file's tangent direction in world space, or zero where the file had none.
 // Returns false, with `mesh` empty, when nothing is left to draw. The caller then runs
-// prepare_mesh.
-[[nodiscard]] bool bake_legacy_mesh(
-    const scene::Scene &scene, const BakeOptions &options, Mesh &mesh, std::vector<vec3> &authored_tangents
-);
+// prepare_mesh. The pixels of the 8-bit images it draws move into mesh textures, so those
+// scene images are left without pixels.
+[[nodiscard]] bool
+bake_legacy_mesh(scene::Scene &scene, const BakeOptions &options, Mesh &mesh, std::vector<vec3> &authored_tangents);

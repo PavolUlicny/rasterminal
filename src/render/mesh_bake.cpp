@@ -767,9 +767,7 @@ namespace
     }
 } // namespace
 
-bool bake_legacy_mesh(
-    const scene::Scene &scene, const BakeOptions &options, Mesh &mesh, std::vector<vec3> &authored_tangents
-)
+bool bake_legacy_mesh(scene::Scene &scene, const BakeOptions &options, Mesh &mesh, std::vector<vec3> &authored_tangents)
 {
     mesh.clear();
     authored_tangents.clear();

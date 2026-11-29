@@ -2,6 +2,7 @@
 
 #include "src/import/context.h"
 #include "src/import/formats/fbx_props.h"
+#include "src/import/triangulate.h"
 #include "src/math/linalg.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
@@ -325,24 +326,42 @@ namespace importer::fbx
                 return true;
             }
 
-            // ufbx's triangulator, not the shared PolygonTriangulator: FBX n-gons often join
-            // holes to their outline through zero-width bridge edges, which ufbx handles, and
-            // it splits non-planar quads along the diagonal Maya picks.
+            // Quads go through ufbx, which splits a non-planar quad along the diagonal Maya
+            // picks. Larger faces go through the shared triangulator: ufbx's ear clipping is
+            // quadratic in the corner count, and a fuzzed face can hold millions of corners.
+            PolygonTriangulator triangulator;
+            std::vector<vec3> polygon;
             std::vector<uint32_t> triangles;
             size_t corner = 0;
             for (const uint32_t face_index : faces)
             {
                 const ufbx_face &face = mesh.faces.data[face_index];
-                triangles.resize((static_cast<size_t>(face.num_indices) - 2) * 3);
-                const uint32_t count = ufbx_triangulate_face(triangles.data(), triangles.size(), &mesh, face);
-                if (count != face.num_indices - 2)
+                triangles.clear();
+                // ufbx returns mesh-wide indices; the triangulator numbers corners from 0.
+                uint32_t first = 0;
+                if (face.num_indices <= 4)
                 {
-                    ctx.fail("FBX mesh '" + name + "' has a face ufbx could not triangulate");
-                    return false;
+                    triangles.resize((static_cast<size_t>(face.num_indices) - 2) * 3);
+                    const uint32_t count = ufbx_triangulate_face(triangles.data(), triangles.size(), &mesh, face);
+                    if (count != face.num_indices - 2)
+                    {
+                        ctx.fail("FBX mesh '" + name + "' has a face ufbx could not triangulate");
+                        return false;
+                    }
+                    first = face.index_begin;
+                }
+                else
+                {
+                    polygon.resize(face.num_indices);
+                    for (uint32_t k = 0; k < face.num_indices; k++)
+                    {
+                        polygon[k] = out.vertices.positions[corner_vertices[corner + k]];
+                    }
+                    triangulator.triangulate(polygon.data(), polygon.size(), triangles);
                 }
                 for (const uint32_t index : triangles)
                 {
-                    out.indices.push_back(corner_vertices[corner + (index - face.index_begin)]);
+                    out.indices.push_back(corner_vertices[corner + (index - first)]);
                 }
                 out.polygon_sizes.push_back(face.num_indices);
                 corner += face.num_indices;

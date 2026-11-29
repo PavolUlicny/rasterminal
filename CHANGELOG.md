@@ -33,7 +33,7 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- Concave polygons in OBJ and PLY files no longer cover area outside the polygon. PLY polygons were split into fans, and OBJ polygons were wrong in some concave cases.
+- Concave polygons in OBJ, PLY and FBX files no longer cover area outside the polygon, also when holes join the outline through zero-width bridges, as Maya writes them, and when a face has tens of thousands of corners. PLY polygons were split into fans, OBJ polygons were wrong in some concave cases, and faces above 4096 corners always fanned.
 - On big-endian hosts such as s390x, PLY, STL and glTF files load correctly. Draco-compressed glTF meshes and Collada files with textured materials still do not load there.
 - Below 10 fps, from a low `--fps` cap or a slow machine, auto-rotation and keyboard camera controls run at their documented per-second rates. They used to slow down with the frame rate, so `--fps 5` spun at half the `--spin-speed`. A single key tap still moves as far as at higher frame rates.
 - On POSIX, quitting while the terminal or SSH link has stopped reading output no longer leaves the terminal on the alternate screen with the cursor hidden and mouse tracking or synchronized output still on. Exit discards the unsent frame and waits up to a second for each cleanup write.

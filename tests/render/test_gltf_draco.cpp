@@ -21,7 +21,7 @@ namespace
     // hide the decode order these tests compare.
     bool bake_only(const std::string &path, Mesh &mesh)
     {
-        const importer::ImportResult imported = importer::import_scene(path, importer::ImportOptions{});
+        importer::ImportResult imported = importer::import_scene(path, importer::ImportOptions{});
         std::vector<vec3> authored_tangents;
         return imported.ok && bake_legacy_mesh(imported.scene, BakeOptions{}, mesh, authored_tangents);
     }

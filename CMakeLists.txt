@@ -219,6 +219,11 @@ set_property(SOURCE vendor/ufbx/ufbx.c APPEND PROPERTY COMPILE_DEFINITIONS
 # s390x Linux. MSVC's char is signed.
 set_property(SOURCE vendor/bcdec/bcdec_impl.c APPEND PROPERTY COMPILE_OPTIONS
   $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-fsigned-char>)
+# The polygon triangulator decides by exact orientation signs which corners are collinear or
+# touch an ear. Fast math and fused multiply-adds change those signs and admit wrong ears in
+# polygons whose outlines touch themselves. MSVC gets the same through a pragma in the file.
+set_property(SOURCE src/import/triangulate.cpp APPEND PROPERTY COMPILE_OPTIONS
+  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
 # Vendored C code gets the common speed flags but none of the aggressive C++ flags. ufbx needs
 # exact IEEE arithmetic for animation key times, so fast math is left out. The integer codecs
 # compile to identical code either way.

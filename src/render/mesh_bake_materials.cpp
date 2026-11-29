@@ -288,14 +288,15 @@ namespace
         return static_cast<uint8_t>(std::min((value * 255.0f) + 0.5f, 255.0f));
     }
 
-    Texture convert_image(const scene::Image &image)
+    // `take` moves an 8-bit image's pixels instead of copying them.
+    Texture convert_image(scene::Image &image, bool take)
     {
         Texture texture;
         if (image.levels.empty())
         {
             return texture;
         }
-        const scene::ImageLevel &level = image.levels.front();
+        scene::ImageLevel &level = image.levels.front();
         const size_t texels = static_cast<size_t>(level.width) * static_cast<size_t>(level.height);
         const size_t texel_bytes =
             image.format == scene::PixelFormat::RGBA8 ? 4u : (image.format == scene::PixelFormat::RGBA16 ? 8u : 16u);
@@ -306,6 +307,11 @@ namespace
 
         texture.width = static_cast<int>(level.width);
         texture.height = static_cast<int>(level.height);
+        if (take && image.format == scene::PixelFormat::RGBA8)
+        {
+            texture.pixels = std::move(level.pixels);
+            return texture;
+        }
         texture.pixels.resize(texels * 4);
         const uint8_t *source = level.pixels.data();
         if (image.format == scene::PixelFormat::RGBA8)
@@ -457,9 +463,11 @@ namespace
 
 struct MaterialBaker::Impl
 {
-    const scene::Scene *scene = nullptr;
+    scene::Scene *scene = nullptr;
     Mesh *mesh = nullptr;
     std::unordered_map<TextureKey, int, TextureKeyHash> texture_ids;
+    // The first mesh texture made from each image: it holds the pixels once they moved.
+    std::unordered_map<uint32_t, int> image_textures;
     std::unordered_map<PackedKey, int, PackedKeyHash> packed_ids;
     std::unordered_map<uint32_t, bool> grayscale;
     std::unordered_map<MaterialKey, PrimitiveMaterial, MaterialKeyHash> material_ids;
@@ -544,7 +552,9 @@ int MaterialBaker::Impl::texture_for(uint32_t image, WrapMode wrap_s, WrapMode w
         return -1;
     }
 
-    Texture texture = convert_image(scene->images[image]);
+    const auto made = image_textures.find(image);
+    Texture texture = made != image_textures.end() ? mesh->textures[static_cast<size_t>(made->second)]
+                                                   : convert_image(scene->images[image], true);
     if (!texture.valid())
     {
         return -1;
@@ -554,6 +564,7 @@ int MaterialBaker::Impl::texture_for(uint32_t image, WrapMode wrap_s, WrapMode w
     const int index = static_cast<int>(mesh->textures.size());
     mesh->textures.push_back(std::move(texture));
     texture_ids.emplace(key, index);
+    image_textures.emplace(image, index);
     return index;
 }
 
@@ -671,19 +682,28 @@ int MaterialBaker::Impl::packed_texture(const PackedKey &key)
         return existing->second;
     }
 
-    Texture roughness;
-    if (key.roughness_image != scene::NONE)
+    // An image whose pixels already moved into a mesh texture is read from there.
+    const auto source = [this](uint32_t image, Texture &copy) -> const Texture *
     {
-        roughness = convert_image(scene->images[key.roughness_image]);
-    }
-    Texture metallic;
-    if (key.metallic_image != scene::NONE)
-    {
-        metallic = convert_image(scene->images[key.metallic_image]);
-    }
+        if (image == scene::NONE)
+        {
+            return nullptr;
+        }
+        const auto made = image_textures.find(image);
+        if (made != image_textures.end())
+        {
+            return &mesh->textures[static_cast<size_t>(made->second)];
+        }
+        copy = convert_image(scene->images[image], false);
+        return copy.valid() ? &copy : nullptr;
+    };
+    Texture roughness_copy;
+    Texture metallic_copy;
+    const Texture *roughness = source(key.roughness_image, roughness_copy);
+    const Texture *metallic = source(key.metallic_image, metallic_copy);
     Texture packed = pack_separate_maps(
-        roughness.valid() ? &roughness : nullptr, static_cast<scene::Channel>(key.roughness_channel),
-        metallic.valid() ? &metallic : nullptr, static_cast<scene::Channel>(key.metallic_channel)
+        roughness, static_cast<scene::Channel>(key.roughness_channel), metallic,
+        static_cast<scene::Channel>(key.metallic_channel)
     );
     if (!packed.valid())
     {
@@ -898,7 +918,7 @@ PrimitiveMaterial MaterialBaker::Impl::material_for(const scene::Primitive &prim
     return result;
 }
 
-MaterialBaker::MaterialBaker(const scene::Scene &scene, Mesh &mesh) : impl_(std::make_unique<Impl>())
+MaterialBaker::MaterialBaker(scene::Scene &scene, Mesh &mesh) : impl_(std::make_unique<Impl>())
 {
     impl_->scene = &scene;
     impl_->mesh = &mesh;
