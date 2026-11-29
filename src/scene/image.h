@@ -26,7 +26,9 @@ namespace scene
         std::vector<uint8_t> pixels;
     };
 
-    // Loaders only register an image's source; import_scene decodes it. Decoding drops `bytes`.
+    // Loaders register an image's source and import_scene decodes it, dropping `bytes`. A loader
+    // that receives raw pixels instead of an encoded file (Assimp's uncompressed embedded
+    // textures) fills `levels` itself, and decoding leaves the image as it is.
     struct Image
     {
         std::string name;

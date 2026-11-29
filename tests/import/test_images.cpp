@@ -224,6 +224,27 @@ TEST(images, used_images_decode_and_unused_ones_do_not)
     ASSERT_TRUE(diagnostics.empty());
 }
 
+TEST(images, images_the_loader_decoded_stay_as_they_are)
+{
+    scene::Scene scene;
+    scene::Image raw;
+    raw.levels.push_back({ 1, 1, { 10, 20, 30, 255 } });
+    raw.source_channels = 4;
+    scene.images.push_back(raw);
+    // A preferred image that is already decoded keeps its fallback untouched too.
+    scene.images.push_back(png_image());
+    scene.textures.push_back(texture_using(0, 1));
+
+    importer::Diagnostics diagnostics;
+    importer::decode_images(scene, 1, diagnostics);
+
+    ASSERT_EQ(scene.images[0].levels.size(), size_t{ 1 });
+    ASSERT_TRUE(scene.images[0].levels[0].pixels == std::vector<uint8_t>({ 10, 20, 30, 255 }));
+    ASSERT_EQ(scene.images[0].source_channels, uint8_t{ 4 });
+    ASSERT_TRUE(scene.images[1].levels.empty());
+    ASSERT_TRUE(diagnostics.empty());
+}
+
 TEST(images, fallback_is_used_only_when_needed)
 {
     scene::Scene scene;

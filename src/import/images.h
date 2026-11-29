@@ -25,7 +25,8 @@ namespace importer
 
     // Decodes every image a texture or an image-based light uses, on up to `threads` threads.
     // A texture's fallback is decoded only when its preferred image fails. Images nothing
-    // uses stay undecoded. Every image's bytes are released afterwards. Notes come in image
-    // order whatever the thread count.
+    // uses stay undecoded, and images whose levels the loader filled stay as they are. Every
+    // image's bytes are released afterwards. Notes come in image order whatever the thread
+    // count.
     void decode_images(scene::Scene &scene, int threads, Diagnostics &diagnostics);
 } // namespace importer

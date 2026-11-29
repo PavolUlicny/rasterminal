@@ -444,6 +444,8 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_draco.cpp
     tests/import/test_format_gltf.cpp
     tests/import/test_gltf_json.cpp
+    tests/import/test_format_fbx.cpp
+    tests/import/test_assimp_prechecks.cpp
     tests/scene/test_validate.cpp
     tests/loaders/test_obj.cpp
     tests/loaders/test_ply.cpp
@@ -515,6 +517,10 @@ if(RASTERMINAL_BUILD_TESTS)
     src/import/formats/gltf_animation.cpp
     src/import/formats/gltf_json.cpp
     src/import/formats/gltf_extensions.cpp
+    src/import/formats/fbx.cpp
+    src/import/formats/fbx_props.cpp
+    src/import/formats/fbx_geometry.cpp
+    src/import/formats/assimp_prechecks.cpp
     src/loaders/mesh_assimp.cpp
     src/render/texture.cpp
     src/import/decode/ktx2.cpp

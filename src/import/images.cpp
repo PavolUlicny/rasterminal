@@ -219,9 +219,11 @@ namespace importer
     void decode_images(scene::Scene &scene, int threads, Diagnostics &diagnostics)
     {
         std::vector<uint8_t> wanted(scene.images.size(), 0);
+        // An image whose levels are already filled came decoded from the loader (Assimp's raw
+        // texel arrays) and has nothing to read.
         const auto want = [&](uint32_t index)
         {
-            if (index != scene::NONE && index < wanted.size())
+            if (index != scene::NONE && index < wanted.size() && scene.images[index].levels.empty())
             {
                 wanted[index] = 1;
             }

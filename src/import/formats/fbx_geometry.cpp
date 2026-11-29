@@ -1,0 +1,485 @@
+#include "src/import/formats/fbx_geometry.h"
+
+#include "src/import/context.h"
+#include "src/import/formats/fbx_props.h"
+#include "src/import/triangulate.h"
+#include "src/math/linalg.h"
+#include "src/scene/attributes.h"
+#include "src/scene/scene.h"
+#include "src/scene/types.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "ufbx.h"
+
+// NOLINTBEGIN(cppcoreguidelines-pro-type-union-access) ufbx public structs store fields in anonymous unions
+
+namespace importer::fbx
+{
+    namespace
+    {
+        scene::dvec3 points_origin(const ufbx_vec3 *points, size_t count) noexcept
+        {
+            if (count == 0)
+            {
+                return {};
+            }
+            double min_x = points[0].x;
+            double max_x = min_x;
+            double min_y = points[0].y;
+            double max_y = min_y;
+            double min_z = points[0].z;
+            double max_z = min_z;
+            for (size_t i = 1; i < count; i++)
+            {
+                min_x = points[i].x < min_x ? points[i].x : min_x;
+                max_x = points[i].x > max_x ? points[i].x : max_x;
+                min_y = points[i].y < min_y ? points[i].y : min_y;
+                max_y = points[i].y > max_y ? points[i].y : max_y;
+                min_z = points[i].z < min_z ? points[i].z : min_z;
+                max_z = points[i].z > max_z ? points[i].z : max_z;
+            }
+            return { (min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5 };
+        }
+
+        // Bounding-box center of every position the primitive's corners use, in double.
+        scene::dvec3 faces_origin(const ufbx_mesh &mesh, const std::vector<uint32_t> &faces) noexcept
+        {
+            const ufbx_vertex_vec3 &positions = mesh.vertex_position;
+            bool first = true;
+            double min_x = 0.0;
+            double max_x = 0.0;
+            double min_y = 0.0;
+            double max_y = 0.0;
+            double min_z = 0.0;
+            double max_z = 0.0;
+            for (const uint32_t face_index : faces)
+            {
+                const ufbx_face &face = mesh.faces.data[face_index];
+                for (uint32_t k = 0; k < face.num_indices; k++)
+                {
+                    const uint32_t position = positions.indices.data[face.index_begin + k];
+                    const ufbx_vec3 &point = positions.values.data[position];
+                    if (first)
+                    {
+                        min_x = point.x;
+                        max_x = point.x;
+                        min_y = point.y;
+                        max_y = point.y;
+                        min_z = point.z;
+                        max_z = point.z;
+                        first = false;
+                    }
+                    else
+                    {
+                        min_x = point.x < min_x ? point.x : min_x;
+                        max_x = point.x > max_x ? point.x : max_x;
+                        min_y = point.y < min_y ? point.y : min_y;
+                        max_y = point.y > max_y ? point.y : max_y;
+                        min_z = point.z < min_z ? point.z : min_z;
+                        max_z = point.z > max_z ? point.z : max_z;
+                    }
+                }
+            }
+            return { (min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5 };
+        }
+
+        // Splits corners into scene vertices by their full attribute tuple. Positions are
+        // indexed per corner, and vertices are numbered in order of first use. The scene
+        // vertices created for one ufbx position form a chain: `heads` holds each chain's
+        // newest vertex and is shared by every primitive of the mesh, so a mesh with many
+        // parts does not allocate a position table per part. The destructor resets the
+        // entries this primitive used.
+        class PrimitiveVertices
+        {
+          public:
+            PrimitiveVertices(
+                const ufbx_mesh &mesh,
+                const std::string &name,
+                std::vector<uint32_t> &heads,
+                scene::Primitive &primitive,
+                ImportContext &ctx
+            )
+                : mesh_(&mesh), name_(&name), heads_(&heads), primitive_(&primitive), ctx_(&ctx)
+            {
+                // A set ufbx lists without data has no values to index.
+                for (size_t i = 0; i < mesh.uv_sets.count; i++)
+                {
+                    if (mesh.uv_sets.data[i].vertex_uv.exists)
+                    {
+                        uv_sets_.push_back(i);
+                        primitive_->vertices.uvs.emplace_back();
+                        primitive_->vertices.uvs.back().name = text(mesh.uv_sets.data[i].name);
+                    }
+                }
+                for (size_t i = 0; i < mesh.color_sets.count; i++)
+                {
+                    if (mesh.color_sets.data[i].vertex_color.exists)
+                    {
+                        color_sets_.push_back(i);
+                        primitive_->vertices.colors.emplace_back();
+                        primitive_->vertices.colors.back().name = text(mesh.color_sets.data[i].name);
+                        primitive_->vertices.colors.back().has_alpha = true;
+                    }
+                }
+            }
+
+            ~PrimitiveVertices()
+            {
+                for (const uint32_t position : primitive_->vertices.source_position)
+                {
+                    (*heads_)[position] = scene::NONE;
+                }
+            }
+
+            PrimitiveVertices(const PrimitiveVertices &) = delete;
+            PrimitiveVertices &operator=(const PrimitiveVertices &) = delete;
+            PrimitiveVertices(PrimitiveVertices &&) = delete;
+            PrimitiveVertices &operator=(PrimitiveVertices &&) = delete;
+
+            [[nodiscard]] bool vertex(size_t corner, const scene::dvec3 &origin, uint32_t &result)
+            {
+                const uint32_t position = mesh_->vertex_position.indices.data[corner];
+                if (position >= heads_->size())
+                {
+                    ctx_->fail("FBX mesh '" + *name_ + "' has a position index out of range");
+                    return false;
+                }
+                for (uint32_t v = (*heads_)[position]; v != scene::NONE; v = next_[v])
+                {
+                    if (same_corner(first_corner_[v], corner))
+                    {
+                        result = v;
+                        return true;
+                    }
+                }
+                if (primitive_->vertices.positions.size() >= std::numeric_limits<uint32_t>::max())
+                {
+                    ctx_->fail("FBX mesh '" + *name_ + "' has too many vertices in one primitive");
+                    return false;
+                }
+                result = static_cast<uint32_t>(primitive_->vertices.positions.size());
+                append(corner, origin);
+                first_corner_.push_back(corner);
+                next_.push_back((*heads_)[position]);
+                (*heads_)[position] = result;
+                return true;
+            }
+
+          private:
+            [[nodiscard]] bool same_corner(size_t a, size_t b) const noexcept
+            {
+                if (mesh_->vertex_normal.exists &&
+                    mesh_->vertex_normal.indices.data[a] != mesh_->vertex_normal.indices.data[b])
+                {
+                    return false;
+                }
+                if (mesh_->vertex_tangent.exists &&
+                    mesh_->vertex_tangent.indices.data[a] != mesh_->vertex_tangent.indices.data[b])
+                {
+                    return false;
+                }
+                if (mesh_->vertex_bitangent.exists &&
+                    mesh_->vertex_bitangent.indices.data[a] != mesh_->vertex_bitangent.indices.data[b])
+                {
+                    return false;
+                }
+                const auto same_uv = [this, a, b](size_t set)
+                {
+                    const ufbx_vertex_vec2 &uvs = mesh_->uv_sets.data[set].vertex_uv;
+                    return uvs.indices.data[a] == uvs.indices.data[b];
+                };
+                const auto same_color = [this, a, b](size_t set)
+                {
+                    const ufbx_vertex_vec4 &colors = mesh_->color_sets.data[set].vertex_color;
+                    return colors.indices.data[a] == colors.indices.data[b];
+                };
+                return std::all_of(uv_sets_.begin(), uv_sets_.end(), same_uv) &&
+                       std::all_of(color_sets_.begin(), color_sets_.end(), same_color);
+            }
+
+            void append(size_t corner, const scene::dvec3 &origin)
+            {
+                scene::VertexData &vertices = primitive_->vertices;
+                const uint32_t position = mesh_->vertex_position.indices.data[corner];
+                const ufbx_vec3 &point = mesh_->vertex_position.values.data[position];
+                vertices.positions.emplace_back(
+                    static_cast<float>(point.x - origin.x), static_cast<float>(point.y - origin.y),
+                    static_cast<float>(point.z - origin.z)
+                );
+                vertices.source_position.push_back(position);
+
+                if (mesh_->vertex_normal.exists)
+                {
+                    const ufbx_vec3 &normal =
+                        mesh_->vertex_normal.values.data[mesh_->vertex_normal.indices.data[corner]];
+                    vertices.normals.emplace_back(
+                        static_cast<float>(normal.x), static_cast<float>(normal.y), static_cast<float>(normal.z)
+                    );
+                }
+
+                if (mesh_->vertex_tangent.exists)
+                {
+                    const ufbx_vec3 &tangent =
+                        mesh_->vertex_tangent.values.data[mesh_->vertex_tangent.indices.data[corner]];
+                    float handedness = 1.0f;
+                    if (mesh_->vertex_bitangent.exists && mesh_->vertex_normal.exists)
+                    {
+                        const ufbx_vec3 &normal =
+                            mesh_->vertex_normal.values.data[mesh_->vertex_normal.indices.data[corner]];
+                        const ufbx_vec3 &bitangent =
+                            mesh_->vertex_bitangent.values.data[mesh_->vertex_bitangent.indices.data[corner]];
+                        const double x = (normal.y * tangent.z) - (normal.z * tangent.y);
+                        const double y = (normal.z * tangent.x) - (normal.x * tangent.z);
+                        const double z = (normal.x * tangent.y) - (normal.y * tangent.x);
+                        handedness = (x * bitangent.x) + (y * bitangent.y) + (z * bitangent.z) < 0.0 ? -1.0f : 1.0f;
+                    }
+                    vertices.tangents.emplace_back(
+                        static_cast<float>(tangent.x), static_cast<float>(tangent.y), static_cast<float>(tangent.z),
+                        handedness
+                    );
+                }
+
+                for (size_t slot = 0; slot < uv_sets_.size(); slot++)
+                {
+                    const ufbx_vertex_vec2 &uvs = mesh_->uv_sets.data[uv_sets_[slot]].vertex_uv;
+                    const ufbx_vec2 &uv = uvs.values.data[uvs.indices.data[corner]];
+                    vertices.uvs[slot].values.emplace_back(static_cast<float>(uv.x), static_cast<float>(uv.y));
+                }
+
+                for (size_t slot = 0; slot < color_sets_.size(); slot++)
+                {
+                    const ufbx_vertex_vec4 &colors = mesh_->color_sets.data[color_sets_[slot]].vertex_color;
+                    const ufbx_vec4 &color = colors.values.data[colors.indices.data[corner]];
+                    vertices.colors[slot].values.emplace_back(
+                        static_cast<float>(color.x), static_cast<float>(color.y), static_cast<float>(color.z),
+                        static_cast<float>(color.w)
+                    );
+                }
+            }
+
+            const ufbx_mesh *mesh_;
+            const std::string *name_;
+            std::vector<uint32_t> *heads_;
+            scene::Primitive *primitive_;
+            ImportContext *ctx_;
+            std::vector<size_t> uv_sets_;    // mesh set index per primitive set
+            std::vector<size_t> color_sets_; // mesh set index per primitive set
+            std::vector<uint32_t> next_;     // scene vertex -> older vertex of the same position
+            std::vector<size_t> first_corner_;
+        };
+
+        uint32_t corners_per_face(scene::Topology topology) noexcept
+        {
+            switch (topology)
+            {
+            case scene::Topology::Points:
+                return 1;
+            case scene::Topology::Lines:
+                return 2;
+            case scene::Topology::Triangles:
+                return 3;
+            }
+            return 0;
+        }
+
+        bool read_faces(
+            const ufbx_mesh &mesh,
+            const std::string &name,
+            const std::vector<uint32_t> &faces,
+            scene::Topology topology,
+            uint32_t material,
+            std::vector<uint32_t> &heads,
+            ImportContext &ctx,
+            scene::Primitive &out
+        )
+        {
+            out.topology = topology;
+            out.material = material;
+            out.origin = faces_origin(mesh, faces);
+
+            PrimitiveVertices vertices(mesh, name, heads, out, ctx);
+            std::vector<uint32_t> corner_vertices;
+            for (const uint32_t face_index : faces)
+            {
+                const ufbx_face &face = mesh.faces.data[face_index];
+                for (uint32_t k = 0; k < face.num_indices; k++)
+                {
+                    uint32_t vertex = 0;
+                    if (!vertices.vertex(face.index_begin + k, out.origin, vertex))
+                    {
+                        return false;
+                    }
+                    corner_vertices.push_back(vertex);
+                }
+            }
+
+            if (topology != scene::Topology::Triangles)
+            {
+                out.indices = std::move(corner_vertices);
+                return true;
+            }
+
+            PolygonTriangulator triangulator;
+            std::vector<vec3> polygon;
+            std::vector<uint32_t> triangles;
+            size_t corner = 0;
+            for (const uint32_t face_index : faces)
+            {
+                const ufbx_face &face = mesh.faces.data[face_index];
+                polygon.resize(face.num_indices);
+                for (uint32_t k = 0; k < face.num_indices; k++)
+                {
+                    polygon[k] = out.vertices.positions[corner_vertices[corner + k]];
+                }
+                triangles.clear();
+                triangulator.triangulate(polygon.data(), polygon.size(), triangles);
+                for (const uint32_t triangle : triangles)
+                {
+                    out.indices.push_back(corner_vertices[corner + triangle]);
+                }
+                out.polygon_sizes.push_back(face.num_indices);
+                corner += face.num_indices;
+            }
+            return true;
+        }
+    } // namespace
+
+    bool read_mesh(const ufbx_mesh &mesh, const MaterialSlots &materials, ImportContext &ctx, scene::Mesh &out)
+    {
+        out.name = text(mesh.name);
+        out.extras.properties = properties(mesh.props, true);
+
+        std::vector<uint32_t> heads(mesh.vertex_position.values.count, scene::NONE);
+        constexpr scene::Topology kTopologies[] = {
+            scene::Topology::Triangles,
+            scene::Topology::Lines,
+            scene::Topology::Points,
+        };
+
+        for (size_t part_index = 0; part_index < mesh.material_parts.count; part_index++)
+        {
+            const ufbx_mesh_part &part = mesh.material_parts.data[part_index];
+            uint32_t material = scene::NONE;
+            if (part.index < materials.size())
+            {
+                material = materials[part.index];
+            }
+            else if (!materials.empty())
+            {
+                ctx.diagnostics.note(
+                    "mesh '" + out.name + "': faces use material slot " + std::to_string(part.index) +
+                    ", the instance has " + std::to_string(materials.size())
+                );
+            }
+
+            std::vector<uint32_t> faces;
+            faces.reserve(part.face_indices.count);
+            for (size_t i = 0; i < part.face_indices.count; i++)
+            {
+                const uint32_t face_index = part.face_indices.data[i];
+                if (face_index < mesh.face_hole.count && mesh.face_hole.data[face_index])
+                {
+                    continue;
+                }
+                if (mesh.faces.data[face_index].num_indices == 0)
+                {
+                    continue;
+                }
+                faces.push_back(face_index);
+            }
+
+            for (const scene::Topology topology : kTopologies)
+            {
+                std::vector<uint32_t> selected;
+                for (const uint32_t face_index : faces)
+                {
+                    const uint32_t corners = mesh.faces.data[face_index].num_indices;
+                    const bool matches =
+                        topology == scene::Topology::Triangles ? corners >= 3 : corners == corners_per_face(topology);
+                    if (matches)
+                    {
+                        selected.push_back(face_index);
+                    }
+                }
+                if (selected.empty())
+                {
+                    continue;
+                }
+                scene::Primitive primitive;
+                if (!read_faces(mesh, out.name, selected, topology, material, heads, ctx, primitive))
+                {
+                    return false;
+                }
+                out.primitives.push_back(std::move(primitive));
+            }
+        }
+        return true;
+    }
+
+    bool read_line_curve(const ufbx_line_curve &curve, ImportContext &ctx, scene::Mesh &out)
+    {
+        out.name = text(curve.name);
+
+        const size_t point_count = curve.control_points.count;
+        if (point_count >= std::numeric_limits<uint32_t>::max())
+        {
+            ctx.fail("FBX mesh '" + out.name + "' has too many vertices in one primitive");
+            return false;
+        }
+
+        scene::Primitive primitive;
+        primitive.topology = scene::Topology::Lines;
+        primitive.material = scene::NONE;
+        primitive.origin = points_origin(curve.control_points.data, point_count);
+        primitive.vertices.positions.resize(point_count);
+        primitive.vertices.source_position.resize(point_count);
+        for (size_t i = 0; i < point_count; i++)
+        {
+            const ufbx_vec3 &point = curve.control_points.data[i];
+            primitive.vertices.positions[i] = {
+                static_cast<float>(point.x - primitive.origin.x),
+                static_cast<float>(point.y - primitive.origin.y),
+                static_cast<float>(point.z - primitive.origin.z),
+            };
+            primitive.vertices.source_position[i] = static_cast<uint32_t>(i);
+        }
+
+        for (size_t segment_index = 0; segment_index < curve.segments.count; segment_index++)
+        {
+            const ufbx_line_segment &segment = curve.segments.data[segment_index];
+            if (segment.index_begin > curve.point_indices.count ||
+                segment.num_indices > curve.point_indices.count - segment.index_begin)
+            {
+                ctx.fail("FBX line '" + out.name + "' has an index out of range");
+                return false;
+            }
+            for (uint32_t k = 0; k + 1 < segment.num_indices; k++)
+            {
+                const uint32_t a = curve.point_indices.data[segment.index_begin + k];
+                const uint32_t b = curve.point_indices.data[segment.index_begin + k + 1];
+                if (a >= point_count || b >= point_count)
+                {
+                    ctx.fail("FBX line '" + out.name + "' has an index out of range");
+                    return false;
+                }
+                primitive.indices.push_back(a);
+                primitive.indices.push_back(b);
+            }
+        }
+
+        if (!primitive.indices.empty())
+        {
+            out.primitives.push_back(std::move(primitive));
+        }
+        return true;
+    }
+} // namespace importer::fbx
+
+// NOLINTEND(cppcoreguidelines-pro-type-union-access)
