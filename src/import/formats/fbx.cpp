@@ -1,8 +1,11 @@
 #include "src/import/formats/formats.h"
 
 #include "src/import/context.h"
+#include "src/import/formats/fbx_animation.h"
+#include "src/import/formats/fbx_deformers.h"
 #include "src/import/formats/fbx_geometry.h"
 #include "src/import/formats/fbx_materials.h"
+#include "src/import/formats/fbx_objects.h"
 #include "src/import/formats/fbx_props.h"
 #include "src/import/resources.h"
 #include "src/scene/scene.h"
@@ -13,6 +16,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -122,6 +126,24 @@ namespace importer
             );
         }
 
+        // A scene node holds one skin index, so a mesh with several skin deformers uses only the
+        // first, noted once per mesh.
+        void read_node_skin(const ufbx_mesh &mesh, scene::Node &node, std::set<uint32_t> &noted, ImportContext &ctx)
+        {
+            if (mesh.skin_deformers.count == 0 || mesh.skin_deformers.data[0]->clusters.count == 0)
+            {
+                return;
+            }
+            node.skin = mesh.skin_deformers.data[0]->typed_id;
+            if (mesh.skin_deformers.count > 1 && noted.insert(mesh.element_id).second)
+            {
+                ctx.diagnostics.note(
+                    "mesh '" + fbx::text(mesh.name) + "': " + std::to_string(mesh.skin_deformers.count) +
+                    " skin deformers, only the first is used"
+                );
+            }
+        }
+
         void read_nodes(const ufbx_scene &file, scene::Scene &out, ImportContext &ctx)
         {
             out.nodes.resize(file.nodes.count);
@@ -157,9 +179,12 @@ namespace importer
         // lists becomes one scene mesh per list.
         using MeshKey = std::pair<uint32_t, fbx::MaterialSlots>;
 
-        bool read_attachments(const ufbx_scene &file, scene::Scene &out, ImportContext &ctx)
+        bool read_attachments(
+            const ufbx_scene &file, scene::Scene &out, ImportContext &ctx, std::vector<const ufbx_mesh *> &mesh_sources
+        )
         {
             std::map<MeshKey, uint32_t> meshes;
+            std::set<uint32_t> multi_skin_noted;
             for (size_t i = 0; i < file.nodes.count; i++)
             {
                 const ufbx_node &node = *file.nodes.data[i];
@@ -174,6 +199,7 @@ namespace importer
                 {
                 case UFBX_ELEMENT_MESH:
                     slots = material_slots(node);
+                    read_node_skin(*node.mesh, out.nodes[i], multi_skin_noted, ctx);
                     break;
                 case UFBX_ELEMENT_NURBS_SURFACE:
                 {
@@ -205,7 +231,8 @@ namespace importer
                 switch (node.attrib_type)
                 {
                 case UFBX_ELEMENT_MESH:
-                    converted = fbx::read_mesh(*node.mesh, slots, ctx, mesh);
+                    converted =
+                        fbx::read_mesh(*node.mesh, slots, ctx, mesh) && fbx::read_deformers(*node.mesh, ctx, mesh);
                     break;
                 case UFBX_ELEMENT_LINE_CURVE:
                     converted = fbx::read_line_curve(*ufbx_as_line_curve(attrib), ctx, mesh);
@@ -254,6 +281,7 @@ namespace importer
                     continue;
                 }
                 const auto index = static_cast<uint32_t>(out.meshes.size());
+                mesh_sources.push_back(node.attrib_type == UFBX_ELEMENT_MESH ? node.mesh : nullptr);
                 out.meshes.push_back(std::move(mesh));
                 meshes.emplace(std::move(key), index);
                 out.nodes[i].mesh = index;
@@ -292,6 +320,8 @@ namespace importer
         opts.generate_missing_normals = true;
         // An out-of-range index rejects the file instead of being clamped.
         opts.index_error_handling = UFBX_INDEX_ERROR_HANDLING_ABORT_LOADING;
+        // ufbx drops zero, negative and NaN weights, which leaves each vertex's real influences.
+        opts.clean_skin_weights = true;
         // Blender writes its Principled BSDF as FBX Phong values in a fixed way, which ufbx can
         // turn back into roughness and metallic.
         opts.use_blender_pbr_material = true;
@@ -338,11 +368,19 @@ namespace importer
             out.extras.properties.push_back(std::move(property));
         }
 
-        read_nodes(*file, out, ctx);
-        if (!read_attachments(*file, out, ctx))
+        if (!fbx::read_skins(*file, ctx, out))
         {
             return false;
         }
+        read_nodes(*file, out, ctx);
+        std::vector<const ufbx_mesh *> mesh_sources;
+        if (!read_attachments(*file, out, ctx, mesh_sources))
+        {
+            return false;
+        }
+        fbx::read_cameras_and_lights(*file, ctx, out);
+        fbx::attach_objects(*file, ctx, out);
+        fbx::read_animations(*file, mesh_sources, ctx, out);
         fbx::read_materials(*file, ctx, out);
 
         out.scenes.emplace_back();

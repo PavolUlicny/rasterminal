@@ -333,7 +333,7 @@ namespace
             std::fprintf(
                 stderr,
                 "%s: failed to load '%s'\n"
-                "Native formats: .obj, .ply, .stl, .gltf, .glb; see --help for Assimp-backed formats\n",
+                "Native formats: .obj, .ply, .stl, .gltf, .glb, .fbx; see --help for Assimp-backed formats\n",
                 program_name(argv[0]), args.model_path.c_str()
             );
             return 1;

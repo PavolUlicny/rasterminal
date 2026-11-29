@@ -22,7 +22,7 @@ namespace importer
     // scene, the images its textures use are decoded, and the result must pass scene::validate.
     // Any exception from loading becomes the error; only building the result itself can throw.
     [[nodiscard]] ImportResult
-    import_scene(const std::string &path, const ImportOptions &options, HandlerTable handlers);
+    import_scene(const std::string &path, const ImportOptions &options, const HandlerTable &handlers);
     [[nodiscard]] ImportResult import_scene(const std::string &path, const ImportOptions &options);
 
     // One "note: <message>" line per diagnostic, then "note: <n> more notes not shown" when

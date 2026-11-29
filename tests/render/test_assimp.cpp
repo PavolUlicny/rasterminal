@@ -1,11 +1,11 @@
 #include "tests/inline_bmp.h"
 #include "tests/loader_util.h"
 
-#include "src/loaders/image_sniff.h"
-#include "src/loaders/mesh_assimp.h"
+#include "src/import/formats/assimp_materials.h"
 
 #include <assimp/AssertHandler.h>
 #include <assimp/material.h>
+#include <assimp/texture.h>
 
 #include <algorithm>
 #include <cstring>
@@ -505,26 +505,35 @@ TEST(assimp, embedded_format_hint_is_bounded_to_the_descriptor)
 {
     aiTexture texture;
     std::memcpy(texture.achFormatHint, "rgba8888X", sizeof texture.achFormatHint);
-    ASSERT_TRUE(assimp_detail::embedded_format_hint(texture) == "rgba8888");
+    ASSERT_TRUE(importer::assimp::embedded_format_hint(texture) == "rgba8888");
 
     std::memset(texture.achFormatHint, 'X', sizeof texture.achFormatHint);
     std::memcpy(texture.achFormatHint, "webp", 5);
-    ASSERT_TRUE(assimp_detail::embedded_format_hint(texture) == "webp");
+    ASSERT_TRUE(importer::assimp::embedded_format_hint(texture) == "webp");
 }
 
 // HL1 MDL and AMF use the same hint for opposite byte layouts.
 TEST(assimp, embedded_texel_layout_gates_raw_bytes_on_amf_origin)
 {
-    ASSERT_EQ(embedded_texel_layout("rgba8888", true), TexelLayout::RgbaInterleaved);
-    ASSERT_EQ(embedded_texel_layout("rgba8880", true), TexelLayout::RgbaInterleaved);
-    ASSERT_EQ(embedded_texel_layout("rgba8000", true), TexelLayout::RgbaInterleaved);
-    ASSERT_EQ(embedded_texel_layout("rgba8888", false), TexelLayout::ArgbTexels);
-    ASSERT_EQ(embedded_texel_layout("", true), TexelLayout::ArgbTexels);
-    ASSERT_EQ(embedded_texel_layout("", false), TexelLayout::ArgbTexels);
-    ASSERT_EQ(embedded_texel_layout("png", true), TexelLayout::ArgbTexels);
+    ASSERT_EQ(
+        importer::assimp::embedded_texel_layout("rgba8888", true), importer::assimp::TexelLayout::RgbaInterleaved
+    );
+    ASSERT_EQ(
+        importer::assimp::embedded_texel_layout("rgba8880", true), importer::assimp::TexelLayout::RgbaInterleaved
+    );
+    ASSERT_EQ(
+        importer::assimp::embedded_texel_layout("rgba8000", true), importer::assimp::TexelLayout::RgbaInterleaved
+    );
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("rgba8888", false), importer::assimp::TexelLayout::ArgbTexels);
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("", true), importer::assimp::TexelLayout::ArgbTexels);
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("", false), importer::assimp::TexelLayout::ArgbTexels);
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("png", true), importer::assimp::TexelLayout::ArgbTexels);
     // Ignore AMF's uninitialized ninth hint byte.
-    ASSERT_EQ(embedded_texel_layout(std::string_view("rgba8880B", 9), true), TexelLayout::RgbaInterleaved);
-    ASSERT_EQ(embedded_texel_layout("rgba8828", true), TexelLayout::ArgbTexels);
+    ASSERT_EQ(
+        importer::assimp::embedded_texel_layout(std::string_view("rgba8880B", 9), true),
+        importer::assimp::TexelLayout::RgbaInterleaved
+    );
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("rgba8828", true), importer::assimp::TexelLayout::ArgbTexels);
 }
 
 TEST(assimp, off_quad_uses_assimp_and_triangulates)
@@ -580,20 +589,15 @@ TEST(assimp, collada_flattens_node_transform)
     ASSERT_TRUE(dot(geometric, mesh.vertices[triangle.v[0]].normal) > 0.0f);
 }
 
+// The material names a second UV set the mesh lacks, so the texture samples the first one.
 TEST(assimp, missing_second_uv_set_falls_back_to_first)
 {
     TmpFile texture(tmp_path("rast_assimp_uv0.bmp"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
     TmpFile file(tmp_path("rast_assimp_uv1_fallback.dae"), kUv1FallbackCollada);
     const Mesh mesh = load_ok(file.path);
     const Material &material = mesh.mat_at(mesh.triangles.front().material_idx);
-    ASSERT_EQ(material.diffuse_map.uv_set, uint8_t{ 1 });
-    ASSERT_TRUE(mesh.has_uv1);
-    ASSERT_EQ(mesh.uv1.size(), mesh.vertices.size());
-    for (size_t i = 0; i < mesh.vertices.size(); i++)
-    {
-        ASSERT_NEAR(mesh.uv1[i].x, mesh.vertices[i].uv.x, 1e-6f);
-        ASSERT_NEAR(mesh.uv1[i].y, mesh.vertices[i].uv.y, 1e-6f);
-    }
+    ASSERT_TRUE(material.diffuse_map.tex >= 0);
+    ASSERT_EQ(material.diffuse_map.uv_set, uint8_t{ 0 });
 }
 
 TEST(assimp, x_maps_material_texture_and_alpha)
@@ -988,7 +992,7 @@ TEST(assimp, blend_func_ignores_a_longer_key_sharing_its_prefix)
     const aiColor3D diffuse(0.25f, 0.5f, 0.75f);
     material.AddProperty(&diffuse, 1, "$mat.blend.diffuse.color", 0, 0);
     int blend_func = -1;
-    ASSERT_TRUE(!assimp_detail::get_blend_func(material, blend_func));
+    ASSERT_TRUE(!importer::assimp::get_blend_func(material, blend_func));
     ASSERT_EQ(blend_func, -1);
 }
 
@@ -1001,7 +1005,7 @@ TEST(assimp, blend_func_is_found_behind_a_longer_key_sharing_its_prefix)
     const int mode = static_cast<int>(aiBlendMode_Additive);
     material.AddProperty(&mode, 1, AI_MATKEY_BLEND_FUNC);
     int blend_func = -1;
-    ASSERT_TRUE(assimp_detail::get_blend_func(material, blend_func));
+    ASSERT_TRUE(importer::assimp::get_blend_func(material, blend_func));
     ASSERT_EQ(blend_func, static_cast<int>(aiBlendMode_Additive));
 }
 
@@ -1009,7 +1013,7 @@ TEST(assimp, blend_func_is_absent_when_no_material_key_carries_it)
 {
     aiMaterial material;
     int blend_func = -1;
-    ASSERT_TRUE(!assimp_detail::get_blend_func(material, blend_func));
+    ASSERT_TRUE(!importer::assimp::get_blend_func(material, blend_func));
     ASSERT_EQ(blend_func, -1);
 }
 
@@ -1634,8 +1638,7 @@ TEST(assimp, ac_overlong_line_does_not_hide_subdivision)
     ASSERT_TRUE(captured.text().find("subdivision") != std::string::npos);
 }
 
-// Refill zero and non-finite normals left by GenSmoothNormals.
-TEST(assimp, zero_normal_vertices_are_refilled_from_adjacent_faces)
+TEST(assimp, zero_normals_are_regenerated_from_faces)
 {
     TmpFile file(tmp_path("rast_assimp_degenerate.x"), R"(xof 0303txt 0032
 Frame Root {
@@ -1652,12 +1655,11 @@ Frame Root {
 })");
     const Mesh mesh = load_ok(file.path);
     ASSERT_EQ(mesh.triangles.size(), size_t{ 2 });
-    // An isolated degenerate vertex uses the default normal.
-    bool saw_default = false;
-    for (const Vertex &vertex : mesh.vertices)
+    // The loader drops the unusable normals and the bake regenerates them. The vertices of the
+    // zero-area triangle have no face to take a normal from; it draws nothing.
+    for (const uint32_t index : mesh.triangles.front().v)
     {
-        ASSERT_NEAR(vertex.normal.length(), 1.0f, 1e-5f);
-        saw_default = saw_default || std::fabs(vertex.normal.y) > 0.5f;
+        // DirectX X is left-handed; Assimp mirrors it, so the face points down -z.
+        ASSERT_NEAR(mesh.vertices[index].normal.z, -1.0f, 1e-5f);
     }
-    ASSERT_TRUE(saw_default);
 }

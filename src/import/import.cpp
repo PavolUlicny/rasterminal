@@ -16,7 +16,7 @@
 
 namespace importer
 {
-    ImportResult import_scene(const std::string &path, const ImportOptions &options, HandlerTable handlers)
+    ImportResult import_scene(const std::string &path, const ImportOptions &options, const HandlerTable &handlers)
     {
         ImportResult result;
         std::optional<ImportContext> ctx;

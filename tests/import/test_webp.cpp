@@ -1,6 +1,5 @@
 #include "tests/test.h"
 #include "tests/webp_fixtures.h"
-#include "src/render/texture.h"
 #include "src/import/decode/webp.h"
 
 #include <cstdint>
@@ -234,41 +233,6 @@ TEST(webp_decode, valid_header_corrupt_body_returns_false)
     int w = 0;
     int h = 0;
     ASSERT_FALSE(importer::decode_webp_rgba(k_webp_corrupt_body, k_webp_corrupt_body_len, rgba, w, h));
-}
-
-// Texture::load_webp_from_memory
-
-TEST(webp_texture, load_success_populates_texture)
-{
-    Texture t;
-    ASSERT_TRUE(t.load_webp_from_memory(k_webp_lossy_solid, k_webp_lossy_solid_len));
-    ASSERT_TRUE(t.valid());
-    ASSERT_EQ(t.width, 4);
-    ASSERT_EQ(t.height, 4);
-    ASSERT_EQ(t.pixels.size(), size_t{ 4 } * 4 * 4);
-    // Sampling the loaded solid texture returns the decoded colour.
-    vec3 c = t.sample_rgb(0.5f, 0.5f);
-    ASSERT_NEAR(c.x, 201.0f / 255.0f, 0.04f);
-    ASSERT_NEAR(c.y, 90.0f / 255.0f, 0.04f);
-    ASSERT_NEAR(c.z, 41.0f / 255.0f, 0.04f);
-}
-
-TEST(webp_texture, load_failure_preserves_previous_data)
-{
-    Texture t;
-    ASSERT_TRUE(t.load_webp_from_memory(k_webp_lossy_solid, k_webp_lossy_solid_len));
-    const int old_w = t.width;
-    const int old_h = t.height;
-    const std::vector<uint8_t> old_pixels = t.pixels;
-
-    const uint8_t garbage[] = { 0xDE, 0xAD, 0xBE, 0xEF };
-    ASSERT_FALSE(t.load_webp_from_memory(garbage, sizeof(garbage)));
-    ASSERT_EQ(t.width, old_w);
-    ASSERT_EQ(t.height, old_h);
-    if (t.pixels != old_pixels)
-    {
-        ASSERT_FAIL("load_webp_from_memory() should leave pixels unchanged on failure");
-    }
 }
 
 // Thread safety: parallel decode (decode_textures runs in parallel)

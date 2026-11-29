@@ -39,14 +39,17 @@ namespace importer
             { "Wavefront OBJ", { ".obj" }, &load_obj }, { "glTF", { ".gltf", ".glb" }, &load_gltf },
             { "FBX", { ".fbx" }, &load_fbx },
         };
+
+        const FormatHandler ASSIMP = { "Assimp", {}, &load_assimp };
     } // namespace
 
     HandlerTable builtin_handlers() noexcept
     {
-        return { BUILTIN, std::size(BUILTIN) };
+        return { BUILTIN, std::size(BUILTIN), &ASSIMP };
     }
 
-    const FormatHandler *find_handler(HandlerTable table, std::string_view path, std::string_view *matched) noexcept
+    const FormatHandler *
+    find_handler(const HandlerTable &table, std::string_view path, std::string_view *matched) noexcept
     {
         const std::string_view name = file_name(path);
         const FormatHandler *best = nullptr;
@@ -65,7 +68,11 @@ namespace importer
                 }
             }
         }
-        if (best != nullptr && matched != nullptr)
+        if (best == nullptr)
+        {
+            return table.fallback;
+        }
+        if (matched != nullptr)
         {
             *matched = best_extension;
         }

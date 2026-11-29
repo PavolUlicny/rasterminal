@@ -88,41 +88,38 @@ TEST(byte_reader, unsigned_loads_in_both_orders)
     const uint8_t bytes[8] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };
 
     ASSERT_EQ(importer::load_le<uint8_t>(bytes), uint8_t{ 0x01 });
-    ASSERT_EQ(importer::load_be<uint8_t>(bytes), uint8_t{ 0x01 });
+    ASSERT_EQ(importer::load<uint8_t>(bytes, importer::ByteOrder::Big), uint8_t{ 0x01 });
     ASSERT_EQ(importer::load_le<uint16_t>(bytes), uint16_t{ 0x0201 });
-    ASSERT_EQ(importer::load_be<uint16_t>(bytes), uint16_t{ 0x0102 });
+    ASSERT_EQ(importer::load<uint16_t>(bytes, importer::ByteOrder::Big), uint16_t{ 0x0102 });
     ASSERT_EQ(importer::load_le<uint32_t>(bytes), uint32_t{ 0x04030201 });
-    ASSERT_EQ(importer::load_be<uint32_t>(bytes), uint32_t{ 0x01020304 });
+    ASSERT_EQ(importer::load<uint32_t>(bytes, importer::ByteOrder::Big), uint32_t{ 0x01020304 });
     ASSERT_EQ(importer::load_le<uint64_t>(bytes), uint64_t{ 0x0807060504030201 });
-    ASSERT_EQ(importer::load_be<uint64_t>(bytes), uint64_t{ 0x0102030405060708 });
+    ASSERT_EQ(importer::load<uint64_t>(bytes, importer::ByteOrder::Big), uint64_t{ 0x0102030405060708 });
 
     ASSERT_EQ(importer::load<uint16_t>(bytes, importer::ByteOrder::Little), importer::load_le<uint16_t>(bytes));
-    ASSERT_EQ(importer::load<uint16_t>(bytes, importer::ByteOrder::Big), importer::load_be<uint16_t>(bytes));
     ASSERT_EQ(importer::load<uint32_t>(bytes, importer::ByteOrder::Little), importer::load_le<uint32_t>(bytes));
-    ASSERT_EQ(importer::load<uint32_t>(bytes, importer::ByteOrder::Big), importer::load_be<uint32_t>(bytes));
     ASSERT_EQ(importer::load<uint64_t>(bytes, importer::ByteOrder::Little), importer::load_le<uint64_t>(bytes));
-    ASSERT_EQ(importer::load<uint64_t>(bytes, importer::ByteOrder::Big), importer::load_be<uint64_t>(bytes));
 }
 
 TEST(byte_reader, signed_loads_sign_extend_correctly)
 {
     const uint8_t ff_fe[2] = { 0xFF, 0xFE };
     ASSERT_EQ(importer::load_le<int16_t>(ff_fe), -257);
-    ASSERT_EQ(importer::load_be<int16_t>(ff_fe), -2);
+    ASSERT_EQ(importer::load<int16_t>(ff_fe, importer::ByteOrder::Big), -2);
 
     const uint8_t ff_ff_ff_fe[4] = { 0xFF, 0xFF, 0xFF, 0xFE };
     ASSERT_EQ(importer::load_le<int32_t>(ff_ff_ff_fe), -16777217);
-    ASSERT_EQ(importer::load_be<int32_t>(ff_ff_ff_fe), -2);
+    ASSERT_EQ(importer::load<int32_t>(ff_ff_ff_fe, importer::ByteOrder::Big), -2);
 
     const uint8_t minus_two_le[8] = { 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
     ASSERT_EQ(importer::load_le<int64_t>(minus_two_le), -2);
 
     const uint8_t eighty[1] = { 0x80 };
     ASSERT_EQ(importer::load_le<int8_t>(eighty), -128);
-    ASSERT_EQ(importer::load_be<int8_t>(eighty), -128);
+    ASSERT_EQ(importer::load<int8_t>(eighty, importer::ByteOrder::Big), -128);
 
     const uint8_t seven_f_ff[2] = { 0x7F, 0xFF };
-    ASSERT_EQ(importer::load_be<int16_t>(seven_f_ff), 32767);
+    ASSERT_EQ(importer::load<int16_t>(seven_f_ff, importer::ByteOrder::Big), 32767);
 }
 
 TEST(byte_reader, float_loads_keep_bit_patterns)
@@ -130,19 +127,21 @@ TEST(byte_reader, float_loads_keep_bit_patterns)
     const uint8_t one_le[4] = { 0x00, 0x00, 0x80, 0x3F };
     const uint8_t one_be[4] = { 0x3F, 0x80, 0x00, 0x00 };
     ASSERT_EQ(float_bits(importer::load_le<float>(one_le)), UINT32_C(0x3F800000));
-    ASSERT_EQ(float_bits(importer::load_be<float>(one_be)), UINT32_C(0x3F800000));
+    ASSERT_EQ(float_bits(importer::load<float>(one_be, importer::ByteOrder::Big)), UINT32_C(0x3F800000));
     ASSERT_TRUE(importer::load_le<float>(one_le) == 1.0f);
 
     const uint8_t negative_zero_le[4] = { 0x00, 0x00, 0x00, 0x80 };
     ASSERT_EQ(float_bits(importer::load_le<float>(negative_zero_le)), UINT32_C(0x80000000));
 
     const uint8_t nan_be[4] = { 0x7F, 0xC0, 0x00, 0x01 };
-    ASSERT_EQ(float_bits(importer::load_be<float>(nan_be)), UINT32_C(0x7FC00001));
+    ASSERT_EQ(float_bits(importer::load<float>(nan_be, importer::ByteOrder::Big)), UINT32_C(0x7FC00001));
 
     const uint8_t double_one_le[8] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F };
     const uint8_t double_one_be[8] = { 0x3F, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
     ASSERT_EQ(double_bits(importer::load_le<double>(double_one_le)), UINT64_C(0x3FF0000000000000));
-    ASSERT_EQ(double_bits(importer::load_be<double>(double_one_be)), UINT64_C(0x3FF0000000000000));
+    ASSERT_EQ(
+        double_bits(importer::load<double>(double_one_be, importer::ByteOrder::Big)), UINT64_C(0x3FF0000000000000)
+    );
 
     const uint8_t double_minus_two_and_a_half_le[8] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0xC0 };
     ASSERT_EQ(double_bits(importer::load_le<double>(double_minus_two_and_a_half_le)), UINT64_C(0xC004000000000000));
@@ -331,7 +330,6 @@ TEST(byte_reader, reader_reads_big_endian)
     const uint8_t bytes[10] = { 0x00, 0x00, 0x00, 0x2A, 0xFF, 0xFE, 0x3F, 0x80, 0x00, 0x00 };
     importer::ByteReader reader(bytes, sizeof(bytes), importer::ByteOrder::Big);
 
-    ASSERT_EQ(reader.order(), importer::ByteOrder::Big);
     ASSERT_EQ(reader.read<uint32_t>(), uint32_t{ 42 });
     ASSERT_EQ(reader.read<int16_t>(), int16_t{ -2 });
     ASSERT_EQ(float_bits(reader.read<float>()), UINT32_C(0x3F800000));
@@ -354,7 +352,6 @@ TEST(byte_reader, read_past_end_fails_and_sticks)
     ASSERT_EQ(reader.read<uint8_t>(), uint8_t{ 0 });
     ASSERT_EQ(reader.offset(), size_t{ 4 });
     ASSERT_TRUE(reader.bytes(1) == nullptr);
-    reader.seek(0);
     reader.skip(0);
     ASSERT_EQ(reader.offset(), size_t{ 4 });
     ASSERT_FALSE(reader.ok());
@@ -391,7 +388,7 @@ TEST(byte_reader, bytes_returns_views_into_the_buffer)
     ASSERT_EQ(reader.offset(), size_t{ 3 });
 }
 
-TEST(byte_reader, skip_and_seek_bounds)
+TEST(byte_reader, skip_bounds)
 {
     const uint8_t bytes[4] = { 0xAA, 0xBB, 0xCC, 0xDD };
 
@@ -404,28 +401,11 @@ TEST(byte_reader, skip_and_seek_bounds)
 
     {
         importer::ByteReader reader(bytes, sizeof(bytes));
-        reader.seek(reader.size());
-        ASSERT_TRUE(reader.ok());
-        reader.seek(reader.size() + 1);
-        ASSERT_FALSE(reader.ok());
-        ASSERT_EQ(reader.offset(), size_t{ 4 });
-    }
-
-    {
-        importer::ByteReader reader(bytes, sizeof(bytes));
-        reader.seek(2);
+        reader.skip(2);
         ASSERT_TRUE(reader.ok());
         reader.skip(std::numeric_limits<size_t>::max());
         ASSERT_FALSE(reader.ok());
         ASSERT_EQ(reader.offset(), size_t{ 2 });
-    }
-
-    {
-        importer::ByteReader reader(bytes, sizeof(bytes));
-        ASSERT_EQ(reader.read<uint16_t>(), uint16_t{ 0xBBAA });
-        reader.seek(0);
-        ASSERT_TRUE(reader.ok());
-        ASSERT_EQ(reader.read<uint16_t>(), uint16_t{ 0xBBAA });
     }
 }
 
@@ -438,8 +418,6 @@ TEST(byte_reader, empty_reader)
     ASSERT_TRUE(defaulted.ok());
     ASSERT_TRUE(defaulted.bytes(0) == nullptr);
     ASSERT_TRUE(defaulted.ok());
-    defaulted.seek(0);
-    ASSERT_TRUE(defaulted.ok());
     ASSERT_EQ(defaulted.read<uint8_t>(), uint8_t{ 0 });
     ASSERT_FALSE(defaulted.ok());
 
@@ -449,8 +427,6 @@ TEST(byte_reader, empty_reader)
     ASSERT_EQ(empty.remaining(), size_t{ 0 });
     ASSERT_TRUE(empty.ok());
     ASSERT_TRUE(empty.bytes(0) == nullptr);
-    ASSERT_TRUE(empty.ok());
-    empty.seek(0);
     ASSERT_TRUE(empty.ok());
     ASSERT_EQ(empty.read<uint8_t>(), uint8_t{ 0 });
     ASSERT_FALSE(empty.ok());

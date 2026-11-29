@@ -80,39 +80,6 @@ namespace importer
         }
     } // namespace
 
-    bool decode_ktx2_rgba(const void *data, size_t size, std::vector<uint8_t> &out_rgba, int &w, int &h)
-    {
-        // The transcoder accepts only a uint32_t input size.
-        if (!data || size == 0 || size > static_cast<size_t>(UINT32_MAX))
-        {
-            return false;
-        }
-
-        ensure_basisu_init();
-
-        basist::ktx2_transcoder transcoder;
-        if (!transcoder.init(data, static_cast<uint32_t>(size)))
-        {
-            return false;
-        }
-        if (!transcoder.start_transcoding())
-        {
-            return false;
-        }
-
-        scene::ImageLevel level;
-        bool alpha = false;
-        if (!transcode_level(transcoder, /*level=*/0, level, alpha))
-        {
-            return false;
-        }
-
-        out_rgba = std::move(level.pixels);
-        w = static_cast<int>(level.width);
-        h = static_cast<int>(level.height);
-        return true;
-    }
-
     bool decode_ktx2_levels(
         const void *data,
         size_t size,

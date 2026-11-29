@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <string>
 #include <vector>
 
 // Use SSE2 for bilinear blending where available; keep the same arithmetic order elsewhere.
@@ -42,7 +41,7 @@ enum class WrapMode : uint8_t
     Mirror
 };
 
-// Row-major RGBA texture decoded by stb_image or a format-specific decoder.
+// Row-major RGBA texture; the legacy bake fills it from decoded scene images.
 struct Texture
 {
     int width = 0;
@@ -50,18 +49,6 @@ struct Texture
     std::vector<uint8_t> pixels; // RGBA, row-major, top-left first
     WrapMode wrap_s = WrapMode::Repeat;
     WrapMode wrap_t = WrapMode::Repeat;
-
-    // Failure leaves the object unchanged.
-    [[nodiscard]] bool load(const std::string &path);
-
-    // Load an stb_image format from memory. Failure leaves the object unchanged.
-    [[nodiscard]] bool load_from_memory(const uint8_t *data, size_t size);
-
-    // Load KTX2 through basisu. Failure leaves the object unchanged.
-    [[nodiscard]] bool load_ktx2_from_memory(const uint8_t *data, size_t size);
-
-    // Load WebP through libwebp. Failure leaves the object unchanged.
-    [[nodiscard]] bool load_webp_from_memory(const uint8_t *data, size_t size);
 
     [[nodiscard]] bool valid() const { return width > 0 && height > 0; }
 

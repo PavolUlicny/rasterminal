@@ -349,7 +349,15 @@ add_executable(rasterminal
   src/import/formats/fbx_props.cpp
   src/import/formats/fbx_geometry.cpp
   src/import/formats/fbx_materials.cpp
-  src/loaders/mesh_assimp.cpp
+  src/import/formats/fbx_deformers.cpp
+  src/import/formats/fbx_objects.cpp
+  src/import/formats/fbx_animation.cpp
+  src/import/formats/assimp_prechecks.cpp
+  src/import/formats/assimp.cpp
+  src/import/formats/assimp_geometry.cpp
+  src/import/formats/assimp_materials.cpp
+  src/import/formats/assimp_objects.cpp
+  src/import/formats/assimp_animation.cpp
   src/render/camera.cpp
   src/render/rasterize.cpp
   src/render/renderer.cpp
@@ -453,27 +461,27 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_assimp_prechecks.cpp
     tests/import/test_format_assimp.cpp
     tests/scene/test_validate.cpp
-    tests/loaders/test_obj.cpp
-    tests/loaders/test_ply.cpp
-    tests/loaders/test_stl.cpp
-    tests/loaders/test_assimp.cpp
-    tests/loaders/test_fbx.cpp
-    tests/loaders/test_gltf.cpp
-    tests/loaders/test_gltf_topology.cpp
-    tests/loaders/test_gltf_vertex_colors.cpp
-    tests/loaders/test_gltf_textures.cpp
-    tests/loaders/test_gltf_texcoord1.cpp
-    tests/loaders/test_gltf_texture_transform.cpp
-    tests/loaders/test_gltf_draco.cpp
-    tests/loaders/test_gltf_meshopt.cpp
-    tests/loaders/test_gltf_ktx2.cpp
-    tests/loaders/test_gltf_webp.cpp
-    tests/loaders/test_mesh_geometry.cpp
-    tests/loaders/test_mesh_vcache.cpp
-    tests/loaders/test_model_paths.cpp
+    tests/render/test_obj.cpp
+    tests/render/test_ply.cpp
+    tests/render/test_stl.cpp
+    tests/render/test_assimp.cpp
+    tests/render/test_fbx.cpp
+    tests/render/test_gltf.cpp
+    tests/render/test_gltf_topology.cpp
+    tests/render/test_gltf_vertex_colors.cpp
+    tests/render/test_gltf_textures.cpp
+    tests/render/test_gltf_texcoord1.cpp
+    tests/render/test_gltf_texture_transform.cpp
+    tests/render/test_gltf_draco.cpp
+    tests/render/test_gltf_meshopt.cpp
+    tests/render/test_gltf_ktx2.cpp
+    tests/render/test_gltf_webp.cpp
+    tests/render/test_mesh_geometry.cpp
+    tests/render/test_mesh_vcache.cpp
+    tests/render/test_model_paths.cpp
     tests/texture/test_texture.cpp
-    tests/texture/test_ktx2.cpp
-    tests/texture/test_webp.cpp
+    tests/import/test_ktx2.cpp
+    tests/import/test_webp.cpp
     tests/rasterize/test_rasterize.cpp
     tests/rasterize/test_rasterize_texture.cpp
     tests/rasterize/test_rasterize_vcol.cpp
@@ -528,10 +536,15 @@ if(RASTERMINAL_BUILD_TESTS)
     src/import/formats/fbx_props.cpp
     src/import/formats/fbx_geometry.cpp
     src/import/formats/fbx_materials.cpp
+    src/import/formats/fbx_deformers.cpp
+    src/import/formats/fbx_objects.cpp
+    src/import/formats/fbx_animation.cpp
     src/import/formats/assimp_prechecks.cpp
     src/import/formats/assimp.cpp
     src/import/formats/assimp_geometry.cpp
-    src/loaders/mesh_assimp.cpp
+    src/import/formats/assimp_materials.cpp
+    src/import/formats/assimp_objects.cpp
+    src/import/formats/assimp_animation.cpp
     src/render/texture.cpp
     src/import/decode/ktx2.cpp
     src/import/decode/webp.cpp

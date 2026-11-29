@@ -10,7 +10,7 @@
 
 **A 3D model viewer that renders entirely in your terminal.**
 
-rasterminal renders on the CPU in real time, with no GPU or display server. It runs on Linux, macOS and Windows, and works over SSH. Native loaders handle OBJ, PLY, STL and glTF; Assimp handles more than 40 other formats.
+rasterminal renders on the CPU in real time, with no GPU or display server. It runs on Linux, macOS and Windows, and works over SSH. Native loaders handle OBJ, PLY, STL, glTF and FBX; Assimp handles more than 40 other formats.
 
 ![rasterminal spinning a model](assets/demo.gif)
 
@@ -269,36 +269,49 @@ Terminals do not report key releases, so only the most recently pressed movement
 
 | Format | Support |
 | --- | --- |
-| OBJ / MTL | Triangles, quads and n-gons; diffuse `map_Kd`, specular `map_Ks`, and normal `map_Bump` / `norm` maps |
-| PLY | ASCII and binary, little-endian and big-endian; vertex and face colors |
+| OBJ / MTL | Triangles and polygons of any size, smoothing groups; Phong and PBR materials with diffuse, specular, normal or bump, emissive, roughness and metallic maps |
+| PLY | ASCII and binary, little-endian and big-endian; polygons of any size, vertex and face colors, and the texture a MeshLab `TextureFile` comment names |
 | STL | ASCII and binary; Z-up coordinates remapped to Y-up; ASCII lines limited to 64 KB |
 | glTF 2.0 / GLB | External and embedded data; PBR materials, vertex colors, double-sided materials and a second UV set, `TEXCOORD_1` |
+| FBX | Binary and ASCII; node hierarchy, polygons of any size, Phong and PBR materials, embedded textures; hidden nodes are not drawn, and LOD groups draw their most detailed level |
 
 The glTF loader supports these extensions:
 
 | Extension | Support |
 | --- | --- |
-| `KHR_draco_mesh_compression` | Draco mesh compression |
+| `KHR_draco_mesh_compression` | Draco mesh compression, except on big-endian hosts |
 | `EXT_meshopt_compression`, `KHR_meshopt_compression` | meshopt compression |
+| `KHR_mesh_quantization` | Quantized vertex attributes |
+| `EXT_mesh_gpu_instancing` | Mesh instancing |
 | `KHR_texture_basisu` | KTX2 / Basis Universal textures |
 | `EXT_texture_webp` | WebP textures |
-| `KHR_materials_unlit` | Unlit materials |
+| `MSFT_texture_dds` | DDS textures |
 | `KHR_texture_transform` | Texture transforms |
+| `KHR_materials_unlit` | Unlit materials |
+| `KHR_materials_pbrSpecularGlossiness` | Specular-glossiness materials |
+| `KHR_materials_emissive_strength` | Emission brighter than the base factor allows |
+| `KHR_materials_transmission` | Transmission, approximated with alpha blending |
+| `KHR_node_visibility` | Hidden nodes are not drawn |
+| `MSFT_lod` | The most detailed level is drawn |
 
-OBJ, PLY, STL and glTF/GLB always use their native loaders. A parsing failure reports an error without retrying through Assimp.
+The loader also reads the other `KHR_materials_*` extensions, `KHR_materials_variants`, `KHR_lights_punctual`, `EXT_lights_image_based`, `KHR_animation_pointer` and `KHR_gaussian_splatting`, so files that require them load, but the image does not change. A file whose `extensionsRequired` names any other extension does not load.
+
+Textures load by their content, whatever the model format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Radiance HDR, PNM, KTX2, WebP and DDS.
+
+The viewer draws a model's triangles in their rest pose. Animation, skinning and morph targets do not play, cameras and lights in the file are ignored, and points, lines and Gaussian splats are not drawn.
+
+OBJ, PLY, STL, glTF/GLB and FBX always use their native loaders. A parsing failure reports an error without retrying through Assimp.
 
 ### Assimp formats
 
-Assimp imports static geometry, scene transforms, common materials and textures for these formats:
+Assimp imports geometry, scene transforms, common materials and textures for these formats:
 
 - AMF, 3DS, AC, ASE, Assbin, B3D, Collada, DXF, HMP, IrrMesh, IQM, IRR
 - LWO/LWS, MD2/MD3/MD5/MDC/MDL, NFF/NDO/OFF, Ogre, OpenGEX, MS3D, COB
-- Blender, IFC, XGL, FBX, Q3D/Q3BSP, RAW, SIB, SMD, Terragen, Unreal 3D
+- Blender, IFC, XGL, Q3D/Q3BSP, RAW, SIB, SMD, Terragen, Unreal 3D
 - DirectX X, X3D, 3MF, MMD
 
-The loader flattens scene transforms and instances. It uses the first texture for each supported material role and caps `--smooth-angle 180` to Assimp's 175-degree limit.
-
-Animation, skinning, cameras, lights and format-specific metadata are not imported. BVH and CSM provide motion-capture data without model geometry and are unsupported.
+The loader uses the first texture for each supported material role. BVH and CSM provide motion-capture data without model geometry and are unsupported. On big-endian hosts, Collada files with textured materials do not load.
 
 ## Requirements
 
@@ -322,16 +335,16 @@ All third-party libraries are included under [`vendor/`](vendor/). See the [vend
 | --- | --- | --- | --- |
 | [Assimp](https://github.com/assimp/assimp) | v6.0.5 | BSD-3-Clause plus bundled-component licenses | Import-only loader for formats without a native loader |
 | [cgltf](https://github.com/jkuhlmann/cgltf) | master, post-v1.15 | MIT | glTF / GLB parsing |
-| [stb_image](https://github.com/nothings/stb) | v2.30 | MIT / Unlicense | Image loading |
+| [stb_image](https://github.com/nothings/stb) | v2.30 | MIT / Unlicense | PNG, JPEG, BMP, TGA, GIF, PSD, HDR and PNM decoding |
 | [tinyobjloader](https://github.com/tinyobjloader/tinyobjloader) | v2.0.0rc13 | MIT | OBJ / MTL parsing |
 | [ufbx](https://github.com/ufbx/ufbx) | v0.23.1 | MIT / Unlicense | FBX parsing |
 | [jsmn](https://github.com/zserge/jsmn) | master, post-v1.1.0 | MIT | glTF extension JSON that cgltf does not parse |
 | [bcdec](https://github.com/iOrange/bcdec) | v0.985 | MIT / Unlicense | BC1 to BC7 decoding for DDS textures |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer) | v1.1 | MIT | Vertex cache / overdraw / fetch optimization |
 | [draco](https://github.com/google/draco) | 1.5.9 | Apache-2.0 | Draco mesh decompression for `KHR_draco_mesh_compression` |
-| [basis_universal](https://github.com/BinomialLLC/basis_universal) | v2_50 | Apache-2.0 | KTX2 / Basis Universal texture transcoding for `KHR_texture_basisu` |
+| [basis_universal](https://github.com/BinomialLLC/basis_universal) | v2_50 | Apache-2.0 | KTX2 / Basis Universal texture transcoding |
 | [zstd](https://github.com/facebook/zstd) | bundled with basis_universal v2_50 | BSD-3 | Zstd decompression for KTX2 UASTC payloads |
-| [libwebp](https://chromium.googlesource.com/webm/libwebp) | v1.6.0 | BSD-3 + PATENTS | WebP texture decoding for `EXT_texture_webp` |
+| [libwebp](https://chromium.googlesource.com/webm/libwebp) | v1.6.0 | BSD-3 + PATENTS | WebP texture decoding |
 | [miniz](https://github.com/richgel999/miniz) | 3.1.2 | MIT | zlib deflate for the kitty graphics direct transport |
 
 ## License

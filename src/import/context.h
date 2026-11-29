@@ -20,7 +20,8 @@ namespace importer
     struct ImportContext
     {
         std::string path;      // the model file as given
-        std::string extension; // the registry extension that matched: lowercase, with its dot
+        std::string extension; // the registry extension that matched, lowercase with its dot; empty
+                               // for the fallback handler, which inspects the path itself
         ImportOptions options;
         Resources resources;
         Diagnostics diagnostics;

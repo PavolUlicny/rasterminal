@@ -2,9 +2,9 @@
 # from this list in either direction, so remove a test here once it passes.
 #
 # Known causes: the vendored Draco decoder reads its bitstream in host byte order, so
-# Draco-compressed glTF meshes do not load. The Collada, MD2, OpenGEX and Terragen Assimp
-# importers fail. qemu-user prints its own message when a guest dies from SIGQUIT, which changes
-# the terminal output.
+# Draco-compressed glTF meshes do not load. The Collada (out of memory on files with textured
+# materials), MD2, OpenGEX and Terragen Assimp importers fail. qemu-user prints its own message
+# when a guest dies from SIGQUIT, which changes the terminal output.
 
 assimp.collada_grayscale_bump_converts_to_normals
 assimp.collada_shared_diffuse_and_bump_decode_separately
@@ -15,6 +15,9 @@ assimp.ogex_finds_up_axis_after_a_long_comment
 assimp.ogex_ignores_metrics_inside_comments
 assimp.ogex_zup_default_is_remapped_to_yup
 assimp.terragen_grid_remaps_to_yup_and_faces_the_sky
+assimp_scene.collada_bump_to_bump_slot
+assimp_scene.collada_phong
+assimp_scene.shared_texture_dedupe
 gltf_draco.color0_alpha_ignored_without_blend
 gltf_draco.color0_alpha_under_blend
 gltf_draco.decode_color0

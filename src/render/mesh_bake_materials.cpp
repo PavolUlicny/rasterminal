@@ -162,6 +162,7 @@ namespace
             {
                 refs.normal = &phong.bump_texture;
             }
+            refs.occlusion = valid_ref(material.occlusion_texture);
             return refs;
         }
 
@@ -781,6 +782,11 @@ MaterialBaker::Impl::build(const scene::Material &source, const scene::Primitive
         if (emission_active(material.emissive))
         {
             bind(material.emissive_map, refs.emissive, primitive);
+        }
+        bind(material.occlusion_map, refs.occlusion, primitive);
+        if (refs.occlusion != nullptr)
+        {
+            material.occlusion_strength = clamp(refs.occlusion->scale, 0.0f, 1.0f);
         }
         material.double_sided = source.double_sided;
         material.metallic = 0.0f;

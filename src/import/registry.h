@@ -24,14 +24,18 @@ namespace importer
     {
         const FormatHandler *data = nullptr;
         size_t size = 0;
+        // Used when no extension matches; its loader decides whether it reads the file (Assimp
+        // claims dozens of extensions, two-part ones included).
+        const FormatHandler *fallback = nullptr;
     };
 
     // The formats this build reads.
     [[nodiscard]] HandlerTable builtin_handlers() noexcept;
 
     // The handler with the longest extension that ends the file name of `path`, ignoring
-    // ASCII case, or nullptr. `matched` receives that extension. Only the file name counts:
-    // "models.obj/readme" matches nothing.
+    // ASCII case, else the table's fallback (which may be nullptr). `matched` receives that
+    // extension, or stays untouched for the fallback. Only the file name counts:
+    // "models.obj/readme" matches no extension.
     [[nodiscard]] const FormatHandler *
-    find_handler(HandlerTable table, std::string_view path, std::string_view *matched = nullptr) noexcept;
+    find_handler(const HandlerTable &table, std::string_view path, std::string_view *matched = nullptr) noexcept;
 } // namespace importer

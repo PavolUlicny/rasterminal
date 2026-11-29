@@ -359,9 +359,10 @@ TEST(import, unsupported_extension)
     ASSERT_FALSE(result.ok);
     ASSERT_TRUE(result.error == "unsupported file extension");
 
+    // The built-in table falls back to Assimp, which names what it does not read.
     result = importer::import_scene("model.rasterminal_no_such_format", importer::ImportOptions{});
     ASSERT_FALSE(result.ok);
-    ASSERT_TRUE(result.error == "unsupported file extension");
+    ASSERT_TRUE(result.error == "Assimp does not read '.rasterminal_no_such_format' files");
 }
 
 TEST(import, print_diagnostics_format)

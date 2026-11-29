@@ -94,11 +94,6 @@ namespace importer
         return load<T>(p, ByteOrder::Little);
     }
 
-    template <typename T> [[nodiscard]] T load_be(const uint8_t *p) noexcept
-    {
-        return load<T>(p, ByteOrder::Big);
-    }
-
     // Size arithmetic for counts read from files. On overflow they return false and leave
     // `out` unchanged.
     [[nodiscard]] constexpr bool checked_add(size_t a, size_t b, size_t &out) noexcept
@@ -142,7 +137,7 @@ namespace importer
         return offset <= size && length <= size - offset;
     }
 
-    // Sequential reads over a byte range in one byte order. A read, skip or seek past the end
+    // Sequential reads over a byte range in one byte order. A read or skip past the end
     // fails the reader: it returns zero (bytes() returns nullptr), leaves the offset where it
     // was, and every later call fails the same way. Callers check ok() before using the values
     // of a group of reads.
@@ -158,23 +153,7 @@ namespace importer
         [[nodiscard]] size_t size() const noexcept { return size_; }
         [[nodiscard]] size_t offset() const noexcept { return offset_; }
         [[nodiscard]] size_t remaining() const noexcept { return size_ - offset_; }
-        [[nodiscard]] ByteOrder order() const noexcept { return order_; }
         [[nodiscard]] bool ok() const noexcept { return ok_; }
-
-        // Moves to an absolute offset. offset == size() is valid.
-        void seek(size_t offset) noexcept
-        {
-            if (!ok_)
-            {
-                return;
-            }
-            if (offset > size_)
-            {
-                ok_ = false;
-                return;
-            }
-            offset_ = offset;
-        }
 
         void skip(size_t count) noexcept
         {

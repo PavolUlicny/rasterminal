@@ -1104,6 +1104,7 @@ TEST(bake, phong_mapping)
     const uint32_t specular = add_image(scene, rgba8_image(70, 0, 0));
     const uint32_t normal = add_image(scene, rgba8_image(80, 0, 0));
     const uint32_t emissive = add_image(scene, rgba8_image(90, 0, 0));
+    const uint32_t occlusion = add_image(scene, rgba8_image(95, 0, 0));
 
     scene::Material mapped;
     mapped.model = scene::ShadingModel::Phong;
@@ -1118,6 +1119,9 @@ TEST(bake, phong_mapping)
     mapped.phong = phong;
     mapped.emissive = { 0.1f, 0.2f, 0.3f };
     mapped.emissive_texture = texture_ref(add_texture(scene, emissive));
+    // Assimp formats carry ambient occlusion maps on classic materials.
+    mapped.occlusion_texture = texture_ref(add_texture(scene, occlusion));
+    mapped.occlusion_texture.scale = 0.75f;
     mapped.double_sided = true;
 
     scene::Material cutout;
@@ -1175,6 +1179,8 @@ TEST(bake, phong_mapping)
     ASSERT_NEAR(baked.normal_scale, 1.0f, 1e-6f);
     expect_vec(baked.emissive, 0.1f, 0.2f, 0.3f);
     ASSERT_EQ(texture_at(mesh, baked.emissive_map).pixels[0], uint8_t{ 90 });
+    ASSERT_EQ(texture_at(mesh, baked.occlusion_map).pixels[0], uint8_t{ 95 });
+    ASSERT_NEAR(baked.occlusion_strength, 0.75f, 1e-6f);
     ASSERT_TRUE(baked.double_sided);
     ASSERT_TRUE(baked.blend);
     ASSERT_NEAR(baked.alpha, 0.5f, 1e-6f);

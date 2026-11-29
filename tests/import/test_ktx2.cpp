@@ -1,10 +1,12 @@
 #include "tests/test.h"
 #include "tests/ktx2_fixtures.h"
 #include "src/import/decode/ktx2.h"
-#include "src/render/texture.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace
@@ -16,16 +18,30 @@ namespace
             [(((static_cast<size_t>(y) * static_cast<size_t>(w)) + static_cast<size_t>(x)) * 4) +
              static_cast<size_t>(c)];
     }
-} // namespace
 
-// decode_ktx2_rgba: ETC1S happy path
+    // The largest mip level as RGBA8.
+    bool decode_top_level(const void *data, size_t size, std::vector<uint8_t> &rgba, int &w, int &h)
+    {
+        std::vector<scene::ImageLevel> levels;
+        uint8_t channels = 0;
+        std::string error;
+        if (!importer::decode_ktx2_levels(data, size, levels, channels, error) || levels.empty())
+        {
+            return false;
+        }
+        rgba = std::move(levels[0].pixels);
+        w = static_cast<int>(levels[0].width);
+        h = static_cast<int>(levels[0].height);
+        return true;
+    }
+} // namespace
 
 TEST(ktx2_decode, etc1s_solid_decodes_to_expected_color)
 {
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_TRUE(importer::decode_ktx2_rgba(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len, rgba, w, h));
+    ASSERT_TRUE(decode_top_level(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len, rgba, w, h));
     ASSERT_EQ(w, 4);
     ASSERT_EQ(h, 4);
     ASSERT_EQ(rgba.size(), size_t{ 4 } * 4 * 4);
@@ -44,8 +60,6 @@ TEST(ktx2_decode, etc1s_solid_decodes_to_expected_color)
     }
 }
 
-// decode_ktx2_rgba: UASTC + Zstd happy path (also proves the zstd link path)
-
 TEST(ktx2_decode, uastc_zstd_quad_decodes_with_correct_layout)
 {
     std::vector<uint8_t> rgba;
@@ -53,7 +67,7 @@ TEST(ktx2_decode, uastc_zstd_quad_decodes_with_correct_layout)
     int h = 0;
     // A successful decode of this fixture proves BASISD_SUPPORT_KTX2_ZSTD is wired and
     // the zstd amalgam linked: the payload is Zstd-supercompressed.
-    ASSERT_TRUE(importer::decode_ktx2_rgba(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad_len, rgba, w, h));
+    ASSERT_TRUE(decode_top_level(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad_len, rgba, w, h));
     ASSERT_EQ(w, 4);
     ASSERT_EQ(h, 4);
     ASSERT_EQ(rgba.size(), size_t{ 4 } * 4 * 4);
@@ -77,14 +91,12 @@ TEST(ktx2_decode, uastc_zstd_quad_decodes_with_correct_layout)
     ASSERT_TRUE(px(rgba, w, 3, 3, 2) > 220);
 }
 
-// decode_ktx2_rgba: fail-loud paths
-
 TEST(ktx2_decode, null_data_returns_false)
 {
     std::vector<uint8_t> rgba;
     int w = -1;
     int h = -1;
-    ASSERT_FALSE(importer::decode_ktx2_rgba(nullptr, 16, rgba, w, h));
+    ASSERT_FALSE(decode_top_level(nullptr, 16, rgba, w, h));
 }
 
 TEST(ktx2_decode, zero_size_returns_false)
@@ -93,7 +105,7 @@ TEST(ktx2_decode, zero_size_returns_false)
     int w = 0;
     int h = 0;
     const uint8_t dummy = 0;
-    ASSERT_FALSE(importer::decode_ktx2_rgba(&dummy, 0, rgba, w, h));
+    ASSERT_FALSE(decode_top_level(&dummy, 0, rgba, w, h));
 }
 
 TEST(ktx2_decode, garbage_returns_false)
@@ -102,7 +114,7 @@ TEST(ktx2_decode, garbage_returns_false)
     int w = 0;
     int h = 0;
     const uint8_t garbage[] = { 0x00, 0x01, 0x02, 0x03, 0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44 };
-    ASSERT_FALSE(importer::decode_ktx2_rgba(garbage, sizeof(garbage), rgba, w, h));
+    ASSERT_FALSE(decode_top_level(garbage, sizeof(garbage), rgba, w, h));
 }
 
 TEST(ktx2_decode, valid_magic_truncated_body_returns_false)
@@ -113,7 +125,7 @@ TEST(ktx2_decode, valid_magic_truncated_body_returns_false)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_FALSE(importer::decode_ktx2_rgba(truncated.data(), truncated.size(), rgba, w, h));
+    ASSERT_FALSE(decode_top_level(truncated.data(), truncated.size(), rgba, w, h));
 }
 
 TEST(ktx2_decode, oversized_declared_dimension_fails_loud)
@@ -128,55 +140,21 @@ TEST(ktx2_decode, oversized_declared_dimension_fails_loud)
     std::vector<uint8_t> rgba;
     int w = 0;
     int h = 0;
-    ASSERT_FALSE(importer::decode_ktx2_rgba(bad.data(), bad.size(), rgba, w, h));
+    ASSERT_FALSE(decode_top_level(bad.data(), bad.size(), rgba, w, h));
 }
 
 TEST(ktx2_decode, failure_leaves_outputs_untouched)
 {
-    std::vector<uint8_t> rgba = { 1, 2, 3 };
-    int w = 7;
-    int h = 9;
+    std::vector<scene::ImageLevel> levels(1);
+    levels[0].width = 7;
+    uint8_t channels = 9;
+    std::string error;
     const uint8_t garbage[] = { 0xDE, 0xAD, 0xBE, 0xEF };
-    ASSERT_FALSE(importer::decode_ktx2_rgba(garbage, sizeof(garbage), rgba, w, h));
-    // out params must be untouched on failure.
-    ASSERT_EQ(rgba.size(), size_t{ 3 });
-    ASSERT_EQ(w, 7);
-    ASSERT_EQ(h, 9);
-}
-
-// Texture::load_ktx2_from_memory
-
-TEST(ktx2_texture, load_success_populates_texture)
-{
-    Texture t;
-    ASSERT_TRUE(t.load_ktx2_from_memory(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len));
-    ASSERT_TRUE(t.valid());
-    ASSERT_EQ(t.width, 4);
-    ASSERT_EQ(t.height, 4);
-    ASSERT_EQ(t.pixels.size(), size_t{ 4 } * 4 * 4);
-    // Sampling the loaded texture returns the solid colour.
-    vec3 c = t.sample_rgb(0.5f, 0.5f);
-    ASSERT_NEAR(c.x, 198.0f / 255.0f, 0.04f);
-    ASSERT_NEAR(c.y, 91.0f / 255.0f, 0.04f);
-    ASSERT_NEAR(c.z, 41.0f / 255.0f, 0.04f);
-}
-
-TEST(ktx2_texture, load_failure_preserves_previous_data)
-{
-    Texture t;
-    ASSERT_TRUE(t.load_ktx2_from_memory(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len));
-    const int old_w = t.width;
-    const int old_h = t.height;
-    const std::vector<uint8_t> old_pixels = t.pixels;
-
-    const uint8_t garbage[] = { 0xDE, 0xAD, 0xBE, 0xEF };
-    ASSERT_FALSE(t.load_ktx2_from_memory(garbage, sizeof(garbage)));
-    ASSERT_EQ(t.width, old_w);
-    ASSERT_EQ(t.height, old_h);
-    if (t.pixels != old_pixels)
-    {
-        ASSERT_FAIL("load_ktx2_from_memory() should leave pixels unchanged on failure");
-    }
+    ASSERT_FALSE(importer::decode_ktx2_levels(garbage, sizeof(garbage), levels, channels, error));
+    ASSERT_EQ(levels.size(), size_t{ 1 });
+    ASSERT_EQ(levels[0].width, uint32_t{ 7 });
+    ASSERT_EQ(channels, uint8_t{ 9 });
+    ASSERT_FALSE(error.empty());
 }
 
 // Thread safety: the one-time basisu_transcoder_init() under contention
@@ -198,7 +176,7 @@ TEST(ktx2_decode, concurrent_decode_is_thread_safe)
                 int w = 0;
                 int h = 0;
                 oks[static_cast<size_t>(i)] =
-                    importer::decode_ktx2_rgba(
+                    decode_top_level(
                         k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad_len, results[static_cast<size_t>(i)], w, h
                     )
                         ? 1

@@ -1,7 +1,10 @@
 #include "src/import/formats/formats.h"
 
 #include "src/import/context.h"
+#include "src/import/formats/assimp_animation.h"
 #include "src/import/formats/assimp_geometry.h"
+#include "src/import/formats/assimp_materials.h"
+#include "src/import/formats/assimp_objects.h"
 #include "src/import/formats/assimp_prechecks.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
@@ -297,7 +300,8 @@ namespace importer
 
         // Converts each aiMesh once. A node's mesh list, after dropping placeholders and
         // meshes without a primitive, selects one scene mesh; later nodes listing the same
-        // set reuse it.
+        // set reuse it. The aiMesh indices behind each scene mesh are kept for the skin and
+        // morph target readers, which work per scene mesh.
         struct MeshTable
         {
             const aiScene *source = nullptr;
@@ -306,6 +310,7 @@ namespace importer
             std::vector<scene::Primitive> converted;
             std::vector<char> converted_flags;
             std::map<std::vector<uint32_t>, uint32_t> by_list;
+            std::vector<std::vector<uint32_t>> *mesh_lists = nullptr;
             std::vector<scene::Mesh> *meshes = nullptr;
             ImportContext *ctx = nullptr;
 
@@ -360,7 +365,8 @@ namespace importer
                 }
                 mesh_index = static_cast<uint32_t>(meshes->size());
                 meshes->push_back(std::move(mesh));
-                by_list.emplace(std::move(list), mesh_index);
+                by_list.emplace(list, mesh_index);
+                mesh_lists->push_back(std::move(list));
                 return true;
             }
         };
@@ -431,19 +437,6 @@ namespace importer
                 }
             }
             out.source.up = z_up ? scene::Axis::PosZ : scene::Axis::Unknown;
-        }
-
-        void read_materials(const aiScene &source, scene::Scene &out)
-        {
-            out.materials.resize(source.mNumMaterials);
-            for (unsigned int i = 0; i < source.mNumMaterials; i++)
-            {
-                aiString name;
-                if (source.mMaterials[i]->Get(AI_MATKEY_NAME, name) == AI_SUCCESS)
-                {
-                    out.materials[i].name = name.C_Str();
-                }
-            }
         }
     } // namespace
 
@@ -549,7 +542,7 @@ namespace importer
         {
             out.extras.properties.push_back({ "assimp_importer", description->mName });
         }
-        read_materials(*source, out);
+        assimp::read_materials(*source, extension, ctx, out);
 
         MeshTable table;
         table.source = source;
@@ -559,6 +552,8 @@ namespace importer
         table.converted_flags.resize(source->mNumMeshes, 0);
         table.meshes = &out.meshes;
         table.ctx = &ctx;
+        std::vector<std::vector<uint32_t>> mesh_lists;
+        table.mesh_lists = &mesh_lists;
         if (!read_nodes(*source, table, out, ctx))
         {
             return false;
@@ -568,6 +563,18 @@ namespace importer
         {
             fix_root_transform(out.nodes.front());
         }
+
+        // The lookup covers the authored nodes only, so the camera and light helpers appended
+        // below never satisfy a name another item references.
+        const assimp::NodeLookup nodes = assimp::nodes_by_name(out);
+        assimp::read_skins(*source, mesh_lists, nodes, ctx, out);
+        assimp::read_morph_targets(*source, mesh_lists, ctx, out);
+        if (!assimp::read_cameras_and_lights(*source, nodes, ctx, out))
+        {
+            return false;
+        }
+        // Weights channels address the morph targets, so animations come last.
+        assimp::read_animations(*source, nodes, ctx, out);
 
         scene::SceneRoot root;
         root.nodes.push_back(0);

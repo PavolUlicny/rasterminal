@@ -138,38 +138,6 @@ TEST(texture, v_near_one_maps_toward_top_image_row)
     ASSERT_TRUE(c.z < 0.1f); // little blue
 }
 
-// Texture::load / load_from_memory
-
-TEST(texture_load, load_nonexistent_returns_false)
-{
-    Texture t;
-    ASSERT_FALSE(t.load(tmp_path("rasterminal_nonexistent_XXXXX.png")));
-    ASSERT_FALSE(t.valid());
-}
-
-TEST(texture_load, load_from_memory_null_returns_false)
-{
-    Texture t;
-    ASSERT_FALSE(t.load_from_memory(nullptr, 8));
-    ASSERT_FALSE(t.valid());
-}
-
-TEST(texture_load, load_from_memory_zero_size_returns_false)
-{
-    Texture t;
-    const uint8_t data[] = { 1, 2, 3 };
-    ASSERT_FALSE(t.load_from_memory(data, 0));
-    ASSERT_FALSE(t.valid());
-}
-
-TEST(texture_load, load_from_memory_garbage_returns_false)
-{
-    Texture t;
-    const uint8_t garbage[] = { 0x00, 0x01, 0x02, 0x03, 0xDE, 0xAD, 0xBE, 0xEF };
-    ASSERT_FALSE(t.load_from_memory(garbage, sizeof(garbage)));
-    ASSERT_FALSE(t.valid());
-}
-
 // bilinear 2×2 full interpolation
 
 TEST(texture, bilinear_2x2_center_averages_all_four_corners)
@@ -432,92 +400,6 @@ TEST(texture_wrap, degenerate_1x1_safe_under_all_modes)
     }
 }
 
-TEST(texture_load, load_failure_preserves_previous_data)
-{
-    Texture t = solid(255, 0, 0);
-    const int old_w = t.width;
-    const int old_h = t.height;
-    const std::vector<uint8_t> old_pixels = t.pixels;
-
-    ASSERT_FALSE(t.load(tmp_path("rasterminal_missing_texture_XXXXX.png")));
-    ASSERT_EQ(t.width, old_w);
-    ASSERT_EQ(t.height, old_h);
-    if (t.pixels != old_pixels)
-    {
-        ASSERT_FAIL("load() should leave pixels unchanged on failure");
-    }
-}
-
-TEST(texture_load, load_from_memory_failure_preserves_previous_data)
-{
-    Texture t = solid(0, 255, 0);
-    const int old_w = t.width;
-    const int old_h = t.height;
-    const std::vector<uint8_t> old_pixels = t.pixels;
-
-    const uint8_t garbage[] = { 0x00, 0x01, 0x02, 0x03, 0xDE, 0xAD, 0xBE, 0xEF };
-    ASSERT_FALSE(t.load_from_memory(garbage, sizeof(garbage)));
-    ASSERT_EQ(t.width, old_w);
-    ASSERT_EQ(t.height, old_h);
-    if (t.pixels != old_pixels)
-    {
-        ASSERT_FAIL("load_from_memory() should leave pixels unchanged on failure");
-    }
-}
-
-// success paths for load() and load_from_memory()
-
-TEST(texture_load, load_from_memory_valid_image_populates_texture)
-{
-    // Exercises the success branch of load_from_memory (lines 44-49 in texture.cpp).
-    Texture t;
-    ASSERT_TRUE(t.load_from_memory(k1x1_red_bmp, sizeof(k1x1_red_bmp)));
-    ASSERT_TRUE(t.valid());
-    ASSERT_EQ(t.width, 1);
-    ASSERT_EQ(t.height, 1);
-    ASSERT_EQ(t.pixels.size(), size_t{ 4 });
-    ASSERT_EQ(t.pixels[0], uint8_t{ 255 }); // R
-    ASSERT_EQ(t.pixels[1], uint8_t{ 0 });   // G
-    ASSERT_EQ(t.pixels[2], uint8_t{ 0 });   // B
-}
-
-TEST(texture_load, load_valid_file_populates_texture)
-{
-    // Exercises the success branch of load() (lines 26-30 in texture.cpp).
-    TmpFile f(tmp_path("rasterminal_test_tex.bmp"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
-    Texture t;
-    ASSERT_TRUE(t.load(f.path));
-    ASSERT_TRUE(t.valid());
-    ASSERT_EQ(t.width, 1);
-    ASSERT_EQ(t.height, 1);
-    ASSERT_EQ(t.pixels.size(), size_t{ 4 });
-    ASSERT_EQ(t.pixels[0], uint8_t{ 255 }); // R
-    // Verify sampling works on the loaded data.
-    vec3 c = t.sample_rgb(0.5f, 0.5f);
-    ASSERT_NEAR(c.x, 1.0f, 1e-4f);
-    ASSERT_NEAR(c.y, 0.0f, 1e-4f);
-    ASSERT_NEAR(c.z, 0.0f, 1e-4f);
-}
-
-TEST(texture_load, load_from_memory_success_overwrites_previous)
-{
-    // A successful load replaces the texture; failures preserve it.
-    Texture t = solid(0, 255, 0); // green
-    ASSERT_TRUE(t.load_from_memory(k1x1_red_bmp, sizeof(k1x1_red_bmp)));
-    ASSERT_EQ(t.pixels[0], uint8_t{ 255 }); // R now 255 (was 0)
-    ASSERT_EQ(t.pixels[1], uint8_t{ 0 });   // G now 0 (was 255)
-}
-
-TEST(texture_load, load_from_memory_oversized_returns_false)
-{
-    // size > INT_MAX triggers the early-return before stbi is called.
-    // The actual buffer need not be that large; only the size argument matters.
-    Texture t;
-    const uint8_t dummy = 0;
-    ASSERT_FALSE(t.load_from_memory(&dummy, static_cast<size_t>(INT_MAX) + 1));
-    ASSERT_FALSE(t.valid());
-}
-
 TEST(texture, sample_rgba_v_near_one_maps_to_top_image_row)
 {
     // 1×2: image row0 (top) = red/alpha=200, row1 (bottom) = blue/alpha=100.
@@ -527,23 +409,6 @@ TEST(texture, sample_rgba_v_near_one_maps_to_top_image_row)
     ASSERT_TRUE(c.x > 0.9f);                   // mostly red (row0)
     ASSERT_TRUE(c.z < 0.1f);                   // little blue
     ASSERT_TRUE(c.w > 200.0f / 255.0f * 0.9f); // alpha mostly from row0
-}
-
-TEST(texture_load, load_from_memory_success_updates_dimensions)
-{
-    // Replacement also updates dimensions.
-    Texture t = make_tex(2, 2, { 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255 });
-    ASSERT_TRUE(t.load_from_memory(k1x1_red_bmp, sizeof(k1x1_red_bmp)));
-    ASSERT_EQ(t.width, 1);
-    ASSERT_EQ(t.height, 1);
-    ASSERT_EQ(t.pixels.size(), size_t{ 4 });
-}
-
-TEST(texture_load, load_empty_path_returns_false)
-{
-    Texture t;
-    ASSERT_FALSE(t.load(""));
-    ASSERT_FALSE(t.valid());
 }
 
 // very large negative UV precision

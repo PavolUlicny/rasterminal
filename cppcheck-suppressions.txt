@@ -8,10 +8,6 @@ toomanyconfigs
 unusedFunction:src/terminal/framebuffer.h
 unusedFunction:src/math/linalg.h
 
-// The importer lands before the format loaders that call it. The loader ports remove this
-// line, and the final cleanup deletes any function still unused.
-unusedFunction:src/import/*
-
 // Platform stubs make checks constant in individual configurations. Permit their inline
 // suppressions to become unmatched if a later cppcheck version stops reporting them.
 unmatchedSuppression:src/main.cpp

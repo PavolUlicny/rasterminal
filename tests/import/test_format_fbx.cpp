@@ -126,6 +126,15 @@ namespace
         return model.meshes[index];
     }
 
+    uint32_t node_named(const scene::Scene &model, const char *name)
+    {
+        const auto found = std::find_if(
+            model.nodes.begin(), model.nodes.end(), [&name](const scene::Node &node) { return node.name == name; }
+        );
+        ASSERT_TRUE(found != model.nodes.end());
+        return static_cast<uint32_t>(found - model.nodes.begin());
+    }
+
     // Position values are floats after the double origin subtraction.
     void assert_point(const vec3 &position, const scene::dvec3 &origin, double x, double y, double z, double tolerance)
     {
@@ -893,6 +902,525 @@ namespace
     constexpr const char *kPropertyConnections = R"FBX(
 	C: "OO",270,0
 )FBX";
+
+    // A triangle, two bones, a skin with two clusters and one blend channel with an in-between
+    // shape whose keyframe shapes are connected in reverse weight order. @@TYPE@@ holds the
+    // skin's SkinningType and @@WEIGHTS@@ the channel's FullWeights, so variants flip both.
+    std::string deformer_objects(const char *skinning_type, const char *full_weights)
+    {
+        std::string objects = R"FBX(
+	Geometry: 100, "Geometry::Tri", "Mesh" {
+		Vertices: *9 {
+			a: 0,0,0,1,0,0,0,1,0
+		}
+		PolygonVertexIndex: *3 {
+			a: 0,1,-3
+		}
+		GeometryVersion: 124
+	}
+	Geometry: 110, "Geometry::Up", "Shape" {
+		Version: 100
+		Indexes: *1 {
+			a: 2
+		}
+		Vertices: *3 {
+			a: 0,0,1
+		}
+		Normals: *3 {
+			a: 0,0,0
+		}
+	}
+	Geometry: 111, "Geometry::UpHalf", "Shape" {
+		Version: 100
+		Indexes: *2 {
+			a: 1,2
+		}
+		Vertices: *6 {
+			a: 0,0.5,0,0,0,0.5
+		}
+	}
+	Model: 200, "Model::Tri", "Mesh" {
+		Version: 232
+	}
+	Model: 210, "Model::Root", "LimbNode" {
+		Version: 232
+	}
+	Model: 211, "Model::Tip", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A",0,1,0
+		}
+	}
+	Deformer: 300, "Deformer::Skin", "Skin" {
+		Version: 101
+		Link_DeformAcuracy: 50
+		SkinningType: "@@TYPE@@"
+	}
+	Deformer: 301, "SubDeformer::RootCluster", "Cluster" {
+		Version: 100
+		Indexes: *3 {
+			a: 0,1,2
+		}
+		Weights: *3 {
+			a: 1,0.75,0.25
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 302, "SubDeformer::TipCluster", "Cluster" {
+		Version: 100
+		Indexes: *2 {
+			a: 1,2
+		}
+		Weights: *2 {
+			a: 0.25,0.75
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,-1,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1
+		}
+	}
+	Deformer: 400, "Deformer::Morph", "BlendShape" {
+		Version: 100
+	}
+	Deformer: 401, "SubDeformer::Lift", "BlendShapeChannel" {
+		Version: 100
+		DeformPercent: 25
+		FullWeights: *2 {
+			a: @@WEIGHTS@@
+		}
+	}
+)FBX";
+        objects.replace(objects.find("@@TYPE@@"), 8, skinning_type);
+        objects.replace(objects.find("@@WEIGHTS@@"), 11, full_weights);
+        return objects;
+    }
+
+    constexpr const char *kDeformerConnections = R"FBX(
+	C: "OO",200,0
+	C: "OO",210,0
+	C: "OO",211,210
+	C: "OO",100,200
+	C: "OO",300,100
+	C: "OO",301,300
+	C: "OO",302,300
+	C: "OO",210,301
+	C: "OO",211,302
+	C: "OO",400,100
+	C: "OO",401,400
+	C: "OO",111,401
+	C: "OO",110,401
+)FBX";
+
+    // A one-channel blend shape moving control point 0 only, appended to the two-material
+    // quad-and-triangle fixture so both of its primitives carry the target.
+    constexpr const char *kNudgeObjects = R"FBX(	Geometry: 190, "Geometry::Nudge", "Shape" {
+		Version: 100
+		Indexes: *1 {
+			a: 0
+		}
+		Vertices: *3 {
+			a: 1,0,0
+		}
+	}
+	Deformer: 410, "Deformer::NudgeMorph", "BlendShape" {
+		Version: 100
+	}
+	Deformer: 411, "SubDeformer::Nudge", "BlendShapeChannel" {
+		Version: 100
+		DeformPercent: 50
+		FullWeights: *1 {
+			a: 100
+		}
+	}
+)FBX";
+
+    constexpr const char *kNudgeConnections = R"FBX(
+	C: "OO",410,100
+	C: "OO",411,410
+	C: "OO",190,411
+)FBX";
+
+    // Six clusters all weighing control point 0, so one vertex needs two joint sets. The weights
+    // descend in cluster order, which is the order ufbx sorts them to.
+    constexpr const char *kManyInfluencesObjects = R"FBX(
+	Geometry: 120, "Geometry::Fan", "Mesh" {
+		Vertices: *9 {
+			a: 0,0,0,1,0,0,0,1,0
+		}
+		PolygonVertexIndex: *3 {
+			a: 0,1,-3
+		}
+		GeometryVersion: 124
+	}
+	Model: 220, "Model::Fan", "Mesh" {
+		Version: 232
+	}
+	Model: 250, "Model::Bone0", "LimbNode" {
+		Version: 232
+	}
+	Model: 251, "Model::Bone1", "LimbNode" {
+		Version: 232
+	}
+	Model: 252, "Model::Bone2", "LimbNode" {
+		Version: 232
+	}
+	Model: 253, "Model::Bone3", "LimbNode" {
+		Version: 232
+	}
+	Model: 254, "Model::Bone4", "LimbNode" {
+		Version: 232
+	}
+	Model: 255, "Model::Bone5", "LimbNode" {
+		Version: 232
+	}
+	Deformer: 320, "Deformer::FanSkin", "Skin" {
+		Version: 101
+		Link_DeformAcuracy: 50
+		SkinningType: "Linear"
+	}
+	Deformer: 321, "SubDeformer::Cluster0", "Cluster" {
+		Version: 100
+		Indexes: *1 {
+			a: 0
+		}
+		Weights: *1 {
+			a: 0.6
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 322, "SubDeformer::Cluster1", "Cluster" {
+		Version: 100
+		Indexes: *1 {
+			a: 0
+		}
+		Weights: *1 {
+			a: 0.2
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 323, "SubDeformer::Cluster2", "Cluster" {
+		Version: 100
+		Indexes: *1 {
+			a: 0
+		}
+		Weights: *1 {
+			a: 0.1
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 324, "SubDeformer::Cluster3", "Cluster" {
+		Version: 100
+		Indexes: *1 {
+			a: 0
+		}
+		Weights: *1 {
+			a: 0.05
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 325, "SubDeformer::Cluster4", "Cluster" {
+		Version: 100
+		Indexes: *1 {
+			a: 0
+		}
+		Weights: *1 {
+			a: 0.03
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 326, "SubDeformer::Cluster5", "Cluster" {
+		Version: 100
+		Indexes: *1 {
+			a: 0
+		}
+		Weights: *1 {
+			a: 0.02
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+)FBX";
+
+    constexpr const char *kManyInfluencesConnections = R"FBX(
+	C: "OO",220,0
+	C: "OO",120,220
+	C: "OO",320,120
+	C: "OO",321,320
+	C: "OO",322,320
+	C: "OO",323,320
+	C: "OO",324,320
+	C: "OO",325,320
+	C: "OO",326,320
+	C: "OO",250,321
+	C: "OO",251,322
+	C: "OO",252,323
+	C: "OO",253,324
+	C: "OO",254,325
+	C: "OO",255,326
+)FBX";
+
+    constexpr const char *kCameraObjects = R"FBX(	NodeAttribute: 400, "NodeAttribute::Cam", "Camera" {
+		TypeFlags: "Camera"
+		Properties70:  {
+			P: "FieldOfView", "Number", "", "A",45
+			P: "AspectWidth", "double", "Number", "",1920
+			P: "AspectHeight", "double", "Number", "",1080
+			P: "NearPlane", "double", "Number", "",0.5
+			P: "FarPlane", "double", "Number", "",500
+			P: "CameraProjectionType", "enum", "", "",0
+			P: "Note", "KString", "", "AU", "lens"
+		}
+	}
+	Model: 200, "Model::Cam", "Camera" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A",1,2,3
+		}
+	}
+)FBX";
+
+    constexpr const char *kCameraConnections = R"FBX(
+	C: "OO",200,0
+	C: "OO",400,200
+)FBX";
+
+    // GateFit 1 fits the 2:1 aspect vertically, so the 30-unit extent doubles to 60 wide and
+    // stays 60 tall, and OrthoZoom 2 doubles both.
+    constexpr const char *kOrthoObjects = R"FBX(	NodeAttribute: 401, "NodeAttribute::Ortho", "Camera" {
+		TypeFlags: "Camera"
+		Properties70:  {
+			P: "CameraProjectionType", "enum", "", "",1
+			P: "OrthoZoom", "double", "Number", "",2
+			P: "AspectWidth", "double", "Number", "",2
+			P: "AspectHeight", "double", "Number", "",1
+			P: "GateFit", "enum", "", "",1
+			P: "NearPlane", "double", "Number", "",0.1
+			P: "FarPlane", "double", "Number", "",100
+		}
+	}
+	Model: 201, "Model::Ortho", "Camera" {
+		Version: 232
+	}
+)FBX";
+
+    constexpr const char *kOrthoConnections = R"FBX(
+	C: "OO",201,0
+	C: "OO",401,201
+)FBX";
+
+    constexpr const char *kLightObjects = R"FBX(	NodeAttribute: 410, "NodeAttribute::LampPoint", "Light" {
+		TypeFlags: "Light"
+		Properties70:  {
+			P: "LightType", "enum", "", "",0
+			P: "Color", "Color", "", "A",1,0.5,0.25
+			P: "Intensity", "Number", "", "A",50
+			P: "DecayType", "enum", "", "",2
+			P: "CastShadows", "bool", "", "",1
+			P: "Note", "KString", "", "AU", "bulb"
+		}
+	}
+	Model: 210, "Model::LampPoint", "Light" {
+		Version: 232
+	}
+	NodeAttribute: 411, "NodeAttribute::LampSpot", "Light" {
+		TypeFlags: "Light"
+		Properties70:  {
+			P: "LightType", "enum", "", "",2
+			P: "InnerAngle", "Number", "", "A",20
+			P: "OuterAngle", "Number", "", "A",40
+			P: "CastShadows", "bool", "", "",0
+			P: "CastLight", "bool", "", "",0
+		}
+	}
+	Model: 211, "Model::LampSpot", "Light" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A",0,10,0
+		}
+	}
+	NodeAttribute: 412, "NodeAttribute::LampVolume", "Light" {
+		TypeFlags: "Light"
+		Properties70:  {
+			P: "LightType", "enum", "", "",4
+			P: "CastShadows", "bool", "", "",1
+		}
+	}
+	Model: 212, "Model::LampVolume", "Light" {
+		Version: 232
+	}
+)FBX";
+
+    constexpr const char *kLightConnections = R"FBX(
+	C: "OO",210,0
+	C: "OO",410,210
+	C: "OO",211,0
+	C: "OO",411,211
+	C: "OO",212,0
+	C: "OO",412,212
+)FBX";
+
+    // Three level children and the group's own switch-on threshold, which is not a scene
+    // threshold, so the scene keeps the distances of levels 2 and 3 only.
+    constexpr const char *kLodObjects = R"FBX(	NodeAttribute: 420, "NodeAttribute::Lod", "LodGroup" {
+		TypeFlags: "LodGroup"
+		Properties70:  {
+			P: "Thresholds|Level0", "Distance", "", "",10
+			P: "Thresholds|Level1", "Distance", "", "",50
+			P: "Thresholds|Level2", "Distance", "", "",90
+			P: "DisplayLevels|Level0", "int", "Integer", "",0
+			P: "DisplayLevels|Level1", "int", "Integer", "",1
+			P: "DisplayLevels|Level2", "int", "Integer", "",2
+		}
+	}
+	Model: 220, "Model::Lod", "LodGroup" {
+		Version: 232
+	}
+	Model: 221, "Model::LodHigh", "Null" {
+		Version: 232
+	}
+	Model: 222, "Model::LodMid", "Null" {
+		Version: 232
+	}
+	Model: 223, "Model::LodLow", "Null" {
+		Version: 232
+	}
+)FBX";
+
+    constexpr const char *kLodConnections = R"FBX(
+	C: "OO",220,0
+	C: "OO",420,220
+	C: "OO",221,220
+	C: "OO",222,220
+	C: "OO",223,220
+)FBX";
+
+    // One animation stack over one second whose single curve holds `values` at times 0 and
+    // 46186158000 FBX ticks (0 and 1 second). `curve_node` names the AnimationCurveNode the
+    // connections wire to the model property the curve drives.
+    std::string
+    one_second_stack(const std::string &stack_name, const std::string &curve_node, const std::string &values)
+    {
+        std::string objects = R"FBX(	AnimationStack: 500, "AnimStack::@@STACK@@", "" {
+		Properties70:  {
+			P: "LocalStart", "KTime", "Time", "",0
+			P: "LocalStop", "KTime", "Time", "",46186158000
+		}
+	}
+	AnimationLayer: 510, "AnimLayer::Base", "" {
+	}
+	AnimationCurveNode: 520, "AnimCurveNode::@@NODE@@", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A",0
+		}
+	}
+	AnimationCurve: 530, "AnimCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *2 {
+			a: 0,46186158000
+		}
+		KeyValueFloat: *2 {
+			a: @@VALUES@@
+		}
+		KeyAttrFlags: *2 {
+			a: 1028,1028
+		}
+		KeyAttrDataFloat: *8 {
+			a: 0,0,218434821,0,0,0,218434821,0
+		}
+		KeyAttrRefCount: *2 {
+			a: 1,1
+		}
+	}
+)FBX";
+        objects.replace(objects.find("@@STACK@@"), 9, stack_name);
+        objects.replace(objects.find("@@NODE@@"), 8, curve_node);
+        objects.replace(objects.find("@@VALUES@@"), 10, values);
+        return objects;
+    }
+
+    constexpr const char *kMoverObjects = R"FBX(	Model: 200, "Model::Mover", "Null" {
+		Version: 232
+	}
+)FBX";
+
+    constexpr const char *kMoverConnections = R"FBX(
+	C: "OO",200,0
+	C: "OO",510,500
+	C: "OO",520,510
+	C: "OP",530,520, "d|X"
+	C: "OP",520,200, "Lcl Translation"
+)FBX";
+
+    constexpr const char *kBlinkerObjects = R"FBX(	Model: 200, "Model::Blinker", "Null" {
+		Version: 232
+	}
+)FBX";
+
+    constexpr const char *kVisibilityConnections = R"FBX(
+	C: "OO",200,0
+	C: "OO",510,500
+	C: "OO",520,510
+	C: "OP",530,520, "d|X"
+	C: "OP",520,200, "Visibility"
+)FBX";
+
+    constexpr const char *kBlendAnimationConnections = R"FBX(
+	C: "OO",510,500
+	C: "OO",520,510
+	C: "OP",530,520, "d|X"
+	C: "OP",520,401, "DeformPercent"
+)FBX";
+
+    constexpr const char *kEmptyStackObjects = R"FBX(	AnimationStack: 500, "AnimStack::Idle", "" {
+		Properties70:  {
+			P: "LocalStart", "KTime", "Time", "",0
+			P: "LocalStop", "KTime", "Time", "",46186158000
+		}
+	}
+	AnimationLayer: 510, "AnimLayer::Base", "" {
+	}
+)FBX";
+
+    constexpr const char *kEmptyStackConnections = R"FBX(
+	C: "OO",510,500
+)FBX";
 } // namespace
 
 TEST(fbx_scene, source_info_and_hierarchy)
@@ -1471,4 +1999,465 @@ TEST(fbx_scene, large_concave_polygon_keeps_its_area)
         area += 0.5 * static_cast<double>(cross(b - a, c - a).length());
     }
     ASSERT_NEAR(area, 1.5 * kTeeth, 1e-2);
+}
+
+TEST(fbx_scene, skin)
+{
+    const scene::Scene model = import_fbx_ok("skin", deformer_objects("Blend", "50,100"), kDeformerConnections);
+    const uint32_t tri = node_named(model, "Tri");
+    const uint32_t root = node_named(model, "Root");
+    const uint32_t tip = node_named(model, "Tip");
+
+    ASSERT_EQ(model.skins.size(), static_cast<size_t>(1));
+    const scene::Skin &skin = model.skins[0];
+    ASSERT_TRUE(skin.name == "Skin");
+    ASSERT_TRUE(skin.method == scene::SkinningMethod::Blended);
+    ASSERT_EQ(skin.skeleton, scene::NONE);
+    ASSERT_EQ(skin.joints.size(), static_cast<size_t>(2));
+    ASSERT_EQ(skin.joints[0], root);
+    ASSERT_EQ(skin.joints[1], tip);
+
+    ASSERT_EQ(skin.inverse_bind_matrices.size(), static_cast<size_t>(2));
+    ASSERT_TRUE(skin.inverse_bind_matrices[0].m == scene::dmat4{}.m);
+    scene::dmat4 tip_bind{};
+    tip_bind.m[13] = -1.0;
+    ASSERT_TRUE(skin.inverse_bind_matrices[1].m == tip_bind.m);
+
+    ASSERT_EQ(model.nodes[tri].skin, 0u);
+
+    const scene::Mesh &mesh = mesh_for(model, tri);
+    ASSERT_EQ(mesh.primitives.size(), static_cast<size_t>(1));
+    const scene::Primitive &primitive = mesh.primitives[0];
+    ASSERT_EQ(primitive.vertices.joints.size(), static_cast<size_t>(1));
+    const scene::JointSet &joints = primitive.vertices.joints[0];
+    ASSERT_EQ(joints.joints.size(), static_cast<size_t>(3));
+    ASSERT_EQ(joints.weights.size(), static_cast<size_t>(3));
+
+    // The influences of each control point as ufbx sorted them: (cluster, weight) pairs.
+    const uint16_t expected_joints[3][4] = {
+        { 0, 0, 0, 0 },
+        { 0, 1, 0, 0 },
+        { 1, 0, 0, 0 },
+    };
+    const float expected_weights[3][4] = {
+        { 1.0f, 0.0f, 0.0f, 0.0f },
+        { 0.75f, 0.25f, 0.0f, 0.0f },
+        { 0.75f, 0.25f, 0.0f, 0.0f },
+    };
+    for (size_t v = 0; v < joints.joints.size(); v++)
+    {
+        const uint32_t point = primitive.vertices.source_position[v];
+        ASSERT_TRUE(point < 3);
+        const vec4 &weights = joints.weights[v];
+        const float slots[4] = { weights.x, weights.y, weights.z, weights.w };
+        for (size_t slot = 0; slot < 4; slot++)
+        {
+            ASSERT_EQ(joints.joints[v][slot], expected_joints[point][slot]);
+            ASSERT_NEAR(slots[slot], expected_weights[point][slot], 1e-6);
+        }
+    }
+
+    ASSERT_EQ(primitive.vertices.custom.size(), static_cast<size_t>(1));
+    const scene::CustomAttribute &dq = primitive.vertices.custom[0];
+    ASSERT_TRUE(dq.name == "skin:dq_weight");
+    ASSERT_EQ(dq.components, 1u);
+    ASSERT_EQ(dq.values.size(), static_cast<size_t>(3));
+    for (const float value : dq.values)
+    {
+        ASSERT_NEAR(value, 0.0, 1e-6);
+    }
+}
+
+TEST(fbx_scene, blend_shapes)
+{
+    const scene::Scene model = import_fbx_ok("blend", deformer_objects("Blend", "50,100"), kDeformerConnections);
+    const scene::Mesh &mesh = mesh_for(model, node_named(model, "Tri"));
+    ASSERT_EQ(mesh.primitives.size(), static_cast<size_t>(1));
+    const scene::Primitive &primitive = mesh.primitives[0];
+
+    ASSERT_EQ(mesh.morph_weights.size(), static_cast<size_t>(1));
+    ASSERT_NEAR(mesh.morph_weights[0], 0.25, 1e-6);
+
+    ASSERT_EQ(primitive.targets.size(), static_cast<size_t>(1));
+    const scene::MorphTarget &target = primitive.targets[0];
+    ASSERT_TRUE(target.name == "Lift");
+    ASSERT_EQ(target.shapes.size(), static_cast<size_t>(2));
+
+    // The vertex of a control point, so the assertions do not depend on vertex order.
+    const auto vertex_of = [&primitive](uint32_t point) -> uint32_t
+    {
+        const std::vector<uint32_t> &sources = primitive.vertices.source_position;
+        const auto found = std::find(sources.begin(), sources.end(), point);
+        ASSERT_TRUE(found != sources.end());
+        return static_cast<uint32_t>(found - sources.begin());
+    };
+    const uint32_t v1 = vertex_of(1);
+    const uint32_t v2 = vertex_of(2);
+
+    const scene::MorphShape &half = target.shapes[0];
+    ASSERT_NEAR(half.weight, 0.5, 1e-6);
+    assert_indices(half.vertices, { v1, v2 });
+    ASSERT_EQ(half.positions.size(), static_cast<size_t>(2));
+    ASSERT_NEAR(half.positions[0].x, 0.0, 1e-6);
+    ASSERT_NEAR(half.positions[0].y, 0.5, 1e-6);
+    ASSERT_NEAR(half.positions[0].z, 0.0, 1e-6);
+    ASSERT_NEAR(half.positions[1].x, 0.0, 1e-6);
+    ASSERT_NEAR(half.positions[1].y, 0.0, 1e-6);
+    ASSERT_NEAR(half.positions[1].z, 0.5, 1e-6);
+    ASSERT_TRUE(half.normals.empty());
+
+    const scene::MorphShape &full = target.shapes[1];
+    ASSERT_NEAR(full.weight, 1.0, 1e-6);
+    assert_indices(full.vertices, { v2 });
+    ASSERT_EQ(full.positions.size(), static_cast<size_t>(1));
+    ASSERT_NEAR(full.positions[0].x, 0.0, 1e-6);
+    ASSERT_NEAR(full.positions[0].y, 0.0, 1e-6);
+    ASSERT_NEAR(full.positions[0].z, 1.0, 1e-6);
+    ASSERT_EQ(full.normals.size(), static_cast<size_t>(1));
+    ASSERT_NEAR(full.normals[0].x, 0.0, 1e-6);
+    ASSERT_NEAR(full.normals[0].y, 0.0, 1e-6);
+    ASSERT_NEAR(full.normals[0].z, 0.0, 1e-6);
+}
+
+TEST(fbx_scene, blend_shape_all_primitives)
+{
+    const scene::Scene model = import_fbx_ok(
+        "all_primitives", std::string(kMainObjects) + kNudgeObjects, std::string(kMainConnections) + kNudgeConnections
+    );
+    const scene::Mesh &mesh = mesh_for(model, 2);
+    ASSERT_EQ(mesh.primitives.size(), static_cast<size_t>(2));
+    ASSERT_EQ(mesh.morph_weights.size(), static_cast<size_t>(1));
+    ASSERT_NEAR(mesh.morph_weights[0], 0.5, 1e-6);
+
+    const scene::Primitive &quad = mesh.primitives[0];
+    ASSERT_EQ(quad.targets.size(), static_cast<size_t>(1));
+    ASSERT_TRUE(quad.targets[0].name == "Nudge");
+    ASSERT_EQ(quad.targets[0].shapes.size(), static_cast<size_t>(1));
+    const scene::MorphShape &moved = quad.targets[0].shapes[0];
+    ASSERT_NEAR(moved.weight, 1.0, 1e-6);
+    assert_indices(moved.vertices, { 0 });
+    ASSERT_EQ(moved.positions.size(), static_cast<size_t>(1));
+    ASSERT_NEAR(moved.positions[0].x, 1.0, 1e-6);
+    ASSERT_NEAR(moved.positions[0].y, 0.0, 1e-6);
+    ASSERT_NEAR(moved.positions[0].z, 0.0, 1e-6);
+
+    // The triangle's vertices come from control points 1, 4 and 2, which the shape does not
+    // move, so its copy of the target keeps empty arrays.
+    const scene::Primitive &triangle = mesh.primitives[1];
+    assert_indices(triangle.vertices.source_position, { 1, 4, 2 });
+    ASSERT_EQ(triangle.targets.size(), static_cast<size_t>(1));
+    const scene::MorphShape &still = triangle.targets[0].shapes[0];
+    ASSERT_TRUE(still.vertices.empty());
+    ASSERT_TRUE(still.positions.empty());
+    ASSERT_TRUE(still.normals.empty());
+}
+
+TEST(fbx_scene, many_influences)
+{
+    const scene::Scene model = import_fbx_ok("many_influences", kManyInfluencesObjects, kManyInfluencesConnections);
+    const scene::Mesh &mesh = mesh_for(model, node_named(model, "Fan"));
+    ASSERT_EQ(mesh.primitives.size(), static_cast<size_t>(1));
+    const scene::Primitive &primitive = mesh.primitives[0];
+    ASSERT_EQ(primitive.vertices.count(), static_cast<size_t>(3));
+
+    const std::vector<uint32_t> &sources = primitive.vertices.source_position;
+    const auto found = std::find(sources.begin(), sources.end(), 0u);
+    ASSERT_TRUE(found != sources.end());
+    const size_t moved = static_cast<size_t>(found - sources.begin());
+
+    ASSERT_EQ(primitive.vertices.joints.size(), static_cast<size_t>(2));
+
+    const scene::JointSet &first = primitive.vertices.joints[0];
+    const uint16_t expected_first[4] = { 0, 1, 2, 3 };
+    for (size_t slot = 0; slot < 4; slot++)
+    {
+        ASSERT_EQ(first.joints[moved][slot], expected_first[slot]);
+    }
+    ASSERT_NEAR(first.weights[moved].x, 0.6, 1e-6);
+    ASSERT_NEAR(first.weights[moved].y, 0.2, 1e-6);
+    ASSERT_NEAR(first.weights[moved].z, 0.1, 1e-6);
+    ASSERT_NEAR(first.weights[moved].w, 0.05, 1e-6);
+
+    const scene::JointSet &second = primitive.vertices.joints[1];
+    const uint16_t expected_second[4] = { 4, 5, 0, 0 };
+    for (size_t slot = 0; slot < 4; slot++)
+    {
+        ASSERT_EQ(second.joints[moved][slot], expected_second[slot]);
+    }
+    ASSERT_NEAR(second.weights[moved].x, 0.03, 1e-6);
+    ASSERT_NEAR(second.weights[moved].y, 0.02, 1e-6);
+    ASSERT_NEAR(second.weights[moved].z, 0.0, 1e-6);
+    ASSERT_NEAR(second.weights[moved].w, 0.0, 1e-6);
+}
+
+TEST(fbx_scene, duplicate_shape_weight_rejected)
+{
+    const importer::ImportResult result =
+        import_fbx("duplicate_shape", deformer_objects("Blend", "100,100"), kDeformerConnections);
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error == "FBX blend channel 'Lift' has two shapes at weight 1");
+}
+
+TEST(fbx_scene, linear_skin)
+{
+    const scene::Scene model = import_fbx_ok("linear_skin", deformer_objects("Linear", "50,100"), kDeformerConnections);
+    ASSERT_EQ(model.skins.size(), static_cast<size_t>(1));
+    ASSERT_TRUE(model.skins[0].method == scene::SkinningMethod::Linear);
+
+    const scene::Mesh &mesh = mesh_for(model, node_named(model, "Tri"));
+    ASSERT_EQ(mesh.primitives.size(), static_cast<size_t>(1));
+    ASSERT_TRUE(mesh.primitives[0].vertices.custom.empty());
+}
+
+TEST(fbx_scene, perspective_camera)
+{
+    const scene::Scene model = import_fbx_ok("camera", kCameraObjects, kCameraConnections);
+    ASSERT_EQ(model.cameras.size(), static_cast<size_t>(1));
+    const scene::Camera &camera = model.cameras[0];
+    ASSERT_TRUE(camera.name == "Cam");
+    ASSERT_TRUE(camera.projection == scene::Projection::Perspective);
+    // ufbx reports tan(FieldOfView / 2) vertically: 45 degrees becomes pi / 4 radians.
+    ASSERT_NEAR(camera.yfov, 0.7853981633974483, 1e-9);
+    ASSERT_NEAR(camera.aspect_ratio, 16.0 / 9.0, 1e-9);
+    ASSERT_NEAR(camera.znear, 0.5, 1e-12);
+    ASSERT_NEAR(camera.zfar, 500.0, 1e-12);
+    const std::string *note = find_property(camera.extras, "Note");
+    ASSERT_TRUE(note != nullptr);
+    ASSERT_TRUE(*note == "lens");
+
+    const uint32_t cam = node_named(model, "Cam");
+    ASSERT_EQ(model.nodes.size(), static_cast<size_t>(3));
+    const uint32_t helper = model.nodes[cam].children.back();
+    ASSERT_EQ(helper, 2u);
+    ASSERT_TRUE(model.nodes[helper].name.empty());
+    ASSERT_EQ(model.nodes[helper].parent, cam);
+    ASSERT_EQ(model.nodes[helper].camera, 0u);
+    ASSERT_EQ(model.nodes[helper].light, scene::NONE);
+    // -90 degrees about Y takes the camera's -Z axis onto FBX's +X.
+    ASSERT_NEAR(model.nodes[helper].local.trs.rotation.x, 0.0, 1e-12);
+    ASSERT_NEAR(model.nodes[helper].local.trs.rotation.y, -0.7071067811865476, 1e-12);
+    ASSERT_NEAR(model.nodes[helper].local.trs.rotation.z, 0.0, 1e-12);
+    ASSERT_NEAR(model.nodes[helper].local.trs.rotation.w, 0.7071067811865476, 1e-12);
+    ASSERT_NEAR(model.nodes[helper].local.trs.translation.x, 0.0, 1e-12);
+    ASSERT_NEAR(model.nodes[helper].local.trs.scale.y, 1.0, 1e-12);
+}
+
+TEST(fbx_scene, orthographic_camera)
+{
+    const scene::Scene model = import_fbx_ok("ortho", kOrthoObjects, kOrthoConnections);
+    ASSERT_EQ(model.cameras.size(), static_cast<size_t>(1));
+    const scene::Camera &camera = model.cameras[0];
+    ASSERT_TRUE(camera.projection == scene::Projection::Orthographic);
+    ASSERT_NEAR(camera.xmag, 60.0, 1e-9);
+    ASSERT_NEAR(camera.ymag, 30.0, 1e-9);
+    ASSERT_NEAR(camera.znear, 0.1, 1e-12);
+    ASSERT_NEAR(camera.zfar, 100.0, 1e-12);
+
+    const uint32_t ortho = node_named(model, "Ortho");
+    ASSERT_EQ(model.nodes[ortho].children.size(), static_cast<size_t>(1));
+    ASSERT_EQ(model.nodes[ortho].children.back(), 2u);
+    ASSERT_EQ(model.nodes[2].camera, 0u);
+}
+
+TEST(fbx_scene, lights)
+{
+    const importer::ImportResult result = import_fbx("lights", kLightObjects, kLightConnections);
+    ASSERT_TRUE(result.ok);
+    const scene::Scene &model = result.scene;
+    ASSERT_EQ(model.lights.size(), static_cast<size_t>(3));
+
+    const scene::Light &point = model.lights[0];
+    ASSERT_TRUE(point.name == "LampPoint");
+    ASSERT_TRUE(point.type == scene::LightType::Point);
+    ASSERT_NEAR(point.color.x, 1.0, 1e-6);
+    ASSERT_NEAR(point.color.y, 0.5, 1e-6);
+    ASSERT_NEAR(point.color.z, 0.25, 1e-6);
+    // ufbx divides FBX's percent intensity by 100.
+    ASSERT_NEAR(point.intensity, 0.5, 1e-6);
+    ASSERT_TRUE(point.unit == scene::LightUnit::Relative);
+    ASSERT_TRUE(point.decay == scene::LightDecay::Quadratic);
+    ASSERT_TRUE(point.casts_shadows);
+    ASSERT_TRUE(std::isinf(point.range));
+    const std::string *note = find_property(point.extras, "Note");
+    ASSERT_TRUE(note != nullptr);
+    ASSERT_TRUE(*note == "bulb");
+
+    const scene::Light &spot = model.lights[1];
+    ASSERT_TRUE(spot.type == scene::LightType::Spot);
+    // FBX states full cone angles in degrees: 20 and 40 become 10 and 20 degrees from the axis.
+    ASSERT_NEAR(spot.inner_cone, 0.17453292519943295, 1e-6);
+    ASSERT_NEAR(spot.outer_cone, 0.3490658503988659, 1e-6);
+    ASSERT_FALSE(spot.casts_shadows);
+    const std::string *cast_light = find_property(spot.extras, "cast_light");
+    ASSERT_TRUE(cast_light != nullptr);
+    ASSERT_TRUE(*cast_light == "false");
+
+    const scene::Light &volume = model.lights[2];
+    ASSERT_TRUE(volume.name == "LampVolume");
+    ASSERT_TRUE(volume.type == scene::LightType::Point);
+    ASSERT_TRUE(has_note(result, "light 'LampVolume': volume light loaded as a point light"));
+
+    const uint32_t lamp = node_named(model, "LampSpot");
+    ASSERT_EQ(model.nodes[lamp].children.size(), static_cast<size_t>(1));
+    const uint32_t helper = model.nodes[lamp].children.back();
+    ASSERT_EQ(model.nodes[helper].light, 1u);
+    // -90 degrees about X takes the light's -Z axis onto FBX's -Y.
+    ASSERT_NEAR(model.nodes[helper].local.trs.rotation.x, -0.7071067811865476, 1e-12);
+    ASSERT_NEAR(model.nodes[helper].local.trs.rotation.y, 0.0, 1e-12);
+    ASSERT_NEAR(model.nodes[helper].local.trs.rotation.z, 0.0, 1e-12);
+    ASSERT_NEAR(model.nodes[helper].local.trs.rotation.w, 0.7071067811865476, 1e-12);
+}
+
+TEST(fbx_scene, lod_group)
+{
+    const scene::Scene model = import_fbx_ok("lod", kLodObjects, kLodConnections);
+    const uint32_t lod = node_named(model, "Lod");
+    ASSERT_TRUE(model.nodes[lod].lod.has_value());
+    const scene::LodGroup group = model.nodes[lod].lod.value_or(scene::LodGroup{});
+    ASSERT_EQ(group.levels.size(), static_cast<size_t>(3));
+    ASSERT_EQ(group.levels[0], node_named(model, "LodHigh"));
+    ASSERT_EQ(group.levels[1], node_named(model, "LodMid"));
+    ASSERT_EQ(group.levels[2], node_named(model, "LodLow"));
+    ASSERT_EQ(group.thresholds.size(), static_cast<size_t>(2));
+    ASSERT_NEAR(group.thresholds[0], 10.0, 1e-12);
+    ASSERT_NEAR(group.thresholds[1], 50.0, 1e-12);
+    ASSERT_TRUE(group.metric == scene::LodMetric::Distance);
+}
+
+TEST(fbx_scene, translation_animation)
+{
+    const scene::Scene model = import_fbx_ok(
+        "translation_anim", std::string(kMoverObjects) + one_second_stack("Slide", "T", "0,10"), kMoverConnections
+    );
+    ASSERT_EQ(model.animations.size(), static_cast<size_t>(1));
+    const scene::Animation &animation = model.animations[0];
+    ASSERT_TRUE(animation.name == "Slide");
+    ASSERT_NEAR(animation.start, 0.0, 1e-9);
+    ASSERT_NEAR(animation.end, 1.0, 1e-9);
+
+    const uint32_t node = node_named(model, "Mover");
+    const scene::AnimationChannel *translation = nullptr;
+    for (const scene::AnimationChannel &channel : animation.channels)
+    {
+        if (channel.path == scene::AnimationPath::Translation && channel.node == node)
+        {
+            translation = &channel;
+        }
+    }
+    ASSERT_TRUE(translation != nullptr);
+    const scene::AnimationSampler &sampler = animation.samplers[translation->sampler];
+    ASSERT_TRUE(sampler.interpolation == scene::Interpolation::Linear);
+    ASSERT_EQ(sampler.components, 3u);
+    ASSERT_EQ(sampler.times.size(), static_cast<size_t>(2));
+    ASSERT_TRUE(sampler.times[0] == 0.0f);
+    ASSERT_TRUE(sampler.times[1] == 1.0f);
+    ASSERT_EQ(sampler.values.size(), static_cast<size_t>(6));
+    ASSERT_NEAR(sampler.values[0], 0.0, 1e-6);
+    ASSERT_NEAR(sampler.values[1], 0.0, 1e-6);
+    ASSERT_NEAR(sampler.values[2], 0.0, 1e-6);
+    ASSERT_NEAR(sampler.values[3], 10.0, 1e-6);
+    ASSERT_NEAR(sampler.values[4], 0.0, 1e-6);
+    ASSERT_NEAR(sampler.values[5], 0.0, 1e-6);
+}
+
+TEST(fbx_scene, blend_weight_animation)
+{
+    const std::string connections = std::string(kDeformerConnections) + kBlendAnimationConnections;
+    const scene::Scene model = import_fbx_ok(
+        "blend_anim", deformer_objects("Blend", "50,100") + one_second_stack("Morph", "DeformPercent", "0,100"),
+        connections
+    );
+    ASSERT_EQ(model.animations.size(), static_cast<size_t>(1));
+    const scene::Animation &animation = model.animations[0];
+    const uint32_t node = node_named(model, "Tri");
+
+    const scene::AnimationChannel *weights = nullptr;
+    for (const scene::AnimationChannel &channel : animation.channels)
+    {
+        if (channel.path == scene::AnimationPath::Weights && channel.node == node)
+        {
+            weights = &channel;
+        }
+    }
+    ASSERT_TRUE(weights != nullptr);
+    const scene::AnimationSampler &sampler = animation.samplers[weights->sampler];
+    ASSERT_TRUE(sampler.interpolation == scene::Interpolation::Linear);
+    // The fixture's one blend channel is the mesh's only morph target.
+    ASSERT_EQ(sampler.components, 1u);
+    ASSERT_EQ(sampler.times.size(), static_cast<size_t>(2));
+    ASSERT_TRUE(sampler.times[0] == 0.0f);
+    ASSERT_TRUE(sampler.times[1] == 1.0f);
+    ASSERT_EQ(sampler.values.size(), static_cast<size_t>(2));
+    ASSERT_NEAR(sampler.values[0], 0.0, 1e-6);
+    ASSERT_NEAR(sampler.values[1], 1.0, 1e-6);
+}
+
+TEST(fbx_scene, visibility_animation)
+{
+    const scene::Scene model = import_fbx_ok(
+        "visibility_anim", std::string(kBlinkerObjects) + one_second_stack("Blink", "Visibility", "1,0"),
+        kVisibilityConnections
+    );
+    ASSERT_EQ(model.animations.size(), static_cast<size_t>(1));
+    const scene::Animation &animation = model.animations[0];
+    const uint32_t node = node_named(model, "Blinker");
+
+    const scene::AnimationChannel *visibility = nullptr;
+    for (const scene::AnimationChannel &channel : animation.channels)
+    {
+        if (channel.path == scene::AnimationPath::Pointer)
+        {
+            visibility = &channel;
+        }
+    }
+    ASSERT_TRUE(visibility != nullptr);
+    ASSERT_EQ(visibility->node, node);
+    ASSERT_TRUE(visibility->pointer == "/nodes/" + std::to_string(node) + "/extensions/KHR_node_visibility/visible");
+    const scene::AnimationSampler &sampler = animation.samplers[visibility->sampler];
+    ASSERT_TRUE(sampler.interpolation == scene::Interpolation::Step);
+    ASSERT_EQ(sampler.components, 1u);
+    ASSERT_EQ(sampler.times.size(), static_cast<size_t>(2));
+    ASSERT_TRUE(sampler.times[0] == 0.0f);
+    ASSERT_TRUE(sampler.times[1] == 1.0f);
+    ASSERT_EQ(sampler.values.size(), static_cast<size_t>(2));
+    ASSERT_NEAR(sampler.values[0], 1.0, 1e-6);
+    ASSERT_NEAR(sampler.values[1], 0.0, 1e-6);
+}
+
+TEST(fbx_scene, static_scene_has_no_channels)
+{
+    const scene::Scene plain = import_fbx_ok("main", kMainObjects, kMainConnections);
+    ASSERT_TRUE(plain.animations.empty());
+
+    // A stack without curves keeps its slot and its name, with nothing to play.
+    const scene::Scene idle = import_fbx_ok("idle", kEmptyStackObjects, kEmptyStackConnections);
+    ASSERT_EQ(idle.animations.size(), static_cast<size_t>(1));
+    ASSERT_TRUE(idle.animations[0].name == "Idle");
+    ASSERT_TRUE(idle.animations[0].channels.empty());
+    ASSERT_TRUE(idle.animations[0].samplers.empty());
+}
+
+// Clusters whose bone is not connected are dropped by ufbx, which leaves a skin with no joints:
+// it must bind nothing rather than give the mesh joint sets the validator rejects.
+TEST(fbx_scene, skin_without_bones_binds_nothing)
+{
+    std::string connections = kDeformerConnections;
+    for (const char *bone_link : { "\tC: \"OO\",210,301\n", "\tC: \"OO\",211,302\n" })
+    {
+        const size_t at = connections.find(bone_link);
+        ASSERT_TRUE(at != std::string::npos);
+        connections.erase(at, std::char_traits<char>::length(bone_link));
+    }
+    const scene::Scene model = import_fbx_ok("boneless", deformer_objects("Blend", "50,100"), connections);
+    for (const scene::Node &node : model.nodes)
+    {
+        ASSERT_EQ(node.skin, scene::NONE);
+    }
+    for (const scene::Mesh &mesh : model.meshes)
+    {
+        for (const scene::Primitive &primitive : mesh.primitives)
+        {
+            ASSERT_TRUE(primitive.vertices.joints.empty());
+        }
+    }
 }
