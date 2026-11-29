@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
 #include <iterator>
 #include <string>
 #include <system_error>
@@ -244,7 +245,10 @@ namespace
         const std::string &name,
         size_t vertex_count,
         const std::vector<AttributeData> &attributes,
-        const std::vector<uint16_t> &indices
+        const std::vector<uint16_t> &indices,
+        int mode = 4,
+        const std::string &extensions = "",
+        int material = -1
     )
     {
         std::vector<uint8_t> bin;
@@ -278,10 +282,14 @@ namespace
                      std::to_string(attribute.data.size()) + "}";
         }
         std::string primitive = R"({"attributes":{)" + names + "}";
-        std::string extra_accessor;
-        std::string extra_view;
+        if (material >= 0)
+        {
+            primitive += R"(,"material":)" + std::to_string(material);
+        }
         if (!indices.empty())
         {
+            std::string extra_accessor;
+            std::string extra_view;
             while (bin.size() % 4 != 0)
             {
                 bin.push_back(0);
@@ -301,19 +309,47 @@ namespace
             views += extra_view;
             accessors += extra_accessor;
         }
-        primitive += R"(,"mode":4})";
+        primitive += R"(,"mode":)" + std::to_string(mode);
+        if (!extensions.empty())
+        {
+            primitive += R"(,"extensions":{)" + extensions + "}";
+        }
+        primitive += "}";
 
+        const std::string materials = material >= 0 ? R"("materials":[{}],)" : "";
         const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
-                                 R"("scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
-                                 R"("meshes":[{"primitives":[)" +
-                                 primitive + R"(]}],"accessors":[)" + accessors + R"(],"bufferViews":[)" + views +
-                                 R"(],"buffers":[{"byteLength":)" + std::to_string(bin.size()) + "}]}";
+                                 R"("scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)" +
+                                 materials + R"("meshes":[{"primitives":[)" + primitive + R"(]}],"accessors":[)" +
+                                 accessors + R"(],"bufferViews":[)" + views + R"(],"buffers":[{"byteLength":)" +
+                                 std::to_string(bin.size()) + "}]}";
         return import_glb(name, json, bin);
     }
 
     std::vector<float> quad_positions()
     {
         return { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+    }
+
+    std::vector<uint8_t> floats(std::initializer_list<float> values)
+    {
+        std::vector<uint8_t> out;
+        for (const float value : values)
+        {
+            put_f32_le(out, value);
+        }
+        return out;
+    }
+
+    const scene::CustomAttribute *custom_attribute(const scene::Primitive &primitive, const std::string &name)
+    {
+        for (const scene::CustomAttribute &attribute : primitive.vertices.custom)
+        {
+            if (attribute.name == name)
+            {
+                return &attribute;
+            }
+        }
+        return nullptr;
     }
 
     // One primitive of `spec.mode` with positions at (i, i + 0.5, 2i) and optional indices.
@@ -1843,4 +1879,1075 @@ TEST(gltf_scene, volume_without_attenuation_distance_is_infinite)
     const scene::Material &material = result.scene.materials[0];
     ASSERT_TRUE(material.volume.has_value());
     ASSERT_TRUE(std::isinf(material.volume->attenuation_distance));
+}
+
+TEST(gltf_scene, skins)
+{
+    std::vector<uint8_t> bin;
+    put_floats(
+        bin, { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f,  2.0f, 3.0f, 1.0f,
+               2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 4.0f, 0.0f, -4.0f, 0.5f, 8.0f, 1.0f }
+    );
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
+                             R"("scenes":[{"nodes":[0]}],)"
+                             R"("nodes":[{"name":"armature","children":[1,2],"skin":0},)"
+                             R"({"name":"first_joint"},{"name":"second_joint"},{"name":"unbound","skin":1}],)"
+                             R"("skins":[{"name":"rig","joints":[1,2],"skeleton":0,"inverseBindMatrices":0},)"
+                             R"({"name":"identity"}],)"
+                             R"("accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"MAT4"}],)"
+                             R"("bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":128}],)"
+                             R"("buffers":[{"byteLength":128}]})";
+    const scene::Scene scene = import_glb_ok("skins", json, bin);
+
+    ASSERT_EQ(scene.skins.size(), size_t{ 2 });
+    const scene::Skin &rig = scene.skins[0];
+    ASSERT_TRUE(rig.name == "rig");
+    ASSERT_TRUE(rig.method == scene::SkinningMethod::Linear);
+    ASSERT_EQ(rig.joints.size(), size_t{ 2 });
+    ASSERT_EQ(rig.joints[0], uint32_t{ 1 });
+    ASSERT_EQ(rig.joints[1], uint32_t{ 2 });
+    ASSERT_EQ(rig.skeleton, uint32_t{ 0 });
+    ASSERT_EQ(rig.inverse_bind_matrices.size(), size_t{ 2 });
+    ASSERT_EQ(rig.inverse_bind_matrices[0].m[0], 1.0);
+    ASSERT_EQ(rig.inverse_bind_matrices[0].m[5], 1.0);
+    ASSERT_EQ(rig.inverse_bind_matrices[0].m[12], 1.0);
+    ASSERT_EQ(rig.inverse_bind_matrices[0].m[13], 2.0);
+    ASSERT_EQ(rig.inverse_bind_matrices[0].m[14], 3.0);
+    ASSERT_EQ(rig.inverse_bind_matrices[0].m[15], 1.0);
+    ASSERT_EQ(rig.inverse_bind_matrices[1].m[0], 2.0);
+    ASSERT_EQ(rig.inverse_bind_matrices[1].m[5], 0.5);
+    ASSERT_EQ(rig.inverse_bind_matrices[1].m[10], 4.0);
+    ASSERT_EQ(rig.inverse_bind_matrices[1].m[12], -4.0);
+    ASSERT_EQ(rig.inverse_bind_matrices[1].m[13], 0.5);
+    ASSERT_EQ(rig.inverse_bind_matrices[1].m[14], 8.0);
+
+    const scene::Skin &identity = scene.skins[1];
+    ASSERT_TRUE(identity.name == "identity");
+    ASSERT_EQ(identity.joints.size(), size_t{ 0 });
+    ASSERT_EQ(identity.inverse_bind_matrices.size(), size_t{ 0 });
+    ASSERT_EQ(identity.skeleton, scene::NONE);
+
+    ASSERT_EQ(scene.nodes[0].skin, uint32_t{ 0 });
+    ASSERT_EQ(scene.nodes[3].skin, uint32_t{ 1 });
+
+    const std::string invalid = R"({"asset":{"version":"2.0"},)"
+                                R"("skins":[{"name":"bad","inverseBindMatrices":0}],)"
+                                R"("accessors":[{"componentType":5126,"count":2,"type":"MAT3"}]})";
+    const importer::ImportResult result = import_json("skins_mat3", invalid);
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error == "skin 0: inverse bind matrices are not MAT4");
+}
+
+TEST(gltf_scene, cameras)
+{
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
+                             R"("scenes":[{"nodes":[0,1,2]}],)"
+                             R"("nodes":[{"camera":0},{"camera":1},{"camera":2}],)"
+                             R"("cameras":[)"
+                             R"({"name":"perspective","type":"perspective",)"
+                             R"("perspective":{"yfov":0.7,"znear":0.1,"aspectRatio":1.5,"zfar":100}},)"
+                             R"({"name":"perspective_open","type":"perspective",)"
+                             R"("perspective":{"yfov":0.9,"znear":0.05}},)"
+                             R"({"name":"orthographic","type":"orthographic",)"
+                             R"("orthographic":{"xmag":2,"ymag":3,"znear":0.5,"zfar":20}}]})";
+    const scene::Scene scene = import_json_ok("cameras", json);
+
+    ASSERT_EQ(scene.cameras.size(), size_t{ 3 });
+    const scene::Camera &perspective_camera = scene.cameras[0];
+    ASSERT_TRUE(perspective_camera.name == "perspective");
+    ASSERT_TRUE(perspective_camera.projection == scene::Projection::Perspective);
+    ASSERT_NEAR(perspective_camera.yfov, 0.7, 1e-6);
+    ASSERT_NEAR(perspective_camera.znear, 0.1, 1e-6);
+    ASSERT_NEAR(perspective_camera.aspect_ratio, 1.5, 1e-6);
+    ASSERT_NEAR(perspective_camera.zfar, 100.0, 1e-9);
+
+    const scene::Camera &open = scene.cameras[1];
+    ASSERT_TRUE(open.name == "perspective_open");
+    ASSERT_TRUE(open.projection == scene::Projection::Perspective);
+    ASSERT_EQ(open.aspect_ratio, 0.0);
+    ASSERT_TRUE(std::isinf(open.zfar));
+    ASSERT_NEAR(open.yfov, 0.9, 1e-6);
+
+    const scene::Camera &orthographic = scene.cameras[2];
+    ASSERT_TRUE(orthographic.name == "orthographic");
+    ASSERT_TRUE(orthographic.projection == scene::Projection::Orthographic);
+    ASSERT_NEAR(orthographic.xmag, 2.0, 1e-6);
+    ASSERT_NEAR(orthographic.ymag, 3.0, 1e-6);
+    ASSERT_NEAR(orthographic.znear, 0.5, 1e-6);
+    ASSERT_NEAR(orthographic.zfar, 20.0, 1e-6);
+
+    ASSERT_EQ(scene.nodes[0].camera, uint32_t{ 0 });
+    ASSERT_EQ(scene.nodes[1].camera, uint32_t{ 1 });
+    ASSERT_EQ(scene.nodes[2].camera, uint32_t{ 2 });
+}
+
+TEST(gltf_scene, punctual_lights)
+{
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
+                             R"("extensionsUsed":["KHR_lights_punctual"],)"
+                             R"("scenes":[{"nodes":[0,1,2,3,4]}],)"
+                             R"("nodes":[)"
+                             R"({"extensions":{"KHR_lights_punctual":{"light":0}}},)"
+                             R"({"extensions":{"KHR_lights_punctual":{"light":1}}},)"
+                             R"({"extensions":{"KHR_lights_punctual":{"light":2}}},)"
+                             R"({"extensions":{"KHR_lights_punctual":{"light":3}}},)"
+                             R"({"extensions":{"KHR_lights_punctual":{"light":4}}}],)"
+                             R"("extensions":{"KHR_lights_punctual":{"lights":[)"
+                             R"({"name":"sun","type":"directional","color":[1,0.9,0.8],"intensity":5},)"
+                             R"({"name":"bulb","type":"point","intensity":10,"range":12.5},)"
+                             R"({"name":"spot","type":"spot","intensity":2,"range":8,)"
+                             R"("spot":{"innerConeAngle":0.1,"outerConeAngle":0.4}},)"
+                             R"({"name":"default_spot","type":"spot"},)"
+                             R"({"name":"no_range","type":"point"}]}}})";
+    const scene::Scene scene = import_json_ok("punctual_lights", json);
+
+    ASSERT_EQ(scene.lights.size(), size_t{ 5 });
+    const scene::Light &sun = scene.lights[0];
+    ASSERT_TRUE(sun.name == "sun");
+    ASSERT_TRUE(sun.type == scene::LightType::Directional);
+    ASSERT_NEAR(sun.color.x, 1.0f, 1e-6f);
+    ASSERT_NEAR(sun.color.y, 0.9f, 1e-6f);
+    ASSERT_NEAR(sun.color.z, 0.8f, 1e-6f);
+    ASSERT_EQ(sun.intensity, 5.0f);
+    ASSERT_TRUE(sun.unit == scene::LightUnit::Photometric);
+    ASSERT_TRUE(sun.decay == scene::LightDecay::Quadratic);
+    ASSERT_TRUE(std::isinf(sun.range));
+
+    const scene::Light &bulb = scene.lights[1];
+    ASSERT_TRUE(bulb.name == "bulb");
+    ASSERT_TRUE(bulb.type == scene::LightType::Point);
+    ASSERT_EQ(bulb.intensity, 10.0f);
+    ASSERT_EQ(bulb.range, 12.5f);
+
+    const scene::Light &spot = scene.lights[2];
+    ASSERT_TRUE(spot.name == "spot");
+    ASSERT_TRUE(spot.type == scene::LightType::Spot);
+    ASSERT_NEAR(spot.inner_cone, 0.1f, 1e-6f);
+    ASSERT_NEAR(spot.outer_cone, 0.4f, 1e-6f);
+    ASSERT_EQ(spot.range, 8.0f);
+
+    const scene::Light &default_spot = scene.lights[3];
+    ASSERT_TRUE(default_spot.type == scene::LightType::Spot);
+    ASSERT_EQ(default_spot.inner_cone, 0.0f);
+    ASSERT_NEAR(default_spot.outer_cone, 0.7853982f, 1e-6f);
+
+    ASSERT_TRUE(std::isinf(scene.lights[4].range));
+    ASSERT_TRUE(scene.lights[4].type == scene::LightType::Point);
+
+    ASSERT_EQ(scene.nodes[0].light, uint32_t{ 0 });
+    ASSERT_EQ(scene.nodes[1].light, uint32_t{ 1 });
+    ASSERT_EQ(scene.nodes[2].light, uint32_t{ 2 });
+    ASSERT_EQ(scene.nodes[3].light, uint32_t{ 3 });
+    ASSERT_EQ(scene.nodes[4].light, uint32_t{ 4 });
+}
+
+TEST(gltf_scene, object_names_are_decoded)
+{
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
+                             R"("extensionsUsed":["KHR_lights_punctual"],)"
+                             R"("scenes":[{"nodes":[0]}],)"
+                             R"("nodes":[{"skin":0,"camera":0,"light":0}],)"
+                             R"("skins":[{"name":"rig\tA\/B"}],)"
+                             R"("cameras":[{"name":"cam \"x\"","type":"perspective",)"
+                             R"("perspective":{"yfov":1,"znear":0.1}}],)"
+                             R"("extensions":{"KHR_lights_punctual":{"lights":[)"
+                             R"({"name":"l\u00e9","type":"point"}]}}})";
+    const scene::Scene scene = import_json_ok("object_names_are_decoded", json);
+
+    ASSERT_TRUE(scene.skins[0].name == "rig\tA/B");
+    ASSERT_TRUE(scene.cameras[0].name == "cam \"x\"");
+    ASSERT_TRUE(scene.lights[0].name == "l\xc3\xa9");
+}
+
+TEST(gltf_scene, material_variants)
+{
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,"extensionsUsed":["KHR_materials_variants"],)"
+                             R"("scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+                             R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0,)"
+                             R"("extensions":{"KHR_materials_variants":{"mappings":[)"
+                             R"({"material":0,"variants":[2]},)"
+                             R"({"material":1,"variants":[1]},)"
+                             R"({"material":0,"variants":[0]}]}}}]}],)"
+                             R"("materials":[{"name":"red"},{"name":"blue"}],)"
+                             R"("accessors":[{"componentType":5126,"count":3,"type":"VEC3"}],)"
+                             R"("extensions":{"KHR_materials_variants":{"variants":[)"
+                             R"({"name":"low"},{"name":"mid"},{"name":"high"}]}}})";
+    const scene::Scene scene = import_json_ok("material_variants", json);
+
+    ASSERT_EQ(scene.variants.size(), size_t{ 3 });
+    ASSERT_TRUE(scene.variants[0] == "low");
+    ASSERT_TRUE(scene.variants[1] == "mid");
+    ASSERT_TRUE(scene.variants[2] == "high");
+
+    const std::vector<scene::VariantMapping> &mappings = scene.meshes[0].primitives[0].variants;
+    ASSERT_EQ(mappings.size(), size_t{ 2 });
+    ASSERT_EQ(mappings[0].material, uint32_t{ 0 });
+    ASSERT_EQ(mappings[0].variants.size(), size_t{ 2 });
+    ASSERT_EQ(mappings[0].variants[0], uint32_t{ 2 });
+    ASSERT_EQ(mappings[0].variants[1], uint32_t{ 0 });
+    ASSERT_EQ(mappings[1].material, uint32_t{ 1 });
+    ASSERT_EQ(mappings[1].variants.size(), size_t{ 1 });
+    ASSERT_EQ(mappings[1].variants[0], uint32_t{ 1 });
+}
+
+TEST(gltf_scene, animation_samplers_and_channels)
+{
+    std::vector<uint8_t> bin;
+    const size_t base_positions = bin.size();
+    put_floats(bin, { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f });
+    const size_t target0_positions = bin.size();
+    put_floats(bin, { 0.1f, 0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.1f, 0.0f, 0.0f });
+    const size_t target1_positions = bin.size();
+    put_floats(bin, { 0.0f, 0.2f, 0.0f, 0.0f, 0.2f, 0.0f, 0.0f, 0.2f, 0.0f });
+    const size_t translation_times = bin.size();
+    put_floats(bin, { 0.0f, 1.0f });
+    const size_t translation_values = bin.size();
+    put_floats(bin, { 0.0f, 0.0f, 0.0f, 1.0f, 2.0f, 3.0f });
+    const size_t rotation_times = bin.size();
+    put_floats(bin, { 0.0f, 0.5f });
+    const size_t rotation_values = bin.size();
+    put_u16_le(bin, 0);
+    put_u16_le(bin, 0);
+    put_u16_le(bin, 0);
+    put_u16_le(bin, 32767);
+    put_u16_le(bin, 32767);
+    put_u16_le(bin, 0);
+    put_u16_le(bin, 0);
+    put_u16_le(bin, 0);
+    const size_t scale_times = bin.size();
+    put_floats(bin, { 0.0f, 1.0f });
+    const size_t scale_values = bin.size();
+    put_floats(
+        bin,
+        { 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 2.0f, 2.0f, 0.0f, 0.0f, 0.0f }
+    );
+    const size_t weights_times = bin.size();
+    put_floats(bin, { 0.0f, 2.0f });
+    const size_t weights_values = bin.size();
+    put_floats(bin, { 0.0f, 0.0f, 1.0f, 0.5f });
+
+    const std::string json =
+        R"({"asset":{"version":"2.0"},"scene":0,)"
+        R"("scenes":[{"nodes":[0,1]}],"nodes":[{"mesh":0},{"name":"bone"}],)"
+        R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},)"
+        R"("targets":[{"POSITION":1},{"POSITION":2}]}]}],)"
+        R"("animations":[{"name":"wiggle","samplers":[)"
+        R"({"input":3,"output":4},)"
+        R"({"input":5,"output":6,"interpolation":"STEP"},)"
+        R"({"input":7,"output":8,"interpolation":"CUBICSPLINE"},)"
+        R"({"input":9,"output":10}],)"
+        R"("channels":[)"
+        R"({"sampler":0,"target":{"node":0,"path":"translation"}},)"
+        R"({"sampler":1,"target":{"node":1,"path":"rotation"}},)"
+        R"({"sampler":2,"target":{"node":1,"path":"scale"}},)"
+        R"({"sampler":3,"target":{"node":0,"path":"weights"}}]}],)"
+        R"("accessors":[)"
+        R"({"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},)"
+        R"({"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},)"
+        R"({"bufferView":2,"componentType":5126,"count":3,"type":"VEC3"},)"
+        R"({"bufferView":3,"componentType":5126,"count":2,"type":"SCALAR"},)"
+        R"({"bufferView":4,"componentType":5126,"count":2,"type":"VEC3"},)"
+        R"({"bufferView":5,"componentType":5126,"count":2,"type":"SCALAR"},)"
+        R"({"bufferView":6,"componentType":5122,"normalized":true,"count":2,"type":"VEC4"},)"
+        R"({"bufferView":7,"componentType":5126,"count":2,"type":"SCALAR"},)"
+        R"({"bufferView":8,"componentType":5126,"count":6,"type":"VEC3"},)"
+        R"({"bufferView":9,"componentType":5126,"count":2,"type":"SCALAR"},)"
+        R"({"bufferView":10,"componentType":5126,"count":4,"type":"SCALAR"}],)"
+        R"("bufferViews":[)"
+        R"({"buffer":0,"byteOffset":)" +
+        std::to_string(base_positions) + R"(,"byteLength":36},)" + R"({"buffer":0,"byteOffset":)" +
+        std::to_string(target0_positions) + R"(,"byteLength":36},)" + R"({"buffer":0,"byteOffset":)" +
+        std::to_string(target1_positions) + R"(,"byteLength":36},)" + R"({"buffer":0,"byteOffset":)" +
+        std::to_string(translation_times) + R"(,"byteLength":8},)" + R"({"buffer":0,"byteOffset":)" +
+        std::to_string(translation_values) + R"(,"byteLength":24},)" + R"({"buffer":0,"byteOffset":)" +
+        std::to_string(rotation_times) + R"(,"byteLength":8},)" + R"({"buffer":0,"byteOffset":)" +
+        std::to_string(rotation_values) + R"(,"byteLength":16},)" + R"({"buffer":0,"byteOffset":)" +
+        std::to_string(scale_times) + R"(,"byteLength":8},)" + R"({"buffer":0,"byteOffset":)" +
+        std::to_string(scale_values) + R"(,"byteLength":72},)" + R"({"buffer":0,"byteOffset":)" +
+        std::to_string(weights_times) + R"(,"byteLength":8},)" + R"({"buffer":0,"byteOffset":)" +
+        std::to_string(weights_values) + R"(,"byteLength":16}],)" + R"("buffers":[{"byteLength":)" +
+        std::to_string(bin.size()) + R"(}]})";
+    const scene::Scene scene = import_glb_ok("animation_samplers_and_channels", json, bin);
+
+    ASSERT_EQ(scene.animations.size(), size_t{ 1 });
+    const scene::Animation &animation = scene.animations[0];
+    ASSERT_TRUE(animation.name == "wiggle");
+    ASSERT_TRUE(std::isnan(animation.start));
+    ASSERT_TRUE(std::isnan(animation.end));
+    ASSERT_EQ(animation.samplers.size(), size_t{ 4 });
+
+    const scene::AnimationSampler &translation = animation.samplers[0];
+    ASSERT_EQ(translation.times.size(), size_t{ 2 });
+    ASSERT_EQ(translation.times[0], 0.0f);
+    ASSERT_EQ(translation.times[1], 1.0f);
+    ASSERT_EQ(translation.values.size(), size_t{ 6 });
+    ASSERT_EQ(translation.values[4], 2.0f);
+    ASSERT_EQ(translation.components, uint32_t{ 3 });
+    ASSERT_TRUE(translation.interpolation == scene::Interpolation::Linear);
+
+    const scene::AnimationSampler &rotation = animation.samplers[1];
+    ASSERT_EQ(rotation.values.size(), size_t{ 8 });
+    ASSERT_EQ(rotation.values[3], 1.0f);
+    ASSERT_EQ(rotation.values[4], 1.0f);
+    ASSERT_EQ(rotation.components, uint32_t{ 4 });
+    ASSERT_TRUE(rotation.interpolation == scene::Interpolation::Step);
+
+    const scene::AnimationSampler &scale = animation.samplers[2];
+    ASSERT_EQ(scale.values.size(), size_t{ 18 });
+    ASSERT_EQ(scale.values[3], 1.0f);
+    ASSERT_EQ(scale.values[12], 2.0f);
+    ASSERT_EQ(scale.components, uint32_t{ 3 });
+    ASSERT_TRUE(scale.interpolation == scene::Interpolation::CubicSpline);
+
+    const scene::AnimationSampler &weights = animation.samplers[3];
+    ASSERT_EQ(weights.values.size(), size_t{ 4 });
+    ASSERT_EQ(weights.values[3], 0.5f);
+    ASSERT_EQ(weights.components, uint32_t{ 2 });
+
+    ASSERT_EQ(animation.channels.size(), size_t{ 4 });
+    ASSERT_EQ(animation.channels[0].sampler, uint32_t{ 0 });
+    ASSERT_EQ(animation.channels[0].node, uint32_t{ 0 });
+    ASSERT_TRUE(animation.channels[0].path == scene::AnimationPath::Translation);
+    ASSERT_EQ(animation.channels[1].sampler, uint32_t{ 1 });
+    ASSERT_EQ(animation.channels[1].node, uint32_t{ 1 });
+    ASSERT_TRUE(animation.channels[1].path == scene::AnimationPath::Rotation);
+    ASSERT_EQ(animation.channels[2].sampler, uint32_t{ 2 });
+    ASSERT_EQ(animation.channels[2].node, uint32_t{ 1 });
+    ASSERT_TRUE(animation.channels[2].path == scene::AnimationPath::Scale);
+    ASSERT_EQ(animation.channels[3].sampler, uint32_t{ 3 });
+    ASSERT_EQ(animation.channels[3].node, uint32_t{ 0 });
+    ASSERT_TRUE(animation.channels[3].path == scene::AnimationPath::Weights);
+}
+
+TEST(gltf_scene, animation_pointer_channels)
+{
+    std::vector<uint8_t> bin;
+    const size_t times = bin.size();
+    put_floats(bin, { 0.0f, 1.0f });
+    const size_t colour_values = bin.size();
+    put_floats(bin, { 1.0f, 0.5f, 0.25f, 1.0f, 0.0f, 0.5f, 1.0f, 0.5f });
+    const size_t visibility_values = bin.size();
+    put_u8(bin, 0u);
+    put_u8(bin, 1u);
+
+    const std::string json =
+        R"({"asset":{"version":"2.0"},"scene":0,)"
+        R"("extensionsUsed":["KHR_animation_pointer","KHR_node_visibility"],)"
+        R"("scenes":[{"nodes":[0]}],)"
+        R"("nodes":[{"name":"n","extensions":{"KHR_node_visibility":{"visible":false}}}],)"
+        R"("materials":[{"name":"m"}],)"
+        R"("animations":[)"
+        R"({"name":"pointers","samplers":[{"input":0,"output":1},{"input":0,"output":2,"interpolation":"STEP"}],)"
+        R"("channels":[)"
+        R"({"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":)"
+        R"({"pointer":"/materials/0/pbrMetallicRoughness/baseColorFactor"}}}},)"
+        R"({"sampler":1,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":)"
+        R"({"pointer":"/nodes/0/extensions/KHR_node_visibility/visible"}}}}]},)"
+        R"({"name":"empty_pointer","samplers":[{"input":0,"output":1}],)"
+        R"("channels":[{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":""}}}}]},)"
+        R"({"name":"no_pointer","samplers":[{"input":0,"output":1}],)"
+        R"("channels":[{"sampler":0,"target":{"path":"pointer"}}]}],)"
+        R"("accessors":[)"
+        R"({"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},)"
+        R"({"bufferView":1,"componentType":5126,"count":2,"type":"VEC4"},)"
+        R"({"bufferView":2,"componentType":5121,"count":2,"type":"SCALAR"}],)"
+        R"("bufferViews":[)"
+        R"({"buffer":0,"byteOffset":)" +
+        std::to_string(times) + R"(,"byteLength":8},)" + R"({"buffer":0,"byteOffset":)" +
+        std::to_string(colour_values) + R"(,"byteLength":32},)" + R"({"buffer":0,"byteOffset":)" +
+        std::to_string(visibility_values) + R"(,"byteLength":2}],)" + R"("buffers":[{"byteLength":)" +
+        std::to_string(bin.size()) + R"(}]})";
+    const importer::ImportResult result = import_glb("animation_pointer_channels", json, bin);
+    ASSERT_TRUE(result.ok);
+    ASSERT_FALSE(result.scene.nodes[0].visible);
+
+    ASSERT_EQ(result.scene.animations.size(), size_t{ 3 });
+    const scene::Animation &pointers = result.scene.animations[0];
+    ASSERT_TRUE(pointers.name == "pointers");
+    ASSERT_EQ(pointers.samplers.size(), size_t{ 2 });
+    ASSERT_EQ(pointers.samplers[0].components, uint32_t{ 4 });
+    ASSERT_EQ(pointers.samplers[1].components, uint32_t{ 1 });
+    ASSERT_TRUE(pointers.samplers[1].interpolation == scene::Interpolation::Step);
+    ASSERT_EQ(pointers.channels.size(), size_t{ 2 });
+    ASSERT_EQ(pointers.channels[0].sampler, uint32_t{ 0 });
+    ASSERT_EQ(pointers.channels[0].node, scene::NONE);
+    ASSERT_TRUE(pointers.channels[0].path == scene::AnimationPath::Pointer);
+    ASSERT_TRUE(pointers.channels[0].pointer == "/materials/0/pbrMetallicRoughness/baseColorFactor");
+    ASSERT_EQ(pointers.channels[1].sampler, uint32_t{ 1 });
+    ASSERT_EQ(pointers.channels[1].node, scene::NONE);
+    ASSERT_TRUE(pointers.channels[1].path == scene::AnimationPath::Pointer);
+    ASSERT_TRUE(pointers.channels[1].pointer == "/nodes/0/extensions/KHR_node_visibility/visible");
+
+    const scene::Animation &empty_pointer = result.scene.animations[1];
+    ASSERT_EQ(empty_pointer.samplers.size(), size_t{ 0 });
+    ASSERT_EQ(empty_pointer.channels.size(), size_t{ 0 });
+    ASSERT_TRUE(has_note(result, "animation 1: channel 0: KHR_animation_pointer pointer is empty, skipped"));
+
+    const scene::Animation &no_pointer = result.scene.animations[2];
+    ASSERT_EQ(no_pointer.samplers.size(), size_t{ 1 });
+    ASSERT_EQ(no_pointer.channels.size(), size_t{ 0 });
+    ASSERT_TRUE(has_note(result, "animation 2 channel 0: no node target and no KHR_animation_pointer, skipped"));
+}
+
+TEST(gltf_scene, malformed_animation_keeps_its_slot)
+{
+    std::vector<uint8_t> bin;
+    const size_t good_times = bin.size();
+    put_floats(bin, { 0.0f, 1.0f });
+    const size_t good_values = bin.size();
+    put_floats(bin, { 0.0f, 0.0f, 0.0f, 1.0f, 2.0f, 3.0f });
+    const size_t bad_times = bin.size();
+    put_floats(bin, { 0.0f, 0.0f });
+    const size_t bad_values = bin.size();
+    put_floats(bin, { 0.0f, 0.0f, 0.0f, 1.0f, 2.0f, 3.0f });
+
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
+                             R"("scenes":[{"nodes":[0]}],"nodes":[{"name":"n"}],)"
+                             R"("animations":[)"
+                             R"({"name":"good","samplers":[{"input":0,"output":1}],)"
+                             R"("channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]},)"
+                             R"({"name":"bad","samplers":[{"input":2,"output":3}],)"
+                             R"("channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],)"
+                             R"("accessors":[)"
+                             R"({"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},)"
+                             R"({"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"},)"
+                             R"({"bufferView":2,"componentType":5126,"count":2,"type":"SCALAR"},)"
+                             R"({"bufferView":3,"componentType":5126,"count":2,"type":"VEC3"}],)"
+                             R"("bufferViews":[)"
+                             R"({"buffer":0,"byteOffset":)" +
+                             std::to_string(good_times) + R"(,"byteLength":8},)" + R"({"buffer":0,"byteOffset":)" +
+                             std::to_string(good_values) + R"(,"byteLength":24},)" + R"({"buffer":0,"byteOffset":)" +
+                             std::to_string(bad_times) + R"(,"byteLength":8},)" + R"({"buffer":0,"byteOffset":)" +
+                             std::to_string(bad_values) + R"(,"byteLength":24}],)" + R"("buffers":[{"byteLength":)" +
+                             std::to_string(bin.size()) + R"(}]})";
+    const importer::ImportResult result = import_glb("malformed_animation_keeps_its_slot", json, bin);
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.animations.size(), size_t{ 2 });
+
+    const scene::Animation &good = result.scene.animations[0];
+    ASSERT_TRUE(good.name == "good");
+    ASSERT_EQ(good.samplers.size(), size_t{ 1 });
+    ASSERT_EQ(good.channels.size(), size_t{ 1 });
+
+    const scene::Animation &bad = result.scene.animations[1];
+    ASSERT_TRUE(bad.name == "bad");
+    ASSERT_EQ(bad.samplers.size(), size_t{ 0 });
+    ASSERT_EQ(bad.channels.size(), size_t{ 0 });
+    ASSERT_TRUE(has_note(result, "animation 1: sampler 0 times are not strictly increasing, skipped"));
+}
+
+TEST(gltf_scene, node_object_references)
+{
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,"extensionsUsed":["KHR_lights_punctual"],)"
+                             R"("scenes":[{"nodes":[0]}],)"
+                             R"("nodes":[)"
+                             R"({"name":"everything","mesh":0,"skin":0,"camera":0,)"
+                             R"("extensions":{"KHR_lights_punctual":{"light":0}}},{"name":"joint"}],)"
+                             R"("meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],)"
+                             R"("skins":[{"name":"rig","joints":[1]}],)"
+                             R"("cameras":[{"name":"cam","type":"perspective","perspective":{"yfov":1,"znear":0.1}}],)"
+                             R"("accessors":[{"componentType":5126,"count":3,"type":"VEC3"}],)"
+                             R"("extensions":{"KHR_lights_punctual":{"lights":[{"name":"lamp","type":"point"}]}}})";
+    const scene::Scene scene = import_json_ok("node_object_references", json);
+
+    ASSERT_EQ(scene.nodes.size(), size_t{ 2 });
+    ASSERT_EQ(scene.nodes[0].mesh, uint32_t{ 0 });
+    ASSERT_EQ(scene.nodes[0].skin, uint32_t{ 0 });
+    ASSERT_EQ(scene.nodes[0].camera, uint32_t{ 0 });
+    ASSERT_EQ(scene.nodes[0].light, uint32_t{ 0 });
+    ASSERT_EQ(scene.nodes[1].mesh, scene::NONE);
+    ASSERT_EQ(scene.nodes[1].skin, scene::NONE);
+    ASSERT_EQ(scene.skins[0].joints.size(), size_t{ 1 });
+    ASSERT_EQ(scene.skins[0].joints[0], uint32_t{ 1 });
+}
+
+TEST(gltf_scene, extras_and_unknown_extensions_pass_through)
+{
+    const std::string json = R"({"asset":{"version":"2.0","extras":{"generator_note":[1,2]}},)"
+                             R"("extras":{"document":true,"count":3},"extensions":{"EXT_example":{"value":"doc"}},)"
+                             R"("scene":0,"scenes":[{"name":"s","nodes":[0],"extras":{"scene":1},)"
+                             R"("extensions":{"EXT_scene":{"s":2}}}],)"
+                             R"("nodes":[{"mesh":0,"extras":{"node":{"a":1}},)"
+                             R"("extensions":{"EXT_example":{"value":"node"}}}],)"
+                             R"("meshes":[{"extras":{"mesh":"yes"},"primitives":[{"attributes":{"POSITION":0},)"
+                             R"("extras":{"primitive":[1,2,3]}}]}],)"
+                             R"("materials":[{"extras":{"material":0.5}}],)"
+                             R"("accessors":[{"componentType":5126,"count":3,"type":"VEC3"}]})";
+    const scene::Scene scene = import_json_ok("extras_and_unknown_extensions_pass_through", json);
+
+    ASSERT_TRUE(scene.extras.json == R"({"document":true,"count":3})");
+    ASSERT_EQ(scene.extras.extensions.size(), size_t{ 1 });
+    ASSERT_TRUE(scene.extras.extensions[0].name == "EXT_example");
+    ASSERT_TRUE(scene.extras.extensions[0].value == R"({"value":"doc"})");
+    ASSERT_EQ(scene.extras.properties.size(), size_t{ 1 });
+    ASSERT_TRUE(scene.extras.properties[0].name == "asset.extras");
+    ASSERT_TRUE(scene.extras.properties[0].value == R"({"generator_note":[1,2]})");
+
+    ASSERT_TRUE(scene.scenes[0].extras.json == R"({"scene":1})");
+    ASSERT_EQ(scene.scenes[0].extras.extensions.size(), size_t{ 1 });
+    ASSERT_TRUE(scene.scenes[0].extras.extensions[0].name == "EXT_scene");
+    ASSERT_TRUE(scene.scenes[0].extras.extensions[0].value == R"({"s":2})");
+
+    ASSERT_TRUE(scene.nodes[0].extras.json == R"({"node":{"a":1}})");
+    ASSERT_EQ(scene.nodes[0].extras.extensions.size(), size_t{ 1 });
+    ASSERT_TRUE(scene.nodes[0].extras.extensions[0].name == "EXT_example");
+    ASSERT_TRUE(scene.nodes[0].extras.extensions[0].value == R"({"value":"node"})");
+
+    ASSERT_TRUE(scene.meshes[0].extras.json == R"({"mesh":"yes"})");
+    ASSERT_TRUE(scene.meshes[0].primitives[0].extras.json == R"({"primitive":[1,2,3]})");
+    ASSERT_TRUE(scene.materials[0].extras.json == R"({"material":0.5})");
+}
+
+TEST(gltf_scene, node_visibility)
+{
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
+                             R"("scenes":[{"nodes":[0,1,2]}],)"
+                             R"("nodes":[)"
+                             R"({"extensions":{"KHR_node_visibility":{"visible":false},"EXT_example":{"x":1}}},)"
+                             R"({"extensions":{"KHR_node_visibility":{"visible":true}}},)"
+                             R"({"name":"default"}]})";
+    const scene::Scene scene = import_json_ok("node_visibility", json);
+
+    ASSERT_EQ(scene.nodes.size(), size_t{ 3 });
+    ASSERT_FALSE(scene.nodes[0].visible);
+    ASSERT_TRUE(scene.nodes[1].visible);
+    ASSERT_TRUE(scene.nodes[2].visible);
+    ASSERT_EQ(scene.nodes[0].extras.extensions.size(), size_t{ 1 });
+    ASSERT_TRUE(scene.nodes[0].extras.extensions[0].name == "EXT_example");
+
+    const importer::ImportResult bad = import_json(
+        "node_visibility_not_boolean",
+        R"({"asset":{"version":"2.0"},"nodes":[{"extensions":{"KHR_node_visibility":{"visible":1}}}]})"
+    );
+    ASSERT_FALSE(bad.ok);
+    ASSERT_TRUE(bad.error == "node 0: KHR_node_visibility visible is not a boolean");
+}
+
+TEST(gltf_scene, volume_scatter)
+{
+    const std::string json = R"({"asset":{"version":"2.0"},)"
+                             R"("textures":[{"name":"t0"},{"name":"t1"},{"name":"t2"}],)"
+                             R"("materials":[)"
+                             R"({"name":"new","extensions":{"KHR_materials_volume_scatter":{)"
+                             R"("multiscatterColorFactor":[0.1,0.2,0.3],)"
+                             R"("multiscatterColorTexture":{"index":0,"texCoord":1,)"
+                             R"("extensions":{"KHR_texture_transform":{)"
+                             R"("offset":[0.25,0.5],"rotation":0.5,"scale":[2,3]}}},)"
+                             R"("scatterAnisotropy":0.4}}},)"
+                             R"({"name":"old","extensions":{"KHR_materials_volume_scatter":{)"
+                             R"("multiscatterColor":[0.4,0.5,0.6],)"
+                             R"("multiscatterColorTexture":{"index":1,"texCoord":1,)"
+                             R"("extensions":{"KHR_texture_transform":{"texCoord":2}}}}}},)"
+                             R"({"name":"both","extensions":{"KHR_materials_volume_scatter":{)"
+                             R"("multiscatterColorFactor":[0.1,0.1,0.1],"multiscatterColor":[0.9,0.9,0.9]}}},)"
+                             R"({"name":"defaults","extensions":{"KHR_materials_volume_scatter":{}}},)"
+                             R"({"name":"none"}]})";
+    const scene::Scene scene = import_json_ok("volume_scatter", json);
+
+    ASSERT_EQ(scene.materials.size(), size_t{ 5 });
+    const scene::Material &with_new_names = scene.materials[0];
+    ASSERT_TRUE(with_new_names.volume_scatter.has_value());
+    ASSERT_NEAR(with_new_names.volume_scatter->multiscatter_color.x, 0.1f, 1e-6f);
+    ASSERT_NEAR(with_new_names.volume_scatter->multiscatter_color.y, 0.2f, 1e-6f);
+    ASSERT_NEAR(with_new_names.volume_scatter->multiscatter_color.z, 0.3f, 1e-6f);
+    ASSERT_NEAR(with_new_names.volume_scatter->scatter_anisotropy, 0.4f, 1e-6f);
+    const scene::TextureRef &colour_texture = with_new_names.volume_scatter->multiscatter_color_texture;
+    ASSERT_EQ(colour_texture.texture, uint32_t{ 0 });
+    ASSERT_EQ(colour_texture.uv_set, uint32_t{ 1 });
+    ASSERT_TRUE(colour_texture.transform.has_value());
+    ASSERT_NEAR(colour_texture.transform->offset.x, 0.25f, 1e-6f);
+    ASSERT_NEAR(colour_texture.transform->offset.y, 0.5f, 1e-6f);
+    ASSERT_NEAR(colour_texture.transform->rotation, 0.5f, 1e-6f);
+    ASSERT_NEAR(colour_texture.transform->scale.x, 2.0f, 1e-6f);
+    ASSERT_NEAR(colour_texture.transform->scale.y, 3.0f, 1e-6f);
+    ASSERT_TRUE(with_new_names.extras.extensions.empty());
+
+    const scene::Material &with_old_name = scene.materials[1];
+    ASSERT_TRUE(with_old_name.volume_scatter.has_value());
+    ASSERT_NEAR(with_old_name.volume_scatter->multiscatter_color.x, 0.4f, 1e-6f);
+    ASSERT_NEAR(with_old_name.volume_scatter->multiscatter_color.y, 0.5f, 1e-6f);
+    ASSERT_NEAR(with_old_name.volume_scatter->multiscatter_color.z, 0.6f, 1e-6f);
+    ASSERT_NEAR(with_old_name.volume_scatter->scatter_anisotropy, 0.0f, 1e-6f);
+    ASSERT_EQ(with_old_name.volume_scatter->multiscatter_color_texture.texture, uint32_t{ 1 });
+    ASSERT_EQ(with_old_name.volume_scatter->multiscatter_color_texture.uv_set, uint32_t{ 2 });
+    ASSERT_TRUE(with_old_name.volume_scatter->multiscatter_color_texture.transform.has_value());
+
+    // The new name wins when a file carries both drafts.
+    const scene::Material &with_both_names = scene.materials[2];
+    ASSERT_TRUE(with_both_names.volume_scatter.has_value());
+    ASSERT_NEAR(with_both_names.volume_scatter->multiscatter_color.x, 0.1f, 1e-6f);
+
+    const scene::Material &with_defaults = scene.materials[3];
+    ASSERT_TRUE(with_defaults.volume_scatter.has_value());
+    ASSERT_NEAR(with_defaults.volume_scatter->multiscatter_color.x, 0.0f, 1e-6f);
+    ASSERT_NEAR(with_defaults.volume_scatter->multiscatter_color.y, 0.0f, 1e-6f);
+    ASSERT_NEAR(with_defaults.volume_scatter->multiscatter_color.z, 0.0f, 1e-6f);
+    ASSERT_NEAR(with_defaults.volume_scatter->scatter_anisotropy, 0.0f, 1e-6f);
+    ASSERT_EQ(with_defaults.volume_scatter->multiscatter_color_texture.texture, scene::NONE);
+    ASSERT_FALSE(with_defaults.volume_scatter->multiscatter_color_texture.transform.has_value());
+
+    ASSERT_FALSE(scene.materials[4].volume_scatter.has_value());
+
+    const importer::ImportResult bad = import_json(
+        "volume_scatter_malformed",
+        R"({"asset":{"version":"2.0"},"materials":[{"extensions":{"KHR_materials_volume_scatter":)"
+        R"({"multiscatterColorFactor":[1,2]}}}]})"
+    );
+    ASSERT_FALSE(bad.ok);
+    ASSERT_TRUE(bad.error == "material 0: KHR_materials_volume_scatter multiscatterColorFactor is not 3 numbers");
+}
+
+TEST(gltf_scene, dds_texture_source)
+{
+    const std::string json = R"({"asset":{"version":"2.0"},)"
+                             R"("images":[{"uri":"core.png"},{"uri":"dds.dds"},{"uri":"ktx.ktx2"}],)"
+                             R"("textures":[)"
+                             R"({"name":"dds_core","source":0,"extras":{"texture":1},)"
+                             R"("extensions":{"MSFT_texture_dds":{"source":1},"EXT_example":{"x":1}}},)"
+                             R"({"name":"dds_ktx_core","source":0,)"
+                             R"("extensions":{"MSFT_texture_dds":{"source":1},"KHR_texture_basisu":{"source":2}}}]})";
+    const scene::Scene scene = import_json_ok("dds_texture_source", json);
+
+    ASSERT_EQ(scene.textures.size(), size_t{ 2 });
+    ASSERT_EQ(scene.textures[0].image, uint32_t{ 1 });
+    ASSERT_EQ(scene.textures[0].fallback, uint32_t{ 0 });
+    ASSERT_TRUE(scene.textures[0].extras.json == R"({"texture":1})");
+    ASSERT_EQ(scene.textures[0].extras.extensions.size(), size_t{ 1 });
+    ASSERT_TRUE(scene.textures[0].extras.extensions[0].name == "EXT_example");
+    ASSERT_EQ(scene.textures[1].image, uint32_t{ 1 });
+    ASSERT_EQ(scene.textures[1].fallback, uint32_t{ 0 });
+    ASSERT_TRUE(scene.textures[1].extras.extensions.empty());
+
+    const importer::ImportResult bad = import_json(
+        "dds_texture_source_out_of_range",
+        R"({"asset":{"version":"2.0"},"images":[{"uri":"a.dds"}],)"
+        R"("textures":[{"source":0,"extensions":{"MSFT_texture_dds":{"source":9}}}]})"
+    );
+    ASSERT_FALSE(bad.ok);
+    ASSERT_TRUE(bad.error == "texture 0: MSFT_texture_dds source is out of range");
+}
+
+TEST(gltf_scene, msft_lod)
+{
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
+                             R"("scenes":[{"nodes":[0,1,2,3]}],)"
+                             R"("nodes":[)"
+                             R"({"name":"lod0","extensions":{"MSFT_lod":{"ids":[1,2]}},)"
+                             R"("extras":{"MSFT_screencoverage":[0.5,0.1,0.01]}},)"
+                             R"({"name":"lod1","extensions":{"MSFT_lod":{"ids":[2]}}},)"
+                             R"({"name":"lod2"},)"
+                             R"({"name":"short","extensions":{"MSFT_lod":{"ids":[1,2]}},)"
+                             R"("extras":{"MSFT_screencoverage":[0.5]}}]})";
+    const importer::ImportResult result = import_json("msft_lod", json);
+    ASSERT_TRUE(result.ok);
+    const scene::Scene &scene = result.scene;
+
+    const scene::Node &first = scene.nodes[0];
+    ASSERT_TRUE(first.lod.has_value());
+    ASSERT_EQ(first.lod->levels.size(), size_t{ 3 });
+    ASSERT_EQ(first.lod->levels[0], uint32_t{ 0 });
+    ASSERT_EQ(first.lod->levels[1], uint32_t{ 1 });
+    ASSERT_EQ(first.lod->levels[2], uint32_t{ 2 });
+    ASSERT_EQ(first.lod->thresholds.size(), size_t{ 2 });
+    ASSERT_EQ(first.lod->thresholds[0], 0.5);
+    ASSERT_EQ(first.lod->thresholds[1], 0.1);
+    ASSERT_TRUE(first.lod->metric == scene::LodMetric::ScreenCoverage);
+    ASSERT_TRUE(first.extras.json == R"({"MSFT_screencoverage":[0.5,0.1,0.01]})");
+    ASSERT_TRUE(first.extras.extensions.empty());
+
+    const scene::Node &second = scene.nodes[1];
+    ASSERT_TRUE(second.lod.has_value());
+    ASSERT_EQ(second.lod->levels.size(), size_t{ 2 });
+    ASSERT_EQ(second.lod->levels[0], uint32_t{ 1 });
+    ASSERT_EQ(second.lod->levels[1], uint32_t{ 2 });
+    ASSERT_TRUE(second.lod->thresholds.empty());
+    ASSERT_TRUE(second.lod->metric == scene::LodMetric::Unspecified);
+
+    ASSERT_FALSE(scene.nodes[2].lod.has_value());
+
+    const scene::Node &short_coverage = scene.nodes[3];
+    ASSERT_TRUE(short_coverage.lod.has_value());
+    ASSERT_EQ(short_coverage.lod->levels.size(), size_t{ 3 });
+    ASSERT_TRUE(short_coverage.lod->thresholds.empty());
+    ASSERT_TRUE(short_coverage.lod->metric == scene::LodMetric::ScreenCoverage);
+    ASSERT_TRUE(has_note(result, "node 3: MSFT_screencoverage has 1 values for 3 LOD levels, thresholds are empty"));
+
+    const importer::ImportResult bad = import_json(
+        "msft_lod_out_of_range", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],)"
+                                 R"("nodes":[{"extensions":{"MSFT_lod":{"ids":[1,9]}}},{"name":"a"},{"name":"b"}]})"
+    );
+    ASSERT_FALSE(bad.ok);
+    ASSERT_TRUE(bad.error == "node 0: MSFT_lod id 9 is out of range");
+}
+
+TEST(gltf_scene, gaussian_splats)
+{
+    const std::vector<AttributeData> attributes = {
+        { "POSITION", "VEC3", 5126, false, floats({ 0.0f, 0.0f, 0.0f, 1.0f, 2.0f, 3.0f }) },
+        { "KHR_gaussian_splatting:ROTATION", "VEC4", 5126, false,
+          floats({ 0.0f, 0.0f, 0.0f, 1.0f, 0.5f, -0.5f, 0.5f, 0.5f }) },
+        { "KHR_gaussian_splatting:SCALE", "VEC3", 5126, false, floats({ 0.1f, 0.2f, 0.3f, 1.0f, 2.0f, 3.0f }) },
+        { "KHR_gaussian_splatting:OPACITY", "SCALAR", 5126, false, floats({ 0.25f, 0.75f }) },
+        { "KHR_gaussian_splatting:SH_DEGREE_0_COEF_0", "VEC3", 5126, false,
+          floats({ 2.0f, 0.0f, -2.0f, 0.2f, -0.2f, 0.0f }) },
+        { "KHR_gaussian_splatting:SH_DEGREE_1_COEF_0", "VEC3", 5126, false,
+          floats({ 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f }) },
+        { "KHR_gaussian_splatting:SH_DEGREE_1_COEF_1", "VEC3", 5126, false,
+          floats({ 7.0f, 8.0f, 9.0f, 10.0f, 11.0f, 12.0f }) },
+        { "KHR_gaussian_splatting:SH_DEGREE_1_COEF_2", "VEC3", 5126, false,
+          floats({ 13.0f, 14.0f, 15.0f, 16.0f, 17.0f, 18.0f }) },
+    };
+    const importer::ImportResult result = import_attributes(
+        "gaussian_splats", 2, attributes, {}, 0,
+        R"("KHR_gaussian_splatting":{"kernel":"ellipse","colorSpace":"srgb_rec709_display"})", 0
+    );
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.meshes.size(), size_t{ 1 });
+    ASSERT_EQ(result.scene.meshes[0].primitives.size(), size_t{ 1 });
+    const scene::Primitive &primitive = result.scene.meshes[0].primitives[0];
+    ASSERT_EQ(primitive.topology, scene::Topology::Points);
+    ASSERT_EQ(primitive.material, uint32_t{ 0 });
+    ASSERT_TRUE(primitive.extras.empty());
+    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 2 });
+    ASSERT_NEAR(primitive.vertices.positions[1].z, 3.0f, 0.0f);
+
+    ASSERT_EQ(primitive.vertices.custom.size(), size_t{ 4 });
+    const scene::CustomAttribute *scale = custom_attribute(primitive, "splat:scale");
+    const scene::CustomAttribute *rotation = custom_attribute(primitive, "splat:rotation");
+    const scene::CustomAttribute *opacity = custom_attribute(primitive, "splat:opacity");
+    const scene::CustomAttribute *sh = custom_attribute(primitive, "splat:sh");
+    ASSERT_TRUE(scale != nullptr);
+    ASSERT_TRUE(rotation != nullptr);
+    ASSERT_TRUE(opacity != nullptr);
+    ASSERT_TRUE(sh != nullptr);
+    ASSERT_TRUE(primitive.vertices.custom[0].name == "splat:scale");
+    ASSERT_TRUE(primitive.vertices.custom[1].name == "splat:rotation");
+    ASSERT_TRUE(primitive.vertices.custom[2].name == "splat:opacity");
+    ASSERT_TRUE(primitive.vertices.custom[3].name == "splat:sh");
+    ASSERT_EQ(scale->components, 3u);
+    ASSERT_EQ(scale->values.size(), size_t{ 6 });
+    ASSERT_NEAR(scale->values[0], 0.1f, 1e-6f);
+    ASSERT_NEAR(scale->values[4], 2.0f, 0.0f);
+    ASSERT_EQ(rotation->components, 4u);
+    ASSERT_EQ(rotation->values.size(), size_t{ 8 });
+    ASSERT_NEAR(rotation->values[3], 1.0f, 0.0f);
+    ASSERT_NEAR(rotation->values[4], 0.5f, 0.0f);
+    ASSERT_EQ(opacity->components, 1u);
+    ASSERT_EQ(opacity->values.size(), size_t{ 2 });
+    ASSERT_NEAR(opacity->values[0], 0.25f, 0.0f);
+    ASSERT_NEAR(opacity->values[1], 0.75f, 0.0f);
+    ASSERT_EQ(sh->components, 9u);
+    ASSERT_EQ(sh->values.size(), size_t{ 18 });
+    const float first_vertex[] = { 1.0f, 2.0f, 3.0f, 7.0f, 8.0f, 9.0f, 13.0f, 14.0f, 15.0f };
+    const float second_vertex[] = { 4.0f, 5.0f, 6.0f, 10.0f, 11.0f, 12.0f, 16.0f, 17.0f, 18.0f };
+    for (size_t i = 0; i < 9; ++i)
+    {
+        ASSERT_NEAR(sh->values[i], first_vertex[i], 0.0f);
+        ASSERT_NEAR(sh->values[9 + i], second_vertex[i], 0.0f);
+    }
+    for (const scene::CustomAttribute &attribute : primitive.vertices.custom)
+    {
+        ASSERT_TRUE(attribute.name.find("KHR_gaussian_splatting") == std::string::npos);
+    }
+
+    ASSERT_EQ(primitive.vertices.colors.size(), size_t{ 1 });
+    const scene::ColorSet &colors = primitive.vertices.colors[0];
+    ASSERT_TRUE(colors.has_alpha);
+    ASSERT_EQ(colors.space, scene::ColorSpace::SRGB);
+    ASSERT_EQ(colors.values.size(), size_t{ 2 });
+    constexpr float sh_base = 0.2820947917738781f;
+    // Degree 0 reaches past [0, 1]: the loader keeps the value, as the PLY loader does.
+    ASSERT_NEAR(colors.values[0].x, 0.5f + (sh_base * 2.0f), 1e-6f);
+    ASSERT_NEAR(colors.values[0].y, 0.5f, 1e-6f);
+    ASSERT_NEAR(colors.values[0].z, 0.5f - (sh_base * 2.0f), 1e-6f);
+    ASSERT_TRUE(colors.values[0].x > 1.0f);
+    ASSERT_TRUE(colors.values[0].z < 0.0f);
+    ASSERT_NEAR(colors.values[0].w, 0.25f, 0.0f);
+    ASSERT_NEAR(colors.values[1].x, 0.5f + (sh_base * 0.2f), 1e-6f);
+    ASSERT_NEAR(colors.values[1].y, 0.5f - (sh_base * 0.2f), 1e-6f);
+    ASSERT_NEAR(colors.values[1].z, 0.5f, 1e-6f);
+    ASSERT_NEAR(colors.values[1].w, 0.75f, 0.0f);
+    for (const std::string &message : result.diagnostics.messages())
+    {
+        ASSERT_TRUE(message.find("KHR_gaussian_splatting") == std::string::npos);
+    }
+
+    const importer::ImportResult linear = import_attributes(
+        "gaussian_splats_linear", 2, attributes, {}, 0,
+        R"("KHR_gaussian_splatting":{"kernel":"ellipse","colorSpace":"lin_rec709_display"})", 0
+    );
+    ASSERT_TRUE(linear.ok);
+    ASSERT_EQ(linear.scene.meshes[0].primitives[0].vertices.colors[0].space, scene::ColorSpace::Linear);
+}
+
+TEST(gltf_scene, gaussian_splats_quantized)
+{
+    std::vector<uint8_t> rotation;
+    put_u16_le(rotation, 0);
+    put_u16_le(rotation, 0);
+    put_u16_le(rotation, 0);
+    put_u16_le(rotation, 32767);
+    std::vector<uint8_t> scale;
+    put_u16_le(scale, 65535);
+    put_u16_le(scale, 0);
+    put_u16_le(scale, 32768);
+    const std::vector<AttributeData> attributes = {
+        { "POSITION", "VEC3", 5126, false, floats({ 0.0f, 0.0f, 0.0f }) },
+        { "KHR_gaussian_splatting:ROTATION", "VEC4", 5122, true, std::move(rotation) },
+        { "KHR_gaussian_splatting:SCALE", "VEC3", 5123, false, std::move(scale) },
+        { "KHR_gaussian_splatting:OPACITY", "SCALAR", 5121, true, { 128 } },
+        { "KHR_gaussian_splatting:SH_DEGREE_0_COEF_0", "VEC3", 5126, false, floats({ 0.0f, 0.0f, 0.0f }) },
+    };
+    const importer::ImportResult result = import_attributes(
+        "gaussian_splats_quantized", 1, attributes, {}, 0,
+        R"("KHR_gaussian_splatting":{"kernel":"ellipse","colorSpace":"srgb_rec709_display"})"
+    );
+    ASSERT_TRUE(result.ok);
+    const scene::Primitive &primitive = result.scene.meshes[0].primitives[0];
+    const scene::CustomAttribute *rotation_attribute = custom_attribute(primitive, "splat:rotation");
+    const scene::CustomAttribute *scale_attribute = custom_attribute(primitive, "splat:scale");
+    const scene::CustomAttribute *opacity_attribute = custom_attribute(primitive, "splat:opacity");
+    ASSERT_TRUE(rotation_attribute != nullptr);
+    ASSERT_TRUE(scale_attribute != nullptr);
+    ASSERT_TRUE(opacity_attribute != nullptr);
+    ASSERT_NEAR(rotation_attribute->values[0], 0.0f, 0.0f);
+    ASSERT_NEAR(rotation_attribute->values[3], 1.0f, normalized_tolerance);
+    ASSERT_NEAR(scale_attribute->values[0], 65535.0f, 0.0f);
+    ASSERT_NEAR(scale_attribute->values[1], 0.0f, 0.0f);
+    ASSERT_NEAR(scale_attribute->values[2], 32768.0f, 0.0f);
+    ASSERT_NEAR(opacity_attribute->values[0], 128.0f / 255.0f, normalized_tolerance);
+    ASSERT_NEAR(primitive.vertices.colors[0].values[0].w, 128.0f / 255.0f, normalized_tolerance);
+}
+
+TEST(gltf_scene, gaussian_splat_fallbacks)
+{
+    const auto splat_attributes = [](bool opacity, bool degree_one, bool degree_two)
+    {
+        std::vector<AttributeData> attributes = {
+            { "POSITION", "VEC3", 5126, false, floats({ 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f }) },
+            { "KHR_gaussian_splatting:ROTATION", "VEC4", 5126, false,
+              floats({ 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f }) },
+            { "KHR_gaussian_splatting:SCALE", "VEC3", 5126, false,
+              floats({ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f }) },
+            { "KHR_gaussian_splatting:SH_DEGREE_0_COEF_0", "VEC3", 5126, false,
+              floats({ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }) },
+        };
+        if (opacity)
+        {
+            attributes.push_back({ "KHR_gaussian_splatting:OPACITY", "SCALAR", 5126, false,
+                                   floats({ 0.5f, 0.5f, 0.5f }) });
+        }
+        if (degree_one)
+        {
+            for (unsigned coefficient = 0; coefficient < 3; ++coefficient)
+            {
+                attributes.push_back({ "KHR_gaussian_splatting:SH_DEGREE_1_COEF_" + std::to_string(coefficient), "VEC3",
+                                       5126, false, floats({ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }) });
+            }
+        }
+        if (degree_two)
+        {
+            for (unsigned coefficient = 0; coefficient < 5; ++coefficient)
+            {
+                attributes.push_back({ "KHR_gaussian_splatting:SH_DEGREE_2_COEF_" + std::to_string(coefficient), "VEC3",
+                                       5126, false, floats({ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }) });
+            }
+        }
+        return attributes;
+    };
+
+    const auto check_fallback = [](const importer::ImportResult &result, const std::string &reason,
+                                   scene::Topology topology, const std::string &body)
+    {
+        ASSERT_TRUE(result.ok);
+        ASSERT_EQ(result.scene.meshes.size(), size_t{ 1 });
+        ASSERT_EQ(result.scene.meshes[0].primitives.size(), size_t{ 1 });
+        const scene::Primitive &primitive = result.scene.meshes[0].primitives[0];
+        ASSERT_EQ(primitive.topology, topology);
+        ASSERT_TRUE(
+            has_note(result, "mesh 0 primitive 0: KHR_gaussian_splatting " + reason + ", loaded as plain points")
+        );
+        ASSERT_EQ(primitive.extras.extensions.size(), size_t{ 1 });
+        ASSERT_TRUE(primitive.extras.extensions[0].name == "KHR_gaussian_splatting");
+        ASSERT_TRUE(primitive.extras.extensions[0].value == body);
+        ASSERT_TRUE(custom_attribute(primitive, "splat:scale") == nullptr);
+    };
+
+    const std::string srgb = R"({"kernel":"ellipse","colorSpace":"srgb_rec709_display"})";
+    check_fallback(
+        import_attributes(
+            "gaussian_splat_triangles", 3, splat_attributes(true, true, false), {}, 4,
+            R"("KHR_gaussian_splatting":)" + srgb
+        ),
+        "mode is not POINTS", scene::Topology::Triangles, srgb
+    );
+    check_fallback(
+        import_attributes(
+            "gaussian_splat_box", 3, splat_attributes(true, true, false), {}, 0,
+            R"("KHR_gaussian_splatting":{"kernel":"box","colorSpace":"srgb_rec709_display"})"
+        ),
+        R"(kernel "box" is not "ellipse")", scene::Topology::Points,
+        R"({"kernel":"box","colorSpace":"srgb_rec709_display"})"
+    );
+    check_fallback(
+        import_attributes(
+            "gaussian_splat_no_opacity", 3, splat_attributes(false, false, false), {}, 0,
+            R"("KHR_gaussian_splatting":)" + srgb
+        ),
+        "OPACITY is missing", scene::Topology::Points, srgb
+    );
+    check_fallback(
+        import_attributes(
+            "gaussian_splat_degree_gap", 3, splat_attributes(true, false, true), {}, 0,
+            R"("KHR_gaussian_splatting":)" + srgb
+        ),
+        "SH_DEGREE_2 is present without SH_DEGREE_1", scene::Topology::Points, srgb
+    );
+}
+
+TEST(gltf_scene, image_based_light)
+{
+    const std::vector<uint8_t> rgb(k_png8_rgb_2x2, k_png8_rgb_2x2 + k_png8_rgb_2x2_len);
+    const std::vector<uint8_t> rgba(k_png16_rgba_2x1, k_png16_rgba_2x1 + k_png16_rgba_2x1_len);
+    const std::string rgb_uri = "data:image/png;base64," + base64_encode(rgb);
+    const std::string rgba_uri = "data:image/png;base64," + base64_encode(rgba);
+
+    std::string images;
+    for (int i = 0; i < 12; ++i)
+    {
+        if (i != 0)
+        {
+            images += ',';
+        }
+        images += R"({"uri":")" + (i < 6 ? rgb_uri : rgba_uri) + R"("})";
+    }
+
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
+                             R"("scenes":[{"nodes":[],"extensions":{"EXT_lights_image_based":{"light":0}}}],)"
+                             R"("images":[)" +
+                             images +
+                             R"(],)"
+                             R"("extensions":{"EXT_lights_image_based":{"lights":[)"
+                             R"({"name":"studio","rotation":[0,0,0.7071067811865476,0.7071067811865476],)"
+                             R"("intensity":2.5,)"
+                             R"("irradianceCoefficients":[[1,2,3],[4,5,6],[7,8,9],[10,11,12],[13,14,15],)"
+                             R"([16,17,18],[19,20,21],[22,23,24],[25,26,27]],)"
+                             R"("specularImageSize":2,)"
+                             R"("specularImages":[[0,1,2,3,4,5],[6,7,8,9,10,11]]}]}}})";
+    const scene::Scene scene = import_json_ok("image_based_light", json);
+
+    ASSERT_EQ(scene.image_based_lights.size(), size_t{ 1 });
+    const scene::ImageBasedLight &light = scene.image_based_lights[0];
+    ASSERT_TRUE(light.name == "studio");
+    ASSERT_NEAR(light.rotation.z, 0.7071067811865476, 1e-9);
+    ASSERT_NEAR(light.rotation.w, 0.7071067811865476, 1e-9);
+    ASSERT_NEAR(light.intensity, 2.5f, 0.0f);
+    ASSERT_NEAR(light.irradiance_coefficients[0].x, 1.0f, 0.0f);
+    ASSERT_NEAR(light.irradiance_coefficients[2].z, 9.0f, 0.0f);
+    ASSERT_NEAR(light.irradiance_coefficients[8].z, 27.0f, 0.0f);
+    ASSERT_EQ(light.specular_images.size(), size_t{ 2 });
+    for (size_t i = 0; i < 6; ++i)
+    {
+        ASSERT_EQ(light.specular_images[0][i], static_cast<uint32_t>(i));
+        ASSERT_EQ(light.specular_images[1][i], static_cast<uint32_t>(i + 6));
+    }
+    ASSERT_EQ(scene.scenes[0].image_based_light, uint32_t{ 0 });
+    ASSERT_TRUE(scene.extras.extensions.empty());
+    ASSERT_TRUE(scene.scenes[0].extras.extensions.empty());
+    ASSERT_EQ(scene.images.size(), size_t{ 12 });
+    ASSERT_EQ(scene.images[0].source_channels, 3);
+    ASSERT_EQ(scene.images[6].source_channels, 4);
+    ASSERT_FALSE(scene.images[0].levels.empty());
+    ASSERT_FALSE(scene.images[6].levels.empty());
+}
+
+TEST(gltf_scene, malformed_image_based_light)
+{
+    const std::vector<uint8_t> rgb(k_png8_rgb_2x2, k_png8_rgb_2x2 + k_png8_rgb_2x2_len);
+    const std::string image = R"({"uri":"data:image/png;base64,)" + base64_encode(rgb) + R"("})";
+    const std::string coefficients = R"([[1,2,3],[4,5,6],[7,8,9],[10,11,12],[13,14,15],)"
+                                     R"([16,17,18],[19,20,21],[22,23,24],[25,26,27]])";
+    const std::string eight_rows = R"([[1,2,3],[4,5,6],[7,8,9],[10,11,12],[13,14,15],)"
+                                   R"([16,17,18],[19,20,21],[22,23,24]])";
+
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
+                             R"("scenes":[{"nodes":[],"extensions":{"EXT_lights_image_based":{"light":3}}}],)"
+                             R"("images":[)" +
+                             image +
+                             R"(],)"
+                             R"("extensions":{"EXT_lights_image_based":{"lights":[)"
+                             R"({"name":"eight_rows","irradianceCoefficients":)" +
+                             eight_rows +
+                             R"(,"specularImageSize":2,"specularImages":[[0,0,0,0,0,0]]},)"
+                             R"({"name":"five_faces","irradianceCoefficients":)" +
+                             coefficients +
+                             R"(,"specularImageSize":2,"specularImages":[[0,0,0,0,0]]},)"
+                             R"({"name":"bad_index","irradianceCoefficients":)" +
+                             coefficients +
+                             R"(,"specularImageSize":2,"specularImages":[[0,0,0,0,0,7]]},)"
+                             R"({"name":"good","irradianceCoefficients":)" +
+                             coefficients + R"(,"specularImageSize":2,"specularImages":[[0,0,0,0,0,0]]}]}}})";
+    const importer::ImportResult result = import_json("malformed_image_based_light", json);
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.image_based_lights.size(), size_t{ 4 });
+    ASSERT_TRUE(result.scene.image_based_lights[0].name == "eight_rows");
+    ASSERT_TRUE(result.scene.image_based_lights[1].name == "five_faces");
+    ASSERT_TRUE(result.scene.image_based_lights[2].name == "bad_index");
+    ASSERT_TRUE(result.scene.image_based_lights[0].specular_images.empty());
+    ASSERT_TRUE(result.scene.image_based_lights[1].specular_images.empty());
+    ASSERT_TRUE(result.scene.image_based_lights[2].specular_images.empty());
+    ASSERT_EQ(result.scene.image_based_lights[3].specular_images.size(), size_t{ 1 });
+    ASSERT_TRUE(has_note(result, "image-based light 0: irradianceCoefficients is not 9 rows of 3 numbers, skipped"));
+    ASSERT_TRUE(has_note(result, "image-based light 1: specularImages[0] does not have 6 faces, skipped"));
+    ASSERT_TRUE(has_note(result, "image-based light 2: specularImages[0][5] is out of range, skipped"));
+    ASSERT_EQ(result.scene.scenes[0].image_based_light, uint32_t{ 3 });
+
+    const importer::ImportResult out_of_range = import_json(
+        "image_based_light_out_of_range",
+        R"({"asset":{"version":"2.0"},"scene":0,)"
+        R"("scenes":[{"nodes":[],"extensions":{"EXT_lights_image_based":{"light":4}}}],)"
+        R"("images":[)" +
+            image +
+            R"(],)"
+            R"("extensions":{"EXT_lights_image_based":{"lights":[)"
+            R"({"name":"only","irradianceCoefficients":)" +
+            coefficients + R"(,"specularImageSize":2,"specularImages":[[0,0,0,0,0,0]]}]}}})"
+    );
+    ASSERT_TRUE(out_of_range.ok);
+    ASSERT_EQ(out_of_range.scene.scenes[0].image_based_light, scene::NONE);
+    ASSERT_TRUE(has_note(out_of_range, "scene 0: EXT_lights_image_based light 4 is out of range"));
+}
+
+TEST(gltf_scene, required_extensions)
+{
+    const scene::Scene supported = import_json_ok(
+        "required_supported", R"({"asset":{"version":"2.0"},"extensionsUsed":["KHR_lights_punctual"],)"
+                              R"("extensionsRequired":["KHR_lights_punctual"]})"
+    );
+    ASSERT_TRUE(supported.lights.empty());
+
+    const scene::Scene splats = import_json_ok(
+        "required_splats", R"({"asset":{"version":"2.0"},"extensionsUsed":["KHR_gaussian_splatting"],)"
+                           R"("extensionsRequired":["KHR_gaussian_splatting"]})"
+    );
+    ASSERT_TRUE(splats.image_based_lights.empty());
+
+    const scene::Scene lights = import_json_ok(
+        "required_image_based_lights", R"({"asset":{"version":"2.0"},"extensionsUsed":["EXT_lights_image_based"],)"
+                                       R"("extensionsRequired":["EXT_lights_image_based"]})"
+    );
+    ASSERT_TRUE(lights.image_based_lights.empty());
+
+    const importer::ImportResult unknown =
+        import_json("required_unknown", R"({"asset":{"version":"2.0"},"extensionsRequired":["EXT_unknown_thing"]})");
+    ASSERT_FALSE(unknown.ok);
+    ASSERT_TRUE(unknown.error == "extension EXT_unknown_thing is required but not supported");
+
+    const scene::Scene used = import_json_ok(
+        "required_unknown_used", R"({"asset":{"version":"2.0"},"extensionsUsed":["EXT_unknown_thing"],)"
+                                 R"("extensions":{"EXT_unknown_thing":{"x":1}}})"
+    );
+    ASSERT_EQ(used.extras.extensions.size(), size_t{ 1 });
+    ASSERT_TRUE(used.extras.extensions[0].name == "EXT_unknown_thing");
+    ASSERT_TRUE(used.extras.extensions[0].value == R"({"x":1})");
 }

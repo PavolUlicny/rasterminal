@@ -219,7 +219,9 @@ namespace scene
         std::string name;
         dquat rotation;
         float intensity = 1.0f;
-        // Cube faces per mip level, highest resolution first, in +X -X +Y -Y +Z -Z order.
+        // Cube faces per mip level, highest resolution first, in +X -X +Y -Y +Z -Z order, as the
+        // file stores them: each flipped about its vertical axis, and a face whose
+        // Image::source_channels is 4 RGBD-encoded (RGB divided by alpha).
         std::vector<std::array<uint32_t, 6>> specular_images;
         std::array<vec3, 9> irradiance_coefficients = {}; // order-2 spherical harmonics
         Extras extras;

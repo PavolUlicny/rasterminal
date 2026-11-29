@@ -108,6 +108,7 @@ namespace scene
     struct VolumeScatter
     {
         vec3 multiscatter_color = { 0.0f, 0.0f, 0.0f };
+        TextureRef multiscatter_color_texture; // RGB, sRGB
         float scatter_anisotropy = 0.0f;
     };
 

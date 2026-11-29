@@ -1,9 +1,11 @@
 #include "src/import/formats/gltf_geometry.h"
 
+#include "src/import/byte_reader.h"
 #include "src/import/context.h"
 #include "src/import/decode/draco.h"
 #include "src/import/formats/gltf_accessors.h"
 #include "src/import/formats/gltf_document.h"
+#include "src/import/formats/gltf_extensions.h"
 #include "src/math/linalg.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
@@ -43,6 +45,17 @@ namespace importer::gltf
             int decoded = -1;
         };
 
+        // The KHR_gaussian_splatting attributes of a valid splat primitive, in the order the
+        // scene's custom attributes use.
+        struct SplatSources
+        {
+            AttributeSource scale;
+            AttributeSource rotation;
+            AttributeSource opacity;
+            AttributeSource base_color;
+            std::vector<AttributeSource> sh;
+        };
+
         struct PrimitiveAttributes
         {
             AttributeSource position;
@@ -53,6 +66,8 @@ namespace importer::gltf
             std::map<int, AttributeSource> joints;
             std::map<int, AttributeSource> weights;
             std::vector<AttributeSource> custom;
+            SplatSources splat;
+            bool has_splat = false;
         };
 
         bool same_semantic(const cgltf_attribute &a, const cgltf_attribute &b)
@@ -61,7 +76,8 @@ namespace importer::gltf
             {
                 return false;
             }
-            if (a.type != cgltf_attribute_type_custom)
+            // Extension attribute names are the only identity cgltf has for them.
+            if (a.type != cgltf_attribute_type_custom && a.type != cgltf_attribute_type_invalid)
             {
                 return true;
             }
@@ -131,13 +147,57 @@ namespace importer::gltf
         }
 
         bool classify_attributes(
-            const cgltf_primitive &primitive, PrimitiveAttributes &out, const std::string &path, ImportContext &ctx
+            const cgltf_primitive &primitive,
+            const GaussianSplat &splat,
+            PrimitiveAttributes &out,
+            const std::string &path,
+            ImportContext &ctx
         )
         {
+            const bool splat_primitive = splat.present && splat.reason.empty();
             for (size_t i = 0; i < primitive.attributes_count; ++i)
             {
                 const cgltf_attribute &attribute = primitive.attributes[i];
                 const AttributeSource source{ &attribute, -1 };
+                if (splat_primitive)
+                {
+                    AttributeSource *splat_source = nullptr;
+                    if (&attribute == splat.scale)
+                    {
+                        splat_source = &out.splat.scale;
+                    }
+                    else if (&attribute == splat.rotation)
+                    {
+                        splat_source = &out.splat.rotation;
+                    }
+                    else if (&attribute == splat.opacity)
+                    {
+                        splat_source = &out.splat.opacity;
+                    }
+                    else if (&attribute == splat.base_color)
+                    {
+                        splat_source = &out.splat.base_color;
+                    }
+                    else
+                    {
+                        const auto entry = std::find(splat.sh.begin(), splat.sh.end(), &attribute);
+                        if (entry != splat.sh.end())
+                        {
+                            const size_t index = static_cast<size_t>(entry - splat.sh.begin());
+                            if (out.splat.sh.size() <= index)
+                            {
+                                out.splat.sh.resize(index + 1);
+                            }
+                            splat_source = &out.splat.sh[index];
+                        }
+                    }
+                    if (splat_source != nullptr)
+                    {
+                        *splat_source = source;
+                        out.has_splat = true;
+                        continue;
+                    }
+                }
                 switch (attribute.type)
                 {
                 case cgltf_attribute_type_position:
@@ -288,12 +348,35 @@ namespace importer::gltf
                 attributes.custom.begin(), attributes.custom.end(), std::back_inserter(sources),
                 [](AttributeSource &entry) { return &entry; }
             );
+            if (attributes.has_splat)
+            {
+                sources.push_back(&attributes.splat.scale);
+                sources.push_back(&attributes.splat.rotation);
+                sources.push_back(&attributes.splat.opacity);
+                sources.push_back(&attributes.splat.base_color);
+                std::transform(
+                    attributes.splat.sh.begin(), attributes.splat.sh.end(), std::back_inserter(sources),
+                    [](AttributeSource &entry) { return &entry; }
+                );
+            }
 
             for (AttributeSource *source : sources)
             {
                 const cgltf_attribute *entry = find_draco_attribute(primitive, *source->attribute);
                 if (entry == nullptr)
                 {
+                    // An attribute outside the bitstream is read from its accessor; without a
+                    // buffer view or sparse data that accessor is all zeros, which in a Draco
+                    // primitive means the writer left the attribute out of the extension.
+                    const cgltf_accessor &accessor = *source->attribute->data;
+                    if (accessor.buffer_view == nullptr && accessor.is_sparse == 0)
+                    {
+                        ctx.fail(
+                            path + ": attribute " + attribute_name(*source->attribute) +
+                            " is neither in the Draco bitstream nor in a buffer"
+                        );
+                        return false;
+                    }
                     continue;
                 }
                 if (entry->data == nullptr)
@@ -753,6 +836,102 @@ namespace importer::gltf
             return true;
         }
 
+        bool add_splat_data(
+            const PrimitiveAttributes &attributes,
+            const GaussianSplat &splat,
+            std::vector<decode::DracoAttribute> &streams,
+            scene::Primitive &out,
+            const std::string &path,
+            ImportContext &ctx
+        )
+        {
+            // KHR_gaussian_splatting's degree-0 spherical harmonic basis value.
+            constexpr float kShBase = 0.2820947917738781f;
+            const size_t count = out.vertices.positions.size();
+
+            std::vector<float> scale;
+            std::vector<float> rotation;
+            std::vector<float> opacity;
+            std::vector<float> base_color;
+            if (!attribute_floats(attributes.splat.scale, streams, path, ctx, scale) ||
+                !attribute_floats(attributes.splat.rotation, streams, path, ctx, rotation) ||
+                !attribute_floats(attributes.splat.opacity, streams, path, ctx, opacity) ||
+                !attribute_floats(attributes.splat.base_color, streams, path, ctx, base_color))
+            {
+                return false;
+            }
+
+            scene::ColorSet colors;
+            colors.has_alpha = true;
+            colors.space = splat.color_space;
+            colors.values.resize(count);
+            for (size_t i = 0; i < count; ++i)
+            {
+                colors.values[i] = { 0.5f + (kShBase * base_color[(i * 3) + 0]),
+                                     0.5f + (kShBase * base_color[(i * 3) + 1]),
+                                     0.5f + (kShBase * base_color[(i * 3) + 2]), opacity[i] };
+            }
+
+            scene::CustomAttribute scale_attribute;
+            scale_attribute.name = "splat:scale";
+            scale_attribute.components = 3;
+            scale_attribute.values = std::move(scale);
+            out.vertices.custom.push_back(std::move(scale_attribute));
+
+            scene::CustomAttribute rotation_attribute;
+            rotation_attribute.name = "splat:rotation";
+            rotation_attribute.components = 4;
+            rotation_attribute.values = std::move(rotation);
+            out.vertices.custom.push_back(std::move(rotation_attribute));
+
+            scene::CustomAttribute opacity_attribute;
+            opacity_attribute.name = "splat:opacity";
+            opacity_attribute.components = 1;
+            opacity_attribute.values = std::move(opacity);
+            out.vertices.custom.push_back(std::move(opacity_attribute));
+
+            if (!attributes.splat.sh.empty())
+            {
+                scene::CustomAttribute sh;
+                sh.name = "splat:sh";
+                const size_t components = attributes.splat.sh.size() * 3;
+                size_t value_count = 0;
+                if (!checked_mul(count, components, value_count))
+                {
+                    ctx.fail(path + ": splat harmonics are too large");
+                    return false;
+                }
+                sh.components = static_cast<uint32_t>(components);
+                sh.values.resize(value_count);
+                std::vector<float> coefficient;
+                for (size_t k = 0; k < attributes.splat.sh.size(); ++k)
+                {
+                    if (!attribute_floats(attributes.splat.sh[k], streams, path, ctx, coefficient))
+                    {
+                        return false;
+                    }
+                    for (size_t i = 0; i < count; ++i)
+                    {
+                        for (size_t c = 0; c < 3; ++c)
+                        {
+                            sh.values[((i * sh.components) + (k * 3)) + c] = coefficient[(i * 3) + c];
+                        }
+                    }
+                }
+                out.vertices.custom.push_back(std::move(sh));
+            }
+
+            if (out.vertices.colors.empty())
+            {
+                out.vertices.colors.push_back(std::move(colors));
+            }
+            else
+            {
+                out.vertices.colors[0] = std::move(colors);
+            }
+            return true;
+        }
+
         std::vector<vec2> as_uv_deltas(const std::vector<float> &values)
         {
             std::vector<vec2> out(values.size() / 2);
@@ -870,6 +1049,29 @@ namespace importer::gltf
             return true;
         }
 
+        void read_variant_mappings(const cgltf_data &data, const cgltf_primitive &primitive, scene::Primitive &out)
+        {
+            for (size_t i = 0; i < primitive.mappings_count; ++i)
+            {
+                const cgltf_material_mapping &mapping = primitive.mappings[i];
+                const auto material = static_cast<uint32_t>(cgltf_material_index(&data, mapping.material));
+                const auto variant = static_cast<uint32_t>(mapping.variant);
+                const auto existing = std::find_if(
+                    out.variants.begin(), out.variants.end(),
+                    [material](const scene::VariantMapping &entry) { return entry.material == material; }
+                );
+                if (existing == out.variants.end())
+                {
+                    out.variants.push_back(scene::VariantMapping{ material, {} });
+                    out.variants.back().variants.push_back(variant);
+                }
+                else
+                {
+                    existing->variants.push_back(variant);
+                }
+            }
+        }
+
         bool read_primitive(
             const cgltf_data &data,
             size_t mesh_index,
@@ -883,15 +1085,24 @@ namespace importer::gltf
             const std::string path = primitive_path(mesh_index, primitive_index);
             keep = true;
 
+            const GaussianSplat splat = read_gaussian_splat(primitive);
+            const bool splat_primitive = splat.present && splat.reason.empty();
+            if (splat.present && !splat_primitive)
+            {
+                ctx.diagnostics.note(path + ": KHR_gaussian_splatting " + splat.reason + ", loaded as plain points");
+            }
+
             PrimitiveAttributes attributes;
-            if (!classify_attributes(primitive, attributes, path, ctx))
+            if (!classify_attributes(primitive, splat, attributes, path, ctx))
             {
                 return false;
             }
             if (attributes.position.attribute == nullptr)
             {
-                ctx.fail(path + ": no POSITION attribute");
-                return false;
+                // glTF: a client should skip a primitive without positions.
+                ctx.diagnostics.note(path + ": no POSITION attribute, skipped");
+                keep = false;
+                return true;
             }
             const size_t vertex_count = attributes.position.attribute->data->count;
 
@@ -920,7 +1131,27 @@ namespace importer::gltf
             {
                 return false;
             }
-            return read_targets(data, mesh_index, primitive_index, out, ctx);
+            if (splat_primitive && !add_splat_data(attributes, splat, streams, out, path, ctx))
+            {
+                return false;
+            }
+            if (!read_targets(data, mesh_index, primitive_index, out, ctx))
+            {
+                return false;
+            }
+            read_variant_mappings(data, primitive, out);
+            if (splat_primitive)
+            {
+                read_passthrough(
+                    primitive.extras, primitive.extensions, primitive.extensions_count, out.extras,
+                    { "KHR_gaussian_splatting" }
+                );
+            }
+            else
+            {
+                read_passthrough(primitive.extras, primitive.extensions, primitive.extensions_count, out.extras);
+            }
+            return true;
         }
     } // namespace
 
@@ -928,6 +1159,7 @@ namespace importer::gltf
     {
         const cgltf_mesh &mesh = data.meshes[index];
         out.name = json_text(mesh.name);
+        read_mesh_passthrough(data, mesh, out.extras);
         if (mesh.weights != nullptr)
         {
             out.morph_weights.assign(mesh.weights, mesh.weights + mesh.weights_count);

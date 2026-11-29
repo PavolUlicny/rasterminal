@@ -26,8 +26,9 @@ namespace importer
         }
 
         // Transcode one level of layer 0, face 0 to row-major RGBA8. Zero pitch and rows
-        // make basisu crop block-aligned data to the original dimensions.
-        bool transcode_level(basist::ktx2_transcoder &transcoder, uint32_t level, scene::ImageLevel &out)
+        // make basisu crop block-aligned data to the original dimensions. `alpha` reports
+        // whether the source stores an alpha channel.
+        bool transcode_level(basist::ktx2_transcoder &transcoder, uint32_t level, scene::ImageLevel &out, bool &alpha)
         {
             basist::ktx2_image_level_info info{};
             if (!transcoder.get_image_level_info(info, level, /*layer=*/0, /*face=*/0))
@@ -74,6 +75,7 @@ namespace importer
             out.width = width;
             out.height = height;
             out.pixels = std::move(rgba);
+            alpha = info.m_alpha_flag;
             return true;
         }
     } // namespace
@@ -99,7 +101,8 @@ namespace importer
         }
 
         scene::ImageLevel level;
-        if (!transcode_level(transcoder, /*level=*/0, level))
+        bool alpha = false;
+        if (!transcode_level(transcoder, /*level=*/0, level, alpha))
         {
             return false;
         }
@@ -110,7 +113,13 @@ namespace importer
         return true;
     }
 
-    bool decode_ktx2_levels(const void *data, size_t size, std::vector<scene::ImageLevel> &levels, std::string &error)
+    bool decode_ktx2_levels(
+        const void *data,
+        size_t size,
+        std::vector<scene::ImageLevel> &levels,
+        uint8_t &source_channels,
+        std::string &error
+    )
     {
         // The transcoder accepts only a uint32_t input size.
         if (!data || size == 0 || size > static_cast<size_t>(UINT32_MAX))
@@ -140,18 +149,25 @@ namespace importer
 
         const uint32_t level_count = std::max(uint32_t{ 1 }, transcoder.get_levels());
         std::vector<scene::ImageLevel> decoded;
+        bool alpha = false;
         for (uint32_t level = 0; level < level_count; level++)
         {
             scene::ImageLevel image_level;
-            if (!transcode_level(transcoder, level, image_level))
+            bool level_alpha = false;
+            if (!transcode_level(transcoder, level, image_level, level_alpha))
             {
                 error = "KTX2 level " + std::to_string(level) + " did not transcode";
                 return false;
+            }
+            if (level == 0)
+            {
+                alpha = level_alpha;
             }
             decoded.push_back(std::move(image_level));
         }
 
         levels = std::move(decoded);
+        source_channels = alpha ? 4 : 3;
         return true;
     }
 } // namespace importer

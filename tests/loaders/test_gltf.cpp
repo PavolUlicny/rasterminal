@@ -527,10 +527,9 @@ TEST(gltf_valid, non_indexed_triangles_loaded)
     ASSERT_EQ(m.triangles[1].v[2], 5u);
 }
 
-TEST(gltf_valid, non_indexed_partial_triangle_truncated)
+TEST(gltf_valid, non_indexed_partial_triangle_is_rejected)
 {
-    // 4 vertices, no indices → i+2<4 passes only for i=0 → 1 triangle,
-    // 4th vertex still pushed into vertices[] but no triangle references it.
+    // 4 vertices without indices: glTF requires a triangle list's count to be a multiple of 3.
     const std::string json = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
                              "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":"
                              "{\"POSITION\":0}}]}],"
@@ -546,17 +545,15 @@ TEST(gltf_valid, non_indexed_partial_triangle_truncated)
     emit_f32_le(bin, 0.0f); // vert 3
 
     TmpFile f(tmp_path("rast_partial_nonidx.glb"), make_glb(json, bin));
-    Mesh m = load_ok(f.path);
-    ASSERT_EQ(m.triangles.size(), static_cast<size_t>(1));
-    ASSERT_EQ(m.vertices.size(), static_cast<size_t>(4));
+    Mesh m;
+    ASSERT_FALSE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false }, m));
 }
 
 // Truncated indices
 
-TEST(gltf_valid, indexed_partial_triangle_truncated)
+TEST(gltf_valid, indexed_partial_triangle_is_rejected)
 {
-    // 6 vertices, 4 indices [0,1,2,3]. i+2<4 passes only for i=0 → 1 triangle.
-    // Index 3 is silently dropped.
+    // 4 indices: glTF requires a triangle list's index count to be a multiple of 3.
     const std::string json = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
                              "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":"
                              "{\"POSITION\":0},\"indices\":1}]}],"
@@ -588,11 +585,8 @@ TEST(gltf_valid, indexed_partial_triangle_truncated)
     emit_u16_le(bin, 3); // 4 indices (8 bytes)
 
     TmpFile f(tmp_path("rast_partial_idx.glb"), make_glb(json, bin));
-    Mesh m = load_ok(f.path);
-    ASSERT_EQ(m.triangles.size(), static_cast<size_t>(1));
-    ASSERT_EQ(m.triangles[0].v[0], 0u);
-    ASSERT_EQ(m.triangles[0].v[1], 1u);
-    ASSERT_EQ(m.triangles[0].v[2], 2u);
+    Mesh m;
+    ASSERT_FALSE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false }, m));
 }
 
 // UV coordinates
@@ -1263,15 +1257,12 @@ TEST(gltf_valid, sparse_accessor_resolves_positions)
     }
 }
 
-// Attribute accessors wider than their semantic prescribes. cgltf_validate constrains an
-// attribute's type only to "valid", never to the one the spec names for it, so these files
-// reach the loader; it must read each element's leading components, which means striding by
-// the ACCESSOR's component count and not by the count the caller wants.
+// Attribute accessors whose type is not the one glTF prescribes for their semantic.
+// cgltf_validate does not check it, so the loader rejects the file.
 
-TEST(gltf_valid, position_declared_wider_than_vec3_reads_its_first_three_components)
+TEST(gltf_valid, position_declared_wider_than_vec3_is_rejected)
 {
-    // POSITION as VEC4 (a w the loader has no use for), tightly packed. Striding the unpacked
-    // floats by 3 instead of 4 would interleave the components of neighbouring vertices.
+    // POSITION as VEC4.
     std::string bin;
     const float verts[3][4] = {
         { -1.0f, -1.0f, 0.0f, 7.0f },
@@ -1294,20 +1285,13 @@ TEST(gltf_valid, position_declared_wider_than_vec3_reads_its_first_three_compone
                              "\"buffers\":[{\"byteLength\":48}]}";
 
     TmpFile f(tmp_path("rast_wide_pos.glb"), make_glb(json, bin));
-    Mesh m = load_ok(f.path);
-    ASSERT_EQ(m.vertices.size(), static_cast<size_t>(3));
-    for (size_t i = 0; i < 3; i++)
-    {
-        ASSERT_TRUE(std::abs(m.vertices[i].pos.x - verts[i][0]) < 1e-5f);
-        ASSERT_TRUE(std::abs(m.vertices[i].pos.y - verts[i][1]) < 1e-5f);
-        ASSERT_TRUE(std::abs(m.vertices[i].pos.z - verts[i][2]) < 1e-5f);
-    }
+    Mesh m;
+    ASSERT_FALSE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false }, m));
 }
 
-TEST(gltf_valid, sparse_position_declared_wider_than_vec3_stays_in_bounds)
+TEST(gltf_valid, sparse_position_declared_wider_than_vec3_is_rejected)
 {
-    // Sparse over-wide POSITION scatters using the accessor's full component count.
-    // The destination must be sized accordingly; sanitizers catch a three-component allocation.
+    // Sparse POSITION as VEC4: rejected before any sparse value is scattered.
     std::string bin;
     for (int i = 0; i < 3; i++) // sparse indices, UNSIGNED_BYTE
     {
@@ -1340,18 +1324,13 @@ TEST(gltf_valid, sparse_position_declared_wider_than_vec3_stays_in_bounds)
                              "\"buffers\":[{\"byteLength\":52}]}";
 
     TmpFile f(tmp_path("rast_wide_sparse_pos.glb"), make_glb(json, bin));
-    Mesh m = load_ok(f.path);
-    ASSERT_EQ(m.vertices.size(), static_cast<size_t>(3));
-    for (size_t i = 0; i < 3; i++)
-    {
-        ASSERT_TRUE(std::abs(m.vertices[i].pos.x - verts[i][0]) < 1e-5f);
-        ASSERT_TRUE(std::abs(m.vertices[i].pos.y - verts[i][1]) < 1e-5f);
-        ASSERT_TRUE(std::abs(m.vertices[i].pos.z - verts[i][2]) < 1e-5f);
-    }
+    Mesh m;
+    ASSERT_FALSE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false }, m));
 }
 
-TEST(gltf_valid, texcoord_declared_wider_than_vec2_reads_its_first_two_components)
+TEST(gltf_valid, texcoord_declared_wider_than_vec2_is_rejected)
 {
+    // TEXCOORD_0 as VEC3.
     std::string bin;
     emit_tri_verts(bin); // POSITION 36 @ 0
     const float uvs[3][3] = {
@@ -1380,23 +1359,13 @@ TEST(gltf_valid, texcoord_declared_wider_than_vec2_reads_its_first_two_component
         "\"buffers\":[{\"byteLength\":72}]}";
 
     TmpFile f(tmp_path("rast_wide_uv.glb"), make_glb(json, bin));
-    Mesh m = load_ok(f.path);
-    ASSERT_EQ(m.vertices.size(), static_cast<size_t>(3));
-    for (size_t i = 0; i < 3; i++) // v is stored flipped
-    {
-        ASSERT_TRUE(std::abs(m.vertices[i].uv.x - uvs[i][0]) < 1e-5f);
-        ASSERT_TRUE(std::abs(m.vertices[i].uv.y - (1.0f - uvs[i][1])) < 1e-5f);
-    }
+    Mesh m;
+    ASSERT_FALSE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false }, m));
 }
 
-// An accessor NARROWER than its semantic prescribes is read as absent, which every caller
-// already handles, rather than leaving the components it does not carry uninitialized.
-
-TEST(gltf_valid, normal_declared_narrower_than_vec3_is_treated_as_absent)
+TEST(gltf_valid, normal_declared_narrower_than_vec3_is_rejected)
 {
-    // NORMAL as VEC2. Reading it would leave z uninitialized, so the loader drops it; the flag
-    // that says "this file supplied normals" must drop with it, or compute_normals is skipped
-    // and every vertex keeps the zero normal it was default-constructed with.
+    // NORMAL as VEC2.
     std::string bin;
     emit_tri_verts(bin);        // POSITION 36 @ 0
     for (int i = 0; i < 3; i++) // NORMAL as VEC2, 24 @ 36
@@ -1418,12 +1387,6 @@ TEST(gltf_valid, normal_declared_narrower_than_vec3_is_treated_as_absent)
         "\"buffers\":[{\"byteLength\":60}]}";
 
     TmpFile f(tmp_path("rast_narrow_normal.glb"), make_glb(json, bin));
-    Mesh m = load_ok(f.path);
-    ASSERT_EQ(m.vertices.size(), static_cast<size_t>(3));
-    for (const Vertex &v : m.vertices)
-    {
-        const float len = std::sqrt((v.normal.x * v.normal.x) + (v.normal.y * v.normal.y) + (v.normal.z * v.normal.z));
-        ASSERT_TRUE(std::abs(len - 1.0f) < 1e-4f); // computed, not the zero left by a dropped read
-        ASSERT_TRUE(std::abs(v.normal.z) > 0.99f); // the triangle lies in the XY plane
-    }
+    Mesh m;
+    ASSERT_FALSE(load_render_mesh(f.path, MeshLoadOptions{ /*ao=*/false }, m));
 }

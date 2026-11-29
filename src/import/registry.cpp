@@ -38,6 +38,7 @@ namespace importer
             { "STL", { ".stl" }, &load_stl },
             { "PLY", { ".ply" }, &load_ply },
             { "Wavefront OBJ", { ".obj" }, &load_obj },
+            { "glTF", { ".gltf", ".glb" }, &load_gltf },
         };
     } // namespace
 

@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+// cgltf's implementation is compiled here, in the file that owns its documents.
+#define CGLTF_IMPLEMENTATION
 #include "cgltf.h"
 
 namespace importer::gltf

@@ -699,6 +699,127 @@ TEST(dds, uncompressed_formats)
     }
 }
 
+TEST(dds, source_channels_per_format)
+{
+    const auto channels = [](const std::vector<uint8_t> &file)
+    {
+        const scene::Image image = decode_dds_image(file);
+        return image.source_channels;
+    };
+
+    DdsFile dxt1;
+    dxt1.pf_flags = 0x4;
+    dxt1.fourcc_value = fourcc('D', 'X', 'T', '1');
+    dxt1.payload.assign(kBc1Four, kBc1Four + sizeof(kBc1Four));
+    ASSERT_EQ(channels(make_dds(dxt1)), 4);
+
+    DdsFile dxt3;
+    dxt3.pf_flags = 0x4;
+    dxt3.fourcc_value = fourcc('D', 'X', 'T', '3');
+    dxt3.payload.assign(kBc2, kBc2 + sizeof(kBc2));
+    ASSERT_EQ(channels(make_dds(dxt3)), 4);
+
+    DdsFile dxt5;
+    dxt5.pf_flags = 0x4;
+    dxt5.fourcc_value = fourcc('D', 'X', 'T', '5');
+    dxt5.payload.assign(kBc3C0LtC1, kBc3C0LtC1 + sizeof(kBc3C0LtC1));
+    ASSERT_EQ(channels(make_dds(dxt5)), 4);
+
+    DdsFile bc4;
+    bc4.pf_flags = 0x4;
+    bc4.fourcc_value = fourcc('A', 'T', 'I', '1');
+    bc4.payload.assign(kBc4, kBc4 + sizeof(kBc4));
+    ASSERT_EQ(channels(make_dds(bc4)), 1);
+
+    DdsFile bc4_signed;
+    bc4_signed.pf_flags = 0x4;
+    bc4_signed.fourcc_value = fourcc('B', 'C', '4', 'S');
+    bc4_signed.payload.assign(kBc4, kBc4 + sizeof(kBc4));
+    ASSERT_EQ(channels(make_dds(bc4_signed)), 1);
+
+    DdsFile bc5;
+    bc5.pf_flags = 0x4;
+    bc5.fourcc_value = fourcc('A', 'T', 'I', '2');
+    bc5.payload.assign(kBc5, kBc5 + sizeof(kBc5));
+    ASSERT_EQ(channels(make_dds(bc5)), 2);
+
+    DdsFile bc5_signed;
+    bc5_signed.pf_flags = 0x4;
+    bc5_signed.fourcc_value = fourcc('B', 'C', '5', 'S');
+    bc5_signed.payload.assign(kBc5, kBc5 + sizeof(kBc5));
+    ASSERT_EQ(channels(make_dds(bc5_signed)), 2);
+
+    ASSERT_EQ(
+        channels(make_dds(dx10_file(98, 4, 4, std::vector<uint8_t>(kBc7Mode6, kBc7Mode6 + sizeof(kBc7Mode6))))), 4
+    );
+    ASSERT_EQ(
+        channels(make_dds(dx10_file(95, 4, 4, std::vector<uint8_t>(kBc6hMode11, kBc6hMode11 + sizeof(kBc6hMode11))))), 3
+    );
+    ASSERT_EQ(channels(make_dds(dx10_file(28, 1, 1, { 1, 2, 3, 4 }))), 4);
+    ASSERT_EQ(channels(make_dds(dx10_file(87, 1, 1, { 1, 2, 3, 4 }))), 4);
+    ASSERT_EQ(channels(make_dds(dx10_file(88, 1, 1, { 1, 2, 3, 4 }))), 3);
+    ASSERT_EQ(channels(make_dds(dx10_file(11, 1, 1, std::vector<uint8_t>(8, uint8_t{ 0 })))), 4);
+    ASSERT_EQ(channels(make_dds(dx10_file(10, 1, 1, std::vector<uint8_t>(8, uint8_t{ 0 })))), 4);
+    ASSERT_EQ(channels(make_dds(dx10_file(2, 1, 1, std::vector<uint8_t>(16, uint8_t{ 0 })))), 4);
+
+    DdsFile rgba16;
+    rgba16.width = 1;
+    rgba16.height = 1;
+    rgba16.pf_flags = 0x4;
+    rgba16.fourcc_value = 36;
+    rgba16.payload.assign(8, uint8_t{ 0 });
+    ASSERT_EQ(channels(make_dds(rgba16)), 4);
+
+    DdsFile bgra8;
+    bgra8.width = 1;
+    bgra8.height = 1;
+    bgra8.pf_flags = 0x40 | 0x1;
+    bgra8.bits = 32;
+    bgra8.r_mask = 0x00FF0000;
+    bgra8.g_mask = 0x0000FF00;
+    bgra8.b_mask = 0x000000FF;
+    bgra8.a_mask = 0xFF000000;
+    bgra8.payload.assign(4, uint8_t{ 0 });
+    ASSERT_EQ(channels(make_dds(bgra8)), 4);
+
+    DdsFile rgb565;
+    rgb565.width = 1;
+    rgb565.height = 1;
+    rgb565.pf_flags = 0x40;
+    rgb565.bits = 16;
+    rgb565.r_mask = 0xF800;
+    rgb565.g_mask = 0x07E0;
+    rgb565.b_mask = 0x001F;
+    rgb565.payload.assign(2, uint8_t{ 0 });
+    ASSERT_EQ(channels(make_dds(rgb565)), 3);
+
+    DdsFile l8;
+    l8.width = 1;
+    l8.height = 1;
+    l8.pf_flags = 0x20000;
+    l8.bits = 8;
+    l8.r_mask = 0xFF;
+    l8.payload.assign(1, uint8_t{ 0 });
+    ASSERT_EQ(channels(make_dds(l8)), 1);
+
+    DdsFile rgb24;
+    rgb24.width = 1;
+    rgb24.height = 1;
+    rgb24.pf_flags = 0x40;
+    rgb24.bits = 24;
+    rgb24.r_mask = 0xFF0000;
+    rgb24.g_mask = 0x00FF00;
+    rgb24.b_mask = 0x0000FF;
+    rgb24.payload.assign(3, uint8_t{ 0 });
+    ASSERT_EQ(channels(make_dds(rgb24)), 3);
+
+    const std::vector<uint8_t> bc1_file = make_dds(dxt1);
+    scene::Image routed;
+    std::string error;
+    ASSERT_TRUE(importer::decode_image(bc1_file.data(), bc1_file.size(), routed, error));
+    ASSERT_EQ(routed.source_channels, 4);
+}
+
 TEST(dds, rejections_leave_the_image_unchanged)
 {
     DdsFile base;

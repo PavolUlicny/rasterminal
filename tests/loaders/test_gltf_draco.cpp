@@ -4,16 +4,28 @@
 #include "tests/draco_tri_uv1.h"
 #include "tests/inline_bmp.h"
 #include "tests/loader_util.h"
+#include "src/import/import.h"
 #include "src/render/load_mesh.h"
+#include "src/render/mesh_bake.h"
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace
 {
+    // Imports and bakes without the preparation passes, whose vertex-cache reorder would
+    // hide the decode order these tests compare.
+    bool bake_only(const std::string &path, Mesh &mesh)
+    {
+        const importer::ImportResult imported = importer::import_scene(path, importer::ImportOptions{});
+        std::vector<vec3> authored_tangents;
+        return imported.ok && bake_legacy_mesh(imported.scene, BakeOptions{}, mesh, authored_tangents);
+    }
+
     // Frame a JSON chunk + BIN chunk into a binary glTF (GLB) container, padding each
     // chunk to a 4-byte boundary per the spec. Shared by the single-primitive helper
     // below and the bespoke multi-primitive builders in the tests.
@@ -324,9 +336,8 @@ TEST(gltf_draco, node_transform_applies_to_draco)
 TEST(gltf_draco, mirror_transform_flips_winding)
 {
     // A node scaled −1 on X has determinant < 0; the loader swaps v[1]/v[2] so culling
-    // stays correct. Load both the plain and mirrored fixture via load_gltf directly
-    // (no vcache reorder → deterministic decode order), so the only triangle-index
-    // difference is the winding swap.
+    // stays correct. Both fixtures are baked without the vertex-cache reorder, so the only
+    // triangle-index difference is the winding swap.
     const std::string plain_glb = make_draco_glb(
         draco_cube_drc, draco_cube_drc_len, R"({"POSITION":0})", R"({"POSITION":0})", /*index_acc_slot=*/1, 36,
         acc_pos_24
@@ -339,8 +350,8 @@ TEST(gltf_draco, mirror_transform_flips_winding)
     TmpFile mf(tmp_path("rast_draco_mirror.glb"), mirror_glb.data(), mirror_glb.size());
     Mesh plain;
     Mesh mirror;
-    ASSERT_TRUE(plain.load_gltf(pf.path));
-    ASSERT_TRUE(mirror.load_gltf(mf.path));
+    ASSERT_TRUE(bake_only(pf.path, plain));
+    ASSERT_TRUE(bake_only(mf.path, mirror));
     ASSERT_EQ(plain.triangles.size(), 12u);
     ASSERT_EQ(mirror.triangles.size(), 12u);
     // Same decode order; mirror swaps v[1]<->v[2] on every triangle.
@@ -397,7 +408,7 @@ TEST(gltf_draco, multiple_draco_primitives)
 {
     // Two identical Draco primitives sharing bufferView 0 (fixture A). The second
     // primitive's triangles must reference the second vertex block (indices ≥ 24),
-    // i.e. vert_base is applied. load_gltf direct → deterministic, pre-vcache order.
+    // i.e. vert_base is applied. Baked without the vertex-cache reorder.
     std::string json =
         R"({"asset":{"version":"2.0"},)"
         R"("extensionsUsed":["KHR_draco_mesh_compression"],"extensionsRequired":["KHR_draco_mesh_compression"],)"
@@ -416,7 +427,7 @@ TEST(gltf_draco, multiple_draco_primitives)
     const std::string glb = assemble_glb(json, bin);
     TmpFile f(tmp_path("rast_draco_multi.glb"), glb.data(), glb.size());
     Mesh m;
-    ASSERT_TRUE(m.load_gltf(f.path));
+    ASSERT_TRUE(bake_only(f.path, m));
     ASSERT_EQ(m.vertices.size(), 48u);
     ASSERT_EQ(m.triangles.size(), 24u);
     // Triangles 12..23 belong to the second primitive → must index the [24,48) block.

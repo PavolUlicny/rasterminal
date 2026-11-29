@@ -115,6 +115,7 @@ namespace importer
             );
             image.format = format;
             image.levels = std::move(levels);
+            image.source_channels = static_cast<uint8_t>(channels);
             return true;
         }
     } // namespace
@@ -132,12 +133,14 @@ namespace importer
             if (has_ktx2_identifier(data, size))
             {
                 std::vector<scene::ImageLevel> levels;
-                if (!decode_ktx2_levels(data, size, levels, error))
+                uint8_t source_channels = 0;
+                if (!decode_ktx2_levels(data, size, levels, source_channels, error))
                 {
                     return false;
                 }
                 image.format = scene::PixelFormat::RGBA8;
                 image.levels = std::move(levels);
+                image.source_channels = source_channels;
                 return true;
             }
 
@@ -146,7 +149,8 @@ namespace importer
                 std::vector<uint8_t> rgba;
                 int w = 0;
                 int h = 0;
-                if (!decode_webp_rgba(data, size, rgba, w, h))
+                uint8_t source_channels = 0;
+                if (!decode_webp_rgba(data, size, rgba, w, h, &source_channels))
                 {
                     error = "WebP did not decode";
                     return false;
@@ -156,6 +160,7 @@ namespace importer
                                                     std::move(rgba) });
                 image.format = scene::PixelFormat::RGBA8;
                 image.levels = std::move(levels);
+                image.source_channels = source_channels;
                 return true;
             }
 

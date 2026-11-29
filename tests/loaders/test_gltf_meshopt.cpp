@@ -1,7 +1,10 @@
 #include "tests/loader_util.h"
+#include "src/import/byte_reader.h"
 
 #include "meshoptimizer.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -38,10 +41,24 @@ namespace
 
     // meshopt encoders (linked into the test binary via the unity shim). The vertex
     // codec is byte-lossless, so unfiltered attribute/index round-trips are bit-exact.
-    std::string encode_vertices(const void *data, size_t count, size_t stride)
+    // `data` holds host-order components `width` bytes wide; a glTF file stores them
+    // little-endian, so a big-endian host swaps them before encoding.
+    std::string encode_vertices(const void *data, size_t count, size_t stride, size_t width = 4)
     {
+        std::vector<unsigned char> bytes(count * stride);
+        std::memcpy(bytes.data(), data, bytes.size());
+        if (importer::HOST_ORDER == importer::ByteOrder::Big && width > 1)
+        {
+            for (size_t at = 0; at + width <= bytes.size(); at += width)
+            {
+                std::reverse(
+                    bytes.begin() + static_cast<std::ptrdiff_t>(at),
+                    bytes.begin() + static_cast<std::ptrdiff_t>(at + width)
+                );
+            }
+        }
         std::vector<unsigned char> buf(meshopt_encodeVertexBufferBound(count, stride));
-        const size_t n = meshopt_encodeVertexBuffer(buf.data(), buf.size(), data, count, stride);
+        const size_t n = meshopt_encodeVertexBuffer(buf.data(), buf.size(), bytes.data(), count, stride);
         return { reinterpret_cast<char *>(buf.data()), n };
     }
     std::string encode_index_triangles(const unsigned int *idx, size_t count, size_t vertex_count)
@@ -415,7 +432,7 @@ TEST(gltf_meshopt, filter_octahedral_normals)
 
     std::vector<View> vs;
     vs.push_back({ encode_vertices(quad_pos, 4, 12), 12, 4, "ATTRIBUTES", "NONE", true, true });
-    vs.push_back({ encode_vertices(oct.data(), 4, 4), 4, 4, "ATTRIBUTES", "OCTAHEDRAL", true, true });
+    vs.push_back({ encode_vertices(oct.data(), 4, 4, 1), 4, 4, "ATTRIBUTES", "OCTAHEDRAL", true, true });
     vs.push_back({ encode_index_triangles(quad_idx, 6, 4), 2, 6, "TRIANGLES", "NONE", true, false });
     const std::string meshes = R"([{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"indices":2,"mode":4}]}])";
     const std::string accessors = std::string(quad_pos_accessor) +
@@ -453,7 +470,7 @@ TEST(gltf_meshopt, filter_quaternion_dispatch)
 
     std::vector<View> vs;
     vs.push_back({ encode_vertices(quad_pos, 4, 12), 12, 4, "ATTRIBUTES", "NONE", true, true });
-    vs.push_back({ encode_vertices(quat.data(), 4, 8), 8, 4, "ATTRIBUTES", "QUATERNION", true, true });
+    vs.push_back({ encode_vertices(quat.data(), 4, 8, 2), 8, 4, "ATTRIBUTES", "QUATERNION", true, true });
     vs.push_back({ encode_index_triangles(quad_idx, 6, 4), 2, 6, "TRIANGLES", "NONE", true, false });
     const std::string meshes = R"([{"primitives":[{"attributes":{"POSITION":0,"TANGENT":1},"indices":2,"mode":4}]}])";
     const std::string accessors = std::string(quad_pos_accessor) +
@@ -585,7 +602,7 @@ TEST(gltf_meshopt, filter_color_vertex_colors)
 
     std::vector<View> vs;
     vs.push_back({ encode_vertices(quad_pos, 4, 12), 12, 4, "ATTRIBUTES", "NONE", true, true });
-    vs.push_back({ encode_vertices(col.data(), 4, 4), 4, 4, "ATTRIBUTES", "COLOR", true, true });
+    vs.push_back({ encode_vertices(col.data(), 4, 4, 1), 4, 4, "ATTRIBUTES", "COLOR", true, true });
     vs.push_back({ encode_index_triangles(quad_idx, 6, 4), 2, 6, "TRIANGLES", "NONE", true, false });
     const std::string meshes = R"([{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":1},"indices":2,"mode":4}]}])";
     const std::string accessors = std::string(quad_pos_accessor) +

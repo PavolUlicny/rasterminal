@@ -180,6 +180,45 @@ namespace importer
             return 0;
         }
 
+        // Channels the stored texels carry, as scene::Image::source_channels defines them.
+        constexpr uint8_t stored_channels(const Format &format) noexcept
+        {
+            switch (format.codec)
+            {
+            case Codec::Bc1:
+            case Codec::Bc2:
+            case Codec::Bc3:
+            case Codec::Bc7:
+            case Codec::Rgba8:
+            case Codec::Bgra8:
+            case Codec::Rgba16Unorm:
+            case Codec::Rgba16Float:
+            case Codec::Rgba32Float:
+                return 4;
+            case Codec::Bc6hUnsigned:
+            case Codec::Bc6hSigned:
+            case Codec::Bgrx8:
+                return 3;
+            case Codec::Bc4Unsigned:
+            case Codec::Bc4Signed:
+                return 1;
+            case Codec::Bc5Unsigned:
+            case Codec::Bc5Signed:
+                return 2;
+            case Codec::Mask:
+                break;
+            }
+            if (format.alpha_only)
+            {
+                return 1;
+            }
+            if (format.luminance)
+            {
+                return format.use_alpha && format.a_mask != 0 ? 2 : 1;
+            }
+            return format.use_alpha && format.a_mask != 0 ? 4 : 3;
+        }
+
         bool level_data_size(const Format &format, uint32_t width, uint32_t height, size_t &out) noexcept
         {
             if (is_block_codec(format.codec))
@@ -1069,6 +1108,7 @@ namespace importer
 
             image.format = format.output;
             image.levels = std::move(levels);
+            image.source_channels = stored_channels(format);
             return true;
         }
         catch (const std::bad_alloc &)

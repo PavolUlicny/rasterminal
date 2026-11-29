@@ -7,8 +7,6 @@
 #include "src/import/registry.h"
 #include "src/math/linalg.h"
 
-#include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <string>
@@ -18,18 +16,11 @@ bool load_render_mesh(const std::string &path, const MeshLoadOptions &options, M
 {
     mesh.clear();
 
-    const float crease_cos = std::cos(to_radians(options.crease_angle_deg));
-
-    const size_t ext_pos = path.find_last_of('.');
-    if (ext_pos == std::string::npos)
+    // Every loader picks its format by extension, so a path without a dot cannot load.
+    if (path.find_last_of('.') == std::string::npos)
     {
         return false;
     }
-
-    std::string ext = path.substr(ext_pos + 1);
-    std::transform(
-        ext.begin(), ext.end(), ext.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; }
-    );
 
     // Convert allocation, thread and post-processing exceptions into a clean load failure.
     try
@@ -60,17 +51,7 @@ bool load_render_mesh(const std::string &path, const MeshLoadOptions &options, M
             return true;
         }
 
-        bool ok = false;
-        if (ext == "gltf" || ext == "glb")
-        {
-            ok = mesh.load_gltf(path, options.threads, crease_cos);
-        }
-        else
-        {
-            ok = mesh.load_assimp(path, options.threads, options.crease_angle_deg);
-        }
-
-        if (!ok)
+        if (!mesh.load_assimp(path, options.threads, options.crease_angle_deg))
         {
             mesh.clear();
             return false;

@@ -12,7 +12,9 @@
 
 namespace importer
 {
-    bool decode_webp_rgba(const void *data, size_t size, std::vector<uint8_t> &out_rgba, int &w, int &h)
+    bool decode_webp_rgba(
+        const void *data, size_t size, std::vector<uint8_t> &out_rgba, int &w, int &h, uint8_t *source_channels
+    )
     {
         if (!data || size == 0)
         {
@@ -68,6 +70,10 @@ namespace importer
         out_rgba = std::move(rgba);
         w = width;
         h = height;
+        if (source_channels != nullptr)
+        {
+            *source_channels = features.has_alpha != 0 ? 4 : 3;
+        }
         return true;
     }
 } // namespace importer

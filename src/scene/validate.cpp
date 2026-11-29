@@ -740,6 +740,8 @@ namespace scene
                     { "sheen.roughness_texture", slot(m.sheen, &Sheen::roughness_texture) },
                     { "transmission.texture", slot(m.transmission, &Transmission::texture) },
                     { "volume.thickness_texture", slot(m.volume, &Volume::thickness_texture) },
+                    { "volume_scatter.multiscatter_color_texture",
+                      slot(m.volume_scatter, &VolumeScatter::multiscatter_color_texture) },
                     { "specular.texture", slot(m.specular, &Specular::texture) },
                     { "specular.color_texture", slot(m.specular, &Specular::color_texture) },
                     { "iridescence.texture", slot(m.iridescence, &Iridescence::texture) },

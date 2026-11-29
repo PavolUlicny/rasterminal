@@ -401,6 +401,12 @@ TEST(validate, every_material_texture_slot_is_checked)
               m.volume.emplace();
               m.volume->thickness_texture.texture = 3;
           } },
+        { "volume_scatter.multiscatter_color_texture",
+          [](scene::Material &m)
+          {
+              m.volume_scatter.emplace();
+              m.volume_scatter->multiscatter_color_texture.texture = 3;
+          } },
         { "specular.texture",
           [](scene::Material &m)
           {

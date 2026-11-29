@@ -55,11 +55,8 @@ struct Mesh
 
     void clear() { *this = Mesh{}; }
 
-    // Pre-importer loaders. Each moves to src/import/formats/ as a free function in its
-    // own port, and these declarations go with it.
-
-    // Load glTF or GLB. Texture decoding may run in parallel.
-    bool load_gltf(const std::string &path, int n_threads = 1, float crease_cos = -1.0f);
+    // Pre-importer loader for the formats the importer does not read yet. It moves to
+    // src/import/formats/ in its own port, and this declaration goes with it.
 
     // Compatibility loader for non-native formats. Native-load failures are not retried here.
     bool load_assimp(const std::string &path, int n_threads = 1, float crease_angle_deg = 60.0f);

@@ -332,9 +332,19 @@ add_executable(rasterminal
   src/import/formats/ply.cpp
   src/import/formats/stl.cpp
   src/import/formats/ply_reader.cpp
-  src/loaders/mesh_gltf.cpp
+  src/import/formats/gltf_document.cpp
+  src/import/formats/gltf_accessors.cpp
+  src/import/formats/gltf_validate.cpp
+  src/import/formats/gltf_meshopt.cpp
+  src/import/decode/draco.cpp
+  src/import/formats/gltf.cpp
+  src/import/formats/gltf_geometry.cpp
+  src/import/formats/gltf_materials.cpp
+  src/import/formats/gltf_objects.cpp
+  src/import/formats/gltf_animation.cpp
+  src/import/formats/gltf_json.cpp
+  src/import/formats/gltf_extensions.cpp
   src/loaders/mesh_assimp.cpp
-  src/loaders/draco_decode.cpp
   src/render/camera.cpp
   src/render/rasterize.cpp
   src/render/renderer.cpp
@@ -433,6 +443,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_gltf_meshopt.cpp
     tests/import/test_draco.cpp
     tests/import/test_format_gltf.cpp
+    tests/import/test_gltf_json.cpp
     tests/scene/test_validate.cpp
     tests/loaders/test_obj.cpp
     tests/loaders/test_ply.cpp
@@ -500,9 +511,11 @@ if(RASTERMINAL_BUILD_TESTS)
     src/import/formats/gltf.cpp
     src/import/formats/gltf_geometry.cpp
     src/import/formats/gltf_materials.cpp
-    src/loaders/mesh_gltf.cpp
+    src/import/formats/gltf_objects.cpp
+    src/import/formats/gltf_animation.cpp
+    src/import/formats/gltf_json.cpp
+    src/import/formats/gltf_extensions.cpp
     src/loaders/mesh_assimp.cpp
-    src/loaders/draco_decode.cpp
     src/render/texture.cpp
     src/import/decode/ktx2.cpp
     src/import/decode/webp.cpp

@@ -36,6 +36,10 @@ namespace scene
         std::string mime_type;      // authored hint only; decoders choose by content
         PixelFormat format = PixelFormat::RGBA8;
         std::vector<ImageLevel> levels; // empty: not decoded (missing, unsupported or failed)
+        // Channels the encoded file stores (1 gray, 2 gray and alpha, 3 RGB, 4 RGBA), 0 when not
+        // decoded. Decoding always widens to RGBA, so this is how a consumer tells whether the
+        // alpha in `levels` was authored; EXT_lights_image_based reads 4-channel PNG faces as RGBD.
+        uint8_t source_channels = 0;
         Extras extras;
     };
 

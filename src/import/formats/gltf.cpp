@@ -2,10 +2,13 @@
 
 #include "src/import/context.h"
 #include "src/import/formats/gltf_accessors.h"
+#include "src/import/formats/gltf_animation.h"
 #include "src/import/formats/gltf_document.h"
+#include "src/import/formats/gltf_extensions.h"
 #include "src/import/formats/gltf_geometry.h"
 #include "src/import/formats/gltf_materials.h"
 #include "src/import/formats/gltf_meshopt.h"
+#include "src/import/formats/gltf_objects.h"
 #include "src/import/formats/gltf_validate.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
@@ -200,12 +203,28 @@ namespace importer
             {
                 out.mesh = static_cast<uint32_t>(cgltf_mesh_index(&data, node.mesh));
             }
+            if (node.skin != nullptr)
+            {
+                out.skin = static_cast<uint32_t>(cgltf_skin_index(&data, node.skin));
+            }
+            if (node.camera != nullptr)
+            {
+                out.camera = static_cast<uint32_t>(cgltf_camera_index(&data, node.camera));
+            }
+            if (node.light != nullptr)
+            {
+                out.light = static_cast<uint32_t>(cgltf_light_index(&data, node.light));
+            }
             if (node.weights != nullptr)
             {
                 out.morph_weights.assign(node.weights, node.weights + node.weights_count);
             }
             read_transform(node, out.local);
-            return read_instances(node, index, out, ctx);
+            if (!read_instances(node, index, out, ctx))
+            {
+                return false;
+            }
+            return gltf::read_node_extensions(data, index, node, out, ctx);
         }
     } // namespace
 
@@ -217,6 +236,10 @@ namespace importer
             return false;
         }
         cgltf_data *data = document.data();
+        if (!gltf::check_required_extensions(*data, ctx))
+        {
+            return false;
+        }
         std::string problem = gltf::validate(*data);
         if (!problem.empty())
         {
@@ -231,8 +254,15 @@ namespace importer
         }
 
         read_source(*data, out.source);
+        gltf::read_document_extensions(*data, out);
+        gltf::read_image_based_lights(*data, out, ctx);
 
         if (!gltf::read_materials(*data, out, ctx))
+        {
+            return false;
+        }
+
+        if (!gltf::read_objects(*data, out, ctx))
         {
             return false;
         }
@@ -257,12 +287,18 @@ namespace importer
             }
         }
 
+        gltf::read_animations(*data, out, ctx);
+
         out.scenes.resize(data->scenes_count);
         for (size_t i = 0; i < data->scenes_count; ++i)
         {
             const cgltf_scene &source = data->scenes[i];
             scene::SceneRoot &root = out.scenes[i];
             root.name = gltf::json_text(source.name);
+            gltf::read_scene_image_based_light(source, i, out.image_based_lights.size(), root, ctx);
+            gltf::read_passthrough(
+                source.extras, source.extensions, source.extensions_count, root.extras, { "EXT_lights_image_based" }
+            );
             root.nodes.resize(source.nodes_count);
             for (size_t j = 0; j < source.nodes_count; ++j)
             {

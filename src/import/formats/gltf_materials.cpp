@@ -3,6 +3,7 @@
 #include "src/import/context.h"
 #include "src/import/diagnostics.h"
 #include "src/import/formats/gltf_document.h"
+#include "src/import/formats/gltf_extensions.h"
 #include "src/import/resources.h"
 #include "src/scene/image.h"
 #include "src/scene/material.h"
@@ -29,6 +30,7 @@ namespace importer::gltf
         void read_image(const cgltf_image &source, scene::Image &out, size_t index, ImportContext &ctx)
         {
             out.name = json_text(source.name);
+            read_passthrough(source.extras, source.extensions, source.extensions_count, out.extras);
             out.uri = json_text(source.uri);
             out.mime_type = json_text(source.mime_type);
             const std::string path = indexed_path("image", index);
@@ -134,6 +136,7 @@ namespace importer::gltf
         void read_sampler(const cgltf_sampler &source, scene::Sampler &out)
         {
             out.name = json_text(source.name);
+            read_passthrough(source.extras, source.extensions, source.extensions_count, out.extras);
             out.wrap_s = wrap_mode(source.wrap_s);
             out.wrap_t = wrap_mode(source.wrap_t);
             out.mag = mag_filter(source.mag_filter);
@@ -145,7 +148,9 @@ namespace importer::gltf
             return static_cast<uint32_t>(cgltf_image_index(&data, &image));
         }
 
-        void read_texture(const cgltf_data &data, const cgltf_texture &source, scene::Texture &out)
+        bool read_texture(
+            const cgltf_data &data, size_t index, const cgltf_texture &source, scene::Texture &out, ImportContext &ctx
+        )
         {
             out.name = json_text(source.name);
 
@@ -174,6 +179,7 @@ namespace importer::gltf
             {
                 out.sampler = static_cast<uint32_t>(cgltf_sampler_index(&data, source.sampler));
             }
+            return read_texture_extensions(data, index, source, out, ctx);
         }
 
         // `scalar` marks the slots whose view carries a single-channel multiplier: glTF's
@@ -423,7 +429,7 @@ namespace importer::gltf
                 }
                 out.diffuse_transmission = std::move(diffuse_transmission);
             }
-            return true;
+            return read_material_extensions(data, index, source, out, ctx);
         }
     } // namespace
 
@@ -444,7 +450,10 @@ namespace importer::gltf
         out.textures.resize(data.textures_count);
         for (size_t i = 0; i < data.textures_count; ++i)
         {
-            read_texture(data, data.textures[i], out.textures[i]);
+            if (!read_texture(data, i, data.textures[i], out.textures[i], ctx))
+            {
+                return false;
+            }
         }
 
         out.materials.resize(data.materials_count);
