@@ -158,50 +158,6 @@ Frame Root {
 })";
     }
 
-    constexpr const char *kTriangleFbx = R"(; FBX 7.3.0 project file
-FBXHeaderExtension:  {
-  FBXHeaderVersion: 1003
-  FBXVersion: 7300
-  Creator: "rasterminal test"
-}
-GlobalSettings:  {
-  Version: 1000
-  Properties70:  {
-    P: "UpAxis", "int", "Integer", "",1
-    P: "UpAxisSign", "int", "Integer", "",1
-    P: "FrontAxis", "int", "Integer", "",2
-    P: "FrontAxisSign", "int", "Integer", "",-1
-    P: "CoordAxis", "int", "Integer", "",0
-    P: "CoordAxisSign", "int", "Integer", "",1
-    P: "UnitScaleFactor", "double", "Number", "",100
-  }
-}
-Definitions:  {
-  Version: 100
-  Count: 2
-  ObjectType: "Geometry" { Count: 1 }
-  ObjectType: "Model" { Count: 1 }
-}
-Objects:  {
-  Geometry: 1, "Geometry::Triangle", "Mesh" {
-    Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }
-    PolygonVertexIndex: *3 { a: 0,1,-3 }
-  }
-  Model: 2, "Model::Triangle", "Mesh" {
-    Version: 232
-    Properties70:  {
-      P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
-      P: "Lcl Rotation", "Lcl Rotation", "", "A",0,0,0
-      P: "Lcl Scaling", "Lcl Scaling", "", "A",1,1,1
-    }
-  }
-}
-Connections:  {
-  C: "OO",1,2
-  C: "OO",2,0
-}
-)";
-
     // Assimp packs these channels as raw "rgba8880", not aiTexel fields.
     constexpr const char *kAmfTexturedTriangle = R"(<?xml version="1.0" encoding="utf-8"?>
 <amf unit="millimeter">
@@ -421,135 +377,6 @@ layer0
 ENDSEC
 0
 EOF
-)";
-
-    // FBXConverter derives ROUGHNESS_FACTOR from the authored SHININESS.
-    constexpr const char *kFbxPhongShininess = R"(; FBX 7.3.0 project file
-FBXHeaderExtension:  {
-  FBXHeaderVersion: 1003
-  FBXVersion: 7300
-}
-GlobalSettings:  {
-  Version: 1000
-  Properties70:  {
-    P: "UpAxis", "int", "Integer", "",1
-    P: "UpAxisSign", "int", "Integer", "",1
-  }
-}
-Definitions:  {
-  Version: 100
-  Count: 2
-  ObjectType: "Geometry" { Count: 1 }
-  ObjectType: "Model" { Count: 1 }
-  ObjectType: "Material" { Count: 1 }
-}
-Objects:  {
-  Geometry: 1, "Geometry::Triangle", "Mesh" {
-    Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }
-    PolygonVertexIndex: *3 { a: 0,1,-3 }
-    LayerElementMaterial: 0 {
-      Version: 101
-      Name: ""
-      MappingInformationType: "AllSame"
-      ReferenceInformationType: "IndexToDirect"
-      Materials: *1 { a: 0 }
-    }
-    Layer: 0 {
-      Version: 100
-      LayerElement:  {
-        Type: "LayerElementMaterial"
-        TypedIndex: 0
-      }
-    }
-  }
-  Model: 2, "Model::Triangle", "Mesh" {
-    Version: 232
-    Properties70:  {
-      P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
-      P: "Lcl Rotation", "Lcl Rotation", "", "A",0,0,0
-      P: "Lcl Scaling", "Lcl Scaling", "", "A",1,1,1
-    }
-  }
-  Material: 3, "Material::mat", "" {
-    Version: 102
-    ShadingModel: "phong"
-    MultiLayer: 0
-    Properties70:  {
-      P: "DiffuseColor", "Color", "", "A",0.5,0.5,0.5
-      P: "SpecularColor", "Color", "", "A",0.8,0.8,0.8
-      P: "SpecularFactor", "Number", "", "A",0.5
-      P: "ShininessExponent", "Number", "", "A",30
-    }
-  }
-}
-Connections:  {
-  C: "OO",1,2
-  C: "OO",2,0
-  C: "OO",3,2
-}
-)";
-
-    constexpr const char *kFbxAuthoredAmbient = R"(; FBX 7.3.0 project file
-FBXHeaderExtension:  {
-  FBXHeaderVersion: 1003
-  FBXVersion: 7300
-}
-GlobalSettings:  {
-  Version: 1000
-  Properties70:  {
-    P: "UpAxis", "int", "Integer", "",1
-    P: "UpAxisSign", "int", "Integer", "",1
-  }
-}
-Definitions:  {
-  Version: 100
-  Count: 2
-  ObjectType: "Geometry" { Count: 1 }
-  ObjectType: "Model" { Count: 1 }
-  ObjectType: "Material" { Count: 1 }
-}
-Objects:  {
-  Geometry: 1, "Geometry::Triangle", "Mesh" {
-    Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }
-    PolygonVertexIndex: *3 { a: 0,1,-3 }
-    LayerElementMaterial: 0 {
-      Version: 101
-      Name: ""
-      MappingInformationType: "AllSame"
-      ReferenceInformationType: "IndexToDirect"
-      Materials: *1 { a: 0 }
-    }
-    Layer: 0 {
-      Version: 100
-      LayerElement:  {
-        Type: "LayerElementMaterial"
-        TypedIndex: 0
-      }
-    }
-  }
-  Model: 2, "Model::Triangle", "Mesh" {
-    Version: 232
-    Properties70:  {
-      P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
-      P: "Lcl Rotation", "Lcl Rotation", "", "A",0,0,0
-      P: "Lcl Scaling", "Lcl Scaling", "", "A",1,1,1
-    }
-  }
-  Material: 3, "Material::mat", "" {
-    Version: 102
-    ShadingModel: "phong"
-    MultiLayer: 0
-    Properties70:  {
-      P: "DiffuseColor", "Color", "", "A",0.5,0.5,0.5
-      P: "AmbientColor", "Color", "", "A",0.1,0.2,0.3
-    }
-  }
-}
-Connections:  {
-  C: "OO",1,2
-  C: "OO",2,0
-  C: "OO",3,2
-}
 )";
 
     void append_i16_le(std::string &out, int16_t v)
@@ -808,13 +635,6 @@ TEST(assimp, diffuse_texture_alpha_does_not_enable_blending)
     ASSERT_FALSE(material.blend);
     ASSERT_FALSE(mesh.has_transparent);
     ASSERT_EQ(mesh.textures[static_cast<size_t>(material.diffuse_map.tex)].pixels[3], uint8_t{ 0 });
-}
-
-TEST(assimp, fbx_ascii_sanity)
-{
-    TmpFile file(tmp_path("rast_assimp_triangle.fbx"), kTriangleFbx);
-    const Mesh mesh = load_ok(file.path);
-    ASSERT_EQ(mesh.triangles.size(), size_t{ 1 });
 }
 
 TEST(assimp, amf_embedded_texture_reads_channels_by_format_hint)
@@ -1127,48 +947,6 @@ TEST(assimp, collada_authored_shininess_survives)
     const Mesh mesh = load_ok(file.path);
     const Material &material = mesh.mat_at(mesh.triangles.front().material_idx);
     ASSERT_NEAR(material.shininess, 80.0f, 1e-4f);
-}
-
-// Authored FBX shininess must beat its derived roughness.
-TEST(assimp, fbx_authored_shininess_survives_derived_roughness)
-{
-    TmpFile file(tmp_path("rast_assimp_phong.fbx"), kFbxPhongShininess);
-    const Mesh mesh = load_ok(file.path);
-    const Material &material = mesh.mat_at(mesh.triangles.front().material_idx);
-    ASSERT_NEAR(material.shininess, 30.0f, 1e-4f);
-}
-
-// SpecularFactor lands in SHININESS_STRENGTH and multiplies the specular color.
-TEST(assimp, fbx_specular_factor_scales_specular_color)
-{
-    TmpFile file(tmp_path("rast_assimp_phong.fbx"), kFbxPhongShininess);
-    const Mesh mesh = load_ok(file.path);
-    const Material &material = mesh.mat_at(mesh.triangles.front().material_idx);
-    ASSERT_NEAR(material.specular.x, 0.4f, 1e-4f);
-    ASSERT_NEAR(material.specular.y, 0.4f, 1e-4f);
-    ASSERT_NEAR(material.specular.z, 0.4f, 1e-4f);
-}
-
-// FBX's zero ambient default must fall back to diffuse.
-TEST(assimp, fbx_zero_ambient_falls_back_to_diffuse)
-{
-    TmpFile file(tmp_path("rast_assimp_ambient.fbx"), kFbxPhongShininess);
-    const Mesh mesh = load_ok(file.path);
-    const Material &material = mesh.mat_at(mesh.triangles.front().material_idx);
-    ASSERT_NEAR(material.ambient.x, 0.5f, 1e-4f);
-    ASSERT_NEAR(material.ambient.y, 0.5f, 1e-4f);
-    ASSERT_NEAR(material.ambient.z, 0.5f, 1e-4f);
-}
-
-// Keep authored FBX ambient.
-TEST(assimp, fbx_authored_ambient_is_kept)
-{
-    TmpFile file(tmp_path("rast_assimp_ambient2.fbx"), kFbxAuthoredAmbient);
-    const Mesh mesh = load_ok(file.path);
-    const Material &material = mesh.mat_at(mesh.triangles.front().material_idx);
-    ASSERT_NEAR(material.ambient.x, 0.1f, 1e-4f);
-    ASSERT_NEAR(material.ambient.y, 0.2f, 1e-4f);
-    ASSERT_NEAR(material.ambient.z, 0.3f, 1e-4f);
 }
 
 // Reject colored textures routed to HEIGHT by Assimp's filename heuristic.

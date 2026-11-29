@@ -1,8 +1,10 @@
+#include "tests/image_fixtures.h"
 #include "tests/test.h"
 
 #include "src/import/formats/formats.h"
 #include "src/import/import.h"
 #include "src/import/registry.h"
+#include "src/math/linalg.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
@@ -144,6 +146,282 @@ namespace
         ASSERT_EQ(indices.size(), expected.size());
         ASSERT_TRUE(std::equal(indices.begin(), indices.end(), expected.begin()));
     }
+
+    // ASCII FBX embeds video content as base64, which ufbx decodes while parsing.
+    std::string base64(const unsigned char *data, size_t size)
+    {
+        static constexpr char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string out;
+        out.reserve(((size + 2) / 3) * 4);
+        for (size_t i = 0; i < size; i += 3)
+        {
+            const uint32_t triple = (static_cast<uint32_t>(data[i]) << 16) |
+                                    (i + 1 < size ? static_cast<uint32_t>(data[i + 1]) << 8 : 0) |
+                                    (i + 2 < size ? static_cast<uint32_t>(data[i + 2]) : 0);
+            out.push_back(kAlphabet[(triple >> 18) & 0x3F]);
+            out.push_back(kAlphabet[(triple >> 12) & 0x3F]);
+            out.push_back(i + 1 < size ? kAlphabet[(triple >> 6) & 0x3F] : '=');
+            out.push_back(i + 2 < size ? kAlphabet[triple & 0x3F] : '=');
+        }
+        return out;
+    }
+
+    bool has_note(const importer::ImportResult &result, const std::string &message)
+    {
+        const std::vector<std::string> &messages = result.diagnostics.messages();
+        return std::find(messages.begin(), messages.end(), message) != messages.end();
+    }
+
+    // A file written under the temporary directory the .fbx fixtures live in, removed together
+    // with its directory when the test ends.
+    class TempFile
+    {
+      public:
+        TempFile(const std::string &relative, const unsigned char *bytes, size_t size)
+            : path_((std::filesystem::temp_directory_path() / relative).u8string())
+        {
+            const std::filesystem::path full(path_);
+            std::filesystem::create_directories(full.parent_path());
+            std::FILE *out = std::fopen(path_.c_str(), "wb");
+            ASSERT_TRUE(out != nullptr);
+            const size_t written = std::fwrite(bytes, 1, size, out);
+            const int closed = std::fclose(out);
+            if (written != size || closed != 0)
+            {
+                std::error_code ec;
+                std::filesystem::remove(full, ec);
+                ASSERT_FAIL("short write while building a texture fixture");
+            }
+        }
+        ~TempFile()
+        {
+            std::error_code ec;
+            const std::filesystem::path full(path_);
+            std::filesystem::remove(full, ec);
+            std::filesystem::remove(full.parent_path(), ec);
+        }
+        TempFile(const TempFile &) = delete;
+        TempFile &operator=(const TempFile &) = delete;
+        TempFile(TempFile &&) = delete;
+        TempFile &operator=(TempFile &&) = delete;
+
+      private:
+        std::string path_;
+    };
+
+    const std::string kPlainTextureProperties = R"FBX(			P: "UVSet", "KString", "", "", "UVMap"
+			P: "Translation", "Vector", "", "A",0.25,0.5,0
+			P: "Scaling", "Vector", "", "A",2,4,1
+			P: "WrapModeU", "enum", "", "",1
+)FBX";
+
+    const std::string kRotatedTextureProperties = R"FBX(			P: "UVSet", "KString", "", "", "UVMap"
+			P: "Translation", "Vector", "", "A",0.25,0.5,0
+			P: "Scaling", "Vector", "", "A",2,4,1
+			P: "Rotation", "Vector", "", "A",0,0,90
+			P: "WrapModeU", "enum", "", "",1
+)FBX";
+
+    // A triangle on one node with the Classic Phong material, the 3ds Max Physical material
+    // and the DiffuseTex texture, whose video carries an embedded PNG. @@PROPERTIES@@ holds the
+    // texture's UV transform properties and @@CONTENT@@ the base64 image bytes.
+    std::string material_objects(const std::string &texture_properties, const std::string &extra_objects)
+    {
+        std::string objects = R"FBX(
+	Geometry: 100, "Geometry::Shape", "Mesh" {
+		Vertices: *9 {
+			a: 0,0,0,1,0,0,0,1,0
+		}
+		PolygonVertexIndex: *3 {
+			a: 0,1,-3
+		}
+		GeometryVersion: 124
+	}
+	Model: 200, "Model::MatNode", "Mesh" {
+		Version: 232
+	}
+	Material: 300, "Material::Classic", "" {
+		Version: 102
+		ShadingModel: "phong"
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A",1,0,0
+			P: "DiffuseFactor", "Number", "", "A",0.5
+			P: "AmbientColor", "Color", "", "A",0.1,0.2,0.3
+			P: "SpecularColor", "Color", "", "A",0.25,0.25,0.25
+			P: "SpecularFactor", "Number", "", "A",2
+			P: "Shininess", "Number", "", "A",20
+			P: "ShininessExponent", "Number", "", "A",20
+			P: "EmissiveColor", "Color", "", "A",0,1,0
+			P: "EmissiveFactor", "Number", "", "A",3
+			P: "TransparencyFactor", "Number", "", "A",0.25
+			P: "ReflectionColor", "Color", "", "A",0.5,0.5,0.5
+			P: "ReflectionFactor", "Number", "", "A",0.75
+			P: "BumpFactor", "double", "Number", "",0.3
+		}
+	}
+	Material: 301, "Material::Physical", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",1030429932
+			P: "3dsMax|ClassIDb", "int", "Integer", "",-559038463
+			P: "3dsMax|Parameters|base_weight", "Float", "", "A",0.5
+			P: "3dsMax|Parameters|base_color", "ColorAndAlpha", "", "A",0.2,0.4,0.6,1
+			P: "3dsMax|Parameters|metalness", "Float", "", "A",0.8
+			P: "3dsMax|Parameters|roughness", "Float", "", "A",0.3
+			P: "3dsMax|Parameters|coating", "Float", "", "A",0.7
+		}
+	}
+	Texture: 400, "Texture::DiffuseTex", "" {
+		Type: "TextureVideoClip"
+		Version: 202
+		TextureName: "Texture::DiffuseTex"
+		Properties70:  {
+@@PROPERTIES@@		}
+		FileName: "C:\textures\wood.png"
+		RelativeFilename: "textures\wood.png"
+	}
+	Video: 500, "Video::DiffuseTex", "Clip" {
+		Type: "Clip"
+		FileName: "C:\textures\wood.png"
+		RelativeFilename: "textures\wood.png"
+		Content: "@@CONTENT@@"
+	}
+)FBX";
+        objects.replace(objects.find("@@PROPERTIES@@"), 14, texture_properties);
+        objects.replace(objects.find("@@CONTENT@@"), 11, base64(k_png8_rgb_2x2, k_png8_rgb_2x2_len));
+        objects += extra_objects;
+        return objects;
+    }
+
+    constexpr const char *kMaterialConnections = R"FBX(
+	C: "OO",200,0
+	C: "OO",100,200
+	C: "OO",300,200
+	C: "OO",301,200
+	C: "OP",400,300, "DiffuseColor"
+	C: "OO",500,400
+)FBX";
+
+    constexpr const char *kLayeredObjects = R"FBX(	Texture: 401, "Texture::Second", "" {
+		Type: "TextureVideoClip"
+		Version: 202
+		TextureName: "Texture::Second"
+		RelativeFilename: "second.png"
+	}
+	LayeredTexture: 410, "LayeredTexture::Layers", "" {
+		LayeredTexture: 101
+		BlendModes: 0,0
+		Alphas: 1,1
+	}
+)FBX";
+
+    constexpr const char *kLayeredConnections = R"FBX(
+	C: "OO",200,0
+	C: "OO",100,200
+	C: "OO",300,200
+	C: "OO",301,200
+	C: "OP",400,300, "DiffuseColor"
+	C: "OO",500,400
+	C: "OO",400,410
+	C: "OO",401,410
+	C: "OP",410,301, "3dsMax|Parameters|base_color_map"
+)FBX";
+
+    constexpr const char *kExternalObjects = R"FBX(
+	Geometry: 100, "Geometry::Shape", "Mesh" {
+		Vertices: *9 {
+			a: 0,0,0,1,0,0,0,1,0
+		}
+		PolygonVertexIndex: *3 {
+			a: 0,1,-3
+		}
+		GeometryVersion: 124
+	}
+	Model: 200, "Model::MatNode", "Mesh" {
+		Version: 232
+	}
+	Material: 300, "Material::Textured", "" {
+		Version: 102
+		ShadingModel: "phong"
+	}
+	Texture: 400, "Texture::External", "" {
+		Type: "TextureVideoClip"
+		Version: 202
+		TextureName: "Texture::External"
+		FileName: "C:\textures\wood.png"
+		RelativeFilename: "textures\wood.png"
+	}
+	Texture: 420, "Texture::Missing", "" {
+		Type: "TextureVideoClip"
+		Version: 202
+		TextureName: "Texture::Missing"
+		FileName: "C:\nowhere\gone.png"
+		RelativeFilename: "gone.png"
+	}
+)FBX";
+
+    constexpr const char *kExternalConnections = R"FBX(
+	C: "OO",200,0
+	C: "OO",100,200
+	C: "OO",300,200
+	C: "OP",400,300, "DiffuseColor"
+	C: "OP",420,300, "AmbientColor"
+)FBX";
+
+    // Three textures reaching for the same missing relative file through different absolute
+    // paths; the first two share a wrap pair, the third clamps.
+    constexpr const char *kSharedFileObjects = R"FBX(
+	Geometry: 100, "Geometry::Shape", "Mesh" {
+		Vertices: *9 {
+			a: 0,0,0,1,0,0,0,1,0
+		}
+		PolygonVertexIndex: *3 {
+			a: 0,1,-3
+		}
+		GeometryVersion: 124
+	}
+	Model: 200, "Model::MatNode", "Mesh" {
+		Version: 232
+	}
+	Material: 300, "Material::Shared", "" {
+		Version: 102
+		ShadingModel: "phong"
+	}
+	Texture: 421, "Texture::Left", "" {
+		Type: "TextureVideoClip"
+		Version: 202
+		TextureName: "Texture::Left"
+		FileName: "C:\a\wood.png"
+		RelativeFilename: "shared\wood.png"
+	}
+	Texture: 422, "Texture::Right", "" {
+		Type: "TextureVideoClip"
+		Version: 202
+		TextureName: "Texture::Right"
+		FileName: "C:\b\wood.png"
+		RelativeFilename: "shared\wood.png"
+	}
+	Texture: 423, "Texture::Clamped", "" {
+		Type: "TextureVideoClip"
+		Version: 202
+		TextureName: "Texture::Clamped"
+		FileName: "C:\c\wood.png"
+		RelativeFilename: "shared\wood.png"
+		Properties70:  {
+			P: "WrapModeU", "enum", "", "",1
+		}
+	}
+)FBX";
+
+    constexpr const char *kSharedFileConnections = R"FBX(
+	C: "OO",200,0
+	C: "OO",100,200
+	C: "OO",300,200
+	C: "OP",421,300, "DiffuseColor"
+	C: "OP",422,300, "AmbientColor"
+	C: "OP",423,300, "SpecularColor"
+)FBX";
 
     constexpr const char *kMainObjects = R"FBX(
 	Geometry: 100, "Geometry::Shape", "Mesh" {
@@ -688,7 +966,8 @@ TEST(fbx_scene, polygons)
     ASSERT_EQ(quad.polygon_sizes[0], 4u);
     ASSERT_EQ(quad.vertices.count(), static_cast<size_t>(4));
     ASSERT_EQ(quad.indices.size(), static_cast<size_t>(6));
-    assert_indices(quad.indices, { 0, 1, 3, 1, 2, 3 });
+    // ufbx splits a square along its first diagonal.
+    assert_indices(quad.indices, { 0, 1, 2, 2, 3, 0 });
     assert_indices(quad.vertices.source_position, { 0, 1, 2, 3 });
     assert_origin(quad.origin, 0.5, 0.5, 0.0, 1e-6);
     ASSERT_EQ(quad.vertices.normals.size(), quad.vertices.count());
@@ -988,4 +1267,208 @@ TEST(fbx_scene, property_text)
     ASSERT_TRUE(value("Tint") == "0.25 0.5 0.75 1");
     ASSERT_TRUE(value("Title") == "hello");
     ASSERT_TRUE(find_property(extras, "Plain") == nullptr);
+}
+
+TEST(fbx_scene, classic_material)
+{
+    const scene::Scene model =
+        import_fbx_ok("classic", material_objects(kPlainTextureProperties, ""), kMaterialConnections);
+    ASSERT_EQ(model.materials.size(), static_cast<size_t>(2));
+    const scene::Material &classic = model.materials[0];
+    ASSERT_TRUE(classic.name == "Classic");
+    ASSERT_TRUE(classic.model == scene::ShadingModel::Phong);
+    ASSERT_TRUE(classic.phong.has_value());
+
+    const scene::Phong &phong = *classic.phong;
+    ASSERT_NEAR(phong.diffuse.x, 0.5, 1e-6);
+    ASSERT_NEAR(phong.diffuse.y, 0.0, 1e-6);
+    ASSERT_NEAR(phong.diffuse.z, 0.0, 1e-6);
+    ASSERT_NEAR(phong.ambient.x, 0.1, 1e-6);
+    ASSERT_NEAR(phong.ambient.y, 0.2, 1e-6);
+    ASSERT_NEAR(phong.ambient.z, 0.3, 1e-6);
+    ASSERT_NEAR(phong.specular.x, 0.5, 1e-6);
+    ASSERT_NEAR(phong.specular.y, 0.5, 1e-6);
+    ASSERT_NEAR(phong.specular.z, 0.5, 1e-6);
+    ASSERT_NEAR(phong.shininess, 20.0, 1e-6);
+    ASSERT_NEAR(phong.opacity, 0.75, 1e-6);
+    ASSERT_NEAR(phong.reflective.x, 0.5, 1e-6);
+    ASSERT_NEAR(phong.reflective.y, 0.5, 1e-6);
+    ASSERT_NEAR(phong.reflective.z, 0.5, 1e-6);
+    ASSERT_NEAR(phong.reflectivity, 0.75, 1e-6);
+
+    ASSERT_NEAR(classic.emissive.x, 0.0, 1e-6);
+    ASSERT_NEAR(classic.emissive.y, 1.0, 1e-6);
+    ASSERT_NEAR(classic.emissive.z, 0.0, 1e-6);
+    ASSERT_NEAR(classic.emissive_strength, 3.0, 1e-6);
+    ASSERT_NEAR(classic.base_color.x, 0.5, 1e-6);
+    ASSERT_NEAR(classic.base_color.y, 0.0, 1e-6);
+    ASSERT_NEAR(classic.base_color.z, 0.0, 1e-6);
+    ASSERT_NEAR(classic.base_color.w, 0.75, 1e-6);
+    ASSERT_NEAR(classic.roughness, 0.552786, 1e-5);
+    ASSERT_NEAR(classic.metallic, 0.0, 1e-6);
+    ASSERT_TRUE(classic.alpha_mode == scene::AlphaMode::Unspecified);
+
+    ASSERT_EQ(phong.diffuse_texture.texture, 0u);
+    ASSERT_EQ(classic.base_color_texture.texture, 0u);
+    ASSERT_EQ(model.textures.size(), static_cast<size_t>(1));
+    ASSERT_EQ(model.textures[0].image, 0u);
+    ASSERT_EQ(model.images.size(), static_cast<size_t>(1));
+    ASSERT_TRUE(model.images[0].uri == "textures\\wood.png");
+    ASSERT_EQ(model.images[0].levels.size(), static_cast<size_t>(1));
+    ASSERT_EQ(model.images[0].levels[0].width, 2u);
+    ASSERT_EQ(model.images[0].levels[0].height, 2u);
+    ASSERT_EQ(model.images[0].levels[0].pixels.size(), static_cast<size_t>(16));
+}
+
+TEST(fbx_scene, texture_transform_and_wrap)
+{
+    const scene::Scene model =
+        import_fbx_ok("transform", material_objects(kPlainTextureProperties, ""), kMaterialConnections);
+    const scene::Material &classic = model.materials[0];
+    ASSERT_TRUE(classic.phong.has_value());
+    const scene::Phong &phong = *classic.phong;
+    const scene::TextureRef &reference = phong.diffuse_texture;
+    ASSERT_TRUE(reference.transform.has_value());
+    ASSERT_NEAR(reference.transform->offset.x, -0.125, 1e-6);
+    ASSERT_NEAR(reference.transform->offset.y, 0.875, 1e-6);
+    ASSERT_NEAR(reference.transform->rotation, 0.0, 1e-6);
+    ASSERT_NEAR(reference.transform->scale.x, 0.5, 1e-6);
+    ASSERT_NEAR(reference.transform->scale.y, 0.25, 1e-6);
+    ASSERT_TRUE(reference.uv_set_name == "UVMap");
+    ASSERT_EQ(reference.uv_set, 0u);
+
+    ASSERT_EQ(model.samplers.size(), static_cast<size_t>(1));
+    ASSERT_EQ(model.textures[0].sampler, 0u);
+    ASSERT_TRUE(model.samplers[0].wrap_s == scene::Wrap::ClampToEdge);
+    ASSERT_TRUE(model.samplers[0].wrap_t == scene::Wrap::Repeat);
+
+    const scene::Scene rotated =
+        import_fbx_ok("rotated", material_objects(kRotatedTextureProperties, ""), kMaterialConnections);
+    const scene::Material &rotated_classic = rotated.materials[0];
+    ASSERT_TRUE(rotated_classic.phong.has_value());
+    const scene::TextureRef &turned = rotated_classic.phong->diffuse_texture;
+    ASSERT_TRUE(turned.transform.has_value());
+    ASSERT_NEAR(turned.transform->offset.x, 0.25, 1e-6);
+    ASSERT_NEAR(turned.transform->offset.y, 0.9375, 1e-6);
+    ASSERT_NEAR(turned.transform->rotation, -1.5707963267948966, 1e-6);
+    ASSERT_NEAR(turned.transform->scale.x, 0.25, 1e-6);
+    ASSERT_NEAR(turned.transform->scale.y, 0.5, 1e-6);
+}
+
+TEST(fbx_scene, physical_material)
+{
+    const scene::Scene model =
+        import_fbx_ok("physical", material_objects(kPlainTextureProperties, ""), kMaterialConnections);
+    const scene::Material &physical = model.materials[1];
+    ASSERT_TRUE(physical.name == "Physical");
+    ASSERT_TRUE(physical.model == scene::ShadingModel::MetallicRoughness);
+    ASSERT_NEAR(physical.base_color.x, 0.1, 1e-6);
+    ASSERT_NEAR(physical.base_color.y, 0.2, 1e-6);
+    ASSERT_NEAR(physical.base_color.z, 0.3, 1e-6);
+    ASSERT_NEAR(physical.base_color.w, 1.0, 1e-6);
+    ASSERT_NEAR(physical.metallic, 0.8, 1e-6);
+    ASSERT_NEAR(physical.roughness, 0.3, 1e-6);
+    ASSERT_TRUE(physical.clearcoat.has_value());
+    ASSERT_NEAR(physical.clearcoat->factor, 0.7, 1e-6);
+    ASSERT_FALSE(physical.phong.has_value());
+}
+
+TEST(fbx_scene, external_textures)
+{
+    const TempFile wood("textures/wood.png", k_png8_rgb_2x2, k_png8_rgb_2x2_len);
+    const scene::Scene model = import_fbx_ok("external", kExternalObjects, kExternalConnections);
+    ASSERT_EQ(model.images.size(), static_cast<size_t>(2));
+
+    ASSERT_EQ(model.textures[0].image, 0u);
+    ASSERT_FALSE(model.images[0].path.empty());
+    ASSERT_EQ(model.images[0].levels.size(), static_cast<size_t>(1));
+    ASSERT_EQ(model.images[0].levels[0].width, 2u);
+    ASSERT_EQ(model.images[0].levels[0].height, 2u);
+
+    ASSERT_EQ(model.textures[1].image, 1u);
+    ASSERT_TRUE(model.images[1].path.empty());
+    ASSERT_TRUE(model.images[1].levels.empty());
+    ASSERT_TRUE(model.images[1].uri == "gone.png");
+}
+
+TEST(fbx_scene, layered_texture)
+{
+    const importer::ImportResult result =
+        import_fbx("layered", material_objects(kPlainTextureProperties, kLayeredObjects), kLayeredConnections);
+    ASSERT_TRUE(result.ok);
+    const scene::Scene &model = result.scene;
+    const scene::Material &physical = model.materials[1];
+    // ufbx lists DiffuseTex (texture 400) first among the layered texture's file textures.
+    ASSERT_EQ(physical.base_color_texture.texture, 0u);
+    ASSERT_TRUE(has_note(result, "texture 'Layers': layered texture, using its first file texture 'DiffuseTex'"));
+}
+
+TEST(fbx_scene, shared_texture_file)
+{
+    const scene::Scene model = import_fbx_ok("shared_file", kSharedFileObjects, kSharedFileConnections);
+    ASSERT_EQ(model.images.size(), static_cast<size_t>(1));
+    ASSERT_EQ(model.textures[0].image, 0u);
+    ASSERT_EQ(model.textures[1].image, 0u);
+    ASSERT_EQ(model.textures[2].image, 0u);
+
+    ASSERT_EQ(model.samplers.size(), static_cast<size_t>(2));
+    ASSERT_EQ(model.textures[0].sampler, model.textures[1].sampler);
+    ASSERT_TRUE(model.textures[0].sampler != model.textures[2].sampler);
+    ASSERT_TRUE(model.samplers[model.textures[0].sampler].wrap_s == scene::Wrap::Repeat);
+    ASSERT_TRUE(model.samplers[model.textures[2].sampler].wrap_s == scene::Wrap::ClampToEdge);
+}
+
+// A texture connected to an FBX color replaces the color, so a black or zero emission value
+// next to an emission map must not switch the map off.
+TEST(fbx_scene, connected_emission_texture_replaces_its_color)
+{
+    const std::string connections = std::string(kMaterialConnections) + "\tC: \"OP\",400,300, \"EmissiveColor\"\n";
+    const scene::Scene model = import_fbx_ok("emission", material_objects(kPlainTextureProperties, ""), connections);
+    const scene::Material &classic = model.materials[0];
+    ASSERT_TRUE(classic.emissive_texture.valid());
+    ASSERT_NEAR(classic.emissive.x, 1.0, 1e-6);
+    ASSERT_NEAR(classic.emissive.y, 1.0, 1e-6);
+    ASSERT_NEAR(classic.emissive.z, 1.0, 1e-6);
+    ASSERT_NEAR(classic.emissive_strength, 3.0, 1e-6);
+}
+
+// A concave crown past the 4096 corners where the shared polygon triangulator falls back to a
+// fan: ufbx's triangulation covers exactly the polygon (bottom 1 high, teeth half of 1 x 1).
+TEST(fbx_scene, large_concave_polygon_keeps_its_area)
+{
+    constexpr int kTeeth = 2100;
+    std::vector<std::pair<double, double>> points = { { 0.0, 0.0 }, { kTeeth, 0.0 }, { kTeeth, 2.0 } };
+    for (int i = kTeeth; i > 0; i--)
+    {
+        points.emplace_back(i - 0.5, 1.0);
+        points.emplace_back(i - 1, 2.0);
+    }
+    std::string vertices;
+    std::string corners;
+    for (size_t i = 0; i < points.size(); i++)
+    {
+        vertices +=
+            (i == 0 ? "" : ",") + std::to_string(points[i].first) + "," + std::to_string(points[i].second) + ",0";
+        const long long corner = i + 1 == points.size() ? -static_cast<long long>(i) - 1 : static_cast<long long>(i);
+        corners += (i == 0 ? "" : ",") + std::to_string(corner);
+    }
+    const std::string objects = "\tGeometry: 100, \"Geometry::Crown\", \"Mesh\" {\n\t\tVertices: *" +
+                                std::to_string(points.size() * 3) + " {\n\t\t\ta: " + vertices +
+                                "\n\t\t}\n\t\tPolygonVertexIndex: *" + std::to_string(points.size()) +
+                                " {\n\t\t\ta: " + corners +
+                                "\n\t\t}\n\t\tGeometryVersion: 124\n\t}\n"
+                                "\tModel: 200, \"Model::Crown\", \"Mesh\" {\n\t\tVersion: 232\n\t}\n";
+    const scene::Scene model = import_fbx_ok("crown", objects, "\tC: \"OO\",200,0\n\tC: \"OO\",100,200\n");
+    ASSERT_EQ(model.meshes.size(), static_cast<size_t>(1));
+    const scene::Primitive &primitive = model.meshes[0].primitives.at(0);
+    ASSERT_EQ(primitive.indices.size(), (points.size() - 2) * 3);
+    double area = 0.0;
+    for (size_t i = 0; i + 2 < primitive.indices.size(); i += 3)
+    {
+        const vec3 &a = primitive.vertices.positions[primitive.indices[i]];
+        const vec3 &b = primitive.vertices.positions[primitive.indices[i + 1]];
+        const vec3 &c = primitive.vertices.positions[primitive.indices[i + 2]];
+        area += 0.5 * static_cast<double>(cross(b - a, c - a).length());
+    }
+    ASSERT_NEAR(area, 1.5 * kTeeth, 1e-2);
 }

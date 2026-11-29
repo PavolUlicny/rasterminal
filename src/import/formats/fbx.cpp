@@ -2,9 +2,9 @@
 
 #include "src/import/context.h"
 #include "src/import/formats/fbx_geometry.h"
+#include "src/import/formats/fbx_materials.h"
 #include "src/import/formats/fbx_props.h"
 #include "src/import/resources.h"
-#include "src/scene/material.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
@@ -292,6 +292,9 @@ namespace importer
         opts.generate_missing_normals = true;
         // An out-of-range index rejects the file instead of being clamped.
         opts.index_error_handling = UFBX_INDEX_ERROR_HANDLING_ABORT_LOADING;
+        // Blender writes its Principled BSDF as FBX Phong values in a fixed way, which ufbx can
+        // turn back into roughness and metallic.
+        opts.use_blender_pbr_material = true;
         // target_camera_axes and target_light_axes stay unset: ufbx would bake their rotation
         // into the camera or light node's local transform, turning that node's children too.
 
@@ -335,19 +338,12 @@ namespace importer
             out.extras.properties.push_back(std::move(property));
         }
 
-        out.materials.reserve(file->materials.count);
-        for (size_t i = 0; i < file->materials.count; i++)
-        {
-            scene::Material material;
-            material.name = fbx::text(file->materials.data[i]->name);
-            out.materials.push_back(std::move(material));
-        }
-
         read_nodes(*file, out, ctx);
         if (!read_attachments(*file, out, ctx))
         {
             return false;
         }
+        fbx::read_materials(*file, ctx, out);
 
         out.scenes.emplace_back();
         if (file->root_node != nullptr)

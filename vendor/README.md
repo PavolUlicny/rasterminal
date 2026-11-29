@@ -67,13 +67,13 @@ Keep tools, samples, tests, Draco, USD and VRML disabled; they depend on pruned 
 
 Assimp builds as a static, import-only library. Exporters, tools, samples, tests,
 documentation, installation, Draco, M3D, USD, VRML and C4D are disabled. OBJ, PLY,
-STL and glTF remain native. A clean configure must report:
+STL, glTF and FBX remain native. A clean configure must report:
 
 ```text
 Enabled:  AMF 3DS AC ASE ASSBIN B3D BVH COLLADA DXF CSM HMP IRRMESH IQM IRR LWO LWS
-          MD2 MD3 MD5 MDC MDL NFF NDO OFF OGRE OPENGEX MS3D COB BLEND IFC XGL FBX
+          MD2 MD3 MD5 MDC MDL NFF NDO OFF OGRE OPENGEX MS3D COB BLEND IFC XGL
           Q3D Q3BSP RAW SIB SMD TERRAGEN 3D X X3D 3MF MMD
-Disabled: OBJ PLY STL USD GLTF
+Disabled: OBJ PLY FBX STL USD GLTF
 ```
 
 Inspect the final link graph. Assimp and `zlibstatic` must come from `vendor/assimp/`,

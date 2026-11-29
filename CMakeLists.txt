@@ -111,6 +111,7 @@ function(rasterminal_add_assimp)
   set(ASSIMP_BUILD_PLY_IMPORTER OFF)
   set(ASSIMP_BUILD_STL_IMPORTER OFF)
   set(ASSIMP_BUILD_GLTF_IMPORTER OFF)
+  set(ASSIMP_BUILD_FBX_IMPORTER OFF)
   add_subdirectory(vendor/assimp EXCLUDE_FROM_ALL)
   # Keep project IPO settings out of vendored code.
   set_property(TARGET assimp PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
@@ -344,6 +345,10 @@ add_executable(rasterminal
   src/import/formats/gltf_animation.cpp
   src/import/formats/gltf_json.cpp
   src/import/formats/gltf_extensions.cpp
+  src/import/formats/fbx.cpp
+  src/import/formats/fbx_props.cpp
+  src/import/formats/fbx_geometry.cpp
+  src/import/formats/fbx_materials.cpp
   src/loaders/mesh_assimp.cpp
   src/render/camera.cpp
   src/render/rasterize.cpp
@@ -446,11 +451,13 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_gltf_json.cpp
     tests/import/test_format_fbx.cpp
     tests/import/test_assimp_prechecks.cpp
+    tests/import/test_format_assimp.cpp
     tests/scene/test_validate.cpp
     tests/loaders/test_obj.cpp
     tests/loaders/test_ply.cpp
     tests/loaders/test_stl.cpp
     tests/loaders/test_assimp.cpp
+    tests/loaders/test_fbx.cpp
     tests/loaders/test_gltf.cpp
     tests/loaders/test_gltf_topology.cpp
     tests/loaders/test_gltf_vertex_colors.cpp
@@ -520,7 +527,10 @@ if(RASTERMINAL_BUILD_TESTS)
     src/import/formats/fbx.cpp
     src/import/formats/fbx_props.cpp
     src/import/formats/fbx_geometry.cpp
+    src/import/formats/fbx_materials.cpp
     src/import/formats/assimp_prechecks.cpp
+    src/import/formats/assimp.cpp
+    src/import/formats/assimp_geometry.cpp
     src/loaders/mesh_assimp.cpp
     src/render/texture.cpp
     src/import/decode/ktx2.cpp

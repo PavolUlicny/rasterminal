@@ -1,0 +1,511 @@
+#include "src/import/formats/fbx_materials.h"
+
+#include "src/import/context.h"
+#include "src/import/diagnostics.h"
+#include "src/import/formats/fbx_props.h"
+#include "src/import/images.h"
+#include "src/import/resources.h"
+#include "src/math/linalg.h"
+#include "src/scene/image.h"
+#include "src/scene/material.h"
+#include "src/scene/scene.h"
+#include "src/scene/types.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "ufbx.h"
+
+// NOLINTBEGIN(cppcoreguidelines-pro-type-union-access) ufbx public structs store fields in anonymous unions
+
+namespace importer::fbx
+{
+    namespace
+    {
+        // ufbx leaves a map's value at zero when it has none, so every read goes through one of
+        // these. Values are cast to float as stored; the bake clamps.
+        float map_value(const ufbx_material_map &map, float fallback) noexcept
+        {
+            return map.has_value ? static_cast<float>(map.value_real) : fallback;
+        }
+
+        vec3 map_value(const ufbx_material_map &map, vec3 fallback) noexcept
+        {
+            if (!map.has_value)
+            {
+                return fallback;
+            }
+            return {
+                static_cast<float>(map.value_vec3.x),
+                static_cast<float>(map.value_vec3.y),
+                static_cast<float>(map.value_vec3.z),
+            };
+        }
+
+        bool connected(const ufbx_material_map &map) noexcept
+        {
+            return map.texture != nullptr && map.texture_enabled;
+        }
+
+        const char *texture_kind(ufbx_texture_type type) noexcept
+        {
+            switch (type)
+            {
+            case UFBX_TEXTURE_LAYERED:
+                return "layered";
+            case UFBX_TEXTURE_PROCEDURAL:
+                return "procedural";
+            case UFBX_TEXTURE_SHADER:
+                return "shader";
+            default:
+                return "file";
+            }
+        }
+
+        scene::Wrap wrap_mode(ufbx_wrap_mode mode) noexcept
+        {
+            return mode == UFBX_WRAP_CLAMP ? scene::Wrap::ClampToEdge : scene::Wrap::Repeat;
+        }
+
+        // Reads the material maps' texture references, reporting each note once per texture.
+        class TextureRefs
+        {
+          public:
+            TextureRefs(const ufbx_scene &fbx, ImportContext &ctx)
+                : ctx_(&ctx), substituted_(fbx.textures.count, false), sheared_(fbx.textures.count, false)
+            {
+            }
+
+            [[nodiscard]] scene::TextureRef read(const ufbx_material_map &map)
+            {
+                scene::TextureRef result;
+                const ufbx_texture *texture = map.texture;
+                if (texture == nullptr || !map.texture_enabled)
+                {
+                    return result;
+                }
+
+                const ufbx_texture *file = texture;
+                if (texture->type != UFBX_TEXTURE_FILE)
+                {
+                    if (texture->file_textures.count == 0)
+                    {
+                        note_once(
+                            substituted_, *texture,
+                            "texture '" + text(texture->name) + "': " + texture_kind(texture->type) +
+                                " texture without a file texture, skipped"
+                        );
+                        return result;
+                    }
+                    file = texture->file_textures.data[0];
+                    note_once(
+                        substituted_, *texture,
+                        "texture '" + text(texture->name) + "': " + texture_kind(texture->type) +
+                            " texture, using its first file texture '" + text(file->name) + "'"
+                    );
+                }
+
+                result.texture = file->typed_id;
+                result.uv_set = 0;
+                result.uv_set_name = text(file->uv_set);
+                if (file->has_uv_transform)
+                {
+                    result.transform = uv_transform(*file);
+                }
+                return result;
+            }
+
+          private:
+            [[nodiscard]] scene::UvTransform uv_transform(const ufbx_texture &file)
+            {
+                const ufbx_matrix &m = file.uv_to_texture;
+                const double a = m.m00;
+                const double b = -m.m01;
+                const double c = -m.m10;
+                const double d = m.m11;
+                // [[a, b], [c, d]], the ufbx matrix with the v axis flipped on both sides (the
+                // scene's UVs are v-up, KHR_texture_transform's coordinates are top-left), is
+                // KHR_texture_transform's linear part [[cos r, sin r], [-sin r, cos r]] *
+                // diag(sx, sy): column 0 gives sx and r, column 1 projected onto (sin r, cos r)
+                // gives sy.
+                const double rotation = std::atan2(-c, a);
+                const double scale_y = (b * std::sin(rotation)) + (d * std::cos(rotation));
+                scene::UvTransform result;
+                result.offset = { static_cast<float>(m.m01 + m.m03), static_cast<float>(1.0 - m.m11 - m.m13) };
+                result.rotation = static_cast<float>(rotation);
+                result.scale = { static_cast<float>(std::hypot(a, c)), static_cast<float>(scale_y) };
+                const double residual =
+                    std::fabs(b - (scale_y * std::sin(rotation))) + std::fabs(d - (scale_y * std::cos(rotation)));
+                if (residual > 1e-6 * std::max(1.0, std::fabs(scale_y)))
+                {
+                    note_once(sheared_, file, "texture '" + text(file.name) + "': UV transform has shear, dropped");
+                }
+                return result;
+            }
+
+            void note_once(std::vector<bool> &seen, const ufbx_texture &texture, std::string message)
+            {
+                if (!seen[texture.typed_id])
+                {
+                    seen[texture.typed_id] = true;
+                    ctx_->diagnostics.note(std::move(message));
+                }
+            }
+
+            ImportContext *ctx_;
+            std::vector<bool> substituted_;
+            std::vector<bool> sheared_;
+        };
+
+        // One image per texture file, in ufbx order: embedded content when it has any, else the
+        // first filename that resolves, else the first filename kept as a missing slot.
+        std::vector<uint32_t> read_images(const ufbx_scene &fbx, ImportContext &ctx, scene::Scene &out)
+        {
+            std::vector<uint32_t> images(fbx.texture_files.count, scene::NONE);
+            for (size_t i = 0; i < fbx.texture_files.count; i++)
+            {
+                const ufbx_texture_file &file = fbx.texture_files.data[i];
+
+                if (file.content.size > 0)
+                {
+                    const auto *begin = static_cast<const uint8_t *>(file.content.data);
+                    std::vector<uint8_t> bytes(begin, begin + file.content.size);
+                    std::string uri = text(file.relative_filename);
+                    if (uri.empty())
+                    {
+                        uri = text(file.absolute_filename);
+                    }
+                    images[i] = add_image_bytes(out, std::move(bytes), std::move(uri), "");
+                    continue;
+                }
+
+                std::vector<std::string> candidates;
+                const std::string relative = text(file.relative_filename);
+                const std::string absolute = text(file.absolute_filename);
+                if (!relative.empty())
+                {
+                    candidates.push_back(relative);
+                }
+                if (!absolute.empty() && absolute != relative)
+                {
+                    candidates.push_back(absolute);
+                }
+                if (candidates.empty())
+                {
+                    continue;
+                }
+
+                const std::string *registered = nullptr;
+                for (const std::string &candidate : candidates)
+                {
+                    // The fallback note must come once, from add_image_file, so this probe's
+                    // diagnostics are thrown away.
+                    Diagnostics scratch;
+                    if (!ctx.resources.resolve(candidate, scratch).empty())
+                    {
+                        registered = &candidate;
+                        break;
+                    }
+                }
+                if (registered == nullptr)
+                {
+                    registered = &candidates.front();
+                }
+                images[i] = add_image_file(ctx, out, *registered);
+            }
+            return images;
+        }
+
+        void read_textures(const ufbx_scene &fbx, const std::vector<uint32_t> &file_images, scene::Scene &out)
+        {
+            out.textures.resize(fbx.textures.count);
+            std::map<std::pair<scene::Wrap, scene::Wrap>, uint32_t> samplers;
+            for (size_t i = 0; i < fbx.textures.count; i++)
+            {
+                const ufbx_texture &texture = *fbx.textures.data[i];
+                scene::Texture &target = out.textures[i];
+                target.name = text(texture.name);
+                target.extras.properties = properties(texture.props, true);
+                if (!texture.has_file)
+                {
+                    continue;
+                }
+
+                target.image = file_images[texture.file_index];
+                const std::pair<scene::Wrap, scene::Wrap> wraps{ wrap_mode(texture.wrap_u), wrap_mode(texture.wrap_v) };
+                const auto found = samplers.find(wraps);
+                if (found != samplers.end())
+                {
+                    target.sampler = found->second;
+                    continue;
+                }
+                scene::Sampler sampler;
+                sampler.wrap_s = wraps.first;
+                sampler.wrap_t = wraps.second;
+                const auto index = static_cast<uint32_t>(out.samplers.size());
+                out.samplers.push_back(std::move(sampler));
+                samplers.emplace(wraps, index);
+                target.sampler = index;
+            }
+        }
+
+        void read_phong(const ufbx_material &m, float opacity, TextureRefs &refs, scene::Material &out)
+        {
+            scene::Phong phong;
+            phong.diffuse =
+                map_value(m.fbx.diffuse_color, { 0.8f, 0.8f, 0.8f }) * map_value(m.fbx.diffuse_factor, 1.0f);
+            phong.ambient = map_value(m.fbx.ambient_color, vec3{}) * map_value(m.fbx.ambient_factor, 1.0f);
+            phong.specular = map_value(m.fbx.specular_color, vec3{}) * map_value(m.fbx.specular_factor, 1.0f);
+            phong.shininess = map_value(m.fbx.specular_exponent, 0.0f);
+            phong.opacity = opacity;
+            phong.reflective = map_value(m.fbx.reflection_color, vec3{});
+            phong.reflectivity = map_value(m.fbx.reflection_factor, 0.0f);
+            phong.diffuse_texture = refs.read(m.fbx.diffuse_color);
+            phong.ambient_texture = refs.read(m.fbx.ambient_color);
+            phong.specular_texture = refs.read(m.fbx.specular_color);
+            phong.shininess_texture = refs.read(m.fbx.specular_exponent);
+            phong.opacity_texture = refs.read(m.pbr.opacity);
+            if (!phong.opacity_texture.valid())
+            {
+                phong.opacity_texture = refs.read(m.fbx.transparency_color);
+            }
+            if (!phong.opacity_texture.valid())
+            {
+                phong.opacity_texture = refs.read(m.fbx.transparency_factor);
+            }
+            phong.normal_texture = refs.read(m.fbx.normal_map);
+            phong.bump_texture = refs.read(m.fbx.bump);
+            phong.bump_texture.scale = map_value(m.fbx.bump_factor, 1.0f);
+            phong.displacement_texture = refs.read(m.fbx.displacement);
+            phong.reflection_texture = refs.read(m.fbx.reflection_color);
+            out.phong = std::move(phong);
+        }
+
+        // The extension blocks below exist only when the file used the feature, so their factor
+        // conditions are checked here and not at the call site.
+        void read_specular(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
+        {
+            if (!m.pbr.specular_factor.has_value && !m.pbr.specular_color.has_value)
+            {
+                return;
+            }
+            scene::Specular block;
+            block.factor = map_value(m.pbr.specular_factor, 1.0f);
+            block.texture = refs.read(m.pbr.specular_factor);
+            block.color = map_value(m.pbr.specular_color, { 1.0f, 1.0f, 1.0f });
+            block.color_texture = refs.read(m.pbr.specular_color);
+            out.specular = std::move(block);
+        }
+
+        void read_clearcoat(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
+        {
+            if (!m.features.coat.enabled || map_value(m.pbr.coat_factor, 0.0f) <= 0.0f)
+            {
+                return;
+            }
+            scene::Clearcoat block;
+            block.factor = map_value(m.pbr.coat_factor, 0.0f);
+            block.texture = refs.read(m.pbr.coat_factor);
+            block.roughness = map_value(m.pbr.coat_roughness, 0.0f);
+            block.roughness_texture = refs.read(m.pbr.coat_roughness);
+            block.normal_texture = refs.read(m.pbr.coat_normal);
+            block.color = map_value(m.pbr.coat_color, { 1.0f, 1.0f, 1.0f });
+            block.ior = map_value(m.pbr.coat_ior, 1.5f);
+            out.clearcoat = std::move(block);
+        }
+
+        void read_sheen(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
+        {
+            const float factor = map_value(m.pbr.sheen_factor, 0.0f);
+            if (factor <= 0.0f)
+            {
+                return;
+            }
+            scene::Sheen block;
+            block.color = map_value(m.pbr.sheen_color, { 1.0f, 1.0f, 1.0f }) * factor;
+            block.color_texture = refs.read(m.pbr.sheen_color);
+            block.roughness = map_value(m.pbr.sheen_roughness, 0.0f);
+            block.roughness_texture = refs.read(m.pbr.sheen_roughness);
+            out.sheen = std::move(block);
+        }
+
+        void read_transmission(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
+        {
+            if (map_value(m.pbr.transmission_factor, 0.0f) <= 0.0f)
+            {
+                return;
+            }
+            scene::Transmission block;
+            block.factor = map_value(m.pbr.transmission_factor, 0.0f);
+            block.texture = refs.read(m.pbr.transmission_factor);
+            out.transmission = std::move(block);
+
+            if (map_value(m.pbr.transmission_depth, 0.0f) <= 0.0f)
+            {
+                return;
+            }
+            scene::Volume volume;
+            volume.attenuation_distance = map_value(m.pbr.transmission_depth, 0.0f);
+            volume.attenuation_color = map_value(m.pbr.transmission_color, { 1.0f, 1.0f, 1.0f });
+            out.volume = std::move(volume);
+        }
+
+        void read_subsurface(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
+        {
+            if (map_value(m.pbr.subsurface_factor, 0.0f) <= 0.0f)
+            {
+                return;
+            }
+            scene::Subsurface block;
+            block.factor = map_value(m.pbr.subsurface_factor, 0.0f);
+            block.texture = refs.read(m.pbr.subsurface_factor);
+            block.color = map_value(m.pbr.subsurface_color, { 1.0f, 1.0f, 1.0f });
+            block.color_texture = refs.read(m.pbr.subsurface_color);
+            block.radius = map_value(m.pbr.subsurface_radius, { 1.0f, 1.0f, 1.0f });
+            block.scale = map_value(m.pbr.subsurface_scale, 1.0f);
+            block.anisotropy = map_value(m.pbr.subsurface_anisotropy, 0.0f);
+            out.subsurface = std::move(block);
+        }
+
+        void read_iridescence(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
+        {
+            if (map_value(m.pbr.thin_film_factor, 0.0f) <= 0.0f)
+            {
+                return;
+            }
+            scene::Iridescence block;
+            block.factor = map_value(m.pbr.thin_film_factor, 0.0f);
+            block.texture = refs.read(m.pbr.thin_film_factor);
+            block.ior = map_value(m.pbr.thin_film_ior, 1.3f);
+            // Standard Surface states one thickness, in nanometres; glTF's min and max collapse onto it.
+            const float thickness = map_value(m.pbr.thin_film_thickness, 400.0f);
+            block.thickness_min = thickness;
+            block.thickness_max = thickness;
+            out.iridescence = std::move(block);
+        }
+
+        void read_anisotropy(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
+        {
+            if (map_value(m.pbr.specular_anisotropy, 0.0f) <= 0.0f)
+            {
+                return;
+            }
+            scene::Anisotropy block;
+            block.strength = map_value(m.pbr.specular_anisotropy, 0.0f);
+            block.texture = refs.read(m.pbr.specular_anisotropy);
+            // Standard Surface states the rotation in turns; the scene wants radians.
+            constexpr float kTurnRadians = 6.283185307179586476925286766559f;
+            block.rotation = map_value(m.pbr.specular_rotation, 0.0f) * kTurnRadians;
+            out.anisotropy = std::move(block);
+        }
+
+        void read_material(const ufbx_material &m, TextureRefs &refs, ImportContext &ctx, scene::Material &out)
+        {
+            out.name = text(m.name);
+            out.extras.properties = properties(m.props, true);
+
+            if (m.features.unlit.enabled)
+            {
+                out.model = scene::ShadingModel::Unlit;
+            }
+            else if (m.features.pbr.enabled)
+            {
+                out.model = scene::ShadingModel::MetallicRoughness;
+            }
+            else
+            {
+                out.model = scene::ShadingModel::Phong;
+            }
+            out.double_sided = m.features.double_sided.enabled;
+            out.thin_walled = m.features.thin_walled.enabled;
+
+            float opacity = 1.0f;
+            if (m.pbr.opacity.has_value)
+            {
+                opacity = map_value(m.pbr.opacity, 1.0f);
+            }
+            else if (m.fbx.transparency_factor.has_value)
+            {
+                // FBX writes transparency as a factor. Blender also writes TransparentColor as
+                // the diffuse color, so the color is not multiplied in.
+                opacity = 1.0f - map_value(m.fbx.transparency_factor, 0.0f);
+            }
+
+            // A connected FBX texture replaces its property's value. Blender writes a black
+            // emission color and 3ds Max a zero emission weight beside the map, which as factors
+            // would switch the texture off.
+            out.emissive =
+                connected(m.pbr.emission_color) ? vec3{ 1.0f, 1.0f, 1.0f } : map_value(m.pbr.emission_color, vec3{});
+            out.emissive_strength = connected(m.pbr.emission_factor) ? 1.0f : map_value(m.pbr.emission_factor, 1.0f);
+            out.emissive_texture = refs.read(m.pbr.emission_color);
+
+            const vec3 base = map_value(m.pbr.base_color, { 1.0f, 1.0f, 1.0f }) * map_value(m.pbr.base_factor, 1.0f);
+            out.base_color = { base.x, base.y, base.z, opacity };
+            out.base_color_texture = refs.read(m.pbr.base_color);
+            // FBX states no metallic or roughness defaults: classic materials are dielectric,
+            // and 0.5 is the roughness the renderer would fall back to.
+            out.metallic = map_value(m.pbr.metalness, 0.0f);
+            out.roughness = map_value(m.pbr.roughness, 0.5f);
+            out.roughness_texture = refs.read(m.pbr.roughness);
+            out.metallic_texture = refs.read(m.pbr.metalness);
+            if (m.features.roughness_as_glossiness.enabled && m.pbr.glossiness.texture != nullptr)
+            {
+                ctx.diagnostics.note("material '" + out.name + "': glossiness texture is not supported, dropped");
+            }
+            out.normal_texture = refs.read(m.pbr.normal_map);
+            out.occlusion_texture = refs.read(m.pbr.ambient_occlusion);
+            out.ior = map_value(m.pbr.specular_ior, 1.5f);
+            out.diffuse_roughness = map_value(m.pbr.diffuse_roughness, 0.0f);
+
+            // The bake reads Phong::opacity, so only the PBR models need an alpha mode.
+            if (out.model != scene::ShadingModel::Phong)
+            {
+                out.alpha_mode = opacity < 1.0f ? scene::AlphaMode::Blend : scene::AlphaMode::Unspecified;
+                if (m.pbr.opacity.texture != nullptr)
+                {
+                    ctx.diagnostics.note(
+                        "material '" + out.name + "': opacity texture is not supported on PBR materials, dropped"
+                    );
+                }
+            }
+
+            if (out.model == scene::ShadingModel::Phong)
+            {
+                read_phong(m, opacity, refs, out);
+                return;
+            }
+            if (out.model != scene::ShadingModel::MetallicRoughness)
+            {
+                return;
+            }
+            read_specular(m, refs, out);
+            read_clearcoat(m, refs, out);
+            read_sheen(m, refs, out);
+            read_transmission(m, refs, out);
+            read_subsurface(m, refs, out);
+            read_iridescence(m, refs, out);
+            read_anisotropy(m, refs, out);
+        }
+    } // namespace
+
+    void read_materials(const ufbx_scene &fbx, ImportContext &ctx, scene::Scene &out)
+    {
+        const std::vector<uint32_t> file_images = read_images(fbx, ctx, out);
+        read_textures(fbx, file_images, out);
+
+        out.materials.resize(fbx.materials.count);
+        TextureRefs refs(fbx, ctx);
+        for (size_t i = 0; i < fbx.materials.count; i++)
+        {
+            read_material(*fbx.materials.data[i], refs, ctx, out.materials[i]);
+        }
+    }
+} // namespace importer::fbx
+
+// NOLINTEND(cppcoreguidelines-pro-type-union-access)

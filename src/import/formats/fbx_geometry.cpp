@@ -2,7 +2,6 @@
 
 #include "src/import/context.h"
 #include "src/import/formats/fbx_props.h"
-#include "src/import/triangulate.h"
 #include "src/math/linalg.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
@@ -326,23 +325,24 @@ namespace importer::fbx
                 return true;
             }
 
-            PolygonTriangulator triangulator;
-            std::vector<vec3> polygon;
+            // ufbx's triangulator, not the shared PolygonTriangulator: FBX n-gons often join
+            // holes to their outline through zero-width bridge edges, which ufbx handles, and
+            // it splits non-planar quads along the diagonal Maya picks.
             std::vector<uint32_t> triangles;
             size_t corner = 0;
             for (const uint32_t face_index : faces)
             {
                 const ufbx_face &face = mesh.faces.data[face_index];
-                polygon.resize(face.num_indices);
-                for (uint32_t k = 0; k < face.num_indices; k++)
+                triangles.resize((static_cast<size_t>(face.num_indices) - 2) * 3);
+                const uint32_t count = ufbx_triangulate_face(triangles.data(), triangles.size(), &mesh, face);
+                if (count != face.num_indices - 2)
                 {
-                    polygon[k] = out.vertices.positions[corner_vertices[corner + k]];
+                    ctx.fail("FBX mesh '" + name + "' has a face ufbx could not triangulate");
+                    return false;
                 }
-                triangles.clear();
-                triangulator.triangulate(polygon.data(), polygon.size(), triangles);
-                for (const uint32_t triangle : triangles)
+                for (const uint32_t index : triangles)
                 {
-                    out.indices.push_back(corner_vertices[corner + triangle]);
+                    out.indices.push_back(corner_vertices[corner + (index - face.index_begin)]);
                 }
                 out.polygon_sizes.push_back(face.num_indices);
                 corner += face.num_indices;
