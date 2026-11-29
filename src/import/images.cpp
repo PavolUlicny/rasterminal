@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <exception>
+#include <new>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -31,7 +33,6 @@ namespace importer
             bool attempted = false;
             bool failed = false;
             bool not_found = false;
-            bool out_of_memory = false;
             std::string reason;
         };
 
@@ -79,10 +80,29 @@ namespace importer
             {
                 decode_item(scene, index, outcome);
             }
+            catch (const std::bad_alloc &)
+            {
+                outcome.failed = true;
+                outcome.reason = "out of memory";
+            }
+            catch (const std::exception &e)
+            {
+                outcome.failed = true;
+                // Copying the message can itself run out of memory, and this function must not
+                // throw; the failure is still reported, without its reason.
+                try
+                {
+                    outcome.reason = e.what();
+                }
+                catch (...)
+                {
+                    outcome.reason.clear();
+                }
+            }
             catch (...)
             {
                 outcome.failed = true;
-                outcome.out_of_memory = true;
+                outcome.reason = "unknown exception";
             }
         }
 
@@ -155,10 +175,7 @@ namespace importer
                 }
                 else
                 {
-                    diagnostics.note(
-                        "image " + describe(image, items[k]) +
-                        " could not be decoded: " + (outcome.out_of_memory ? "out of memory" : outcome.reason)
-                    );
+                    diagnostics.note("image " + describe(image, items[k]) + " could not be decoded: " + outcome.reason);
                 }
             }
         }

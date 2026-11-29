@@ -784,8 +784,14 @@ MaterialBaker::Impl::build(const scene::Material &source, const scene::Primitive
     {
         const scene::Phong &phong = *source.phong;
         material.diffuse = phong.diffuse;
-        material.specular = phong.specular;
-        material.shininess = phong.shininess;
+        material.specular = phong.specular * clamp(phong.shininess_strength, 0.0f, 1.0f);
+        // The renderer needs an exponent: a zero one (absent, or written as 0) keeps the
+        // renderer's default, and small ones are raised to the matte exponent. Roughness is
+        // not used here: formats without PBR data leave it at a default that means nothing.
+        if (phong.shininess > 0.0f)
+        {
+            material.shininess = std::max(phong.shininess, roughness_to_shininess(1.0f));
+        }
         const bool ambient_zero = phong.ambient.x == 0.0f && phong.ambient.y == 0.0f && phong.ambient.z == 0.0f;
         material.ambient = ambient_zero ? phong.diffuse : phong.ambient;
         bind(material.diffuse_map, refs.diffuse, primitive);

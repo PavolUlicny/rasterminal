@@ -401,7 +401,7 @@ TEST(ply_scene, gaussian_splats)
     {
         text += "property float f_rest_" + std::to_string(i) + "\n";
     }
-    // rot_0 is w in 3DGS; a doubled length normalizes to identity.
+    // rot_0 is w in 3DGS; the scene keeps glTF's x y z w order and the authored length.
     text += "end_header\n"
             "0 0 0 0 0 0 "
             "0.6931471805599453 0.6931471805599453 0.6931471805599453 "
@@ -428,7 +428,7 @@ TEST(ply_scene, gaussian_splats)
     ASSERT_NEAR(rotation->values[0], 0.0f, 1e-6f);
     ASSERT_NEAR(rotation->values[1], 0.0f, 1e-6f);
     ASSERT_NEAR(rotation->values[2], 0.0f, 1e-6f);
-    ASSERT_NEAR(rotation->values[3], 1.0f, 1e-6f);
+    ASSERT_NEAR(rotation->values[3], 2.0f, 1e-6f);
 
     const scene::CustomAttribute *opacity = custom_attribute(primitive, "splat:opacity");
     ASSERT_TRUE(opacity != nullptr);
@@ -471,6 +471,37 @@ TEST(ply_scene, gaussian_splats)
     bad += "\n";
     const TmpFile bad_file(tmp_path("ply_scene_splats_bad_rest.ply"), bad);
     assert_import_rejects(bad_file.path);
+}
+
+TEST(ply_scene, splat_rotations_are_kept_as_authored)
+{
+    // The scene keeps authored values: the quaternion is not normalized, and a zero
+    // quaternion stays zero instead of being replaced with the identity.
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 2\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "property float scale_0\nproperty float scale_1\nproperty float scale_2\n"
+                             "property float rot_0\nproperty float rot_1\nproperty float rot_2\n"
+                             "property float rot_3\n"
+                             "property float opacity\n"
+                             "property float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\n"
+                             "end_header\n"
+                             "0 0 0 0 0 0 4 3 2 1 0 0 0 0\n"
+                             "1 0 0 0 0 0 0 0 0 0 0 0 0 0\n";
+    const TmpFile file(tmp_path("ply_scene_splat_rotations.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    const scene::Primitive &primitive = only_primitive(result.scene);
+    const scene::CustomAttribute *rotation = custom_attribute(primitive, "splat:rotation");
+    ASSERT_TRUE(rotation != nullptr);
+    ASSERT_EQ(rotation->components, uint32_t{ 4 });
+    // 3DGS stores w first; the scene keeps glTF's x y z w.
+    const float expected[] = { 3.0f, 2.0f, 1.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    ASSERT_EQ(rotation->values.size(), sizeof(expected) / sizeof(expected[0]));
+    for (size_t i = 0; i < rotation->values.size(); i++)
+    {
+        ASSERT_NEAR(rotation->values[i], expected[i], 1e-6f);
+    }
 }
 
 TEST(ply_scene, big_endian_binary)

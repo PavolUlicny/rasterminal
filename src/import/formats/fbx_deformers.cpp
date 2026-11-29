@@ -124,14 +124,13 @@ namespace importer::fbx
             out.vertices.custom.push_back(std::move(attribute));
         }
 
-        // One keyframe shape of a blend channel with a dense control point to offset index
-        // table. ufbx documents that offset_vertices may hold entries at or past the mesh's
-        // vertex count, and those are ignored.
+        // One keyframe shape of a blend channel. ufbx sorts a shape's offset_vertices
+        // ascending and documents that they may hold entries at or past the mesh's vertex
+        // count, which are ignored.
         struct ShapeFrame
         {
             const ufbx_blend_shape *shape = nullptr;
             double weight = 0.0;
-            std::vector<int64_t> offsets; // per control point, -1 when the shape does not move it
         };
 
         bool
@@ -157,16 +156,7 @@ namespace importer::fbx
                 ShapeFrame frame;
                 frame.shape = keyframe.shape;
                 frame.weight = keyframe.target_weight;
-                frame.offsets.assign(mesh.num_vertices, -1);
-                for (size_t i = 0; i < keyframe.shape->num_offsets; i++)
-                {
-                    const uint32_t point = keyframe.shape->offset_vertices.data[i];
-                    if (point < mesh.num_vertices)
-                    {
-                        frame.offsets[point] = static_cast<int64_t>(i);
-                    }
-                }
-                frames.push_back(std::move(frame));
+                frames.push_back(frame);
             }
 
             // In-between shapes reach full effect below the channel's weight 1, so the shapes
@@ -198,11 +188,21 @@ namespace importer::fbx
                     shape.weight = static_cast<float>(frame.weight);
                     for (size_t v = 0; v < sources.size(); v++)
                     {
-                        const int64_t offset = frame.offsets[sources[v]];
-                        if (offset < 0)
+                        const uint32_t point = sources[v];
+                        if (point >= mesh.num_vertices)
                         {
                             continue;
                         }
+                        // ufbx stable-sorts the offsets by vertex; a vertex listed twice takes its
+                        // last offset, as the file's later entry overrides the earlier one.
+                        const uint32_t *begin = frame.shape->offset_vertices.data;
+                        const uint32_t *end = begin + frame.shape->offset_vertices.count;
+                        const uint32_t *last = std::upper_bound(begin, end, point);
+                        if (last == begin || *(last - 1) != point)
+                        {
+                            continue;
+                        }
+                        const auto offset = static_cast<size_t>(last - 1 - begin);
                         shape.vertices.push_back(static_cast<uint32_t>(v));
                         const double scale =
                             frame.shape->offset_weights.count > 0 ? frame.shape->offset_weights.data[offset] : 1.0;

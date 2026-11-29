@@ -36,7 +36,7 @@ namespace scene
         std::array<double, 16> m = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
     };
 
-    // Translation, then rotation, then scale applied to a point: T * R * S.
+    // The matrix T * R * S: a point is scaled first, then rotated, then translated.
     struct Trs
     {
         dvec3 translation;
@@ -44,8 +44,9 @@ namespace scene
         dvec3 scale = { 1.0, 1.0, 1.0 };
     };
 
-    // A node's local transform. A matrix is kept when the file authored one (glTF matrix,
-    // Assimp); animation then cannot target the node's TRS.
+    // A node's local transform. A matrix is kept when the file authored one (glTF matrix) or
+    // when a translation, rotation and scale cannot reproduce it (Assimp shear); no
+    // translation, rotation or scale channel may then target the node.
     struct Transform
     {
         Trs trs;

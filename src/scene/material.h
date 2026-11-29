@@ -32,6 +32,8 @@ namespace scene
         Luminance,
     };
 
+    // A material is shared by primitives with different UV sets, so `uv_set` may name a set a
+    // primitive lacks; validate cannot reject that, and consumers check it per primitive.
     struct TextureRef
     {
         uint32_t texture = NONE;

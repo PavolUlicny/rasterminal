@@ -4,8 +4,9 @@
 // particular renderer. Loaders fill it; each renderer prepares its own data from it.
 //
 // Conventions every loader converts into:
-// - Frame: right-handed, +Y up, -Z forward, as glTF. SourceInfo records the authored frame and
-//   unit. Loaders express a frame conversion as a root transform where they can.
+// - Frame: right-handed, +Y up, as glTF. Assets face +Z; cameras and lights look down -Z.
+//   SourceInfo records the authored frame and unit. Loaders express a frame conversion as a
+//   root transform where they can.
 // - Units: as authored. SourceInfo::meters_per_unit when the file states one.
 // - Winding: counter-clockwise front faces in the node's local space. A transform with a
 //   negative determinant flips the world-space winding; renderers handle that.
@@ -111,6 +112,9 @@ namespace scene
     {
         std::vector<uint32_t> levels;
         std::vector<double> thresholds; // levels.size() - 1 switch points, or empty
+        // Past this point in `metric` (farther, or smaller on screen) the group draws nothing.
+        // NaN when the file states none (MSFT_lod's last screen coverage sets it).
+        double cull = std::numeric_limits<double>::quiet_NaN();
         LodMetric metric = LodMetric::Unspecified;
     };
 
@@ -125,8 +129,8 @@ namespace scene
         uint32_t light = NONE;  // points down the node's -Z
         uint32_t skin = NONE;
         std::vector<float> morph_weights; // empty: the mesh's defaults
-        // EXT_mesh_gpu_instancing and similar: the node's mesh is drawn once per entry, each
-        // transform applied after the node's own.
+        // EXT_mesh_gpu_instancing and similar: the node's mesh is drawn once per entry, at
+        // node_world * instance.
         std::vector<Trs> instances;
         std::optional<LodGroup> lod;
         bool visible = true; // KHR_node_visibility, FBX visibility; hides the subtree
@@ -242,6 +246,7 @@ namespace scene
         std::vector<float> values;
         uint32_t components = 1;
         Interpolation interpolation = Interpolation::Linear;
+        Extras extras;
     };
 
     enum class AnimationPath : uint8_t
@@ -261,7 +266,10 @@ namespace scene
         // Pointer path: a glTF JSON pointer over the scene's objects, such as
         // "/materials/2/pbrMetallicRoughness/baseColorFactor". Other formats that animate
         // non-node properties (FBX light intensity, camera field of view) use the same syntax.
+        // A path names the glTF property that a scene field carries, extension paths included:
+        // "/nodes/3/extensions/KHR_node_visibility/visible" drives Node::visible for any format.
         std::string pointer;
+        Extras extras;
     };
 
     // FBX animation stacks arrive resampled by ufbx_bake_anim; other formats are copied as
@@ -304,7 +312,7 @@ namespace scene
         std::string generator; // exporting application
         std::string copyright;
         Axis up = Axis::Unknown;
-        Axis front = Axis::Unknown;
+        Axis front = Axis::Unknown; // the direction the asset faces, +Z for glTF
         Handedness handedness = Handedness::Unknown;
         double meters_per_unit = 0.0; // 0: not stated
     };

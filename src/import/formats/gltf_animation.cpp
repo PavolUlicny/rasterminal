@@ -75,6 +75,26 @@ namespace importer::gltf
             return 0;
         }
 
+        // cgltf keeps the extras and unparsed extensions of a channel's target object and skips
+        // the channel object's own, so the target's are kept, named as the target's, and the
+        // channel's are not read.
+        void read_target_passthrough(const cgltf_data &data, const cgltf_animation_channel &channel, scene::Extras &out)
+        {
+            scene::Extras target;
+            read_passthrough(
+                data, channel.extras, channel.extensions, channel.extensions_count, target, { "KHR_animation_pointer" }
+            );
+            if (!target.json.empty())
+            {
+                out.properties.push_back(scene::Property{ "target.extras", std::move(target.json) });
+            }
+            for (scene::Property &extension : target.extensions)
+            {
+                out.properties.push_back(scene::Property{ "target.extensions." + extension.name,
+                                                          std::move(extension.value) });
+            }
+        }
+
         // Fills `out` with the scene animation, or returns the reason it is malformed. On
         // success the channels whose target cgltf could not represent are reported as notes.
         std::string read_animation(
@@ -83,16 +103,18 @@ namespace importer::gltf
             size_t index,
             const cgltf_animation &source,
             scene::Animation &out,
-            ImportContext &ctx
+            ImportContext &ctx,
+            ZeroFillBudget &budget
         )
         {
             out.name = json_text(source.name);
-            read_passthrough(source.extras, source.extensions, source.extensions_count, out.extras);
+            read_passthrough(data, source.extras, source.extensions, source.extensions_count, out.extras);
 
             // The component count each sampler must carry, fixed by the channels driving it.
             std::vector<uint32_t> needed(source.samplers_count, 0);
             std::vector<size_t> skipped_channels;
             std::vector<size_t> unsupported_channels;
+            std::vector<std::pair<size_t, uint32_t>> matrix_channels;
             std::vector<scene::AnimationChannel> channels;
             channels.reserve(source.channels_count);
 
@@ -114,6 +136,7 @@ namespace importer::gltf
                             static_cast<uint32_t>(cgltf_animation_sampler_index(&source, source_channel.sampler));
                         channel.path = scene::AnimationPath::Pointer;
                         channel.pointer = std::move(pointer);
+                        read_target_passthrough(data, source_channel, channel.extras);
                         channels.push_back(std::move(channel));
                     }
                     else if (!pointer_error.empty())
@@ -139,6 +162,17 @@ namespace importer::gltf
                 }
                 const size_t sampler = cgltf_animation_sampler_index(&source, source_channel.sampler);
                 const auto node = static_cast<uint32_t>(cgltf_node_index(&data, source_channel.target_node));
+
+                // glTF forbids transform channels on a matrix node, and the scene's transform
+                // cannot hold both.
+                const bool transform_path = animation_path == scene::AnimationPath::Translation ||
+                                            animation_path == scene::AnimationPath::Rotation ||
+                                            animation_path == scene::AnimationPath::Scale;
+                if (transform_path && scene.nodes[node].local.matrix.has_value())
+                {
+                    matrix_channels.emplace_back(j, node);
+                    continue;
+                }
 
                 uint32_t components = path_components(animation_path);
                 if (animation_path == scene::AnimationPath::Weights)
@@ -166,7 +200,8 @@ namespace importer::gltf
                 channel.sampler = static_cast<uint32_t>(sampler);
                 channel.node = node;
                 channel.path = animation_path;
-                channels.push_back(channel);
+                read_target_passthrough(data, source_channel, channel.extras);
+                channels.push_back(std::move(channel));
             }
 
             out.samplers.resize(source.samplers_count);
@@ -184,8 +219,12 @@ namespace importer::gltf
                 }
 
                 scene::AnimationSampler &sampler = out.samplers[k];
+                read_passthrough(
+                    data, source_sampler.extras, source_sampler.extensions, source_sampler.extensions_count,
+                    sampler.extras
+                );
                 std::string error;
-                if (!read_floats(*source_sampler.input, sampler.times, error))
+                if (!read_floats(*source_sampler.input, sampler.times, budget, error))
                 {
                     return std::string(sampler_path).append(" input: ").append(error);
                 }
@@ -200,7 +239,7 @@ namespace importer::gltf
                         return sampler_path + " times are not strictly increasing";
                     }
                 }
-                if (!read_floats(*source_sampler.output, sampler.values, error))
+                if (!read_floats(*source_sampler.output, sampler.values, budget, error))
                 {
                     return std::string(sampler_path).append(" output: ").append(error);
                 }
@@ -234,18 +273,25 @@ namespace importer::gltf
                     ": target path is not supported, skipped"
                 );
             }
+            for (const auto &[channel, node] : matrix_channels)
+            {
+                ctx.diagnostics.note(
+                    "animation " + std::to_string(index) + " channel " + std::to_string(channel) + ": node " +
+                    std::to_string(node) + " has a matrix, channel skipped"
+                );
+            }
             out.channels = std::move(channels);
             return {};
         }
     } // namespace
 
-    void read_animations(const cgltf_data &data, scene::Scene &out, ImportContext &ctx)
+    void read_animations(const cgltf_data &data, scene::Scene &out, ImportContext &ctx, ZeroFillBudget &budget)
     {
         out.animations.resize(data.animations_count);
         for (size_t i = 0; i < data.animations_count; ++i)
         {
             scene::Animation animation;
-            const std::string problem = read_animation(data, out, i, data.animations[i], animation, ctx);
+            const std::string problem = read_animation(data, out, i, data.animations[i], animation, ctx, budget);
             if (!problem.empty())
             {
                 ctx.diagnostics.note("animation " + std::to_string(i) + ": " + problem + ", skipped");

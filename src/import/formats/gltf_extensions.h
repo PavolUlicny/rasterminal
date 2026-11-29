@@ -16,7 +16,6 @@ struct cgltf_data;
 struct cgltf_extras;
 struct cgltf_extension;
 struct cgltf_material;
-struct cgltf_mesh;
 struct cgltf_node;
 struct cgltf_primitive;
 struct cgltf_scene;
@@ -47,19 +46,16 @@ namespace importer::gltf
     // types. Never fails the import: an invalid primitive gets `present` and a `reason`.
     [[nodiscard]] GaussianSplat read_gaussian_splat(const cgltf_primitive &primitive);
 
-    // Copies `extras` verbatim and every extension whose name is not in `mapped`, in file
-    // order, into `out`.
+    // Copies `extras` as raw JSON text and every extension whose name is not in `mapped`, in
+    // file order, into `out`.
     void read_passthrough(
+        const cgltf_data &data,
         const cgltf_extras &extras,
         const cgltf_extension *extensions,
         size_t count,
         scene::Extras &out,
         std::initializer_list<std::string_view> mapped = {}
     );
-
-    // A mesh's extras and unparsed extensions. cgltf keeps a mesh's extras as token offsets
-    // only, so its value is cut from the document JSON.
-    void read_mesh_passthrough(const cgltf_data &data, const cgltf_mesh &source, scene::Extras &out);
 
     // data.extras, data.data_extensions and asset.extras into the scene. EXT_lights_image_based
     // is left for read_image_based_lights.

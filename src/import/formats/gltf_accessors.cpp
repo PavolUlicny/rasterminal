@@ -335,9 +335,17 @@ namespace importer::gltf
             const cgltf_accessor &accessor,
             std::vector<T> &out,
             T (*read)(const cgltf_accessor &, const uint8_t *) noexcept,
+            ZeroFillBudget &budget,
             std::string &error
         )
         {
+            // glTF requires count >= 1; an empty index accessor would otherwise mean "vertices
+            // in order" to the scene.
+            if (accessor.count == 0)
+            {
+                error = "accessor " + std::to_string(budget.index(accessor)) + ": count is 0";
+                return false;
+            }
             Layout layout;
             if (!accessor_layout(accessor, layout, error))
             {
@@ -361,6 +369,16 @@ namespace importer::gltf
             {
                 error = "accessor is too large to read";
                 return false;
+            }
+            if (accessor.buffer_view == nullptr)
+            {
+                const auto elements = static_cast<uint64_t>(total);
+                if (elements > UINT64_MAX / sizeof(T) || !budget.take(elements * sizeof(T)))
+                {
+                    error = "accessor " + std::to_string(budget.index(accessor)) + ": " +
+                            std::to_string(accessor.count) + " zero-filled elements exceed what the file can justify";
+                    return false;
+                }
             }
             try
             {
@@ -402,6 +420,54 @@ namespace importer::gltf
         }
     } // namespace
 
+    ZeroFillBudget::ZeroFillBudget(const cgltf_data &data, uint64_t limit) noexcept : data_(&data), limit_(limit) {}
+
+    size_t ZeroFillBudget::index(const cgltf_accessor &accessor) const noexcept
+    {
+        return cgltf_accessor_index(data_, &accessor);
+    }
+
+    bool ZeroFillBudget::take(uint64_t bytes) noexcept
+    {
+        if (bytes > limit_ - spent_)
+        {
+            return false;
+        }
+        spent_ += bytes;
+        return true;
+    }
+
+    uint64_t zero_fill_limit(uint64_t bytes) noexcept
+    {
+        constexpr uint64_t minimum = UINT64_C(64) * 1024 * 1024;
+        // Saturates: no file is large enough to reach it, but the product must not wrap.
+        const uint64_t scaled = bytes > UINT64_MAX / 16 ? UINT64_MAX : bytes * 16;
+        return std::max(minimum, scaled);
+    }
+
+    const char *component_type_name(cgltf_component_type type) noexcept
+    {
+        switch (type)
+        {
+        case cgltf_component_type_r_8:
+            return "BYTE";
+        case cgltf_component_type_r_8u:
+            return "UNSIGNED_BYTE";
+        case cgltf_component_type_r_16:
+            return "SHORT";
+        case cgltf_component_type_r_16u:
+            return "UNSIGNED_SHORT";
+        case cgltf_component_type_r_32u:
+            return "UNSIGNED_INT";
+        case cgltf_component_type_r_32f:
+            return "FLOAT";
+        case cgltf_component_type_invalid:
+        case cgltf_component_type_max_enum:
+            break;
+        }
+        return "invalid";
+    }
+
     size_t component_count(const cgltf_accessor &accessor) noexcept
     {
         switch (accessor.type)
@@ -424,17 +490,19 @@ namespace importer::gltf
         }
     }
 
-    bool read_floats(const cgltf_accessor &accessor, std::vector<float> &out, std::string &error)
+    bool
+    read_floats(const cgltf_accessor &accessor, std::vector<float> &out, ZeroFillBudget &budget, std::string &error)
     {
         if (accessor.normalized != 0 && accessor.component_type == cgltf_component_type_r_32u)
         {
             error = "UNSIGNED_INT accessors cannot be normalized";
             return false;
         }
-        return read_values(accessor, out, as_float, error);
+        return read_values(accessor, out, as_float, budget, error);
     }
 
-    bool read_uints(const cgltf_accessor &accessor, std::vector<uint32_t> &out, std::string &error)
+    bool
+    read_uints(const cgltf_accessor &accessor, std::vector<uint32_t> &out, ZeroFillBudget &budget, std::string &error)
     {
         switch (accessor.component_type)
         {
@@ -451,6 +519,6 @@ namespace importer::gltf
             error = "a normalized accessor cannot be read as integers";
             return false;
         }
-        return read_values(accessor, out, as_uint, error);
+        return read_values(accessor, out, as_uint, budget, error);
     }
 } // namespace importer::gltf

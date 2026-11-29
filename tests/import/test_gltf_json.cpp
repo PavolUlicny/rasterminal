@@ -90,6 +90,20 @@ TEST(gltf_json, nested_objects_and_arrays)
     ASSERT_EQ(json.member(0, "missing"), -1);
 }
 
+TEST(gltf_json, duplicate_keys_take_the_last)
+{
+    const importer::gltf::JsonValue json =
+        parse_ok(R"({"a":1,"b":2,"a":3,"nested":{"x":"first","x":"last"},"list":[{"y":1},{"y":2,"y":3}]})");
+
+    ASSERT_EQ(read_number(json, json.member(0, "b")), 2.0);
+    ASSERT_EQ(read_number(json, json.member(0, "a")), 3.0);
+    ASSERT_TRUE(read_string(json, json.member(json.member(0, "nested"), "x")) == "last");
+    const int list = json.member(0, "list");
+    ASSERT_EQ(json.size(list), size_t{ 2 });
+    ASSERT_EQ(read_number(json, json.member(json.element(list, 1), "y")), 3.0);
+    ASSERT_EQ(json.member(0, "missing"), -1);
+}
+
 TEST(gltf_json, escaped_keys_and_strings)
 {
     const importer::gltf::JsonValue json =

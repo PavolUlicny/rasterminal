@@ -16,7 +16,6 @@
 #include <assimp/commonMetaData.h>
 #include <assimp/config.h>
 #include <assimp/importerdesc.h>
-#include <assimp/material.h>
 #include <assimp/matrix4x4.h>
 #include <assimp/mesh.h>
 #include <assimp/postprocess.h>
@@ -28,10 +27,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -88,12 +88,9 @@ namespace importer
             return out;
         }
 
-        bool z_up_format(const std::string &extension, const std::string &path)
+        // The fixed Z-up formats; OpenGEX and Collada decide from their own declarations.
+        bool z_up_format(const std::string &extension)
         {
-            if (extension == ".ogex")
-            {
-                return assimp::ogex_declared_up_axis(path) != 'y';
-            }
             return extension == ".blend" || extension == ".smd" || extension == ".hmp" || extension == ".ter" ||
                    extension == ".bsp" || extension == ".pk3" || extension == ".3d" || extension == ".cob" ||
                    extension == ".scn" || extension == ".amf" || extension == ".3mf" || extension == ".ac" ||
@@ -101,6 +98,8 @@ namespace importer
         }
 
         constexpr scene::dquat kZUpRotation = { -0.70710678118654752, 0.0, 0.0, 0.70710678118654752 };
+        // Collada X-up: +90 degrees about Z puts +X on +Y.
+        constexpr scene::dquat kXUpRotation = { 0.0, 0.0, 0.70710678118654752, 0.70710678118654752 };
 
         scene::dmat4 compose_trs(const scene::Trs &trs)
         {
@@ -234,28 +233,18 @@ namespace importer
             out.matrix = matrix;
         }
 
-        // The old loader mapped every vertex (x, y, z) to (x, z, -y): -90 degrees about X on
-        // the left of the root's own transform.
-        void fix_root_transform(scene::Node &root)
+        // Z-up geometry maps every vertex (x, y, z) to (x, z, -y): -90 degrees about X on the
+        // left of the root's own transform. X-up rotates +90 degrees about Z instead.
+        void fix_root_transform(scene::Node &root, scene::Axis up)
         {
+            const scene::dquat rotation = up == scene::Axis::PosX ? kXUpRotation : kZUpRotation;
             if (root.local.matrix.has_value())
             {
-                root.local.matrix = multiply(rotation_matrix(kZUpRotation), *root.local.matrix);
+                root.local.matrix = multiply(rotation_matrix(rotation), *root.local.matrix);
                 return;
             }
-            root.local.trs.translation = rotate(kZUpRotation, root.local.trs.translation);
-            root.local.trs.rotation = multiply(kZUpRotation, root.local.trs.rotation);
-        }
-
-        bool is_weapon_placeholder(const aiScene &source, const std::string &extension, const aiMesh &mesh)
-        {
-            if ((extension != ".3d" && extension != ".uc") || mesh.mMaterialIndex >= source.mNumMaterials)
-            {
-                return false;
-            }
-            aiString name;
-            return source.mMaterials[mesh.mMaterialIndex]->Get(AI_MATKEY_NAME, name) == AI_SUCCESS &&
-                   std::strcmp(name.C_Str(), "$WeaponTag$") == 0;
+            root.local.trs.translation = rotate(rotation, root.local.trs.translation);
+            root.local.trs.rotation = multiply(rotation, root.local.trs.rotation);
         }
 
         assimp::GeometryFixes geometry_fixes(const aiScene &source, const std::string &extension)
@@ -307,6 +296,7 @@ namespace importer
             const aiScene *source = nullptr;
             std::string extension;
             assimp::GeometryFixes fixes;
+            const std::vector<uint32_t> *material_map = nullptr;
             std::vector<scene::Primitive> converted;
             std::vector<char> converted_flags;
             std::map<std::vector<uint32_t>, uint32_t> by_list;
@@ -322,13 +312,13 @@ namespace importer
                 {
                     const uint32_t index = node.mMeshes[i];
                     const aiMesh &mesh = *source->mMeshes[index];
-                    if (is_weapon_placeholder(*source, extension, mesh))
+                    if (assimp::is_weapon_placeholder(*source, extension, mesh))
                     {
                         continue;
                     }
                     if (converted_flags[index] == 0)
                     {
-                        if (!assimp::read_primitive(mesh, source->mNumMaterials, fixes, *ctx, converted[index]))
+                        if (!assimp::read_primitive(mesh, *material_map, fixes, *ctx, converted[index]))
                         {
                             return false;
                         }
@@ -413,7 +403,7 @@ namespace importer
             return true;
         }
 
-        void read_source(scene::Scene &out, const aiScene &source, bool z_up)
+        void read_source(scene::Scene &out, const aiScene &source, scene::Axis up, double meters_per_unit)
         {
             out.source.format = "Assimp";
             if (source.mMetaData != nullptr)
@@ -436,7 +426,11 @@ namespace importer
                     out.extras.properties.push_back({ "assimp_format", value.C_Str() });
                 }
             }
-            out.source.up = z_up ? scene::Axis::PosZ : scene::Axis::Unknown;
+            out.source.up = up;
+            if (meters_per_unit > 0.0)
+            {
+                out.source.meters_per_unit = meters_per_unit;
+            }
         }
     } // namespace
 
@@ -475,6 +469,28 @@ namespace importer
             return false;
         }
 
+        bool ogex_y_up = false;
+        if (extension == ".ogex")
+        {
+            const std::optional<std::vector<std::string>> declared = assimp::ogex_declared_up_axis(ctx.path);
+            if (declared && (declared->size() != 1 || ((*declared)[0] != "y" && (*declared)[0] != "z")))
+            {
+                ctx.fail(R"(OpenGEX up axis must be a single "y" or "z")");
+                return false;
+            }
+            ogex_y_up = declared && (*declared)[0] == "y";
+        }
+        // Collada keeps its unit and up axis as authored when its <asset> block can be read:
+        // SourceInfo records them and the conversion below rotates the root. Otherwise
+        // Assimp's own conversion to meters and Y up stays on. The check reads the content,
+        // so .xml files that hold Collada are treated alike.
+        const assimp::ColladaAsset collada_asset = assimp::collada_declared_asset(ctx.path);
+        if (collada_asset.read)
+        {
+            importer.SetPropertyBool(AI_CONFIG_IMPORT_COLLADA_IGNORE_UNIT_SIZE, true);
+            importer.SetPropertyBool(AI_CONFIG_IMPORT_COLLADA_IGNORE_UP_DIRECTION, true);
+        }
+
         install_assert_handler();
 
         // Reject motion-only files instead of synthesizing stick figures.
@@ -497,14 +513,12 @@ namespace importer
             importer.SetPropertyInteger(AI_CONFIG_IMPORT_ASE_RECONSTRUCT_NORMALS, 0);
         }
 
-        unsigned int flags = aiProcess_Triangulate | aiProcess_SortByPType | aiProcess_JoinIdenticalVertices |
-                             aiProcess_ValidateDataStructure | aiProcess_GenUVCoords | aiProcess_TransformUVCoords;
-        // X3D stores one-byte booleans where TextureTransformStep reads four-byte enums.
-        if (extension == ".x3d" || extension == ".x3db")
-        {
-            flags &= ~aiProcess_TransformUVCoords;
-        }
-        // The node hierarchy stays as authored and missing normals are left to the renderer.
+        // Triangulate stays on: without it SortByPType splits a mesh that mixes triangles and
+        // polygons, dropping UV channels above the first gap and the morph targets' names and
+        // weights. Assimp formats therefore record no polygon sizes. The node hierarchy stays
+        // as authored and missing normals are left to the renderer.
+        const unsigned int flags = aiProcess_Triangulate | aiProcess_SortByPType | aiProcess_JoinIdenticalVertices |
+                                   aiProcess_ValidateDataStructure | aiProcess_GenUVCoords;
 
         std::vector<std::string> &assertions = assertion_log();
         assertions.clear();
@@ -535,19 +549,38 @@ namespace importer
             return false;
         }
 
-        const bool z_up = z_up_format(extension, ctx.path);
-        read_source(out, *source, z_up);
+        scene::Axis up = scene::Axis::Unknown;
+        bool rotate_root = false;
+        if (extension == ".ogex")
+        {
+            up = ogex_y_up ? scene::Axis::PosY : scene::Axis::PosZ;
+            rotate_root = up == scene::Axis::PosZ;
+        }
+        else if (collada_asset.read)
+        {
+            up = collada_asset.up == 'x'   ? scene::Axis::PosX
+                 : collada_asset.up == 'z' ? scene::Axis::PosZ
+                                           : scene::Axis::PosY;
+            rotate_root = up != scene::Axis::PosY;
+        }
+        else if (z_up_format(extension))
+        {
+            up = scene::Axis::PosZ;
+            rotate_root = true;
+        }
+        read_source(out, *source, up, collada_asset.meters_per_unit);
         if (const aiImporterDesc *description = importer.GetImporterInfo(importer.GetImporterIndex(extension.c_str()));
             description != nullptr && description->mName != nullptr)
         {
             out.extras.properties.push_back({ "assimp_importer", description->mName });
         }
-        assimp::read_materials(*source, extension, ctx, out);
+        const std::vector<uint32_t> material_map = assimp::read_materials(*source, extension, ctx, out);
 
         MeshTable table;
         table.source = source;
         table.extension = extension;
         table.fixes = geometry_fixes(*source, extension);
+        table.material_map = &material_map;
         table.converted.resize(source->mNumMeshes);
         table.converted_flags.resize(source->mNumMeshes, 0);
         table.meshes = &out.meshes;
@@ -559,9 +592,9 @@ namespace importer
             return false;
         }
 
-        if (z_up)
+        if (rotate_root)
         {
-            fix_root_transform(out.nodes.front());
+            fix_root_transform(out.nodes.front(), up);
         }
 
         // The lookup covers the authored nodes only, so the camera and light helpers appended

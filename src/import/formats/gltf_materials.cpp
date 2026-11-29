@@ -9,6 +9,7 @@
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -27,10 +28,12 @@ namespace importer::gltf
             return std::string(kind) + ' ' + std::to_string(index);
         }
 
-        void read_image(const cgltf_image &source, scene::Image &out, size_t index, ImportContext &ctx)
+        void read_image(
+            const cgltf_data &data, const cgltf_image &source, scene::Image &out, size_t index, ImportContext &ctx
+        )
         {
             out.name = json_text(source.name);
-            read_passthrough(source.extras, source.extensions, source.extensions_count, out.extras);
+            read_passthrough(data, source.extras, source.extensions, source.extensions_count, out.extras);
             out.uri = json_text(source.uri);
             out.mime_type = json_text(source.mime_type);
             const std::string path = indexed_path("image", index);
@@ -133,10 +136,10 @@ namespace importer::gltf
             }
         }
 
-        void read_sampler(const cgltf_sampler &source, scene::Sampler &out)
+        void read_sampler(const cgltf_data &data, const cgltf_sampler &source, scene::Sampler &out)
         {
             out.name = json_text(source.name);
-            read_passthrough(source.extras, source.extensions, source.extensions_count, out.extras);
+            read_passthrough(data, source.extras, source.extensions, source.extensions_count, out.extras);
             out.wrap_s = wrap_mode(source.wrap_s);
             out.wrap_t = wrap_mode(source.wrap_t);
             out.mag = mag_filter(source.mag_filter);
@@ -197,8 +200,18 @@ namespace importer::gltf
             {
                 return true;
             }
+            // cgltf reads the transform into floats, so values past float range arrive as
+            // infinities. The optional extension is then ignored, texCoord override included.
+            bool use_transform = view.has_transform != 0;
+            if (use_transform && !(std::isfinite(view.transform.offset[0]) && std::isfinite(view.transform.offset[1]) &&
+                                   std::isfinite(view.transform.rotation) && std::isfinite(view.transform.scale[0]) &&
+                                   std::isfinite(view.transform.scale[1])))
+            {
+                ctx.diagnostics.note(path + ": KHR_texture_transform values are out of range, ignored");
+                use_transform = false;
+            }
             cgltf_int uv_set = view.texcoord;
-            if (view.has_transform != 0 && view.transform.has_texcoord != 0)
+            if (use_transform && view.transform.has_texcoord != 0)
             {
                 uv_set = view.transform.texcoord;
             }
@@ -210,7 +223,7 @@ namespace importer::gltf
 
             out.texture = static_cast<uint32_t>(cgltf_texture_index(&data, view.texture));
             out.uv_set = static_cast<uint32_t>(uv_set);
-            if (view.has_transform != 0)
+            if (use_transform)
             {
                 scene::UvTransform transform;
                 transform.offset = { view.transform.offset[0], view.transform.offset[1] };
@@ -438,13 +451,13 @@ namespace importer::gltf
         out.images.resize(data.images_count);
         for (size_t i = 0; i < data.images_count; ++i)
         {
-            read_image(data.images[i], out.images[i], i, ctx);
+            read_image(data, data.images[i], out.images[i], i, ctx);
         }
 
         out.samplers.resize(data.samplers_count);
         for (size_t i = 0; i < data.samplers_count; ++i)
         {
-            read_sampler(data.samplers[i], out.samplers[i]);
+            read_sampler(data, data.samplers[i], out.samplers[i]);
         }
 
         out.textures.resize(data.textures_count);

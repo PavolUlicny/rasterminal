@@ -8,13 +8,16 @@
 
 #include <assimp/color4.h>
 #include <assimp/defs.h>
+#include <assimp/material.h>
 #include <assimp/mesh.h>
+#include <assimp/scene.h>
 #include <assimp/types.h>
 #include <assimp/vector3.h>
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,8 +41,8 @@ namespace importer::assimp
             return finite(value.r) && finite(value.g) && finite(value.b) && finite(value.a);
         }
 
-        // The old loader's alpha_authored test, on the value after the extension's defaults and
-        // before OFF's 0..255 channels are scaled.
+        // Whether a vertex alpha is authored rather than an importer's fill value, tested on the
+        // value after the extension's defaults and before OFF's 0..255 channels are scaled.
         bool alpha_authored(const std::string &extension, double alpha)
         {
             if (extension == ".off")
@@ -98,9 +101,21 @@ namespace importer::assimp
         }
     } // namespace
 
+    // Disabling Unreal's flag handling exposes the weapon-attachment placeholder.
+    bool is_weapon_placeholder(const aiScene &scene, const std::string &extension, const aiMesh &mesh)
+    {
+        if ((extension != ".3d" && extension != ".uc") || mesh.mMaterialIndex >= scene.mNumMaterials)
+        {
+            return false;
+        }
+        aiString name;
+        return scene.mMaterials[mesh.mMaterialIndex]->Get(AI_MATKEY_NAME, name) == AI_SUCCESS &&
+               std::strcmp(name.C_Str(), "$WeaponTag$") == 0;
+    }
+
     bool read_primitive(
         const aiMesh &mesh,
-        uint32_t material_count,
+        const std::vector<uint32_t> &material_map,
         const GeometryFixes &fixes,
         ImportContext &ctx,
         scene::Primitive &out
@@ -128,7 +143,7 @@ namespace importer::assimp
         }
 
         out.name = mesh.mName.C_Str();
-        out.material = mesh.mMaterialIndex < material_count ? mesh.mMaterialIndex : scene::NONE;
+        out.material = mesh.mMaterialIndex < material_map.size() ? material_map[mesh.mMaterialIndex] : scene::NONE;
 
         if (!read_indices(mesh, corners, fixes.reverse_winding, ctx, out))
         {

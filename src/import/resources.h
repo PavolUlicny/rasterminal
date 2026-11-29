@@ -52,6 +52,8 @@ namespace importer
         // and '\' separate components. Tries, in order:
         // 1. the path as authored, relative to the model's directory unless absolute;
         // 2. for a relative path, the same components matched case-insensitively (ASCII);
+        //    a path with a ".." component skips this step, because ".." names no directory
+        //    entry, so the walk cannot follow it;
         // 3. the file name alone in the model's directory;
         // 4. the file name alone, matched case-insensitively, in the model's directory.
         // A file found by step 2 or later adds a note naming the authored path and the file

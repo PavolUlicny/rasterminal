@@ -97,6 +97,66 @@ namespace importer::gltf
             return nullptr;
         }
 
+        // KHR_mesh_quantization widens the component types POSITION, NORMAL, TANGENT and
+        // TEXCOORD may use beyond the core table.
+        bool quantization_used(const cgltf_data &data)
+        {
+            for (size_t i = 0; i < data.extensions_used_count; ++i)
+            {
+                if (json_text(data.extensions_used[i]) == "KHR_mesh_quantization")
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool component_type_allowed(const cgltf_attribute &attribute, bool quantized) noexcept
+        {
+            const cgltf_component_type type = attribute.data->component_type;
+            const bool normalized = attribute.data->normalized != 0;
+            const bool byte_or_short = type == cgltf_component_type_r_8 || type == cgltf_component_type_r_8u ||
+                                       type == cgltf_component_type_r_16 || type == cgltf_component_type_r_16u;
+            const bool signed_byte_or_short = type == cgltf_component_type_r_8 || type == cgltf_component_type_r_16;
+            const bool unsigned_byte_or_short = type == cgltf_component_type_r_8u || type == cgltf_component_type_r_16u;
+            switch (attribute.type)
+            {
+            case cgltf_attribute_type_position:
+                return type == cgltf_component_type_r_32f || (quantized && byte_or_short);
+            case cgltf_attribute_type_normal:
+            case cgltf_attribute_type_tangent:
+                return type == cgltf_component_type_r_32f || (quantized && normalized && signed_byte_or_short);
+            case cgltf_attribute_type_texcoord:
+                return type == cgltf_component_type_r_32f || (normalized && unsigned_byte_or_short) ||
+                       (quantized && byte_or_short);
+            case cgltf_attribute_type_color:
+            case cgltf_attribute_type_weights:
+                return type == cgltf_component_type_r_32f || (normalized && unsigned_byte_or_short);
+            case cgltf_attribute_type_joints:
+                return unsigned_byte_or_short && !normalized;
+            case cgltf_attribute_type_custom:
+            case cgltf_attribute_type_invalid:
+            case cgltf_attribute_type_max_enum:
+                return true;
+            }
+            return true;
+        }
+
+        bool check_attribute_type(
+            const cgltf_attribute &attribute, bool quantized, const std::string &path, ImportContext &ctx
+        )
+        {
+            if (component_type_allowed(attribute, quantized))
+            {
+                return true;
+            }
+            ctx.fail(
+                path + ": " + attribute_name(attribute) + " component type " +
+                component_type_name(attribute.data->component_type) + " is not allowed"
+            );
+            return false;
+        }
+
         bool
         check_components(const cgltf_attribute &attribute, size_t expected, const std::string &path, ImportContext &ctx)
         {
@@ -147,6 +207,7 @@ namespace importer::gltf
         }
 
         bool classify_attributes(
+            const cgltf_data &data,
             const cgltf_primitive &primitive,
             const GaussianSplat &splat,
             PrimitiveAttributes &out,
@@ -154,6 +215,7 @@ namespace importer::gltf
             ImportContext &ctx
         )
         {
+            const bool quantized = quantization_used(data);
             const bool splat_primitive = splat.present && splat.reason.empty();
             for (size_t i = 0; i < primitive.attributes_count; ++i)
             {
@@ -237,42 +299,63 @@ namespace importer::gltf
                 return true;
             }
 
-            if (!check_components(*out.position.attribute, 3, path, ctx))
+            if (!check_attribute_type(*out.position.attribute, quantized, path, ctx) ||
+                !check_components(*out.position.attribute, 3, path, ctx))
             {
                 return false;
             }
-            if (out.normal.attribute != nullptr && !check_components(*out.normal.attribute, 3, path, ctx))
+            if (out.normal.attribute != nullptr &&
+                (!check_attribute_type(*out.normal.attribute, quantized, path, ctx) ||
+                 !check_components(*out.normal.attribute, 3, path, ctx)))
             {
                 return false;
             }
-            if (out.tangent.attribute != nullptr && !check_components(*out.tangent.attribute, 4, path, ctx))
+            if (out.tangent.attribute != nullptr &&
+                (!check_attribute_type(*out.tangent.attribute, quantized, path, ctx) ||
+                 !check_components(*out.tangent.attribute, 4, path, ctx)))
             {
                 return false;
             }
             if (!std::all_of(
                     out.texcoords.begin(), out.texcoords.end(),
-                    [&](const auto &entry) { return check_components(*entry.second.attribute, 2, path, ctx); }
+                    [&](const auto &entry)
+                    {
+                        return check_attribute_type(*entry.second.attribute, quantized, path, ctx) &&
+                               check_components(*entry.second.attribute, 2, path, ctx);
+                    }
                 ))
             {
                 return false;
             }
             if (!std::all_of(
                     out.colors.begin(), out.colors.end(),
-                    [&](const auto &entry) { return check_color_components(*entry.second.attribute, path, ctx); }
+                    [&](const auto &entry)
+                    {
+                        return check_attribute_type(*entry.second.attribute, quantized, path, ctx) &&
+                               check_color_components(*entry.second.attribute, path, ctx);
+                    }
                 ))
             {
                 return false;
             }
             if (!std::all_of(
                     out.joints.begin(), out.joints.end(),
-                    [&](const auto &entry) { return check_components(*entry.second.attribute, 4, path, ctx); }
+                    [&](const auto &entry)
+                    {
+                        return check_attribute_type(*entry.second.attribute, quantized, path, ctx) &&
+                               check_components(*entry.second.attribute, 4, path, ctx);
+                    }
                 ))
             {
                 return false;
             }
             if (!std::all_of(
                     out.weights.begin(), out.weights.end(),
-                    [&](const auto &entry) { return check_components(*entry.second.attribute, 4, path, ctx); }
+                    [&](const auto &entry)
+                    {
+                        return check_attribute_type(*entry.second.attribute, quantized, path, ctx) &&
+                               check_components(*entry.second.attribute, 4, path, ctx);
+                    }
                 ))
             {
                 return false;
@@ -430,6 +513,16 @@ namespace importer::gltf
                 );
                 return false;
             }
+            // The accessor describes the decoded indices, so their counts must agree, as the
+            // point count does above.
+            if (primitive.indices != nullptr && primitive.indices->count != geometry.indices.size())
+            {
+                ctx.fail(
+                    path + ": Draco decoded " + std::to_string(geometry.indices.size()) +
+                    " indices, the index accessor holds " + std::to_string(primitive.indices->count)
+                );
+                return false;
+            }
             streams = std::move(requests);
             return true;
         }
@@ -494,19 +587,50 @@ namespace importer::gltf
 
         bool expand_topology(
             const cgltf_primitive &primitive,
-            size_t vertex_count,
+            const cgltf_accessor &position,
             scene::Primitive &out,
             bool &keep,
             const std::string &path,
-            ImportContext &ctx
+            ImportContext &ctx,
+            ZeroFillBudget &budget
         )
         {
-            std::vector<uint32_t> source_indices;
             const bool indexed = primitive.indices != nullptr;
+            const size_t count = indexed ? primitive.indices->count : position.count;
+            // Ragged lists fail before the indices are read, so a bad count costs no allocation.
+            if ((primitive.type == cgltf_primitive_type_lines && !check_multiple(count, 2, path, ctx)) ||
+                (primitive.type == cgltf_primitive_type_triangles && !check_multiple(count, 3, path, ctx)))
+            {
+                return false;
+            }
+            // Strips, loops and fans expand to at most three indices per source element. Without
+            // index data and without position data, only the declared count sizes them, so the
+            // expansion is charged to the zero-fill budget.
+            const bool expands = primitive.type == cgltf_primitive_type_line_strip ||
+                                 primitive.type == cgltf_primitive_type_line_loop ||
+                                 primitive.type == cgltf_primitive_type_triangle_strip ||
+                                 primitive.type == cgltf_primitive_type_triangle_fan;
+            size_t expanded = 0;
+            if (expands && (!checked_mul(count, 3, expanded) || expanded > UINT32_MAX))
+            {
+                ctx.fail(path + ": " + std::to_string(count) + " elements are too many");
+                return false;
+            }
+            if (expands && !indexed && position.buffer_view == nullptr &&
+                !budget.take(uint64_t{ expanded } * sizeof(uint32_t)))
+            {
+                ctx.fail(
+                    path + ": " + std::to_string(count) +
+                    " zero-filled vertices expand to more indices than the file can justify"
+                );
+                return false;
+            }
+
+            std::vector<uint32_t> source_indices;
             if (indexed)
             {
                 std::string error;
-                if (!read_uints(*primitive.indices, source_indices, error))
+                if (!read_uints(*primitive.indices, source_indices, budget, error))
                 {
                     ctx.fail(path + ": " + error);
                     return false;
@@ -514,7 +638,6 @@ namespace importer::gltf
             }
             const auto value_at = [&](size_t element) -> uint32_t
             { return indexed ? source_indices[element] : static_cast<uint32_t>(element); };
-            const size_t count = indexed ? source_indices.size() : vertex_count;
 
             switch (primitive.type)
             {
@@ -527,10 +650,6 @@ namespace importer::gltf
                 return true;
             case cgltf_primitive_type_lines:
                 out.topology = scene::Topology::Lines;
-                if (!check_multiple(count, 2, path, ctx))
-                {
-                    return false;
-                }
                 if (indexed)
                 {
                     out.indices = std::move(source_indices);
@@ -538,10 +657,6 @@ namespace importer::gltf
                 return true;
             case cgltf_primitive_type_triangles:
                 out.topology = scene::Topology::Triangles;
-                if (!check_multiple(count, 3, path, ctx))
-                {
-                    return false;
-                }
                 if (indexed)
                 {
                     out.indices = std::move(source_indices);
@@ -631,6 +746,7 @@ namespace importer::gltf
             std::vector<decode::DracoAttribute> &streams,
             const std::string &path,
             ImportContext &ctx,
+            ZeroFillBudget &budget,
             std::vector<float> &values
         )
         {
@@ -640,7 +756,7 @@ namespace importer::gltf
                 return true;
             }
             std::string error;
-            if (!read_floats(*source.attribute->data, values, error))
+            if (!read_floats(*source.attribute->data, values, budget, error))
             {
                 ctx.fail(path + ": attribute " + attribute_name(*source.attribute) + ": " + error);
                 return false;
@@ -653,6 +769,7 @@ namespace importer::gltf
             std::vector<decode::DracoAttribute> &streams,
             const std::string &path,
             ImportContext &ctx,
+            ZeroFillBudget &budget,
             std::vector<uint32_t> &values
         )
         {
@@ -662,7 +779,7 @@ namespace importer::gltf
                 return true;
             }
             std::string error;
-            if (!read_uints(*source.attribute->data, values, error))
+            if (!read_uints(*source.attribute->data, values, budget, error))
             {
                 ctx.fail(path + ": attribute " + attribute_name(*source.attribute) + ": " + error);
                 return false;
@@ -716,18 +833,19 @@ namespace importer::gltf
             std::vector<decode::DracoAttribute> &streams,
             scene::Primitive &out,
             const std::string &path,
-            ImportContext &ctx
+            ImportContext &ctx,
+            ZeroFillBudget &budget
         )
         {
             std::vector<float> values;
-            if (!attribute_floats(attributes.position, streams, path, ctx, values))
+            if (!attribute_floats(attributes.position, streams, path, ctx, budget, values))
             {
                 return false;
             }
             out.vertices.positions = as_vec3(values);
             if (attributes.normal.attribute != nullptr)
             {
-                if (!attribute_floats(attributes.normal, streams, path, ctx, values))
+                if (!attribute_floats(attributes.normal, streams, path, ctx, budget, values))
                 {
                     return false;
                 }
@@ -735,7 +853,7 @@ namespace importer::gltf
             }
             if (attributes.tangent.attribute != nullptr)
             {
-                if (!attribute_floats(attributes.tangent, streams, path, ctx, values))
+                if (!attribute_floats(attributes.tangent, streams, path, ctx, budget, values))
                 {
                     return false;
                 }
@@ -748,7 +866,7 @@ namespace importer::gltf
                 size_t set = 0;
                 for (const auto &entry : attributes.texcoords)
                 {
-                    if (!attribute_floats(entry.second, streams, path, ctx, values))
+                    if (!attribute_floats(entry.second, streams, path, ctx, budget, values))
                     {
                         return false;
                     }
@@ -764,7 +882,7 @@ namespace importer::gltf
                 for (const auto &entry : attributes.colors)
                 {
                     const size_t components = component_count(*entry.second.attribute->data);
-                    if (!attribute_floats(entry.second, streams, path, ctx, values))
+                    if (!attribute_floats(entry.second, streams, path, ctx, budget, values))
                     {
                         return false;
                     }
@@ -783,7 +901,7 @@ namespace importer::gltf
                 for (const auto &entry : attributes.joints)
                 {
                     std::vector<uint32_t> joint_values;
-                    if (!attribute_uints(entry.second, streams, path, ctx, joint_values))
+                    if (!attribute_uints(entry.second, streams, path, ctx, budget, joint_values))
                     {
                         return false;
                     }
@@ -800,7 +918,9 @@ namespace importer::gltf
                         return false;
                     }
                     std::vector<float> weight_values;
-                    if (!attribute_floats(attributes.weights.at(entry.first), streams, path, ctx, weight_values))
+                    if (!attribute_floats(
+                            attributes.weights.at(entry.first), streams, path, ctx, budget, weight_values
+                        ))
                     {
                         return false;
                     }
@@ -823,7 +943,7 @@ namespace importer::gltf
             for (const AttributeSource &source : attributes.custom)
             {
                 const size_t components = component_count(*source.attribute->data);
-                if (!attribute_floats(source, streams, path, ctx, values))
+                if (!attribute_floats(source, streams, path, ctx, budget, values))
                 {
                     return false;
                 }
@@ -842,7 +962,8 @@ namespace importer::gltf
             std::vector<decode::DracoAttribute> &streams,
             scene::Primitive &out,
             const std::string &path,
-            ImportContext &ctx
+            ImportContext &ctx,
+            ZeroFillBudget &budget
         )
         {
             // KHR_gaussian_splatting's degree-0 spherical harmonic basis value.
@@ -853,10 +974,10 @@ namespace importer::gltf
             std::vector<float> rotation;
             std::vector<float> opacity;
             std::vector<float> base_color;
-            if (!attribute_floats(attributes.splat.scale, streams, path, ctx, scale) ||
-                !attribute_floats(attributes.splat.rotation, streams, path, ctx, rotation) ||
-                !attribute_floats(attributes.splat.opacity, streams, path, ctx, opacity) ||
-                !attribute_floats(attributes.splat.base_color, streams, path, ctx, base_color))
+            if (!attribute_floats(attributes.splat.scale, streams, path, ctx, budget, scale) ||
+                !attribute_floats(attributes.splat.rotation, streams, path, ctx, budget, rotation) ||
+                !attribute_floats(attributes.splat.opacity, streams, path, ctx, budget, opacity) ||
+                !attribute_floats(attributes.splat.base_color, streams, path, ctx, budget, base_color))
             {
                 return false;
             }
@@ -906,7 +1027,7 @@ namespace importer::gltf
                 std::vector<float> coefficient;
                 for (size_t k = 0; k < attributes.splat.sh.size(); ++k)
                 {
-                    if (!attribute_floats(attributes.splat.sh[k], streams, path, ctx, coefficient))
+                    if (!attribute_floats(attributes.splat.sh[k], streams, path, ctx, budget, coefficient))
                     {
                         return false;
                     }
@@ -954,11 +1075,15 @@ namespace importer::gltf
         }
 
         bool target_floats(
-            const cgltf_attribute &attribute, std::vector<float> &values, const std::string &path, ImportContext &ctx
+            const cgltf_attribute &attribute,
+            std::vector<float> &values,
+            const std::string &path,
+            ImportContext &ctx,
+            ZeroFillBudget &budget
         )
         {
             std::string error;
-            if (!read_floats(*attribute.data, values, error))
+            if (!read_floats(*attribute.data, values, budget, error))
             {
                 ctx.fail(path + ": attribute " + attribute_name(attribute) + ": " + error);
                 return false;
@@ -967,7 +1092,13 @@ namespace importer::gltf
         }
 
         bool read_targets(
-            const cgltf_data &data, size_t mesh_index, size_t primitive_index, scene::Primitive &out, ImportContext &ctx
+            const cgltf_data &data,
+            size_t mesh_index,
+            size_t primitive_index,
+            const PrimitiveAttributes &base,
+            scene::Primitive &out,
+            ImportContext &ctx,
+            ZeroFillBudget &budget
         )
         {
             const cgltf_mesh &mesh = data.meshes[mesh_index];
@@ -989,28 +1120,37 @@ namespace importer::gltf
                     switch (attribute.type)
                     {
                     case cgltf_attribute_type_position:
-                        if (!check_components(attribute, 3, path, ctx) || !target_floats(attribute, values, path, ctx))
+                        if (!check_components(attribute, 3, path, ctx) ||
+                            !target_floats(attribute, values, path, ctx, budget))
                         {
                             return false;
                         }
                         shape.positions = as_vec3(values);
                         break;
                     case cgltf_attribute_type_normal:
-                        if (!check_components(attribute, 3, path, ctx) || !target_floats(attribute, values, path, ctx))
+                        if (!check_components(attribute, 3, path, ctx) ||
+                            !target_floats(attribute, values, path, ctx, budget))
                         {
                             return false;
                         }
                         shape.normals = as_vec3(values);
                         break;
                     case cgltf_attribute_type_tangent:
-                        if (!check_components(attribute, 3, path, ctx) || !target_floats(attribute, values, path, ctx))
+                        if (!check_components(attribute, 3, path, ctx) ||
+                            !target_floats(attribute, values, path, ctx, budget))
                         {
                             return false;
                         }
                         shape.tangents = as_vec3(values);
                         break;
                     case cgltf_attribute_type_texcoord:
-                        if (!check_components(attribute, 2, path, ctx) || !target_floats(attribute, values, path, ctx))
+                        if (base.texcoords.find(attribute.index) == base.texcoords.end())
+                        {
+                            ctx.fail(path + ": TEXCOORD_" + std::to_string(attribute.index) + " has no base set");
+                            return false;
+                        }
+                        if (!check_components(attribute, 2, path, ctx) ||
+                            !target_floats(attribute, values, path, ctx, budget))
                         {
                             return false;
                         }
@@ -1022,8 +1162,13 @@ namespace importer::gltf
                         break;
                     case cgltf_attribute_type_color:
                     {
+                        if (base.colors.find(attribute.index) == base.colors.end())
+                        {
+                            ctx.fail(path + ": COLOR_" + std::to_string(attribute.index) + " has no base set");
+                            return false;
+                        }
                         if (!check_color_components(attribute, path, ctx) ||
-                            !target_floats(attribute, values, path, ctx))
+                            !target_floats(attribute, values, path, ctx, budget))
                         {
                             return false;
                         }
@@ -1078,7 +1223,8 @@ namespace importer::gltf
             size_t primitive_index,
             scene::Primitive &out,
             bool &keep,
-            ImportContext &ctx
+            ImportContext &ctx,
+            ZeroFillBudget &budget
         )
         {
             const cgltf_primitive &primitive = data.meshes[mesh_index].primitives[primitive_index];
@@ -1093,7 +1239,7 @@ namespace importer::gltf
             }
 
             PrimitiveAttributes attributes;
-            if (!classify_attributes(primitive, splat, attributes, path, ctx))
+            if (!classify_attributes(data, primitive, splat, attributes, path, ctx))
             {
                 return false;
             }
@@ -1118,7 +1264,7 @@ namespace importer::gltf
                     return false;
                 }
             }
-            else if (!expand_topology(primitive, vertex_count, out, keep, path, ctx))
+            else if (!expand_topology(primitive, *attributes.position.attribute->data, out, keep, path, ctx, budget))
             {
                 return false;
             }
@@ -1127,39 +1273,31 @@ namespace importer::gltf
                 return true;
             }
 
-            if (!fill_vertices(attributes, streams, out, path, ctx))
+            if (!fill_vertices(attributes, streams, out, path, ctx, budget))
             {
                 return false;
             }
-            if (splat_primitive && !add_splat_data(attributes, splat, streams, out, path, ctx))
+            if (splat_primitive && !add_splat_data(attributes, splat, streams, out, path, ctx, budget))
             {
                 return false;
             }
-            if (!read_targets(data, mesh_index, primitive_index, out, ctx))
+            if (!read_targets(data, mesh_index, primitive_index, attributes, out, ctx, budget))
             {
                 return false;
             }
             read_variant_mappings(data, primitive, out);
-            if (splat_primitive)
-            {
-                read_passthrough(
-                    primitive.extras, primitive.extensions, primitive.extensions_count, out.extras,
-                    { "KHR_gaussian_splatting" }
-                );
-            }
-            else
-            {
-                read_passthrough(primitive.extras, primitive.extensions, primitive.extensions_count, out.extras);
-            }
+            // KHR_gaussian_splatting stays whole in extras, so values the scene does not model,
+            // such as projection and sortingMethod, survive with the rest.
+            read_passthrough(data, primitive.extras, primitive.extensions, primitive.extensions_count, out.extras);
             return true;
         }
     } // namespace
 
-    bool read_mesh(const cgltf_data &data, size_t index, scene::Mesh &out, ImportContext &ctx)
+    bool read_mesh(const cgltf_data &data, size_t index, scene::Mesh &out, ImportContext &ctx, ZeroFillBudget &budget)
     {
         const cgltf_mesh &mesh = data.meshes[index];
         out.name = json_text(mesh.name);
-        read_mesh_passthrough(data, mesh, out.extras);
+        read_passthrough(data, mesh.extras, mesh.extensions, mesh.extensions_count, out.extras);
         if (mesh.weights != nullptr)
         {
             out.morph_weights.assign(mesh.weights, mesh.weights + mesh.weights_count);
@@ -1173,7 +1311,7 @@ namespace importer::gltf
                 primitive.material = static_cast<uint32_t>(cgltf_material_index(&data, mesh.primitives[p].material));
             }
             bool keep = true;
-            if (!read_primitive(data, index, p, primitive, keep, ctx))
+            if (!read_primitive(data, index, p, primitive, keep, ctx, budget))
             {
                 return false;
             }

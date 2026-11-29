@@ -28,8 +28,19 @@ namespace importer::fbx
         {
             out.name = text(camera.name);
             out.extras.properties = properties(camera.props, true);
-            out.znear = camera.near_plane;
-            out.zfar = camera.far_plane;
+            // ufbx reports 0 for NearPlane, FarPlane and the field of view a camera does not
+            // author, and the vertical extent can come from any of several properties
+            // (FieldOfView, FieldOfViewY, FocalLength with film size), so a property lookup
+            // cannot name them all: a non-positive value is read as absent and keeps the
+            // scene default.
+            if (camera.near_plane > 0.0)
+            {
+                out.znear = camera.near_plane;
+            }
+            if (camera.far_plane > 0.0)
+            {
+                out.zfar = camera.far_plane;
+            }
             switch (camera.projection_mode)
             {
             case UFBX_PROJECTION_MODE_ORTHOGRAPHIC:
@@ -41,7 +52,11 @@ namespace importer::fbx
             case UFBX_PROJECTION_MODE_PERSPECTIVE:
             case UFBX_PROJECTION_MODE_FORCE_32BIT:
                 out.projection = scene::Projection::Perspective;
-                out.yfov = 2.0 * std::atan(camera.field_of_view_tan.y);
+                // ApertureMode 3 without a focal length divides by zero inside ufbx.
+                if (std::isfinite(camera.field_of_view_tan.y) && camera.field_of_view_tan.y > 0.0)
+                {
+                    out.yfov = 2.0 * std::atan(camera.field_of_view_tan.y);
+                }
                 out.aspect_ratio =
                     std::isfinite(camera.aspect_ratio) && camera.aspect_ratio > 0.0 ? camera.aspect_ratio : 0.0;
                 break;
@@ -127,15 +142,37 @@ namespace importer::fbx
             {
                 lod.levels.push_back(node.children.data[i]->typed_id);
             }
-            // The distance on the first level is the group's own switch-on point, not a
-            // threshold between levels.
+            // ufbx gives the first level no authored distance (0, or 100 percent for relative
+            // groups): FBX's Thresholds|LevelN is the switch to level N + 1.
             const double scale = group.relative_distances ? 0.01 : 1.0;
             for (size_t i = 1; i < level_count; i++)
             {
                 lod.thresholds.push_back(group.lod_levels.data[i].distance * scale);
             }
             lod.metric = group.relative_distances ? scene::LodMetric::ScreenCoverage : scene::LodMetric::Distance;
-            out.nodes[node.typed_id].lod = std::move(lod);
+
+            scene::Node &target = out.nodes[node.typed_id];
+            // The distance limits are camera distances whatever the level metric, so they become
+            // the cull bound only for distance groups and are kept as properties otherwise.
+            if (group.use_distance_limit)
+            {
+                target.extras.properties.push_back(scene::Property{ "lod_distance_min",
+                                                                    number_text(group.distance_limit_min) });
+                if (group.relative_distances)
+                {
+                    target.extras.properties.push_back(scene::Property{ "lod_distance_max",
+                                                                        number_text(group.distance_limit_max) });
+                }
+                else
+                {
+                    lod.cull = group.distance_limit_max;
+                }
+            }
+            if (group.ignore_parent_transform)
+            {
+                target.extras.properties.push_back(scene::Property{ "lod_world_space", "true" });
+            }
+            target.lod = std::move(lod);
         }
     } // namespace
 

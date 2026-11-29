@@ -100,9 +100,9 @@ namespace scene
 
             std::string run()
             {
-                (void)(check_scenes() && check_nodes() && check_hierarchy() && check_meshes() && check_materials() &&
-                       check_textures() && check_images() && check_skins() && check_bindings() && check_animations() &&
-                       check_image_based_lights());
+                (void)(check_scenes() && check_nodes() && check_hierarchy() && check_lod_levels() && check_meshes() &&
+                       check_materials() && check_textures() && check_images() && check_skins() && check_bindings() &&
+                       check_animations() && check_image_based_lights());
                 return error_;
             }
 
@@ -167,6 +167,7 @@ namespace scene
             bool check_scenes();
             bool check_nodes();
             bool check_hierarchy();
+            bool check_lod_levels();
             bool check_meshes();
             bool check_primitive(size_t mesh, size_t primitive);
             bool check_morph_targets(size_t mesh, size_t primitive);
@@ -311,6 +312,74 @@ namespace scene
                     if (!std::isfinite(lod.thresholds[j]))
                     {
                         return fail(at(field(".lod.thresholds"), j), "not finite");
+                    }
+                }
+                if (std::isinf(lod.cull))
+                {
+                    return fail(field(".lod.cull"), "infinite");
+                }
+            }
+            return true;
+        }
+
+        // Runs after check_hierarchy, so the parent links form a forest.
+        bool Checker::check_lod_levels()
+        {
+            const size_t node_count = s_.nodes.size();
+            if (std::none_of(s_.nodes.begin(), s_.nodes.end(), [](const Node &node) { return node.lod.has_value(); }))
+            {
+                return true;
+            }
+
+            // Preorder entry and exit stamps: a is an ancestor of b exactly when b's stamps nest
+            // inside a's, so each level costs one comparison however deep the hierarchy is.
+            std::vector<size_t> enter(node_count, 0);
+            std::vector<size_t> leave(node_count, 0);
+            std::vector<std::pair<uint32_t, size_t>> stack;
+            size_t clock = 0;
+            for (size_t root = 0; root < node_count; ++root)
+            {
+                if (s_.nodes[root].parent != NONE)
+                {
+                    continue;
+                }
+                stack.emplace_back(static_cast<uint32_t>(root), 0);
+                enter[root] = clock++;
+                while (!stack.empty())
+                {
+                    auto &[node, next] = stack.back();
+                    const std::vector<uint32_t> &children = s_.nodes[node].children;
+                    if (next < children.size())
+                    {
+                        const uint32_t child = children[next++];
+                        enter[child] = clock++;
+                        stack.emplace_back(child, 0);
+                        continue;
+                    }
+                    leave[node] = clock++;
+                    stack.pop_back();
+                }
+            }
+
+            for (size_t i = 0; i < node_count; ++i)
+            {
+                const std::optional<LodGroup> &lod = s_.nodes[i].lod;
+                if (!lod)
+                {
+                    continue;
+                }
+                const std::vector<uint32_t> &levels = lod->levels;
+                for (size_t j = 0; j < levels.size(); ++j)
+                {
+                    const uint32_t level = levels[j];
+                    // The owner may be its own first level (MSFT_lod); any other ancestor would
+                    // make drawing through the group reach the group again.
+                    if (level != i && enter[level] <= enter[i] && leave[i] <= leave[level])
+                    {
+                        return fail(
+                            at(at("nodes", i) + ".lod.levels", j),
+                            "node " + std::to_string(level) + " is an ancestor of the group"
+                        );
                     }
                 }
             }
@@ -769,10 +838,21 @@ namespace scene
                 for (const auto &entry : slots)
                 {
                     const TextureRef *texture = entry.second;
-                    const auto path = [&] { return at("materials", i) + "." + entry.first + ".texture"; };
-                    if (texture != nullptr && !ref(texture->texture, s_.textures.size(), "textures", path))
+                    if (texture == nullptr)
+                    {
+                        continue;
+                    }
+                    const auto slot_path = [&](const char *name)
+                    { return at("materials", i) + "." + entry.first + name; };
+                    if (!ref(texture->texture, s_.textures.size(), "textures", [&] { return slot_path(".texture"); }))
                     {
                         return false;
+                    }
+                    const std::optional<UvTransform> &transform = texture->transform;
+                    if (transform && (!is_finite(transform->offset) || !std::isfinite(transform->rotation) ||
+                                      !is_finite(transform->scale)))
+                    {
+                        return fail(slot_path(".transform"), "not finite");
                     }
                 }
             }
@@ -1016,6 +1096,14 @@ namespace scene
                     else if (!required_ref(channel.node, s_.nodes.size(), "nodes", node_path))
                     {
                         return false;
+                    }
+
+                    if (needed != 0 && s_.nodes[channel.node].local.matrix)
+                    {
+                        return fail(
+                            field(".path"), std::string(target) + " of nodes[" + std::to_string(channel.node) +
+                                                "], whose transform is a matrix"
+                        );
                     }
 
                     const uint32_t components = animation.samplers[channel.sampler].components;

@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -207,6 +208,14 @@ namespace importer::gltf
     Document::~Document()
     {
         cgltf_free(data_);
+    }
+
+    uint64_t Document::loaded_bytes() const noexcept
+    {
+        return std::accumulate(
+            owned_.begin(), owned_.end(), uint64_t{ file_.size() },
+            [](uint64_t total, const std::vector<uint8_t> &buffer) { return total + buffer.size(); }
+        );
     }
 
     Document::Document(Document &&other) noexcept

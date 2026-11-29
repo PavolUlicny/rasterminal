@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
@@ -406,6 +407,22 @@ TEST(obj_scene, extension_blocks)
     ASSERT_FALSE(sheen_only.anisotropy.has_value());
 }
 
+// A -s value past float range cannot be carried; the map stays without its transform.
+TEST(obj_scene, out_of_range_texture_options_are_ignored)
+{
+    TmpFile mtl(tmp_path("obj_scene_texopt_range.mtl"), "newmtl M\nmap_Kd -s 1e39 1 1 d.png\n");
+    TmpFile obj(
+        tmp_path("obj_scene_texopt_range.obj"), "mtllib obj_scene_texopt_range.mtl\n"
+                                                "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                                "usemtl M\nf 1 2 3\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_TRUE(material.phong->diffuse_texture.valid());
+    ASSERT_FALSE(material.phong->diffuse_texture.transform.has_value());
+}
+
 TEST(obj_scene, texture_options)
 {
     // tinyobjloader's -o/-s parsers read up to three values, so the unused third component is
@@ -475,4 +492,224 @@ TEST(obj_scene, texture_paths_use_fallbacks)
         }
     }
     ASSERT_TRUE(fallback_noted);
+}
+
+// OBJ and MTL continue a line on the next when a backslash is its last non-whitespace
+// character: a face's corners, a key's values and a map's options and name all survive the
+// join, and the map registers one image, not the truncated half-line.
+TEST(obj_scene, line_continuations_join_faces_and_maps)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_continued.mtl"), "newmtl M\n"
+                                             "Kd 0.9 0.8 \\\n"
+                                             "0.7\n"
+                                             "map_Kd -clamp on \\\n"
+                                             "wood.png\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_continued.obj"), "mtllib obj_scene_continued.mtl\n"
+                                             "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                             "usemtl M\n"
+                                             "f 1 2 \\\n"
+                                             "3\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Mesh &mesh = scene.meshes[0];
+    ASSERT_EQ(mesh.primitives.size(), size_t{ 1 });
+    const scene::Primitive &primitive = mesh.primitives[0];
+    ASSERT_EQ(primitive.indices.size(), size_t{ 3 });
+    ASSERT_EQ(primitive.material, uint32_t{ 0 });
+
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_NEAR(material.phong->diffuse.x, 0.9f, 1e-6f);
+    ASSERT_NEAR(material.phong->diffuse.y, 0.8f, 1e-6f);
+    ASSERT_NEAR(material.phong->diffuse.z, 0.7f, 1e-6f);
+    ASSERT_TRUE(image_uri(scene, material.phong->diffuse_texture) == "wood.png");
+    const scene::Texture &texture = scene.textures[material.phong->diffuse_texture.texture];
+    ASSERT_TRUE(texture.sampler != scene::NONE);
+    ASSERT_EQ(scene.samplers[texture.sampler].wrap_s, scene::Wrap::ClampToEdge);
+    ASSERT_EQ(scene.images.size(), size_t{ 1 });
+}
+
+// Keys a material's block does not state keep the scene's Phong defaults, not
+// tinyobjloader's: diffuse 0.8, shininess 0, transmission filter 1 and illum -1. A map does
+// not state the factor it scales, so `bare` keeps the defaults beside its texture.
+TEST(obj_scene, absent_mtl_keys_keep_scene_defaults)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_defaults.mtl"), "newmtl bare\n"
+                                            "map_Kd tex.png\n"
+                                            "newmtl full\n"
+                                            "Kd 0.4 0.5 0.6\n"
+                                            "Ns 42\n"
+                                            "Tf 0.9 0.8 0.7\n"
+                                            "illum 2\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_defaults.obj"), "mtllib obj_scene_defaults.mtl\n"
+                                            "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n"
+                                            "usemtl bare\nf 1 2 3\n"
+                                            "usemtl full\nf 1 2 4\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.materials.size(), size_t{ 2 });
+
+    const scene::Material &bare = scene.materials[0];
+    ASSERT_TRUE(bare.phong.has_value());
+    ASSERT_NEAR(bare.phong->diffuse.x, 0.8f, 1e-6f);
+    ASSERT_NEAR(bare.phong->diffuse.y, 0.8f, 1e-6f);
+    ASSERT_NEAR(bare.phong->diffuse.z, 0.8f, 1e-6f);
+    ASSERT_NEAR(bare.phong->shininess, 0.0f, 1e-6f);
+    ASSERT_NEAR(bare.phong->transmission_filter.x, 1.0f, 1e-6f);
+    ASSERT_NEAR(bare.phong->transmission_filter.y, 1.0f, 1e-6f);
+    ASSERT_NEAR(bare.phong->transmission_filter.z, 1.0f, 1e-6f);
+    ASSERT_EQ(bare.phong->illum, -1);
+    ASSERT_TRUE(image_uri(scene, bare.phong->diffuse_texture) == "tex.png");
+    // The base color follows the Phong diffuse.
+    ASSERT_NEAR(bare.base_color.x, 0.8f, 1e-6f);
+    ASSERT_NEAR(bare.base_color.y, 0.8f, 1e-6f);
+    ASSERT_NEAR(bare.base_color.z, 0.8f, 1e-6f);
+
+    const scene::Material &full = scene.materials[1];
+    ASSERT_TRUE(full.phong.has_value());
+    ASSERT_NEAR(full.phong->diffuse.x, 0.4f, 1e-6f);
+    ASSERT_NEAR(full.phong->diffuse.y, 0.5f, 1e-6f);
+    ASSERT_NEAR(full.phong->diffuse.z, 0.6f, 1e-6f);
+    ASSERT_NEAR(full.phong->shininess, 42.0f, 1e-6f);
+    ASSERT_NEAR(full.phong->transmission_filter.x, 0.9f, 1e-6f);
+    ASSERT_NEAR(full.phong->transmission_filter.y, 0.8f, 1e-6f);
+    ASSERT_NEAR(full.phong->transmission_filter.z, 0.7f, 1e-6f);
+    ASSERT_EQ(full.phong->illum, 2);
+    ASSERT_NEAR(full.base_color.x, 0.4f, 1e-6f);
+    ASSERT_NEAR(full.base_color.y, 0.5f, 1e-6f);
+    ASSERT_NEAR(full.base_color.z, 0.6f, 1e-6f);
+}
+
+// Keys before the first `newmtl` reach no material: the block resets there, so the material
+// keeps the scene defaults for them.
+TEST(obj_scene, keys_before_the_first_newmtl_reach_no_material)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_prenewmtl.mtl"), "Kd 0.1 0.2 0.3\n"
+                                             "newmtl A\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_prenewmtl.obj"), "mtllib obj_scene_prenewmtl.mtl\n"
+                                             "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                             "usemtl A\nf 1 2 3\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.materials.size(), size_t{ 1 });
+    const scene::Material &material = scene.materials[0];
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_NEAR(material.phong->diffuse.x, 0.8f, 1e-6f);
+    ASSERT_NEAR(material.phong->diffuse.y, 0.8f, 1e-6f);
+    ASSERT_NEAR(material.phong->diffuse.z, 0.8f, 1e-6f);
+}
+
+// Keys tinyobjloader does not map become the material's properties, in file order.
+TEST(obj_scene, unknown_mtl_keys_pass_through_in_file_order)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_unknown.mtl"), "newmtl U\n"
+                                           "zebra 1 2\n"
+                                           "Kd 0.5 0.5 0.5\n"
+                                           "alpha 0.5\n"
+                                           "Pr 0.2\n"
+                                           "beta x\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_unknown.obj"), "mtllib obj_scene_unknown.mtl\n"
+                                           "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                           "usemtl U\nf 1 2 3\n"
+    );
+
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_EQ(material.model, scene::ShadingModel::MetallicRoughness);
+    ASSERT_NEAR(material.roughness, 0.2f, 1e-6f);
+
+    ASSERT_EQ(material.extras.properties.size(), size_t{ 3 });
+    ASSERT_TRUE(material.extras.properties[0].name == "zebra");
+    ASSERT_TRUE(material.extras.properties[0].value == "1 2");
+    ASSERT_TRUE(material.extras.properties[1].name == "alpha");
+    ASSERT_TRUE(material.extras.properties[1].value == "0.5");
+    ASSERT_TRUE(material.extras.properties[2].name == "beta");
+    ASSERT_TRUE(material.extras.properties[2].value == "x");
+}
+
+// LoadMtl names an unknown key up to its first space, so a tab before it stays in the name.
+TEST(obj_scene, unknown_mtl_key_with_a_tab_keeps_loadmtl_name)
+{
+    TmpFile mtl(tmp_path("obj_scene_tabkey.mtl"), "newmtl U\nzebra\t1 2\n");
+    TmpFile obj(
+        tmp_path("obj_scene_tabkey.obj"), "mtllib obj_scene_tabkey.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl U\nf 1 2 3\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_EQ(material.extras.properties.size(), size_t{ 1 });
+    ASSERT_TRUE(material.extras.properties[0].name == "zebra\t1");
+}
+
+// A NUL inside a newmtl name ends the name for LoadMtl but not for the key scan; the import
+// still loads and keeps tinyobjloader's values.
+TEST(obj_scene, mtl_scan_disagreement_does_not_fail_the_import)
+{
+    const std::string text("newmtl \0junk\nnewmtl A\nKd 1 0 0\n", 31);
+    TmpFile mtl(tmp_path("obj_scene_nulname.mtl"), text);
+    TmpFile obj(
+        tmp_path("obj_scene_nulname.obj"),
+        "mtllib obj_scene_nulname.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl A\nf 1 2 3\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_NEAR(material.phong->diffuse.x, 1.0f, 1e-6f);
+}
+
+// tinyobjloader ends a line at a bare carriage return too, so the continuation pre-scan does.
+TEST(obj_scene, continuations_in_carriage_return_files)
+{
+    TmpFile obj(tmp_path("obj_scene_cr.obj"), "v 0 0 0\rv 1 0 0\rv 0 1 0\rf 1 2 \\\r3\r");
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.meshes[0].primitives[0].indices.size(), size_t{ 3 });
+}
+
+// The mtllib name resolves through the import's resources, so a wrong-case reference still
+// finds its file, with the same note the texture fallbacks produce.
+TEST(obj_scene, mtllib_resolves_through_fallbacks)
+{
+    TmpFile mtl(tmp_path("obj_scene_ResOlVe.mtl"), "newmtl M\nKd 1 0 0\n");
+    TmpFile obj(
+        tmp_path("obj_scene_resolve.obj"), "mtllib obj_scene_resolve.mtl\n"
+                                           "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                           "usemtl M\nf 1 2 3\n"
+    );
+
+    const importer::ImportResult result = importer::import_scene(obj.path, importer::ImportOptions{});
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.materials.size(), size_t{ 1 });
+    const scene::Material &material = result.scene.materials[0];
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_NEAR(material.phong->diffuse.x, 1.0f, 1e-6f);
+
+    // A case-insensitive file system (Windows, default macOS) finds the name as written, so
+    // only a case-sensitive one takes the fallback that adds the note.
+    if (std::filesystem::exists(std::filesystem::u8path(tmp_path("obj_scene_resolve.mtl"))))
+    {
+        return;
+    }
+    bool noted = false;
+    for (const std::string &message : result.diagnostics.messages())
+    {
+        if (message.find("'obj_scene_resolve.mtl' not found as written") != std::string::npos)
+        {
+            noted = true;
+        }
+    }
+    ASSERT_TRUE(noted);
 }

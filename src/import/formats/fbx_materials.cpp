@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -78,7 +79,8 @@ namespace importer::fbx
         {
           public:
             TextureRefs(const ufbx_scene &fbx, ImportContext &ctx)
-                : ctx_(&ctx), substituted_(fbx.textures.count, false), sheared_(fbx.textures.count, false)
+                : ctx_(&ctx), substituted_(fbx.textures.count, false), sheared_(fbx.textures.count, false),
+                  nonfinite_(fbx.textures.count, false)
             {
             }
 
@@ -122,7 +124,9 @@ namespace importer::fbx
             }
 
           private:
-            [[nodiscard]] scene::UvTransform uv_transform(const ufbx_texture &file)
+            // Scene validation rejects a non-finite transform, which would fail the whole
+            // import, so the transform is dropped with a note naming the texture instead.
+            [[nodiscard]] std::optional<scene::UvTransform> uv_transform(const ufbx_texture &file)
             {
                 const ufbx_matrix &m = file.uv_to_texture;
                 const double a = m.m00;
@@ -140,6 +144,14 @@ namespace importer::fbx
                 result.offset = { static_cast<float>(m.m01 + m.m03), static_cast<float>(1.0 - m.m11 - m.m13) };
                 result.rotation = static_cast<float>(rotation);
                 result.scale = { static_cast<float>(std::hypot(a, c)), static_cast<float>(scale_y) };
+                if (!std::isfinite(result.offset.x) || !std::isfinite(result.offset.y) ||
+                    !std::isfinite(result.rotation) || !std::isfinite(result.scale.x) || !std::isfinite(result.scale.y))
+                {
+                    note_once(
+                        nonfinite_, file, "texture '" + text(file.name) + "': UV transform is not finite, dropped"
+                    );
+                    return std::nullopt;
+                }
                 const double residual =
                     std::fabs(b - (scale_y * std::sin(rotation))) + std::fabs(d - (scale_y * std::cos(rotation)));
                 if (residual > 1e-6 * std::max(1.0, std::fabs(scale_y)))
@@ -161,6 +173,7 @@ namespace importer::fbx
             ImportContext *ctx_;
             std::vector<bool> substituted_;
             std::vector<bool> sheared_;
+            std::vector<bool> nonfinite_;
         };
 
         // One image per texture file, in ufbx order: embedded content when it has any, else the

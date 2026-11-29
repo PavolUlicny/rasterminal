@@ -15,7 +15,6 @@
 #include <utility>
 #include <vector>
 
-// The implementation lives in src/render/texture.cpp until the old texture loaders go away.
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 

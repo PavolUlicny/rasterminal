@@ -235,7 +235,7 @@ TEST(webp_decode, valid_header_corrupt_body_returns_false)
     ASSERT_FALSE(importer::decode_webp_rgba(k_webp_corrupt_body, k_webp_corrupt_body_len, rgba, w, h));
 }
 
-// Thread safety: parallel decode (decode_textures runs in parallel)
+// Thread safety: parallel decode (decode_images runs in parallel)
 
 TEST(webp_decode, concurrent_decode_is_thread_safe)
 {

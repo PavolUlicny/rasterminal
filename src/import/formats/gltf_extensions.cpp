@@ -66,6 +66,31 @@ namespace importer::gltf
             return std::string(kind) + ' ' + std::to_string(index);
         }
 
+        // The raw JSON text of an extras value. cgltf's parsed copy drops the quotes around a
+        // string, so the text comes from the token offsets, which are deprecated but the only
+        // way to tell a string token from a bare value; a string's quotes are restored.
+        std::string extras_json(const cgltf_data &data, const cgltf_extras &extras)
+        {
+            const size_t start = extras.start_offset;
+            const size_t end = extras.end_offset;
+            if (data.json == nullptr || end < start || end > data.json_size)
+            {
+                return {};
+            }
+            const bool quoted = start > 0 && data.json[start - 1] == '"';
+            std::string json;
+            if (quoted)
+            {
+                json.push_back('"');
+            }
+            json.append(data.json + start, end - start);
+            if (quoted)
+            {
+                json.push_back('"');
+            }
+            return json;
+        }
+
         int find_extension(const cgltf_extension *extensions, size_t count, std::string_view name)
         {
             for (size_t i = 0; i < count; ++i)
@@ -197,6 +222,7 @@ namespace importer::gltf
 
         // MSFT_screencoverage, one entry per LOD level including the highest-detail node.
         bool read_screen_coverage(
+            const cgltf_data &data,
             const cgltf_extras &extras,
             const std::string &path,
             std::vector<double> &out,
@@ -205,13 +231,9 @@ namespace importer::gltf
         )
         {
             present = false;
-            if (extras.data == nullptr)
-            {
-                return true;
-            }
             JsonValue json;
             std::string error;
-            if (!json.parse(extras.data, error))
+            if (!json.parse(extras_json(data, extras), error))
             {
                 return true;
             }
@@ -277,7 +299,7 @@ namespace importer::gltf
 
             std::vector<double> coverage;
             bool has_coverage = false;
-            if (!read_screen_coverage(source.extras, path, coverage, has_coverage, ctx))
+            if (!read_screen_coverage(data, source.extras, path, coverage, has_coverage, ctx))
             {
                 return false;
             }
@@ -297,6 +319,11 @@ namespace importer::gltf
                     group.thresholds.assign(
                         coverage.begin(), std::next(coverage.begin(), static_cast<std::ptrdiff_t>(thresholds))
                     );
+                }
+                // The last value of a full array is where the group stops drawing.
+                if (coverage.size() >= group.levels.size())
+                {
+                    group.cull = coverage.back();
                 }
             }
             out.lod = std::move(group);
@@ -682,6 +709,7 @@ namespace importer::gltf
     }
 
     void read_passthrough(
+        const cgltf_data &data,
         const cgltf_extras &extras,
         const cgltf_extension *extensions,
         size_t count,
@@ -689,10 +717,7 @@ namespace importer::gltf
         std::initializer_list<std::string_view> mapped
     )
     {
-        if (extras.data != nullptr)
-        {
-            out.json = extras.data;
-        }
+        out.json = extras_json(data, extras);
         for (size_t i = 0; i < count; ++i)
         {
             const std::string name = json_text(extensions[i].name);
@@ -705,42 +730,16 @@ namespace importer::gltf
         }
     }
 
-    void read_mesh_passthrough(const cgltf_data &data, const cgltf_mesh &source, scene::Extras &out)
-    {
-        std::string json;
-        if (source.extras.data != nullptr)
-        {
-            json = source.extras.data;
-        }
-        else if (data.json != nullptr && source.extras.end_offset > source.extras.start_offset)
-        {
-            // A string token's offsets sit inside its quotes.
-            const size_t start = source.extras.start_offset;
-            const size_t end = source.extras.end_offset;
-            const bool quoted = start > 0 && data.json[start - 1] == '"';
-            if (quoted)
-            {
-                json.push_back('"');
-            }
-            json.append(data.json + start, end - start);
-            if (quoted)
-            {
-                json.push_back('"');
-            }
-        }
-        cgltf_extras extras = source.extras;
-        extras.data = json.empty() ? nullptr : json.data();
-        read_passthrough(extras, source.extensions, source.extensions_count, out);
-    }
-
     void read_document_extensions(const cgltf_data &data, scene::Scene &out)
     {
         read_passthrough(
-            data.extras, data.data_extensions, data.data_extensions_count, out.extras, { "EXT_lights_image_based" }
+            data, data.extras, data.data_extensions, data.data_extensions_count, out.extras,
+            { "EXT_lights_image_based" }
         );
-        if (data.asset.extras.data != nullptr)
+        std::string asset_extras = extras_json(data, data.asset.extras);
+        if (!asset_extras.empty())
         {
-            out.extras.properties.push_back(scene::Property{ "asset.extras", data.asset.extras.data });
+            out.extras.properties.push_back(scene::Property{ "asset.extras", std::move(asset_extras) });
         }
     }
 
@@ -840,7 +839,8 @@ namespace importer::gltf
             return false;
         }
         read_passthrough(
-            source.extras, source.extensions, source.extensions_count, out.extras, { "KHR_node_visibility", "MSFT_lod" }
+            data, source.extras, source.extensions, source.extensions_count, out.extras,
+            { "KHR_node_visibility", "MSFT_lod" }
         );
         return true;
     }
@@ -902,7 +902,8 @@ namespace importer::gltf
             out.volume_scatter = volume_scatter;
         }
         read_passthrough(
-            source.extras, source.extensions, source.extensions_count, out.extras, { "KHR_materials_volume_scatter" }
+            data, source.extras, source.extensions, source.extensions_count, out.extras,
+            { "KHR_materials_volume_scatter" }
         );
         return true;
     }
@@ -937,7 +938,9 @@ namespace importer::gltf
             }
             out.image = static_cast<uint32_t>(image);
         }
-        read_passthrough(source.extras, source.extensions, source.extensions_count, out.extras, { "MSFT_texture_dds" });
+        read_passthrough(
+            data, source.extras, source.extensions, source.extensions_count, out.extras, { "MSFT_texture_dds" }
+        );
         return true;
     }
 

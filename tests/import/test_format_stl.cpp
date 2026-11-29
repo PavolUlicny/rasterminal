@@ -406,3 +406,24 @@ TEST(stl_scene, truncated_and_inflated_binary)
     TmpFile inflated_stl(tmp_path("stl_scene_inflated.stl"), inflated);
     assert_import_rejects(inflated_stl.path);
 }
+
+// A binary file whose 80-byte header starts with `solid` still loads as binary, because the
+// declared count fits its size; one shorter than its declared count is rejected rather than
+// parsed as the ASCII the header suggests.
+TEST(stl_scene, solid_prefixed_header_detects_binary_by_size)
+{
+    BinaryStl file("solid looks ascii but is binary");
+    file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 1, 0, 0, 0, 1, 0 });
+    TmpFile stl(tmp_path("stl_scene_solid_binary.stl"), file.finish());
+
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    ASSERT_TRUE(scene.source.version == "binary");
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 3 });
+    ASSERT_EQ(primitive.indices.size(), size_t{ 3 });
+
+    std::string truncated = file.finish();
+    truncated[80] = 2; // declares two triangles but holds one
+    TmpFile truncated_stl(tmp_path("stl_scene_solid_truncated.stl"), truncated);
+    assert_import_rejects(truncated_stl.path);
+}

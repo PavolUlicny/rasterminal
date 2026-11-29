@@ -15,6 +15,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -499,6 +500,11 @@ namespace importer::ply
         bool check_sizes(const Header &header, uint64_t body, std::vector<size_t> &rows, std::string &error)
         {
             const bool binary = header.format != Format::Ascii;
+            // All elements draw their rows from one budget, so many elements cannot
+            // together declare more than the file holds while each one alone fits it. An
+            // ASCII value costs a separator and a digit, except the file's last value, which
+            // needs no separator after it.
+            uint64_t budget = binary ? body : body + 1;
             for (const Element &element : header.elements)
             {
                 if (element.count != 0 && element.properties.empty())
@@ -540,11 +546,13 @@ namespace importer::ply
                     error = too_many;
                     return false;
                 }
-                if (minimum != 0 && element.count * minimum > body)
+                const uint64_t total = element.count * minimum;
+                if (total > budget)
                 {
                     error = too_many;
                     return false;
                 }
+                budget -= total;
 
                 size_t row_count = 0;
                 if constexpr (sizeof(size_t) < sizeof(uint64_t))
@@ -895,9 +903,21 @@ namespace importer::ply
         }
 
         bool check_list_growth(
-            const Element &element, size_t row, Column &column, uint64_t count, size_t &old_size, std::string &error
+            const Element &element,
+            size_t row,
+            Column &column,
+            uint64_t count,
+            uint64_t needed,
+            uint64_t remaining,
+            size_t &old_size,
+            std::string &error
         )
         {
+            if (needed > remaining)
+            {
+                error = truncated_reason(element.name, row);
+                return false;
+            }
             const uint64_t values = column.offsets[row];
             if (count > kMaxListValues - values)
             {
@@ -925,7 +945,9 @@ namespace importer::ply
             return true;
         }
 
-        bool read_binary_body(Stream &stream, File &file, const std::vector<size_t> &rows, std::string &error)
+        bool read_binary_body(
+            Stream &stream, File &file, const std::vector<size_t> &rows, uint64_t total, std::string &error
+        )
         {
             const ByteOrder order = file.header.format == Format::BinaryBigEndian ? ByteOrder::Big : ByteOrder::Little;
             for (size_t e = 0; e < file.header.elements.size(); e++)
@@ -962,7 +984,10 @@ namespace importer::ply
                             return false;
                         }
                         size_t old_size = 0;
-                        if (!check_list_growth(element, r, column, count, old_size, error))
+                        const uint64_t needed = count * type_size(property.type);
+                        // A file that grew after it was sized reads past `total`.
+                        const uint64_t remaining = stream.consumed() < total ? total - stream.consumed() : 0;
+                        if (!check_list_growth(element, r, column, count, needed, remaining, old_size, error))
                         {
                             return false;
                         }
@@ -983,7 +1008,8 @@ namespace importer::ply
             return true;
         }
 
-        bool read_ascii_body(Stream &stream, File &file, const std::vector<size_t> &rows, std::string &error)
+        bool
+        read_ascii_body(Stream &stream, File &file, const std::vector<size_t> &rows, uint64_t total, std::string &error)
         {
             std::string token;
             for (size_t e = 0; e < file.header.elements.size(); e++)
@@ -1026,7 +1052,11 @@ namespace importer::ply
                             return false;
                         }
                         size_t old_size = 0;
-                        if (!check_list_growth(element, r, column, count, old_size, error))
+                        // One ASCII value costs at least two bytes: a digit and a separator.
+                        const uint64_t needed = count * 2;
+                        // A file that grew after it was sized reads past `total`.
+                        const uint64_t remaining = stream.consumed() < total ? total - stream.consumed() : 0;
+                        if (!check_list_growth(element, r, column, count, needed, remaining, old_size, error))
                         {
                             return false;
                         }
@@ -1096,9 +1126,9 @@ namespace importer::ply
             }
             if (file.header.format == Format::Ascii)
             {
-                return read_ascii_body(stream, file, rows, error);
+                return read_ascii_body(stream, file, rows, static_cast<uint64_t>(size), error);
             }
-            return read_binary_body(stream, file, rows, error);
+            return read_binary_body(stream, file, rows, static_cast<uint64_t>(size), error);
         }
     } // namespace
 
@@ -1203,6 +1233,14 @@ namespace importer::ply
         {
             out = File{};
             error = "out of memory";
+            return false;
+        }
+        catch (const std::length_error &)
+        {
+            // A size that passes the checked size_t arithmetic can still exceed a
+            // container's max_size, which is smaller on 32-bit hosts.
+            out = File{};
+            error = "the file is too large for this host";
             return false;
         }
     }

@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -90,23 +91,19 @@ namespace importer::fbx
             return { (min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5 };
         }
 
-        // Splits corners into scene vertices by their full attribute tuple. Positions are
-        // indexed per corner, and vertices are numbered in order of first use. The scene
-        // vertices created for one ufbx position form a chain: `heads` holds each chain's
-        // newest vertex and is shared by every primitive of the mesh, so a mesh with many
-        // parts does not allocate a position table per part. The destructor resets the
-        // entries this primitive used.
+        // Splits corners into scene vertices by their full attribute tuple: position, the
+        // per-corner normal, tangent and bitangent indices, and one index per UV and color set.
+        // An open-addressing table maps a tuple's hash to the vertex that first carried it, and a
+        // candidate is confirmed by comparing that vertex's first corner, so a lookup costs the
+        // same however many tuples share a position and no key is stored per vertex. Vertices
+        // are numbered in order of first use.
         class PrimitiveVertices
         {
           public:
             PrimitiveVertices(
-                const ufbx_mesh &mesh,
-                const std::string &name,
-                std::vector<uint32_t> &heads,
-                scene::Primitive &primitive,
-                ImportContext &ctx
+                const ufbx_mesh &mesh, const std::string &name, scene::Primitive &primitive, ImportContext &ctx
             )
-                : mesh_(&mesh), name_(&name), heads_(&heads), primitive_(&primitive), ctx_(&ctx)
+                : mesh_(&mesh), name_(&name), primitive_(&primitive), ctx_(&ctx)
             {
                 // A set ufbx lists without data has no values to index.
                 for (size_t i = 0; i < mesh.uv_sets.count; i++)
@@ -130,78 +127,111 @@ namespace importer::fbx
                 }
             }
 
-            ~PrimitiveVertices()
-            {
-                for (const uint32_t position : primitive_->vertices.source_position)
-                {
-                    (*heads_)[position] = scene::NONE;
-                }
-            }
-
-            PrimitiveVertices(const PrimitiveVertices &) = delete;
-            PrimitiveVertices &operator=(const PrimitiveVertices &) = delete;
-            PrimitiveVertices(PrimitiveVertices &&) = delete;
-            PrimitiveVertices &operator=(PrimitiveVertices &&) = delete;
-
             [[nodiscard]] bool vertex(size_t corner, const scene::dvec3 &origin, uint32_t &result)
             {
                 const uint32_t position = mesh_->vertex_position.indices.data[corner];
-                if (position >= heads_->size())
+                if (position >= mesh_->vertex_position.values.count)
                 {
                     ctx_->fail("FBX mesh '" + *name_ + "' has a position index out of range");
                     return false;
                 }
-                for (uint32_t v = (*heads_)[position]; v != scene::NONE; v = next_[v])
+                // Half full at most, so probes stay short.
+                if ((first_corner_.size() + 1) * 2 > table_.size())
                 {
-                    if (same_corner(first_corner_[v], corner))
+                    grow();
+                }
+                const uint32_t hash = corner_hash(corner);
+                const size_t mask = table_.size() - 1;
+                for (size_t slot = hash & mask;; slot = (slot + 1) & mask)
+                {
+                    const uint32_t candidate = table_[slot];
+                    if (candidate == scene::NONE)
                     {
-                        result = v;
+                        if (primitive_->vertices.positions.size() >= std::numeric_limits<uint32_t>::max())
+                        {
+                            ctx_->fail("FBX mesh '" + *name_ + "' has too many vertices in one primitive");
+                            return false;
+                        }
+                        result = static_cast<uint32_t>(primitive_->vertices.positions.size());
+                        append(corner, origin);
+                        first_corner_.push_back(corner);
+                        hashes_.push_back(hash);
+                        table_[slot] = result;
+                        return true;
+                    }
+                    if (hashes_[candidate] == hash && same_corner(first_corner_[candidate], corner))
+                    {
+                        result = candidate;
                         return true;
                     }
                 }
-                if (primitive_->vertices.positions.size() >= std::numeric_limits<uint32_t>::max())
-                {
-                    ctx_->fail("FBX mesh '" + *name_ + "' has too many vertices in one primitive");
-                    return false;
-                }
-                result = static_cast<uint32_t>(primitive_->vertices.positions.size());
-                append(corner, origin);
-                first_corner_.push_back(corner);
-                next_.push_back((*heads_)[position]);
-                (*heads_)[position] = result;
-                return true;
             }
 
           private:
+            [[nodiscard]] static uint32_t mix(uint64_t hash, uint32_t value) noexcept
+            {
+                hash = (hash ^ value) * UINT64_C(0x9E3779B97F4A7C15);
+                return static_cast<uint32_t>(hash ^ (hash >> 32U));
+            }
+
+            [[nodiscard]] uint32_t corner_hash(size_t corner) const noexcept
+            {
+                uint32_t hash = mix(0, mesh_->vertex_position.indices.data[corner]);
+                if (mesh_->vertex_normal.exists)
+                {
+                    hash = mix(hash, mesh_->vertex_normal.indices.data[corner]);
+                }
+                if (mesh_->vertex_tangent.exists)
+                {
+                    hash = mix(hash, mesh_->vertex_tangent.indices.data[corner]);
+                }
+                if (mesh_->vertex_bitangent.exists)
+                {
+                    hash = mix(hash, mesh_->vertex_bitangent.indices.data[corner]);
+                }
+                hash = std::accumulate(
+                    uv_sets_.begin(), uv_sets_.end(), hash, [&](uint32_t value, size_t set)
+                    { return mix(value, mesh_->uv_sets.data[set].vertex_uv.indices.data[corner]); }
+                );
+                return std::accumulate(
+                    color_sets_.begin(), color_sets_.end(), hash, [&](uint32_t value, size_t set)
+                    { return mix(value, mesh_->color_sets.data[set].vertex_color.indices.data[corner]); }
+                );
+            }
+
             [[nodiscard]] bool same_corner(size_t a, size_t b) const noexcept
             {
-                if (mesh_->vertex_normal.exists &&
-                    mesh_->vertex_normal.indices.data[a] != mesh_->vertex_normal.indices.data[b])
+                const auto same = [a, b](const auto &attribute)
+                { return !attribute.exists || attribute.indices.data[a] == attribute.indices.data[b]; };
+                if (!same(mesh_->vertex_position) || !same(mesh_->vertex_normal) || !same(mesh_->vertex_tangent) ||
+                    !same(mesh_->vertex_bitangent))
                 {
                     return false;
                 }
-                if (mesh_->vertex_tangent.exists &&
-                    mesh_->vertex_tangent.indices.data[a] != mesh_->vertex_tangent.indices.data[b])
+                return std::all_of(
+                           uv_sets_.begin(), uv_sets_.end(),
+                           [&](size_t set) { return same(mesh_->uv_sets.data[set].vertex_uv); }
+                       ) &&
+                       std::all_of(
+                           color_sets_.begin(), color_sets_.end(),
+                           [&](size_t set) { return same(mesh_->color_sets.data[set].vertex_color); }
+                       );
+            }
+
+            void grow()
+            {
+                const size_t size = std::max<size_t>(64, table_.size() * 2);
+                table_.assign(size, scene::NONE);
+                const size_t mask = size - 1;
+                for (size_t v = 0; v < hashes_.size(); v++)
                 {
-                    return false;
+                    size_t slot = hashes_[v] & mask;
+                    while (table_[slot] != scene::NONE)
+                    {
+                        slot = (slot + 1) & mask;
+                    }
+                    table_[slot] = static_cast<uint32_t>(v);
                 }
-                if (mesh_->vertex_bitangent.exists &&
-                    mesh_->vertex_bitangent.indices.data[a] != mesh_->vertex_bitangent.indices.data[b])
-                {
-                    return false;
-                }
-                const auto same_uv = [this, a, b](size_t set)
-                {
-                    const ufbx_vertex_vec2 &uvs = mesh_->uv_sets.data[set].vertex_uv;
-                    return uvs.indices.data[a] == uvs.indices.data[b];
-                };
-                const auto same_color = [this, a, b](size_t set)
-                {
-                    const ufbx_vertex_vec4 &colors = mesh_->color_sets.data[set].vertex_color;
-                    return colors.indices.data[a] == colors.indices.data[b];
-                };
-                return std::all_of(uv_sets_.begin(), uv_sets_.end(), same_uv) &&
-                       std::all_of(color_sets_.begin(), color_sets_.end(), same_color);
             }
 
             void append(size_t corner, const scene::dvec3 &origin)
@@ -266,13 +296,13 @@ namespace importer::fbx
 
             const ufbx_mesh *mesh_;
             const std::string *name_;
-            std::vector<uint32_t> *heads_;
             scene::Primitive *primitive_;
             ImportContext *ctx_;
-            std::vector<size_t> uv_sets_;    // mesh set index per primitive set
-            std::vector<size_t> color_sets_; // mesh set index per primitive set
-            std::vector<uint32_t> next_;     // scene vertex -> older vertex of the same position
-            std::vector<size_t> first_corner_;
+            std::vector<size_t> uv_sets_;      // mesh set index per primitive set
+            std::vector<size_t> color_sets_;   // mesh set index per primitive set
+            std::vector<uint32_t> table_;      // vertex per slot, NONE when empty; a power of two
+            std::vector<uint32_t> hashes_;     // per vertex
+            std::vector<size_t> first_corner_; // per vertex
         };
 
         uint32_t corners_per_face(scene::Topology topology) noexcept
@@ -295,7 +325,6 @@ namespace importer::fbx
             const std::vector<uint32_t> &faces,
             scene::Topology topology,
             uint32_t material,
-            std::vector<uint32_t> &heads,
             ImportContext &ctx,
             scene::Primitive &out
         )
@@ -304,7 +333,7 @@ namespace importer::fbx
             out.material = material;
             out.origin = faces_origin(mesh, faces);
 
-            PrimitiveVertices vertices(mesh, name, heads, out, ctx);
+            PrimitiveVertices vertices(mesh, name, out, ctx);
             std::vector<uint32_t> corner_vertices;
             for (const uint32_t face_index : faces)
             {
@@ -375,7 +404,6 @@ namespace importer::fbx
         out.name = text(mesh.name);
         out.extras.properties = properties(mesh.props, true);
 
-        std::vector<uint32_t> heads(mesh.vertex_position.values.count, scene::NONE);
         constexpr scene::Topology kTopologies[] = {
             scene::Topology::Triangles,
             scene::Topology::Lines,
@@ -432,7 +460,7 @@ namespace importer::fbx
                     continue;
                 }
                 scene::Primitive primitive;
-                if (!read_faces(mesh, out.name, selected, topology, material, heads, ctx, primitive))
+                if (!read_faces(mesh, out.name, selected, topology, material, ctx, primitive))
                 {
                     return false;
                 }

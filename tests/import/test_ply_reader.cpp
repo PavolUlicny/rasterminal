@@ -204,7 +204,7 @@ TEST(ply_reader, header_errors)
 
 TEST(ply_reader, unknown_header_lines_are_ignored_and_recorded)
 {
-    // Today's loader skips header lines it does not know; the reader keeps the whole line.
+    // Unknown header lines are skipped rather than rejected; the reader keeps the whole line.
     const std::string contents = "ply\nformat ascii 1.0\ncolour red\nelement vertex 1\n"
                                  "property float x\nend_header\n2.5\n";
     const TmpFile file(tmp_path("ply_ignored_line.ply"), contents);
@@ -292,6 +292,21 @@ TEST(ply_reader, declared_counts_beyond_the_file_fail_before_allocation)
     const std::string ascii = "ply\nformat ascii 1.0\nelement vertex 4000000000\n"
                               "property float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n";
     expect_failure(ascii, "ply_count_ascii.ply", "more than the file holds");
+}
+
+TEST(ply_reader, element_rows_come_out_of_one_budget)
+{
+    // Every element declares 131072 double rows, 1 MiB, so each fits the 1 MiB body alone;
+    // together they claim 8000 MiB of columns from a 1.3 MB file.
+    std::string header = "ply\nformat binary_little_endian 1.0\n";
+    for (int i = 0; i < 8000; i++)
+    {
+        header += "element e" + std::to_string(i) + " 131072\nproperty double x\n";
+    }
+    header += "end_header\n";
+    expect_failure(
+        header + std::string(size_t{ 131072 } * 8, '\0'), "ply_element_budget.ply", "more than the file holds"
+    );
 }
 
 TEST(ply_reader, binary_little_and_big_endian_agree)
@@ -452,6 +467,20 @@ TEST(ply_reader, binary_lists)
     }
 }
 
+TEST(ply_reader, binary_list_count_is_bounded_by_the_bytes_left)
+{
+    // The count is read before any value exists, so a 4-byte count of doubles claims 32 GiB
+    // from a file holding a handful of bytes; the bytes left must reject the row before
+    // the column grows.
+    const std::string header = "ply\nformat binary_little_endian 1.0\nelement face 1\n"
+                               "property list uint double vertex_indices\nend_header\n";
+    BinaryWriter writer(false);
+    writer.u32(0xFFFFFFFEU);
+    writer.f64(1.0);
+    writer.f64(2.0);
+    expect_failure(header + writer.bytes(), "ply_binary_list_huge_count.ply", "truncated in element face row 0");
+}
+
 TEST(ply_reader, binary_rows_straddle_buffer_boundaries)
 {
     constexpr size_t kRows = 100000;
@@ -587,6 +616,24 @@ TEST(ply_reader, ascii_lists)
         "ply\nformat ascii 1.0\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n5 0 1 2\n",
         "ply_ascii_list_short.ply"
     );
+}
+
+TEST(ply_reader, ascii_list_count_is_bounded_by_the_bytes_left)
+{
+    const std::string contents = "ply\nformat ascii 1.0\nelement face 1\nproperty list uint double vertex_indices\n"
+                                 "end_header\n4294967294 1 2\n";
+    expect_failure(contents, "ply_ascii_list_huge_count.ply", "truncated in element face row 0");
+}
+
+TEST(ply_reader, ascii_body_may_end_without_a_newline)
+{
+    // One-character values with no newline after the last one are the smallest legal body.
+    const std::string header = "ply\nformat ascii 1.0\nelement vertex 1\nproperty uchar x\nproperty uchar y\n"
+                               "property uchar z\nend_header\n";
+    const TmpFile file(tmp_path("ply_ascii_no_newline.ply"), header + "1 2 3");
+    const ply::File out = read_ok(file.path);
+    ASSERT_EQ(out.columns[0].size(), 3U);
+    ASSERT_EQ(out.columns[0][2].value(0), 3.0);
 }
 
 TEST(ply_reader, ascii_tokens_straddle_buffer_boundaries)

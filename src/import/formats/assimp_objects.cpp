@@ -198,15 +198,16 @@ namespace importer::assimp
             camera.projection = scene::Projection::Perspective;
             if (source.mAspect <= 0.0f)
             {
-                camera.yfov = 2.0 * static_cast<double>(source.mHorizontalFOV);
+                camera.yfov = static_cast<double>(source.mHorizontalFOV);
                 return camera;
             }
             camera.aspect_ratio = static_cast<double>(source.mAspect);
-            // mHorizontalFOV is the half horizontal angle; the vertical half angle scales by
-            // the aspect ratio.
-            camera.yfov =
-                2.0 *
-                std::atan(std::tan(static_cast<double>(source.mHorizontalFOV)) / static_cast<double>(source.mAspect));
+            // camera.h documents a half angle, but every importer this build enables stores
+            // the full horizontal angle (only the disabled FBX converter halves it).
+            camera.yfov = 2.0 * std::atan(
+                                    std::tan(static_cast<double>(source.mHorizontalFOV) / 2.0) /
+                                    static_cast<double>(source.mAspect)
+                                );
             return camera;
         }
 
@@ -236,8 +237,11 @@ namespace importer::assimp
                 ctx.diagnostics.note("light '" + light.name + "': undefined type, loaded as a point light");
                 break;
             }
-            // Assimp folds the intensity into the diffuse color, which may exceed 1.
-            light.color = { source.mColorDiffuse.r, source.mColorDiffuse.g, source.mColorDiffuse.b };
+            // Importers fold the intensity into the color, which may exceed 1. Ambient
+            // lights carry it in mColorAmbient and zero mColorDiffuse (ColladaLoader).
+            const aiColor3D &color =
+                source.mType == aiLightSource_AMBIENT ? source.mColorAmbient : source.mColorDiffuse;
+            light.color = { color.r, color.g, color.b };
             if (light.type == scene::LightType::Point || light.type == scene::LightType::Spot)
             {
                 light.attenuation = { source.mAttenuationConstant, source.mAttenuationLinear,

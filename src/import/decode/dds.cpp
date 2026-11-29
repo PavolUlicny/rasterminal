@@ -476,12 +476,22 @@ namespace importer
             format.output = scene::PixelFormat::RGBA8;
             if ((pf_flags & kDdpfAlpha) != 0)
             {
+                if (a_mask == 0)
+                {
+                    error = "invalid DDS masks";
+                    return false;
+                }
                 format.alpha_only = true;
                 format.use_alpha = true;
                 format.a_mask = a_mask;
             }
             else if ((pf_flags & kDdpfLuminance) != 0)
             {
+                if (r_mask == 0)
+                {
+                    error = "invalid DDS masks";
+                    return false;
+                }
                 format.luminance = true;
                 format.r_mask = r_mask;
                 format.use_alpha = (pf_flags & kDdpfAlphapixels) != 0;
@@ -489,6 +499,12 @@ namespace importer
             }
             else
             {
+                // Two-channel layouts such as G16R16 leave the blue mask zero on purpose.
+                if (r_mask == 0 && g_mask == 0 && b_mask == 0)
+                {
+                    error = "invalid DDS masks";
+                    return false;
+                }
                 format.r_mask = r_mask;
                 format.g_mask = g_mask;
                 format.b_mask = b_mask;

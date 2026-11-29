@@ -2,6 +2,7 @@
 #include "tests/loader_util.h"
 
 #include "src/import/formats/assimp_materials.h"
+#include "src/math/light.h"
 
 #include <assimp/AssertHandler.h>
 #include <assimp/material.h>
@@ -935,13 +936,13 @@ TEST(assimp, collada_shared_diffuse_and_bump_decode_separately)
     ASSERT_TRUE(normal_texture.pixels[2] > normal_texture.pixels[0]);
 }
 
-// Ignore Collada's template shininess of 10.
+// Ignore Collada's template shininess of 10: an absent exponent keeps the renderer's default.
 TEST(assimp, collada_template_shininess_is_treated_as_absent)
 {
     TmpFile file(tmp_path("rast_assimp_template_shininess.dae"), kPhongNoShininessCollada);
     const Mesh mesh = load_ok(file.path);
     const Material &material = mesh.mat_at(mesh.triangles.front().material_idx);
-    ASSERT_NEAR(material.shininess, 32.0f, 1e-4f);
+    ASSERT_NEAR(material.shininess, Material{}.shininess, 1e-4f);
 }
 
 // Keep authored Collada shininess.
@@ -1093,8 +1094,8 @@ TEST(assimp, md2_synthetic_specular_is_ignored)
     ASSERT_EQ(mesh.triangles.size(), size_t{ 1 });
     const Material &material = mesh.mat_at(mesh.triangles.front().material_idx);
     ASSERT_NEAR(material.diffuse.x, 1.0f, 1e-5f);
-    ASSERT_NEAR(material.specular.x, 0.4f, 1e-5f);
-    ASSERT_NEAR(material.specular.y, 0.4f, 1e-5f);
+    ASSERT_NEAR(material.specular.x, 0.0f, 0.0f);
+    ASSERT_NEAR(material.specular.y, 0.0f, 0.0f);
 }
 
 // Ignore DXF's synthetic 0.05 gray ambient.

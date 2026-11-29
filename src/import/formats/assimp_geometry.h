@@ -3,9 +3,12 @@
 #include "src/import/context.h"
 #include "src/scene/scene.h"
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 struct aiMesh;
+struct aiScene;
 
 namespace importer::assimp
 {
@@ -22,11 +25,16 @@ namespace importer::assimp
         std::string extension;
     };
 
-    // One aiMesh (one primitive type after SortByPType) as a scene primitive. False with
-    // ctx.fail(reason) on data the scene cannot hold.
+    // True for Unreal's weapon-attachment placeholder meshes, which no scene data describes.
+    [[nodiscard]] bool is_weapon_placeholder(const aiScene &scene, const std::string &extension, const aiMesh &mesh);
+
+    // One aiMesh (one primitive type after SortByPType) as a scene primitive.
+    // `material_map` translates an aiScene material index into the scene's, or NONE for an
+    // importer template that stands in for a mesh with no material. False with ctx.fail(reason)
+    // on data the scene cannot hold.
     [[nodiscard]] bool read_primitive(
         const aiMesh &mesh,
-        uint32_t material_count,
+        const std::vector<uint32_t> &material_map,
         const GeometryFixes &fixes,
         ImportContext &ctx,
         scene::Primitive &out

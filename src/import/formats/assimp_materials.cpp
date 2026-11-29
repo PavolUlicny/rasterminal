@@ -1,9 +1,9 @@
+#include "src/import/formats/assimp_geometry.h"
 #include "src/import/formats/assimp_materials.h"
 
 #include "src/import/context.h"
 #include "src/import/images.h"
 #include "src/math/linalg.h"
-#include "src/math/light.h"
 #include "src/scene/image.h"
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
@@ -18,6 +18,7 @@
 #include <assimp/types.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
@@ -25,6 +26,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -104,16 +106,26 @@ namespace importer::assimp
 
     namespace
     {
-        // Disabling Unreal's flag handling exposes its weapon-attachment placeholder.
-        bool is_weapon_placeholder(const aiScene *scene, const std::string &extension, const aiMesh *mesh)
+        bool is_gray_diffuse(const aiMaterial &material, float value)
         {
-            if ((extension != ".3d" && extension != ".uc") || mesh->mMaterialIndex >= scene->mNumMaterials)
-            {
-                return false;
-            }
+            aiColor3D color;
+            return material.Get(AI_MATKEY_COLOR_DIFFUSE, color) == AI_SUCCESS && color.r == value && color.g == value &&
+                   color.b == value;
+        }
+
+        // True for the two materials Assimp invents for meshes that have none, recognized by
+        // their exact contents so that an authored material of the same name stays: the
+        // ScenePreprocessor's only material, "DefaultMaterial" with a 0.6 gray diffuse and
+        // nothing else, and the OFF importer's unnamed 0.6 gray, two-sided material.
+        bool is_template_material(const aiScene &scene, const aiMaterial &material, const std::string &extension)
+        {
             aiString name;
-            return scene->mMaterials[mesh->mMaterialIndex]->Get(AI_MATKEY_NAME, name) == AI_SUCCESS &&
-                   std::strcmp(name.C_Str(), "$WeaponTag$") == 0;
+            if (material.Get(AI_MATKEY_NAME, name) != AI_SUCCESS)
+            {
+                return extension == ".off" && material.mNumProperties == 2 && is_gray_diffuse(material, 0.6f);
+            }
+            return scene.mNumMaterials == 1 && material.mNumProperties == 2 &&
+                   std::strcmp(name.C_Str(), AI_DEFAULT_MATERIAL_NAME) == 0 && is_gray_diffuse(material, 0.6f);
         }
 
         scene::Wrap to_wrap(aiTextureMapMode mode)
@@ -139,11 +151,133 @@ namespace importer::assimp
             scene::Wrap wrap_s = scene::Wrap::Repeat;
             scene::Wrap wrap_t = scene::Wrap::Repeat;
             uint32_t uv_set = 0;
+            std::optional<scene::UvTransform> transform;
             bool valid = false;
         };
 
+        // Assimp applies a transform as T(C) * S * R * T(-C) * T(t) to v-up coordinates, with
+        // the pivot C at the texture center (0.5, 0.5) (TextureTransform.cpp). X3D pivots at its
+        // own center field, which the X3D importer folds into the translation, so X3D converts
+        // with C at the origin; that is exact for the default center. KHR_texture_transform
+        // rotates about the origin of its top-left coordinates, so the conversion folds the
+        // pivot and translation into one offset. Anisotropic scale with a rotation shears,
+        // which the KHR form cannot carry: the rotation and x scale of the first column are kept,
+        // the y scale is the second column's projection onto its perpendicular, and a note says so.
+        std::optional<scene::UvTransform>
+        uv_transform(const aiUVTransform &source, double pivot, const std::string &texture, ImportContext &ctx)
+        {
+            const auto tx = static_cast<double>(source.mTranslation.x);
+            const auto ty = static_cast<double>(source.mTranslation.y);
+            const auto scale_x = static_cast<double>(source.mScaling.x);
+            const auto scale_y = static_cast<double>(source.mScaling.y);
+            const auto rotation = static_cast<double>(source.mRotation);
+            if (tx == 0.0 && ty == 0.0 && scale_x == 1.0 && scale_y == 1.0 && rotation == 0.0)
+            {
+                return std::nullopt;
+            }
+            if (!std::isfinite(tx) || !std::isfinite(ty) || !std::isfinite(scale_x) || !std::isfinite(scale_y) ||
+                !std::isfinite(rotation))
+            {
+                ctx.diagnostics.note("texture '" + texture + "': non-finite UV transform, skipped");
+                return std::nullopt;
+            }
+
+            const double cos_a = std::cos(rotation);
+            const double sin_a = std::sin(rotation);
+            const double l00 = scale_x * cos_a;
+            const double l01 = -scale_x * sin_a;
+            const double l10 = scale_y * sin_a;
+            const double l11 = scale_y * cos_a;
+            // tex = L * uv + C + L * t - L * C.
+            const double bx = pivot + (l00 * tx) + (l01 * ty) - (pivot * (l00 + l01));
+            const double by = pivot + (l10 * tx) + (l11 * ty) - (pivot * (l10 + l11));
+
+            const double extracted_rotation = std::atan2(l10, l00);
+            const double extracted_x = std::hypot(l00, l10);
+            const double extracted_y = (l01 * -std::sin(extracted_rotation)) + (l11 * std::cos(extracted_rotation));
+            const double residual_x = l01 + (std::sin(extracted_rotation) * extracted_y);
+            const double residual_y = l11 - (std::cos(extracted_rotation) * extracted_y);
+            if (std::fabs(residual_x) + std::fabs(residual_y) > 1e-6 * std::max(1.0, std::fabs(extracted_y)))
+            {
+                ctx.diagnostics.note("texture '" + texture + "': UV transform has shear, approximated");
+            }
+
+            const double offset_x = bx - (std::sin(extracted_rotation) * extracted_y);
+            const double offset_y = 1.0 - by - (std::cos(extracted_rotation) * extracted_y);
+            // The scene stores floats, and narrowing a double past float range is undefined.
+            constexpr auto kFloatMax = static_cast<double>(std::numeric_limits<float>::max());
+            const auto fits = [](double value) { return std::fabs(value) <= kFloatMax; };
+            if (!fits(extracted_x) || !fits(extracted_y) || !fits(offset_x) || !fits(offset_y))
+            {
+                ctx.diagnostics.note("texture '" + texture + "': UV transform is out of range, skipped");
+                return std::nullopt;
+            }
+            scene::UvTransform out;
+            out.rotation = static_cast<float>(extracted_rotation);
+            out.scale = { static_cast<float>(extracted_x), static_cast<float>(extracted_y) };
+            out.offset = { static_cast<float>(offset_x), static_cast<float>(offset_y) };
+            return out;
+        }
+
+        // A material's Assimp UV channel numbers translated into scene set indices: entry k is
+        // the set channel k maps to, or NONE when the meshes that use the material lack it
+        // (the reference then keeps the authored number).
+        using ChannelSets = std::array<uint32_t, AI_MAX_NUMBER_OF_TEXTURECOORDS>;
+
+        // The scene compacts absent Assimp UV channels out of VertexData::uvs, so a material's
+        // channel number k becomes the count of channels below k that its meshes hold. One
+        // pass over the meshes fills every material's map; meshes that disagree follow the
+        // first mesh, with one note per material.
+        std::vector<ChannelSets> channel_sets(const aiScene &scene, const std::string &extension, ImportContext &ctx)
+        {
+            ChannelSets empty;
+            empty.fill(scene::NONE);
+            std::vector<ChannelSets> sets(scene.mNumMaterials, empty);
+            std::vector<uint8_t> seen(scene.mNumMaterials, 0);
+            std::vector<uint8_t> noted(scene.mNumMaterials, 0);
+            for (unsigned int m = 0; m < scene.mNumMeshes; m++)
+            {
+                const aiMesh &mesh = *scene.mMeshes[m];
+                const unsigned int material = mesh.mMaterialIndex;
+                if (material >= scene.mNumMaterials || is_weapon_placeholder(scene, extension, mesh))
+                {
+                    continue;
+                }
+                uint32_t below = 0;
+                for (unsigned int k = 0; k < AI_MAX_NUMBER_OF_TEXTURECOORDS; k++)
+                {
+                    if (!mesh.HasTextureCoords(k))
+                    {
+                        continue;
+                    }
+                    if (seen[material] == 0)
+                    {
+                        sets[material][k] = below;
+                    }
+                    else if (sets[material][k] != scene::NONE && sets[material][k] != below && noted[material] == 0)
+                    {
+                        aiString name;
+                        scene.mMaterials[material]->Get(AI_MATKEY_NAME, name);
+                        ctx.diagnostics.note(
+                            "material '" + std::string(name.C_Str()) + "': its meshes disagree on UV channel " +
+                            std::to_string(k) + ", using the first mesh's set"
+                        );
+                        noted[material] = 1;
+                    }
+                    below++;
+                }
+                seen[material] = 1;
+            }
+            return sets;
+        }
+
         TextureSource texture_source(
-            const aiScene &scene, const aiMaterial &material, aiTextureType type, const std::string &extension
+            const aiScene &scene,
+            const aiMaterial &material,
+            aiTextureType type,
+            const std::string &extension,
+            const ChannelSets &sets,
+            ImportContext &ctx
         )
         {
             aiString raw_path;
@@ -205,23 +339,50 @@ namespace importer::assimp
             out.wrap_s = to_wrap(modes[0]);
             out.wrap_t = to_wrap(modes[1]);
             out.uv_set = uv;
+            if (uv < sets.size() && sets[uv] != scene::NONE)
+            {
+                out.uv_set = sets[uv];
+            }
+            aiUVTransform source_transform;
+            if (material.Get(AI_MATKEY_UVTRANSFORM(type, tex_index), source_transform) == AI_SUCCESS)
+            {
+                const double pivot = extension == ".x3d" || extension == ".x3db" ? 0.0 : 0.5;
+                out.transform = uv_transform(source_transform, pivot, raw_path.C_Str(), ctx);
+            }
             out.valid = true;
             return out;
+        }
+
+        bool same_transform(const std::optional<scene::UvTransform> &a, const std::optional<scene::UvTransform> &b)
+        {
+            if (!a || !b)
+            {
+                return !a && !b;
+            }
+            return a->offset.x == b->offset.x && a->offset.y == b->offset.y && a->rotation == b->rotation &&
+                   a->scale.x == b->scale.x && a->scale.y == b->scale.y;
         }
 
         bool same_texture_binding(const TextureSource &a, const TextureSource &b)
         {
             return a.valid && b.valid && a.identity == b.identity && a.wrap_s == b.wrap_s && a.wrap_t == b.wrap_t &&
-                   a.uv_set == b.uv_set;
+                   a.uv_set == b.uv_set && same_transform(a.transform, b.transform);
         }
 
-        // The old renderer's material defaults, so every rule below reproduces its result.
+        // The values the file states. Absent keys keep the scene's defaults; renderer
+        // fallbacks belong to the bake.
         struct Values
         {
-            vec3 diffuse = { 1.0f, 1.0f, 1.0f };
-            vec3 ambient = { 1.0f, 1.0f, 1.0f };
-            vec3 specular = { 0.4f, 0.4f, 0.4f };
-            float shininess = 32.0f;
+            vec3 diffuse = { 0.8f, 0.8f, 0.8f };
+            vec3 ambient = { 0.0f, 0.0f, 0.0f };
+            vec3 specular = { 0.0f, 0.0f, 0.0f };
+            float shininess = 0.0f;
+            float shininess_strength = 1.0f;
+            vec3 transmission_filter = { 1.0f, 1.0f, 1.0f };
+            vec3 reflective = { 0.0f, 0.0f, 0.0f };
+            float reflectivity = 0.0f;
+            float optical_density = 1.0f;
+            bool ior_authored = false;
             vec3 emissive = { 0.0f, 0.0f, 0.0f };
             float alpha = 1.0f;
             float metallic = 0.0f;
@@ -229,14 +390,21 @@ namespace importer::assimp
             bool double_sided = false;
             bool unlit = false;
             bool blend = false;
-            bool ambient_authored = false;
             bool metallic_authored = false;
             float emissive_strength = 1.0f;
         };
 
-        Values read_values(const aiMaterial &source, const std::string &extension)
+        Values read_values(const aiMaterial &source, const std::string &extension, ImportContext &ctx)
         {
             Values out;
+            const auto note_skipped = [&](const char *key)
+            {
+                aiString material_name;
+                source.Get(AI_MATKEY_NAME, material_name);
+                ctx.diagnostics.note(
+                    "material '" + std::string(material_name.C_Str()) + "': non-finite " + key + ", skipped"
+                );
+            };
             int integer = 0;
             aiColor4D color;
             aiReturn color_result = source.Get(AI_MATKEY_BASE_COLOR, color);
@@ -266,7 +434,6 @@ namespace importer::assimp
                 }
                 out.alpha = alpha;
             }
-            out.ambient = out.diffuse;
             aiColor3D color3;
             // Ignore importer template ambients that make Flat lighting nearly black.
             bool synthetic_ambient =
@@ -296,7 +463,6 @@ namespace importer::assimp
                 if (!ambient_zero && !collada_default_ambient)
                 {
                     out.ambient = to_vec3(color3);
-                    out.ambient_authored = true;
                 }
             }
             // Ignore hardcoded specular values from importer template materials.
@@ -330,10 +496,55 @@ namespace importer::assimp
                     out.emissive_strength = emissive_intensity;
                 }
             }
+            if (source.Get(AI_MATKEY_COLOR_TRANSPARENT, color3) == AI_SUCCESS)
+            {
+                if (finite(color3.r) && finite(color3.g) && finite(color3.b))
+                {
+                    out.transmission_filter = to_vec3(color3);
+                }
+                else
+                {
+                    note_skipped("transparent color");
+                }
+            }
+            if (source.Get(AI_MATKEY_COLOR_REFLECTIVE, color3) == AI_SUCCESS)
+            {
+                if (finite(color3.r) && finite(color3.g) && finite(color3.b))
+                {
+                    out.reflective = to_vec3(color3);
+                }
+                else
+                {
+                    note_skipped("reflective color");
+                }
+            }
+            ai_real scalar = 0.0f;
+            if (source.Get(AI_MATKEY_REFLECTIVITY, scalar) == AI_SUCCESS)
+            {
+                if (finite(scalar))
+                {
+                    out.reflectivity = scalar;
+                }
+                else
+                {
+                    note_skipped("reflectivity");
+                }
+            }
+            if (source.Get(AI_MATKEY_REFRACTI, scalar) == AI_SUCCESS)
+            {
+                if (finite(scalar))
+                {
+                    out.optical_density = scalar;
+                    out.ior_authored = true;
+                }
+                else
+                {
+                    note_skipped("index of refraction");
+                }
+            }
 
             int blend_func = 0;
             const bool has_blend_func = get_blend_func(source, blend_func);
-            ai_real scalar = 0.0f;
             // LWO additive surfaces carry their ADTR glow amount in OPACITY. Treating it
             // as alpha-OVER opacity renders them incorrectly translucent.
             const bool additive_opacity = (extension == ".lwo" || extension == ".lxo" || extension == ".lws") &&
@@ -350,22 +561,20 @@ namespace importer::assimp
             {
                 // Collada's template shininess 10 means absent. Test after reading this key.
                 const bool collada_template_shininess = extension == ".dae" && scalar == 10.0f;
-                if (!collada_template_shininess)
+                // IFC conflates exponent and roughness; sub-2 values are useful only as
+                // roughness, which the scene keeps in its own field.
+                const bool ifc_roughness =
+                    (extension == ".ifc" || extension == ".ifczip" || extension == ".step" || extension == ".stp") &&
+                    scalar < 2.0f;
+                if (!collada_template_shininess && ifc_roughness)
+                {
+                    out.roughness = unit(scalar);
+                }
+                else if (!collada_template_shininess)
                 {
                     out.shininess = scalar;
                     have_shininess = true;
                 }
-            }
-            if ((extension == ".ifc" || extension == ".ifczip" || extension == ".step" || extension == ".stp") &&
-                have_shininess && out.shininess < 2.0f)
-            {
-                // IFC conflates exponent and roughness; sub-2 values are useful only as roughness.
-                out.shininess = roughness_to_shininess(unit(out.shininess));
-            }
-            if (have_shininess)
-            {
-                // Collada and X3D write zero for an authored matte material.
-                out.shininess = std::max(out.shininess, roughness_to_shininess(1.0f));
             }
             if (source.Get(AI_MATKEY_SHININESS_STRENGTH, scalar) == AI_SUCCESS && finite(scalar))
             {
@@ -375,12 +584,11 @@ namespace importer::assimp
                     if (!have_shininess && scalar > 0.0f)
                     {
                         out.shininess = scalar;
-                        have_shininess = true;
                     }
                 }
                 else
                 {
-                    out.specular *= unit(scalar);
+                    out.shininess_strength = scalar;
                 }
             }
             // Blender's synthetic DefaultMaterial has uninitialized private fields.
@@ -426,12 +634,6 @@ namespace importer::assimp
             if (source.Get(AI_MATKEY_ROUGHNESS_FACTOR, scalar) == AI_SUCCESS && finite(scalar))
             {
                 out.roughness = unit(scalar);
-                // Classic FBX derives roughness from authored shininess. Metallic marks PBR
-                // data, where the shininess key is only a template default.
-                if (!have_shininess || out.metallic_authored)
-                {
-                    out.shininess = roughness_to_shininess(out.roughness);
-                }
             }
             if (source.Get(AI_MATKEY_TWOSIDED, integer) == AI_SUCCESS)
             {
@@ -604,26 +806,40 @@ namespace importer::assimp
                 }
                 slot.texture = texture_index(image, sampler_index(source.wrap_s, source.wrap_t));
                 slot.uv_set = source.uv_set;
+                slot.transform = source.transform;
             }
         };
     } // namespace
 
-    void read_materials(const aiScene &scene, const std::string &extension, ImportContext &ctx, scene::Scene &out)
+    std::vector<uint32_t>
+    read_materials(const aiScene &scene, const std::string &extension, ImportContext &ctx, scene::Scene &out)
     {
-        out.materials.resize(scene.mNumMaterials);
+        std::vector<uint32_t> material_map(scene.mNumMaterials, scene::NONE);
+        for (unsigned int i = 0; i < scene.mNumMaterials; i++)
+        {
+            if (!is_template_material(scene, *scene.mMaterials[i], extension))
+            {
+                material_map[i] = static_cast<uint32_t>(out.materials.size());
+                out.materials.emplace_back();
+            }
+        }
 
         // Drop texture bindings if every mesh lacks UVs. RAW otherwise samples texel 0,0.
         bool any_uv_channel = false;
         for (unsigned int i = 0; i < scene.mNumMeshes; i++)
         {
             const aiMesh *mesh = scene.mMeshes[i];
-            if (is_weapon_placeholder(&scene, extension, mesh))
+            if (is_weapon_placeholder(scene, extension, *mesh))
             {
                 continue;
             }
-            any_uv_channel = any_uv_channel || mesh->HasTextureCoords(0) || mesh->HasTextureCoords(1);
+            for (unsigned int k = 0; k < AI_MAX_NUMBER_OF_TEXTURECOORDS; k++)
+            {
+                any_uv_channel = any_uv_channel || mesh->HasTextureCoords(k);
+            }
         }
 
+        const std::vector<ChannelSets> material_sets = channel_sets(scene, extension, ctx);
         TextureStore store;
         store.ctx = &ctx;
         store.scene = &out;
@@ -632,64 +848,72 @@ namespace importer::assimp
 
         for (unsigned int i = 0; i < scene.mNumMaterials; i++)
         {
+            if (material_map[i] == scene::NONE)
+            {
+                continue;
+            }
             const aiMaterial &source = *scene.mMaterials[i];
-            scene::Material &material = out.materials[i];
+            scene::Material &material = out.materials[material_map[i]];
             aiString name;
             if (source.Get(AI_MATKEY_NAME, name) == AI_SUCCESS)
             {
                 material.name = name.C_Str();
             }
+            const ChannelSets &sets = material_sets[i];
 
-            Values values = read_values(source, extension);
+            Values values = read_values(source, extension, ctx);
 
-            TextureSource diffuse = texture_source(scene, source, aiTextureType_BASE_COLOR, extension);
+            TextureSource diffuse = texture_source(scene, source, aiTextureType_BASE_COLOR, extension, sets, ctx);
             if (!diffuse.valid)
             {
-                diffuse = texture_source(scene, source, aiTextureType_DIFFUSE, extension);
+                diffuse = texture_source(scene, source, aiTextureType_DIFFUSE, extension, sets, ctx);
             }
             if (extension == ".3mf" && diffuse.valid && values.diffuse.x == 0.0f && values.diffuse.y == 0.0f &&
                 values.diffuse.z == 0.0f)
             {
-                // 3MF supplies black template colors for textured materials.
-                const vec3 white = { 1.0f, 1.0f, 1.0f };
-                values.diffuse = white;
-                values.ambient = white;
-                values.ambient_authored = true;
-                values.specular = { 0.4f, 0.4f, 0.4f };
+                // 3MF supplies a black template color for textured materials, which means the
+                // texture alone.
+                values.diffuse = { 1.0f, 1.0f, 1.0f };
             }
 
-            TextureSource specular = texture_source(scene, source, aiTextureType_SPECULAR, extension);
+            TextureSource specular = texture_source(scene, source, aiTextureType_SPECULAR, extension, sets, ctx);
             const bool ogre = extension == ".mesh" || extension == ".mesh.xml";
             if (!specular.valid && ogre)
             {
                 // Ogre's "$specular_map" uses SHININESS. Elsewhere that type means gloss.
-                specular = texture_source(scene, source, aiTextureType_SHININESS, extension);
+                specular = texture_source(scene, source, aiTextureType_SHININESS, extension, sets, ctx);
             }
-            TextureSource normal = texture_source(scene, source, aiTextureType_NORMALS, extension);
+            TextureSource normal = texture_source(scene, source, aiTextureType_NORMALS, extension, sets, ctx);
             if (!normal.valid)
             {
                 // FBX presets bind normal maps to the camera-space slot.
-                normal = texture_source(scene, source, aiTextureType_NORMAL_CAMERA, extension);
+                normal = texture_source(scene, source, aiTextureType_NORMAL_CAMERA, extension, sets, ctx);
             }
             TextureSource height;
             if (!normal.valid)
             {
-                height = texture_source(scene, source, aiTextureType_HEIGHT, extension);
+                height = texture_source(scene, source, aiTextureType_HEIGHT, extension, sets, ctx);
             }
-            TextureSource emissive = texture_source(scene, source, aiTextureType_EMISSIVE, extension);
+            TextureSource emissive = texture_source(scene, source, aiTextureType_EMISSIVE, extension, sets, ctx);
             if (!emissive.valid)
             {
-                emissive = texture_source(scene, source, aiTextureType_EMISSION_COLOR, extension);
+                emissive = texture_source(scene, source, aiTextureType_EMISSION_COLOR, extension, sets, ctx);
             }
-            const TextureSource occlusion = texture_source(scene, source, aiTextureType_AMBIENT_OCCLUSION, extension);
-            const TextureSource metal = texture_source(scene, source, aiTextureType_METALNESS, extension);
-            const TextureSource rough = texture_source(scene, source, aiTextureType_DIFFUSE_ROUGHNESS, extension);
+            const TextureSource occlusion =
+                texture_source(scene, source, aiTextureType_AMBIENT_OCCLUSION, extension, sets, ctx);
+            const TextureSource metal = texture_source(scene, source, aiTextureType_METALNESS, extension, sets, ctx);
+            const TextureSource rough =
+                texture_source(scene, source, aiTextureType_DIFFUSE_ROUGHNESS, extension, sets, ctx);
 
             material.base_color = { values.diffuse.x, values.diffuse.y, values.diffuse.z, values.alpha };
             material.metallic = values.metallic;
             material.roughness = values.roughness;
             material.emissive = values.emissive;
             material.emissive_strength = values.emissive_strength;
+            if (values.ior_authored)
+            {
+                material.ior = values.optical_density;
+            }
             material.double_sided = values.double_sided;
             material.alpha_mode = values.blend ? scene::AlphaMode::Blend : scene::AlphaMode::Unspecified;
 
@@ -709,20 +933,23 @@ namespace importer::assimp
             if (phong_model)
             {
                 phong.diffuse = values.diffuse;
-                // The old loader multiplied the specular color by SHININESS_STRENGTH, so the
-                // block keeps the default strength 1.
                 phong.specular = values.specular;
                 phong.shininess = values.shininess;
+                phong.shininess_strength = values.shininess_strength;
                 phong.opacity = values.alpha;
-                // The bake reads zero ambient as the diffuse color.
-                phong.ambient = values.ambient_authored ? values.ambient : vec3{ 0.0f, 0.0f, 0.0f };
+                phong.ambient = values.ambient;
+                phong.transmission_filter = values.transmission_filter;
+                phong.reflective = values.reflective;
+                phong.reflectivity = values.reflectivity;
+                phong.optical_density = values.optical_density;
 
                 store.bind(phong.diffuse_texture, diffuse);
                 store.bind(phong.specular_texture, specular);
                 if (!ogre)
                 {
                     store.bind(
-                        phong.shininess_texture, texture_source(scene, source, aiTextureType_SHININESS, extension)
+                        phong.shininess_texture,
+                        texture_source(scene, source, aiTextureType_SHININESS, extension, sets, ctx)
                     );
                 }
                 if (normal.valid)
@@ -742,13 +969,31 @@ namespace importer::assimp
                 {
                     store.bind(phong.bump_texture, height);
                 }
-                store.bind(phong.ambient_texture, texture_source(scene, source, aiTextureType_AMBIENT, extension));
-                store.bind(phong.opacity_texture, texture_source(scene, source, aiTextureType_OPACITY, extension));
+                ai_real bump_scale = 1.0f;
+                if (phong.bump_texture.valid() && source.Get(AI_MATKEY_BUMPSCALING, bump_scale) == AI_SUCCESS)
+                {
+                    if (finite(bump_scale))
+                    {
+                        phong.bump_texture.scale = bump_scale;
+                    }
+                    else
+                    {
+                        ctx.diagnostics.note("material '" + material.name + "': non-finite bump scaling, skipped");
+                    }
+                }
                 store.bind(
-                    phong.displacement_texture, texture_source(scene, source, aiTextureType_DISPLACEMENT, extension)
+                    phong.ambient_texture, texture_source(scene, source, aiTextureType_AMBIENT, extension, sets, ctx)
                 );
                 store.bind(
-                    phong.reflection_texture, texture_source(scene, source, aiTextureType_REFLECTION, extension)
+                    phong.opacity_texture, texture_source(scene, source, aiTextureType_OPACITY, extension, sets, ctx)
+                );
+                store.bind(
+                    phong.displacement_texture,
+                    texture_source(scene, source, aiTextureType_DISPLACEMENT, extension, sets, ctx)
+                );
+                store.bind(
+                    phong.reflection_texture,
+                    texture_source(scene, source, aiTextureType_REFLECTION, extension, sets, ctx)
                 );
             }
             else
@@ -774,7 +1019,9 @@ namespace importer::assimp
             }
             store.bind(material.emissive_texture, emissive);
             store.bind(material.occlusion_texture, occlusion);
-            store.bind(material.lightmap_texture, texture_source(scene, source, aiTextureType_LIGHTMAP, extension));
+            store.bind(
+                material.lightmap_texture, texture_source(scene, source, aiTextureType_LIGHTMAP, extension, sets, ctx)
+            );
 
             if (same_texture_binding(metal, rough))
             {
@@ -791,5 +1038,6 @@ namespace importer::assimp
                 material.phong = std::move(phong);
             }
         }
+        return material_map;
     }
 } // namespace importer::assimp

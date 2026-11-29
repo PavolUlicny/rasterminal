@@ -38,19 +38,19 @@ namespace importer
             ctx->resources = Resources(path);
 
             scene::Scene scene;
-            const bool loaded = handler->load(*ctx, scene);
-            result.diagnostics = std::move(ctx->diagnostics);
-            if (!loaded)
+            if (!handler->load(*ctx, scene))
             {
+                result.diagnostics = std::move(ctx->diagnostics);
                 result.error = ctx->error.empty() ? "could not be parsed" : ctx->error;
                 return result;
             }
 
-            decode_images(scene, ctx->options.threads, result.diagnostics);
+            decode_images(scene, ctx->options.threads, ctx->diagnostics);
 
             const std::string problem = scene::validate(scene);
             if (!problem.empty())
             {
+                result.diagnostics = std::move(ctx->diagnostics);
                 result.error = "invalid scene: " + problem;
                 return result;
             }
@@ -58,6 +58,7 @@ namespace importer
             {
                 scene.source.format = handler->name;
             }
+            result.diagnostics = std::move(ctx->diagnostics);
             result.scene = std::move(scene);
             result.ok = true;
             return result;

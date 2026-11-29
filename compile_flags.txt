@@ -34,3 +34,5 @@ vendor/ufbx
 vendor/jsmn
 -isystem
 vendor/bcdec
+-isystem
+vendor/assimp/contrib/pugixml/src

@@ -3,7 +3,6 @@
 #include "src/import/context.h"
 
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -25,6 +24,10 @@ namespace importer::gltf
         Document &operator=(Document &&other) noexcept;
 
         [[nodiscard]] cgltf_data *data() const noexcept { return data_; }
+
+        // The file's bytes plus every buffer it loaded, which scales the import's zero-fill
+        // budget.
+        [[nodiscard]] uint64_t loaded_bytes() const noexcept;
 
         // Loads ctx.path: a GLB (by its magic) or a JSON glTF, then every buffer. False with
         // ctx.fail(reason) on malformed input or a missing buffer.

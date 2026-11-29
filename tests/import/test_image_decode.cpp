@@ -197,7 +197,7 @@ TEST(image_decode, ktx2_decodes_through_the_level_decoder)
     ASSERT_EQ(level.height, 4u);
     ASSERT_EQ(level.pixels.size(), size_t{ 4 } * 4 * 4);
 
-    // Same quadrant expectations and tolerances as tests/texture/test_ktx2.cpp.
+    // Same quadrant expectations and tolerances as tests/import/test_ktx2.cpp.
     ASSERT_NEAR(static_cast<float>(px8(level, 0, 0, 0)), 223.0f, 12.0f); // TL red
     ASSERT_TRUE(px8(level, 0, 0, 0) > px8(level, 0, 0, 1));
     ASSERT_TRUE(px8(level, 0, 0, 0) > px8(level, 0, 0, 2));
@@ -239,7 +239,7 @@ TEST(image_decode, webp_decodes_to_one_level)
     ASSERT_EQ(level.height, 4u);
     ASSERT_EQ(level.pixels.size(), size_t{ 4 } * 4 * 4);
 
-    // Lossless: exact corner colours, same layout as tests/texture/test_webp.cpp.
+    // Lossless: exact corner colours, same layout as tests/import/test_webp.cpp.
     ASSERT_EQ(px8(level, 0, 0, 0), 255); // TL red
     ASSERT_EQ(px8(level, 0, 0, 1), 0);
     ASSERT_EQ(px8(level, 0, 0, 2), 0);

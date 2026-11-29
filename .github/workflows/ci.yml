@@ -453,6 +453,7 @@ jobs:
           -I vendor/ufbx
           -I vendor/jsmn
           -I vendor/bcdec
+          -I vendor/assimp/contrib/pugixml/src
           $(find src -name '*.cpp')
 
   sanitizers:

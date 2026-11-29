@@ -154,17 +154,19 @@ namespace importer::gltf
         }
         const int end = tokens_[static_cast<size_t>(object)].end;
         size_t cursor = static_cast<size_t>(object) + 1;
+        // A repeated key keeps its last value, which is what glTF recommends and cgltf does.
+        int found = -1;
         while (cursor < tokens_.size() && tokens_[cursor].start < end)
         {
             const size_t value = cursor + 1;
             std::string name;
             if (value < tokens_.size() && string(static_cast<int>(cursor), name) && name == key)
             {
-                return static_cast<int>(value);
+                found = static_cast<int>(value);
             }
             cursor = after(static_cast<int>(value));
         }
-        return -1;
+        return found;
     }
 
     size_t JsonValue::size(int token) const
@@ -196,6 +198,25 @@ namespace importer::gltf
             ++count;
         }
         return count;
+    }
+
+    // Only gltf_meshopt.cpp calls this, and cppcheck stops parsing that file at a construct in
+    // the vendored meshoptimizer.h, so it never sees the call.
+    // cppcheck-suppress unusedFunction
+    std::vector<int> JsonValue::elements(int array) const
+    {
+        std::vector<int> out;
+        if (!is(array, JSMN_ARRAY))
+        {
+            return out;
+        }
+        const int end = tokens_[static_cast<size_t>(array)].end;
+        for (size_t cursor = static_cast<size_t>(array) + 1; cursor < tokens_.size() && tokens_[cursor].start < end;
+             cursor = after(static_cast<int>(cursor)))
+        {
+            out.push_back(static_cast<int>(cursor));
+        }
+        return out;
     }
 
     int JsonValue::element(int array, size_t index) const

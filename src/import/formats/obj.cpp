@@ -2,6 +2,7 @@
 
 #include "src/import/context.h"
 #include "src/import/images.h"
+#include "src/import/resources.h"
 #include "src/import/triangulate.h"
 #include "src/math/linalg.h"
 #include "src/scene/attributes.h"
@@ -12,11 +13,17 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <ios>
+#include <istream>
+#include <streambuf>
 #include <limits>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -30,45 +37,169 @@ namespace importer
 {
     namespace
     {
-        // tinyobjloader maps absent smoothing and explicit `s off` to zero. Scan the source
-        // to decide whether zero means crease-angle smoothing or authored faceting.
-        bool obj_has_smoothing_directive(const std::string &path)
+        // One line of `text` starting at `begin`, which moves past the line's terminator.
+        // tinyobjloader ends lines at '\n' and at '\r', alone or before '\n', so the loaders
+        // that scan text themselves split the same way.
+        std::string_view next_line(std::string_view text, size_t &begin)
         {
-            std::ifstream in(path);
+            const size_t end = text.find_first_of("\r\n", begin);
+            if (end == std::string_view::npos)
+            {
+                const std::string_view line = text.substr(begin);
+                begin = text.size();
+                return line;
+            }
+            const std::string_view line = text.substr(begin, end - begin);
+            begin = end + 1;
+            if (text[end] == '\r' && begin < text.size() && text[begin] == '\n')
+            {
+                begin++;
+            }
+            return line;
+        }
+
+        std::string_view as_text(const std::vector<uint8_t> &bytes)
+        {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char view of the same bytes
+            return { reinterpret_cast<const char *>(bytes.data()), bytes.size() };
+        }
+
+        // OBJ and MTL continue a line on the next one when a backslash is its last
+        // non-whitespace character; tinyobjloader does not join these, so the text is joined
+        // before parsing, with one space in the backslash's place.
+        std::string join_continuations(std::string_view text)
+        {
+            std::string joined;
+            joined.reserve(text.size());
+            size_t begin = 0;
+            bool continued = false;
+            while (begin < text.size())
+            {
+                std::string_view line = next_line(text, begin);
+                if (continued)
+                {
+                    while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
+                    {
+                        line.remove_prefix(1);
+                    }
+                    joined.push_back(' ');
+                }
+                // Only the whitespace around a joining backslash goes; other lines stay as written.
+                size_t content_end = line.size();
+                while (content_end > 0 && (line[content_end - 1] == ' ' || line[content_end - 1] == '\t'))
+                {
+                    content_end--;
+                }
+                continued = content_end > 0 && line[content_end - 1] == '\\';
+                if (continued)
+                {
+                    content_end--;
+                    while (content_end > 0 && (line[content_end - 1] == ' ' || line[content_end - 1] == '\t'))
+                    {
+                        content_end--;
+                    }
+                }
+                else
+                {
+                    content_end = line.size();
+                }
+                joined.append(line.substr(0, content_end));
+                if (!continued)
+                {
+                    joined.push_back('\n');
+                }
+            }
+            return joined;
+        }
+
+        bool is_smoothing_directive(std::string_view line)
+        {
+            size_t i = 0;
+            while (i < line.size() && (std::isspace(static_cast<unsigned char>(line[i])) != 0))
+            {
+                i++;
+            }
+            // Match the complete `s` token, not prefixes such as `surf`.
+            if (i >= line.size() || line[i] != 's')
+            {
+                return false;
+            }
+            size_t j = i + 1;
+            if (j < line.size() && (std::isspace(static_cast<unsigned char>(line[j])) == 0))
+            {
+                return false;
+            }
+            // Ignore a malformed bare `s`.
+            while (j < line.size() && (std::isspace(static_cast<unsigned char>(line[j])) != 0))
+            {
+                j++;
+            }
+            return j < line.size();
+        }
+
+        bool ends_in_continuation(std::string_view line)
+        {
+            size_t end = line.size();
+            while (end > 0 && (line[end - 1] == ' ' || line[end - 1] == '\t' || line[end - 1] == '\r'))
+            {
+                end--;
+            }
+            return end > 0 && line[end - 1] == '\\';
+        }
+
+        // What one streaming pass over the OBJ finds. tinyobjloader maps absent smoothing and
+        // explicit `s off` to zero, so `smoothing` decides whether zero means crease-angle
+        // smoothing or authored faceting. Only a file with continuations is joined in memory;
+        // every other file streams, because an OBJ can be larger than the scene it makes.
+        struct ObjScan
+        {
+            bool continuations = false;
+            bool smoothing = false;
+        };
+
+        bool scan_obj(const std::string &path, ObjScan &out)
+        {
+            std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
             if (!in)
             {
                 return false;
             }
-            std::string line;
-            while (std::getline(in, line))
+            // Lines end where tinyobjloader ends them: at '\n', '\r' or "\r\n".
+            const auto finish = [&](const std::string &line)
             {
-                size_t i = 0;
-                while (i < line.size() && (std::isspace(static_cast<unsigned char>(line[i])) != 0))
+                out.continuations = out.continuations || ends_in_continuation(line);
+                out.smoothing = out.smoothing || is_smoothing_directive(line);
+            };
+            std::string line;
+            std::vector<char> block(size_t{ 1 } << 16U);
+            while (in)
+            {
+                in.read(block.data(), static_cast<std::streamsize>(block.size()));
+                const auto got = static_cast<size_t>(in.gcount());
+                for (size_t i = 0; i < got; i++)
                 {
-                    i++;
-                }
-                // Match the complete `s` token, not prefixes such as `surf`.
-                if (i >= line.size() || line[i] != 's')
-                {
-                    continue;
-                }
-                size_t j = i + 1;
-                if (j < line.size() && (std::isspace(static_cast<unsigned char>(line[j])) == 0))
-                {
-                    continue;
-                }
-                // Ignore a malformed bare `s`.
-                while (j < line.size() && (std::isspace(static_cast<unsigned char>(line[j])) != 0))
-                {
-                    j++;
-                }
-                if (j < line.size())
-                {
-                    return true;
+                    const char c = block[i];
+                    if (c == '\n' || c == '\r')
+                    {
+                        finish(line);
+                        line.clear();
+                    }
+                    else
+                    {
+                        line.push_back(c);
+                    }
                 }
             }
-            return false;
+            finish(line);
+            return !in.bad();
         }
+
+        // Reads a string in place, so joined text is not copied again into a stream.
+        class TextBuffer : public std::streambuf
+        {
+          public:
+            TextBuffer(char *data, size_t size) { setg(data, data, data + size); }
+        };
 
         void report_warnings(const std::string &warnings, ImportContext &ctx)
         {
@@ -177,7 +308,7 @@ namespace importer
 
         // tinyobjloader initializes -imfchan to 'm' on color maps and 'l' on height maps, so
         // those values are indistinguishable from an absent option and keep the slot's default.
-        // Uppercase is accepted here as today's loader accepted it.
+        // Files spell the channel in either case, so it folds to lowercase.
         scene::Channel channel_from_imfchan(char imfchan, bool height) noexcept
         {
             const char folded = static_cast<char>(std::tolower(static_cast<unsigned char>(imfchan)));
@@ -222,7 +353,16 @@ namespace importer
                 scene::UvTransform transform;
                 transform.offset = { static_cast<float>(options.origin_offset[0]), 1.0f - offset_v - scale_v };
                 transform.scale = { static_cast<float>(options.scale[0]), scale_v };
-                ref.transform = transform;
+                // Values past float range cannot be carried; the texture stays without them.
+                if (std::isfinite(transform.offset.x) && std::isfinite(transform.offset.y) &&
+                    std::isfinite(transform.scale.x) && std::isfinite(transform.scale.y))
+                {
+                    ref.transform = transform;
+                }
+                else
+                {
+                    cache.ctx->diagnostics.note("texture '" + name + "': -o or -s is out of range, ignored");
+                }
             }
             // -bm is a bump-strength multiplier; scalar maps are the only ones that carry one.
             ref.scale = height ? static_cast<float>(options.bump_multiplier) : 1.0f;
@@ -230,20 +370,148 @@ namespace importer
             return ref;
         }
 
-        scene::Material convert_material(const tinyobj::material_t &source, TextureCache &cache)
+        // What one `newmtl` block states, scanned from the joined text: the keys it states
+        // (absent keys keep the scene's defaults) and every stated key in file order (the
+        // unknown ones pass through, in that order).
+        struct MtlBlock
+        {
+            std::set<std::string> keys;
+            std::vector<std::string> stated;
+        };
+
+        // Splits the joined MTL text into LoadMtl's material blocks: a block starts at each
+        // `newmtl` that names one, LoadMtl flushes a named block when the next starts, and the
+        // last block at end of file unconditionally. Lines are trimmed the way LoadMtl trims
+        // them, and a line states its key only when a space or tab follows it, which is also
+        // LoadMtl's rule for reading the key at all.
+        void scan_mtl_blocks(const std::string &text, std::vector<MtlBlock> &blocks)
+        {
+            MtlBlock block;
+            bool named = false;
+            size_t begin = 0;
+            while (begin < text.size())
+            {
+                std::string_view line = next_line(text, begin);
+                while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
+                {
+                    line.remove_prefix(1);
+                }
+                while (!line.empty() && (line.back() == ' ' || line.back() == '\t'))
+                {
+                    line.remove_suffix(1);
+                }
+                if (line.empty() || line.front() == '#')
+                {
+                    continue;
+                }
+                const size_t space = line.find_first_of(" \t");
+                if (space == std::string::npos)
+                {
+                    continue;
+                }
+                const std::string key(line.substr(0, space));
+                if (key == "newmtl")
+                {
+                    // LoadMtl resets the block at every `newmtl`, and flushes it only when it
+                    // has a name, so keys before the first named block reach no material.
+                    if (named)
+                    {
+                        blocks.push_back(std::move(block));
+                    }
+                    block = MtlBlock{};
+                    named = line.size() > space + 1;
+                    continue;
+                }
+                block.keys.insert(key);
+                // LoadMtl names an unknown key up to the first space, or the first tab when
+                // the line has no space.
+                size_t unknown_end = line.find(' ');
+                if (unknown_end == std::string_view::npos)
+                {
+                    unknown_end = space;
+                }
+                block.stated.emplace_back(line.substr(0, unknown_end));
+            }
+            blocks.push_back(std::move(block));
+        }
+
+        // Resolves `mtllib` names through the import's resources, joins the MTL text's
+        // continuations and scans which keys each material's block states.
+        class MtlReader : public tinyobj::MaterialReader
+        {
+          public:
+            MtlReader(ImportContext &ctx, std::vector<MtlBlock> &blocks) : ctx_(&ctx), blocks_(&blocks) {}
+
+            bool operator()(
+                const std::string &mat_id,
+                std::vector<tinyobj::material_t> *materials,
+                std::map<std::string, int> *material_map,
+                std::string *warn,
+                std::string *err
+            ) override
+            {
+                const std::string resolved = ctx_->resources.resolve(mat_id, ctx_->diagnostics);
+                if (resolved.empty())
+                {
+                    if (warn != nullptr)
+                    {
+                        *warn += "Material file [ " + mat_id + " ] not found\n";
+                    }
+                    return false;
+                }
+                std::vector<uint8_t> bytes;
+                if (!read_file(resolved, bytes))
+                {
+                    // A warning, because tinyobjloader drops `err` when the geometry loads.
+                    if (warn != nullptr)
+                    {
+                        *warn += "Material file [ " + resolved + " ] could not be read\n";
+                    }
+                    return false;
+                }
+                std::string text = join_continuations(as_text(bytes));
+                scan_mtl_blocks(text, *blocks_);
+                TextBuffer buffer(text.data(), text.size());
+                std::istream stream(&buffer);
+                tinyobj::LoadMtl(material_map, materials, &stream, warn, err);
+                return true;
+            }
+
+          private:
+            ImportContext *ctx_;
+            std::vector<MtlBlock> *blocks_;
+        };
+
+        scene::Material convert_material(const tinyobj::material_t &source, const MtlBlock &block, TextureCache &cache)
         {
             scene::Material material;
             material.name = source.name;
 
+            // The block's absent keys keep the scene's Phong defaults. Only Kd, Ns, Tf (with
+            // its Kt spelling) and illum differ from tinyobjloader's own defaults (Ka, Ks
+            // and Ke 0, d and Ni 1 agree), so the rest need no presence check.
             scene::Phong phong;
             phong.ambient = { source.ambient[0], source.ambient[1], source.ambient[2] };
-            phong.diffuse = { source.diffuse[0], source.diffuse[1], source.diffuse[2] };
+            if (block.keys.count("Kd") != 0)
+            {
+                phong.diffuse = { source.diffuse[0], source.diffuse[1], source.diffuse[2] };
+            }
             phong.specular = { source.specular[0], source.specular[1], source.specular[2] };
-            phong.shininess = source.shininess;
+            if (block.keys.count("Ns") != 0)
+            {
+                phong.shininess = source.shininess;
+            }
             phong.opacity = source.dissolve;
             phong.optical_density = source.ior;
-            phong.transmission_filter = { source.transmittance[0], source.transmittance[1], source.transmittance[2] };
-            phong.illum = source.illum;
+            if (block.keys.count("Tf") != 0 || block.keys.count("Kt") != 0)
+            {
+                phong.transmission_filter = { source.transmittance[0], source.transmittance[1],
+                                              source.transmittance[2] };
+            }
+            if (block.keys.count("illum") != 0)
+            {
+                phong.illum = source.illum;
+            }
             phong.ambient_texture = texture_ref(cache, source.ambient_texname, source.ambient_texopt, false);
             phong.diffuse_texture = texture_ref(cache, source.diffuse_texname, source.diffuse_texopt, false);
             phong.specular_texture = texture_ref(cache, source.specular_texname, source.specular_texopt, false);
@@ -257,7 +525,7 @@ namespace importer
             phong.reflection_texture = texture_ref(cache, source.reflection_texname, source.reflection_texopt, false);
             material.phong = phong;
 
-            material.base_color = { source.diffuse[0], source.diffuse[1], source.diffuse[2], source.dissolve };
+            material.base_color = { phong.diffuse.x, phong.diffuse.y, phong.diffuse.z, source.dissolve };
             material.roughness = source.roughness;
             material.metallic = source.metallic;
             material.base_color_texture = texture_ref(cache, source.diffuse_texname, source.diffuse_texopt, false);
@@ -298,6 +566,17 @@ namespace importer
             if (source.anisotropy_rotation != 0.0f)
             {
                 material.extras.properties.push_back({ "anisor", std::to_string(source.anisotropy_rotation) });
+            }
+            // Keys tinyobjloader does not map, in file order. Its unknown_parameter keeps
+            // the first value of a repeated key.
+            std::set<std::string> passed;
+            for (const std::string &key : block.stated)
+            {
+                const auto unknown = source.unknown_parameter.find(key);
+                if (unknown != source.unknown_parameter.end() && passed.insert(key).second)
+                {
+                    material.extras.properties.push_back({ unknown->first, unknown->second });
+                }
             }
             return material;
         }
@@ -701,21 +980,61 @@ namespace importer
 
     bool load_obj(ImportContext &ctx, scene::Scene &out)
     {
-        tinyobj::ObjReaderConfig config;
-        config.triangulate = false;
-        config.vertex_color = true;
-        config.mtl_search_path = ctx.resources.directory();
-
-        tinyobj::ObjReader reader;
-        if (!reader.ParseFromFile(ctx.path, config))
+        ObjScan scan;
+        if (!scan_obj(ctx.path, scan))
         {
-            ctx.fail(reader.Error());
+            ctx.fail("cannot read " + ctx.path);
             return false;
         }
-        report_warnings(reader.Warning(), ctx);
+        std::ifstream file;
+        std::string joined;
+        if (scan.continuations)
+        {
+            std::vector<uint8_t> bytes;
+            if (!read_file(ctx.path, bytes))
+            {
+                ctx.fail("cannot read " + ctx.path);
+                return false;
+            }
+            joined = join_continuations(as_text(bytes));
+            // Smoothing directives are logical lines, and a continuation can split one.
+            scan.smoothing = false;
+            for (size_t begin = 0; begin < joined.size() && !scan.smoothing;)
+            {
+                scan.smoothing = is_smoothing_directive(next_line(joined, begin));
+            }
+        }
+        else
+        {
+            file.open(std::filesystem::u8path(ctx.path), std::ios::binary);
+            if (!file)
+            {
+                ctx.fail("cannot read " + ctx.path);
+                return false;
+            }
+        }
+        TextBuffer joined_buffer(joined.data(), joined.size());
+        std::istream joined_stream(&joined_buffer);
+        std::istream &obj_stream = scan.continuations ? joined_stream : file;
 
-        const tinyobj::attrib_t &attrib = reader.GetAttrib();
-        const std::vector<tinyobj::shape_t> &shapes = reader.GetShapes();
+        std::vector<MtlBlock> blocks;
+        MtlReader mtl_reader(ctx, blocks);
+        tinyobj::attrib_t attrib;
+        std::vector<tinyobj::shape_t> shapes;
+        std::vector<tinyobj::material_t> materials;
+        std::string warning;
+        std::string error;
+        const bool parsed = tinyobj::LoadObj(
+            &attrib, &shapes, &materials, &warning, &error, &obj_stream, &mtl_reader, /*triangulate=*/false,
+            /*vertex_color=*/true
+        );
+        if (!parsed)
+        {
+            ctx.fail(error.empty() ? "could not be parsed" : error);
+            return false;
+        }
+        report_warnings(warning, ctx);
+
         const bool invalid_indices = std::any_of(
             shapes.begin(), shapes.end(),
             [&](const tinyobj::shape_t &shape) { return !check_indices(shape, attrib, ctx); }
@@ -733,9 +1052,26 @@ namespace importer
         TextureCache textures;
         textures.ctx = &ctx;
         textures.scene = &out;
-        for (const tinyobj::material_t &source : reader.GetMaterials())
+        // One block per material, in the same order. Should the scan ever split a file
+        // differently from LoadMtl, every material keeps tinyobjloader's values instead.
+        if (blocks.size() != materials.size())
         {
-            out.materials.push_back(convert_material(source, textures));
+            ctx.diagnostics.note(
+                "MTL statements could not be matched to materials; absent keys take tinyobjloader's defaults"
+            );
+            blocks.assign(materials.size(), MtlBlock{});
+            for (size_t i = 0; i < materials.size(); i++)
+            {
+                blocks[i].keys = { "Kd", "Ns", "Tf", "illum" };
+                for (const auto &unknown : materials[i].unknown_parameter)
+                {
+                    blocks[i].stated.push_back(unknown.first);
+                }
+            }
+        }
+        for (size_t i = 0; i < materials.size(); i++)
+        {
+            out.materials.push_back(convert_material(materials[i], blocks[i], textures));
         }
 
         // tinyobjloader fills white for vertices without a color, so an all-white set is
@@ -743,7 +1079,7 @@ namespace importer
         const bool include_colors =
             attrib.colors.size() == attrib.vertices.size() &&
             std::any_of(attrib.colors.begin(), attrib.colors.end(), [](float value) { return value != 1.0f; });
-        const bool smoothing_directive = obj_has_smoothing_directive(ctx.path);
+        const bool smoothing_directive = scan.smoothing;
 
         // One mesh for the whole file: OBJ positions and smoothing groups are global, so faces
         // of different `o` / `g` shapes can share a smoothing group, and a consumer generating

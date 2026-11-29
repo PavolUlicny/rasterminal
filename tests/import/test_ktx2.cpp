@@ -143,6 +143,33 @@ TEST(ktx2_decode, oversized_declared_dimension_fails_loud)
     ASSERT_FALSE(decode_top_level(bad.data(), bad.size(), rgba, w, h));
 }
 
+TEST(ktx2_decode, cube_maps_are_rejected)
+{
+    // faceCount is header byte 36; 6 turns the quad into a cubemap that init() accepts, and
+    // the transcoder would then transcode face 0 of every level while dropping the other
+    // five. The decoder rejects the file instead of returning one face.
+    std::vector<uint8_t> cube(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad + k_ktx2_uastc_zstd_quad_len);
+    cube[36] = 6;
+    std::vector<scene::ImageLevel> levels;
+    uint8_t channels = 0;
+    std::string error;
+    ASSERT_FALSE(importer::decode_ktx2_levels(cube.data(), cube.size(), levels, channels, error));
+    ASSERT_TRUE(error.find("cube") != std::string::npos);
+}
+
+TEST(ktx2_decode, texture_arrays_are_rejected)
+{
+    // layerCount is header byte 32; KTX2 stores 0 for a plain 2D texture, so 2 declares
+    // an array whose slices beyond the first would be dropped.
+    std::vector<uint8_t> array(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad + k_ktx2_uastc_zstd_quad_len);
+    array[32] = 2;
+    std::vector<scene::ImageLevel> levels;
+    uint8_t channels = 0;
+    std::string error;
+    ASSERT_FALSE(importer::decode_ktx2_levels(array.data(), array.size(), levels, channels, error));
+    ASSERT_TRUE(error.find("array") != std::string::npos);
+}
+
 TEST(ktx2_decode, failure_leaves_outputs_untouched)
 {
     std::vector<scene::ImageLevel> levels(1);
@@ -161,7 +188,7 @@ TEST(ktx2_decode, failure_leaves_outputs_untouched)
 
 TEST(ktx2_decode, concurrent_decode_is_thread_safe)
 {
-    // decode_textures() runs decodes in parallel; the std::call_once init must hold up
+    // decode_images() runs decodes in parallel; the std::call_once init must hold up
     // under contention and every worker must produce the same bytes.
     constexpr int kThreads = 8;
     std::vector<std::vector<uint8_t>> results(kThreads);

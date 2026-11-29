@@ -1031,3 +1031,45 @@ TEST(validate, weights_channel_matches_the_target_count)
     s.animations[0].channels[3].node = 2;
     expect_error(s, "animations[0].channels[3].sampler");
 }
+
+TEST(validate, lod_level_may_not_be_an_ancestor)
+{
+    scene::Scene s = valid_scene();
+    scene::LodGroup lod;
+    lod.levels = { 1, 0 };
+    s.nodes[1].lod = lod;
+    expect_error(s, "nodes[1].lod.levels[1]");
+
+    s = valid_scene();
+    scene::LodGroup culled = s.nodes[0].lod.value_or(scene::LodGroup{});
+    culled.cull = std::numeric_limits<double>::infinity();
+    s.nodes[0].lod = culled;
+    expect_error(s, "nodes[0].lod.cull");
+
+    culled.cull = 0.01;
+    s.nodes[0].lod = culled;
+    ASSERT_TRUE(scene::validate(s).empty());
+}
+
+TEST(validate, matrix_nodes_take_no_transform_channels)
+{
+    scene::Scene s = valid_scene();
+    s.nodes[1].local.matrix = scene::dmat4{};
+    expect_error(s, "animations[0].channels[0].path");
+
+    // A weights channel does not touch the node's transform.
+    s = valid_scene();
+    s.nodes[0].local.matrix = scene::dmat4{};
+    ASSERT_TRUE(scene::validate(s).empty());
+}
+
+TEST(validate, texture_transforms_must_be_finite)
+{
+    scene::Scene s = valid_scene();
+    scene::UvTransform transform;
+    transform.rotation = std::numeric_limits<float>::quiet_NaN();
+    scene::Clearcoat clearcoat = s.materials[0].clearcoat.value_or(scene::Clearcoat{});
+    clearcoat.texture.transform = transform;
+    s.materials[0].clearcoat = clearcoat;
+    expect_error(s, "materials[0].clearcoat.texture.transform");
+}

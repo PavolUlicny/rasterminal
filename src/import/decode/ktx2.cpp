@@ -103,6 +103,16 @@ namespace importer
             error = "not a valid KTX2 file";
             return false;
         }
+        if (transcoder.get_faces() > 1)
+        {
+            error = "KTX2 cube maps are not supported";
+            return false;
+        }
+        if (transcoder.get_layers() > 1)
+        {
+            error = "KTX2 texture arrays are not supported";
+            return false;
+        }
         if (!transcoder.start_transcoding())
         {
             error = "not a valid KTX2 file";

@@ -4,6 +4,7 @@
 #include <array>
 #include <cerrno>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -12,9 +13,13 @@
 #include <ios>
 #include <istream>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
+
+#include "pugixml.hpp"
 
 namespace
 {
@@ -46,7 +51,8 @@ namespace
         std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
         if (!in)
         {
-            return false;
+            // Leave an unreadable file to Assimp's own open error.
+            return true;
         }
         char magic[16];
         if (!in.read(magic, sizeof magic))
@@ -427,8 +433,25 @@ namespace
         return false;
     }
 
-    // Return one for a texture tag, zero at EOF, and minus one for malformed markup.
-    int next_xml_texture_tag(std::istream &in, std::string &tag)
+    // True when `tag` opens the named element ("<name ...>"), not when it closes it.
+    bool opens_element(const std::string &tag, std::string_view name)
+    {
+        if (tag.size() <= name.size() + 1 || tag[0] != '<' || tag[1] == '/')
+        {
+            return false;
+        }
+        if (std::string_view(tag).substr(1, name.size()) != name)
+        {
+            return false;
+        }
+        const char after = tag[1 + name.size()];
+        return after == '>' || after == '/' || std::isspace(static_cast<unsigned char>(after)) != 0;
+    }
+
+    // Return one for the next XML tag, zero at EOF, and minus one for malformed markup.
+    // Comments, CDATA and processing instructions are skipped. `tag` holds the text from '<'
+    // to '>', quotes respected.
+    int next_xml_tag(std::istream &in, std::string &tag)
     {
         char c = 0;
         while (in.get(c))
@@ -508,16 +531,7 @@ namespace
             {
                 return -1;
             }
-            size_t name_end = 1;
-            while (name_end < tag.size() && tag[name_end] != '>' && tag[name_end] != '/' &&
-                   std::isspace(static_cast<unsigned char>(tag[name_end])) == 0)
-            {
-                name_end++;
-            }
-            if (first != '/' && std::string_view(tag.data() + 1, name_end - 1) == "texture")
-            {
-                return 1;
-            }
+            return 1;
         }
         return 0;
     }
@@ -689,10 +703,14 @@ namespace
         std::string tag;
         for (;;)
         {
-            const int result = next_xml_texture_tag(in, tag);
+            const int result = next_xml_tag(in, tag);
             if (result <= 0)
             {
                 return result == 0;
+            }
+            if (!opens_element(tag, "texture"))
+            {
+                continue;
             }
             if (!amf_texture_dimensions_fit(tag, size))
             {
@@ -923,13 +941,14 @@ namespace importer::assimp
     }
 
     // Assimp parses but drops OpenGEX's up metric.
-    char ogex_declared_up_axis(const std::string &path)
+    std::optional<std::vector<std::string>> ogex_declared_up_axis(const std::string &path)
     {
         std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
         if (!in)
         {
-            return 0;
+            return std::nullopt;
         }
+        std::optional<std::vector<std::string>> values;
         bool metric = false;
         bool up_metric = false;
         unsigned braces = 0;
@@ -944,6 +963,7 @@ namespace importer::assimp
             if (braces == 0 && token == "\"up\"")
             {
                 up_metric = true;
+                values.emplace();
             }
             else if (token == "{")
             {
@@ -957,11 +977,71 @@ namespace importer::assimp
                     up_metric = false;
                 }
             }
-            else if (up_metric && braces > 0 && token.size() == 3 && token.front() == '"' && token.back() == '"')
+            else if (up_metric && braces > 0 && token.size() >= 2 && token.front() == '"' && token.back() == '"')
             {
-                return token[1];
+                values->push_back(token.substr(1, token.size() - 2));
             }
         }
-        return 0;
+        return values;
+    }
+
+    ColladaAsset collada_declared_asset(const std::string &path)
+    {
+        ColladaAsset out;
+        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        if (!in)
+        {
+            return out;
+        }
+        // <asset> is the first child of <COLLADA>, so it lies near the start of the file.
+        std::string head(size_t{ 1 } << 20U, '\0');
+        in.read(head.data(), static_cast<std::streamsize>(head.size()));
+        head.resize(static_cast<size_t>(in.gcount()));
+        const size_t root = head.find("<COLLADA");
+        const size_t open = head.find("<asset", root == std::string::npos ? head.size() : root);
+        const size_t close = head.find("</asset>", open == std::string::npos ? head.size() : open);
+        if (root == std::string::npos || open == std::string::npos || close == std::string::npos)
+        {
+            return out;
+        }
+
+        // The element parses on its own; pugixml resolves entities, CDATA and comments in it.
+        pugi::xml_document document;
+        const std::string_view element(head.data() + open, close + std::strlen("</asset>") - open);
+        if (!document.load_buffer(element.data(), element.size()))
+        {
+            return out;
+        }
+        const pugi::xml_node asset = document.child("asset");
+        if (!asset)
+        {
+            return out;
+        }
+        out.read = true;
+        const pugi::xml_attribute meter = asset.child("unit").attribute("meter");
+        if (meter)
+        {
+            const std::string text = meter.as_string();
+            char *end = nullptr;
+            errno = 0;
+            const double value = std::strtod(text.c_str(), &end);
+            if (errno == 0 && end != text.c_str() && *end == '\0' && std::isfinite(value) && value > 0.0)
+            {
+                out.meters_per_unit = value;
+            }
+        }
+        std::string up = asset.child("up_axis").text().as_string();
+        up.erase(0, up.find_first_not_of(" \t\r\n"));
+        up.erase(up.find_last_not_of(" \t\r\n") + 1);
+        // Assimp reads any other value as Y up, and so does the scene.
+        if (up == "X_UP")
+        {
+            out.up = 'x';
+        }
+        else if (up == "Z_UP")
+        {
+            out.up = 'z';
+        }
+        return out;
     }
 } // namespace importer::assimp

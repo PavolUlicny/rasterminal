@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -348,6 +349,24 @@ namespace importer::fbx
         }
     } // namespace
 
+    namespace
+    {
+        // ufbx reads a stack's range from its own properties or, failing that, from the
+        // FbxAnimStack template in Definitions, which states no range of this stack's.
+        // Legacy takes add their times to the stack's own properties.
+        bool authors_range(const ufbx_anim_stack &stack)
+        {
+            const auto own = [&](std::string_view name)
+            {
+                const ufbx_prop_list &list = stack.props.props;
+                return std::any_of(
+                    list.data, list.data + list.count, [&](const ufbx_prop &prop) { return text(prop.name) == name; }
+                );
+            };
+            return (own("LocalStart") && own("LocalStop")) || (own("ReferenceStart") && own("ReferenceStop"));
+        }
+    } // namespace
+
     void read_animations(
         const ufbx_scene &fbx, const std::vector<const ufbx_mesh *> &mesh_sources, ImportContext &ctx, scene::Scene &out
     )
@@ -379,8 +398,13 @@ namespace importer::fbx
                 continue;
             }
 
-            animation.start = baked->playback_time_begin;
-            animation.end = baked->playback_time_end;
+            // ufbx leaves the playback range at 0 when no range is stated, and only a range that
+            // begins before it ends is one.
+            if (authors_range(stack) && baked->playback_time_begin < baked->playback_time_end)
+            {
+                animation.start = baked->playback_time_begin;
+                animation.end = baked->playback_time_end;
+            }
 
             for (size_t n = 0; n < baked->nodes.count; n++)
             {

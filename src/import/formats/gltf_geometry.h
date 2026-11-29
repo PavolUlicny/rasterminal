@@ -8,7 +8,10 @@ struct cgltf_mesh;
 
 namespace importer::gltf
 {
+    class ZeroFillBudget;
+
     // One glTF mesh with every primitive, attribute set and morph target, in the scene's
     // conventions. False with ctx.fail(reason) on malformed data.
-    [[nodiscard]] bool read_mesh(const cgltf_data &data, size_t index, scene::Mesh &out, ImportContext &ctx);
+    [[nodiscard]] bool
+    read_mesh(const cgltf_data &data, size_t index, scene::Mesh &out, ImportContext &ctx, ZeroFillBudget &budget);
 } // namespace importer::gltf

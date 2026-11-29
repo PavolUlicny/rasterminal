@@ -473,22 +473,11 @@ namespace importer
                 rotation.values.resize(count * rotation.components);
                 for (size_t row = 0; row < count; row++)
                 {
-                    // 3DGS stores w first; the scene keeps glTF's x y z w order.
-                    std::array<double, 4> q = { columns[layout.rotation[1]].value(row),
-                                                columns[layout.rotation[2]].value(row),
-                                                columns[layout.rotation[3]].value(row),
-                                                columns[layout.rotation[0]].value(row) };
-                    const double length = std::sqrt((q[0] * q[0]) + (q[1] * q[1]) + (q[2] * q[2]) + (q[3] * q[3]));
-                    if (length > 0.0)
-                    {
-                        std::transform(
-                            q.begin(), q.end(), q.begin(), [length](double value) { return value / length; }
-                        );
-                    }
-                    else
-                    {
-                        q = { 0.0, 0.0, 0.0, 1.0 };
-                    }
+                    // 3DGS stores w first; the scene keeps glTF's x y z w order, as authored.
+                    const std::array<double, 4> q = { columns[layout.rotation[1]].value(row),
+                                                      columns[layout.rotation[2]].value(row),
+                                                      columns[layout.rotation[3]].value(row),
+                                                      columns[layout.rotation[0]].value(row) };
                     for (size_t c = 0; c < 4; c++)
                     {
                         rotation.values[(row * 4) + c] = static_cast<float>(q[c]);

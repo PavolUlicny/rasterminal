@@ -108,7 +108,8 @@ namespace
         const std::string &node_json,
         const std::string &meshes_json,
         const std::string &accessors_json,
-        const char *ext_name = "EXT_meshopt_compression"
+        const char *ext_name = "EXT_meshopt_compression",
+        bool quantized = false
     )
     {
         auto pad4 = [](std::string &s)
@@ -171,7 +172,14 @@ namespace
 
         std::string json;
         json += R"({"asset":{"version":"2.0"},)";
-        json += R"("extensionsUsed":[")" + std::string(ext_name) + R"("],)";
+        // The filter tests store NORMAL or TANGENT as normalized bytes or shorts, which needs
+        // KHR_mesh_quantization.
+        json += R"("extensionsUsed":[")" + std::string(ext_name) + R"(")";
+        if (quantized)
+        {
+            json += R"(,"KHR_mesh_quantization")";
+        }
+        json += "],";
         json += R"("extensionsRequired":[")" + std::string(ext_name) + R"("],)";
         json += R"("scene":0,"scenes":[{"nodes":[0]}],"nodes":[{)" + node_json + "}],";
         json += R"("meshes":)" + meshes_json + ",";
@@ -438,7 +446,7 @@ TEST(gltf_meshopt, filter_octahedral_normals)
     const std::string accessors = std::string(quad_pos_accessor) +
                                   R"(,{"bufferView":1,"componentType":5120,"normalized":true,"count":4,"type":"VEC3"},)"
                                   R"({"bufferView":2,"componentType":5123,"count":6,"type":"SCALAR"})";
-    const std::string glb = assemble_views(vs, R"("mesh":0)", meshes, accessors);
+    const std::string glb = assemble_views(vs, R"("mesh":0)", meshes, accessors, "EXT_meshopt_compression", true);
 
     TmpFile f(tmp_path("rast_meshopt_oct.glb"), glb.data(), glb.size());
     Mesh m = load_ok(f.path);
@@ -476,7 +484,7 @@ TEST(gltf_meshopt, filter_quaternion_dispatch)
     const std::string accessors = std::string(quad_pos_accessor) +
                                   R"(,{"bufferView":1,"componentType":5122,"normalized":true,"count":4,"type":"VEC4"},)"
                                   R"({"bufferView":2,"componentType":5123,"count":6,"type":"SCALAR"})";
-    const std::string glb = assemble_views(vs, R"("mesh":0)", meshes, accessors);
+    const std::string glb = assemble_views(vs, R"("mesh":0)", meshes, accessors, "EXT_meshopt_compression", true);
 
     TmpFile f(tmp_path("rast_meshopt_quat.glb"), glb.data(), glb.size());
     Mesh m = load_ok(f.path);

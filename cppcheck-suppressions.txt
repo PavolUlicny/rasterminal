@@ -7,6 +7,8 @@ toomanyconfigs
 // Tests exercise these header utilities.
 unusedFunction:src/terminal/framebuffer.h
 unusedFunction:src/math/linalg.h
+// The import test reads Resources::directory() to check what import_scene gives a loader.
+unusedFunction:src/import/resources.h
 
 // Platform stubs make checks constant in individual configurations. Permit their inline
 // suppressions to become unmatched if a later cppcheck version stops reporting them.

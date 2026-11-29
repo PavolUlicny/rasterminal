@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -373,7 +374,7 @@ TEST(assimp_prechecks, ogex_declared_yup_stays_put)
     ASSERT_TRUE(value != std::string::npos);
     yup.replace(value, 5, "\"y\"}}");
     TmpFile file(tmp_path("rast_precheck_yup.ogex"), yup);
-    ASSERT_EQ(importer::assimp::ogex_declared_up_axis(file.path), 'y');
+    ASSERT_TRUE(importer::assimp::ogex_declared_up_axis(file.path) == std::vector<std::string>{ "y" });
 }
 
 TEST(assimp_prechecks, ogex_finds_up_axis_after_a_long_comment)
@@ -383,7 +384,7 @@ TEST(assimp_prechecks, ogex_finds_up_axis_after_a_long_comment)
     ASSERT_TRUE(value != std::string::npos);
     yup.replace(value, 5, "\"y\"}}");
     TmpFile file(tmp_path("rast_precheck_yup_long_comment.ogex"), yup);
-    ASSERT_EQ(importer::assimp::ogex_declared_up_axis(file.path), 'y');
+    ASSERT_TRUE(importer::assimp::ogex_declared_up_axis(file.path) == std::vector<std::string>{ "y" });
 }
 
 TEST(assimp_prechecks, ogex_ignores_metrics_inside_comments)
@@ -397,7 +398,7 @@ TEST(assimp_prechecks, ogex_ignores_metrics_inside_comments)
     ASSERT_TRUE(metric != std::string::npos);
     yup.insert(metric + 6, "/*" + std::string(size_t{ 2 } * 1024, 'x') + "*/");
     TmpFile file(tmp_path("rast_precheck_yup_commented_metric.ogex"), yup);
-    ASSERT_EQ(importer::assimp::ogex_declared_up_axis(file.path), 'y');
+    ASSERT_TRUE(importer::assimp::ogex_declared_up_axis(file.path) == std::vector<std::string>{ "y" });
 }
 
 TEST(assimp_prechecks, motion_and_animation_reasons_need_no_file)
@@ -418,4 +419,48 @@ TEST(assimp_prechecks, missing_off_file_is_accepted)
     const std::string absent = tmp_path("rast_precheck_absent.off");
     std::remove(absent.c_str());
     expect_accepted(".off", absent);
+}
+
+// An unreadable file is Assimp's own open error to report, not a grid mismatch.
+TEST(assimp_prechecks, missing_terragen_file_is_accepted)
+{
+    const std::string absent = tmp_path("rast_precheck_absent.ter");
+    std::remove(absent.c_str());
+    expect_accepted(".ter", absent);
+}
+
+// A self-closing <unit/> has no attribute after its name; the scan must still move on.
+TEST(assimp_prechecks, collada_asset_reads_unit_and_up_axis)
+{
+    const TmpFile bare(
+        tmp_path("rasterminal_collada_bare_unit.dae"),
+        "<COLLADA><asset><unit/><up_axis>Z_UP</up_axis></asset><library_geometries/></COLLADA>"
+    );
+    const importer::assimp::ColladaAsset bare_asset = importer::assimp::collada_declared_asset(bare.path);
+    ASSERT_EQ(bare_asset.meters_per_unit, 0.0);
+    ASSERT_EQ(bare_asset.up, 'z');
+
+    const TmpFile stated(
+        tmp_path("rasterminal_collada_stated_unit.dae"),
+        R"(<COLLADA><asset><unit name="centimeter" meter="0.01"/><up_axis>X_UP</up_axis></asset></COLLADA>)"
+    );
+    const importer::assimp::ColladaAsset stated_asset = importer::assimp::collada_declared_asset(stated.path);
+    ASSERT_TRUE(stated_asset.read);
+    ASSERT_EQ(stated_asset.meters_per_unit, 0.01);
+    ASSERT_EQ(stated_asset.up, 'x');
+
+    // A long number, a character reference and CDATA all read as the XML they are.
+    const TmpFile escaped(
+        tmp_path("rasterminal_collada_escaped_unit.dae"),
+        R"(<COLLADA><asset><unit meter="0.0100000000000000000"/><!-- [ -->)"
+        R"(<up_axis><![CDATA[Z_UP]]></up_axis></asset></COLLADA>)"
+    );
+    const importer::assimp::ColladaAsset escaped_asset = importer::assimp::collada_declared_asset(escaped.path);
+    ASSERT_TRUE(escaped_asset.read);
+    ASSERT_EQ(escaped_asset.meters_per_unit, 0.01);
+    ASSERT_EQ(escaped_asset.up, 'z');
+
+    // Without a readable <asset>, Assimp keeps converting the file itself.
+    const TmpFile other(tmp_path("rasterminal_collada_not.dae"), "<X3D><Scene/></X3D>");
+    ASSERT_FALSE(importer::assimp::collada_declared_asset(other.path).read);
 }

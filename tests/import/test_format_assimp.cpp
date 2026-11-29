@@ -31,7 +31,7 @@
 namespace
 {
     const importer::FormatHandler ASSIMP_TABLE[] = {
-        { "Assimp test", { ".dae", ".off", ".ac", ".x", ".amf", ".nff", ".enff" }, importer::load_assimp },
+        { "Assimp test", { ".dae", ".off", ".ac", ".x", ".amf", ".nff", ".enff", ".ogex" }, importer::load_assimp },
     };
 
     importer::ImportResult import_path(const std::string &path)
@@ -84,8 +84,8 @@ namespace
         return std::move(result.scene);
     }
 
-    // The lead checked this file against Assimp: one triangle mesh (the quad and the
-    // triangle) and one line mesh, on the parent and its child.
+    // The lead checked this file against Assimp: one polygon mesh (the quad), one triangle
+    // mesh and one line mesh, on the parent and its child.
     std::string collada_model(const std::string &matrix)
     {
         return R"(<?xml version="1.0" encoding="utf-8"?>
@@ -633,6 +633,105 @@ Frame Root {
                                        "1 0 0\n"
                                        "0 1 0\n";
 
+    // ColladaLoader keeps an ambient light's color in mColorAmbient and zeroes
+    // mColorDiffuse, so the loader must not read the diffuse slot for it.
+    constexpr const char *kAmbientLightCollada = R"(<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <contributor><authoring_tool>rasterminal test</authoring_tool></contributor>
+    <up_axis>Y_UP</up_axis>
+  </asset>
+  <library_geometries>
+    <geometry id="mesh" name="Mesh">
+      <mesh>
+        <source id="pos">
+          <float_array id="pos-array" count="9">0 0 0 1 0 0 0 1 0</float_array>
+          <technique_common>
+            <accessor source="#pos-array" count="3" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="vtx"><input semantic="POSITION" source="#pos"/></vertices>
+        <triangles count="1">
+          <input semantic="VERTEX" source="#vtx" offset="0"/>
+          <p>0 1 2</p>
+        </triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_lights>
+    <light id="glow" name="Glow">
+      <technique_common>
+        <ambient>
+          <color>1 0.5 0.25</color>
+        </ambient>
+      </technique_common>
+    </light>
+  </library_lights>
+  <library_visual_scenes>
+    <visual_scene id="scene" name="Scene">
+      <node id="meshnode" name="MeshNode">
+        <instance_geometry url="#mesh"/>
+      </node>
+      <node id="lightnode" name="LightNode">
+        <instance_light url="#glow"/>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#scene"/></scene>
+</COLLADA>
+)";
+
+    // TEXCOORD sets 0 and 2 leave channel 1 absent; the material reads channel 2.
+    constexpr const char *kColladaGappedUvSets = R"(<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <contributor><authoring_tool>rasterminal test</authoring_tool></contributor>
+    <up_axis>Y_UP</up_axis>
+  </asset>
+  <library_images><image id="img"><init_from>rasterminal_assimp_uvsets.png</init_from></image></library_images>
+  <library_effects><effect id="fx"><profile_COMMON>
+    <newparam sid="surface"><surface type="2D"><init_from>img</init_from></surface></newparam>
+    <newparam sid="sampler"><sampler2D><source>surface</source></sampler2D></newparam>
+    <technique sid="common"><phong>
+      <diffuse><texture texture="sampler" texcoord="UVSET2"/></diffuse>
+    </phong></technique>
+  </profile_COMMON></effect></library_effects>
+  <library_materials><material id="mat" name="gapped"><instance_effect url="#fx"/></material></library_materials>
+  <library_geometries><geometry id="shape" name="Shape"><mesh>
+    <source id="pos"><float_array id="pos-array" count="9">0 0 0 1 0 0 0 1 0</float_array>
+      <technique_common><accessor source="#pos-array" count="3" stride="3">
+        <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+      </accessor></technique_common>
+    </source>
+    <source id="uv0"><float_array id="uv0-array" count="6">0 0 1 0 0 1</float_array>
+      <technique_common><accessor source="#uv0-array" count="3" stride="2">
+        <param name="S" type="float"/><param name="T" type="float"/>
+      </accessor></technique_common>
+    </source>
+    <source id="uv2"><float_array id="uv2-array" count="6">0 0 1 0 0 1</float_array>
+      <technique_common><accessor source="#uv2-array" count="3" stride="2">
+        <param name="S" type="float"/><param name="T" type="float"/>
+      </accessor></technique_common>
+    </source>
+    <vertices id="vtx"><input semantic="POSITION" source="#pos"/></vertices>
+    <triangles material="mat-symbol" count="1">
+      <input semantic="VERTEX" source="#vtx" offset="0"/>
+      <input semantic="TEXCOORD" source="#uv0" offset="1" set="0"/>
+      <input semantic="TEXCOORD" source="#uv2" offset="2" set="2"/>
+      <p>0 0 0 1 1 1 2 2 2</p>
+    </triangles>
+  </mesh></geometry></library_geometries>
+  <library_visual_scenes><visual_scene id="scene" name="Scene"><node id="node" name="Node">
+    <instance_geometry url="#shape"><bind_material><technique_common>
+      <instance_material symbol="mat-symbol" target="#mat"/>
+    </technique_common></bind_material></instance_geometry>
+  </node></visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#scene"/></scene>
+</COLLADA>
+)";
+
     // AnimTicksPerSecond gives the file's rate; the position and rotation keys survive as
     // authored (the X importer inverts quaternion w when converting to right-handed space).
     constexpr const char *kXNodeAnimation = R"(xof 0303txt 0032
@@ -712,6 +811,56 @@ AnimationSet Broken {
 }
 )";
 
+    // The OpenGEX spec allows only "y" and "z" for the up metric.
+    constexpr const char *kOgexTriangle = R"(Metric (key = "up") {string {"z"}}
+
+GeometryNode $node1
+{
+	ObjectRef {ref {$geometry1}}
+	Transform {float[16] {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}}
+}
+
+GeometryObject $geometry1
+{
+	Mesh (primitive = "triangles")
+	{
+		VertexArray (attrib = "position") {float[3] {{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 2.0}}}
+		IndexArray {unsigned_int32[3] {{0, 1, 2}}}
+	}
+}
+)";
+
+    // One triangle in a Collada file that declares `up_axis` and a unit.
+    std::string collada_up_triangle(const char *up_axis)
+    {
+        return std::string(R"(<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <contributor><authoring_tool>rasterminal test</authoring_tool></contributor>
+    <unit name="centimeter" meter="0.01"/>
+    <up_axis>)") +
+               up_axis +
+               R"(</up_axis>
+  </asset>
+  <library_geometries>
+    <geometry id="shape" name="Shape"><mesh>
+      <source id="pos"><float_array id="pos-array" count="9">0 0 0 1 0 0 0 0 2</float_array>
+        <technique_common><accessor source="#pos-array" count="3" stride="3">
+          <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+        </accessor></technique_common>
+      </source>
+      <vertices id="vtx"><input semantic="POSITION" source="#pos"/></vertices>
+      <triangles count="1"><input semantic="VERTEX" source="#vtx" offset="0"/><p>0 1 2</p></triangles>
+    </mesh></geometry>
+  </library_geometries>
+  <library_visual_scenes><visual_scene id="scene" name="Scene"><node>
+    <instance_geometry url="#shape"/>
+  </node></visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#scene"/></scene>
+</COLLADA>
+)";
+    }
+
 } // namespace
 
 TEST(assimp_scene, hierarchy_and_instancing)
@@ -734,9 +883,12 @@ TEST(assimp_scene, hierarchy_and_instancing)
     ASSERT_TRUE(scene.nodes[2].children.empty());
 
     ASSERT_FALSE(scene.nodes[0].local.matrix.has_value());
-    ASSERT_NEAR(scene.nodes[0].local.trs.scale.x, 0.01, 1e-9);
-    ASSERT_NEAR(scene.nodes[0].local.trs.scale.y, 0.01, 1e-9);
-    ASSERT_NEAR(scene.nodes[0].local.trs.scale.z, 0.01, 1e-9);
+    // Units stay as authored: the importer's unit scale is off and SourceInfo records it.
+    ASSERT_NEAR(scene.nodes[0].local.trs.scale.x, 1.0, 1e-12);
+    ASSERT_NEAR(scene.nodes[0].local.trs.scale.y, 1.0, 1e-12);
+    ASSERT_NEAR(scene.nodes[0].local.trs.scale.z, 1.0, 1e-12);
+    ASSERT_NEAR(scene.source.meters_per_unit, 0.01, 1e-12);
+    ASSERT_EQ(scene.source.up, scene::Axis::PosY);
 
     ASSERT_FALSE(scene.nodes[1].local.matrix.has_value());
     ASSERT_NEAR(scene.nodes[1].local.trs.translation.x, 1.0, 1e-9);
@@ -880,8 +1032,12 @@ TEST(assimp_scene, collada_phong)
     const TempModel image("rasterminal_assimp_phong.png", "");
     std::vector<ColladaMaterial> materials(2);
     materials[0].name = "colored";
+    // Collada exporters write a template 0.1 ambient, 0.4 specular and shininess 10.
     materials[0].body = R"(<emission><color>0.2 0.3 0.4 1</color></emission>)"
-                        R"(<diffuse><color>0.2 0.4 0.6 1</color></diffuse>)";
+                        R"(<ambient><color>0.1 0.1 0.1 1</color></ambient>)"
+                        R"(<diffuse><color>0.2 0.4 0.6 1</color></diffuse>)"
+                        R"(<specular><color>0.4 0.4 0.4 1</color></specular>)"
+                        R"(<shininess><float>10</float></shininess>)";
     materials[1].name = "textured";
     materials[1].image_file = "rasterminal_assimp_phong.png";
     materials[1].body = R"(<diffuse><texture texture="%TEXTURE%" texcoord="UVSET2"/>)"
@@ -901,14 +1057,14 @@ TEST(assimp_scene, collada_phong)
     ASSERT_NEAR(phong.diffuse.x, 0.2f, 1e-6f);
     ASSERT_NEAR(phong.diffuse.y, 0.4f, 1e-6f);
     ASSERT_NEAR(phong.diffuse.z, 0.6f, 1e-6f);
-    // The Collada template 0.1 ambient, 0.4 specular and shininess 10 are absent, as before.
+    // The template values mean absent, so the scene's Phong defaults stay.
     ASSERT_NEAR(phong.ambient.x, 0.0f, 0.0f);
     ASSERT_NEAR(phong.ambient.y, 0.0f, 0.0f);
     ASSERT_NEAR(phong.ambient.z, 0.0f, 0.0f);
-    ASSERT_NEAR(phong.specular.x, 0.4f, 1e-6f);
-    ASSERT_NEAR(phong.specular.y, 0.4f, 1e-6f);
-    ASSERT_NEAR(phong.specular.z, 0.4f, 1e-6f);
-    ASSERT_NEAR(phong.shininess, 32.0f, 1e-6f);
+    ASSERT_NEAR(phong.specular.x, 0.0f, 0.0f);
+    ASSERT_NEAR(phong.specular.y, 0.0f, 0.0f);
+    ASSERT_NEAR(phong.specular.z, 0.0f, 0.0f);
+    ASSERT_NEAR(phong.shininess, 0.0f, 0.0f);
     ASSERT_NEAR(phong.opacity, 1.0f, 0.0f);
     ASSERT_NEAR(scene.materials[0].base_color.x, 0.2f, 1e-6f);
     ASSERT_NEAR(scene.materials[0].base_color.y, 0.4f, 1e-6f);
@@ -935,6 +1091,62 @@ TEST(assimp_scene, collada_phong)
     const scene::Texture &texture = scene.textures[diffuse.texture];
     ASSERT_TRUE(scene.images[texture.image].path == image.path());
     ASSERT_TRUE(scene.images[texture.image].uri == "rasterminal_assimp_phong.png");
+}
+
+// The MAYA technique's texture transform reaches the scene as an authored KHR transform.
+TEST(assimp_scene, collada_uv_transform_survives_as_authored)
+{
+    const TempModel image("rasterminal_assimp_trafo.png", "");
+    std::vector<ColladaMaterial> materials(2);
+    materials[0].name = "scaled";
+    materials[0].image_file = "rasterminal_assimp_trafo.png";
+    materials[0].body = R"(<diffuse><texture texture="%TEXTURE%" texcoord="UVSET0"/>)"
+                        R"(<technique profile="MAYA"><repeatU>2</repeatU><repeatV>3</repeatV>)"
+                        R"(<offsetU>0.25</offsetU><offsetV>0.5</offsetV></technique></diffuse>)";
+    materials[1].name = "rotated";
+    materials[1].image_file = "rasterminal_assimp_trafo.png";
+    materials[1].body = R"(<diffuse><texture texture="%TEXTURE%" texcoord="UVSET0"/>)"
+                        R"(<technique profile="MAYA"><rotateUV>0.5</rotateUV></technique></diffuse>)";
+
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_trafo", collada_with_materials(materials), ".dae");
+    ASSERT_EQ(scene.materials.size(), size_t{ 2 });
+
+    ASSERT_TRUE(scene.materials[0].phong.has_value());
+    const scene::Phong scaled = scene.materials[0].phong.value_or(scene::Phong{});
+    ASSERT_TRUE(scaled.diffuse_texture.valid());
+    ASSERT_TRUE(scaled.diffuse_texture.transform.has_value());
+    const scene::UvTransform transform = scaled.diffuse_texture.transform.value_or(scene::UvTransform{});
+    ASSERT_NEAR(transform.scale.x, 2.0f, 1e-6f);
+    ASSERT_NEAR(transform.scale.y, 3.0f, 1e-6f);
+    ASSERT_NEAR(transform.offset.x, 0.0f, 1e-6f);
+    ASSERT_NEAR(transform.offset.y, -2.5f, 1e-6f);
+    ASSERT_NEAR(transform.rotation, 0.0f, 1e-6f);
+
+    ASSERT_TRUE(scene.materials[1].phong.has_value());
+    const scene::Phong rotated = scene.materials[1].phong.value_or(scene::Phong{});
+    ASSERT_TRUE(rotated.diffuse_texture.valid());
+    ASSERT_TRUE(rotated.diffuse_texture.transform.has_value());
+    const scene::UvTransform spun = rotated.diffuse_texture.transform.value_or(scene::UvTransform{});
+    ASSERT_NEAR(spun.rotation, 0.5f, 1e-5f);
+    ASSERT_NEAR(spun.scale.x, 1.0f, 1e-5f);
+    ASSERT_NEAR(spun.scale.y, 1.0f, 1e-5f);
+}
+
+// The Collada sampler's default transform is the identity, which no reference carries.
+TEST(assimp_scene, identity_uv_transform_is_not_stored)
+{
+    const TempModel image("rasterminal_assimp_identity.png", "");
+    std::vector<ColladaMaterial> materials(1);
+    materials[0].name = "plain";
+    materials[0].image_file = "rasterminal_assimp_identity.png";
+    materials[0].body = R"(<diffuse><texture texture="%TEXTURE%" texcoord="UVSET0"/></diffuse>)";
+
+    const scene::Scene scene =
+        import_scene_ok("rasterminal_assimp_identity", collada_with_materials(materials), ".dae");
+    ASSERT_EQ(scene.materials.size(), size_t{ 1 });
+    const scene::Phong phong = scene.materials[0].phong.value_or(scene::Phong{});
+    ASSERT_TRUE(phong.diffuse_texture.valid());
+    ASSERT_FALSE(phong.diffuse_texture.transform.has_value());
 }
 
 TEST(assimp_scene, collada_bump_to_bump_slot)
@@ -1009,6 +1221,242 @@ TEST(assimp_scene, no_uvs_no_textures)
     ASSERT_TRUE(scene.images.empty());
 }
 
+// The OFF importer's single unnamed material is a template: the mesh has no material and
+// the template itself is not emitted.
+TEST(assimp_scene, off_template_material_is_not_emitted)
+{
+    const scene::Scene scene =
+        import_scene_ok("rasterminal_assimp_off_template", "OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n", ".off");
+    ASSERT_TRUE(scene.materials.empty());
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.material, scene::NONE);
+}
+
+// The ScenePreprocessor's material is recognized by its exact contents and maps to NONE; a
+// material that merely shares its name is authored and stays.
+TEST(assimp_scene, default_material_templates_map_to_none)
+{
+    aiScene invented;
+    invented.mNumMaterials = 1;
+    invented.mMaterials = new aiMaterial *[1];
+    invented.mMaterials[0] = new aiMaterial();
+    const aiString template_name("DefaultMaterial");
+    const aiColor3D gray(0.6f, 0.6f, 0.6f);
+    invented.mMaterials[0]->AddProperty(&gray, 1, AI_MATKEY_COLOR_DIFFUSE);
+    invented.mMaterials[0]->AddProperty(&template_name, AI_MATKEY_NAME);
+
+    importer::ImportContext ctx;
+    scene::Scene out;
+    const std::vector<uint32_t> invented_map = importer::assimp::read_materials(invented, ".dae", ctx, out);
+    ASSERT_TRUE(out.materials.empty());
+    ASSERT_EQ(invented_map.size(), size_t{ 1 });
+    ASSERT_EQ(invented_map[0], scene::NONE);
+
+    aiScene authored;
+    authored.mNumMaterials = 1;
+    authored.mMaterials = new aiMaterial *[1];
+    authored.mMaterials[0] = new aiMaterial();
+    const aiColor3D red(1.0f, 0.0f, 0.0f);
+    const float shininess = 20.0f;
+    authored.mMaterials[0]->AddProperty(&red, 1, AI_MATKEY_COLOR_DIFFUSE);
+    authored.mMaterials[0]->AddProperty(&shininess, 1, AI_MATKEY_SHININESS);
+    authored.mMaterials[0]->AddProperty(&template_name, AI_MATKEY_NAME);
+
+    scene::Scene kept;
+    const std::vector<uint32_t> authored_map = importer::assimp::read_materials(authored, ".x", ctx, kept);
+    ASSERT_EQ(kept.materials.size(), size_t{ 1 });
+    ASSERT_EQ(authored_map[0], uint32_t{ 0 });
+    ASSERT_NEAR(kept.materials[0].phong.value_or(scene::Phong{}).diffuse.x, 1.0f, 1e-6f);
+}
+
+// Phong keys with scene fields arrive as authored: the strength is not folded into the
+// specular color, and the bake applies the renderer's fallbacks.
+TEST(assimp_scene, phong_keys_are_read_as_authored)
+{
+    aiScene source;
+    source.mNumMaterials = 1;
+    source.mMaterials = new aiMaterial *[1];
+    aiMaterial &material = *(source.mMaterials[0] = new aiMaterial());
+    const aiColor3D white(1.0f, 1.0f, 1.0f);
+    material.AddProperty(&white, 1, AI_MATKEY_COLOR_SPECULAR);
+    const float strength = 2.0f;
+    material.AddProperty(&strength, 1, AI_MATKEY_SHININESS_STRENGTH);
+    const aiColor3D transparent(0.25f, 0.5f, 0.75f);
+    material.AddProperty(&transparent, 1, AI_MATKEY_COLOR_TRANSPARENT);
+    const aiColor3D reflective(0.5f, 0.25f, 0.125f);
+    material.AddProperty(&reflective, 1, AI_MATKEY_COLOR_REFLECTIVE);
+    const float reflectivity = 0.3f;
+    material.AddProperty(&reflectivity, 1, AI_MATKEY_REFLECTIVITY);
+    const float ior = 1.33f;
+    material.AddProperty(&ior, 1, AI_MATKEY_REFRACTI);
+    const aiString height("height.png");
+    material.AddProperty(&height, AI_MATKEY_TEXTURE_HEIGHT(0));
+    const float bump = 4.0f;
+    material.AddProperty(&bump, 1, AI_MATKEY_BUMPSCALING);
+    source.mNumMeshes = 1;
+    source.mMeshes = new aiMesh *[1];
+    source.mMeshes[0] = new aiMesh();
+    source.mMeshes[0]->mNumVertices = 1;
+    source.mMeshes[0]->mTextureCoords[0] = new aiVector3D[1];
+
+    importer::ImportContext ctx;
+    scene::Scene out;
+    (void)importer::assimp::read_materials(source, ".3ds", ctx, out);
+
+    ASSERT_EQ(out.materials.size(), size_t{ 1 });
+    const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
+    ASSERT_NEAR(phong.specular.x, 1.0f, 0.0f);
+    ASSERT_NEAR(phong.shininess_strength, 2.0f, 0.0f);
+    ASSERT_NEAR(phong.transmission_filter.y, 0.5f, 0.0f);
+    ASSERT_NEAR(phong.reflective.x, 0.5f, 0.0f);
+    ASSERT_NEAR(phong.reflectivity, 0.3f, 0.0f);
+    ASSERT_NEAR(phong.optical_density, 1.33f, 0.0f);
+    ASSERT_NEAR(out.materials[0].ior, 1.33f, 0.0f);
+    ASSERT_TRUE(phong.bump_texture.valid());
+    ASSERT_NEAR(phong.bump_texture.scale, 4.0f, 0.0f);
+}
+
+// Templates carry no texture, so a textured material is authored whatever its name.
+TEST(assimp_scene, textured_default_material_is_kept)
+{
+    aiScene source;
+    source.mNumMaterials = 1;
+    source.mMaterials = new aiMaterial *[1];
+    source.mMaterials[0] = new aiMaterial();
+    const aiString name("DefaultMaterial");
+    source.mMaterials[0]->AddProperty(&name, AI_MATKEY_NAME);
+    const aiString texture("skin.png");
+    source.mMaterials[0]->AddProperty(&texture, AI_MATKEY_TEXTURE_DIFFUSE(0));
+
+    importer::ImportContext ctx;
+    scene::Scene out;
+    const std::vector<uint32_t> material_map = importer::assimp::read_materials(source, ".mdl", ctx, out);
+
+    ASSERT_EQ(out.materials.size(), size_t{ 1 });
+    ASSERT_EQ(material_map[0], uint32_t{ 0 });
+}
+
+// An aiMesh using material 0 with a UV channel at each entry of `channels`.
+namespace
+{
+    aiMesh *mesh_with_uv_channels(std::initializer_list<unsigned int> channels)
+    {
+        auto *mesh = new aiMesh();
+        mesh->mNumVertices = 1;
+        mesh->mVertices = new aiVector3D[1];
+        for (const unsigned int channel : channels)
+        {
+            mesh->mTextureCoords[channel] = new aiVector3D[1];
+        }
+        return mesh;
+    }
+} // namespace
+
+// The scene compacts absent Assimp channels out of its UV sets, so a material's channel
+// number becomes the count of present channels below it.
+TEST(assimp_scene, uv_channel_numbers_translate_into_compacted_sets)
+{
+    aiScene source;
+    source.mNumMaterials = 1;
+    source.mMaterials = new aiMaterial *[1];
+    source.mMaterials[0] = new aiMaterial();
+    const aiString texture("rast_assimp_absent.png");
+    source.mMaterials[0]->AddProperty(&texture, AI_MATKEY_TEXTURE_DIFFUSE(0));
+    const unsigned int channel = 2;
+    source.mMaterials[0]->AddProperty(&channel, 1, AI_MATKEY_UVWSRC_DIFFUSE(0));
+    source.mNumMeshes = 1;
+    source.mMeshes = new aiMesh *[1];
+    source.mMeshes[0] = mesh_with_uv_channels({ 0, 2 });
+
+    importer::ImportContext ctx;
+    scene::Scene out;
+    const std::vector<uint32_t> material_map = importer::assimp::read_materials(source, ".x", ctx, out);
+
+    ASSERT_EQ(material_map[0], uint32_t{ 0 });
+    const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
+    ASSERT_TRUE(phong.diffuse_texture.valid());
+    // Channel 2 is the second present channel.
+    ASSERT_EQ(phong.diffuse_texture.uv_set, uint32_t{ 1 });
+}
+
+// A mesh with UVs only above channel 1 must still open the texture gate.
+TEST(assimp_scene, uv_channels_beyond_one_open_the_texture_gate)
+{
+    aiScene source;
+    source.mNumMaterials = 1;
+    source.mMaterials = new aiMaterial *[1];
+    source.mMaterials[0] = new aiMaterial();
+    const aiString texture("rast_assimp_absent.png");
+    source.mMaterials[0]->AddProperty(&texture, AI_MATKEY_TEXTURE_DIFFUSE(0));
+    const unsigned int channel = 2;
+    source.mMaterials[0]->AddProperty(&channel, 1, AI_MATKEY_UVWSRC_DIFFUSE(0));
+    source.mNumMeshes = 1;
+    source.mMeshes = new aiMesh *[1];
+    source.mMeshes[0] = mesh_with_uv_channels({ 2 });
+
+    importer::ImportContext ctx;
+    scene::Scene out;
+    const std::vector<uint32_t> material_map = importer::assimp::read_materials(source, ".x", ctx, out);
+
+    ASSERT_EQ(material_map[0], uint32_t{ 0 });
+    const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
+    ASSERT_TRUE(phong.diffuse_texture.valid());
+    // Channel 2 is the first present channel.
+    ASSERT_EQ(phong.diffuse_texture.uv_set, uint32_t{ 0 });
+}
+
+// Meshes sharing a material can order their UV channels differently; the first mesh wins.
+TEST(assimp_scene, uv_channel_disagreement_follows_the_first_mesh)
+{
+    aiScene source;
+    source.mNumMaterials = 1;
+    source.mMaterials = new aiMaterial *[1];
+    source.mMaterials[0] = new aiMaterial();
+    const aiString name("shared");
+    source.mMaterials[0]->AddProperty(&name, AI_MATKEY_NAME);
+    const aiString texture("rast_assimp_absent.png");
+    source.mMaterials[0]->AddProperty(&texture, AI_MATKEY_TEXTURE_DIFFUSE(0));
+    const unsigned int channel = 2;
+    source.mMaterials[0]->AddProperty(&channel, 1, AI_MATKEY_UVWSRC_DIFFUSE(0));
+    source.mNumMeshes = 2;
+    source.mMeshes = new aiMesh *[2];
+    source.mMeshes[0] = mesh_with_uv_channels({ 0, 2 });
+    source.mMeshes[1] = mesh_with_uv_channels({ 0, 1, 2 });
+
+    importer::ImportContext ctx;
+    scene::Scene out;
+    const std::vector<uint32_t> material_map = importer::assimp::read_materials(source, ".x", ctx, out);
+
+    ASSERT_EQ(material_map[0], uint32_t{ 0 });
+    const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
+    ASSERT_TRUE(phong.diffuse_texture.valid());
+    // The first mesh maps channel 2 to set 1; the second would say 2.
+    ASSERT_EQ(phong.diffuse_texture.uv_set, uint32_t{ 1 });
+    const std::vector<std::string> &messages = ctx.diagnostics.messages();
+    ASSERT_TRUE(
+        std::find(
+            messages.begin(), messages.end(),
+            "material 'shared': its meshes disagree on UV channel 2, using the first mesh's set"
+        ) != messages.end()
+    );
+}
+
+// The Collada importer keeps TEXCOORD set numbers as channel numbers, gaps included.
+TEST(assimp_scene, collada_uv_sets_compact)
+{
+    const TempModel image("rasterminal_assimp_uvsets.png", "");
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_uvsets", kColladaGappedUvSets, ".dae");
+
+    ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
+    const scene::Primitive &primitive = scene.meshes[0].primitives[0];
+    ASSERT_EQ(primitive.vertices.uvs.size(), size_t{ 2 });
+    ASSERT_TRUE(scene.materials[0].phong.has_value());
+    const scene::Phong phong = scene.materials[0].phong.value_or(scene::Phong{});
+    ASSERT_TRUE(phong.diffuse_texture.valid());
+    // Channel 2 is the second present channel, so it becomes set 1.
+    ASSERT_EQ(phong.diffuse_texture.uv_set, uint32_t{ 1 });
+}
+
 TEST(assimp_scene, nff_unlit_and_ambient)
 {
     const scene::Scene shaded = import_scene_ok("rasterminal_assimp_nff", kNffScalarAmbient, ".nff");
@@ -1077,7 +1525,7 @@ TEST(assimp_scene, unlit_diffuse_texture_reaches_the_base_color_slot)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    importer::assimp::read_materials(source, ".nff", ctx, out);
+    const std::vector<uint32_t> material_map = importer::assimp::read_materials(source, ".nff", ctx, out);
 
     ASSERT_EQ(out.materials.size(), size_t{ 1 });
     const scene::Material &material = out.materials[0];
@@ -1172,7 +1620,7 @@ TEST(assimp_scene, morph_targets)
     scene::Mesh &converted = out.meshes.emplace_back();
     converted.name = "basemesh";
     const importer::assimp::GeometryFixes fixes;
-    ASSERT_TRUE(importer::assimp::read_primitive(*mesh, 0, fixes, ctx, converted.primitives.emplace_back()));
+    ASSERT_TRUE(importer::assimp::read_primitive(*mesh, {}, fixes, ctx, converted.primitives.emplace_back()));
     importer::assimp::read_morph_targets(source, { { 0 } }, ctx, out);
 
     ASSERT_TRUE(ctx.diagnostics.empty());
@@ -1266,8 +1714,8 @@ TEST(assimp_scene, camera_and_light_helpers)
     const scene::Camera &camera = scene.cameras[0];
     ASSERT_TRUE(camera.name == "camnode");
     ASSERT_EQ(camera.projection, scene::Projection::Perspective);
-    // 45 degrees is the half horizontal angle; the vertical field scales by the aspect.
-    ASSERT_NEAR(camera.yfov, 2.0 * std::atan(1.0 / 1.5), 1e-6);
+    // 45 degrees is the full horizontal angle; the vertical field scales by the aspect.
+    ASSERT_NEAR(camera.yfov, 2.0f * std::atan(std::tan(to_radians(45.0f) / 2.0f) / 1.5f), 1e-6);
     ASSERT_NEAR(camera.aspect_ratio, 1.5, 1e-9);
     ASSERT_NEAR(camera.znear, 0.1, 1e-6);
     ASSERT_NEAR(camera.zfar, 100.0, 1e-6);
@@ -1323,7 +1771,8 @@ TEST(assimp_scene, camera_and_light_helpers)
     ASSERT_TRUE(nff_camera.name == "<NFF_Camera>");
     ASSERT_EQ(nff_camera.projection, scene::Projection::Perspective);
     ASSERT_NEAR(nff_camera.aspect_ratio, 800.0 / 600.0, 1e-6);
-    ASSERT_NEAR(nff_camera.yfov, 2.0 * std::atan(0.75), 1e-6);
+    // The NFF angle is the full horizontal field of view.
+    ASSERT_NEAR(nff_camera.yfov, 2.0f * std::atan(std::tan(to_radians(45.0f) / 2.0f) / (800.0f / 600.0f)), 1e-6);
 
     const scene::Node &nff_helper = nff.nodes[2];
     ASSERT_EQ(nff_helper.parent, uint32_t{ 1 });
@@ -1338,6 +1787,44 @@ TEST(assimp_scene, camera_and_light_helpers)
     ASSERT_NEAR(nff_forward.z, -0.70710678f, 1e-6f);
 }
 
+// A Collada file's declared up axis reaches SourceInfo, and the root carries the rotation
+// onto Y. Units stay as authored: no scale on the root.
+TEST(assimp_scene, collada_up_axis_is_recorded_and_rotated)
+{
+    const scene::Scene zup = import_scene_ok("rasterminal_assimp_dae_zup", collada_up_triangle("Z_UP"), ".dae");
+    ASSERT_EQ(zup.source.up, scene::Axis::PosZ);
+    ASSERT_NEAR(zup.source.meters_per_unit, 0.01, 1e-12);
+    ASSERT_FALSE(zup.nodes[0].local.matrix.has_value());
+    ASSERT_NEAR(zup.nodes[0].local.trs.scale.x, 1.0, 1e-12);
+    ASSERT_NEAR(zup.nodes[0].local.trs.rotation.x, -0.70710678118654752, 1e-12);
+    ASSERT_NEAR(zup.nodes[0].local.trs.rotation.z, 0.0, 1e-12);
+    ASSERT_NEAR(zup.nodes[0].local.trs.rotation.w, 0.70710678118654752, 1e-12);
+
+    const scene::Scene yup = import_scene_ok("rasterminal_assimp_dae_yup", collada_up_triangle("Y_UP"), ".dae");
+    ASSERT_EQ(yup.source.up, scene::Axis::PosY);
+    ASSERT_NEAR(yup.nodes[0].local.trs.rotation.x, 0.0, 1e-12);
+    ASSERT_NEAR(yup.nodes[0].local.trs.rotation.w, 1.0, 1e-12);
+
+    const scene::Scene xup = import_scene_ok("rasterminal_assimp_dae_xup", collada_up_triangle("X_UP"), ".dae");
+    ASSERT_EQ(xup.source.up, scene::Axis::PosX);
+    ASSERT_NEAR(xup.nodes[0].local.trs.rotation.z, 0.70710678118654752, 1e-12);
+    ASSERT_NEAR(xup.nodes[0].local.trs.rotation.w, 0.70710678118654752, 1e-12);
+}
+
+TEST(assimp_scene, ambient_light_reads_the_ambient_color)
+{
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_ambient", kAmbientLightCollada, ".dae");
+
+    ASSERT_EQ(scene.lights.size(), size_t{ 1 });
+    const scene::Light &light = scene.lights[0];
+    ASSERT_TRUE(light.name == "lightnode");
+    ASSERT_EQ(light.type, scene::LightType::Ambient);
+    ASSERT_NEAR(light.color.x, 1.0f, 1e-6f);
+    ASSERT_NEAR(light.color.y, 0.5f, 1e-6f);
+    ASSERT_NEAR(light.color.z, 0.25f, 1e-6f);
+    ASSERT_FALSE(light.attenuation.has_value());
+}
+
 TEST(assimp_scene, bad_animation_keeps_slot)
 {
     const TempModel file("rasterminal_assimp_ghost.x", kXGhostAnimation);
@@ -1350,4 +1837,20 @@ TEST(assimp_scene, bad_animation_keeps_slot)
     ASSERT_TRUE(animation.channels.empty());
     ASSERT_TRUE(animation.samplers.empty());
     ASSERT_TRUE(has_note(result, "node 'GhostNode': no node of that name, skipped"));
+}
+
+// The OpenGEX spec allows exactly one value, "y" or "z", as the up metric.
+TEST(assimp_scene, ogex_up_axis_other_values_are_rejected)
+{
+    for (const char *metric : { R"("x"}})", R"(""}})", R"("north"}})", R"("y", "x"}})" })
+    {
+        std::string contents = kOgexTriangle;
+        const size_t value = contents.find("\"z\"}}");
+        ASSERT_TRUE(value != std::string::npos);
+        contents.replace(value, 5, metric);
+        const TempModel file("rasterminal_assimp_ogex_up.ogex", contents);
+        const importer::ImportResult result = import_path(file.path());
+        ASSERT_FALSE(result.ok);
+        ASSERT_TRUE(result.error == "OpenGEX up axis must be a single \"y\" or \"z\"");
+    }
 }

@@ -71,8 +71,9 @@ add_compile_definitions(_FILE_OFFSET_BITS=64)
 
 # Vendored libraries
 add_library(rasterminal_vendor INTERFACE)
+# pugixml is compiled into Assimp; the Collada precheck reads one element with it.
 foreach(lib cgltf stb tinyobjloader meshoptimizer/src draco/src
-            basisu/transcoder basisu/zstd libwebp miniz ufbx jsmn bcdec)
+            basisu/transcoder basisu/zstd libwebp miniz ufbx jsmn bcdec assimp/contrib/pugixml/src)
   target_include_directories(rasterminal_vendor SYSTEM INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/${lib})
 endforeach()

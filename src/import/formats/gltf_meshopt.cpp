@@ -1,11 +1,17 @@
 #include "src/import/formats/gltf_meshopt.h"
 
 #include "src/import/byte_reader.h"
+#include "src/import/formats/gltf_json.h"
 
+#include <algorithm>
+#include <iterator>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "cgltf.h"
 #include "meshoptimizer.h"
@@ -53,6 +59,75 @@ namespace importer::gltf
             }
         }
 
+        // cgltf maps an unknown or escaped meshopt filter name to NONE, so the authored name is
+        // read from the document JSON, where only the extension body still has it.
+        bool check_meshopt_filters(const cgltf_data &data, std::string &error)
+        {
+            const bool compressed = std::any_of(
+                data.buffer_views, data.buffer_views + data.buffer_views_count,
+                [](const cgltf_buffer_view &view) { return view.has_meshopt_compression != 0; }
+            );
+            if (!compressed)
+            {
+                return true;
+            }
+            JsonValue json;
+            std::string parse_error;
+            if (data.json == nullptr || !json.parse(std::string_view(data.json, data.json_size), parse_error))
+            {
+                error = "the document JSON did not parse: " + parse_error;
+                return false;
+            }
+            const std::vector<int> views = json.elements(json.member(0, "bufferViews"));
+            for (size_t i = 0; i < data.buffer_views_count && i < views.size(); ++i)
+            {
+                if (data.buffer_views[i].has_meshopt_compression == 0)
+                {
+                    continue;
+                }
+                const int extensions = json.member(views[i], "extensions");
+                for (const char *name : { "EXT_meshopt_compression", "KHR_meshopt_compression" })
+                {
+                    const int filter_token = json.member(json.member(extensions, name), "filter");
+                    if (filter_token < 0)
+                    {
+                        continue;
+                    }
+                    std::string filter;
+                    if (!json.string(filter_token, filter))
+                    {
+                        error = "buffer view " + std::to_string(i) + ": meshopt filter is not a string";
+                        return false;
+                    }
+                    constexpr std::pair<std::string_view, cgltf_meshopt_compression_filter> kFilters[] = {
+                        { "NONE", cgltf_meshopt_compression_filter_none },
+                        { "OCTAHEDRAL", cgltf_meshopt_compression_filter_octahedral },
+                        { "QUATERNION", cgltf_meshopt_compression_filter_quaternion },
+                        { "EXPONENTIAL", cgltf_meshopt_compression_filter_exponential },
+                        { "COLOR", cgltf_meshopt_compression_filter_color },
+                    };
+                    const auto *known = std::find_if(
+                        std::begin(kFilters), std::end(kFilters),
+                        [&](const auto &entry) { return entry.first == filter; }
+                    );
+                    if (known == std::end(kFilters))
+                    {
+                        error =
+                            "buffer view " + std::to_string(i) + ": meshopt filter \"" + filter + "\" is not defined";
+                        return false;
+                    }
+                    // cgltf compares the raw text, so an escaped spelling decodes as NONE.
+                    if (known->second != data.buffer_views[i].meshopt_compression.filter)
+                    {
+                        error = "buffer view " + std::to_string(i) + ": meshopt filter \"" + filter +
+                                "\" is written with JSON escapes, which this importer does not accept";
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
         // Applies one filter to a decoded vertex buffer. The swap widths follow the filters'
         // documented layouts: octahedral and color hold stride/4-byte integers (bytes at
         // stride 4), quaternion 2-byte and exponential 4-byte components.
@@ -89,6 +164,10 @@ namespace importer::gltf
 
     bool decode_meshopt(cgltf_data &data, std::string &error)
     {
+        if (!check_meshopt_filters(data, error))
+        {
+            return false;
+        }
         for (cgltf_size i = 0; i < data.buffer_views_count; ++i)
         {
             cgltf_buffer_view &view = data.buffer_views[i];

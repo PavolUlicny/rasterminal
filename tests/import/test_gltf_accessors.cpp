@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -96,6 +97,10 @@ namespace
             ctx_.path = path_;
             ctx_.resources = importer::Resources(path_);
             loaded_ = document_.load(ctx_);
+            if (loaded_)
+            {
+                budget_.emplace(*document_.data(), importer::gltf::zero_fill_limit(0));
+            }
         }
         ~GltfFixture()
         {
@@ -109,9 +114,18 @@ namespace
 
         [[nodiscard]] bool loaded() const noexcept { return loaded_; }
         [[nodiscard]] const importer::ImportContext &context() const noexcept { return ctx_; }
+        [[nodiscard]] cgltf_data &data() const noexcept { return *document_.data(); }
         [[nodiscard]] cgltf_accessor &accessor(size_t index) const noexcept
         {
             return document_.data()->accessors[index];
+        }
+        [[nodiscard]] importer::gltf::ZeroFillBudget &budget() const
+        {
+            if (!budget_)
+            {
+                ASSERT_FAIL("the document did not load");
+            }
+            return *budget_;
         }
 
       private:
@@ -119,6 +133,7 @@ namespace
         importer::ImportContext ctx_;
         importer::gltf::Document document_;
         bool loaded_ = false;
+        mutable std::optional<importer::gltf::ZeroFillBudget> budget_;
     };
 } // namespace
 
@@ -162,14 +177,14 @@ TEST(gltf_accessors, float_vec3_tight_and_strided)
     const float strided[] = { 11, 12, 13, 14, 15, 16, 17, 18, 19 };
     std::vector<float> values;
     std::string error;
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(0), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(0), values, fixture.budget(), error));
     ASSERT_TRUE(error.empty());
     ASSERT_EQ(values.size(), 9u);
     for (size_t i = 0; i < 9; ++i)
     {
         ASSERT_EQ(values[i], tight[i]);
     }
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(1), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(1), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 9u);
     for (size_t i = 0; i < 9; ++i)
     {
@@ -225,7 +240,7 @@ TEST(gltf_accessors, normalized_integer_types)
     std::string error;
     for (const Case &entry : cases)
     {
-        ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(entry.accessor), values, error));
+        ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(entry.accessor), values, fixture.budget(), error));
         ASSERT_EQ(values.size(), 4u);
         for (size_t i = 0; i < 4; ++i)
         {
@@ -268,7 +283,7 @@ TEST(gltf_accessors, integer_types_unnormalized)
     std::string error;
     for (size_t a = 0; a < 5; ++a)
     {
-        ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(a), values, error));
+        ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(a), values, fixture.budget(), error));
         ASSERT_EQ(values.size(), 2u);
         ASSERT_EQ(values[0], expected[a * 2]);
         ASSERT_EQ(values[1], expected[(a * 2) + 1]);
@@ -310,7 +325,7 @@ TEST(gltf_accessors, matrices_with_column_padding)
 
     std::vector<float> values;
     std::string error;
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(0), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(0), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 4u);
     // Column-major: components 0 and 1 are column 0, components 2 and 3 are column 1.
     ASSERT_NEAR(values[0], 1.0f, normalized_tolerance);
@@ -318,13 +333,23 @@ TEST(gltf_accessors, matrices_with_column_padding)
     ASSERT_NEAR(values[2], 0.0f, normalized_tolerance);
     ASSERT_NEAR(values[3], 1.0f / 255.0f, normalized_tolerance);
 
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(1), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(1), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 9u);
     const float mat3[] = { -3, -2, -1, 0, 1, 2, 3, 4, 5 };
     for (size_t i = 0; i < 9; ++i)
     {
         ASSERT_EQ(values[i], mat3[i]);
     }
+}
+
+TEST(gltf_accessors, zero_fill_limit_is_generous_but_bounded)
+{
+    constexpr uint64_t mib = uint64_t{ 1024 } * 1024;
+    ASSERT_EQ(importer::gltf::zero_fill_limit(0), 64 * mib);
+    ASSERT_EQ(importer::gltf::zero_fill_limit(4 * mib), 64 * mib);
+    ASSERT_EQ(importer::gltf::zero_fill_limit(8 * mib), 128 * mib);
+    // No file reaches it, but the limit saturates instead of wrapping to the minimum.
+    ASSERT_EQ(importer::gltf::zero_fill_limit(UINT64_MAX / 8), UINT64_MAX);
 }
 
 TEST(gltf_accessors, no_buffer_view_is_zero_and_sparse_applies)
@@ -348,7 +373,7 @@ TEST(gltf_accessors, no_buffer_view_is_zero_and_sparse_applies)
 
     std::vector<float> values;
     std::string error;
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(0), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(0), values, fixture.budget(), error));
     ASSERT_TRUE(error.empty());
     ASSERT_EQ(values.size(), 8u);
     const float expected[] = { 0, 0, 10, 11, 0, 0, 30, 31 };
@@ -376,7 +401,7 @@ TEST(gltf_accessors, sparse_errors)
     ASSERT_TRUE(past_count.loaded());
     std::vector<float> values;
     std::string error;
-    ASSERT_FALSE(importer::gltf::read_floats(past_count.accessor(0), values, error));
+    ASSERT_FALSE(importer::gltf::read_floats(past_count.accessor(0), values, past_count.budget(), error));
     ASSERT_TRUE(!error.empty());
 
     const std::string not_increasing =
@@ -388,7 +413,7 @@ TEST(gltf_accessors, sparse_errors)
     const GltfFixture decreasing("sparse_not_increasing", not_increasing, bin);
     ASSERT_TRUE(decreasing.loaded());
     error.clear();
-    ASSERT_FALSE(importer::gltf::read_floats(decreasing.accessor(0), values, error));
+    ASSERT_FALSE(importer::gltf::read_floats(decreasing.accessor(0), values, decreasing.budget(), error));
     ASSERT_TRUE(!error.empty());
 
     // One FLOAT value needs 4 bytes; the values view holds 2.
@@ -401,7 +426,7 @@ TEST(gltf_accessors, sparse_errors)
     const GltfFixture short_view("sparse_values_past_view", values_past_view, bin);
     ASSERT_TRUE(short_view.loaded());
     error.clear();
-    ASSERT_FALSE(importer::gltf::read_floats(short_view.accessor(0), values, error));
+    ASSERT_FALSE(importer::gltf::read_floats(short_view.accessor(0), values, short_view.budget(), error));
     ASSERT_TRUE(!error.empty());
 }
 
@@ -419,7 +444,7 @@ TEST(gltf_accessors, bounds_errors)
     ASSERT_TRUE(past_view.loaded());
     std::vector<float> values;
     std::string error;
-    ASSERT_FALSE(importer::gltf::read_floats(past_view.accessor(0), values, error));
+    ASSERT_FALSE(importer::gltf::read_floats(past_view.accessor(0), values, past_view.budget(), error));
     ASSERT_TRUE(!error.empty());
 
     // The view reaches byte 12 of an 8-byte buffer.
@@ -430,7 +455,7 @@ TEST(gltf_accessors, bounds_errors)
     const GltfFixture past_buffer("view_past_buffer", view_past_buffer, std::vector<uint8_t>(8, 0xEEu));
     ASSERT_TRUE(past_buffer.loaded());
     error.clear();
-    ASSERT_FALSE(importer::gltf::read_floats(past_buffer.accessor(0), values, error));
+    ASSERT_FALSE(importer::gltf::read_floats(past_buffer.accessor(0), values, past_buffer.budget(), error));
     ASSERT_TRUE(!error.empty());
 
     // stride * (count - 1) = 7 * 2^30 overflows a 32-bit size_t; on a 64-bit host the same
@@ -442,7 +467,7 @@ TEST(gltf_accessors, bounds_errors)
     const GltfFixture overflow("stride_overflow", stride_overflow, std::vector<uint8_t>(16, 0xEEu));
     ASSERT_TRUE(overflow.loaded());
     error.clear();
-    ASSERT_FALSE(importer::gltf::read_floats(overflow.accessor(0), values, error));
+    ASSERT_FALSE(importer::gltf::read_floats(overflow.accessor(0), values, overflow.budget(), error));
     ASSERT_TRUE(!error.empty());
 }
 
@@ -478,26 +503,26 @@ TEST(gltf_accessors, read_uints_rules)
 
     std::vector<uint32_t> values;
     std::string error;
-    ASSERT_TRUE(importer::gltf::read_uints(fixture.accessor(0), values, error));
+    ASSERT_TRUE(importer::gltf::read_uints(fixture.accessor(0), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 3u);
     ASSERT_EQ(values[0], 0u);
     ASSERT_EQ(values[1], 1u);
     ASSERT_EQ(values[2], 255u);
 
-    ASSERT_TRUE(importer::gltf::read_uints(fixture.accessor(1), values, error));
+    ASSERT_TRUE(importer::gltf::read_uints(fixture.accessor(1), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 2u);
     ASSERT_EQ(values[0], 256u);
     ASSERT_EQ(values[1], 65535u);
 
-    ASSERT_TRUE(importer::gltf::read_uints(fixture.accessor(2), values, error));
+    ASSERT_TRUE(importer::gltf::read_uints(fixture.accessor(2), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 2u);
     ASSERT_EQ(values[0], 1000000u);
     ASSERT_EQ(values[1], 4000000000u);
 
     error.clear();
-    ASSERT_FALSE(importer::gltf::read_uints(fixture.accessor(3), values, error));
+    ASSERT_FALSE(importer::gltf::read_uints(fixture.accessor(3), values, fixture.budget(), error));
     ASSERT_TRUE(!error.empty());
     error.clear();
-    ASSERT_FALSE(importer::gltf::read_uints(fixture.accessor(4), values, error));
+    ASSERT_FALSE(importer::gltf::read_uints(fixture.accessor(4), values, fixture.budget(), error));
     ASSERT_TRUE(!error.empty());
 }

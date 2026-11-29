@@ -20,6 +20,8 @@ namespace importer::gltf
         [[nodiscard]] int member(int object, std::string_view key) const; // object member value
         [[nodiscard]] size_t size(int token) const;                       // array or object length, 0 otherwise
         [[nodiscard]] int element(int array, size_t index) const;
+        // Every element of an array in order, in one pass; empty for anything else.
+        [[nodiscard]] std::vector<int> elements(int array) const;
 
         [[nodiscard]] bool number(int token, double &out) const;   // finite JSON numbers only
         [[nodiscard]] bool integer(int token, int64_t &out) const; // whole numbers in int64 range

@@ -23,11 +23,22 @@ namespace importer::gltf
             return std::string(kind) + ' ' + std::to_string(index);
         }
 
-        bool
-        read_skin(const cgltf_data &data, size_t index, const cgltf_skin &source, scene::Skin &out, ImportContext &ctx)
+        bool read_skin(
+            const cgltf_data &data,
+            size_t index,
+            const cgltf_skin &source,
+            scene::Skin &out,
+            ImportContext &ctx,
+            ZeroFillBudget &budget
+        )
         {
+            if (source.joints_count == 0)
+            {
+                ctx.fail(indexed_path("skin", index) + ": has no joints");
+                return false;
+            }
             out.name = json_text(source.name);
-            read_passthrough(source.extras, source.extensions, source.extensions_count, out.extras);
+            read_passthrough(data, source.extras, source.extensions, source.extensions_count, out.extras);
             out.method = scene::SkinningMethod::Linear;
             out.joints.resize(source.joints_count);
             for (size_t i = 0; i < source.joints_count; ++i)
@@ -51,7 +62,7 @@ namespace importer::gltf
             }
             std::vector<float> values;
             std::string error;
-            if (!read_floats(accessor, values, error))
+            if (!read_floats(accessor, values, budget, error))
             {
                 ctx.fail(indexed_path("skin", index) + ": inverse bind matrices: " + error);
                 return false;
@@ -68,10 +79,12 @@ namespace importer::gltf
             return true;
         }
 
-        bool read_camera(size_t index, const cgltf_camera &source, scene::Camera &out, ImportContext &ctx)
+        bool read_camera(
+            const cgltf_data &data, size_t index, const cgltf_camera &source, scene::Camera &out, ImportContext &ctx
+        )
         {
             out.name = json_text(source.name);
-            read_passthrough(source.extras, source.extensions, source.extensions_count, out.extras);
+            read_passthrough(data, source.extras, source.extensions, source.extensions_count, out.extras);
             switch (source.type)
             {
             case cgltf_camera_type_perspective:
@@ -105,10 +118,12 @@ namespace importer::gltf
             return false;
         }
 
-        bool read_light(size_t index, const cgltf_light &source, scene::Light &out, ImportContext &ctx)
+        bool read_light(
+            const cgltf_data &data, size_t index, const cgltf_light &source, scene::Light &out, ImportContext &ctx
+        )
         {
             out.name = json_text(source.name);
-            read_passthrough(source.extras, nullptr, 0, out.extras);
+            read_passthrough(data, source.extras, nullptr, 0, out.extras);
             switch (source.type)
             {
             case cgltf_light_type_directional:
@@ -138,12 +153,12 @@ namespace importer::gltf
         }
     } // namespace
 
-    bool read_objects(const cgltf_data &data, scene::Scene &out, ImportContext &ctx)
+    bool read_objects(const cgltf_data &data, scene::Scene &out, ImportContext &ctx, ZeroFillBudget &budget)
     {
         out.skins.resize(data.skins_count);
         for (size_t i = 0; i < data.skins_count; ++i)
         {
-            if (!read_skin(data, i, data.skins[i], out.skins[i], ctx))
+            if (!read_skin(data, i, data.skins[i], out.skins[i], ctx, budget))
             {
                 return false;
             }
@@ -152,7 +167,7 @@ namespace importer::gltf
         out.cameras.resize(data.cameras_count);
         for (size_t i = 0; i < data.cameras_count; ++i)
         {
-            if (!read_camera(i, data.cameras[i], out.cameras[i], ctx))
+            if (!read_camera(data, i, data.cameras[i], out.cameras[i], ctx))
             {
                 return false;
             }
@@ -161,7 +176,7 @@ namespace importer::gltf
         out.lights.resize(data.lights_count);
         for (size_t i = 0; i < data.lights_count; ++i)
         {
-            if (!read_light(i, data.lights[i], out.lights[i], ctx))
+            if (!read_light(data, i, data.lights[i], out.lights[i], ctx))
             {
                 return false;
             }

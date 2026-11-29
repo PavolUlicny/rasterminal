@@ -547,6 +547,7 @@ TEST(gltf_scene, indexed_triangle)
     ASSERT_EQ(scene.source.up, scene::Axis::PosY);
     ASSERT_EQ(scene.source.front, scene::Axis::PosZ);
     ASSERT_EQ(scene.source.handedness, scene::Handedness::Right);
+    ASSERT_EQ(scene.source.meters_per_unit, 1.0);
 
     ASSERT_EQ(scene.materials.size(), size_t{ 1 });
     ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
@@ -664,6 +665,57 @@ TEST(gltf_scene, topologies)
     const importer::ImportResult failed = import_primitive("topology_ragged_triangles", ragged);
     ASSERT_FALSE(failed.ok);
     ASSERT_TRUE(failed.error == "mesh 0 primitive 0: 4 indices are not a multiple of 3");
+}
+
+TEST(gltf_scene, empty_index_accessors_are_rejected)
+{
+    // Without the check, count 0 reads as no indices and the three positions become one
+    // triangle listed in vertex order.
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+                             R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],)"
+                             R"("accessors":[)"
+                             R"({"componentType":5126,"count":3,"type":"VEC3"},)"
+                             R"({"componentType":5123,"count":0,"type":"SCALAR"}]})";
+    const importer::ImportResult result = import_json("empty_index_accessor", json);
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error == "mesh 0 primitive 0: accessor 1: count is 0");
+}
+
+TEST(gltf_scene, zero_filled_accessors_are_bounded)
+{
+    // A few hundred bytes of JSON ask for 1.2 GB of zero indices; the import stops before the
+    // accessor allocates anything.
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+                             R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],)"
+                             R"("accessors":[)"
+                             R"({"componentType":5126,"count":3,"type":"VEC3"},)"
+                             R"({"componentType":5125,"count":300000000,"type":"SCALAR"}]})";
+    const importer::ImportResult huge = import_json("zero_fill_huge_indices", json);
+    ASSERT_FALSE(huge.ok);
+    ASSERT_TRUE(
+        huge.error == "mesh 0 primitive 0: accessor 1: 300000000 zero-filled elements exceed what the file can justify"
+    );
+
+    // A ragged count is rejected before the indices are read, so it fails on the count and
+    // never reaches the budget.
+    std::string ragged_json = json;
+    const std::string count = R"("count":300000000)";
+    ragged_json.replace(ragged_json.find(count), count.size(), R"("count":300000001)");
+    const importer::ImportResult ragged = import_json("zero_fill_ragged_indices", ragged_json);
+    ASSERT_FALSE(ragged.ok);
+    ASSERT_TRUE(ragged.error == "mesh 0 primitive 0: 300000001 indices are not a multiple of 3");
+
+    // Without indices or position data, a strip's index expansion is sized by the declared
+    // count alone, so it draws from the same budget before anything is allocated.
+    const std::string strip = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+                              R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":5}]}],)"
+                              R"("accessors":[{"componentType":5126,"count":300000000,"type":"VEC3"}]})";
+    const importer::ImportResult strip_result = import_json("zero_fill_strip", strip);
+    ASSERT_FALSE(strip_result.ok);
+    ASSERT_TRUE(
+        strip_result.error ==
+        "mesh 0 primitive 0: 300000000 zero-filled vertices expand to more indices than the file can justify"
+    );
 }
 
 TEST(gltf_scene, attribute_sets)
@@ -856,28 +908,6 @@ TEST(gltf_scene, attribute_sets)
     ASSERT_FALSE(missing_weights.ok);
     ASSERT_TRUE(missing_weights.error.find("JOINTS_0 has no WEIGHTS_0") != std::string::npos);
 
-    AttributeData high_joints;
-    high_joints.attribute = "JOINTS_0";
-    high_joints.type = "VEC4";
-    high_joints.component_type = 5125;
-    put_u32_le(high_joints.data, 70000u);
-    for (size_t i = 0; i < 11; ++i)
-    {
-        put_u32_le(high_joints.data, 0u);
-    }
-    AttributeData high_weights;
-    high_weights.attribute = "WEIGHTS_0";
-    high_weights.type = "VEC4";
-    for (size_t i = 0; i < 3; ++i)
-    {
-        put_floats(high_weights.data, { 1.0f, 0.0f, 0.0f, 0.0f });
-    }
-    const importer::ImportResult past_uint16 =
-        import_attributes("attribute_sets_high_joints", 3, { position_data, high_joints, high_weights }, {});
-    ASSERT_FALSE(past_uint16.ok);
-    ASSERT_TRUE(past_uint16.error.find("70000") != std::string::npos);
-    ASSERT_TRUE(past_uint16.error.find("65535") != std::string::npos);
-
     AttributeData short_normal;
     short_normal.attribute = "NORMAL";
     short_normal.type = "VEC2";
@@ -887,6 +917,123 @@ TEST(gltf_scene, attribute_sets)
     ASSERT_FALSE(wrong_components.ok);
     ASSERT_TRUE(wrong_components.error.find("NORMAL") != std::string::npos);
     ASSERT_TRUE(wrong_components.error.find("2 components") != std::string::npos);
+}
+
+TEST(gltf_scene, attribute_component_types_follow_the_semantic)
+{
+    const auto import_attributes_json = [](const std::string &name, const std::string &extensions_used,
+                                           const std::string &attributes, const std::string &accessors)
+    {
+        std::string json = R"({"asset":{"version":"2.0"},)";
+        if (!extensions_used.empty())
+        {
+            json += R"("extensionsUsed":)" + extensions_used + ",";
+        }
+        json += R"("meshes":[{"primitives":[{"attributes":{)" + attributes + "}}]}],";
+        json += R"("accessors":[)" + accessors + "]}";
+        return import_json(name, json);
+    };
+    const auto expect_error = [](const importer::ImportResult &result, const std::string &error)
+    {
+        ASSERT_FALSE(result.ok);
+        ASSERT_TRUE(result.error == error);
+    };
+
+    // The core table: every integer semantic needs its own type, regardless of normalization.
+    expect_error(
+        import_attributes_json(
+            "types_short_position", "", R"("POSITION":0)", R"({"componentType":5122,"count":3,"type":"VEC3"})"
+        ),
+        "mesh 0 primitive 0: POSITION component type SHORT is not allowed"
+    );
+    expect_error(
+        import_attributes_json(
+            "types_unorm_texcoord", "", R"("POSITION":0,"TEXCOORD_0":1)",
+            R"({"componentType":5126,"count":3,"type":"VEC3"},)"
+            R"({"componentType":5121,"count":3,"type":"VEC2"})"
+        ),
+        "mesh 0 primitive 0: TEXCOORD_0 component type UNSIGNED_BYTE is not allowed"
+    );
+    expect_error(
+        import_attributes_json(
+            "types_float_joints", "", R"("POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2)",
+            R"({"componentType":5126,"count":3,"type":"VEC3"},)"
+            R"({"componentType":5126,"count":3,"type":"VEC4"},)"
+            R"({"componentType":5126,"count":3,"type":"VEC4"})"
+        ),
+        "mesh 0 primitive 0: JOINTS_0 component type FLOAT is not allowed"
+    );
+    expect_error(
+        import_attributes_json(
+            "types_unorm_weights", "", R"("POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2)",
+            R"({"componentType":5126,"count":3,"type":"VEC3"},)"
+            R"({"componentType":5123,"count":3,"type":"VEC4"},)"
+            R"({"componentType":5121,"count":3,"type":"VEC4"})"
+        ),
+        "mesh 0 primitive 0: WEIGHTS_0 component type UNSIGNED_BYTE is not allowed"
+    );
+
+    // KHR_mesh_quantization widens POSITION and TEXCOORD to any byte or short, and NORMAL and
+    // TANGENT to normalized byte or short.
+    const importer::ImportResult quantized = import_attributes_json(
+        "types_quantized", R"(["KHR_mesh_quantization"])", R"("POSITION":0,"NORMAL":1,"TANGENT":2,"TEXCOORD_0":3)",
+        R"({"componentType":5122,"count":3,"type":"VEC3"},)"
+        R"({"componentType":5122,"normalized":true,"count":3,"type":"VEC3"},)"
+        R"({"componentType":5122,"normalized":true,"count":3,"type":"VEC4"},)"
+        R"({"componentType":5123,"count":3,"type":"VEC2"})"
+    );
+    ASSERT_TRUE(quantized.ok);
+    ASSERT_EQ(quantized.scene.meshes[0].primitives[0].vertices.positions.size(), size_t{ 3 });
+    // Extension names are JSON strings, so an escaped spelling still names the extension.
+    const importer::ImportResult escaped = import_attributes_json(
+        "types_quantized_escaped", R"(["KHR_mesh_quanti\u007aation"])", R"("POSITION":0)",
+        R"({"componentType":5122,"count":3,"type":"VEC3"})"
+    );
+    ASSERT_TRUE(escaped.ok);
+    expect_error(
+        import_attributes_json(
+            "types_quantized_unorm_normal", R"(["KHR_mesh_quantization"])", R"("POSITION":0,"NORMAL":1)",
+            R"({"componentType":5126,"count":3,"type":"VEC3"},)"
+            R"({"componentType":5122,"count":3,"type":"VEC3"})"
+        ),
+        "mesh 0 primitive 0: NORMAL component type SHORT is not allowed"
+    );
+
+    // Custom attributes keep their own rules, and a normalized unsigned TEXCOORD is core.
+    const importer::ImportResult custom = import_attributes_json(
+        "types_custom", "", R"("POSITION":0,"_TEMPERATURE":1)",
+        R"({"componentType":5126,"count":3,"type":"VEC3"},)"
+        R"({"componentType":5122,"count":3,"type":"SCALAR"})"
+    );
+    ASSERT_TRUE(custom.ok);
+    ASSERT_EQ(custom.scene.meshes[0].primitives[0].vertices.custom.size(), size_t{ 1 });
+    const importer::ImportResult normalized_texcoord = import_attributes_json(
+        "types_normalized_texcoord", "", R"("POSITION":0,"TEXCOORD_0":1)",
+        R"({"componentType":5126,"count":3,"type":"VEC3"},)"
+        R"({"componentType":5123,"normalized":true,"count":3,"type":"VEC2"})"
+    );
+    ASSERT_TRUE(normalized_texcoord.ok);
+
+    // EXT_mesh_gpu_instancing: TRANSLATION and SCALE are float, ROTATION may be normalized
+    // byte or short.
+    const importer::ImportResult short_rotation = import_json(
+        "types_short_rotation",
+        R"({"asset":{"version":"2.0"},"extensionsUsed":["EXT_mesh_gpu_instancing"],)"
+        R"("nodes":[{"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"ROTATION":0}}}}],)"
+        R"("meshes":[{"primitives":[{"attributes":{"POSITION":1},"mode":0}]}],)"
+        R"("accessors":[{"componentType":5122,"count":3,"type":"VEC4"},)"
+        R"({"componentType":5126,"count":3,"type":"VEC3"}]})"
+    );
+    ASSERT_TRUE(short_rotation.error == "node 0: ROTATION component type SHORT is not allowed");
+    const importer::ImportResult non_float_translation = import_json(
+        "types_non_float_translation",
+        R"({"asset":{"version":"2.0"},"extensionsUsed":["EXT_mesh_gpu_instancing"],)"
+        R"("nodes":[{"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":0}}}}],)"
+        R"("meshes":[{"primitives":[{"attributes":{"POSITION":1},"mode":0}]}],)"
+        R"("accessors":[{"componentType":5122,"normalized":true,"count":3,"type":"VEC3"},)"
+        R"({"componentType":5126,"count":3,"type":"VEC3"}]})"
+    );
+    ASSERT_TRUE(non_float_translation.error == "node 0: TRANSLATION component type SHORT is not allowed");
 }
 
 TEST(gltf_scene, morph_targets)
@@ -1026,6 +1173,37 @@ TEST(gltf_scene, morph_targets)
     ASSERT_EQ(frown.colors[0].size(), size_t{ 3 });
     ASSERT_NEAR(frown.colors[0][0].w, 0.4f, 1e-6f);
     ASSERT_NEAR(frown.colors[0][2].w, 0.6f, 1e-6f);
+}
+
+TEST(gltf_scene, morph_target_sets_must_exist_on_the_base)
+{
+    // A target set index sizes an array, so the largest index must fail before it allocates;
+    // the accessors have no buffer views, so this stays a small JSON-only fixture.
+    const std::string texcoord = R"({"asset":{"version":"2.0"},"scene":0,)"
+                                 R"("scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+                                 R"("meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},)"
+                                 R"("targets":[{"POSITION":2,"TEXCOORD_2147483647":3}]}]}],)"
+                                 R"("accessors":[)"
+                                 R"({"componentType":5126,"count":3,"type":"VEC3"},)"
+                                 R"({"componentType":5126,"count":3,"type":"VEC2"},)"
+                                 R"({"componentType":5126,"count":3,"type":"VEC3"},)"
+                                 R"({"componentType":5126,"count":3,"type":"VEC2"}]})";
+    const importer::ImportResult huge = import_json("morph_target_texcoord_gap", texcoord);
+    ASSERT_FALSE(huge.ok);
+    ASSERT_TRUE(huge.error == "mesh 0 primitive 0 target 0: TEXCOORD_2147483647 has no base set");
+
+    const std::string color = R"({"asset":{"version":"2.0"},"scene":0,)"
+                              R"("scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+                              R"("meshes":[{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":1},)"
+                              R"("targets":[{"POSITION":2,"COLOR_1":3}]}]}],)"
+                              R"("accessors":[)"
+                              R"({"componentType":5126,"count":3,"type":"VEC3"},)"
+                              R"({"componentType":5126,"count":3,"type":"VEC4"},)"
+                              R"({"componentType":5126,"count":3,"type":"VEC3"},)"
+                              R"({"componentType":5126,"count":3,"type":"VEC4"}]})";
+    const importer::ImportResult gap = import_json("morph_target_color_gap", color);
+    ASSERT_FALSE(gap.ok);
+    ASSERT_TRUE(gap.error == "mesh 0 primitive 0 target 0: COLOR_1 has no base set");
 }
 
 TEST(gltf_scene, hierarchy_and_scenes)
@@ -1276,6 +1454,14 @@ TEST(gltf_scene, draco_cube)
     const std::vector<uint8_t> bin(draco_cube_drc, draco_cube_drc + draco_cube_drc_len);
     const importer::ImportResult result = import_glb("draco_cube", json, bin);
     ASSERT_TRUE(result.ok);
+
+    // The index accessor describes the decoded indices, so a count that disagrees fails.
+    std::string miscounted = json;
+    const std::string index_count = R"({"componentType":5125,"count":36,)";
+    miscounted.replace(miscounted.find(index_count), index_count.size(), R"({"componentType":5125,"count":0,)");
+    const importer::ImportResult miscounted_result = import_glb("draco_cube_miscounted", miscounted, bin);
+    ASSERT_FALSE(miscounted_result.ok);
+    ASSERT_TRUE(miscounted_result.error == "mesh 0 primitive 0: Draco decoded 36 indices, the index accessor holds 0");
     const scene::Primitive &primitive = result.scene.meshes[0].primitives[0];
     ASSERT_EQ(primitive.topology, scene::Topology::Triangles);
     ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 24 });
@@ -1604,6 +1790,21 @@ TEST(gltf_scene, texture_sources_and_fallbacks)
     ASSERT_EQ(scene.textures[5].sampler, scene::NONE);
 }
 
+// KHR_texture_transform values past float range reach cgltf as infinities; the optional
+// extension is ignored, its texCoord override with it, and the file still loads.
+TEST(gltf_scene, out_of_range_texture_transform_is_ignored)
+{
+    const std::string json = R"({"asset":{"version":"2.0"},"textures":[{"name":"t"}],)"
+                             R"("materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,)"
+                             R"("extensions":{"KHR_texture_transform":{"scale":[1e39,1],"texCoord":1}}}}}]})";
+    const importer::ImportResult result = import_json("texture_transform_out_of_range", json);
+    ASSERT_TRUE(result.ok);
+    const scene::TextureRef &ref = result.scene.materials[0].base_color_texture;
+    ASSERT_FALSE(ref.transform.has_value());
+    ASSERT_EQ(ref.uv_set, uint32_t{ 0 });
+    ASSERT_TRUE(has_note(result, "material 0: KHR_texture_transform values are out of range, ignored"));
+}
+
 TEST(gltf_scene, texture_references)
 {
     const std::string json = R"({"asset":{"version":"2.0"},)"
@@ -1893,7 +2094,7 @@ TEST(gltf_scene, skins)
                              R"("nodes":[{"name":"armature","children":[1,2],"skin":0},)"
                              R"({"name":"first_joint"},{"name":"second_joint"},{"name":"unbound","skin":1}],)"
                              R"("skins":[{"name":"rig","joints":[1,2],"skeleton":0,"inverseBindMatrices":0},)"
-                             R"({"name":"identity"}],)"
+                             R"({"name":"identity","joints":[2]}],)"
                              R"("accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"MAT4"}],)"
                              R"("bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":128}],)"
                              R"("buffers":[{"byteLength":128}]})";
@@ -1921,9 +2122,11 @@ TEST(gltf_scene, skins)
     ASSERT_EQ(rig.inverse_bind_matrices[1].m[13], 0.5);
     ASSERT_EQ(rig.inverse_bind_matrices[1].m[14], 8.0);
 
+    // No inverse bind matrices: the scene keeps identity matrices as an empty list.
     const scene::Skin &identity = scene.skins[1];
     ASSERT_TRUE(identity.name == "identity");
-    ASSERT_EQ(identity.joints.size(), size_t{ 0 });
+    ASSERT_EQ(identity.joints.size(), size_t{ 1 });
+    ASSERT_EQ(identity.joints[0], uint32_t{ 2 });
     ASSERT_EQ(identity.inverse_bind_matrices.size(), size_t{ 0 });
     ASSERT_EQ(identity.skeleton, scene::NONE);
 
@@ -1931,11 +2134,18 @@ TEST(gltf_scene, skins)
     ASSERT_EQ(scene.nodes[3].skin, uint32_t{ 1 });
 
     const std::string invalid = R"({"asset":{"version":"2.0"},)"
-                                R"("skins":[{"name":"bad","inverseBindMatrices":0}],)"
+                                R"("nodes":[{"name":"joint"}],)"
+                                R"("skins":[{"name":"bad","joints":[0],"inverseBindMatrices":0}],)"
                                 R"("accessors":[{"componentType":5126,"count":2,"type":"MAT3"}]})";
     const importer::ImportResult result = import_json("skins_mat3", invalid);
     ASSERT_FALSE(result.ok);
     ASSERT_TRUE(result.error == "skin 0: inverse bind matrices are not MAT4");
+
+    const importer::ImportResult no_joints = import_json(
+        "skins_no_joints", R"({"asset":{"version":"2.0"},"nodes":[{"name":"joint"}],"skins":[{"name":"empty"}]})"
+    );
+    ASSERT_FALSE(no_joints.ok);
+    ASSERT_TRUE(no_joints.error == "skin 0: has no joints");
 }
 
 TEST(gltf_scene, cameras)
@@ -2046,8 +2256,8 @@ TEST(gltf_scene, object_names_are_decoded)
     const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
                              R"("extensionsUsed":["KHR_lights_punctual"],)"
                              R"("scenes":[{"nodes":[0]}],)"
-                             R"("nodes":[{"skin":0,"camera":0,"light":0}],)"
-                             R"("skins":[{"name":"rig\tA\/B"}],)"
+                             R"("nodes":[{"skin":0,"camera":0,"light":0},{"name":"joint"}],)"
+                             R"("skins":[{"name":"rig\tA\/B","joints":[1]}],)"
                              R"("cameras":[{"name":"cam \"x\"","type":"perspective",)"
                              R"("perspective":{"yfov":1,"znear":0.1}}],)"
                              R"("extensions":{"KHR_lights_punctual":{"lights":[)"
@@ -2217,6 +2427,79 @@ TEST(gltf_scene, animation_samplers_and_channels)
     ASSERT_EQ(animation.channels[3].sampler, uint32_t{ 3 });
     ASSERT_EQ(animation.channels[3].node, uint32_t{ 0 });
     ASSERT_TRUE(animation.channels[3].path == scene::AnimationPath::Weights);
+}
+
+TEST(gltf_scene, matrix_node_transform_channels_are_skipped)
+{
+    std::vector<uint8_t> bin;
+    put_floats(bin, { 0.0f, 1.0f });
+    const size_t values = bin.size();
+    put_floats(bin, { 0.0f, 0.0f, 0.0f, 1.0f, 2.0f, 3.0f });
+
+    const std::string json = R"({"asset":{"version":"2.0"},)"
+                             R"("nodes":[{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,10,20,30,1]},{"name":"trs"}],)"
+                             R"("animations":[{"samplers":[{"input":0,"output":1},{"input":0,"output":1}],)"
+                             R"("channels":[)"
+                             R"({"sampler":0,"target":{"node":0,"path":"translation"}},)"
+                             R"({"sampler":1,"target":{"node":1,"path":"translation"}}]}],)"
+                             R"("accessors":[)"
+                             R"({"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},)"
+                             R"({"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}],)"
+                             R"("bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":8},)"
+                             R"({"buffer":0,"byteOffset":)" +
+                             std::to_string(values) +
+                             R"(,"byteLength":24}],)"
+                             R"("buffers":[{"byteLength":)" +
+                             std::to_string(bin.size()) + R"(}]})";
+    const importer::ImportResult result = import_glb("matrix_node_transform_channels", json, bin);
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.animations.size(), size_t{ 1 });
+    const scene::Animation &animation = result.scene.animations[0];
+    ASSERT_EQ(animation.samplers.size(), size_t{ 2 });
+    ASSERT_EQ(animation.samplers[0].components, uint32_t{ 3 });
+    ASSERT_EQ(animation.samplers[1].components, uint32_t{ 3 });
+    ASSERT_EQ(animation.channels.size(), size_t{ 1 });
+    ASSERT_EQ(animation.channels[0].sampler, uint32_t{ 1 });
+    ASSERT_EQ(animation.channels[0].node, uint32_t{ 1 });
+    ASSERT_TRUE(has_note(result, "animation 0 channel 0: node 0 has a matrix, channel skipped"));
+}
+
+TEST(gltf_scene, animation_channel_and_sampler_extras)
+{
+    std::vector<uint8_t> bin;
+    put_floats(bin, { 0.0f, 1.0f });
+    put_floats(bin, { 0.0f, 0.0f, 0.0f, 1.0f, 2.0f, 3.0f });
+
+    const std::string json = R"({"asset":{"version":"2.0"},)"
+                             R"("scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"n"}],)"
+                             R"("animations":[{"name":"a",)"
+                             R"("extras":{"animation":4},)"
+                             R"("samplers":[{"input":0,"output":1,"extras":{"sampler":1},)"
+                             R"("extensions":{"EXT_sampler":{"a":2}}}],)"
+                             // cgltf skips the channel object's own extras and keeps the target's.
+                             R"("channels":[{"sampler":0,"extras":"channel text",)"
+                             R"("target":{"node":0,"path":"translation","extras":"target text"}}]}],)"
+                             R"("accessors":[)"
+                             R"({"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},)"
+                             R"({"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}],)"
+                             R"("bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":8},)"
+                             R"({"buffer":0,"byteOffset":8,"byteLength":24}],)"
+                             R"("buffers":[{"byteLength":32}]})";
+    const scene::Scene scene = import_glb_ok("animation_channel_and_sampler_extras", json, bin);
+
+    ASSERT_EQ(scene.animations.size(), size_t{ 1 });
+    const scene::Animation &animation = scene.animations[0];
+    ASSERT_TRUE(animation.extras.json == R"({"animation":4})");
+    ASSERT_EQ(animation.samplers.size(), size_t{ 1 });
+    ASSERT_TRUE(animation.samplers[0].extras.json == R"({"sampler":1})");
+    ASSERT_EQ(animation.samplers[0].extras.extensions.size(), size_t{ 1 });
+    ASSERT_TRUE(animation.samplers[0].extras.extensions[0].name == "EXT_sampler");
+    ASSERT_TRUE(animation.samplers[0].extras.extensions[0].value == R"({"a":2})");
+    ASSERT_EQ(animation.channels.size(), size_t{ 1 });
+    ASSERT_TRUE(animation.channels[0].extras.json.empty());
+    ASSERT_EQ(animation.channels[0].extras.properties.size(), size_t{ 1 });
+    ASSERT_TRUE(animation.channels[0].extras.properties[0].name == "target.extras");
+    ASSERT_TRUE(animation.channels[0].extras.properties[0].value == R"("target text")");
 }
 
 TEST(gltf_scene, animation_pointer_channels)
@@ -2398,6 +2681,28 @@ TEST(gltf_scene, extras_and_unknown_extensions_pass_through)
     ASSERT_TRUE(scene.materials[0].extras.json == R"({"material":0.5})");
 }
 
+TEST(gltf_scene, string_extras_keep_their_quotes)
+{
+    const std::string json = R"({"asset":{"version":"2.0","extras":"asset text"},"extras":"document\\tail","scene":0,)"
+                             R"("scenes":[{"nodes":[0],"extras":"scene text"}],)"
+                             R"("nodes":[{"extras":"node text"}],)"
+                             R"("meshes":[{"extras":"mesh text","primitives":[{"attributes":{"POSITION":0},)"
+                             R"("extras":"primitive text"}]}],)"
+                             R"("materials":[{"extras":"material text"}],)"
+                             R"("accessors":[{"componentType":5126,"count":3,"type":"VEC3"}]})";
+    const scene::Scene scene = import_json_ok("string_extras", json);
+
+    ASSERT_TRUE(scene.extras.json == R"("document\\tail")");
+    ASSERT_EQ(scene.extras.properties.size(), size_t{ 1 });
+    ASSERT_TRUE(scene.extras.properties[0].name == "asset.extras");
+    ASSERT_TRUE(scene.extras.properties[0].value == R"("asset text")");
+    ASSERT_TRUE(scene.scenes[0].extras.json == R"("scene text")");
+    ASSERT_TRUE(scene.nodes[0].extras.json == R"("node text")");
+    ASSERT_TRUE(scene.meshes[0].extras.json == R"("mesh text")");
+    ASSERT_TRUE(scene.meshes[0].primitives[0].extras.json == R"("primitive text")");
+    ASSERT_TRUE(scene.materials[0].extras.json == R"("material text")");
+}
+
 TEST(gltf_scene, node_visibility)
 {
     const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
@@ -2551,6 +2856,8 @@ TEST(gltf_scene, msft_lod)
     ASSERT_EQ(first.lod->thresholds.size(), size_t{ 2 });
     ASSERT_EQ(first.lod->thresholds[0], 0.5);
     ASSERT_EQ(first.lod->thresholds[1], 0.1);
+    // The last value of one per level is where the group stops drawing.
+    ASSERT_EQ(first.lod->cull, 0.01);
     ASSERT_TRUE(first.lod->metric == scene::LodMetric::ScreenCoverage);
     ASSERT_TRUE(first.extras.json == R"({"MSFT_screencoverage":[0.5,0.1,0.01]})");
     ASSERT_TRUE(first.extras.extensions.empty());
@@ -2561,6 +2868,7 @@ TEST(gltf_scene, msft_lod)
     ASSERT_EQ(second.lod->levels[0], uint32_t{ 1 });
     ASSERT_EQ(second.lod->levels[1], uint32_t{ 2 });
     ASSERT_TRUE(second.lod->thresholds.empty());
+    ASSERT_TRUE(std::isnan(second.lod->cull));
     ASSERT_TRUE(second.lod->metric == scene::LodMetric::Unspecified);
 
     ASSERT_FALSE(scene.nodes[2].lod.has_value());
@@ -2569,6 +2877,7 @@ TEST(gltf_scene, msft_lod)
     ASSERT_TRUE(short_coverage.lod.has_value());
     ASSERT_EQ(short_coverage.lod->levels.size(), size_t{ 3 });
     ASSERT_TRUE(short_coverage.lod->thresholds.empty());
+    ASSERT_TRUE(std::isnan(short_coverage.lod->cull));
     ASSERT_TRUE(short_coverage.lod->metric == scene::LodMetric::ScreenCoverage);
     ASSERT_TRUE(has_note(result, "node 3: MSFT_screencoverage has 1 values for 3 LOD levels, thresholds are empty"));
 
@@ -2578,6 +2887,17 @@ TEST(gltf_scene, msft_lod)
     );
     ASSERT_FALSE(bad.ok);
     ASSERT_TRUE(bad.error == "node 0: MSFT_lod id 9 is out of range");
+
+    // A level that is an ancestor of its group would loop; the optional group goes, the file
+    // stays.
+    const importer::ImportResult ancestor = import_json(
+        "msft_lod_ancestor", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],)"
+                             R"("nodes":[{"name":"parent","children":[1]},)"
+                             R"({"name":"group","extensions":{"MSFT_lod":{"ids":[0]}}}]})"
+    );
+    ASSERT_TRUE(ancestor.ok);
+    ASSERT_FALSE(ancestor.scene.nodes[1].lod.has_value());
+    ASSERT_TRUE(has_note(ancestor, "node 1: MSFT_lod level 0 is an ancestor of the node, LOD group dropped"));
 }
 
 TEST(gltf_scene, gaussian_splats)
@@ -2597,17 +2917,21 @@ TEST(gltf_scene, gaussian_splats)
         { "KHR_gaussian_splatting:SH_DEGREE_1_COEF_2", "VEC3", 5126, false,
           floats({ 13.0f, 14.0f, 15.0f, 16.0f, 17.0f, 18.0f }) },
     };
-    const importer::ImportResult result = import_attributes(
-        "gaussian_splats", 2, attributes, {}, 0,
-        R"("KHR_gaussian_splatting":{"kernel":"ellipse","colorSpace":"srgb_rec709_display"})", 0
-    );
+    const std::string splat_body = R"({"kernel":"ellipse","colorSpace":"srgb_rec709_display",)"
+                                   R"("projection":"perspective","sortingMethod":"cameraDistance"})";
+    const importer::ImportResult result =
+        import_attributes("gaussian_splats", 2, attributes, {}, 0, R"("KHR_gaussian_splatting":)" + splat_body, 0);
     ASSERT_TRUE(result.ok);
     ASSERT_EQ(result.scene.meshes.size(), size_t{ 1 });
     ASSERT_EQ(result.scene.meshes[0].primitives.size(), size_t{ 1 });
     const scene::Primitive &primitive = result.scene.meshes[0].primitives[0];
     ASSERT_EQ(primitive.topology, scene::Topology::Points);
     ASSERT_EQ(primitive.material, uint32_t{ 0 });
-    ASSERT_TRUE(primitive.extras.empty());
+    // The whole splat extension body survives, including the values the scene does not model.
+    ASSERT_TRUE(primitive.extras.json.empty());
+    ASSERT_EQ(primitive.extras.extensions.size(), size_t{ 1 });
+    ASSERT_TRUE(primitive.extras.extensions[0].name == "KHR_gaussian_splatting");
+    ASSERT_TRUE(primitive.extras.extensions[0].value == splat_body);
     ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 2 });
     ASSERT_NEAR(primitive.vertices.positions[1].z, 3.0f, 0.0f);
 

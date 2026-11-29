@@ -1330,18 +1330,90 @@ namespace
 	C: "OO",223,220
 )FBX";
 
-    // One animation stack over one second whose single curve holds `values` at times 0 and
-    // 46186158000 FBX ticks (0 and 1 second). `curve_node` names the AnimationCurveNode the
-    // connections wire to the model property the curve drives.
-    std::string
-    one_second_stack(const std::string &stack_name, const std::string &curve_node, const std::string &values)
-    {
-        std::string objects = R"FBX(	AnimationStack: 500, "AnimStack::@@STACK@@", "" {
+    // A group that switches between its two levels at distance 4, hides outside 5 to 80 and
+    // measures the distance in world space. With ThresholdsUsedAsPercentage the same values
+    // are screen percentages instead.
+    constexpr const char *kLodLimitObjects = R"FBX(	NodeAttribute: 430, "NodeAttribute::LodLim", "LodGroup" {
+		TypeFlags: "LodGroup"
 		Properties70:  {
-			P: "LocalStart", "KTime", "Time", "",0
-			P: "LocalStop", "KTime", "Time", "",46186158000
+			P: "Thresholds|Level0", "Distance", "", "",4
+			P: "Thresholds|Level1", "Distance", "", "",20
+			P: "DisplayLevels|Level0", "int", "Integer", "",0
+			P: "DisplayLevels|Level1", "int", "Integer", "",1
+			P: "MinMaxDistance", "bool", "", "",1
+			P: "MinDistance", "double", "Number", "",5
+			P: "MaxDistance", "double", "Number", "",80
+			P: "WorldSpace", "bool", "", "",0
 		}
 	}
+	Model: 230, "Model::LodLim", "LodGroup" {
+		Version: 232
+	}
+	Model: 231, "Model::LodNear", "Null" {
+		Version: 232
+	}
+	Model: 232, "Model::LodFar", "Null" {
+		Version: 232
+	}
+)FBX";
+
+    constexpr const char *kLodLimitConnections = R"FBX(
+	C: "OO",230,0
+	C: "OO",430,230
+	C: "OO",231,230
+	C: "OO",232,230
+)FBX";
+
+    constexpr const char *kLodPercentObjects = R"FBX(	NodeAttribute: 440, "NodeAttribute::LodPct", "LodGroup" {
+		TypeFlags: "LodGroup"
+		Properties70:  {
+			P: "Thresholds|Level0", "Distance", "", "",4
+			P: "Thresholds|Level1", "Distance", "", "",20
+			P: "DisplayLevels|Level0", "int", "Integer", "",0
+			P: "DisplayLevels|Level1", "int", "Integer", "",1
+			P: "ThresholdsUsedAsPercentage", "bool", "", "",1
+			P: "MinMaxDistance", "bool", "", "",1
+			P: "MinDistance", "double", "Number", "",5
+			P: "MaxDistance", "double", "Number", "",80
+		}
+	}
+	Model: 240, "Model::LodPct", "LodGroup" {
+		Version: 232
+	}
+	Model: 241, "Model::PctNear", "Null" {
+		Version: 232
+	}
+	Model: 242, "Model::PctFar", "Null" {
+		Version: 232
+	}
+)FBX";
+
+    constexpr const char *kLodPercentConnections = R"FBX(
+	C: "OO",240,0
+	C: "OO",440,240
+	C: "OO",241,240
+	C: "OO",242,240
+)FBX";
+
+    // The stack's Properties70 block: the playback range ufbx bakes start and end from.
+    const std::string kStackPlaybackRange = "\t\tProperties70:  {\n"
+                                            "\t\t\tP: \"LocalStart\", \"KTime\", \"Time\", \"\",0\n"
+                                            "\t\t\tP: \"LocalStop\", \"KTime\", \"Time\", \"\",46186158000\n"
+                                            "\t\t}\n";
+
+    // One animation stack over one second whose single curve holds `values` at times 0 and
+    // 46186158000 FBX ticks (0 and 1 second). `curve_node` names the AnimationCurveNode the
+    // connections wire to the model property the curve drives. `stack_props` is the stack's
+    // Properties70 block, or empty when the stack authors no playback range.
+    std::string one_second_stack(
+        const std::string &stack_name,
+        const std::string &curve_node,
+        const std::string &values,
+        const std::string &stack_props = kStackPlaybackRange
+    )
+    {
+        std::string objects = R"FBX(	AnimationStack: 500, "AnimStack::@@STACK@@", "" {
+@@STACKPROPS@@	}
 	AnimationLayer: 510, "AnimLayer::Base", "" {
 	}
 	AnimationCurveNode: 520, "AnimCurveNode::@@NODE@@", "" {
@@ -1370,6 +1442,7 @@ namespace
 	}
 )FBX";
         objects.replace(objects.find("@@STACK@@"), 9, stack_name);
+        objects.replace(objects.find("@@STACKPROPS@@"), 14, stack_props);
         objects.replace(objects.find("@@NODE@@"), 8, curve_node);
         objects.replace(objects.find("@@VALUES@@"), 10, values);
         return objects;
@@ -1574,6 +1647,70 @@ TEST(fbx_scene, uv_seams)
     ASSERT_EQ(primitive.indices[12], 0u);
     ASSERT_EQ(primitive.indices[13], 1u);
     ASSERT_EQ(primitive.indices[14], 2u);
+}
+
+// 20k triangles on three positions, every corner on its own UV: the splitter meets 60k
+// distinct corner tuples, which a walk over each position's earlier vertices would compare
+// one by one.
+TEST(fbx_scene, corners_with_unique_uvs_dedup_through_a_hash)
+{
+    constexpr uint32_t kTriangles = 20000;
+    std::string corners;
+    std::string uvs;
+    std::string uv_indices;
+    uint32_t uv_index = 0;
+    for (uint32_t i = 0; i < kTriangles; i++)
+    {
+        corners += "0,1,-3,";
+        for (int corner = 0; corner < 3; corner++)
+        {
+            uvs += std::to_string(uv_index) + ",0,";
+            uv_indices += std::to_string(uv_index) + ",";
+            uv_index++;
+        }
+    }
+    corners.pop_back();
+    uvs.pop_back();
+    uv_indices.pop_back();
+
+    const std::string objects = "\tGeometry: 100, \"Geometry::Fan\", \"Mesh\" {\n"
+                                "\t\tVertices: *9 {\n"
+                                "\t\t\ta: 0,0,0,1,0,0,0,1,0\n"
+                                "\t\t}\n"
+                                "\t\tPolygonVertexIndex: *" +
+                                std::to_string(kTriangles * 3) + " {\n\t\t\ta: " + corners +
+                                "\n\t\t}\n"
+                                "\t\tGeometryVersion: 124\n"
+                                "\t\tLayerElementUV: 0 {\n"
+                                "\t\t\tVersion: 101\n"
+                                "\t\t\tName: \"UVMap\"\n"
+                                "\t\t\tMappingInformationType: \"ByPolygonVertex\"\n"
+                                "\t\t\tReferenceInformationType: \"IndexToDirect\"\n"
+                                "\t\t\tUV: *" +
+                                std::to_string(kTriangles * 3 * 2) + " {\n\t\t\t\ta: " + uvs +
+                                "\n\t\t\t}\n"
+                                "\t\t\tUVIndex: *" +
+                                std::to_string(kTriangles * 3) + " {\n\t\t\t\ta: " + uv_indices +
+                                "\n\t\t\t}\n"
+                                "\t\t}\n"
+                                "\t\tLayer: 0 {\n"
+                                "\t\t\tVersion: 100\n"
+                                "\t\t\tLayerElement:  {\n"
+                                "\t\t\t\tType: \"LayerElementUV\"\n"
+                                "\t\t\t\tTypedIndex: 0\n"
+                                "\t\t\t}\n"
+                                "\t\t}\n"
+                                "\t}\n"
+                                "\tModel: 200, \"Model::FanNode\", \"Mesh\" {\n\t\tVersion: 232\n\t}\n";
+    const scene::Scene model = import_fbx_ok("fan", objects, "\tC: \"OO\",200,0\n\tC: \"OO\",100,200\n");
+    ASSERT_EQ(model.meshes.size(), static_cast<size_t>(1));
+    const scene::Mesh &mesh = model.meshes[0];
+    ASSERT_EQ(mesh.primitives.size(), static_cast<size_t>(1));
+    const scene::Primitive &primitive = mesh.primitives[0];
+    ASSERT_EQ(primitive.vertices.count(), static_cast<size_t>(kTriangles * 3));
+    ASSERT_EQ(primitive.vertices.uvs.size(), static_cast<size_t>(1));
+    ASSERT_EQ(primitive.vertices.uvs[0].values.size(), static_cast<size_t>(kTriangles * 3));
+    ASSERT_EQ(primitive.indices.size(), static_cast<size_t>(kTriangles * 3));
 }
 
 TEST(fbx_scene, tangents_and_colors)
@@ -1883,6 +2020,25 @@ TEST(fbx_scene, texture_transform_and_wrap)
     ASSERT_NEAR(turned.transform->scale.y, 0.5, 1e-6);
 }
 
+// Scaling 1e999 parses as infinity, which decomposes into non-finite offset, rotation and
+// scale: the transform is dropped with a note, and the texture itself stays.
+TEST(fbx_scene, non_finite_texture_transform_is_dropped)
+{
+    const std::string properties = R"FBX(			P: "UVSet", "KString", "", "", "UVMap"
+			P: "Translation", "Vector", "", "A",0.25,0.5,0
+			P: "Scaling", "Vector", "", "A",1e999,1,1
+)FBX";
+    const importer::ImportResult result =
+        import_fbx("nonfinite", material_objects(properties, ""), kMaterialConnections);
+    ASSERT_TRUE(result.ok);
+    const scene::Material &classic = result.scene.materials[0];
+    ASSERT_TRUE(classic.phong.has_value());
+    const scene::TextureRef &diffuse = classic.phong->diffuse_texture;
+    ASSERT_TRUE(diffuse.valid());
+    ASSERT_FALSE(diffuse.transform.has_value());
+    ASSERT_TRUE(has_note(result, "texture 'DiffuseTex': UV transform is not finite, dropped"));
+}
+
 TEST(fbx_scene, physical_material)
 {
     const scene::Scene model =
@@ -1960,8 +2116,9 @@ TEST(fbx_scene, connected_emission_texture_replaces_its_color)
     ASSERT_NEAR(classic.emissive_strength, 3.0, 1e-6);
 }
 
-// A concave crown past the 4096 corners where the shared polygon triangulator falls back to a
-// fan: ufbx's triangulation covers exactly the polygon (bottom 1 high, teeth half of 1 x 1).
+// A concave crown of 4203 corners: faces of more than four corners run through the shared
+// triangulator, whose exact clipping keeps the polygon's area (bottom 1 high, teeth half of
+// 1 x 1).
 TEST(fbx_scene, large_concave_polygon_keeps_its_area)
 {
     constexpr int kTeeth = 2100;
@@ -1999,6 +2156,38 @@ TEST(fbx_scene, large_concave_polygon_keeps_its_area)
         area += 0.5 * static_cast<double>(cross(b - a, c - a).length());
     }
     ASSERT_NEAR(area, 1.5 * kTeeth, 1e-2);
+}
+
+// A non-planar quad, which ufbx triangulates: it splits along the diagonal whose two triangle
+// normals agree more, here the longer corner 1 to corner 3 one rather than the shorter
+// corner 0 to corner 2 diagonal.
+TEST(fbx_scene, non_planar_quad_splits_along_ufbx_diagonal)
+{
+    constexpr const char *kObjects = R"FBX(	Geometry: 100, "Geometry::Fold", "Mesh" {
+		Vertices: *12 {
+			a: 0,0,0,1,0,0,1,1,0,0,-1,1
+		}
+		PolygonVertexIndex: *4 {
+			a: 0,1,2,-4
+		}
+		GeometryVersion: 124
+	}
+	Model: 200, "Model::FoldNode", "Mesh" {
+		Version: 232
+	}
+)FBX";
+    constexpr const char *kConnections = R"FBX(
+	C: "OO",200,0
+	C: "OO",100,200
+)FBX";
+
+    const scene::Scene model = import_fbx_ok("fold", kObjects, kConnections);
+    ASSERT_EQ(model.meshes.size(), static_cast<size_t>(1));
+    const scene::Primitive &primitive = model.meshes[0].primitives.at(0);
+    ASSERT_EQ(primitive.polygon_sizes.size(), static_cast<size_t>(1));
+    ASSERT_EQ(primitive.polygon_sizes[0], 4u);
+    ASSERT_EQ(primitive.vertices.count(), static_cast<size_t>(4));
+    assert_indices(primitive.indices, { 1, 2, 3, 3, 0, 1 });
 }
 
 TEST(fbx_scene, skin)
@@ -2152,6 +2341,89 @@ TEST(fbx_scene, blend_shape_all_primitives)
     ASSERT_TRUE(still.normals.empty());
 }
 
+// 200k control points and 1000 in-between shapes moving one vertex each: a table with one
+// entry per control point per keyframe would hold 200 million of them, so the loader reads
+// the offsets from the shape's own sparse list.
+TEST(fbx_scene, blend_shape_keyframes_stay_sparse)
+{
+    constexpr uint32_t kPoints = 200000;
+    constexpr uint32_t kShapes = 1000;
+    std::string vertices;
+    vertices.reserve(static_cast<size_t>(kPoints) * 6);
+    for (uint32_t i = 0; i < kPoints; i++)
+    {
+        vertices += "0,0,0,";
+    }
+    vertices.pop_back();
+
+    std::string shapes;
+    std::string shape_connections;
+    std::string weights;
+    for (uint32_t s = 0; s < kShapes; s++)
+    {
+        shapes += "\tGeometry: " + std::to_string(1000 + s) + ", \"Geometry::Lift" + std::to_string(s) +
+                  "\", \"Shape\" {\n"
+                  "\t\tVersion: 100\n"
+                  "\t\tIndexes: *1 {\n"
+                  "\t\t\ta: 0\n"
+                  "\t\t}\n"
+                  "\t\tVertices: *3 {\n"
+                  "\t\t\ta: 1,0,0\n"
+                  "\t\t}\n"
+                  "\t}\n";
+        shape_connections += "\tC: \"OO\"," + std::to_string(1000 + s) + ",401\n";
+        weights += std::to_string(static_cast<double>(s + 1) * 0.1) + ",";
+    }
+    weights.pop_back();
+
+    const std::string objects = "\tGeometry: 100, \"Geometry::Tri\", \"Mesh\" {\n"
+                                "\t\tVertices: *" +
+                                std::to_string(kPoints * 3) + " {\n\t\t\ta: " + vertices +
+                                "\n\t\t}\n"
+                                "\t\tPolygonVertexIndex: *3 {\n"
+                                "\t\t\ta: 0,1,-3\n"
+                                "\t\t}\n"
+                                "\t\tGeometryVersion: 124\n"
+                                "\t}\n"
+                                "\tModel: 200, \"Model::Tri\", \"Mesh\" {\n\t\tVersion: 232\n\t}\n"
+                                "\tDeformer: 400, \"Deformer::Morph\", \"BlendShape\" {\n\t\tVersion: 100\n\t}\n"
+                                "\tDeformer: 401, \"SubDeformer::Lift\", \"BlendShapeChannel\" {\n"
+                                "\t\tVersion: 100\n"
+                                "\t\tDeformPercent: 25\n"
+                                "\t\tFullWeights: *" +
+                                std::to_string(kShapes) + " {\n\t\t\ta: " + weights +
+                                "\n\t\t}\n"
+                                "\t}\n" +
+                                shapes;
+    const std::string connections = "\tC: \"OO\",200,0\n"
+                                    "\tC: \"OO\",100,200\n"
+                                    "\tC: \"OO\",400,100\n"
+                                    "\tC: \"OO\",401,400\n" +
+                                    shape_connections;
+
+    const scene::Scene model = import_fbx_ok("sparse_blend", objects, connections);
+    const scene::Mesh &mesh = mesh_for(model, node_named(model, "Tri"));
+    ASSERT_EQ(mesh.primitives.size(), static_cast<size_t>(1));
+    ASSERT_NEAR(mesh.morph_weights[0], 0.25, 1e-6);
+
+    const scene::Primitive &primitive = mesh.primitives[0];
+    ASSERT_EQ(primitive.vertices.count(), static_cast<size_t>(3));
+    ASSERT_EQ(primitive.targets.size(), static_cast<size_t>(1));
+    const scene::MorphTarget &target = primitive.targets[0];
+    ASSERT_EQ(target.shapes.size(), static_cast<size_t>(kShapes));
+    for (const scene::MorphShape &shape : target.shapes)
+    {
+        assert_indices(shape.vertices, { 0 });
+        ASSERT_EQ(shape.positions.size(), static_cast<size_t>(1));
+        ASSERT_NEAR(shape.positions[0].x, 1.0, 1e-6);
+        ASSERT_NEAR(shape.positions[0].y, 0.0, 1e-6);
+        ASSERT_NEAR(shape.positions[0].z, 0.0, 1e-6);
+        ASSERT_TRUE(shape.normals.empty());
+    }
+    ASSERT_NEAR(target.shapes.front().weight, 0.001, 1e-9);
+    ASSERT_NEAR(target.shapes.back().weight, 1.0, 1e-9);
+}
+
 TEST(fbx_scene, many_influences)
 {
     const scene::Scene model = import_fbx_ok("many_influences", kManyInfluencesObjects, kManyInfluencesConnections);
@@ -2259,6 +2531,41 @@ TEST(fbx_scene, orthographic_camera)
     ASSERT_EQ(model.nodes[2].camera, 0u);
 }
 
+// A camera that authors no near or far plane and no field of view: ufbx reports 0 for all
+// three, which are degenerate frustum values, so the scene keeps its own defaults.
+TEST(fbx_scene, camera_without_authored_frustum_keeps_scene_defaults)
+{
+    constexpr const char *kObjects = R"FBX(	NodeAttribute: 402, "NodeAttribute::Bare", "Camera" {
+		TypeFlags: "Camera"
+		Properties70:  {
+			P: "CameraProjectionType", "enum", "", "",0
+		}
+	}
+	Model: 202, "Model::BareCam", "Camera" {
+		Version: 232
+	}
+)FBX";
+    constexpr const char *kConnections = R"FBX(
+	C: "OO",202,0
+	C: "OO",402,202
+)FBX";
+
+    const scene::Scene model = import_fbx_ok("bare_cam", kObjects, kConnections);
+    ASSERT_EQ(model.cameras.size(), static_cast<size_t>(1));
+    const scene::Camera &camera = model.cameras[0];
+    ASSERT_TRUE(camera.projection == scene::Projection::Perspective);
+    ASSERT_NEAR(camera.yfov, 0.8, 1e-9);
+    ASSERT_NEAR(camera.znear, 0.01, 1e-12);
+    ASSERT_TRUE(std::isinf(camera.zfar));
+
+    // ApertureMode 3 (focal length) without a focal length makes ufbx divide by zero.
+    std::string focal = kObjects;
+    const std::string projection = R"(P: "CameraProjectionType", "enum", "", "",0)";
+    focal.insert(focal.find(projection), "P: \"ApertureMode\", \"enum\", \"\", \"\",3\n\t\t\t");
+    const scene::Scene focal_model = import_fbx_ok("focal_cam", focal, kConnections);
+    ASSERT_NEAR(focal_model.cameras[0].yfov, 0.8, 1e-9);
+}
+
 TEST(fbx_scene, lights)
 {
     const importer::ImportResult result = import_fbx("lights", kLightObjects, kLightConnections);
@@ -2322,6 +2629,44 @@ TEST(fbx_scene, lod_group)
     ASSERT_NEAR(group.thresholds[0], 10.0, 1e-12);
     ASSERT_NEAR(group.thresholds[1], 50.0, 1e-12);
     ASSERT_TRUE(group.metric == scene::LodMetric::Distance);
+    // The group states no distance limit, so nothing is culled.
+    ASSERT_TRUE(std::isnan(group.cull));
+}
+
+// The distance limits and the world-space flag. The limits are camera distances, so they cull
+// only a distance group; a percentage group keeps them as properties, as relative LOD groups
+// with no level 0 distance of their own show. FBX's Thresholds|LevelN is the switch to the
+// level after N, which ufbx carries as that level's distance, so the scene thresholds are
+// the authored thresholds except the last, which names a level the group does not have.
+TEST(fbx_scene, lod_group_distance_limits)
+{
+    const scene::Scene absolute = import_fbx_ok("lod_limits", kLodLimitObjects, kLodLimitConnections);
+    const uint32_t lod = node_named(absolute, "LodLim");
+    ASSERT_TRUE(absolute.nodes[lod].lod.has_value());
+    const scene::LodGroup group = absolute.nodes[lod].lod.value_or(scene::LodGroup{});
+    ASSERT_EQ(group.levels.size(), static_cast<size_t>(2));
+    ASSERT_EQ(group.thresholds.size(), static_cast<size_t>(1));
+    ASSERT_NEAR(group.thresholds[0], 4.0, 1e-12);
+    ASSERT_TRUE(group.metric == scene::LodMetric::Distance);
+    ASSERT_NEAR(group.cull, 80.0, 1e-12);
+    const std::string *min = find_property(absolute.nodes[lod].extras, "lod_distance_min");
+    ASSERT_TRUE(min != nullptr);
+    ASSERT_TRUE(*min == "5");
+    const std::string *world = find_property(absolute.nodes[lod].extras, "lod_world_space");
+    ASSERT_TRUE(world != nullptr);
+    ASSERT_TRUE(*world == "true");
+
+    const scene::Scene relative = import_fbx_ok("lod_percent", kLodPercentObjects, kLodPercentConnections);
+    const uint32_t percent = node_named(relative, "LodPct");
+    ASSERT_TRUE(relative.nodes[percent].lod.has_value());
+    const scene::LodGroup percent_group = relative.nodes[percent].lod.value_or(scene::LodGroup{});
+    ASSERT_TRUE(percent_group.metric == scene::LodMetric::ScreenCoverage);
+    ASSERT_NEAR(percent_group.thresholds[0], 0.04, 1e-12);
+    ASSERT_TRUE(std::isnan(percent_group.cull));
+    ASSERT_NEAR(std::stod(*find_property(relative.nodes[percent].extras, "lod_distance_min")), 5.0, 1e-12);
+    ASSERT_NEAR(std::stod(*find_property(relative.nodes[percent].extras, "lod_distance_max")), 80.0, 1e-12);
+    ASSERT_TRUE(find_property(relative.nodes[percent].extras, "lod_level0_distance") == nullptr);
+    ASSERT_TRUE(find_property(relative.nodes[percent].extras, "lod_world_space") == nullptr);
 }
 
 TEST(fbx_scene, translation_animation)
@@ -2358,6 +2703,44 @@ TEST(fbx_scene, translation_animation)
     ASSERT_NEAR(sampler.values[3], 10.0, 1e-6);
     ASSERT_NEAR(sampler.values[4], 0.0, 1e-6);
     ASSERT_NEAR(sampler.values[5], 0.0, 1e-6);
+}
+
+// A stack that authors no playback range still animates: its channels play over their own
+// key range, and the scene bounds stay NaN.
+TEST(fbx_scene, animation_without_playback_range_keeps_nan_bounds)
+{
+    const scene::Scene model = import_fbx_ok(
+        "rangeless_anim", std::string(kMoverObjects) + one_second_stack("Slide", "T", "0,10", ""), kMoverConnections
+    );
+    ASSERT_EQ(model.animations.size(), static_cast<size_t>(1));
+    const scene::Animation &animation = model.animations[0];
+    ASSERT_TRUE(std::isnan(animation.start));
+    ASSERT_TRUE(std::isnan(animation.end));
+    ASSERT_FALSE(animation.channels.empty());
+    const scene::AnimationSampler &sampler = animation.samplers[animation.channels[0].sampler];
+    ASSERT_EQ(sampler.times.size(), static_cast<size_t>(2));
+    ASSERT_TRUE(sampler.times[0] == 0.0f);
+    ASSERT_TRUE(sampler.times[1] == 1.0f);
+
+    // A range in the FbxAnimStack template of Definitions is not this stack's, so the bounds
+    // stay NaN although ufbx reports the template's 2 to 3 seconds.
+    std::string text =
+        fbx_document(std::string(kMoverObjects) + one_second_stack("Slide", "T", "0,10", ""), kMoverConnections);
+    const std::string definitions = "Definitions:  {\n\tVersion: 100\n\tCount: 1\n"
+                                    "\tObjectType: \"AnimationStack\" {\n\t\tCount: 1\n"
+                                    "\t\tPropertyTemplate: \"FbxAnimStack\" {\n\t\t\tProperties70:  {\n"
+                                    "\t\t\t\tP: \"LocalStart\", \"KTime\", \"Time\", \"\",92372316000\n"
+                                    "\t\t\t\tP: \"LocalStop\", \"KTime\", \"Time\", \"\",138558474000\n"
+                                    "\t\t\t}\n\t\t}\n\t}\n}\n";
+    text.insert(text.find("Objects:  {"), definitions);
+    const FbxFile file("templated_range.fbx", text);
+    const importer::ImportResult templated = importer::import_scene(
+        file.path(), importer::ImportOptions{}, importer::HandlerTable{ FBX_TABLE, std::size(FBX_TABLE) }
+    );
+    ASSERT_TRUE(templated.ok);
+    ASSERT_EQ(templated.scene.animations.size(), static_cast<size_t>(1));
+    ASSERT_TRUE(std::isnan(templated.scene.animations[0].start));
+    ASSERT_TRUE(std::isnan(templated.scene.animations[0].end));
 }
 
 TEST(fbx_scene, blend_weight_animation)

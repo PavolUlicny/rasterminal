@@ -13,8 +13,10 @@
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -34,6 +36,7 @@ namespace importer
             source.up = scene::Axis::PosY;
             source.front = scene::Axis::PosZ;
             source.handedness = scene::Handedness::Right;
+            source.meters_per_unit = 1.0;
         }
 
         void read_transform(const cgltf_node &node, scene::Transform &transform)
@@ -57,15 +60,34 @@ namespace importer
                                     static_cast<double>(node.scale[2]) };
         }
 
+        // EXT_mesh_gpu_instancing: TRANSLATION and SCALE are float; ROTATION is float or a
+        // normalized BYTE or SHORT.
+        bool instance_attribute_allowed(const cgltf_attribute &attribute, bool rotation) noexcept
+        {
+            const cgltf_component_type type = attribute.data->component_type;
+            return type == cgltf_component_type_r_32f ||
+                   (rotation && attribute.data->normalized != 0 &&
+                    (type == cgltf_component_type_r_8 || type == cgltf_component_type_r_16));
+        }
+
         bool read_instance_floats(
             const cgltf_attribute &attribute,
             size_t expected,
             const std::string &path,
             ImportContext &ctx,
+            gltf::ZeroFillBudget &budget,
             std::vector<float> &values
         )
         {
             const std::string name = gltf::json_text(attribute.name);
+            if (!instance_attribute_allowed(attribute, name == "ROTATION"))
+            {
+                ctx.fail(
+                    path + ": " + name + " component type " +
+                    gltf::component_type_name(attribute.data->component_type) + " is not allowed"
+                );
+                return false;
+            }
             const size_t components = gltf::component_count(*attribute.data);
             if (components != expected)
             {
@@ -76,7 +98,7 @@ namespace importer
                 return false;
             }
             std::string error;
-            if (!gltf::read_floats(*attribute.data, values, error))
+            if (!gltf::read_floats(*attribute.data, values, budget, error))
             {
                 ctx.fail(path + ": instance attribute " + name + ": " + error);
                 return false;
@@ -84,7 +106,9 @@ namespace importer
             return true;
         }
 
-        bool read_instances(const cgltf_node &node, size_t index, scene::Node &out, ImportContext &ctx)
+        bool read_instances(
+            const cgltf_node &node, size_t index, scene::Node &out, ImportContext &ctx, gltf::ZeroFillBudget &budget
+        )
         {
             if (node.has_mesh_gpu_instancing == 0)
             {
@@ -107,7 +131,7 @@ namespace importer
                 const std::string name = gltf::json_text(attribute.name);
                 if (name == "TRANSLATION")
                 {
-                    if (!read_instance_floats(attribute, 3, path, ctx, translations))
+                    if (!read_instance_floats(attribute, 3, path, ctx, budget, translations))
                     {
                         return false;
                     }
@@ -115,7 +139,7 @@ namespace importer
                 }
                 else if (name == "ROTATION")
                 {
-                    if (!read_instance_floats(attribute, 4, path, ctx, rotations))
+                    if (!read_instance_floats(attribute, 4, path, ctx, budget, rotations))
                     {
                         return false;
                     }
@@ -123,7 +147,7 @@ namespace importer
                 }
                 else if (name == "SCALE")
                 {
-                    if (!read_instance_floats(attribute, 3, path, ctx, scales))
+                    if (!read_instance_floats(attribute, 3, path, ctx, budget, scales))
                     {
                         return false;
                     }
@@ -186,7 +210,81 @@ namespace importer
             return true;
         }
 
-        bool read_node(const cgltf_data &data, size_t index, scene::Node &out, ImportContext &ctx)
+        // MSFT_lod may name any node as a level, but a level that is an ancestor of its group
+        // makes drawing through the group reach the group again, which the scene rejects. The
+        // extension is optional, so such a group is dropped with a note instead of failing the
+        // file. Preorder stamps answer each ancestor test in constant time.
+        void drop_ancestor_lod_groups(scene::Scene &out, ImportContext &ctx)
+        {
+            const size_t count = out.nodes.size();
+            if (std::none_of(
+                    out.nodes.begin(), out.nodes.end(), [](const scene::Node &n) { return n.lod.has_value(); }
+                ))
+            {
+                return;
+            }
+            std::vector<size_t> enter(count, 0);
+            std::vector<size_t> leave(count, 0);
+            std::vector<uint8_t> seen(count, 0);
+            std::vector<std::pair<uint32_t, size_t>> stack;
+            size_t clock = 1;
+            for (size_t root = 0; root < count; ++root)
+            {
+                if (out.nodes[root].parent != scene::NONE || seen[root] != 0)
+                {
+                    continue;
+                }
+                seen[root] = 1;
+                enter[root] = clock++;
+                stack.emplace_back(static_cast<uint32_t>(root), 0);
+                while (!stack.empty())
+                {
+                    auto &[node, next] = stack.back();
+                    const std::vector<uint32_t> &children = out.nodes[node].children;
+                    if (next < children.size())
+                    {
+                        const uint32_t child = children[next++];
+                        // A malformed hierarchy is left to scene validation.
+                        if (child < count && seen[child] == 0)
+                        {
+                            seen[child] = 1;
+                            enter[child] = clock++;
+                            stack.emplace_back(child, 0);
+                        }
+                        continue;
+                    }
+                    leave[node] = clock++;
+                    stack.pop_back();
+                }
+            }
+            for (size_t i = 0; i < count; ++i)
+            {
+                std::optional<scene::LodGroup> &lod = out.nodes[i].lod;
+                if (!lod || seen[i] == 0)
+                {
+                    continue;
+                }
+                const auto ancestor = std::find_if(
+                    lod->levels.begin(), lod->levels.end(),
+                    [&](uint32_t level) {
+                        return level != i && level < count && seen[level] != 0 && enter[level] < enter[i] &&
+                               leave[i] < leave[level];
+                    }
+                );
+                if (ancestor != lod->levels.end())
+                {
+                    ctx.diagnostics.note(
+                        "node " + std::to_string(i) + ": MSFT_lod level " + std::to_string(*ancestor) +
+                        " is an ancestor of the node, LOD group dropped"
+                    );
+                    lod.reset();
+                }
+            }
+        }
+
+        bool read_node(
+            const cgltf_data &data, size_t index, scene::Node &out, ImportContext &ctx, gltf::ZeroFillBudget &budget
+        )
         {
             const cgltf_node &node = data.nodes[index];
             out.name = gltf::json_text(node.name);
@@ -220,7 +318,7 @@ namespace importer
                 out.morph_weights.assign(node.weights, node.weights + node.weights_count);
             }
             read_transform(node, out.local);
-            if (!read_instances(node, index, out, ctx))
+            if (!read_instances(node, index, out, ctx, budget))
             {
                 return false;
             }
@@ -253,6 +351,10 @@ namespace importer
             return false;
         }
 
+        // Accessors without a buffer view materialize zeros; one budget scales with what the
+        // file itself carries.
+        gltf::ZeroFillBudget budget(*data, gltf::zero_fill_limit(document.loaded_bytes()));
+
         read_source(*data, out.source);
         gltf::read_document_extensions(*data, out);
         gltf::read_image_based_lights(*data, out, ctx);
@@ -262,7 +364,7 @@ namespace importer
             return false;
         }
 
-        if (!gltf::read_objects(*data, out, ctx))
+        if (!gltf::read_objects(*data, out, ctx, budget))
         {
             return false;
         }
@@ -271,7 +373,7 @@ namespace importer
         for (size_t i = 0; i < data->meshes_count; ++i)
         {
             scene::Mesh mesh;
-            if (!gltf::read_mesh(*data, i, mesh, ctx))
+            if (!gltf::read_mesh(*data, i, mesh, ctx, budget))
             {
                 return false;
             }
@@ -281,13 +383,14 @@ namespace importer
         out.nodes.resize(data->nodes_count);
         for (size_t i = 0; i < data->nodes_count; ++i)
         {
-            if (!read_node(*data, i, out.nodes[i], ctx))
+            if (!read_node(*data, i, out.nodes[i], ctx, budget))
             {
                 return false;
             }
         }
+        drop_ancestor_lod_groups(out, ctx);
 
-        gltf::read_animations(*data, out, ctx);
+        gltf::read_animations(*data, out, ctx, budget);
 
         out.scenes.resize(data->scenes_count);
         for (size_t i = 0; i < data->scenes_count; ++i)
@@ -297,7 +400,8 @@ namespace importer
             root.name = gltf::json_text(source.name);
             gltf::read_scene_image_based_light(source, i, out.image_based_lights.size(), root, ctx);
             gltf::read_passthrough(
-                source.extras, source.extensions, source.extensions_count, root.extras, { "EXT_lights_image_based" }
+                *data, source.extras, source.extensions, source.extensions_count, root.extras,
+                { "EXT_lights_image_based" }
             );
             root.nodes.resize(source.nodes_count);
             for (size_t j = 0; j < source.nodes_count; ++j)

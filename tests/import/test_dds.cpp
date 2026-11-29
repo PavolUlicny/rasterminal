@@ -699,6 +699,64 @@ TEST(dds, uncompressed_formats)
     }
 }
 
+TEST(dds, zero_masks_are_rejected)
+{
+    // A mask of 0 names no bits, so it has no channel to read: alpha-only would decode to
+    // opaque black, luminance and RGB without any color mask to black.
+    const auto rejects = [](const DdsFile &file)
+    {
+        const std::vector<uint8_t> bytes = make_dds(file);
+        scene::Image image;
+        std::string error;
+        ASSERT_FALSE(importer::decode_dds(bytes.data(), bytes.size(), image, error));
+        ASSERT_TRUE(error.find("invalid DDS masks") != std::string::npos);
+    };
+
+    DdsFile alpha;
+    alpha.width = 1;
+    alpha.height = 1;
+    alpha.pf_flags = 0x2;
+    alpha.bits = 8;
+    alpha.a_mask = 0;
+    alpha.payload.assign(1, uint8_t{ 0 });
+    rejects(alpha);
+
+    DdsFile luminance;
+    luminance.width = 1;
+    luminance.height = 1;
+    luminance.pf_flags = 0x20000;
+    luminance.bits = 8;
+    luminance.r_mask = 0;
+    luminance.payload.assign(1, uint8_t{ 0 });
+    rejects(luminance);
+
+    DdsFile rgb;
+    rgb.width = 1;
+    rgb.height = 1;
+    rgb.pf_flags = 0x40;
+    rgb.bits = 32;
+    rgb.r_mask = 0;
+    rgb.g_mask = 0;
+    rgb.b_mask = 0;
+    rgb.payload.assign(4, uint8_t{ 0 });
+    rejects(rgb);
+
+    // G16R16 is an RGB layout whose blue mask is zero by design.
+    DdsFile two_channel;
+    two_channel.width = 1;
+    two_channel.height = 1;
+    two_channel.pf_flags = 0x40;
+    two_channel.bits = 32;
+    two_channel.r_mask = 0x0000FFFF;
+    two_channel.g_mask = 0xFFFF0000;
+    two_channel.b_mask = 0;
+    two_channel.payload = { 0xFF, 0xFF, 0x00, 0x80 };
+    const scene::Image image = decode_dds_image(make_dds(two_channel));
+    ASSERT_EQ(image.levels.size(), size_t{ 1 });
+    ASSERT_EQ(image.levels[0].pixels[0], uint8_t{ 255 });
+    ASSERT_EQ(image.levels[0].pixels[2], uint8_t{ 0 });
+}
+
 TEST(dds, source_channels_per_format)
 {
     const auto channels = [](const std::vector<uint8_t> &file)

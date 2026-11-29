@@ -72,7 +72,7 @@ inline bool same_uv_mapping(const TexSlot &a, const TexSlot &b) noexcept
     return true;
 }
 
-// When adding a texture slot, also update decode_textures()'s explicit remap list.
+// When adding a texture slot, also add it to uses_uv1() in src/render/mesh_bake_materials.cpp.
 struct Material
 {
     vec3 diffuse = { 1.0f, 1.0f, 1.0f };

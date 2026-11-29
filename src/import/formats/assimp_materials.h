@@ -13,9 +13,15 @@ struct aiTexture;
 
 namespace importer::assimp
 {
-    // Materials (1:1 with aiScene::mMaterials), textures, samplers and images. `extension` is
-    // the loader's lowercase extension. Never fails: an unreadable texture keeps no reference.
-    void read_materials(const aiScene &scene, const std::string &extension, ImportContext &ctx, scene::Scene &out);
+    // Materials, textures, samplers and images. `extension` is the loader's lowercase
+    // extension. Never fails: an unreadable texture keeps no reference.
+    //
+    // Importer templates that stand in for a mesh with no material are not emitted; the
+    // return value translates each aiScene material index into its index in
+    // `out.materials`, or NONE for a template, so geometry can map meshes that carry one to
+    // no material.
+    [[nodiscard]] std::vector<uint32_t>
+    read_materials(const aiScene &scene, const std::string &extension, ImportContext &ctx, scene::Scene &out);
 
     // AMF stores raw RGBA bytes in pcData; other importers use aiTexel fields.
     enum class TexelLayout : std::uint8_t

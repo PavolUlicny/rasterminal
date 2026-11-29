@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -76,6 +77,10 @@ namespace
             ctx_.path = path_;
             ctx_.resources = importer::Resources(path_);
             loaded_ = document_.load(ctx_);
+            if (loaded_)
+            {
+                budget_.emplace(*document_.data(), importer::gltf::zero_fill_limit(0));
+            }
         }
         ~GltfFixture()
         {
@@ -93,12 +98,21 @@ namespace
         {
             return document_.data()->accessors[index];
         }
+        [[nodiscard]] importer::gltf::ZeroFillBudget &budget() const
+        {
+            if (!budget_)
+            {
+                ASSERT_FAIL("the document did not load");
+            }
+            return *budget_;
+        }
 
       private:
         std::string path_;
         importer::ImportContext ctx_;
         importer::gltf::Document document_;
         bool loaded_ = false;
+        mutable std::optional<importer::gltf::ZeroFillBudget> budget_;
     };
 
     // The index and filter encoders take host-typed input, so the fixtures are encoded on the
@@ -296,7 +310,7 @@ TEST(gltf_meshopt_decode, vertex_attributes_round_trip)
     ASSERT_TRUE(error.empty());
 
     std::vector<float> values;
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(0), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(0), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 12u);
     for (size_t i = 0; i < 4; ++i)
     {
@@ -305,7 +319,7 @@ TEST(gltf_meshopt_decode, vertex_attributes_round_trip)
             ASSERT_EQ(values[(i * 3) + c], source[(i * 6) + c]);
         }
     }
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(1), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(1), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 12u);
     for (size_t i = 0; i < 4; ++i)
     {
@@ -337,13 +351,13 @@ TEST(gltf_meshopt_decode, triangle_indices_16_and_32_bit)
     ASSERT_TRUE(importer::gltf::decode_meshopt(fixture.data(), error));
 
     std::vector<uint32_t> values;
-    ASSERT_TRUE(importer::gltf::read_uints(fixture.accessor(0), values, error));
+    ASSERT_TRUE(importer::gltf::read_uints(fixture.accessor(0), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 6u);
     for (size_t i = 0; i < 6; ++i)
     {
         ASSERT_EQ(values[i], triangles[i]);
     }
-    ASSERT_TRUE(importer::gltf::read_uints(fixture.accessor(1), values, error));
+    ASSERT_TRUE(importer::gltf::read_uints(fixture.accessor(1), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 6u);
     for (size_t i = 0; i < 6; ++i)
     {
@@ -366,7 +380,7 @@ TEST(gltf_meshopt_decode, index_sequence)
     ASSERT_TRUE(importer::gltf::decode_meshopt(fixture.data(), error));
 
     std::vector<uint32_t> values;
-    ASSERT_TRUE(importer::gltf::read_uints(fixture.accessor(0), values, error));
+    ASSERT_TRUE(importer::gltf::read_uints(fixture.accessor(0), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 7u);
     for (size_t i = 0; i < 7; ++i)
     {
@@ -439,7 +453,7 @@ TEST(gltf_meshopt_decode, filters)
     ASSERT_TRUE(error.empty());
 
     std::vector<float> values;
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(0), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(0), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 12u);
     for (size_t i = 0; i < 4; ++i)
     {
@@ -448,7 +462,7 @@ TEST(gltf_meshopt_decode, filters)
             ASSERT_NEAR(values[(i * 3) + c], oct_normals[(i * 4) + c], 1e-3f);
         }
     }
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(1), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(1), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 12u);
     for (size_t i = 0; i < 4; ++i)
     {
@@ -457,25 +471,25 @@ TEST(gltf_meshopt_decode, filters)
             ASSERT_NEAR(values[(i * 3) + c], oct_normals[(i * 4) + c], 2e-2f);
         }
     }
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(2), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(2), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 12u);
     for (size_t i = 0; i < 12; ++i)
     {
         ASSERT_NEAR(values[i], quaternions[i], 1e-3f);
     }
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(3), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(3), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 9u);
     for (size_t i = 0; i < 9; ++i)
     {
         ASSERT_NEAR(values[i], exp_vectors[i], 1e-4f);
     }
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(4), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(4), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 12u);
     for (size_t i = 0; i < 12; ++i)
     {
         ASSERT_NEAR(values[i], colors[i], 1e-3f);
     }
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(5), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(5), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 12u);
     for (size_t i = 0; i < 12; ++i)
     {
@@ -500,6 +514,39 @@ TEST(gltf_meshopt_decode, failures)
     std::string error;
     ASSERT_FALSE(importer::gltf::decode_meshopt(corrupt.data(), error));
     ASSERT_TRUE(error == "buffer view 0: corrupt meshopt stream");
+
+    // cgltf turns an unknown filter name into NONE; the raw body keeps the authored name.
+    const GltfFixture unknown_filter(
+        "unknown_filter.glb", make_meshopt_glb({ { full, 12, 4, "ATTRIBUTES", "BOGUS" } }, truncated_accessors)
+    );
+    ASSERT_TRUE(unknown_filter.loaded());
+    error.clear();
+    ASSERT_FALSE(importer::gltf::decode_meshopt(unknown_filter.data(), error));
+    ASSERT_TRUE(error == R"(buffer view 0: meshopt filter "BOGUS" is not defined)");
+
+    const GltfFixture unknown_khr_filter(
+        "unknown_khr_filter.glb",
+        make_meshopt_glb(
+            { { full, 12, 4, "ATTRIBUTES", "bogus", true, "KHR_meshopt_compression" } }, truncated_accessors
+        )
+    );
+    ASSERT_TRUE(unknown_khr_filter.loaded());
+    error.clear();
+    ASSERT_FALSE(importer::gltf::decode_meshopt(unknown_khr_filter.data(), error));
+    ASSERT_TRUE(error == R"(buffer view 0: meshopt filter "bogus" is not defined)");
+
+    // cgltf compares the raw text, so an escaped EXPONENTIAL would decode as NONE.
+    const GltfFixture escaped_filter(
+        "escaped_filter.glb",
+        make_meshopt_glb({ { full, 12, 4, "ATTRIBUTES", "EXPON\\u0045NTIAL" } }, truncated_accessors)
+    );
+    ASSERT_TRUE(escaped_filter.loaded());
+    error.clear();
+    ASSERT_FALSE(importer::gltf::decode_meshopt(escaped_filter.data(), error));
+    ASSERT_TRUE(
+        error ==
+        R"(buffer view 0: meshopt filter "EXPONENTIAL" is written with JSON escapes, which this importer does not accept)"
+    );
 
     // A JSON glTF whose only buffer has no URI: Document leaves its data null, so the view's
     // compressed source never loaded.
@@ -549,7 +596,7 @@ TEST(gltf_meshopt_decode, fallback_buffer_is_not_needed)
     ASSERT_TRUE(error.empty());
 
     std::vector<float> values;
-    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(0), values, error));
+    ASSERT_TRUE(importer::gltf::read_floats(fixture.accessor(0), values, fixture.budget(), error));
     ASSERT_EQ(values.size(), 12u);
     for (size_t i = 0; i < 12; ++i)
     {
