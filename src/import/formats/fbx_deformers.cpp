@@ -124,6 +124,50 @@ namespace importer::fbx
             out.vertices.custom.push_back(std::move(attribute));
         }
 
+        // The primitive vertices made from each control point, by ascending primitive and then
+        // vertex: those of point p are entries[begin[p]] up to entries[begin[p + 1]].
+        struct PointVertices
+        {
+            struct Entry
+            {
+                uint32_t primitive = 0;
+                uint32_t vertex = 0;
+            };
+            std::vector<size_t> begin;
+            std::vector<Entry> entries;
+        };
+
+        PointVertices point_vertices(const ufbx_mesh &mesh, const scene::Mesh &out)
+        {
+            PointVertices index;
+            index.begin.assign(mesh.num_vertices + 1, 0);
+            for (const scene::Primitive &primitive : out.primitives)
+            {
+                for (const uint32_t point : primitive.vertices.source_position)
+                {
+                    if (point < mesh.num_vertices)
+                    {
+                        index.begin[point + 1]++;
+                    }
+                }
+            }
+            std::partial_sum(index.begin.begin(), index.begin.end(), index.begin.begin());
+            index.entries.resize(index.begin.back());
+            std::vector<size_t> next(index.begin.begin(), index.begin.end() - 1);
+            for (size_t p = 0; p < out.primitives.size(); p++)
+            {
+                const std::vector<uint32_t> &sources = out.primitives[p].vertices.source_position;
+                for (size_t v = 0; v < sources.size(); v++)
+                {
+                    if (sources[v] < mesh.num_vertices)
+                    {
+                        index.entries[next[sources[v]]++] = { static_cast<uint32_t>(p), static_cast<uint32_t>(v) };
+                    }
+                }
+            }
+            return index;
+        }
+
         // One keyframe shape of a blend channel. ufbx sorts a shape's offset_vertices
         // ascending and documents that they may hold entries at or past the mesh's vertex
         // count, which are ignored.
@@ -133,8 +177,13 @@ namespace importer::fbx
             double weight = 0.0;
         };
 
-        bool
-        read_channel(const ufbx_mesh &mesh, const ufbx_blend_channel &channel, ImportContext &ctx, scene::Mesh &out)
+        bool read_channel(
+            const ufbx_mesh &mesh,
+            const ufbx_blend_channel &channel,
+            const PointVertices &points,
+            ImportContext &ctx,
+            scene::Mesh &out
+        )
         {
             const std::string name = text(channel.name);
             if (channel.keyframes.count == 0)
@@ -181,34 +230,38 @@ namespace importer::fbx
                 }
             }
 
-            for (scene::Primitive &primitive : out.primitives)
+            // Each shape's offsets are visited once, through the vertices of their control point.
+            std::vector<scene::MorphTarget> targets(out.primitives.size());
+            std::vector<std::vector<std::pair<uint32_t, size_t>>> moved(out.primitives.size());
+            for (const ShapeFrame &frame : frames)
             {
-                scene::MorphTarget target;
-                target.name = name;
-                const std::vector<uint32_t> &sources = primitive.vertices.source_position;
-                for (const ShapeFrame &frame : frames)
+                const ufbx_uint32_list &offset_points = frame.shape->offset_vertices;
+                for (size_t offset = 0; offset < offset_points.count; offset++)
                 {
-                    target.shapes.emplace_back();
-                    scene::MorphShape &shape = target.shapes.back();
-                    shape.weight = static_cast<float>(frame.weight);
-                    for (size_t v = 0; v < sources.size(); v++)
+                    const uint32_t point = offset_points.data[offset];
+                    // ufbx stable-sorts the offsets by vertex; a vertex listed twice takes its
+                    // last offset, as the file's later entry overrides the earlier one.
+                    if (point >= mesh.num_vertices ||
+                        (offset + 1 < offset_points.count && offset_points.data[offset + 1] == point))
                     {
-                        const uint32_t point = sources[v];
-                        if (point >= mesh.num_vertices)
-                        {
-                            continue;
-                        }
-                        // ufbx stable-sorts the offsets by vertex; a vertex listed twice takes its
-                        // last offset, as the file's later entry overrides the earlier one.
-                        const uint32_t *begin = frame.shape->offset_vertices.data;
-                        const uint32_t *end = begin + frame.shape->offset_vertices.count;
-                        const uint32_t *last = std::upper_bound(begin, end, point);
-                        if (last == begin || *(last - 1) != point)
-                        {
-                            continue;
-                        }
-                        const auto offset = static_cast<size_t>(last - 1 - begin);
-                        shape.vertices.push_back(static_cast<uint32_t>(v));
+                        continue;
+                    }
+                    for (size_t k = points.begin[point]; k < points.begin[point + 1]; k++)
+                    {
+                        const PointVertices::Entry &entry = points.entries[k];
+                        moved[entry.primitive].emplace_back(entry.vertex, offset);
+                    }
+                }
+
+                for (size_t p = 0; p < targets.size(); p++)
+                {
+                    targets[p].shapes.emplace_back();
+                    scene::MorphShape &shape = targets[p].shapes.back();
+                    shape.weight = static_cast<float>(frame.weight);
+                    std::sort(moved[p].begin(), moved[p].end());
+                    for (const auto &[vertex, offset] : moved[p])
+                    {
+                        shape.vertices.push_back(vertex);
                         const double scale =
                             frame.shape->offset_weights.count > 0 ? frame.shape->offset_weights.data[offset] : 1.0;
                         // Offsets, not positions: the primitive's origin does not apply to them.
@@ -226,8 +279,13 @@ namespace importer::fbx
                             );
                         }
                     }
+                    moved[p].clear();
                 }
-                primitive.targets.push_back(std::move(target));
+            }
+            for (size_t p = 0; p < targets.size(); p++)
+            {
+                targets[p].name = name;
+                out.primitives[p].targets.push_back(std::move(targets[p]));
             }
 
             out.morph_weights.push_back(static_cast<float>(channel.weight));
@@ -269,13 +327,34 @@ namespace importer::fbx
         return true;
     }
 
+    const ufbx_skin_deformer *bound_skin(const ufbx_mesh &mesh) noexcept
+    {
+        const ufbx_skin_deformer *const *begin = mesh.skin_deformers.data;
+        const ufbx_skin_deformer *const *end = begin + mesh.skin_deformers.count;
+        const auto *const found =
+            std::find_if(begin, end, [](const ufbx_skin_deformer *skin) { return skin->clusters.count > 0; });
+        return found == end ? nullptr : *found;
+    }
+
+    void note_cache_deformers(const ufbx_scene &fbx, ImportContext &ctx)
+    {
+        for (size_t i = 0; i < fbx.meshes.count; i++)
+        {
+            const ufbx_mesh &mesh = *fbx.meshes.data[i];
+            if (mesh.cache_deformers.count > 0)
+            {
+                ctx.diagnostics.note(
+                    "mesh '" + text(mesh.name) + "': vertex cache deformer is not supported, its animation is dropped"
+                );
+            }
+        }
+    }
+
     bool read_deformers(const ufbx_mesh &mesh, ImportContext &ctx, scene::Mesh &out)
     {
-        // ufbx drops clusters whose bone is missing, which can leave a skin with no joints;
-        // such a skin binds nothing.
-        if (mesh.skin_deformers.count > 0 && mesh.skin_deformers.data[0]->clusters.count > 0)
+        if (const ufbx_skin_deformer *bound = bound_skin(mesh); bound != nullptr)
         {
-            const ufbx_skin_deformer &skin = *mesh.skin_deformers.data[0];
+            const ufbx_skin_deformer &skin = *bound;
             const bool blended = skin.skinning_method == UFBX_SKINNING_METHOD_BLENDED_DQ_LINEAR;
             for (scene::Primitive &primitive : out.primitives)
             {
@@ -287,12 +366,17 @@ namespace importer::fbx
             }
         }
 
+        if (mesh.blend_deformers.count == 0)
+        {
+            return true;
+        }
+        const PointVertices points = point_vertices(mesh, out);
         for (size_t d = 0; d < mesh.blend_deformers.count; d++)
         {
             const ufbx_blend_deformer &deformer = *mesh.blend_deformers.data[d];
             for (size_t c = 0; c < deformer.channels.count; c++)
             {
-                if (!read_channel(mesh, *deformer.channels.data[c], ctx, out))
+                if (!read_channel(mesh, *deformer.channels.data[c], points, ctx, out))
                 {
                     return false;
                 }

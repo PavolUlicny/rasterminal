@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -17,6 +18,10 @@
 #include <vector>
 
 #include "ufbx.h"
+
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+#include <xmmintrin.h>
+#endif
 
 // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access) ufbx public structs store fields in anonymous unions
 
@@ -26,11 +31,41 @@ namespace importer::fbx
     {
         using BakedAnimPtr = std::unique_ptr<ufbx_baked_anim, void (*)(ufbx_baked_anim *)>;
 
-        // Keys already converted to the scene's time and value arrays.
+        // Release builds link with fast math, which makes the thread flush subnormals to zero.
+        // ufbx samples a stepped key one double past its time, a subnormal next to time 0, and
+        // reads the wrong side of the step when that flushes, so the bake keeps subnormals.
+        ufbx_baked_anim *bake_keeping_subnormals(
+            const ufbx_scene &fbx, const ufbx_anim &anim, const ufbx_bake_opts &opts, ufbx_error &error
+        )
+        {
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+            constexpr unsigned kFlushToZero = 0x8000;
+            constexpr unsigned kDenormalsAreZero = 0x0040;
+            const unsigned saved = _mm_getcsr();
+            _mm_setcsr(saved & ~(kFlushToZero | kDenormalsAreZero));
+            ufbx_baked_anim *baked = ufbx_bake_anim(&fbx, &anim, &opts, &error);
+            _mm_setcsr(saved);
+            return baked;
+#elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+            constexpr uint64_t kFlushToZero = uint64_t{ 1 } << 24;
+            uint64_t saved = 0;
+            asm volatile("mrs %0, fpcr" : "=r"(saved));
+            asm volatile("msr fpcr, %0" : : "r"(saved & ~kFlushToZero));
+            ufbx_baked_anim *baked = ufbx_bake_anim(&fbx, &anim, &opts, &error);
+            asm volatile("msr fpcr, %0" : : "r"(saved));
+            return baked;
+#else
+            return ufbx_bake_anim(&fbx, &anim, &opts, &error);
+#endif
+        }
+
+        // Keys already converted to the scene's time and value arrays, with each key's
+        // ufbx_baked_key_flags.
         struct Keys
         {
             std::vector<double> times;
             std::vector<float> values;
+            std::vector<uint32_t> flags;
         };
 
         // Empty when the keys can be a sampler, otherwise the reason they cannot.
@@ -54,10 +89,11 @@ namespace importer::fbx
             return nullptr;
         }
 
-        // Adds one sampler and the channel driving it, or notes why the keys cannot be one.
+        // Adds one sampler and the channel driving it, or notes why the keys cannot be one. `owner`
+        // names the animated object in notes, as "node 'Arm'".
         void add_channel(
             scene::Animation &animation,
-            const std::string &node_name,
+            const std::string &owner,
             const char *path,
             Keys keys,
             uint32_t components,
@@ -71,8 +107,7 @@ namespace importer::fbx
             if (const char *problem = keys_problem(keys); problem != nullptr)
             {
                 ctx.diagnostics.note(
-                    "animation '" + animation.name + "': node '" + node_name + "' " + path + " keys are " + problem +
-                    ", dropped"
+                    "animation '" + animation.name + "': " + owner + " " + path + " keys are " + problem + ", dropped"
                 );
                 return;
             }
@@ -99,37 +134,184 @@ namespace importer::fbx
             return constant ? std::min<size_t>(count, 1) : count;
         }
 
-        Keys vec3_keys(const ufbx_baked_vec3_list &list, size_t count)
+        // ufbx bakes a stepped segment as two keys at one time (UFBX_BAKE_STEP_HANDLING_IDENTICAL_TIME):
+        // a STEP_LEFT key holding the old value before the step, or a STEP_RIGHT key starting the
+        // next value right after a constant-next key. Each such edge moves one double off its key,
+        // so Linear interpolation reproduces the step exactly. Next to time 0 that double is
+        // subnormal, which release builds flush to zero (fast math), so there the edge merges into
+        // its key instead, the same in every build: a STEP_RIGHT edge's value starts at the key
+        // and a STEP_LEFT edge is dropped.
+        void place_steps(Keys &keys, uint32_t components)
+        {
+            const auto subnormal = [](double time) { return std::fabs(time) < std::numeric_limits<double>::min(); };
+            const auto copy_values = [&](size_t from, size_t to)
+            {
+                std::copy_n(
+                    keys.values.begin() + static_cast<std::ptrdiff_t>(from * components), components,
+                    keys.values.begin() + static_cast<std::ptrdiff_t>(to * components)
+                );
+            };
+            size_t kept = 0;
+            for (size_t k = 0; k < keys.times.size(); k++)
+            {
+                double time = keys.times[k];
+                if ((keys.flags[k] & UFBX_BAKED_KEY_STEP_LEFT) != 0)
+                {
+                    time = std::nextafter(time, -std::numeric_limits<double>::infinity());
+                    if (subnormal(time) || (kept > 0 && !(time > keys.times[kept - 1])))
+                    {
+                        continue;
+                    }
+                }
+                else if ((keys.flags[k] & UFBX_BAKED_KEY_STEP_RIGHT) != 0)
+                {
+                    const double nudged = std::nextafter(time, std::numeric_limits<double>::infinity());
+                    if (subnormal(nudged))
+                    {
+                        if (kept > 0 && keys.times[kept - 1] == time)
+                        {
+                            copy_values(k, kept - 1);
+                            keys.flags[kept - 1] = keys.flags[k];
+                            continue;
+                        }
+                    }
+                    else if (k + 1 < keys.times.size() && !(nudged < keys.times[k + 1]))
+                    {
+                        continue;
+                    }
+                    else
+                    {
+                        time = nudged;
+                    }
+                }
+                keys.times[kept] = time;
+                keys.flags[kept] = keys.flags[k];
+                copy_values(k, kept);
+                kept++;
+            }
+            keys.times.resize(kept);
+            keys.flags.resize(kept);
+            keys.values.resize(kept * components);
+        }
+
+        // The first `count` keys of a baked list, `components` floats from each value through
+        // `value`, with their steps placed.
+        template <typename List, typename Value>
+        Keys baked_keys(const List &list, size_t count, uint32_t components, Value value)
         {
             Keys keys;
             keys.times.resize(count);
-            keys.values.reserve(count * 3);
+            keys.flags.resize(count);
+            keys.values.reserve(count * components);
             for (size_t i = 0; i < count; i++)
             {
-                const ufbx_baked_vec3 &key = list.data[i];
-                keys.times[i] = key.time;
-                keys.values.push_back(static_cast<float>(key.value.x));
-                keys.values.push_back(static_cast<float>(key.value.y));
-                keys.values.push_back(static_cast<float>(key.value.z));
+                keys.times[i] = list.data[i].time;
+                keys.flags[i] = static_cast<uint32_t>(list.data[i].flags);
+                value(list.data[i].value, keys.values);
             }
+            place_steps(keys, components);
             return keys;
+        }
+
+        void push_vec3(const ufbx_vec3 &value, std::vector<float> &out)
+        {
+            out.push_back(static_cast<float>(value.x));
+            out.push_back(static_cast<float>(value.y));
+            out.push_back(static_cast<float>(value.z));
+        }
+
+        Keys vec3_keys(const ufbx_baked_vec3_list &list, size_t count)
+        {
+            return baked_keys(list, count, 3, push_vec3);
         }
 
         Keys quat_keys(const ufbx_baked_quat_list &list, size_t count)
         {
-            Keys keys;
-            keys.times.resize(count);
-            keys.values.reserve(count * 4);
-            for (size_t i = 0; i < count; i++)
+            return baked_keys(
+                list, count, 4,
+                [](const ufbx_quat &value, std::vector<float> &out)
+                {
+                    out.push_back(static_cast<float>(value.x));
+                    out.push_back(static_cast<float>(value.y));
+                    out.push_back(static_cast<float>(value.z));
+                    out.push_back(static_cast<float>(value.w));
+                }
+            );
+        }
+
+        // A baked property's keys, its first component mapped through `convert`.
+        template <typename Convert> Keys scalar_keys(const ufbx_baked_prop &prop, Convert convert)
+        {
+            return baked_keys(
+                prop.keys, key_count(prop.keys.count, prop.constant_value), 1,
+                [&](const ufbx_vec3 &value, std::vector<float> &out)
+                { out.push_back(static_cast<float>(convert(value.x))); }
+            );
+        }
+
+        Keys color_keys(const ufbx_baked_prop &prop)
+        {
+            return vec3_keys(prop.keys, key_count(prop.keys.count, prop.constant_value));
+        }
+
+        // After place_steps, a stepped segment ends in a STEP_LEFT key one double before the next
+        // key, holding the segment's value. When every segment steps or
+        // holds its value, the keys without those edge keys are a Step sampler. A STEP_RIGHT
+        // key (constant-next) jumps right after its key, which Step cannot express.
+        scene::Interpolation fold_steps(Keys &keys, uint32_t components)
+        {
+            const auto edge = [&](size_t k) { return (keys.flags[k] & UFBX_BAKED_KEY_STEP_LEFT) != 0; };
+            const auto same = [&](size_t a, size_t b)
             {
-                const ufbx_baked_quat &key = list.data[i];
-                keys.times[i] = key.time;
-                keys.values.push_back(static_cast<float>(key.value.x));
-                keys.values.push_back(static_cast<float>(key.value.y));
-                keys.values.push_back(static_cast<float>(key.value.z));
-                keys.values.push_back(static_cast<float>(key.value.w));
+                const float *first = keys.values.data() + (a * components);
+                return std::equal(first, first + components, keys.values.data() + (b * components));
+            };
+            if (std::any_of(
+                    keys.flags.begin(), keys.flags.end(),
+                    [](uint32_t flags) { return (flags & UFBX_BAKED_KEY_STEP_RIGHT) != 0; }
+                ))
+            {
+                return scene::Interpolation::Linear;
             }
-            return keys;
+            bool stepped = false;
+            size_t held = 0;
+            for (size_t k = 1; k < keys.flags.size(); k++)
+            {
+                if (!same(held, k))
+                {
+                    if (edge(k) || !edge(k - 1))
+                    {
+                        return scene::Interpolation::Linear;
+                    }
+                    stepped = true;
+                }
+                if (!edge(k))
+                {
+                    held = k;
+                }
+            }
+            if (!stepped)
+            {
+                return scene::Interpolation::Linear;
+            }
+
+            size_t kept = 0;
+            for (size_t k = 0; k < keys.flags.size(); k++)
+            {
+                if (edge(k))
+                {
+                    continue;
+                }
+                keys.times[kept] = keys.times[k];
+                std::copy_n(
+                    keys.values.begin() + static_cast<std::ptrdiff_t>(k * components), components,
+                    keys.values.begin() + static_cast<std::ptrdiff_t>(kept * components)
+                );
+                kept++;
+            }
+            keys.times.resize(kept);
+            keys.values.resize(kept * components);
+            return scene::Interpolation::Step;
         }
 
         // A blend channel the animation drives, with its DeformPercent keys (0 to 100).
@@ -163,13 +345,7 @@ namespace importer::fbx
                     }
                     BlendKeys blend;
                     blend.channel = channel;
-                    blend.keys.times.resize(prop.keys.count);
-                    blend.keys.values.resize(prop.keys.count);
-                    for (size_t k = 0; k < prop.keys.count; k++)
-                    {
-                        blend.keys.times[k] = prop.keys.data[k].time;
-                        blend.keys.values[k] = static_cast<float>(prop.keys.data[k].value.x);
-                    }
+                    blend.keys = scalar_keys(prop, [](double percent) { return percent; });
                     blends.push_back(std::move(blend));
                 }
             }
@@ -293,12 +469,162 @@ namespace importer::fbx
             }
 
             add_channel(
-                animation, node_name, "weights", std::move(keys), static_cast<uint32_t>(channels.size()),
-                scene::Interpolation::Linear, static_cast<uint32_t>(node_index), scene::AnimationPath::Weights, ctx
+                animation, "node '" + node_name + "'", "weights", std::move(keys),
+                static_cast<uint32_t>(channels.size()), scene::Interpolation::Linear, static_cast<uint32_t>(node_index),
+                scene::AnimationPath::Weights, ctx
             );
         }
 
-        void add_visibility_channels(
+        constexpr double kRadiansPerDegree = 3.14159265358979323846 / 180.0;
+
+        // A light property the scene animates through a KHR_lights_punctual pointer.
+        bool add_light_channel(
+            const ufbx_light &light,
+            std::string_view name,
+            const ufbx_baked_prop &prop,
+            scene::Animation &animation,
+            ImportContext &ctx
+        )
+        {
+            const std::string owner = "light '" + text(light.name) + "'";
+            const std::string base = "/extensions/KHR_lights_punctual/lights/" + std::to_string(light.typed_id);
+            const auto add = [&](const char *path, Keys keys, uint32_t components, const std::string &pointer)
+            {
+                add_channel(
+                    animation, owner, path, std::move(keys), components, scene::Interpolation::Linear, scene::NONE,
+                    scene::AnimationPath::Pointer, ctx, base + pointer
+                );
+                return true;
+            };
+            if (name == "Intensity")
+            {
+                // FBX states percent, as read_light divides.
+                return add("intensity", scalar_keys(prop, [](double v) { return v / 100.0; }), 1, "/intensity");
+            }
+            if (name == "Color")
+            {
+                return add("color", color_keys(prop), 3, "/color");
+            }
+            if (light.type == UFBX_LIGHT_SPOT && (name == "InnerAngle" || name == "OuterAngle"))
+            {
+                // Full cone angles in degrees, as read_light converts them.
+                const auto half = [](double v) { return v * kRadiansPerDegree / 2.0; };
+                return name == "InnerAngle" ? add("inner cone", scalar_keys(prop, half), 1, "/spot/innerConeAngle")
+                                            : add("outer cone", scalar_keys(prop, half), 1, "/spot/outerConeAngle");
+            }
+            return false;
+        }
+
+        // A camera property that sets the vertical field of view under the camera's aperture
+        // mode, converted as ufbx derives the static value read_camera reads.
+        bool add_camera_channel(
+            const ufbx_camera &camera,
+            std::string_view name,
+            const ufbx_baked_prop &prop,
+            scene::Animation &animation,
+            ImportContext &ctx
+        )
+        {
+            if (camera.projection_mode != UFBX_PROJECTION_MODE_PERSPECTIVE)
+            {
+                return false;
+            }
+            Keys keys;
+            switch (camera.aperture_mode)
+            {
+            case UFBX_APERTURE_MODE_VERTICAL:
+            case UFBX_APERTURE_MODE_HORIZONTAL_AND_VERTICAL:
+                if (name != (camera.aperture_mode == UFBX_APERTURE_MODE_VERTICAL ? "FieldOfView" : "FieldOfViewY"))
+                {
+                    return false;
+                }
+                keys = scalar_keys(prop, [](double v) { return v * kRadiansPerDegree; });
+                break;
+            case UFBX_APERTURE_MODE_HORIZONTAL:
+                if (name != "FieldOfView")
+                {
+                    return false;
+                }
+                keys = scalar_keys(
+                    prop, [aspect = camera.aspect_ratio](double v)
+                    { return 2.0 * std::atan(std::tan(v * kRadiansPerDegree / 2.0) / aspect); }
+                );
+                break;
+            case UFBX_APERTURE_MODE_FOCAL_LENGTH:
+                if (name != "FocalLength")
+                {
+                    return false;
+                }
+                keys = scalar_keys(
+                    prop, [height = camera.aperture_size_inch.y](double v)
+                    { return 2.0 * std::atan(height / (v / 25.4) / 2.0); }
+                );
+                break;
+            case UFBX_APERTURE_MODE_FORCE_32BIT:
+                return false;
+            }
+            add_channel(
+                animation, "camera '" + text(camera.name) + "'", "field of view", std::move(keys), 1,
+                scene::Interpolation::Linear, scene::NONE, scene::AnimationPath::Pointer, ctx,
+                "/cameras/" + std::to_string(camera.typed_id) + "/perspective/yfov"
+            );
+            return true;
+        }
+
+        void add_visibility_channel(
+            const ufbx_node &node,
+            const ufbx_baked_prop &prop,
+            const scene::Scene &out,
+            scene::Animation &animation,
+            ImportContext &ctx
+        )
+        {
+            // As for the static property, only 0 hides.
+            Keys keys =
+                scalar_keys(prop, [](double value) { return std::isfinite(value) && value != 0.0 ? 1.0 : 0.0; });
+            add_channel(
+                animation, "node '" + out.nodes[node.typed_id].name + "'", "visibility", std::move(keys), 1,
+                scene::Interpolation::Step, node.typed_id, scene::AnimationPath::Pointer, ctx,
+                "/nodes/" + std::to_string(node.typed_id) + "/extensions/KHR_node_visibility/visible"
+            );
+        }
+
+        // A property that holds one value through the animation, the value the file stores
+        // outside it, changes nothing.
+        bool unchanged(const ufbx_element &element, const ufbx_baked_prop &prop)
+        {
+            if (!prop.constant_value || prop.keys.count == 0)
+            {
+                return false;
+            }
+            const ufbx_prop *stored = ufbx_find_prop_len(&element.props, prop.name.data, prop.name.length);
+            const ufbx_vec3 &value = prop.keys.data[0].value;
+            return stored != nullptr && stored->value_vec3.x == value.x && stored->value_vec3.y == value.y &&
+                   stored->value_vec3.z == value.z;
+        }
+
+        const char *element_kind(ufbx_element_type type) noexcept
+        {
+            switch (type)
+            {
+            case UFBX_ELEMENT_NODE:
+                return "node";
+            case UFBX_ELEMENT_LIGHT:
+                return "light";
+            case UFBX_ELEMENT_CAMERA:
+                return "camera";
+            case UFBX_ELEMENT_MATERIAL:
+                return "material";
+            case UFBX_ELEMENT_TEXTURE:
+                return "texture";
+            default:
+                return "object";
+            }
+        }
+
+        // Pointer channels for the animated properties the scene holds outside node transforms
+        // and morph weights; the rest are noted once per object.
+        void add_property_channels(
             const ufbx_scene &fbx,
             const ufbx_baked_anim &baked,
             const scene::Scene &out,
@@ -313,37 +639,50 @@ namespace importer::fbx
                 {
                     continue;
                 }
-                const ufbx_node *node = ufbx_as_node(fbx.elements.data[element.element_id]);
-                if (node == nullptr)
+                const ufbx_element &source = *fbx.elements.data[element.element_id];
+                // ufbx_bake_anim applies layer weights to the keys it bakes.
+                if (source.type == UFBX_ELEMENT_ANIM_LAYER)
                 {
                     continue;
                 }
+                std::string dropped;
                 for (size_t p = 0; p < element.props.count; p++)
                 {
                     const ufbx_baked_prop &prop = element.props.data[p];
-                    if (text(prop.name) != "Visibility")
+                    const std::string name = text(prop.name);
+                    if (prop.keys.count == 0)
                     {
                         continue;
                     }
-
-                    Keys keys;
-                    keys.times.resize(prop.keys.count);
-                    keys.values.resize(prop.keys.count);
-                    for (size_t k = 0; k < prop.keys.count; k++)
+                    bool held = false;
+                    if (const ufbx_node *node = ufbx_as_node(&source); node != nullptr && name == "Visibility")
                     {
-                        keys.times[k] = prop.keys.data[k].time;
-                        const double value = prop.keys.data[k].value.x;
-                        // ufbx treats the property as an integer, so a truncated zero hides.
-                        keys.values[k] = std::isfinite(value) && std::trunc(value) != 0.0 ? 1.0f : 0.0f;
+                        add_visibility_channel(*node, prop, out, animation, ctx);
+                        held = true;
                     }
-                    if (!keys.times.empty())
+                    else if (source.type == UFBX_ELEMENT_BLEND_CHANNEL && name == "DeformPercent")
                     {
-                        add_channel(
-                            animation, out.nodes[node->typed_id].name, "visibility", std::move(keys), 1,
-                            scene::Interpolation::Step, node->typed_id, scene::AnimationPath::Pointer, ctx,
-                            "/nodes/" + std::to_string(node->typed_id) + "/extensions/KHR_node_visibility/visible"
-                        );
+                        held = true;
                     }
+                    else if (const ufbx_light *light = ufbx_as_light(&source); light != nullptr)
+                    {
+                        held = add_light_channel(*light, name, prop, animation, ctx);
+                    }
+                    else if (const ufbx_camera *camera = ufbx_as_camera(&source); camera != nullptr)
+                    {
+                        held = add_camera_channel(*camera, name, prop, animation, ctx);
+                    }
+                    if (!held && !unchanged(source, prop))
+                    {
+                        dropped += (dropped.empty() ? "" : ", ") + name;
+                    }
+                }
+                if (!dropped.empty())
+                {
+                    ctx.diagnostics.note(
+                        "animation '" + animation.name + "': " + element_kind(source.type) + " '" + text(source.name) +
+                        "' animates " + dropped + ", which the scene does not hold, dropped"
+                    );
                 }
             }
         }
@@ -390,8 +729,9 @@ namespace importer::fbx
             // for rotations, which is what the scene's Linear interpolation means.
             opts.key_reduction_enabled = true;
             opts.key_reduction_rotation = true;
+            opts.step_handling = UFBX_BAKE_STEP_HANDLING_IDENTICAL_TIME;
             ufbx_error error{};
-            const BakedAnimPtr baked(ufbx_bake_anim(&fbx, stack.anim, &opts, &error), ufbx_free_baked_anim);
+            const BakedAnimPtr baked(bake_keeping_subnormals(fbx, *stack.anim, opts, error), ufbx_free_baked_anim);
             if (baked == nullptr)
             {
                 ctx.diagnostics.note("animation '" + animation.name + "': " + text(error.description) + ", skipped");
@@ -419,26 +759,29 @@ namespace importer::fbx
                     vec3_keys(node.translation_keys, key_count(node.translation_keys.count, node.constant_translation));
                 if (!translation.times.empty())
                 {
+                    const scene::Interpolation translation_interpolation = fold_steps(translation, 3);
                     add_channel(
-                        animation, node_name, "translation", std::move(translation), 3, scene::Interpolation::Linear,
-                        node.typed_id, scene::AnimationPath::Translation, ctx
+                        animation, "node '" + node_name + "'", "translation", std::move(translation), 3,
+                        translation_interpolation, node.typed_id, scene::AnimationPath::Translation, ctx
                     );
                 }
                 Keys rotation =
                     quat_keys(node.rotation_keys, key_count(node.rotation_keys.count, node.constant_rotation));
                 if (!rotation.times.empty())
                 {
+                    const scene::Interpolation rotation_interpolation = fold_steps(rotation, 4);
                     add_channel(
-                        animation, node_name, "rotation", std::move(rotation), 4, scene::Interpolation::Linear,
-                        node.typed_id, scene::AnimationPath::Rotation, ctx
+                        animation, "node '" + node_name + "'", "rotation", std::move(rotation), 4,
+                        rotation_interpolation, node.typed_id, scene::AnimationPath::Rotation, ctx
                     );
                 }
                 Keys scale = vec3_keys(node.scale_keys, key_count(node.scale_keys.count, node.constant_scale));
                 if (!scale.times.empty())
                 {
+                    const scene::Interpolation scale_interpolation = fold_steps(scale, 3);
                     add_channel(
-                        animation, node_name, "scale", std::move(scale), 3, scene::Interpolation::Linear, node.typed_id,
-                        scene::AnimationPath::Scale, ctx
+                        animation, "node '" + node_name + "'", "scale", std::move(scale), 3, scale_interpolation,
+                        node.typed_id, scene::AnimationPath::Scale, ctx
                     );
                 }
             }
@@ -454,7 +797,7 @@ namespace importer::fbx
                 add_weights_channel(out, n, *mesh_sources[mesh], blends, animation, ctx);
             }
 
-            add_visibility_channels(fbx, *baked, out, animation, ctx);
+            add_property_channels(fbx, *baked, out, animation, ctx);
         }
     }
 } // namespace importer::fbx

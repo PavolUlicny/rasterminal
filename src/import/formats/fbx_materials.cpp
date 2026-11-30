@@ -67,6 +67,17 @@ namespace importer::fbx
             return connected(map) ? vec3{ 1.0f, 1.0f, 1.0f } : map_value(map, fallback);
         }
 
+        // 3ds Max stores glossiness in a roughness parameter when its roughness_inv (Physical)
+        // or useGlossiness (PBR) toggle is on; ufbx then moves the value and map to the
+        // glossiness slot. A glossiness map would need inverting, which a TextureRef cannot
+        // state, so it is dropped and the authored value stays.
+        float roughness_factor(
+            const ufbx_material_map &roughness, const ufbx_material_map &glossiness, bool inverted, float fallback
+        ) noexcept
+        {
+            return inverted ? 1.0f - map_value(glossiness, 1.0f - fallback) : factor(roughness, fallback);
+        }
+
         // A feature weight is in use when it is positive or a map drives it.
         bool used(const ufbx_material_map &map) noexcept
         {
@@ -333,6 +344,35 @@ namespace importer::fbx
             out.specular = std::move(block);
         }
 
+        // The 3ds Max PBR Spec/Gloss material. Its glossiness map, or a roughness map in
+        // roughness mode, has no slot: the combined texture reads glossiness from the specular
+        // map's alpha.
+        void
+        read_specular_glossiness(const ufbx_material &m, TextureRefs &refs, ImportContext &ctx, scene::Material &out)
+        {
+            scene::SpecularGlossiness block;
+            block.diffuse = out.base_color;
+            block.diffuse_texture = out.base_color_texture;
+            block.specular = factor(m.pbr.specular_color, { 1.0f, 1.0f, 1.0f });
+            block.specular_glossiness_texture = refs.read(m.pbr.specular_color);
+            if (m.features.roughness_as_glossiness.enabled)
+            {
+                block.glossiness = map_value(m.pbr.glossiness, 0.5f);
+            }
+            else
+            {
+                block.glossiness = 1.0f - map_value(m.pbr.roughness, 0.5f);
+                if (connected(m.pbr.roughness))
+                {
+                    ctx.diagnostics.note(
+                        "material '" + out.name +
+                        "': roughness texture is not supported in specular-glossiness mode, dropped"
+                    );
+                }
+            }
+            out.specular_glossiness = std::move(block);
+        }
+
         void read_clearcoat(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
         {
             if (!m.features.coat.enabled || !used(m.pbr.coat_factor))
@@ -342,7 +382,9 @@ namespace importer::fbx
             scene::Clearcoat block;
             block.factor = factor(m.pbr.coat_factor, 0.0f);
             block.texture = refs.read_scalar(m.pbr.coat_factor);
-            block.roughness = factor(m.pbr.coat_roughness, 0.0f);
+            block.roughness = roughness_factor(
+                m.pbr.coat_roughness, m.pbr.coat_glossiness, m.features.coat_roughness_as_glossiness.enabled, 0.0f
+            );
             block.roughness_texture = refs.read_scalar(m.pbr.coat_roughness);
             block.normal_texture = refs.read(m.pbr.coat_normal);
             block.color = factor(m.pbr.coat_color, { 1.0f, 1.0f, 1.0f });
@@ -451,6 +493,10 @@ namespace importer::fbx
             {
                 out.model = scene::ShadingModel::Unlit;
             }
+            else if (m.shader_type == UFBX_SHADER_3DS_MAX_PBR_SPEC_GLOSS)
+            {
+                out.model = scene::ShadingModel::SpecularGlossiness;
+            }
             else if (m.features.pbr.enabled)
             {
                 out.model = scene::ShadingModel::MetallicRoughness;
@@ -503,10 +549,12 @@ namespace importer::fbx
             // FBX states no metallic or roughness defaults: classic materials are dielectric,
             // and 0.5 is the roughness the renderer would fall back to.
             out.metallic = factor(m.pbr.metalness, 0.0f);
-            out.roughness = factor(m.pbr.roughness, 0.5f);
+            out.roughness =
+                roughness_factor(m.pbr.roughness, m.pbr.glossiness, m.features.roughness_as_glossiness.enabled, 0.5f);
             out.roughness_texture = refs.read_scalar(m.pbr.roughness);
             out.metallic_texture = refs.read_scalar(m.pbr.metalness);
-            if (m.features.roughness_as_glossiness.enabled && m.pbr.glossiness.texture != nullptr)
+            if ((m.features.roughness_as_glossiness.enabled && connected(m.pbr.glossiness)) ||
+                (m.features.coat_roughness_as_glossiness.enabled && connected(m.pbr.coat_glossiness)))
             {
                 ctx.diagnostics.note("material '" + out.name + "': glossiness texture is not supported, dropped");
             }
@@ -536,6 +584,11 @@ namespace importer::fbx
             if (out.model == scene::ShadingModel::Phong)
             {
                 read_phong(m, opacity, refs, out);
+                return;
+            }
+            if (out.model == scene::ShadingModel::SpecularGlossiness)
+            {
+                read_specular_glossiness(m, refs, ctx, out);
                 return;
             }
             if (out.model != scene::ShadingModel::MetallicRoughness)

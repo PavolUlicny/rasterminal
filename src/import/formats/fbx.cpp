@@ -11,6 +11,7 @@
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -126,20 +127,25 @@ namespace importer
             );
         }
 
-        // A scene node holds one skin index, so a mesh with several skin deformers uses only the
-        // first, noted once per mesh.
+        // A scene node holds one skin index, so a mesh with several skin deformers that bind
+        // joints uses only the first, noted once per mesh.
         void read_node_skin(const ufbx_mesh &mesh, scene::Node &node, std::set<uint32_t> &noted, ImportContext &ctx)
         {
-            if (mesh.skin_deformers.count == 0 || mesh.skin_deformers.data[0]->clusters.count == 0)
+            const ufbx_skin_deformer *skin = fbx::bound_skin(mesh);
+            if (skin == nullptr)
             {
                 return;
             }
-            node.skin = mesh.skin_deformers.data[0]->typed_id;
-            if (mesh.skin_deformers.count > 1 && noted.insert(mesh.element_id).second)
+            node.skin = skin->typed_id;
+            const auto binding = static_cast<size_t>(std::count_if(
+                mesh.skin_deformers.data, mesh.skin_deformers.data + mesh.skin_deformers.count,
+                [](const ufbx_skin_deformer *deformer) { return deformer->clusters.count > 0; }
+            ));
+            if (binding > 1 && noted.insert(mesh.element_id).second)
             {
                 ctx.diagnostics.note(
-                    "mesh '" + fbx::text(mesh.name) + "': " + std::to_string(mesh.skin_deformers.count) +
-                    " skin deformers, only the first is used"
+                    "mesh '" + fbx::text(mesh.name) + "': " + std::to_string(binding) +
+                    " skin deformers bind joints, only the first is used"
                 );
             }
         }
@@ -162,7 +168,9 @@ namespace importer
                 target.local.trs.translation = { local.translation.x, local.translation.y, local.translation.z };
                 target.local.trs.rotation = { local.rotation.x, local.rotation.y, local.rotation.z, local.rotation.w };
                 target.local.trs.scale = { local.scale.x, local.scale.y, local.scale.z };
-                target.visible = node.visible;
+                // Visibility is a double, which ufbx reads as an integer, truncating a value
+                // between 0 and 1 to hidden; only 0 hides.
+                target.visible = ufbx_find_real(&node.props, "Visibility", 1.0) != 0.0;
                 target.extras.properties = fbx::properties(node.props, true);
 
                 if (node.all_attribs.count > 1)
@@ -171,6 +179,27 @@ namespace importer
                         "node '" + target.name + "': " + std::to_string(node.all_attribs.count) +
                         " attributes, only the first is loaded"
                     );
+                }
+            }
+
+            // VisibilityInheritance 0 shows a node under a hidden parent, which Node::visible,
+            // hiding the subtree, cannot express.
+            for (size_t i = 0; i < file.nodes.count; i++)
+            {
+                if (!out.nodes[i].visible || ufbx_find_int(&file.nodes.data[i]->props, "VisibilityInheritance", 1) != 0)
+                {
+                    continue;
+                }
+                for (uint32_t parent = out.nodes[i].parent; parent != scene::NONE; parent = out.nodes[parent].parent)
+                {
+                    if (!out.nodes[parent].visible)
+                    {
+                        ctx.diagnostics.note(
+                            "node '" + out.nodes[i].name +
+                            "': does not inherit its parent's visibility, hidden with its hidden ancestor"
+                        );
+                        break;
+                    }
                 }
             }
         }
@@ -359,8 +388,10 @@ namespace importer
         out.source.up = read_axis(file->settings.axes.up);
         out.source.front = read_axis(file->settings.axes.front);
         out.source.handedness = read_handedness(file->settings.axes);
+        // ufbx reports centimetres when the file states no UnitScaleFactor.
         const double meters = file->settings.unit_meters;
-        out.source.meters_per_unit = std::isfinite(meters) && meters > 0.0 ? meters : 0.0;
+        const bool stated = ufbx_find_prop(&file->settings.props, "UnitScaleFactor") != nullptr;
+        out.source.meters_per_unit = stated && std::isfinite(meters) && meters > 0.0 ? meters : 0.0;
 
         out.extras.properties.push_back(scene::Property{ "ambient_color", color_text(file->settings.ambient_color) });
         for (scene::Property &property : fbx::properties(file->metadata.scene_props, false))
@@ -372,6 +403,7 @@ namespace importer
         {
             return false;
         }
+        fbx::note_cache_deformers(*file, ctx);
         read_nodes(*file, out, ctx);
         std::vector<const ufbx_mesh *> mesh_sources;
         if (!read_attachments(*file, out, ctx, mesh_sources))

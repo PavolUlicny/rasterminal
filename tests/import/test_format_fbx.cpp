@@ -1404,12 +1404,14 @@ namespace
     // One animation stack over one second whose single curve holds `values` at times 0 and
     // 46186158000 FBX ticks (0 and 1 second). `curve_node` names the AnimationCurveNode the
     // connections wire to the model property the curve drives. `stack_props` is the stack's
-    // Properties70 block, or empty when the stack authors no playback range.
+    // Properties70 block, or empty when the stack authors no playback range. `key_flags` are the
+    // keys' KeyAttrFlags: 1028 linear, 2 constant, 258 constant-next.
     std::string one_second_stack(
         const std::string &stack_name,
         const std::string &curve_node,
         const std::string &values,
-        const std::string &stack_props = kStackPlaybackRange
+        const std::string &stack_props = kStackPlaybackRange,
+        const std::string &key_flags = "1028,1028"
     )
     {
         std::string objects = R"FBX(	AnimationStack: 500, "AnimStack::@@STACK@@", "" {
@@ -1431,7 +1433,7 @@ namespace
 			a: @@VALUES@@
 		}
 		KeyAttrFlags: *2 {
-			a: 1028,1028
+			a: @@FLAGS@@
 		}
 		KeyAttrDataFloat: *8 {
 			a: 0,0,218434821,0,0,0,218434821,0
@@ -1445,6 +1447,7 @@ namespace
         objects.replace(objects.find("@@STACKPROPS@@"), 14, stack_props);
         objects.replace(objects.find("@@NODE@@"), 8, curve_node);
         objects.replace(objects.find("@@VALUES@@"), 10, values);
+        objects.replace(objects.find("@@FLAGS@@"), 9, key_flags);
         return objects;
     }
 
@@ -1507,6 +1510,16 @@ TEST(fbx_scene, source_info_and_hierarchy)
     ASSERT_TRUE(model.source.front == scene::Axis::NegY);
     ASSERT_TRUE(model.source.handedness == scene::Handedness::Right);
     ASSERT_NEAR(model.source.meters_per_unit, 0.0254, 1e-12);
+
+    std::string unitless = fbx_document(kMainObjects, kMainConnections);
+    const std::string unit = "\t\tP: \"UnitScaleFactor\", \"double\", \"Number\", \"\",2.54\n";
+    unitless.erase(unitless.find(unit), unit.size());
+    const FbxFile file("unitless.fbx", unitless);
+    const importer::ImportResult no_unit = importer::import_scene(
+        file.path(), importer::ImportOptions{}, importer::HandlerTable{ FBX_TABLE, std::size(FBX_TABLE) }
+    );
+    ASSERT_TRUE(no_unit.ok);
+    ASSERT_TRUE(no_unit.scene.source.meters_per_unit == 0.0);
 
     ASSERT_FALSE(model.extras.properties.empty());
     ASSERT_TRUE(model.extras.properties.front().name == "ambient_color");
@@ -1616,6 +1629,33 @@ TEST(fbx_scene, per_instance_materials)
     ASSERT_EQ(model.materials.size(), static_cast<size_t>(2));
     ASSERT_TRUE(model.materials[0].name == "Red");
     ASSERT_TRUE(model.materials[1].name == "Blue");
+}
+
+// A by-polygon Smoothing layer: the quad is smooth and the triangle faceted.
+TEST(fbx_scene, face_smoothing_flags)
+{
+    std::string objects = kMainObjects;
+    const std::string layer = "\t\tLayer: 0 {\n";
+    objects.insert(
+        objects.find(layer), "\t\tLayerElementSmoothing: 0 {\n\t\t\tVersion: 102\n\t\t\tName: \"\"\n"
+                             "\t\t\tMappingInformationType: \"ByPolygon\"\n\t\t\tReferenceInformationType: \"Direct\"\n"
+                             "\t\t\tSmoothing: *2 {\n\t\t\t\ta: 1,0\n\t\t\t}\n\t\t}\n"
+    );
+    const std::string material_element = "\t\t\tLayerElement:  {\n\t\t\t\tType: \"LayerElementMaterial\"\n";
+    objects.insert(
+        objects.find(material_element),
+        "\t\t\tLayerElement:  {\n\t\t\t\tType: \"LayerElementSmoothing\"\n\t\t\t\tTypedIndex: 0\n\t\t\t}\n"
+    );
+    const scene::Scene model = import_fbx_ok("smoothing", objects, kMainConnections);
+    const scene::Mesh &mesh = mesh_for(model, 2);
+    ASSERT_EQ(mesh.primitives.size(), static_cast<size_t>(2));
+    ASSERT_TRUE(mesh.primitives[0].faces.smoothing_kind == scene::SmoothingKind::Masks);
+    assert_indices(mesh.primitives[0].faces.smoothing_groups, { 1 });
+    assert_indices(mesh.primitives[1].faces.smoothing_groups, { 0 });
+
+    // Without the layer the file states no smoothing.
+    const scene::Scene plain = import_fbx_ok("main", kMainObjects, kMainConnections);
+    ASSERT_TRUE(mesh_for(plain, 2).primitives[0].faces.smoothing_groups.empty());
 }
 
 TEST(fbx_scene, uv_seams)
@@ -2068,6 +2108,63 @@ TEST(fbx_scene, physical_material)
     ASSERT_TRUE(physical.clearcoat.has_value());
     ASSERT_NEAR(physical.clearcoat->factor, 0.7, 1e-6);
     ASSERT_FALSE(physical.phong.has_value());
+}
+
+namespace
+{
+    // A 3ds Max PBR Spec/Gloss material in glossiness mode, and a Physical material whose
+    // roughness and coat roughness hold glossiness (roughness_inv, coat_roughness_inv).
+    constexpr const char *kGlossyObjects = R"FBX(	Material: 302, "Material::SpecGloss", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",-804315648
+			P: "3dsMax|ClassIDb", "int", "Integer", "",31173939
+			P: "3dsMax|main|baseColor", "ColorAndAlpha", "", "A",0.1,0.2,0.3,1
+			P: "3dsMax|main|Specular", "ColorAndAlpha", "", "A",0.05,0.06,0.07,1
+			P: "3dsMax|main|glossiness", "Float", "", "A",0.7
+			P: "3dsMax|main|useGlossiness", "Integer", "", "A",1
+		}
+	}
+	Material: 303, "Material::Inverted", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",1030429932
+			P: "3dsMax|ClassIDb", "int", "Integer", "",-559038463
+			P: "3dsMax|Parameters|roughness", "Float", "", "A",0.7
+			P: "3dsMax|Parameters|roughness_inv", "Bool", "", "A",1
+			P: "3dsMax|Parameters|coating", "Float", "", "A",1
+			P: "3dsMax|Parameters|coat_roughness", "Float", "", "A",0.6
+			P: "3dsMax|Parameters|coat_roughness_inv", "Bool", "", "A",1
+		}
+	}
+)FBX";
+} // namespace
+
+TEST(fbx_scene, glossiness_materials)
+{
+    const std::string connections = std::string(kMaterialConnections) + "\tC: \"OO\",302,200\n\tC: \"OO\",303,200\n";
+    const scene::Scene model =
+        import_fbx_ok("glossy", material_objects(kPlainTextureProperties, kGlossyObjects), connections);
+
+    const scene::Material &spec_gloss = model.materials[2];
+    ASSERT_TRUE(spec_gloss.name == "SpecGloss");
+    ASSERT_TRUE(spec_gloss.model == scene::ShadingModel::SpecularGlossiness);
+    ASSERT_TRUE(spec_gloss.specular_glossiness.has_value());
+    ASSERT_NEAR(spec_gloss.specular_glossiness->diffuse.x, 0.1, 1e-6);
+    ASSERT_NEAR(spec_gloss.specular_glossiness->diffuse.z, 0.3, 1e-6);
+    ASSERT_NEAR(spec_gloss.specular_glossiness->specular.x, 0.05, 1e-6);
+    ASSERT_NEAR(spec_gloss.specular_glossiness->specular.z, 0.07, 1e-6);
+    ASSERT_NEAR(spec_gloss.specular_glossiness->glossiness, 0.7, 1e-6);
+    ASSERT_NEAR(spec_gloss.roughness, 0.3, 1e-6);
+    ASSERT_FALSE(spec_gloss.specular.has_value());
+
+    const scene::Material &inverted = model.materials[3];
+    ASSERT_TRUE(inverted.model == scene::ShadingModel::MetallicRoughness);
+    ASSERT_NEAR(inverted.roughness, 0.3, 1e-6);
+    ASSERT_TRUE(inverted.clearcoat.has_value());
+    ASSERT_NEAR(inverted.clearcoat->roughness, 0.4, 1e-6);
 }
 
 // A grayscale map on a scalar Physical parameter: the anisotropy block exists although its
@@ -2575,6 +2672,24 @@ TEST(fbx_scene, perspective_camera)
     ASSERT_NEAR(model.nodes[helper].local.trs.scale.y, 1.0, 1e-12);
 }
 
+// ApertureMode 0 states both angles, so the frustum is tan(45) / tan(22.5) wide per unit of
+// height whatever the 16:9 resolution says.
+TEST(fbx_scene, camera_with_both_angles_keeps_their_aspect)
+{
+    std::string objects = kCameraObjects;
+    const std::string fov = R"(P: "FieldOfView", "Number", "", "A",45)";
+    objects.replace(
+        objects.find(fov), fov.size(),
+        "P: \"ApertureMode\", \"enum\", \"\", \"\",0\n\t\t\tP: \"FieldOfViewX\", \"Number\", \"\", "
+        "\"A\",90\n\t\t\tP: \"FieldOfViewY\", \"Number\", \"\", \"A\",45"
+    );
+    const scene::Scene model = import_fbx_ok("camera_xy", objects, kCameraConnections);
+    ASSERT_EQ(model.cameras.size(), static_cast<size_t>(1));
+    const scene::Camera &camera = model.cameras[0];
+    ASSERT_NEAR(camera.yfov, 0.7853981633974483, 1e-6);
+    ASSERT_NEAR(camera.aspect_ratio, 1.0 / std::tan(0.39269908169872414), 1e-6);
+}
+
 TEST(fbx_scene, orthographic_camera)
 {
     const scene::Scene model = import_fbx_ok("ortho", kOrthoObjects, kOrthoConnections);
@@ -2676,6 +2791,23 @@ TEST(fbx_scene, lights)
     ASSERT_NEAR(model.nodes[helper].local.trs.rotation.w, 0.7071067811865476, 1e-12);
 }
 
+TEST(fbx_scene, light_attenuation)
+{
+    std::string objects = kLightObjects;
+    const std::string anchor = "\t\t\tP: \"Note\", \"KString\", \"\", \"AU\", \"bulb\"\n";
+    objects.insert(
+        objects.find(anchor), "\t\t\tP: \"EnableFarAttenuation\", \"bool\", \"\", \"\",1\n"
+                              "\t\t\tP: \"FarAttenuationStart\", \"double\", \"Number\", \"\",5\n"
+                              "\t\t\tP: \"FarAttenuationEnd\", \"double\", \"Number\", \"\",12\n"
+                              "\t\t\tP: \"EnableNearAttenuation\", \"bool\", \"\", \"\",1\n"
+    );
+    const importer::ImportResult result = import_fbx("light_attenuation", objects, kLightConnections);
+    ASSERT_TRUE(result.ok);
+    ASSERT_NEAR(result.scene.lights[0].range, 12.0, 1e-6);
+    ASSERT_TRUE(std::isinf(result.scene.lights[1].range));
+    ASSERT_TRUE(has_note(result, "light 'LampPoint': near attenuation is not supported, dropped"));
+}
+
 TEST(fbx_scene, lod_group)
 {
     const scene::Scene model = import_fbx_ok("lod", kLodObjects, kLodConnections);
@@ -2764,6 +2896,74 @@ TEST(fbx_scene, translation_animation)
     ASSERT_NEAR(sampler.values[3], 10.0, 1e-6);
     ASSERT_NEAR(sampler.values[4], 0.0, 1e-6);
     ASSERT_NEAR(sampler.values[5], 0.0, 1e-6);
+}
+
+namespace
+{
+    const scene::AnimationSampler *translation_sampler(const scene::Scene &model)
+    {
+        const scene::Animation &animation = model.animations.at(0);
+        const uint32_t node = node_named(model, "Mover");
+        for (const scene::AnimationChannel &channel : animation.channels)
+        {
+            if (channel.path == scene::AnimationPath::Translation && channel.node == node)
+            {
+                return &animation.samplers.at(channel.sampler);
+            }
+        }
+        return nullptr;
+    }
+} // namespace
+
+// Constant keys hold their value until the next key, with no ramp before it.
+TEST(fbx_scene, step_keys_stay_steps)
+{
+    const scene::Scene model = import_fbx_ok(
+        "step_anim", std::string(kMoverObjects) + one_second_stack("Hop", "T", "0,10", kStackPlaybackRange, "2,2"),
+        kMoverConnections
+    );
+    const scene::AnimationSampler *found = translation_sampler(model);
+    ASSERT_TRUE(found != nullptr);
+    const scene::AnimationSampler &sampler = *found;
+    ASSERT_TRUE(sampler.interpolation == scene::Interpolation::Step);
+    ASSERT_EQ(sampler.times.size(), static_cast<size_t>(2));
+    ASSERT_TRUE(sampler.times[0] == 0.0);
+    ASSERT_TRUE(sampler.times[1] == 1.0);
+    ASSERT_EQ(sampler.values.size(), static_cast<size_t>(6));
+    ASSERT_NEAR(sampler.values[0], 0.0, 1e-6);
+    ASSERT_NEAR(sampler.values[3], 10.0, 1e-6);
+}
+
+// A constant-next key takes the next key's value right after its own time, which Step cannot
+// hold, so the keys stay Linear with the jump one double wide. At time 0 that double is
+// subnormal, which release builds flush to zero, so there the next value starts at the key.
+TEST(fbx_scene, constant_next_keys_jump_within_one_double)
+{
+    std::string later = one_second_stack("Hop", "T", "0,10", kStackPlaybackRange, "258,258");
+    later.replace(later.find("a: 0,46186158000"), 16, "a: 46186158000,92372316000");
+    const scene::Scene model = import_fbx_ok("step_next_anim", std::string(kMoverObjects) + later, kMoverConnections);
+    const scene::AnimationSampler *found = translation_sampler(model);
+    ASSERT_TRUE(found != nullptr);
+    const scene::AnimationSampler &sampler = *found;
+    ASSERT_TRUE(sampler.interpolation == scene::Interpolation::Linear);
+    ASSERT_TRUE(sampler.times.size() >= static_cast<size_t>(2));
+    ASSERT_TRUE(sampler.times[0] == 1.0);
+    ASSERT_TRUE(sampler.times[1] == std::nextafter(1.0, 2.0));
+    ASSERT_NEAR(sampler.values[0], 0.0, 1e-6);
+    ASSERT_NEAR(sampler.values[3], 10.0, 1e-6);
+
+    const scene::Scene at_zero = import_fbx_ok(
+        "step_next_zero_anim",
+        std::string(kMoverObjects) + one_second_stack("Hop", "T", "0,10", kStackPlaybackRange, "258,258"),
+        kMoverConnections
+    );
+    const scene::AnimationSampler *zero = translation_sampler(at_zero);
+    ASSERT_TRUE(zero != nullptr);
+    ASSERT_TRUE(zero->times[0] == 0.0);
+    for (size_t k = 0; k < zero->times.size(); k++)
+    {
+        ASSERT_NEAR(zero->values[k * 3], 10.0, 1e-6);
+    }
 }
 
 // A stack that authors no playback range still animates: its channels play over their own
@@ -2866,6 +3066,105 @@ TEST(fbx_scene, visibility_animation)
     ASSERT_EQ(sampler.values.size(), static_cast<size_t>(2));
     ASSERT_NEAR(sampler.values[0], 1.0, 1e-6);
     ASSERT_NEAR(sampler.values[1], 0.0, 1e-6);
+
+    // A fractional key is a partial fade and shows the node.
+    const scene::Scene faded = import_fbx_ok(
+        "visibility_fade", std::string(kBlinkerObjects) + one_second_stack("Blink", "Visibility", "0.5,0"),
+        kVisibilityConnections
+    );
+    const scene::Animation &fade = faded.animations.at(0);
+    ASSERT_FALSE(fade.channels.empty());
+    const scene::AnimationSampler &fade_sampler = fade.samplers[fade.channels.back().sampler];
+    ASSERT_NEAR(fade_sampler.values.front(), 1.0, 1e-6);
+    ASSERT_NEAR(fade_sampler.values.back(), 0.0, 1e-6);
+}
+
+// Visibility 0.5 is a partial fade, not hidden. The child does not inherit its parent's
+// visibility, which the scene cannot express, so it stays hidden with the parent and a note says so.
+TEST(fbx_scene, fractional_visibility_and_inheritance)
+{
+    constexpr const char *kObjects = R"FBX(	Model: 200, "Model::Parent", "Null" {
+		Version: 232
+		Properties70:  {
+			P: "Visibility", "Visibility", "", "A",0
+		}
+	}
+	Model: 201, "Model::Faded", "Null" {
+		Version: 232
+		Properties70:  {
+			P: "Visibility", "Visibility", "", "A",0.5
+			P: "VisibilityInheritance", "Visibility Inheritance", "", "",0
+		}
+	}
+)FBX";
+    constexpr const char *kConnections = R"FBX(
+	C: "OO",200,0
+	C: "OO",201,200
+)FBX";
+    const importer::ImportResult result = import_fbx("visibility", kObjects, kConnections);
+    ASSERT_TRUE(result.ok);
+    ASSERT_FALSE(result.scene.nodes[node_named(result.scene, "Parent")].visible);
+    ASSERT_TRUE(result.scene.nodes[node_named(result.scene, "Faded")].visible);
+    ASSERT_TRUE(
+        has_note(result, "node 'Faded': does not inherit its parent's visibility, hidden with its hidden ancestor")
+    );
+}
+
+// Light intensity and camera field of view become pointer channels in the scene's units; a
+// material factor the scene cannot animate is noted.
+TEST(fbx_scene, light_camera_and_material_property_animation)
+{
+    const std::string light_connections = std::string(kLightConnections) + R"FBX(
+	C: "OO",510,500
+	C: "OO",520,510
+	C: "OP",530,520, "d|X"
+	C: "OP",520,410, "Intensity"
+)FBX";
+    const importer::ImportResult lit = import_fbx(
+        "light_anim", std::string(kLightObjects) + one_second_stack("Dim", "Intensity", "100,50"), light_connections
+    );
+    ASSERT_TRUE(lit.ok);
+    const scene::Animation &dim = lit.scene.animations.at(0);
+    ASSERT_EQ(dim.channels.size(), static_cast<size_t>(1));
+    ASSERT_TRUE(dim.channels[0].path == scene::AnimationPath::Pointer);
+    ASSERT_TRUE(dim.channels[0].pointer == "/extensions/KHR_lights_punctual/lights/0/intensity");
+    const scene::AnimationSampler &intensity = dim.samplers[dim.channels[0].sampler];
+    ASSERT_NEAR(intensity.values.front(), 1.0, 1e-6);
+    ASSERT_NEAR(intensity.values.back(), 0.5, 1e-6);
+
+    const std::string camera_connections = std::string(kCameraConnections) + R"FBX(
+	C: "OO",510,500
+	C: "OO",520,510
+	C: "OP",530,520, "d|X"
+	C: "OP",520,400, "FieldOfView"
+)FBX";
+    const scene::Scene zoom = import_fbx_ok(
+        "camera_anim", std::string(kCameraObjects) + one_second_stack("Zoom", "FieldOfView", "45,90"),
+        camera_connections
+    );
+    const scene::Animation &zoom_animation = zoom.animations.at(0);
+    ASSERT_EQ(zoom_animation.channels.size(), static_cast<size_t>(1));
+    ASSERT_TRUE(zoom_animation.channels[0].pointer == "/cameras/0/perspective/yfov");
+    const scene::AnimationSampler &yfov = zoom_animation.samplers[zoom_animation.channels[0].sampler];
+    ASSERT_NEAR(yfov.values.front(), 0.7853981633974483, 1e-6);
+    ASSERT_NEAR(yfov.values.back(), 1.5707963267948966, 1e-6);
+
+    // The material fixture's Video is object 500, so the stack moves to 550.
+    std::string fade_stack = one_second_stack("Fade", "DiffuseFactor", "0.5,1");
+    fade_stack.replace(fade_stack.find("AnimationStack: 500"), 19, "AnimationStack: 550");
+    const std::string material_connections = std::string(kMaterialConnections) + R"FBX(
+	C: "OO",510,550
+	C: "OO",520,510
+	C: "OP",530,520, "d|X"
+	C: "OP",520,300, "DiffuseFactor"
+)FBX";
+    const importer::ImportResult fade =
+        import_fbx("material_anim", material_objects(kPlainTextureProperties, fade_stack), material_connections);
+    ASSERT_TRUE(fade.ok);
+    ASSERT_TRUE(fade.scene.animations.at(0).channels.empty());
+    ASSERT_TRUE(has_note(
+        fade, "animation 'Fade': material 'Classic' animates DiffuseFactor, which the scene does not hold, dropped"
+    ));
 }
 
 TEST(fbx_scene, static_scene_has_no_channels)
@@ -2883,6 +3182,50 @@ TEST(fbx_scene, static_scene_has_no_channels)
 
 // Clusters whose bone is not connected are dropped by ufbx, which leaves a skin with no joints:
 // it must bind nothing rather than give the mesh joint sets the validator rejects.
+TEST(fbx_scene, vertex_cache_deformer_is_noted)
+{
+    const std::string cache = R"FBX(	Deformer: 600, "Deformer::Cache", "VertexCacheDeformer" {
+		Version: 100
+		Properties70:  {
+			P: "ChannelName", "KString", "", "", "TriShape"
+		}
+	}
+)FBX";
+    const std::string connections = std::string(kDeformerConnections) + "\tC: \"OO\",600,100\n";
+    const importer::ImportResult result =
+        import_fbx("vertex_cache", deformer_objects("Blend", "50,100") + cache, connections);
+    ASSERT_TRUE(result.ok);
+    ASSERT_TRUE(has_note(result, "mesh 'Tri': vertex cache deformer is not supported, its animation is dropped"));
+}
+
+// A skin whose only cluster lost its bone binds nothing, so the mesh binds the next skin.
+TEST(fbx_scene, skin_without_bones_does_not_hide_the_next_skin)
+{
+    const std::string empty_skin = R"FBX(	Deformer: 298, "Deformer::Empty", "Skin" {
+		Version: 101
+	}
+	Deformer: 299, "SubDeformer::Orphan", "Cluster" {
+		Version: 100
+		Indexes: *1 {
+			a: 0
+		}
+		Weights: *1 {
+			a: 1
+		}
+	}
+)FBX";
+    std::string connections = kDeformerConnections;
+    const std::string bound = "\tC: \"OO\",300,100\n";
+    connections.insert(connections.find(bound), "\tC: \"OO\",298,100\n\tC: \"OO\",299,298\n");
+    const scene::Scene model =
+        import_fbx_ok("empty_first_skin", deformer_objects("Blend", "50,100") + empty_skin, connections);
+    const scene::Node &node = model.nodes[node_named(model, "Tri")];
+    ASSERT_TRUE(node.skin != scene::NONE);
+    ASSERT_TRUE(model.skins[node.skin].name == "Skin");
+    ASSERT_EQ(model.skins[node.skin].joints.size(), static_cast<size_t>(2));
+    ASSERT_FALSE(model.meshes[node.mesh].primitives[0].vertices.joints.empty());
+}
+
 TEST(fbx_scene, skin_without_bones_binds_nothing)
 {
     std::string connections = kDeformerConnections;

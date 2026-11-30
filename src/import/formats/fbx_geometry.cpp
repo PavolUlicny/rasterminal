@@ -355,6 +355,14 @@ namespace importer::fbx
                     out.indices.push_back(corner_vertices[corner + (index - first)]);
                 }
                 out.polygon_sizes.push_back(face.num_indices);
+                // ufbx fills face_smoothing from a by-polygon Smoothing layer, one flag per face,
+                // so all smooth faces share one group. Per-edge smoothing has no face form and
+                // lives only in the normals ufbx generates from it.
+                if (mesh.face_smoothing.count == mesh.num_faces)
+                {
+                    out.faces.smoothing_kind = scene::SmoothingKind::Masks;
+                    out.faces.smoothing_groups.push_back(mesh.face_smoothing.data[face_index] ? 1 : 0);
+                }
                 corner += face.num_indices;
             }
             return true;

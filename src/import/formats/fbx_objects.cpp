@@ -56,9 +56,11 @@ namespace importer::fbx
                 if (std::isfinite(camera.field_of_view_tan.y) && camera.field_of_view_tan.y > 0.0)
                 {
                     out.yfov = 2.0 * std::atan(camera.field_of_view_tan.y);
+                    // The frustum's own shape, not the render resolution's: ApertureMode 0
+                    // states both angles, and gate fit None or Stretch keeps the film's aspect.
+                    const double aspect = camera.field_of_view_tan.x / camera.field_of_view_tan.y;
+                    out.aspect_ratio = std::isfinite(aspect) && aspect > 0.0 ? aspect : 0.0;
                 }
-                out.aspect_ratio =
-                    std::isfinite(camera.aspect_ratio) && camera.aspect_ratio > 0.0 ? camera.aspect_ratio : 0.0;
                 break;
             }
         }
@@ -118,6 +120,20 @@ namespace importer::fbx
             out.inner_cone = static_cast<float>(light.inner_angle * (kPi / 360.0));
             out.outer_cone = static_cast<float>(light.outer_angle * (kPi / 360.0));
             out.casts_shadows = light.cast_shadows;
+            // Far attenuation ends the light at FarAttenuationEnd, which is the scene's range.
+            // Near attenuation, a fade-in close to the light, has no scene field.
+            if (ufbx_find_int(&light.props, "EnableFarAttenuation", 0) != 0)
+            {
+                const double end = ufbx_find_real(&light.props, "FarAttenuationEnd", 0.0);
+                if (std::isfinite(end) && end > 0.0)
+                {
+                    out.range = static_cast<float>(end);
+                }
+            }
+            if (ufbx_find_int(&light.props, "EnableNearAttenuation", 0) != 0)
+            {
+                ctx.diagnostics.note("light '" + out.name + "': near attenuation is not supported, dropped");
+            }
             if (!light.cast_light)
             {
                 out.extras.properties.push_back(scene::Property{ "cast_light", "false" });
