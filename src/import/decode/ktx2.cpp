@@ -44,6 +44,22 @@ namespace importer
                 return false;
             }
 
+            // A UASTC level holds 16 bytes per 4x4 block, so one that states fewer is truncated;
+            // checking that first keeps a short file from sizing the output. ETC1S codes runs,
+            // so a small level can decode to a large image and has no such bound.
+            if (transcoder.is_uastc())
+            {
+                const basist::ktx2_level_index &index = transcoder.get_level_index()[level];
+                const bool zstd = transcoder.get_header().m_supercompression_scheme == basist::KTX2_SS_ZSTANDARD;
+                const uint64_t stored =
+                    zstd ? index.m_uncompressed_byte_length.get_uint64() : index.m_byte_length.get_uint64();
+                const uint64_t needed = uint64_t{ info.m_num_blocks_x } * info.m_num_blocks_y * 16;
+                if (stored < needed)
+                {
+                    return false;
+                }
+            }
+
             // Keep buffer-size safety independent of basisu's current 16384-pixel dimension cap.
             size_t pixel_count = 0;
             size_t byte_count = 0;
@@ -78,6 +94,126 @@ namespace importer
             out.pixels = std::move(rgba);
             alpha = info.m_alpha_flag;
             return true;
+        }
+
+        // What the transcoded RGBA holds, from the data format descriptor's channel ids. basisu
+        // writes two-channel data, UASTC RRRG and ETC1S RRR and GGG slices, as (R, R, R, G);
+        // the scene's RG layout wants (R, G, 0, 1).
+        enum class Layout : uint8_t
+        {
+            Rgb,
+            Rgba,
+            Gray,
+            GrayAlpha,
+            RgInAlpha,
+            Rg,
+        };
+
+        Layout channel_layout(const basist::ktx2_transcoder &transcoder, bool alpha)
+        {
+            const basist::ktx2_df_channel_id first = transcoder.get_dfd_channel_id0();
+            if (transcoder.is_etc1s())
+            {
+                const bool two = transcoder.get_dfd_total_samples() == 2;
+                if (first == basist::KTX2_DF_CHANNEL_ETC1S_RRR)
+                {
+                    if (!two)
+                    {
+                        return Layout::Gray;
+                    }
+                    return transcoder.get_dfd_channel_id1() == basist::KTX2_DF_CHANNEL_ETC1S_GGG ? Layout::RgInAlpha
+                                                                                                 : Layout::GrayAlpha;
+                }
+                return two ? Layout::Rgba : Layout::Rgb;
+            }
+            if (transcoder.is_uastc())
+            {
+                switch (first)
+                {
+                case basist::KTX2_DF_CHANNEL_UASTC_RGBA:
+                    return Layout::Rgba;
+                case basist::KTX2_DF_CHANNEL_UASTC_RRR:
+                    return Layout::Gray;
+                case basist::KTX2_DF_CHANNEL_UASTC_RRRG:
+                    return Layout::RgInAlpha;
+                case basist::KTX2_DF_CHANNEL_UASTC_RG:
+                    return Layout::Rg;
+                default:
+                    return Layout::Rgb;
+                }
+            }
+            return alpha ? Layout::Rgba : Layout::Rgb;
+        }
+
+        scene::SourceChannels source_channels(Layout layout) noexcept
+        {
+            switch (layout)
+            {
+            case Layout::Rgba:
+                return scene::SourceChannels::RGBA;
+            case Layout::Gray:
+                return scene::SourceChannels::Gray;
+            case Layout::GrayAlpha:
+                return scene::SourceChannels::GrayAlpha;
+            case Layout::RgInAlpha:
+            case Layout::Rg:
+                return scene::SourceChannels::RG;
+            case Layout::Rgb:
+                break;
+            }
+            return scene::SourceChannels::RGB;
+        }
+
+        void apply_layout(Layout layout, scene::ImageLevel &level) noexcept
+        {
+            if (layout != Layout::RgInAlpha && layout != Layout::Rg)
+            {
+                return;
+            }
+            for (size_t i = 0; i + 3 < level.pixels.size(); i += 4)
+            {
+                if (layout == Layout::RgInAlpha)
+                {
+                    level.pixels[i + 1] = level.pixels[i + 3];
+                }
+                level.pixels[i + 2] = 0;
+                level.pixels[i + 3] = 255;
+            }
+        }
+
+        // KTXorientation says which way x and y run: "r" or "l", then "d" or "u". The scene's
+        // images start at the top-left, as "rd", the default and glTF's requirement, stores them.
+        void apply_orientation(const basist::ktx2_transcoder &transcoder, scene::ImageLevel &level)
+        {
+            const auto *orientation = transcoder.find_key("KTXorientation");
+            if (orientation == nullptr)
+            {
+                return;
+            }
+            const bool flip_x = !orientation->empty() && (*orientation)[0] == 'l';
+            const bool flip_y = orientation->size() > 1 && (*orientation)[1] == 'u';
+            const size_t row = static_cast<size_t>(level.width) * 4;
+            uint8_t *pixels = level.pixels.data();
+            if (flip_y)
+            {
+                for (size_t y = 0; y < level.height / 2; y++)
+                {
+                    std::swap_ranges(
+                        pixels + (y * row), pixels + ((y + 1) * row), pixels + ((level.height - 1 - y) * row)
+                    );
+                }
+            }
+            if (flip_x)
+            {
+                for (size_t y = 0; y < level.height; y++)
+                {
+                    uint8_t *line = pixels + (y * row);
+                    for (size_t x = 0; x < level.width / 2; x++)
+                    {
+                        std::swap_ranges(line + (x * 4), line + ((x + 1) * 4), line + ((level.width - 1 - x) * 4));
+                    }
+                }
+            }
         }
     } // namespace
 
@@ -138,9 +274,15 @@ namespace importer
             decoded.push_back(std::move(image_level));
         }
 
+        const Layout layout = channel_layout(transcoder, alpha);
+        for (scene::ImageLevel &level : decoded)
+        {
+            apply_layout(layout, level);
+            apply_orientation(transcoder, level);
+        }
         image.format = scene::PixelFormat::RGBA8;
         image.levels = std::move(decoded);
-        image.source_channels = alpha ? scene::SourceChannels::RGBA : scene::SourceChannels::RGB;
+        image.source_channels = source_channels(layout);
         image.declared_space = transcoder.get_dfd_transfer_func() == basist::KTX2_KHR_DF_TRANSFER_SRGB
                                    ? scene::ColorSpace::SRGB
                                    : scene::ColorSpace::Linear;

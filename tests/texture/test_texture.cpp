@@ -3,8 +3,6 @@
 #include "tests/inline_bmp.h"
 #include "src/render/texture.h"
 
-#include <climits>
-#include <cstdio>
 #include <cstdint>
 #include <vector>
 

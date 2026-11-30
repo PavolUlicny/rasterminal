@@ -75,27 +75,32 @@ namespace importer
             return normal;
         }
 
-        // Drops the normal's dominant axis and swaps the kept axes for a negative component,
-        // so the projected polygon keeps the winding of the 3D one.
-        vec2 project(const vec3 &point, const vec3 &normal) noexcept
+        struct Point2
         {
-            const float x = std::fabs(normal.x);
-            const float y = std::fabs(normal.y);
-            const float z = std::fabs(normal.z);
+            double x = 0.0;
+            double y = 0.0;
+        };
+
+        // Drops the normal's dominant axis and swaps the kept axes for a negative component,
+        // so the projected polygon keeps the winding of the 3D one. The normal stays in double:
+        // its components are products of coordinates, past float range above about 1e19.
+        Point2 project(const vec3 &point, const NewellNormal &normal) noexcept
+        {
+            const auto px = static_cast<double>(point.x);
+            const auto py = static_cast<double>(point.y);
+            const auto pz = static_cast<double>(point.z);
+            const double x = std::fabs(normal.x);
+            const double y = std::fabs(normal.y);
+            const double z = std::fabs(normal.z);
             if (x >= y && x >= z)
             {
-                return normal.x >= 0.0f ? vec2{ point.y, point.z } : vec2{ point.z, point.y };
+                return normal.x >= 0.0 ? Point2{ py, pz } : Point2{ pz, py };
             }
             if (y >= z)
             {
-                return normal.y >= 0.0f ? vec2{ point.z, point.x } : vec2{ point.x, point.z };
+                return normal.y >= 0.0 ? Point2{ pz, px } : Point2{ px, pz };
             }
-            return normal.z >= 0.0f ? vec2{ point.x, point.y } : vec2{ point.y, point.x };
-        }
-
-        float cross2(const vec2 &a, const vec2 &b) noexcept
-        {
-            return (a.x * b.y) - (a.y * b.x);
+            return normal.z >= 0.0 ? Point2{ px, py } : Point2{ py, px };
         }
 
         double cross(double ux, double uy, double vx, double vy) noexcept
@@ -123,9 +128,17 @@ namespace importer
             }
         }
 
-        void triangulate_quad(const vec3 *corners, const vec3 &normal, std::vector<uint32_t> &out)
+        double length_sq(const vec3 &a, const vec3 &b) noexcept
         {
-            vec2 projected[4];
+            const double x = static_cast<double>(b.x) - static_cast<double>(a.x);
+            const double y = static_cast<double>(b.y) - static_cast<double>(a.y);
+            const double z = static_cast<double>(b.z) - static_cast<double>(a.z);
+            return (x * x) + (y * y) + (z * z);
+        }
+
+        void triangulate_quad(const vec3 *corners, const NewellNormal &normal, std::vector<uint32_t> &out)
+        {
+            Point2 projected[4];
             for (int i = 0; i < 4; i++)
             {
                 projected[i] = project(corners[i], normal);
@@ -134,10 +147,10 @@ namespace importer
             int reflex = -1;
             for (int i = 0; i < 4; i++)
             {
-                const vec2 &a = projected[(i + 3) % 4];
-                const vec2 &b = projected[i];
-                const vec2 &c = projected[(i + 1) % 4];
-                if (cross2(b - a, c - b) < 0.0f)
+                const Point2 &a = projected[(i + 3) % 4];
+                const Point2 &b = projected[i];
+                const Point2 &c = projected[(i + 1) % 4];
+                if (cross(b.x - a.x, b.y - a.y, c.x - b.x, c.y - b.y) < 0.0)
                 {
                     reflex = i;
                     break;
@@ -148,7 +161,7 @@ namespace importer
             if (reflex < 0)
             {
                 // tinyobjloader's choice: split along the shorter diagonal.
-                along_02 = (corners[2] - corners[0]).length_sq() < (corners[3] - corners[1]).length_sq();
+                along_02 = length_sq(corners[0], corners[2]) < length_sq(corners[1], corners[3]);
             }
             else
             {
@@ -199,11 +212,9 @@ namespace importer
             return;
         }
 
-        const NewellNormal plane = newell_normal(corners, count);
-        const double length_sq = (plane.x * plane.x) + (plane.y * plane.y) + (plane.z * plane.z);
-        const vec3 normal{ static_cast<float>(plane.x), static_cast<float>(plane.y), static_cast<float>(plane.z) };
-        if (!(length_sq > 0.0) || !std::isfinite(length_sq) || !std::isfinite(normal.x) || !std::isfinite(normal.y) ||
-            !std::isfinite(normal.z))
+        const NewellNormal normal = newell_normal(corners, count);
+        const double normal_sq = (normal.x * normal.x) + (normal.y * normal.y) + (normal.z * normal.z);
+        if (!(normal_sq > 0.0) || !std::isfinite(normal_sq))
         {
             emit_fan(count, out);
             return;
@@ -221,9 +232,9 @@ namespace importer
         next_.resize(count);
         for (size_t i = 0; i < count; i++)
         {
-            const vec2 point = project(corners[i], normal);
-            x_[i] = static_cast<double>(point.x);
-            y_[i] = static_cast<double>(point.y);
+            const Point2 point = project(corners[i], normal);
+            x_[i] = point.x;
+            y_[i] = point.y;
             prev_[i] = static_cast<uint32_t>(i == 0 ? count - 1 : i - 1);
             next_[i] = static_cast<uint32_t>(i + 1 == count ? 0 : i + 1);
         }
@@ -354,13 +365,19 @@ namespace importer
         {
             return turn == 0.0 && group_left_[group_[corner]] == 1;
         }
-        // A spike tip or a duplicate: its triangle is a sliver within rounding of the
-        // coordinates, so clipping it costs no visible area even when rounding has folded it.
+        // A spike tip or a duplicate: the outline turns back on itself, by more than 135
+        // degrees, and its triangle is a sliver within rounding of the coordinates, so clipping
+        // it costs no visible area even when rounding has folded it. The angle keeps out a
+        // real corner whose edges are only a few roundings long, as far from the origin.
+        if (turn == 0.0)
+        {
+            return true;
+        }
         const double scale = std::max({ std::fabs(x_[a]), std::fabs(y_[a]), std::fabs(x_[corner]),
                                         std::fabs(y_[corner]), std::fabs(x_[c]), std::fabs(y_[c]) });
         const double lengths =
             std::hypot(x_[corner] - x_[a], y_[corner] - y_[a]) + std::hypot(x_[c] - x_[corner], y_[c] - y_[corner]);
-        return std::fabs(turn) <= kFlatTolerance * scale * lengths;
+        return std::fabs(turn) < -into && std::fabs(turn) <= kFlatTolerance * scale * lengths;
     }
 
     void PolygonTriangulator::clip(uint32_t corner, std::vector<uint32_t> &out)

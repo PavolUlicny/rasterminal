@@ -1,13 +1,19 @@
 #include "tests/test.h"
 #include "tests/ktx2_fixtures.h"
 #include "src/import/decode/ktx2.h"
+#include "src/scene/image.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 
 namespace
 {
@@ -33,7 +39,69 @@ namespace
         h = static_cast<int>(image.levels[0].height);
         return true;
     }
+    // A copy of `bytes` whose data format descriptor names `channel` for its first sample.
+    // The blocks decode the same; only what their channels mean changes.
+    std::vector<uint8_t> with_channel(const unsigned char *bytes, size_t size, uint8_t channel)
+    {
+        std::vector<uint8_t> file(bytes, bytes + size);
+        const size_t dfd = static_cast<size_t>(file[48]) | (static_cast<size_t>(file[49]) << 8U) |
+                           (static_cast<size_t>(file[50]) << 16U) | (static_cast<size_t>(file[51]) << 24U);
+        uint8_t &type = file[dfd + 31];
+        type = static_cast<uint8_t>((type & 0xF0U) | channel);
+        return file;
+    }
 } // namespace
+
+// KTX2 two-channel data: UASTC RRRG and RG store R and G, and basisu writes RRRG as
+// (R, R, R, G), so G moves out of alpha. RRR is one gray channel.
+TEST(ktx2_decode, channel_ids_set_the_source_channels)
+{
+    constexpr uint8_t kUastcRrrg = 5;
+    constexpr uint8_t kUastcRg = 6;
+    constexpr uint8_t kEtc1sRrr = 3;
+    scene::Image image;
+    std::string error;
+
+    const std::vector<uint8_t> rrrg = with_channel(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad_len, kUastcRrrg);
+    ASSERT_TRUE(importer::decode_ktx2(rrrg.data(), rrrg.size(), image, error));
+    ASSERT_TRUE(image.source_channels == scene::SourceChannels::RG);
+    const std::vector<uint8_t> &moved = image.levels[0].pixels;
+    ASSERT_NEAR(static_cast<float>(moved[0]), 223.0f, 12.0f);
+    ASSERT_EQ(moved[1], 255);
+    ASSERT_EQ(moved[2], 0);
+    ASSERT_EQ(moved[3], 255);
+
+    const std::vector<uint8_t> rg = with_channel(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad_len, kUastcRg);
+    ASSERT_TRUE(importer::decode_ktx2(rg.data(), rg.size(), image, error));
+    ASSERT_TRUE(image.source_channels == scene::SourceChannels::RG);
+    const std::vector<uint8_t> &kept = image.levels[0].pixels;
+    ASSERT_TRUE(kept[0] > kept[1]);
+    ASSERT_EQ(kept[2], 0);
+    ASSERT_EQ(kept[3], 255);
+
+    const std::vector<uint8_t> rrr = with_channel(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len, kEtc1sRrr);
+    ASSERT_TRUE(importer::decode_ktx2(rrr.data(), rrr.size(), image, error));
+    ASSERT_TRUE(image.source_channels == scene::SourceChannels::Gray);
+}
+
+// KTXorientation "ru" stores the bottom row first. The fixture's one 31-byte key-value entry,
+// KTXwriter, is rewritten in place so no offset moves.
+TEST(ktx2_decode, orientation_up_flips_rows)
+{
+    std::vector<uint8_t> file(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad + k_ktx2_uastc_zstd_quad_len);
+    const size_t kvd = static_cast<size_t>(file[56]) | (static_cast<size_t>(file[57]) << 8U);
+    const std::string entry = std::string("KTXorientation") + '\0' + "ru" + std::string(14, '\0');
+    ASSERT_EQ(file[kvd], 31);
+    std::copy(entry.begin(), entry.end(), file.begin() + static_cast<std::ptrdiff_t>(kvd + 4));
+
+    std::vector<uint8_t> rgba;
+    int w = 0;
+    int h = 0;
+    ASSERT_TRUE(decode_top_level(file.data(), file.size(), rgba, w, h));
+    // The quadrants swap vertically: blue is now at the top left, red at the bottom left.
+    ASSERT_TRUE(px(rgba, w, 0, 0, 2) > px(rgba, w, 0, 0, 0));
+    ASSERT_TRUE(px(rgba, w, 0, 3, 0) > px(rgba, w, 0, 3, 2));
+}
 
 TEST(ktx2_decode, etc1s_solid_decodes_to_expected_color)
 {
@@ -140,6 +208,36 @@ TEST(ktx2_decode, oversized_declared_dimension_fails_loud)
     int w = 0;
     int h = 0;
     ASSERT_FALSE(decode_top_level(bad.data(), bad.size(), rgba, w, h));
+}
+
+// The UASTC fixture's one 4x4 block restated as 16384 x 16384: the level holds 16 bytes for
+// the 16 Mi blocks that size needs, so it fails before its 1 GiB output is allocated. Peak
+// memory shows that on Linux, where getrusage reports it.
+TEST(ktx2_decode, short_uastc_level_allocates_nothing)
+{
+    std::vector<uint8_t> bad(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad + k_ktx2_uastc_zstd_quad_len);
+    for (const size_t at : { size_t{ 20 }, size_t{ 24 } })
+    {
+        bad[at] = 0x00;
+        bad[at + 1] = 0x40; // 0x4000 = 16384
+        bad[at + 2] = 0x00;
+        bad[at + 3] = 0x00;
+    }
+#ifdef __linux__
+    rusage before{};
+    getrusage(RUSAGE_SELF, &before);
+#endif
+    std::vector<uint8_t> rgba;
+    int w = 0;
+    int h = 0;
+    ASSERT_FALSE(decode_top_level(bad.data(), bad.size(), rgba, w, h));
+#ifdef __linux__
+    rusage after{};
+    getrusage(RUSAGE_SELF, &after);
+    constexpr long kLimitKiB = 256L * 1024L;
+    // glibc declares ru_maxrss as a member of a union with a padding word.
+    ASSERT_TRUE(after.ru_maxrss - before.ru_maxrss < kLimitKiB); // NOLINT(cppcoreguidelines-pro-type-union-access)
+#endif
 }
 
 TEST(ktx2_decode, cube_maps_are_rejected)

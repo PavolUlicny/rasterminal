@@ -1,5 +1,7 @@
 #include "src/import/formats/gltf_json.h"
 
+#include "src/import/numbers.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -462,11 +464,8 @@ namespace importer::gltf
         {
             return false;
         }
-        char *end = nullptr;
-        errno = 0;
-        const double value = std::strtod(text.c_str(), &end);
-        // The program never calls setlocale, so strtod reads '.' decimals on every host.
-        if (end != text.c_str() + text.size() || errno == ERANGE || !std::isfinite(value))
+        double value = 0.0;
+        if (parse_double(text, value) != Parsed::Number || !std::isfinite(value))
         {
             return false;
         }

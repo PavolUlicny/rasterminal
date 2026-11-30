@@ -141,6 +141,8 @@ namespace
         uint32_t pf_size = 32;
         uint32_t flags = 0;
         uint32_t caps = 0;
+        uint32_t pitch = 0;
+        uint32_t misc2 = 0;
         std::vector<uint8_t> payload;
     };
 
@@ -160,7 +162,7 @@ namespace
         put_u32(out, flags);
         put_u32(out, file.height);
         put_u32(out, file.width);
-        put_u32(out, 0);
+        put_u32(out, file.pitch);
         put_u32(out, file.depth);
         put_u32(out, file.mip_count);
         for (uint32_t i = 0; i < 11; i++)
@@ -186,7 +188,7 @@ namespace
             put_u32(out, file.dimension);
             put_u32(out, file.misc);
             put_u32(out, file.array_size);
-            put_u32(out, 0);
+            put_u32(out, file.misc2);
         }
         out.insert(out.end(), file.payload.begin(), file.payload.end());
         return out;
@@ -420,6 +422,47 @@ TEST(dds, bc1_with_mips)
     ASSERT_EQ(px8(image.levels[3], 0, 0, 1), 0);
     ASSERT_EQ(px8(image.levels[3], 0, 0, 2), 0);
     ASSERT_EQ(px8(image.levels[3], 0, 0, 3), 255);
+}
+
+// Writers fill dwMipMapCount and store the mips without DDSD_MIPMAPCOUNT (0x20000); the
+// count is read as long as the data holds every level, and a file with only the top level's
+// data has one level.
+TEST(dds, mips_without_the_count_flag)
+{
+    DdsFile file;
+    file.width = 8;
+    file.height = 8;
+    file.mip_count = 4;
+    file.flags = 0x1 | 0x2 | 0x4 | 0x1000;
+    file.pf_flags = 0x4;
+    file.fourcc_value = fourcc('D', 'X', 'T', '1');
+    for (uint32_t i = 0; i < 7; i++)
+    {
+        file.payload.insert(file.payload.end(), kBc1Four, kBc1Four + sizeof(kBc1Four));
+    }
+    ASSERT_EQ(decode_dds_image(make_dds(file)).levels.size(), size_t{ 4 });
+
+    file.payload.resize(4 * sizeof(kBc1Four));
+    ASSERT_EQ(decode_dds_image(make_dds(file)).levels.size(), size_t{ 1 });
+
+    file.mip_count = 9;
+    ASSERT_EQ(decode_dds_image(make_dds(file)).levels.size(), size_t{ 1 });
+}
+
+// On 32-bit hosts a 16384 x 8192 BC6H level decodes to 2 GiB of floats, past the largest
+// vector; the 128 MiB file must fail cleanly. 64-bit hosts can hold it and skip the check.
+TEST(dds, level_past_the_vector_limit_fails_cleanly)
+{
+    if (sizeof(size_t) > 4)
+    {
+        return;
+    }
+    DdsFile file = dx10_file(95, 16384, 8192, std::vector<uint8_t>(size_t{ 16384 } * 8192, uint8_t{ 0 }));
+    const std::vector<uint8_t> bytes = make_dds(file);
+    scene::Image image;
+    std::string error;
+    ASSERT_FALSE(importer::decode_dds(bytes.data(), bytes.size(), image, error));
+    ASSERT_TRUE(error == "DDS level too large");
 }
 
 TEST(dds, partial_edge_blocks)
@@ -699,6 +742,73 @@ TEST(dds, uncompressed_formats)
     }
 }
 
+// DX10 alpha mode 2 and the DXT2 and DXT4 FourCCs store color times alpha; the scene holds
+// straight alpha. Mode 1 is straight already.
+TEST(dds, premultiplied_alpha_is_divided_out)
+{
+    DdsFile file = dx10_file(28, 1, 1, { 64, 32, 0, 128 });
+    file.misc2 = 2;
+    const scene::Image premultiplied = decode_dds_image(make_dds(file));
+    ASSERT_EQ(px8(premultiplied.levels[0], 0, 0, 0), 128);
+    ASSERT_EQ(px8(premultiplied.levels[0], 0, 0, 1), 64);
+    ASSERT_EQ(px8(premultiplied.levels[0], 0, 0, 2), 0);
+    ASSERT_EQ(px8(premultiplied.levels[0], 0, 0, 3), 128);
+
+    file.misc2 = 1;
+    const scene::Image straight = decode_dds_image(make_dds(file));
+    ASSERT_EQ(px8(straight.levels[0], 0, 0, 0), 64);
+
+    // BC2 with explicit alpha 0x8 (136) everywhere and color 565 0x4208, about (66, 65, 66).
+    DdsFile dxt2;
+    dxt2.pf_flags = 0x4;
+    dxt2.fourcc_value = fourcc('D', 'X', 'T', '2');
+    dxt2.payload = { 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x08, 0x42, 0x08, 0x42, 0, 0, 0, 0 };
+    const scene::Image bc2 = decode_dds_image(make_dds(dxt2));
+    ASSERT_EQ(px8(bc2.levels[0], 0, 0, 3), 136);
+    ASSERT_TRUE(px8(bc2.levels[0], 0, 0, 0) > 100);
+}
+
+// 24-bit rows padded to four bytes on every level, as D3DX wrote them and DDSD_PITCH (0x8)
+// declares. Data too short for the padding is packed whatever the pitch says, and padding
+// other than four bytes is read for a single level only; with mips the rows are packed.
+TEST(dds, padded_rows)
+{
+    DdsFile file;
+    file.width = 1;
+    file.height = 2;
+    file.mip_count = 2;
+    file.flags = 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | 0x20000;
+    file.pitch = 4;
+    file.pf_flags = 0x40;
+    file.bits = 24;
+    file.r_mask = 0xFF0000;
+    file.g_mask = 0x00FF00;
+    file.b_mask = 0x0000FF;
+    file.payload = { 1, 2, 3, 0xEE, 4, 5, 6, 0xEE, 7, 8, 9, 0xEE };
+    const scene::Image padded = decode_dds_image(make_dds(file));
+    ASSERT_EQ(padded.levels.size(), size_t{ 2 });
+    ASSERT_EQ(px8(padded.levels[0], 0, 0, 0), 3);
+    ASSERT_EQ(px8(padded.levels[0], 0, 1, 0), 6);
+    ASSERT_EQ(px8(padded.levels[0], 0, 1, 2), 4);
+    ASSERT_EQ(px8(padded.levels[1], 0, 0, 0), 9);
+
+    file.payload = { 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+    const scene::Image packed = decode_dds_image(make_dds(file));
+    ASSERT_EQ(px8(packed.levels[0], 0, 1, 0), 6);
+    ASSERT_EQ(px8(packed.levels[1], 0, 0, 0), 9);
+
+    file.pitch = 5;
+    const scene::Image odd = decode_dds_image(make_dds(file));
+    ASSERT_EQ(px8(odd.levels[0], 0, 1, 0), 6);
+    ASSERT_EQ(px8(odd.levels[1], 0, 0, 0), 9);
+
+    file.mip_count = 0;
+    file.flags = 0x1 | 0x2 | 0x4 | 0x8 | 0x1000;
+    file.payload = { 1, 2, 3, 0xEE, 0xEE, 4, 5, 6, 0xEE, 0xEE };
+    const scene::Image single = decode_dds_image(make_dds(file));
+    ASSERT_EQ(px8(single.levels[0], 0, 1, 0), 6);
+}
+
 TEST(dds, zero_masks_are_rejected)
 {
     // A mask of 0 names no bits, so it has no channel to read: alpha-only would decode to
@@ -741,7 +851,8 @@ TEST(dds, zero_masks_are_rejected)
     rgb.payload.assign(4, uint8_t{ 0 });
     rejects(rgb);
 
-    // G16R16 is an RGB layout whose blue mask is zero by design.
+    // G16R16 is an RGB layout whose blue mask is zero by design, and its 16-bit channels
+    // decode to 16 bits.
     DdsFile two_channel;
     two_channel.width = 1;
     two_channel.height = 1;
@@ -750,11 +861,14 @@ TEST(dds, zero_masks_are_rejected)
     two_channel.r_mask = 0x0000FFFF;
     two_channel.g_mask = 0xFFFF0000;
     two_channel.b_mask = 0;
-    two_channel.payload = { 0xFF, 0xFF, 0x00, 0x80 };
+    two_channel.payload = { 0x34, 0x12, 0xCD, 0xAB };
     const scene::Image image = decode_dds_image(make_dds(two_channel));
     ASSERT_EQ(image.levels.size(), size_t{ 1 });
-    ASSERT_EQ(image.levels[0].pixels[0], uint8_t{ 255 });
-    ASSERT_EQ(image.levels[0].pixels[2], uint8_t{ 0 });
+    ASSERT_EQ(image.format, scene::PixelFormat::RGBA16);
+    ASSERT_EQ(px16(image.levels[0], 0), 0x1234);
+    ASSERT_EQ(px16(image.levels[0], 1), 0xABCD);
+    ASSERT_EQ(px16(image.levels[0], 2), 0);
+    ASSERT_EQ(px16(image.levels[0], 3), 0xFFFF);
 }
 
 TEST(dds, source_channels_per_format)
@@ -957,11 +1071,6 @@ TEST(dds, rejections_leave_the_image_unchanged)
     }
     {
         DdsFile file = dx10_file(61, 4, 4, std::vector<uint8_t>(8, uint8_t{ 0 }));
-        expect_dds_failure(make_dds(file));
-    }
-    {
-        DdsFile file = base;
-        file.fourcc_value = fourcc('D', 'X', 'T', '2');
         expect_dds_failure(make_dds(file));
     }
     {

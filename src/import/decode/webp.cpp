@@ -1,8 +1,8 @@
 #include "src/import/decode/webp.h"
 
-#include <climits>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <new>
 #include <utility>
 #include <vector>
@@ -13,6 +13,7 @@
 
 // This must resolve from vendor/libwebp; a project src/webp/ directory would shadow it.
 #include "src/webp/decode.h"
+#include "src/webp/types.h"
 
 namespace importer
 {
@@ -36,7 +37,7 @@ namespace importer
 
         const auto *bytes = static_cast<const uint8_t *>(data);
 
-        // Parse and validate the header before allocating the output.
+        // The header gives the size and says whether the image is animated.
         WebPBitstreamFeatures features{};
         if (WebPGetFeatures(bytes, size, &features) != VP8_STATUS_OK)
         {
@@ -56,33 +57,38 @@ namespace importer
             return false;
         }
 
-        // libwebp takes stride as int, so guard the multiply even though valid WebP is smaller.
-        if (width > INT_MAX / 4)
-        {
-            return false;
-        }
-        const int stride = width * 4;
-        const size_t out_size = static_cast<size_t>(stride) * static_cast<size_t>(height);
-
-        // Worker decode has no exception boundary, so turn OOM into a load failure.
-        std::vector<uint8_t> rgba;
-        try
-        {
-            rgba.resize(out_size);
-        }
-        catch (const std::bad_alloc &)
-        {
-            return false;
-        }
-
+        // libwebp allocates the canvas itself once the frame headers parse, so a header alone
+        // claiming 16383 x 16383 costs nothing. WebP's 14-bit sides keep the byte count far below
+        // SIZE_MAX even on 32-bit hosts.
+        uint8_t *decoded = nullptr;
+        int decoded_width = 0;
+        int decoded_height = 0;
         {
 #ifdef _WIN32
             const std::lock_guard<std::mutex> lock(decode_mutex);
 #endif
-            if (!WebPDecodeRGBAInto(bytes, size, rgba.data(), rgba.size(), stride))
-            {
-                return false;
-            }
+            decoded = WebPDecodeRGBA(bytes, size, &decoded_width, &decoded_height);
+        }
+        if (decoded == nullptr)
+        {
+            return false;
+        }
+        const std::unique_ptr<uint8_t, void (*)(void *)> owned(decoded, WebPFree);
+        if (decoded_width != width || decoded_height != height)
+        {
+            return false;
+        }
+
+        // Worker decode has no exception boundary, so turn OOM into a load failure.
+        const size_t out_size = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+        std::vector<uint8_t> rgba;
+        try
+        {
+            rgba.assign(decoded, decoded + out_size);
+        }
+        catch (const std::bad_alloc &)
+        {
+            return false;
         }
 
         out_rgba = std::move(rgba);

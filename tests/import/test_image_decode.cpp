@@ -132,6 +132,35 @@ TEST(image_decode, png16_keeps_16_bits)
     ASSERT_EQ(px16(level, 7), uint16_t{ 0xDEF0 });
 }
 
+// Netpbm stores 16-bit samples big-endian and scales them by maxval: a 10-bit PGM's 1023 is
+// full white and 512 is about half. An 8-bit PPM with maxval 15 scales the same way, and a
+// sample above maxval is rejected.
+TEST(image_decode, binary_pnm_scales_by_maxval)
+{
+    const std::string pgm = std::string("P5\n# ten-bit\n2 1\n1023\n") + std::string("\x03\xff\x02\x00", 4);
+    const scene::Image gray = decode(reinterpret_cast<const unsigned char *>(pgm.data()), pgm.size());
+    ASSERT_TRUE(gray.format == scene::PixelFormat::RGBA16);
+    ASSERT_TRUE(gray.source_channels == scene::SourceChannels::Gray);
+    ASSERT_EQ(px16(gray.levels[0], 0), uint16_t{ 65535 });
+    ASSERT_EQ(px16(gray.levels[0], 2), uint16_t{ 65535 });
+    ASSERT_EQ(px16(gray.levels[0], 3), uint16_t{ 65535 });
+    ASSERT_EQ(px16(gray.levels[0], 4), uint16_t{ ((512 * 65535) + 511) / 1023 });
+
+    const std::string ppm = std::string("P6 1 1 15\n") + std::string("\x0f\x08\x00", 3);
+    const scene::Image color = decode(reinterpret_cast<const unsigned char *>(ppm.data()), ppm.size());
+    ASSERT_TRUE(color.format == scene::PixelFormat::RGBA8);
+    ASSERT_TRUE(color.source_channels == scene::SourceChannels::RGB);
+    ASSERT_EQ(px8(color.levels[0], 0, 0, 0), 255);
+    ASSERT_EQ(px8(color.levels[0], 0, 0, 1), 136);
+    ASSERT_EQ(px8(color.levels[0], 0, 0, 2), 0);
+    ASSERT_EQ(px8(color.levels[0], 0, 0, 3), 255);
+
+    const std::string over = std::string("P5 1 1 15\n") + std::string("\x10", 1);
+    scene::Image rejected;
+    std::string error;
+    ASSERT_FALSE(importer::decode_image(reinterpret_cast<const uint8_t *>(over.data()), over.size(), rejected, error));
+}
+
 TEST(image_decode, hdr_keeps_floats)
 {
     const scene::Image image = decode(k_hdr_rgbe_2x1, k_hdr_rgbe_2x1_len);

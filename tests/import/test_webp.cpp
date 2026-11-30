@@ -6,6 +6,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
+
 namespace
 {
     // RGBA channel of pixel (x, y) in a w-wide row-major top-left-first buffer.
@@ -196,6 +200,57 @@ TEST(webp_decode, valid_magic_truncated_body_returns_false)
     int w = 0;
     int h = 0;
     ASSERT_FALSE(importer::decode_webp_rgba(truncated.data(), truncated.size(), rgba, w, h));
+}
+
+// A lossless header claiming 16383 x 16383 with no image data behind it. The canvas, about
+// 1 GiB, must not be allocated before libwebp has parsed the frame; peak memory shows whether
+// it was, on Linux where getrusage reports it.
+TEST(webp_decode, header_without_a_frame_allocates_no_canvas)
+{
+    constexpr uint32_t kSide = 16383;
+    const uint32_t bits = (kSide - 1) | ((kSide - 1) << 14);
+    const std::vector<uint8_t> file = {
+        'R',
+        'I',
+        'F',
+        'F',
+        17,
+        0,
+        0,
+        0,
+        'W',
+        'E',
+        'B',
+        'P',
+        'V',
+        'P',
+        '8',
+        'L',
+        5,
+        0,
+        0,
+        0,
+        0x2f,
+        static_cast<uint8_t>(bits),
+        static_cast<uint8_t>(bits >> 8),
+        static_cast<uint8_t>(bits >> 16),
+        static_cast<uint8_t>(bits >> 24),
+    };
+#ifdef __linux__
+    rusage before{};
+    getrusage(RUSAGE_SELF, &before);
+#endif
+    std::vector<uint8_t> rgba;
+    int w = 0;
+    int h = 0;
+    ASSERT_FALSE(importer::decode_webp_rgba(file.data(), file.size(), rgba, w, h));
+#ifdef __linux__
+    rusage after{};
+    getrusage(RUSAGE_SELF, &after);
+    constexpr long kLimitKiB = 256L * 1024L;
+    // glibc declares ru_maxrss as a member of a union with a padding word.
+    ASSERT_TRUE(after.ru_maxrss - before.ru_maxrss < kLimitKiB); // NOLINT(cppcoreguidelines-pro-type-union-access)
+#endif
 }
 
 TEST(webp_decode, failure_leaves_outputs_untouched)

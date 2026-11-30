@@ -82,6 +82,18 @@ namespace
         }
     }
 
+    std::string encoding_of(const scene::Scene &scene)
+    {
+        for (const scene::Property &property : scene.extras.properties)
+        {
+            if (property.name == "encoding")
+            {
+                return property.value;
+            }
+        }
+        return {};
+    }
+
     const scene::Primitive &only_primitive(const scene::Scene &scene)
     {
         ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
@@ -156,11 +168,12 @@ TEST(stl_scene, root_node_carries_the_zup_rotation)
     const std::string ascii = "solid part\n" + ascii_facet("0 0 1", "0 0 1", "1 0 0", "0 1 0") + "endsolid part\n";
     TmpFile ascii_file(tmp_path("stl_scene_rotation_ascii.stl"), ascii);
 
-    const auto check = [](const scene::Scene &scene, const char *version)
+    const auto check = [](const scene::Scene &scene, const char *encoding)
     {
         ASSERT_TRUE(scene.source.format == "STL");
-        ASSERT_TRUE(scene.source.version == version);
-        ASSERT_EQ(scene.source.up, scene::Axis::PosZ);
+        ASSERT_TRUE(scene.source.version.empty());
+        ASSERT_TRUE(encoding_of(scene) == encoding);
+        ASSERT_EQ(scene.source.up, scene::Axis::Unknown);
         ASSERT_EQ(scene.source.handedness, scene::Handedness::Right);
 
         ASSERT_EQ(scene.scenes.size(), size_t{ 1 });
@@ -181,7 +194,7 @@ TEST(stl_scene, root_node_carries_the_zup_rotation)
     };
 
     check(import_scene_or_fail(binary_file.path), "binary");
-    check(import_scene_or_fail(ascii_file.path), "ASCII");
+    check(import_scene_or_fail(ascii_file.path), "ascii");
 }
 
 TEST(stl_scene, ascii_solids_become_named_primitives)
@@ -417,7 +430,7 @@ TEST(stl_scene, solid_prefixed_header_detects_binary_by_size)
     TmpFile stl(tmp_path("stl_scene_solid_binary.stl"), file.finish());
 
     const scene::Scene scene = import_scene_or_fail(stl.path);
-    ASSERT_TRUE(scene.source.version == "binary");
+    ASSERT_TRUE(encoding_of(scene) == "binary");
     const scene::Primitive &primitive = only_primitive(scene);
     ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 3 });
     ASSERT_EQ(primitive.indices.size(), size_t{ 3 });
@@ -426,4 +439,77 @@ TEST(stl_scene, solid_prefixed_header_detects_binary_by_size)
     truncated[80] = 2; // declares two triangles but holds one
     TmpFile truncated_stl(tmp_path("stl_scene_solid_truncated.stl"), truncated);
     assert_import_rejects(truncated_stl.path);
+}
+
+// The header holds a whole ASCII facet, as `outer loop` is optional, and the records after it
+// read as unknown lines. The count's zero bytes still mark the file as a truncated binary.
+TEST(stl_scene, truncated_binary_with_an_ascii_header_is_binary)
+{
+    BinaryStl file("solid\nfacet normal 0 0 1\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendfacet\n");
+    file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 1, 0, 0, 0, 1, 0 });
+    std::string truncated = file.finish();
+    truncated[80] = 2; // declares two triangles but holds one
+    TmpFile stl(tmp_path("stl_scene_ascii_header_truncated.stl"), truncated);
+
+    const importer::ImportResult result = importer::import_scene(stl.path, importer::ImportOptions{});
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error.find("binary STL declares 2 triangles but the file holds 1") != std::string::npos);
+}
+
+// Bytes after the last solid are not part of it: an old DOS end-of-file mark or zero padding.
+TEST(stl_scene, ascii_allows_trailing_padding)
+{
+    const std::string solid = "solid s\n" + ascii_facet("0 0 1", "0 0 0", "1 0 0", "0 1 0") + "endsolid s\n";
+    TmpFile stl(tmp_path("stl_scene_ascii_padding.stl"), solid + "\x1a" + std::string(16, '\0'));
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    ASSERT_TRUE(encoding_of(scene) == "ascii");
+    ASSERT_EQ(only_primitive(scene).indices.size(), size_t{ 3 });
+}
+
+TEST(stl_scene, ascii_bom_and_long_leading_whitespace)
+{
+    const std::string solid = "solid part\n" + ascii_facet("0 0 1", "0 0 0", "1 0 0", "0 1 0") + "endsolid part\n";
+    // `solid` sits past the 80 bytes of a binary header, across their end, and after \v and \f.
+    for (const std::string &before : { std::string("\xEF\xBB\xBF"), "\xEF\xBB\xBF" + std::string(90, ' ') + "\n",
+                                       std::string(90, ' '), std::string(77, '\n'), std::string("\v\f") })
+    {
+        TmpFile stl(tmp_path("stl_scene_ascii_preamble.stl"), before + solid);
+        const scene::Scene scene = import_scene_or_fail(stl.path);
+        ASSERT_TRUE(encoding_of(scene) == "ascii");
+        ASSERT_TRUE(only_primitive(scene).name == "part");
+        ASSERT_EQ(only_primitive(scene).indices.size(), size_t{ 3 });
+    }
+}
+
+// The body is longer than one read chunk, so some CRLF pairs fall across a chunk's end.
+TEST(stl_scene, ascii_line_endings)
+{
+    constexpr size_t FACETS = 1500;
+    std::string text = "solid part\n";
+    for (size_t i = 0; i < FACETS; i++)
+    {
+        text += ascii_facet("0 0 1", std::to_string(i) + " 0 0", "1 0 0", "0 1 0");
+    }
+    text += "vertex 0 0 0\n"; // outside a facet, to name its line
+    const size_t error_line = 2 + (FACETS * 7);
+    for (const std::string ending : { "\n", "\r\n", "\r" })
+    {
+        std::string converted;
+        for (const char c : text)
+        {
+            converted += c == '\n' ? ending : std::string(1, c);
+        }
+        TmpFile bad(tmp_path("stl_scene_ascii_endings_bad.stl"), converted);
+        const importer::ImportResult result = importer::import_scene(bad.path, importer::ImportOptions{});
+        ASSERT_TRUE(
+            result.error.find("vertex outside a facet at line " + std::to_string(error_line)) != std::string::npos
+        );
+
+        TmpFile good(
+            tmp_path("stl_scene_ascii_endings.stl"), converted.substr(0, converted.size() - 12 - ending.size())
+        );
+        const scene::Scene scene = import_scene_or_fail(good.path);
+        ASSERT_TRUE(only_primitive(scene).name == "part");
+        ASSERT_EQ(only_primitive(scene).indices.size(), FACETS * 3);
+    }
 }

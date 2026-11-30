@@ -8,7 +8,6 @@
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
 
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>

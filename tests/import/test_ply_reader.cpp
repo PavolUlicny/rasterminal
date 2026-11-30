@@ -3,7 +3,6 @@
 
 #include "src/import/formats/ply_reader.h"
 
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>

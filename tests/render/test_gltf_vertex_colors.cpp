@@ -1,6 +1,5 @@
 #include "tests/gltf_test_util.h"
 
-#include <cmath>
 #include <vector>
 
 // COLOR_0 vertex colors

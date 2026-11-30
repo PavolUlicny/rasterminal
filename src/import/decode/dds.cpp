@@ -49,6 +49,10 @@ namespace importer
         constexpr uint32_t kDdsPixelFormatSize = 32;
         constexpr uint32_t kDdsMaxDimension = 16384;
 
+        constexpr uint32_t kDdsAlphaModeMask = 0x7;
+        constexpr uint32_t kDdsAlphaModePremultiplied = 2;
+
+        constexpr uint32_t kDdsdPitch = 0x8;
         constexpr uint32_t kDdsdMipMapCount = 0x20000;
         constexpr uint32_t kDdsdDepth = 0x800000;
 
@@ -106,6 +110,7 @@ namespace importer
             uint32_t flags = 0;
             uint32_t height = 0;
             uint32_t width = 0;
+            uint32_t pitch = 0;
             uint32_t depth = 0;
             uint32_t mip_count = 0;
             uint32_t pf_size = 0;
@@ -240,6 +245,85 @@ namespace importer
                    checked_add(row_bits, 7, row_bytes) && checked_mul(row_bytes / 8, height, out);
         }
 
+        size_t packed_row_bytes(const Format &format, uint32_t width) noexcept
+        {
+            return ((static_cast<size_t>(width) * format.bits) + 7) / 8;
+        }
+
+        // The byte stride between the rows of each level. DDSD_PITCH declares the top level's row
+        // pitch of an uncompressed format. Old D3DX writers padded every level's rows to four
+        // bytes (24-bit RGB); other padding is read for a single level only, since the file
+        // states no pitch for its mips, and a mipmapped file with one reads packed rows.
+        std::vector<size_t> row_strides(const DdsHeader &header, const Format &format, uint32_t mip_count)
+        {
+            const size_t packed = packed_row_bytes(format, header.width);
+            const bool padded =
+                !is_block_codec(format.codec) && (header.flags & kDdsdPitch) != 0 && header.pitch > packed;
+            const bool four_byte = padded && header.pitch == ((packed + 3) & ~size_t{ 3 });
+            std::vector<size_t> strides(mip_count);
+            for (uint32_t level = 0; level < mip_count; level++)
+            {
+                const size_t row = packed_row_bytes(format, std::max(1U, header.width >> level));
+                if (four_byte)
+                {
+                    strides[level] = (row + 3) & ~size_t{ 3 };
+                }
+                else
+                {
+                    strides[level] = padded && mip_count == 1 ? header.pitch : row;
+                }
+            }
+            return strides;
+        }
+
+        // DXT2, DXT4 and DX10 files with the premultiplied alpha mode store color times alpha;
+        // the scene holds straight alpha. A transparent texel keeps its color, which carries
+        // nothing.
+        void unpremultiply(scene::PixelFormat format, scene::ImageLevel &level) noexcept
+        {
+            uint8_t *pixels = level.pixels.data();
+            const size_t texels = level.pixels.size() / output_bytes_per_texel(format);
+            for (size_t i = 0; i < texels; i++)
+            {
+                switch (format)
+                {
+                case scene::PixelFormat::RGBA8:
+                {
+                    uint8_t *texel = pixels + (i * 4);
+                    const uint32_t alpha = texel[3];
+                    for (size_t c = 0; alpha != 0 && c < 3; c++)
+                    {
+                        texel[c] = static_cast<uint8_t>(std::min(255U, ((texel[c] * 255U) + (alpha / 2)) / alpha));
+                    }
+                    break;
+                }
+                case scene::PixelFormat::RGBA16:
+                {
+                    uint16_t texel[4];
+                    std::memcpy(texel, pixels + (i * 8), sizeof(texel));
+                    const uint32_t alpha = texel[3];
+                    for (size_t c = 0; alpha != 0 && c < 3; c++)
+                    {
+                        texel[c] = static_cast<uint16_t>(std::min(65535U, ((texel[c] * 65535U) + (alpha / 2)) / alpha));
+                    }
+                    std::memcpy(pixels + (i * 8), texel, sizeof(texel));
+                    break;
+                }
+                case scene::PixelFormat::RGBA32F:
+                {
+                    float texel[4];
+                    std::memcpy(texel, pixels + (i * 16), sizeof(texel));
+                    for (size_t c = 0; texel[3] != 0.0f && c < 3; c++)
+                    {
+                        texel[c] /= texel[3];
+                    }
+                    std::memcpy(pixels + (i * 16), texel, sizeof(texel));
+                    break;
+                }
+                }
+            }
+        }
+
         void store_le16(uint8_t *p, uint16_t value) noexcept
         {
             p[0] = static_cast<uint8_t>(value & 0xFFU);
@@ -292,7 +376,8 @@ namespace importer
             return value;
         }
 
-        uint8_t mask_channel(uint32_t texel, uint32_t mask) noexcept
+        // The masked field scaled to 0..full.
+        uint32_t mask_channel(uint32_t texel, uint32_t mask, uint32_t full) noexcept
         {
             if (mask == 0)
             {
@@ -305,8 +390,18 @@ namespace importer
             }
             const uint32_t max = mask >> shift;
             const uint64_t value = (texel & mask) >> shift;
-            const uint64_t scaled = ((value * 255U) + (max / 2U)) / max;
-            return static_cast<uint8_t>(scaled);
+            const uint64_t scaled = ((value * full) + (max / 2U)) / max;
+            return static_cast<uint32_t>(scaled);
+        }
+
+        uint32_t mask_bits(uint32_t mask) noexcept
+        {
+            uint32_t bits = 0;
+            for (; mask != 0; mask &= mask - 1)
+            {
+                bits++;
+            }
+            return bits;
         }
 
         uint8_t signed_to_unorm(float value) noexcept
@@ -358,12 +453,10 @@ namespace importer
                 format = block_format(Codec::Bc1, scene::PixelFormat::RGBA8);
                 return true;
             case kFourccDxt2:
-            case kFourccDxt4:
-                error = "premultiplied DXT2/DXT4 is not supported";
-                return false;
             case kFourccDxt3:
                 format = block_format(Codec::Bc2, scene::PixelFormat::RGBA8);
                 return true;
+            case kFourccDxt4:
             case kFourccDxt5:
                 format = block_format(Codec::Bc3, scene::PixelFormat::RGBA8);
                 return true;
@@ -485,7 +578,10 @@ namespace importer
             }
             format.codec = Codec::Mask;
             format.bits = bits;
-            format.output = scene::PixelFormat::RGBA8;
+            // A channel wider than 8 bits (G16R16, A2R10G10B10) keeps its precision in 16 bits.
+            const uint32_t widest =
+                std::max({ mask_bits(r_mask), mask_bits(g_mask), mask_bits(b_mask), mask_bits(a_mask) });
+            format.output = widest > 8 ? scene::PixelFormat::RGBA16 : scene::PixelFormat::RGBA8;
             if ((pf_flags & kDdpfAlpha) != 0)
             {
                 if (a_mask == 0)
@@ -532,7 +628,7 @@ namespace importer
             header.flags = reader.read<uint32_t>();
             header.height = reader.read<uint32_t>();
             header.width = reader.read<uint32_t>();
-            reader.skip(4); // dwPitchOrLinearSize
+            header.pitch = reader.read<uint32_t>(); // dwPitchOrLinearSize
             header.depth = reader.read<uint32_t>();
             header.mip_count = reader.read<uint32_t>();
             reader.skip(11U * sizeof(uint32_t)); // dwReserved1
@@ -786,30 +882,42 @@ namespace importer
                     texel = load_le<uint32_t>(p);
                 }
 
-                uint8_t r = 0;
-                uint8_t g = 0;
-                uint8_t b = 0;
+                const bool wide = format.output == scene::PixelFormat::RGBA16;
+                const uint32_t full = wide ? 65535 : 255;
+                uint32_t r = 0;
+                uint32_t g = 0;
+                uint32_t b = 0;
                 if (!format.alpha_only)
                 {
                     if (format.luminance)
                     {
-                        r = mask_channel(texel, format.r_mask);
+                        r = mask_channel(texel, format.r_mask, full);
                         g = r;
                         b = r;
                     }
                     else
                     {
-                        r = mask_channel(texel, format.r_mask);
-                        g = mask_channel(texel, format.g_mask);
-                        b = mask_channel(texel, format.b_mask);
+                        r = mask_channel(texel, format.r_mask, full);
+                        g = mask_channel(texel, format.g_mask, full);
+                        b = mask_channel(texel, format.b_mask, full);
                     }
                 }
-                const uint8_t a = format.use_alpha && format.a_mask != 0 ? mask_channel(texel, format.a_mask) : 255;
-                uint8_t *out = level.pixels.data() + (i * 4);
-                out[0] = r;
-                out[1] = g;
-                out[2] = b;
-                out[3] = a;
+                const uint32_t a =
+                    format.use_alpha && format.a_mask != 0 ? mask_channel(texel, format.a_mask, full) : full;
+                if (wide)
+                {
+                    const uint16_t out[4] = { static_cast<uint16_t>(r), static_cast<uint16_t>(g),
+                                              static_cast<uint16_t>(b), static_cast<uint16_t>(a) };
+                    std::memcpy(level.pixels.data() + (i * 8), out, sizeof(out));
+                }
+                else
+                {
+                    uint8_t *out = level.pixels.data() + (i * 4);
+                    out[0] = static_cast<uint8_t>(r);
+                    out[1] = static_cast<uint8_t>(g);
+                    out[2] = static_cast<uint8_t>(b);
+                    out[3] = static_cast<uint8_t>(a);
+                }
             }
         }
 
@@ -969,6 +1077,8 @@ namespace importer
 
             bool dx10 = false;
             uint32_t dxgi_format = 0;
+            bool premultiplied =
+                (header.pf_flags & kDdpfFourcc) != 0 && (header.fourcc == kFourccDxt2 || header.fourcc == kFourccDxt4);
             if ((header.pf_flags & kDdpfFourcc) != 0 && header.fourcc == kFourccDx10)
             {
                 dx10 = true;
@@ -976,7 +1086,8 @@ namespace importer
                 const auto dimension = reader.read<uint32_t>();
                 const auto misc = reader.read<uint32_t>();
                 const auto array_size = reader.read<uint32_t>();
-                reader.skip(4); // miscFlags2
+                const auto misc2 = reader.read<uint32_t>();
+                premultiplied = (misc2 & kDdsAlphaModeMask) == kDdsAlphaModePremultiplied;
                 if (!reader.ok())
                 {
                     error = "DDS data truncated";
@@ -1020,11 +1131,11 @@ namespace importer
                 return false;
             }
 
-            uint32_t mip_count = 1;
-            if ((header.flags & kDdsdMipMapCount) != 0 && header.mip_count != 0)
-            {
-                mip_count = header.mip_count;
-            }
+            // Writers often store mips and fill dwMipMapCount without setting DDSD_MIPMAPCOUNT,
+            // and DirectXTex reads the count whatever the flag says. Without the flag, a count the
+            // size or the data cannot hold means the file has one level.
+            const bool declared_mips = (header.flags & kDdsdMipMapCount) != 0;
+            uint32_t mip_count = std::max(header.mip_count, 1U);
             uint32_t max_mip_count = 1;
             for (uint32_t size_limit = std::max(header.width, header.height); size_limit > 1; size_limit >>= 1U)
             {
@@ -1032,9 +1143,13 @@ namespace importer
             }
             if (mip_count > max_mip_count)
             {
-                error = "DDS declares " + std::to_string(mip_count) + " mip levels for " +
-                        std::to_string(header.width) + "x" + std::to_string(header.height);
-                return false;
+                if (declared_mips)
+                {
+                    error = "DDS declares " + std::to_string(mip_count) + " mip levels for " +
+                            std::to_string(header.width) + "x" + std::to_string(header.height);
+                    return false;
+                }
+                mip_count = 1;
             }
 
             Format format;
@@ -1075,20 +1190,50 @@ namespace importer
                 return false;
             }
 
-            std::vector<size_t> level_sizes(mip_count);
-            size_t payload_size = 0;
-            for (uint32_t level_index = 0; level_index < mip_count; level_index++)
+            std::vector<size_t> strides = row_strides(header, format, mip_count);
+            const auto payload_for = [&](std::vector<size_t> &sizes, size_t &total)
             {
-                const uint32_t width = std::max(1U, header.width >> level_index);
-                const uint32_t height = std::max(1U, header.height >> level_index);
-                size_t level_size = 0;
-                if (!level_data_size(format, width, height, level_size))
+                sizes.assign(mip_count, 0);
+                total = 0;
+                for (uint32_t level_index = 0; level_index < mip_count; level_index++)
                 {
-                    error = "DDS data truncated";
-                    return false;
+                    const uint32_t width = std::max(1U, header.width >> level_index);
+                    const uint32_t height = std::max(1U, header.height >> level_index);
+                    size_t level_size = 0;
+                    const bool sized = is_block_codec(format.codec)
+                                           ? level_data_size(format, width, height, level_size)
+                                           : checked_mul(strides[level_index], height, level_size);
+                    if (!sized || !checked_add(total, level_size, total))
+                    {
+                        return false;
+                    }
+                    sizes[level_index] = level_size;
                 }
-                level_sizes[level_index] = level_size;
-                if (!checked_add(payload_size, level_size, payload_size))
+                return true;
+            };
+            std::vector<size_t> level_sizes;
+            size_t payload_size = 0;
+            bool sized = payload_for(level_sizes, payload_size);
+            if (!declared_mips && mip_count > 1 && (!sized || reader.remaining() < payload_size))
+            {
+                mip_count = 1;
+                strides = row_strides(header, format, mip_count);
+                sized = payload_for(level_sizes, payload_size);
+            }
+            if (!sized)
+            {
+                error = "DDS data truncated";
+                return false;
+            }
+            // A writer that set a pitch but stored packed rows leaves too little data for the
+            // padding; packed rows are what fits.
+            if (reader.remaining() < payload_size && !is_block_codec(format.codec))
+            {
+                for (uint32_t level_index = 0; level_index < mip_count; level_index++)
+                {
+                    strides[level_index] = packed_row_bytes(format, std::max(1U, header.width >> level_index));
+                }
+                if (!payload_for(level_sizes, payload_size))
                 {
                     error = "DDS data truncated";
                     return false;
@@ -1116,10 +1261,13 @@ namespace importer
                 level.height = std::max(1U, header.height >> level_index);
                 size_t pixel_count = 0;
                 size_t byte_count = 0;
+                // On 32-bit hosts a 16384 x 8192 float level is 2 GiB, past what a vector can
+                // hold, and resize would throw length_error rather than bad_alloc.
                 if (!checked_mul(static_cast<size_t>(level.width), level.height, pixel_count) ||
-                    !checked_mul(pixel_count, output_bytes_per_texel(format.output), byte_count))
+                    !checked_mul(pixel_count, output_bytes_per_texel(format.output), byte_count) ||
+                    byte_count > level.pixels.max_size())
                 {
-                    error = "out of memory";
+                    error = "DDS level too large";
                     return false;
                 }
                 try
@@ -1131,11 +1279,31 @@ namespace importer
                     error = "out of memory";
                     return false;
                 }
-                decode_level(format, payload + offset, level);
+                const size_t row = packed_row_bytes(format, level.width);
+                if (!is_block_codec(format.codec) && strides[level_index] != row)
+                {
+                    std::vector<uint8_t> packed(row * level.height);
+                    for (size_t y = 0; y < level.height; y++)
+                    {
+                        std::memcpy(packed.data() + (y * row), payload + offset + (y * strides[level_index]), row);
+                    }
+                    decode_level(format, packed.data(), level);
+                }
+                else
+                {
+                    decode_level(format, payload + offset, level);
+                }
                 offset += level_sizes[level_index];
                 levels.push_back(std::move(level));
             }
 
+            if (premultiplied)
+            {
+                for (scene::ImageLevel &level : levels)
+                {
+                    unpremultiply(format.output, level);
+                }
+            }
             image.format = format.output;
             image.levels = std::move(levels);
             image.source_channels = stored_channels(format);

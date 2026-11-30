@@ -2,7 +2,6 @@
 #include "tests/gltf_test_util.h"
 #include "src/render/load_mesh.h"
 
-#include <cmath>
 #include <vector>
 
 // Texture loading paths

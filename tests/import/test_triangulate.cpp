@@ -501,3 +501,49 @@ TEST(triangulate, scratch_is_reused_across_polygons)
     triangulator.triangulate(big.data(), big.size(), again);
     ASSERT_TRUE(again == first);
 }
+
+// At 1e20 the Newell normal's components pass float range and the quad's crosses would
+// too; the concave quad still splits at its reflex corner and the L keeps its area.
+TEST(triangulate, coordinates_near_1e20)
+{
+    constexpr float kScale = 1e20f;
+    std::vector<vec3> dart = { { 0, 0, 0 }, { 2, 1, 0 }, { 0, 2, 0 }, { 1, 1, 0 } };
+    for (vec3 &corner : dart)
+    {
+        corner = corner * kScale;
+    }
+    const std::vector<uint32_t> split = triangulate(dart);
+    ASSERT_TRUE(split == (std::vector<uint32_t>{ 0, 1, 3, 1, 2, 3 }));
+
+    std::vector<vec3> corners = { { 0, 0, 0 }, { 2, 0, 0 }, { 2, 1, 0 }, { 1, 1, 0 }, { 1, 2, 0 }, { 0, 2, 0 } };
+    for (vec3 &corner : corners)
+    {
+        corner = corner * kScale;
+    }
+    const std::vector<uint32_t> triangles = triangulate(corners);
+    check_xy_triangles(corners, triangles);
+    const double area = shoelace_area(corners);
+    ASSERT_NEAR(exact_area(corners, triangles), area, 1e-9 * area);
+}
+
+// Far from the origin an L whose edges are a few float roundings long has right-angle corners
+// within the spike tolerance; they are corners, not spike tips, and need the ear test.
+TEST(triangulate, small_corners_far_from_the_origin)
+{
+    for (const float offset : { 16777216.0f, 33554432.0f })
+    {
+        for (const float size : { 4.0f, 8.0f })
+        {
+            std::vector<vec3> corners = {
+                { 0, 0, 0 }, { 2, 0, 0 }, { 2, 1, 0 }, { 1, 1, 0 }, { 1, 2, 0 }, { 0, 2, 0 }
+            };
+            for (vec3 &corner : corners)
+            {
+                corner = { (corner.x * size) + offset, (corner.y * size) + offset, 0.0f };
+            }
+            const std::vector<uint32_t> triangles = triangulate(corners);
+            check_xy_triangles(corners, triangles);
+            ASSERT_NEAR(exact_area(corners, triangles), 3.0 * static_cast<double>(size * size), 1e-9);
+        }
+    }
+}

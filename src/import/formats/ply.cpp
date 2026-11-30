@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <new>
 #include <string>
@@ -136,9 +137,11 @@ namespace importer
             return bits;
         }
 
-        // MeshLab names the texture in a header line `comment TextureFile <path>`.
-        std::string ply_texture_file(const std::vector<std::string> &comments)
+        // MeshLab names each texture in a header line `comment TextureFile <path>`; a face's
+        // texnumber picks one by its order.
+        std::vector<std::string> ply_texture_files(const std::vector<std::string> &comments)
         {
+            std::vector<std::string> files;
             const auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
             static const std::string token = "TextureFile";
             for (const std::string &comment : comments)
@@ -168,10 +171,10 @@ namespace importer
                 }
                 if (end > j)
                 {
-                    return comment.substr(j, end - j);
+                    files.push_back(comment.substr(j, end - j));
                 }
             }
-            return "";
+            return files;
         }
 
         struct VertexLayout
@@ -307,7 +310,9 @@ namespace importer
 
             if (layout.splat)
             {
-                std::vector<size_t> rest;
+                // Exporters list the coefficients in any order; each name says its index.
+                std::vector<std::pair<size_t, size_t>> numbered; // (coefficient, property)
+                bool canonical = true;
                 for (size_t p = 0; p < element.properties.size(); p++)
                 {
                     const ply::Property &property = element.properties[p];
@@ -321,22 +326,27 @@ namespace importer
                     {
                         continue;
                     }
-                    rest.push_back(p);
+                    const size_t coefficient = digits.size() <= 4 ? std::stoul(digits) : SIZE_MAX;
+                    canonical = canonical && coefficient != SIZE_MAX && std::to_string(coefficient) == digits;
+                    numbered.emplace_back(coefficient, p);
+                }
+                std::sort(numbered.begin(), numbered.end());
+                std::vector<size_t> rest;
+                rest.reserve(numbered.size());
+                for (size_t i = 0; i < numbered.size(); i++)
+                {
+                    canonical = canonical && numbered[i].first == i;
+                    rest.push_back(numbered[i].second);
                 }
                 if (!rest.empty())
                 {
                     const size_t count = rest.size();
-                    bool contiguous = true;
-                    for (size_t i = 0; i < count; i++)
+                    if (!canonical)
                     {
-                        const std::string expected = "f_rest_" + std::to_string(i);
-                        if (element.properties[rest[i]].name != expected)
-                        {
-                            contiguous = false;
-                            break;
-                        }
+                        ctx.fail("f_rest properties are not numbered 0 to " + std::to_string(count - 1));
+                        return false;
                     }
-                    if (!contiguous || (count != 9 && count != 24 && count != 45))
+                    if (count != 9 && count != 24 && count != 45)
                     {
                         ctx.fail("f_rest count " + std::to_string(count) + " is not a full spherical-harmonics degree");
                         return false;
@@ -365,8 +375,13 @@ namespace importer
             return true;
         }
 
-        scene::VertexData
-        read_vertices(const ply::File &file, size_t element_index, const VertexLayout &layout, scene::dvec3 &origin)
+        scene::VertexData read_vertices(
+            const ply::File &file,
+            size_t element_index,
+            const VertexLayout &layout,
+            scene::dvec3 &origin,
+            ImportContext &ctx
+        )
         {
             const std::vector<ply::Column> &columns = file.columns[element_index];
             const size_t count = columns[layout.x].size();
@@ -471,17 +486,34 @@ namespace importer
                 rotation.name = "splat:rotation";
                 rotation.components = 4;
                 rotation.values.resize(count * rotation.components);
+                // 3DGS stores w first and leaves normalizing to the renderer; the scene keeps
+                // glTF's x y z w order of a unit quaternion. A zero or non-finite one rotates
+                // nothing and becomes the identity.
+                size_t degenerate = 0;
                 for (size_t row = 0; row < count; row++)
                 {
-                    // 3DGS stores w first; the scene keeps glTF's x y z w order, as authored.
-                    const std::array<double, 4> q = { columns[layout.rotation[1]].value(row),
-                                                      columns[layout.rotation[2]].value(row),
-                                                      columns[layout.rotation[3]].value(row),
-                                                      columns[layout.rotation[0]].value(row) };
+                    std::array<double, 4> q = { columns[layout.rotation[1]].value(row),
+                                                columns[layout.rotation[2]].value(row),
+                                                columns[layout.rotation[3]].value(row),
+                                                columns[layout.rotation[0]].value(row) };
+                    double length = std::sqrt((q[0] * q[0]) + (q[1] * q[1]) + (q[2] * q[2]) + (q[3] * q[3]));
+                    if (!(length > 0.0) || !std::isfinite(length))
+                    {
+                        q = { 0.0, 0.0, 0.0, 1.0 };
+                        length = 1.0;
+                        degenerate++;
+                    }
                     for (size_t c = 0; c < 4; c++)
                     {
-                        rotation.values[(row * 4) + c] = static_cast<float>(q[c]);
+                        rotation.values[(row * 4) + c] = static_cast<float>(q[c] / length);
                     }
+                }
+                if (degenerate > 0)
+                {
+                    ctx.diagnostics.note(
+                        std::to_string(degenerate) + (degenerate == 1 ? " splat has" : " splats have") +
+                        " a zero or non-finite rotation, read as none"
+                    );
                 }
                 vertices.custom.push_back(std::move(rotation));
 
@@ -553,7 +585,11 @@ namespace importer
             size_t indices = kMissing;
             size_t texcoords = kMissing;
             std::array<size_t, 3> color = { kMissing, kMissing, kMissing };
+            size_t alpha = kMissing;
+            std::array<size_t, 3> normal = { kMissing, kMissing, kMissing };
+            size_t texnumber = kMissing;
             bool has_colors = false;
+            bool has_normals = false;
         };
 
         bool detect_faces(const ply::File &file, FaceLayout &layout, ImportContext &ctx)
@@ -627,7 +663,38 @@ namespace importer
                 std::copy(found.begin(), found.end(), layout.color.begin());
                 layout.has_colors = true;
                 claim(found, claimed);
+
+                const size_t alpha = find_scalar_property(element, "alpha");
+                layout.alpha = alpha != kMissing ? alpha : find_scalar_property(element, "a");
+                if (layout.alpha != kMissing)
+                {
+                    if (!color_type_supported(element.properties[layout.alpha].type))
+                    {
+                        ctx.fail("face color has an unsupported type");
+                        return false;
+                    }
+                    claimed[layout.alpha] = true;
+                }
                 break;
+            }
+
+            layout.texnumber = find_scalar_property(element, "texnumber");
+            if (layout.texnumber != kMissing)
+            {
+                if (!is_integer_type(element.properties[layout.texnumber].type))
+                {
+                    ctx.fail("face texnumber is not an integer");
+                    return false;
+                }
+                claimed[layout.texnumber] = true;
+            }
+
+            std::vector<size_t> normal;
+            if (find_scalar_set(element, { "nx", "ny", "nz" }, normal))
+            {
+                layout.has_normals = true;
+                std::copy(normal.begin(), normal.end(), layout.normal.begin());
+                claim(normal, claimed);
             }
 
             for (size_t p = 0; p < element.properties.size(); p++)
@@ -674,6 +741,100 @@ namespace importer
                 {
                     ctx.diagnostics.note("ignored edge property '" + element.properties[p].name + "'");
                 }
+            }
+            return true;
+        }
+
+        // The tristrips element (Greg Turk's PLY tools): one vertex_indices list holding strips
+        // separated by -1.
+        struct StripLayout
+        {
+            size_t element = kMissing;
+            size_t indices = kMissing;
+        };
+
+        bool detect_strips(const ply::File &file, StripLayout &layout, ImportContext &ctx)
+        {
+            layout.element = find_element(file.header, "tristrips");
+            if (layout.element == kMissing)
+            {
+                return true;
+            }
+            const ply::Element &element = file.header.elements[layout.element];
+            layout.indices = find_property(element, "vertex_indices");
+            if (layout.indices == kMissing)
+            {
+                ctx.fail("PLY tristrips element has no vertex_indices");
+                return false;
+            }
+            const ply::Property &indices = element.properties[layout.indices];
+            if (!indices.is_list || !is_integer_type(indices.type))
+            {
+                ctx.fail("tristrips vertex_indices is not an integer list");
+                return false;
+            }
+            for (size_t p = 0; p < element.properties.size(); p++)
+            {
+                if (p != layout.indices)
+                {
+                    ctx.diagnostics.note("ignored tristrips property '" + element.properties[p].name + "'");
+                }
+            }
+            return true;
+        }
+
+        // Every other triangle of a strip is wound backwards, so its first two corners swap. A
+        // triangle that repeats a corner only joins two strips and has no area, so it is left
+        // out.
+        bool build_strips(
+            const ply::File &file,
+            const StripLayout &strips,
+            const scene::VertexData &read,
+            scene::Primitive &out,
+            ImportContext &ctx
+        )
+        {
+            const size_t vertex_count = read.positions.size();
+            const ply::Column &indices = file.columns[strips.element][strips.indices];
+            const size_t row_count = indices.offsets.empty() ? 0 : indices.offsets.size() - 1;
+            out.topology = scene::Topology::Triangles;
+            for (size_t row = 0; row < row_count; row++)
+            {
+                std::array<uint32_t, 3> window = {};
+                size_t length = 0;
+                for (size_t i = indices.offsets[row]; i < indices.offsets[row + 1]; i++)
+                {
+                    const double value = indices.value(i);
+                    if (value == -1.0)
+                    {
+                        length = 0;
+                        continue;
+                    }
+                    if (value < 0.0 || value >= static_cast<double>(vertex_count))
+                    {
+                        ctx.fail(
+                            "tristrips " + std::to_string(row) + " index " +
+                            std::to_string(static_cast<long long>(value)) + " is out of range"
+                        );
+                        return false;
+                    }
+                    window[0] = window[1];
+                    window[1] = window[2];
+                    window[2] = static_cast<uint32_t>(value);
+                    length++;
+                    if (length < 3 || window[0] == window[1] || window[1] == window[2] || window[0] == window[2])
+                    {
+                        continue;
+                    }
+                    const bool odd = (length % 2) == 0;
+                    out.indices.push_back(odd ? window[1] : window[0]);
+                    out.indices.push_back(odd ? window[0] : window[1]);
+                    out.indices.push_back(window[2]);
+                }
+            }
+            if (!out.indices.empty())
+            {
+                out.vertices = read;
             }
             return true;
         }
@@ -919,11 +1080,201 @@ namespace importer
                 out.faces.colors.resize(face_count);
                 for (size_t face = 0; face < face_count; face++)
                 {
+                    const float alpha = faces.alpha == kMissing ? 1.0f : color_component(columns[faces.alpha], face);
                     out.faces.colors[face] = { color_component(columns[faces.color[0]], face),
                                                color_component(columns[faces.color[1]], face),
-                                               color_component(columns[faces.color[2]], face), 1.0f };
+                                               color_component(columns[faces.color[2]], face), alpha };
                 }
             }
+            if (faces.has_normals)
+            {
+                out.faces.normals.resize(face_count);
+                for (size_t face = 0; face < face_count; face++)
+                {
+                    out.faces.normals[face] = {
+                        static_cast<float>(columns[faces.normal[0]].value(face)),
+                        static_cast<float>(columns[faces.normal[1]].value(face)),
+                        static_cast<float>(columns[faces.normal[2]].value(face)),
+                    };
+                }
+            }
+            return true;
+        }
+
+        template <typename T>
+        std::vector<T> gather(const std::vector<T> &values, const std::vector<uint32_t> &order, size_t width = 1)
+        {
+            std::vector<T> out;
+            if (values.empty())
+            {
+                return out;
+            }
+            out.reserve(order.size() * width);
+            for (const uint32_t index : order)
+            {
+                out.insert(
+                    out.end(), values.begin() + static_cast<std::ptrdiff_t>(index * width),
+                    values.begin() + static_cast<std::ptrdiff_t>((index + 1) * width)
+                );
+            }
+            return out;
+        }
+
+        // The faces of `all` whose texture is `texture`, with only the vertices they use, in
+        // their order of first use. A face is a polygon_sizes entry, or a triangle without them.
+        scene::Primitive
+        select_faces(const scene::Primitive &all, const std::vector<uint32_t> &textures, uint32_t texture)
+        {
+            scene::Primitive out;
+            out.topology = all.topology;
+            out.faces.smoothing_kind = all.faces.smoothing_kind;
+            out.faces.color_space = all.faces.color_space;
+            std::vector<uint32_t> remap(all.vertices.count(), UINT32_MAX);
+            std::vector<uint32_t> order;
+            size_t corner = 0;
+            for (size_t face = 0; face < textures.size(); face++)
+            {
+                const size_t corners = all.polygon_sizes.empty() ? 3 : (all.polygon_sizes[face] - 2) * 3;
+                if (textures[face] == texture)
+                {
+                    for (size_t k = corner; k < corner + corners; k++)
+                    {
+                        const uint32_t vertex = all.indices[k];
+                        if (remap[vertex] == UINT32_MAX)
+                        {
+                            remap[vertex] = static_cast<uint32_t>(order.size());
+                            order.push_back(vertex);
+                        }
+                        out.indices.push_back(remap[vertex]);
+                    }
+                    if (!all.polygon_sizes.empty())
+                    {
+                        out.polygon_sizes.push_back(all.polygon_sizes[face]);
+                    }
+                    if (!all.faces.colors.empty())
+                    {
+                        out.faces.colors.push_back(all.faces.colors[face]);
+                    }
+                    if (!all.faces.normals.empty())
+                    {
+                        out.faces.normals.push_back(all.faces.normals[face]);
+                    }
+                    if (!all.faces.smoothing_groups.empty())
+                    {
+                        out.faces.smoothing_groups.push_back(all.faces.smoothing_groups[face]);
+                    }
+                }
+                corner += corners;
+            }
+
+            const scene::VertexData &from = all.vertices;
+            scene::VertexData &to = out.vertices;
+            to.positions = gather(from.positions, order);
+            to.normals = gather(from.normals, order);
+            to.tangents = gather(from.tangents, order);
+            to.tangent_uv_set = from.tangent_uv_set;
+            // Without source points each vertex is its own PLY vertex, which the split renumbers.
+            to.source_position = from.source_position.empty() ? order : gather(from.source_position, order);
+            for (const scene::UvSet &set : from.uvs)
+            {
+                to.uvs.push_back({ set.name, gather(set.values, order) });
+            }
+            for (const scene::ColorSet &set : from.colors)
+            {
+                to.colors.push_back({ set.name, set.space, set.has_alpha, gather(set.values, order) });
+            }
+            for (const scene::CustomAttribute &attribute : from.custom)
+            {
+                to.custom.push_back({ attribute.name, attribute.components,
+                                      gather(attribute.values, order, attribute.components) });
+            }
+            return out;
+        }
+
+        // One Phong material per TextureFile that a textured triangle primitive uses: the face's
+        // texnumber, or the first file. Faces on several textures split into one primitive each.
+        bool assign_textures(
+            const ply::File &file,
+            const FaceLayout &faces,
+            const std::vector<std::string> &files,
+            bool has_faces,
+            ImportContext &ctx,
+            scene::Scene &out,
+            scene::Mesh &mesh
+        )
+        {
+            std::vector<uint32_t> materials(files.size(), scene::NONE);
+            const auto material_for = [&](uint32_t texture)
+            {
+                if (materials[texture] == scene::NONE)
+                {
+                    scene::Texture entry;
+                    entry.image = add_image_file(ctx, out, files[texture]);
+                    out.textures.push_back(std::move(entry));
+
+                    scene::Material material;
+                    material.model = scene::ShadingModel::Phong;
+                    material.phong.emplace();
+                    material.phong->diffuse = { 1.0f, 1.0f, 1.0f };
+                    material.phong->diffuse_texture.texture = static_cast<uint32_t>(out.textures.size() - 1);
+                    materials[texture] = static_cast<uint32_t>(out.materials.size());
+                    out.materials.push_back(std::move(material));
+                }
+                return materials[texture];
+            };
+
+            std::vector<scene::Primitive> split;
+            for (size_t p = 0; p < mesh.primitives.size(); p++)
+            {
+                scene::Primitive &primitive = mesh.primitives[p];
+                if (primitive.topology != scene::Topology::Triangles || primitive.vertices.uvs.empty())
+                {
+                    continue;
+                }
+                // The face primitive comes first and is the only one with texnumbers.
+                if (p != 0 || !has_faces || faces.texnumber == kMissing)
+                {
+                    primitive.material = material_for(0);
+                    continue;
+                }
+                const ply::Column &column = file.columns[faces.element][faces.texnumber];
+                const size_t face_count = column.size();
+                std::vector<uint32_t> textures(face_count);
+                std::vector<uint32_t> used;
+                for (size_t face = 0; face < face_count; face++)
+                {
+                    const double value = column.value(face);
+                    if (value < 0.0 || value >= static_cast<double>(files.size()))
+                    {
+                        ctx.fail(
+                            "face " + std::to_string(face) + " texnumber " +
+                            std::to_string(static_cast<long long>(value)) + " names no TextureFile"
+                        );
+                        return false;
+                    }
+                    textures[face] = static_cast<uint32_t>(value);
+                    if (std::find(used.begin(), used.end(), textures[face]) == used.end())
+                    {
+                        used.push_back(textures[face]);
+                    }
+                }
+                if (used.size() <= 1)
+                {
+                    primitive.material = material_for(used.empty() ? 0 : used.front());
+                    continue;
+                }
+                for (const uint32_t texture : used)
+                {
+                    split.push_back(select_faces(primitive, textures, texture));
+                    split.back().material = material_for(texture);
+                }
+                primitive = std::move(split.front());
+                split.erase(split.begin());
+            }
+            mesh.primitives.insert(
+                mesh.primitives.begin() + 1, std::make_move_iterator(split.begin()),
+                std::make_move_iterator(split.end())
+            );
             return true;
         }
 
@@ -1002,14 +1353,17 @@ namespace importer
 
         FaceLayout face_layout;
         EdgeLayout edge_layout;
-        if (!detect_faces(file, face_layout, ctx) || !detect_edges(file, edge_layout, ctx))
+        StripLayout strip_layout;
+        if (!detect_faces(file, face_layout, ctx) || !detect_edges(file, edge_layout, ctx) ||
+            !detect_strips(file, strip_layout, ctx))
         {
             return false;
         }
 
         for (size_t e = 0; e < file.header.elements.size(); e++)
         {
-            if (e != vertex_element && e != face_layout.element && e != edge_layout.element)
+            if (e != vertex_element && e != face_layout.element && e != edge_layout.element &&
+                e != strip_layout.element)
             {
                 ctx.diagnostics.note("ignored element '" + file.header.elements[e].name + "'");
             }
@@ -1019,7 +1373,7 @@ namespace importer
         scene::VertexData vertices;
         try
         {
-            vertices = read_vertices(file, vertex_element, vertex_layout, origin);
+            vertices = read_vertices(file, vertex_element, vertex_layout, origin, ctx);
         }
         catch (const std::bad_alloc &)
         {
@@ -1039,24 +1393,27 @@ namespace importer
             {
                 return false;
             }
-
-            const std::string texture_name = ply_texture_file(file.header.comments);
-            if (!texture_name.empty() && !triangles.vertices.uvs.empty())
-            {
-                const uint32_t image = add_image_file(ctx, out, texture_name);
-                scene::Texture texture;
-                texture.image = image;
-                out.textures.push_back(std::move(texture));
-
-                scene::Material material;
-                material.model = scene::ShadingModel::Phong;
-                material.phong.emplace();
-                material.phong->diffuse = { 1.0f, 1.0f, 1.0f };
-                material.phong->diffuse_texture.texture = 0;
-                out.materials.push_back(std::move(material));
-                triangles.material = 0;
-            }
             mesh.primitives.push_back(std::move(triangles));
+        }
+        bool has_strips = false;
+        if (strip_layout.element != kMissing)
+        {
+            scene::Primitive strips;
+            if (!build_strips(file, strip_layout, vertices, strips, ctx))
+            {
+                return false;
+            }
+            has_strips = !strips.indices.empty();
+            if (has_strips)
+            {
+                mesh.primitives.push_back(std::move(strips));
+            }
+        }
+
+        const std::vector<std::string> texture_files = ply_texture_files(file.header.comments);
+        if (!texture_files.empty() && !assign_textures(file, face_layout, texture_files, has_faces, ctx, out, mesh))
+        {
+            return false;
         }
 
         if (has_edges)
@@ -1068,7 +1425,7 @@ namespace importer
             }
             mesh.primitives.push_back(std::move(lines));
         }
-        else if (!has_faces)
+        else if (!has_faces && !has_strips)
         {
             scene::Primitive points;
             points.topology = scene::Topology::Points;
@@ -1097,7 +1454,8 @@ namespace importer
             token = "binary_big_endian";
         }
         out.source.format = "PLY";
-        out.source.version = std::string(token) + " " + file.header.version;
+        out.source.version = file.header.version;
+        out.extras.properties.push_back({ "encoding", token });
         return true;
     }
 } // namespace importer

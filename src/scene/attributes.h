@@ -101,6 +101,6 @@ namespace scene
         // for every corner of their face; vertex colors win where both exist.
         std::vector<vec4> colors;
         ColorSpace color_space = ColorSpace::Unknown;
-        std::vector<vec3> normals; // STL facet normals, as authored (may be zero or unnormalized)
+        std::vector<vec3> normals; // STL and PLY face normals, as authored (may be zero or unnormalized)
     };
 } // namespace scene

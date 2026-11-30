@@ -373,6 +373,7 @@ add_executable(rasterminal
   src/scene/validate.cpp
   src/import/resources.cpp
   src/import/triangulate.cpp
+  src/import/numbers.cpp
   src/import/registry.cpp
   src/import/import.cpp
   src/import/images.cpp
@@ -449,6 +450,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_resources.cpp
     tests/import/test_import.cpp
     tests/import/test_triangulate.cpp
+    tests/import/test_numbers.cpp
     tests/import/test_images.cpp
     tests/import/test_image_decode.cpp
     tests/import/test_dds.cpp
@@ -511,6 +513,7 @@ if(RASTERMINAL_BUILD_TESTS)
     src/args.cpp
     src/import/resources.cpp
     src/import/triangulate.cpp
+    src/import/numbers.cpp
     src/import/registry.cpp
     src/import/import.cpp
     src/import/images.cpp

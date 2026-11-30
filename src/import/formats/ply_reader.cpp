@@ -1,12 +1,12 @@
 #include "src/import/formats/ply_reader.h"
 
 #include "src/import/byte_reader.h"
+#include "src/import/numbers.h"
 #include "src/platform/file.h"
 
 #include <algorithm>
 #include <cassert>
 #include <cerrno>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -863,32 +863,28 @@ namespace importer::ply
 
         bool parse_ascii_float(const std::string &token, Type type, uint8_t *destination, std::string &error)
         {
-            errno = 0;
-            char *end = nullptr;
-            const double value = std::strtod(token.c_str(), &end);
-            if (end != token.c_str() + token.size() || end == token.c_str())
+            Parsed parsed = Parsed::Number;
+            if (type == Type::Float32)
+            {
+                float value = 0.0f;
+                parsed = parse_float(token, value);
+                std::memcpy(destination, &value, sizeof(value));
+            }
+            else
+            {
+                double value = 0.0;
+                parsed = parse_double(token, value);
+                std::memcpy(destination, &value, sizeof(value));
+            }
+            if (parsed == Parsed::NotANumber)
             {
                 error = "value \"" + token + "\" is not a number";
                 return false;
             }
-            if (errno == ERANGE && std::isinf(value))
+            if (parsed == Parsed::TooLarge)
             {
                 error = "value \"" + token + "\" is out of range";
                 return false;
-            }
-            if (type == Type::Float32)
-            {
-                if (std::isfinite(value) && std::fabs(value) > static_cast<double>(std::numeric_limits<float>::max()))
-                {
-                    error = "value \"" + token + "\" does not fit a float";
-                    return false;
-                }
-                const auto narrowed = static_cast<float>(value);
-                std::memcpy(destination, &narrowed, sizeof(narrowed));
-            }
-            else
-            {
-                std::memcpy(destination, &value, sizeof(value));
             }
             return true;
         }

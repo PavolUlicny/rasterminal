@@ -191,6 +191,76 @@ TEST(ply_scene, edges_become_lines)
     ASSERT_TRUE(lines.indices == expected);
 }
 
+TEST(ply_scene, face_alpha_and_normals)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 3\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "element face 1\n"
+                             "property list uchar int vertex_indices\n"
+                             "property uchar red\nproperty uchar green\nproperty uchar blue\nproperty uchar alpha\n"
+                             "property float nx\nproperty float ny\nproperty float nz\n"
+                             "end_header\n"
+                             "0 0 0\n1 0 0\n0 1 0\n"
+                             "3 0 1 2 255 0 0 51 0 0 2\n";
+    const TmpFile file(tmp_path("ply_scene_face_alpha.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    ASSERT_TRUE(result.diagnostics.messages().empty());
+    const scene::Primitive &primitive = only_primitive(result.scene);
+    ASSERT_EQ(primitive.faces.colors.size(), size_t{ 1 });
+    ASSERT_NEAR(primitive.faces.colors[0].x, 1.0, 1e-6);
+    ASSERT_NEAR(primitive.faces.colors[0].w, 0.2, 1e-6);
+    ASSERT_EQ(primitive.faces.normals.size(), size_t{ 1 });
+    ASSERT_NEAR(primitive.faces.normals[0].z, 2.0, 1e-6);
+}
+
+// Two strips in one list, separated by -1. Every other triangle of a strip is wound back, and
+// the repeated 3 of the second strip makes a zero-area triangle that is left out.
+TEST(ply_scene, triangle_strips)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 6\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "element tristrips 1\n"
+                             "property list int int vertex_indices\n"
+                             "end_header\n"
+                             "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 2 0\n1 2 0\n"
+                             "10 0 1 2 3 -1 2 3 3 4 5\n";
+    const TmpFile file(tmp_path("ply_scene_strips.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    const scene::Primitive &primitive = only_primitive(result.scene);
+    ASSERT_EQ(primitive.topology, scene::Topology::Triangles);
+    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 6 });
+    const std::vector<uint32_t> expected = { 0, 1, 2, 2, 1, 3, 3, 4, 5 };
+    ASSERT_TRUE(primitive.indices == expected);
+
+    const std::string bad = "ply\nformat ascii 1.0\n"
+                            "element vertex 3\n"
+                            "property float x\nproperty float y\nproperty float z\n"
+                            "element tristrips 1\n"
+                            "property list int int vertex_indices\n"
+                            "end_header\n"
+                            "0 0 0\n1 0 0\n0 1 0\n"
+                            "3 0 1 7\n";
+    const TmpFile bad_file(tmp_path("ply_scene_bad_strips.ply"), bad);
+    assert_import_rejects(bad_file.path);
+}
+
+// FLT_MAX printed with nine digits is just above FLT_MAX as a double but rounds to it.
+TEST(ply_scene, ascii_float_max_spelling)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 1\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "end_header\n"
+                             "3.4028235e38 0 0\n";
+    const TmpFile file(tmp_path("ply_scene_float_max.ply"), text);
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    ASSERT_EQ(only_primitive(result.scene).vertices.positions.size(), size_t{ 1 });
+}
+
 TEST(ply_scene, vertex_only_files_are_points)
 {
     const std::string text = "ply\nformat ascii 1.0\n"
@@ -388,6 +458,55 @@ TEST(ply_scene, texture_file_makes_a_phong_material)
     ASSERT_TRUE(result.scene.materials.empty());
 }
 
+// Two TextureFile lines; each face's texnumber picks one, so the quad (on texture 1) and the
+// triangle (on texture 0) become one primitive each, with only the vertices they use. A
+// texnumber past the files is rejected.
+TEST(ply_scene, texnumber_picks_a_texture_file)
+{
+    const TmpFile first(tmp_path("ply_scene_tex_a.png"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    const TmpFile second(tmp_path("ply_scene_tex_b.png"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    const std::string head = "ply\nformat ascii 1.0\n"
+                             "comment TextureFile ply_scene_tex_a.png\n"
+                             "comment TextureFile ply_scene_tex_b.png\n"
+                             "element vertex 6\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "property float u\nproperty float v\n"
+                             "element face 2\n"
+                             "property list uchar int vertex_indices\n"
+                             "property int texnumber\n"
+                             "end_header\n"
+                             "0 0 0 0 0\n1 0 0 1 0\n1 1 0 1 1\n0 1 0 0 1\n2 0 0 0 0\n2 1 0 0 1\n";
+    const TmpFile file(tmp_path("ply_scene_texnumber.ply"), head + "4 0 1 2 3 1\n3 1 4 5 0\n");
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    ASSERT_EQ(result.scene.meshes.size(), size_t{ 1 });
+    const std::vector<scene::Primitive> &primitives = result.scene.meshes[0].primitives;
+    ASSERT_EQ(primitives.size(), size_t{ 2 });
+    ASSERT_EQ(result.scene.materials.size(), size_t{ 2 });
+    ASSERT_EQ(result.scene.images.size(), size_t{ 2 });
+
+    const scene::Primitive &quad = primitives[0];
+    ASSERT_EQ(quad.vertices.positions.size(), size_t{ 4 });
+    ASSERT_EQ(quad.indices.size(), size_t{ 6 });
+    ASSERT_TRUE(quad.polygon_sizes == (std::vector<uint32_t>{ 4 }));
+    const scene::Material &quad_material = result.scene.materials[quad.material];
+    ASSERT_TRUE(quad_material.phong.has_value());
+    const uint32_t quad_image = result.scene.textures[quad_material.phong->diffuse_texture.texture].image;
+    ASSERT_TRUE(result.scene.images[quad_image].uri.find("ply_scene_tex_b.png") != std::string::npos);
+
+    const scene::Primitive &triangle = primitives[1];
+    ASSERT_EQ(triangle.vertices.positions.size(), size_t{ 3 });
+    ASSERT_TRUE(triangle.polygon_sizes == (std::vector<uint32_t>{ 3 }));
+    ASSERT_TRUE(triangle.vertices.source_position == (std::vector<uint32_t>{ 1, 4, 5 }));
+    const scene::Material &triangle_material = result.scene.materials[triangle.material];
+    ASSERT_TRUE(triangle_material.phong.has_value());
+    const uint32_t triangle_image = result.scene.textures[triangle_material.phong->diffuse_texture.texture].image;
+    ASSERT_TRUE(result.scene.images[triangle_image].uri.find("ply_scene_tex_a.png") != std::string::npos);
+
+    const TmpFile bad(tmp_path("ply_scene_bad_texnumber.ply"), head + "4 0 1 2 3 2\n3 1 4 5 0\n");
+    assert_import_rejects(bad.path);
+}
+
 TEST(ply_scene, gaussian_splats)
 {
     std::string text = "ply\nformat ascii 1.0\n"
@@ -402,7 +521,7 @@ TEST(ply_scene, gaussian_splats)
     {
         text += "property float f_rest_" + std::to_string(i) + "\n";
     }
-    // rot_0 is w in 3DGS; the scene keeps glTF's x y z w order and the authored length.
+    // rot_0 is w in 3DGS; the scene keeps glTF's x y z w order.
     text += "end_header\n"
             "0 0 0 0 0 0 "
             "0.6931471805599453 0.6931471805599453 0.6931471805599453 "
@@ -429,7 +548,7 @@ TEST(ply_scene, gaussian_splats)
     ASSERT_NEAR(rotation->values[0], 0.0f, 1e-6f);
     ASSERT_NEAR(rotation->values[1], 0.0f, 1e-6f);
     ASSERT_NEAR(rotation->values[2], 0.0f, 1e-6f);
-    ASSERT_NEAR(rotation->values[3], 2.0f, 1e-6f);
+    ASSERT_NEAR(rotation->values[3], 1.0f, 1e-6f);
 
     const scene::CustomAttribute *opacity = custom_attribute(primitive, "splat:opacity");
     ASSERT_TRUE(opacity != nullptr);
@@ -474,10 +593,51 @@ TEST(ply_scene, gaussian_splats)
     assert_import_rejects(bad_file.path);
 }
 
-TEST(ply_scene, splat_rotations_are_kept_as_authored)
+// The coefficients' header order does not matter: each name gives its index. A gap in the
+// numbering is rejected.
+TEST(ply_scene, splat_coefficients_in_any_header_order)
 {
-    // The scene keeps authored values: the quaternion is not normalized, and a zero
-    // quaternion stays zero instead of being replaced with the identity.
+    const std::string head = "ply\nformat ascii 1.0\n"
+                             "element vertex 1\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "property float scale_0\nproperty float scale_1\nproperty float scale_2\n"
+                             "property float rot_0\nproperty float rot_1\nproperty float rot_2\nproperty float rot_3\n"
+                             "property float opacity\n"
+                             "property float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\n";
+    std::string text = head;
+    std::string values;
+    for (int i = 8; i >= 0; i--)
+    {
+        text += "property float f_rest_" + std::to_string(i) + "\n";
+        values += " " + std::to_string(i);
+    }
+    text += "end_header\n0 0 0 0 0 0 1 0 0 0 0 0 0 0" + values + "\n";
+    const TmpFile file(tmp_path("ply_scene_splats_reversed.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    const scene::CustomAttribute *sh = custom_attribute(only_primitive(result.scene), "splat:sh");
+    ASSERT_TRUE(sh != nullptr);
+    const std::vector<float> expected = { 0, 3, 6, 1, 4, 7, 2, 5, 8 };
+    ASSERT_EQ(sh->values.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); i++)
+    {
+        ASSERT_NEAR(sh->values[i], expected[i], 1e-6f);
+    }
+
+    std::string gap = head;
+    for (const int i : { 0, 1, 2, 3, 4, 5, 6, 7, 9 })
+    {
+        gap += "property float f_rest_" + std::to_string(i) + "\n";
+    }
+    gap += "end_header\n0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 2 3 4 5 6 7 9\n";
+    const TmpFile gap_file(tmp_path("ply_scene_splats_gap.ply"), gap);
+    assert_import_rejects(gap_file.path);
+}
+
+// The scene holds unit quaternions: 3DGS files store them unnormalized and w first. A zero
+// quaternion has no rotation and becomes the identity, with a note.
+TEST(ply_scene, splat_rotations_are_normalized)
+{
     const std::string text = "ply\nformat ascii 1.0\n"
                              "element vertex 2\n"
                              "property float x\nproperty float y\nproperty float z\n"
@@ -496,13 +656,36 @@ TEST(ply_scene, splat_rotations_are_kept_as_authored)
     const scene::CustomAttribute *rotation = custom_attribute(primitive, "splat:rotation");
     ASSERT_TRUE(rotation != nullptr);
     ASSERT_EQ(rotation->components, uint32_t{ 4 });
-    // 3DGS stores w first; the scene keeps glTF's x y z w.
-    const float expected[] = { 3.0f, 2.0f, 1.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    const float length = std::sqrt(30.0f);
+    const float expected[] = { 3.0f / length, 2.0f / length, 1.0f / length, 4.0f / length, 0.0f, 0.0f, 0.0f, 1.0f };
     ASSERT_EQ(rotation->values.size(), sizeof(expected) / sizeof(expected[0]));
     for (size_t i = 0; i < rotation->values.size(); i++)
     {
         ASSERT_NEAR(rotation->values[i], expected[i], 1e-6f);
     }
+    const std::vector<std::string> &notes = result.diagnostics.messages();
+    ASSERT_TRUE(
+        std::find(notes.begin(), notes.end(), "1 splat has a zero or non-finite rotation, read as none") != notes.end()
+    );
+}
+
+TEST(ply_scene, version_without_the_encoding)
+{
+    const std::string text = "ply\nformat binary_little_endian 1.0\n"
+                             "element vertex 1\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "end_header\n" +
+                             std::string(12, '\0');
+    const TmpFile file(tmp_path("ply_scene_version.ply"), text);
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    ASSERT_TRUE(result.scene.source.version == "1.0");
+    const std::vector<scene::Property> &properties = result.scene.extras.properties;
+    const auto encoding = std::find_if(
+        properties.begin(), properties.end(),
+        [](const scene::Property &property) { return property.name == "encoding"; }
+    );
+    ASSERT_TRUE(encoding != properties.end());
+    ASSERT_TRUE(encoding->value == "binary_little_endian");
 }
 
 TEST(ply_scene, big_endian_binary)

@@ -2,6 +2,7 @@
 
 #include "src/import/byte_reader.h"
 #include "src/import/context.h"
+#include "src/import/numbers.h"
 #include "src/math/linalg.h"
 #include "src/platform/file.h"
 #include "src/scene/scene.h"
@@ -12,8 +13,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -36,15 +37,24 @@ namespace importer
         // Indices are uint32_t and UINT32_MAX stays reserved for NONE.
         constexpr size_t kMaxVertices = std::numeric_limits<uint32_t>::max() - 1;
 
+        constexpr std::string_view kUtf8Bom = "\xEF\xBB\xBF";
+
+        // The whitespace within a line.
         constexpr bool is_separator(char c) noexcept
         {
-            return c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f';
+            return c == ' ' || c == '\t' || c == '\v' || c == '\f';
         }
 
-        // Classification reads raw bytes, before lines are split, so it also skips newlines.
-        constexpr bool is_header_space(char c) noexcept
+        // LF, CRLF and the old Macintosh CR all end a line.
+        constexpr bool is_line_end(char c) noexcept
         {
-            return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+            return c == '\n' || c == '\r';
+        }
+
+        // Whether text can hold this byte; 0x80 and up may be part of a UTF-8 solid name.
+        constexpr bool is_text_byte(uint8_t byte) noexcept
+        {
+            return (byte >= 0x20U && byte != 0x7FU) || (byte >= 0x09U && byte <= 0x0DU);
         }
 
         struct PositionKey
@@ -153,7 +163,7 @@ namespace importer
             scene::Scene &out,
             std::vector<SolidBuilder> &solids,
             const std::string &root_name,
-            const char *version,
+            const char *encoding,
             ImportContext &ctx
         )
         {
@@ -176,6 +186,8 @@ namespace importer
             scene::Node node;
             node.name = root_name;
             node.mesh = 0;
+            // STL states no up axis; Z-up is the convention of the CAD and 3D printing tools that
+            // write it.
             node.local.trs.rotation = { -std::sqrt(0.5), 0.0, 0.0, std::sqrt(0.5) };
             out.nodes.push_back(std::move(node));
 
@@ -185,9 +197,8 @@ namespace importer
             out.default_scene = 0;
 
             out.source.format = "STL";
-            out.source.version = version;
-            out.source.up = scene::Axis::PosZ;
-            out.source.handedness = scene::Handedness::Right;
+            out.source.handedness = scene::Handedness::Right; // facets follow the right-hand rule
+            out.extras.properties.push_back({ "encoding", encoding });
             return true;
         }
 
@@ -300,8 +311,6 @@ namespace importer
             return finish_scene(out, solids, "", "binary", ctx);
         }
 
-        // Fills a line's tokens with the whitespace the STL grammar uses: space, tab, CR, vertical
-        // tab and form feed. The line itself has no newline.
         void split_tokens(std::string_view line, std::vector<std::string_view> &tokens)
         {
             tokens.clear();
@@ -326,16 +335,7 @@ namespace importer
 
         bool parse_number(std::string_view token, float &value)
         {
-            const std::string text(token);
-            char *end = nullptr;
-            const float parsed = std::strtof(text.c_str(), &end);
-            // The program never calls setlocale, so strtof reads '.' decimals on every host.
-            if (end != text.c_str() + text.size())
-            {
-                return false;
-            }
-            value = parsed;
-            return true;
+            return parse_float(std::string(token), value) == Parsed::Number;
         }
 
         // The solid name is the rest of the line after `solid` and one separator, trimmed.
@@ -380,6 +380,10 @@ namespace importer
 
             bool process(std::string_view line, size_t line_number)
             {
+                if (line_number == 1 && line.substr(0, kUtf8Bom.size()) == kUtf8Bom)
+                {
+                    line.remove_prefix(kUtf8Bom.size());
+                }
                 split_tokens(line, tokens);
                 if (tokens.empty())
                 {
@@ -513,6 +517,7 @@ namespace importer
                 std::array<char, kAsciiChunkBytes> buffer = {};
                 std::string line;
                 size_t line_number = 1;
+                bool after_cr = false;
                 for (;;)
                 {
                     // A failed fread returns short, which ends the loop before the next read.
@@ -521,7 +526,14 @@ namespace importer
                     size_t begin = 0;
                     for (size_t i = 0; i < got; i++)
                     {
-                        if (buffer[i] != '\n')
+                        const bool completes_crlf = after_cr && buffer[i] == '\n';
+                        after_cr = buffer[i] == '\r';
+                        if (completes_crlf)
+                        {
+                            begin = i + 1;
+                            continue;
+                        }
+                        if (!is_line_end(buffer[i]))
                         {
                             continue;
                         }
@@ -530,10 +542,6 @@ namespace importer
                         {
                             ctx_->fail("ASCII STL line longer than 64 KB");
                             return false;
-                        }
-                        if (!line.empty() && line.back() == '\r')
-                        {
-                            line.pop_back();
                         }
                         if (!process(line, line_number))
                         {
@@ -559,16 +567,9 @@ namespace importer
                         break;
                     }
                 }
-                if (!line.empty())
+                if (!line.empty() && !process(line, line_number))
                 {
-                    if (line.back() == '\r')
-                    {
-                        line.pop_back();
-                    }
-                    if (!process(line, line_number))
-                    {
-                        return false;
-                    }
+                    return false;
                 }
                 if (facet_open)
                 {
@@ -586,7 +587,32 @@ namespace importer
             {
                 return false;
             }
-            return finish_scene(out, parser.solids, parser.first_solid_name, "ASCII", ctx);
+            return finish_scene(out, parser.solids, parser.first_solid_name, "ascii", ctx);
+        }
+
+        // Whether the file's first word, after a BOM and any amount of whitespace, starts with
+        // `solid`. It is matched case-insensitively; the parser keeps the spec's case.
+        bool starts_with_solid(std::FILE *file, const uint8_t *header)
+        {
+            const bool has_bom = std::memcmp(header, kUtf8Bom.data(), kUtf8Bom.size()) == 0;
+            if (std::fseek(file, has_bom ? static_cast<long>(kUtf8Bom.size()) : 0L, SEEK_SET) != 0)
+            {
+                return false;
+            }
+            int c = std::fgetc(file);
+            while (c != EOF && (is_separator(static_cast<char>(c)) || is_line_end(static_cast<char>(c))))
+            {
+                c = std::fgetc(file);
+            }
+            for (const char expected : std::string_view("solid"))
+            {
+                if (c == EOF || (static_cast<uint32_t>(c) | 0x20U) != static_cast<uint32_t>(expected))
+                {
+                    return false;
+                }
+                c = std::fgetc(file);
+            }
+            return true;
         }
     } // namespace
 
@@ -607,20 +633,7 @@ namespace importer
             return false;
         }
 
-        // Detect `solid` after a BOM and leading whitespace, bounded by the bytes read. Only the
-        // first keyword is matched case-insensitively; the parser keeps the spec's case.
-        size_t pos = 0;
-        if (std::memcmp(header, "\xEF\xBB\xBF", 3) == 0)
-        {
-            pos = 3;
-        }
-        while (pos < header_size && is_header_space(static_cast<char>(header[pos])))
-        {
-            pos++;
-        }
-        const auto lower = [](uint8_t c) noexcept { return static_cast<uint8_t>(c | 0x20U); };
-        bool ascii = pos + 5 <= header_size && lower(header[pos]) == 's' && lower(header[pos + 1]) == 'o' &&
-                     lower(header[pos + 2]) == 'l' && lower(header[pos + 3]) == 'i' && lower(header[pos + 4]) == 'd';
+        bool ascii = starts_with_solid(file.get(), header);
 
         // Reset after a partial fread because its resulting position may be indeterminate.
         uint8_t count_bytes[4] = {};
@@ -634,9 +647,11 @@ namespace importer
         const bool fits_binary =
             have_triangle_count && file_size >= 0 && static_cast<uint64_t>(file_size) >= expected_binary;
 
-        // A solid-prefixed binary file is identified by satisfying its declared binary size.
-        // Allow trailing bytes. Truncated ambiguous files fall through to bounded ASCII rejection.
-        if (ascii && fits_binary)
+        // A solid-prefixed file is binary when it holds the records it declares, with trailing
+        // bytes allowed, or when its count is not text. Four text bytes read as a count of at
+        // least 151 million, over 7 GB of records, so a truncated binary file has some other byte.
+        const bool count_is_text = std::all_of(std::begin(count_bytes), std::end(count_bytes), is_text_byte);
+        if (fits_binary || (have_triangle_count && !count_is_text))
         {
             ascii = false;
         }
