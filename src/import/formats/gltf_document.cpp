@@ -1,13 +1,19 @@
 #include "src/import/formats/gltf_document.h"
 
 #include "src/import/byte_reader.h"
+#include "src/import/formats/gltf_json.h"
 #include "src/import/context.h"
 #include "src/import/resources.h"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
+#include <optional>
+#include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -49,7 +55,9 @@ namespace importer::gltf
         };
 
         // The 12-byte header and the chunks up to the container length. File bytes past
-        // `length` are ignored, as the GLB format allows.
+        // `length` are ignored, as the GLB format allows. Chunk lengths that are not multiples
+        // of four, and a BIN chunk after unknown ones, break the format but leave no doubt
+        // about what the chunks hold, so they are read; a second JSON or BIN chunk is not.
         [[nodiscard]] bool find_glb_chunks(const std::vector<uint8_t> &file, GlbChunks &chunks, std::string &error)
         {
             ByteReader reader(file.data(), file.size());
@@ -105,6 +113,11 @@ namespace importer::gltf
                     chunks.json_offset = data_offset;
                     chunks.json_size = chunk_length;
                     have_json = true;
+                }
+                else if (chunk_type == chunk_json)
+                {
+                    error = "GLB has more than one JSON chunk";
+                    return false;
                 }
                 else if (chunk_type == chunk_bin)
                 {
@@ -203,6 +216,135 @@ namespace importer::gltf
             buffer.data_free_method = cgltf_data_free_method_none;
             return true;
         }
+        // "<major>.<minor>" with at most nine digits each; false for anything else.
+        bool parse_version(const std::string &text, unsigned long &major, unsigned long &minor)
+        {
+            const size_t dot = text.find('.');
+            const auto digits = [](const std::string &part)
+            { return !part.empty() && part.size() <= 9 && part.find_first_not_of("0123456789") == std::string::npos; };
+            if (dot == std::string::npos || !digits(text.substr(0, dot)) || !digits(text.substr(dot + 1)))
+            {
+                return false;
+            }
+            major = std::stoul(text.substr(0, dot));
+            minor = std::stoul(text.substr(dot + 1));
+            return true;
+        }
+
+        // This loader reads glTF 2.0. A later 2.x file loads unless its minVersion says a 2.0
+        // reader is not enough. A missing version is let through, as cgltf does.
+        bool version_supported(const cgltf_asset &asset, std::string &error)
+        {
+            for (const char *const field : { asset.version, asset.min_version })
+            {
+                if (field == nullptr)
+                {
+                    continue;
+                }
+                const std::string text = json_text(field);
+                unsigned long major = 0;
+                unsigned long minor = 0;
+                const bool known = parse_version(text, major, minor);
+                if (!known || major != 2 || (field == asset.min_version && minor != 0))
+                {
+                    error = std::string(field == asset.min_version ? "glTF minVersion " : "glTF version ") + text +
+                            " is not supported";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // extensionsRequired entries are unique in valid files; keeping it so bounds every
+        // later lookup by the number of supported extensions.
+        void drop_repeated_required(cgltf_data &data)
+        {
+            std::set<std::string> seen;
+            cgltf_size kept = 0;
+            for (cgltf_size i = 0; i < data.extensions_required_count; ++i)
+            {
+                if (seen.insert(json_text(data.extensions_required[i])).second)
+                {
+                    data.extensions_required[kept++] = data.extensions_required[i];
+                }
+                else
+                {
+                    data.memory.free_func(data.memory.user_data, data.extensions_required[i]);
+                }
+            }
+            data.extensions_required_count = kept;
+        }
+
+        // KHR_draco_mesh_compression's attribute values are ids inside the Draco bitstream, but
+        // cgltf resolves them as accessor indices and rejects an id past the accessor count.
+        // The ids are read here, in cgltf's attribute order, and each is overwritten in the
+        // JSON with accessor 0 and padding spaces, so cgltf parses the extension unchanged
+        // otherwise. A Draco primitive declares its attributes as accessors, so accessor 0
+        // exists whenever the file is valid.
+        bool take_draco_ids(const JsonValue &document, uint8_t *json, DracoIds &ids, std::string &error)
+        {
+            const std::vector<int> meshes = document.elements(document.member(0, "meshes"));
+            ids.resize(meshes.size());
+            for (size_t m = 0; m < meshes.size(); ++m)
+            {
+                const std::vector<int> primitives = document.elements(document.member(meshes[m], "primitives"));
+                ids[m].resize(primitives.size());
+                for (size_t p = 0; p < primitives.size(); ++p)
+                {
+                    const int extension =
+                        document.member(document.member(primitives[p], "extensions"), "KHR_draco_mesh_compression");
+                    for (const int value : document.member_values(document.member(extension, "attributes")))
+                    {
+                        int64_t id = 0;
+                        if (!document.integer(value, id) || id < 0 || id > INT64_C(0xFFFFFFFF))
+                        {
+                            error = "mesh " + std::to_string(m) + " primitive " + std::to_string(p) +
+                                    ": a Draco attribute id is not a 32-bit unsigned integer";
+                            return false;
+                        }
+                        ids[m][p].push_back(static_cast<uint32_t>(id));
+                        const auto [first, last] = document.span(value);
+                        json[first] = '0';
+                        std::fill(json + first + 1, json + last, ' ');
+                    }
+                }
+            }
+            return true;
+        }
+        // `count` numbers of a node array member, or nothing when the member is absent or not
+        // exactly that many finite numbers (cgltf then keeps its default or reports the error).
+        template <size_t count>
+        std::optional<std::array<double, count>> numbers(const JsonValue &document, int node, const char *key)
+        {
+            const int array = document.member(node, key);
+            if (document.size(array) != count)
+            {
+                return std::nullopt;
+            }
+            std::array<double, count> out{};
+            const std::vector<int> elements = document.elements(array);
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (!document.number(elements[i], out[i]))
+                {
+                    return std::nullopt;
+                }
+            }
+            return out;
+        }
+
+        void read_node_transforms(const JsonValue &document, std::vector<NodeTransform> &out)
+        {
+            const std::vector<int> nodes = document.elements(document.member(0, "nodes"));
+            out.resize(nodes.size());
+            for (size_t i = 0; i < nodes.size(); ++i)
+            {
+                out[i].matrix = numbers<16>(document, nodes[i], "matrix");
+                out[i].translation = numbers<3>(document, nodes[i], "translation");
+                out[i].rotation = numbers<4>(document, nodes[i], "rotation");
+                out[i].scale = numbers<3>(document, nodes[i], "scale");
+            }
+        }
     } // namespace
 
     Document::~Document()
@@ -219,7 +361,8 @@ namespace importer::gltf
     }
 
     Document::Document(Document &&other) noexcept
-        : data_(other.data_), file_(std::move(other.file_)), owned_(std::move(other.owned_))
+        : data_(other.data_), file_(std::move(other.file_)), owned_(std::move(other.owned_)),
+          draco_ids_(std::move(other.draco_ids_)), node_transforms_(std::move(other.node_transforms_))
     {
         other.data_ = nullptr;
     }
@@ -232,6 +375,8 @@ namespace importer::gltf
             data_ = other.data_;
             file_ = std::move(other.file_);
             owned_ = std::move(other.owned_);
+            draco_ids_ = std::move(other.draco_ids_);
+            node_transforms_ = std::move(other.node_transforms_);
             other.data_ = nullptr;
         }
         return *this;
@@ -243,6 +388,8 @@ namespace importer::gltf
         data_ = nullptr;
         file_.clear();
         owned_.clear();
+        draco_ids_.clear();
+        node_transforms_.clear();
 
         if (!read_file(ctx.path, file_))
         {
@@ -270,6 +417,25 @@ namespace importer::gltf
             bin.size = chunks.bin_size;
         }
 
+        uint8_t *const json_bytes = file_.data() + (json - file_.data());
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) JSON bytes are chars
+        char *const json_chars = reinterpret_cast<char *>(json_bytes);
+        unescape_json_strings(json_chars, json_size);
+        // One parse of our own serves the values cgltf reads with too little precision or the
+        // wrong meaning; malformed JSON is left to cgltf to report.
+        JsonValue document;
+        std::string parse_error;
+        if (document.parse(std::string_view(json_chars, json_size), parse_error))
+        {
+            std::string draco_error;
+            if (!take_draco_ids(document, json_bytes, draco_ids_, draco_error))
+            {
+                ctx.fail(std::move(draco_error));
+                return false;
+            }
+            read_node_transforms(document, node_transforms_);
+        }
+
         cgltf_options options{};
         options.type = cgltf_file_type_gltf;
         const cgltf_result result = cgltf_parse(&options, json, json_size, &data_);
@@ -279,6 +445,13 @@ namespace importer::gltf
             return false;
         }
 
+        std::string version_error;
+        if (!version_supported(data_->asset, version_error))
+        {
+            ctx.fail(std::move(version_error));
+            return false;
+        }
+        drop_repeated_required(*data_);
         for (cgltf_size i = 0; i < data_->buffers_count; ++i)
         {
             if (!load_buffer(ctx, data_->buffers[i], i, bin, owned_))
@@ -295,8 +468,6 @@ namespace importer::gltf
         {
             return {};
         }
-        std::string decoded(text);
-        decoded.resize(cgltf_decode_string(decoded.data()));
-        return decoded;
+        return decode_json_string(text);
     }
 } // namespace importer::gltf

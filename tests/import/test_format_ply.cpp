@@ -321,18 +321,19 @@ TEST(ply_scene, double_positions_use_an_origin)
 
     const importer::ImportResult result = import_scene_or_fail(file.path);
     const scene::Primitive &primitive = only_primitive(result.scene);
-    ASSERT_NEAR(primitive.origin.x, 10000000.5, 1e-6);
-    ASSERT_NEAR(primitive.origin.y, 10000000.5, 1e-6);
-    ASSERT_NEAR(primitive.origin.z, 10000000.0, 1e-6);
+    const scene::dvec3 &origin = result.scene.meshes[0].origin;
+    ASSERT_NEAR(origin.x, 10000000.5, 1e-6);
+    ASSERT_NEAR(origin.y, 10000000.5, 1e-6);
+    ASSERT_NEAR(origin.z, 10000000.0, 1e-6);
 
     const double expected[3][3] = { { 10000000.0, 10000000.0, 10000000.0 },
                                     { 10000001.0, 10000000.0, 10000000.0 },
                                     { 10000000.0, 10000001.0, 10000000.0 } };
     for (size_t i = 0; i < primitive.vertices.positions.size(); i++)
     {
-        const double x = primitive.origin.x + static_cast<double>(primitive.vertices.positions[i].x);
-        const double y = primitive.origin.y + static_cast<double>(primitive.vertices.positions[i].y);
-        const double z = primitive.origin.z + static_cast<double>(primitive.vertices.positions[i].z);
+        const double x = origin.x + static_cast<double>(primitive.vertices.positions[i].x);
+        const double y = origin.y + static_cast<double>(primitive.vertices.positions[i].y);
+        const double z = origin.z + static_cast<double>(primitive.vertices.positions[i].z);
         ASSERT_NEAR(x, expected[i][0], 1e-6 * expected[i][0]);
         ASSERT_NEAR(y, expected[i][1], 1e-6 * expected[i][1]);
         ASSERT_NEAR(z, expected[i][2], 1e-6 * expected[i][2]);

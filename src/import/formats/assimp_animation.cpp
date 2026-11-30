@@ -30,13 +30,13 @@ namespace importer::assimp
             const std::string &animation,
             const std::string &node,
             const char *path,
-            const std::vector<float> &times,
+            const std::vector<double> &times,
             const std::vector<float> &values,
             ImportContext &ctx
         )
         {
             std::string reason;
-            if (std::any_of(times.begin(), times.end(), [](float time) { return !std::isfinite(time); }) ||
+            if (std::any_of(times.begin(), times.end(), [](double time) { return !std::isfinite(time); }) ||
                 std::any_of(values.begin(), values.end(), [](float value) { return !std::isfinite(value); }))
             {
                 reason = "not finite";
@@ -103,7 +103,7 @@ namespace importer::assimp
             sampler.values.reserve(static_cast<size_t>(count) * 3);
             for (unsigned int k = 0; k < count; ++k)
             {
-                sampler.times.push_back(static_cast<float>(keys[k].mTime / tps));
+                sampler.times.push_back(keys[k].mTime / tps);
                 sampler.values.push_back(keys[k].mValue.x);
                 sampler.values.push_back(keys[k].mValue.y);
                 sampler.values.push_back(keys[k].mValue.z);
@@ -137,7 +137,7 @@ namespace importer::assimp
             sampler.values.reserve(static_cast<size_t>(count) * 4);
             for (unsigned int k = 0; k < count; ++k)
             {
-                sampler.times.push_back(static_cast<float>(keys[k].mTime / tps));
+                sampler.times.push_back(keys[k].mTime / tps);
                 sampler.values.push_back(keys[k].mValue.x);
                 sampler.values.push_back(keys[k].mValue.y);
                 sampler.values.push_back(keys[k].mValue.z);
@@ -173,7 +173,7 @@ namespace importer::assimp
             for (unsigned int k = 0; k < source.mNumKeys; ++k)
             {
                 const aiMeshMorphKey &key = source.mKeys[k];
-                sampler.times.push_back(static_cast<float>(key.mTime / tps));
+                sampler.times.push_back(key.mTime / tps);
                 const size_t base = sampler.values.size();
                 sampler.values.resize(base + target_count, 0.0f);
                 for (unsigned int i = 0; i < key.mNumValuesAndWeights; ++i)

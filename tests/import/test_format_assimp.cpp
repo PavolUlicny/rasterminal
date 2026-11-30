@@ -1163,10 +1163,10 @@ TEST(assimp_scene, collada_bump_to_bump_slot)
     ASSERT_EQ(scene.textures.size(), size_t{ 1 });
     ASSERT_TRUE(scene.materials[0].phong.has_value());
     const scene::Phong phong = scene.materials[0].phong.value_or(scene::Phong{});
-    ASSERT_TRUE(phong.bump_texture.valid());
-    ASSERT_FALSE(phong.normal_texture.valid());
+    const scene::TextureRef &bump = scene.materials[0].bump_texture;
+    ASSERT_TRUE(bump.valid());
     ASSERT_FALSE(scene.materials[0].normal_texture.valid());
-    const scene::Texture &texture = scene.textures[phong.bump_texture.texture];
+    const scene::Texture &texture = scene.textures[bump.texture];
     ASSERT_TRUE(scene.images[texture.image].path == image.path());
 }
 
@@ -1176,7 +1176,7 @@ TEST(assimp_scene, amf_raw_embedded_texture)
     ASSERT_EQ(scene.images.size(), size_t{ 1 });
     const scene::Image &image = scene.images[0];
     ASSERT_EQ(image.format, scene::PixelFormat::RGBA8);
-    ASSERT_EQ(image.source_channels, uint8_t{ 4 });
+    ASSERT_EQ(image.source_channels, scene::SourceChannels::RGB);
     ASSERT_TRUE(image.bytes.empty());
     ASSERT_EQ(image.levels.size(), size_t{ 1 });
     ASSERT_EQ(image.levels[0].width, uint32_t{ 1 });
@@ -1198,7 +1198,7 @@ TEST(assimp_scene, amf_raw_embedded_texture)
     // The loader filled the levels, so decoding must leave them as they are.
     importer::Diagnostics diagnostics;
     importer::decode_images(scene, 1, diagnostics);
-    ASSERT_EQ(scene.images[0].source_channels, uint8_t{ 4 });
+    ASSERT_EQ(scene.images[0].source_channels, scene::SourceChannels::RGB);
     ASSERT_EQ(scene.images[0].levels.size(), size_t{ 1 });
     ASSERT_EQ(scene.images[0].levels[0].pixels[1], uint8_t{ 128 });
 }
@@ -1312,8 +1312,8 @@ TEST(assimp_scene, phong_keys_are_read_as_authored)
     ASSERT_NEAR(phong.reflectivity, 0.3f, 0.0f);
     ASSERT_NEAR(phong.optical_density, 1.33f, 0.0f);
     ASSERT_NEAR(out.materials[0].ior, 1.33f, 0.0f);
-    ASSERT_TRUE(phong.bump_texture.valid());
-    ASSERT_NEAR(phong.bump_texture.scale, 4.0f, 0.0f);
+    ASSERT_TRUE(out.materials[0].bump_texture.valid());
+    ASSERT_NEAR(out.materials[0].bump_texture.scale, 4.0f, 0.0f);
 }
 
 // Templates carry no texture, so a textured material is authored whatever its name.
@@ -1587,6 +1587,29 @@ TEST(assimp_scene, skin)
     ASSERT_NEAR(set.weights[2].y, 0.0f, 1e-6f);
 }
 
+// A node holding a skinned and a plain primitive: the plain one carries no joint sets and so
+// keeps the node's transform, where zero weights would collapse it onto the origin.
+TEST(assimp_scene, boneless_primitive_of_a_skinned_node_has_no_joints)
+{
+    std::string collada = kSkinCollada;
+    const std::string controller = R"(<instance_controller url="#skinctrl"/>)";
+    collada.replace(
+        collada.find(controller), controller.size(), controller + R"(<instance_geometry url="#skinmesh"/>)"
+    );
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_boneless", collada, ".dae");
+
+    const scene::Node &mesh_node = scene.nodes[3];
+    ASSERT_EQ(mesh_node.skin, uint32_t{ 0 });
+    const scene::Mesh &mesh = scene.meshes[mesh_node.mesh];
+    ASSERT_EQ(mesh.primitives.size(), size_t{ 2 });
+    size_t skinned = 0;
+    for (const scene::Primitive &primitive : mesh.primitives)
+    {
+        skinned += primitive.vertices.joints.empty() ? size_t{ 0 } : size_t{ 1 };
+    }
+    ASSERT_EQ(skinned, size_t{ 1 });
+}
+
 // The vendored Collada parser never reads a morph controller's <targets> inputs (its loop
 // advances the wrong node), so no importer in this build produces aiAnimMeshes; the pair is
 // built by hand, as the unlit material test does.
@@ -1669,8 +1692,8 @@ TEST(assimp_scene, node_animation)
     ASSERT_EQ(translation.components, uint32_t{ 3 });
     ASSERT_EQ(translation.interpolation, scene::Interpolation::Linear);
     ASSERT_EQ(translation.times.size(), size_t{ 2 });
-    ASSERT_NEAR(translation.times[0], 0.0f, 1e-6f);
-    ASSERT_NEAR(translation.times[1], 2.0f, 1e-6f);
+    ASSERT_NEAR(translation.times[0], 0.0, 1e-6);
+    ASSERT_NEAR(translation.times[1], 2.0, 1e-6);
     ASSERT_EQ(translation.values.size(), size_t{ 6 });
     ASSERT_NEAR(translation.values[0], 0.0f, 1e-6f);
     ASSERT_NEAR(translation.values[3], 2.0f, 1e-6f);
@@ -1693,7 +1716,7 @@ TEST(assimp_scene, node_animation)
     ASSERT_EQ(animation.channels[2].sampler, uint32_t{ 2 });
     const scene::AnimationSampler &scale = animation.samplers[2];
     ASSERT_EQ(scale.times.size(), size_t{ 1 });
-    ASSERT_NEAR(scale.times[0], 0.0f, 1e-6f);
+    ASSERT_NEAR(scale.times[0], 0.0, 1e-6);
     ASSERT_EQ(scale.values.size(), size_t{ 3 });
     ASSERT_NEAR(scale.values[0], 1.0f, 1e-6f);
 }

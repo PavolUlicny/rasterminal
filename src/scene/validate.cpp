@@ -12,8 +12,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -331,55 +333,79 @@ namespace scene
                 return true;
             }
 
-            // Preorder entry and exit stamps: a is an ancestor of b exactly when b's stamps nest
-            // inside a's, so each level costs one comparison however deep the hierarchy is.
-            std::vector<size_t> enter(node_count, 0);
-            std::vector<size_t> leave(node_count, 0);
-            std::vector<std::pair<uint32_t, size_t>> stack;
-            size_t clock = 0;
-            for (size_t root = 0; root < node_count; ++root)
+            // Drawing follows child edges and, through a group, edges from the owner to each
+            // level other than itself. The hierarchy is acyclic, so a cycle in these edges runs
+            // through a LOD edge and drawing through the group would reach the group again.
+            // Iterative depth-first search; each frame remembers the LOD edge that entered it.
+            struct Frame
             {
-                if (s_.nodes[root].parent != NONE)
+                uint32_t node;
+                size_t next;
+                uint32_t owner; // NONE when a child edge entered the node
+                size_t level;
+            };
+            enum class Visit : uint8_t
+            {
+                Unseen,
+                Open,
+                Done,
+            };
+            std::vector<Visit> state(node_count, Visit::Unseen);
+            std::vector<Frame> stack;
+            const auto cycle = [&](uint32_t owner, size_t level)
+            {
+                return fail(
+                    at(at("nodes", owner) + ".lod.levels", level),
+                    "node " + std::to_string(s_.nodes[owner].lod->levels[level]) + " leads back to the group"
+                );
+            };
+            for (size_t start = 0; start < node_count; ++start)
+            {
+                if (state[start] != Visit::Unseen)
                 {
                     continue;
                 }
-                stack.emplace_back(static_cast<uint32_t>(root), 0);
-                enter[root] = clock++;
+                state[start] = Visit::Open;
+                stack.push_back({ static_cast<uint32_t>(start), 0, NONE, 0 });
                 while (!stack.empty())
                 {
-                    auto &[node, next] = stack.back();
-                    const std::vector<uint32_t> &children = s_.nodes[node].children;
-                    if (next < children.size())
+                    Frame &top = stack.back();
+                    const Node &node = s_.nodes[top.node];
+                    const size_t child_count = node.children.size();
+                    const std::vector<uint32_t> *levels = node.lod ? &node.lod->levels : nullptr;
+                    const size_t level_count = levels != nullptr ? levels->size() : 0;
+                    if (top.next == child_count + level_count)
                     {
-                        const uint32_t child = children[next++];
-                        enter[child] = clock++;
-                        stack.emplace_back(child, 0);
+                        state[top.node] = Visit::Done;
+                        stack.pop_back();
                         continue;
                     }
-                    leave[node] = clock++;
-                    stack.pop_back();
-                }
-            }
-
-            for (size_t i = 0; i < node_count; ++i)
-            {
-                const std::optional<LodGroup> &lod = s_.nodes[i].lod;
-                if (!lod)
-                {
-                    continue;
-                }
-                const std::vector<uint32_t> &levels = lod->levels;
-                for (size_t j = 0; j < levels.size(); ++j)
-                {
-                    const uint32_t level = levels[j];
-                    // The owner may be its own first level (MSFT_lod); any other ancestor would
-                    // make drawing through the group reach the group again.
-                    if (level != i && enter[level] <= enter[i] && leave[i] <= leave[level])
+                    const size_t edge = top.next++;
+                    const bool lod_edge = edge >= child_count;
+                    const uint32_t target = lod_edge ? (*levels)[edge - child_count] : node.children[edge];
+                    if (lod_edge && target == top.node)
                     {
-                        return fail(
-                            at(at("nodes", i) + ".lod.levels", j),
-                            "node " + std::to_string(level) + " is an ancestor of the group"
-                        );
+                        continue;
+                    }
+                    if (state[target] == Visit::Open)
+                    {
+                        if (lod_edge)
+                        {
+                            return cycle(top.node, edge - child_count);
+                        }
+                        for (auto frame = stack.rbegin(); frame->node != target; ++frame)
+                        {
+                            if (frame->owner != NONE)
+                            {
+                                return cycle(frame->owner, frame->level);
+                            }
+                        }
+                    }
+                    if (state[target] == Visit::Unseen)
+                    {
+                        state[target] = Visit::Open;
+                        const uint32_t owner = lod_edge ? top.node : NONE;
+                        stack.push_back({ target, 0, owner, lod_edge ? edge - child_count : 0 });
                     }
                 }
             }
@@ -473,6 +499,10 @@ namespace scene
             for (size_t m = 0; m < s_.meshes.size(); ++m)
             {
                 const Mesh &mesh = s_.meshes[m];
+                if (!is_finite(mesh.origin))
+                {
+                    return fail(at("meshes", m) + ".origin", "not finite");
+                }
                 for (size_t p = 0; p < mesh.primitives.size(); ++p)
                 {
                     const Primitive &primitive = mesh.primitives[p];
@@ -546,6 +576,15 @@ namespace scene
                 return false;
             }
 
+            // Tangents without UV sets were authored without texture coordinates; set 0 names none.
+            if (!vertices.tangents.empty() && vertices.tangent_uv_set != 0 &&
+                vertices.tangent_uv_set >= vertices.uvs.size())
+            {
+                return fail(
+                    field(".vertices.tangent_uv_set"),
+                    range_message(vertices.tangent_uv_set, vertices.uvs.size(), "UV sets")
+                );
+            }
             for (size_t k = 0; k < vertices.uvs.size(); ++k)
             {
                 const auto set_path = [&] { return at(field(".vertices.uvs"), k) + ".values"; };
@@ -668,18 +707,9 @@ namespace scene
             }
 
             const size_t faces = primitive.polygon_sizes.empty() ? elements : primitive.polygon_sizes.size();
-            if (!sized(primitive.faces.smoothing_groups, faces, true, "faces", path(".faces.smoothing_groups")) ||
-                !sized(primitive.faces.colors, faces, true, "faces", path(".faces.colors")) ||
-                !sized(primitive.faces.normals, faces, true, "faces", path(".faces.normals")))
-            {
-                return false;
-            }
-
-            if (!is_finite(primitive.origin))
-            {
-                return fail(field(".origin"), "not finite");
-            }
-            return true;
+            return sized(primitive.faces.smoothing_groups, faces, true, "faces", path(".faces.smoothing_groups")) &&
+                   sized(primitive.faces.colors, faces, true, "faces", path(".faces.colors")) &&
+                   sized(primitive.faces.normals, faces, true, "faces", path(".faces.normals"));
         }
 
         bool Checker::check_morph_targets(size_t mesh, size_t primitive_index)
@@ -717,6 +747,10 @@ namespace scene
                     if (!std::isfinite(shape.weight))
                     {
                         return fail(shape_field(".weight"), "not finite");
+                    }
+                    if (shape.weight == 0.0f)
+                    {
+                        return fail(shape_field(".weight"), "zero, where the base shape sits");
                     }
                     if (s > 0 && !(shape.weight > target.shapes[s - 1].weight))
                     {
@@ -799,6 +833,9 @@ namespace scene
                     { "roughness_texture", &m.roughness_texture },
                     { "metallic_texture", &m.metallic_texture },
                     { "normal_texture", &m.normal_texture },
+                    { "opacity_texture", &m.opacity_texture },
+                    { "bump_texture", &m.bump_texture },
+                    { "displacement_texture", &m.displacement_texture },
                     { "occlusion_texture", &m.occlusion_texture },
                     { "emissive_texture", &m.emissive_texture },
                     { "lightmap_texture", &m.lightmap_texture },
@@ -829,10 +866,6 @@ namespace scene
                     { "phong.diffuse_texture", slot(m.phong, &Phong::diffuse_texture) },
                     { "phong.specular_texture", slot(m.phong, &Phong::specular_texture) },
                     { "phong.shininess_texture", slot(m.phong, &Phong::shininess_texture) },
-                    { "phong.opacity_texture", slot(m.phong, &Phong::opacity_texture) },
-                    { "phong.bump_texture", slot(m.phong, &Phong::bump_texture) },
-                    { "phong.normal_texture", slot(m.phong, &Phong::normal_texture) },
-                    { "phong.displacement_texture", slot(m.phong, &Phong::displacement_texture) },
                     { "phong.reflection_texture", slot(m.phong, &Phong::reflection_texture) },
                 };
                 for (const auto &entry : slots)
@@ -1060,9 +1093,35 @@ namespace scene
                         return false;
                     }
 
+                    // A pointer naming a node's translation, rotation, scale or weights drives the
+                    // same property a node path would, and meets the same rules.
+                    uint32_t node = channel.node;
+                    AnimationPath path = channel.path;
+                    const auto node_path = [&] { return field(".node"); };
+                    if (channel.path == AnimationPath::Pointer)
+                    {
+                        if (channel.pointer.empty())
+                        {
+                            return fail(field(".pointer"), "empty pointer");
+                        }
+                        if (!ref(channel.node, s_.nodes.size(), "nodes", node_path))
+                        {
+                            return false;
+                        }
+                        if (node_pointer(channel.pointer, node, path) &&
+                            !required_ref(node, s_.nodes.size(), "nodes", [&] { return field(".pointer"); }))
+                        {
+                            return false;
+                        }
+                    }
+                    else if (!required_ref(channel.node, s_.nodes.size(), "nodes", node_path))
+                    {
+                        return false;
+                    }
+
                     uint32_t needed = 0;
                     const char *target = "";
-                    switch (channel.path)
+                    switch (path)
                     {
                     case AnimationPath::Translation:
                         needed = 3;
@@ -1081,42 +1140,25 @@ namespace scene
                         break;
                     }
 
-                    const auto node_path = [&] { return field(".node"); };
-                    if (channel.path == AnimationPath::Pointer)
-                    {
-                        if (channel.pointer.empty())
-                        {
-                            return fail(field(".pointer"), "empty pointer");
-                        }
-                        if (!ref(channel.node, s_.nodes.size(), "nodes", node_path))
-                        {
-                            return false;
-                        }
-                    }
-                    else if (!required_ref(channel.node, s_.nodes.size(), "nodes", node_path))
-                    {
-                        return false;
-                    }
-
-                    if (needed != 0 && s_.nodes[channel.node].local.matrix)
+                    if (needed != 0 && s_.nodes[node].local.matrix)
                     {
                         return fail(
-                            field(".path"), std::string(target) + " of nodes[" + std::to_string(channel.node) +
-                                                "], whose transform is a matrix"
+                            field(channel.path == AnimationPath::Pointer ? ".pointer" : ".path"),
+                            std::string(target) + " of nodes[" + std::to_string(node) + "], whose transform is a matrix"
                         );
                     }
 
                     const uint32_t components = animation.samplers[channel.sampler].components;
-                    if (channel.path == AnimationPath::Weights)
+                    if (path == AnimationPath::Weights)
                     {
-                        const uint32_t mesh = s_.nodes[channel.node].mesh;
+                        const uint32_t mesh = s_.nodes[node].mesh;
                         const size_t targets = mesh == NONE ? 0 : mesh_targets_[mesh];
                         if (components != targets)
                         {
                             return fail(
                                 field(".sampler"), "weights needs " + std::to_string(targets) +
                                                        " components, the morph target count of nodes[" +
-                                                       std::to_string(channel.node) + "]'s mesh, sampler has " +
+                                                       std::to_string(node) + "]'s mesh, sampler has " +
                                                        std::to_string(components)
                             );
                         }
@@ -1155,6 +1197,55 @@ namespace scene
             return true;
         }
     } // namespace
+
+    bool node_pointer(const std::string &pointer, uint32_t &node, AnimationPath &path)
+    {
+        constexpr std::string_view kPrefix = "/nodes/";
+        const std::string_view text = pointer;
+        if (text.substr(0, kPrefix.size()) != kPrefix)
+        {
+            return false;
+        }
+        const size_t digits_end = text.find('/', kPrefix.size());
+        if (digits_end == std::string_view::npos)
+        {
+            return false;
+        }
+        const std::string_view digits = text.substr(kPrefix.size(), digits_end - kPrefix.size());
+        if (digits.empty() || (digits.size() > 1 && digits[0] == '0') ||
+            digits.find_first_not_of("0123456789") != std::string_view::npos)
+        {
+            return false;
+        }
+        // Saturates past uint32_t, which the range check then rejects.
+        const uint64_t index = std::accumulate(
+            digits.begin(), digits.end(), uint64_t{ 0 }, [](uint64_t value, char digit)
+            { return std::min((value * 10) + static_cast<uint64_t>(digit - '0'), uint64_t{ UINT32_MAX } + 1); }
+        );
+        const std::string_view property = text.substr(digits_end + 1);
+        if (property == "translation")
+        {
+            path = AnimationPath::Translation;
+        }
+        else if (property == "rotation")
+        {
+            path = AnimationPath::Rotation;
+        }
+        else if (property == "scale")
+        {
+            path = AnimationPath::Scale;
+        }
+        else if (property == "weights")
+        {
+            path = AnimationPath::Weights;
+        }
+        else
+        {
+            return false;
+        }
+        node = index > UINT32_MAX ? NONE : static_cast<uint32_t>(index);
+        return true;
+    }
 
     std::string validate(const Scene &scene)
     {

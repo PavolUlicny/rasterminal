@@ -2,6 +2,7 @@
 
 #include "src/import/byte_reader.h"
 #include "src/scene/image.h"
+#include "src/scene/types.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -80,13 +81,7 @@ namespace importer
         }
     } // namespace
 
-    bool decode_ktx2_levels(
-        const void *data,
-        size_t size,
-        std::vector<scene::ImageLevel> &levels,
-        uint8_t &source_channels,
-        std::string &error
-    )
+    bool decode_ktx2(const void *data, size_t size, scene::Image &image, std::string &error)
     {
         // The transcoder accepts only a uint32_t input size.
         if (!data || size == 0 || size > static_cast<size_t>(UINT32_MAX))
@@ -143,8 +138,12 @@ namespace importer
             decoded.push_back(std::move(image_level));
         }
 
-        levels = std::move(decoded);
-        source_channels = alpha ? 4 : 3;
+        image.format = scene::PixelFormat::RGBA8;
+        image.levels = std::move(decoded);
+        image.source_channels = alpha ? scene::SourceChannels::RGBA : scene::SourceChannels::RGB;
+        image.declared_space = transcoder.get_dfd_transfer_func() == basist::KTX2_KHR_DF_TRANSFER_SRGB
+                                   ? scene::ColorSpace::SRGB
+                                   : scene::ColorSpace::Linear;
         return true;
     }
 } // namespace importer

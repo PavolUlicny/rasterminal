@@ -154,13 +154,13 @@ namespace
             const scene::Phong &phong = *material.phong;
             refs.diffuse = valid_ref(phong.diffuse_texture);
             refs.specular = valid_ref(phong.specular_texture);
-            if (phong.normal_texture.valid())
+            if (material.normal_texture.valid())
             {
-                refs.normal = &phong.normal_texture;
+                refs.normal = &material.normal_texture;
             }
-            else if (phong.bump_texture.valid())
+            else if (material.bump_texture.valid())
             {
-                refs.normal = &phong.bump_texture;
+                refs.normal = &material.bump_texture;
             }
             refs.occlusion = valid_ref(material.occlusion_texture);
             return refs;
@@ -448,7 +448,7 @@ namespace
         else if (source.alpha_mode == scene::AlphaMode::Unspecified)
         {
             // MTL map_d cuts out by the diffuse texture's alpha.
-            if (phong.opacity_texture.valid())
+            if (source.opacity_texture.valid())
             {
                 material.alpha_cutoff = 0.5f;
             }
@@ -796,7 +796,7 @@ MaterialBaker::Impl::build(const scene::Material &source, const scene::Primitive
         material.ambient = ambient_zero ? phong.diffuse : phong.ambient;
         bind(material.diffuse_map, refs.diffuse, primitive);
         bind(material.specular_map, refs.specular, primitive);
-        if (refs.normal == &phong.bump_texture)
+        if (refs.normal == &source.bump_texture)
         {
             bind_bump(material.normal_map, refs.normal, primitive);
         }

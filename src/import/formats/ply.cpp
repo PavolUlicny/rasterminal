@@ -720,7 +720,6 @@ namespace importer
             const ply::File &file,
             const FaceLayout &faces,
             const scene::VertexData &read,
-            const scene::dvec3 &origin,
             scene::Primitive &out,
             ImportContext &ctx
         )
@@ -771,7 +770,6 @@ namespace importer
             }
 
             out.topology = scene::Topology::Triangles;
-            out.origin = origin;
             if (texcoords == nullptr)
             {
                 out.vertices = read;
@@ -933,7 +931,6 @@ namespace importer
             const ply::File &file,
             const EdgeLayout &edges,
             const scene::VertexData &read,
-            const scene::dvec3 &origin,
             scene::Primitive &out,
             ImportContext &ctx
         )
@@ -945,7 +942,6 @@ namespace importer
             const size_t edge_count = first.size();
 
             out.topology = scene::Topology::Lines;
-            out.origin = origin;
             out.vertices = read;
             out.indices.reserve(edge_count * 2);
             for (size_t edge = 0; edge < edge_count; edge++)
@@ -1035,10 +1031,11 @@ namespace importer
         const bool has_edges = edge_layout.element != kMissing && file.header.elements[edge_layout.element].count > 0;
 
         scene::Mesh mesh;
+        mesh.origin = origin;
         if (has_faces)
         {
             scene::Primitive triangles;
-            if (!build_faces(file, face_layout, vertices, origin, triangles, ctx))
+            if (!build_faces(file, face_layout, vertices, triangles, ctx))
             {
                 return false;
             }
@@ -1065,7 +1062,7 @@ namespace importer
         if (has_edges)
         {
             scene::Primitive lines;
-            if (!build_edges(file, edge_layout, vertices, origin, lines, ctx))
+            if (!build_edges(file, edge_layout, vertices, lines, ctx))
             {
                 return false;
             }
@@ -1075,7 +1072,6 @@ namespace importer
         {
             scene::Primitive points;
             points.topology = scene::Topology::Points;
-            points.origin = origin;
             points.vertices = vertices;
             mesh.primitives.push_back(std::move(points));
         }

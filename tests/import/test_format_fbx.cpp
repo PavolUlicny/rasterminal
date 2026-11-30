@@ -1570,14 +1570,15 @@ TEST(fbx_scene, polygons)
     // ufbx splits a square along its first diagonal.
     assert_indices(quad.indices, { 0, 1, 2, 2, 3, 0 });
     assert_indices(quad.vertices.source_position, { 0, 1, 2, 3 });
-    assert_origin(quad.origin, 0.5, 0.5, 0.0, 1e-6);
+    // One origin for the whole mesh, so the edge both parts share has identical vertices.
+    assert_origin(mesh.origin, 1.0, 0.5, 0.0, 1e-6);
     ASSERT_EQ(quad.vertices.normals.size(), quad.vertices.count());
     for (size_t i = 0; i < quad.vertices.count(); i++)
     {
         const uint32_t point = quad.vertices.source_position[i];
         ASSERT_TRUE(point < 5);
         assert_point(
-            quad.vertices.positions[i], quad.origin, kPoints[point][0], kPoints[point][1], kPoints[point][2], 1e-6
+            quad.vertices.positions[i], mesh.origin, kPoints[point][0], kPoints[point][1], kPoints[point][2], 1e-6
         );
         ASSERT_NEAR(quad.vertices.normals[i].z, 1.0, 1e-6);
     }
@@ -1589,15 +1590,13 @@ TEST(fbx_scene, polygons)
     ASSERT_EQ(triangle.polygon_sizes[0], 3u);
     ASSERT_EQ(triangle.vertices.count(), static_cast<size_t>(3));
     assert_indices(triangle.indices, { 0, 1, 2 });
-    assert_origin(triangle.origin, 1.5, 0.5, 0.0, 1e-6);
     ASSERT_EQ(triangle.vertices.normals.size(), triangle.vertices.count());
     for (size_t i = 0; i < triangle.vertices.count(); i++)
     {
         const uint32_t point = triangle.vertices.source_position[i];
         ASSERT_TRUE(point < 5);
         assert_point(
-            triangle.vertices.positions[i], triangle.origin, kPoints[point][0], kPoints[point][1], kPoints[point][2],
-            1e-6
+            triangle.vertices.positions[i], mesh.origin, kPoints[point][0], kPoints[point][1], kPoints[point][2], 1e-6
         );
     }
     assert_indices(triangle.vertices.source_position, { 1, 4, 2 });
@@ -1754,6 +1753,21 @@ TEST(fbx_scene, tangents_and_colors)
     }
 }
 
+// Without bitangents a tangent's handedness is unknown, so the tangents go with a note instead
+// of a guessed sign.
+TEST(fbx_scene, tangents_without_bitangents_are_dropped)
+{
+    std::string objects = kDataObjects;
+    const size_t begin = objects.rfind("\t\tLayerElementBinormal: 0 {");
+    const size_t end = objects.find("\n\t\t}\n", begin) + 5;
+    objects.erase(begin, end - begin);
+    const importer::ImportResult result = import_fbx("no_bitangents", objects, kDataConnections);
+    ASSERT_TRUE(result.ok);
+    const scene::Mesh &flip = mesh_for(result.scene, 2);
+    ASSERT_TRUE(flip.primitives[0].vertices.tangents.empty());
+    ASSERT_TRUE(has_note(result, "mesh '" + flip.name + "': tangents without bitangents have no handedness, dropped"));
+}
+
 TEST(fbx_scene, lines_and_points)
 {
     const scene::Scene model = import_fbx_ok("mixed", kMixedObjects, kMixedConnections);
@@ -1766,21 +1780,19 @@ TEST(fbx_scene, lines_and_points)
     ASSERT_EQ(triangles.indices.size(), static_cast<size_t>(3));
     ASSERT_EQ(triangles.polygon_sizes.size(), static_cast<size_t>(1));
     ASSERT_EQ(triangles.polygon_sizes[0], 3u);
-    assert_origin(triangles.origin, 0.5, 0.5, 0.0, 1e-6);
+    assert_origin(mesh.origin, 2.0, 1.5, 0.0, 1e-6);
 
     const scene::Primitive &lines = mesh.primitives[1];
     ASSERT_TRUE(lines.topology == scene::Topology::Lines);
     ASSERT_EQ(lines.vertices.count(), static_cast<size_t>(2));
     assert_indices(lines.indices, { 0, 1 });
-    assert_origin(lines.origin, 2.5, 0.0, 0.0, 1e-6);
-    ASSERT_NEAR(lines.vertices.positions[0].x, -0.5, 1e-6);
-    ASSERT_NEAR(lines.vertices.positions[1].x, 0.5, 1e-6);
+    ASSERT_NEAR(lines.vertices.positions[0].x, 0.0, 1e-6);
+    ASSERT_NEAR(lines.vertices.positions[1].x, 1.0, 1e-6);
 
     const scene::Primitive &points = mesh.primitives[2];
     ASSERT_TRUE(points.topology == scene::Topology::Points);
     ASSERT_EQ(points.vertices.count(), static_cast<size_t>(1));
     assert_indices(points.indices, { 0 });
-    assert_origin(points.origin, 4.0, 0.0, 0.0, 1e-6);
 }
 
 TEST(fbx_scene, curves)
@@ -1794,7 +1806,7 @@ TEST(fbx_scene, curves)
     ASSERT_TRUE(line.primitives[0].topology == scene::Topology::Lines);
     ASSERT_EQ(line.primitives[0].vertices.count(), static_cast<size_t>(4));
     assert_indices(line.primitives[0].indices, { 0, 1, 1, 2, 2, 3, 3, 0 });
-    assert_origin(line.primitives[0].origin, 0.5, 0.5, 0.0, 1e-6);
+    assert_origin(line.origin, 0.5, 0.5, 0.0, 1e-6);
 
     const scene::Mesh &curve = mesh_for(model, 2);
     ASSERT_EQ(curve.primitives.size(), static_cast<size_t>(1));
@@ -1810,7 +1822,7 @@ TEST(fbx_scene, curves)
     ASSERT_EQ(surface.polygon_sizes.size(), static_cast<size_t>(16));
     ASSERT_EQ(surface.vertices.normals.size(), surface.vertices.count());
     ASSERT_FALSE(surface.vertices.normals.empty());
-    assert_origin(surface.origin, 0.5, 0.0, 0.5, 1e-6);
+    assert_origin(patch.origin, 0.5, 0.0, 0.5, 1e-6);
 }
 
 TEST(fbx_scene, shared_geometry_shares_mesh)
@@ -1944,10 +1956,11 @@ TEST(fbx_scene, classic_material)
     ASSERT_TRUE(classic.model == scene::ShadingModel::Phong);
     ASSERT_TRUE(classic.phong.has_value());
 
+    // The diffuse map replaces the red DiffuseColor; DiffuseFactor still scales it.
     const scene::Phong &phong = *classic.phong;
     ASSERT_NEAR(phong.diffuse.x, 0.5, 1e-6);
-    ASSERT_NEAR(phong.diffuse.y, 0.0, 1e-6);
-    ASSERT_NEAR(phong.diffuse.z, 0.0, 1e-6);
+    ASSERT_NEAR(phong.diffuse.y, 0.5, 1e-6);
+    ASSERT_NEAR(phong.diffuse.z, 0.5, 1e-6);
     ASSERT_NEAR(phong.ambient.x, 0.1, 1e-6);
     ASSERT_NEAR(phong.ambient.y, 0.2, 1e-6);
     ASSERT_NEAR(phong.ambient.z, 0.3, 1e-6);
@@ -1966,8 +1979,8 @@ TEST(fbx_scene, classic_material)
     ASSERT_NEAR(classic.emissive.z, 0.0, 1e-6);
     ASSERT_NEAR(classic.emissive_strength, 3.0, 1e-6);
     ASSERT_NEAR(classic.base_color.x, 0.5, 1e-6);
-    ASSERT_NEAR(classic.base_color.y, 0.0, 1e-6);
-    ASSERT_NEAR(classic.base_color.z, 0.0, 1e-6);
+    ASSERT_NEAR(classic.base_color.y, 0.5, 1e-6);
+    ASSERT_NEAR(classic.base_color.z, 0.5, 1e-6);
     ASSERT_NEAR(classic.base_color.w, 0.75, 1e-6);
     ASSERT_NEAR(classic.roughness, 0.552786, 1e-5);
     ASSERT_NEAR(classic.metallic, 0.0, 1e-6);
@@ -2055,6 +2068,46 @@ TEST(fbx_scene, physical_material)
     ASSERT_TRUE(physical.clearcoat.has_value());
     ASSERT_NEAR(physical.clearcoat->factor, 0.7, 1e-6);
     ASSERT_FALSE(physical.phong.has_value());
+}
+
+// A grayscale map on a scalar Physical parameter: the anisotropy block exists although its
+// weight is unset, and both slots read the map's intensity instead of their packed channels.
+TEST(fbx_scene, scalar_maps_read_luminance)
+{
+    const std::string connections = std::string(kMaterialConnections) +
+                                    "\tC: \"OP\",400,301, \"3dsMax|Parameters|anisotropy_map\"\n"
+                                    "\tC: \"OP\",400,301, \"3dsMax|Parameters|coat_roughness_map\"\n";
+    const scene::Scene model = import_fbx_ok("scalar_maps", material_objects(kPlainTextureProperties, ""), connections);
+    const scene::Material &physical = model.materials[1];
+    ASSERT_TRUE(physical.anisotropy.has_value());
+    ASSERT_TRUE(physical.anisotropy->texture.valid());
+    ASSERT_TRUE(physical.anisotropy->texture.channel == scene::Channel::Luminance);
+    ASSERT_NEAR(physical.anisotropy->strength, 1.0, 1e-6);
+    ASSERT_TRUE(physical.clearcoat.has_value());
+    ASSERT_TRUE(physical.clearcoat->roughness_texture.valid());
+    ASSERT_TRUE(physical.clearcoat->roughness_texture.channel == scene::Channel::Luminance);
+    ASSERT_NEAR(physical.clearcoat->roughness, 1.0, 1e-6);
+}
+
+// Opacity maps on both models land in the one opacity slot. The classic map sits on
+// TransparencyFactor, where exporters write opacity, and replaces the 0.25 factor.
+TEST(fbx_scene, opacity_maps_on_every_model)
+{
+    const std::string connections = std::string(kMaterialConnections) +
+                                    "\tC: \"OP\",400,301, \"3dsMax|Parameters|cutout_map\"\n"
+                                    "\tC: \"OP\",400,300, \"TransparencyFactor\"\n";
+    const importer::ImportResult result =
+        import_fbx("opacity_maps", material_objects(kPlainTextureProperties, ""), connections);
+    ASSERT_TRUE(result.ok);
+    ASSERT_TRUE(result.diagnostics.messages().empty());
+    const scene::Material &classic = result.scene.materials[0];
+    ASSERT_TRUE(classic.opacity_texture.valid());
+    ASSERT_TRUE(classic.opacity_texture.channel == scene::Channel::Luminance);
+    ASSERT_TRUE(classic.phong.has_value());
+    ASSERT_NEAR(classic.phong->opacity, 1.0, 1e-6);
+    const scene::Material &physical = result.scene.materials[1];
+    ASSERT_TRUE(physical.opacity_texture.valid());
+    ASSERT_NEAR(physical.base_color.w, 1.0, 1e-6);
 }
 
 TEST(fbx_scene, external_textures)
@@ -2470,6 +2523,14 @@ TEST(fbx_scene, duplicate_shape_weight_rejected)
     ASSERT_TRUE(result.error == "FBX blend channel 'Lift' has two shapes at weight 1");
 }
 
+TEST(fbx_scene, shape_at_weight_zero_rejected)
+{
+    const importer::ImportResult result =
+        import_fbx("zero_shape", deformer_objects("Blend", "0,100"), kDeformerConnections);
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error == "FBX blend channel 'Lift' has a shape at weight 0, where the base shape sits");
+}
+
 TEST(fbx_scene, linear_skin)
 {
     const scene::Scene model = import_fbx_ok("linear_skin", deformer_objects("Linear", "50,100"), kDeformerConnections);
@@ -2694,8 +2755,8 @@ TEST(fbx_scene, translation_animation)
     ASSERT_TRUE(sampler.interpolation == scene::Interpolation::Linear);
     ASSERT_EQ(sampler.components, 3u);
     ASSERT_EQ(sampler.times.size(), static_cast<size_t>(2));
-    ASSERT_TRUE(sampler.times[0] == 0.0f);
-    ASSERT_TRUE(sampler.times[1] == 1.0f);
+    ASSERT_TRUE(sampler.times[0] == 0.0);
+    ASSERT_TRUE(sampler.times[1] == 1.0);
     ASSERT_EQ(sampler.values.size(), static_cast<size_t>(6));
     ASSERT_NEAR(sampler.values[0], 0.0, 1e-6);
     ASSERT_NEAR(sampler.values[1], 0.0, 1e-6);
@@ -2719,8 +2780,8 @@ TEST(fbx_scene, animation_without_playback_range_keeps_nan_bounds)
     ASSERT_FALSE(animation.channels.empty());
     const scene::AnimationSampler &sampler = animation.samplers[animation.channels[0].sampler];
     ASSERT_EQ(sampler.times.size(), static_cast<size_t>(2));
-    ASSERT_TRUE(sampler.times[0] == 0.0f);
-    ASSERT_TRUE(sampler.times[1] == 1.0f);
+    ASSERT_TRUE(sampler.times[0] == 0.0);
+    ASSERT_TRUE(sampler.times[1] == 1.0);
 
     // A range in the FbxAnimStack template of Definitions is not this stack's, so the bounds
     // stay NaN although ufbx reports the template's 2 to 3 seconds.
@@ -2768,8 +2829,8 @@ TEST(fbx_scene, blend_weight_animation)
     // The fixture's one blend channel is the mesh's only morph target.
     ASSERT_EQ(sampler.components, 1u);
     ASSERT_EQ(sampler.times.size(), static_cast<size_t>(2));
-    ASSERT_TRUE(sampler.times[0] == 0.0f);
-    ASSERT_TRUE(sampler.times[1] == 1.0f);
+    ASSERT_TRUE(sampler.times[0] == 0.0);
+    ASSERT_TRUE(sampler.times[1] == 1.0);
     ASSERT_EQ(sampler.values.size(), static_cast<size_t>(2));
     ASSERT_NEAR(sampler.values[0], 0.0, 1e-6);
     ASSERT_NEAR(sampler.values[1], 1.0, 1e-6);
@@ -2800,8 +2861,8 @@ TEST(fbx_scene, visibility_animation)
     ASSERT_TRUE(sampler.interpolation == scene::Interpolation::Step);
     ASSERT_EQ(sampler.components, 1u);
     ASSERT_EQ(sampler.times.size(), static_cast<size_t>(2));
-    ASSERT_TRUE(sampler.times[0] == 0.0f);
-    ASSERT_TRUE(sampler.times[1] == 1.0f);
+    ASSERT_TRUE(sampler.times[0] == 0.0);
+    ASSERT_TRUE(sampler.times[1] == 1.0);
     ASSERT_EQ(sampler.values.size(), static_cast<size_t>(2));
     ASSERT_NEAR(sampler.values[0], 1.0, 1e-6);
     ASSERT_NEAR(sampler.values[1], 0.0, 1e-6);

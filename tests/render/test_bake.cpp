@@ -497,10 +497,10 @@ TEST(bake, origin_keeps_precision)
     // float would round away the sub-unit offsets.
     scene::Primitive primitive =
         triangle({ { 0.25f, 0.5f, 0.75f }, { 1.25f, 0.5f, 0.75f }, { 0.25f, 1.5f, 0.75f } }, up_normals(3));
-    primitive.origin = { 1.0e7, 0.0, 0.0 };
 
     scene::Scene scene;
     const uint32_t node = add_node(scene, add_mesh(scene, { primitive }));
+    scene.meshes.back().origin = { 1.0e7, 0.0, 0.0 };
     add_root(scene, node);
     scene.nodes[node].local.trs.translation = { -1.0e7, 0.0, 0.0 };
     check_valid(scene);
@@ -1115,7 +1115,7 @@ TEST(bake, phong_mapping)
     phong.opacity = 0.5f;
     phong.diffuse_texture = texture_ref(add_texture(scene, diffuse));
     phong.specular_texture = texture_ref(add_texture(scene, specular));
-    phong.normal_texture = texture_ref(add_texture(scene, normal));
+    mapped.normal_texture = texture_ref(add_texture(scene, normal));
     mapped.phong = phong;
     mapped.emissive = { 0.1f, 0.2f, 0.3f };
     mapped.emissive_texture = texture_ref(add_texture(scene, emissive));
@@ -1128,7 +1128,7 @@ TEST(bake, phong_mapping)
     cutout.model = scene::ShadingModel::Phong;
     scene::Phong cutout_phong;
     cutout_phong.opacity = 0.8f;
-    cutout_phong.opacity_texture = texture_ref(add_texture(scene, diffuse));
+    cutout.opacity_texture = texture_ref(add_texture(scene, diffuse));
     cutout.phong = cutout_phong;
 
     scene::Material blended;
@@ -1361,20 +1361,20 @@ TEST(bake, grayscale_bump_becomes_a_normal_map)
     scene::Material bump;
     bump.model = scene::ShadingModel::Phong;
     scene::Phong bump_phong;
-    bump_phong.bump_texture = texture_ref(add_texture(scene, gray_image));
-    bump_phong.bump_texture.scale = 2.0f;
+    bump.bump_texture = texture_ref(add_texture(scene, gray_image));
+    bump.bump_texture.scale = 2.0f;
     bump.phong = bump_phong;
 
     scene::Material chromatic;
     chromatic.model = scene::ShadingModel::Phong;
     scene::Phong chromatic_phong;
-    chromatic_phong.bump_texture = texture_ref(add_texture(scene, colored_image));
-    chromatic_phong.bump_texture.scale = 1.5f;
+    chromatic.bump_texture = texture_ref(add_texture(scene, colored_image));
+    chromatic.bump_texture.scale = 1.5f;
     chromatic.phong = chromatic_phong;
 
     // An explicit channel marks a height map even in a colored image, as MTL -imfchan does.
     scene::Material red_channel = chromatic;
-    red_channel.phong->bump_texture.channel = scene::Channel::R;
+    red_channel.bump_texture.channel = scene::Channel::R;
 
     add_root(
         scene, add_node(

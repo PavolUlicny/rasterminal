@@ -3,6 +3,7 @@
 #include "src/import/byte_reader.h"
 #include "src/import/decode/bc_blocks.h"
 #include "src/scene/image.h"
+#include "src/scene/types.h"
 
 #include <algorithm>
 #include <cmath>
@@ -180,9 +181,9 @@ namespace importer
             return 0;
         }
 
-        // Channels the stored texels carry, as scene::Image::source_channels defines them.
-        constexpr uint8_t stored_channels(const Format &format) noexcept
+        constexpr scene::SourceChannels stored_channels(const Format &format) noexcept
         {
+            using scene::SourceChannels;
             switch (format.codec)
             {
             case Codec::Bc1:
@@ -194,29 +195,34 @@ namespace importer
             case Codec::Rgba16Unorm:
             case Codec::Rgba16Float:
             case Codec::Rgba32Float:
-                return 4;
+                return SourceChannels::RGBA;
             case Codec::Bc6hUnsigned:
             case Codec::Bc6hSigned:
             case Codec::Bgrx8:
-                return 3;
+                return SourceChannels::RGB;
             case Codec::Bc4Unsigned:
             case Codec::Bc4Signed:
-                return 1;
+                return SourceChannels::Red;
             case Codec::Bc5Unsigned:
             case Codec::Bc5Signed:
-                return 2;
+                return SourceChannels::RG;
             case Codec::Mask:
                 break;
             }
+            const bool alpha = format.use_alpha && format.a_mask != 0;
             if (format.alpha_only)
             {
-                return 1;
+                return SourceChannels::Alpha;
             }
             if (format.luminance)
             {
-                return format.use_alpha && format.a_mask != 0 ? 2 : 1;
+                return alpha ? SourceChannels::GrayAlpha : SourceChannels::Gray;
             }
-            return format.use_alpha && format.a_mask != 0 ? 4 : 3;
+            if (format.b_mask == 0 && !alpha)
+            {
+                return format.g_mask == 0 ? SourceChannels::Red : SourceChannels::RG;
+            }
+            return alpha ? SourceChannels::RGBA : SourceChannels::RGB;
         }
 
         bool level_data_size(const Format &format, uint32_t width, uint32_t height, size_t &out) noexcept
@@ -388,6 +394,12 @@ namespace importer
                 error = "DDS format " + fourcc_text(fourcc) + " is not supported";
                 return false;
             }
+        }
+
+        // R8G8B8A8, BC1, BC2, BC3, B8G8R8A8, B8G8R8X8 and BC7 UNORM_SRGB.
+        bool dxgi_srgb(uint32_t dxgi) noexcept
+        {
+            return dxgi == 29 || dxgi == 72 || dxgi == 75 || dxgi == 78 || dxgi == 91 || dxgi == 93 || dxgi == 99;
         }
 
         bool format_from_dxgi(uint32_t dxgi, Format &format, std::string &error)
@@ -1026,6 +1038,7 @@ namespace importer
             }
 
             Format format;
+            bool declared_srgb = false;
             if ((header.pf_flags & kDdpfBumpdudv) != 0)
             {
                 error = "DDS bump formats are not supported";
@@ -1037,6 +1050,7 @@ namespace importer
                 {
                     return false;
                 }
+                declared_srgb = dxgi_srgb(dxgi_format);
             }
             else if ((header.pf_flags & kDdpfFourcc) != 0)
             {
@@ -1125,6 +1139,9 @@ namespace importer
             image.format = format.output;
             image.levels = std::move(levels);
             image.source_channels = stored_channels(format);
+            // Only the DXGI *_SRGB formats declare a transfer function; the UNORM formats are
+            // what tools write for color and data alike.
+            image.declared_space = declared_srgb ? scene::ColorSpace::SRGB : scene::ColorSpace::Unknown;
             return true;
         }
         catch (const std::bad_alloc &)

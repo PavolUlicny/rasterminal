@@ -153,6 +153,11 @@ namespace importer::fbx
                     ctx.fail("FBX blend channel '" + name + "' has a shape with a non-finite weight");
                     return false;
                 }
+                if (keyframe.target_weight == 0.0)
+                {
+                    ctx.fail("FBX blend channel '" + name + "' has a shape at weight 0, where the base shape sits");
+                    return false;
+                }
                 ShapeFrame frame;
                 frame.shape = keyframe.shape;
                 frame.weight = keyframe.target_weight;

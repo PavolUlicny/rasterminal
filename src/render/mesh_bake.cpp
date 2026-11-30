@@ -216,8 +216,7 @@ namespace
     {
         const vec3 &position = primitive.vertices.positions[index];
         const Vec3d placed = transform_point(
-            world, primitive.origin.x + static_cast<double>(position.x),
-            primitive.origin.y + static_cast<double>(position.y), primitive.origin.z + static_cast<double>(position.z)
+            world, static_cast<double>(position.x), static_cast<double>(position.y), static_cast<double>(position.z)
         );
         return to_vec3(placed);
     }
@@ -693,7 +692,7 @@ namespace
     bool bake_mesh_instance(
         const scene::Scene &scene,
         const scene::Mesh &source,
-        const Mat4 &world,
+        const Mat4 &node_world,
         float crease_cos,
         MaterialBaker &material_baker,
         Mesh &mesh,
@@ -703,6 +702,9 @@ namespace
         bool &has_uv1
     )
     {
+        scene::Trs placement;
+        placement.translation = source.origin;
+        const Mat4 world = multiply(node_world, trs_matrix(placement));
         const Mat3 linear = upper_three_by_three(world);
         const bool flip = determinant(linear) < 0.0;
         const Mat3 normal = normal_matrix(linear);

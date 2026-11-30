@@ -4,7 +4,6 @@
 #include "src/import/formats/gltf_document.h"
 #include "src/import/formats/gltf_json.h"
 #include "src/math/linalg.h"
-#include "src/scene/attributes.h"
 #include "src/scene/material.h"
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
@@ -91,13 +90,14 @@ namespace importer::gltf
             return json;
         }
 
+        // A repeated key keeps its last value, as JsonValue::member does.
         int find_extension(const cgltf_extension *extensions, size_t count, std::string_view name)
         {
-            for (size_t i = 0; i < count; ++i)
+            for (size_t i = count; i > 0; --i)
             {
-                if (json_text(extensions[i].name) == name)
+                if (json_text(extensions[i - 1].name) == name)
                 {
-                    return static_cast<int>(i);
+                    return static_cast<int>(i - 1);
                 }
             }
             return -1;
@@ -243,11 +243,10 @@ namespace importer::gltf
                 return true;
             }
             present = true;
-            const size_t count = json.size(coverage);
-            for (size_t i = 0; i < count; ++i)
+            for (const int element : json.elements(coverage))
             {
                 double value = 0.0;
-                if (!json.number(json.element(coverage, i), value))
+                if (!json.number(element, value))
                 {
                     ctx.fail(path + ": MSFT_screencoverage is not an array of numbers");
                     return false;
@@ -280,11 +279,10 @@ namespace importer::gltf
 
             scene::LodGroup group;
             group.levels.push_back(static_cast<uint32_t>(index));
-            const size_t levels = json.size(ids);
-            for (size_t i = 0; i < levels; ++i)
+            for (const int element : json.elements(ids))
             {
                 int64_t id = 0;
-                if (!json.integer(json.element(ids, i), id))
+                if (!json.integer(element, id))
                 {
                     ctx.fail(path + ": MSFT_lod ids are not node indices");
                     return false;
@@ -485,7 +483,8 @@ namespace importer::gltf
         )
         {
             const int mips = json.member(token, "specularImages");
-            const size_t mip_count = json.size(mips);
+            const std::vector<int> mip_tokens = json.elements(mips);
+            const size_t mip_count = mip_tokens.size();
             if (mip_count == 0)
             {
                 reason = "specularImages is missing, empty or not an array";
@@ -495,7 +494,7 @@ namespace importer::gltf
             images.reserve(mip_count);
             for (size_t m = 0; m < mip_count; ++m)
             {
-                const int mip = json.element(mips, m);
+                const int mip = mip_tokens[m];
                 if (json.size(mip) != 6)
                 {
                     reason = "specularImages[" + std::to_string(m) + "] does not have 6 faces";
@@ -561,6 +560,7 @@ namespace importer::gltf
                 reason = "specularImageSize is not a positive integer";
                 return false;
             }
+            out.extras.properties.push_back(scene::Property{ "specularImageSize", std::to_string(size) });
             return read_specular_images(json, token, image_count, out.specular_images, reason);
         }
     } // namespace
@@ -578,6 +578,25 @@ namespace importer::gltf
                 return false;
             }
         }
+        return true;
+    }
+
+    bool extension_required(const cgltf_data &data, std::string_view name)
+    {
+        return std::any_of(
+            data.extensions_required, data.extensions_required + data.extensions_required_count,
+            [&](const char *required) { return json_text(required) == name; }
+        );
+    }
+
+    bool may_degrade(const cgltf_data &data, std::string_view extension, const std::string &message, ImportContext &ctx)
+    {
+        if (extension_required(data, extension))
+        {
+            ctx.fail(message + ", and the file requires " + std::string(extension));
+            return false;
+        }
+        ctx.diagnostics.note(message);
         return true;
     }
 
@@ -741,15 +760,22 @@ namespace importer::gltf
         {
             out.extras.properties.push_back(scene::Property{ "asset.extras", std::move(asset_extras) });
         }
+        scene::Extras asset;
+        read_passthrough(data, cgltf_extras{}, data.asset.extensions, data.asset.extensions_count, asset);
+        for (scene::Property &extension : asset.extensions)
+        {
+            out.extras.properties.push_back(scene::Property{ "asset.extensions." + extension.name,
+                                                             std::move(extension.value) });
+        }
     }
 
-    void read_image_based_lights(const cgltf_data &data, scene::Scene &out, ImportContext &ctx)
+    bool read_image_based_lights(const cgltf_data &data, scene::Scene &out, ImportContext &ctx)
     {
         const int extension =
             find_extension(data.data_extensions, data.data_extensions_count, "EXT_lights_image_based");
         if (extension < 0)
         {
-            return;
+            return true;
         }
         const cgltf_extension &body = data.data_extensions[static_cast<size_t>(extension)];
         JsonValue json;
@@ -757,34 +783,45 @@ namespace importer::gltf
         const std::string_view text = body.data != nullptr ? std::string_view(body.data) : std::string_view();
         if (!json.parse(text, error))
         {
-            ctx.diagnostics.note("EXT_lights_image_based is not valid JSON: " + error);
-            return;
+            return may_degrade(
+                data, "EXT_lights_image_based", "EXT_lights_image_based is not valid JSON: " + error, ctx
+            );
         }
 
         const int lights = json.member(0, "lights");
-        const size_t count = json.size(lights);
-        out.image_based_lights.resize(count);
-        for (size_t i = 0; i < count; ++i)
+        const std::vector<int> light_tokens = json.elements(lights);
+        out.image_based_lights.resize(light_tokens.size());
+        for (size_t i = 0; i < light_tokens.size(); ++i)
         {
             std::string reason;
             scene::ImageBasedLight &light = out.image_based_lights[i];
-            if (!read_image_based_light(json, json.element(lights, i), data.images_count, light, reason))
+            if (!read_image_based_light(json, light_tokens[i], data.images_count, light, reason))
             {
                 light.specular_images.clear();
-                ctx.diagnostics.note("image-based light " + std::to_string(i) + ": " + reason + ", skipped");
+                if (!may_degrade(
+                        data, "EXT_lights_image_based",
+                        "image-based light " + std::to_string(i) + ": " + reason + ", skipped", ctx
+                    ))
+                {
+                    return false;
+                }
             }
         }
+        return true;
     }
 
-    void read_scene_image_based_light(
-        const cgltf_scene &source, size_t index, size_t light_count, scene::SceneRoot &out, ImportContext &ctx
+    bool read_scene_image_based_light(
+        const cgltf_data &data, size_t index, size_t light_count, scene::SceneRoot &out, ImportContext &ctx
     )
     {
+        const cgltf_scene &source = data.scenes[index];
         const int extension = find_extension(source.extensions, source.extensions_count, "EXT_lights_image_based");
         if (extension < 0)
         {
-            return;
+            return true;
         }
+        const auto degrade = [&](const std::string &message)
+        { return may_degrade(data, "EXT_lights_image_based", message, ctx); };
         const std::string path = indexed_path("scene", index);
         const cgltf_extension &body = source.extensions[static_cast<size_t>(extension)];
         JsonValue json;
@@ -792,21 +829,19 @@ namespace importer::gltf
         const std::string_view text = body.data != nullptr ? std::string_view(body.data) : std::string_view();
         if (!json.parse(text, error))
         {
-            ctx.diagnostics.note(path + ": EXT_lights_image_based is not valid JSON: " + error);
-            return;
+            return degrade(path + ": EXT_lights_image_based is not valid JSON: " + error);
         }
         int64_t light = -1;
         if (!json.integer(json.member(0, "light"), light))
         {
-            ctx.diagnostics.note(path + ": EXT_lights_image_based light is missing or not an integer");
-            return;
+            return degrade(path + ": EXT_lights_image_based light is missing or not an integer");
         }
         if (light < 0 || static_cast<uint64_t>(light) >= light_count)
         {
-            ctx.diagnostics.note(path + ": EXT_lights_image_based light " + std::to_string(light) + " is out of range");
-            return;
+            return degrade(path + ": EXT_lights_image_based light " + std::to_string(light) + " is out of range");
         }
         out.image_based_light = static_cast<uint32_t>(light);
+        return true;
     }
 
     bool read_node_extensions(
@@ -849,6 +884,13 @@ namespace importer::gltf
         const cgltf_data &data, size_t index, const cgltf_material &source, scene::Material &out, ImportContext &ctx
     )
     {
+        // Material levels of detail have no scene field, so they pass through as raw JSON.
+        if (find_extension(source.extensions, source.extensions_count, "MSFT_lod") >= 0 &&
+            extension_required(data, "MSFT_lod"))
+        {
+            ctx.fail(indexed_path("material", index) + ": material MSFT_lod is required but not supported");
+            return false;
+        }
         const std::string path = indexed_path("material", index);
         const std::string extension_path = path + ": KHR_materials_volume_scatter";
         const int scatter = find_extension(source.extensions, source.extensions_count, "KHR_materials_volume_scatter");

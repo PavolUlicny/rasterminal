@@ -22,6 +22,22 @@ namespace importer
 {
     namespace
     {
+        // stb_image widens one channel to gray and two to gray with alpha.
+        scene::SourceChannels stb_channels(int channels) noexcept
+        {
+            switch (channels)
+            {
+            case 1:
+                return scene::SourceChannels::Gray;
+            case 2:
+                return scene::SourceChannels::GrayAlpha;
+            case 3:
+                return scene::SourceChannels::RGB;
+            default:
+                return scene::SourceChannels::RGBA;
+            }
+        }
+
         constexpr uint8_t kKtx2Identifier[] = {
             0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A
         };
@@ -115,7 +131,7 @@ namespace importer
             );
             image.format = format;
             image.levels = std::move(levels);
-            image.source_channels = static_cast<uint8_t>(channels);
+            image.source_channels = stb_channels(channels);
             return true;
         }
     } // namespace
@@ -132,16 +148,7 @@ namespace importer
 
             if (has_ktx2_identifier(data, size))
             {
-                std::vector<scene::ImageLevel> levels;
-                uint8_t source_channels = 0;
-                if (!decode_ktx2_levels(data, size, levels, source_channels, error))
-                {
-                    return false;
-                }
-                image.format = scene::PixelFormat::RGBA8;
-                image.levels = std::move(levels);
-                image.source_channels = source_channels;
-                return true;
+                return decode_ktx2(data, size, image, error);
             }
 
             if (has_webp_header(data, size))
@@ -160,7 +167,7 @@ namespace importer
                                                     std::move(rgba) });
                 image.format = scene::PixelFormat::RGBA8;
                 image.levels = std::move(levels);
-                image.source_channels = source_channels;
+                image.source_channels = source_channels == 4 ? scene::SourceChannels::RGBA : scene::SourceChannels::RGB;
                 return true;
             }
 

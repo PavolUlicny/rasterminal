@@ -54,6 +54,25 @@ namespace importer::fbx
             return map.texture != nullptr && map.texture_enabled;
         }
 
+        // The factor a texture multiplies. A connected FBX texture replaces its property's
+        // value, so the factor is then neutral; exporters leave stale values beside the map
+        // (Blender a black emission color, 3ds Max a zero emission weight).
+        float factor(const ufbx_material_map &map, float fallback) noexcept
+        {
+            return connected(map) ? 1.0f : map_value(map, fallback);
+        }
+
+        vec3 factor(const ufbx_material_map &map, vec3 fallback) noexcept
+        {
+            return connected(map) ? vec3{ 1.0f, 1.0f, 1.0f } : map_value(map, fallback);
+        }
+
+        // A feature weight is in use when it is positive or a map drives it.
+        bool used(const ufbx_material_map &map) noexcept
+        {
+            return map_value(map, 0.0f) > 0.0f || connected(map);
+        }
+
         const char *texture_kind(ufbx_texture_type type) noexcept
         {
             switch (type)
@@ -119,6 +138,18 @@ namespace importer::fbx
                 if (file->has_uv_transform)
                 {
                     result.transform = uv_transform(*file);
+                }
+                return result;
+            }
+
+            // A map on a scalar property. FBX states no source channel for it, so the slot reads
+            // luminance, which a grayscale map gives whatever channel the slot documents.
+            [[nodiscard]] scene::TextureRef read_scalar(const ufbx_material_map &map)
+            {
+                scene::TextureRef result = read(map);
+                if (result.valid())
+                {
+                    result.channel = scene::Channel::Luminance;
                 }
                 return result;
             }
@@ -271,31 +302,17 @@ namespace importer::fbx
         void read_phong(const ufbx_material &m, float opacity, TextureRefs &refs, scene::Material &out)
         {
             scene::Phong phong;
-            phong.diffuse =
-                map_value(m.fbx.diffuse_color, { 0.8f, 0.8f, 0.8f }) * map_value(m.fbx.diffuse_factor, 1.0f);
-            phong.ambient = map_value(m.fbx.ambient_color, vec3{}) * map_value(m.fbx.ambient_factor, 1.0f);
-            phong.specular = map_value(m.fbx.specular_color, vec3{}) * map_value(m.fbx.specular_factor, 1.0f);
+            phong.diffuse = factor(m.fbx.diffuse_color, { 0.8f, 0.8f, 0.8f }) * map_value(m.fbx.diffuse_factor, 1.0f);
+            phong.ambient = factor(m.fbx.ambient_color, vec3{}) * map_value(m.fbx.ambient_factor, 1.0f);
+            phong.specular = factor(m.fbx.specular_color, vec3{}) * map_value(m.fbx.specular_factor, 1.0f);
             phong.shininess = map_value(m.fbx.specular_exponent, 0.0f);
             phong.opacity = opacity;
-            phong.reflective = map_value(m.fbx.reflection_color, vec3{});
+            phong.reflective = factor(m.fbx.reflection_color, vec3{});
             phong.reflectivity = map_value(m.fbx.reflection_factor, 0.0f);
             phong.diffuse_texture = refs.read(m.fbx.diffuse_color);
             phong.ambient_texture = refs.read(m.fbx.ambient_color);
             phong.specular_texture = refs.read(m.fbx.specular_color);
-            phong.shininess_texture = refs.read(m.fbx.specular_exponent);
-            phong.opacity_texture = refs.read(m.pbr.opacity);
-            if (!phong.opacity_texture.valid())
-            {
-                phong.opacity_texture = refs.read(m.fbx.transparency_color);
-            }
-            if (!phong.opacity_texture.valid())
-            {
-                phong.opacity_texture = refs.read(m.fbx.transparency_factor);
-            }
-            phong.normal_texture = refs.read(m.fbx.normal_map);
-            phong.bump_texture = refs.read(m.fbx.bump);
-            phong.bump_texture.scale = map_value(m.fbx.bump_factor, 1.0f);
-            phong.displacement_texture = refs.read(m.fbx.displacement);
+            phong.shininess_texture = refs.read_scalar(m.fbx.specular_exponent);
             phong.reflection_texture = refs.read(m.fbx.reflection_color);
             out.phong = std::move(phong);
         }
@@ -309,54 +326,58 @@ namespace importer::fbx
                 return;
             }
             scene::Specular block;
-            block.factor = map_value(m.pbr.specular_factor, 1.0f);
-            block.texture = refs.read(m.pbr.specular_factor);
-            block.color = map_value(m.pbr.specular_color, { 1.0f, 1.0f, 1.0f });
+            block.factor = factor(m.pbr.specular_factor, 1.0f);
+            block.texture = refs.read_scalar(m.pbr.specular_factor);
+            block.color = factor(m.pbr.specular_color, { 1.0f, 1.0f, 1.0f });
             block.color_texture = refs.read(m.pbr.specular_color);
             out.specular = std::move(block);
         }
 
         void read_clearcoat(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
         {
-            if (!m.features.coat.enabled || map_value(m.pbr.coat_factor, 0.0f) <= 0.0f)
+            if (!m.features.coat.enabled || !used(m.pbr.coat_factor))
             {
                 return;
             }
             scene::Clearcoat block;
-            block.factor = map_value(m.pbr.coat_factor, 0.0f);
-            block.texture = refs.read(m.pbr.coat_factor);
-            block.roughness = map_value(m.pbr.coat_roughness, 0.0f);
-            block.roughness_texture = refs.read(m.pbr.coat_roughness);
+            block.factor = factor(m.pbr.coat_factor, 0.0f);
+            block.texture = refs.read_scalar(m.pbr.coat_factor);
+            block.roughness = factor(m.pbr.coat_roughness, 0.0f);
+            block.roughness_texture = refs.read_scalar(m.pbr.coat_roughness);
             block.normal_texture = refs.read(m.pbr.coat_normal);
-            block.color = map_value(m.pbr.coat_color, { 1.0f, 1.0f, 1.0f });
+            block.color = factor(m.pbr.coat_color, { 1.0f, 1.0f, 1.0f });
             block.ior = map_value(m.pbr.coat_ior, 1.5f);
             out.clearcoat = std::move(block);
         }
 
-        void read_sheen(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
+        void read_sheen(const ufbx_material &m, TextureRefs &refs, ImportContext &ctx, scene::Material &out)
         {
-            const float factor = map_value(m.pbr.sheen_factor, 0.0f);
-            if (factor <= 0.0f)
+            if (!used(m.pbr.sheen_factor))
             {
                 return;
             }
+            if (connected(m.pbr.sheen_factor))
+            {
+                ctx.diagnostics.note("material '" + text(m.name) + "': sheen weight texture is not supported, dropped");
+            }
+            const float weight = factor(m.pbr.sheen_factor, 0.0f);
             scene::Sheen block;
-            block.color = map_value(m.pbr.sheen_color, { 1.0f, 1.0f, 1.0f }) * factor;
+            block.color = factor(m.pbr.sheen_color, { 1.0f, 1.0f, 1.0f }) * weight;
             block.color_texture = refs.read(m.pbr.sheen_color);
-            block.roughness = map_value(m.pbr.sheen_roughness, 0.0f);
-            block.roughness_texture = refs.read(m.pbr.sheen_roughness);
+            block.roughness = factor(m.pbr.sheen_roughness, 0.0f);
+            block.roughness_texture = refs.read_scalar(m.pbr.sheen_roughness);
             out.sheen = std::move(block);
         }
 
         void read_transmission(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
         {
-            if (map_value(m.pbr.transmission_factor, 0.0f) <= 0.0f)
+            if (!used(m.pbr.transmission_factor))
             {
                 return;
             }
             scene::Transmission block;
-            block.factor = map_value(m.pbr.transmission_factor, 0.0f);
-            block.texture = refs.read(m.pbr.transmission_factor);
+            block.factor = factor(m.pbr.transmission_factor, 0.0f);
+            block.texture = refs.read_scalar(m.pbr.transmission_factor);
             out.transmission = std::move(block);
 
             if (map_value(m.pbr.transmission_depth, 0.0f) <= 0.0f)
@@ -371,14 +392,14 @@ namespace importer::fbx
 
         void read_subsurface(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
         {
-            if (map_value(m.pbr.subsurface_factor, 0.0f) <= 0.0f)
+            if (!used(m.pbr.subsurface_factor))
             {
                 return;
             }
             scene::Subsurface block;
-            block.factor = map_value(m.pbr.subsurface_factor, 0.0f);
-            block.texture = refs.read(m.pbr.subsurface_factor);
-            block.color = map_value(m.pbr.subsurface_color, { 1.0f, 1.0f, 1.0f });
+            block.factor = factor(m.pbr.subsurface_factor, 0.0f);
+            block.texture = refs.read_scalar(m.pbr.subsurface_factor);
+            block.color = factor(m.pbr.subsurface_color, { 1.0f, 1.0f, 1.0f });
             block.color_texture = refs.read(m.pbr.subsurface_color);
             block.radius = map_value(m.pbr.subsurface_radius, { 1.0f, 1.0f, 1.0f });
             block.scale = map_value(m.pbr.subsurface_scale, 1.0f);
@@ -388,30 +409,33 @@ namespace importer::fbx
 
         void read_iridescence(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
         {
-            if (map_value(m.pbr.thin_film_factor, 0.0f) <= 0.0f)
+            if (!used(m.pbr.thin_film_factor))
             {
                 return;
             }
             scene::Iridescence block;
-            block.factor = map_value(m.pbr.thin_film_factor, 0.0f);
-            block.texture = refs.read(m.pbr.thin_film_factor);
+            block.factor = factor(m.pbr.thin_film_factor, 0.0f);
+            block.texture = refs.read_scalar(m.pbr.thin_film_factor);
             block.ior = map_value(m.pbr.thin_film_ior, 1.3f);
-            // Standard Surface states one thickness, in nanometres; glTF's min and max collapse onto it.
+            // Standard Surface states one thickness, in nanometres; glTF's min and max collapse
+            // onto it. A map replaces the value, so its texels are the thickness itself, which
+            // glTF's mix(min, max, texel) gives with min 0 and max 1.
+            block.thickness_texture = refs.read_scalar(m.pbr.thin_film_thickness);
             const float thickness = map_value(m.pbr.thin_film_thickness, 400.0f);
-            block.thickness_min = thickness;
-            block.thickness_max = thickness;
+            block.thickness_min = block.thickness_texture.valid() ? 0.0f : thickness;
+            block.thickness_max = block.thickness_texture.valid() ? 1.0f : thickness;
             out.iridescence = std::move(block);
         }
 
         void read_anisotropy(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
         {
-            if (map_value(m.pbr.specular_anisotropy, 0.0f) <= 0.0f)
+            if (!used(m.pbr.specular_anisotropy))
             {
                 return;
             }
             scene::Anisotropy block;
-            block.strength = map_value(m.pbr.specular_anisotropy, 0.0f);
-            block.texture = refs.read(m.pbr.specular_anisotropy);
+            block.strength = factor(m.pbr.specular_anisotropy, 0.0f);
+            block.texture = refs.read_scalar(m.pbr.specular_anisotropy);
             // Standard Surface states the rotation in turns; the scene wants radians.
             constexpr float kTurnRadians = 6.283185307179586476925286766559f;
             block.rotation = map_value(m.pbr.specular_rotation, 0.0f) * kTurnRadians;
@@ -438,8 +462,27 @@ namespace importer::fbx
             out.double_sided = m.features.double_sided.enabled;
             out.thin_walled = m.features.thin_walled.enabled;
 
+            // Blender connects its alpha map to TransparencyFactor without inverting it, and
+            // Assimp reads maps on both transparency properties as opacity, so they are read as
+            // opacity whatever the property's name says. Maya's transparency is the opposite,
+            // and the file does not tell the two apart.
+            out.opacity_texture = refs.read_scalar(m.pbr.opacity);
+            if (!out.opacity_texture.valid())
+            {
+                out.opacity_texture = refs.read_scalar(m.fbx.transparency_color);
+            }
+            if (!out.opacity_texture.valid())
+            {
+                out.opacity_texture = refs.read_scalar(m.fbx.transparency_factor);
+            }
+
+            // The map replaces the opacity value, whose factor is then neutral.
             float opacity = 1.0f;
-            if (m.pbr.opacity.has_value)
+            if (out.opacity_texture.valid())
+            {
+                opacity = 1.0f;
+            }
+            else if (m.pbr.opacity.has_value)
             {
                 opacity = map_value(m.pbr.opacity, 1.0f);
             }
@@ -450,28 +493,36 @@ namespace importer::fbx
                 opacity = 1.0f - map_value(m.fbx.transparency_factor, 0.0f);
             }
 
-            // A connected FBX texture replaces its property's value. Blender writes a black
-            // emission color and 3ds Max a zero emission weight beside the map, which as factors
-            // would switch the texture off.
-            out.emissive =
-                connected(m.pbr.emission_color) ? vec3{ 1.0f, 1.0f, 1.0f } : map_value(m.pbr.emission_color, vec3{});
-            out.emissive_strength = connected(m.pbr.emission_factor) ? 1.0f : map_value(m.pbr.emission_factor, 1.0f);
+            out.emissive = factor(m.pbr.emission_color, vec3{});
+            out.emissive_strength = factor(m.pbr.emission_factor, 1.0f);
             out.emissive_texture = refs.read(m.pbr.emission_color);
 
-            const vec3 base = map_value(m.pbr.base_color, { 1.0f, 1.0f, 1.0f }) * map_value(m.pbr.base_factor, 1.0f);
+            const vec3 base = factor(m.pbr.base_color, { 1.0f, 1.0f, 1.0f }) * map_value(m.pbr.base_factor, 1.0f);
             out.base_color = { base.x, base.y, base.z, opacity };
             out.base_color_texture = refs.read(m.pbr.base_color);
             // FBX states no metallic or roughness defaults: classic materials are dielectric,
             // and 0.5 is the roughness the renderer would fall back to.
-            out.metallic = map_value(m.pbr.metalness, 0.0f);
-            out.roughness = map_value(m.pbr.roughness, 0.5f);
-            out.roughness_texture = refs.read(m.pbr.roughness);
-            out.metallic_texture = refs.read(m.pbr.metalness);
+            out.metallic = factor(m.pbr.metalness, 0.0f);
+            out.roughness = factor(m.pbr.roughness, 0.5f);
+            out.roughness_texture = refs.read_scalar(m.pbr.roughness);
+            out.metallic_texture = refs.read_scalar(m.pbr.metalness);
             if (m.features.roughness_as_glossiness.enabled && m.pbr.glossiness.texture != nullptr)
             {
                 ctx.diagnostics.note("material '" + out.name + "': glossiness texture is not supported, dropped");
             }
             out.normal_texture = refs.read(m.pbr.normal_map);
+            if (!out.normal_texture.valid())
+            {
+                out.normal_texture = refs.read(m.fbx.normal_map);
+            }
+            out.bump_texture = refs.read_scalar(m.fbx.bump);
+            out.bump_texture.scale = map_value(m.fbx.bump_factor, 1.0f);
+            out.displacement_texture = refs.read_scalar(m.pbr.displacement_map);
+            if (!out.displacement_texture.valid())
+            {
+                out.displacement_texture = refs.read_scalar(m.fbx.displacement);
+                out.displacement_texture.scale = map_value(m.fbx.displacement_factor, 1.0f);
+            }
             out.occlusion_texture = refs.read(m.pbr.ambient_occlusion);
             out.ior = map_value(m.pbr.specular_ior, 1.5f);
             out.diffuse_roughness = map_value(m.pbr.diffuse_roughness, 0.0f);
@@ -480,12 +531,6 @@ namespace importer::fbx
             if (out.model != scene::ShadingModel::Phong)
             {
                 out.alpha_mode = opacity < 1.0f ? scene::AlphaMode::Blend : scene::AlphaMode::Unspecified;
-                if (m.pbr.opacity.texture != nullptr)
-                {
-                    ctx.diagnostics.note(
-                        "material '" + out.name + "': opacity texture is not supported on PBR materials, dropped"
-                    );
-                }
             }
 
             if (out.model == scene::ShadingModel::Phong)
@@ -499,7 +544,7 @@ namespace importer::fbx
             }
             read_specular(m, refs, out);
             read_clearcoat(m, refs, out);
-            read_sheen(m, refs, out);
+            read_sheen(m, refs, ctx, out);
             read_transmission(m, refs, out);
             read_subsurface(m, refs, out);
             read_iridescence(m, refs, out);

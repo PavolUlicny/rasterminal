@@ -155,7 +155,7 @@ TEST(images, files_resolving_to_one_path_share_an_image)
     ctx.resources = importer::Resources(dir.path("m.gltf"));
 
     const uint32_t first = importer::add_image_file(ctx, scene, "tex.png");
-    // Resolution falls back to the file name, so only lexical normalization unifies these.
+    // Each spelling resolves to the same file, which the key recognizes.
     const uint32_t second = importer::add_image_file(ctx, scene, "./tex.png");
     const uint32_t third = importer::add_image_file(ctx, scene, "sub/../tex.png");
 
@@ -164,6 +164,36 @@ TEST(images, files_resolving_to_one_path_share_an_image)
     ASSERT_EQ(scene.images.size(), size_t{ 1 });
     ASSERT_TRUE(scene.images[0].uri == "tex.png");
     ASSERT_TRUE(scene.images[0].path == dir.path("tex.png"));
+}
+
+// Through a symlink to other/target, "link/../image.png" is other/image.png on POSIX. Windows
+// drops "link/.." before it looks at the disk, so there it is image.png itself. The two share
+// an image exactly when the file system says they are one file.
+TEST(images, spellings_through_a_symlink_follow_the_file_system)
+{
+    TempDir dir("spellings_through_a_symlink");
+    dir.write("image.png", k_png8_rgb_2x2, k_png8_rgb_2x2_len);
+    dir.write("other/image.png", k_png8_rgb_2x2, k_png8_rgb_2x2_len);
+    dir.write("other/target/keep", GARBAGE, sizeof GARBAGE);
+    std::error_code ec;
+    std::filesystem::create_directory_symlink(
+        std::filesystem::u8path(dir.path("other/target")), std::filesystem::u8path(dir.path("link")), ec
+    );
+    if (ec)
+    {
+        return;
+    }
+
+    scene::Scene scene;
+    importer::ImportContext ctx;
+    ctx.resources = importer::Resources(dir.path("m.gltf"));
+    const uint32_t first = importer::add_image_file(ctx, scene, "image.png");
+    const uint32_t second = importer::add_image_file(ctx, scene, "link/../image.png");
+    const bool one_file = std::filesystem::equivalent(
+        std::filesystem::u8path(dir.path("image.png")), std::filesystem::u8path(dir.path("link/../image.png")), ec
+    );
+    ASSERT_TRUE(!ec);
+    ASSERT_EQ(first == second, one_file);
 }
 
 TEST(images, missing_files_keep_a_slot)
@@ -229,7 +259,7 @@ TEST(images, images_the_loader_decoded_stay_as_they_are)
     scene::Scene scene;
     scene::Image raw;
     raw.levels.push_back({ 1, 1, { 10, 20, 30, 255 } });
-    raw.source_channels = 4;
+    raw.source_channels = scene::SourceChannels::RGBA;
     scene.images.push_back(raw);
     // A preferred image that is already decoded keeps its fallback untouched too.
     scene.images.push_back(png_image());
@@ -240,7 +270,7 @@ TEST(images, images_the_loader_decoded_stay_as_they_are)
 
     ASSERT_EQ(scene.images[0].levels.size(), size_t{ 1 });
     ASSERT_TRUE(scene.images[0].levels[0].pixels == std::vector<uint8_t>({ 10, 20, 30, 255 }));
-    ASSERT_EQ(scene.images[0].source_channels, uint8_t{ 4 });
+    ASSERT_EQ(scene.images[0].source_channels, scene::SourceChannels::RGBA);
     ASSERT_TRUE(scene.images[1].levels.empty());
     ASSERT_TRUE(diagnostics.empty());
 }

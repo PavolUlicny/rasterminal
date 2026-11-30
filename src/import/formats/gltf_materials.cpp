@@ -201,13 +201,19 @@ namespace importer::gltf
                 return true;
             }
             // cgltf reads the transform into floats, so values past float range arrive as
-            // infinities. The optional extension is then ignored, texCoord override included.
+            // infinities. The extension is then ignored, texCoord override included.
             bool use_transform = view.has_transform != 0;
             if (use_transform && !(std::isfinite(view.transform.offset[0]) && std::isfinite(view.transform.offset[1]) &&
                                    std::isfinite(view.transform.rotation) && std::isfinite(view.transform.scale[0]) &&
                                    std::isfinite(view.transform.scale[1])))
             {
-                ctx.diagnostics.note(path + ": KHR_texture_transform values are out of range, ignored");
+                if (!may_degrade(
+                        data, "KHR_texture_transform",
+                        path + ": KHR_texture_transform values are out of range, ignored", ctx
+                    ))
+                {
+                    return false;
+                }
                 use_transform = false;
             }
             cgltf_int uv_set = view.texcoord;

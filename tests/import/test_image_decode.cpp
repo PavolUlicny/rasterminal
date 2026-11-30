@@ -77,7 +77,7 @@ namespace
         ASSERT_EQ(image.levels[0].width, 1u);
         ASSERT_EQ(image.levels[0].height, 1u);
         ASSERT_TRUE(image.levels[0].pixels == sentinel);
-        ASSERT_EQ(image.source_channels, 0);
+        ASSERT_EQ(image.source_channels, scene::SourceChannels::Unknown);
     }
 } // namespace
 
@@ -157,7 +157,7 @@ TEST(image_decode, hdr_keeps_floats)
 TEST(image_decode, source_channels_record_the_encoded_channels)
 {
     const scene::Image gray = decode(k_png8_gray_2x2, k_png8_gray_2x2_len);
-    ASSERT_EQ(gray.source_channels, 1);
+    ASSERT_EQ(gray.source_channels, scene::SourceChannels::Gray);
     // stb_image widens gray with alpha 1.
     ASSERT_EQ(px8(gray.levels[0], 0, 0, 0), 0);
     ASSERT_EQ(px8(gray.levels[0], 0, 0, 1), 0);
@@ -166,23 +166,23 @@ TEST(image_decode, source_channels_record_the_encoded_channels)
     ASSERT_EQ(px8(gray.levels[0], 1, 0, 0), 85);
 
     const scene::Image gray_alpha = decode(k_png8_gray_alpha_2x2, k_png8_gray_alpha_2x2_len);
-    ASSERT_EQ(gray_alpha.source_channels, 2);
+    ASSERT_EQ(gray_alpha.source_channels, scene::SourceChannels::GrayAlpha);
     ASSERT_EQ(px8(gray_alpha.levels[0], 0, 0, 0), 10);
     ASSERT_EQ(px8(gray_alpha.levels[0], 0, 0, 3), 200);
     ASSERT_EQ(px8(gray_alpha.levels[0], 1, 1, 0), 120);
     ASSERT_EQ(px8(gray_alpha.levels[0], 1, 1, 3), 0);
 
     const scene::Image rgb = decode(k_png8_rgb_2x2, k_png8_rgb_2x2_len);
-    ASSERT_EQ(rgb.source_channels, 3);
+    ASSERT_EQ(rgb.source_channels, scene::SourceChannels::RGB);
 
     const scene::Image rgba = decode(k_png16_rgba_2x1, k_png16_rgba_2x1_len);
-    ASSERT_EQ(rgba.source_channels, 4);
+    ASSERT_EQ(rgba.source_channels, scene::SourceChannels::RGBA);
 
     const scene::Image webp = decode(k_webp_lossless_quad, k_webp_lossless_quad_len);
-    ASSERT_EQ(webp.source_channels, 3);
+    ASSERT_EQ(webp.source_channels, scene::SourceChannels::RGB);
 
     const scene::Image webp_alpha = decode(k_webp_alpha, k_webp_alpha_len);
-    ASSERT_EQ(webp_alpha.source_channels, 4);
+    ASSERT_EQ(webp_alpha.source_channels, scene::SourceChannels::RGBA);
 }
 
 TEST(image_decode, ktx2_decodes_through_the_level_decoder)
@@ -190,7 +190,7 @@ TEST(image_decode, ktx2_decodes_through_the_level_decoder)
     const scene::Image quad = decode(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad_len);
     ASSERT_EQ(quad.format, scene::PixelFormat::RGBA8);
     ASSERT_EQ(quad.levels.size(), size_t{ 1 });
-    ASSERT_EQ(quad.source_channels, 3);
+    ASSERT_EQ(quad.source_channels, scene::SourceChannels::RGB);
 
     const scene::ImageLevel &level = quad.levels[0];
     ASSERT_EQ(level.width, 4u);
@@ -212,7 +212,7 @@ TEST(image_decode, ktx2_decodes_through_the_level_decoder)
     const scene::Image solid = decode(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len);
     ASSERT_EQ(solid.format, scene::PixelFormat::RGBA8);
     ASSERT_EQ(solid.levels.size(), size_t{ 1 });
-    ASSERT_EQ(solid.source_channels, 3);
+    ASSERT_EQ(solid.source_channels, scene::SourceChannels::RGB);
     const scene::ImageLevel &solid_level = solid.levels[0];
     ASSERT_EQ(solid_level.width, 4u);
     ASSERT_EQ(solid_level.height, 4u);

@@ -38,10 +38,13 @@ namespace importer
             ctx->resources = Resources(path);
 
             scene::Scene scene;
+            // Each failure builds its message before taking the notes: building can throw, and
+            // the handler below must still find them in the context.
             if (!handler->load(*ctx, scene))
             {
+                std::string error = ctx->error.empty() ? "could not be parsed" : ctx->error;
                 result.diagnostics = std::move(ctx->diagnostics);
-                result.error = ctx->error.empty() ? "could not be parsed" : ctx->error;
+                result.error = std::move(error);
                 return result;
             }
 
@@ -50,8 +53,9 @@ namespace importer
             const std::string problem = scene::validate(scene);
             if (!problem.empty())
             {
+                std::string error = "invalid scene: " + problem;
                 result.diagnostics = std::move(ctx->diagnostics);
-                result.error = "invalid scene: " + problem;
+                result.error = std::move(error);
                 return result;
             }
             if (scene.source.format.empty())

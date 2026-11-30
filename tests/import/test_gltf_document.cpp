@@ -165,6 +165,8 @@ TEST(gltf_document, glb_header_errors)
         { "chunk_past_length.glb", make_glb(2, 12u + 8u + 10u, { { chunk_json, json_head, 50u } }) },
         { "two_bin_chunks.glb",
           make_glb(2, 0, { { chunk_json, text_bytes(json) }, { chunk_bin, bin }, { chunk_bin, bin } }) },
+        { "two_json_chunks.glb",
+          make_glb(2, 0, { { chunk_json, text_bytes(json) }, { chunk_json, text_bytes(json) }, { chunk_bin, bin } }) },
         { "buffer_larger_than_bin.glb", make_glb(2, 0, { { chunk_json, text_bytes(too_big) }, { chunk_bin, bin } }) },
     };
 
@@ -178,6 +180,32 @@ TEST(gltf_document, glb_header_errors)
             ASSERT_FAIL(std::string("this GLB should have failed: ") + entry.name);
         }
         ASSERT_TRUE(!ctx.error.empty());
+    }
+}
+
+// A 2.x file loads unless it says a 2.0 reader is not enough.
+TEST(gltf_document, asset_versions)
+{
+    TempDir dir("asset_versions");
+    const struct
+    {
+        const char *asset;
+        const char *error; // empty: loads
+    } cases[] = {
+        { R"({"version":"2.0"})", "" },
+        { R"({"version":"2.1"})", "" },
+        { R"({"version":"2.1","minVersion":"2.0"})", "" },
+        { R"({"version":"2.1","minVersion":"2.1"})", "glTF minVersion 2.1 is not supported" },
+        { R"({"version":"3.0"})", "glTF version 3.0 is not supported" },
+        { R"({"version":"2.x"})", "glTF version 2.x is not supported" },
+    };
+    for (const auto &entry : cases)
+    {
+        dir.write("model.gltf", text_bytes(std::string(R"({"asset":)") + entry.asset + "}"));
+        importer::ImportContext ctx = make_context(dir.path("model.gltf"));
+        importer::gltf::Document document;
+        ASSERT_EQ(document.load(ctx), entry.error[0] == '\0');
+        ASSERT_TRUE(ctx.error == entry.error);
     }
 }
 

@@ -535,17 +535,15 @@ TEST(gltf_meshopt_decode, failures)
     ASSERT_FALSE(importer::gltf::decode_meshopt(unknown_khr_filter.data(), error));
     ASSERT_TRUE(error == R"(buffer view 0: meshopt filter "bogus" is not defined)");
 
-    // cgltf compares the raw text, so an escaped EXPONENTIAL would decode as NONE.
+    // cgltf compares the raw text; the document unescapes strings first, so an escaped
+    // EXPONENTIAL still selects the exponential filter.
     const GltfFixture escaped_filter(
         "escaped_filter.glb",
         make_meshopt_glb({ { full, 12, 4, "ATTRIBUTES", "EXPON\\u0045NTIAL" } }, truncated_accessors)
     );
     ASSERT_TRUE(escaped_filter.loaded());
-    error.clear();
-    ASSERT_FALSE(importer::gltf::decode_meshopt(escaped_filter.data(), error));
-    ASSERT_TRUE(
-        error ==
-        R"(buffer view 0: meshopt filter "EXPONENTIAL" is written with JSON escapes, which this importer does not accept)"
+    ASSERT_EQ(
+        escaped_filter.data().buffer_views[0].meshopt_compression.filter, cgltf_meshopt_compression_filter_exponential
     );
 
     // A JSON glTF whose only buffer has no URI: Document leaves its data null, so the view's

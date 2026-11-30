@@ -383,12 +383,7 @@ namespace importer::assimp
                 );
                 max_influences = std::max(max_influences, pairs.size());
             }
-            size_t set_count = (max_influences + 3) / 4;
-            if (mesh.mNumBones == 0)
-            {
-                // A boneless primitive of a skinned mesh still binds, with zero weights.
-                set_count = 1;
-            }
+            const size_t set_count = (max_influences + 3) / 4;
             for (size_t s = 0; s < set_count; ++s)
             {
                 scene::JointSet set;

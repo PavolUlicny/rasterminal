@@ -517,10 +517,9 @@ namespace importer
             phong.specular_texture = texture_ref(cache, source.specular_texname, source.specular_texopt, false);
             phong.shininess_texture =
                 texture_ref(cache, source.specular_highlight_texname, source.specular_highlight_texopt, false);
-            phong.opacity_texture = texture_ref(cache, source.alpha_texname, source.alpha_texopt, false);
-            phong.bump_texture = texture_ref(cache, source.bump_texname, source.bump_texopt, true);
-            phong.normal_texture = texture_ref(cache, source.normal_texname, source.normal_texopt, false);
-            phong.displacement_texture =
+            material.opacity_texture = texture_ref(cache, source.alpha_texname, source.alpha_texopt, false);
+            material.bump_texture = texture_ref(cache, source.bump_texname, source.bump_texopt, true);
+            material.displacement_texture =
                 texture_ref(cache, source.displacement_texname, source.displacement_texopt, false);
             phong.reflection_texture = texture_ref(cache, source.reflection_texname, source.reflection_texopt, false);
             material.phong = phong;

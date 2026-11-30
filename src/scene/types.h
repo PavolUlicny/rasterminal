@@ -53,6 +53,14 @@ namespace scene
         std::optional<dmat4> matrix;
     };
 
+    // A transfer function. glTF COLOR_n is Linear.
+    enum class ColorSpace : uint8_t
+    {
+        Unknown,
+        Linear,
+        SRGB,
+    };
+
     struct Property
     {
         std::string name;

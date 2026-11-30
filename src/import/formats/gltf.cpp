@@ -10,10 +10,12 @@
 #include "src/import/formats/gltf_meshopt.h"
 #include "src/import/formats/gltf_objects.h"
 #include "src/import/formats/gltf_validate.h"
+#include "src/scene/material.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -39,25 +41,41 @@ namespace importer
             source.meters_per_unit = 1.0;
         }
 
-        void read_transform(const cgltf_node &node, scene::Transform &transform)
+        // The authored numbers in double where the document read them, else cgltf's floats.
+        template <size_t count>
+        std::array<double, count>
+        transform_values(const std::optional<std::array<double, count>> *authored, const float *parsed)
+        {
+            if (authored != nullptr && authored->has_value())
+            {
+                return **authored;
+            }
+            std::array<double, count> out{};
+            for (size_t i = 0; i < count; ++i)
+            {
+                out[i] = static_cast<double>(parsed[i]);
+            }
+            return out;
+        }
+
+        void read_transform(const cgltf_node &node, const gltf::NodeTransform *authored, scene::Transform &transform)
         {
             if (node.has_matrix != 0)
             {
                 scene::dmat4 matrix;
-                for (size_t i = 0; i < matrix.m.size(); ++i)
-                {
-                    matrix.m[i] = static_cast<double>(node.matrix[i]);
-                }
+                matrix.m = transform_values<16>(authored != nullptr ? &authored->matrix : nullptr, node.matrix);
                 transform.matrix = matrix;
                 return;
             }
-            transform.trs.translation = { static_cast<double>(node.translation[0]),
-                                          static_cast<double>(node.translation[1]),
-                                          static_cast<double>(node.translation[2]) };
-            transform.trs.rotation = { static_cast<double>(node.rotation[0]), static_cast<double>(node.rotation[1]),
-                                       static_cast<double>(node.rotation[2]), static_cast<double>(node.rotation[3]) };
-            transform.trs.scale = { static_cast<double>(node.scale[0]), static_cast<double>(node.scale[1]),
-                                    static_cast<double>(node.scale[2]) };
+            const std::array<double, 3> t =
+                transform_values<3>(authored != nullptr ? &authored->translation : nullptr, node.translation);
+            const std::array<double, 4> r =
+                transform_values<4>(authored != nullptr ? &authored->rotation : nullptr, node.rotation);
+            const std::array<double, 3> s =
+                transform_values<3>(authored != nullptr ? &authored->scale : nullptr, node.scale);
+            transform.trs.translation = { t[0], t[1], t[2] };
+            transform.trs.rotation = { r[0], r[1], r[2], r[3] };
+            transform.trs.scale = { s[0], s[1], s[2] };
         }
 
         // EXT_mesh_gpu_instancing: TRANSLATION and SCALE are float; ROTATION is float or a
@@ -168,20 +186,11 @@ namespace importer
                 );
             }
 
-            // Validation has checked that every instance attribute has the same count.
-            size_t count = 0;
-            if (has_translation)
-            {
-                count = translations.size() / 3;
-            }
-            else if (has_rotation)
-            {
-                count = rotations.size() / 4;
-            }
-            else if (has_scale)
-            {
-                count = scales.size() / 3;
-            }
+            // Validation has checked that every instance attribute has the same count. Omitted
+            // standard attributes are identity, so custom attributes alone still set the count.
+            const size_t count = instancing.attributes_count != 0 && instancing.attributes[0].data != nullptr
+                                     ? instancing.attributes[0].data->count
+                                     : 0;
 
             out.instances.resize(count);
             for (size_t i = 0; i < count; ++i)
@@ -210,80 +219,114 @@ namespace importer
             return true;
         }
 
-        // MSFT_lod may name any node as a level, but a level that is an ancestor of its group
-        // makes drawing through the group reach the group again, which the scene rejects. The
-        // extension is optional, so such a group is dropped with a note instead of failing the
-        // file. Preorder stamps answer each ancestor test in constant time.
-        void drop_ancestor_lod_groups(scene::Scene &out, ImportContext &ctx)
+        // MSFT_lod may name any node as a level, but a level whose subtree or levels lead back
+        // to the group (an ancestor of the owner, or two groups naming each other) makes drawing
+        // through the group reach it again, which the scene rejects. The group that closes such
+        // a cycle is dropped with a note, or fails the import when the file requires the
+        // extension. One depth-first pass over child and LOD edges; a dropped group's edges are
+        // skipped from then on.
+        bool drop_cyclic_lod_groups(const cgltf_data &data, scene::Scene &out, ImportContext &ctx)
         {
             const size_t count = out.nodes.size();
             if (std::none_of(
                     out.nodes.begin(), out.nodes.end(), [](const scene::Node &n) { return n.lod.has_value(); }
                 ))
             {
-                return;
+                return true;
             }
-            std::vector<size_t> enter(count, 0);
-            std::vector<size_t> leave(count, 0);
-            std::vector<uint8_t> seen(count, 0);
-            std::vector<std::pair<uint32_t, size_t>> stack;
-            size_t clock = 1;
-            for (size_t root = 0; root < count; ++root)
+            struct Frame
             {
-                if (out.nodes[root].parent != scene::NONE || seen[root] != 0)
+                uint32_t node;
+                size_t next;
+                uint32_t owner; // NONE when a child edge entered the node
+            };
+            enum class Visit : uint8_t
+            {
+                Unseen,
+                Open,
+                Done,
+            };
+            std::vector<Visit> state(count, Visit::Unseen);
+            std::vector<Frame> stack;
+            const auto drop = [&](uint32_t owner, uint32_t level)
+            {
+                out.nodes[owner].lod.reset();
+                return gltf::may_degrade(
+                    data, "MSFT_lod",
+                    "node " + std::to_string(owner) + ": MSFT_lod level " + std::to_string(level) +
+                        " leads back to the node, LOD group dropped",
+                    ctx
+                );
+            };
+            for (size_t start = 0; start < count; ++start)
+            {
+                if (state[start] != Visit::Unseen)
                 {
                     continue;
                 }
-                seen[root] = 1;
-                enter[root] = clock++;
-                stack.emplace_back(static_cast<uint32_t>(root), 0);
+                state[start] = Visit::Open;
+                stack.push_back({ static_cast<uint32_t>(start), 0, scene::NONE });
                 while (!stack.empty())
                 {
-                    auto &[node, next] = stack.back();
-                    const std::vector<uint32_t> &children = out.nodes[node].children;
-                    if (next < children.size())
+                    Frame &top = stack.back();
+                    const scene::Node &node = out.nodes[top.node];
+                    const size_t child_count = node.children.size();
+                    const std::vector<uint32_t> *levels = node.lod ? &node.lod->levels : nullptr;
+                    const size_t level_count = levels != nullptr ? levels->size() : 0;
+                    if (top.next >= child_count + level_count)
                     {
-                        const uint32_t child = children[next++];
-                        // A malformed hierarchy is left to scene validation.
-                        if (child < count && seen[child] == 0)
+                        state[top.node] = Visit::Done;
+                        stack.pop_back();
+                        continue;
+                    }
+                    const size_t edge = top.next++;
+                    const bool lod_edge = edge >= child_count;
+                    const uint32_t target = lod_edge ? (*levels)[edge - child_count] : node.children[edge];
+                    // A malformed hierarchy is left to scene validation.
+                    if (target >= count || (lod_edge && target == top.node))
+                    {
+                        continue;
+                    }
+                    if (state[target] == Visit::Open)
+                    {
+                        if (lod_edge)
                         {
-                            seen[child] = 1;
-                            enter[child] = clock++;
-                            stack.emplace_back(child, 0);
+                            if (!drop(top.node, target))
+                            {
+                                return false;
+                            }
+                            continue;
+                        }
+                        for (auto frame = stack.rbegin(); frame->node != target; ++frame)
+                        {
+                            if (frame->owner != scene::NONE && out.nodes[frame->owner].lod)
+                            {
+                                if (!drop(frame->owner, frame->node))
+                                {
+                                    return false;
+                                }
+                                break;
+                            }
                         }
                         continue;
                     }
-                    leave[node] = clock++;
-                    stack.pop_back();
-                }
-            }
-            for (size_t i = 0; i < count; ++i)
-            {
-                std::optional<scene::LodGroup> &lod = out.nodes[i].lod;
-                if (!lod || seen[i] == 0)
-                {
-                    continue;
-                }
-                const auto ancestor = std::find_if(
-                    lod->levels.begin(), lod->levels.end(),
-                    [&](uint32_t level) {
-                        return level != i && level < count && seen[level] != 0 && enter[level] < enter[i] &&
-                               leave[i] < leave[level];
+                    if (state[target] == Visit::Unseen)
+                    {
+                        state[target] = Visit::Open;
+                        stack.push_back({ target, 0, lod_edge ? top.node : scene::NONE });
                     }
-                );
-                if (ancestor != lod->levels.end())
-                {
-                    ctx.diagnostics.note(
-                        "node " + std::to_string(i) + ": MSFT_lod level " + std::to_string(*ancestor) +
-                        " is an ancestor of the node, LOD group dropped"
-                    );
-                    lod.reset();
                 }
             }
+            return true;
         }
 
         bool read_node(
-            const cgltf_data &data, size_t index, scene::Node &out, ImportContext &ctx, gltf::ZeroFillBudget &budget
+            const cgltf_data &data,
+            const gltf::NodeTransform *authored,
+            size_t index,
+            scene::Node &out,
+            ImportContext &ctx,
+            gltf::ZeroFillBudget &budget
         )
         {
             const cgltf_node &node = data.nodes[index];
@@ -317,7 +360,7 @@ namespace importer
             {
                 out.morph_weights.assign(node.weights, node.weights + node.weights_count);
             }
-            read_transform(node, out.local);
+            read_transform(node, authored, out.local);
             if (!read_instances(node, index, out, ctx, budget))
             {
                 return false;
@@ -357,7 +400,10 @@ namespace importer
 
         read_source(*data, out.source);
         gltf::read_document_extensions(*data, out);
-        gltf::read_image_based_lights(*data, out, ctx);
+        if (!gltf::read_image_based_lights(*data, out, ctx))
+        {
+            return false;
+        }
 
         if (!gltf::read_materials(*data, out, ctx))
         {
@@ -373,9 +419,19 @@ namespace importer
         for (size_t i = 0; i < data->meshes_count; ++i)
         {
             scene::Mesh mesh;
-            if (!gltf::read_mesh(*data, i, mesh, ctx, budget))
+            if (!gltf::read_mesh(*data, document.draco_ids(), i, mesh, ctx, budget))
             {
                 return false;
+            }
+            // glTF tangents serve the normal texture, so they follow its texture coordinates.
+            for (scene::Primitive &primitive : mesh.primitives)
+            {
+                if (!primitive.vertices.tangents.empty() && primitive.material != scene::NONE)
+                {
+                    const scene::TextureRef &normal = out.materials[primitive.material].normal_texture;
+                    const bool follows = normal.valid() && normal.uv_set < primitive.vertices.uvs.size();
+                    primitive.vertices.tangent_uv_set = follows ? normal.uv_set : 0;
+                }
             }
             out.meshes.push_back(std::move(mesh));
         }
@@ -383,12 +439,17 @@ namespace importer
         out.nodes.resize(data->nodes_count);
         for (size_t i = 0; i < data->nodes_count; ++i)
         {
-            if (!read_node(*data, i, out.nodes[i], ctx, budget))
+            const std::vector<gltf::NodeTransform> &transforms = document.node_transforms();
+            const gltf::NodeTransform *authored = i < transforms.size() ? &transforms[i] : nullptr;
+            if (!read_node(*data, authored, i, out.nodes[i], ctx, budget))
             {
                 return false;
             }
         }
-        drop_ancestor_lod_groups(out, ctx);
+        if (!drop_cyclic_lod_groups(*data, out, ctx))
+        {
+            return false;
+        }
 
         gltf::read_animations(*data, out, ctx, budget);
 
@@ -398,7 +459,10 @@ namespace importer
             const cgltf_scene &source = data->scenes[i];
             scene::SceneRoot &root = out.scenes[i];
             root.name = gltf::json_text(source.name);
-            gltf::read_scene_image_based_light(source, i, out.image_based_lights.size(), root, ctx);
+            if (!gltf::read_scene_image_based_light(*data, i, out.image_based_lights.size(), root, ctx))
+            {
+                return false;
+            }
             gltf::read_passthrough(
                 *data, source.extras, source.extensions, source.extensions_count, root.extras,
                 { "EXT_lights_image_based" }

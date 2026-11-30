@@ -309,10 +309,10 @@ TEST(obj_scene, phong_material)
     ASSERT_TRUE(image_uri(scene, phong.diffuse_texture) == "kd.png");
     ASSERT_TRUE(image_uri(scene, phong.specular_texture) == "ks.png");
     ASSERT_TRUE(image_uri(scene, phong.shininess_texture) == "ns.png");
-    ASSERT_TRUE(image_uri(scene, phong.opacity_texture) == "d.png");
-    ASSERT_TRUE(image_uri(scene, phong.bump_texture) == "b.png");
-    ASSERT_TRUE(image_uri(scene, phong.normal_texture) == "n.png");
-    ASSERT_TRUE(image_uri(scene, phong.displacement_texture) == "disp.png");
+    ASSERT_TRUE(image_uri(scene, material.opacity_texture) == "d.png");
+    ASSERT_TRUE(image_uri(scene, material.bump_texture) == "b.png");
+    ASSERT_TRUE(image_uri(scene, material.normal_texture) == "n.png");
+    ASSERT_TRUE(image_uri(scene, material.displacement_texture) == "disp.png");
     ASSERT_TRUE(image_uri(scene, phong.reflection_texture) == "refl.png");
 
     ASSERT_NEAR(material.base_color.x, 0.4f, 1e-6f);
@@ -457,11 +457,12 @@ TEST(obj_scene, texture_options)
     ASSERT_EQ(scene.samplers[diffuse.sampler].wrap_s, scene::Wrap::ClampToEdge);
     ASSERT_EQ(scene.samplers[diffuse.sampler].wrap_t, scene::Wrap::ClampToEdge);
 
-    ASSERT_TRUE(phong.bump_texture.valid());
-    ASSERT_NEAR(phong.bump_texture.scale, 0.5f, 1e-6f);
-    ASSERT_EQ(phong.bump_texture.channel, scene::Channel::B);
-    ASSERT_FALSE(phong.bump_texture.transform.has_value());
-    ASSERT_EQ(scene.textures[phong.bump_texture.texture].sampler, scene::NONE);
+    const scene::TextureRef &bump = scene.materials[0].bump_texture;
+    ASSERT_TRUE(bump.valid());
+    ASSERT_NEAR(bump.scale, 0.5f, 1e-6f);
+    ASSERT_EQ(bump.channel, scene::Channel::B);
+    ASSERT_FALSE(bump.transform.has_value());
+    ASSERT_EQ(scene.textures[bump.texture].sampler, scene::NONE);
 }
 
 TEST(obj_scene, texture_paths_use_fallbacks)

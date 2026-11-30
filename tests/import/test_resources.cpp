@@ -236,6 +236,9 @@ TEST(resources, data_uri_base64)
     ASSERT_TRUE(uri.mime_type.empty());
     ASSERT_TRUE(uri.bytes.empty());
 
+    ASSERT_TRUE(importer::decode_data_uri("data:;base64,AA%3D%3D", uri));
+    ASSERT_TRUE(uri.bytes == (std::vector<uint8_t>{ 0x00 }));
+
     ASSERT_TRUE(importer::decode_data_uri("data:text/plain;charset=utf-8;BASE64,aGk=", uri));
     ASSERT_TRUE(uri.mime_type == "text/plain");
     ASSERT_TRUE(uri.bytes == (std::vector<uint8_t>{ 0x68, 0x69 }));
@@ -425,6 +428,23 @@ TEST(resources, resolve_utf8_names)
 
     ASSERT_TRUE(resources.resolve(name, diagnostics) == dir.path(name));
     ASSERT_TRUE(diagnostics.empty());
+}
+
+// A directory spelled as authored wins over a sibling differing only in case, even when the
+// folded listing would pick the sibling.
+TEST(resources, resolve_prefers_the_authored_spelling_per_component)
+{
+    TempDir dir("resolve_prefers_the_authored_spelling");
+    dir.write("Tex/wood.png", "wrong");
+    dir.write("tex/Wood.PNG", "right");
+    if (dir.entry_count() < 2)
+    {
+        return;
+    }
+
+    importer::Resources resources(dir.path("m.obj"));
+    importer::Diagnostics diagnostics;
+    ASSERT_TRUE(resources.resolve("tex/wood.png", diagnostics) == dir.path("tex/Wood.PNG"));
 }
 
 TEST(resources, resolve_collision_is_deterministic)

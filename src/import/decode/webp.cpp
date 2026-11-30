@@ -7,11 +7,24 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#include <mutex>
+#endif
+
 // This must resolve from vendor/libwebp; a project src/webp/ directory would shadow it.
 #include "src/webp/decode.h"
 
 namespace importer
 {
+#ifdef _WIN32
+    namespace
+    {
+        // libwebp initializes its DSP function tables lazily on first decode, and guards that
+        // with a pthread mutex only (cpu.h leaves Windows out), so Windows decodes take turns.
+        std::mutex decode_mutex;
+    } // namespace
+#endif
+
     bool decode_webp_rgba(
         const void *data, size_t size, std::vector<uint8_t> &out_rgba, int &w, int &h, uint8_t *source_channels
     )
@@ -62,9 +75,14 @@ namespace importer
             return false;
         }
 
-        if (!WebPDecodeRGBAInto(bytes, size, rgba.data(), rgba.size(), stride))
         {
-            return false;
+#ifdef _WIN32
+            const std::lock_guard<std::mutex> lock(decode_mutex);
+#endif
+            if (!WebPDecodeRGBAInto(bytes, size, rgba.data(), rgba.size(), stride))
+            {
+                return false;
+            }
         }
 
         out_rgba = std::move(rgba);

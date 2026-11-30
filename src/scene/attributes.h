@@ -1,6 +1,7 @@
 #pragma once
 
 #include "src/math/linalg.h"
+#include "src/scene/types.h"
 
 #include <array>
 #include <cstddef>
@@ -10,19 +11,15 @@
 
 namespace scene
 {
-    enum class ColorSpace : uint8_t
-    {
-        Unknown,
-        Linear, // glTF COLOR_n
-        SRGB,
-    };
-
     struct UvSet
     {
         std::string name; // FBX and Assimp set name; empty elsewhere
         std::vector<vec2> values;
     };
 
+    // colors[0] multiplies the material's base or diffuse color, as glTF COLOR_0 does; later
+    // sets are data no material reads. Unknown space: the format does not say, and consumers
+    // decode it as sRGB.
     struct ColorSet
     {
         std::string name;
@@ -42,10 +39,17 @@ namespace scene
     // Any per-vertex stream the scene has no field for, `components` floats per vertex. Integer
     // properties are stored as floats, exact up to 2^24.
     //
-    // Reserved names for gaussian splats, on Points primitives: "splat:scale" (3),
-    // "splat:rotation" (4, quaternion x y z w), "splat:opacity" (1) and "splat:sh" (spherical
-    // harmonics coefficients beyond the base color, which goes into colors[0]). Values follow
-    // KHR_gaussian_splatting's definitions; loaders of other splat sources convert into them.
+    // Reserved names for Gaussian splats, on Points primitives that carry the first three:
+    // - "splat:scale" (3): standard deviations along the splat's own axes, linear, node units.
+    // - "splat:rotation" (4): unit quaternion x y z w from the splat's axes to the node's.
+    // - "splat:opacity" (1): in [0, 1], after the logistic activation 3DGS training stores.
+    // - "splat:sh" (3 per coefficient): spherical harmonics beyond degree 0, degree 1 first,
+    //   coefficient by coefficient with R, G and B adjacent; 3, 8 or 15 coefficients for degrees
+    //   1 to 3, evaluated for view directions in the node's frame.
+    // colors[0] holds the degree-0 color, 0.5 + 0.2820948 * coefficient per channel, with the
+    // opacity again in alpha; a glTF file's own point fallback color is then the last set, named
+    // "COLOR_0". These follow KHR_gaussian_splatting; loaders of other splat
+    // sources convert into them.
     // "skin:dq_weight" (1) is the per-vertex dual-quaternion share for SkinningMethod::Blended.
     struct CustomAttribute
     {
@@ -59,14 +63,19 @@ namespace scene
     struct VertexData
     {
         std::vector<vec3> positions;
-        std::vector<vec3> normals;  // absent: the renderer's preparation step generates them
-        std::vector<vec4> tangents; // xyz direction, w = +1 or -1 bitangent sign (glTF TANGENT)
-        std::vector<UvSet> uvs;     // v-up, see scene.h
+        std::vector<vec3> normals; // absent: the renderer's preparation step generates them
+        // xyz along increasing u of uvs[tangent_uv_set]; w is +1 or -1, and
+        // w * cross(normal, xyz) is the bitangent, along increasing (v-up) v: the +Y of a
+        // normal map in glTF's convention (glTF TANGENT).
+        std::vector<vec4> tangents;
+        uint32_t tangent_uv_set = 0; // the UV set the tangents follow
+        std::vector<UvSet> uvs;      // v-up, see scene.h
         std::vector<ColorSet> colors;
         std::vector<JointSet> joints;
         // Index of the source point this vertex was split from (OBJ v, PLY vertex, FBX control
-        // point). Vertices sharing it are one point with different corner data, which lets a
-        // renderer smooth normals across UV seams.
+        // point), unique across the mesh's primitives. Vertices sharing it, in any primitive of
+        // the mesh, are one point with different corner data, which lets a renderer smooth
+        // normals across UV seams and material borders.
         std::vector<uint32_t> source_position;
         std::vector<CustomAttribute> custom;
 
@@ -88,7 +97,9 @@ namespace scene
     {
         std::vector<uint32_t> smoothing_groups;
         SmoothingKind smoothing_kind = SmoothingKind::Ids;
-        std::vector<vec4> colors; // PLY face colors
+        // PLY and STL face colors: on a primitive without vertex colors they act as colors[0]
+        // for every corner of their face; vertex colors win where both exist.
+        std::vector<vec4> colors;
         ColorSpace color_space = ColorSpace::Unknown;
         std::vector<vec3> normals; // STL facet normals, as authored (may be zero or unnormalized)
     };

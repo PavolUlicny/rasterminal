@@ -26,10 +26,10 @@ namespace importer::fbx
     {
         using BakedAnimPtr = std::unique_ptr<ufbx_baked_anim, void (*)(ufbx_baked_anim *)>;
 
-        // Keys already converted to the scene's float time and value arrays.
+        // Keys already converted to the scene's time and value arrays.
         struct Keys
         {
-            std::vector<float> times;
+            std::vector<double> times;
             std::vector<float> values;
         };
 
@@ -107,7 +107,7 @@ namespace importer::fbx
             for (size_t i = 0; i < count; i++)
             {
                 const ufbx_baked_vec3 &key = list.data[i];
-                keys.times[i] = static_cast<float>(key.time);
+                keys.times[i] = key.time;
                 keys.values.push_back(static_cast<float>(key.value.x));
                 keys.values.push_back(static_cast<float>(key.value.y));
                 keys.values.push_back(static_cast<float>(key.value.z));
@@ -123,7 +123,7 @@ namespace importer::fbx
             for (size_t i = 0; i < count; i++)
             {
                 const ufbx_baked_quat &key = list.data[i];
-                keys.times[i] = static_cast<float>(key.time);
+                keys.times[i] = key.time;
                 keys.values.push_back(static_cast<float>(key.value.x));
                 keys.values.push_back(static_cast<float>(key.value.y));
                 keys.values.push_back(static_cast<float>(key.value.z));
@@ -167,7 +167,7 @@ namespace importer::fbx
                     blend.keys.values.resize(prop.keys.count);
                     for (size_t k = 0; k < prop.keys.count; k++)
                     {
-                        blend.keys.times[k] = static_cast<float>(prop.keys.data[k].time);
+                        blend.keys.times[k] = prop.keys.data[k].time;
                         blend.keys.values[k] = static_cast<float>(prop.keys.data[k].value.x);
                     }
                     blends.push_back(std::move(blend));
@@ -178,9 +178,9 @@ namespace importer::fbx
 
         // The percent at `time`, one of the union's key times, held at the channel's first and
         // last value outside its own key range.
-        float percent_at(const BlendKeys &blend, float time) noexcept
+        float percent_at(const BlendKeys &blend, double time) noexcept
         {
-            const std::vector<float> &times = blend.keys.times;
+            const std::vector<double> &times = blend.keys.times;
             const std::vector<float> &values = blend.keys.values;
             if (time <= times.front())
             {
@@ -196,8 +196,8 @@ namespace importer::fbx
             {
                 return values[b - 1];
             }
-            const double span = static_cast<double>(times[b]) - static_cast<double>(times[b - 1]);
-            const double ratio = (static_cast<double>(time) - static_cast<double>(times[b - 1])) / span;
+            const double span = times[b] - times[b - 1];
+            const double ratio = (time - times[b - 1]) / span;
             return static_cast<float>(
                 static_cast<double>(values[b - 1]) +
                 ((static_cast<double>(values[b]) - static_cast<double>(values[b - 1])) * ratio)
@@ -277,7 +277,7 @@ namespace importer::fbx
             keys.times.erase(std::unique(keys.times.begin(), keys.times.end()), keys.times.end());
 
             keys.values.reserve(keys.times.size() * channels.size());
-            for (const float time : keys.times)
+            for (const double time : keys.times)
             {
                 for (size_t t = 0; t < channels.size(); t++)
                 {
@@ -331,7 +331,7 @@ namespace importer::fbx
                     keys.values.resize(prop.keys.count);
                     for (size_t k = 0; k < prop.keys.count; k++)
                     {
-                        keys.times[k] = static_cast<float>(prop.keys.data[k].time);
+                        keys.times[k] = prop.keys.data[k].time;
                         const double value = prop.keys.data[k].value.x;
                         // ufbx treats the property as an integer, so a truncated zero hides.
                         keys.values[k] = std::isfinite(value) && std::trunc(value) != 0.0 ? 1.0f : 0.0f;

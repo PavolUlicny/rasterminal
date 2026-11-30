@@ -27,6 +27,13 @@ namespace importer::gltf
     // support. Runs before the rest of the import.
     [[nodiscard]] bool check_required_extensions(const cgltf_data &data, ImportContext &ctx);
 
+    [[nodiscard]] bool extension_required(const cgltf_data &data, std::string_view name);
+
+    // For a use of `extension` the import cannot carry: true with `message` as a note, or
+    // false with ctx.fail(message) when the file requires the extension.
+    [[nodiscard]] bool
+    may_degrade(const cgltf_data &data, std::string_view extension, const std::string &message, ImportContext &ctx);
+
     // KHR_gaussian_splatting on a primitive. `present` and an empty `reason` mean a valid splat
     // primitive; otherwise the primitive keeps the extension's plain point cloud fallback.
     // Every pointer and the full `sh` list are set only when `reason` is empty.
@@ -57,19 +64,20 @@ namespace importer::gltf
         std::initializer_list<std::string_view> mapped = {}
     );
 
-    // data.extras, data.data_extensions and asset.extras into the scene. EXT_lights_image_based
+    // data.extras, data.data_extensions and the asset's extras and extensions into the scene. EXT_lights_image_based
     // is left for read_image_based_lights.
     void read_document_extensions(const cgltf_data &data, scene::Scene &out);
 
     // EXT_lights_image_based from the document's extensions: one scene::ImageBasedLight per
-    // entry of its `lights` array, at its index. Malformed lights keep their slot with a note;
-    // the import never fails over lighting data.
-    void read_image_based_lights(const cgltf_data &data, scene::Scene &out, ImportContext &ctx);
+    // entry of its `lights` array, at its index. Malformed lights keep their slot with a note,
+    // or fail the import when the file requires the extension.
+    [[nodiscard]] bool read_image_based_lights(const cgltf_data &data, scene::Scene &out, ImportContext &ctx);
 
     // EXT_lights_image_based on a scene: its `light` index becomes SceneRoot::image_based_light.
-    // A malformed or out-of-range index gives a note and NONE; the import never fails.
-    void read_scene_image_based_light(
-        const cgltf_scene &source, size_t index, size_t light_count, scene::SceneRoot &out, ImportContext &ctx
+    // A malformed or out-of-range index gives a note and NONE, or fails the import when the
+    // file requires the extension.
+    [[nodiscard]] bool read_scene_image_based_light(
+        const cgltf_data &data, size_t index, size_t light_count, scene::SceneRoot &out, ImportContext &ctx
     );
 
     // KHR_node_visibility and MSFT_lod (with its MSFT_screencoverage extras), then the

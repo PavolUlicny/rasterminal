@@ -12,11 +12,15 @@
 #include "draco/compression/config/compression_shared.h"
 #include "draco/compression/decode.h"
 #include "draco/core/decoder_buffer.h"
+#include "draco/core/draco_types.h"
 #include "draco/mesh/mesh.h"
 #include "draco/point_cloud/point_cloud.h"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory> // IWYU pragma: keep, std::unique_ptr<draco::Mesh> below; clangd can't trace it through Draco's StatusOr::value()
 #include <new>
 #include <string>
@@ -124,9 +128,16 @@ namespace importer::decode
 
         // Resolve and bound every attribute before any output is resized. Draco's conversion
         // API takes the component count as int8_t, so wider requests cannot be converted.
+        // Draco's own lookup by unique id scans its attributes; the first of a repeated id counts.
+        std::map<uint32_t, const draco::PointAttribute *> by_id;
+        for (int32_t i = 0; i < geometry->num_attributes(); ++i)
+        {
+            by_id.emplace(geometry->attribute(i)->unique_id(), geometry->attribute(i));
+        }
         for (const DracoAttribute &request : attributes)
         {
-            const draco::PointAttribute *attribute = geometry->GetAttributeByUniqueId(request.unique_id);
+            const auto found = by_id.find(request.unique_id);
+            const draco::PointAttribute *attribute = found != by_id.end() ? found->second : nullptr;
             if (attribute == nullptr)
             {
                 error = "draco: no attribute with unique id " + std::to_string(request.unique_id);
@@ -180,9 +191,10 @@ namespace importer::decode
         }
         out.points = points;
 
+        std::array<int64_t, 127> whole{}; // one value; wider requests were rejected above
         for (DracoAttribute &request : attributes)
         {
-            const draco::PointAttribute *attribute = geometry->GetAttributeByUniqueId(request.unique_id);
+            const draco::PointAttribute *attribute = by_id.at(request.unique_id);
             const auto components = static_cast<int8_t>(request.components);
             for (size_t i = 0; i < points; ++i)
             {
@@ -192,6 +204,20 @@ namespace importer::decode
                 {
                     converted = attribute->ConvertValue<uint32_t>(
                         attribute->mapped_index(point), components, request.uints.data() + (i * request.components)
+                    );
+                }
+                else if (request.normalize_by.has_value() && draco::IsDataTypeIntegral(attribute->data_type()))
+                {
+                    converted =
+                        attribute->ConvertValue<int64_t>(attribute->mapped_index(point), components, whole.data());
+                    const float divisor = request.normalize_by.value_or(0.0f);
+                    std::transform(
+                        whole.begin(), whole.begin() + components, request.floats.data() + (i * request.components),
+                        [divisor](int64_t value)
+                        {
+                            const auto v = static_cast<float>(value);
+                            return divisor != 0.0f ? std::max(v / divisor, -1.0f) : v;
+                        }
                     );
                 }
                 else

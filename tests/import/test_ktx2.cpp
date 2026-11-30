@@ -22,16 +22,15 @@ namespace
     // The largest mip level as RGBA8.
     bool decode_top_level(const void *data, size_t size, std::vector<uint8_t> &rgba, int &w, int &h)
     {
-        std::vector<scene::ImageLevel> levels;
-        uint8_t channels = 0;
+        scene::Image image;
         std::string error;
-        if (!importer::decode_ktx2_levels(data, size, levels, channels, error) || levels.empty())
+        if (!importer::decode_ktx2(data, size, image, error) || image.levels.empty())
         {
             return false;
         }
-        rgba = std::move(levels[0].pixels);
-        w = static_cast<int>(levels[0].width);
-        h = static_cast<int>(levels[0].height);
+        rgba = std::move(image.levels[0].pixels);
+        w = static_cast<int>(image.levels[0].width);
+        h = static_cast<int>(image.levels[0].height);
         return true;
     }
 } // namespace
@@ -150,10 +149,9 @@ TEST(ktx2_decode, cube_maps_are_rejected)
     // five. The decoder rejects the file instead of returning one face.
     std::vector<uint8_t> cube(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad + k_ktx2_uastc_zstd_quad_len);
     cube[36] = 6;
-    std::vector<scene::ImageLevel> levels;
-    uint8_t channels = 0;
+    scene::Image image;
     std::string error;
-    ASSERT_FALSE(importer::decode_ktx2_levels(cube.data(), cube.size(), levels, channels, error));
+    ASSERT_FALSE(importer::decode_ktx2(cube.data(), cube.size(), image, error));
     ASSERT_TRUE(error.find("cube") != std::string::npos);
 }
 
@@ -163,24 +161,24 @@ TEST(ktx2_decode, texture_arrays_are_rejected)
     // an array whose slices beyond the first would be dropped.
     std::vector<uint8_t> array(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad + k_ktx2_uastc_zstd_quad_len);
     array[32] = 2;
-    std::vector<scene::ImageLevel> levels;
-    uint8_t channels = 0;
+    scene::Image image;
     std::string error;
-    ASSERT_FALSE(importer::decode_ktx2_levels(array.data(), array.size(), levels, channels, error));
+    ASSERT_FALSE(importer::decode_ktx2(array.data(), array.size(), image, error));
     ASSERT_TRUE(error.find("array") != std::string::npos);
 }
 
 TEST(ktx2_decode, failure_leaves_outputs_untouched)
 {
-    std::vector<scene::ImageLevel> levels(1);
-    levels[0].width = 7;
-    uint8_t channels = 9;
+    scene::Image image;
+    image.levels.resize(1);
+    image.levels[0].width = 7;
+    image.source_channels = scene::SourceChannels::Alpha;
     std::string error;
     const uint8_t garbage[] = { 0xDE, 0xAD, 0xBE, 0xEF };
-    ASSERT_FALSE(importer::decode_ktx2_levels(garbage, sizeof(garbage), levels, channels, error));
-    ASSERT_EQ(levels.size(), size_t{ 1 });
-    ASSERT_EQ(levels[0].width, uint32_t{ 7 });
-    ASSERT_EQ(channels, uint8_t{ 9 });
+    ASSERT_FALSE(importer::decode_ktx2(garbage, sizeof(garbage), image, error));
+    ASSERT_EQ(image.levels.size(), size_t{ 1 });
+    ASSERT_EQ(image.levels[0].width, uint32_t{ 7 });
+    ASSERT_EQ(image.source_channels, scene::SourceChannels::Alpha);
     ASSERT_FALSE(error.empty());
 }
 
@@ -223,4 +221,13 @@ TEST(ktx2_decode, concurrent_decode_is_thread_safe)
             ASSERT_FAIL("concurrent decodes produced differing output");
         }
     }
+}
+
+// The ETC1S fixture states sRGB in its data format descriptor, which the image records.
+TEST(ktx2_decode, transfer_function_is_recorded)
+{
+    scene::Image image;
+    std::string error;
+    ASSERT_TRUE(importer::decode_ktx2(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len, image, error));
+    ASSERT_TRUE(image.declared_space == scene::ColorSpace::SRGB);
 }

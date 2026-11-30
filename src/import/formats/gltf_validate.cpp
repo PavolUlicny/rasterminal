@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "cgltf.h"
 
@@ -87,6 +88,15 @@ namespace importer::gltf
         }
     } // namespace
 
+    size_t morph_target_count(const cgltf_mesh &mesh) noexcept
+    {
+        const cgltf_primitive *const begin = mesh.primitives;
+        const cgltf_primitive *const end = begin + mesh.primitives_count;
+        const cgltf_primitive *const first =
+            std::find_if(begin, end, [](const cgltf_primitive &p) { return p.targets_count != 0; });
+        return first != end ? first->targets_count : 0;
+    }
+
     std::string validate(const cgltf_data &data)
     {
         // Pointers cgltf dereferences without checking (sparse buffer views and their
@@ -107,7 +117,17 @@ namespace importer::gltf
                 return message("accessor", i, "type is invalid");
             }
 
+            // A padded matrix's last column ends at its last component; the padding after it
+            // may lie past the buffer view.
             const size_t element_size = cgltf_calc_size(accessor.type, accessor.component_type);
+            const size_t component_size = cgltf_component_size(accessor.component_type);
+            const size_t dim = accessor.type == cgltf_type_mat2   ? 2
+                               : accessor.type == cgltf_type_mat3 ? 3
+                               : accessor.type == cgltf_type_mat4 ? 4
+                                                                  : 0;
+            const size_t last_element = dim != 0 && component_size < 4
+                                            ? element_size - (element_size / dim) + (dim * component_size)
+                                            : element_size;
 
             if (accessor.buffer_view != nullptr)
             {
@@ -127,7 +147,7 @@ namespace importer::gltf
                     size_t last = 0;
                     size_t required = 0;
                     if (!checked_mul(accessor.stride, accessor.count - 1, span) ||
-                        !checked_add(accessor.offset, span, last) || !checked_add(last, element_size, required) ||
+                        !checked_add(accessor.offset, span, last) || !checked_add(last, last_element, required) ||
                         accessor.buffer_view->size < required)
                     {
                         return message("accessor", i, "data runs past its buffer view");
@@ -154,7 +174,8 @@ namespace importer::gltf
                 size_t values_required = 0;
                 if (!checked_mul(indices_component_size, sparse.count, indices_span) ||
                     !checked_add(sparse.indices_byte_offset, indices_span, indices_required) ||
-                    !checked_mul(element_size, sparse.count, values_span) ||
+                    !checked_mul(element_size, sparse.count == 0 ? 0 : sparse.count - 1, values_span) ||
+                    !checked_add(values_span, sparse.count == 0 ? 0 : last_element, values_span) ||
                     !checked_add(sparse.values_byte_offset, values_span, values_required) ||
                     sparse.indices_buffer_view->size < indices_required ||
                     sparse.values_buffer_view->size < values_required)
@@ -270,17 +291,17 @@ namespace importer::gltf
             }
         }
 
+        std::vector<size_t> targets_of(data.meshes_count, 0);
+        std::transform(data.meshes, data.meshes + data.meshes_count, targets_of.begin(), morph_target_count);
         for (size_t i = 0; i < data.meshes_count; ++i)
         {
             const cgltf_mesh &mesh = data.meshes[i];
 
-            if (mesh.weights != nullptr && mesh.primitives_count != 0 &&
-                mesh.primitives[0].targets_count != mesh.weights_count)
+            if (mesh.weights != nullptr && mesh.primitives_count != 0 && targets_of[i] != mesh.weights_count)
             {
                 return message("mesh", i, "weights do not match its targets count");
             }
-            if (mesh.target_names != nullptr && mesh.primitives_count != 0 &&
-                mesh.primitives[0].targets_count != mesh.target_names_count)
+            if (mesh.target_names != nullptr && mesh.primitives_count != 0 && targets_of[i] != mesh.target_names_count)
             {
                 return message("mesh", i, "target names do not match its targets count");
             }
@@ -293,9 +314,9 @@ namespace importer::gltf
                 {
                     return message("mesh", i, "primitive", j, "type is invalid");
                 }
-                if (primitive.targets_count != mesh.primitives[0].targets_count)
+                if (primitive.targets_count != 0 && primitive.targets_count != targets_of[i])
                 {
-                    return message("mesh", i, "primitive", j, "targets count disagrees with primitive 0");
+                    return message("mesh", i, "primitive", j, "targets count disagrees with the mesh's");
                 }
                 if (primitive.attributes_count == 0)
                 {
@@ -372,7 +393,10 @@ namespace importer::gltf
                         {
                             return message("mesh", i, "primitive", j, "indices run past their buffer");
                         }
-                        if (index_bound(view, indices->offset, indices->component_type, indices->count) >= first.count)
+                        // Sparse substitution can replace an out-of-range base index, so those
+                        // indices are checked after reading (expand_topology).
+                        if (indices->is_sparse == 0 &&
+                            index_bound(view, indices->offset, indices->component_type, indices->count) >= first.count)
                         {
                             return message("mesh", i, "primitive", j, "an index is past the vertex count");
                         }
@@ -394,7 +418,7 @@ namespace importer::gltf
             const cgltf_node &node = data.nodes[i];
 
             if (node.weights != nullptr && node.mesh != nullptr && node.mesh->primitives_count != 0 &&
-                node.mesh->primitives[0].targets_count != node.weights_count)
+                targets_of[cgltf_mesh_index(&data, node.mesh)] != node.weights_count)
             {
                 return message("node", i, "weights do not match its mesh targets count");
             }
@@ -428,18 +452,24 @@ namespace importer::gltf
             }
         }
 
+        // Each walk stops at a node an earlier walk has cleared, so the whole check is linear:
+        // meeting this walk's own stamp is a cycle, an earlier one is a cleared chain.
+        std::vector<size_t> walked_by(data.nodes_count, 0);
         for (size_t i = 0; i < data.nodes_count; ++i)
         {
-            const cgltf_node *slow = data.nodes[i].parent;
-            const cgltf_node *fast = slow != nullptr ? slow->parent : nullptr;
-            while (slow != nullptr && fast != nullptr)
+            const size_t stamp = i + 1;
+            for (const cgltf_node *node = &data.nodes[i]; node != nullptr; node = node->parent)
             {
-                if (slow == fast)
+                size_t &walker = walked_by[cgltf_node_index(&data, node)];
+                if (walker == stamp)
                 {
                     return message("node", i, "is its own ancestor");
                 }
-                slow = slow->parent;
-                fast = fast->parent != nullptr ? fast->parent->parent : nullptr;
+                if (walker != 0)
+                {
+                    break;
+                }
+                walker = stamp;
             }
         }
 
@@ -455,48 +485,6 @@ namespace importer::gltf
                 if (scene.nodes[j]->parent != nullptr)
                 {
                     return message("scene", i, "root node has a parent");
-                }
-            }
-        }
-
-        for (size_t i = 0; i < data.animations_count; ++i)
-        {
-            const cgltf_animation &animation = data.animations[i];
-            for (size_t j = 0; j < animation.channels_count; ++j)
-            {
-                const cgltf_animation_channel &channel = animation.channels[j];
-                if (channel.target_node == nullptr)
-                {
-                    continue;
-                }
-
-                size_t components = 1;
-                if (channel.target_path == cgltf_animation_path_type_weights)
-                {
-                    const cgltf_mesh *const target_mesh = channel.target_node->mesh;
-                    if (target_mesh == nullptr || target_mesh->primitives_count == 0)
-                    {
-                        return message("animation", i, "channel", j, "targets weights on a node without a mesh");
-                    }
-                    components = target_mesh->primitives[0].targets_count;
-                }
-
-                if (channel.sampler == nullptr)
-                {
-                    return message("animation", i, "channel", j, "has no sampler");
-                }
-                if (channel.sampler->input == nullptr || channel.sampler->output == nullptr)
-                {
-                    return message("animation", i, "channel", j, "sampler has no input or output accessor");
-                }
-
-                const size_t values = channel.sampler->interpolation == cgltf_interpolation_type_cubic_spline ? 3 : 1;
-                size_t needed = 0;
-                size_t total = 0;
-                if (!checked_mul(channel.sampler->input->count, components, needed) ||
-                    !checked_mul(needed, values, total) || total != channel.sampler->output->count)
-                {
-                    return message("animation", i, "channel", j, "sampler input and output counts disagree");
                 }
             }
         }

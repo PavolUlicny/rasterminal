@@ -379,7 +379,7 @@ namespace
                   R"({"attributes":{"POSITION":0},"targets":[{"POSITION":0},{"POSITION":0}]}]}]})",
                   {},
                   false,
-                  "mesh 0 primitive 1: targets count disagrees with primitive 0" },
+                  "mesh 0 primitive 1: targets count disagrees with the mesh's" },
             Case{ "primitive_no_attributes",
                   R"({"meshes":[{"primitives":[{"attributes":{}}]}]})",
                   {},
@@ -512,7 +512,7 @@ namespace
         };
     }
 
-    std::vector<Case> scene_animation_cases()
+    std::vector<Case> scene_and_variant_cases()
     {
         return {
             // cgltf's parser refuses a scene that lists another node's child as a root, so
@@ -523,35 +523,6 @@ namespace
                   false,
                   "scene 0: root node has a parent",
                   give_scene_root_a_parent },
-            Case{ "animation_weights_without_mesh",
-                  R"({"accessors":[{"componentType":5126,"count":2,"type":"SCALAR"},)"
-                  R"({"componentType":5126,"count":2,"type":"SCALAR"}],)"
-                  R"("animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"weights"}}],)"
-                  R"("samplers":[{"input":0,"output":1}]}],)"
-                  R"("nodes":[{}]})",
-                  {},
-                  false,
-                  "animation 0 channel 0: targets weights on a node without a mesh" },
-            // Input has 2 keys, output 3 values.
-            Case{ "animation_sampler_counts_disagree",
-                  R"({"accessors":[{"componentType":5126,"count":2,"type":"SCALAR"},)"
-                  R"({"componentType":5126,"count":3,"type":"SCALAR"}],)"
-                  R"("animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],)"
-                  R"("samplers":[{"input":0,"output":1}]}],)"
-                  R"("nodes":[{}]})",
-                  {},
-                  false,
-                  "animation 0 channel 0: sampler input and output counts disagree" },
-            // CUBICSPLINE triples the output a key needs: 1 * 1 * 3 != 2.
-            Case{ "animation_cubic_sampler_counts_disagree",
-                  R"({"accessors":[{"componentType":5126,"count":1,"type":"SCALAR"},)"
-                  R"({"componentType":5126,"count":2,"type":"VEC3"}],)"
-                  R"("animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],)"
-                  R"("samplers":[{"input":0,"output":1,"interpolation":"CUBICSPLINE"}]}],)"
-                  R"("nodes":[{}]})",
-                  {},
-                  false,
-                  "animation 0 channel 0: sampler input and output counts disagree" },
             Case{ "variant_without_name",
                   R"({"extensions":{"KHR_materials_variants":{"variants":[{}]}}})",
                   {},
@@ -609,7 +580,7 @@ namespace
         cases.insert(cases.end(), more.begin(), more.end());
         more = node_cases();
         cases.insert(cases.end(), more.begin(), more.end());
-        more = scene_animation_cases();
+        more = scene_and_variant_cases();
         cases.insert(cases.end(), more.begin(), more.end());
         return cases;
     }
@@ -655,9 +626,9 @@ TEST(gltf_validate, node_checks)
     }
 }
 
-TEST(gltf_validate, scene_and_animation_checks)
+TEST(gltf_validate, scene_and_variant_checks)
 {
-    for (const Case &test_case : scene_animation_cases())
+    for (const Case &test_case : scene_and_variant_cases())
     {
         check_case(test_case);
     }

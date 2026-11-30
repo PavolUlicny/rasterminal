@@ -9,13 +9,30 @@
 namespace scene
 {
     // Decoded pixel layouts. Components are R, G, B, A in that order; 16-bit and float
-    // components are in host byte order. An image's color space follows from the material slot
-    // that uses it (see material.h), because one image can serve several slots.
+    // components are in host byte order. RGBA8 and RGBA16 texels are in the color space of the
+    // material slot that samples them (see material.h), because one image can serve several
+    // slots: sRGB-encoded in color slots, linear elsewhere, alpha always linear. RGBA32F texels
+    // are linear values in every slot.
     enum class PixelFormat : uint8_t
     {
         RGBA8,
         RGBA16,  // 16-bit PNG and similar
         RGBA32F, // HDR sources and BC6H
+    };
+
+    // The channels the encoded file stores. Decoding widens every layout to RGBA; this says what
+    // the RGBA holds, so a consumer can tell authored alpha from the opaque fill and two
+    // independent channels from gray and alpha.
+    enum class SourceChannels : uint8_t
+    {
+        Unknown,   // not decoded
+        Red,       // R holds the value; G and B are 0, A is 1 (BC4)
+        Alpha,     // A holds the value; R, G and B are 0 (DDS A8)
+        Gray,      // R, G and B repeat one value; A is 1
+        GrayAlpha, // R, G and B repeat one value; A is authored
+        RG,        // R and G are independent; B is 0, A is 1 (BC5, two-channel DDS, KTX2 RG)
+        RGB,       // A is 1
+        RGBA,
     };
 
     // One mip level, row-major, top-left texel first, tightly packed.
@@ -38,10 +55,12 @@ namespace scene
         std::string mime_type;      // authored hint only; decoders choose by content
         PixelFormat format = PixelFormat::RGBA8;
         std::vector<ImageLevel> levels; // empty: not decoded (missing, unsupported or failed)
-        // Channels the encoded file stores (1 gray, 2 gray and alpha, 3 RGB, 4 RGBA), 0 when not
-        // decoded. Decoding always widens to RGBA, so this is how a consumer tells whether the
-        // alpha in `levels` was authored; EXT_lights_image_based reads 4-channel PNG faces as RGBD.
-        uint8_t source_channels = 0;
+        // EXT_lights_image_based reads RGBA PNG faces as RGBD.
+        SourceChannels source_channels = SourceChannels::Unknown;
+        // The transfer function the file declares (KTX2's data format descriptor, a DDS *_SRGB
+        // format); Unknown when it declares none. Slot rules above still decide how texels are
+        // read; this records what the file said, as a mismatch is the file's error.
+        ColorSpace declared_space = ColorSpace::Unknown;
         Extras extras;
     };
 

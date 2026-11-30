@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -196,8 +197,16 @@ namespace importer
     uint32_t add_image_file(ImportContext &ctx, scene::Scene &scene, std::string_view authored)
     {
         const std::string resolved = ctx.resources.resolve(authored, ctx.diagnostics);
-        const std::string key = resolved.empty() ? "missing:" + std::string(authored)
-                                                 : std::filesystem::u8path(resolved).lexically_normal().u8string();
+        std::string key = "missing:" + std::string(authored);
+        if (!resolved.empty())
+        {
+            // The file system decides which spellings are one file: a lexical ".." after a
+            // symlink lands somewhere else than the link's parent.
+            std::error_code ec;
+            const std::filesystem::path path = std::filesystem::u8path(resolved);
+            const std::filesystem::path canonical = std::filesystem::weakly_canonical(path, ec);
+            key = ec ? path.lexically_normal().u8string() : canonical.u8string();
+        }
         const auto found = ctx.image_files.find(key);
         if (found != ctx.image_files.end())
         {

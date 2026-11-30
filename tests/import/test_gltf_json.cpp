@@ -238,3 +238,16 @@ TEST(gltf_json, large_array_has_no_token_limit)
     ASSERT_EQ(read_integer(json, json.element(0, 99999)), int64_t{ 99999 });
     ASSERT_EQ(json.element(0, 100000), -1);
 }
+
+// A file name outside the basic plane is written as a surrogate pair; it must come out as the
+// one 4-byte UTF-8 sequence the file system stores.
+TEST(gltf_json, string_escapes_decode_to_utf8)
+{
+    using importer::gltf::decode_json_string;
+    ASSERT_TRUE(decode_json_string(R"(a\"b\\c\/d\n)") == "a\"b\\c/d\n");
+    ASSERT_TRUE(decode_json_string(R"(café)") == "caf\xc3\xa9");
+    ASSERT_TRUE(decode_json_string(R"(shape-😀.bin)") == "shape-\xf0\x9f\x98\x80.bin");
+    ASSERT_TRUE(decode_json_string(R"(\ud83d)") == "\xef\xbf\xbd");
+    ASSERT_TRUE(decode_json_string(R"(\ude00x)") == "\xef\xbf\xbdx");
+    ASSERT_TRUE(decode_json_string(R"(\u12)") == R"(\u12)");
+}

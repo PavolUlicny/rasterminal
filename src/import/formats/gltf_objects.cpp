@@ -55,9 +55,18 @@ namespace importer::gltf
             }
 
             const cgltf_accessor &accessor = *source.inverse_bind_matrices;
-            if (accessor.type != cgltf_type_mat4)
+            if (accessor.type != cgltf_type_mat4 || accessor.component_type != cgltf_component_type_r_32f)
             {
-                ctx.fail(indexed_path("skin", index) + ": inverse bind matrices are not MAT4");
+                ctx.fail(indexed_path("skin", index) + ": inverse bind matrices are not float MAT4");
+                return false;
+            }
+            // glTF allows more matrices than joints; joint i uses matrix i, so the rest are unused.
+            if (accessor.count < source.joints_count)
+            {
+                ctx.fail(
+                    indexed_path("skin", index) + ": " + std::to_string(accessor.count) +
+                    " inverse bind matrices for " + std::to_string(source.joints_count) + " joints"
+                );
                 return false;
             }
             std::vector<float> values;
@@ -68,7 +77,7 @@ namespace importer::gltf
                 return false;
             }
 
-            out.inverse_bind_matrices.resize(values.size() / 16);
+            out.inverse_bind_matrices.resize(source.joints_count);
             for (size_t i = 0; i < out.inverse_bind_matrices.size(); ++i)
             {
                 for (size_t c = 0; c < 16; ++c)
@@ -97,6 +106,12 @@ namespace importer::gltf
                 out.znear = static_cast<double>(block.znear);
                 out.zfar =
                     block.has_zfar != 0 ? static_cast<double>(block.zfar) : std::numeric_limits<double>::infinity();
+                // cgltf leaves an absent yfov or znear, which glTF requires, at zero.
+                if (!(out.yfov > 0.0) || !(out.znear > 0.0) || !(out.zfar > out.znear) || !(out.aspect_ratio >= 0.0))
+                {
+                    ctx.fail(indexed_path("camera", index) + ": perspective values are missing or out of range");
+                    return false;
+                }
                 return true;
             }
             case cgltf_camera_type_orthographic:
@@ -108,6 +123,12 @@ namespace importer::gltf
                 out.ymag = static_cast<double>(orthographic.ymag);
                 out.znear = static_cast<double>(orthographic.znear);
                 out.zfar = static_cast<double>(orthographic.zfar);
+                // As above, for the four values glTF requires.
+                if (out.xmag == 0.0 || out.ymag == 0.0 || !(out.znear >= 0.0) || !(out.zfar > out.znear))
+                {
+                    ctx.fail(indexed_path("camera", index) + ": orthographic values are missing or out of range");
+                    return false;
+                }
                 return true;
             }
             case cgltf_camera_type_invalid:
@@ -144,7 +165,9 @@ namespace importer::gltf
             out.color = { source.color[0], source.color[1], source.color[2] };
             out.intensity = source.intensity;
             out.unit = scene::LightUnit::Photometric;
-            out.decay = scene::LightDecay::Quadratic;
+            // A directional light's illuminance does not change with distance.
+            out.decay =
+                source.type == cgltf_light_type_directional ? scene::LightDecay::None : scene::LightDecay::Quadratic;
             // cgltf stores 0 for an absent range; glTF means infinity.
             out.range = source.range > 0.0f ? source.range : std::numeric_limits<float>::infinity();
             out.inner_cone = source.spot_inner_cone_angle;

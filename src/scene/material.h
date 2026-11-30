@@ -10,9 +10,12 @@
 
 namespace scene
 {
-    // KHR_texture_transform, on glTF's top-left-origin texture coordinates: offset, then a
-    // counter-clockwise rotation in radians, then scale. Loaders of other formats convert into
-    // this form; the scene's own UVs are v-up (see scene.h).
+    // KHR_texture_transform, on glTF's top-left-origin coordinates (u, v), where v is 1 minus
+    // the scene's v-up v (see scene.h):
+    //   u' = offset.x + scale.x * cos(rotation) * u + scale.y * sin(rotation) * v
+    //   v' = offset.y - scale.x * sin(rotation) * u + scale.y * cos(rotation) * v
+    // That is, scale first, then rotation (radians), then offset. Loaders of other formats
+    // convert into this form.
     struct UvTransform
     {
         vec2 offset = { 0.0f, 0.0f };
@@ -20,8 +23,10 @@ namespace scene
         vec2 scale = { 1.0f, 1.0f };
     };
 
-    // The channel a scalar slot reads, for formats that let the file choose (MTL -imfchan).
-    // Default means the slot's own convention, as documented on each slot below.
+    // The channel a scalar slot reads. Default means the slot's own convention, as documented
+    // on each slot below (R where a slot names none). Loaders set it whenever the map is not
+    // packed as the slot documents, as for a grayscale map in a slot that reads A, and when the
+    // file chooses (MTL -imfchan).
     enum class Channel : uint8_t
     {
         Default,
@@ -32,8 +37,12 @@ namespace scene
         Luminance,
     };
 
-    // A material is shared by primitives with different UV sets, so `uv_set` may name a set a
-    // primitive lacks; validate cannot reject that, and consumers check it per primitive.
+    // Slots marked sRGB below hold sRGB-encoded color; every other slot holds linear data.
+    // A texture multiplies the factor beside it (glTF, MTL); a slot with no factor is used as
+    // sampled. Formats where a map replaces the value (FBX, Collada) store a neutral factor
+    // with it. A material is shared by primitives with different UV sets, so `uv_set` may name
+    // a set a primitive lacks; validate cannot reject that, and consumers check it per
+    // primitive.
     struct TextureRef
     {
         uint32_t texture = NONE;
@@ -101,6 +110,8 @@ namespace scene
 
     struct Volume
     {
+        // Thickness is in mesh units, so it scales with the node; attenuation_distance is in
+        // world units.
         float thickness = 0.0f;
         TextureRef thickness_texture; // G
         float attenuation_distance = std::numeric_limits<float>::infinity();
@@ -136,7 +147,9 @@ namespace scene
     {
         float strength = 0.0f;
         float rotation = 0.0f; // radians
-        TextureRef texture;    // RG direction, B strength
+        // RG direction, B strength. With a channel set, the map holds strength alone in that
+        // channel and the direction is `rotation`.
+        TextureRef texture;
     };
 
     struct DiffuseTransmission
@@ -154,7 +167,7 @@ namespace scene
         TextureRef texture;
         vec3 color = { 1.0f, 1.0f, 1.0f };
         TextureRef color_texture;           // sRGB
-        vec3 radius = { 1.0f, 1.0f, 1.0f }; // mean free path per channel, scene units
+        vec3 radius = { 1.0f, 1.0f, 1.0f }; // mean free path per channel, world units
         float scale = 1.0f;
         float anisotropy = 0.0f;
     };
@@ -183,16 +196,25 @@ namespace scene
         vec3 reflective = { 0.0f, 0.0f, 0.0f };          // Assimp COLOR_REFLECTIVE, FBX Reflection
         float reflectivity = 0.0f;                       // Assimp REFLECTIVITY, FBX ReflectionFactor
         int32_t illum = -1;                              // MTL illum model; -1 when absent
-        TextureRef ambient_texture;
-        TextureRef diffuse_texture;  // sRGB; its alpha is opacity unless opacity_texture is set
-        TextureRef specular_texture; // sRGB
+        TextureRef ambient_texture;                      // sRGB
+        TextureRef diffuse_texture;                      // sRGB; its alpha is opacity unless opacity_texture is set
+        TextureRef specular_texture;                     // sRGB
         TextureRef shininess_texture;
-        TextureRef opacity_texture; // channel Default means luminance
-        TextureRef bump_texture;    // height map; scale is the bump multiplier
-        TextureRef normal_texture;  // tangent-space normal map (MTL norm, map_Kn)
-        TextureRef displacement_texture;
-        TextureRef reflection_texture;
+        TextureRef reflection_texture; // sRGB
     };
+
+    // The fields each shading model reads. Every model reads normal_texture, bump_texture,
+    // displacement_texture, occlusion_texture, the emissive fields, lightmap_texture, the alpha
+    // fields, double_sided and opacity_texture. Opacity is the model's opacity factor times
+    // opacity_texture, or times the alpha of its color texture when opacity_texture is empty:
+    // - MetallicRoughness: the core fields and the extension blocks; opacity factor
+    //   base_color.a, color texture base_color_texture.
+    // - SpecularGlossiness: specular_glossiness; opacity factor diffuse.a, color texture
+    //   diffuse_texture. The core fields hold the file's metallic-roughness fallback.
+    // - Phong: phong; opacity factor Phong::opacity, color texture Phong::diffuse_texture. The
+    //   core fields hold what the file states for PBR consumers, if anything.
+    // - Unlit: base_color and base_color_texture as the final color; opacity as for
+    //   MetallicRoughness.
 
     struct Material
     {
@@ -200,7 +222,7 @@ namespace scene
 
         // glTF metallic-roughness core. Color factors are linear; color textures are sRGB.
         vec4 base_color = { 1.0f, 1.0f, 1.0f, 1.0f };
-        TextureRef base_color_texture; // RGBA
+        TextureRef base_color_texture; // RGBA, sRGB
         float metallic = 1.0f;
         float roughness = 1.0f;
         TextureRef metallic_roughness_texture; // G roughness, B metallic
@@ -210,6 +232,10 @@ namespace scene
         TextureRef metallic_texture;
         TextureRef normal_texture;    // tangent space, scale is normalTexture.scale
         TextureRef occlusion_texture; // R, scale is occlusionTexture.strength
+        TextureRef opacity_texture;   // channel Default means luminance
+        TextureRef bump_texture;      // height map; scale is the bump multiplier
+        // Height along the normal; scale is the multiplier (MTL disp, FBX DisplacementFactor).
+        TextureRef displacement_texture;
         vec3 emissive = { 0.0f, 0.0f, 0.0f };
         TextureRef emissive_texture;    // RGB, sRGB
         float emissive_strength = 1.0f; // KHR_materials_emissive_strength
@@ -217,7 +243,7 @@ namespace scene
         float dispersion = 0.0f;        // KHR_materials_dispersion
         float diffuse_roughness = 0.0f; // Oren-Nayar roughness (Standard Surface, OpenPBR)
         float alpha_cutoff = 0.5f;
-        // Baked lighting (Assimp LIGHTMAP, 3DS, MD3, BSP); it multiplies the lit result.
+        // Baked lighting (Assimp LIGHTMAP, 3DS, MD3, BSP), sRGB; it multiplies the lit result.
         TextureRef lightmap_texture;
 
         std::optional<Clearcoat> clearcoat;

@@ -68,6 +68,9 @@ namespace importer::gltf
             size_t matrix_dim = 0;     // 0 for SCALAR and VECn
             size_t column_stride = 0;  // bytes per padded matrix column; 0 when unpadded
             size_t elem = 0;           // bytes per element, padding included
+            // Bytes the last element needs: a padded matrix's final column ends at its last
+            // component, so the padding after it may lie past the buffer view.
+            size_t extent = 0;
         };
 
         bool accessor_layout(const cgltf_accessor &accessor, Layout &layout, std::string &error)
@@ -101,6 +104,8 @@ namespace importer::gltf
                 layout.column_stride = round_up_4(dim * component_size);
                 layout.elem = dim * layout.column_stride;
             }
+            layout.extent =
+                layout.column_stride == 0 ? layout.elem : ((dim - 1) * layout.column_stride) + (dim * component_size);
             return true;
         }
 
@@ -170,7 +175,7 @@ namespace importer::gltf
                 size_t last = 0;
                 size_t end = 0;
                 if (!checked_mul(stride, accessor.count - 1, span) || !checked_add(accessor.offset, span, last) ||
-                    !checked_add(last, layout.elem, end) || end > avail)
+                    !checked_add(last, layout.extent, end) || end > avail)
                 {
                     error = "accessor does not fit in its buffer view";
                     return false;
@@ -254,8 +259,10 @@ namespace importer::gltf
                 error = "sparse indices do not fit in their buffer view";
                 return false;
             }
-            if (!checked_mul(layout.elem, sparse.count, values_end) ||
-                !checked_add(sparse.values_offset, values_end, values_end) || values_end > values_avail)
+            if (sparse.count != 0 &&
+                (!checked_mul(layout.elem, sparse.count - 1, values_end) ||
+                 !checked_add(values_end, layout.extent, values_end) ||
+                 !checked_add(sparse.values_offset, values_end, values_end) || values_end > values_avail))
             {
                 error = "sparse values do not fit in their buffer view";
                 return false;

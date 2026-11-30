@@ -46,7 +46,7 @@ namespace scene
     // shape moves; when it is empty every array has one entry per vertex.
     struct MorphShape
     {
-        float weight = 1.0f; // FBX in-between shapes sit below 1
+        float weight = 1.0f; // FBX in-between shapes sit below 1; never 0
         std::vector<uint32_t> vertices;
         std::vector<vec3> positions;
         std::vector<vec3> normals;
@@ -56,7 +56,12 @@ namespace scene
     };
 
     // One morph target, the unit a weight drives. glTF targets have one shape; FBX blend
-    // channels can have in-between shapes, sorted by ascending weight.
+    // channels can have in-between shapes, sorted by ascending weight. The target's delta at
+    // weight w is piecewise linear through the base (no delta) at weight 0 and each shape's
+    // deltas at its weight, and continues the outermost segment beyond the first or last
+    // shape; with one shape at weight 1 it is w times that shape's deltas, as in glTF. Weights
+    // are unbounded. Node::morph_weights or, when empty, Mesh::morph_weights give w, and an
+    // empty Mesh::morph_weights means 0 for every target.
     struct MorphTarget
     {
         std::string name;
@@ -81,10 +86,6 @@ namespace scene
         std::vector<uint32_t> polygon_sizes;
         FaceData faces;
         uint32_t material = NONE; // NONE: the renderer's default material
-        // Positions are relative to this point. Loaders reading double-precision coordinates
-        // (FBX, PLY double properties) set it to the bounding-box center so large coordinates
-        // keep their precision in float.
-        dvec3 origin;
         std::vector<MorphTarget> targets;
         std::vector<VariantMapping> variants;
         Extras extras;
@@ -93,6 +94,11 @@ namespace scene
     struct Mesh
     {
         std::string name;
+        // Every primitive's positions are relative to this point. Loaders reading
+        // double-precision coordinates (FBX, PLY double properties) set it to the bounding-box
+        // center so large coordinates keep their precision in float; one point per mesh keeps
+        // the vertices primitives share bit-identical.
+        dvec3 origin;
         std::vector<Primitive> primitives;
         std::vector<float> morph_weights; // default weights, one per morph target
         Extras extras;
@@ -101,13 +107,21 @@ namespace scene
     enum class LodMetric : uint8_t
     {
         Unspecified,
-        Distance,       // switch beyond this many units from the camera
-        ScreenCoverage, // switch below this fraction of the screen (MSFT_lod, FBX relative)
+        // Switch beyond this distance from the camera to the owner's world origin, in world
+        // units.
+        Distance,
+        // Switch below this fraction of the viewport area that the owner's bounding sphere
+        // covers (MSFT_lod, FBX percentages). MSFT_lod leaves the measure undefined; Babylon.js
+        // uses this one.
+        ScreenCoverage,
     };
 
-    // Levels from highest to lowest detail. A level may be the owning node itself (MSFT_lod,
-    // where the node is level 0). Nodes in levels after the first are drawn only through the
-    // group.
+    // Levels from highest to lowest detail; each level is a node with its subtree. Every level
+    // other than the owner itself is drawn only through the group, at its own world transform;
+    // a level with no parent takes the owner's place, under the owner's parent. A level may be
+    // the owner (MSFT_lod level 0): while another level is selected, the owner's mesh and
+    // children are not drawn. Levels never lead back to the group through their subtrees or
+    // their own groups.
     struct LodGroup
     {
         std::vector<uint32_t> levels;
@@ -144,6 +158,14 @@ namespace scene
         Blended, // FBX: per-vertex mix, custom attribute "skin:dq_weight" (1 = dual quaternion)
     };
 
+    // A node with a skin draws its mesh through the joints; the node's own world transform and
+    // instances do not apply. With p a vertex position plus Mesh::origin, after morph
+    // targets, and w its weights divided by their sum over every joint set:
+    //   world = sum over sets and slots of w * joint_world(joint) * inverse_bind(joint) * p
+    // Normals and tangents take the same blend of matrices (inverse transpose for normals).
+    // DualQuaternion and Blended blend the same matrices as dual quaternions. A vertex whose
+    // weights sum to zero, and every vertex of a primitive without joint sets, is placed at
+    // node_world * p instead.
     struct Skin
     {
         std::string name;
@@ -160,6 +182,8 @@ namespace scene
         Orthographic,
     };
 
+    // Distances are in world units: the node's scale moves and turns the camera but does not
+    // scale znear, zfar, xmag or ymag.
     struct Camera
     {
         std::string name;
@@ -198,6 +222,8 @@ namespace scene
         Cubic,
     };
 
+    // The node's scale does not change range or intensity (KHR_lights_punctual), so range is in
+    // world units; area_size alone scales with the node.
     struct Light
     {
         std::string name;
@@ -212,7 +238,7 @@ namespace scene
         std::optional<vec3> attenuation;
         float inner_cone = 0.0f;         // spot, radians from the axis
         float outer_cone = 0.7853982f;   // spot, radians from the axis
-        vec2 area_size = { 1.0f, 1.0f }; // area lights, in node units
+        vec2 area_size = { 1.0f, 1.0f }; // area lights, in node units, so it scales with the node
         bool casts_shadows = true;
         Extras extras;
     };
@@ -225,7 +251,7 @@ namespace scene
         float intensity = 1.0f;
         // Cube faces per mip level, highest resolution first, in +X -X +Y -Y +Z -Z order, as the
         // file stores them: each flipped about its vertical axis, and a face whose
-        // Image::source_channels is 4 RGBD-encoded (RGB divided by alpha).
+        // Image::source_channels is RGBA is RGBD-encoded (RGB divided by alpha).
         std::vector<std::array<uint32_t, 6>> specular_images;
         std::array<vec3, 9> irradiance_coefficients = {}; // order-2 spherical harmonics
         Extras extras;
@@ -239,10 +265,11 @@ namespace scene
     };
 
     // Values per key: `components` floats, or three such groups (in-tangent, value,
-    // out-tangent) for CubicSpline, as glTF lays them out. Booleans are 0 or 1.
+    // out-tangent) for CubicSpline, as glTF lays them out. Booleans are 0 or 1. Before the
+    // first key and after the last, the sampler holds the first and last value.
     struct AnimationSampler
     {
-        std::vector<float> times; // seconds, strictly increasing
+        std::vector<double> times; // seconds, strictly increasing
         std::vector<float> values;
         uint32_t components = 1;
         Interpolation interpolation = Interpolation::Linear;
@@ -278,7 +305,8 @@ namespace scene
     {
         std::string name;
         // Playback range in seconds when the file states one (FBX stacks); otherwise both are
-        // NaN and the range is the samplers' key range.
+        // NaN and the range runs from the earlier of 0 and the first key to the last key of any
+        // sampler, as glTF players do.
         double start = std::numeric_limits<double>::quiet_NaN();
         double end = std::numeric_limits<double>::quiet_NaN();
         std::vector<AnimationChannel> channels;

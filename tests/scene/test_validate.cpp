@@ -93,14 +93,14 @@ namespace
         s.animations.resize(1);
         scene::Animation &animation = s.animations[0];
         animation.samplers.resize(3);
-        animation.samplers[0].times = { 0.0f, 1.0f };
+        animation.samplers[0].times = { 0.0, 1.0 };
         animation.samplers[0].values.resize(6);
         animation.samplers[0].components = 3;
         animation.samplers[0].interpolation = scene::Interpolation::Linear;
-        animation.samplers[1].times = { 0.0f, 1.0f };
+        animation.samplers[1].times = { 0.0, 1.0 };
         animation.samplers[1].values.resize(8);
         animation.samplers[1].components = 4;
-        animation.samplers[2].times = { 0.0f, 1.0f };
+        animation.samplers[2].times = { 0.0, 1.0 };
         animation.samplers[2].values.resize(2);
         animation.samplers[2].components = 1;
         animation.channels.resize(4);
@@ -356,6 +356,9 @@ TEST(validate, every_material_texture_slot_is_checked)
         { "roughness_texture", [](scene::Material &m) { m.roughness_texture.texture = 3; } },
         { "metallic_texture", [](scene::Material &m) { m.metallic_texture.texture = 3; } },
         { "normal_texture", [](scene::Material &m) { m.normal_texture.texture = 3; } },
+        { "opacity_texture", [](scene::Material &m) { m.opacity_texture.texture = 3; } },
+        { "bump_texture", [](scene::Material &m) { m.bump_texture.texture = 3; } },
+        { "displacement_texture", [](scene::Material &m) { m.displacement_texture.texture = 3; } },
         { "occlusion_texture", [](scene::Material &m) { m.occlusion_texture.texture = 3; } },
         { "emissive_texture", [](scene::Material &m) { m.emissive_texture.texture = 3; } },
         { "lightmap_texture", [](scene::Material &m) { m.lightmap_texture.texture = 3; } },
@@ -497,30 +500,6 @@ TEST(validate, every_material_texture_slot_is_checked)
               m.phong.emplace();
               m.phong->shininess_texture.texture = 3;
           } },
-        { "phong.opacity_texture",
-          [](scene::Material &m)
-          {
-              m.phong.emplace();
-              m.phong->opacity_texture.texture = 3;
-          } },
-        { "phong.bump_texture",
-          [](scene::Material &m)
-          {
-              m.phong.emplace();
-              m.phong->bump_texture.texture = 3;
-          } },
-        { "phong.normal_texture",
-          [](scene::Material &m)
-          {
-              m.phong.emplace();
-              m.phong->normal_texture.texture = 3;
-          } },
-        { "phong.displacement_texture",
-          [](scene::Material &m)
-          {
-              m.phong.emplace();
-              m.phong->displacement_texture.texture = 3;
-          } },
         { "phong.reflection_texture",
           [](scene::Material &m)
           {
@@ -643,15 +622,15 @@ TEST(validate, animation_samplers_are_checked)
     expect_error(s, "animations[0].samplers[0].components");
 
     s = valid_scene();
-    s.animations[0].samplers[0].times = { 0.0f, 0.0f };
+    s.animations[0].samplers[0].times = { 0.0, 0.0 };
     expect_error(s, "animations[0].samplers[0].times[1]");
 
     s = valid_scene();
-    s.animations[0].samplers[0].times = { 1.0f, 0.0f };
+    s.animations[0].samplers[0].times = { 1.0, 0.0 };
     expect_error(s, "animations[0].samplers[0].times[1]");
 
     s = valid_scene();
-    s.animations[0].samplers[0].times[0] = std::numeric_limits<float>::quiet_NaN();
+    s.animations[0].samplers[0].times[0] = std::numeric_limits<double>::quiet_NaN();
     expect_error(s, "animations[0].samplers[0].times[0]");
 
     s = valid_scene();
@@ -733,6 +712,10 @@ TEST(validate, vertex_arrays_must_match_positions)
     expect_error(s, P + ".vertices.tangents");
 
     s = valid_scene();
+    s.meshes[0].primitives[0].vertices.tangent_uv_set = 1;
+    expect_error(s, P + ".vertices.tangent_uv_set");
+
+    s = valid_scene();
     s.meshes[0].primitives[0].vertices.uvs[0].values.resize(2);
     expect_error(s, P + ".vertices.uvs[0].values");
 
@@ -800,8 +783,8 @@ TEST(validate, vertex_data_must_be_finite)
     expect_error(s, P + ".vertices.uvs[0].values[0]");
 
     s = valid_scene();
-    s.meshes[0].primitives[0].origin.x = std::numeric_limits<double>::quiet_NaN();
-    expect_error(s, P + ".origin");
+    s.meshes[0].origin.x = std::numeric_limits<double>::quiet_NaN();
+    expect_error(s, "meshes[0].origin");
 
     s = valid_scene();
     s.meshes[0].primitives[0].vertices.colors[0].values[0].x = nan;
@@ -958,6 +941,11 @@ TEST(validate, morph_targets_are_checked)
     s.meshes[0].primitives[0].targets[0].shapes[0].weight = std::numeric_limits<float>::quiet_NaN();
     expect_error(s, P + ".targets[0].shapes[0].weight");
 
+    // Weight 0 is the base shape itself; a shape there would make the target undefined.
+    s = valid_scene();
+    s.meshes[0].primitives[0].targets[0].shapes[0].weight = 0.0f;
+    expect_error(s, P + ".targets[0].shapes[0].weight");
+
     s = valid_scene();
     s.meshes[0].primitives.push_back(s.meshes[0].primitives[0]);
     s.meshes[0].primitives[1].targets.clear();
@@ -1040,6 +1028,15 @@ TEST(validate, lod_level_may_not_be_an_ancestor)
     s.nodes[1].lod = lod;
     expect_error(s, "nodes[1].lod.levels[1]");
 
+    // Two groups naming each other: drawing either reaches the other's group again.
+    s = valid_scene();
+    s.nodes[0].lod.reset();
+    lod.levels = { 2 };
+    s.nodes[0].lod = lod;
+    lod.levels = { 0 };
+    s.nodes[2].lod = lod;
+    expect_error(s, "nodes[2].lod.levels[0]");
+
     s = valid_scene();
     scene::LodGroup culled = s.nodes[0].lod.value_or(scene::LodGroup{});
     culled.cull = std::numeric_limits<double>::infinity();
@@ -1060,6 +1057,44 @@ TEST(validate, matrix_nodes_take_no_transform_channels)
     // A weights channel does not touch the node's transform.
     s = valid_scene();
     s.nodes[0].local.matrix = scene::dmat4{};
+    ASSERT_TRUE(scene::validate(s).empty());
+}
+
+// A pointer at a node's transform property drives what a node path would, under the same rules.
+TEST(validate, node_pointers_follow_node_path_rules)
+{
+    const auto pointer_scene = [](const std::string &pointer, uint32_t components)
+    {
+        scene::Scene s = valid_scene();
+        scene::Animation &animation = s.animations[0];
+        scene::AnimationSampler &sampler = animation.samplers.emplace_back();
+        sampler.times = { 0.0, 1.0 };
+        sampler.components = components;
+        sampler.values.assign(2 * size_t{ components }, 0.0f);
+        scene::AnimationChannel &channel = animation.channels[0];
+        channel.sampler = static_cast<uint32_t>(animation.samplers.size() - 1);
+        channel.path = scene::AnimationPath::Pointer;
+        channel.node = scene::NONE;
+        channel.pointer = pointer;
+        return s;
+    };
+
+    scene::Scene s = pointer_scene("/nodes/1/rotation", 4);
+    ASSERT_TRUE(scene::validate(s).empty());
+    s.nodes[1].local.matrix = scene::dmat4{};
+    expect_error(s, "animations[0].channels[0].pointer");
+
+    s = pointer_scene("/nodes/1/rotation", 3);
+    expect_error(s, "animations[0].channels[0].sampler");
+
+    s = pointer_scene("/nodes/9/scale", 3);
+    expect_error(s, "animations[0].channels[0].pointer");
+
+    s = pointer_scene("/nodes/99999999999/scale", 3);
+    expect_error(s, "animations[0].channels[0].pointer");
+
+    // Not a node property this rule covers: the pointer stays opaque.
+    s = pointer_scene("/nodes/01/rotation", 3);
     ASSERT_TRUE(scene::validate(s).empty());
 }
 

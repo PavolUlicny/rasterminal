@@ -206,7 +206,7 @@ endif()
 target_include_directories(rasterminal_c SYSTEM PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/vendor/libwebp)
 # WEBP_USE_THREAD guards libwebp's lazy DSP initialization on POSIX. cpu.h excludes Windows,
-# where concurrent initialization remains unsynchronized and writes the same function pointers.
+# where src/import/decode/webp.cpp serializes decoding instead.
 target_compile_definitions(rasterminal_c PRIVATE WEBP_USE_THREAD)
 # ufbx reads its configuration only in ufbx.c, so these do not have to reach ufbx.h users.
 # UFBX_UBSAN selects masked shifts and byte-wise loads instead of the x86-64 shift wrap the

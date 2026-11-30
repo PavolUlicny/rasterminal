@@ -10,7 +10,6 @@
 #include <cstring>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "cgltf.h"
@@ -59,8 +58,8 @@ namespace importer::gltf
             }
         }
 
-        // cgltf maps an unknown or escaped meshopt filter name to NONE, so the authored name is
-        // read from the document JSON, where only the extension body still has it.
+        // cgltf maps an unknown meshopt filter name to NONE, so the authored name is read from
+        // the document JSON, where only the extension body still has it.
         bool check_meshopt_filters(const cgltf_data &data, std::string &error)
         {
             const bool compressed = std::any_of(
@@ -99,28 +98,13 @@ namespace importer::gltf
                         error = "buffer view " + std::to_string(i) + ": meshopt filter is not a string";
                         return false;
                     }
-                    constexpr std::pair<std::string_view, cgltf_meshopt_compression_filter> kFilters[] = {
-                        { "NONE", cgltf_meshopt_compression_filter_none },
-                        { "OCTAHEDRAL", cgltf_meshopt_compression_filter_octahedral },
-                        { "QUATERNION", cgltf_meshopt_compression_filter_quaternion },
-                        { "EXPONENTIAL", cgltf_meshopt_compression_filter_exponential },
-                        { "COLOR", cgltf_meshopt_compression_filter_color },
-                    };
-                    const auto *known = std::find_if(
-                        std::begin(kFilters), std::end(kFilters),
-                        [&](const auto &entry) { return entry.first == filter; }
-                    );
+                    constexpr std::string_view kFilters[] = { "NONE", "OCTAHEDRAL", "QUATERNION", "EXPONENTIAL",
+                                                              "COLOR" };
+                    const auto *known = std::find(std::begin(kFilters), std::end(kFilters), filter);
                     if (known == std::end(kFilters))
                     {
                         error =
                             "buffer view " + std::to_string(i) + ": meshopt filter \"" + filter + "\" is not defined";
-                        return false;
-                    }
-                    // cgltf compares the raw text, so an escaped spelling decodes as NONE.
-                    if (known->second != data.buffer_views[i].meshopt_compression.filter)
-                    {
-                        error = "buffer view " + std::to_string(i) + ": meshopt filter \"" + filter +
-                                "\" is written with JSON escapes, which this importer does not accept";
                         return false;
                     }
                 }

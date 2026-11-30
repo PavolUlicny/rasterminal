@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -11,9 +12,13 @@ namespace importer::decode
     struct DracoAttribute
     {
         uint32_t unique_id = 0;
-        uint32_t components = 0;     // the glTF accessor's component count; must match the bitstream
-        bool integer = false;        // true: `uints` (JOINTS_n); false: `floats`
-        std::vector<float> floats;   // filled: points * components, normalized per the bitstream
+        uint32_t components = 0; // the glTF accessor's component count; must match the bitstream
+        bool integer = false;    // true: `uints` (JOINTS_n); false: `floats`
+        // How integer bitstream values become `floats`: 0 as stored, otherwise divided by this
+        // and kept at -1 or above, as the accessor's normalized component type asks. Unset:
+        // as the bitstream's own normalized flag asks.
+        std::optional<float> normalize_by;
+        std::vector<float> floats;   // filled: points * components
         std::vector<uint32_t> uints; // filled: points * components
     };
 

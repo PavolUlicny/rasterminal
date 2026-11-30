@@ -6,9 +6,11 @@
 #include "src/import/formats/gltf_accessors.h"
 #include "src/import/formats/gltf_document.h"
 #include "src/import/formats/gltf_extensions.h"
+#include "src/import/formats/gltf_validate.h"
 #include "src/math/linalg.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
+#include "src/scene/types.h"
 
 #include <algorithm>
 #include <array>
@@ -17,7 +19,9 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -70,31 +74,55 @@ namespace importer::gltf
             bool has_splat = false;
         };
 
-        bool same_semantic(const cgltf_attribute &a, const cgltf_attribute &b)
+        // What makes two attributes the same semantic. Extension attribute names are the only
+        // identity cgltf has for them; the other types need none.
+        using Semantic = std::tuple<cgltf_attribute_type, int, std::string>;
+
+        Semantic semantic(const cgltf_attribute &attribute)
         {
-            if (a.type != b.type || a.index != b.index)
-            {
-                return false;
-            }
-            // Extension attribute names are the only identity cgltf has for them.
-            if (a.type != cgltf_attribute_type_custom && a.type != cgltf_attribute_type_invalid)
-            {
-                return true;
-            }
-            return json_text(a.name) == json_text(b.name);
+            const bool named =
+                attribute.type == cgltf_attribute_type_custom || attribute.type == cgltf_attribute_type_invalid;
+            return { attribute.type, attribute.index, named ? json_text(attribute.name) : std::string() };
         }
 
-        const cgltf_attribute *find_draco_attribute(const cgltf_primitive &primitive, const cgltf_attribute &attribute)
+        // DracoAttribute::normalize_by for an accessor; unset for float accessors.
+        std::optional<float> normalize_divisor(const cgltf_accessor &accessor) noexcept
         {
+            float divisor = 0.0f;
+            switch (accessor.component_type)
+            {
+            case cgltf_component_type_r_8:
+                divisor = 127.0f;
+                break;
+            case cgltf_component_type_r_8u:
+                divisor = 255.0f;
+                break;
+            case cgltf_component_type_r_16:
+                divisor = 32767.0f;
+                break;
+            case cgltf_component_type_r_16u:
+                divisor = 65535.0f;
+                break;
+            case cgltf_component_type_r_32u:
+                break;
+            case cgltf_component_type_r_32f:
+            case cgltf_component_type_invalid:
+            case cgltf_component_type_max_enum:
+                return std::nullopt;
+            }
+            return accessor.normalized != 0 ? divisor : 0.0f;
+        }
+
+        // The slot of each Draco attribute by semantic; the first of a repeated one counts.
+        std::map<Semantic, size_t> draco_slots(const cgltf_primitive &primitive)
+        {
+            std::map<Semantic, size_t> slots;
             const cgltf_draco_mesh_compression &compression = primitive.draco_mesh_compression;
             for (size_t i = 0; i < compression.attributes_count; ++i)
             {
-                if (same_semantic(compression.attributes[i], attribute))
-                {
-                    return &compression.attributes[i];
-                }
+                slots.emplace(semantic(compression.attributes[i]), i);
             }
-            return nullptr;
+            return slots;
         }
 
         // KHR_mesh_quantization widens the component types POSITION, NORMAL, TANGENT and
@@ -394,9 +422,19 @@ namespace importer::gltf
             return true;
         }
 
+        // Every attribute, and the indices if any, have their own bytes.
+        bool has_uncompressed_data(const cgltf_primitive &primitive) noexcept
+        {
+            return std::all_of(
+                       primitive.attributes, primitive.attributes + primitive.attributes_count,
+                       [](const cgltf_attribute &attribute) { return attribute.data->buffer_view != nullptr; }
+                   ) &&
+                   (primitive.indices == nullptr || primitive.indices->buffer_view != nullptr);
+        }
+
         bool assign_draco_streams(
-            const cgltf_data &data,
             const cgltf_primitive &primitive,
+            const std::vector<uint32_t> *draco_ids,
             PrimitiveAttributes &attributes,
             std::vector<decode::DracoAttribute> &requests,
             const std::string &path,
@@ -443,10 +481,11 @@ namespace importer::gltf
                 );
             }
 
+            const std::map<Semantic, size_t> slots = draco_slots(primitive);
             for (AttributeSource *source : sources)
             {
-                const cgltf_attribute *entry = find_draco_attribute(primitive, *source->attribute);
-                if (entry == nullptr)
+                const auto entry = slots.find(semantic(*source->attribute));
+                if (entry == slots.end())
                 {
                     // An attribute outside the bitstream is read from its accessor; without a
                     // buffer view or sparse data that accessor is all zeros, which in a Draco
@@ -462,15 +501,16 @@ namespace importer::gltf
                     }
                     continue;
                 }
-                if (entry->data == nullptr)
+                if (draco_ids == nullptr || draco_ids->size() != primitive.draco_mesh_compression.attributes_count)
                 {
-                    ctx.fail(path + ": a Draco attribute has no accessor");
+                    ctx.fail(path + ": the Draco attribute ids could not be read");
                     return false;
                 }
                 decode::DracoAttribute request;
-                request.unique_id = static_cast<uint32_t>(cgltf_accessor_index(&data, entry->data));
+                request.unique_id = (*draco_ids)[entry->second];
                 request.components = static_cast<uint32_t>(component_count(*source->attribute->data));
                 request.integer = source->attribute->type == cgltf_attribute_type_joints;
+                request.normalize_by = normalize_divisor(*source->attribute->data);
                 requests.push_back(request);
                 source->decoded = static_cast<int>(requests.size() - 1);
             }
@@ -513,9 +553,11 @@ namespace importer::gltf
                 );
                 return false;
             }
-            // The accessor describes the decoded indices, so their counts must agree, as the
-            // point count does above.
-            if (primitive.indices != nullptr && primitive.indices->count != geometry.indices.size())
+            // For a triangle list the accessor describes the decoded indices, so their counts must
+            // agree, as the point count does above. A strip's accessor counts strip corners,
+            // while Draco decodes the strip's triangles as a list.
+            if (primitive.type == cgltf_primitive_type_triangles && primitive.indices != nullptr &&
+                primitive.indices->count != geometry.indices.size())
             {
                 ctx.fail(
                     path + ": Draco decoded " + std::to_string(geometry.indices.size()) +
@@ -546,9 +588,11 @@ namespace importer::gltf
                 }
                 out.topology = scene::Topology::Points;
                 return true;
+            case cgltf_primitive_type_triangle_fan:
+                ctx.fail(path + ": KHR_draco_mesh_compression allows triangles and triangle strips, not fans");
+                return false;
             case cgltf_primitive_type_triangles:
             case cgltf_primitive_type_triangle_strip:
-            case cgltf_primitive_type_triangle_fan:
                 if (point_cloud)
                 {
                     ctx.fail(path + ": Draco point cloud in a triangle primitive");
@@ -633,6 +677,14 @@ namespace importer::gltf
                 if (!read_uints(*primitive.indices, source_indices, budget, error))
                 {
                     ctx.fail(path + ": " + error);
+                    return false;
+                }
+                if (primitive.indices->is_sparse != 0 && std::any_of(
+                                                             source_indices.begin(), source_indices.end(),
+                                                             [&](uint32_t index) { return index >= position.count; }
+                                                         ))
+                {
+                    ctx.fail(path + ": an index is past the vertex count");
                     return false;
                 }
             }
@@ -1048,7 +1100,11 @@ namespace importer::gltf
             }
             else
             {
-                out.vertices.colors[0] = std::move(colors);
+                // An authored COLOR_0 is the fallback for renderers without splats. It moves to
+                // the end so the sets after it keep their places.
+                std::swap(out.vertices.colors[0], colors);
+                colors.name = "COLOR_0";
+                out.vertices.colors.push_back(std::move(colors));
             }
             return true;
         }
@@ -1093,6 +1149,7 @@ namespace importer::gltf
 
         bool read_targets(
             const cgltf_data &data,
+            size_t mesh_targets,
             size_t mesh_index,
             size_t primitive_index,
             const PrimitiveAttributes &base,
@@ -1103,6 +1160,23 @@ namespace importer::gltf
         {
             const cgltf_mesh &mesh = data.meshes[mesh_index];
             const cgltf_primitive &primitive = mesh.primitives[primitive_index];
+            if (primitive.targets_count == 0)
+            {
+                // Beside primitives with targets, this one has as many, none of which move it.
+                // Few bytes of JSON can ask for many of them, so they count as zero fill.
+                if (!budget.take(uint64_t{ mesh_targets } * (sizeof(scene::MorphTarget) + sizeof(scene::MorphShape))))
+                {
+                    ctx.fail(
+                        primitive_path(mesh_index, primitive_index) + ": " + std::to_string(mesh_targets) +
+                        " implied morph targets exceed what the file can justify"
+                    );
+                    return false;
+                }
+                scene::MorphTarget still;
+                still.shapes.emplace_back();
+                out.targets.assign(mesh_targets, still);
+                return true;
+            }
             out.targets.resize(primitive.targets_count);
             for (size_t t = 0; t < primitive.targets_count; ++t)
             {
@@ -1196,29 +1270,25 @@ namespace importer::gltf
 
         void read_variant_mappings(const cgltf_data &data, const cgltf_primitive &primitive, scene::Primitive &out)
         {
+            std::map<uint32_t, size_t> entry_of_material;
             for (size_t i = 0; i < primitive.mappings_count; ++i)
             {
                 const cgltf_material_mapping &mapping = primitive.mappings[i];
                 const auto material = static_cast<uint32_t>(cgltf_material_index(&data, mapping.material));
                 const auto variant = static_cast<uint32_t>(mapping.variant);
-                const auto existing = std::find_if(
-                    out.variants.begin(), out.variants.end(),
-                    [material](const scene::VariantMapping &entry) { return entry.material == material; }
-                );
-                if (existing == out.variants.end())
+                const auto [entry, added] = entry_of_material.emplace(material, out.variants.size());
+                if (added)
                 {
                     out.variants.push_back(scene::VariantMapping{ material, {} });
-                    out.variants.back().variants.push_back(variant);
                 }
-                else
-                {
-                    existing->variants.push_back(variant);
-                }
+                out.variants[entry->second].variants.push_back(variant);
             }
         }
 
         bool read_primitive(
             const cgltf_data &data,
+            size_t mesh_targets,
+            const std::vector<uint32_t> *draco_ids,
             size_t mesh_index,
             size_t primitive_index,
             scene::Primitive &out,
@@ -1233,9 +1303,13 @@ namespace importer::gltf
 
             const GaussianSplat splat = read_gaussian_splat(primitive);
             const bool splat_primitive = splat.present && splat.reason.empty();
-            if (splat.present && !splat_primitive)
+            if (splat.present && !splat_primitive &&
+                !may_degrade(
+                    data, "KHR_gaussian_splatting",
+                    path + ": KHR_gaussian_splatting " + splat.reason + ", loaded as plain points", ctx
+                ))
             {
-                ctx.diagnostics.note(path + ": KHR_gaussian_splatting " + splat.reason + ", loaded as plain points");
+                return false;
             }
 
             PrimitiveAttributes attributes;
@@ -1253,11 +1327,16 @@ namespace importer::gltf
             const size_t vertex_count = attributes.position.attribute->data->count;
 
             std::vector<decode::DracoAttribute> streams;
-            if (primitive.has_draco_mesh_compression != 0)
+            // Draco decodes on little-endian hosts only. Elsewhere a primitive whose accessors
+            // carry the data uncompressed as well, which the optional extension allows, uses it.
+            const bool use_draco = primitive.has_draco_mesh_compression != 0 &&
+                                   (HOST_ORDER == ByteOrder::Little || !has_uncompressed_data(primitive) ||
+                                    extension_required(data, "KHR_draco_mesh_compression"));
+            if (use_draco)
             {
                 std::vector<decode::DracoAttribute> requests;
                 decode::DracoGeometry geometry;
-                if (!assign_draco_streams(data, primitive, attributes, requests, path, ctx) ||
+                if (!assign_draco_streams(primitive, draco_ids, attributes, requests, path, ctx) ||
                     !decode_draco_primitive(primitive, vertex_count, requests, streams, geometry, path, ctx) ||
                     !draco_topology(primitive, geometry, out, path, ctx))
                 {
@@ -1281,7 +1360,7 @@ namespace importer::gltf
             {
                 return false;
             }
-            if (!read_targets(data, mesh_index, primitive_index, attributes, out, ctx, budget))
+            if (!read_targets(data, mesh_targets, mesh_index, primitive_index, attributes, out, ctx, budget))
             {
                 return false;
             }
@@ -1293,7 +1372,14 @@ namespace importer::gltf
         }
     } // namespace
 
-    bool read_mesh(const cgltf_data &data, size_t index, scene::Mesh &out, ImportContext &ctx, ZeroFillBudget &budget)
+    bool read_mesh(
+        const cgltf_data &data,
+        const DracoIds &draco_ids,
+        size_t index,
+        scene::Mesh &out,
+        ImportContext &ctx,
+        ZeroFillBudget &budget
+    )
     {
         const cgltf_mesh &mesh = data.meshes[index];
         out.name = json_text(mesh.name);
@@ -1303,6 +1389,7 @@ namespace importer::gltf
             out.morph_weights.assign(mesh.weights, mesh.weights + mesh.weights_count);
         }
 
+        const size_t mesh_targets = morph_target_count(mesh);
         for (size_t p = 0; p < mesh.primitives_count; ++p)
         {
             scene::Primitive primitive;
@@ -1311,7 +1398,9 @@ namespace importer::gltf
                 primitive.material = static_cast<uint32_t>(cgltf_material_index(&data, mesh.primitives[p].material));
             }
             bool keep = true;
-            if (!read_primitive(data, index, p, primitive, keep, ctx, budget))
+            const std::vector<uint32_t> *ids =
+                index < draco_ids.size() && p < draco_ids[index].size() ? &draco_ids[index][p] : nullptr;
+            if (!read_primitive(data, mesh_targets, ids, index, p, primitive, keep, ctx, budget))
             {
                 return false;
             }

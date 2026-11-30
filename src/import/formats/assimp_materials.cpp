@@ -60,6 +60,32 @@ namespace importer::assimp
         {
             return clamp(value, 0.0f, 1.0f);
         }
+
+        // The channels a packed "rgba" hint stores; a well-formed hint names at least one.
+        scene::SourceChannels packed_channels(std::string_view hint)
+        {
+            const bool r = hint[4] == '8';
+            const bool g = hint[5] == '8';
+            const bool b = hint[6] == '8';
+            const bool a = hint[7] == '8';
+            if (r && g && b)
+            {
+                return a ? scene::SourceChannels::RGBA : scene::SourceChannels::RGB;
+            }
+            if (r && g && !b && !a)
+            {
+                return scene::SourceChannels::RG;
+            }
+            if (r && !g && !b && !a)
+            {
+                return scene::SourceChannels::Red;
+            }
+            if (!r && !g && !b && a)
+            {
+                return scene::SourceChannels::Alpha;
+            }
+            return scene::SourceChannels::RGBA;
+        }
     } // namespace
 
     TexelLayout embedded_texel_layout(std::string_view hint, bool amf_origin)
@@ -738,13 +764,15 @@ namespace importer::assimp
                 }
 
                 scene::Image &image = scene->images[index];
-                image.source_channels = 4;
                 scene::ImageLevel level;
                 level.width = static_cast<uint32_t>(width);
                 level.height = static_cast<uint32_t>(height);
                 level.pixels.resize(width * height * 4);
                 const std::string hint = embedded_format_hint(embedded);
-                if (embedded_texel_layout(hint, amf_origin) == TexelLayout::ArgbTexels)
+                const TexelLayout layout = embedded_texel_layout(hint, amf_origin);
+                image.source_channels =
+                    layout == TexelLayout::ArgbTexels ? scene::SourceChannels::RGBA : packed_channels(hint);
+                if (layout == TexelLayout::ArgbTexels)
                 {
                     for (size_t i = 0; i < width * height; i++)
                     {
@@ -952,44 +980,8 @@ namespace importer::assimp
                         texture_source(scene, source, aiTextureType_SHININESS, extension, sets, ctx)
                     );
                 }
-                if (normal.valid)
-                {
-                    if (extension == ".dae")
-                    {
-                        // Collada's grayscale <bump> maps arrive as NORMALS; the bake converts
-                        // only grayscale bump maps.
-                        store.bind(phong.bump_texture, normal);
-                    }
-                    else
-                    {
-                        store.bind(phong.normal_texture, normal);
-                    }
-                }
-                else
-                {
-                    store.bind(phong.bump_texture, height);
-                }
-                ai_real bump_scale = 1.0f;
-                if (phong.bump_texture.valid() && source.Get(AI_MATKEY_BUMPSCALING, bump_scale) == AI_SUCCESS)
-                {
-                    if (finite(bump_scale))
-                    {
-                        phong.bump_texture.scale = bump_scale;
-                    }
-                    else
-                    {
-                        ctx.diagnostics.note("material '" + material.name + "': non-finite bump scaling, skipped");
-                    }
-                }
                 store.bind(
                     phong.ambient_texture, texture_source(scene, source, aiTextureType_AMBIENT, extension, sets, ctx)
-                );
-                store.bind(
-                    phong.opacity_texture, texture_source(scene, source, aiTextureType_OPACITY, extension, sets, ctx)
-                );
-                store.bind(
-                    phong.displacement_texture,
-                    texture_source(scene, source, aiTextureType_DISPLACEMENT, extension, sets, ctx)
                 );
                 store.bind(
                     phong.reflection_texture,
@@ -1008,8 +1000,44 @@ namespace importer::assimp
                         material.specular = entry;
                     }
                 }
-                store.bind(material.normal_texture, normal);
             }
+
+            if (normal.valid)
+            {
+                if (extension == ".dae")
+                {
+                    // Collada's grayscale <bump> maps arrive as NORMALS; the bake converts
+                    // only grayscale bump maps.
+                    store.bind(material.bump_texture, normal);
+                }
+                else
+                {
+                    store.bind(material.normal_texture, normal);
+                }
+            }
+            else
+            {
+                store.bind(material.bump_texture, height);
+            }
+            ai_real bump_scale = 1.0f;
+            if (material.bump_texture.valid() && source.Get(AI_MATKEY_BUMPSCALING, bump_scale) == AI_SUCCESS)
+            {
+                if (finite(bump_scale))
+                {
+                    material.bump_texture.scale = bump_scale;
+                }
+                else
+                {
+                    ctx.diagnostics.note("material '" + material.name + "': non-finite bump scaling, skipped");
+                }
+            }
+            store.bind(
+                material.opacity_texture, texture_source(scene, source, aiTextureType_OPACITY, extension, sets, ctx)
+            );
+            store.bind(
+                material.displacement_texture,
+                texture_source(scene, source, aiTextureType_DISPLACEMENT, extension, sets, ctx)
+            );
 
             if (model == scene::ShadingModel::Unlit)
             {

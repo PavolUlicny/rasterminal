@@ -49,46 +49,9 @@ namespace importer::fbx
             return { (min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5 };
         }
 
-        // Bounding-box center of every position the primitive's corners use, in double.
-        scene::dvec3 faces_origin(const ufbx_mesh &mesh, const std::vector<uint32_t> &faces) noexcept
+        bool has_tangent_frame(const ufbx_mesh &mesh) noexcept
         {
-            const ufbx_vertex_vec3 &positions = mesh.vertex_position;
-            bool first = true;
-            double min_x = 0.0;
-            double max_x = 0.0;
-            double min_y = 0.0;
-            double max_y = 0.0;
-            double min_z = 0.0;
-            double max_z = 0.0;
-            for (const uint32_t face_index : faces)
-            {
-                const ufbx_face &face = mesh.faces.data[face_index];
-                for (uint32_t k = 0; k < face.num_indices; k++)
-                {
-                    const uint32_t position = positions.indices.data[face.index_begin + k];
-                    const ufbx_vec3 &point = positions.values.data[position];
-                    if (first)
-                    {
-                        min_x = point.x;
-                        max_x = point.x;
-                        min_y = point.y;
-                        max_y = point.y;
-                        min_z = point.z;
-                        max_z = point.z;
-                        first = false;
-                    }
-                    else
-                    {
-                        min_x = point.x < min_x ? point.x : min_x;
-                        max_x = point.x > max_x ? point.x : max_x;
-                        min_y = point.y < min_y ? point.y : min_y;
-                        max_y = point.y > max_y ? point.y : max_y;
-                        min_z = point.z < min_z ? point.z : min_z;
-                        max_z = point.z > max_z ? point.z : max_z;
-                    }
-                }
-            }
-            return { (min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5 };
+            return mesh.vertex_tangent.exists && mesh.vertex_bitangent.exists && mesh.vertex_normal.exists;
         }
 
         // Splits corners into scene vertices by their full attribute tuple: position, the
@@ -254,22 +217,21 @@ namespace importer::fbx
                     );
                 }
 
-                if (mesh_->vertex_tangent.exists)
+                // ufbx's mesh-level tangents and bitangents belong to its first UV set, the
+                // scene's set 0. The bitangent alone gives the handedness.
+                if (has_tangent_frame(*mesh_))
                 {
                     const ufbx_vec3 &tangent =
                         mesh_->vertex_tangent.values.data[mesh_->vertex_tangent.indices.data[corner]];
-                    float handedness = 1.0f;
-                    if (mesh_->vertex_bitangent.exists && mesh_->vertex_normal.exists)
-                    {
-                        const ufbx_vec3 &normal =
-                            mesh_->vertex_normal.values.data[mesh_->vertex_normal.indices.data[corner]];
-                        const ufbx_vec3 &bitangent =
-                            mesh_->vertex_bitangent.values.data[mesh_->vertex_bitangent.indices.data[corner]];
-                        const double x = (normal.y * tangent.z) - (normal.z * tangent.y);
-                        const double y = (normal.z * tangent.x) - (normal.x * tangent.z);
-                        const double z = (normal.x * tangent.y) - (normal.y * tangent.x);
-                        handedness = (x * bitangent.x) + (y * bitangent.y) + (z * bitangent.z) < 0.0 ? -1.0f : 1.0f;
-                    }
+                    const ufbx_vec3 &normal =
+                        mesh_->vertex_normal.values.data[mesh_->vertex_normal.indices.data[corner]];
+                    const ufbx_vec3 &bitangent =
+                        mesh_->vertex_bitangent.values.data[mesh_->vertex_bitangent.indices.data[corner]];
+                    const double x = (normal.y * tangent.z) - (normal.z * tangent.y);
+                    const double y = (normal.z * tangent.x) - (normal.x * tangent.z);
+                    const double z = (normal.x * tangent.y) - (normal.y * tangent.x);
+                    const float handedness =
+                        (x * bitangent.x) + (y * bitangent.y) + (z * bitangent.z) < 0.0 ? -1.0f : 1.0f;
                     vertices.tangents.emplace_back(
                         static_cast<float>(tangent.x), static_cast<float>(tangent.y), static_cast<float>(tangent.z),
                         handedness
@@ -325,13 +287,13 @@ namespace importer::fbx
             const std::vector<uint32_t> &faces,
             scene::Topology topology,
             uint32_t material,
+            const scene::dvec3 &origin,
             ImportContext &ctx,
             scene::Primitive &out
         )
         {
             out.topology = topology;
             out.material = material;
-            out.origin = faces_origin(mesh, faces);
 
             PrimitiveVertices vertices(mesh, name, out, ctx);
             std::vector<uint32_t> corner_vertices;
@@ -341,7 +303,7 @@ namespace importer::fbx
                 for (uint32_t k = 0; k < face.num_indices; k++)
                 {
                     uint32_t vertex = 0;
-                    if (!vertices.vertex(face.index_begin + k, out.origin, vertex))
+                    if (!vertices.vertex(face.index_begin + k, origin, vertex))
                     {
                         return false;
                     }
@@ -403,6 +365,11 @@ namespace importer::fbx
     {
         out.name = text(mesh.name);
         out.extras.properties = properties(mesh.props, true);
+        out.origin = points_origin(mesh.vertex_position.values.data, mesh.vertex_position.values.count);
+        if (mesh.vertex_tangent.exists && !has_tangent_frame(mesh))
+        {
+            ctx.diagnostics.note("mesh '" + out.name + "': tangents without bitangents have no handedness, dropped");
+        }
 
         constexpr scene::Topology kTopologies[] = {
             scene::Topology::Triangles,
@@ -460,7 +427,7 @@ namespace importer::fbx
                     continue;
                 }
                 scene::Primitive primitive;
-                if (!read_faces(mesh, out.name, selected, topology, material, ctx, primitive))
+                if (!read_faces(mesh, out.name, selected, topology, material, out.origin, ctx, primitive))
                 {
                     return false;
                 }
@@ -484,16 +451,16 @@ namespace importer::fbx
         scene::Primitive primitive;
         primitive.topology = scene::Topology::Lines;
         primitive.material = scene::NONE;
-        primitive.origin = points_origin(curve.control_points.data, point_count);
+        out.origin = points_origin(curve.control_points.data, point_count);
         primitive.vertices.positions.resize(point_count);
         primitive.vertices.source_position.resize(point_count);
         for (size_t i = 0; i < point_count; i++)
         {
             const ufbx_vec3 &point = curve.control_points.data[i];
             primitive.vertices.positions[i] = {
-                static_cast<float>(point.x - primitive.origin.x),
-                static_cast<float>(point.y - primitive.origin.y),
-                static_cast<float>(point.z - primitive.origin.z),
+                static_cast<float>(point.x - out.origin.x),
+                static_cast<float>(point.y - out.origin.y),
+                static_cast<float>(point.z - out.origin.z),
             };
             primitive.vertices.source_position[i] = static_cast<uint32_t>(i);
         }

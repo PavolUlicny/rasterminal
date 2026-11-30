@@ -267,7 +267,8 @@ namespace importer
         std::vector<uint8_t> bytes;
         if (base64)
         {
-            if (!decode_base64(payload, bytes))
+            // A URL may percent-encode any byte, the base64 alphabet's '+', '/' and '=' included.
+            if (!decode_base64(percent_decode(payload), bytes))
             {
                 return false;
             }
@@ -384,6 +385,16 @@ namespace importer
                 bool matched = true;
                 for (size_t i = 0; i < components.size(); ++i)
                 {
+                    const bool last = i + 1 == components.size();
+                    // The authored spelling wins where it exists, so a sibling that differs only
+                    // in case cannot shadow it.
+                    const std::string exact = current + components[i];
+                    if (last ? is_regular_file(exact) : is_directory(exact + "/"))
+                    {
+                        found = exact;
+                        current = exact + "/";
+                        continue;
+                    }
                     const auto &entries = listing(current);
                     const auto entry = entries.find(lower_ascii(components[i]));
                     if (entry == entries.end())
@@ -391,7 +402,7 @@ namespace importer
                         matched = false;
                         break;
                     }
-                    if (i + 1 == components.size())
+                    if (last)
                     {
                         found = current + entry->second;
                         if (!is_regular_file(found))

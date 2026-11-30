@@ -1,20 +1,22 @@
 #include "src/import/formats/gltf_json.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-#include "cgltf.h"
-
 // The document parser owns the other copy of jsmn; both are static in their translation unit.
+// Parent links keep closing a token constant in the number of its siblings.
 #define JSMN_STATIC
 #define JSMN_STRICT
+#define JSMN_PARENT_LINKS
 #include "jsmn.h"
 
 namespace importer::gltf
@@ -25,7 +27,191 @@ namespace importer::gltf
         {
             return c == ' ' || c == '\t' || c == '\r' || c == '\n';
         }
+
+        // Four hex digits at `at`, or -1.
+        long hex4(std::string_view text, size_t at) noexcept
+        {
+            if (at + 4 > text.size())
+            {
+                return -1;
+            }
+            long value = 0;
+            for (size_t i = at; i < at + 4; ++i)
+            {
+                const char c = text[i];
+                long digit = -1;
+                if (c >= '0' && c <= '9')
+                {
+                    digit = c - '0';
+                }
+                else if (c >= 'a' && c <= 'f')
+                {
+                    digit = c - 'a' + 10;
+                }
+                else if (c >= 'A' && c <= 'F')
+                {
+                    digit = c - 'A' + 10;
+                }
+                if (digit < 0)
+                {
+                    return -1;
+                }
+                value = (value * 16) + digit;
+            }
+            return value;
+        }
+
+        void append_utf8(uint32_t code, std::string &out)
+        {
+            if (code < 0x80U)
+            {
+                out.push_back(static_cast<char>(code));
+            }
+            else if (code < 0x800U)
+            {
+                out.push_back(static_cast<char>(0xC0U | (code >> 6U)));
+                out.push_back(static_cast<char>(0x80U | (code & 0x3FU)));
+            }
+            else if (code < 0x10000U)
+            {
+                out.push_back(static_cast<char>(0xE0U | (code >> 12U)));
+                out.push_back(static_cast<char>(0x80U | ((code >> 6U) & 0x3FU)));
+                out.push_back(static_cast<char>(0x80U | (code & 0x3FU)));
+            }
+            else
+            {
+                out.push_back(static_cast<char>(0xF0U | (code >> 18U)));
+                out.push_back(static_cast<char>(0x80U | ((code >> 12U) & 0x3FU)));
+                out.push_back(static_cast<char>(0x80U | ((code >> 6U) & 0x3FU)));
+                out.push_back(static_cast<char>(0x80U | (code & 0x3FU)));
+            }
+        }
     } // namespace
+
+    std::string decode_json_string(std::string_view raw)
+    {
+        constexpr uint32_t kReplacement = 0xFFFD;
+        std::string out;
+        out.reserve(raw.size());
+        for (size_t i = 0; i < raw.size(); ++i)
+        {
+            if (raw[i] != '\\' || i + 1 == raw.size())
+            {
+                out.push_back(raw[i]);
+                continue;
+            }
+            const char escape = raw[++i];
+            switch (escape)
+            {
+            case 'b':
+                out.push_back('\b');
+                break;
+            case 'f':
+                out.push_back('\f');
+                break;
+            case 'n':
+                out.push_back('\n');
+                break;
+            case 'r':
+                out.push_back('\r');
+                break;
+            case 't':
+                out.push_back('\t');
+                break;
+            case 'u':
+            {
+                const long unit = hex4(raw, i + 1);
+                if (unit < 0)
+                {
+                    out.push_back('\\');
+                    out.push_back('u');
+                    break;
+                }
+                i += 4;
+                auto code = static_cast<uint32_t>(unit);
+                if (code >= 0xD800 && code <= 0xDBFF)
+                {
+                    // A high surrogate pairs with an escaped low one into one code point.
+                    const long low =
+                        i + 2 < raw.size() && raw[i + 1] == '\\' && raw[i + 2] == 'u' ? hex4(raw, i + 3) : -1;
+                    if (low >= 0xDC00 && low <= 0xDFFF)
+                    {
+                        code = 0x10000U + ((code - 0xD800U) << 10U) + (static_cast<uint32_t>(low) - 0xDC00U);
+                        i += 6;
+                    }
+                    else
+                    {
+                        code = kReplacement;
+                    }
+                }
+                else if (code >= 0xDC00 && code <= 0xDFFF)
+                {
+                    code = kReplacement;
+                }
+                append_utf8(code, out);
+                break;
+            }
+            default:
+                // \" \\ \/ stand for themselves.
+                out.push_back(escape);
+                break;
+            }
+        }
+        return out;
+    }
+
+    void unescape_json_strings(char *text, size_t size)
+    {
+        if (size == 0 || std::memchr(text, '\\', size) == nullptr ||
+            size >= static_cast<size_t>(std::numeric_limits<int>::max()))
+        {
+            return;
+        }
+        // A trailing space lets a root primitive end, which strict jsmn requires.
+        std::string padded(text, size);
+        padded.push_back(' ');
+        jsmn_parser parser;
+        jsmn_init(&parser);
+        const int count = jsmn_parse(&parser, padded.c_str(), padded.size(), nullptr, 0);
+        if (count <= 0)
+        {
+            return;
+        }
+        std::vector<jsmntok_t> tokens(static_cast<size_t>(count));
+        jsmn_init(&parser);
+        if (jsmn_parse(&parser, padded.c_str(), padded.size(), tokens.data(), static_cast<unsigned int>(count)) !=
+            count)
+        {
+            return;
+        }
+        for (const jsmntok_t &token : tokens)
+        {
+            if (token.type != JSMN_STRING)
+            {
+                continue;
+            }
+            // jsmn's string token spans the body; the closing quote sits at `end`.
+            const auto start = static_cast<size_t>(token.start);
+            const auto end = static_cast<size_t>(token.end);
+            const std::string_view raw = std::string_view(padded).substr(start, end - start);
+            if (raw.find('\\') == std::string_view::npos)
+            {
+                continue;
+            }
+            const std::string plain = decode_json_string(raw);
+            // Decoding never lengthens a string; text that still needs escapes keeps them.
+            if (std::any_of(
+                    plain.begin(), plain.end(),
+                    [](char c) { return c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20; }
+                ))
+            {
+                continue;
+            }
+            std::copy(plain.begin(), plain.end(), text + start);
+            text[start + plain.size()] = '"';
+            std::fill(text + start + plain.size() + 1, text + end + 1, ' ');
+        }
+    }
 
     bool JsonValue::parse(std::string_view text, std::string &error)
     {
@@ -200,9 +386,6 @@ namespace importer::gltf
         return count;
     }
 
-    // Only gltf_meshopt.cpp calls this, and cppcheck stops parsing that file at a construct in
-    // the vendored meshoptimizer.h, so it never sees the call.
-    // cppcheck-suppress unusedFunction
     std::vector<int> JsonValue::elements(int array) const
     {
         std::vector<int> out;
@@ -217,6 +400,32 @@ namespace importer::gltf
             out.push_back(static_cast<int>(cursor));
         }
         return out;
+    }
+
+    std::vector<int> JsonValue::member_values(int object) const
+    {
+        std::vector<int> out;
+        if (!is(object, JSMN_OBJECT))
+        {
+            return out;
+        }
+        const int end = tokens_[static_cast<size_t>(object)].end;
+        for (size_t cursor = static_cast<size_t>(object) + 1;
+             cursor + 1 < tokens_.size() && tokens_[cursor].start < end; cursor = after(static_cast<int>(cursor + 1)))
+        {
+            out.push_back(static_cast<int>(cursor + 1));
+        }
+        return out;
+    }
+
+    std::pair<size_t, size_t> JsonValue::span(int token) const
+    {
+        if (token < 0 || static_cast<size_t>(token) >= tokens_.size())
+        {
+            return { 0, 0 };
+        }
+        const Token &t = tokens_[static_cast<size_t>(token)];
+        return { static_cast<size_t>(t.start), static_cast<size_t>(t.end) };
     }
 
     int JsonValue::element(int array, size_t index) const
@@ -339,9 +548,7 @@ namespace importer::gltf
         {
             return false;
         }
-        std::string decoded(raw(token));
-        decoded.resize(cgltf_decode_string(decoded.data()));
-        out = std::move(decoded);
+        out = decode_json_string(raw(token));
         return true;
     }
 } // namespace importer::gltf
