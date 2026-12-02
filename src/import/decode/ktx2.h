@@ -3,9 +3,7 @@
 #include "src/scene/image.h"
 
 #include <cstddef>
-#include <cstdint>
 #include <string>
-#include <vector>
 
 namespace importer
 {

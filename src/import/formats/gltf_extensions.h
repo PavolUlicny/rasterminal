@@ -1,8 +1,8 @@
 #pragma once
 
 #include "src/import/context.h"
-#include "src/scene/attributes.h"
 #include "src/scene/scene.h"
+#include "src/scene/types.h"
 
 #include <cstddef>
 #include <initializer_list>

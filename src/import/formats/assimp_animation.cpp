@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -21,8 +22,47 @@ namespace importer::assimp
 {
     namespace
     {
-        // Assimp's documented convention for files that state no playback rate.
-        constexpr double kDefaultTicksPerSecond = 25.0;
+        // Key time units per second. Irrlicht's generated keys mix two units in one channel set.
+        struct TickRates
+        {
+            double vectors = 0.0; // translation, scale and weights keys
+            double rotations = 0.0;
+        };
+
+        TickRates tick_rates(const aiAnimation &source, const std::string &extension, ImportContext &ctx)
+        {
+            // The animation Assimp's Irrlicht reader builds from the scene's animators; meshes the
+            // scene loads bring animations in their own units. The rotation animator turns once
+            // per 10 ms step, the fly and spline animators key milliseconds.
+            if (extension == ".irr" && std::string_view(source.mName.C_Str()) == "Irr_GlobalAnimChannel")
+            {
+                return { 1000.0, 100.0 };
+            }
+            // Assimp's SMD reader writes 25 itself, as a guess.
+            if (extension != ".smd" && source.mTicksPerSecond > 0.0 && std::isfinite(source.mTicksPerSecond))
+            {
+                return { source.mTicksPerSecond, source.mTicksPerSecond };
+            }
+            // 3DS, SMD and .x without AnimTicksPerSecond key frame numbers at a rate the file
+            // does not give; 25 is the rate Assimp's own viewer assumes.
+            ctx.diagnostics.note(
+                "animation '" + std::string(source.mName.C_Str()) +
+                "': the file states no frame rate, 25 frames per second assumed"
+            );
+            return { 25.0, 25.0 };
+        }
+
+        // Of Assimp's importers, only B3D and Ogre carry a playback length the file states; the
+        // others derive mDuration from the keys or misread the file's range.
+        bool duration_is_stated(const std::string &extension)
+        {
+            return extension == ".b3d" || extension == ".mesh" || extension == ".mesh.xml";
+        }
+
+        bool loops_or_extrapolates(aiAnimBehaviour behaviour)
+        {
+            return behaviour == aiAnimBehaviour_LINEAR || behaviour == aiAnimBehaviour_REPEAT;
+        }
 
         // Notes the reason and returns false when the times are not strictly increasing or any
         // time or value is not finite.
@@ -199,6 +239,7 @@ namespace importer::assimp
 
         void read_animation(
             const aiAnimation &source,
+            const std::string &extension,
             const NodeLookup &nodes,
             ImportContext &ctx,
             scene::Scene &scene,
@@ -207,8 +248,9 @@ namespace importer::assimp
         {
             out.name = source.mName.C_Str();
             const std::string &animation = out.name;
-            const double tps = source.mTicksPerSecond > 0.0 ? source.mTicksPerSecond : kDefaultTicksPerSecond;
-            if (source.mDuration > 0.0 && std::isfinite(source.mDuration))
+            const TickRates rates = tick_rates(source, extension, ctx);
+            const double tps = rates.vectors;
+            if (duration_is_stated(extension) && source.mDuration > 0.0 && std::isfinite(source.mDuration))
             {
                 out.start = 0.0;
                 out.end = source.mDuration / tps;
@@ -237,12 +279,22 @@ namespace importer::assimp
                     ctx.diagnostics.note(std::move(message));
                     continue;
                 }
+                // Outside its keys a scene channel holds the end values.
+                if (loops_or_extrapolates(channel.mPreState) || loops_or_extrapolates(channel.mPostState))
+                {
+                    std::string message = "animation '" + animation;
+                    message += "': node '" + node_name +
+                               "' repeats or extrapolates beyond its keys, which the scene cannot hold; it holds "
+                               "the end keys instead";
+                    ctx.diagnostics.note(std::move(message));
+                }
                 read_vector_path(
                     channel.mPositionKeys, channel.mNumPositionKeys, tps, scene::AnimationPath::Translation,
                     "translation", animation, node_name, found->second, out, ctx
                 );
                 read_rotation_path(
-                    channel.mRotationKeys, channel.mNumRotationKeys, tps, animation, node_name, found->second, out, ctx
+                    channel.mRotationKeys, channel.mNumRotationKeys, rates.rotations, animation, node_name,
+                    found->second, out, ctx
                 );
                 read_vector_path(
                     channel.mScalingKeys, channel.mNumScalingKeys, tps, scene::AnimationPath::Scale, "scale", animation,
@@ -278,12 +330,18 @@ namespace importer::assimp
         }
     } // namespace
 
-    void read_animations(const aiScene &source, const NodeLookup &nodes, ImportContext &ctx, scene::Scene &out)
+    void read_animations(
+        const aiScene &source,
+        const std::string &extension,
+        const NodeLookup &nodes,
+        ImportContext &ctx,
+        scene::Scene &out
+    )
     {
         out.animations.resize(source.mNumAnimations);
         for (unsigned int i = 0; i < source.mNumAnimations; ++i)
         {
-            read_animation(*source.mAnimations[i], nodes, ctx, out, out.animations[i]);
+            read_animation(*source.mAnimations[i], extension, nodes, ctx, out, out.animations[i]);
         }
     }
 } // namespace importer::assimp

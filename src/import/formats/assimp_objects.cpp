@@ -1,6 +1,8 @@
 #include "src/import/formats/assimp_objects.h"
 
 #include "src/import/context.h"
+#include "src/import/formats/assimp_geometry.h"
+#include "src/import/formats/assimp_collada_scan.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
@@ -22,6 +24,7 @@
 #include <cstdint>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -31,6 +34,8 @@ namespace importer::assimp
 {
     namespace
     {
+        constexpr double kPi = 3.14159265358979323846;
+
         bool finite(float value)
         {
             return std::isfinite(value);
@@ -54,26 +59,6 @@ namespace importer::assimp
                 }
             }
             return out;
-        }
-
-        bool same_offset(const scene::dmat4 &first, const scene::dmat4 &again)
-        {
-            const auto largest_of = [](const std::array<double, 16> &matrix)
-            {
-                return std::accumulate(
-                    matrix.begin(), matrix.end(), 0.0,
-                    [](double largest, double value) { return std::max(largest, std::fabs(value)); }
-                );
-            };
-            const double tolerance = 1e-5 * std::max(largest_of(first.m), largest_of(again.m));
-            for (size_t i = 0; i < first.m.size(); ++i)
-            {
-                if (!(std::fabs(first.m[i] - again.m[i]) <= tolerance))
-                {
-                    return false;
-                }
-            }
-            return true;
         }
 
         bool normalized(float x, float y, float z, float &nx, float &ny, float &nz)
@@ -182,10 +167,116 @@ namespace importer::assimp
             ctx.diagnostics.note(kind + " '" + name + "': non-finite position");
         }
 
-        scene::Camera read_camera(const aiCamera &source)
+        // Reads the projection a Collada <optics> states, per the 1.4.1 schema: a perspective
+        // angle with an aspect ratio, both angles, or an orthographic magnification, which is
+        // a half extent, with an aspect ratio. Nothing when the file leaves the projection
+        // underdetermined or states a value it cannot mean, so the caller keeps Assimp's
+        // reading.
+        std::optional<scene::Camera>
+        read_collada_projection(const ColladaCamera &authored, const std::string &name, ImportContext &ctx)
+        {
+            constexpr double kDegreesToRadians = kPi / 180.0;
+            const auto angle_stated = [](const std::optional<double> &value)
+            { return !value || (*value > 0.0 && *value < 180.0); };
+            const auto size_stated = [](const std::optional<double> &value) { return !value || *value > 0.0; };
+            // An orthographic volume may start at or behind the camera; a perspective one cannot.
+            const bool clip_planes = authored.znear && authored.zfar && std::isfinite(*authored.znear) &&
+                                     *authored.zfar > *authored.znear &&
+                                     (authored.orthographic || *authored.znear > 0.0);
+            if (!angle_stated(authored.xfov) || !angle_stated(authored.yfov) || !size_stated(authored.xmag) ||
+                !size_stated(authored.ymag) || !size_stated(authored.aspect_ratio) || !clip_planes)
+            {
+                return std::nullopt;
+            }
+            scene::Camera camera;
+            camera.name = name;
+            camera.znear = *authored.znear;
+            camera.zfar = *authored.zfar;
+            const auto degrees = [](double value) { return value * kDegreesToRadians; };
+            if (authored.orthographic)
+            {
+                camera.projection = scene::Projection::Orthographic;
+                if (authored.xmag && authored.ymag)
+                {
+                    camera.xmag = *authored.xmag;
+                    camera.ymag = *authored.ymag;
+                }
+                else if (authored.xmag)
+                {
+                    // Without an aspect Collada gives the other extent to the viewport, which
+                    // the scene has no field for, so the square view's extent stands in.
+                    camera.xmag = *authored.xmag;
+                    camera.ymag = authored.aspect_ratio ? *authored.xmag / *authored.aspect_ratio : *authored.xmag;
+                    if (!authored.aspect_ratio)
+                    {
+                        ctx.diagnostics.note("camera '" + camera.name + "': only xmag is stated, ymag read as xmag");
+                    }
+                }
+                else if (authored.ymag)
+                {
+                    camera.ymag = *authored.ymag;
+                    camera.xmag = authored.aspect_ratio ? *authored.ymag * *authored.aspect_ratio : *authored.ymag;
+                    if (!authored.aspect_ratio)
+                    {
+                        ctx.diagnostics.note("camera '" + camera.name + "': only ymag is stated, xmag read as ymag");
+                    }
+                }
+                else
+                {
+                    return std::nullopt;
+                }
+                return camera;
+            }
+            camera.projection = scene::Projection::Perspective;
+            if (authored.xfov && authored.yfov)
+            {
+                camera.yfov = degrees(*authored.yfov);
+                camera.aspect_ratio = std::tan(degrees(*authored.xfov) / 2.0) / std::tan(camera.yfov / 2.0);
+            }
+            else if (authored.yfov)
+            {
+                camera.yfov = degrees(*authored.yfov);
+                camera.aspect_ratio = authored.aspect_ratio.value_or(0.0);
+            }
+            else if (authored.xfov)
+            {
+                // Without an aspect Collada derives the vertical angle from the viewport,
+                // which the scene cannot hold next to a vertical angle; the square view is the
+                // one whose horizontal angle is the stated one.
+                camera.aspect_ratio = authored.aspect_ratio.value_or(1.0);
+                camera.yfov = 2.0 * std::atan(std::tan(degrees(*authored.xfov) / 2.0) / camera.aspect_ratio);
+                if (!authored.aspect_ratio)
+                {
+                    ctx.diagnostics.note(
+                        "camera '" + camera.name + "': only a horizontal angle is stated, read as a square view"
+                    );
+                }
+            }
+            else
+            {
+                return std::nullopt;
+            }
+            return camera;
+        }
+
+        scene::Camera read_camera(
+            const aiCamera &source,
+            const std::string &extension,
+            double radians_per_angle_unit,
+            const ColladaCamera *authored,
+            ImportContext &ctx
+        )
         {
             scene::Camera camera;
             camera.name = source.mName.C_Str();
+            if (authored != nullptr)
+            {
+                if (std::optional<scene::Camera> projected = read_collada_projection(*authored, camera.name, ctx))
+                {
+                    return *projected;
+                }
+                ctx.diagnostics.note("camera '" + camera.name + "': its optics state no usable projection");
+            }
             camera.znear = static_cast<double>(source.mClipPlaneNear);
             camera.zfar = static_cast<double>(source.mClipPlaneFar);
             if (source.mOrthographicWidth > 0.0f)
@@ -196,22 +287,38 @@ namespace importer::assimp
                 return camera;
             }
             camera.projection = scene::Projection::Perspective;
+            if (extension == ".irr" || extension == ".irrmesh")
+            {
+                // Irrlicht states the vertical angle (Fovy); Assimp multiplies it by the aspect
+                // when there is one and calls the product horizontal.
+                const auto aspect = static_cast<double>(source.mAspect);
+                camera.aspect_ratio = aspect > 0.0 ? aspect : 0.0;
+                camera.yfov = static_cast<double>(source.mHorizontalFOV) / (aspect > 0.0 ? aspect : 1.0);
+                return camera;
+            }
+            const double horizontal_fov = static_cast<double>(source.mHorizontalFOV) * radians_per_angle_unit;
             if (source.mAspect <= 0.0f)
             {
-                camera.yfov = static_cast<double>(source.mHorizontalFOV);
+                // The other importers this build enables store a horizontal angle, while a vertical
+                // one needs the aspect the file does not state; the scene's yfov is vertical,
+                // so the square view's angle is the closest it holds. Assbin copies this field
+                // unchanged on both ends, so it is no different.
+                camera.yfov = horizontal_fov;
+                camera.aspect_ratio = 1.0;
+                ctx.diagnostics.note(
+                    "camera '" + camera.name +
+                    "': the source states one angle and no aspect ratio, read as a square view"
+                );
                 return camera;
             }
             camera.aspect_ratio = static_cast<double>(source.mAspect);
-            // camera.h documents a half angle, but every importer this build enables stores
-            // the full horizontal angle (only the disabled FBX converter halves it).
-            camera.yfov = 2.0 * std::atan(
-                                    std::tan(static_cast<double>(source.mHorizontalFOV) / 2.0) /
-                                    static_cast<double>(source.mAspect)
-                                );
+            // camera.h documents a half angle, but the importers this build enables store the
+            // full horizontal angle (only the disabled FBX converter halves it).
+            camera.yfov = 2.0 * std::atan(std::tan(horizontal_fov / 2.0) / static_cast<double>(source.mAspect));
             return camera;
         }
 
-        scene::Light read_light(const aiLight &source, ImportContext &ctx)
+        scene::Light read_light(const aiLight &source, const std::string &extension, ImportContext &ctx)
         {
             scene::Light light;
             light.name = source.mName.C_Str();
@@ -249,9 +356,12 @@ namespace importer::assimp
             }
             if (light.type == scene::LightType::Spot)
             {
-                // Assimp's cone angles span the full cone; the scene measures them from the axis.
-                light.inner_cone = source.mAngleInnerCone / 2.0f;
-                light.outer_cone = source.mAngleOuterCone / 2.0f;
+                // Assimp's cone angles span the full cone and the scene measures them from the
+                // axis, but the X3D reader copies beamWidth and cutOffAngle, which X3D already
+                // measures from the axis.
+                const bool full_cone = extension != ".x3d" && extension != ".x3db";
+                light.inner_cone = full_cone ? source.mAngleInnerCone / 2.0f : source.mAngleInnerCone;
+                light.outer_cone = full_cone ? source.mAngleOuterCone / 2.0f : source.mAngleOuterCone;
             }
             if (light.type == scene::LightType::Area)
             {
@@ -260,8 +370,16 @@ namespace importer::assimp
             return light;
         }
 
-        void
-        read_cameras(const aiScene &source, const NodeLookup &nodes, ImportContext &ctx, scene::Scene &out, bool &ok)
+        void read_cameras(
+            const aiScene &source,
+            const std::string &extension,
+            double radians_per_angle_unit,
+            const std::map<std::string, ColladaCamera> &authored_cameras,
+            const NodeLookup &nodes,
+            ImportContext &ctx,
+            scene::Scene &out,
+            bool &ok
+        )
         {
             for (unsigned int i = 0; i < source.mNumCameras && ok; ++i)
             {
@@ -273,8 +391,18 @@ namespace importer::assimp
                     ctx.diagnostics.note("camera '" + name + "': no node of that name, skipped");
                     continue;
                 }
+                const auto authored = authored_cameras.find(name);
+                const ColladaCamera *const collada = authored != authored_cameras.end() ? &authored->second : nullptr;
+                // Assimp names a Collada node without id or sid by this prefix, which the
+                // optics reader cannot reproduce.
+                if (collada == nullptr && name.rfind("$ColladaAutoName$", 0) == 0)
+                {
+                    ctx.diagnostics.note(
+                        "camera '" + name + "': its node has no id or sid, so its optics were not read"
+                    );
+                }
                 const auto camera_index = static_cast<uint32_t>(out.cameras.size());
-                out.cameras.push_back(read_camera(camera));
+                out.cameras.push_back(read_camera(camera, extension, radians_per_angle_unit, collada, ctx));
 
                 uint32_t helper = scene::NONE;
                 if (!append_helper_node(out, found->second, name, helper))
@@ -294,8 +422,14 @@ namespace importer::assimp
             }
         }
 
-        void
-        read_lights(const aiScene &source, const NodeLookup &nodes, ImportContext &ctx, scene::Scene &out, bool &ok)
+        void read_lights(
+            const aiScene &source,
+            const std::string &extension,
+            const NodeLookup &nodes,
+            ImportContext &ctx,
+            scene::Scene &out,
+            bool &ok
+        )
         {
             for (unsigned int i = 0; i < source.mNumLights && ok; ++i)
             {
@@ -308,7 +442,7 @@ namespace importer::assimp
                     continue;
                 }
                 const auto light_index = static_cast<uint32_t>(out.lights.size());
-                out.lights.push_back(read_light(light, ctx));
+                out.lights.push_back(read_light(light, extension, ctx));
 
                 uint32_t helper = scene::NONE;
                 if (!append_helper_node(out, found->second, name, helper))
@@ -336,10 +470,10 @@ namespace importer::assimp
 
         // One joint set group per primitive of a skinned mesh: each vertex's influences sorted
         // by decreasing weight, split into groups of four with joint 0 and weight 0 padding the
-        // unused slots. `joint_of_name` maps every bone name of the skin to its joint index.
+        // unused slots. `joint_of_bone` gives the joint index of each of the mesh's bones.
         void fill_joint_sets(
             const aiMesh &mesh,
-            const std::map<std::string, size_t> &joint_of_name,
+            const std::vector<uint16_t> &joint_of_bone,
             const std::string &skin_name,
             std::set<std::string> &range_noted,
             ImportContext &ctx,
@@ -351,11 +485,6 @@ namespace importer::assimp
             {
                 const aiBone &bone = *mesh.mBones[b];
                 const std::string name = bone.mName.C_Str();
-                const auto joint = joint_of_name.find(name);
-                if (joint == joint_of_name.end() || joint->second == static_cast<size_t>(-1))
-                {
-                    continue;
-                }
                 for (unsigned int w = 0; w < bone.mNumWeights; ++w)
                 {
                     const aiVertexWeight &weight = bone.mWeights[w];
@@ -369,19 +498,24 @@ namespace importer::assimp
                         }
                         continue;
                     }
-                    influences[weight.mVertexId].emplace_back(static_cast<uint16_t>(joint->second), weight.mWeight);
+                    influences[weight.mVertexId].emplace_back(joint_of_bone[b], weight.mWeight);
                 }
             }
 
+            const std::vector<char> used = referenced_vertices(mesh);
             size_t max_influences = 0;
-            for (std::vector<std::pair<uint16_t, float>> &pairs : influences)
+            for (size_t v = 0; v < influences.size(); ++v)
             {
+                std::vector<std::pair<uint16_t, float>> &pairs = influences[v];
                 std::stable_sort(
                     pairs.begin(), pairs.end(),
                     [](const std::pair<uint16_t, float> &a, const std::pair<uint16_t, float> &b)
                     { return a.second > b.second; }
                 );
-                max_influences = std::max(max_influences, pairs.size());
+                if (used[v] != 0)
+                {
+                    max_influences = std::max(max_influences, pairs.size());
+                }
             }
             const size_t set_count = (max_influences + 3) / 4;
             for (size_t s = 0; s < set_count; ++s)
@@ -444,7 +578,8 @@ namespace importer::assimp
         scene::Scene &out
     )
     {
-        constexpr auto kNoJoint = static_cast<size_t>(-1);
+        constexpr size_t kMaxJoints = 65535;
+        std::vector<uint32_t> skin_of_mesh(mesh_lists.size(), scene::NONE);
         for (size_t mesh_index = 0; mesh_index < mesh_lists.size(); ++mesh_index)
         {
             const std::vector<uint32_t> &list = mesh_lists[mesh_index];
@@ -463,49 +598,58 @@ namespace importer::assimp
             }
 
             const std::string skin_name = source.mMeshes[list.front()]->mName.C_Str();
-            std::map<std::string, size_t> joint_of_name;
-            std::map<std::string, scene::dmat4> offset_of_name;
             std::vector<uint32_t> joints;
             std::vector<scene::dmat4> offsets;
-            bool dead = false;
-            for (const uint32_t index : list)
+            // A bone that several of the mesh's aiMeshes list is one joint per distinct offset
+            // matrix: the same node may enter the skin twice, each time with its own bind.
+            std::map<uint32_t, std::vector<size_t>> joints_of_node;
+            std::vector<std::vector<uint16_t>> joint_of_bone(list.size());
+            std::set<std::string> missing;
+            bool too_many = false;
+            for (size_t p = 0; p < list.size(); ++p)
             {
-                const aiMesh &mesh = *source.mMeshes[index];
+                const aiMesh &mesh = *source.mMeshes[list[p]];
                 for (unsigned int b = 0; b < mesh.mNumBones; ++b)
                 {
                     const aiBone &bone = *mesh.mBones[b];
                     const std::string name = bone.mName.C_Str();
-                    const scene::dmat4 offset = to_matrix(bone.mOffsetMatrix);
-                    if (joint_of_name.find(name) != joint_of_name.end())
-                    {
-                        if (!same_offset(offset_of_name[name], offset))
-                        {
-                            std::string message = "skin '" + skin_name;
-                            message += "': bone '" + name + "' has different offset matrices, using the first";
-                            ctx.diagnostics.note(std::move(message));
-                        }
-                        continue;
-                    }
                     const auto node = nodes.find(name);
-                    joint_of_name.emplace(name, kNoJoint);
-                    offset_of_name.emplace(name, offset);
                     if (node == nodes.end())
                     {
                         // One missing bone corrupts every weight that references it.
-                        ctx.diagnostics.note("bone '" + name + "': no node of that name, skipped");
-                        dead = true;
+                        if (missing.insert(name).second)
+                        {
+                            ctx.diagnostics.note("bone '" + name + "': no node of that name, skipped");
+                        }
+                        joint_of_bone[p].push_back(0);
                         continue;
                     }
-                    joint_of_name[name] = joints.size();
-                    joints.push_back(node->second);
-                    offsets.push_back(offset);
+                    const scene::dmat4 offset = to_matrix(bone.mOffsetMatrix);
+                    std::vector<size_t> &candidates = joints_of_node[node->second];
+                    const auto same = std::find_if(
+                        candidates.begin(), candidates.end(),
+                        [&offsets, &offset](size_t joint) { return offsets[joint].m == offset.m; }
+                    );
+                    size_t joint = joints.size();
+                    if (same != candidates.end())
+                    {
+                        joint = *same;
+                    }
+                    else
+                    {
+                        too_many = too_many || joint >= kMaxJoints;
+                        candidates.push_back(joint);
+                        joints.push_back(node->second);
+                        offsets.push_back(offset);
+                    }
+                    joint_of_bone[p].push_back(static_cast<uint16_t>(joint));
                 }
             }
-            if (dead || joints.size() > 65535)
+            if (!missing.empty() || too_many)
             {
-                if (!dead)
+                if (missing.empty())
                 {
-                    ctx.diagnostics.note("skin '" + skin_name + "': more than 65535 bones, skipped");
+                    ctx.diagnostics.note("skin '" + skin_name + "': more than 65535 joints, skipped");
                 }
                 continue;
             }
@@ -515,23 +659,23 @@ namespace importer::assimp
             skin.method = scene::SkinningMethod::Linear;
             skin.joints = std::move(joints);
             skin.inverse_bind_matrices = std::move(offsets);
-            const auto skin_index = static_cast<uint32_t>(out.skins.size());
+            skin_of_mesh[mesh_index] = static_cast<uint32_t>(out.skins.size());
             out.skins.push_back(std::move(skin));
 
             std::set<std::string> range_noted;
             for (size_t p = 0; p < list.size(); ++p)
             {
                 fill_joint_sets(
-                    *source.mMeshes[list[p]], joint_of_name, skin_name, range_noted, ctx,
+                    *source.mMeshes[list[p]], joint_of_bone[p], skin_name, range_noted, ctx,
                     out.meshes[mesh_index].primitives[p]
                 );
             }
-            for (scene::Node &node : out.nodes)
+        }
+        for (scene::Node &node : out.nodes)
+        {
+            if (node.mesh < skin_of_mesh.size() && skin_of_mesh[node.mesh] != scene::NONE)
             {
-                if (node.mesh == mesh_index)
-                {
-                    node.skin = skin_index;
-                }
+                node.skin = skin_of_mesh[node.mesh];
             }
         }
     }
@@ -633,13 +777,21 @@ namespace importer::assimp
         }
     }
 
-    bool read_cameras_and_lights(const aiScene &source, const NodeLookup &nodes, ImportContext &ctx, scene::Scene &out)
+    bool read_cameras_and_lights(
+        const aiScene &source,
+        const std::string &extension,
+        double radians_per_angle_unit,
+        const std::map<std::string, ColladaCamera> &collada_cameras,
+        const NodeLookup &nodes,
+        ImportContext &ctx,
+        scene::Scene &out
+    )
     {
         bool ok = true;
-        read_cameras(source, nodes, ctx, out, ok);
+        read_cameras(source, extension, radians_per_angle_unit, collada_cameras, nodes, ctx, out, ok);
         if (ok)
         {
-            read_lights(source, nodes, ctx, out, ok);
+            read_lights(source, extension, nodes, ctx, out, ok);
         }
         return ok;
     }

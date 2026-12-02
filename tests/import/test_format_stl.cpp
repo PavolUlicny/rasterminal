@@ -2,7 +2,6 @@
 #include "tests/test.h"
 
 #include "src/import/import.h"
-#include "src/math/linalg.h"
 #include "src/scene/scene.h"
 
 #include <array>

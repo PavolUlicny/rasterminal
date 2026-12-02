@@ -9,7 +9,6 @@
 #include <cstring>
 #include <string>
 #include <thread>
-#include <utility>
 #include <vector>
 
 namespace
@@ -319,8 +318,8 @@ TEST(image_decode, decodes_concurrently)
     // Exercises the basisu one-time init and stb_image's thread-local failure state.
     struct Fixture
     {
-        const unsigned char *data;
-        size_t size;
+        const unsigned char *data = nullptr;
+        size_t size = 0;
         scene::Image reference;
     };
     std::vector<Fixture> fixtures = {

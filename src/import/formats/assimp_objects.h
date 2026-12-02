@@ -1,6 +1,7 @@
 #pragma once
 
 #include "src/import/context.h"
+#include "src/import/formats/assimp_collada_scan.h"
 #include "src/scene/scene.h"
 
 #include <cstdint>
@@ -43,7 +44,17 @@ namespace importer::assimp
 
     // Cameras and lights, 1:1 with the aiScene's, each on a helper node appended after every
     // other node as the last child of the node the source names. Malformed camera or light
-    // data keeps a note; false only when the scene outgrows the node index range.
-    [[nodiscard]] bool
-    read_cameras_and_lights(const aiScene &source, const NodeLookup &nodes, ImportContext &ctx, scene::Scene &out);
+    // data keeps a note; false only when the scene outgrows the node index range. Camera
+    // angles are multiplied by `radians_per_angle_unit`, for formats that declare their own. A
+    // Collada camera that `collada_cameras` names reads its projection from the authored
+    // optics, since Assimp drops or misreads them.
+    [[nodiscard]] bool read_cameras_and_lights(
+        const aiScene &source,
+        const std::string &extension,
+        double radians_per_angle_unit,
+        const std::map<std::string, ColladaCamera> &collada_cameras,
+        const NodeLookup &nodes,
+        ImportContext &ctx,
+        scene::Scene &out
+    );
 } // namespace importer::assimp

@@ -1,9 +1,8 @@
 #include "tests/test.h"
-#include "tests/loader_util.h"
-#include "tests/inline_bmp.h"
 #include "src/render/texture.h"
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 // Build a Texture from a raw RGBA pixel buffer, bypassing stb_image.

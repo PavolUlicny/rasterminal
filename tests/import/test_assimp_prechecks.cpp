@@ -8,7 +8,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 namespace
 {
@@ -118,59 +117,6 @@ namespace
     </volume>
   </mesh></object>
 </amf>)";
-
-    // OpenGEX's up metric. Z is the default.
-    constexpr const char *kOgexZupTriangle = R"(Metric (key = "distance") {float {1}}
-Metric (key = "angle") {float {1}}
-Metric (key = "time") {float {1}}
-Metric (key = "up") {string {"z"}}
-
-GeometryNode $node1
-{
-	Name {string {"Tri"}}
-	ObjectRef {ref {$geometry1}}
-	MaterialRef {ref {$material1}}
-
-	Transform
-	{
-		float[16]
-		{
-			{0x3F800000, 0x00000000, 0x00000000, 0x00000000,
-			 0x00000000, 0x3F800000, 0x00000000, 0x00000000,
-			 0x00000000, 0x00000000, 0x3F800000, 0x00000000,
-			 0xBEF33B00, 0x411804DE, 0x00000000, 0x3F800000}
-		}
-	}
-}
-
-GeometryObject $geometry1
-{
-	Mesh (primitive = "triangles")
-	{
-		VertexArray (attrib = "position")
-		{
-			float[3]
-			{
-				{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 2.0}
-			}
-		}
-
-		IndexArray
-		{
-			unsigned_int32[3]
-			{
-				{0, 1, 2}
-			}
-		}
-	}
-}
-
-Material $material1
-{
-	Name {string {"mat"}}
-	Color (attrib = "diffuse") {float[3] {{1.0, 1.0, 1.0}}}
-}
-)";
 } // namespace
 
 TEST(assimp_prechecks, terragen_oversized_declared_grid_fails_in_the_prescreen)
@@ -284,10 +230,29 @@ TEST(assimp_prechecks, off_oversized_declared_counts_fail_the_prescreen)
     expect_accepted(".off", sane.path);
 }
 
+// One coordinate per vertex: eight vertices fit in sixteen bytes, below three coordinates' bound.
+TEST(assimp_prechecks, noff_low_dimension_counts_fit)
+{
+    TmpFile file(tmp_path("rast_precheck_noff_dim1.off"), "nOFF\n1\n8 1 0\n0\n1\n2\n3\n4\n5\n6\n7\n3 0 1 2\n");
+    expect_accepted(".off", file.path);
+}
+
 TEST(assimp_prechecks, off_comment_does_not_hide_declared_counts)
 {
     TmpFile file(tmp_path("rast_precheck_counts_comment.off"), "OFF\n# generated model\n999999999 1 0\n");
     expect_reason(".off", file.path, "declared vertex or face count in '" + file.path + "' exceeds the file size");
+}
+
+// The CDATA text ends in ']', so its "]]>" overlaps a bracket already read; the section still
+// ends there and the file is well formed.
+TEST(assimp_prechecks, amf_cdata_ending_in_a_bracket_is_read_through)
+{
+    TmpFile file(
+        tmp_path("rast_precheck_cdata_bracket.amf"),
+        "<amf><metadata type=\"name\"><![CDATA[x]]]></metadata>"
+        "<texture id=\"t\" type=\"grayscale\" width=\"1\" height=\"1\" depth=\"1\">AA==</texture></amf>"
+    );
+    expect_accepted(".amf", file.path);
 }
 
 TEST(assimp_prechecks, amf_oversized_declared_texture_fails_the_prescreen)
@@ -367,40 +332,6 @@ TEST(assimp_prechecks, ac_oversized_subdivision_fails_the_prescreen)
     expect_reason(".ac", file.path, "subdivision level in '" + file.path + "' exceeds the supported maximum of 6");
 }
 
-TEST(assimp_prechecks, ogex_declared_yup_stays_put)
-{
-    std::string yup = kOgexZupTriangle;
-    const size_t value = yup.find("\"z\"}}");
-    ASSERT_TRUE(value != std::string::npos);
-    yup.replace(value, 5, "\"y\"}}");
-    TmpFile file(tmp_path("rast_precheck_yup.ogex"), yup);
-    ASSERT_TRUE(importer::assimp::ogex_declared_up_axis(file.path) == std::vector<std::string>{ "y" });
-}
-
-TEST(assimp_prechecks, ogex_finds_up_axis_after_a_long_comment)
-{
-    std::string yup = "/*" + std::string(size_t{ 70 } * 1024, 'x') + "*/\n" + kOgexZupTriangle;
-    const size_t value = yup.find("\"z\"}}");
-    ASSERT_TRUE(value != std::string::npos);
-    yup.replace(value, 5, "\"y\"}}");
-    TmpFile file(tmp_path("rast_precheck_yup_long_comment.ogex"), yup);
-    ASSERT_TRUE(importer::assimp::ogex_declared_up_axis(file.path) == std::vector<std::string>{ "y" });
-}
-
-TEST(assimp_prechecks, ogex_ignores_metrics_inside_comments)
-{
-    std::string yup = kOgexZupTriangle;
-    const size_t value = yup.find("\"z\"}}");
-    ASSERT_TRUE(value != std::string::npos);
-    yup.replace(value, 5, "\"y\"}}");
-    yup = "/* Metric (key = \"up\") {string {\"z\"}} */\n" + yup;
-    const size_t metric = yup.find("Metric (key", yup.find("*/"));
-    ASSERT_TRUE(metric != std::string::npos);
-    yup.insert(metric + 6, "/*" + std::string(size_t{ 2 } * 1024, 'x') + "*/");
-    TmpFile file(tmp_path("rast_precheck_yup_commented_metric.ogex"), yup);
-    ASSERT_TRUE(importer::assimp::ogex_declared_up_axis(file.path) == std::vector<std::string>{ "y" });
-}
-
 TEST(assimp_prechecks, motion_and_animation_reasons_need_no_file)
 {
     const std::string absent = tmp_path("rast_precheck_absent_motion.bvh");
@@ -427,40 +358,4 @@ TEST(assimp_prechecks, missing_terragen_file_is_accepted)
     const std::string absent = tmp_path("rast_precheck_absent.ter");
     std::remove(absent.c_str());
     expect_accepted(".ter", absent);
-}
-
-// A self-closing <unit/> has no attribute after its name; the scan must still move on.
-TEST(assimp_prechecks, collada_asset_reads_unit_and_up_axis)
-{
-    const TmpFile bare(
-        tmp_path("rasterminal_collada_bare_unit.dae"),
-        "<COLLADA><asset><unit/><up_axis>Z_UP</up_axis></asset><library_geometries/></COLLADA>"
-    );
-    const importer::assimp::ColladaAsset bare_asset = importer::assimp::collada_declared_asset(bare.path);
-    ASSERT_EQ(bare_asset.meters_per_unit, 0.0);
-    ASSERT_EQ(bare_asset.up, 'z');
-
-    const TmpFile stated(
-        tmp_path("rasterminal_collada_stated_unit.dae"),
-        R"(<COLLADA><asset><unit name="centimeter" meter="0.01"/><up_axis>X_UP</up_axis></asset></COLLADA>)"
-    );
-    const importer::assimp::ColladaAsset stated_asset = importer::assimp::collada_declared_asset(stated.path);
-    ASSERT_TRUE(stated_asset.read);
-    ASSERT_EQ(stated_asset.meters_per_unit, 0.01);
-    ASSERT_EQ(stated_asset.up, 'x');
-
-    // A long number, a character reference and CDATA all read as the XML they are.
-    const TmpFile escaped(
-        tmp_path("rasterminal_collada_escaped_unit.dae"),
-        R"(<COLLADA><asset><unit meter="0.0100000000000000000"/><!-- [ -->)"
-        R"(<up_axis><![CDATA[Z_UP]]></up_axis></asset></COLLADA>)"
-    );
-    const importer::assimp::ColladaAsset escaped_asset = importer::assimp::collada_declared_asset(escaped.path);
-    ASSERT_TRUE(escaped_asset.read);
-    ASSERT_EQ(escaped_asset.meters_per_unit, 0.01);
-    ASSERT_EQ(escaped_asset.up, 'z');
-
-    // Without a readable <asset>, Assimp keeps converting the file itself.
-    const TmpFile other(tmp_path("rasterminal_collada_not.dae"), "<X3D><Scene/></X3D>");
-    ASSERT_FALSE(importer::assimp::collada_declared_asset(other.path).read);
 }

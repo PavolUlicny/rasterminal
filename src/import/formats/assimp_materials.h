@@ -1,9 +1,11 @@
 #pragma once
 
 #include "src/import/context.h"
+#include "src/import/formats/assimp_3mf_scan.h"
 #include "src/scene/scene.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 
@@ -19,9 +21,16 @@ namespace importer::assimp
     // Importer templates that stand in for a mesh with no material are not emitted; the
     // return value translates each aiScene material index into its index in
     // `out.materials`, or NONE for a template, so geometry can map meshes that carry one to
-    // no material.
-    [[nodiscard]] std::vector<uint32_t>
-    read_materials(const aiScene &scene, const std::string &extension, ImportContext &ctx, scene::Scene &out);
+    // no material. `zero_alpha_opaque`: the importer reports an absent diffuse alpha as 0.
+    // `three_mf_textures` gives the sampling of a 3MF texture by the name of its material.
+    [[nodiscard]] std::vector<uint32_t> read_materials(
+        const aiScene &scene,
+        const std::string &extension,
+        ImportContext &ctx,
+        scene::Scene &out,
+        bool zero_alpha_opaque = false,
+        const std::map<std::string, ThreeMfTexture> &three_mf_textures = {}
+    );
 
     // AMF stores raw RGBA bytes in pcData; other importers use aiTexel fields.
     enum class TexelLayout : std::uint8_t

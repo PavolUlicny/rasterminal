@@ -1,17 +1,28 @@
 #include "src/import/formats/formats.h"
 
 #include "src/import/context.h"
+#include "src/import/formats/assimp_3mf_scan.h"
+#include "src/import/formats/assimp_ac3d_scan.h"
+#include "src/import/formats/assimp_amf_scan.h"
 #include "src/import/formats/assimp_animation.h"
+#include "src/import/formats/assimp_collada_scan.h"
 #include "src/import/formats/assimp_geometry.h"
+#include "src/import/formats/assimp_ifc_scan.h"
 #include "src/import/formats/assimp_materials.h"
 #include "src/import/formats/assimp_objects.h"
+#include "src/import/formats/assimp_off_scan.h"
+#include "src/import/formats/assimp_ogex_scan.h"
 #include "src/import/formats/assimp_prechecks.h"
+#include "src/import/formats/assimp_scan.h"
+#include "src/import/formats/assimp_x3d_scan.h"
+#include "src/import/numbers.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
 #include <assimp/AssertHandler.h>
 #include <assimp/Importer.hpp>
+#include <assimp/anim.h>
 #include <assimp/color4.h>
 #include <assimp/commonMetaData.h>
 #include <assimp/config.h>
@@ -19,20 +30,22 @@
 #include <assimp/matrix4x4.h>
 #include <assimp/mesh.h>
 #include <assimp/postprocess.h>
-#include <assimp/quaternion.h>
 #include <assimp/scene.h>
 #include <assimp/types.h>
-#include <assimp/vector3.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -66,20 +79,6 @@ namespace importer
             (void)installed;
         }
 
-        std::string lower_extension(const std::string &path)
-        {
-            const size_t pos = path.find_last_of('.');
-            if (pos == std::string::npos || pos + 1 == path.size())
-            {
-                return {};
-            }
-            std::string out = path.substr(pos);
-            std::transform(
-                out.begin(), out.end(), out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); }
-            );
-            return out;
-        }
-
         std::string normalized_directory(const std::string &path)
         {
             const size_t slash = path.find_last_of("/\\");
@@ -88,13 +87,25 @@ namespace importer
             return out;
         }
 
-        // The fixed Z-up formats; OpenGEX and Collada decide from their own declarations.
+        bool ifc_format(const std::string &extension)
+        {
+            return extension == ".ifc" || extension == ".ifczip" || extension == ".step" || extension == ".stp";
+        }
+
+        // AC3D is Y-up, and Assimp's reader keeps the authored coordinates and object
+        // rotations without changing axes.
+        bool ac3d_format(const std::string &extension)
+        {
+            return extension == ".ac" || extension == ".acc" || extension == ".ac3d";
+        }
+
+        // The fixed Z-up formats; OpenGEX and Collada decide from their own declarations. IFC
+        // is Z-up once undo_ifc_root_conversion removes Assimp's rotation.
         bool z_up_format(const std::string &extension)
         {
             return extension == ".blend" || extension == ".smd" || extension == ".hmp" || extension == ".ter" ||
                    extension == ".bsp" || extension == ".pk3" || extension == ".3d" || extension == ".cob" ||
-                   extension == ".scn" || extension == ".amf" || extension == ".3mf" || extension == ".ac" ||
-                   extension == ".acc" || extension == ".ac3d";
+                   extension == ".scn" || extension == ".amf" || extension == ".3mf" || ifc_format(extension);
         }
 
         constexpr scene::dquat kZUpRotation = { -0.70710678118654752, 0.0, 0.0, 0.70710678118654752 };
@@ -174,24 +185,135 @@ namespace importer
                      value.z + (rotation.w * tz) + ((rotation.x * ty) - (rotation.y * tx)) };
         }
 
-        bool decomposed_matches(const aiMatrix4x4 &source, const scene::dmat4 &rebuilt)
+        scene::dvec3 cross(const scene::dvec3 &a, const scene::dvec3 &b)
         {
-            double largest = 1.0;
-            for (unsigned int row = 0; row < 4; row++)
+            return { (a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x) };
+        }
+
+        double dot(const scene::dvec3 &a, const scene::dvec3 &b)
+        {
+            return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
+        }
+
+        scene::dvec3 scaled(const scene::dvec3 &value, double factor)
+        {
+            return { value.x * factor, value.y * factor, value.z * factor };
+        }
+
+        // `axis` is a unit vector.
+        scene::dvec3 unit_perpendicular(const scene::dvec3 &axis)
+        {
+            const scene::dvec3 other =
+                std::fabs(axis.x) < 0.9 ? scene::dvec3{ 1.0, 0.0, 0.0 } : scene::dvec3{ 0.0, 1.0, 0.0 };
+            const scene::dvec3 perpendicular = cross(axis, other);
+            return scaled(perpendicular, 1.0 / std::sqrt(dot(perpendicular, perpendicular)));
+        }
+
+        // The rotation whose matrix has `axes` as its columns. When they are not orthonormal the
+        // result is some unit quaternion, and the caller's comparison rejects it.
+        scene::dquat rotation_of(const std::array<scene::dvec3, 3> &axes)
+        {
+            const double m00 = axes[0].x;
+            const double m10 = axes[0].y;
+            const double m20 = axes[0].z;
+            const double m01 = axes[1].x;
+            const double m11 = axes[1].y;
+            const double m21 = axes[1].z;
+            const double m02 = axes[2].x;
+            const double m12 = axes[2].y;
+            const double m22 = axes[2].z;
+            // Shepperd: divide by the largest of the four candidates for 4|w|, 4|x|, 4|y|, 4|z|.
+            scene::dquat q;
+            const double trace = m00 + m11 + m22;
+            if (trace > 0.0)
             {
-                for (unsigned int column = 0; column < 4; column++)
-                {
-                    largest = std::max(largest, std::fabs(static_cast<double>(source[row][column])));
-                }
+                const double s = 2.0 * std::sqrt(trace + 1.0);
+                q = { (m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s };
             }
-            const double tolerance = 1e-5 * largest;
-            for (unsigned int row = 0; row < 4; row++)
+            else if (m00 > m11 && m00 > m22)
             {
-                for (unsigned int column = 0; column < 4; column++)
+                const double s = 2.0 * std::sqrt(1.0 + m00 - m11 - m22);
+                q = { 0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s };
+            }
+            else if (m11 > m22)
+            {
+                const double s = 2.0 * std::sqrt(1.0 + m11 - m00 - m22);
+                q = { (m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s };
+            }
+            else
+            {
+                const double s = 2.0 * std::sqrt(1.0 + m22 - m00 - m11);
+                q = { (m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s };
+            }
+            const double length = std::sqrt((q.x * q.x) + (q.y * q.y) + (q.z * q.z) + (q.w * q.w));
+            return { q.x / length, q.y / length, q.z / length, q.w / length };
+        }
+
+        // Fills `out` with a translation, rotation and scale close to the matrix. False when
+        // they do not reproduce it: a projective bottom row, shear, or columns that are not
+        // otherwise orthogonal.
+        bool decompose(const scene::dmat4 &matrix, scene::Trs &out)
+        {
+            const std::array<double, 16> &m = matrix.m;
+            const std::array<scene::dvec3, 3> columns = {
+                { { m[0], m[1], m[2] }, { m[4], m[5], m[6] }, { m[8], m[9], m[10] } }
+            };
+            // A mirroring matrix negates all three scales, as Assimp's Decompose does.
+            const double sign = dot(columns[0], cross(columns[1], columns[2])) < 0.0 ? -1.0 : 1.0;
+            std::array<double, 3> scale{};
+            std::array<scene::dvec3, 3> axes{};
+            size_t zero_count = 0;
+            size_t nonzero = 0;
+            for (size_t i = 0; i < 3; i++)
+            {
+                scale[i] = sign * std::sqrt(dot(columns[i], columns[i]));
+                if (scale[i] == 0.0)
                 {
-                    const double difference =
-                        std::fabs(static_cast<double>(source[row][column]) - rebuilt.m[(column * 4) + row]);
-                    if (!(difference <= tolerance))
+                    zero_count++;
+                    continue;
+                }
+                axes[i] = scaled(columns[i], 1.0 / scale[i]);
+                nonzero = i;
+            }
+            // A zero scale leaves its axis free; any choice that completes a rotation rebuilds
+            // the same matrix.
+            if (zero_count == 3)
+            {
+                axes = { { { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } } };
+            }
+            else if (zero_count == 2)
+            {
+                axes[(nonzero + 1) % 3] = unit_perpendicular(axes[nonzero]);
+                axes[(nonzero + 2) % 3] = cross(axes[nonzero], axes[(nonzero + 1) % 3]);
+            }
+            else if (zero_count == 1)
+            {
+                const size_t free = scale[0] == 0.0 ? 0 : scale[1] == 0.0 ? 1 : 2;
+                const scene::dvec3 completed = cross(axes[(free + 1) % 3], axes[(free + 2) % 3]);
+                const double length = std::sqrt(dot(completed, completed));
+                // Parallel columns are no rotation; the perpendicular only keeps `out` finite.
+                axes[free] = length > 0.0 ? scaled(completed, 1.0 / length) : unit_perpendicular(axes[(free + 1) % 3]);
+            }
+
+            out.translation = { m[12], m[13], m[14] };
+            out.rotation = rotation_of(axes);
+            out.scale = { scale[0], scale[1], scale[2] };
+            // Assimp's own matrix products leave float rounding in the bottom row.
+            const auto within = [](double value, double target) { return std::fabs(value - target) <= 1e-5; };
+            if (!within(m[3], 0.0) || !within(m[7], 0.0) || !within(m[11], 0.0) || !within(m[15], 1.0))
+            {
+                return false;
+            }
+            // Each column against its own length, so neither a large translation nor a large
+            // scale on another axis hides shear.
+            const scene::dmat4 rebuilt = compose_trs(out);
+            for (size_t column = 0; column < 3; column++)
+            {
+                const double tolerance = 1e-5 * std::fabs(scale[column]);
+                for (size_t row = 0; row < 3; row++)
+                {
+                    const size_t at = (column * 4) + row;
+                    if (!(std::fabs(m[at] - rebuilt.m[at]) <= tolerance))
                     {
                         return false;
                     }
@@ -200,28 +322,10 @@ namespace importer
             return true;
         }
 
+        // A TRS when one reproduces the matrix, since animation can only target a TRS; see
+        // fit_animated_nodes for the nodes an animation moves.
         void read_transform(const aiMatrix4x4 &source, scene::Transform &out)
         {
-            aiVector3D scaling;
-            aiQuaternion rotation;
-            aiVector3D position;
-            source.Decompose(scaling, rotation, position);
-
-            scene::Trs trs;
-            trs.translation = { static_cast<double>(position.x), static_cast<double>(position.y),
-                                static_cast<double>(position.z) };
-            trs.rotation = { static_cast<double>(rotation.x), static_cast<double>(rotation.y),
-                             static_cast<double>(rotation.z), static_cast<double>(rotation.w) };
-            trs.scale = { static_cast<double>(scaling.x), static_cast<double>(scaling.y),
-                          static_cast<double>(scaling.z) };
-
-            if (decomposed_matches(source, compose_trs(trs)))
-            {
-                out.trs = trs;
-                return;
-            }
-
-            // Animation (task 3.6d) can only target a TRS.
             scene::dmat4 matrix;
             for (unsigned int row = 0; row < 4; row++)
             {
@@ -229,6 +333,12 @@ namespace importer
                 {
                     matrix.m[(column * 4) + row] = static_cast<double>(source[row][column]);
                 }
+            }
+            scene::Trs trs;
+            if (decompose(matrix, trs))
+            {
+                out.trs = trs;
+                return;
             }
             out.matrix = matrix;
         }
@@ -247,7 +357,293 @@ namespace importer
             root.local.trs.rotation = multiply(rotation, root.local.trs.rotation);
         }
 
-        assimp::GeometryFixes geometry_fixes(const aiScene &source, const std::string &extension)
+        // Assimp's IFC importer puts -90 degrees about X and the SI length unit's scale to
+        // meters on the left of the root's own transform. Removing both leaves the authored
+        // Z-up frame and units. IFC placements are rigid, so the scale is the cube root of the
+        // determinant. False when the root is degenerate.
+        bool undo_ifc_root_conversion(scene::Node &root)
+        {
+            const scene::dquat to_z_up = { -kZUpRotation.x, 0.0, 0.0, kZUpRotation.w };
+            scene::dmat4 matrix = multiply(
+                rotation_matrix(to_z_up), root.local.matrix ? *root.local.matrix : compose_trs(root.local.trs)
+            );
+            const std::array<double, 16> &m = matrix.m;
+            const double determinant = (m[0] * ((m[5] * m[10]) - (m[9] * m[6]))) -
+                                       (m[4] * ((m[1] * m[10]) - (m[9] * m[2]))) +
+                                       (m[8] * ((m[1] * m[6]) - (m[5] * m[2])));
+            if (!std::isfinite(determinant) || determinant <= 0.0)
+            {
+                return false;
+            }
+            const double scale = std::cbrt(determinant);
+            for (size_t column = 0; column < 4; column++)
+            {
+                for (size_t row = 0; row < 3; row++)
+                {
+                    matrix.m[(column * 4) + row] /= scale;
+                }
+            }
+            root.local = {};
+            if (scene::Trs trs; decompose(matrix, trs))
+            {
+                root.local.trs = trs;
+            }
+            else
+            {
+                root.local.matrix = matrix;
+            }
+            return true;
+        }
+
+        bool finite(const scene::Trs &trs)
+        {
+            const std::array<double, 10> values = { trs.translation.x, trs.translation.y, trs.translation.z,
+                                                    trs.rotation.x,    trs.rotation.y,    trs.rotation.z,
+                                                    trs.rotation.w,    trs.scale.x,       trs.scale.y,
+                                                    trs.scale.z };
+            return std::all_of(values.begin(), values.end(), [](double value) { return std::isfinite(value); });
+        }
+
+        // An animation channel replaces its node's translation, rotation and scale, so a node
+        // a channel moves takes the TRS closest to its matrix rather than losing the channel.
+        void fit_animated_nodes(
+            const aiScene &source, const assimp::NodeLookup &nodes, ImportContext &ctx, scene::Scene &out
+        )
+        {
+            for (unsigned int a = 0; a < source.mNumAnimations; a++)
+            {
+                const aiAnimation &animation = *source.mAnimations[a];
+                for (unsigned int c = 0; c < animation.mNumChannels; c++)
+                {
+                    const auto found = nodes.find(animation.mChannels[c]->mNodeName.C_Str());
+                    if (found == nodes.end())
+                    {
+                        continue;
+                    }
+                    scene::Node &node = out.nodes[found->second];
+                    if (!node.local.matrix.has_value())
+                    {
+                        continue;
+                    }
+                    scene::Trs trs;
+                    const bool exact = decompose(*node.local.matrix, trs);
+                    // A non-finite matrix stays for validation to reject.
+                    if (!finite(trs))
+                    {
+                        continue;
+                    }
+                    node.local.trs = trs;
+                    node.local.matrix.reset();
+                    if (!exact)
+                    {
+                        ctx.diagnostics.note(
+                            "node '" + node.name +
+                            "': animated, so its matrix became the closest translation, rotation and scale"
+                        );
+                    }
+                }
+            }
+        }
+
+        scene::dmat4 world_matrix(const scene::Scene &scene, uint32_t node)
+        {
+            scene::dmat4 world;
+            for (uint32_t at = node; at != scene::NONE; at = scene.nodes[at].parent)
+            {
+                const scene::Transform &local = scene.nodes[at].local;
+                world = multiply(local.matrix.has_value() ? *local.matrix : compose_trs(local.trs), world);
+            }
+            return world;
+        }
+
+        // Assimp's X3D reader drops radius and shadows. X3D defaults them to 100 and false, and
+        // measures radius in the light's own coordinates, where the scene's range is in world
+        // units.
+        void apply_x3d_light_fields(const assimp::X3dLights &fields, ImportContext &ctx, scene::Scene &out)
+        {
+            if (fields.unnamed_authored)
+            {
+                ctx.diagnostics.note("X3D lights without DEF: radius and shadows read as X3D's defaults");
+            }
+            for (uint32_t n = 0; n < out.nodes.size(); n++)
+            {
+                if (out.nodes[n].light == scene::NONE)
+                {
+                    continue;
+                }
+                scene::Light &light = out.lights[out.nodes[n].light];
+                const auto found = fields.named.find(light.name);
+                const assimp::X3dLightFields authored =
+                    found != fields.named.end() ? found->second : assimp::X3dLightFields{};
+                light.casts_shadows = authored.shadows.value_or(false);
+                if (light.type != scene::LightType::Point && light.type != scene::LightType::Spot)
+                {
+                    continue;
+                }
+                float radius = 100.0f;
+                if (authored.radius.has_value())
+                {
+                    std::string text = *authored.radius;
+                    text.erase(0, text.find_first_not_of(" \t\r\n"));
+                    text.erase(text.find_last_not_of(" \t\r\n") + 1);
+                    float value = 0.0f;
+                    if (parse_float(text, value) == Parsed::Number && std::isfinite(value) && value >= 0.0f)
+                    {
+                        radius = value;
+                    }
+                    else
+                    {
+                        ctx.diagnostics.note(
+                            "light '" + light.name + "': radius '" + *authored.radius +
+                            "' is not a non-negative number, X3D's 100 used"
+                        );
+                    }
+                }
+                const scene::dmat4 world = world_matrix(out, n);
+                std::array<double, 3> scales{};
+                for (size_t c = 0; c < 3; c++)
+                {
+                    const double x = world.m[c * 4];
+                    const double y = world.m[(c * 4) + 1];
+                    const double z = world.m[(c * 4) + 2];
+                    scales[c] = std::sqrt((x * x) + (y * y) + (z * z));
+                }
+                const double largest = std::max({ scales[0], scales[1], scales[2] });
+                const double smallest = std::min({ scales[0], scales[1], scales[2] });
+                if (largest - smallest > 1e-6 * largest)
+                {
+                    ctx.diagnostics.note(
+                        "light '" + light.name + "': scaled unevenly, its range follows the mean scale"
+                    );
+                }
+                light.range =
+                    static_cast<float>(static_cast<double>(radius) * std::cbrt(scales[0] * scales[1] * scales[2]));
+            }
+        }
+
+        // Assimp adds an AC3D object's loc to the vertices of its surfaces and keeps only the
+        // rotation on its node, so the object turns about its parent's origin and its
+        // children lose the loc. The node takes T(loc) R back, and a mesh origin of -loc
+        // cancels the baked offset exactly; AC3D objects own their meshes.
+        void
+        restore_ac3d_locations(const std::vector<assimp::Ac3dObject> &objects, ImportContext &ctx, scene::Scene &out)
+        {
+            const auto baked = [](const assimp::Ac3dObject &object)
+            {
+                return !object.group && object.references &&
+                       (object.loc[0] != 0.0 || object.loc[1] != 0.0 || object.loc[2] != 0.0);
+            };
+            if (objects.size() != out.nodes.size())
+            {
+                if (std::any_of(objects.begin(), objects.end(), baked))
+                {
+                    ctx.diagnostics.note(
+                        "AC3D objects could not be matched to Assimp's nodes, located as Assimp reads them"
+                    );
+                }
+                return;
+            }
+            for (size_t i = 0; i < objects.size(); i++)
+            {
+                if (!baked(objects[i]))
+                {
+                    continue;
+                }
+                const auto &[x, y, z] = objects[i].loc;
+                scene::Node &node = out.nodes[i];
+                if (node.local.matrix)
+                {
+                    node.local.matrix->m[12] += x;
+                    node.local.matrix->m[13] += y;
+                    node.local.matrix->m[14] += z;
+                }
+                else
+                {
+                    node.local.trs.translation = { node.local.trs.translation.x + x, node.local.trs.translation.y + y,
+                                                   node.local.trs.translation.z + z };
+                }
+                if (node.mesh != scene::NONE)
+                {
+                    scene::dvec3 &origin = out.meshes[node.mesh].origin;
+                    origin = { origin.x - x, origin.y - y, origin.z - z };
+                }
+            }
+        }
+
+        // X3D defines default texture coordinates for each geometry node. Assimp's X3D importer
+        // asks for its generic projections instead: a box for Box, a cylinder for Cone and
+        // Cylinder, a sphere for Sphere and a plane for everything else. `geometry` is the
+        // mesh's node, empty when the file's meshes could not be matched to Assimp's.
+        void use_x3d_default_coordinates(
+            const std::string &geometry, std::vector<assimp::UvProjection> &projections, ImportContext &ctx
+        )
+        {
+            using Kind = assimp::ProjectionKind;
+            static constexpr std::array<std::string_view, 7> kComposed = {
+                "IndexedFaceSet", "IndexedTriangleFanSet", "IndexedTriangleSet", "IndexedTriangleStripSet",
+                "TriangleFanSet", "TriangleSet",           "TriangleStripSet",
+            };
+            const bool composed = std::find(kComposed.begin(), kComposed.end(), geometry) != kComposed.end();
+            for (assimp::UvProjection &projection : projections)
+            {
+                if (projection.kind == Kind::Box && geometry == "Box")
+                {
+                    projection.kind = Kind::X3dBox;
+                }
+                else if (projection.kind == Kind::Cylinder && (geometry == "Cylinder" || geometry == "Cone"))
+                {
+                    projection.kind = Kind::X3dCylinder;
+                }
+                else if (projection.kind == Kind::Sphere && geometry == "Sphere")
+                {
+                    projection.kind = Kind::X3dSphere;
+                }
+                else if (projection.kind == Kind::Plane && composed)
+                {
+                    projection.kind = Kind::X3dBounds;
+                }
+                else
+                {
+                    ctx.diagnostics.note(
+                        "X3D " + (geometry.empty() ? std::string("geometry") : geometry) +
+                        ": default texture coordinates read as Assimp's projection"
+                    );
+                }
+            }
+        }
+
+        // A skin's root is the node the instancing nodes name; a skin they name different
+        // roots for keeps none.
+        void set_skeleton_roots(
+            const std::map<std::string, std::string> &roots, const assimp::NodeLookup &nodes, scene::Scene &out
+        )
+        {
+            std::vector<std::set<uint32_t>> named(out.skins.size());
+            for (const scene::Node &node : out.nodes)
+            {
+                const auto root = roots.find(node.name);
+                if (node.skin == scene::NONE || root == roots.end())
+                {
+                    continue;
+                }
+                const auto found = nodes.find(root->second);
+                named[node.skin].insert(found != nodes.end() ? found->second : scene::NONE);
+            }
+            for (size_t s = 0; s < out.skins.size(); s++)
+            {
+                if (named[s].size() == 1)
+                {
+                    out.skins[s].skeleton = *named[s].begin();
+                }
+            }
+        }
+
+        assimp::GeometryFixes geometry_fixes(
+            const aiScene &source,
+            const std::string &extension,
+            const std::string &path,
+            bool three_mf_zero_alpha_opaque
+        )
         {
             assimp::GeometryFixes fixes;
             fixes.extension = extension;
@@ -255,8 +651,21 @@ namespace importer
                 extension == ".ter" || extension == ".hmp" || extension == ".bsp" || extension == ".pk3";
             fixes.flip_v = extension == ".hmp" || extension == ".bsp" || extension == ".pk3";
             fixes.amf_default_white = extension == ".amf";
-            fixes.zero_alpha_opaque = extension == ".irr" || extension == ".irrmesh" || extension == ".3mf";
+            fixes.zero_alpha_opaque =
+                extension == ".irr" || extension == ".irrmesh" || (extension == ".3mf" && three_mf_zero_alpha_opaque);
             fixes.synthetic_alpha = extension == ".dxf";
+            if (extension == ".off")
+            {
+                // Assimp's OFF reader keeps one mesh whose vertices are in file order, so a
+                // vertex line's entry belongs to the mesh vertex of the same index. SortByPType
+                // splits and renumbers a mesh that mixes points or lines with polygons; such a
+                // file keeps the fallback below.
+                std::vector<assimp::OffColors::Line> lines = assimp::off_vertex_colors(path).lines;
+                if (source.mNumMeshes == 1 && source.mMeshes[0]->mNumVertices == lines.size())
+                {
+                    fixes.off_colors = std::move(lines);
+                }
+            }
 
             if (extension != ".blend" && extension != ".off")
             {
@@ -265,6 +674,7 @@ namespace importer
             for (unsigned int i = 0; i < source.mNumMeshes; i++)
             {
                 const aiMesh *mesh = source.mMeshes[i];
+                const std::vector<char> used = assimp::referenced_vertices(*mesh);
                 for (unsigned int k = 0; k < AI_MAX_NUMBER_OF_COLOR_SETS; k++)
                 {
                     if (!mesh->HasVertexColors(k))
@@ -273,6 +683,10 @@ namespace importer
                     }
                     for (unsigned int v = 0; v < mesh->mNumVertices; v++)
                     {
+                        if (used[v] == 0)
+                        {
+                            continue;
+                        }
                         const aiColor4D &color = mesh->mColors[k][v];
                         fixes.drop_colors = fixes.drop_colors ||
                                             (extension == ".blend" &&
@@ -432,34 +846,151 @@ namespace importer
                 out.source.meters_per_unit = meters_per_unit;
             }
         }
+
+        // What a file declares that Assimp drops or misreads.
+        struct Declared
+        {
+            double meters_per_unit = 0.0; // 0: not stated
+            double radians_per_angle_unit = 1.0;
+            bool ogex_y_up = false;
+            assimp::ThreeMfZeroAlpha three_mf_zero_alpha = assimp::ThreeMfZeroAlpha::Opaque;
+            std::map<std::string, assimp::ThreeMfTexture> three_mf_textures;
+        };
+
+        double named_unit_meters(const std::string &name, const std::vector<std::pair<std::string, double>> &units)
+        {
+            const auto found =
+                std::find_if(units.begin(), units.end(), [&name](const auto &unit) { return unit.first == name; });
+            return found != units.end() ? found->second : 0.0;
+        }
+
+        bool read_declared(const std::string &extension, ImportContext &ctx, Declared &out)
+        {
+            if (extension == ".amf")
+            {
+                // Assimp compares the name in lowercase and rejects the file for any other.
+                std::string unit = assimp::amf_declared_unit(ctx.path).value_or("");
+                std::transform(
+                    unit.begin(), unit.end(), unit.begin(),
+                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); }
+                );
+                out.meters_per_unit = named_unit_meters(
+                    unit, { { "micron", 1e-6 },
+                            { "millimeter", 1e-3 },
+                            { "millimeters", 1e-3 },
+                            { "inch", 0.0254 },
+                            { "feet", 0.3048 },
+                            { "meter", 1.0 } }
+                );
+            }
+            else if (extension == ".3mf")
+            {
+                assimp::ThreeMfModel model = assimp::three_mf_model(ctx.path);
+                out.three_mf_zero_alpha = model.zero_alpha;
+                const auto defined = [&ctx](
+                                         const std::string &id, const char *field, const std::string &value,
+                                         std::initializer_list<std::string_view> values
+                                     )
+                {
+                    if (std::find(values.begin(), values.end(), value) != values.end())
+                    {
+                        return true;
+                    }
+                    std::string message = "3MF texture " + id;
+                    message += ": ";
+                    message += field;
+                    message += " '";
+                    message += value;
+                    message += "' is not one the 3MF specification defines";
+                    ctx.fail(message);
+                    return false;
+                };
+                for (const auto &[id, texture] : model.textures)
+                {
+                    if (!defined(id, "tile style", texture.tile_u, { "wrap", "mirror", "clamp", "none" }) ||
+                        !defined(id, "tile style", texture.tile_v, { "wrap", "mirror", "clamp", "none" }) ||
+                        !defined(id, "filter", texture.filter, { "auto", "linear", "nearest" }))
+                    {
+                        return false;
+                    }
+                }
+                out.three_mf_textures = std::move(model.textures);
+                if (model.unit)
+                {
+                    out.meters_per_unit = named_unit_meters(
+                        *model.unit, { { "micron", 1e-6 },
+                                       { "millimeter", 1e-3 },
+                                       { "centimeter", 1e-2 },
+                                       { "inch", 0.0254 },
+                                       { "foot", 0.3048 },
+                                       { "meter", 1.0 } }
+                    );
+                    if (out.meters_per_unit == 0.0)
+                    {
+                        ctx.fail("3MF unit '" + *model.unit + "' is not one the 3MF specification defines");
+                        return false;
+                    }
+                }
+            }
+            else if (extension == ".ogex")
+            {
+                const std::map<std::string, std::vector<std::string>> metrics = assimp::ogex_declared_metrics(ctx.path);
+                if (const auto up = metrics.find("up"); up != metrics.end())
+                {
+                    if (up->second.size() != 1 || (up->second[0] != R"("y")" && up->second[0] != R"("z")"))
+                    {
+                        ctx.fail(R"(OpenGEX up axis must be a single "y" or "z")");
+                        return false;
+                    }
+                    out.ogex_y_up = up->second[0] == R"("y")";
+                }
+                for (const auto &[key, value] :
+                     { std::pair<const char *, double *>{ "distance", &out.meters_per_unit },
+                       std::pair<const char *, double *>{ "angle", &out.radians_per_angle_unit } })
+                {
+                    const auto found = metrics.find(key);
+                    if (found == metrics.end())
+                    {
+                        continue;
+                    }
+                    const std::optional<double> number =
+                        found->second.size() == 1 ? assimp::ogex_float(found->second[0]) : std::nullopt;
+                    if (!number || !std::isfinite(*number) || *number <= 0.0)
+                    {
+                        ctx.fail(std::string("OpenGEX ") + key + " metric must be a single positive number");
+                        return false;
+                    }
+                    *value = *number;
+                }
+            }
+            else if (ifc_format(extension))
+            {
+                out.meters_per_unit = assimp::ifc_meters_per_unit(ctx.path);
+            }
+            return true;
+        }
     } // namespace
 
     bool load_assimp(ImportContext &ctx, scene::Scene &out)
     {
-        std::string extension = lower_extension(ctx.path);
         Assimp::Importer importer;
-        // Ogre registers the two-part .mesh.xml extension.
+        const size_t slash = ctx.path.find_last_of("/\\");
+        const std::string name = slash == std::string::npos ? ctx.path : ctx.path.substr(slash + 1);
+        std::string extension = assimp::lower_extension(name);
+        // Ogre registers the two-part .mesh.xml, which names its importer where .xml alone
+        // does not.
+        if (const size_t last_dot = name.find_last_of('.'); last_dot != std::string::npos && last_dot > 0)
+        {
+            const std::string inner = assimp::lower_extension(name.substr(0, last_dot));
+            if (!inner.empty() && importer.IsExtensionSupported(inner + extension))
+            {
+                extension = inner + extension;
+            }
+        }
         if (!importer.IsExtensionSupported(extension))
         {
-            const size_t extension_pos = ctx.path.find_last_of('.');
-            if (extension_pos > 0)
-            {
-                const std::string two = lower_extension(ctx.path.substr(0, extension_pos));
-                if (!two.empty() && importer.IsExtensionSupported(two))
-                {
-                    extension = two;
-                }
-                else
-                {
-                    ctx.fail("Assimp does not read '" + extension + "' files");
-                    return false;
-                }
-            }
-            else
-            {
-                ctx.fail("Assimp does not read '" + extension + "' files");
-                return false;
-            }
+            ctx.fail("Assimp does not read '" + extension + "' files");
+            return false;
         }
 
         const std::string reason = assimp::precheck(extension, ctx.path);
@@ -469,16 +1000,10 @@ namespace importer
             return false;
         }
 
-        bool ogex_y_up = false;
-        if (extension == ".ogex")
+        Declared declared;
+        if (!read_declared(extension, ctx, declared))
         {
-            const std::optional<std::vector<std::string>> declared = assimp::ogex_declared_up_axis(ctx.path);
-            if (declared && (declared->size() != 1 || ((*declared)[0] != "y" && (*declared)[0] != "z")))
-            {
-                ctx.fail(R"(OpenGEX up axis must be a single "y" or "z")");
-                return false;
-            }
-            ogex_y_up = declared && (*declared)[0] == "y";
+            return false;
         }
         // Collada keeps its unit and up axis as authored when its <asset> block can be read:
         // SourceInfo records them and the conversion below rotates the root. Otherwise
@@ -489,6 +1014,14 @@ namespace importer
         {
             importer.SetPropertyBool(AI_CONFIG_IMPORT_COLLADA_IGNORE_UNIT_SIZE, true);
             importer.SetPropertyBool(AI_CONFIG_IMPORT_COLLADA_IGNORE_UP_DIRECTION, true);
+        }
+        // Assimp drops a Collada camera's orthographic extents and misreads one that states
+        // both angles, so the scene reads the optics the node instances. It also drops the
+        // skeleton root a controller instance names.
+        assimp::ColladaNodes collada_nodes;
+        if (collada_asset.read)
+        {
+            collada_nodes = assimp::collada_nodes(ctx.path);
         }
 
         install_assert_handler();
@@ -516,9 +1049,10 @@ namespace importer
         // Triangulate stays on: without it SortByPType splits a mesh that mixes triangles and
         // polygons, dropping UV channels above the first gap and the morph targets' names and
         // weights. Assimp formats therefore record no polygon sizes. The node hierarchy stays
-        // as authored and missing normals are left to the renderer.
-        const unsigned int flags = aiProcess_Triangulate | aiProcess_SortByPType | aiProcess_JoinIdenticalVertices |
-                                   aiProcess_ValidateDataStructure | aiProcess_GenUVCoords;
+        // as authored and missing normals are left to the renderer. After conversion,
+        // project_uvs turns texture projections into UV sets (Assimp's GenUVCoords leaves box
+        // projections uninitialized) and join_identical_vertices joins vertices.
+        const unsigned int flags = aiProcess_Triangulate | aiProcess_SortByPType | aiProcess_ValidateDataStructure;
 
         std::vector<std::string> &assertions = assertion_log();
         assertions.clear();
@@ -553,7 +1087,7 @@ namespace importer
         bool rotate_root = false;
         if (extension == ".ogex")
         {
-            up = ogex_y_up ? scene::Axis::PosY : scene::Axis::PosZ;
+            up = declared.ogex_y_up ? scene::Axis::PosY : scene::Axis::PosZ;
             rotate_root = up == scene::Axis::PosZ;
         }
         else if (collada_asset.read)
@@ -563,23 +1097,43 @@ namespace importer
                                            : scene::Axis::PosY;
             rotate_root = up != scene::Axis::PosY;
         }
+        else if (ac3d_format(extension))
+        {
+            up = scene::Axis::PosY;
+        }
         else if (z_up_format(extension))
         {
             up = scene::Axis::PosZ;
             rotate_root = true;
         }
-        read_source(out, *source, up, collada_asset.meters_per_unit);
+        read_source(out, *source, up, collada_asset.read ? collada_asset.meters_per_unit : declared.meters_per_unit);
         if (const aiImporterDesc *description = importer.GetImporterInfo(importer.GetImporterIndex(extension.c_str()));
             description != nullptr && description->mName != nullptr)
         {
             out.extras.properties.push_back({ "assimp_importer", description->mName });
         }
-        const std::vector<uint32_t> material_map = assimp::read_materials(*source, extension, ctx, out);
+        bool three_mf_zero_alpha_opaque = true;
+        if (extension == ".3mf")
+        {
+            const assimp::ThreeMfZeroAlpha zero_alpha = declared.three_mf_zero_alpha;
+            three_mf_zero_alpha_opaque = zero_alpha != assimp::ThreeMfZeroAlpha::Transparent;
+            if (zero_alpha == assimp::ThreeMfZeroAlpha::Ambiguous)
+            {
+                ctx.diagnostics.note(
+                    "3MF colors with alpha 00 read as opaque: Assimp gives colors without alpha the same zero alpha"
+                );
+            }
+        }
+        const bool material_zero_alpha_opaque = extension == ".dxf" || extension == ".irr" || extension == ".irrmesh" ||
+                                                (extension == ".3mf" && three_mf_zero_alpha_opaque);
+        const std::vector<uint32_t> material_map = assimp::read_materials(
+            *source, extension, ctx, out, material_zero_alpha_opaque, declared.three_mf_textures
+        );
 
         MeshTable table;
         table.source = source;
         table.extension = extension;
-        table.fixes = geometry_fixes(*source, extension);
+        table.fixes = geometry_fixes(*source, extension, ctx.path, three_mf_zero_alpha_opaque);
         table.material_map = &material_map;
         table.converted.resize(source->mNumMeshes);
         table.converted_flags.resize(source->mNumMeshes, 0);
@@ -592,6 +1146,15 @@ namespace importer
             return false;
         }
 
+        if (ac3d_format(extension))
+        {
+            restore_ac3d_locations(assimp::ac3d_objects(ctx.path), ctx, out);
+        }
+        if (ifc_format(extension) && !undo_ifc_root_conversion(out.nodes.front()))
+        {
+            ctx.fail("IFC root placement is degenerate");
+            return false;
+        }
         if (rotate_root)
         {
             fix_root_transform(out.nodes.front(), up);
@@ -601,13 +1164,58 @@ namespace importer
         // below never satisfy a name another item references.
         const assimp::NodeLookup nodes = assimp::nodes_by_name(out);
         assimp::read_skins(*source, mesh_lists, nodes, ctx, out);
+        set_skeleton_roots(collada_nodes.skeletons, nodes, out);
         assimp::read_morph_targets(*source, mesh_lists, ctx, out);
-        if (!assimp::read_cameras_and_lights(*source, nodes, ctx, out))
+        const std::vector<uint32_t> uv_set_counts = assimp::material_uv_set_counts(*source, extension);
+        std::optional<assimp::X3dGeometries> x3d_geometries; // read when a projection needs it
+        for (size_t m = 0; m < out.meshes.size(); m++)
+        {
+            for (size_t p = 0; p < out.meshes[m].primitives.size(); p++)
+            {
+                scene::Primitive &primitive = out.meshes[m].primitives[p];
+                const uint32_t source_mesh = mesh_lists[m][p];
+                const unsigned int material = source->mMeshes[source_mesh]->mMaterialIndex;
+                if (material < source->mNumMaterials && material_map[material] != scene::NONE)
+                {
+                    std::vector<assimp::UvProjection> projections =
+                        assimp::material_projections(*source->mMaterials[material]).projections;
+                    if (!projections.empty() && (extension == ".x3d" || extension == ".x3db"))
+                    {
+                        if (!x3d_geometries)
+                        {
+                            x3d_geometries = assimp::x3d_geometries(ctx.path);
+                        }
+                        const bool matched = x3d_geometries->meshes.size() == source->mNumMeshes;
+                        use_x3d_default_coordinates(
+                            matched ? x3d_geometries->meshes[source_mesh].geometry : std::string(), projections, ctx
+                        );
+                    }
+                    if (!projections.empty() && primitive.vertices.uvs.size() != uv_set_counts[material])
+                    {
+                        ctx.diagnostics.note(
+                            "mesh '" + out.meshes[m].name + "': its projected UV sets start at " +
+                            std::to_string(primitive.vertices.uvs.size()) + ", its material reads them from " +
+                            std::to_string(uv_set_counts[material])
+                        );
+                    }
+                    assimp::project_uvs(primitive, projections);
+                }
+                assimp::join_identical_vertices(primitive);
+            }
+        }
+        if (!assimp::read_cameras_and_lights(
+                *source, extension, declared.radians_per_angle_unit, collada_nodes.cameras, nodes, ctx, out
+            ))
         {
             return false;
         }
+        if (extension == ".x3d" || extension == ".x3db")
+        {
+            apply_x3d_light_fields(assimp::x3d_light_fields(ctx.path), ctx, out);
+        }
         // Weights channels address the morph targets, so animations come last.
-        assimp::read_animations(*source, nodes, ctx, out);
+        fit_animated_nodes(*source, nodes, ctx, out);
+        assimp::read_animations(*source, extension, nodes, ctx, out);
 
         scene::SceneRoot root;
         root.nodes.push_back(0);

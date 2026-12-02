@@ -358,7 +358,16 @@ add_executable(rasterminal
   src/import/formats/fbx_deformers.cpp
   src/import/formats/fbx_objects.cpp
   src/import/formats/fbx_animation.cpp
+  src/import/formats/assimp_scan.cpp
   src/import/formats/assimp_prechecks.cpp
+  src/import/formats/assimp_3mf_scan.cpp
+  src/import/formats/assimp_ac3d_scan.cpp
+  src/import/formats/assimp_amf_scan.cpp
+  src/import/formats/assimp_collada_scan.cpp
+  src/import/formats/assimp_ifc_scan.cpp
+  src/import/formats/assimp_off_scan.cpp
+  src/import/formats/assimp_ogex_scan.cpp
+  src/import/formats/assimp_x3d_scan.cpp
   src/import/formats/assimp.cpp
   src/import/formats/assimp_geometry.cpp
   src/import/formats/assimp_materials.cpp
@@ -467,6 +476,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_gltf_json.cpp
     tests/import/test_format_fbx.cpp
     tests/import/test_assimp_prechecks.cpp
+    tests/import/test_assimp_scans.cpp
     tests/import/test_format_assimp.cpp
     tests/scene/test_validate.cpp
     tests/render/test_obj.cpp
@@ -548,7 +558,16 @@ if(RASTERMINAL_BUILD_TESTS)
     src/import/formats/fbx_deformers.cpp
     src/import/formats/fbx_objects.cpp
     src/import/formats/fbx_animation.cpp
+    src/import/formats/assimp_scan.cpp
     src/import/formats/assimp_prechecks.cpp
+    src/import/formats/assimp_3mf_scan.cpp
+    src/import/formats/assimp_ac3d_scan.cpp
+    src/import/formats/assimp_amf_scan.cpp
+    src/import/formats/assimp_collada_scan.cpp
+    src/import/formats/assimp_ifc_scan.cpp
+    src/import/formats/assimp_off_scan.cpp
+    src/import/formats/assimp_ogex_scan.cpp
+    src/import/formats/assimp_x3d_scan.cpp
     src/import/formats/assimp.cpp
     src/import/formats/assimp_geometry.cpp
     src/import/formats/assimp_materials.cpp

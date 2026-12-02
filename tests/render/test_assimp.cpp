@@ -1444,23 +1444,25 @@ TEST(assimp, off_count_arithmetic_cannot_wrap)
     ASSERT_TRUE(captured.text().find("vertex or face count") != std::string::npos);
 }
 
-TEST(assimp, ac_zup_geometry_is_remapped_to_yup)
+TEST(assimp, ac3d_geometry_keeps_its_authored_y_up)
 {
     TmpFile file(
-        tmp_path("rast_assimp_zup.ac"),
+        tmp_path("rast_assimp_ac3d.ac"),
         "AC3Db\nMATERIAL \"mat\" rgb 1 1 1 amb 0.2 0.2 0.2 emis 0 0 0 spec 0 0 0 shi 0 trans 0\n"
         "OBJECT world\nkids 1\nOBJECT poly\nmat 0\nnumvert 3\n"
-        "0 0 0\n1 0 0\n0 -1 2\nnumsurf 1\nSURF 0x10\nmat 0\nrefs 3\n0 0 0\n1 0 0\n2 0 0\nkids 0\n"
+        "0 0 0\n1 0 0\n0 2 0\nnumsurf 1\nSURF 0x10\nmat 0\nrefs 3\n0 0 0\n1 0 0\n2 0 0\nkids 0\n"
     );
     const Mesh mesh = load_ok(file.path);
     vec3 lo, hi;
     bounds(mesh, lo, hi);
-    // Source elevation on +Z lands on +Y.
+    // AC3D is Y-up, so the authored +Y extent stays on Y and never reaches Z.
     ASSERT_NEAR(hi.y - lo.y, 2.0f, 1e-5f);
+    ASSERT_NEAR(hi.z - lo.z, 0.0f, 1e-5f);
 }
 
-// Ignore X3D's default ambientIntensity of 0.2.
-TEST(assimp, x3d_default_ambient_is_ignored)
+// X3D's default ambientIntensity of 0.2 scales the diffuse colour: the ambient term is
+// ambientIntensity * diffuseColor, not a grey intensity.
+TEST(assimp, x3d_default_ambient_scales_the_diffuse_color)
 {
     TmpFile file(
         tmp_path("rast_assimp_mat.x3d"),
@@ -1476,7 +1478,10 @@ TEST(assimp, x3d_default_ambient_is_ignored)
     );
     const Mesh mesh = load_ok(file.path);
     const Material &material = mesh.mat_at(mesh.triangles.front().material_idx);
-    ASSERT_NEAR(material.ambient.x, material.diffuse.x, 1e-5f);
+    ASSERT_NEAR(material.diffuse.x, 0.8f, 1e-5f);
+    ASSERT_NEAR(material.ambient.x, 0.16f, 1e-5f);
+    ASSERT_NEAR(material.ambient.y, 0.12f, 1e-5f);
+    ASSERT_NEAR(material.ambient.z, 0.08f, 1e-5f);
 }
 
 // Screen AMF texture dimensions before Assimp's 32-bit product can wrap.
