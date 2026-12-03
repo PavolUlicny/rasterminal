@@ -17,6 +17,11 @@ namespace importer
     // found still gets an image, with an empty path, so the texture keeps its slot; decoding
     // reports it.
     [[nodiscard]] uint32_t add_image_file(ImportContext &ctx, scene::Scene &scene, std::string_view authored);
+    // The same for a path the loader resolved itself, as MTL does against its own directory;
+    // `resolved` is empty when no file was found.
+    [[nodiscard]] uint32_t add_resolved_image_file(
+        ImportContext &ctx, scene::Scene &scene, std::string_view authored, const std::string &resolved
+    );
 
     // Registers image bytes the model embeds (a GLB buffer view, a data: URI payload, FBX
     // content) and returns its index. `uri` is for diagnostics and may be empty.

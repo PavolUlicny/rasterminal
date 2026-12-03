@@ -336,7 +336,6 @@ All third-party libraries are included under [`vendor/`](vendor/). See the [vend
 | [Assimp](https://github.com/assimp/assimp) | v6.0.5 | BSD-3-Clause plus bundled-component licenses | Import-only loader for formats without a native loader |
 | [cgltf](https://github.com/jkuhlmann/cgltf) | master, post-v1.15 | MIT | glTF / GLB parsing |
 | [stb_image](https://github.com/nothings/stb) | v2.30 | MIT / Unlicense | PNG, JPEG, BMP, TGA, GIF, PSD, HDR and PNM decoding |
-| [tinyobjloader](https://github.com/tinyobjloader/tinyobjloader) | v2.0.0rc13 | MIT | OBJ / MTL parsing |
 | [ufbx](https://github.com/ufbx/ufbx) | v0.23.1 | MIT / Unlicense | FBX parsing |
 | [jsmn](https://github.com/zserge/jsmn) | master, post-v1.1.0 | MIT | glTF extension JSON that cgltf does not parse |
 | [bcdec](https://github.com/iOrange/bcdec) | v0.985 | MIT / Unlicense | BC1 to BC7 decoding for DDS textures |

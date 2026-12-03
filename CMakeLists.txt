@@ -72,7 +72,7 @@ add_compile_definitions(_FILE_OFFSET_BITS=64)
 # Vendored libraries
 add_library(rasterminal_vendor INTERFACE)
 # pugixml is compiled into Assimp; the Collada precheck reads one element with it.
-foreach(lib cgltf stb tinyobjloader meshoptimizer/src draco/src
+foreach(lib cgltf stb meshoptimizer/src draco/src
             basisu/transcoder basisu/zstd libwebp miniz ufbx jsmn bcdec assimp/contrib/pugixml/src)
   target_include_directories(rasterminal_vendor SYSTEM INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/${lib})
@@ -211,8 +211,8 @@ target_compile_definitions(rasterminal_c PRIVATE WEBP_USE_THREAD)
 # ufbx reads its configuration only in ufbx.c, so these do not have to reach ufbx.h users.
 # UFBX_UBSAN selects masked shifts and byte-wise loads instead of the x86-64 shift wrap the
 # default relies on, which is undefined in C. The cost was within measurement noise. OBJ
-# belongs to tinyobjloader, and subdivision and scene and skinning evaluation are renderer
-# work with no caller here.
+# has its own reader, and subdivision and scene and skinning evaluation are renderer work
+# with no caller here.
 set_property(SOURCE vendor/ufbx/ufbx.c APPEND PROPERTY COMPILE_DEFINITIONS
   UFBX_UBSAN UFBX_NO_FORMAT_OBJ UFBX_NO_SUBDIVISION UFBX_NO_SCENE_EVALUATION
   UFBX_NO_SKINNING_EVALUATION)
@@ -222,8 +222,10 @@ set_property(SOURCE vendor/bcdec/bcdec_impl.c APPEND PROPERTY COMPILE_OPTIONS
   $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-fsigned-char>)
 # The polygon triangulator decides by exact orientation signs which corners are collinear or
 # touch an ear. Fast math and fused multiply-adds change those signs and admit wrong ears in
-# polygons whose outlines touch themselves. MSVC gets the same through a pragma in the file.
-set_property(SOURCE src/import/triangulate.cpp APPEND PROPERTY COMPILE_OPTIONS
+# polygons whose outlines touch themselves. The decimal parser's fast path is exact only as one
+# IEEE multiplication or division, which reciprocal math would replace. MSVC gets the same
+# through a pragma in each file.
+set_property(SOURCE src/import/triangulate.cpp src/import/numbers.cpp APPEND PROPERTY COMPILE_OPTIONS
   $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
 # Vendored C code gets the common speed flags but none of the aggressive C++ flags. ufbx needs
 # exact IEEE arithmetic for animation key times, so fast math is left out. The integer codecs
@@ -336,6 +338,9 @@ add_executable(rasterminal
   src/render/mesh_bake.cpp
   src/render/mesh_bake_materials.cpp
   src/import/formats/obj.cpp
+  src/import/formats/obj_reader.cpp
+  src/import/formats/obj_text.cpp
+  src/import/formats/mtl_reader.cpp
   src/import/formats/ply.cpp
   src/import/formats/stl.cpp
   src/import/formats/ply_reader.cpp
@@ -466,6 +471,8 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_format_stl.cpp
     tests/import/test_ply_reader.cpp
     tests/import/test_format_ply.cpp
+    tests/import/test_obj_reader.cpp
+    tests/import/test_mtl_reader.cpp
     tests/import/test_format_obj.cpp
     tests/import/test_gltf_document.cpp
     tests/import/test_gltf_accessors.cpp
@@ -536,6 +543,9 @@ if(RASTERMINAL_BUILD_TESTS)
     src/render/mesh_bake.cpp
     src/render/mesh_bake_materials.cpp
     src/import/formats/obj.cpp
+    src/import/formats/obj_reader.cpp
+    src/import/formats/obj_text.cpp
+    src/import/formats/mtl_reader.cpp
     src/import/formats/ply.cpp
     src/import/formats/stl.cpp
     src/import/formats/ply_reader.cpp

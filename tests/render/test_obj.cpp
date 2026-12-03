@@ -258,10 +258,8 @@ TEST(reject, obj_oob_texcoord_index)
 
 TEST(reject, obj_non_finite_vertex)
 {
-    // An overflowing exponent (1e400) parses to +inf in tinyobjloader's float reader. A
-    // non-finite position must be rejected: prepare_mesh scans positions after the loader
-    // returns and fails loud (mesh_prep.cpp), since inf would poison normals/bbox/camera-fit.
-    // (A bare "nan"/"inf" token can't be used: tinyobj's parser fails them to 0.0.)
+    // 1e400 is past double range and has no finite position; inf would poison normals, the
+    // bounding box and the camera fit.
     TmpFile t(
         tmp_path("rasterminal_test_inf.obj"), "v 1e400 0 0\n"
                                               "v 1 0 0\n"
@@ -423,8 +421,8 @@ TEST(obj_bump, explicit_imfchan_forces_height_on_chromatic)
 
 TEST(obj_bump, uppercase_imfchan_folds_to_lowercase_and_forces_height)
 {
-    // Out-of-spec uppercase channel: tinyobjloader keeps it verbatim, so without case-folding
-    // 'R' would miss the explicit-channel test and the chromatic source would be kept un-converted.
+    // Out-of-spec uppercase channel: without case-folding 'R' would miss the explicit-channel
+    // test and the chromatic source would be kept un-converted.
     const std::vector<uint8_t> tex = bmp_1x1(200, 128, 64);
     TmpFile bmp(tmp_path("bump_chroma.bmp"), tex.data(), tex.size());
     TmpFile mtl(tmp_path("bump.mtl"), "newmtl M\nKd 0.5 0.5 0.5\nmap_Bump -imfchan R bump_chroma.bmp\n");
@@ -547,7 +545,7 @@ TEST(obj_bump, source_shared_with_map_kd_not_corrupted_by_conversion)
 
 TEST(obj_bump, lowercase_bump_keyword_converts)
 {
-    // tinyobjloader maps the bare `bump` keyword to bump_texname alongside map_Bump/map_bump.
+    // The bare `bump` keyword is the specification's spelling; map_Bump and map_bump are exporters'.
     const std::vector<uint8_t> tex = bmp_1x1(64, 64, 64);
     TmpFile bmp(tmp_path("bump_gray.bmp"), tex.data(), tex.size());
     TmpFile mtl(tmp_path("bump.mtl"), "newmtl M\nKd 1 1 1\nbump bump_gray.bmp\n");
@@ -952,8 +950,6 @@ TEST(obj_valid, mtl_map_d_sets_alpha_cutoff)
     ASSERT_NEAR(m.materials[1].alpha_cutoff, 0.5f, 1e-6f);
 }
 
-// tinyobjloader returns colours either empty or parallel to vertices.
-
 TEST(obj_valid, vertex_colors_extension)
 {
     // OBJ "v x y z r g b" extension: per-vertex RGB encoded directly in the v line.
@@ -973,10 +969,9 @@ TEST(obj_valid, vertex_colors_extension)
     ASSERT_NEAR(m.vertex_colors[2].z, 1.0f, 1e-5f);
 }
 
-TEST(obj_valid, all_white_vertex_colors_flag_is_false)
+TEST(obj_valid, all_white_vertex_colors_are_kept)
 {
-    // When all "v x y z r g b" colors are white, has_vertex_colors must be false
-    // (white is the neutral multiplicative identity, same as no color data).
+    // Authored white is a color like any other, not the absence of one.
     TmpFile t(
         tmp_path("rast_vcol_white.obj"), "v 0 0 0 1.0 1.0 1.0\n"
                                          "v 1 0 0 1.0 1.0 1.0\n"
@@ -984,8 +979,8 @@ TEST(obj_valid, all_white_vertex_colors_flag_is_false)
                                          "f 1 2 3\n"
     );
     Mesh m = load_ok(t.path);
-    ASSERT_FALSE(m.has_vertex_colors);
-    ASSERT_TRUE(m.vertex_colors.empty());
+    ASSERT_TRUE(m.has_vertex_colors);
+    ASSERT_EQ(m.vertex_colors.size(), size_t{ 3 });
 }
 
 TEST(obj_valid, failed_load_leaves_no_partial_mesh)
@@ -1021,25 +1016,32 @@ TEST(obj_valid, mtl_map_kn_normal_tex_missing_file)
     ASSERT_EQ(m.materials[1].normal_map.tex, -1);
 }
 
-TEST(obj_valid, partial_normals_falls_back_to_compute_normals)
+TEST(obj_valid, partial_normals_keep_the_authored_ones)
 {
-    // Mixing faces with and without vn entries forces normal recomputation.
+    // Faces with vn keep them and faces without get computed normals; the authored normal is
+    // tilted away from the face's own so the two cannot be confused.
     TmpFile t(
         tmp_path("rast_partnorm.obj"), "v 0 0 0\n"
                                        "v 1 0 0\n"
                                        "v 0 1 0\n"
                                        "v 0 0 1\n"
-                                       "vn 0 0 1\n"
+                                       "vn 0 0.6 0.8\n"
                                        "f 1//1 2//1 3//1\n"
                                        "f 1 2 4\n"
     );
     Mesh m = load_ok(t.path);
     ASSERT_EQ(m.triangles.size(), size_t{ 2 });
+    size_t authored = 0;
     for (const Vertex &v : m.vertices)
     {
         const float len_sq = (v.normal.x * v.normal.x) + (v.normal.y * v.normal.y) + (v.normal.z * v.normal.z);
         ASSERT_NEAR(len_sq, 1.0f, 0.01f);
+        if (std::fabs(v.normal.y - 0.6f) < 1e-5f && std::fabs(v.normal.z - 0.8f) < 1e-5f)
+        {
+            authored++;
+        }
     }
+    ASSERT_EQ(authored, size_t{ 3 });
 }
 
 // Normal welding across UV seams
@@ -1296,8 +1298,6 @@ TEST(obj_valid, mtl_map_ks_real_file_sets_specular_tex)
 
 TEST(obj_valid, mtl_map_kn_real_file_sets_normal_tex)
 {
-    // Exercises the !normal_texname.empty() true-branch success path.
-    // tinyobjloader's keyword for normal_texname is "norm" (not "map_Kn").
     TmpFile bmp(tmp_path("rast_kn_tex.bmp"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
     TmpFile mtl(tmp_path("rast_kn_tex.mtl"), "newmtl M\nKd 1 1 1\nnorm rast_kn_tex.bmp\n");
     TmpFile obj(
@@ -1555,8 +1555,8 @@ TEST(obj_valid, parallel_decode_two_distinct_textures)
 
 TEST(obj_valid, face_without_usemtl_uses_default_material)
 {
-    // mtllib declares a material, but no usemtl → tinyobjloader sets mat_id=-1
-    // for the face → the mat_id < 0 branch fires → material_idx = 0 (default white).
+    // mtllib declares a material, but without usemtl the face takes the default white
+    // material at index 0.
     TmpFile mtl(tmp_path("rast_no_usemtl.mtl"), "newmtl M\nKd 1 0 0\n");
     TmpFile obj(
         tmp_path("rast_no_usemtl.obj"), "mtllib rast_no_usemtl.mtl\n"

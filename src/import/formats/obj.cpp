@@ -1,6 +1,10 @@
 #include "src/import/formats/formats.h"
 
 #include "src/import/context.h"
+#include "src/import/diagnostics.h"
+#include "src/import/formats/mtl_reader.h"
+#include "src/import/formats/obj_reader.h"
+#include "src/import/formats/obj_text.h"
 #include "src/import/images.h"
 #include "src/import/resources.h"
 #include "src/import/triangulate.h"
@@ -12,17 +16,15 @@
 #include "src/scene/types.h"
 
 #include <algorithm>
-#include <cctype>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
-#include <ios>
-#include <istream>
-#include <streambuf>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -30,1072 +32,1109 @@
 #include <utility>
 #include <vector>
 
-#define TINYOBJLOADER_IMPLEMENTATION
-#include "tiny_obj_loader.h"
-
 namespace importer
 {
     namespace
     {
-        // One line of `text` starting at `begin`, which moves past the line's terminator.
-        // tinyobjloader ends lines at '\n' and at '\r', alone or before '\n', so the loaders
-        // that scan text themselves split the same way.
-        std::string_view next_line(std::string_view text, size_t &begin)
+        using obj::kAbsent;
+
+        constexpr double kFloatMax = static_cast<double>(std::numeric_limits<float>::max());
+        constexpr size_t kMaxVertices = std::numeric_limits<uint32_t>::max() - 1;
+
+        std::string_view unquote(std::string_view text)
         {
-            const size_t end = text.find_first_of("\r\n", begin);
-            if (end == std::string_view::npos)
+            if (text.size() >= 2 && text.front() == '"' && text.back() == '"')
             {
-                const std::string_view line = text.substr(begin);
-                begin = text.size();
-                return line;
+                return text.substr(1, text.size() - 2);
             }
-            const std::string_view line = text.substr(begin, end - begin);
-            begin = end + 1;
-            if (text[end] == '\r' && begin < text.size() && text[begin] == '\n')
-            {
-                begin++;
-            }
-            return line;
+            return text;
         }
 
-        std::string_view as_text(const std::vector<uint8_t> &bytes)
+        std::string keyword_list(const std::vector<const obj::Skipped *> &entries)
         {
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char view of the same bytes
-            return { reinterpret_cast<const char *>(bytes.data()), bytes.size() };
+            constexpr size_t kNamed = 8;
+            std::string list;
+            for (size_t i = 0; i < entries.size() && i < kNamed; i++)
+            {
+                list += (i == 0 ? "" : ", ") + entries[i]->keyword + " (" + std::to_string(entries[i]->count) + ")";
+            }
+            if (entries.size() > kNamed)
+            {
+                list += " and " + std::to_string(entries.size() - kNamed) + " more";
+            }
+            return list;
         }
 
-        // OBJ and MTL continue a line on the next one when a backslash is its last
-        // non-whitespace character; tinyobjloader does not join these, so the text is joined
-        // before parsing, with one space in the backslash's place.
-        std::string join_continuations(std::string_view text)
+        void note_document(const obj::Document &document, ImportContext &ctx)
         {
-            std::string joined;
-            joined.reserve(text.size());
-            size_t begin = 0;
-            bool continued = false;
-            while (begin < text.size())
+            std::vector<const obj::Skipped *> known;
+            std::vector<const obj::Skipped *> unknown;
+            for (const obj::Skipped &skipped : document.skipped)
             {
-                std::string_view line = next_line(text, begin);
-                if (continued)
+                (skipped.known ? known : unknown).push_back(&skipped);
+            }
+            if (!known.empty())
+            {
+                ctx.diagnostics.note(
+                    "OBJ free-form geometry and render statements are not read: " + keyword_list(known)
+                );
+            }
+            if (!unknown.empty())
+            {
+                ctx.diagnostics.note("OBJ statements with unknown keywords are ignored: " + keyword_list(unknown));
+            }
+            if (document.weights)
+            {
+                ctx.diagnostics.note(
+                    "OBJ vertex weights apply to rational curves and surfaces only; polygons ignore them"
+                );
+            }
+            if (document.depths)
+            {
+                ctx.diagnostics.note("OBJ texture vertices with a w coordinate are read as 2D");
+            }
+        }
+
+        class Textures
+        {
+          public:
+            Textures(ImportContext &ctx, scene::Scene &scene) : ctx_(ctx), scene_(scene) {}
+
+            // `library` resolves relative paths against the MTL's directory when that differs
+            // from the model's; what it does not find goes through the import's resources. A
+            // path that exists as written from either directory wins over a fallback match, which
+            // the resolver reports with a note.
+            uint32_t texture(std::string_view file, bool clamp, Resources *library)
+            {
+                uint32_t image = scene::NONE;
+                if (library != nullptr && !is_absolute_path(file))
                 {
-                    while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
+                    Diagnostics notes;
+                    const std::string resolved = library->resolve(file, notes);
+                    Diagnostics model_notes;
+                    const bool exact_in_model =
+                        !notes.empty() && !ctx_.resources.resolve(file, model_notes).empty() && model_notes.empty();
+                    if (!resolved.empty() && !exact_in_model)
                     {
-                        line.remove_prefix(1);
-                    }
-                    joined.push_back(' ');
-                }
-                // Only the whitespace around a joining backslash goes; other lines stay as written.
-                size_t content_end = line.size();
-                while (content_end > 0 && (line[content_end - 1] == ' ' || line[content_end - 1] == '\t'))
-                {
-                    content_end--;
-                }
-                continued = content_end > 0 && line[content_end - 1] == '\\';
-                if (continued)
-                {
-                    content_end--;
-                    while (content_end > 0 && (line[content_end - 1] == ' ' || line[content_end - 1] == '\t'))
-                    {
-                        content_end--;
+                        ctx_.diagnostics.append(notes);
+                        image = add_resolved_image_file(ctx_, scene_, file, resolved);
                     }
                 }
-                else
+                if (image == scene::NONE)
                 {
-                    content_end = line.size();
+                    image = add_image_file(ctx_, scene_, file);
                 }
-                joined.append(line.substr(0, content_end));
-                if (!continued)
+                const std::pair<uint32_t, bool> key{ image, clamp };
+                const auto found = textures_.find(key);
+                if (found != textures_.end())
                 {
-                    joined.push_back('\n');
+                    return found->second;
                 }
+                const auto index = static_cast<uint32_t>(scene_.textures.size());
+                scene::Texture entry;
+                entry.image = image;
+                entry.sampler = clamp ? clamp_sampler() : scene::NONE;
+                scene_.textures.push_back(entry);
+                textures_.emplace(key, index);
+                return index;
             }
-            return joined;
-        }
 
-        bool is_smoothing_directive(std::string_view line)
-        {
-            size_t i = 0;
-            while (i < line.size() && (std::isspace(static_cast<unsigned char>(line[i])) != 0))
+          private:
+            uint32_t clamp_sampler()
             {
-                i++;
+                if (clamp_ == scene::NONE)
+                {
+                    clamp_ = static_cast<uint32_t>(scene_.samplers.size());
+                    scene::Sampler sampler;
+                    sampler.wrap_s = scene::Wrap::ClampToEdge;
+                    sampler.wrap_t = scene::Wrap::ClampToEdge;
+                    scene_.samplers.push_back(sampler);
+                }
+                return clamp_;
             }
-            // Match the complete `s` token, not prefixes such as `surf`.
-            if (i >= line.size() || line[i] != 's')
-            {
-                return false;
-            }
-            size_t j = i + 1;
-            if (j < line.size() && (std::isspace(static_cast<unsigned char>(line[j])) == 0))
-            {
-                return false;
-            }
-            // Ignore a malformed bare `s`.
-            while (j < line.size() && (std::isspace(static_cast<unsigned char>(line[j])) != 0))
-            {
-                j++;
-            }
-            return j < line.size();
-        }
 
-        bool ends_in_continuation(std::string_view line)
-        {
-            size_t end = line.size();
-            while (end > 0 && (line[end - 1] == ' ' || line[end - 1] == '\t' || line[end - 1] == '\r'))
-            {
-                end--;
-            }
-            return end > 0 && line[end - 1] == '\\';
-        }
-
-        // What one streaming pass over the OBJ finds. tinyobjloader maps absent smoothing and
-        // explicit `s off` to zero, so `smoothing` decides whether zero means crease-angle
-        // smoothing or authored faceting. Only a file with continuations is joined in memory;
-        // every other file streams, because an OBJ can be larger than the scene it makes.
-        struct ObjScan
-        {
-            bool continuations = false;
-            bool smoothing = false;
+            // Views for the length of add_materials; the cache is never copied or stored.
+            // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
+            ImportContext &ctx_;
+            // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
+            scene::Scene &scene_;
+            std::map<std::pair<uint32_t, bool>, uint32_t> textures_;
+            uint32_t clamp_ = scene::NONE;
         };
 
-        bool scan_obj(const std::string &path, ObjScan &out)
+        enum class Slot : uint8_t
         {
-            std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
-            if (!in)
-            {
-                return false;
-            }
-            // Lines end where tinyobjloader ends them: at '\n', '\r' or "\r\n".
-            const auto finish = [&](const std::string &line)
-            {
-                out.continuations = out.continuations || ends_in_continuation(line);
-                out.smoothing = out.smoothing || is_smoothing_directive(line);
+            None,
+            Ambient,
+            Diffuse,
+            Specular,
+            Shininess,
+            Opacity,
+            Bump,
+            Displacement,
+            Reflection,
+            Emissive,
+            Roughness,
+            Metallic,
+            Sheen,
+            Clearcoat,
+            ClearcoatRoughness,
+            Normal,
+        };
+
+        Slot slot_of(const obj::MapStatement &map)
+        {
+            static const std::map<std::string_view, Slot> slots = {
+                { "map_Ka", Slot::Ambient },
+                { "map_Kd", Slot::Diffuse },
+                { "map_Ks", Slot::Specular },
+                { "map_Ns", Slot::Shininess },
+                { "map_d", Slot::Opacity },
+                { "bump", Slot::Bump },
+                { "map_bump", Slot::Bump },
+                { "map_Bump", Slot::Bump },
+                { "disp", Slot::Displacement },
+                { "refl", Slot::Reflection },
+                { "map_refl", Slot::Reflection },
+                { "map_Ke", Slot::Emissive },
+                { "map_Pr", Slot::Roughness },
+                { "map_Pm", Slot::Metallic },
+                { "map_Ps", Slot::Sheen },
+                { "map_Pc", Slot::Clearcoat },
+                { "map_Pcr", Slot::ClearcoatRoughness },
+                { "norm", Slot::Normal },
+                { "map_Kn", Slot::Normal },
+                { "map_norm", Slot::Normal },
             };
-            std::string line;
-            std::vector<char> block(size_t{ 1 } << 16U);
-            while (in)
+            const auto found = slots.find(map.keyword);
+            if (found == slots.end())
             {
-                in.read(block.data(), static_cast<std::streamsize>(block.size()));
-                const auto got = static_cast<size_t>(in.gcount());
-                for (size_t i = 0; i < got; i++)
+                return Slot::None;
+            }
+            // The scene's reflection slot is a sphere map; cube maps have no slot.
+            if (found->second == Slot::Reflection && !map.type.empty() && map.type != "sphere")
+            {
+                return Slot::None;
+            }
+            return found->second;
+        }
+
+        bool fits_float(double value) noexcept
+        {
+            return value >= -kFloatMax && value <= kFloatMax;
+        }
+
+        class MaterialConverter
+        {
+          public:
+            MaterialConverter(ImportContext &ctx, Textures &textures) : ctx_(ctx), textures_(textures) {}
+
+            scene::Material convert(const obj::MtlMaterial &source, Resources *library)
+            {
+                library_ = library;
+                scene::Material material;
+                material.name = source.name;
+                const auto rgb = [](const obj::Rgb &color) { return vec3{ color[0], color[1], color[2] }; };
+
+                scene::Phong phong;
+                if (source.ka)
                 {
-                    const char c = block[i];
-                    if (c == '\n' || c == '\r')
+                    phong.ambient = rgb(*source.ka);
+                }
+                if (source.kd)
+                {
+                    phong.diffuse = rgb(*source.kd);
+                }
+                if (source.ks)
+                {
+                    phong.specular = rgb(*source.ks);
+                }
+                if (source.ns)
+                {
+                    phong.shininess = *source.ns;
+                }
+                // Tr is the older inverse spelling; d wins where both are stated.
+                if (source.d)
+                {
+                    phong.opacity = *source.d;
+                }
+                else if (source.tr)
+                {
+                    phong.opacity = 1.0f - *source.tr;
+                }
+                if (source.ni)
+                {
+                    phong.optical_density = *source.ni;
+                    material.ior = *source.ni;
+                }
+                if (source.tf)
+                {
+                    phong.transmission_filter = rgb(*source.tf);
+                }
+                if (source.illum)
+                {
+                    phong.illum = *source.illum;
+                }
+                if (source.ke)
+                {
+                    material.emissive = rgb(*source.ke);
+                }
+                if (source.halo)
+                {
+                    note(source, "d -halo is drawn as a constant opacity");
+                }
+                for (const auto &[keyword, arguments] : source.spectral)
+                {
+                    note(source, keyword + " is a spectral curve, which is not read");
+                    material.extras.properties.push_back({ keyword, arguments });
+                }
+
+                std::optional<scene::TextureRef> roughness_map;
+                std::optional<scene::TextureRef> metallic_map;
+                std::optional<scene::TextureRef> sheen_map;
+                std::optional<scene::TextureRef> clearcoat_map;
+                std::optional<scene::TextureRef> clearcoat_roughness_map;
+                std::vector<scene::Property> unused;
+                for (const obj::MapStatement &map : source.maps)
+                {
+                    const Slot slot = slot_of(map);
+                    if (slot == Slot::None)
                     {
-                        finish(line);
-                        line.clear();
+                        note(source, map.keyword + " is not used");
+                        unused.push_back({ map.keyword, map.arguments });
+                        continue;
+                    }
+                    bool kept = false;
+                    const scene::TextureRef ref = texture_ref(source, map, slot, kept);
+                    if (kept)
+                    {
+                        unused.push_back({ map.keyword, map.arguments });
+                    }
+                    switch (slot)
+                    {
+                    case Slot::Ambient:
+                        phong.ambient_texture = ref;
+                        break;
+                    case Slot::Diffuse:
+                        phong.diffuse_texture = ref;
+                        material.base_color_texture = ref;
+                        break;
+                    case Slot::Specular:
+                        phong.specular_texture = ref;
+                        break;
+                    case Slot::Shininess:
+                        phong.shininess_texture = ref;
+                        break;
+                    case Slot::Opacity:
+                        material.opacity_texture = ref;
+                        break;
+                    case Slot::Bump:
+                        material.bump_texture = ref;
+                        break;
+                    case Slot::Displacement:
+                        material.displacement_texture = ref;
+                        break;
+                    case Slot::Reflection:
+                        phong.reflection_texture = ref;
+                        break;
+                    case Slot::Emissive:
+                        material.emissive_texture = ref;
+                        break;
+                    case Slot::Roughness:
+                        roughness_map = ref;
+                        break;
+                    case Slot::Metallic:
+                        metallic_map = ref;
+                        break;
+                    case Slot::Sheen:
+                        sheen_map = ref;
+                        break;
+                    case Slot::Clearcoat:
+                        clearcoat_map = ref;
+                        break;
+                    case Slot::ClearcoatRoughness:
+                        clearcoat_roughness_map = ref;
+                        break;
+                    case Slot::Normal:
+                        material.normal_texture = ref;
+                        break;
+                    case Slot::None:
+                        break;
+                    }
+                }
+
+                material.base_color = { phong.diffuse.x, phong.diffuse.y, phong.diffuse.z, phong.opacity };
+                material.phong = phong;
+                // A metallic-roughness consumer reads opacity only under a stated blend.
+                material.alpha_mode = phong.opacity < 1.0f ? scene::AlphaMode::Blend : scene::AlphaMode::Unspecified;
+                // The model follows what the file states, not the values: any physically based
+                // statement selects it, and Pr 0 is a mirror. A map with no factor beside it
+                // reads at full strength, as a map multiplies its factor.
+                const bool physical = source.pr || source.pm || source.ps || source.pc || source.pcr || source.aniso ||
+                                      roughness_map || metallic_map || sheen_map || clearcoat_map ||
+                                      clearcoat_roughness_map;
+                material.model = physical ? scene::ShadingModel::MetallicRoughness : scene::ShadingModel::Phong;
+                material.roughness = source.pr.value_or(1.0f);
+                material.metallic = source.pm.value_or(metallic_map ? 1.0f : 0.0f);
+                material.roughness_texture = roughness_map.value_or(scene::TextureRef{});
+                material.metallic_texture = metallic_map.value_or(scene::TextureRef{});
+                if (source.ps || sheen_map)
+                {
+                    scene::Sheen sheen;
+                    const float value = source.ps.value_or(1.0f);
+                    sheen.color = { value, value, value };
+                    sheen.color_texture = sheen_map.value_or(scene::TextureRef{});
+                    material.sheen = sheen;
+                }
+                if (source.pc || source.pcr || clearcoat_map || clearcoat_roughness_map)
+                {
+                    scene::Clearcoat clearcoat;
+                    clearcoat.factor = source.pc.value_or(clearcoat_map ? 1.0f : 0.0f);
+                    clearcoat.texture = clearcoat_map.value_or(scene::TextureRef{});
+                    clearcoat.roughness = source.pcr.value_or(clearcoat_roughness_map ? 1.0f : 0.0f);
+                    clearcoat.roughness_texture = clearcoat_roughness_map.value_or(scene::TextureRef{});
+                    material.clearcoat = clearcoat;
+                }
+                if (source.aniso)
+                {
+                    scene::Anisotropy anisotropy;
+                    anisotropy.strength = *source.aniso;
+                    material.anisotropy = anisotropy;
+                }
+                // Statements without a field, anisor among them (MTL gives it no unit), then the
+                // maps kept whole because the scene cannot carry them or some of their options.
+                for (const auto &[keyword, arguments] : source.other)
+                {
+                    material.extras.properties.push_back({ keyword, arguments });
+                }
+                material.extras.properties.insert(material.extras.properties.end(), unused.begin(), unused.end());
+                return material;
+            }
+
+          private:
+            void note(const obj::MtlMaterial &material, const std::string &message)
+            {
+                ctx_.diagnostics.note("MTL material '" + material.name + "': " + message);
+            }
+
+            // `kept` reports options the reference cannot carry; the statement then goes to the
+            // material's extras whole.
+            scene::TextureRef
+            texture_ref(const obj::MtlMaterial &material, const obj::MapStatement &map, Slot slot, bool &kept)
+            {
+                std::vector<std::string> ignored;
+                scene::TextureRef ref;
+                ref.texture = textures_.texture(map.file, map.clamp == obj::Switch::On, library_);
+                const double offset_u = map.offset[0];
+                const double offset_v = map.offset[1];
+                const double scale_u = map.scale[0];
+                const double scale_v = map.scale[1];
+                if (offset_u != 0.0 || offset_v != 0.0 || scale_u != 1.0 || scale_v != 1.0)
+                {
+                    // MTL -o and -s act on v-up coordinates; scene transforms use
+                    // KHR_texture_transform's v-down convention, so the v offset becomes
+                    // 1 - o_v - s_v.
+                    const double flipped_v = 1.0 - offset_v - scale_v;
+                    if (fits_float(offset_u) && fits_float(flipped_v) && fits_float(scale_u) && fits_float(scale_v))
+                    {
+                        scene::UvTransform transform;
+                        transform.offset = { static_cast<float>(offset_u), static_cast<float>(flipped_v) };
+                        transform.scale = { static_cast<float>(scale_u), static_cast<float>(scale_v) };
+                        ref.transform = transform;
                     }
                     else
                     {
-                        line.push_back(c);
+                        ignored.emplace_back("-o and -s past float range");
                     }
                 }
+                if (map.offsets == 3 && map.offset[2] != 0.0)
+                {
+                    ignored.emplace_back("-o w");
+                }
+                if (map.scales == 3 && map.scale[2] != 1.0)
+                {
+                    ignored.emplace_back("-s w");
+                }
+                if (map.bm)
+                {
+                    if (slot == Slot::Bump && fits_float(*map.bm))
+                    {
+                        ref.scale = static_cast<float>(*map.bm);
+                    }
+                    else
+                    {
+                        ignored.emplace_back("-bm");
+                    }
+                }
+                switch (map.imfchan)
+                {
+                case 'r':
+                    ref.channel = scene::Channel::R;
+                    break;
+                case 'g':
+                    ref.channel = scene::Channel::G;
+                    break;
+                case 'b':
+                    ref.channel = scene::Channel::B;
+                    break;
+                case 'm':
+                    ref.channel = scene::Channel::A;
+                    break;
+                case 'l':
+                    ref.channel = scene::Channel::Luminance;
+                    break;
+                case 'z':
+                    ignored.emplace_back("-imfchan z");
+                    break;
+                default:
+                    break;
+                }
+                // Options at their default values change nothing.
+                if (map.blendu == obj::Switch::Off)
+                {
+                    ignored.emplace_back("-blendu");
+                }
+                if (map.blendv == obj::Switch::Off)
+                {
+                    ignored.emplace_back("-blendv");
+                }
+                if (map.cc == obj::Switch::On)
+                {
+                    ignored.emplace_back("-cc");
+                }
+                if (map.boost)
+                {
+                    ignored.emplace_back("-boost");
+                }
+                if (map.mms != 0)
+                {
+                    ignored.emplace_back("-mm");
+                }
+                if (map.turbulences != 0)
+                {
+                    ignored.emplace_back("-t");
+                }
+                if (map.texres)
+                {
+                    ignored.emplace_back("-texres");
+                }
+                if (!map.colorspace.empty())
+                {
+                    ignored.emplace_back("-colorspace");
+                }
+                if (!map.type.empty() && slot != Slot::Reflection)
+                {
+                    ignored.emplace_back("-type");
+                }
+                std::transform(
+                    map.unknown.begin(), map.unknown.end(), std::back_inserter(ignored),
+                    [](const std::string &option) { return "-" + option; }
+                );
+                kept = !ignored.empty();
+                if (kept)
+                {
+                    std::string list;
+                    for (const std::string &option : ignored)
+                    {
+                        list += (list.empty() ? "" : ", ") + option;
+                    }
+                    note(material, map.keyword + " options not applied: " + list);
+                }
+                return ref;
             }
-            finish(line);
-            return !in.bad();
-        }
 
-        // Reads a string in place, so joined text is not copied again into a stream.
-        class TextBuffer : public std::streambuf
-        {
-          public:
-            TextBuffer(char *data, size_t size) { setg(data, data, data + size); }
+            // Views for the length of add_materials; the converter is never copied or stored.
+            // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
+            ImportContext &ctx_;
+            // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
+            Textures &textures_;
+            Resources *library_ = nullptr;
         };
 
-        void report_warnings(const std::string &warnings, ImportContext &ctx)
+        struct Library
         {
-            size_t begin = 0;
-            while (begin < warnings.size())
-            {
-                size_t end = warnings.find('\n', begin);
-                if (end == std::string::npos)
-                {
-                    end = warnings.size();
-                }
-                std::string line = warnings.substr(begin, end - begin);
-                while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
-                {
-                    line.pop_back();
-                }
-                if (!line.empty())
-                {
-                    ctx.diagnostics.note("tinyobjloader: " + line);
-                }
-                begin = end + 1;
-            }
-        }
+            std::string name; // as the OBJ names it
+            obj::MtlLibrary parsed;
+            // Set when the MTL lies in another directory than the model, to resolve its maps.
+            std::optional<Resources> resources;
+        };
 
-        bool index_in_range(int index, size_t count, bool optional) noexcept
+        bool
+        load_library(const std::string &name, const std::string &path, ImportContext &ctx, std::vector<Library> &out)
         {
-            if (index == -1)
+            std::vector<uint8_t> bytes;
+            if (!read_file(path, bytes))
             {
-                return optional;
+                ctx.fail("cannot read material library " + path);
+                return false;
             }
-            return index >= 0 && static_cast<size_t>(index) < count;
-        }
-
-        bool check_indices(const tinyobj::shape_t &shape, const tinyobj::attrib_t &attrib, ImportContext &ctx)
-        {
-            const size_t positions = attrib.vertices.size() / 3;
-            const size_t normals = attrib.normals.size() / 3;
-            const size_t texcoords = attrib.texcoords.size() / 2;
-            const auto check = [&](const std::vector<tinyobj::index_t> &indices)
+            Library library;
+            library.name = name;
+            std::string error;
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char view of the same bytes
+            const std::string_view text(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+            if (!obj::parse_mtl(text, library.parsed, error))
             {
-                const auto invalid = std::find_if(
-                    indices.begin(), indices.end(),
-                    [&](const tinyobj::index_t &index)
-                    {
-                        return !index_in_range(index.vertex_index, positions, false) ||
-                               !index_in_range(index.normal_index, normals, true) ||
-                               !index_in_range(index.texcoord_index, texcoords, true);
-                    }
+                ctx.fail("material library '" + name + "' " + error);
+                return false;
+            }
+            if (library.parsed.orphans != 0)
+            {
+                ctx.diagnostics.note(
+                    "material library '" + name + "': " + std::to_string(library.parsed.orphans) +
+                    " statements before the first newmtl are ignored"
                 );
-                if (invalid == indices.end())
+            }
+            if (directory_of(path) != ctx.resources.directory())
+            {
+                library.resources.emplace(path);
+            }
+            out.push_back(std::move(library));
+            return true;
+        }
+
+        // Each mtllib argument is tried whole first, so names with blanks load, then as the
+        // blank-separated list the specification defines. Every file loads once.
+        bool load_libraries(const obj::Document &document, ImportContext &ctx, std::vector<Library> &out)
+        {
+            std::set<std::string> loaded;
+            const auto load = [&](std::string_view name, Diagnostics &notes, bool &found)
+            {
+                const std::string path = ctx.resources.resolve(name, notes);
+                found = !path.empty();
+                if (!found || !loaded.insert(path).second)
                 {
                     return true;
                 }
-                ctx.fail("OBJ shape '" + shape.name + "' references a position, normal or texcoord index out of range");
-                return false;
+                ctx.diagnostics.append(notes);
+                return load_library(std::string(name), path, ctx, out);
             };
-            return check(shape.mesh.indices) && check(shape.lines.indices) && check(shape.points.indices);
-        }
-
-        struct TextureCache
-        {
-            ImportContext *ctx = nullptr;
-            scene::Scene *scene = nullptr;
-            std::map<std::pair<uint32_t, bool>, uint32_t> textures;
-            std::map<std::pair<scene::Wrap, scene::Wrap>, uint32_t> samplers;
-
-            uint32_t sampler(bool clamp)
+            const auto missing = [&](std::string_view name)
+            { ctx.diagnostics.note("material library '" + std::string(name) + "' not found"); };
+            // Each statement loads and notes as it goes, which a predicate for all_of would hide.
+            // cppcheck-suppress useStlAlgorithm
+            for (const std::string &statement : document.libraries)
             {
-                if (!clamp)
+                Diagnostics notes;
+                bool found = false;
+                if (!load(unquote(statement), notes, found))
                 {
-                    return scene::NONE;
+                    return false;
                 }
-                const std::pair<scene::Wrap, scene::Wrap> key{ scene::Wrap::ClampToEdge, scene::Wrap::ClampToEdge };
-                const auto found = samplers.find(key);
-                if (found != samplers.end())
-                {
-                    return found->second;
-                }
-                const auto index = static_cast<uint32_t>(scene->samplers.size());
-                scene::Sampler entry;
-                entry.wrap_s = key.first;
-                entry.wrap_t = key.second;
-                scene->samplers.push_back(entry);
-                samplers.emplace(key, index);
-                return index;
-            }
-
-            uint32_t texture(std::string_view name, bool clamp)
-            {
-                const uint32_t image = add_image_file(*ctx, *scene, name);
-                const std::pair<uint32_t, bool> key{ image, clamp };
-                const auto found = textures.find(key);
-                if (found != textures.end())
-                {
-                    return found->second;
-                }
-                const auto index = static_cast<uint32_t>(scene->textures.size());
-                scene::Texture entry;
-                entry.image = image;
-                entry.sampler = sampler(clamp);
-                scene->textures.push_back(entry);
-                textures.emplace(key, index);
-                return index;
-            }
-        };
-
-        // tinyobjloader initializes -imfchan to 'm' on color maps and 'l' on height maps, so
-        // those values are indistinguishable from an absent option and keep the slot's default.
-        // Files spell the channel in either case, so it folds to lowercase.
-        scene::Channel channel_from_imfchan(char imfchan, bool height) noexcept
-        {
-            const char folded = static_cast<char>(std::tolower(static_cast<unsigned char>(imfchan)));
-            if (folded == (height ? 'l' : 'm'))
-            {
-                return scene::Channel::Default;
-            }
-            switch (folded)
-            {
-            case 'r':
-                return scene::Channel::R;
-            case 'g':
-                return scene::Channel::G;
-            case 'b':
-            case 'z':
-                return scene::Channel::B;
-            case 'm':
-                return scene::Channel::A;
-            case 'l':
-                return scene::Channel::Luminance;
-            default:
-                return scene::Channel::Default;
-            }
-        }
-
-        scene::TextureRef
-        texture_ref(TextureCache &cache, const std::string &name, const tinyobj::texture_option_t &options, bool height)
-        {
-            scene::TextureRef ref;
-            if (name.empty())
-            {
-                return ref;
-            }
-            ref.texture = cache.texture(name, options.clamp);
-            // MTL -o and -s act on v-up coordinates; scene transforms use KHR_texture_transform's
-            // v-down convention, so the v offset becomes 1 - o_v - s_v.
-            if (options.origin_offset[0] != 0.0f || options.origin_offset[1] != 0.0f || options.scale[0] != 1.0f ||
-                options.scale[1] != 1.0f)
-            {
-                const auto offset_v = static_cast<float>(options.origin_offset[1]);
-                const auto scale_v = static_cast<float>(options.scale[1]);
-                scene::UvTransform transform;
-                transform.offset = { static_cast<float>(options.origin_offset[0]), 1.0f - offset_v - scale_v };
-                transform.scale = { static_cast<float>(options.scale[0]), scale_v };
-                // Values past float range cannot be carried; the texture stays without them.
-                if (std::isfinite(transform.offset.x) && std::isfinite(transform.offset.y) &&
-                    std::isfinite(transform.scale.x) && std::isfinite(transform.scale.y))
-                {
-                    ref.transform = transform;
-                }
-                else
-                {
-                    cache.ctx->diagnostics.note("texture '" + name + "': -o or -s is out of range, ignored");
-                }
-            }
-            // -bm is a bump-strength multiplier; scalar maps are the only ones that carry one.
-            ref.scale = height ? static_cast<float>(options.bump_multiplier) : 1.0f;
-            ref.channel = channel_from_imfchan(options.imfchan, height);
-            return ref;
-        }
-
-        // What one `newmtl` block states, scanned from the joined text: the keys it states
-        // (absent keys keep the scene's defaults) and every stated key in file order (the
-        // unknown ones pass through, in that order).
-        struct MtlBlock
-        {
-            std::set<std::string> keys;
-            std::vector<std::string> stated;
-        };
-
-        // Splits the joined MTL text into LoadMtl's material blocks: a block starts at each
-        // `newmtl` that names one, LoadMtl flushes a named block when the next starts, and the
-        // last block at end of file unconditionally. Lines are trimmed the way LoadMtl trims
-        // them, and a line states its key only when a space or tab follows it, which is also
-        // LoadMtl's rule for reading the key at all.
-        void scan_mtl_blocks(const std::string &text, std::vector<MtlBlock> &blocks)
-        {
-            MtlBlock block;
-            bool named = false;
-            size_t begin = 0;
-            while (begin < text.size())
-            {
-                std::string_view line = next_line(text, begin);
-                while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
-                {
-                    line.remove_prefix(1);
-                }
-                while (!line.empty() && (line.back() == ' ' || line.back() == '\t'))
-                {
-                    line.remove_suffix(1);
-                }
-                if (line.empty() || line.front() == '#')
+                if (found)
                 {
                     continue;
                 }
-                const size_t space = line.find_first_of(" \t");
-                if (space == std::string::npos)
+                std::string_view rest = statement;
+                const std::string_view first = obj::take_token(rest);
+                if (obj::trim(rest).empty())
                 {
+                    missing(unquote(first));
                     continue;
                 }
-                const std::string key(line.substr(0, space));
-                if (key == "newmtl")
+                rest = statement;
+                for (std::string_view token = obj::take_token(rest); !token.empty(); token = obj::take_token(rest))
                 {
-                    // LoadMtl resets the block at every `newmtl`, and flushes it only when it
-                    // has a name, so keys before the first named block reach no material.
-                    if (named)
+                    Diagnostics token_notes;
+                    if (!load(unquote(token), token_notes, found))
                     {
-                        blocks.push_back(std::move(block));
+                        return false;
                     }
-                    block = MtlBlock{};
-                    named = line.size() > space + 1;
-                    continue;
+                    if (!found)
+                    {
+                        missing(unquote(token));
+                    }
                 }
-                block.keys.insert(key);
-                // LoadMtl names an unknown key up to the first space, or the first tab when
-                // the line has no space.
-                size_t unknown_end = line.find(' ');
-                if (unknown_end == std::string_view::npos)
-                {
-                    unknown_end = space;
-                }
-                block.stated.emplace_back(line.substr(0, unknown_end));
             }
-            blocks.push_back(std::move(block));
+            return true;
         }
 
-        // Resolves `mtllib` names through the import's resources, joins the MTL text's
-        // continuations and scans which keys each material's block states.
-        class MtlReader : public tinyobj::MaterialReader
+        // Converts every library's materials in load order and resolves each usemtl name to the
+        // first definition. Returns the scene material per Document::material_names entry.
+        std::vector<uint32_t> add_materials(
+            const obj::Document &document, std::vector<Library> &libraries, ImportContext &ctx, scene::Scene &out
+        )
+        {
+            Textures textures(ctx, out);
+            MaterialConverter converter(ctx, textures);
+            std::map<std::string, uint32_t, std::less<>> defined;
+            for (Library &library : libraries)
+            {
+                Resources *resources = library.resources.has_value() ? &library.resources.value() : nullptr;
+                for (const obj::MtlMaterial &material : library.parsed.materials)
+                {
+                    defined.try_emplace(material.name, static_cast<uint32_t>(out.materials.size()));
+                    out.materials.push_back(converter.convert(material, resources));
+                }
+            }
+            std::vector<uint32_t> materials(document.material_names.size(), scene::NONE);
+            for (size_t i = 0; i < materials.size(); i++)
+            {
+                const auto found = defined.find(document.material_names[i]);
+                if (found != defined.end())
+                {
+                    materials[i] = found->second;
+                }
+                // An undefined empty name is Blender's empty material slot, not a missing material.
+                else if (!document.material_names[i].empty())
+                {
+                    ctx.diagnostics.note(
+                        "OBJ usemtl '" + document.material_names[i] +
+                        "' names no material of the material libraries; its elements use the default material"
+                    );
+                }
+            }
+            return materials;
+        }
+
+        // Builds one primitive per element state in a single pass over the elements, giving
+        // each distinct (v, vt, vn) one vertex per primitive.
+        class MeshBuilder
         {
           public:
-            MtlReader(ImportContext &ctx, std::vector<MtlBlock> &blocks) : ctx_(&ctx), blocks_(&blocks) {}
-
-            bool operator()(
-                const std::string &mat_id,
-                std::vector<tinyobj::material_t> *materials,
-                std::map<std::string, int> *material_map,
-                std::string *warn,
-                std::string *err
-            ) override
+            MeshBuilder(const obj::Document &document, const std::vector<uint32_t> &materials, ImportContext &ctx)
+                : document_(document), materials_(materials), ctx_(ctx)
             {
-                const std::string resolved = ctx_->resources.resolve(mat_id, ctx_->diagnostics);
-                if (resolved.empty())
+            }
+
+            bool build(scene::Mesh &mesh)
+            {
+                if (!find_origin())
                 {
-                    if (warn != nullptr)
-                    {
-                        *warn += "Material file [ " + mat_id + " ] not found\n";
-                    }
                     return false;
                 }
-                std::vector<uint8_t> bytes;
-                if (!read_file(resolved, bytes))
+                mesh.origin = { origin_[0], origin_[1], origin_[2] };
+                start_primitives();
+                head_.assign(document_.positions.size() / 3, kNone);
+                reserve();
+
+                const bool smoothing = document_.smoothing;
+                std::vector<uint32_t> ids;
+                std::vector<vec3> polygon;
+                std::vector<uint32_t> triangles;
+                PolygonTriangulator triangulator;
+                size_t corner = 0;
+                for (const obj::Element &element : document_.elements)
                 {
-                    // A warning, because tinyobjloader drops `err` when the geometry loads.
-                    if (warn != nullptr)
+                    const obj::ElementState &state = document_.states[element.state];
+                    Pending &pending = pending_[element.state];
+                    std::vector<uint32_t> &indices = pending.primitive.indices;
+                    ids.resize(element.corners);
+                    for (uint32_t k = 0; k < element.corners; k++)
                     {
-                        *warn += "Material file [ " + resolved + " ] could not be read\n";
+                        ids[k] = vertex(element.state, state, document_.corners[corner + k]);
+                        if (ids[k] == kNone)
+                        {
+                            return false;
+                        }
                     }
-                    return false;
+                    switch (state.kind)
+                    {
+                    case obj::Kind::Face:
+                        if (element.corners == 3)
+                        {
+                            indices.insert(indices.end(), ids.begin(), ids.end());
+                        }
+                        else
+                        {
+                            polygon.resize(element.corners);
+                            for (uint32_t k = 0; k < element.corners; k++)
+                            {
+                                polygon[k] = point(document_.corners[corner + k].position);
+                            }
+                            triangles.clear();
+                            triangulator.triangulate(polygon.data(), polygon.size(), triangles);
+                            std::transform(
+                                triangles.begin(), triangles.end(), std::back_inserter(indices),
+                                [&](uint32_t triangle_corner) { return ids[triangle_corner]; }
+                            );
+                            pending.polygons = true;
+                        }
+                        pending.primitive.polygon_sizes.push_back(element.corners);
+                        if (smoothing)
+                        {
+                            pending.primitive.faces.smoothing_groups.push_back(element.smoothing);
+                        }
+                        break;
+                    case obj::Kind::Line:
+                        for (uint32_t k = 0; k + 1 < element.corners; k++)
+                        {
+                            indices.push_back(ids[k]);
+                            indices.push_back(ids[k + 1]);
+                        }
+                        break;
+                    case obj::Kind::Point:
+                        indices.insert(indices.end(), ids.begin(), ids.end());
+                        break;
+                    }
+                    corner += element.corners;
                 }
-                std::string text = join_continuations(as_text(bytes));
-                scan_mtl_blocks(text, *blocks_);
-                TextBuffer buffer(text.data(), text.size());
-                std::istream stream(&buffer);
-                tinyobj::LoadMtl(material_map, materials, &stream, warn, err);
+                finish_primitives(mesh);
                 return true;
             }
 
           private:
-            ImportContext *ctx_;
-            std::vector<MtlBlock> *blocks_;
-        };
+            static constexpr uint32_t kNone = std::numeric_limits<uint32_t>::max();
 
-        scene::Material convert_material(const tinyobj::material_t &source, const MtlBlock &block, TextureCache &cache)
-        {
-            scene::Material material;
-            material.name = source.name;
+            struct Pending
+            {
+                scene::Primitive primitive;
+                bool polygons = false;  // some face has more than three corners
+                bool colored = false;   // some vertex has a color
+                bool uncolored = false; // some vertex has none
+            };
 
-            // The block's absent keys keep the scene's Phong defaults. Only Kd, Ns, Tf (with
-            // its Kt spelling) and illum differ from tinyobjloader's own defaults (Ka, Ks
-            // and Ke 0, d and Ni 1 agree), so the rest need no presence check.
-            scene::Phong phong;
-            phong.ambient = { source.ambient[0], source.ambient[1], source.ambient[2] };
-            if (block.keys.count("Kd") != 0)
+            // A vertex of one primitive, chained from its position's head entry.
+            struct Entry
             {
-                phong.diffuse = { source.diffuse[0], source.diffuse[1], source.diffuse[2] };
-            }
-            phong.specular = { source.specular[0], source.specular[1], source.specular[2] };
-            if (block.keys.count("Ns") != 0)
-            {
-                phong.shininess = source.shininess;
-            }
-            phong.opacity = source.dissolve;
-            phong.optical_density = source.ior;
-            if (block.keys.count("Tf") != 0 || block.keys.count("Kt") != 0)
-            {
-                phong.transmission_filter = { source.transmittance[0], source.transmittance[1],
-                                              source.transmittance[2] };
-            }
-            if (block.keys.count("illum") != 0)
-            {
-                phong.illum = source.illum;
-            }
-            phong.ambient_texture = texture_ref(cache, source.ambient_texname, source.ambient_texopt, false);
-            phong.diffuse_texture = texture_ref(cache, source.diffuse_texname, source.diffuse_texopt, false);
-            phong.specular_texture = texture_ref(cache, source.specular_texname, source.specular_texopt, false);
-            phong.shininess_texture =
-                texture_ref(cache, source.specular_highlight_texname, source.specular_highlight_texopt, false);
-            material.opacity_texture = texture_ref(cache, source.alpha_texname, source.alpha_texopt, false);
-            material.bump_texture = texture_ref(cache, source.bump_texname, source.bump_texopt, true);
-            material.displacement_texture =
-                texture_ref(cache, source.displacement_texname, source.displacement_texopt, false);
-            phong.reflection_texture = texture_ref(cache, source.reflection_texname, source.reflection_texopt, false);
-            material.phong = phong;
+                uint32_t primitive;
+                uint32_t texcoord;
+                uint32_t normal;
+                uint32_t vertex;
+                uint32_t next;
+            };
 
-            material.base_color = { phong.diffuse.x, phong.diffuse.y, phong.diffuse.z, source.dissolve };
-            material.roughness = source.roughness;
-            material.metallic = source.metallic;
-            material.base_color_texture = texture_ref(cache, source.diffuse_texname, source.diffuse_texopt, false);
-            material.roughness_texture = texture_ref(cache, source.roughness_texname, source.roughness_texopt, false);
-            material.metallic_texture = texture_ref(cache, source.metallic_texname, source.metallic_texopt, false);
-            material.normal_texture = texture_ref(cache, source.normal_texname, source.normal_texopt, false);
-            material.emissive = { source.emission[0], source.emission[1], source.emission[2] };
-            material.emissive_texture = texture_ref(cache, source.emissive_texname, source.emissive_texopt, false);
-            material.ior = source.ior;
+            // A position whose chain reaches this length moves to a hash table, so one shared by
+            // thousands of texture vertices or primitives costs no more than any other.
+            static constexpr uint32_t kLongChain = 32;
+            // head_ of a position whose vertices are in hashed_.
+            static constexpr uint32_t kHashed = kNone - 1;
 
-            // tinyobjloader cannot tell an absent Pr from Pr 0, so any PBR value or map makes
-            // the metallic-roughness block the authoritative one.
-            const bool uses_pbr = !source.roughness_texname.empty() || !source.metallic_texname.empty() ||
-                                  source.roughness > 0.0f || source.metallic > 0.0f;
-            material.model = uses_pbr ? scene::ShadingModel::MetallicRoughness : scene::ShadingModel::Phong;
+            struct Key
+            {
+                uint32_t position;
+                uint32_t primitive;
+                uint32_t texcoord;
+                uint32_t normal;
 
-            if (source.sheen > 0.0f || !source.sheen_texname.empty())
-            {
-                scene::Sheen sheen;
-                sheen.color = { source.sheen, source.sheen, source.sheen };
-                sheen.color_texture = texture_ref(cache, source.sheen_texname, source.sheen_texopt, false);
-                material.sheen = sheen;
-            }
-            if (source.clearcoat_thickness > 0.0f)
-            {
-                scene::Clearcoat clearcoat;
-                clearcoat.factor = source.clearcoat_thickness;
-                clearcoat.roughness = source.clearcoat_roughness;
-                material.clearcoat = clearcoat;
-            }
-            if (source.anisotropy > 0.0f)
-            {
-                scene::Anisotropy anisotropy;
-                anisotropy.strength = source.anisotropy;
-                material.anisotropy = anisotropy;
-            }
-            // MTL does not define anisor's unit; keep the authored value as text.
-            if (source.anisotropy_rotation != 0.0f)
-            {
-                material.extras.properties.push_back({ "anisor", std::to_string(source.anisotropy_rotation) });
-            }
-            // Keys tinyobjloader does not map, in file order. Its unknown_parameter keeps
-            // the first value of a repeated key.
-            std::set<std::string> passed;
-            for (const std::string &key : block.stated)
-            {
-                const auto unknown = source.unknown_parameter.find(key);
-                if (unknown != source.unknown_parameter.end() && passed.insert(key).second)
+                bool operator==(const Key &other) const noexcept
                 {
-                    material.extras.properties.push_back({ unknown->first, unknown->second });
+                    return position == other.position && primitive == other.primitive && texcoord == other.texcoord &&
+                           normal == other.normal;
                 }
-            }
-            return material;
-        }
+            };
 
-        constexpr size_t kMaxVertices = std::numeric_limits<uint32_t>::max() - 1;
-
-        struct CornerKey
-        {
-            int position = -1;
-            int texcoord = -1;
-            int normal = -1;
-
-            bool operator==(const CornerKey &other) const noexcept
+            struct KeyHash
             {
-                return position == other.position && texcoord == other.texcoord && normal == other.normal;
-            }
-        };
-
-        struct CornerKeyHash
-        {
-            size_t operator()(const CornerKey &key) const noexcept
-            {
-                uint64_t hash = static_cast<uint32_t>(key.position);
-                hash = (hash * 0x9E3779B97F4A7C15ULL) ^ static_cast<uint32_t>(key.texcoord);
-                hash = (hash * 0x9E3779B97F4A7C15ULL) ^ static_cast<uint32_t>(key.normal);
-                const uint64_t mixed = hash ^ (hash >> 32U);
-                return static_cast<size_t>(mixed);
-            }
-        };
-
-        struct CornerStats
-        {
-            size_t total = 0;
-            size_t normals = 0;
-            size_t texcoords = 0;
-        };
-
-        void count_corner(CornerStats &stats, const tinyobj::index_t &index) noexcept
-        {
-            stats.total++;
-            if (index.normal_index >= 0)
-            {
-                stats.normals++;
-            }
-            if (index.texcoord_index >= 0)
-            {
-                stats.texcoords++;
-            }
-        }
-
-        // The scene cannot express a primitive with normals or UVs on only some vertices.
-        void note_partial_attributes(const std::string &shape_name, const CornerStats &stats, ImportContext &ctx)
-        {
-            if (stats.normals != 0 && stats.normals != stats.total)
-            {
-                ctx.diagnostics.note(
-                    "OBJ shape '" + shape_name + "' has normals on some corners only, so its primitive has none"
-                );
-            }
-            if (stats.texcoords != 0 && stats.texcoords != stats.total)
-            {
-                ctx.diagnostics.note(
-                    "OBJ shape '" + shape_name + "' has texcoords on some corners only, so its primitive has none"
-                );
-            }
-        }
-
-        struct PrimitiveBuilder
-        {
-            scene::Primitive primitive;
-            std::unordered_map<CornerKey, uint32_t, CornerKeyHash> vertices;
-            bool include_normals = false;
-            bool include_uvs = false;
-            bool include_colors = false;
-        };
-
-        void begin_primitive(
-            PrimitiveBuilder &build,
-            scene::Topology topology,
-            uint32_t material,
-            const CornerStats &stats,
-            bool include_colors
-        )
-        {
-            build.primitive.topology = topology;
-            build.primitive.material = material;
-            build.include_normals = stats.total != 0 && stats.normals == stats.total;
-            build.include_uvs = stats.total != 0 && stats.texcoords == stats.total;
-            build.include_colors = include_colors;
-            if (build.include_uvs)
-            {
-                build.primitive.vertices.uvs.emplace_back();
-            }
-            if (build.include_colors)
-            {
-                build.primitive.vertices.colors.emplace_back();
-            }
-        }
-
-        bool vertex_index(
-            PrimitiveBuilder &build,
-            const tinyobj::attrib_t &attrib,
-            const tinyobj::index_t &index,
-            ImportContext &ctx,
-            uint32_t &result
-        )
-        {
-            const CornerKey key{ index.vertex_index, index.texcoord_index, index.normal_index };
-            const auto found = build.vertices.find(key);
-            if (found != build.vertices.end())
-            {
-                result = found->second;
-                return true;
-            }
-            if (build.primitive.vertices.positions.size() >= kMaxVertices)
-            {
-                ctx.fail("OBJ holds too many vertices in one primitive");
-                return false;
-            }
-
-            result = static_cast<uint32_t>(build.primitive.vertices.positions.size());
-            const size_t p = static_cast<size_t>(index.vertex_index) * 3;
-            build.primitive.vertices.positions.emplace_back(
-                attrib.vertices[p], attrib.vertices[p + 1], attrib.vertices[p + 2]
-            );
-            if (build.include_normals)
-            {
-                const size_t n = static_cast<size_t>(index.normal_index) * 3;
-                build.primitive.vertices.normals.emplace_back(
-                    attrib.normals[n], attrib.normals[n + 1], attrib.normals[n + 2]
-                );
-            }
-            if (build.include_uvs)
-            {
-                const size_t t = static_cast<size_t>(index.texcoord_index) * 2;
-                build.primitive.vertices.uvs[0].values.emplace_back(attrib.texcoords[t], attrib.texcoords[t + 1]);
-            }
-            if (build.include_colors)
-            {
-                const size_t c = static_cast<size_t>(index.vertex_index) * 3;
-                build.primitive.vertices.colors[0].values.emplace_back(
-                    attrib.colors[c], attrib.colors[c + 1], attrib.colors[c + 2], 1.0f
-                );
-            }
-            build.primitive.vertices.source_position.push_back(static_cast<uint32_t>(index.vertex_index));
-            build.vertices.emplace(key, result);
-            return true;
-        }
-
-        struct FaceInfo
-        {
-            size_t corner = 0;
-            uint32_t corners = 0;
-            uint32_t smoothing = 0;
-            int material = -1;
-        };
-
-        struct FaceGroup
-        {
-            int material = -1;
-            std::vector<size_t> faces;
-        };
-
-        bool add_triangle_group(
-            const tinyobj::attrib_t &attrib,
-            const tinyobj::shape_t &shape,
-            const std::vector<FaceInfo> &faces,
-            const FaceGroup &group,
-            bool use_smoothing_groups,
-            bool include_colors,
-            scene::Mesh &mesh,
-            ImportContext &ctx
-        )
-        {
-            CornerStats stats;
-            bool has_polygon = false;
-            for (const size_t face_index : group.faces)
-            {
-                const FaceInfo &face = faces[face_index];
-                has_polygon = has_polygon || face.corners > 3;
-                for (uint32_t k = 0; k < face.corners; k++)
+                size_t operator()(const Key &key) const noexcept
                 {
-                    count_corner(stats, shape.mesh.indices[face.corner + k]);
+                    uint64_t hash = (uint64_t{ key.position } << 32U) | key.primitive;
+                    hash = (hash * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t{ key.texcoord } << 32U) | key.normal);
+                    hash *= 0x9E3779B97F4A7C15ULL;
+                    const uint64_t mixed = hash ^ (hash >> 32U);
+                    return static_cast<size_t>(mixed);
                 }
-            }
-            note_partial_attributes(shape.name, stats, ctx);
+            };
 
-            const uint32_t material = group.material >= 0 ? static_cast<uint32_t>(group.material) : scene::NONE;
-            PrimitiveBuilder build;
-            begin_primitive(build, scene::Topology::Triangles, material, stats, include_colors);
-
-            if (has_polygon)
+            // Positions are read as doubles and stored as float offsets from the bounding-box
+            // centre, which keeps large coordinates precise, as the scene's Mesh::origin asks.
+            // The centre is rounded to a multiple of the power of two at or above the half
+            // extent, so it has few significant bits: a coordinate exact in float then usually
+            // survives the subtraction here and the renderer's addition unchanged, and a vertex
+            // at 0 stays at 0.
+            // Only the positions some element uses become vertices, so only they bound the mesh:
+            // one stray vertex far away would otherwise pull the origin off the geometry.
+            bool find_origin()
             {
-                build.primitive.polygon_sizes.reserve(group.faces.size());
-                for (const size_t face_index : group.faces)
+                const obj::Array<double> &positions = document_.positions;
+                std::vector<uint8_t> used(positions.size() / 3, 0);
+                for (const obj::Corner &corner : document_.corners)
                 {
-                    build.primitive.polygon_sizes.push_back(faces[face_index].corners);
+                    used[corner.position] = 1;
                 }
-            }
-            build.primitive.faces.smoothing_kind = scene::SmoothingKind::Ids;
-
-            PolygonTriangulator triangulator;
-            std::vector<vec3> polygon;
-            std::vector<uint32_t> triangles;
-            std::vector<uint32_t> corner_vertices;
-            for (const size_t face_index : group.faces)
-            {
-                const FaceInfo &face = faces[face_index];
-                corner_vertices.resize(face.corners);
-                for (uint32_t k = 0; k < face.corners; k++)
+                // Every element has a corner, so some position is used.
+                const size_t first = static_cast<size_t>(std::find(used.begin(), used.end(), 1) - used.begin());
+                std::array<double, 3> low = { positions[first * 3], positions[(first * 3) + 1],
+                                              positions[(first * 3) + 2] };
+                std::array<double, 3> high = low;
+                for (size_t i = first + 1; i < used.size(); i++)
                 {
-                    if (!vertex_index(build, attrib, shape.mesh.indices[face.corner + k], ctx, corner_vertices[k]))
+                    if (used[i] == 0)
                     {
-                        return false;
+                        continue;
+                    }
+                    for (size_t axis = 0; axis < 3; axis++)
+                    {
+                        low[axis] = std::min(low[axis], positions[(i * 3) + axis]);
+                        high[axis] = std::max(high[axis], positions[(i * 3) + axis]);
                     }
                 }
-                if (face.corners == 3)
+                for (size_t axis = 0; axis < 3; axis++)
                 {
-                    build.primitive.indices.push_back(corner_vertices[0]);
-                    build.primitive.indices.push_back(corner_vertices[1]);
-                    build.primitive.indices.push_back(corner_vertices[2]);
+                    // Halving first keeps the centre and the half extent finite for any doubles.
+                    const double centre = (low[axis] * 0.5) + (high[axis] * 0.5);
+                    const double half = (high[axis] * 0.5) - (low[axis] * 0.5);
+                    if (half == 0.0)
+                    {
+                        origin_[axis] = centre;
+                        continue;
+                    }
+                    int exponent = 0;
+                    (void)std::frexp(half, &exponent);
+                    const double step = std::ldexp(1.0, exponent);
+                    // Offsets reach at most the half extent plus half a step.
+                    if (!(step <= kFloatMax))
+                    {
+                        ctx_.fail("OBJ coordinates span more than float range");
+                        return false;
+                    }
+                    origin_[axis] = std::round(centre / step) * step;
+                }
+                return true;
+            }
+
+            [[nodiscard]] vec3 point(uint32_t position) const
+            {
+                const double *p = &document_.positions[static_cast<size_t>(position) * 3];
+                return { static_cast<float>(p[0] - origin_[0]), static_cast<float>(p[1] - origin_[1]),
+                         static_cast<float>(p[2] - origin_[2]) };
+            }
+
+            void start_primitives()
+            {
+                pending_.resize(document_.states.size());
+                for (size_t i = 0; i < pending_.size(); i++)
+                {
+                    const obj::ElementState &state = document_.states[i];
+                    scene::Primitive &primitive = pending_[i].primitive;
+                    primitive.topology = state.kind == obj::Kind::Face   ? scene::Topology::Triangles
+                                         : state.kind == obj::Kind::Line ? scene::Topology::Lines
+                                                                         : scene::Topology::Points;
+                    primitive.material = state.material != kAbsent ? materials_[state.material] : scene::NONE;
+                    if (state.object != kAbsent)
+                    {
+                        primitive.name = document_.objects[state.object];
+                        primitive.extras.properties.push_back({ "o", document_.objects[state.object] });
+                    }
+                    if (state.groups != kAbsent)
+                    {
+                        if (state.object == kAbsent)
+                        {
+                            primitive.name = document_.group_names[state.groups];
+                        }
+                        primitive.extras.properties.push_back({ "g", document_.group_names[state.groups] });
+                    }
+                    if (state.texcoords)
+                    {
+                        primitive.vertices.uvs.emplace_back();
+                    }
+                    if (!document_.colored.empty())
+                    {
+                        primitive.vertices.colors.emplace_back();
+                    }
+                }
+            }
+
+            void reserve()
+            {
+                struct Count
+                {
+                    size_t elements = 0;
+                    size_t corners = 0;
+                    size_t indices = 0;
+                };
+                std::vector<Count> counts(pending_.size());
+                for (const obj::Element &element : document_.elements)
+                {
+                    Count &count = counts[element.state];
+                    count.elements++;
+                    count.corners += element.corners;
+                    switch (document_.states[element.state].kind)
+                    {
+                    case obj::Kind::Face:
+                        count.indices += (element.corners - 2) * size_t{ 3 };
+                        break;
+                    case obj::Kind::Line:
+                        count.indices += (element.corners - 1) * size_t{ 2 };
+                        break;
+                    case obj::Kind::Point:
+                        count.indices += element.corners;
+                        break;
+                    }
+                }
+                const size_t positions = document_.positions.size() / 3;
+                // A primitive's share of the corners, scaled by positions per corner, guesses
+                // its vertex count: exact for one mesh whose vertices each carry one texture
+                // vertex and normal, and close for objects that split one. Bounding by corners
+                // alone would reserve each shared vertex once per corner that uses it.
+                const double per_corner =
+                    document_.corners.empty()
+                        ? 0.0
+                        : std::min(1.0, static_cast<double>(positions) / static_cast<double>(document_.corners.size()));
+                for (size_t i = 0; i < pending_.size(); i++)
+                {
+                    scene::Primitive &primitive = pending_[i].primitive;
+                    const obj::ElementState &state = document_.states[i];
+                    primitive.indices.reserve(counts[i].indices);
+                    if (state.kind == obj::Kind::Face)
+                    {
+                        primitive.polygon_sizes.reserve(counts[i].elements);
+                        if (document_.smoothing)
+                        {
+                            primitive.faces.smoothing_groups.reserve(counts[i].elements);
+                        }
+                    }
+                    const auto vertices = static_cast<size_t>(static_cast<double>(counts[i].corners) * per_corner);
+                    scene::VertexData &data = primitive.vertices;
+                    data.positions.reserve(vertices);
+                    data.source_position.reserve(vertices);
+                    if (state.normals)
+                    {
+                        data.normals.reserve(vertices);
+                    }
+                    if (state.texcoords)
+                    {
+                        data.uvs[0].values.reserve(vertices);
+                    }
+                }
+                entries_.reserve(positions);
+            }
+
+            uint32_t vertex(uint32_t primitive, const obj::ElementState &state, const obj::Corner &corner)
+            {
+                const uint32_t head = head_[corner.position];
+                const Key key{ corner.position, primitive, corner.texcoord, corner.normal };
+                uint32_t chain = 0;
+                if (head == kHashed)
+                {
+                    const auto found = hashed_.find(key);
+                    if (found != hashed_.end())
+                    {
+                        return found->second;
+                    }
                 }
                 else
                 {
-                    polygon.resize(face.corners);
-                    for (uint32_t k = 0; k < face.corners; k++)
+                    for (uint32_t e = head; e != kNone; e = entries_[e].next, chain++)
                     {
-                        const size_t p = static_cast<size_t>(shape.mesh.indices[face.corner + k].vertex_index) * 3;
-                        polygon[k] = { attrib.vertices[p], attrib.vertices[p + 1], attrib.vertices[p + 2] };
-                    }
-                    triangles.clear();
-                    triangulator.triangulate(polygon.data(), polygon.size(), triangles);
-                    for (const uint32_t corner : triangles)
-                    {
-                        build.primitive.indices.push_back(corner_vertices[corner]);
+                        const Entry &entry = entries_[e];
+                        if (entry.primitive == primitive && entry.texcoord == corner.texcoord &&
+                            entry.normal == corner.normal)
+                        {
+                            return entry.vertex;
+                        }
                     }
                 }
-                if (use_smoothing_groups)
+                Pending &pending = pending_[primitive];
+                scene::VertexData &vertices = pending.primitive.vertices;
+                if (vertices.positions.size() >= kMaxVertices || entries_.size() >= kHashed)
                 {
-                    build.primitive.faces.smoothing_groups.push_back(face.smoothing);
+                    ctx_.fail("OBJ holds too many vertices in one primitive");
+                    return kNone;
                 }
-            }
-
-            mesh.primitives.push_back(std::move(build.primitive));
-            return true;
-        }
-
-        bool add_lines(
-            const tinyobj::attrib_t &attrib,
-            const tinyobj::shape_t &shape,
-            bool include_colors,
-            scene::Mesh &mesh,
-            ImportContext &ctx
-        )
-        {
-            CornerStats stats;
-            for (const tinyobj::index_t &index : shape.lines.indices)
-            {
-                count_corner(stats, index);
-            }
-            note_partial_attributes(shape.name, stats, ctx);
-
-            PrimitiveBuilder build;
-            begin_primitive(build, scene::Topology::Lines, scene::NONE, stats, include_colors);
-
-            size_t offset = 0;
-            for (const int count_value : shape.lines.num_line_vertices)
-            {
-                const auto count = static_cast<size_t>(count_value);
-                for (size_t k = 0; k + 1 < count; k++)
+                const auto id = static_cast<uint32_t>(vertices.positions.size());
+                vertices.positions.push_back(point(corner.position));
+                if (state.normals)
                 {
-                    uint32_t first = 0;
-                    uint32_t second = 0;
-                    if (!vertex_index(build, attrib, shape.lines.indices[offset + k], ctx, first) ||
-                        !vertex_index(build, attrib, shape.lines.indices[offset + k + 1], ctx, second))
+                    const float *n = &document_.normals[static_cast<size_t>(corner.normal) * 3];
+                    vertices.normals.emplace_back(n[0], n[1], n[2]);
+                }
+                if (state.texcoords)
+                {
+                    const float *t = &document_.texcoords[static_cast<size_t>(corner.texcoord) * 2];
+                    vertices.uvs[0].values.emplace_back(t[0], t[1]);
+                }
+                if (!document_.colored.empty())
+                {
+                    const float *c = &document_.colors[static_cast<size_t>(corner.position) * 3];
+                    vertices.colors[0].values.emplace_back(c[0], c[1], c[2], 1.0f);
+                    const bool colored = document_.colored[corner.position] != 0;
+                    pending.colored = pending.colored || colored;
+                    pending.uncolored = pending.uncolored || !colored;
+                }
+                vertices.source_position.push_back(corner.position);
+                if (head != kHashed && chain + 1 < kLongChain)
+                {
+                    entries_.push_back(Entry{ primitive, corner.texcoord, corner.normal, id, head });
+                    head_[corner.position] = static_cast<uint32_t>(entries_.size() - 1);
+                    return id;
+                }
+                if (head != kHashed)
+                {
+                    for (uint32_t e = head; e != kNone; e = entries_[e].next)
                     {
-                        return false;
+                        const Entry &entry = entries_[e];
+                        hashed_.emplace(
+                            Key{ corner.position, entry.primitive, entry.texcoord, entry.normal }, entry.vertex
+                        );
                     }
-                    build.primitive.indices.push_back(first);
-                    build.primitive.indices.push_back(second);
+                    head_[corner.position] = kHashed;
                 }
-                offset += count;
+                hashed_.emplace(key, id);
+                return id;
             }
 
-            mesh.primitives.push_back(std::move(build.primitive));
-            return true;
-        }
-
-        bool add_points(
-            const tinyobj::attrib_t &attrib,
-            const tinyobj::shape_t &shape,
-            bool include_colors,
-            scene::Mesh &mesh,
-            ImportContext &ctx
-        )
-        {
-            CornerStats stats;
-            for (const tinyobj::index_t &index : shape.points.indices)
+            void finish_primitives(scene::Mesh &mesh)
             {
-                count_corner(stats, index);
-            }
-            note_partial_attributes(shape.name, stats, ctx);
-
-            PrimitiveBuilder build;
-            begin_primitive(build, scene::Topology::Points, scene::NONE, stats, include_colors);
-            for (const tinyobj::index_t &index : shape.points.indices)
-            {
-                uint32_t vertex = 0;
-                if (!vertex_index(build, attrib, index, ctx, vertex))
+                bool partly_colored = false;
+                mesh.primitives.reserve(pending_.size());
+                for (Pending &pending : pending_)
                 {
-                    return false;
+                    scene::Primitive &primitive = pending.primitive;
+                    if (!pending.polygons)
+                    {
+                        primitive.polygon_sizes = {};
+                    }
+                    if (!pending.colored)
+                    {
+                        primitive.vertices.colors.clear();
+                    }
+                    partly_colored = partly_colored || (pending.colored && pending.uncolored);
+                    mesh.primitives.push_back(std::move(primitive));
                 }
-                build.primitive.indices.push_back(vertex);
-            }
-
-            mesh.primitives.push_back(std::move(build.primitive));
-            return true;
-        }
-
-        bool add_shape(
-            const tinyobj::attrib_t &attrib,
-            const tinyobj::shape_t &shape,
-            bool smoothing_directive,
-            bool include_colors,
-            scene::Mesh &mesh,
-            ImportContext &ctx
-        )
-        {
-            if (shape.mesh.material_ids.size() != shape.mesh.num_face_vertices.size() ||
-                shape.mesh.smoothing_group_ids.size() != shape.mesh.num_face_vertices.size())
-            {
-                ctx.fail("OBJ shape '" + shape.name + "' has inconsistent face data");
-                return false;
-            }
-
-            std::vector<FaceInfo> faces;
-            faces.reserve(shape.mesh.num_face_vertices.size());
-            bool any_nonzero_group = false;
-            size_t corner = 0;
-            for (size_t f = 0; f < shape.mesh.num_face_vertices.size(); f++)
-            {
-                FaceInfo face;
-                face.corner = corner;
-                face.corners = shape.mesh.num_face_vertices[f];
-                face.material = shape.mesh.material_ids[f];
-                face.smoothing = shape.mesh.smoothing_group_ids[f];
-                if (face.corners < 3)
+                if (partly_colored)
                 {
-                    ctx.fail(
-                        "OBJ shape '" + shape.name + "' has a face with " + std::to_string(face.corners) + " corners"
-                    );
-                    return false;
-                }
-                if (corner > shape.mesh.indices.size() || face.corners > shape.mesh.indices.size() - corner)
-                {
-                    ctx.fail("OBJ shape '" + shape.name + "' has a face that extends past its corners");
-                    return false;
-                }
-                any_nonzero_group = any_nonzero_group || face.smoothing != 0;
-                faces.push_back(face);
-                corner += face.corners;
-            }
-            const bool use_smoothing_groups = any_nonzero_group || smoothing_directive;
-
-            // One primitives group per material, in first-use order.
-            std::vector<FaceGroup> groups;
-            std::unordered_map<int, size_t> group_of_material;
-            for (size_t f = 0; f < faces.size(); f++)
-            {
-                const auto [found, inserted] = group_of_material.try_emplace(faces[f].material, groups.size());
-                if (inserted)
-                {
-                    groups.push_back(FaceGroup{ faces[f].material, {} });
-                }
-                groups[found->second].faces.push_back(f);
-            }
-
-            const bool built = std::all_of(
-                groups.begin(), groups.end(),
-                [&](const FaceGroup &group) {
-                    return add_triangle_group(
-                        attrib, shape, faces, group, use_smoothing_groups, include_colors, mesh, ctx
+                    ctx_.diagnostics.note(
+                        "OBJ vertices without a color take white where others in their primitive have one"
                     );
                 }
-            );
-            if (!built)
-            {
-                return false;
             }
-            if (!shape.lines.indices.empty() && !add_lines(attrib, shape, include_colors, mesh, ctx))
-            {
-                return false;
-            }
-            if (!shape.points.indices.empty() && !add_points(attrib, shape, include_colors, mesh, ctx))
-            {
-                return false;
-            }
-            return true;
-        }
+
+            // Views for the length of build(); the builder is never copied or stored.
+            // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
+            const obj::Document &document_;
+            // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
+            const std::vector<uint32_t> &materials_;
+            // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
+            ImportContext &ctx_;
+            std::array<double, 3> origin_ = { 0.0, 0.0, 0.0 };
+            std::vector<Pending> pending_;
+            std::vector<uint32_t> head_; // per position, the last entry made for it, or kHashed
+            std::vector<Entry> entries_;
+            std::unordered_map<Key, uint32_t, KeyHash> hashed_; // vertex of each key of a long chain
+        };
     } // namespace
 
     bool load_obj(ImportContext &ctx, scene::Scene &out)
     {
-        ObjScan scan;
-        if (!scan_obj(ctx.path, scan))
-        {
-            ctx.fail("cannot read " + ctx.path);
-            return false;
-        }
-        std::ifstream file;
-        std::string joined;
-        if (scan.continuations)
-        {
-            std::vector<uint8_t> bytes;
-            if (!read_file(ctx.path, bytes))
-            {
-                ctx.fail("cannot read " + ctx.path);
-                return false;
-            }
-            joined = join_continuations(as_text(bytes));
-            // Smoothing directives are logical lines, and a continuation can split one.
-            scan.smoothing = false;
-            for (size_t begin = 0; begin < joined.size() && !scan.smoothing;)
-            {
-                scan.smoothing = is_smoothing_directive(next_line(joined, begin));
-            }
-        }
-        else
-        {
-            file.open(std::filesystem::u8path(ctx.path), std::ios::binary);
-            if (!file)
-            {
-                ctx.fail("cannot read " + ctx.path);
-                return false;
-            }
-        }
-        TextBuffer joined_buffer(joined.data(), joined.size());
-        std::istream joined_stream(&joined_buffer);
-        std::istream &obj_stream = scan.continuations ? joined_stream : file;
-
-        std::vector<MtlBlock> blocks;
-        MtlReader mtl_reader(ctx, blocks);
-        tinyobj::attrib_t attrib;
-        std::vector<tinyobj::shape_t> shapes;
-        std::vector<tinyobj::material_t> materials;
-        std::string warning;
+        obj::Document document;
+        obj::ReadOptions options;
+        options.threads = ctx.options.threads;
         std::string error;
-        const bool parsed = tinyobj::LoadObj(
-            &attrib, &shapes, &materials, &warning, &error, &obj_stream, &mtl_reader, /*triangulate=*/false,
-            /*vertex_color=*/true
-        );
-        if (!parsed)
+        if (!obj::read_obj(ctx.path, options, document, error))
         {
-            ctx.fail(error.empty() ? "could not be parsed" : error);
+            ctx.fail(error);
             return false;
         }
-        report_warnings(warning, ctx);
+        note_document(document, ctx);
 
-        const bool invalid_indices = std::any_of(
-            shapes.begin(), shapes.end(),
-            [&](const tinyobj::shape_t &shape) { return !check_indices(shape, attrib, ctx); }
-        );
-        if (invalid_indices)
+        std::vector<Library> libraries;
+        if (!load_libraries(document, ctx, libraries))
         {
             return false;
         }
-        if (shapes.empty())
-        {
-            ctx.fail("no faces, lines or points");
-            return false;
-        }
+        const std::vector<uint32_t> materials = add_materials(document, libraries, ctx, out);
+        libraries.clear();
 
-        TextureCache textures;
-        textures.ctx = &ctx;
-        textures.scene = &out;
-        // One block per material, in the same order. Should the scan ever split a file
-        // differently from LoadMtl, every material keeps tinyobjloader's values instead.
-        if (blocks.size() != materials.size())
-        {
-            ctx.diagnostics.note(
-                "MTL statements could not be matched to materials; absent keys take tinyobjloader's defaults"
-            );
-            blocks.assign(materials.size(), MtlBlock{});
-            for (size_t i = 0; i < materials.size(); i++)
-            {
-                blocks[i].keys = { "Kd", "Ns", "Tf", "illum" };
-                for (const auto &unknown : materials[i].unknown_parameter)
-                {
-                    blocks[i].stated.push_back(unknown.first);
-                }
-            }
-        }
-        for (size_t i = 0; i < materials.size(); i++)
-        {
-            out.materials.push_back(convert_material(materials[i], blocks[i], textures));
-        }
-
-        // tinyobjloader fills white for vertices without a color, so an all-white set is
-        // indistinguishable from no color data.
-        const bool include_colors =
-            attrib.colors.size() == attrib.vertices.size() &&
-            std::any_of(attrib.colors.begin(), attrib.colors.end(), [](float value) { return value != 1.0f; });
-        const bool smoothing_directive = scan.smoothing;
-
-        // One mesh for the whole file: OBJ positions and smoothing groups are global, so faces
-        // of different `o` / `g` shapes can share a smoothing group, and a consumer generating
-        // normals per mesh must see them together. Each primitive keeps its shape's name.
+        // One mesh for the whole file: OBJ positions and smoothing groups are global, so
+        // elements under different o and g statements can share a smoothing group, and a
+        // consumer generating normals per mesh must see them together.
         scene::Mesh mesh;
-        for (const tinyobj::shape_t &shape : shapes)
+        if (!MeshBuilder(document, materials, ctx).build(mesh))
         {
-            const size_t first = mesh.primitives.size();
-            if (!add_shape(attrib, shape, smoothing_directive, include_colors, mesh, ctx))
-            {
-                return false;
-            }
-            for (size_t p = first; p < mesh.primitives.size(); p++)
-            {
-                mesh.primitives[p].name = shape.name;
-            }
+            return false;
         }
+        document = obj::Document{};
         out.meshes.push_back(std::move(mesh));
 
         scene::Node node;

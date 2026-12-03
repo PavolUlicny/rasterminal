@@ -647,18 +647,16 @@ TEST(normals, smoothing_group_smooths_across_object_boundary)
     ASSERT_EQ(at_origin, 2);
 }
 
-TEST(normals, smoothing_scan_ignores_comments_and_bare_s)
+TEST(normals, smoothing_scan_ignores_comments)
 {
-    // A `# s 1` comment and a value-less bare `s` are NOT smoothing directives, so
-    // the file authors no groups → the crease-angle fallback must run. At a shallow
-    // ~11 deg fold (< 60 deg) the origin stays merged. If the scan false-positived
-    // into group mode, every id would be 0 and the origin would facet (split) → 2.
+    // A `# s 1` comment is NOT a smoothing directive, so the file authors no groups → the
+    // crease-angle fallback must run. At a shallow ~11 deg fold (< 60 deg) the origin stays
+    // merged. If the comment counted, every id would be 0 and the origin would facet (split) → 2.
     const std::string obj = "# s 1\n"
                             "v 0 0 0\n"
                             "v 1 0 0\n"
                             "v 0 1 0\n"
                             "v 0 -1 0.2\n"
-                            "s\n"
                             "f 1 2 3\n"
                             "f 2 1 4\n";
     TmpFile f(tmp_path("rast_sg_scan_noise.obj"), obj);

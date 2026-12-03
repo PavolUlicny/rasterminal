@@ -17,8 +17,6 @@ vendor/meshoptimizer/src
 -isystem
 vendor/stb
 -isystem
-vendor/tinyobjloader
--isystem
 vendor/draco/src
 -isystem
 vendor/basisu/transcoder

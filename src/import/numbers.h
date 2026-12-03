@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace importer
 {
@@ -18,4 +19,11 @@ namespace importer
     // the text, except under MinGW's msvcrt, which rounds it through a double.
     [[nodiscard]] Parsed parse_double(const std::string &text, double &value);
     [[nodiscard]] Parsed parse_float(const std::string &text, float &value);
+
+    // A plain decimal: optional sign, digits with an optional point (at least one digit on
+    // either side), optional exponent; no infinity, NaN or hexadecimal. The whole of `text`
+    // must be the number. The result is rounded once from the text, exactly as parse_double and
+    // parse_float round, without their allocation and locale call for the usual short numbers.
+    [[nodiscard]] Parsed parse_decimal(std::string_view text, double &value);
+    [[nodiscard]] Parsed parse_decimal(std::string_view text, float &value);
 } // namespace importer

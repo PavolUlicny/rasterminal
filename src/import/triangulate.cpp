@@ -160,7 +160,7 @@ namespace importer
             bool along_02 = true;
             if (reflex < 0)
             {
-                // tinyobjloader's choice: split along the shorter diagonal.
+                // The shorter diagonal usually gives the less sliver-shaped pair of triangles.
                 along_02 = length_sq(corners[0], corners[2]) < length_sq(corners[1], corners[3]);
             }
             else

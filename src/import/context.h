@@ -12,7 +12,7 @@ namespace importer
 {
     struct ImportOptions
     {
-        int threads = 1; // image decoding; values below 1 mean 1
+        int threads = 1; // image decoding and OBJ parsing; values below 1 mean 1
     };
 
     // What a format loader receives. Loaders find files through `resources`, report problems

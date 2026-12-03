@@ -196,7 +196,13 @@ namespace importer
 
     uint32_t add_image_file(ImportContext &ctx, scene::Scene &scene, std::string_view authored)
     {
-        const std::string resolved = ctx.resources.resolve(authored, ctx.diagnostics);
+        return add_resolved_image_file(ctx, scene, authored, ctx.resources.resolve(authored, ctx.diagnostics));
+    }
+
+    uint32_t add_resolved_image_file(
+        ImportContext &ctx, scene::Scene &scene, std::string_view authored, const std::string &resolved
+    )
+    {
         std::string key = "missing:" + std::string(authored);
         if (!resolved.empty())
         {

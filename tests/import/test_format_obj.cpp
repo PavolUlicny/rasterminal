@@ -8,6 +8,7 @@
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -185,11 +186,13 @@ TEST(obj_scene, vertices_dedupe_by_index_tuple_and_keep_source_points)
     ASSERT_EQ(primitive.indices.size(), size_t{ 6 });
     ASSERT_EQ(primitive.vertices.uvs.size(), size_t{ 1 });
 
+    const scene::dvec3 &origin = scene.meshes[0].origin;
     size_t origin_vertices = 0;
     for (size_t i = 0; i < primitive.vertices.positions.size(); i++)
     {
         const vec3 &position = primitive.vertices.positions[i];
-        if (position.x == 0.0f && position.y == 0.0f && position.z == 0.0f)
+        if (static_cast<double>(position.x) + origin.x == 0.0 && static_cast<double>(position.y) + origin.y == 0.0 &&
+            static_cast<double>(position.z) + origin.z == 0.0)
         {
             origin_vertices++;
             ASSERT_EQ(primitive.vertices.source_position[i], uint32_t{ 0 });
@@ -239,14 +242,21 @@ TEST(obj_scene, smoothing_groups_and_colors)
     ASSERT_NEAR(vertices.colors[0].values[1].y, 1.0f, 1e-6f);
     ASSERT_NEAR(vertices.colors[0].values[2].z, 1.0f, 1e-6f);
 
+    // Authored white is kept, and a vertex without a color beside colored ones takes white.
     TmpFile white(
         tmp_path("obj_scene_white_colors.obj"), "v 0 0 0 1 1 1\n"
                                                 "v 1 0 0 1 1 1\n"
-                                                "v 0 1 0 1 1 1\n"
+                                                "v 0 1 0\n"
                                                 "f 1 2 3\n"
     );
     const scene::Scene white_scene = import_scene_or_fail(white.path);
-    ASSERT_TRUE(white_scene.meshes[0].primitives[0].vertices.colors.empty());
+    const scene::VertexData &white_vertices = white_scene.meshes[0].primitives[0].vertices;
+    ASSERT_EQ(white_vertices.colors.size(), size_t{ 1 });
+    ASSERT_EQ(white_vertices.colors[0].values.size(), size_t{ 3 });
+    for (const vec4 &color : white_vertices.colors[0].values)
+    {
+        ASSERT_TRUE(color.x == 1.0f && color.y == 1.0f && color.z == 1.0f && color.w == 1.0f);
+    }
 }
 
 TEST(obj_scene, phong_material)
@@ -283,7 +293,7 @@ TEST(obj_scene, phong_material)
     const scene::Material &material = only_material(scene);
     ASSERT_TRUE(material.name == "every");
     ASSERT_EQ(material.model, scene::ShadingModel::Phong);
-    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Unspecified);
+    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Blend);
     ASSERT_TRUE(material.phong.has_value());
     const scene::Phong &phong = *material.phong;
 
@@ -318,7 +328,8 @@ TEST(obj_scene, phong_material)
     ASSERT_NEAR(material.base_color.y, 0.5f, 1e-6f);
     ASSERT_NEAR(material.base_color.z, 0.6f, 1e-6f);
     ASSERT_NEAR(material.base_color.w, 0.75f, 1e-6f);
-    ASSERT_NEAR(material.roughness, 0.0f, 1e-6f);
+    // Without Pr or Pm the core fields hold a rough dielectric.
+    ASSERT_NEAR(material.roughness, 1.0f, 1e-6f);
     ASSERT_NEAR(material.metallic, 0.0f, 1e-6f);
     ASSERT_TRUE(image_uri(scene, material.base_color_texture) == "kd.png");
     ASSERT_TRUE(image_uri(scene, material.normal_texture) == "n.png");
@@ -393,7 +404,7 @@ TEST(obj_scene, extension_blocks)
         if (property.name == "anisor")
         {
             found_anisor = true;
-            ASSERT_TRUE(property.value == std::to_string(0.125f));
+            ASSERT_TRUE(property.value == "0.125");
         }
     }
     ASSERT_TRUE(found_anisor);
@@ -424,12 +435,11 @@ TEST(obj_scene, out_of_range_texture_options_are_ignored)
 
 TEST(obj_scene, texture_options)
 {
-    // tinyobjloader's -o/-s parsers read up to three values, so the unused third component is
-    // explicit before the next option.
+    // -o and -s take their v and w only while numbers follow.
     TmpFile mtl(
         tmp_path("obj_scene_texopt.mtl"), "newmtl M\n"
-                                          "map_Kd -clamp on -o 0.25 0.5 0 -s 2 3 1 d.png\n"
-                                          "map_Bump -bm 0.5 -imfchan z h.png\n"
+                                          "map_Kd -clamp on -o 0.25 0.5 -s 2 3 d.png\n"
+                                          "map_Bump -bm 0.5 -imfchan b h.png\n"
     );
     TmpFile obj(
         tmp_path("obj_scene_texopt.obj"), "mtllib obj_scene_texopt.mtl\n"
@@ -462,6 +472,40 @@ TEST(obj_scene, texture_options)
     ASSERT_EQ(bump.channel, scene::Channel::B);
     ASSERT_FALSE(bump.transform.has_value());
     ASSERT_EQ(scene.textures[bump.texture].sampler, scene::NONE);
+}
+
+// An explicit -imfchan m or l is no longer the slot's default: m reads alpha and l luminance.
+// z (depth) has no channel, so the map keeps the slot's default and the statement goes to the
+// material's extras.
+TEST(obj_scene, imfchan_is_explicit)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_imfchan.mtl"), "newmtl M\n"
+                                           "map_Kd -imfchan m d.png\n"
+                                           "map_Bump -imfchan l h.png\n"
+                                           "map_d -imfchan z o.png\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_imfchan.obj"), "mtllib obj_scene_imfchan.mtl\n"
+                                           "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                           "usemtl M\nf 1 2 3\n"
+    );
+    const importer::ImportResult result = importer::import_scene(obj.path, importer::ImportOptions{});
+    ASSERT_TRUE(result.ok);
+    const scene::Material &material = only_material(result.scene);
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_EQ(material.phong->diffuse_texture.channel, scene::Channel::A);
+    ASSERT_EQ(material.bump_texture.channel, scene::Channel::Luminance);
+    ASSERT_EQ(material.opacity_texture.channel, scene::Channel::Default);
+    ASSERT_EQ(material.extras.properties.size(), size_t{ 1 });
+    ASSERT_TRUE(material.extras.properties[0].name == "map_d");
+    ASSERT_TRUE(material.extras.properties[0].value == "-imfchan z o.png");
+    bool noted = false;
+    for (const std::string &message : result.diagnostics.messages())
+    {
+        noted = noted || message.find("-imfchan z") != std::string::npos;
+    }
+    ASSERT_TRUE(noted);
 }
 
 TEST(obj_scene, texture_paths_use_fallbacks)
@@ -533,9 +577,9 @@ TEST(obj_scene, line_continuations_join_faces_and_maps)
     ASSERT_EQ(scene.images.size(), size_t{ 1 });
 }
 
-// Keys a material's block does not state keep the scene's Phong defaults, not
-// tinyobjloader's: diffuse 0.8, shininess 0, transmission filter 1 and illum -1. A map does
-// not state the factor it scales, so `bare` keeps the defaults beside its texture.
+// Keys a material's block does not state keep the scene's Phong defaults: diffuse 0.8,
+// shininess 0, transmission filter 1 and illum -1. A map does not state the factor it scales,
+// so `bare` keeps the defaults beside its texture.
 TEST(obj_scene, absent_mtl_keys_keep_scene_defaults)
 {
     TmpFile mtl(
@@ -611,7 +655,7 @@ TEST(obj_scene, keys_before_the_first_newmtl_reach_no_material)
     ASSERT_NEAR(material.phong->diffuse.z, 0.8f, 1e-6f);
 }
 
-// Keys tinyobjloader does not map become the material's properties, in file order.
+// Statements the scene has no field for become the material's properties, in file order.
 TEST(obj_scene, unknown_mtl_keys_pass_through_in_file_order)
 {
     TmpFile mtl(
@@ -642,8 +686,8 @@ TEST(obj_scene, unknown_mtl_keys_pass_through_in_file_order)
     ASSERT_TRUE(material.extras.properties[2].value == "x");
 }
 
-// LoadMtl names an unknown key up to its first space, so a tab before it stays in the name.
-TEST(obj_scene, unknown_mtl_key_with_a_tab_keeps_loadmtl_name)
+// A tab ends a keyword as a space does.
+TEST(obj_scene, unknown_mtl_key_ends_at_any_blank)
 {
     TmpFile mtl(tmp_path("obj_scene_tabkey.mtl"), "newmtl U\nzebra\t1 2\n");
     TmpFile obj(
@@ -652,26 +696,11 @@ TEST(obj_scene, unknown_mtl_key_with_a_tab_keeps_loadmtl_name)
     const scene::Scene scene = import_scene_or_fail(obj.path);
     const scene::Material &material = only_material(scene);
     ASSERT_EQ(material.extras.properties.size(), size_t{ 1 });
-    ASSERT_TRUE(material.extras.properties[0].name == "zebra\t1");
+    ASSERT_TRUE(material.extras.properties[0].name == "zebra");
+    ASSERT_TRUE(material.extras.properties[0].value == "1 2");
 }
 
-// A NUL inside a newmtl name ends the name for LoadMtl but not for the key scan; the import
-// still loads and keeps tinyobjloader's values.
-TEST(obj_scene, mtl_scan_disagreement_does_not_fail_the_import)
-{
-    const std::string text("newmtl \0junk\nnewmtl A\nKd 1 0 0\n", 31);
-    TmpFile mtl(tmp_path("obj_scene_nulname.mtl"), text);
-    TmpFile obj(
-        tmp_path("obj_scene_nulname.obj"),
-        "mtllib obj_scene_nulname.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl A\nf 1 2 3\n"
-    );
-    const scene::Scene scene = import_scene_or_fail(obj.path);
-    const scene::Material &material = only_material(scene);
-    ASSERT_TRUE(material.phong.has_value());
-    ASSERT_NEAR(material.phong->diffuse.x, 1.0f, 1e-6f);
-}
-
-// tinyobjloader ends a line at a bare carriage return too, so the continuation pre-scan does.
+// A bare carriage return ends a line, so a continuation can end there too.
 TEST(obj_scene, continuations_in_carriage_return_files)
 {
     TmpFile obj(tmp_path("obj_scene_cr.obj"), "v 0 0 0\rv 1 0 0\rv 0 1 0\rf 1 2 \\\r3\r");
@@ -712,4 +741,443 @@ TEST(obj_scene, mtllib_resolves_through_fallbacks)
         }
     }
     ASSERT_TRUE(noted);
+}
+
+namespace
+{
+    const scene::Primitive &primitive_of(const scene::Scene &scene, scene::Topology topology)
+    {
+        const std::vector<scene::Primitive> &primitives = scene.meshes[0].primitives;
+        size_t found = 0;
+        while (found < primitives.size() && primitives[found].topology != topology)
+        {
+            found++;
+        }
+        ASSERT_TRUE(found < primitives.size());
+        return primitives[found];
+    }
+
+    std::string property(const scene::Extras &extras, const std::string &name)
+    {
+        for (const scene::Property &entry : extras.properties)
+        {
+            if (entry.name == name)
+            {
+                return entry.value;
+            }
+        }
+        return "<absent>";
+    }
+
+    bool noted(const importer::ImportResult &result, const std::string &text)
+    {
+        const std::vector<std::string> &messages = result.diagnostics.messages();
+        return std::any_of(
+            messages.begin(), messages.end(),
+            [&](const std::string &message) { return message.find(text) != std::string::npos; }
+        );
+    }
+
+    // A directory under the temporary directory, removed with everything in it.
+    struct TmpDirectory
+    {
+        std::filesystem::path path;
+        explicit TmpDirectory(const char *name) : path(std::filesystem::temp_directory_path() / name)
+        {
+            std::filesystem::create_directories(path);
+        }
+        ~TmpDirectory()
+        {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+        TmpDirectory(const TmpDirectory &) = delete;
+        TmpDirectory &operator=(const TmpDirectory &) = delete;
+        TmpDirectory(TmpDirectory &&) = delete;
+        TmpDirectory &operator=(TmpDirectory &&) = delete;
+    };
+} // namespace
+
+// Each element appears once, under the material it was read with, whatever its kind.
+TEST(obj_scene, lines_and_points_keep_their_material)
+{
+    TmpFile mtl(tmp_path("obj_scene_elemmat.mtl"), "newmtl A\nKd 1 0 0\nnewmtl B\nKd 0 0 1\n");
+    TmpFile obj(
+        tmp_path("obj_scene_elemmat.obj"), "mtllib obj_scene_elemmat.mtl\n"
+                                           "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                           "usemtl A\nl 1 2 3\n"
+                                           "usemtl B\np 1 2\nf 1 2 3\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.meshes[0].primitives.size(), size_t{ 3 });
+    const scene::Primitive &lines = primitive_of(scene, scene::Topology::Lines);
+    ASSERT_EQ(lines.material, uint32_t{ 0 });
+    ASSERT_EQ(lines.indices.size(), size_t{ 4 });
+    const scene::Primitive &points = primitive_of(scene, scene::Topology::Points);
+    ASSERT_EQ(points.material, uint32_t{ 1 });
+    ASSERT_EQ(points.indices.size(), size_t{ 2 });
+    ASSERT_EQ(primitive_of(scene, scene::Topology::Triangles).material, uint32_t{ 1 });
+}
+
+// A group holding only lines survives the next g, and an object and its groups stay apart: the
+// primitive takes the object's name and keeps both as written.
+TEST(obj_scene, groups_and_objects_stay_apart)
+{
+    TmpFile obj(
+        tmp_path("obj_scene_groups.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                          "o thing\ng edges\nl 1 2\n"
+                                          "g left side\nf 1 2 3\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.meshes[0].primitives.size(), size_t{ 2 });
+    const scene::Primitive &lines = primitive_of(scene, scene::Topology::Lines);
+    ASSERT_TRUE(lines.name == "thing");
+    ASSERT_TRUE(property(lines.extras, "o") == "thing");
+    ASSERT_TRUE(property(lines.extras, "g") == "edges");
+    const scene::Primitive &faces = primitive_of(scene, scene::Topology::Triangles);
+    ASSERT_TRUE(faces.name == "thing");
+    ASSERT_TRUE(property(faces.extras, "g") == "left side");
+
+    TmpFile grouped(tmp_path("obj_scene_groups_only.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\ng a b\nf 1 2 3\n");
+    const scene::Scene group_scene = import_scene_or_fail(grouped.path);
+    ASSERT_TRUE(group_scene.meshes[0].primitives[0].name == "a b");
+    ASSERT_TRUE(property(group_scene.meshes[0].primitives[0].extras, "o") == "<absent>");
+}
+
+// mtllib names several libraries, separated by any blank, and every one loads; a name that is
+// one file with a blank in it loads too.
+TEST(obj_scene, every_material_library_loads)
+{
+    TmpFile a(tmp_path("obj_scene_lib_a.mtl"), "newmtl A\nKd 1 0 0\n");
+    TmpFile b(tmp_path("obj_scene_lib_b.mtl"), "newmtl B\nKd 0 1 0\n");
+    TmpFile spaced(tmp_path("obj_scene lib c.mtl"), "newmtl C\nKd 0 0 1\n");
+    TmpFile obj(
+        tmp_path("obj_scene_libs.obj"), "mtllib\tobj_scene_lib_a.mtl obj_scene_lib_b.mtl\n"
+                                        "mtllib obj_scene lib c.mtl\n"
+                                        "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                        "usemtl A\nf 1 2 3\nusemtl B\nf 1 3 2\nusemtl C\nl 1 2\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.materials.size(), size_t{ 3 });
+    ASSERT_TRUE(scene.materials[0].name == "A");
+    ASSERT_TRUE(scene.materials[1].name == "B");
+    ASSERT_TRUE(scene.materials[2].name == "C");
+    ASSERT_EQ(scene.meshes[0].primitives.size(), size_t{ 3 });
+    for (uint32_t i = 0; i < 3; i++)
+    {
+        ASSERT_EQ(scene.meshes[0].primitives[i].material, i);
+    }
+}
+
+// A map option takes only the arguments it has, so the file name after it stays the file.
+TEST(obj_scene, map_options_take_their_own_arguments)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_mapargs.mtl"), "newmtl M\n"
+                                           "map_Kd -o 0.25 kd.png\n"
+                                           "map_Ks -cc on ks.png\n"
+                                           "map_Ka -s 2 -blendu off my ka.png\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_mapargs.obj"), "mtllib obj_scene_mapargs.mtl\n"
+                                           "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl M\nf 1 2 3\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    const scene::Phong &phong = *material.phong;
+    ASSERT_TRUE(image_uri(scene, phong.diffuse_texture) == "kd.png");
+    ASSERT_TRUE(phong.diffuse_texture.transform.has_value());
+    ASSERT_NEAR(phong.diffuse_texture.transform->offset.x, 0.25f, 1e-6f);
+    ASSERT_TRUE(image_uri(scene, phong.specular_texture) == "ks.png");
+    ASSERT_TRUE(image_uri(scene, phong.ambient_texture) == "my ka.png");
+    ASSERT_TRUE(phong.ambient_texture.transform.has_value());
+    ASSERT_NEAR(phong.ambient_texture.transform->scale.x, 2.0f, 1e-6f);
+    ASSERT_NEAR(phong.ambient_texture.transform->scale.y, 1.0f, 1e-6f);
+}
+
+// Maps of a library in another directory resolve from that directory.
+TEST(obj_scene, nested_library_maps_resolve_from_its_directory)
+{
+    TmpDirectory directory("obj_scene_nested");
+    std::filesystem::create_directories(directory.path / "sub");
+    const std::string sub = (directory.path / "sub").string();
+    TmpFile texture(sub + "/wood.bmp", k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    TmpFile mtl(sub + "/m.mtl", "newmtl M\nmap_Kd wood.bmp\n");
+    TmpFile obj(
+        (directory.path / "model.obj").string(), "mtllib sub/m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl M\nf 1 2 3\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    const scene::TextureRef &ref = material.phong->diffuse_texture;
+    ASSERT_TRUE(ref.valid());
+    const scene::Image &image = scene.images[scene.textures[ref.texture].image];
+    ASSERT_TRUE(image.uri == "wood.bmp");
+    ASSERT_FALSE(image.levels.empty());
+}
+
+// refl with a cube face has no slot, options the scene cannot carry keep their statement in
+// the extras, and map_Kn is a normal map.
+TEST(obj_scene, unmapped_map_statements_are_kept)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_unmapped.mtl"), "newmtl M\n"
+                                            "refl -type cube_top top.png\n"
+                                            "map_Kd -mm 0.1 0.9 kd.png\n"
+                                            "map_Kn n.png\n"
+                                            "decal decal.png\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_unmapped.obj"), "mtllib obj_scene_unmapped.mtl\n"
+                                            "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl M\nf 1 2 3\n"
+    );
+    const importer::ImportResult result = importer::import_scene(obj.path, importer::ImportOptions{});
+    ASSERT_TRUE(result.ok);
+    const scene::Material &material = only_material(result.scene);
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_FALSE(material.phong->reflection_texture.valid());
+    ASSERT_TRUE(material.phong->diffuse_texture.valid());
+    ASSERT_TRUE(image_uri(result.scene, material.normal_texture) == "n.png");
+    ASSERT_TRUE(property(material.extras, "refl") == "-type cube_top top.png");
+    ASSERT_TRUE(property(material.extras, "map_Kd") == "-mm 0.1 0.9 kd.png");
+    ASSERT_TRUE(property(material.extras, "decal") == "decal.png");
+    ASSERT_TRUE(noted(result, "map_Kd options not applied: -mm"));
+    ASSERT_TRUE(noted(result, "decal is not used"));
+}
+
+// PBR statements count when stated, whatever their value, and a map without its factor reads
+// at full strength.
+TEST(obj_scene, pbr_presence_not_value)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_presence.mtl"), "newmtl zero\nPr 0\nPm 0\n"
+                                            "newmtl maps\nmap_Pr r.png\nmap_Pm m.png\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_presence.obj"), "mtllib obj_scene_presence.mtl\n"
+                                            "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl zero\nf 1 2 3\nusemtl maps\nf 1 3 2\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.materials.size(), size_t{ 2 });
+    const scene::Material &zero = scene.materials[0];
+    ASSERT_EQ(zero.model, scene::ShadingModel::MetallicRoughness);
+    ASSERT_NEAR(zero.roughness, 0.0f, 1e-6f);
+    ASSERT_NEAR(zero.metallic, 0.0f, 1e-6f);
+    const scene::Material &maps = scene.materials[1];
+    ASSERT_EQ(maps.model, scene::ShadingModel::MetallicRoughness);
+    ASSERT_NEAR(maps.roughness, 1.0f, 1e-6f);
+    ASSERT_NEAR(maps.metallic, 1.0f, 1e-6f);
+    ASSERT_TRUE(maps.roughness_texture.valid());
+    ASSERT_TRUE(maps.metallic_texture.valid());
+}
+
+// d -halo keeps its factor, a spectral color leaves the default in place and an xyz color is
+// converted to linear sRGB (D65 white is white).
+TEST(obj_scene, halo_spectral_and_xyz_colors)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_colorforms.mtl"), "newmtl M\n"
+                                              "d -halo 0.5\n"
+                                              "Kd spectral curve.rfl 2\n"
+                                              "Ka xyz 0.95047 1 1.08883\n"
+                                              "Ks xyz 0.5\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_colorforms.obj"), "mtllib obj_scene_colorforms.mtl\n"
+                                              "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl M\nf 1 2 3\n"
+    );
+    const importer::ImportResult result = importer::import_scene(obj.path, importer::ImportOptions{});
+    ASSERT_TRUE(result.ok);
+    const scene::Material &material = only_material(result.scene);
+    ASSERT_TRUE(material.phong.has_value());
+    const scene::Phong &phong = *material.phong;
+    ASSERT_NEAR(phong.opacity, 0.5f, 1e-6f);
+    ASSERT_NEAR(phong.diffuse.x, 0.8f, 1e-6f);
+    ASSERT_NEAR(phong.ambient.x, 1.0f, 1e-3f);
+    ASSERT_NEAR(phong.ambient.y, 1.0f, 1e-3f);
+    ASSERT_NEAR(phong.ambient.z, 1.0f, 1e-3f);
+    // X = Y = Z = 0.5 is not gray in sRGB primaries.
+    ASSERT_NEAR(phong.specular.x, 0.5f * (3.2404542f - 1.5371385f - 0.4985314f), 1e-5f);
+    ASSERT_NEAR(phong.specular.z, 0.5f * (0.0556434f - 0.2040259f + 1.0572252f), 1e-5f);
+    ASSERT_TRUE(noted(result, "d -halo"));
+    ASSERT_TRUE(noted(result, "Kd is a spectral curve"));
+    ASSERT_TRUE(property(material.extras, "Kd") == "spectral curve.rfl 2");
+}
+
+// Any physically based statement selects the metallic-roughness model, which reads opacity
+// only under a stated blend, and sharpness, which the scene has no field for, stays in extras.
+TEST(obj_scene, pbr_extensions_alone_and_dissolve)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_coat.mtl"), "newmtl coat\nPc 1\nd 0.25\nsharpness 700\n"
+                                        "newmtl solid\nPr 0.3\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_coat.obj"), "mtllib obj_scene_coat.mtl\n"
+                                        "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl coat\nf 1 2 3\nusemtl solid\nf 1 3 2\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.materials.size(), size_t{ 2 });
+    const scene::Material &coat = scene.materials[0];
+    ASSERT_EQ(coat.model, scene::ShadingModel::MetallicRoughness);
+    ASSERT_TRUE(coat.clearcoat.has_value());
+    ASSERT_EQ(coat.alpha_mode, scene::AlphaMode::Blend);
+    ASSERT_NEAR(coat.base_color.w, 0.25f, 1e-6f);
+    ASSERT_TRUE(property(coat.extras, "sharpness") == "700");
+    ASSERT_EQ(scene.materials[1].alpha_mode, scene::AlphaMode::Unspecified);
+}
+
+// A texture path that exists as written beside the model wins over the material library
+// directory's match by file name alone.
+TEST(obj_scene, exact_texture_path_beats_a_fallback)
+{
+    TmpDirectory directory("obj_scene_exact_texture");
+    std::filesystem::create_directories(directory.path / "sub");
+    std::filesystem::create_directories(directory.path / "textures");
+    TmpFile fallback((directory.path / "sub" / "paint.bmp").string(), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    TmpFile exact((directory.path / "textures" / "paint.bmp").string(), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    TmpFile mtl((directory.path / "sub" / "m.mtl").string(), "newmtl M\nmap_Kd textures/paint.bmp\n");
+    TmpFile obj(
+        (directory.path / "model.obj").string(), "mtllib sub/m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl M\nf 1 2 3\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    const scene::TextureRef &ref = material.phong->diffuse_texture;
+    ASSERT_TRUE(ref.valid());
+    const std::filesystem::path chosen = scene.images[scene.textures[ref.texture].image].path;
+    ASSERT_TRUE(chosen.parent_path().filename() == "textures");
+}
+
+// A fourth number on v is a weight for rational curves and surfaces, not a color.
+TEST(obj_scene, vertex_weight_is_not_a_color)
+{
+    TmpFile obj(tmp_path("obj_scene_weight.obj"), "v 0 0 0 0.5\nv 1 0 0 0.5\nv 0 1 0 0.5\nf 1 2 3\n");
+    const importer::ImportResult result = importer::import_scene(obj.path, importer::ImportOptions{});
+    ASSERT_TRUE(result.ok);
+    ASSERT_TRUE(result.scene.meshes[0].primitives[0].vertices.colors.empty());
+    ASSERT_TRUE(noted(result, "vertex weights"));
+}
+
+// Blanks are space, tab, vertical tab and form feed, and a comment never continues onto the
+// next line, even when it ends in a backslash.
+TEST(obj_scene, blanks_and_comments)
+{
+    TmpFile obj(
+        tmp_path("obj_scene_blanks.obj"), "v 0 0 0\nv\t1 0 0\nv 0\v1\f0\n"
+                                          "# a comment \\\n"
+                                          "f 1 2 3\n"
+                                          "s\voff\n"
+                                          "l 1 2 \n"
+                                          "p\t3\t\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.meshes[0].primitives.size(), size_t{ 3 });
+    ASSERT_EQ(primitive_of(scene, scene::Topology::Triangles).indices.size(), size_t{ 3 });
+    ASSERT_EQ(primitive_of(scene, scene::Topology::Lines).indices.size(), size_t{ 2 });
+    ASSERT_EQ(primitive_of(scene, scene::Topology::Points).indices.size(), size_t{ 1 });
+}
+
+// What one material states never depends on its neighbours: a block with an unusual name
+// before it leaves B's unstated Kd at the default.
+TEST(obj_scene, presence_is_per_material)
+{
+    const char raw[] = "newmtl \0junk\nKd 1 0 0\nnewmtl B\nNs 10\n";
+    const std::string text(raw, sizeof(raw) - 1);
+    TmpFile mtl(tmp_path("obj_scene_nulname.mtl"), text);
+    TmpFile obj(
+        tmp_path("obj_scene_nulname.obj"),
+        "mtllib obj_scene_nulname.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl B\nf 1 2 3\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.materials.size(), size_t{ 2 });
+    const scene::Material &b = scene.materials[1];
+    ASSERT_TRUE(b.name == "B");
+    ASSERT_TRUE(b.phong.has_value());
+    ASSERT_NEAR(b.phong->diffuse.x, 0.8f, 1e-6f);
+    ASSERT_NEAR(b.phong->shininess, 10.0f, 1e-6f);
+    ASSERT_EQ(scene.meshes[0].primitives[0].material, uint32_t{ 1 });
+}
+
+// Faces with and without normals or texture vertices form separate primitives, so neither
+// loses what it has.
+TEST(obj_scene, partial_attributes_split_primitives)
+{
+    TmpFile obj(
+        tmp_path("obj_scene_partial.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvn 0 0 1\n"
+                                           "f 1/1/1 2/1/1 3/1/1\nf 1 3 2\nf 1//1 3//1 2//1\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const std::vector<scene::Primitive> &primitives = scene.meshes[0].primitives;
+    ASSERT_EQ(primitives.size(), size_t{ 3 });
+    ASSERT_EQ(primitives[0].vertices.normals.size(), size_t{ 3 });
+    ASSERT_EQ(primitives[0].vertices.uvs.size(), size_t{ 1 });
+    ASSERT_TRUE(primitives[1].vertices.normals.empty());
+    ASSERT_TRUE(primitives[1].vertices.uvs.empty());
+    ASSERT_EQ(primitives[2].vertices.normals.size(), size_t{ 3 });
+    ASSERT_TRUE(primitives[2].vertices.uvs.empty());
+    // One source point list across the primitives.
+    ASSERT_EQ(primitives[1].vertices.source_position[0], primitives[0].vertices.source_position[0]);
+}
+
+// Positions are offsets from a mesh origin near the bounding-box centre, so coordinates far
+// from zero keep float precision.
+TEST(obj_scene, large_coordinates_keep_precision)
+{
+    TmpFile obj(
+        tmp_path("obj_scene_far.obj"), "v 5000000.125 40000000.25 10\n"
+                                       "v 5000000.375 40000000.5 10\n"
+                                       "v 5000000.125 40000000.75 10.0625\n"
+                                       "f 1 2 3\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Mesh &mesh = scene.meshes[0];
+    const scene::VertexData &vertices = mesh.primitives[0].vertices;
+    ASSERT_EQ(static_cast<double>(vertices.positions[1].x) + mesh.origin.x, 5000000.375);
+    ASSERT_EQ(static_cast<double>(vertices.positions[2].y) + mesh.origin.y, 40000000.75);
+    ASSERT_EQ(static_cast<double>(vertices.positions[2].z) + mesh.origin.z, 10.0625);
+}
+
+// A vertex no element uses does not bound the mesh, so a stray one far away cannot move the
+// origin off the geometry and merge its vertices in float.
+TEST(obj_scene, unused_vertices_leave_the_origin)
+{
+    TmpFile obj(tmp_path("obj_scene_stray.obj"), "v 1000000000 0 0\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 2 3 4\n");
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Mesh &mesh = scene.meshes[0];
+    ASSERT_TRUE(mesh.origin.x < 2.0);
+    const scene::VertexData &vertices = mesh.primitives[0].vertices;
+    ASSERT_TRUE(vertices.positions[0].x != vertices.positions[1].x);
+}
+
+// One position with a texture vertex per face makes a long chain, which moves to a hash table
+// and must still find every vertex already made: the second copy of the fan adds none.
+TEST(obj_scene, long_vertex_chains_still_dedupe)
+{
+    constexpr int kFaces = 100;
+    std::string text = "v 0 0 0\n";
+    for (int i = 0; i <= kFaces; i++)
+    {
+        text += "v " + std::to_string(i) + " 1 0\n";
+    }
+    for (int i = 0; i <= kFaces; i++)
+    {
+        text += "vt 0 " + std::to_string(i) + "\n";
+    }
+    for (int copy = 0; copy < 2; copy++)
+    {
+        for (int i = 1; i <= kFaces; i++)
+        {
+            text += "f 1/" + std::to_string(i) + " " + std::to_string(i + 1) + "/" + std::to_string(kFaces + 1) + " " +
+                    std::to_string(i + 2) + "/" + std::to_string(kFaces + 1) + "\n";
+        }
+    }
+    TmpFile obj(tmp_path("obj_scene_fan.obj"), text);
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Primitive &primitive = scene.meshes[0].primitives[0];
+    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ (2 * kFaces) + 1 });
+    const std::vector<uint32_t> &indices = primitive.indices;
+    const auto half = static_cast<std::ptrdiff_t>(indices.size() / 2);
+    ASSERT_TRUE(std::equal(indices.begin(), indices.begin() + half, indices.begin() + half));
 }
