@@ -105,6 +105,7 @@ namespace
     {
         scene::Image image;
         image.format = format;
+        image.source_channels = scene::SourceChannels::RGBA;
         image.levels.emplace_back();
         image.levels[0].width = width;
         image.levels[0].height = height;

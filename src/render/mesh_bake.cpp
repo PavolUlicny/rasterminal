@@ -237,6 +237,9 @@ namespace
             normal,
             Vec3d{ static_cast<double>(authored.x), static_cast<double>(authored.y), static_cast<double>(authored.z) }
         );
+        // Narrowing before normalizing overflows float once the inverse scale passes FLT_MAX,
+        // as for a one-axis scale below about 1e-39, and the normal turns NaN. Accepted: this
+        // bake goes with the renderer rewrite.
         return normalize(to_vec3(transformed));
     }
 

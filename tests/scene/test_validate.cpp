@@ -50,7 +50,7 @@ namespace
                                                  { 1.0f, 0.0f, 0.0f, 0.0f } };
         primitive.vertices.source_position = { 0, 1, 2 };
         primitive.vertices.custom.resize(1);
-        primitive.vertices.custom[0].name = "splat:opacity";
+        primitive.vertices.custom[0].name = "quality";
         primitive.vertices.custom[0].components = 1;
         primitive.vertices.custom[0].values = { 1.0f, 1.0f, 1.0f };
         primitive.faces.smoothing_groups = { 1 };
@@ -84,6 +84,7 @@ namespace
         s.images[0].levels[0].width = 2;
         s.images[0].levels[0].height = 2;
         s.images[0].levels[0].pixels.resize(16);
+        s.images[0].source_channels = scene::SourceChannels::RGBA;
 
         s.skins.resize(1);
         s.skins[0].joints = { 1 };
@@ -270,6 +271,44 @@ TEST(validate, lod_groups_are_checked)
     expect_error(s, "nodes[0].lod.thresholds[0]");
 
     s = valid_scene();
+    lod.thresholds = { -1.0 };
+    s.nodes[0].lod = lod;
+    expect_error(s, "nodes[0].lod.thresholds[0]");
+
+    s = valid_scene();
+    lod.levels = { 0, 2, 0 };
+    lod.thresholds = { 1.0, 2.0 };
+    s.nodes[0].lod = lod;
+    expect_error(s, "nodes[0].lod.levels[2]");
+
+    // Distances rise and coverage falls; equal neighbours are in order either way.
+    s = valid_scene();
+    s.nodes.resize(4);
+    lod.levels = { 0, 2, 3 };
+    lod.metric = scene::LodMetric::Distance;
+    lod.thresholds = { 2.0, 1.0 };
+    s.nodes[0].lod = lod;
+    expect_error(s, "nodes[0].lod.thresholds[1]");
+    lod.metric = scene::LodMetric::ScreenCoverage;
+    s.nodes[0].lod = lod;
+    ASSERT_TRUE(scene::validate(s).empty());
+    lod.thresholds = { 1.0, 2.0 };
+    s.nodes[0].lod = lod;
+    expect_error(s, "nodes[0].lod.thresholds[1]");
+    lod.metric = scene::LodMetric::Unspecified;
+    lod.thresholds = { 1.0, 1.0 };
+    s.nodes[0].lod = lod;
+    ASSERT_TRUE(scene::validate(s).empty());
+
+    s = valid_scene();
+    s.nodes.resize(5);
+    lod.levels = { 0, 2, 3, 4 };
+    lod.thresholds = { 1.0, 2.0, 1.5 };
+    s.nodes[0].lod = lod;
+    expect_error(s, "nodes[0].lod.thresholds[2]");
+
+    s = valid_scene();
+    lod.levels = { 0, 2 };
     lod.thresholds.clear();
     s.nodes[0].lod = lod;
     ASSERT_TRUE(scene::validate(s).empty());
@@ -532,6 +571,22 @@ TEST(validate, every_material_texture_slot_is_checked)
     ASSERT_TRUE(scene::validate(s).empty());
 }
 
+// A shading model reads its block, so the block must be there.
+TEST(validate, shading_model_needs_its_block)
+{
+    scene::Scene s = valid_scene();
+    s.materials[0].model = scene::ShadingModel::Phong;
+    expect_error(s, "materials[0].model");
+    s.materials[0].phong.emplace();
+    ASSERT_TRUE(scene::validate(s).empty());
+
+    s = valid_scene();
+    s.materials[0].model = scene::ShadingModel::SpecularGlossiness;
+    expect_error(s, "materials[0].model");
+    s.materials[0].specular_glossiness.emplace();
+    ASSERT_TRUE(scene::validate(s).empty());
+}
+
 TEST(validate, texture_references_are_checked)
 {
     scene::Scene s = valid_scene();
@@ -550,6 +605,17 @@ TEST(validate, texture_references_are_checked)
     s.textures[0].image = scene::NONE;
     s.textures[0].fallback = scene::NONE;
     s.textures[0].sampler = scene::NONE;
+    ASSERT_TRUE(scene::validate(s).empty());
+}
+
+TEST(validate, decoded_images_name_their_source_channels)
+{
+    scene::Scene s = valid_scene();
+    s.images[0].source_channels = scene::SourceChannels::Unknown;
+    expect_error(s, "images[0].source_channels");
+
+    // Unknown marks an image no decoder read, which is valid.
+    s.images[0].levels.clear();
     ASSERT_TRUE(scene::validate(s).empty());
 }
 
@@ -648,6 +714,31 @@ TEST(validate, animation_samplers_are_checked)
     s.animations[0].samplers[0].times.clear();
     s.animations[0].samplers[0].values.clear();
     ASSERT_TRUE(scene::validate(s).empty());
+}
+
+TEST(validate, animation_playback_ranges_are_paired)
+{
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    scene::Scene s = valid_scene();
+    s.animations[0].start = 0.0;
+    s.animations[0].end = 2.0;
+    ASSERT_TRUE(scene::validate(s).empty());
+
+    s.animations[0].end = 0.0;
+    ASSERT_TRUE(scene::validate(s).empty());
+
+    s.animations[0].start = 1.0;
+    expect_error(s, "animations[0].end");
+
+    s.animations[0].end = nan;
+    expect_error(s, "animations[0]");
+
+    s.animations[0].start = nan;
+    s.animations[0].end = 1.0;
+    expect_error(s, "animations[0]");
+
+    s.animations[0].start = -std::numeric_limits<double>::infinity();
+    expect_error(s, "animations[0]");
 }
 
 TEST(validate, animation_channels_are_checked)
@@ -790,6 +881,28 @@ TEST(validate, vertex_data_must_be_finite)
     s.meshes[0].primitives[0].vertices.colors[0].values[0].x = nan;
     // A NaN color does not break indexing.
     ASSERT_TRUE(scene::validate(s).empty());
+
+    // A NaN weight poisons the vertex's weight sum, even beside a single joint.
+    s = valid_scene();
+    s.meshes[0].primitives[0].vertices.joints[0].weights[2].x = nan;
+    expect_error(s, P + ".vertices.joints[0].weights[2]");
+
+    s = valid_scene();
+    s.meshes[0].morph_weights[0] = inf;
+    expect_error(s, "meshes[0].morph_weights[0]");
+
+    s = valid_scene();
+    s.nodes[0].morph_weights = { nan };
+    expect_error(s, "nodes[0].morph_weights[0]");
+
+    // w is the bitangent's sign, so 0 or a scale of it would flatten or stretch normal maps.
+    s = valid_scene();
+    s.meshes[0].primitives[0].vertices.tangents[1].w = 0.0f;
+    expect_error(s, P + ".vertices.tangents[1].w");
+    s.meshes[0].primitives[0].vertices.tangents[1].w = 0.5f;
+    expect_error(s, P + ".vertices.tangents[1].w");
+    s.meshes[0].primitives[0].vertices.tangents[1].w = -1.0f;
+    ASSERT_TRUE(scene::validate(s).empty());
 }
 
 TEST(validate, indices_match_topology_and_vertex_count)
@@ -885,6 +998,42 @@ TEST(validate, face_arrays_count_elements)
     expect_error(s, P + ".faces.normals");
 }
 
+TEST(validate, splat_attributes_are_checked)
+{
+    const std::string C = "meshes[0].primitives[0].vertices.custom[0]";
+    const auto with_splat = [](const char *name, uint32_t components, std::vector<float> values)
+    {
+        scene::Scene s = valid_scene();
+        scene::CustomAttribute &attribute = s.meshes[0].primitives[0].vertices.custom[0];
+        attribute.name = name;
+        attribute.components = components;
+        attribute.values = std::move(values);
+        return s;
+    };
+
+    expect_error(with_splat("splat:opacity", 1, { 1.0f, 1.5f, 0.0f }), C + ".values[1]");
+    expect_error(with_splat("splat:opacity", 1, { 1.0f, -0.5f, 0.0f }), C + ".values[1]");
+    expect_error(
+        with_splat("splat:opacity", 1, { 1.0f, std::numeric_limits<float>::quiet_NaN(), 0.0f }), C + ".values[1]"
+    );
+    expect_error(with_splat("splat:opacity", 3, std::vector<float>(9, 0.5f)), C + ".components");
+
+    expect_error(
+        with_splat("splat:scale", 3, { 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 0.0f, 0.0f, 0.0f }), C + ".values[4]"
+    );
+
+    std::vector<float> rotations = { 0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 0.5f, 0.5f, 0.5f, 0.0f, 0.6f, 0.0f, 0.8f };
+    ASSERT_TRUE(scene::validate(with_splat("splat:rotation", 4, rotations)).empty());
+    rotations[8] = 0.1f;
+    expect_error(with_splat("splat:rotation", 4, rotations), C + ".values[8]");
+
+    expect_error(with_splat("splat:sh", 6, std::vector<float>(18, 0.0f)), C + ".components");
+    std::vector<float> sh(27, 0.0f);
+    ASSERT_TRUE(scene::validate(with_splat("splat:sh", 9, sh)).empty());
+    sh[20] = std::numeric_limits<float>::infinity();
+    expect_error(with_splat("splat:sh", 9, sh), C + ".values[20]");
+}
+
 TEST(validate, morph_shapes_are_checked)
 {
     const std::string P = "meshes[0].primitives[0]";
@@ -905,6 +1054,15 @@ TEST(validate, morph_shapes_are_checked)
 
     s.meshes[0].primitives[0].targets[0].shapes[0].positions.emplace_back(0.0f, 0.0f, 0.0f);
     expect_error(s, S + ".positions");
+
+    s.meshes[0].primitives[0].targets[0].shapes[0].vertices = { 1, 1 };
+    expect_error(s, S + ".vertices[1]");
+
+    s.meshes[0].primitives[0].targets[0].shapes[0].vertices = { 2, 1 };
+    expect_error(s, S + ".vertices[1]");
+
+    s.meshes[0].primitives[0].targets[0].shapes[0].vertices = { 1, 2 };
+    ASSERT_TRUE(scene::validate(s).empty());
 
     s = valid_scene();
     s.meshes[0].primitives[0].targets[0].shapes[0].positions[0].x = std::numeric_limits<float>::quiet_NaN();
@@ -1006,6 +1164,21 @@ TEST(validate, joint_indices_fit_every_binding_skin)
     s.nodes[2].mesh = 0;
     s.nodes[2].skin = 1;
     expect_error(s, P + ".vertices.joints[0].joints[2]");
+}
+
+// Blended skinning reads each vertex's dual-quaternion share, so the attribute must be there.
+TEST(validate, blended_skins_need_the_dual_quaternion_share)
+{
+    scene::Scene s = valid_scene();
+    s.skins[0].method = scene::SkinningMethod::Blended;
+    expect_error(s, "meshes[0].primitives[0].vertices.custom");
+
+    scene::CustomAttribute share;
+    share.name = "skin:dq_weight";
+    share.components = 1;
+    share.values = { 0.0f, 0.5f, 1.0f };
+    s.meshes[0].primitives[0].vertices.custom.push_back(share);
+    ASSERT_TRUE(scene::validate(s).empty());
 }
 
 TEST(validate, weights_channel_matches_the_target_count)

@@ -87,6 +87,19 @@ namespace importer::obj
             {
                 std::string_view arguments = text;
                 const std::string_view keyword = take_token(arguments);
+                // A token starting with '#' starts a comment, as in OBJ, except where names and
+                // file names keep it as text.
+                if (!mtl_keeps_hash(keyword))
+                {
+                    for (size_t i = 0; i < arguments.size(); i++)
+                    {
+                        if (arguments[i] == '#' && (i == 0 || is_blank(arguments[i - 1])))
+                        {
+                            arguments = arguments.substr(0, i);
+                            break;
+                        }
+                    }
+                }
                 arguments = trim(arguments);
                 // Blender writes newmtl and usemtl without a name for an empty material slot, so
                 // the empty name is a name like any other.
@@ -494,6 +507,12 @@ namespace importer::obj
                         if (!required(option, value))
                         {
                             return false;
+                        }
+                        if (is_option(value))
+                        {
+                            return fail(
+                                map.keyword + " -colorspace names no color space before '" + std::string(value) + "'"
+                            );
                         }
                         map.colorspace = std::string(value);
                     }

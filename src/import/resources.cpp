@@ -309,30 +309,41 @@ namespace importer
 
     Resources::Resources(std::string_view model_path) : directory_(directory_of(model_path)) {}
 
-    const std::map<std::string, std::string> &Resources::listing(const std::string &directory)
+    std::string Resources::match(const std::string &directory, const std::string &name, bool want_directory)
     {
-        const auto cached = listings_.find(directory);
-        if (cached != listings_.end())
+        auto cached = listings_.find(directory);
+        if (cached == listings_.end())
         {
-            return cached->second;
-        }
-
-        std::map<std::string, std::string> entries;
-        std::error_code ec;
-        std::filesystem::directory_iterator it(std::filesystem::u8path(directory.empty() ? "." : directory), ec);
-        const std::filesystem::directory_iterator end;
-        while (!ec && it != end)
-        {
-            const std::string name = it->path().filename().u8string();
-            const std::string key = lower_ascii(name);
-            const auto existing = entries.find(key);
-            if (existing == entries.end() || name < existing->second)
+            std::map<std::string, std::vector<std::string>> entries;
+            std::error_code ec;
+            std::filesystem::directory_iterator it(std::filesystem::u8path(directory.empty() ? "." : directory), ec);
+            const std::filesystem::directory_iterator end;
+            while (!ec && it != end)
             {
-                entries[key] = name;
+                const std::string entry = it->path().filename().u8string();
+                entries[lower_ascii(entry)].push_back(entry);
+                it.increment(ec);
             }
-            it.increment(ec);
+            for (auto &[key, spellings] : entries)
+            {
+                std::sort(spellings.begin(), spellings.end());
+            }
+            cached = listings_.emplace(directory, std::move(entries)).first;
         }
-        return listings_.emplace(directory, std::move(entries)).first->second;
+        const auto found = cached->second.find(lower_ascii(name));
+        if (found == cached->second.end())
+        {
+            return {};
+        }
+        for (const std::string &spelling : found->second)
+        {
+            const std::string path = directory + spelling;
+            if (want_directory ? is_directory(path + "/") : is_regular_file(path))
+            {
+                return path;
+            }
+        }
+        return {};
     }
 
     std::string Resources::resolve(std::string_view authored, Diagnostics &diagnostics)
@@ -395,32 +406,14 @@ namespace importer
                         current = exact + "/";
                         continue;
                     }
-                    const auto &entries = listing(current);
-                    const auto entry = entries.find(lower_ascii(components[i]));
-                    if (entry == entries.end())
+                    const std::string entry = match(current, components[i], !last);
+                    if (entry.empty())
                     {
                         matched = false;
                         break;
                     }
-                    if (last)
-                    {
-                        found = current + entry->second;
-                        if (!is_regular_file(found))
-                        {
-                            matched = false;
-                            break;
-                        }
-                    }
-                    else
-                    {
-                        const std::string next = current + entry->second + "/";
-                        if (!is_directory(next))
-                        {
-                            matched = false;
-                            break;
-                        }
-                        current = next;
-                    }
+                    found = entry;
+                    current = entry + "/";
                 }
                 if (matched)
                 {
@@ -440,16 +433,11 @@ namespace importer
                 diagnostics.note(fallback_note(authored, beside));
                 return beside;
             }
-            const auto &entries = listing(directory_);
-            const auto entry = entries.find(lower_ascii(name));
-            if (entry != entries.end())
+            const std::string matched = match(directory_, name, false);
+            if (!matched.empty())
             {
-                const std::string matched = directory_ + entry->second;
-                if (is_regular_file(matched))
-                {
-                    diagnostics.note(fallback_note(authored, matched));
-                    return matched;
-                }
+                diagnostics.note(fallback_note(authored, matched));
+                return matched;
             }
         }
         return {};

@@ -285,6 +285,9 @@ namespace importer
             );
             image.format = format;
             image.levels = std::move(levels);
+            // stb counts a PNG tRNS colour key as a fourth channel, so a keyed RGB or gray PNG
+            // reads as RGBA. It skips PNG's sRGB, gAMA and iCCP chunks, so no PNG declares a
+            // space; an untagged PNG is sRGB by convention anyway.
             image.source_channels = stb_channels(channels);
             image.declared_space = scene::ColorSpace::Unknown;
             return true;

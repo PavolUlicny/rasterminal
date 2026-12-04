@@ -1290,7 +1290,9 @@ namespace importer::assimp
             // where the file states no color, and where the format's map replaces the color
             // at full weight: 3ds Max's map amount (3DS, ASE), Blender's mix, LightWave's
             // normal layer, X3D's RGB textures (its one-channel textures multiply, which the
-            // image's channels decide only later). 3MF gives textured materials a black
+            // image's channels decide only later). Assimp reports a LightWave Multiply layer
+            // with the same operation as a normal one, so it reads as replacing too; telling
+            // them apart needs the layer's OPAC chunk. 3MF gives textured materials a black
             // template color, which means the texture alone.
             const bool replacing = extension == ".3ds" || extension == ".prj" || extension == ".ase" ||
                                    extension == ".ask" || extension == ".blend" || extension == ".lwo" ||

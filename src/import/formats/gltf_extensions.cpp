@@ -67,7 +67,9 @@ namespace importer::gltf
 
         // The raw JSON text of an extras value. cgltf's parsed copy drops the quotes around a
         // string, so the text comes from the token offsets, which are deprecated but the only
-        // way to tell a string token from a bare value; a string's quotes are restored.
+        // way to tell a string token from a bare value; a string's quotes are restored. The
+        // text is read after unescape_json_strings, so `\u0041` comes back as `A`: the same
+        // value, not the authored spelling.
         std::string extras_json(const cgltf_data &data, const cgltf_extras &extras)
         {
             const size_t start = extras.start_offset;
@@ -292,6 +294,12 @@ namespace importer::gltf
                     ctx.fail(path + ": MSFT_lod id " + std::to_string(id) + " is out of range");
                     return false;
                 }
+                if (std::find(group.levels.begin(), group.levels.end(), static_cast<uint32_t>(id)) !=
+                    group.levels.end())
+                {
+                    ctx.fail(path + ": MSFT_lod lists node " + std::to_string(id) + " twice");
+                    return false;
+                }
                 group.levels.push_back(static_cast<uint32_t>(id));
             }
 
@@ -305,11 +313,23 @@ namespace importer::gltf
             {
                 group.metric = scene::LodMetric::ScreenCoverage;
                 const size_t thresholds = group.levels.size() - 1;
+                // Coverage shrinks from level to level and is never negative.
+                bool ordered = true;
+                for (size_t i = 0; i < coverage.size(); i++)
+                {
+                    ordered = ordered && coverage[i] >= 0.0 && (i == 0 || coverage[i] <= coverage[i - 1]);
+                }
                 if (coverage.size() < thresholds)
                 {
                     ctx.diagnostics.note(
                         path + ": MSFT_screencoverage has " + std::to_string(coverage.size()) + " values for " +
                         std::to_string(group.levels.size()) + " LOD levels, thresholds are empty"
+                    );
+                }
+                else if (!ordered)
+                {
+                    ctx.diagnostics.note(
+                        path + ": MSFT_screencoverage values are negative or rise, thresholds are empty"
                     );
                 }
                 else
@@ -319,7 +339,7 @@ namespace importer::gltf
                     );
                 }
                 // The last value of a full array is where the group stops drawing.
-                if (coverage.size() >= group.levels.size())
+                if (ordered && coverage.size() >= group.levels.size())
                 {
                     group.cull = coverage.back();
                 }

@@ -1167,6 +1167,21 @@ TEST(obj_scene, large_coordinates_keep_precision)
     ASSERT_EQ(static_cast<double>(vertices.positions[2].z) + mesh.origin.z, 10.0625);
 }
 
+// Offsets of 2e38 from an origin of 0 fit in float, though rounding the centre to the
+// power of two above the half extent could not keep them there. 4e38 either side cannot fit.
+TEST(obj_scene, coordinates_near_float_range_fit)
+{
+    TmpFile obj(tmp_path("obj_scene_float_edge.obj"), "v -2e38 0 0\nv 2e38 0 0\nv 0 1 0\nf 1 2 3\n");
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Mesh &mesh = scene.meshes[0];
+    ASSERT_EQ(
+        static_cast<double>(mesh.primitives[0].vertices.positions[1].x) + mesh.origin.x, static_cast<double>(2e38f)
+    );
+
+    TmpFile wide(tmp_path("obj_scene_float_wide.obj"), "v -4e38 0 0\nv 4e38 0 0\nv 0 1 0\nf 1 2 3\n");
+    ASSERT_FALSE(importer::import_scene(wide.path, importer::ImportOptions{}).ok);
+}
+
 // A vertex no element uses does not bound the mesh, so a stray one far away cannot move the
 // origin off the geometry and merge its vertices in float.
 TEST(obj_scene, unused_vertices_leave_the_origin)

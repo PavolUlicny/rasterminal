@@ -881,13 +881,20 @@ namespace importer
                     int exponent = 0;
                     (void)std::frexp(half, &exponent);
                     const double step = std::ldexp(1.0, exponent);
-                    // Offsets reach at most the half extent plus half a step.
-                    if (!(step <= kFloatMax))
+                    // Rounding moves the offsets by up to half a step; where that leaves float
+                    // range the exact centre serves instead.
+                    const auto fits = [&](double origin)
+                    { return high[axis] - origin <= kFloatMax && origin - low[axis] <= kFloatMax; };
+                    origin_[axis] = std::isfinite(step) ? std::round(centre / step) * step : centre;
+                    if (!fits(origin_[axis]))
+                    {
+                        origin_[axis] = centre;
+                    }
+                    if (!fits(origin_[axis]))
                     {
                         ctx_.fail("OBJ coordinates span more than float range");
                         return false;
                     }
-                    origin_[axis] = std::round(centre / step) * step;
                 }
                 return true;
             }

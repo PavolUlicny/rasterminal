@@ -455,6 +455,7 @@ namespace importer::assimp
         }
 
         // AMF multiplies texture dimensions in 32 bits and infers a missing depth by division.
+        // The tags are read as bytes, so a UTF-16 file's textures pass unchecked.
         bool amf_declared_textures_fit_file(const std::string &path)
         {
             std::ifstream in(std::filesystem::u8path(path), std::ios::binary);

@@ -345,7 +345,9 @@ namespace importer::assimp
                     ctx.diagnostics.note(std::move(message));
                     continue;
                 }
-                // Outside its keys a scene channel holds the end values.
+                // Outside its keys a scene channel holds the end values. DEFAULT, the rest pose,
+                // gets no note: Assimp's importers leave it as aiNodeAnim's constructor value
+                // rather than read it from the file, and assimp_view ignores the states.
                 if (loops_or_extrapolates(channel.mPreState) || loops_or_extrapolates(channel.mPostState))
                 {
                     std::string message = "animation '" + animation;

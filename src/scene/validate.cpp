@@ -38,6 +38,11 @@ namespace scene
             return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
         }
 
+        bool is_finite(float v)
+        {
+            return std::isfinite(v);
+        }
+
         bool is_finite(const vec2 &v)
         {
             return std::isfinite(v.x) && std::isfinite(v.y);
@@ -172,6 +177,7 @@ namespace scene
             bool check_lod_levels();
             bool check_meshes();
             bool check_primitive(size_t mesh, size_t primitive);
+            bool check_splat_attribute(const CustomAttribute &attribute, const std::string &path);
             bool check_morph_targets(size_t mesh, size_t primitive);
             bool check_materials();
             bool check_textures();
@@ -301,6 +307,14 @@ namespace scene
                     {
                         return false;
                     }
+                    if (std::find(
+                            lod.levels.begin(), lod.levels.begin() + static_cast<std::ptrdiff_t>(j), lod.levels[j]
+                        ) != lod.levels.begin() + static_cast<std::ptrdiff_t>(j))
+                    {
+                        return fail(
+                            at(field(".lod.levels"), j), "node " + std::to_string(lod.levels[j]) + " is already a level"
+                        );
+                    }
                 }
                 if (!lod.thresholds.empty() && lod.thresholds.size() + 1 != lod.levels.size())
                 {
@@ -309,11 +323,32 @@ namespace scene
                                                       std::to_string(lod.levels.size()) + " levels"
                     );
                 }
+                // Distances grow and screen coverage shrinks from level to level; an unstated
+                // metric still runs one way.
+                bool rises = false;
+                bool falls = false;
                 for (size_t j = 0; j < lod.thresholds.size(); ++j)
                 {
-                    if (!std::isfinite(lod.thresholds[j]))
+                    const double threshold = lod.thresholds[j];
+                    if (!std::isfinite(threshold))
                     {
                         return fail(at(field(".lod.thresholds"), j), "not finite");
+                    }
+                    if (threshold < 0.0)
+                    {
+                        return fail(at(field(".lod.thresholds"), j), "negative");
+                    }
+                    if (j > 0)
+                    {
+                        rises = rises || threshold > lod.thresholds[j - 1];
+                        falls = falls || threshold < lod.thresholds[j - 1];
+                    }
+                    const bool against = lod.metric == LodMetric::Distance         ? falls
+                                         : lod.metric == LodMetric::ScreenCoverage ? rises
+                                                                                   : rises && falls;
+                    if (against)
+                    {
+                        return fail(at(field(".lod.thresholds"), j), "out of order");
                     }
                 }
                 if (std::isinf(lod.cull))
@@ -503,6 +538,10 @@ namespace scene
                 {
                     return fail(at("meshes", m) + ".origin", "not finite");
                 }
+                if (!finite(mesh.morph_weights, [&] { return at("meshes", m) + ".morph_weights"; }))
+                {
+                    return false;
+                }
                 for (size_t p = 0; p < mesh.primitives.size(); ++p)
                 {
                     const Primitive &primitive = mesh.primitives[p];
@@ -575,6 +614,13 @@ namespace scene
             {
                 return false;
             }
+            for (size_t v = 0; v < vertices.tangents.size(); ++v)
+            {
+                if (vertices.tangents[v].w != 1.0f && vertices.tangents[v].w != -1.0f)
+                {
+                    return fail(at(field(".vertices.tangents"), v) + ".w", "neither +1 nor -1");
+                }
+            }
 
             // Tangents without UV sets were authored without texture coordinates; set 0 names none.
             if (!vertices.tangents.empty() && vertices.tangent_uv_set != 0 &&
@@ -609,7 +655,8 @@ namespace scene
                 const JointSet &set = vertices.joints[k];
                 const auto set_field = [&](const char *name) { return at(field(".vertices.joints"), k) + name; };
                 if (!sized(set.joints, n, false, "vertices", [&] { return set_field(".joints"); }) ||
-                    !sized(set.weights, n, false, "vertices", [&] { return set_field(".weights"); }))
+                    !sized(set.weights, n, false, "vertices", [&] { return set_field(".weights"); }) ||
+                    !finite(set.weights, [&] { return set_field(".weights"); }))
                 {
                     return false;
                 }
@@ -635,6 +682,10 @@ namespace scene
                                                      " vertices of " + std::to_string(attribute.components) +
                                                      " components"
                     );
+                }
+                if (!check_splat_attribute(attribute, at(field(".vertices.custom"), k)))
+                {
+                    return false;
                 }
             }
 
@@ -712,6 +763,64 @@ namespace scene
                    sized(primitive.faces.normals, faces, true, "faces", path(".faces.normals"));
         }
 
+        bool Checker::check_splat_attribute(const CustomAttribute &attribute, const std::string &path)
+        {
+            const std::string_view name = attribute.name;
+            if (name != "splat:scale" && name != "splat:rotation" && name != "splat:opacity" && name != "splat:sh")
+            {
+                return true;
+            }
+            const uint32_t components = attribute.components;
+            const bool counted = name == "splat:scale"      ? components == 3
+                                 : name == "splat:rotation" ? components == 4
+                                 : name == "splat:opacity"  ? components == 1
+                                                            : components == 9 || components == 24 || components == 45;
+            if (!counted)
+            {
+                return fail(path + ".components", std::to_string(components) + " components for " + attribute.name);
+            }
+            const std::vector<float> &values = attribute.values;
+            for (size_t i = 0; i < values.size(); ++i)
+            {
+                const float value = values[i];
+                if (!std::isfinite(value))
+                {
+                    return fail(at(path + ".values", i), "not finite");
+                }
+                if (name == "splat:scale" && value < 0.0f)
+                {
+                    return fail(at(path + ".values", i), "negative scale");
+                }
+                if (name == "splat:opacity" && (value < 0.0f || value > 1.0f))
+                {
+                    return fail(at(path + ".values", i), "opacity outside [0, 1]");
+                }
+            }
+            if (name == "splat:rotation")
+            {
+                // Loaders normalize in float or double, which leaves the length within a few
+                // float ulps of 1; the tolerance admits that and nothing a renderer would notice.
+                constexpr double kTolerance = 1e-4;
+                for (size_t i = 0; i < values.size(); i += 4)
+                {
+                    double squared = 0.0;
+                    for (size_t c = 0; c < 4; ++c)
+                    {
+                        const auto component = static_cast<double>(values[i + c]);
+                        squared += component * component;
+                    }
+                    const double length = std::sqrt(squared);
+                    if (std::fabs(length - 1.0) > kTolerance)
+                    {
+                        return fail(
+                            at(path + ".values", i), "length " + std::to_string(length) + ", not a unit quaternion"
+                        );
+                    }
+                }
+            }
+            return true;
+        }
+
         bool Checker::check_morph_targets(size_t mesh, size_t primitive_index)
         {
             const Primitive &primitive = s_.meshes[mesh].primitives[primitive_index];
@@ -760,15 +869,22 @@ namespace scene
                         );
                     }
 
-                    const auto bad_vertex = std::find_if(
-                        shape.vertices.begin(), shape.vertices.end(), [n](uint32_t vertex) { return vertex >= n; }
-                    );
-                    if (bad_vertex != shape.vertices.end())
+                    for (size_t k = 0; k < shape.vertices.size(); ++k)
                     {
-                        return fail(
-                            at(shape_field(".vertices"), static_cast<size_t>(bad_vertex - shape.vertices.begin())),
-                            range_message(*bad_vertex, n, "vertices")
-                        );
+                        const uint32_t vertex = shape.vertices[k];
+                        if (vertex >= n)
+                        {
+                            return fail(at(shape_field(".vertices"), k), range_message(vertex, n, "vertices"));
+                        }
+                        // A vertex listed twice would take both deltas.
+                        if (k > 0 && vertex <= shape.vertices[k - 1])
+                        {
+                            return fail(
+                                at(shape_field(".vertices"), k), "vertex " + std::to_string(vertex) +
+                                                                     " does not follow " +
+                                                                     std::to_string(shape.vertices[k - 1])
+                            );
+                        }
                     }
 
                     const size_t len = shape.vertices.empty() ? n : shape.vertices.size();
@@ -827,6 +943,11 @@ namespace scene
             for (size_t i = 0; i < s_.materials.size(); ++i)
             {
                 const Material &m = s_.materials[i];
+                if ((m.model == ShadingModel::Phong && !m.phong) ||
+                    (m.model == ShadingModel::SpecularGlossiness && !m.specular_glossiness))
+                {
+                    return fail(at("materials", i) + ".model", "its block is absent");
+                }
                 const std::pair<const char *, const TextureRef *> slots[] = {
                     { "base_color_texture", &m.base_color_texture },
                     { "metallic_roughness_texture", &m.metallic_roughness_texture },
@@ -914,6 +1035,10 @@ namespace scene
             {
                 const Image &image = s_.images[i];
                 const TexelLayout layout = texel_layout(image.format);
+                if (!image.levels.empty() && image.source_channels == SourceChannels::Unknown)
+                {
+                    return fail(at("images", i) + ".source_channels", "unknown for a decoded image");
+                }
                 for (size_t j = 0; j < image.levels.size(); ++j)
                 {
                     const ImageLevel &level = image.levels[j];
@@ -996,11 +1121,36 @@ namespace scene
                                                          std::to_string(targets) + " morph targets"
                         );
                     }
+                    if (!finite(node.morph_weights, [&] { return field(".morph_weights"); }))
+                    {
+                        return false;
+                    }
                 }
 
                 if (node.skin == NONE || node.mesh == NONE)
                 {
                     continue;
+                }
+                // Blended skinning mixes the two results per vertex by this share.
+                if (s_.skins[node.skin].method == SkinningMethod::Blended)
+                {
+                    const Mesh &mesh = s_.meshes[node.mesh];
+                    for (size_t p = 0; p < mesh.primitives.size(); ++p)
+                    {
+                        const VertexData &vertices = mesh.primitives[p].vertices;
+                        const bool shared = std::any_of(
+                            vertices.custom.begin(), vertices.custom.end(), [](const CustomAttribute &attribute)
+                            { return attribute.name == "skin:dq_weight" && attribute.components == 1; }
+                        );
+                        if (!vertices.joints.empty() && !shared)
+                        {
+                            return fail(
+                                at(at("meshes", node.mesh) + ".primitives", p) + ".vertices.custom",
+                                "no skin:dq_weight for blended skins[" + std::to_string(node.skin) +
+                                    "] (bound by nodes[" + std::to_string(i) + "])"
+                            );
+                        }
+                    }
                 }
                 const size_t joint_count = s_.skins[node.skin].joints.size();
                 if (mesh_joint_extent_[node.mesh] <= joint_count)
@@ -1043,6 +1193,24 @@ namespace scene
             for (size_t a = 0; a < s_.animations.size(); ++a)
             {
                 const Animation &animation = s_.animations[a];
+                if (std::isnan(animation.start) != std::isnan(animation.end))
+                {
+                    return fail(at("animations", a), "a playback start without an end, or an end without a start");
+                }
+                if (!std::isnan(animation.start))
+                {
+                    if (!std::isfinite(animation.start) || !std::isfinite(animation.end))
+                    {
+                        return fail(at("animations", a), "playback range not finite");
+                    }
+                    if (animation.start > animation.end)
+                    {
+                        return fail(
+                            at("animations", a) + ".end", "playback ends at " + std::to_string(animation.end) +
+                                                              ", before its start at " + std::to_string(animation.start)
+                        );
+                    }
+                }
                 for (size_t k = 0; k < animation.samplers.size(); ++k)
                 {
                     const AnimationSampler &sampler = animation.samplers[k];

@@ -29,10 +29,11 @@ namespace importer
     add_image_bytes(scene::Scene &scene, std::vector<uint8_t> bytes, std::string uri, std::string mime_type);
 
     // Decodes every image a texture or an image-based light uses, on up to `threads` threads.
-    // A texture's fallback is decoded only when its preferred image fails. Images nothing
-    // uses stay undecoded, and images whose levels the loader filled stay as they are. Every
-    // image's bytes are released afterwards. Notes come in image order within each pass, the
-    // preferred images first and then the fallbacks of those that failed, whatever the thread
-    // count.
+    // A texture's fallback is decoded only when its preferred image fails, or from the start
+    // when it has none. Images nothing uses stay undecoded, and images whose levels the loader
+    // filled stay as they are. Every image's bytes are released afterwards. Notes come in
+    // image order within each pass, whatever the thread count: the first pass decodes the
+    // preferred images, the light images and the fallbacks of textures without a preferred
+    // image; the second the fallbacks of failed preferred images not decoded in the first.
     void decode_images(scene::Scene &scene, int threads, Diagnostics &diagnostics);
 } // namespace importer

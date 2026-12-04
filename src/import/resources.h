@@ -61,11 +61,14 @@ namespace importer
         [[nodiscard]] std::string resolve(std::string_view authored, Diagnostics &diagnostics);
 
       private:
-        [[nodiscard]] const std::map<std::string, std::string> &listing(const std::string &directory);
+        // The path of the entry in `directory` whose name matches `name` case-insensitively
+        // (ASCII) and that is a directory when `want_directory`, else a regular file; the
+        // lexically smallest such spelling, or empty.
+        [[nodiscard]] std::string match(const std::string &directory, const std::string &name, bool want_directory);
 
         std::string directory_;
-        // Directory path -> (lowercased entry name -> actual entry name). Each directory is
+        // Directory path -> (lowercased entry name -> its spellings, sorted). Each directory is
         // listed at most once per import.
-        std::map<std::string, std::map<std::string, std::string>> listings_;
+        std::map<std::string, std::map<std::string, std::vector<std::string>>> listings_;
     };
 } // namespace importer

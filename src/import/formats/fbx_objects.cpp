@@ -171,6 +171,21 @@ namespace importer::fbx
                 lod.thresholds.push_back(group.lod_levels.data[i].distance * scale);
             }
             lod.metric = group.relative_distances ? scene::LodMetric::ScreenCoverage : scene::LodMetric::Distance;
+            // Distances grow and screen percentages shrink from level to level.
+            for (size_t i = 0; i < lod.thresholds.size(); i++)
+            {
+                const double threshold = lod.thresholds[i];
+                const bool against = i > 0 && (group.relative_distances ? threshold > lod.thresholds[i - 1]
+                                                                        : threshold < lod.thresholds[i - 1]);
+                if (!(threshold >= 0.0) || against)
+                {
+                    ctx.diagnostics.note(
+                        "LOD group '" + name + "': thresholds are negative or out of order, thresholds are empty"
+                    );
+                    lod.thresholds.clear();
+                    break;
+                }
+            }
 
             scene::Node &target = out.nodes[node.typed_id];
             // The distance limits are camera distances whatever the level metric, so they become

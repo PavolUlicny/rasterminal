@@ -43,7 +43,7 @@ namespace scene
     };
 
     // Deltas added to the base vertex data at full weight. `vertices` lists the vertices the
-    // shape moves; when it is empty every array has one entry per vertex.
+    // shape moves in increasing order; when it is empty every array has one entry per vertex.
     struct MorphShape
     {
         float weight = 1.0f; // FBX in-between shapes sit below 1; never 0

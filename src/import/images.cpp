@@ -207,7 +207,8 @@ namespace importer
         if (!resolved.empty())
         {
             // The file system decides which spellings are one file: a lexical ".." after a
-            // symlink lands somewhere else than the link's parent.
+            // symlink lands somewhere else than the link's parent. Hard links keep their own
+            // paths and so become separate images, decoded twice to the same pixels.
             std::error_code ec;
             const std::filesystem::path path = std::filesystem::u8path(resolved);
             const std::filesystem::path canonical = std::filesystem::weakly_canonical(path, ec);

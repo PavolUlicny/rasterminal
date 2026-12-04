@@ -576,13 +576,15 @@ namespace importer::obj
 
         // Sizes `list` to `size` entries and leaves the new ones unwritten. Growth past the
         // capacity at least doubles it, as sizing to each block would reallocate on every block,
-        // and the old entries move on `threads` threads.
+        // up to max_size(), which a size that fits must not be refused for. The old entries move
+        // on `threads` threads.
         template <typename T> void fit(Array<T> &list, size_t size, size_t threads)
         {
             if (size > list.capacity())
             {
                 Array<T> bigger;
-                bigger.reserve(std::max(size, list.capacity() * 2));
+                const size_t doubled = list.capacity() <= list.max_size() / 2 ? list.capacity() * 2 : list.max_size();
+                bigger.reserve(std::max(size, doubled));
                 bigger.resize(list.size());
                 parallel_copy(list.data(), list.size(), bigger.data(), threads);
                 list.swap(bigger);

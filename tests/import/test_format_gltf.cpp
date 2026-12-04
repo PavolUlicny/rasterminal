@@ -746,6 +746,29 @@ TEST(gltf_scene, tangents_follow_the_normal_texture_set)
     ASSERT_EQ(result.scene.meshes[0].primitives[0].vertices.tangent_uv_set, uint32_t{ 1 });
 }
 
+// TANGENT's w is a sign: values near it snap to +1 or -1, and 0 names neither.
+TEST(gltf_scene, tangent_w_is_a_sign)
+{
+    std::vector<AttributeData> attributes(2);
+    attributes[0].attribute = "POSITION";
+    attributes[0].type = "VEC3";
+    put_floats(attributes[0].data, { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f });
+    attributes[1].attribute = "TANGENT";
+    attributes[1].type = "VEC4";
+    put_floats(attributes[1].data, { 1.0f, 0.0f, 0.0f, 0.9999f, 1.0f, 0.0f, 0.0f, -0.98f, 1.0f, 0.0f, 0.0f, 1.0f });
+    const importer::ImportResult result = import_attributes("tangent_sign", 3, attributes, {});
+    ASSERT_TRUE(result.ok);
+    const std::vector<vec4> &tangents = result.scene.meshes[0].primitives[0].vertices.tangents;
+    ASSERT_EQ(tangents[0].w, 1.0f);
+    ASSERT_EQ(tangents[1].w, -1.0f);
+
+    attributes[1].data.clear();
+    put_floats(attributes[1].data, { 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f });
+    const importer::ImportResult zero = import_attributes("tangent_zero_sign", 3, attributes, {});
+    ASSERT_FALSE(zero.ok);
+    ASSERT_TRUE(zero.error == "mesh 0 primitive 0: TANGENT 1 has a w that is not a sign");
+}
+
 TEST(gltf_scene, attribute_sets)
 {
     std::vector<AttributeData> attributes;
@@ -1004,14 +1027,23 @@ TEST(gltf_scene, attribute_component_types_follow_the_semantic)
     // KHR_mesh_quantization widens POSITION and TEXCOORD to any byte or short, and NORMAL and
     // TANGENT to normalized byte or short.
     const importer::ImportResult quantized = import_attributes_json(
-        "types_quantized", R"(["KHR_mesh_quantization"])", R"("POSITION":0,"NORMAL":1,"TANGENT":2,"TEXCOORD_0":3)",
+        "types_quantized", R"(["KHR_mesh_quantization"])", R"("POSITION":0,"NORMAL":1,"TEXCOORD_0":2)",
         R"({"componentType":5122,"count":3,"type":"VEC3"},)"
         R"({"componentType":5122,"normalized":true,"count":3,"type":"VEC3"},)"
-        R"({"componentType":5122,"normalized":true,"count":3,"type":"VEC4"},)"
         R"({"componentType":5123,"count":3,"type":"VEC2"})"
     );
     ASSERT_TRUE(quantized.ok);
     ASSERT_EQ(quantized.scene.meshes[0].primitives[0].vertices.positions.size(), size_t{ 3 });
+    // These accessors have no buffer view, so TANGENT reads as zeros: its type passes, and the
+    // zero w that is no sign fails after it.
+    expect_error(
+        import_attributes_json(
+            "types_quantized_tangent", R"(["KHR_mesh_quantization"])", R"("POSITION":0,"TANGENT":1)",
+            R"({"componentType":5122,"count":3,"type":"VEC3"},)"
+            R"({"componentType":5122,"normalized":true,"count":3,"type":"VEC4"})"
+        ),
+        "mesh 0 primitive 0: TANGENT 0 has a w that is not a sign"
+    );
     // Extension names are JSON strings, so an escaped spelling still names the extension.
     const importer::ImportResult escaped = import_attributes_json(
         "types_quantized_escaped", R"(["KHR_mesh_quanti\u007aation"])", R"("POSITION":0)",
@@ -3292,6 +3324,31 @@ TEST(gltf_scene, msft_lod)
     ASSERT_FALSE(bad.ok);
     ASSERT_TRUE(bad.error == "node 0: MSFT_lod id 9 is out of range");
 
+    // A node listed twice, the group's own node included, is no list of levels.
+    const importer::ImportResult twice = import_json(
+        "msft_lod_twice", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],)"
+                          R"("nodes":[{"extensions":{"MSFT_lod":{"ids":[1,0]}}},{"name":"a"}]})"
+    );
+    ASSERT_FALSE(twice.ok);
+    ASSERT_TRUE(twice.error == "node 0: MSFT_lod lists node 0 twice");
+
+    // Coverage shrinks from level to level; a rising or negative array switches nothing.
+    for (const char *values : { "[0.1,0.5,0.01]", "[0.5,-0.1,-0.2]" })
+    {
+        const importer::ImportResult rising = import_json(
+            "msft_lod_rising", std::string(R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],)"
+                                           R"("nodes":[{"extensions":{"MSFT_lod":{"ids":[1,2]}},)"
+                                           R"("extras":{"MSFT_screencoverage":)") +
+                                   values + R"(}},{"name":"a"},{"name":"b"}]})"
+        );
+        ASSERT_TRUE(rising.ok);
+        const std::optional<scene::LodGroup> &lod = rising.scene.nodes[0].lod;
+        ASSERT_TRUE(lod.has_value());
+        ASSERT_TRUE(lod->thresholds.empty());
+        ASSERT_TRUE(std::isnan(lod->cull));
+        ASSERT_TRUE(has_note(rising, "node 0: MSFT_screencoverage values are negative or rise, thresholds are empty"));
+    }
+
     // A level that is an ancestor of its group would loop; the optional group goes, the file
     // stays.
     const importer::ImportResult ancestor = import_json(
@@ -3674,10 +3731,14 @@ TEST(gltf_scene, splat_fallback_color_keeps_its_morph_delta)
         R"("KHR_gaussian_splatting:OPACITY":4,"KHR_gaussian_splatting:SH_DEGREE_0_COEF_0":5},)"
         R"("targets":[{"COLOR_0":6}],)"
         R"("extensions":{"KHR_gaussian_splatting":{"kernel":"ellipse","colorSpace":"srgb_rec709_display"}}}]}],)"
+        R"("buffers":[{"byteLength":16,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPw=="}],)"
+        R"("bufferViews":[{"buffer":0,"byteLength":16}],)"
         R"("accessors":[{"componentType":5126,"count":1,"type":"VEC3"},)"
-        R"({"componentType":5126,"count":1,"type":"VEC4"},{"componentType":5126,"count":1,"type":"VEC4"},)"
+        R"({"componentType":5126,"count":1,"type":"VEC4"},)"
+        R"({"bufferView":0,"componentType":5126,"count":1,"type":"VEC4"},)"
         R"({"componentType":5126,"count":1,"type":"VEC3"},{"componentType":5126,"count":1,"type":"SCALAR"},)"
         R"({"componentType":5126,"count":1,"type":"VEC3"},{"componentType":5126,"count":1,"type":"VEC4"}]})";
+    // The rotation is the identity; zero-filled accessors stand in for the rest.
     const importer::ImportResult result = import_json("splat_color_morph", json);
     ASSERT_TRUE(result.ok);
     const scene::Primitive &primitive = result.scene.meshes[0].primitives[0];
@@ -3830,6 +3891,56 @@ TEST(gltf_scene, gaussian_splats_quantized)
     ASSERT_NEAR(scale_attribute->values[2], 32768.0f, 0.0f);
     ASSERT_NEAR(opacity_attribute->values[0], 128.0f / 255.0f, normalized_tolerance);
     ASSERT_NEAR(primitive.vertices.colors[0].values[0].w, 128.0f / 255.0f, normalized_tolerance);
+}
+
+TEST(gltf_scene, gaussian_splat_values_are_checked)
+{
+    const auto splat = [](std::vector<uint8_t> rotation, int rotation_type, float scale, float opacity)
+    {
+        return std::vector<AttributeData>{
+            { "POSITION", "VEC3", 5126, false, floats({ 0.0f, 0.0f, 0.0f }) },
+            { "KHR_gaussian_splatting:ROTATION", "VEC4", rotation_type, rotation_type != 5126, std::move(rotation) },
+            { "KHR_gaussian_splatting:SCALE", "VEC3", 5126, false, floats({ scale, 1.0f, 1.0f }) },
+            { "KHR_gaussian_splatting:OPACITY", "SCALAR", 5126, false, floats({ opacity }) },
+            { "KHR_gaussian_splatting:SH_DEGREE_0_COEF_0", "VEC3", 5126, false, floats({ 0.0f, 0.0f, 0.0f }) },
+        };
+    };
+    const std::string body = R"("KHR_gaussian_splatting":{"kernel":"ellipse","colorSpace":"srgb_rec709_display"})";
+    const std::vector<uint8_t> unit = floats({ 0.0f, 0.0f, 0.0f, 1.0f });
+
+    // snorm8 stores 0.5 as 64 / 127, a length of 1.008: rounding, which the import removes.
+    const importer::ImportResult rounded =
+        import_attributes("splat_snorm8", 1, splat({ 64, 64, 64, 64 }, 5120, 1.0f, 0.5f), {}, 0, body);
+    ASSERT_TRUE(rounded.ok);
+    const scene::CustomAttribute *rotation = custom_attribute(rounded.scene.meshes[0].primitives[0], "splat:rotation");
+    ASSERT_TRUE(rotation != nullptr);
+    for (size_t c = 0; c < 4; ++c)
+    {
+        ASSERT_NEAR(rotation->values[c], 0.5f, 1e-6f);
+    }
+
+    const importer::ImportResult short_rotation = import_attributes(
+        "splat_short_rotation", 1, splat(floats({ 0.0f, 0.0f, 0.0f, 0.9f }), 5126, 1.0f, 0.5f), {}, 0, body
+    );
+    ASSERT_FALSE(short_rotation.ok);
+    ASSERT_TRUE(
+        short_rotation.error == "mesh 0 primitive 0: KHR_gaussian_splatting:ROTATION 0 is not a unit quaternion"
+    );
+
+    const importer::ImportResult zero_rotation = import_attributes(
+        "splat_zero_rotation", 1, splat(floats({ 0.0f, 0.0f, 0.0f, 0.0f }), 5126, 1.0f, 0.5f), {}, 0, body
+    );
+    ASSERT_FALSE(zero_rotation.ok);
+
+    const importer::ImportResult opaque =
+        import_attributes("splat_opacity", 1, splat(unit, 5126, 1.0f, 1.5f), {}, 0, body);
+    ASSERT_FALSE(opaque.ok);
+    ASSERT_TRUE(opaque.error.find("opacity outside [0, 1]") != std::string::npos);
+
+    const importer::ImportResult negative =
+        import_attributes("splat_scale", 1, splat(unit, 5126, -1.0f, 0.5f), {}, 0, body);
+    ASSERT_FALSE(negative.ok);
+    ASSERT_TRUE(negative.error.find("negative scale") != std::string::npos);
 }
 
 TEST(gltf_scene, gaussian_splat_fallbacks)

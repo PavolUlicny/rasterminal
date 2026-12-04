@@ -18,6 +18,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -2954,6 +2955,17 @@ TEST(fbx_scene, lod_group)
     ASSERT_TRUE(group.metric == scene::LodMetric::Distance);
     // The group states no distance limit, so nothing is culled.
     ASSERT_TRUE(std::isnan(group.cull));
+
+    // Distances that fall from level to level switch nothing.
+    std::string falling = kLodObjects;
+    const std::string level1 = R"("Thresholds|Level1", "Distance", "", "",50)";
+    falling.replace(falling.find(level1), level1.size(), R"("Thresholds|Level1", "Distance", "", "",5)");
+    const importer::ImportResult result = import_fbx("lod_falling", falling, kLodConnections);
+    ASSERT_TRUE(result.ok);
+    const std::optional<scene::LodGroup> &falling_lod = result.scene.nodes[node_named(result.scene, "Lod")].lod;
+    ASSERT_TRUE(falling_lod.has_value());
+    ASSERT_TRUE(falling_lod->thresholds.empty());
+    ASSERT_TRUE(has_note(result, "LOD group 'Lod': thresholds are negative or out of order, thresholds are empty"));
 }
 
 // The distance limits and the world-space flag. The limits are camera distances, so they cull

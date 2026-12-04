@@ -207,6 +207,7 @@ TEST(mtl_reader, rejects_malformed_statements)
         { "refl -type torus t.png", "refl -type 'torus' is not a projection" },
         { "map_Kd -imfchan q x.png", "map_Kd -imfchan takes r, g, b, m, l or z, not 'q'" },
         { "map_Kd -imfchan rg x.png", "not 'rg'" },
+        { "map_Kd -colorspace -clamp on paint.png", "map_Kd -colorspace names no color space before '-clamp'" },
     };
     for (const auto &[statement, message] : cases)
     {
@@ -238,4 +239,17 @@ TEST(mtl_reader, names_continue_past_a_hash_token)
     ASSERT_TRUE(material.name == "#m  x");
     ASSERT_EQ(material.maps.size(), size_t{ 1 });
     ASSERT_TRUE(material.maps[0].file == "#1 .png");
+}
+
+// A token starting with '#' ends a value statement, as in OBJ; a '#' inside a token is text.
+TEST(mtl_reader, value_statements_end_at_a_comment)
+{
+    const obj::MtlLibrary library =
+        parse_ok("newmtl m\nKd 1 0.5 0 # orange\nNs 10 #shiny\nillum 2 # lit\nsharpness 60 # note\nfoo a#b c\n");
+    const obj::MtlMaterial &material = library.materials[0];
+    ASSERT_TRUE(material.kd.has_value());
+    ASSERT_NEAR(material.ns.value_or(-1.0f), 10.0f, 0.0f);
+    ASSERT_EQ(material.illum.value_or(-1), 2);
+    const std::vector<std::pair<std::string, std::string>> other = { { "sharpness", "60" }, { "foo", "a#b c" } };
+    ASSERT_TRUE(material.other == other);
 }

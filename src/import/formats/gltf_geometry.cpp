@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -913,6 +914,17 @@ namespace importer::gltf
                     return false;
                 }
                 out.vertices.tangents = as_vec4(values);
+                // TANGENT's w is a sign; rounded and quantized files store it near +1 or -1.
+                for (size_t v = 0; v < out.vertices.tangents.size(); v++)
+                {
+                    float &sign = out.vertices.tangents[v].w;
+                    if (!std::isfinite(sign) || sign == 0.0f)
+                    {
+                        ctx.fail(path + ": TANGENT " + std::to_string(v) + " has a w that is not a sign");
+                        return false;
+                    }
+                    sign = sign < 0.0f ? -1.0f : 1.0f;
+                }
             }
 
             if (!attributes.texcoords.empty())
@@ -1035,6 +1047,33 @@ namespace importer::gltf
                 !attribute_floats(attributes.splat.base_color, streams, path, ctx, budget, base_color))
             {
                 return false;
+            }
+
+            // The extension stores unit quaternions, so renderers skip normalizing. snorm8
+            // rounding moves the length by up to 2 * 0.5 / 127, under the tolerance; anything
+            // further is not a rotation.
+            constexpr double kRotationTolerance = 0.01;
+            for (size_t i = 0; i < count; ++i)
+            {
+                float *q = &rotation[i * 4];
+                double squared = 0.0;
+                for (size_t c = 0; c < 4; ++c)
+                {
+                    const auto component = static_cast<double>(q[c]);
+                    squared += component * component;
+                }
+                const double length = std::sqrt(squared);
+                if (!(std::fabs(length - 1.0) <= kRotationTolerance))
+                {
+                    ctx.fail(
+                        path + ": KHR_gaussian_splatting:ROTATION " + std::to_string(i) + " is not a unit quaternion"
+                    );
+                    return false;
+                }
+                for (size_t c = 0; c < 4; ++c)
+                {
+                    q[c] = static_cast<float>(static_cast<double>(q[c]) / length);
+                }
             }
 
             scene::ColorSet colors;

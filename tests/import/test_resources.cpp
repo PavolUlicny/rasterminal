@@ -462,3 +462,26 @@ TEST(resources, resolve_collision_is_deterministic)
     ASSERT_TRUE(resources.resolve("X:\\a.png", diagnostics) == dir.path("A.png"));
     ASSERT_EQ(diagnostics.messages().size(), size_t{ 1 });
 }
+
+// Among spellings that differ only in case, the fallback takes a directory for an inner
+// component and a file for the last, so a file Tex cannot hide directory tex and a directory
+// MAP.PNG cannot hide file map.png, though each sorts first.
+TEST(resources, resolve_fallback_takes_the_entry_kind_it_needs)
+{
+    TempDir dir("resolve_fallback_takes_the_entry_kind");
+    // A file and a directory differing only in case cannot coexist where case folds.
+    dir.write("case_probe", "x");
+    if (dir.exists("CASE_PROBE"))
+    {
+        return;
+    }
+    dir.write("Tex", "file");
+    dir.write("tex/wood.png", "x");
+    dir.write("MAP.PNG/inner", "x");
+    dir.write("map.png", "x");
+
+    importer::Resources resources(dir.path("m.obj"));
+    importer::Diagnostics diagnostics;
+    ASSERT_TRUE(resources.resolve("TEX/wood.png", diagnostics) == dir.path("tex/wood.png"));
+    ASSERT_TRUE(resources.resolve("X:\\Map.png", diagnostics) == dir.path("map.png"));
+}

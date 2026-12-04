@@ -28,15 +28,22 @@ namespace scene
     // - Face arrays whose size differs from the face count.
     // - Non-finite positions, UVs, vertex normals, tangents, morph position, normal, tangent
     //   and UV deltas, mesh origins, node transforms and instances, texture transforms,
-    //   inverse bind matrices or LOD thresholds, and an infinite LOD cull. Colors and STL facet
+    //   inverse bind matrices, joint weights, mesh and node morph weights or LOD thresholds,
+    //   and an infinite LOD cull. A tangent w other than +1 or -1. Colors and STL facet
     //   normals stay as authored: they do not affect indexing or geometry, and facet normals
     //   are often junk in files whose triangles are fine.
     // - Morph shapes whose arrays match neither the vertex count nor their `vertices` list, or
-    //   whose `vertices` entries are out of range; targets with no shapes, or whose shape
-    //   weights are not finite, nonzero and strictly increasing; primitives of one mesh with different
-    //   target counts; morph weights whose count differs from the mesh's target count.
+    //   whose `vertices` entries are out of range or not strictly increasing; targets with no
+    //   shapes, or whose shape weights are not finite, nonzero and strictly increasing;
+    //   primitives of one mesh with different target counts; morph weights whose count differs
+    //   from the mesh's target count.
+    // - Splat attributes with the wrong component count or non-finite values, a negative
+    //   scale, a rotation that is not a unit quaternion, or an opacity outside [0, 1].
     // - Joint indices past the skin's joint count for any node that binds the mesh, and inverse
-    //   bind matrices whose count is neither zero nor the joint count.
+    //   bind matrices whose count is neither zero nor the joint count. A primitive with joint
+    //   sets under a Blended skin without a one-component "skin:dq_weight".
+    // - Animations with only one end of a playback range, a range that is not finite, or one
+    //   that ends before it starts.
     // - Animation samplers with unsorted or non-finite times, zero components, or a value count
     //   other than times * components (times three for CubicSpline); channels with a node path
     //   but no node, or a pointer path with an empty pointer; translation and scale channels
@@ -44,9 +51,12 @@ namespace scene
     //   node's mesh; translation, rotation and scale channels on a node whose transform is a
     //   matrix. A pointer channel that names a node property (node_pointer) meets the same
     //   rules as the node path.
-    // - Decoded image levels with a zero dimension, or whose pixel size differs from
-    //   width * height * texel size.
-    // - LOD groups whose thresholds are neither empty nor one fewer than the levels.
+    // - Decoded images whose source channels are Unknown, and decoded image levels with a zero
+    //   dimension, or whose pixel size differs from width * height * texel size.
+    // - LOD groups whose thresholds are neither empty nor one fewer than the levels, that list
+    //   a node twice, or whose thresholds are negative or out of order: rising for Distance,
+    //   falling for ScreenCoverage, one way or the other for Unspecified.
+    // - A Phong or SpecularGlossiness material without its block.
     [[nodiscard]] std::string validate(const Scene &scene);
 
     // The node and path a pointer drives when it names a node's translation, rotation, scale
