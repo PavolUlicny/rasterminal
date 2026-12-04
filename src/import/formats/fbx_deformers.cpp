@@ -327,12 +327,20 @@ namespace importer::fbx
         return true;
     }
 
+    bool binds_joints(const ufbx_skin_deformer &skin) noexcept
+    {
+        return skin.clusters.count > 0 && std::any_of(
+                                              skin.weights.data, skin.weights.data + skin.weights.count,
+                                              [](const ufbx_skin_weight &w) { return w.weight > 0.0; }
+                                          );
+    }
+
     const ufbx_skin_deformer *bound_skin(const ufbx_mesh &mesh) noexcept
     {
         const ufbx_skin_deformer *const *begin = mesh.skin_deformers.data;
         const ufbx_skin_deformer *const *end = begin + mesh.skin_deformers.count;
         const auto *const found =
-            std::find_if(begin, end, [](const ufbx_skin_deformer *skin) { return skin->clusters.count > 0; });
+            std::find_if(begin, end, [](const ufbx_skin_deformer *skin) { return binds_joints(*skin); });
         return found == end ? nullptr : *found;
     }
 

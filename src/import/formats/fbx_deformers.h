@@ -11,8 +11,11 @@ namespace importer::fbx
     // skin the scene cannot hold.
     [[nodiscard]] bool read_skins(const ufbx_scene &fbx, ImportContext &ctx, scene::Scene &out);
 
-    // The skin deformer a mesh binds: the first with joints, or null. ufbx drops clusters whose
-    // bone is missing, which can leave a skin with none, and such a skin binds nothing.
+    // Whether the skin moves any vertex: it has a cluster and a positive weight. ufbx drops
+    // clusters whose bone is missing, which can leave a skin with none.
+    [[nodiscard]] bool binds_joints(const ufbx_skin_deformer &skin) noexcept;
+
+    // The skin deformer a mesh binds: the first that binds joints, or null.
     [[nodiscard]] const ufbx_skin_deformer *bound_skin(const ufbx_mesh &mesh) noexcept;
 
     // Notes each mesh a vertex cache deformer animates: the cached point animation lives in

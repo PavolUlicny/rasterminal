@@ -36,14 +36,26 @@ namespace importer
         // clipping them unchecked would add up the slivers.
         constexpr double kFlatTolerance = 4.0 / 16777216.0;
 
+        // The sine of the sharpest turn a reflex spike tip may make and still count as flat
+        // (under a degree). Rounding bends spikes a few hundred roundings long far less, and a
+        // notch that sharp closes almost no area.
+        constexpr double kThinReflexTip = 1.0 / 64.0;
+
         // Bounds the ear search: one unit per ear test, k-d node or candidate corner. A valid
-        // polygon of n corners needs at most about sqrt(n) per corner (a long sliver ear
+        // polygon of n corners usually needs at most about sqrt(n) per corner (a long sliver ear
         // crosses that many k-d cells; a random star of 2^20 corners uses 0.9 sqrt(n)), a
         // self-intersecting one about n, and a fuzzed file can hold one face with millions of
         // corners. Past the budget the remaining corners are clipped in ring order, which still
         // gives corners - 2 triangles but no longer covers the polygon exactly.
         constexpr double kBudgetPerCorner = 64.0;
         constexpr double kBudgetPerRootCorner = 2.0;
+
+        // A comb turned 45 degrees needs about n / 6 per corner: the axis-aligned k-d boxes
+        // around its sparse diagonal tooth ends overlap every long ear along a tooth. So the
+        // budget is at least n^2 up to this many units, about 25 ms, which keeps such combs
+        // exact up to about 5000 corners. Above it this term adds at most its square root, 2048
+        // units, per corner, about what a face of a million corners gets anyway.
+        constexpr double kQuadraticBudget = 4194304.0;
 
         // Failed ear tests in a row, after a clip, before the search looks back at the corners
         // beside the clip. Walking on past a clip keeps convex outlines from fanning around
@@ -214,6 +226,9 @@ namespace importer
 
         const NewellNormal normal = newell_normal(corners, count);
         const double normal_sq = (normal.x * normal.x) + (normal.y * normal.y) + (normal.z * normal.z);
+        // A face with no area fans. So can one whose coordinates differ so much in size that the
+        // sum loses its small terms, such as 2^60 next to 2^-60: the large ones may cancel to a
+        // zero normal. Such a face is left fanned, concave or not.
         if (!(normal_sq > 0.0) || !std::isfinite(normal_sq))
         {
             emit_fan(count, out);
@@ -375,9 +390,22 @@ namespace importer
         }
         const double scale = std::max({ std::fabs(x_[a]), std::fabs(y_[a]), std::fabs(x_[corner]),
                                         std::fabs(y_[corner]), std::fabs(x_[c]), std::fabs(y_[c]) });
-        const double lengths =
-            std::hypot(x_[corner] - x_[a], y_[corner] - y_[a]) + std::hypot(x_[c] - x_[corner], y_[c] - y_[corner]);
-        return std::fabs(turn) < -into && std::fabs(turn) <= kFlatTolerance * scale * lengths;
+        const double before = std::hypot(x_[corner] - x_[a], y_[corner] - y_[a]);
+        const double after = std::hypot(x_[c] - x_[corner], y_[c] - y_[corner]);
+        const double size = std::fabs(turn);
+        // A reflex tip's clip also covers the notch it closes, so it has to be thin as well.
+        // Rounding bends a spike by about one rounding over its length, and a sharp turn
+        // within the tolerance means edges only a few roundings long, which a real notch far
+        // from the origin has too.
+        // Known limits, all within a few roundings of the coordinates: a real notch thinner
+        // than kThinReflexTip is filled, a folded spike tip sharper than it keeps the ear test
+        // and can admit an ear across the fold, and a small convex tip is clipped even with a
+        // corner inside its triangle. Accepted: requiring the spike to cross the edge next to
+        // it instead fixed those cases, but on rounded zero-width spikes that overlap other
+        // edges it covered about twice the area in thousands of cases where this rule stays
+        // within half again.
+        return size < -into && size <= kFlatTolerance * scale * (before + after) &&
+               (turn > 0.0 || size <= kThinReflexTip * before * after);
     }
 
     void PolygonTriangulator::clip(uint32_t corner, std::vector<uint32_t> &out)
@@ -445,8 +473,10 @@ namespace importer
     {
         const auto corners = static_cast<double>(x_.size());
         // Both sides stay 64-bit: a budget for millions of corners exceeds 2^32.
-        const auto budget =
-            static_cast<uint64_t>(corners * (kBudgetPerCorner + (kBudgetPerRootCorner * std::sqrt(corners))));
+        const auto budget = static_cast<uint64_t>(std::max(
+            corners * (kBudgetPerCorner + (kBudgetPerRootCorner * std::sqrt(corners))),
+            std::min(corners * corners, kQuadraticBudget)
+        ));
         uint32_t ear = live(0);
         uint32_t before = NONE;
         uint32_t after = NONE;
@@ -486,11 +516,19 @@ namespace importer
             else if (chosen == NONE && ++failures >= std::min(lap, remaining_))
             {
                 lap = std::max(2 * kLookBack, std::min(lap, remaining_) / 2);
-                // A full lap found no ear. In exact arithmetic a valid polygon always has one
-                // (any triangulation has two triangles with two outline edges each), but the
-                // polygon may intersect itself, or rounding may have hidden the ear. Clipping
-                // the corner with the smallest triangle keeps the count at corners - 2 and
-                // changes the covered area least.
+                // A lap found no ear (after a dry lap the next is shorter, so an ear may remain
+                // unseen). In exact arithmetic a simple polygon always has one (any
+                // triangulation has two triangles with two outline edges each), but the polygon
+                // may intersect itself, or rounding may have hidden the ear. Clipping the corner
+                // with the smallest triangle keeps the count at corners - 2 and emits the
+                // smallest triangle on offer.
+                // An outline that touches itself at a corner with its lobes crossed over, as
+                // in a figure eight, also ends here: each pass through the shared position
+                // pairs one lobe's edge with the other's, and the angles there block every
+                // ear that touches it, so the fallback can cover area outside. Accepted:
+                // telling the right pairing from the position alone fails once another edge
+                // or a third pass touches it, and ruling those out would test every corner
+                // against every edge.
                 chosen = ear;
                 double smallest = std::fabs(orient(prev_[ear], ear, next_[ear]));
                 uint32_t candidate = next_[ear];
@@ -659,6 +697,14 @@ namespace importer
                starts_inside(q.from_x, q.from_y, p.from_x, p.from_y, p.to_x, p.to_y);
     }
 
+    // Rounding the two products never flips the sign, because rounding is monotonic (fused
+    // multiply-adds would break that): collinear corners give exactly zero, and corners
+    // within a rounding of collinear may too. That holds while the differences are exact,
+    // which float coordinates whose binary exponents are at most 29 apart guarantee. Past
+    // that, as with 2^30 next to 2^-30, a corner that close to collinear can get the wrong
+    // sign and an ear test can admit a sliver wound backwards. Accepted: only three corners
+    // collinear to within about 2^-53 of their size are affected, though they can sit in an
+    // otherwise well-shaped face.
     double PolygonTriangulator::orient(uint32_t a, uint32_t b, uint32_t c) const
     {
         return cross(x_[b] - x_[a], y_[b] - y_[a], x_[c] - x_[a], y_[c] - y_[a]);

@@ -25,30 +25,61 @@ namespace importer::fbx
 {
     namespace
     {
-        scene::dvec3 points_origin(const ufbx_vec3 *points, size_t count) noexcept
+        // The centre of the bounds of the points `used` marks (every point when null).
+        scene::dvec3 points_origin(const ufbx_vec3 *points, size_t count, const std::vector<char> *used = nullptr)
         {
-            if (count == 0)
+            bool any = false;
+            double min_x = 0.0;
+            double max_x = 0.0;
+            double min_y = 0.0;
+            double max_y = 0.0;
+            double min_z = 0.0;
+            double max_z = 0.0;
+            for (size_t i = 0; i < count; i++)
             {
-                return {};
-            }
-            double min_x = points[0].x;
-            double max_x = min_x;
-            double min_y = points[0].y;
-            double max_y = min_y;
-            double min_z = points[0].z;
-            double max_z = min_z;
-            for (size_t i = 1; i < count; i++)
-            {
-                min_x = points[i].x < min_x ? points[i].x : min_x;
-                max_x = points[i].x > max_x ? points[i].x : max_x;
-                min_y = points[i].y < min_y ? points[i].y : min_y;
-                max_y = points[i].y > max_y ? points[i].y : max_y;
-                min_z = points[i].z < min_z ? points[i].z : min_z;
-                max_z = points[i].z > max_z ? points[i].z : max_z;
+                if (used != nullptr && (*used)[i] == 0)
+                {
+                    continue;
+                }
+                const ufbx_vec3 &p = points[i];
+                min_x = !any || p.x < min_x ? p.x : min_x;
+                max_x = !any || p.x > max_x ? p.x : max_x;
+                min_y = !any || p.y < min_y ? p.y : min_y;
+                max_y = !any || p.y > max_y ? p.y : max_y;
+                min_z = !any || p.z < min_z ? p.z : min_z;
+                max_z = !any || p.z > max_z ? p.z : max_z;
+                any = true;
             }
             return { (min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5 };
         }
 
+        // Bounds only the control points the emitted faces reach: a point no face uses, which
+        // files keep, would pull the origin off the geometry and cost it float precision.
+        scene::dvec3 mesh_origin(const ufbx_mesh &mesh)
+        {
+            const size_t count = mesh.vertex_position.values.count;
+            std::vector<char> used(count, 0);
+            for (size_t f = 0; f < mesh.faces.count; f++)
+            {
+                if (f < mesh.face_hole.count && mesh.face_hole.data[f])
+                {
+                    continue;
+                }
+                const ufbx_face &face = mesh.faces.data[f];
+                for (uint32_t k = 0; k < face.num_indices; k++)
+                {
+                    const uint32_t point = mesh.vertex_position.indices.data[face.index_begin + k];
+                    if (point < count)
+                    {
+                        used[point] = 1;
+                    }
+                }
+            }
+            return points_origin(mesh.vertex_position.values.data, count, &used);
+        }
+
+        // Only the bitangent gives a tangent's handedness. TangentsW is not one: the FBX SDK
+        // writes 1 there even on corners whose bitangent says -1.
         bool has_tangent_frame(const ufbx_mesh &mesh) noexcept
         {
             return mesh.vertex_tangent.exists && mesh.vertex_bitangent.exists && mesh.vertex_normal.exists;
@@ -373,7 +404,7 @@ namespace importer::fbx
     {
         out.name = text(mesh.name);
         out.extras.properties = properties(mesh.props, true);
-        out.origin = points_origin(mesh.vertex_position.values.data, mesh.vertex_position.values.count);
+        out.origin = mesh_origin(mesh);
         if (mesh.vertex_tangent.exists && !has_tangent_frame(mesh))
         {
             ctx.diagnostics.note("mesh '" + out.name + "': tangents without bitangents have no handedness, dropped");

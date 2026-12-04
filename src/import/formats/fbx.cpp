@@ -139,7 +139,7 @@ namespace importer
             node.skin = skin->typed_id;
             const auto binding = static_cast<size_t>(std::count_if(
                 mesh.skin_deformers.data, mesh.skin_deformers.data + mesh.skin_deformers.count,
-                [](const ufbx_skin_deformer *deformer) { return deformer->clusters.count > 0; }
+                [](const ufbx_skin_deformer *deformer) { return fbx::binds_joints(*deformer); }
             ));
             if (binding > 1 && noted.insert(mesh.element_id).second)
             {

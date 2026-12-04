@@ -476,7 +476,7 @@ namespace importer::fbx
         }
 
         // A camera property that sets the vertical field of view under the camera's aperture
-        // mode, converted as ufbx derives the static value read_camera reads.
+        // mode, converted as ufbx derives the static values read_camera reads.
         bool add_camera_channel(
             const ufbx_camera &camera,
             std::string_view name,
@@ -489,16 +489,36 @@ namespace importer::fbx
             {
                 return false;
             }
+            const std::string owner = "camera '" + text(camera.name) + "'";
+            const std::string pointer = "/cameras/" + std::to_string(camera.typed_id) + "/perspective/";
             Keys keys;
             switch (camera.aperture_mode)
             {
             case UFBX_APERTURE_MODE_VERTICAL:
-            case UFBX_APERTURE_MODE_HORIZONTAL_AND_VERTICAL:
-                if (name != (camera.aperture_mode == UFBX_APERTURE_MODE_VERTICAL ? "FieldOfView" : "FieldOfViewY"))
+                if (name != "FieldOfView")
                 {
                     return false;
                 }
                 keys = scalar_keys(prop, [](double v) { return v * kRadiansPerDegree; });
+                break;
+            case UFBX_APERTURE_MODE_HORIZONTAL_AND_VERTICAL:
+                if (name != "FieldOfViewY")
+                {
+                    return false;
+                }
+                keys = scalar_keys(prop, [](double v) { return v * kRadiansPerDegree; });
+                // FieldOfViewX holds still while the vertical angle moves, so the aspect moves
+                // with it. Linear keys are exact at the keys only, as the aspect is not linear
+                // in the angle.
+                add_channel(
+                    animation, owner, "aspect ratio",
+                    scalar_keys(
+                        prop, [width = camera.field_of_view_tan.x](double v)
+                        { return width / std::tan(v * kRadiansPerDegree / 2.0); }
+                    ),
+                    1, scene::Interpolation::Linear, scene::NONE, scene::AnimationPath::Pointer, ctx,
+                    pointer + "aspectRatio"
+                );
                 break;
             case UFBX_APERTURE_MODE_HORIZONTAL:
                 if (name != "FieldOfView")
@@ -524,14 +544,14 @@ namespace importer::fbx
                 return false;
             }
             add_channel(
-                animation, "camera '" + text(camera.name) + "'", "field of view", std::move(keys), 1,
-                scene::Interpolation::Linear, scene::NONE, scene::AnimationPath::Pointer, ctx,
-                "/cameras/" + std::to_string(camera.typed_id) + "/perspective/yfov"
+                animation, owner, "field of view", std::move(keys), 1, scene::Interpolation::Linear, scene::NONE,
+                scene::AnimationPath::Pointer, ctx, pointer + "yfov"
             );
             return true;
         }
 
-        void add_visibility_channel(
+        // Whether any key hides the node.
+        bool add_visibility_channel(
             const ufbx_node &node,
             const ufbx_baked_prop &prop,
             const scene::Scene &out,
@@ -542,11 +562,46 @@ namespace importer::fbx
             // As for the static property, only 0 hides.
             Keys keys =
                 scalar_keys(prop, [](double value) { return std::isfinite(value) && value != 0.0 ? 1.0 : 0.0; });
+            const bool hides = std::find(keys.values.begin(), keys.values.end(), 0.0f) != keys.values.end();
             add_channel(
                 animation, "node '" + out.nodes[node.typed_id].name + "'", "visibility", std::move(keys), 1,
                 scene::Interpolation::Step, node.typed_id, scene::AnimationPath::Pointer, ctx,
                 "/nodes/" + std::to_string(node.typed_id) + "/extensions/KHR_node_visibility/visible"
             );
+            return hides;
+        }
+
+        // VisibilityInheritance 0 keeps a node shown while an ancestor is hidden, which the
+        // scene cannot express. The node reader notes statically hidden ancestors; this notes
+        // the ones the animation hides, indexed by node in `hiding`.
+        void note_animated_inheritance(
+            const ufbx_scene &fbx,
+            const scene::Scene &out,
+            const std::vector<char> &hiding,
+            const scene::Animation &animation,
+            ImportContext &ctx
+        )
+        {
+            for (size_t i = 0; i < fbx.nodes.count; i++)
+            {
+                const ufbx_node &node = *fbx.nodes.data[i];
+                if (!out.nodes[i].visible || ufbx_find_int(&node.props, "VisibilityInheritance", 1) != 0)
+                {
+                    continue;
+                }
+                for (const ufbx_node *parent = node.parent; parent != nullptr; parent = parent->parent)
+                {
+                    if (hiding[parent->typed_id] != 0)
+                    {
+                        ctx.diagnostics.note(
+                            "animation '" + animation.name + "': node '" + out.nodes[i].name +
+                            "' does not inherit its parent's visibility, hidden while '" +
+                            out.nodes[parent->typed_id].name + "' is hidden"
+                        );
+                        break;
+                    }
+                }
+            }
         }
 
         // A property that holds one value through the animation, the value the file stores
@@ -592,6 +647,7 @@ namespace importer::fbx
             ImportContext &ctx
         )
         {
+            std::vector<char> hiding;
             for (size_t e = 0; e < baked.elements.count; e++)
             {
                 const ufbx_baked_element &element = baked.elements.data[e];
@@ -617,7 +673,11 @@ namespace importer::fbx
                     bool held = false;
                     if (const ufbx_node *node = ufbx_as_node(&source); node != nullptr && name == "Visibility")
                     {
-                        add_visibility_channel(*node, prop, out, animation, ctx);
+                        if (add_visibility_channel(*node, prop, out, animation, ctx))
+                        {
+                            hiding.resize(fbx.nodes.count, 0);
+                            hiding[node->typed_id] = 1;
+                        }
                         held = true;
                     }
                     else if (source.type == UFBX_ELEMENT_BLEND_CHANNEL && name == "DeformPercent")
@@ -644,6 +704,10 @@ namespace importer::fbx
                         "' animates " + dropped + ", which the scene does not hold, dropped"
                     );
                 }
+            }
+            if (!hiding.empty())
+            {
+                note_animated_inheritance(fbx, out, hiding, animation, ctx);
             }
         }
     } // namespace

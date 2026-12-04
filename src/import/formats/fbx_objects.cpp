@@ -121,13 +121,18 @@ namespace importer::fbx
             out.outer_cone = static_cast<float>(light.outer_angle * (kPi / 360.0));
             out.casts_shadows = light.cast_shadows;
             // Far attenuation ends the light at FarAttenuationEnd, which is the scene's range.
-            // Near attenuation, a fade-in close to the light, has no scene field.
+            // The fade-out from FarAttenuationStart and near attenuation, a fade-in close to the
+            // light, have no scene field.
             if (ufbx_find_int(&light.props, "EnableFarAttenuation", 0) != 0)
             {
                 const double end = ufbx_find_real(&light.props, "FarAttenuationEnd", 0.0);
                 if (std::isfinite(end) && end > 0.0)
                 {
                     out.range = static_cast<float>(end);
+                }
+                if (ufbx_find_real(&light.props, "FarAttenuationStart", 0.0) != 0.0)
+                {
+                    ctx.diagnostics.note("light '" + out.name + "': far attenuation start is not supported, dropped");
                 }
             }
             if (ufbx_find_int(&light.props, "EnableNearAttenuation", 0) != 0)

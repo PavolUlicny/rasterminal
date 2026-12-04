@@ -4,6 +4,7 @@
 #include "src/math/linalg.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -247,6 +248,193 @@ namespace
         add(0.0f, side);
         add(0.0f, 0.0f);
         return corners;
+    }
+
+    // A corner of a lattice polygon, small enough that every cross product below is exact.
+    struct Lattice
+    {
+        int64_t x;
+        int64_t y;
+    };
+
+    int64_t lattice_cross(const Lattice &o, const Lattice &a, const Lattice &b)
+    {
+        return ((a.x - o.x) * (b.y - o.y)) - ((a.y - o.y) * (b.x - o.x));
+    }
+
+    bool same_point(const Lattice &a, const Lattice &b)
+    {
+        return a.x == b.x && a.y == b.y;
+    }
+
+    // Whether p lies on the closed segment a b.
+    bool on_segment(const Lattice &a, const Lattice &b, const Lattice &p)
+    {
+        return lattice_cross(a, b, p) == 0 && std::min(a.x, b.x) <= p.x && p.x <= std::max(a.x, b.x) &&
+               std::min(a.y, b.y) <= p.y && p.y <= std::max(a.y, b.y);
+    }
+
+    // Whether segments a b and c d share a point. Segments with a common end share only that
+    // end unless they run along each other, which counts as meeting.
+    bool segments_meet(const Lattice &a, const Lattice &b, const Lattice &c, const Lattice &d)
+    {
+        const std::array<std::array<Lattice, 4>, 4> ends = {
+            { { a, b, c, d }, { a, b, d, c }, { b, a, c, d }, { b, a, d, c } }
+        };
+        for (const std::array<Lattice, 4> &end : ends)
+        {
+            if (same_point(end[0], end[2]))
+            {
+                const Lattice &s = end[0];
+                const Lattice &t = end[1];
+                const Lattice &v = end[3];
+                return lattice_cross(s, t, v) == 0 && ((t.x - s.x) * (v.x - s.x)) + ((t.y - s.y) * (v.y - s.y)) > 0;
+            }
+        }
+        const int64_t d1 = lattice_cross(a, b, c);
+        const int64_t d2 = lattice_cross(a, b, d);
+        const int64_t d3 = lattice_cross(c, d, a);
+        const int64_t d4 = lattice_cross(c, d, b);
+        const bool cross = ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+        return cross || on_segment(a, b, c) || on_segment(a, b, d) || on_segment(c, d, a) || on_segment(c, d, b);
+    }
+
+    // Whether segment a b meets no edge of the ring except where it shares an end.
+    bool clear_of(const std::vector<Lattice> &ring, const Lattice &a, const Lattice &b, size_t skip)
+    {
+        for (size_t i = 0; i < ring.size(); i++)
+        {
+            if (i != skip && segments_meet(a, b, ring[i], ring[(i + 1) % ring.size()]))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Whether p is none of the ring's corners. Segments that end at a common corner meet only
+    // there, so a new corner on an old one would pass every other check as a pinch.
+    bool fresh(const std::vector<Lattice> &ring, const Lattice &p)
+    {
+        return std::none_of(ring.begin(), ring.end(), [&](const Lattice &corner) { return same_point(corner, p); });
+    }
+
+    size_t pick(Lcg &rng, size_t below)
+    {
+        return std::min(below - 1, static_cast<size_t>(rng.unit() * static_cast<float>(below)));
+    }
+
+    // Grows a counter-clockwise triangle into a polygon of `count` corners that neither
+    // touches nor crosses itself: each new corner goes near the middle of a random edge and is
+    // kept only where its two edges meet the rest of the outline nowhere but at their ends.
+    std::vector<Lattice> grow_polygon(size_t count, int64_t size, Lcg &rng)
+    {
+        std::vector<Lattice> ring = { { 0, 0 }, { size, 0 }, { size / 2, size } };
+        const int64_t reach = std::max<int64_t>(2, size / 8);
+        const auto span = static_cast<size_t>((2 * reach) + 1);
+        while (ring.size() < count)
+        {
+            const size_t edge = pick(rng, ring.size());
+            const Lattice a = ring[edge];
+            const Lattice b = ring[(edge + 1) % ring.size()];
+            const Lattice p = { ((a.x + b.x) / 2) + static_cast<int64_t>(pick(rng, span)) - reach,
+                                ((a.y + b.y) / 2) + static_cast<int64_t>(pick(rng, span)) - reach };
+            if (p.x >= 0 && p.y >= 0 && p.x <= size && p.y <= size && lattice_cross(a, p, b) != 0 && fresh(ring, p) &&
+                clear_of(ring, a, p, edge) && clear_of(ring, p, b, edge))
+            {
+                ring.insert(ring.begin() + static_cast<std::ptrdiff_t>(edge + 1), p);
+            }
+        }
+        return ring;
+    }
+
+    bool lattice_inside(const std::vector<Lattice> &ring, const Lattice &p)
+    {
+        bool inside = false;
+        for (size_t i = 0; i < ring.size(); i++)
+        {
+            const Lattice &a = ring[i];
+            const Lattice &b = ring[(i + 1) % ring.size()];
+            if ((a.y > p.y) != (b.y > p.y) && (lattice_cross(a, b, p) > 0) == (b.y > a.y))
+            {
+                inside = !inside;
+            }
+        }
+        return inside;
+    }
+
+    int64_t lattice_twice_area(const std::vector<Lattice> &ring)
+    {
+        int64_t twice = 0;
+        for (size_t i = 0; i < ring.size(); i++)
+        {
+            const Lattice &a = ring[i];
+            const Lattice &b = ring[(i + 1) % ring.size()];
+            twice += (a.x * b.y) - (b.x * a.y);
+        }
+        return twice;
+    }
+
+    // Cuts a hole into the ring as Maya writes one: the hole, wound the other way, joins the
+    // outline through a zero-width bridge from an outline corner to a hole corner, both of
+    // which the ring then passes twice. Returns false when the random hole does not fit.
+    bool add_hole(std::vector<Lattice> &ring, int64_t size, Lcg &rng)
+    {
+        const int64_t hole_size = std::max<int64_t>(4, size / 6);
+        std::vector<Lattice> hole = grow_polygon(3 + pick(rng, 12), hole_size, rng);
+        const auto dx = static_cast<int64_t>(pick(rng, static_cast<size_t>(size) - static_cast<size_t>(hole_size)));
+        const auto dy = static_cast<int64_t>(pick(rng, static_cast<size_t>(size) - static_cast<size_t>(hole_size)));
+        for (Lattice &corner : hole)
+        {
+            corner = { corner.x + dx, corner.y + dy };
+            if (!fresh(ring, corner) || !lattice_inside(ring, corner))
+            {
+                return false;
+            }
+        }
+        for (size_t i = 0; i < hole.size(); i++)
+        {
+            if (!clear_of(ring, hole[i], hole[(i + 1) % hole.size()], ring.size()))
+            {
+                return false;
+            }
+        }
+        // With no edges meeting, a ring corner inside the hole means an earlier hole inside it.
+        if (std::any_of(ring.begin(), ring.end(), [&](const Lattice &corner) { return lattice_inside(hole, corner); }))
+        {
+            return false;
+        }
+        if ((lattice_twice_area(hole) > 0) == (lattice_twice_area(ring) > 0))
+        {
+            std::reverse(hole.begin(), hole.end());
+        }
+        for (int attempt = 0; attempt < 32; attempt++)
+        {
+            const size_t from = pick(rng, ring.size());
+            const size_t to = pick(rng, hole.size());
+            const Lattice &a = ring[from];
+            const Lattice &b = hole[to];
+            // The bridge's ends must be positions the ring passes once, so bridges never share
+            // a position.
+            bool single = true;
+            for (size_t k = 0; k < ring.size(); k++)
+            {
+                single = single && (k == from || !same_point(ring[k], a));
+            }
+            if (!single || !clear_of(ring, a, b, ring.size()) || !clear_of(hole, a, b, hole.size()))
+            {
+                continue;
+            }
+            std::vector<Lattice> joined(ring.begin(), ring.begin() + static_cast<std::ptrdiff_t>(from + 1));
+            for (size_t k = 0; k <= hole.size(); k++)
+            {
+                joined.push_back(hole[(to + k) % hole.size()]);
+            }
+            joined.insert(joined.end(), ring.begin() + static_cast<std::ptrdiff_t>(from), ring.end());
+            ring = joined;
+            return true;
+        }
+        return false;
     }
 } // namespace
 
@@ -545,5 +733,103 @@ TEST(triangulate, small_corners_far_from_the_origin)
             check_xy_triangles(corners, triangles);
             ASSERT_NEAR(exact_area(corners, triangles), 3.0 * static_cast<double>(size * size), 1e-9);
         }
+    }
+}
+
+// A notch whose sharp reflex tip at (8, 8) is within the spike tolerance at 2^24, where its
+// edges are a few float roundings long. Every coordinate is exact (2^25 would round them),
+// so the tip is a real corner: clipping it as flat emits a backward triangle of area 16 over
+// the polygon.
+TEST(triangulate, sharp_notch_far_from_the_origin)
+{
+    const std::vector<vec3> notch = { { 0, 0, 0 }, { 16, 0, 0 }, { 16, 16, 0 }, { 10, 16, 0 },
+                                      { 8, 8, 0 }, { 6, 16, 0 }, { 0, 16, 0 } };
+    for (const float offset : { 0.0f, 16777216.0f })
+    {
+        for (size_t start = 0; start < notch.size(); start++)
+        {
+            std::vector<vec3> corners;
+            for (size_t k = 0; k < notch.size(); k++)
+            {
+                const vec3 &corner = notch[(start + k) % notch.size()];
+                corners.emplace_back(corner.x + offset, corner.y + offset, 0.0f);
+            }
+            const std::vector<uint32_t> triangles = triangulate(corners);
+            check_xy_triangles(corners, triangles);
+            ASSERT_NEAR(exact_area(corners, triangles), 240.0, 1e-9);
+        }
+    }
+}
+
+// 300 teeth of falling length turned 45 degrees: the k-d boxes around the diagonal tooth ends
+// overlap every ear along a tooth, so the search needs 0.16 n^2 units, past the budget that
+// suffices for other valid polygons. Clipping the rest in ring order emitted triangles summing
+// to 127 times the area.
+TEST(triangulate, turned_comb_keeps_its_area)
+{
+    constexpr int teeth = 300;
+    std::vector<vec3> corners = { { 0, 0, 0 } };
+    for (int i = 0; i < teeth; i++)
+    {
+        const auto length = static_cast<float>(10000 * (teeth + 1 - i));
+        const auto y = static_cast<float>(2 * i);
+        corners.emplace_back(1.0f, y, 0.0f);
+        corners.emplace_back(length, y, 0.0f);
+        corners.emplace_back(length, y + 1.0f, 0.0f);
+        corners.emplace_back(1.0f, y + 1.0f, 0.0f);
+    }
+    corners.emplace_back(0.0f, static_cast<float>((2 * teeth) - 1), 0.0f);
+    for (vec3 &corner : corners)
+    {
+        corner = vec3{ corner.x - corner.y, corner.x + corner.y, 0 };
+    }
+    const double area = shoelace_area(corners);
+    const std::vector<uint32_t> triangles = triangulate(corners);
+    check_xy_triangles(corners, triangles);
+    ASSERT_NEAR(exact_area(corners, triangles), area, 1e-9 * area);
+}
+
+// The contract the known limits leave: an outline that neither crosses nor touches itself,
+// except through zero-width bridges to holes, is covered exactly. Lattice polygons up to 256
+// across keep every turn far above the spike tolerance, at any power-of-two scale, and the
+// offset of 2^12 lattice units keeps them exact floats away from the origin.
+TEST(triangulate, random_lattice_polygons_keep_their_area)
+{
+    Lcg rng{ 2026 };
+    for (int trial = 0; trial < 600; trial++)
+    {
+        const size_t count = 4 + pick(rng, trial % 3 == 0 ? 200 : 40);
+        std::vector<Lattice> ring = grow_polygon(count, 255, rng);
+        for (size_t holes = pick(rng, 3); holes > 0; holes--)
+        {
+            static_cast<void>(add_hole(ring, 255, rng));
+        }
+        const float scale = std::ldexp(1.0f, (((trial / 3) % 3) - 1) * 8);
+        const float offset = trial % 2 == 0 ? 0.0f : scale * 4096.0f;
+        const int plane = (trial / 9) % 3;
+        const float flip = trial % 5 < 2 ? -1.0f : 1.0f;
+        std::vector<vec3> corners;
+        std::vector<vec3> placed;
+        corners.reserve(ring.size());
+        placed.reserve(ring.size());
+        for (const Lattice &corner : ring)
+        {
+            const float x = offset + (scale * static_cast<float>(corner.x));
+            const float y = flip * (offset + (scale * static_cast<float>(corner.y)));
+            corners.emplace_back(x, y, 0.0f);
+            placed.push_back(plane == 0 ? vec3{ x, y, 0.0f } : plane == 1 ? vec3{ 0.0f, x, y } : vec3{ y, 0.0f, x });
+        }
+        if (trial % 4 == 1)
+        {
+            std::reverse(corners.begin(), corners.end());
+            std::reverse(placed.begin(), placed.end());
+        }
+        const auto start = static_cast<std::ptrdiff_t>(pick(rng, corners.size()));
+        std::rotate(corners.begin(), corners.begin() + start, corners.end());
+        std::rotate(placed.begin(), placed.begin() + start, placed.end());
+        const double area = shoelace_area(corners);
+        const std::vector<uint32_t> triangles = triangulate(placed);
+        check_xy_triangles(corners, triangles);
+        ASSERT_NEAR(exact_area(corners, triangles), area, 1e-9 * area);
     }
 }

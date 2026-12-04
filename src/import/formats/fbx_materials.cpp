@@ -54,17 +54,25 @@ namespace importer::fbx
             return map.texture != nullptr && map.texture_enabled;
         }
 
-        // The factor a texture multiplies. A connected FBX texture replaces its property's
-        // value, so the factor is then neutral; exporters leave stale values beside the map
-        // (Blender a black emission color, 3ds Max a zero emission weight).
+        // Whether TextureRefs::read binds the map: a layered or procedural texture needs a file
+        // texture under it.
+        bool binds(const ufbx_material_map &map) noexcept
+        {
+            return connected(map) && (map.texture->type == UFBX_TEXTURE_FILE || map.texture->file_textures.count > 0);
+        }
+
+        // The factor a texture multiplies. A bound FBX texture replaces its property's value,
+        // so the factor is then neutral; exporters leave stale values beside the map (Blender a
+        // black emission color, 3ds Max a zero emission weight). A map that does not bind leaves
+        // the authored value.
         float factor(const ufbx_material_map &map, float fallback) noexcept
         {
-            return connected(map) ? 1.0f : map_value(map, fallback);
+            return binds(map) ? 1.0f : map_value(map, fallback);
         }
 
         vec3 factor(const ufbx_material_map &map, vec3 fallback) noexcept
         {
-            return connected(map) ? vec3{ 1.0f, 1.0f, 1.0f } : map_value(map, fallback);
+            return binds(map) ? vec3{ 1.0f, 1.0f, 1.0f } : map_value(map, fallback);
         }
 
         // 3ds Max stores glossiness in a roughness parameter when its roughness_inv (Physical)
@@ -332,7 +340,8 @@ namespace importer::fbx
         // conditions are checked here and not at the call site.
         void read_specular(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
         {
-            if (!m.pbr.specular_factor.has_value && !m.pbr.specular_color.has_value)
+            if (!m.pbr.specular_factor.has_value && !m.pbr.specular_color.has_value &&
+                !connected(m.pbr.specular_factor) && !connected(m.pbr.specular_color))
             {
                 return;
             }
@@ -346,7 +355,8 @@ namespace importer::fbx
 
         // The 3ds Max PBR Spec/Gloss material. Its glossiness map, or a roughness map in
         // roughness mode, has no slot: the combined texture reads glossiness from the specular
-        // map's alpha.
+        // map's alpha, which Max ignores. The specular map still goes there, as only an RGBA
+        // map is read wrong, and whether it has alpha is not known before decoding.
         void
         read_specular_glossiness(const ufbx_material &m, TextureRefs &refs, ImportContext &ctx, scene::Material &out)
         {
@@ -355,9 +365,19 @@ namespace importer::fbx
             block.diffuse_texture = out.base_color_texture;
             block.specular = factor(m.pbr.specular_color, { 1.0f, 1.0f, 1.0f });
             block.specular_glossiness_texture = refs.read(m.pbr.specular_color);
+            if (block.specular_glossiness_texture.valid())
+            {
+                ctx.diagnostics.note(
+                    "material '" + out.name + "': specular texture alpha, if any, is read as glossiness"
+                );
+            }
             if (m.features.roughness_as_glossiness.enabled)
             {
                 block.glossiness = map_value(m.pbr.glossiness, 0.5f);
+                if (connected(m.pbr.glossiness))
+                {
+                    ctx.diagnostics.note("material '" + out.name + "': glossiness texture is not supported, dropped");
+                }
             }
             else
             {

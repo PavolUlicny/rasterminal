@@ -1616,6 +1616,40 @@ TEST(fbx_scene, polygons)
     assert_indices(triangle.vertices.source_position, { 1, 4, 2 });
 }
 
+// A control point no face uses stays in the file. Bounded with the rest, the one at 1e9 would
+// put the origin at 5e8, where float keeps no fraction of the unit triangle.
+TEST(fbx_scene, origin_bounds_only_used_points)
+{
+    const std::string objects = R"FBX(
+	Geometry: 100, "Geometry::Shape", "Mesh" {
+		Vertices: *12 {
+			a: 0,0,0,1,0,0,0,1,0,1e9,0,0
+		}
+		PolygonVertexIndex: *3 {
+			a: 0,1,-3
+		}
+		GeometryVersion: 124
+	}
+	Model: 200, "Model::Far", "Mesh" {
+		Version: 232
+	}
+)FBX";
+    const scene::Scene model = import_fbx_ok("unused_point", objects, "\n\tC: \"OO\",200,0\n\tC: \"OO\",100,200\n");
+    ASSERT_EQ(model.meshes.size(), static_cast<size_t>(1));
+    const scene::Mesh &mesh = model.meshes[0];
+    assert_origin(mesh.origin, 0.5, 0.5, 0.0, 1e-9);
+    const scene::Primitive &triangle = mesh.primitives.at(0);
+    constexpr double kPoints[3][3] = { { 0.0, 0.0, 0.0 }, { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 } };
+    for (size_t i = 0; i < triangle.vertices.count(); i++)
+    {
+        const uint32_t point = triangle.vertices.source_position[i];
+        ASSERT_TRUE(point < 3);
+        assert_point(
+            triangle.vertices.positions[i], mesh.origin, kPoints[point][0], kPoints[point][1], kPoints[point][2], 1e-6
+        );
+    }
+}
+
 TEST(fbx_scene, per_instance_materials)
 {
     const scene::Scene model = import_fbx_ok("main", kMainObjects, kMainConnections);
@@ -1821,7 +1855,8 @@ TEST(fbx_scene, lines_and_points)
     ASSERT_EQ(triangles.indices.size(), static_cast<size_t>(3));
     ASSERT_EQ(triangles.polygon_sizes.size(), static_cast<size_t>(1));
     ASSERT_EQ(triangles.polygon_sizes[0], 3u);
-    assert_origin(mesh.origin, 2.0, 1.5, 0.0, 1e-6);
+    // The hole's points (y 2 and 3) draw nothing, so they leave the origin alone.
+    assert_origin(mesh.origin, 2.0, 0.5, 0.0, 1e-6);
 
     const scene::Primitive &lines = mesh.primitives[1];
     ASSERT_TRUE(lines.topology == scene::Topology::Lines);
@@ -2168,6 +2203,40 @@ TEST(fbx_scene, glossiness_materials)
     ASSERT_NEAR(inverted.clearcoat->roughness, 0.4, 1e-6);
 }
 
+// A map on a specular property the material leaves out still makes the block: the material
+// states no value, but the map replaces it anyway.
+TEST(fbx_scene, specular_map_without_values)
+{
+    const std::string connections =
+        std::string(kMaterialConnections) + "\tC: \"OP\",400,301, \"3dsMax|Parameters|refl_color_map\"\n";
+    const scene::Scene model =
+        import_fbx_ok("specular_map", material_objects(kPlainTextureProperties, ""), connections);
+    const scene::Material &physical = model.materials[1];
+    ASSERT_TRUE(physical.specular.has_value());
+    ASSERT_TRUE(physical.specular->color_texture.valid());
+    ASSERT_NEAR(physical.specular->color.x, 1.0, 1e-6);
+    ASSERT_NEAR(physical.specular->factor, 1.0, 1e-6);
+}
+
+// Max's spec/gloss specular map is color only, but the one slot that takes it reads glossiness
+// from its alpha, and Max's glossiness map has no slot at all.
+TEST(fbx_scene, spec_gloss_maps_are_noted)
+{
+    const std::string connections = std::string(kMaterialConnections) +
+                                    "\tC: \"OO\",302,200\n"
+                                    "\tC: \"OP\",400,302, \"3dsMax|main|Specular_map\"\n"
+                                    "\tC: \"OP\",400,302, \"3dsMax|main|glossiness_map\"\n";
+    const importer::ImportResult result =
+        import_fbx("spec_gloss_maps", material_objects(kPlainTextureProperties, kGlossyObjects), connections);
+    ASSERT_TRUE(result.ok);
+    const scene::Material &spec_gloss = result.scene.materials[2];
+    ASSERT_TRUE(spec_gloss.specular_glossiness.has_value());
+    ASSERT_TRUE(spec_gloss.specular_glossiness->specular_glossiness_texture.valid());
+    ASSERT_NEAR(spec_gloss.specular_glossiness->glossiness, 0.7, 1e-6);
+    ASSERT_TRUE(has_note(result, "material 'SpecGloss': specular texture alpha, if any, is read as glossiness"));
+    ASSERT_TRUE(has_note(result, "material 'SpecGloss': glossiness texture is not supported, dropped"));
+}
+
 // The 3ds Max glTF material switches sheen on with enableSheen and has no sheen weight, as
 // glTF has none; the block must not wait for a weight that never comes. The second material
 // leaves sheen off, so its sheen color means nothing.
@@ -2275,6 +2344,25 @@ TEST(fbx_scene, layered_texture)
     // ufbx lists DiffuseTex (texture 400) first among the layered texture's file textures.
     ASSERT_EQ(physical.base_color_texture.texture, 0u);
     ASSERT_TRUE(has_note(result, "texture 'Layers': layered texture, using its first file texture 'DiffuseTex'"));
+}
+
+// A layered texture with no file texture under it binds nothing, so the authored base color
+// (0.2 at weight 0.5) must stay instead of going to the neutral factor a bound map gets.
+TEST(fbx_scene, unbound_map_keeps_the_factor)
+{
+    const std::string empty_layers = R"FBX(	LayeredTexture: 411, "LayeredTexture::Empty", "" {
+		LayeredTexture: 101
+	}
+)FBX";
+    const std::string connections =
+        std::string(kMaterialConnections) + "\tC: \"OP\",411,301, \"3dsMax|Parameters|base_color_map\"\n";
+    const importer::ImportResult result =
+        import_fbx("unbound", material_objects(kPlainTextureProperties, empty_layers), connections);
+    ASSERT_TRUE(result.ok);
+    const scene::Material &physical = result.scene.materials[1];
+    ASSERT_FALSE(physical.base_color_texture.valid());
+    ASSERT_NEAR(physical.base_color.x, 0.1, 1e-6);
+    ASSERT_TRUE(has_note(result, "texture 'Empty': layered texture without a file texture, skipped"));
 }
 
 TEST(fbx_scene, shared_texture_file)
@@ -2846,6 +2934,8 @@ TEST(fbx_scene, light_attenuation)
     ASSERT_NEAR(result.scene.lights[0].range, 12.0, 1e-6);
     ASSERT_TRUE(std::isinf(result.scene.lights[1].range));
     ASSERT_TRUE(has_note(result, "light 'LampPoint': near attenuation is not supported, dropped"));
+    // The range is a cutoff, so the fade-out that starts at 5 is lost.
+    ASSERT_TRUE(has_note(result, "light 'LampPoint': far attenuation start is not supported, dropped"));
 }
 
 TEST(fbx_scene, lod_group)
@@ -3171,6 +3261,34 @@ TEST(fbx_scene, fractional_visibility_and_inheritance)
     );
 }
 
+// An ancestor that an animation hides takes a non-inheriting grandchild down with it just as a
+// statically hidden one does; the child between them inherits, so only the grandchild is noted.
+TEST(fbx_scene, animated_hidden_ancestor_notes_non_inheriting_descendant)
+{
+    const std::string objects = std::string(kBlinkerObjects) + R"FBX(	Model: 201, "Model::Middle", "Null" {
+		Version: 232
+	}
+	Model: 202, "Model::Lamp", "Null" {
+		Version: 232
+		Properties70:  {
+			P: "VisibilityInheritance", "Visibility Inheritance", "", "",0
+		}
+	}
+)FBX";
+    const std::string connections = std::string(kVisibilityConnections) + "\tC: \"OO\",201,200\n\tC: \"OO\",202,201\n";
+    const importer::ImportResult result =
+        import_fbx("visibility_anim_inherit", objects + one_second_stack("Blink", "Visibility", "1,0"), connections);
+    ASSERT_TRUE(result.ok);
+    ASSERT_TRUE(has_note(
+        result,
+        "animation 'Blink': node 'Lamp' does not inherit its parent's visibility, hidden while 'Blinker' is hidden"
+    ));
+    for (const std::string &note : result.diagnostics.messages())
+    {
+        ASSERT_TRUE(note.find("'Middle'") == std::string::npos);
+    }
+}
+
 // Light intensity and camera field of view become pointer channels in the scene's units; a
 // material factor the scene cannot animate is noted.
 TEST(fbx_scene, light_camera_and_material_property_animation)
@@ -3226,6 +3344,40 @@ TEST(fbx_scene, light_camera_and_material_property_animation)
     ASSERT_TRUE(has_note(
         fade, "animation 'Fade': material 'Classic' animates DiffuseFactor, which the scene does not hold, dropped"
     ));
+}
+
+// ApertureMode 0 states both angles, so a FieldOfViewY animation under a fixed FieldOfViewX of 90
+// degrees must narrow the aspect too, or the horizontal angle would move with the vertical one.
+TEST(fbx_scene, camera_with_both_angles_animates_its_aspect)
+{
+    std::string objects = kCameraObjects;
+    const std::string fov = R"(P: "FieldOfView", "Number", "", "A",45)";
+    objects.replace(
+        objects.find(fov), fov.size(),
+        "P: \"ApertureMode\", \"enum\", \"\", \"\",0\n\t\t\tP: \"FieldOfViewX\", \"Number\", \"\", "
+        "\"A\",90\n\t\t\tP: \"FieldOfViewY\", \"Number\", \"\", \"A\",45"
+    );
+    const std::string connections = std::string(kCameraConnections) + R"FBX(
+	C: "OO",510,500
+	C: "OO",520,510
+	C: "OP",530,520, "d|X"
+	C: "OP",520,400, "FieldOfViewY"
+)FBX";
+    const scene::Scene model =
+        import_fbx_ok("camera_xy_anim", objects + one_second_stack("Zoom", "FieldOfViewY", "45,90"), connections);
+    const scene::Animation &zoom = model.animations.at(0);
+    ASSERT_EQ(zoom.channels.size(), static_cast<size_t>(2));
+    const scene::AnimationSampler *aspect = nullptr;
+    for (const scene::AnimationChannel &channel : zoom.channels)
+    {
+        if (channel.pointer == "/cameras/0/perspective/aspectRatio")
+        {
+            aspect = &zoom.samplers[channel.sampler];
+        }
+    }
+    ASSERT_TRUE(aspect != nullptr);
+    ASSERT_NEAR(aspect->values.front(), 1.0 / std::tan(0.39269908169872414), 1e-5);
+    ASSERT_NEAR(aspect->values.back(), 1.0, 1e-5);
 }
 
 TEST(fbx_scene, static_scene_has_no_channels)
@@ -3285,6 +3437,39 @@ TEST(fbx_scene, skin_without_bones_does_not_hide_the_next_skin)
     ASSERT_TRUE(model.skins[node.skin].name == "Skin");
     ASSERT_EQ(model.skins[node.skin].joints.size(), static_cast<size_t>(2));
     ASSERT_FALSE(model.meshes[node.mesh].primitives[0].vertices.joints.empty());
+}
+
+// A skin whose cluster has a bone but no weights moves nothing: the mesh binds the next skin,
+// and the multiple-skin note does not count the empty one.
+TEST(fbx_scene, skin_without_weights_does_not_hide_the_next_skin)
+{
+    const std::string empty_skin = R"FBX(	Deformer: 298, "Deformer::Weightless", "Skin" {
+		Version: 101
+	}
+	Deformer: 299, "SubDeformer::Unweighted", "Cluster" {
+		Version: 100
+		Indexes: *1 {
+			a: 0
+		}
+		Weights: *1 {
+			a: 0
+		}
+	}
+)FBX";
+    std::string connections = kDeformerConnections;
+    const std::string bound = "\tC: \"OO\",300,100\n";
+    connections.insert(connections.find(bound), "\tC: \"OO\",298,100\n\tC: \"OO\",299,298\n\tC: \"OO\",210,299\n");
+    const importer::ImportResult result =
+        import_fbx("weightless_first_skin", deformer_objects("Blend", "50,100") + empty_skin, connections);
+    ASSERT_TRUE(result.ok);
+    const scene::Scene &model = result.scene;
+    const scene::Node &node = model.nodes[node_named(model, "Tri")];
+    ASSERT_TRUE(node.skin != scene::NONE);
+    ASSERT_TRUE(model.skins[node.skin].name == "Skin");
+    for (const std::string &note : result.diagnostics.messages())
+    {
+        ASSERT_TRUE(note.find("skin deformers bind joints") == std::string::npos);
+    }
 }
 
 TEST(fbx_scene, skin_without_bones_binds_nothing)
