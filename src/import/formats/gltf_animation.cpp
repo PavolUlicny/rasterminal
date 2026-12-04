@@ -79,13 +79,83 @@ namespace importer::gltf
             return 0;
         }
 
-        // What a pointer's target needs from its sampler: the value count per key, and whether
-        // the values are booleans. `known` is false for pointers whose property type the
-        // importer does not model; their samplers keep the accessor's component count.
+        cgltf_type path_type(scene::AnimationPath path) noexcept
+        {
+            switch (path)
+            {
+            case scene::AnimationPath::Translation:
+            case scene::AnimationPath::Scale:
+                return cgltf_type_vec3;
+            case scene::AnimationPath::Rotation:
+                return cgltf_type_vec4;
+            case scene::AnimationPath::Weights:
+                return cgltf_type_scalar;
+            case scene::AnimationPath::Pointer:
+                return cgltf_type_invalid;
+            }
+            return cgltf_type_invalid;
+        }
+
+        // Core node paths take float output, rotation and weights also normalized 8- and 16-bit
+        // integers. KHR_animation_pointer converts any component type to float, but its
+        // booleans must be unsigned bytes.
+        enum class OutputComponents : uint8_t
+        {
+            Any,
+            Float,
+            FloatOrNormalized,
+            UnsignedByte,
+        };
+
+        // Checks a channel's sampler output against its target. A missing output is left to the
+        // sampler, which fails on it.
+        std::string check_output(const cgltf_animation_sampler &sampler, cgltf_type type, OutputComponents allowed)
+        {
+            const cgltf_accessor *output = sampler.output;
+            if (output == nullptr)
+            {
+                return {};
+            }
+            if (output->type != type)
+            {
+                return std::string("output is ") + type_name(output->type) + ", expected " + type_name(type);
+            }
+            const cgltf_component_type component = output->component_type;
+            bool ok = true;
+            switch (allowed)
+            {
+            case OutputComponents::Any:
+                break;
+            case OutputComponents::Float:
+                ok = component == cgltf_component_type_r_32f;
+                break;
+            case OutputComponents::FloatOrNormalized:
+                ok = component == cgltf_component_type_r_32f ||
+                     (output->normalized != 0 &&
+                      (component == cgltf_component_type_r_8 || component == cgltf_component_type_r_8u ||
+                       component == cgltf_component_type_r_16 || component == cgltf_component_type_r_16u));
+                break;
+            case OutputComponents::UnsignedByte:
+                ok = component == cgltf_component_type_r_8u;
+                break;
+            }
+            if (!ok)
+            {
+                return std::string("output component type ") + (output->normalized != 0 ? "normalized " : "") +
+                       component_type_name(component) + " is not allowed";
+            }
+            return {};
+        }
+
+        // What a pointer's target needs from its sampler: the value count per key, the output
+        // accessor type, and whether the values are booleans. `known` is false for pointers
+        // whose property type the importer does not model; their samplers keep the accessor's
+        // type and component count.
         struct PointerTarget
         {
             bool known = false;
             uint32_t components = 0;
+            cgltf_type type = cgltf_type_invalid;
             bool boolean = false;
         };
 
@@ -119,6 +189,7 @@ namespace importer::gltf
                     return "targets " + pointer + ", a node that does not exist";
                 }
                 out.known = true;
+                out.type = path_type(path);
                 if (path == scene::AnimationPath::Weights)
                 {
                     return morph_target_count(scene, scene.nodes[node].mesh, out.components);
@@ -138,6 +209,7 @@ namespace importer::gltf
                     digits.find_first_not_of("0123456789") == std::string_view::npos)
                 {
                     out.known = true;
+                    out.type = cgltf_type_scalar;
                     return morph_target_count(
                         scene, static_cast<uint32_t>(std::stoul(std::string(digits))), out.components
                     );
@@ -152,6 +224,7 @@ namespace importer::gltf
                 {
                     out.known = true;
                     out.components = 1;
+                    out.type = cgltf_type_scalar;
                     out.boolean = true;
                     return {};
                 }
@@ -243,6 +316,13 @@ namespace importer::gltf
                         if (problem.empty() && target_type.known)
                         {
                             problem = require(sampler_index, target_type.components, target_type.boolean);
+                            if (problem.empty())
+                            {
+                                problem = check_output(
+                                    *source_channel.sampler, target_type.type,
+                                    target_type.boolean ? OutputComponents::UnsignedByte : OutputComponents::Any
+                                );
+                            }
                         }
                         if (!problem.empty())
                         {
@@ -299,10 +379,20 @@ namespace importer::gltf
                         return "channel " + std::to_string(j) + " " + problem;
                     }
                 }
-                const std::string shared = require(sampler, components, false);
+                std::string shared = require(sampler, components, false);
                 if (!shared.empty())
                 {
                     return shared;
+                }
+                const bool float_only = animation_path == scene::AnimationPath::Translation ||
+                                        animation_path == scene::AnimationPath::Scale;
+                const std::string output = check_output(
+                    *source_channel.sampler, path_type(animation_path),
+                    float_only ? OutputComponents::Float : OutputComponents::FloatOrNormalized
+                );
+                if (!output.empty())
+                {
+                    return "channel " + std::to_string(j) + " " + output;
                 }
 
                 scene::AnimationChannel channel;
@@ -370,6 +460,10 @@ namespace importer::gltf
                     );
                 }
                 sampler.interpolation = interpolation(source_sampler.interpolation);
+                if (boolean[k] != 0 && sampler.interpolation != scene::Interpolation::Step)
+                {
+                    return sampler_path + " drives a boolean and is not STEP";
+                }
                 if (sampler.interpolation == scene::Interpolation::CubicSpline && sampler.times.size() < 2)
                 {
                     return sampler_path + " is CUBICSPLINE with fewer than two keys";
@@ -410,7 +504,8 @@ namespace importer::gltf
                 );
             }
             // glTF lets each property be animated by one channel per animation; a node path and a
-            // pointer naming the same property count as the same target.
+            // pointer naming the same property count as the same target, and KHR_animation_pointer
+            // forbids an array beside one of its elements (/nodes/0/weights and /nodes/0/weights/1).
             std::set<std::string> targets;
             for (const scene::AnimationChannel &channel : channels)
             {
@@ -423,6 +518,17 @@ namespace importer::gltf
                 if (!targets.insert(target).second)
                 {
                     return "two channels target " + target;
+                }
+            }
+            for (const std::string &target : targets)
+            {
+                for (size_t slash = target.find('/', 1); slash != std::string::npos;
+                     slash = target.find('/', slash + 1))
+                {
+                    if (targets.count(target.substr(0, slash)) != 0)
+                    {
+                        return "channels target both " + target.substr(0, slash) + " and " + target + " within it";
+                    }
                 }
             }
             out.channels = std::move(channels);

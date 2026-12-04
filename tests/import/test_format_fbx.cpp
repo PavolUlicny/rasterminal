@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -2167,6 +2168,45 @@ TEST(fbx_scene, glossiness_materials)
     ASSERT_NEAR(inverted.clearcoat->roughness, 0.4, 1e-6);
 }
 
+// The 3ds Max glTF material switches sheen on with enableSheen and has no sheen weight, as
+// glTF has none; the block must not wait for a weight that never comes. The second material
+// leaves sheen off, so its sheen color means nothing.
+TEST(fbx_scene, max_gltf_material_sheen)
+{
+    const std::string gltf_materials = R"FBX(	Material: 304, "Material::GltfSheen", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",943849874
+			P: "3dsMax|ClassIDb", "int", "Integer", "",1174294043
+			P: "3dsMax|extension|enableSheen", "Bool", "", "A",1
+			P: "3dsMax|extension|sheenColor", "ColorAndAlpha", "", "A",0.25,0.5,0.75,1
+			P: "3dsMax|extension|sheenRoughness", "Float", "", "A",0.2
+		}
+	}
+	Material: 305, "Material::GltfNoSheen", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",943849874
+			P: "3dsMax|ClassIDb", "int", "Integer", "",1174294043
+			P: "3dsMax|extension|enableSheen", "Bool", "", "A",0
+			P: "3dsMax|extension|sheenColor", "ColorAndAlpha", "", "A",0.25,0.5,0.75,1
+		}
+	}
+)FBX";
+    const std::string connections = std::string(kMaterialConnections) + "\tC: \"OO\",304,200\n\tC: \"OO\",305,200\n";
+    const scene::Scene model =
+        import_fbx_ok("max_gltf_sheen", material_objects(kPlainTextureProperties, gltf_materials), connections);
+    const scene::Material &sheen = model.materials[2];
+    ASSERT_TRUE(sheen.name == "GltfSheen");
+    ASSERT_TRUE(sheen.sheen.has_value());
+    ASSERT_NEAR(sheen.sheen->color.x, 0.25, 1e-6);
+    ASSERT_NEAR(sheen.sheen->color.z, 0.75, 1e-6);
+    ASSERT_NEAR(sheen.sheen->roughness, 0.2, 1e-6);
+    ASSERT_FALSE(model.materials[3].sheen.has_value());
+}
+
 // A grayscale map on a scalar Physical parameter: the anisotropy block exists although its
 // weight is unset, and both slots read the map's intensity instead of their packed channels.
 TEST(fbx_scene, scalar_maps_read_luminance)
@@ -2936,7 +2976,8 @@ TEST(fbx_scene, step_keys_stay_steps)
 
 // A constant-next key takes the next key's value right after its own time, which Step cannot
 // hold, so the keys stay Linear with the jump one double wide. At time 0 that double is
-// subnormal, which a flushing consumer reads as 0, so there the next value starts at the key.
+// subnormal, which a flushing consumer reads as 0, so there the jump ends at the smallest
+// normal double instead.
 TEST(fbx_scene, constant_next_keys_jump_within_one_double)
 {
     std::string later = one_second_stack("Hop", "T", "0,10", kStackPlaybackRange, "258,258");
@@ -2959,11 +3000,31 @@ TEST(fbx_scene, constant_next_keys_jump_within_one_double)
     );
     const scene::AnimationSampler *zero = translation_sampler(at_zero);
     ASSERT_TRUE(zero != nullptr);
+    ASSERT_TRUE(zero->interpolation == scene::Interpolation::Linear);
+    ASSERT_TRUE(zero->times.size() >= static_cast<size_t>(2));
     ASSERT_TRUE(zero->times[0] == 0.0);
-    for (size_t k = 0; k < zero->times.size(); k++)
-    {
-        ASSERT_NEAR(zero->values[k * 3], 10.0, 1e-6);
-    }
+    ASSERT_TRUE(zero->times[1] == std::numeric_limits<double>::min());
+    ASSERT_NEAR(zero->values[0], 0.0, 1e-6);
+    ASSERT_NEAR(zero->values[3], 10.0, 1e-6);
+}
+
+// A constant key before time 0 holds until the key at 0. Its edge one double before 0 is
+// subnormal; dropped, the hold would become a ramp (5 at -0.25 s), so it sits at -DBL_MIN.
+TEST(fbx_scene, step_into_time_zero_stays_a_step)
+{
+    std::string before = one_second_stack("Hop", "T", "0,10", "", "2,2");
+    before.replace(before.find("a: 0,46186158000"), 16, "a: -23093079000,0");
+    const scene::Scene model =
+        import_fbx_ok("step_into_zero_anim", std::string(kMoverObjects) + before, kMoverConnections);
+    const scene::AnimationSampler *found = translation_sampler(model);
+    ASSERT_TRUE(found != nullptr);
+    const scene::AnimationSampler &sampler = *found;
+    ASSERT_TRUE(sampler.interpolation == scene::Interpolation::Step);
+    ASSERT_EQ(sampler.times.size(), static_cast<size_t>(2));
+    ASSERT_TRUE(sampler.times[0] == -0.5);
+    ASSERT_TRUE(sampler.times[1] == 0.0);
+    ASSERT_NEAR(sampler.values[0], 0.0, 1e-6);
+    ASSERT_NEAR(sampler.values[3], 10.0, 1e-6);
 }
 
 // A stack that authors no playback range still animates: its channels play over their own

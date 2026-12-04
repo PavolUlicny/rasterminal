@@ -69,15 +69,19 @@ namespace importer::gltf
     void read_document_extensions(const cgltf_data &data, scene::Scene &out);
 
     // EXT_lights_image_based from the document's extensions: one scene::ImageBasedLight per
-    // entry of its `lights` array, at its index. Malformed lights keep their slot with a note,
-    // or fail the import when the file requires the extension.
+    // entry of its `lights` array, at its index. Malformed lights keep their slot, without
+    // specular images, and a note, or fail the import when the file requires the extension.
     [[nodiscard]] bool read_image_based_lights(const cgltf_data &data, scene::Scene &out, ImportContext &ctx);
 
     // EXT_lights_image_based on a scene: its `light` index becomes SceneRoot::image_based_light.
-    // A malformed or out-of-range index gives a note and NONE, or fails the import when the
-    // file requires the extension.
+    // A malformed or out-of-range index, or one naming a light that was skipped, gives a note
+    // and NONE, or fails the import when the file requires the extension.
     [[nodiscard]] bool read_scene_image_based_light(
-        const cgltf_data &data, size_t index, size_t light_count, scene::SceneRoot &out, ImportContext &ctx
+        const cgltf_data &data,
+        size_t index,
+        const std::vector<scene::ImageBasedLight> &lights,
+        scene::SceneRoot &out,
+        ImportContext &ctx
     );
 
     // KHR_node_visibility and MSFT_lod (with its MSFT_screencoverage extras), then the

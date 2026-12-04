@@ -198,6 +198,10 @@ TEST(gltf_document, asset_versions)
         { R"({"version":"2.1","minVersion":"2.1"})", "glTF minVersion 2.1 is not supported" },
         { R"({"version":"3.0"})", "glTF version 3.0 is not supported" },
         { R"({"version":"2.x"})", "glTF version 2.x is not supported" },
+        // glTF lists leading zeros as invalid, though they would parse as 2.0 and 2.1.
+        { R"({"version":"2.00"})", "glTF version 2.00 is not supported" },
+        { R"({"version":"02.1"})", "glTF version 02.1 is not supported" },
+        { R"({"version":"2.10"})", "" },
     };
     for (const auto &entry : cases)
     {

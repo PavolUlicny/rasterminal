@@ -191,6 +191,16 @@ namespace importer
             const size_t count = instancing.attributes_count != 0 && instancing.attributes[0].data != nullptr
                                      ? instancing.attributes[0].data->count
                                      : 0;
+            // Custom attributes are never read, so with no standard attribute the identity
+            // instances come from the declared count alone and draw from the zero-fill budget.
+            const bool synthesized = !has_translation && !has_rotation && !has_scale;
+            const auto instances = static_cast<uint64_t>(count);
+            if (synthesized &&
+                (instances > UINT64_MAX / sizeof(scene::Trs) || !budget.take(instances * sizeof(scene::Trs))))
+            {
+                ctx.fail(path + ": " + std::to_string(count) + " identity instances exceed what the file can justify");
+                return false;
+            }
 
             out.instances.resize(count);
             for (size_t i = 0; i < count; ++i)
@@ -223,7 +233,7 @@ namespace importer
         // to the group (an ancestor of the owner, or two groups naming each other) makes drawing
         // through the group reach it again, which the scene rejects. The group that closes such
         // a cycle is dropped with a note, or fails the import when the file requires the
-        // extension. One depth-first pass over child and LOD edges; a dropped group's edges are
+        // extension. A depth-first walk over child and LOD edges; a dropped group's edges are
         // skipped from then on.
         bool drop_cyclic_lod_groups(const cgltf_data &data, scene::Scene &out, ImportContext &ctx)
         {
@@ -299,12 +309,23 @@ namespace importer
                         }
                         for (auto frame = stack.rbegin(); frame->node != target; ++frame)
                         {
-                            if (frame->owner != scene::NONE && out.nodes[frame->owner].lod)
+                            if (frame->owner != scene::NONE)
                             {
                                 if (!drop(frame->owner, frame->node))
                                 {
                                     return false;
                                 }
+                                // The frames entered through the dropped edge no longer lie
+                                // on a path from the owner, so they go back to unseen; left
+                                // open, a later edge into them would read as another cycle.
+                                // Their finished descendants stay done: each back edge they
+                                // had was cut when it was found.
+                                const auto entered = static_cast<size_t>(frame.base() - stack.begin()) - 1;
+                                for (size_t i = entered; i < stack.size(); ++i)
+                                {
+                                    state[stack[i].node] = Visit::Unseen;
+                                }
+                                stack.resize(entered);
                                 break;
                             }
                         }
@@ -410,7 +431,7 @@ namespace importer
             return false;
         }
 
-        if (!gltf::read_objects(*data, out, ctx, budget))
+        if (!gltf::read_objects(*data, document.camera_values(), out, ctx, budget))
         {
             return false;
         }
@@ -459,7 +480,7 @@ namespace importer
             const cgltf_scene &source = data->scenes[i];
             scene::SceneRoot &root = out.scenes[i];
             root.name = gltf::json_text(source.name);
-            if (!gltf::read_scene_image_based_light(*data, i, out.image_based_lights.size(), root, ctx))
+            if (!gltf::read_scene_image_based_light(*data, i, out.image_based_lights, root, ctx))
             {
                 return false;
             }

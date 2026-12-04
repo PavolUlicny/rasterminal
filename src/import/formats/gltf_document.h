@@ -26,6 +26,15 @@ namespace importer::gltf
         std::optional<std::array<double, 3>> scale;
     };
 
+    // A camera's authored clip planes from the block its type names, each present when the
+    // file wrote it. cgltf keeps them as float, where close planes become equal, and reads an
+    // absent one as 0, which an orthographic znear may be.
+    struct CameraValues
+    {
+        std::optional<double> znear;
+        std::optional<double> zfar;
+    };
+
     // A parsed glTF file. Every buffer's `data` points into memory this object owns (the file
     // bytes for a GLB BIN chunk, a decoded data URI, an external file), with
     // cgltf_data_free_method_none, so freeing the cgltf data never frees them.
@@ -43,6 +52,8 @@ namespace importer::gltf
         [[nodiscard]] const DracoIds &draco_ids() const noexcept { return draco_ids_; }
         // One entry per node when the JSON parsed, else empty.
         [[nodiscard]] const std::vector<NodeTransform> &node_transforms() const noexcept { return node_transforms_; }
+        // One entry per camera when the JSON parsed, else empty.
+        [[nodiscard]] const std::vector<CameraValues> &camera_values() const noexcept { return camera_values_; }
 
         // The file's bytes plus every buffer it loaded, which scales the import's zero-fill
         // budget.
@@ -58,6 +69,7 @@ namespace importer::gltf
         std::vector<std::vector<uint8_t>> owned_; // external and data-URI buffer contents
         DracoIds draco_ids_;
         std::vector<NodeTransform> node_transforms_;
+        std::vector<CameraValues> camera_values_;
     };
 
     // An authored glTF string with its JSON escapes decoded (decode_json_string); cgltf copies

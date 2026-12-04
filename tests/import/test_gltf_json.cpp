@@ -2,10 +2,12 @@
 
 #include "src/import/formats/gltf_json.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace
 {
@@ -102,6 +104,23 @@ TEST(gltf_json, duplicate_keys_take_the_last)
     ASSERT_EQ(json.size(list), size_t{ 2 });
     ASSERT_EQ(read_number(json, json.member(json.element(list, 1), "y")), 3.0);
     ASSERT_EQ(json.member(0, "missing"), -1);
+}
+
+// Only object values a later same-named member replaces: not the last one, not scalars, and
+// not equal keys in different objects.
+TEST(gltf_json, shadowed_objects_are_the_replaced_object_values)
+{
+    const std::string text = R"({"o":{"k":1},"s":1,"o":{"k":2},"s":2,)"
+                             R"("list":[{"o":{"a":1}},{"o":{"b":1}}],"n":{"o":{"x":0},"o":{"y":0}}})";
+    const importer::gltf::JsonValue json = parse_ok(text);
+    std::vector<std::string> shadowed;
+    for (const int token : json.shadowed_objects())
+    {
+        const auto [first, last] = json.span(token);
+        shadowed.push_back(text.substr(first, last - first));
+    }
+    std::sort(shadowed.begin(), shadowed.end());
+    ASSERT_TRUE(shadowed == (std::vector<std::string>{ R"({"k":1})", R"({"x":0})" }));
 }
 
 TEST(gltf_json, escaped_keys_and_strings)

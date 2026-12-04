@@ -216,12 +216,16 @@ namespace importer::gltf
             buffer.data_free_method = cgltf_data_free_method_none;
             return true;
         }
-        // "<major>.<minor>" with at most nine digits each; false for anything else.
+        // "<major>.<minor>" with at most nine digits each and no leading zeros (glTF lists "2.00"
+        // as invalid); false for anything else.
         bool parse_version(const std::string &text, unsigned long &major, unsigned long &minor)
         {
             const size_t dot = text.find('.');
             const auto digits = [](const std::string &part)
-            { return !part.empty() && part.size() <= 9 && part.find_first_not_of("0123456789") == std::string::npos; };
+            {
+                return !part.empty() && part.size() <= 9 && (part.size() == 1 || part[0] != '0') &&
+                       part.find_first_not_of("0123456789") == std::string::npos;
+            };
             if (dot == std::string::npos || !digits(text.substr(0, dot)) || !digits(text.substr(dot + 1)))
             {
                 return false;
@@ -345,6 +349,57 @@ namespace importer::gltf
                 out[i].scale = numbers<3>(document, nodes[i], "scale");
             }
         }
+
+        // A repeated key keeps its last value. cgltf parses a repeated object into the same
+        // fields, merging it into the earlier one (a second KHR_texture_transform keeps the
+        // first one's offset), so every earlier object becomes {} padded with spaces and the
+        // last one lands on the defaults alone.
+        void blank_shadowed_objects(const JsonValue &document, char *json)
+        {
+            const std::vector<int> tokens = document.shadowed_objects();
+            std::vector<std::pair<size_t, size_t>> spans(tokens.size());
+            std::transform(
+                tokens.begin(), tokens.end(), spans.begin(), [&](int token) { return document.span(token); }
+            );
+            std::sort(spans.begin(), spans.end());
+            size_t blanked_to = 0;
+            for (const auto &[first, last] : spans)
+            {
+                // A shadowed object inside one already blanked is gone with it.
+                if (first < blanked_to || last - first < 2)
+                {
+                    continue;
+                }
+                json[first] = '{';
+                json[first + 1] = '}';
+                std::fill(json + first + 2, json + last, ' ');
+                blanked_to = last;
+            }
+        }
+
+        void read_camera_values(const JsonValue &document, std::vector<CameraValues> &out)
+        {
+            const std::vector<int> cameras = document.elements(document.member(0, "cameras"));
+            out.resize(cameras.size());
+            for (size_t i = 0; i < cameras.size(); ++i)
+            {
+                std::string type;
+                if (!document.string(document.member(cameras[i], "type"), type))
+                {
+                    continue;
+                }
+                const int block = document.member(cameras[i], type);
+                double value = 0.0;
+                if (document.number(document.member(block, "znear"), value))
+                {
+                    out[i].znear = value;
+                }
+                if (document.number(document.member(block, "zfar"), value))
+                {
+                    out[i].zfar = value;
+                }
+            }
+        }
     } // namespace
 
     Document::~Document()
@@ -362,7 +417,8 @@ namespace importer::gltf
 
     Document::Document(Document &&other) noexcept
         : data_(other.data_), file_(std::move(other.file_)), owned_(std::move(other.owned_)),
-          draco_ids_(std::move(other.draco_ids_)), node_transforms_(std::move(other.node_transforms_))
+          draco_ids_(std::move(other.draco_ids_)), node_transforms_(std::move(other.node_transforms_)),
+          camera_values_(std::move(other.camera_values_))
     {
         other.data_ = nullptr;
     }
@@ -377,6 +433,7 @@ namespace importer::gltf
             owned_ = std::move(other.owned_);
             draco_ids_ = std::move(other.draco_ids_);
             node_transforms_ = std::move(other.node_transforms_);
+            camera_values_ = std::move(other.camera_values_);
             other.data_ = nullptr;
         }
         return *this;
@@ -390,6 +447,7 @@ namespace importer::gltf
         owned_.clear();
         draco_ids_.clear();
         node_transforms_.clear();
+        camera_values_.clear();
 
         if (!read_file(ctx.path, file_))
         {
@@ -434,6 +492,8 @@ namespace importer::gltf
                 return false;
             }
             read_node_transforms(document, node_transforms_);
+            read_camera_values(document, camera_values_);
+            blank_shadowed_objects(document, json_chars);
         }
 
         cgltf_options options{};

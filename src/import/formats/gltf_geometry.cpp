@@ -422,14 +422,17 @@ namespace importer::gltf
             return true;
         }
 
-        // Every attribute, and the indices if any, have their own bytes.
+        // Every attribute, and the indices if any, carry data of their own: a buffer view, or
+        // sparse values over zeros. An accessor with neither is one Draco fills.
         bool has_uncompressed_data(const cgltf_primitive &primitive) noexcept
         {
+            const auto has_data = [](const cgltf_accessor &accessor)
+            { return accessor.buffer_view != nullptr || accessor.is_sparse != 0; };
             return std::all_of(
                        primitive.attributes, primitive.attributes + primitive.attributes_count,
-                       [](const cgltf_attribute &attribute) { return attribute.data->buffer_view != nullptr; }
+                       [&](const cgltf_attribute &attribute) { return has_data(*attribute.data); }
                    ) &&
-                   (primitive.indices == nullptr || primitive.indices->buffer_view != nullptr);
+                   (primitive.indices == nullptr || has_data(*primitive.indices));
         }
 
         bool assign_draco_streams(
@@ -1363,6 +1366,24 @@ namespace importer::gltf
             if (!read_targets(data, mesh_targets, mesh_index, primitive_index, attributes, out, ctx, budget))
             {
                 return false;
+            }
+            // add_splat_data put the splat color at set 0 and moved an authored COLOR_0 behind the
+            // other sets, so its morph deltas move there too.
+            if (splat_primitive && !attributes.colors.empty())
+            {
+                const size_t moved = attributes.colors.size();
+                for (scene::MorphTarget &target : out.targets)
+                {
+                    for (scene::MorphShape &shape : target.shapes)
+                    {
+                        if (!shape.colors.empty() && !shape.colors[0].empty())
+                        {
+                            shape.colors.resize(std::max(shape.colors.size(), moved + 1));
+                            shape.colors[moved] = std::move(shape.colors[0]);
+                            shape.colors[0].clear();
+                        }
+                    }
+                }
             }
             read_variant_mappings(data, primitive, out);
             // KHR_gaussian_splatting stays whole in extras, so values the scene does not model,

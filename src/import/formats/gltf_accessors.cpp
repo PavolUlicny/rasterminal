@@ -475,6 +475,31 @@ namespace importer::gltf
         return "invalid";
     }
 
+    const char *type_name(cgltf_type type) noexcept
+    {
+        switch (type)
+        {
+        case cgltf_type_scalar:
+            return "SCALAR";
+        case cgltf_type_vec2:
+            return "VEC2";
+        case cgltf_type_vec3:
+            return "VEC3";
+        case cgltf_type_vec4:
+            return "VEC4";
+        case cgltf_type_mat2:
+            return "MAT2";
+        case cgltf_type_mat3:
+            return "MAT3";
+        case cgltf_type_mat4:
+            return "MAT4";
+        case cgltf_type_invalid:
+        case cgltf_type_max_enum:
+            break;
+        }
+        return "invalid";
+    }
+
     size_t component_count(const cgltf_accessor &accessor) noexcept
     {
         switch (accessor.type)

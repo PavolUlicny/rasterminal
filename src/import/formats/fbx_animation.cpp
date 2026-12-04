@@ -106,12 +106,17 @@ namespace importer::fbx
         // a STEP_LEFT key holding the old value before the step, or a STEP_RIGHT key starting the
         // next value right after a constant-next key. Each such edge moves one double off its key,
         // so Linear interpolation reproduces the step exactly. Next to time 0 that double is
-        // subnormal, which a consumer that flushes subnormals reads as its key's time, so there the
-        // edge merges into its key instead: a STEP_RIGHT edge's value starts at the key and a
-        // STEP_LEFT edge is dropped.
+        // subnormal, which a consumer that flushes subnormals reads as 0, so there the edge moves
+        // to the smallest normal double on its side instead.
         void place_steps(Keys &keys, uint32_t components)
         {
-            const auto subnormal = [](double time) { return std::fabs(time) < std::numeric_limits<double>::min(); };
+            const auto nudge = [](double time, double toward)
+            {
+                const double next = std::nextafter(time, toward);
+                return std::fabs(next) < std::numeric_limits<double>::min()
+                           ? std::copysign(std::numeric_limits<double>::min(), toward)
+                           : next;
+            };
             const auto copy_values = [&](size_t from, size_t to)
             {
                 std::copy_n(
@@ -125,31 +130,18 @@ namespace importer::fbx
                 double time = keys.times[k];
                 if ((keys.flags[k] & UFBX_BAKED_KEY_STEP_LEFT) != 0)
                 {
-                    time = std::nextafter(time, -std::numeric_limits<double>::infinity());
-                    if (subnormal(time) || (kept > 0 && !(time > keys.times[kept - 1])))
+                    time = nudge(time, -std::numeric_limits<double>::infinity());
+                    if (kept > 0 && !(time > keys.times[kept - 1]))
                     {
                         continue;
                     }
                 }
                 else if ((keys.flags[k] & UFBX_BAKED_KEY_STEP_RIGHT) != 0)
                 {
-                    const double nudged = std::nextafter(time, std::numeric_limits<double>::infinity());
-                    if (subnormal(nudged))
-                    {
-                        if (kept > 0 && keys.times[kept - 1] == time)
-                        {
-                            copy_values(k, kept - 1);
-                            keys.flags[kept - 1] = keys.flags[k];
-                            continue;
-                        }
-                    }
-                    else if (k + 1 < keys.times.size() && !(nudged < keys.times[k + 1]))
+                    time = nudge(time, std::numeric_limits<double>::infinity());
+                    if (k + 1 < keys.times.size() && !(time < keys.times[k + 1]))
                     {
                         continue;
-                    }
-                    else
-                    {
-                        time = nudged;
                     }
                 }
                 keys.times[kept] = time;

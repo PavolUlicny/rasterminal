@@ -39,6 +39,9 @@ namespace importer::gltf
         [[nodiscard]] std::vector<int> member_values(int object) const;
         // The token's byte range in the parsed text, [first, second).
         [[nodiscard]] std::pair<size_t, size_t> span(int token) const;
+        // Every object value, anywhere in the text, that a later member of the same object with
+        // the same key replaces, in no particular order.
+        [[nodiscard]] std::vector<int> shadowed_objects() const;
 
         [[nodiscard]] bool number(int token, double &out) const;   // finite JSON numbers only
         [[nodiscard]] bool integer(int token, int64_t &out) const; // whole numbers in int64 range

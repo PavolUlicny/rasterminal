@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -400,6 +401,60 @@ namespace importer::gltf
              cursor = after(static_cast<int>(cursor)))
         {
             out.push_back(static_cast<int>(cursor));
+        }
+        return out;
+    }
+
+    std::vector<int> JsonValue::shadowed_objects() const
+    {
+        // One pass in document order: the open containers form a stack, so each token's parent
+        // is the innermost one still open, and an object's children alternate key and value.
+        // Keys live only while their object is open, so memory follows the nesting, not the
+        // file.
+        struct Open
+        {
+            bool object;
+            int end;
+            size_t children;
+            std::map<std::string, size_t> values; // key to its latest value token
+        };
+        std::vector<Open> open;
+        std::vector<int> out;
+        std::string key;
+        for (size_t i = 0; i < tokens_.size(); ++i)
+        {
+            const Token &token = tokens_[i];
+            while (!open.empty() && open.back().end <= token.start)
+            {
+                open.pop_back();
+            }
+            if (!open.empty() && open.back().object)
+            {
+                Open &parent = open.back();
+                if (parent.children++ % 2 == 0)
+                {
+                    if (!string(static_cast<int>(i), key))
+                    {
+                        key.clear();
+                    }
+                }
+                else
+                {
+                    const auto [entry, added] = parent.values.try_emplace(key, i);
+                    if (!added)
+                    {
+                        if (tokens_[entry->second].type == JSMN_OBJECT)
+                        {
+                            out.push_back(static_cast<int>(entry->second));
+                        }
+                        entry->second = i;
+                    }
+                }
+            }
+            if (token.type == JSMN_OBJECT || token.type == JSMN_ARRAY)
+            {
+                open.push_back({ token.type == JSMN_OBJECT, token.end, 0, {} });
+            }
         }
         return out;
     }

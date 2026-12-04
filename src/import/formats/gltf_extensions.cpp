@@ -811,7 +811,11 @@ namespace importer::gltf
     }
 
     bool read_scene_image_based_light(
-        const cgltf_data &data, size_t index, size_t light_count, scene::SceneRoot &out, ImportContext &ctx
+        const cgltf_data &data,
+        size_t index,
+        const std::vector<scene::ImageBasedLight> &lights,
+        scene::SceneRoot &out,
+        ImportContext &ctx
     )
     {
         const cgltf_scene &source = data.scenes[index];
@@ -836,9 +840,14 @@ namespace importer::gltf
         {
             return degrade(path + ": EXT_lights_image_based light is missing or not an integer");
         }
-        if (light < 0 || static_cast<uint64_t>(light) >= light_count)
+        if (light < 0 || static_cast<uint64_t>(light) >= lights.size())
         {
             return degrade(path + ": EXT_lights_image_based light " + std::to_string(light) + " is out of range");
+        }
+        // Every light read whole has at least one level; a skipped one keeps its slot empty.
+        if (lights[static_cast<size_t>(light)].specular_images.empty())
+        {
+            return degrade(path + ": EXT_lights_image_based light " + std::to_string(light) + " was skipped");
         }
         out.image_based_light = static_cast<uint32_t>(light);
         return true;

@@ -14,6 +14,9 @@ namespace importer::gltf
     // The glTF name of a component type, for messages: BYTE, SHORT, FLOAT and so on.
     [[nodiscard]] const char *component_type_name(cgltf_component_type type) noexcept;
 
+    // The glTF name of an accessor type, for messages: SCALAR, VEC3, MAT4 and so on.
+    [[nodiscard]] const char *type_name(cgltf_type type) noexcept;
+
     // The zero-filled bytes one import may materialize from accessors that have no buffer
     // view, summed over every read, so a small file cannot ask for gigabytes of zeros. The
     // object also names an accessor's index in its document for failure messages.

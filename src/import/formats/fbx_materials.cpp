@@ -394,7 +394,10 @@ namespace importer::fbx
 
         void read_sheen(const ufbx_material &m, TextureRefs &refs, ImportContext &ctx, scene::Material &out)
         {
-            if (!used(m.pbr.sheen_factor))
+            // The 3ds Max glTF material has no sheen weight, as glTF has none: enableSheen
+            // alone switches it on, at full weight.
+            const bool weightless = m.features.sheen.enabled && !m.pbr.sheen_factor.has_value;
+            if (!weightless && !used(m.pbr.sheen_factor))
             {
                 return;
             }
@@ -402,7 +405,7 @@ namespace importer::fbx
             {
                 ctx.diagnostics.note("material '" + text(m.name) + "': sheen weight texture is not supported, dropped");
             }
-            const float weight = factor(m.pbr.sheen_factor, 0.0f);
+            const float weight = weightless ? 1.0f : factor(m.pbr.sheen_factor, 0.0f);
             scene::Sheen block;
             block.color = factor(m.pbr.sheen_color, { 1.0f, 1.0f, 1.0f }) * weight;
             block.color_texture = refs.read(m.pbr.sheen_color);

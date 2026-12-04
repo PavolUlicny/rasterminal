@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -89,11 +90,20 @@ namespace importer::gltf
         }
 
         bool read_camera(
-            const cgltf_data &data, size_t index, const cgltf_camera &source, scene::Camera &out, ImportContext &ctx
+            const cgltf_data &data,
+            size_t index,
+            const cgltf_camera &source,
+            const CameraValues *authored,
+            scene::Camera &out,
+            ImportContext &ctx
         )
         {
             out.name = json_text(source.name);
             read_passthrough(data, source.extras, source.extensions, source.extensions_count, out.extras);
+            const auto authored_or = [authored](std::optional<double> CameraValues::*field, float fallback) {
+                return authored != nullptr && (authored->*field).has_value() ? *(authored->*field)
+                                                                             : static_cast<double>(fallback);
+            };
             switch (source.type)
             {
             case cgltf_camera_type_perspective:
@@ -103,9 +113,9 @@ namespace importer::gltf
                 out.projection = scene::Projection::Perspective;
                 out.yfov = static_cast<double>(block.yfov);
                 out.aspect_ratio = block.has_aspect_ratio != 0 ? static_cast<double>(block.aspect_ratio) : 0.0;
-                out.znear = static_cast<double>(block.znear);
-                out.zfar =
-                    block.has_zfar != 0 ? static_cast<double>(block.zfar) : std::numeric_limits<double>::infinity();
+                out.znear = authored_or(&CameraValues::znear, block.znear);
+                out.zfar = block.has_zfar != 0 ? authored_or(&CameraValues::zfar, block.zfar)
+                                               : std::numeric_limits<double>::infinity();
                 // cgltf leaves an absent yfov or znear, which glTF requires, at zero.
                 if (!(out.yfov > 0.0) || !(out.znear > 0.0) || !(out.zfar > out.znear) || !(out.aspect_ratio >= 0.0))
                 {
@@ -121,10 +131,13 @@ namespace importer::gltf
                 out.projection = scene::Projection::Orthographic;
                 out.xmag = static_cast<double>(orthographic.xmag);
                 out.ymag = static_cast<double>(orthographic.ymag);
-                out.znear = static_cast<double>(orthographic.znear);
-                out.zfar = static_cast<double>(orthographic.zfar);
-                // As above, for the four values glTF requires.
-                if (out.xmag == 0.0 || out.ymag == 0.0 || !(out.znear >= 0.0) || !(out.zfar > out.znear))
+                out.znear = authored_or(&CameraValues::znear, orthographic.znear);
+                out.zfar = authored_or(&CameraValues::zfar, orthographic.zfar);
+                // As above, for the four values glTF requires. znear may be 0, so only the JSON
+                // tells an absent one apart.
+                const bool znear_missing = authored != nullptr && !authored->znear.has_value();
+                if (out.xmag == 0.0 || out.ymag == 0.0 || znear_missing || !(out.znear >= 0.0) ||
+                    !(out.zfar > out.znear))
                 {
                     ctx.fail(indexed_path("camera", index) + ": orthographic values are missing or out of range");
                     return false;
@@ -176,7 +189,13 @@ namespace importer::gltf
         }
     } // namespace
 
-    bool read_objects(const cgltf_data &data, scene::Scene &out, ImportContext &ctx, ZeroFillBudget &budget)
+    bool read_objects(
+        const cgltf_data &data,
+        const std::vector<CameraValues> &cameras,
+        scene::Scene &out,
+        ImportContext &ctx,
+        ZeroFillBudget &budget
+    )
     {
         out.skins.resize(data.skins_count);
         for (size_t i = 0; i < data.skins_count; ++i)
@@ -190,7 +209,8 @@ namespace importer::gltf
         out.cameras.resize(data.cameras_count);
         for (size_t i = 0; i < data.cameras_count; ++i)
         {
-            if (!read_camera(data, i, data.cameras[i], out.cameras[i], ctx))
+            const CameraValues *authored = i < cameras.size() ? &cameras[i] : nullptr;
+            if (!read_camera(data, i, data.cameras[i], authored, out.cameras[i], ctx))
             {
                 return false;
             }
