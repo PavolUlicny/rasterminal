@@ -3,6 +3,7 @@
 #include "src/import/context.h"
 #include "src/import/formats/assimp_geometry.h"
 #include "src/import/formats/assimp_collada_scan.h"
+#include "src/import/formats/assimp_ogex_scan.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
@@ -259,11 +260,51 @@ namespace importer::assimp
             return camera;
         }
 
+        // An OpenGEX camera from the parameters its object states; one it leaves out keeps the
+        // scene's default, since the spec leaves it to the application. Nothing when an angle
+        // is not between 0 and 180 degrees or the clip planes are not ordered, so the caller
+        // keeps Assimp's reading.
+        std::optional<scene::Camera> read_ogex_camera(
+            const OgexCamera &stated, double radians_per_angle_unit, const std::string &name, ImportContext &ctx
+        )
+        {
+            const auto radians = [radians_per_angle_unit](const std::optional<double> &value)
+            { return value ? std::optional<double>(*value * radians_per_angle_unit) : std::nullopt; };
+            const std::optional<double> fovx = radians(stated.fovx);
+            const std::optional<double> fovy = radians(stated.fovy);
+            const auto angle = [](const std::optional<double> &value)
+            { return !value || (*value > 0.0 && *value < kPi); };
+            scene::Camera camera;
+            camera.name = name;
+            camera.znear = stated.znear.value_or(camera.znear);
+            camera.zfar = stated.zfar.value_or(camera.zfar);
+            if (!angle(fovx) || !angle(fovy) || !(camera.znear > 0.0) || !(camera.zfar > camera.znear))
+            {
+                return std::nullopt;
+            }
+            if (fovy)
+            {
+                camera.yfov = *fovy;
+                camera.aspect_ratio = fovx ? std::tan(*fovx / 2.0) / std::tan(*fovy / 2.0) : 0.0;
+            }
+            else if (fovx)
+            {
+                // The square view is the one whose vertical angle is the stated horizontal one.
+                camera.yfov = *fovx;
+                camera.aspect_ratio = 1.0;
+                ctx.diagnostics.note(
+                    "camera '" + name + "': the source states one angle and no aspect ratio, read as a square view"
+                );
+            }
+            return camera;
+        }
+
         scene::Camera read_camera(
             const aiCamera &source,
             const std::string &extension,
             double radians_per_angle_unit,
             const ColladaCamera *authored,
+            const OgexCamera *ogex,
             ImportContext &ctx
         )
         {
@@ -276,6 +317,15 @@ namespace importer::assimp
                     return *projected;
                 }
                 ctx.diagnostics.note("camera '" + camera.name + "': its optics state no usable projection");
+            }
+            if (ogex != nullptr)
+            {
+                if (std::optional<scene::Camera> stated =
+                        read_ogex_camera(*ogex, radians_per_angle_unit, camera.name, ctx))
+                {
+                    return *stated;
+                }
+                ctx.diagnostics.note("camera '" + camera.name + "': its parameters state no usable projection");
             }
             camera.znear = static_cast<double>(source.mClipPlaneNear);
             camera.zfar = static_cast<double>(source.mClipPlaneFar);
@@ -375,6 +425,7 @@ namespace importer::assimp
             const std::string &extension,
             double radians_per_angle_unit,
             const std::map<std::string, ColladaCamera> &authored_cameras,
+            const std::map<std::string, OgexCamera> &ogex_cameras,
             const NodeLookup &nodes,
             ImportContext &ctx,
             scene::Scene &out,
@@ -402,7 +453,9 @@ namespace importer::assimp
                     );
                 }
                 const auto camera_index = static_cast<uint32_t>(out.cameras.size());
-                out.cameras.push_back(read_camera(camera, extension, radians_per_angle_unit, collada, ctx));
+                const auto stated = ogex_cameras.find(name);
+                const OgexCamera *const ogex = stated != ogex_cameras.end() ? &stated->second : nullptr;
+                out.cameras.push_back(read_camera(camera, extension, radians_per_angle_unit, collada, ogex, ctx));
 
                 uint32_t helper = scene::NONE;
                 if (!append_helper_node(out, found->second, name, helper))
@@ -782,13 +835,14 @@ namespace importer::assimp
         const std::string &extension,
         double radians_per_angle_unit,
         const std::map<std::string, ColladaCamera> &collada_cameras,
+        const std::map<std::string, OgexCamera> &ogex_cameras,
         const NodeLookup &nodes,
         ImportContext &ctx,
         scene::Scene &out
     )
     {
         bool ok = true;
-        read_cameras(source, extension, radians_per_angle_unit, collada_cameras, nodes, ctx, out, ok);
+        read_cameras(source, extension, radians_per_angle_unit, collada_cameras, ogex_cameras, nodes, ctx, out, ok);
         if (ok)
         {
             read_lights(source, extension, nodes, ctx, out, ok);

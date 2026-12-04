@@ -189,6 +189,13 @@ namespace importer::assimp
         {
             return out;
         }
+        // Assimp drops a UTF-8 byte order mark before it reads the keyword.
+        char bom[3]{};
+        if (!in.read(bom, sizeof(bom)) || bom[0] != '\xEF' || bom[1] != '\xBB' || bom[2] != '\xBF')
+        {
+            in.clear();
+            in.seekg(0);
+        }
         OffStream stream(in);
         std::string token;
         if (!stream.token(token))

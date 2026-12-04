@@ -5,6 +5,7 @@
 #include "src/import/decode/ktx2.h"
 #include "src/import/decode/webp.h"
 #include "src/scene/image.h"
+#include "src/scene/types.h"
 
 #include <climits>
 #include <cstddef>
@@ -65,10 +66,16 @@ namespace importer
             }
         }
 
+        // Netpbm's whitespace, as C's isspace in the C locale.
+        constexpr bool is_pnm_space(uint8_t c) noexcept
+        {
+            return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+        }
+
         bool is_binary_pnm(const uint8_t *data, size_t size)
         {
             return size >= 3 && data[0] == 'P' && (data[1] == '5' || data[1] == '6') &&
-                   (data[2] == ' ' || data[2] == '\t' || data[2] == '\n' || data[2] == '\r' || data[2] == '#');
+                   (is_pnm_space(data[2]) || data[2] == '#');
         }
 
         // Binary PGM (P5) and PPM (P6). stb_image copies 16-bit samples, which Netpbm stores
@@ -78,19 +85,23 @@ namespace importer
         {
             const size_t channels = data[1] == '6' ? 3 : 1;
             size_t at = 2;
+            // A comment runs from '#' up to, not over, the line end.
+            const auto skip_comment = [&]
+            {
+                while (at < size && data[at] != '\n' && data[at] != '\r')
+                {
+                    at++;
+                }
+            };
             const auto skip_space = [&]
             {
                 while (at < size)
                 {
                     if (data[at] == '#')
                     {
-                        while (at < size && data[at] != '\n' && data[at] != '\r')
-                        {
-                            at++;
-                        }
+                        skip_comment();
                     }
-                    else if (data[at] == ' ' || data[at] == '\t' || data[at] == '\n' || data[at] == '\r' ||
-                             data[at] == '\v' || data[at] == '\f')
+                    else if (is_pnm_space(data[at]))
                     {
                         at++;
                     }
@@ -116,12 +127,23 @@ namespace importer
             uint32_t height = 0;
             uint32_t maxval = 0;
             if (!number(width) || !number(height) || !number(maxval) || width == 0 || height == 0 || maxval == 0 ||
-                maxval > 65535 || at >= size)
+                maxval > 65535)
             {
                 error = "PNM header is not valid";
                 return false;
             }
-            at++; // the one whitespace byte before the raster
+            // Exactly one whitespace byte separates the maxval from the raster, and a comment may
+            // come between them, as libnetpbm reads it: the comment's line end is that byte.
+            if (at < size && data[at] == '#')
+            {
+                skip_comment();
+            }
+            if (at >= size || !is_pnm_space(data[at]))
+            {
+                error = "PNM header is not valid";
+                return false;
+            }
+            at++;
 
             const size_t sample_bytes = maxval > 255 ? 2 : 1;
             size_t pixels = 0;
@@ -140,7 +162,14 @@ namespace importer
                 return false;
             }
 
+            // On 32-bit hosts the output can pass what a vector holds, where resize would throw
+            // length_error rather than bad_alloc.
             std::vector<uint8_t> out;
+            if (out_bytes > out.max_size())
+            {
+                error = "image too large";
+                return false;
+            }
             try
             {
                 out.resize(out_bytes);
@@ -186,6 +215,7 @@ namespace importer
             image.levels.clear();
             image.levels.push_back(scene::ImageLevel{ width, height, std::move(out) });
             image.source_channels = channels == 3 ? scene::SourceChannels::RGB : scene::SourceChannels::Gray;
+            image.declared_space = scene::ColorSpace::Unknown;
             return true;
         }
 
@@ -256,6 +286,7 @@ namespace importer
             image.format = format;
             image.levels = std::move(levels);
             image.source_channels = stb_channels(channels);
+            image.declared_space = scene::ColorSpace::Unknown;
             return true;
         }
     } // namespace
@@ -292,6 +323,7 @@ namespace importer
                 image.format = scene::PixelFormat::RGBA8;
                 image.levels = std::move(levels);
                 image.source_channels = source_channels == 4 ? scene::SourceChannels::RGBA : scene::SourceChannels::RGB;
+                image.declared_space = scene::ColorSpace::Unknown;
                 return true;
             }
 

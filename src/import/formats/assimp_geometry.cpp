@@ -2,7 +2,6 @@
 
 #include "src/import/byte_reader.h"
 #include "src/import/context.h"
-#include "src/import/formats/assimp_off_scan.h"
 #include "src/math/linalg.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
@@ -836,7 +835,9 @@ namespace importer::assimp
                                 [y](const vec3 &position) { return static_cast<double>(position.y) == y; }
                             );
                         };
-                        part = in_plane(box_bounds[2].high[1]) ? 1 : in_plane(box_bounds[2].low[1]) ? 2 : 0;
+                        part = projections[j].top_cap && in_plane(box_bounds[2].high[1]) ? 1
+                               : in_plane(box_bounds[2].low[1])                          ? 2
+                                                                                         : 0;
                     }
                     const bool wraps = kind == ProjectionKind::Sphere || kind == ProjectionKind::Cylinder ||
                                        kind == ProjectionKind::X3dSphere ||
@@ -938,11 +939,7 @@ namespace importer::assimp
     }
 
     bool read_primitive(
-        const aiMesh &mesh,
-        const std::vector<uint32_t> &material_map,
-        const GeometryFixes &fixes,
-        ImportContext &ctx,
-        scene::Primitive &out
+        const aiMesh &mesh, uint32_t material, const GeometryFixes &fixes, ImportContext &ctx, scene::Primitive &out
     )
     {
         size_t corners = 0;
@@ -967,7 +964,7 @@ namespace importer::assimp
         }
 
         out.name = mesh.mName.C_Str();
-        out.material = mesh.mMaterialIndex < material_map.size() ? material_map[mesh.mMaterialIndex] : scene::NONE;
+        out.material = material;
 
         if (!read_indices(mesh, corners, fixes.reverse_winding, ctx, out))
         {
@@ -1049,33 +1046,7 @@ namespace importer::assimp
             out.vertices.uvs.push_back(std::move(set));
         }
 
-        // OFF colours come from the file's vertex lines, which state their form, where Assimp
-        // drops it and shifts the colours by one component after normals.
-        if (!fixes.off_colors.empty())
-        {
-            scene::ColorSet set;
-            set.values.reserve(mesh.mNumVertices);
-            for (unsigned int v = 0; v < mesh.mNumVertices; v++)
-            {
-                const OffColors::Line &line = fixes.off_colors[v];
-                if (used[v] != 0 && line.form == OffColors::Form::Malformed)
-                {
-                    ctx.fail(
-                        "OFF vertex " + std::to_string(v) + ": a colour is 3 or 4 integers 0..255 or 3 or 4 floats 0..1"
-                    );
-                    return false;
-                }
-                if (used[v] != 0 && line.form != OffColors::Form::Rgba)
-                {
-                    ctx.diagnostics.note("OFF: colormap-indexed or missing vertex colours dropped");
-                    return true;
-                }
-                set.has_alpha = set.has_alpha || line.translucent;
-                set.values.emplace_back(line.rgba[0], line.rgba[1], line.rgba[2], line.rgba[3]);
-            }
-            out.vertices.colors.push_back(std::move(set));
-        }
-        else if (!fixes.drop_colors)
+        if (!fixes.drop_colors)
         {
             for (unsigned int k = 0; k < AI_MAX_NUMBER_OF_COLOR_SETS; k++)
             {

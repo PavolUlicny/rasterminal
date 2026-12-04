@@ -16,6 +16,7 @@
 #include "src/import/formats/assimp_scan.h"
 #include "src/import/formats/assimp_x3d_scan.h"
 #include "src/import/numbers.h"
+#include "src/math/linalg.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
@@ -521,10 +522,11 @@ namespace importer
             }
         }
 
-        // Assimp adds an AC3D object's loc to the vertices of its surfaces and keeps only the
+        // Assimp adds an AC3D object's loc to the vertices of its polygons and keeps only the
         // rotation on its node, so the object turns about its parent's origin and its
         // children lose the loc. The node takes T(loc) R back, and a mesh origin of -loc
-        // cancels the baked offset exactly; AC3D objects own their meshes.
+        // cancels the baked offset exactly; AC3D objects own their meshes. Line surfaces are
+        // copied without loc, so they take it here as Assimp's polygons did, in float.
         void
         restore_ac3d_locations(const std::vector<assimp::Ac3dObject> &objects, ImportContext &ctx, scene::Scene &out)
         {
@@ -564,20 +566,34 @@ namespace importer
                 }
                 if (node.mesh != scene::NONE)
                 {
-                    scene::dvec3 &origin = out.meshes[node.mesh].origin;
-                    origin = { origin.x - x, origin.y - y, origin.z - z };
+                    scene::Mesh &mesh = out.meshes[node.mesh];
+                    mesh.origin = { mesh.origin.x - x, mesh.origin.y - y, mesh.origin.z - z };
+                    const vec3 loc{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
+                    for (scene::Primitive &primitive : mesh.primitives)
+                    {
+                        if (primitive.topology != scene::Topology::Lines)
+                        {
+                            continue;
+                        }
+                        std::vector<vec3> &positions = primitive.vertices.positions;
+                        std::transform(
+                            positions.begin(), positions.end(), positions.begin(),
+                            [&loc](const vec3 &position) { return position + loc; }
+                        );
+                    }
                 }
             }
         }
 
         // X3D defines default texture coordinates for each geometry node. Assimp's X3D importer
         // asks for its generic projections instead: a box for Box, a cylinder for Cone and
-        // Cylinder, a sphere for Sphere and a plane for everything else. `geometry` is the
-        // mesh's node, empty when the file's meshes could not be matched to Assimp's.
+        // Cylinder, a sphere for Sphere and a plane for everything else. `mesh` is the mesh's
+        // node, nullptr when the file's meshes could not be matched to Assimp's.
         void use_x3d_default_coordinates(
-            const std::string &geometry, std::vector<assimp::UvProjection> &projections, ImportContext &ctx
+            const assimp::X3dMesh *mesh, std::vector<assimp::UvProjection> &projections, ImportContext &ctx
         )
         {
+            const std::string geometry = mesh != nullptr ? mesh->geometry : std::string();
             using Kind = assimp::ProjectionKind;
             static constexpr std::array<std::string_view, 7> kComposed = {
                 "IndexedFaceSet", "IndexedTriangleFanSet", "IndexedTriangleSet", "IndexedTriangleStripSet",
@@ -593,6 +609,7 @@ namespace importer
                 else if (projection.kind == Kind::Cylinder && (geometry == "Cylinder" || geometry == "Cone"))
                 {
                     projection.kind = Kind::X3dCylinder;
+                    projection.top_cap = mesh->top_cap;
                 }
                 else if (projection.kind == Kind::Sphere && geometry == "Sphere")
                 {
@@ -612,21 +629,23 @@ namespace importer
             }
         }
 
-        // A skin's root is the node the instancing nodes name; a skin they name different
-        // roots for keeps none.
+        // A Collada skin's root is the node its instancing nodes name. A skin keeps none when
+        // they name different roots, or when one of them names none or cannot be matched.
         void set_skeleton_roots(
-            const std::map<std::string, std::string> &roots, const assimp::NodeLookup &nodes, scene::Scene &out
+            const std::map<std::string, std::optional<std::string>> &roots,
+            const assimp::NodeLookup &nodes,
+            scene::Scene &out
         )
         {
             std::vector<std::set<uint32_t>> named(out.skins.size());
             for (const scene::Node &node : out.nodes)
             {
-                const auto root = roots.find(node.name);
-                if (node.skin == scene::NONE || root == roots.end())
+                if (node.skin == scene::NONE)
                 {
                     continue;
                 }
-                const auto found = nodes.find(root->second);
+                const auto root = roots.find(node.name);
+                const auto found = root != roots.end() && root->second ? nodes.find(*root->second) : nodes.end();
                 named[node.skin].insert(found != nodes.end() ? found->second : scene::NONE);
             }
             for (size_t s = 0; s < out.skins.size(); s++)
@@ -638,12 +657,59 @@ namespace importer
             }
         }
 
-        assimp::GeometryFixes geometry_fixes(
-            const aiScene &source,
-            const std::string &extension,
-            const std::string &path,
-            bool three_mf_zero_alpha_opaque
-        )
+        // Writes the colours an OFF file's vertex lines state into its one mesh, in place of
+        // Assimp's, which lose their form and shift by one component after normals. Assimp's
+        // reader keeps the vertices in file order until SortByPType splits points or lines from
+        // polygons. A colormap index or a line without colours drops the mesh's colours. A file
+        // whose lines do not match the mesh keeps Assimp's (GeometryFixes::off_byte_colors).
+        // False with ctx.fail(reason) on a malformed colour.
+        bool use_off_colors(aiScene &source, ImportContext &ctx)
+        {
+            const std::vector<assimp::OffColors::Line> lines = assimp::off_vertex_colors(ctx.path).lines;
+            if (lines.empty() || source.mNumMeshes != 1 || source.mMeshes[0]->mNumVertices != lines.size())
+            {
+                return true;
+            }
+            aiMesh &mesh = *source.mMeshes[0];
+            const std::vector<char> used = assimp::referenced_vertices(mesh);
+            bool rgba = true;
+            for (unsigned int v = 0; v < mesh.mNumVertices; v++)
+            {
+                if (used[v] == 0)
+                {
+                    continue;
+                }
+                if (lines[v].form == assimp::OffColors::Form::Malformed)
+                {
+                    ctx.fail(
+                        "OFF vertex " + std::to_string(v) + ": a colour is 3 or 4 integers 0..255 or 3 or 4 floats 0..1"
+                    );
+                    return false;
+                }
+                rgba = rgba && lines[v].form == assimp::OffColors::Form::Rgba;
+            }
+            // aiMesh owns its colour sets and frees them with delete[].
+            for (aiColor4D *&set : mesh.mColors)
+            {
+                delete[] set; // NOLINT(cppcoreguidelines-owning-memory)
+                set = nullptr;
+            }
+            if (!rgba)
+            {
+                ctx.diagnostics.note("OFF: colormap-indexed or missing vertex colours dropped");
+                return true;
+            }
+            mesh.mColors[0] = new aiColor4D[mesh.mNumVertices]; // NOLINT(cppcoreguidelines-owning-memory)
+            for (unsigned int v = 0; v < mesh.mNumVertices; v++)
+            {
+                const float *rgba_values = lines[v].rgba;
+                mesh.mColors[0][v] = aiColor4D(rgba_values[0], rgba_values[1], rgba_values[2], rgba_values[3]);
+            }
+            return true;
+        }
+
+        assimp::GeometryFixes
+        geometry_fixes(const aiScene &source, const std::string &extension, bool three_mf_zero_alpha_opaque)
         {
             assimp::GeometryFixes fixes;
             fixes.extension = extension;
@@ -654,19 +720,6 @@ namespace importer
             fixes.zero_alpha_opaque =
                 extension == ".irr" || extension == ".irrmesh" || (extension == ".3mf" && three_mf_zero_alpha_opaque);
             fixes.synthetic_alpha = extension == ".dxf";
-            if (extension == ".off")
-            {
-                // Assimp's OFF reader keeps one mesh whose vertices are in file order, so a
-                // vertex line's entry belongs to the mesh vertex of the same index. SortByPType
-                // splits and renumbers a mesh that mixes points or lines with polygons; such a
-                // file keeps the fallback below.
-                std::vector<assimp::OffColors::Line> lines = assimp::off_vertex_colors(path).lines;
-                if (source.mNumMeshes == 1 && source.mMeshes[0]->mNumVertices == lines.size())
-                {
-                    fixes.off_colors = std::move(lines);
-                }
-            }
-
             if (extension != ".blend" && extension != ".off")
             {
                 return fixes;
@@ -710,7 +763,7 @@ namespace importer
             const aiScene *source = nullptr;
             std::string extension;
             assimp::GeometryFixes fixes;
-            const std::vector<uint32_t> *material_map = nullptr;
+            const assimp::MaterialMap *materials = nullptr;
             std::vector<scene::Primitive> converted;
             std::vector<char> converted_flags;
             std::map<std::vector<uint32_t>, uint32_t> by_list;
@@ -732,7 +785,7 @@ namespace importer
                     }
                     if (converted_flags[index] == 0)
                     {
-                        if (!assimp::read_primitive(mesh, *material_map, fixes, *ctx, converted[index]))
+                        if (!assimp::read_primitive(mesh, materials->by_mesh[index], fixes, *ctx, converted[index]))
                         {
                             return false;
                         }
@@ -1053,15 +1106,29 @@ namespace importer
         // project_uvs turns texture projections into UV sets (Assimp's GenUVCoords leaves box
         // projections uninitialized) and join_identical_vertices joins vertices.
         const unsigned int flags = aiProcess_Triangulate | aiProcess_SortByPType | aiProcess_ValidateDataStructure;
+        // OFF vertex colours go into the mesh before SortByPType renumbers its vertices.
+        const bool off = extension == ".off";
 
         std::vector<std::string> &assertions = assertion_log();
         assertions.clear();
-        const aiScene *source = importer.ReadFile(ctx.path, flags);
+        const aiScene *source = importer.ReadFile(ctx.path, off ? aiProcess_ValidateDataStructure : flags);
+        bool off_colors_read = true;
+        if (off && source != nullptr && source->mRootNode != nullptr)
+        {
+            // The importer owns the scene, which it hands out const and post-processes in place.
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+            off_colors_read = use_off_colors(*const_cast<aiScene *>(source), ctx);
+            source = off_colors_read ? importer.ApplyPostProcessing(flags) : nullptr;
+        }
         for (const std::string &assertion : assertions)
         {
             ctx.diagnostics.note(assertion);
         }
         assertions.clear();
+        if (!off_colors_read)
+        {
+            return false;
+        }
 
         if (source == nullptr || source->mRootNode == nullptr)
         {
@@ -1126,15 +1193,17 @@ namespace importer
         }
         const bool material_zero_alpha_opaque = extension == ".dxf" || extension == ".irr" || extension == ".irrmesh" ||
                                                 (extension == ".3mf" && three_mf_zero_alpha_opaque);
-        const std::vector<uint32_t> material_map = assimp::read_materials(
-            *source, extension, ctx, out, material_zero_alpha_opaque, declared.three_mf_textures
+        // Assimp reads Collada from .xml too; collada_asset recognizes it by its content.
+        const bool collada = extension == ".dae" || collada_asset.read;
+        const assimp::MaterialMap materials = assimp::read_materials(
+            *source, extension, collada, ctx, out, material_zero_alpha_opaque, declared.three_mf_textures
         );
 
         MeshTable table;
         table.source = source;
         table.extension = extension;
-        table.fixes = geometry_fixes(*source, extension, ctx.path, three_mf_zero_alpha_opaque);
-        table.material_map = &material_map;
+        table.fixes = geometry_fixes(*source, extension, three_mf_zero_alpha_opaque);
+        table.materials = &materials;
         table.converted.resize(source->mNumMeshes);
         table.converted_flags.resize(source->mNumMeshes, 0);
         table.meshes = &out.meshes;
@@ -1164,7 +1233,10 @@ namespace importer
         // below never satisfy a name another item references.
         const assimp::NodeLookup nodes = assimp::nodes_by_name(out);
         assimp::read_skins(*source, mesh_lists, nodes, ctx, out);
-        set_skeleton_roots(collada_nodes.skeletons, nodes, out);
+        if (collada)
+        {
+            set_skeleton_roots(collada_nodes.skeletons, nodes, out);
+        }
         assimp::read_morph_targets(*source, mesh_lists, ctx, out);
         const std::vector<uint32_t> uv_set_counts = assimp::material_uv_set_counts(*source, extension);
         std::optional<assimp::X3dGeometries> x3d_geometries; // read when a projection needs it
@@ -1175,7 +1247,7 @@ namespace importer
                 scene::Primitive &primitive = out.meshes[m].primitives[p];
                 const uint32_t source_mesh = mesh_lists[m][p];
                 const unsigned int material = source->mMeshes[source_mesh]->mMaterialIndex;
-                if (material < source->mNumMaterials && material_map[material] != scene::NONE)
+                if (material < source->mNumMaterials && materials.by_material[material] != scene::NONE)
                 {
                     std::vector<assimp::UvProjection> projections =
                         assimp::material_projections(*source->mMaterials[material]).projections;
@@ -1186,9 +1258,17 @@ namespace importer
                             x3d_geometries = assimp::x3d_geometries(ctx.path);
                         }
                         const bool matched = x3d_geometries->meshes.size() == source->mNumMeshes;
-                        use_x3d_default_coordinates(
-                            matched ? x3d_geometries->meshes[source_mesh].geometry : std::string(), projections, ctx
-                        );
+                        if (matched && !x3d_geometries->meshes[source_mesh].appearance)
+                        {
+                            // Material 0 is another Shape's; this one draws untextured.
+                            projections.clear();
+                        }
+                        else
+                        {
+                            use_x3d_default_coordinates(
+                                matched ? &x3d_geometries->meshes[source_mesh] : nullptr, projections, ctx
+                            );
+                        }
                     }
                     if (!projections.empty() && primitive.vertices.uvs.size() != uv_set_counts[material])
                     {
@@ -1203,8 +1283,11 @@ namespace importer
                 assimp::join_identical_vertices(primitive);
             }
         }
+        const std::map<std::string, assimp::OgexCamera> ogex_cameras =
+            extension == ".ogex" ? assimp::ogex_cameras(ctx.path) : std::map<std::string, assimp::OgexCamera>();
         if (!assimp::read_cameras_and_lights(
-                *source, extension, declared.radians_per_angle_unit, collada_nodes.cameras, nodes, ctx, out
+                *source, extension, declared.radians_per_angle_unit, collada_nodes.cameras, ogex_cameras, nodes, ctx,
+                out
             ))
         {
             return false;

@@ -28,8 +28,8 @@ namespace importer::assimp
 
     // What a 3MF package's root model declares that Assimp misreads or drops: the meaning of
     // zero alpha, the model element's unit as written (the spec defaults to millimeter) and
-    // the sampling of each m:texture2d, keyed by its id, which names the material Assimp
-    // makes for the texture.
+    // the sampling of each m:texture2d, keyed by its id as a decimal number, which names the
+    // material Assimp makes for the texture.
     struct ThreeMfModel
     {
         ThreeMfZeroAlpha zero_alpha = ThreeMfZeroAlpha::Opaque;

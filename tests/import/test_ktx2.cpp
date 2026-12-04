@@ -53,7 +53,7 @@ namespace
 } // namespace
 
 // KTX2 two-channel data: UASTC RRRG and RG store R and G, and basisu writes RRRG as
-// (R, R, R, G), so G moves out of alpha. RRR is one gray channel.
+// (R, R, R, G), so G moves out of alpha. RRR is one gray channel, red.
 TEST(ktx2_decode, channel_ids_set_the_source_channels)
 {
     constexpr uint8_t kUastcRrrg = 5;
@@ -82,6 +82,11 @@ TEST(ktx2_decode, channel_ids_set_the_source_channels)
     const std::vector<uint8_t> rrr = with_channel(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len, kEtc1sRrr);
     ASSERT_TRUE(importer::decode_ktx2(rrr.data(), rrr.size(), image, error));
     ASSERT_TRUE(image.source_channels == scene::SourceChannels::Gray);
+    // The fixture's blocks hold (198, 91, 41); an RRR slice keeps its red in every channel.
+    const std::vector<uint8_t> &gray = image.levels[0].pixels;
+    ASSERT_NEAR(static_cast<float>(gray[0]), 198.0f, 4.0f);
+    ASSERT_EQ(gray[1], gray[0]);
+    ASSERT_EQ(gray[2], gray[0]);
 }
 
 // KTXorientation "ru" stores the bottom row first. The fixture's one 31-byte key-value entry,
@@ -238,6 +243,39 @@ TEST(ktx2_decode, short_uastc_level_allocates_nothing)
     // glibc declares ru_maxrss as a member of a union with a padding word.
     ASSERT_TRUE(after.ru_maxrss - before.ru_maxrss < kLimitKiB); // NOLINT(cppcoreguidelines-pro-type-union-access)
 #endif
+}
+
+// The UASTC fixture without supercompression: its one 4x4 block stored raw at the end. A
+// level whose lengths state more than its blocks, or whose two lengths disagree, is malformed
+// rather than read for its first 16 bytes.
+TEST(ktx2_decode, uastc_level_lengths_match_their_blocks)
+{
+    constexpr size_t kLevelData = 184;
+    const uint8_t block[16] = { 0x13, 0xf2, 0xd1, 0x14, 0x3e, 0x00, 0x41, 0x51,
+                                0x96, 0x49, 0x93, 0xf0, 0xf0, 0x78, 0x78, 0x00 };
+    const auto build = [&](uint8_t byte_length, uint8_t uncompressed_length, size_t data_bytes)
+    {
+        std::vector<uint8_t> file(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad + kLevelData);
+        file[44] = 0; // no supercompression
+        file[88] = byte_length;
+        file[96] = uncompressed_length;
+        for (size_t i = 0; i < data_bytes; i++)
+        {
+            file.push_back(block[i % sizeof(block)]);
+        }
+        return file;
+    };
+    std::vector<uint8_t> rgba;
+    int w = 0;
+    int h = 0;
+    const std::vector<uint8_t> raw = build(16, 16, 16);
+    ASSERT_TRUE(decode_top_level(raw.data(), raw.size(), rgba, w, h));
+    ASSERT_EQ(w, 4);
+
+    const std::vector<uint8_t> longer = build(32, 32, 32);
+    ASSERT_FALSE(decode_top_level(longer.data(), longer.size(), rgba, w, h));
+    const std::vector<uint8_t> disagreeing = build(16, 32, 32);
+    ASSERT_FALSE(decode_top_level(disagreeing.data(), disagreeing.size(), rgba, w, h));
 }
 
 TEST(ktx2_decode, cube_maps_are_rejected)

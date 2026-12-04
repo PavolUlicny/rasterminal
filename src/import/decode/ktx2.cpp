@@ -44,17 +44,17 @@ namespace importer
                 return false;
             }
 
-            // A UASTC level holds 16 bytes per 4x4 block, so one that states fewer is truncated;
-            // checking that first keeps a short file from sizing the output. ETC1S codes runs,
-            // so a small level can decode to a large image and has no such bound.
+            // A UASTC level holds exactly 16 bytes per 4x4 block, so one that states another size
+            // is malformed; checking that first keeps a short file from sizing the output. Without
+            // supercompression both of its lengths state that size. ETC1S codes runs, so a small
+            // level can decode to a large image and has no such bound.
             if (transcoder.is_uastc())
             {
                 const basist::ktx2_level_index &index = transcoder.get_level_index()[level];
-                const bool zstd = transcoder.get_header().m_supercompression_scheme == basist::KTX2_SS_ZSTANDARD;
-                const uint64_t stored =
-                    zstd ? index.m_uncompressed_byte_length.get_uint64() : index.m_byte_length.get_uint64();
+                const bool supercompressed = transcoder.get_header().m_supercompression_scheme != basist::KTX2_SS_NONE;
                 const uint64_t needed = uint64_t{ info.m_num_blocks_x } * info.m_num_blocks_y * 16;
-                if (stored < needed)
+                if (index.m_uncompressed_byte_length.get_uint64() != needed ||
+                    (!supercompressed && index.m_byte_length.get_uint64() != needed))
                 {
                     return false;
                 }
@@ -166,6 +166,17 @@ namespace importer
 
         void apply_layout(Layout layout, scene::ImageLevel &level) noexcept
         {
+            // ETC1S blocks carry chroma even in an RRR slice, so a gray texel can transcode with
+            // unequal channels; red is the one the slice stores.
+            if (layout == Layout::Gray || layout == Layout::GrayAlpha)
+            {
+                for (size_t i = 0; i + 3 < level.pixels.size(); i += 4)
+                {
+                    level.pixels[i + 1] = level.pixels[i];
+                    level.pixels[i + 2] = level.pixels[i];
+                }
+                return;
+            }
             if (layout != Layout::RgInAlpha && layout != Layout::Rg)
             {
                 return;

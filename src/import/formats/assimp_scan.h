@@ -55,6 +55,7 @@ namespace importer::assimp
     // A tag's element name and whether it closes an element or closes itself.
     bool xml_tag(std::string_view tag, std::string_view &name, bool &closing, bool &empty);
 
-    // The value of attribute `name` in a start tag, quotes removed; nullopt when absent.
-    [[nodiscard]] std::optional<std::string_view> xml_attribute(std::string_view tag, std::string_view name);
+    // The value of attribute `name` in a start tag as pugixml reads it, references resolved
+    // and line ends as spaces; nullopt when absent.
+    [[nodiscard]] std::optional<std::string> xml_attribute(std::string_view tag, std::string_view name);
 } // namespace importer::assimp

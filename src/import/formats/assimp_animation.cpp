@@ -6,6 +6,8 @@
 #include "src/scene/types.h"
 
 #include <assimp/anim.h>
+#include <assimp/defs.h>
+#include <assimp/quaternion.h>
 #include <assimp/scene.h>
 #include <assimp/types.h>
 
@@ -155,7 +157,71 @@ namespace importer::assimp
             push_channel(std::move(sampler), node, path, out);
         }
 
+        // Assimp's Collada reader, among others, evaluates a node's transform at every key and
+        // decomposes it into all three tracks, which then share their times. Where a key's scale
+        // has a zero, Decompose leaves that column at zero and the quaternion it builds is no
+        // rotation. Such a key takes the rotation of the nearest key with a full scale, or the
+        // node's own, which the adapter decomposes itself, when no key has one.
+        std::vector<aiQuaternion> rotation_values(
+            const aiQuatKey *keys,
+            unsigned int count,
+            const aiVectorKey *scales,
+            unsigned int scale_count,
+            const scene::dquat &rest
+        )
+        {
+            if (keys == nullptr)
+            {
+                return {};
+            }
+            std::vector<aiQuaternion> out(count);
+            std::transform(keys, keys + count, out.begin(), [](const aiQuatKey &key) { return key.mValue; });
+            if (scales == nullptr || scale_count != count ||
+                !std::equal(
+                    keys, keys + count, scales,
+                    [](const aiQuatKey &rotation, const aiVectorKey &scale) { return rotation.mTime == scale.mTime; }
+                ))
+            {
+                return out;
+            }
+            const auto full = [&](unsigned int k)
+            {
+                const aiVector3D &scale = scales[k].mValue;
+                return scale.x != 0.0f && scale.y != 0.0f && scale.z != 0.0f;
+            };
+            // The nearest full key before each key, then after it.
+            constexpr unsigned int kNone = ~0U;
+            std::vector<unsigned int> before(count, kNone);
+            for (unsigned int k = 0, last = kNone; k < count; ++k)
+            {
+                last = full(k) ? k : last;
+                before[k] = last;
+            }
+            for (unsigned int k = count, next = kNone; k-- > 0;)
+            {
+                next = full(k) ? k : next;
+                if (full(k))
+                {
+                    continue;
+                }
+                const unsigned int prior = before[k];
+                if (prior == kNone && next == kNone)
+                {
+                    out[k] = aiQuaternion(
+                        static_cast<ai_real>(rest.w), static_cast<ai_real>(rest.x), static_cast<ai_real>(rest.y),
+                        static_cast<ai_real>(rest.z)
+                    );
+                }
+                else
+                {
+                    out[k] = keys[next == kNone || (prior != kNone && k - prior <= next - k) ? prior : next].mValue;
+                }
+            }
+            return out;
+        }
+
         void read_rotation_path(
+            const std::vector<aiQuaternion> &values,
             const aiQuatKey *keys,
             unsigned int count,
             double tps,
@@ -178,10 +244,10 @@ namespace importer::assimp
             for (unsigned int k = 0; k < count; ++k)
             {
                 sampler.times.push_back(keys[k].mTime / tps);
-                sampler.values.push_back(keys[k].mValue.x);
-                sampler.values.push_back(keys[k].mValue.y);
-                sampler.values.push_back(keys[k].mValue.z);
-                sampler.values.push_back(keys[k].mValue.w);
+                sampler.values.push_back(values[k].x);
+                sampler.values.push_back(values[k].y);
+                sampler.values.push_back(values[k].z);
+                sampler.values.push_back(values[k].w);
             }
             if (!keys_well_formed(animation, node_name, "rotation", sampler.times, sampler.values, ctx))
             {
@@ -293,6 +359,10 @@ namespace importer::assimp
                     "translation", animation, node_name, found->second, out, ctx
                 );
                 read_rotation_path(
+                    rotation_values(
+                        channel.mRotationKeys, channel.mNumRotationKeys, channel.mScalingKeys, channel.mNumScalingKeys,
+                        scene.nodes[found->second].local.trs.rotation
+                    ),
                     channel.mRotationKeys, channel.mNumRotationKeys, rates.rotations, animation, node_name,
                     found->second, out, ctx
                 );

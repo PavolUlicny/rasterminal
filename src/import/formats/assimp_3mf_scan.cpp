@@ -3,9 +3,12 @@
 #include "src/import/formats/assimp_scan.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
+#include <cstdlib>
 #include <iosfwd>
 #include <istream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -49,49 +52,37 @@ namespace importer::assimp
             }
         }
 
-        // Assimp parses a "color" or "displaycolor" attribute of seven or nine characters
-        // starting with '#'.
+        // Assimp parses the displaycolor of a base material and the color of an m:color as
+        // seven or nine characters starting with '#'. It reads the element under its usual
+        // prefix only.
         bool rgb = false;
         bool zero_alpha = false;
-        for (size_t at = model.find("color"); at != std::string::npos; at = model.find("color", at))
-        {
-            size_t pos = model.find_first_not_of(" \t\r\n", at + 5);
-            at += 5;
-            if (pos == std::string::npos || model[pos] != '=')
-            {
-                continue;
-            }
-            pos = model.find_first_not_of(" \t\r\n", pos + 1);
-            if (pos == std::string::npos || (model[pos] != '"' && model[pos] != '\''))
-            {
-                continue;
-            }
-            const size_t end = model.find(model[pos], pos + 1);
-            if (end == std::string::npos)
-            {
-                break;
-            }
-            const std::string_view value = std::string_view(model).substr(pos + 1, end - pos - 1);
-            if (value.size() == 7 && value[0] == '#')
-            {
-                rgb = true;
-            }
-            else if (value.size() == 9 && value[0] == '#' && value.substr(7) == "00")
-            {
-                zero_alpha = true;
-            }
-        }
-        if (zero_alpha)
-        {
-            out.zero_alpha = rgb ? ThreeMfZeroAlpha::Ambiguous : ThreeMfZeroAlpha::Transparent;
-        }
-
-        // Assimp reads the element under its usual prefix only.
         markup.clear();
         markup.seekg(0);
         std::string tag;
         while (next_xml_tag(markup, tag) == 1)
         {
+            std::optional<std::string> color;
+            if (opens_element(tag, "base"))
+            {
+                color = xml_attribute(tag, "displaycolor");
+            }
+            else if (opens_element(tag, "m:color"))
+            {
+                color = xml_attribute(tag, "color");
+            }
+            if (color)
+            {
+                if (color->size() == 7 && color->front() == '#')
+                {
+                    rgb = true;
+                }
+                else if (color->size() == 9 && color->front() == '#' && color->compare(7, 2, "00") == 0)
+                {
+                    zero_alpha = true;
+                }
+                continue;
+            }
             if (!opens_element(tag, "m:texture2d"))
             {
                 continue;
@@ -117,7 +108,24 @@ namespace importer::assimp
             read("tilestyleu", sampling.tile_u);
             read("tilestylev", sampling.tile_v);
             read("filter", sampling.filter);
-            out.textures[element.attribute("id").as_string()] = sampling;
+            // Assimp reads the id with atoi and names the texture's material after the number,
+            // so "004" is material "4".
+            const pugi::xml_attribute id = element.attribute("id");
+            if (!id)
+            {
+                continue;
+            }
+            errno = 0;
+            const long number = std::strtol(id.as_string(), nullptr, 10);
+            if (errno != 0 || number < std::numeric_limits<int>::min() || number > std::numeric_limits<int>::max())
+            {
+                continue;
+            }
+            out.textures[std::to_string(number)] = sampling;
+        }
+        if (zero_alpha)
+        {
+            out.zero_alpha = rgb ? ThreeMfZeroAlpha::Ambiguous : ThreeMfZeroAlpha::Transparent;
         }
         return out;
     }

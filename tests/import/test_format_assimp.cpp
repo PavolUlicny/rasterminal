@@ -1279,6 +1279,66 @@ TEST(assimp_scene, zero_scale_decomposes_to_a_unit_rotation)
     ASSERT_NEAR(local.trs.rotation.w, 0.70710678118654752, 1e-12);
 }
 
+// Assimp evaluates a Collada node's transform stack at every key and decomposes it into all
+// three tracks. Where the scale has a zero its quaternion is no rotation, so the key takes the
+// node's own rotation, or that of a key with a full scale.
+TEST(assimp_scene, rotation_keys_decomposed_from_a_zero_scale_are_rotations)
+{
+    const auto import_animated = [](const char *target, const char *values)
+    {
+        std::string dae = collada_model("1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1");
+        const std::string matrix = "<matrix>1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>";
+        dae.replace(
+            dae.find(matrix), matrix.size(),
+            R"(<translate sid="t">0 0 0</translate><rotate sid="r">0 0 1 90</rotate><scale sid="s">0 1 1</scale>)"
+        );
+        dae.insert(
+            dae.find("<library_visual_scenes>"), std::string(R"(<library_animations><animation id="a">
+  <source id="in"><float_array id="in-array" count="2">0 1</float_array><technique_common>
+    <accessor source="#in-array" count="2" stride="1"><param name="TIME" type="float"/></accessor>
+  </technique_common></source>
+  <source id="out"><float_array id="out-array" count="6">)") +
+                                                     values + R"(</float_array><technique_common>
+    <accessor source="#out-array" count="2" stride="3">
+      <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+    </accessor>
+  </technique_common></source>
+  <sampler id="sampler"><input semantic="INPUT" source="#in"/><input semantic="OUTPUT" source="#out"/></sampler>
+  <channel source="#sampler" target=")" + target + R"("/>
+</animation></library_animations>
+)"
+        );
+        return import_scene_ok("rasterminal_assimp_zero_scale_keys", dae, ".dae");
+    };
+    const auto rotation_keys = [](const scene::Scene &scene)
+    {
+        for (const scene::AnimationChannel &channel : scene.animations.at(0).channels)
+        {
+            if (channel.path == scene::AnimationPath::Rotation)
+            {
+                return scene.animations[0].samplers.at(channel.sampler).values;
+            }
+        }
+        return std::vector<float>();
+    };
+    const std::vector<float> turned = { 0.0f, 0.0f, 0.70710678f, 0.70710678f, 0.0f, 0.0f, 0.70710678f, 0.70710678f };
+
+    // Only the translation moves, so no key has a full scale.
+    const std::vector<float> still = rotation_keys(import_animated("parent/t", "0 0 0 1 0 0"));
+    ASSERT_EQ(still.size(), turned.size());
+    for (size_t i = 0; i < turned.size(); i++)
+    {
+        ASSERT_NEAR(still[i], turned[i], 1e-6f);
+    }
+
+    const std::vector<float> growing = rotation_keys(import_animated("parent/s", "0 1 1 1 1 1"));
+    ASSERT_EQ(growing.size(), turned.size());
+    for (size_t i = 0; i < turned.size(); i++)
+    {
+        ASSERT_NEAR(growing[i], turned[i], 1e-6f);
+    }
+}
+
 TEST(assimp_scene, ac3d_root_is_not_rotated)
 {
     const scene::Scene scene = import_scene_ok("rasterminal_assimp_ac3d", kAc3dTriangle, ".ac");
@@ -1400,7 +1460,122 @@ TEST(assimp_scene, off_colors_per_line_after_normals)
     }
 }
 
+// Assimp skips a UTF-8 byte order mark before the keyword, so the colour checks see past it too.
+TEST(assimp_scene, off_colors_after_byte_order_mark)
+{
+    const scene::Scene indexed = import_scene_ok(
+        "rasterminal_assimp_off_bom_colormap",
+        "\xEF\xBB\xBF"
+        "COFF\n3 1 0\n0 0 0 3#\n1 0 0 4#\n0 1 0 5#\n3 0 1 2\n",
+        ".off"
+    );
+    ASSERT_TRUE(only_primitive(indexed).vertices.colors.empty());
+
+    const TempModel file(
+        "rasterminal_assimp_off_bom_bad_color.off",
+        "\xEF\xBB\xBF"
+        "COFF\n3 1 0\n0 0 0 255 0 0 300\n1 0 0 0 255 0 255\n0 1 0 0 0 255 255\n3 0 1 2\n"
+    );
+    ASSERT_FALSE(import_path(file.path()).ok);
+}
+
+// SortByPType splits a mesh that mixes lines with polygons and renumbers its vertices, so the
+// file's colours go in before it runs and each vertex keeps its own. Assimp gives three
+// colour components an alpha of 1, which next to bytes would read as 1/255; the '#' keeps it
+// from reading on past the line for a fourth.
+TEST(assimp_scene, off_colors_survive_mixed_lines_and_polygons)
+{
+    const scene::Scene scene = import_scene_ok(
+        "rasterminal_assimp_off_mixed_topology",
+        "COFF\n4 2 0\n"
+        "0 0 0 255 0 0#\n"
+        "1 0 0 0 255 0#\n"
+        "0 1 0 0 0 255#\n"
+        "1 1 0 255 255 255 128\n"
+        "3 0 1 2\n"
+        "2 2 3\n",
+        ".off"
+    );
+    ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
+    const std::vector<scene::Primitive> &primitives = scene.meshes[0].primitives;
+    ASSERT_EQ(primitives.size(), size_t{ 2 });
+    const std::map<std::pair<float, float>, vec4> expected = {
+        { { 0.0f, 0.0f }, vec4(1.0f, 0.0f, 0.0f, 1.0f) },
+        { { 1.0f, 0.0f }, vec4(0.0f, 1.0f, 0.0f, 1.0f) },
+        { { 0.0f, 1.0f }, vec4(0.0f, 0.0f, 1.0f, 1.0f) },
+        { { 1.0f, 1.0f }, vec4(1.0f, 1.0f, 1.0f, 128.0f / 255.0f) },
+    };
+    size_t checked = 0;
+    for (const scene::Primitive &primitive : primitives)
+    {
+        ASSERT_EQ(primitive.vertices.colors.size(), size_t{ 1 });
+        const scene::ColorSet &colors = primitive.vertices.colors[0];
+        ASSERT_EQ(colors.has_alpha, primitive.topology == scene::Topology::Lines);
+        for (size_t v = 0; v < primitive.vertices.count(); v++)
+        {
+            const vec3 &p = primitive.vertices.positions[v];
+            const vec4 &want = expected.at({ p.x, p.y });
+            ASSERT_NEAR(colors.values[v].x, want.x, 1e-6f);
+            ASSERT_NEAR(colors.values[v].y, want.y, 1e-6f);
+            ASSERT_NEAR(colors.values[v].z, want.z, 1e-6f);
+            ASSERT_NEAR(colors.values[v].w, want.w, 1e-6f);
+            checked++;
+        }
+    }
+    ASSERT_EQ(checked, size_t{ 5 });
+}
+
 // AC3D is authored Y-up; a +Y corner must stay on +Y, not turn onto -Z.
+// Assimp adds loc to the vertices of an object's polygons but copies its line surfaces as
+// authored, so the lines take loc too before the mesh origin cancels it for both.
+TEST(assimp_scene, ac3d_loc_moves_lines_with_polygons)
+{
+    const scene::Scene scene = import_scene_ok(
+        "rasterminal_assimp_ac3d_lines",
+        "AC3Db\n"
+        "MATERIAL \"mat\" rgb 1 1 1 amb 0.2 0.2 0.2 emis 0 0 0 spec 0 0 0 shi 0 trans 0\n"
+        "OBJECT world\n"
+        "kids 1\n"
+        "OBJECT poly\n"
+        "name \"placed\"\n"
+        "loc 5 0 0\n"
+        "numvert 3\n"
+        "0 0 0\n"
+        "1 0 0\n"
+        "0 1 0\n"
+        "numsurf 2\n"
+        "SURF 0x10\n"
+        "mat 0\n"
+        "refs 3\n"
+        "0 0 0\n"
+        "1 0 0\n"
+        "2 0 0\n"
+        "SURF 0x12\n"
+        "mat 0\n"
+        "refs 2\n"
+        "0 0 0\n"
+        "1 0 0\n"
+        "kids 0\n",
+        ".ac"
+    );
+
+    ASSERT_EQ(scene.nodes.size(), size_t{ 2 });
+    const scene::Node &placed = scene.nodes[1];
+    ASSERT_TRUE(placed.mesh != scene::NONE);
+    const scene::Mesh &mesh = scene.meshes[placed.mesh];
+    ASSERT_NEAR(mesh.origin.x, -5.0, 0.0);
+    bool saw_lines = false;
+    for (const scene::Primitive &primitive : mesh.primitives)
+    {
+        saw_lines = saw_lines || primitive.topology == scene::Topology::Lines;
+        for (const vec3 &position : primitive.vertices.positions)
+        {
+            ASSERT_TRUE(position.x >= 5.0f && position.x <= 6.0f);
+        }
+    }
+    ASSERT_TRUE(saw_lines);
+}
+
 TEST(assimp_scene, ac3d_y_up_stays_up)
 {
     const scene::Scene scene = import_scene_ok("rasterminal_assimp_ac3d_yup", kAc3dYUpTriangle, ".ac3d");
@@ -1685,6 +1860,20 @@ TEST(assimp_scene, collada_transparency_written_as_opacity_is_turned_around)
     ));
 }
 
+// Assimp reads Collada from an .xml file too, and the Collada material reading follows the
+// content rather than the extension.
+TEST(assimp_scene, collada_as_xml_reads_its_materials_as_collada)
+{
+    const std::vector<ColladaMaterial> materials = { collada_transparency("wall", "0"),
+                                                     collada_transparency("roof", "0.0"),
+                                                     collada_transparency("window", "0.4") };
+    const TempModel file("rasterminal_assimp_inverted.xml", collada_with_materials(materials));
+    const importer::ImportResult result = import_path(file.path());
+    ASSERT_TRUE(result.ok);
+    ASSERT_NEAR(opacity_of(result.scene, "wall"), 1.0f, 1e-6f);
+    ASSERT_NEAR(opacity_of(result.scene, "window"), 0.6f, 1e-6f);
+}
+
 // A file that states its opaque materials as 1 follows the spec, and a translucent one keeps
 // its value. The FBX exporter in a comma locale writes "0,25", which Assimp reads as 0.
 TEST(assimp_scene, collada_transparency_follows_the_spec_and_reads_decimal_commas)
@@ -1698,6 +1887,47 @@ TEST(assimp_scene, collada_transparency_follows_the_spec_and_reads_decimal_comma
     ASSERT_NEAR(opacity_of(result.scene, "solid"), 1.0f, 1e-6f);
     ASSERT_NEAR(opacity_of(result.scene, "tinted"), 0.25f, 1e-6f);
     ASSERT_TRUE(has_note(result, "Collada effect values written with a decimal comma, read as a decimal point"));
+}
+
+// A <transparent> texture gives the transparent color per texel. A_ONE reads its alpha and
+// RGB_ONE its luminance, weighed by <transparency>; Assimp weighs a white stand-in instead, which
+// RGB_ZERO turns into opacity 0. The _ZERO modes need 1 - transparency x texel, which an opacity
+// map cannot hold.
+TEST(assimp_scene, collada_transparent_texture_weighs_opacity_per_texel)
+{
+    const TempModel image("rasterminal_assimp_transparent.png", "");
+    std::vector<ColladaMaterial> materials(3);
+    const char *const modes[] = { "A_ONE", "RGB_ONE", "RGB_ZERO" };
+    for (size_t i = 0; i < materials.size(); i++)
+    {
+        materials[i].name = modes[i];
+        materials[i].image_file = "rasterminal_assimp_transparent.png";
+        materials[i].body = std::string("<transparent opaque=\"") + modes[i] +
+                            R"("><texture texture="%TEXTURE%" texcoord="UVSET0"/></transparent>)";
+    }
+    materials[0].body += "<transparency><float>0.5</float></transparency>";
+    const TempModel file("rasterminal_assimp_transparent.dae", collada_with_materials(materials));
+    const importer::ImportResult result = import_path(file.path());
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.materials.size(), size_t{ 3 });
+
+    const scene::Material &alpha = result.scene.materials[0];
+    ASSERT_NEAR(opacity_of(result.scene, "A_ONE"), 0.5f, 1e-6f);
+    ASSERT_TRUE(alpha.opacity_texture.valid());
+    ASSERT_EQ(alpha.opacity_texture.channel, scene::Channel::A);
+
+    const scene::Material &rgb = result.scene.materials[1];
+    ASSERT_NEAR(opacity_of(result.scene, "RGB_ONE"), 1.0f, 1e-6f);
+    ASSERT_TRUE(rgb.opacity_texture.valid());
+    ASSERT_EQ(rgb.opacity_texture.channel, scene::Channel::Default);
+
+    ASSERT_NEAR(opacity_of(result.scene, "RGB_ZERO"), 1.0f, 1e-6f);
+    ASSERT_FALSE(result.scene.materials[2].opacity_texture.valid());
+    ASSERT_TRUE(has_note(
+        result,
+        "material 'RGB_ZERO': Collada <transparent opaque=\"RGB_ZERO\"> texture cannot be stored as an opacity map, "
+        "dropped"
+    ));
 }
 
 // A Collada <constant> effect draws its emission unlit. Assimp marks it unshaded but keeps its
@@ -1864,7 +2094,8 @@ TEST(assimp_scene, default_material_templates_map_to_none)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    const std::vector<uint32_t> invented_map = importer::assimp::read_materials(invented, ".dae", ctx, out);
+    const std::vector<uint32_t> invented_map =
+        importer::assimp::read_materials(invented, ".dae", true, ctx, out).by_material;
     ASSERT_TRUE(out.materials.empty());
     ASSERT_EQ(invented_map.size(), size_t{ 1 });
     ASSERT_EQ(invented_map[0], scene::NONE);
@@ -1880,7 +2111,8 @@ TEST(assimp_scene, default_material_templates_map_to_none)
     authored.mMaterials[0]->AddProperty(&template_name, AI_MATKEY_NAME);
 
     scene::Scene kept;
-    const std::vector<uint32_t> authored_map = importer::assimp::read_materials(authored, ".x", ctx, kept);
+    const std::vector<uint32_t> authored_map =
+        importer::assimp::read_materials(authored, ".x", false, ctx, kept).by_material;
     ASSERT_EQ(kept.materials.size(), size_t{ 1 });
     ASSERT_EQ(authored_map[0], uint32_t{ 0 });
     ASSERT_NEAR(kept.materials[0].phong.value_or(scene::Phong{}).diffuse.x, 1.0f, 1e-6f);
@@ -1918,7 +2150,7 @@ TEST(assimp_scene, phong_keys_are_read_as_authored)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    (void)importer::assimp::read_materials(source, ".3ds", ctx, out);
+    (void)importer::assimp::read_materials(source, ".3ds", false, ctx, out);
 
     ASSERT_EQ(out.materials.size(), size_t{ 1 });
     const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
@@ -1965,7 +2197,7 @@ TEST(assimp_scene, texture_state_the_scene_drops_is_noted)
     importer::ImportResult result;
     importer::ImportContext ctx;
     scene::Scene out;
-    (void)importer::assimp::read_materials(source, ".lwo", ctx, out);
+    (void)importer::assimp::read_materials(source, ".lwo", false, ctx, out);
     result.diagnostics = ctx.diagnostics;
 
     ASSERT_EQ(out.materials.size(), size_t{ 1 });
@@ -2016,7 +2248,7 @@ TEST(assimp_scene, diffuse_factor_beside_a_texture_follows_the_format)
 
         importer::ImportContext ctx;
         scene::Scene out;
-        (void)importer::assimp::read_materials(source, entry.extension, ctx, out);
+        (void)importer::assimp::read_materials(source, entry.extension, false, ctx, out);
 
         ASSERT_EQ(out.materials.size(), size_t{ 1 });
         const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
@@ -2039,7 +2271,8 @@ TEST(assimp_scene, textured_default_material_is_kept)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    const std::vector<uint32_t> material_map = importer::assimp::read_materials(source, ".mdl", ctx, out);
+    const std::vector<uint32_t> material_map =
+        importer::assimp::read_materials(source, ".mdl", false, ctx, out).by_material;
 
     ASSERT_EQ(out.materials.size(), size_t{ 1 });
     ASSERT_EQ(material_map[0], uint32_t{ 0 });
@@ -2079,7 +2312,8 @@ TEST(assimp_scene, uv_channel_numbers_translate_into_compacted_sets)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    const std::vector<uint32_t> material_map = importer::assimp::read_materials(source, ".x", ctx, out);
+    const std::vector<uint32_t> material_map =
+        importer::assimp::read_materials(source, ".x", false, ctx, out).by_material;
 
     ASSERT_EQ(material_map[0], uint32_t{ 0 });
     const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
@@ -2105,7 +2339,8 @@ TEST(assimp_scene, uv_channels_beyond_one_open_the_texture_gate)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    const std::vector<uint32_t> material_map = importer::assimp::read_materials(source, ".x", ctx, out);
+    const std::vector<uint32_t> material_map =
+        importer::assimp::read_materials(source, ".x", false, ctx, out).by_material;
 
     ASSERT_EQ(material_map[0], uint32_t{ 0 });
     const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
@@ -2134,7 +2369,8 @@ TEST(assimp_scene, uv_channel_disagreement_follows_the_first_mesh)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    const std::vector<uint32_t> material_map = importer::assimp::read_materials(source, ".x", ctx, out);
+    const std::vector<uint32_t> material_map =
+        importer::assimp::read_materials(source, ".x", false, ctx, out).by_material;
 
     ASSERT_EQ(material_map[0], uint32_t{ 0 });
     const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
@@ -2234,7 +2470,8 @@ TEST(assimp_scene, unlit_diffuse_texture_reaches_the_base_color_slot)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    const std::vector<uint32_t> material_map = importer::assimp::read_materials(source, ".nff", ctx, out);
+    const std::vector<uint32_t> material_map =
+        importer::assimp::read_materials(source, ".nff", false, ctx, out).by_material;
 
     ASSERT_EQ(out.materials.size(), size_t{ 1 });
     const scene::Material &material = out.materials[0];
@@ -2311,6 +2548,33 @@ TEST(assimp_scene, collada_skeleton_root_reaches_the_skin)
     ASSERT_EQ(scene.skins.size(), size_t{ 1 });
     ASSERT_TRUE(scene.nodes[1].name == "boneA");
     ASSERT_EQ(scene.skins[0].skeleton, uint32_t{ 1 });
+}
+
+// One skin, two instancing nodes: the second names no root, so the first's boneA does not
+// stand for both.
+TEST(assimp_scene, collada_skeleton_root_needs_every_instance_to_name_it)
+{
+    std::string collada = kSkinCollada;
+    const std::string node = R"(<node id="meshnode" name="MeshNode">
+        <instance_controller url="#skinctrl"/>
+      </node>)";
+    collada.replace(
+        collada.find(node), node.size(),
+        R"(<node id="meshnode" name="MeshNode">
+        <instance_controller url="#skinctrl"><skeleton>#boneA</skeleton></instance_controller>
+      </node>
+      <node id="othernode"><instance_controller url="#skinctrl"/></node>)"
+    );
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_skeleton_unstated", collada, ".dae");
+
+    ASSERT_EQ(scene.skins.size(), size_t{ 1 });
+    size_t instances = 0;
+    for (const scene::Node &instance : scene.nodes)
+    {
+        instances += instance.skin == 0 ? 1U : 0U;
+    }
+    ASSERT_EQ(instances, size_t{ 2 });
+    ASSERT_EQ(scene.skins[0].skeleton, scene::NONE);
 }
 
 // The node instances two controllers whose boneB binds differ (x + 1 and x + 2), so boneB
@@ -2483,7 +2747,7 @@ TEST(assimp_scene, unreferenced_vertices_are_not_checked_and_are_dropped)
     importer::ImportContext ctx;
     scene::Primitive primitive;
     const importer::assimp::GeometryFixes fixes;
-    ASSERT_TRUE(importer::assimp::read_primitive(mesh, {}, fixes, ctx, primitive));
+    ASSERT_TRUE(importer::assimp::read_primitive(mesh, scene::NONE, fixes, ctx, primitive));
     ASSERT_EQ(primitive.vertices.normals.size(), size_t{ 4 });
     importer::assimp::join_identical_vertices(primitive);
     ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 3 });
@@ -2548,7 +2812,7 @@ TEST(assimp_scene, morph_targets)
     scene::Mesh &converted = out.meshes.emplace_back();
     converted.name = "basemesh";
     const importer::assimp::GeometryFixes fixes;
-    ASSERT_TRUE(importer::assimp::read_primitive(*mesh, {}, fixes, ctx, converted.primitives.emplace_back()));
+    ASSERT_TRUE(importer::assimp::read_primitive(*mesh, scene::NONE, fixes, ctx, converted.primitives.emplace_back()));
     importer::assimp::read_morph_targets(source, { { 0 } }, ctx, out);
 
     ASSERT_TRUE(ctx.diagnostics.empty());
@@ -2800,7 +3064,7 @@ TEST(assimp_scene, irrlicht_camera_angle_is_vertical)
     out.nodes.emplace_back().name = "Unstated";
     importer::ImportContext ctx;
     ASSERT_TRUE(importer::assimp::read_cameras_and_lights(
-        source, ".irr", 1.0, {}, { { "Wide", 0 }, { "Unstated", 1 } }, ctx, out
+        source, ".irr", 1.0, {}, {}, { { "Wide", 0 }, { "Unstated", 1 } }, ctx, out
     ));
     ASSERT_EQ(out.cameras.size(), size_t{ 2 });
     ASSERT_NEAR(out.cameras[0].yfov, 0.5, 1e-6);
@@ -3018,16 +3282,39 @@ TEST(assimp_scene, three_mf_mixed_alpha_is_noted)
     ));
 }
 
+// Assimp reads colours from elements, so one in a comment does not count and "&#35;" is a '#'.
+TEST(assimp_scene, three_mf_alpha_counts_parsed_colors_only)
+{
+    const std::string mixed_note =
+        "3MF colors with alpha 00 read as opaque: Assimp gives colors without alpha the same zero alpha";
+    const TempModel commented(
+        "rasterminal_assimp_commented_color.3mf",
+        three_mf_package("#808080FF", { R"(#FF000000"/><!-- <m:color color="#00FF00"/> --><m:color color="#00FF00FF)" })
+    );
+    const importer::ImportResult transparent = import_path(commented.path());
+    ASSERT_TRUE(transparent.ok);
+    ASSERT_FALSE(has_note(transparent, mixed_note));
+    ASSERT_TRUE(transparent.scene.meshes[0].primitives[0].vertices.colors[0].has_alpha);
+
+    const TempModel referenced(
+        "rasterminal_assimp_referenced_color.3mf", three_mf_package("#808080FF", { "#FF000000", "&#35;00FF00" })
+    );
+    const importer::ImportResult ambiguous = import_path(referenced.path());
+    ASSERT_TRUE(ambiguous.ok);
+    ASSERT_TRUE(has_note(ambiguous, mixed_note));
+}
+
 namespace
 {
-    // One triangle textured through an m:texture2dgroup; `attributes` go on the m:texture2d.
-    std::string three_mf_textured(const std::string &attributes)
+    // One triangle textured through an m:texture2dgroup; `attributes` go on the m:texture2d,
+    // whose id is `id` as written.
+    std::string three_mf_textured(const std::string &attributes, const std::string &id = "4")
     {
         const std::string model = R"(<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
        xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02">
   <resources>
-    <m:texture2d id="4" path="/3D/Textures/tile.png" contenttype="image/png" )" +
+    <m:texture2d id=")" + id + R"(" path="/3D/Textures/tile.png" contenttype="image/png" )" +
                                   attributes + R"(/>
     <m:texture2dgroup id="5" texid="4">
       <m:tex2coord u="0" v="0"/><m:tex2coord u="1" v="0"/><m:tex2coord u="0" v="1"/>
@@ -3060,6 +3347,17 @@ namespace
     }
 } // namespace
 
+// Assimp reads a texture's id as a number and names its material after it, so a padded id
+// still finds the material.
+TEST(assimp_scene, three_mf_texture_id_is_read_as_a_number)
+{
+    const TempModel file("rasterminal_assimp_padded_id.3mf", three_mf_textured(R"(filter="nearest")", "004"));
+    const importer::assimp::ThreeMfModel model = importer::assimp::three_mf_model(file.path());
+    ASSERT_EQ(model.textures.size(), size_t{ 1 });
+    ASSERT_TRUE(model.textures.count("4") == 1);
+    ASSERT_TRUE(model.textures.at("4").filter == "nearest");
+}
+
 // Assimp reads a 3MF texture's tile styles and drops them with its filter, so every texture
 // repeated. Its 3MF reader also leaks every m:texture2d it reads, so the sampling is read from
 // the package directly and applied to the material Assimp makes for the texture, named by
@@ -3088,7 +3386,7 @@ TEST(assimp_scene, three_mf_texture_tile_style_and_filter)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    (void)importer::assimp::read_materials(source, ".3mf", ctx, out, false, model.textures);
+    (void)importer::assimp::read_materials(source, ".3mf", false, ctx, out, false, model.textures);
 
     ASSERT_EQ(out.materials.size(), size_t{ 1 });
     const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
@@ -3251,6 +3549,72 @@ TEST(assimp_scene, x3d_solid_reaches_the_material)
     ASSERT_TRUE(scene.materials[primitives[0].material].double_sided);
     ASSERT_FALSE(scene.materials[primitives[1].material].double_sided);
     ASSERT_TRUE(scene.materials[primitives[2].material].double_sided);
+}
+
+// The XML parser resolves character references before Assimp reads the field, so "&#116;rue"
+// is true and the face single-sided.
+TEST(assimp_scene, x3d_solid_resolves_character_references)
+{
+    const scene::Scene scene = import_scene_ok(
+        "rasterminal_assimp_x3d_solid_reference", R"(<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Interchange" version="3.3">
+  <Scene>
+    <Shape>
+      <Appearance><Material/></Appearance>
+      <IndexedFaceSet solid="&#116;rue" coordIndex="0 1 2 -1"><Coordinate point="0 0 0 1 0 0 0 1 0"/></IndexedFaceSet>
+    </Shape>
+  </Scene>
+</X3D>
+)",
+        ".x3d"
+    );
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_TRUE(primitive.material != scene::NONE);
+    ASSERT_FALSE(scene.materials[primitive.material].double_sided);
+}
+
+// A Shape without Appearance is drawn unlit in white. Assimp gives its mesh material 0, which
+// here is the red Shape's, so its solid="false" used to be lost to the red material's.
+TEST(assimp_scene, x3d_shape_without_appearance_is_unlit_white_with_its_own_sides)
+{
+    const std::string triangle =
+        R"(coordIndex="0 1 2 -1"><Coordinate point="0 0 0 1 0 0 0 1 0"/></IndexedFaceSet></Shape>)";
+    const scene::Scene scene = import_scene_ok(
+        "rasterminal_assimp_x3d_no_appearance",
+        R"(<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Interchange" version="3.3">
+  <Scene>
+    <Shape><Appearance><Material diffuseColor="1 0 0"/></Appearance><IndexedFaceSet )" +
+            triangle + R"(
+    <Shape><IndexedFaceSet solid="false" )" +
+            triangle + R"(
+    <Shape><IndexedFaceSet )" +
+            triangle + R"(
+  </Scene>
+</X3D>
+)",
+        ".x3d"
+    );
+
+    ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
+    const std::vector<scene::Primitive> &primitives = scene.meshes[0].primitives;
+    ASSERT_EQ(primitives.size(), size_t{ 3 });
+    for (const scene::Primitive &primitive : primitives)
+    {
+        ASSERT_TRUE(primitive.material != scene::NONE);
+    }
+    const scene::Material &red = scene.materials[primitives[0].material];
+    ASSERT_EQ(red.model, scene::ShadingModel::Phong);
+    ASSERT_NEAR(red.phong.value_or(scene::Phong{}).diffuse.y, 0.0f, 0.0f);
+    ASSERT_FALSE(red.double_sided);
+
+    const scene::Material &open = scene.materials[primitives[1].material];
+    const scene::Material &closed = scene.materials[primitives[2].material];
+    ASSERT_EQ(open.model, scene::ShadingModel::Unlit);
+    ASSERT_EQ(closed.model, scene::ShadingModel::Unlit);
+    ASSERT_NEAR(open.base_color.y, 1.0f, 0.0f);
+    ASSERT_TRUE(open.double_sided);
+    ASSERT_FALSE(closed.double_sided);
 }
 
 // X3D transforms texture coordinates as Tc' = -C * S * R * C * T * Tc. Assimp keeps only
@@ -3417,6 +3781,52 @@ CameraObject $camera1
     ASSERT_EQ(scene.cameras.size(), size_t{ 1 });
     ASSERT_NEAR(scene.cameras[0].yfov, 1.5707963, 1e-6);
     ASSERT_NEAR(scene.cameras[0].aspect_ratio, 1.0, 1e-9);
+}
+
+// OpenGEX 2.0 states the vertical angle as "fovy", which Assimp reads as horizontal like every
+// attrib starting "fov"; both angles give the aspect. Assimp also gives every object's
+// parameters to the camera node it read last, so each camera here would take the other's.
+TEST(assimp_scene, ogex_cameras_read_both_angles_from_their_own_objects)
+{
+    const scene::Scene scene = import_scene_ok(
+        "rasterminal_assimp_ogex_fovy", std::string(R"(Metric (key = "angle") {float {0.017453292}}
+CameraNode $node2
+{
+	Name {string {"Wide"}}
+	ObjectRef {ref {$wide}}
+}
+CameraNode $node3
+{
+	Name {string {"Square"}}
+	ObjectRef {ref {$square}}
+}
+CameraObject $wide
+{
+	Param (attrib = "fovx") {float {90}}
+	Param %vertical (attrib = "fovy") {float {60}}
+	Param (attrib = "near") {float {0.5}}
+}
+CameraObject $square
+{
+	Param (attrib = "fov") {float {40}}
+}
+)") + kOgexTriangle,
+        ".ogex"
+    );
+    ASSERT_EQ(scene.cameras.size(), size_t{ 2 });
+    const auto camera = [&scene](const char *name)
+    {
+        return *std::find_if(
+            scene.cameras.begin(), scene.cameras.end(), [name](const scene::Camera &c) { return c.name == name; }
+        );
+    };
+    const scene::Camera wide = camera("Wide");
+    ASSERT_NEAR(wide.yfov, 1.0471976, 1e-6);
+    ASSERT_NEAR(wide.aspect_ratio, 1.7320508, 1e-6);
+    ASSERT_NEAR(wide.znear, 0.5, 1e-9);
+    const scene::Camera square = camera("Square");
+    ASSERT_NEAR(square.yfov, 0.6981317, 1e-6);
+    ASSERT_NEAR(square.aspect_ratio, 1.0, 1e-9);
 }
 
 // Assimp scales an IFC root to meters for an SI length unit, ignores a conversion-based one,
@@ -3701,4 +4111,27 @@ TEST(assimp_scene, x3d_cylinder_caps_cut_a_circle_from_the_image)
         }
     }
     ASSERT_TRUE(caps > 0);
+}
+
+// A lone cap lies in both planes of its flat bounds. A Cone has no top cap, and a Cylinder
+// says whether it has one, so a lone bottom cap keeps the bottom's mapping.
+TEST(assimp_scene, x3d_lone_bottom_cap_keeps_the_bottom_mapping)
+{
+    const TempModel image("rasterminal_assimp_projected.png", kPixelPng);
+    for (const char *geometry : { R"(<Cylinder radius="1" height="2" side="false" top="false"/>)",
+                                  R"(<Cone bottomRadius="1" height="2" side="false"/>)" })
+    {
+        const scene::Scene scene = import_scene_ok("rasterminal_assimp_x3d_cap", x3d_textured(geometry), ".x3d");
+        const scene::Primitive &primitive = scene.meshes[0].primitives[0];
+        ASSERT_EQ(primitive.vertices.uvs.size(), size_t{ 1 });
+        const auto &uvs = primitive.vertices.uvs[0].values;
+        ASSERT_TRUE(primitive.vertices.count() > 0);
+        for (size_t v = 0; v < primitive.vertices.count(); v++)
+        {
+            const vec3 &p = primitive.vertices.positions[v];
+            ASSERT_NEAR(p.y, -1.0F, 0.0F);
+            ASSERT_NEAR(uvs[v].x, 0.5F + (p.x / 2.0F), 1e-6F);
+            ASSERT_NEAR(uvs[v].y, 0.5F + (p.z / 2.0F), 1e-6F);
+        }
+    }
 }

@@ -255,6 +255,26 @@ TEST(assimp_prechecks, amf_cdata_ending_in_a_bracket_is_read_through)
     expect_accepted(".amf", file.path);
 }
 
+// The XML parser skips comments and processing instructions in a DOCTYPE's internal subset
+// whole, so a bracket or quote inside one neither opens nor closes anything.
+TEST(assimp_prechecks, amf_doctype_comments_are_skipped_whole)
+{
+    for (const char *subset : { "<!-- [ -->", "<!-- don't -->", "<?pi [ ?>", "<!ENTITY e \"]>\">" })
+    {
+        TmpFile file(
+            tmp_path("rast_precheck_doctype.amf"), std::string("<!DOCTYPE amf [") + subset + "]>\n<amf unit=\"mm\"/>\n"
+        );
+        expect_accepted(".amf", file.path);
+    }
+
+    TmpFile hidden(
+        tmp_path("rast_precheck_doctype_bigtex.amf"),
+        "<!DOCTYPE amf [<!-- ] -->]>\n<amf><texture id=\"t\" type=\"grayscale\" width=\"65536\" "
+        "height=\"65536\" depth=\"2\">AA==</texture></amf>"
+    );
+    expect_reason(".amf", hidden.path, "declared texture size in '" + hidden.path + "' exceeds the file size");
+}
+
 TEST(assimp_prechecks, amf_oversized_declared_texture_fails_the_prescreen)
 {
     TmpFile file(

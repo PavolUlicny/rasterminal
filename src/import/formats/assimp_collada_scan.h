@@ -44,8 +44,9 @@ namespace importer::assimp
     {
         std::map<std::string, ColladaCamera> cameras; // the optics of the camera it instances
         // The node its <instance_controller> elements name as <skeleton>, by its id, which
-        // Assimp gives the node as its name.
-        std::map<std::string, std::string> skeletons;
+        // Assimp gives the node as its name. nullopt when an instance names none or the roots
+        // its instances name differ, which the scene's one root per skin cannot hold.
+        std::map<std::string, std::optional<std::string>> skeletons;
     };
 
     [[nodiscard]] ColladaNodes collada_nodes(const std::string &path);
@@ -58,10 +59,11 @@ namespace importer::assimp
         // (ambient 0.1, specular 0.4, shininess 10), which a file can also state.
         std::set<std::string> fields;
         // <transparent> and <transparency> of the shading element. The color is Assimp's
-        // (0, 0, 0, 1) when absent and (1, 1, 1, 1) for a texture; nullopt when the value is not
-        // a number.
+        // (0, 0, 0, 1) when absent; nullopt when the value is not a number. A texture in
+        // <transparent> gives its color per texel and leaves the color unused.
         std::string opaque = "A_ONE";
         std::optional<std::array<double, 4>> transparent = std::array<double, 4>{ 0.0, 0.0, 0.0, 1.0 };
+        bool transparent_texture = false;
         std::optional<double> transparency = 1.0;
     };
 

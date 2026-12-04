@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <ios>
 #include <iosfwd>
 #include <istream>
@@ -17,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace importer::assimp
@@ -162,6 +164,169 @@ namespace importer::assimp
             }
         }
         return metrics;
+    }
+
+    std::map<std::string, OgexCamera> ogex_cameras(const std::string &path)
+    {
+        std::map<std::string, OgexCamera> out;
+        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        if (!in)
+        {
+            return out;
+        }
+        // One open structure: its identifier, its name ("$camera1"), its attrib property, and
+        // for a CameraNode its entry in `nodes`.
+        struct Frame
+        {
+            std::string type;
+            std::string name;
+            std::string attrib;
+            size_t node = 0;
+        };
+        struct CameraNode
+        {
+            std::optional<std::string> name;
+            std::string object;
+        };
+        std::vector<Frame> open;
+        Frame pending;
+        std::string property; // the property key whose value comes next, inside parentheses
+        bool in_properties = false;
+        char sigil = 0; // '$' or '%' when the previous token opened a name
+        std::map<std::string, OgexCamera> objects;
+        std::vector<CameraNode> nodes;
+        const auto inside = [&open](std::initializer_list<std::string_view> types)
+        {
+            if (open.size() < types.size())
+            {
+                return false;
+            }
+            size_t at = open.size() - types.size();
+            return std::all_of(
+                types.begin(), types.end(), [&](std::string_view type) { return open[at++].type == type; }
+            );
+        };
+        std::string token;
+        while (next_ogex_token(in, token))
+        {
+            if (sigil != 0)
+            {
+                const std::string name = sigil + token;
+                sigil = 0;
+                if (inside({ "CameraNode", "ObjectRef", "ref" }))
+                {
+                    nodes[open[open.size() - 3].node].object = name;
+                }
+                else if (!in_properties)
+                {
+                    pending.name = name;
+                }
+                continue;
+            }
+            if (token == "$" || token == "%")
+            {
+                sigil = token.front();
+                continue;
+            }
+            if (in_properties)
+            {
+                if (token == ")")
+                {
+                    in_properties = false;
+                }
+                else if (token == "=" || token == ",")
+                {
+                    continue;
+                }
+                else if (property.empty())
+                {
+                    property = token;
+                }
+                else
+                {
+                    if (property == "attrib" && token.size() >= 2 && token.front() == '"')
+                    {
+                        pending.attrib = token.substr(1, token.size() - 2);
+                    }
+                    property.clear();
+                }
+                continue;
+            }
+            if (token == "(")
+            {
+                in_properties = true;
+                property.clear();
+            }
+            else if (token == "{")
+            {
+                if (pending.type == "CameraNode")
+                {
+                    pending.node = nodes.size();
+                    nodes.emplace_back();
+                }
+                open.push_back(std::move(pending));
+                pending = {};
+            }
+            else if (token == "}")
+            {
+                if (!open.empty())
+                {
+                    open.pop_back();
+                }
+                pending = {};
+            }
+            else if (token.front() == '"')
+            {
+                if (inside({ "CameraNode", "Name", "string" }))
+                {
+                    nodes[open[open.size() - 3].node].name = token.substr(1, token.size() - 2);
+                }
+            }
+            else if (open.size() >= 3 && open[open.size() - 3].type == "CameraObject" && inside({ "Param", "float" }))
+            {
+                const std::optional<double> value = ogex_float(token);
+                OgexCamera &camera = objects[open[open.size() - 3].name];
+                const std::string &attrib = open[open.size() - 2].attrib;
+                if (attrib == "fov" || attrib == "fovx")
+                {
+                    camera.fovx = value;
+                }
+                else if (attrib == "fovy")
+                {
+                    camera.fovy = value;
+                }
+                else if (attrib == "near")
+                {
+                    camera.znear = value;
+                }
+                else if (attrib == "far")
+                {
+                    camera.zfar = value;
+                }
+            }
+            else if (std::isalpha(static_cast<unsigned char>(token.front())) != 0 || token.front() == '_')
+            {
+                pending.type = token;
+            }
+        }
+
+        std::map<std::string, size_t> named;
+        for (const CameraNode &node : nodes)
+        {
+            if (node.name)
+            {
+                named[*node.name]++;
+            }
+        }
+        for (const CameraNode &node : nodes)
+        {
+            const auto object = objects.find(node.object);
+            if (node.name && named[*node.name] == 1 && object != objects.end())
+            {
+                out[*node.name] = object->second;
+            }
+        }
+        return out;
     }
 
     std::optional<double> ogex_float(std::string_view literal)

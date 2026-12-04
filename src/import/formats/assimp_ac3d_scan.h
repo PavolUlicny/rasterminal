@@ -7,7 +7,7 @@
 namespace importer::assimp
 {
     // One AC3D OBJECT, in file order, which is the pre-order Assimp builds its nodes in.
-    // Assimp adds the loc of an object whose surfaces reference vertices to those vertices,
+    // Assimp adds the loc of an object whose polygons reference vertices to those vertices,
     // and gives its node the rotation alone.
     struct Ac3dObject
     {

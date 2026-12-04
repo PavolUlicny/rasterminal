@@ -1,7 +1,6 @@
 #pragma once
 
 #include "src/import/context.h"
-#include "src/import/formats/assimp_off_scan.h"
 #include "src/scene/scene.h"
 
 #include <cstdint>
@@ -17,14 +16,13 @@ namespace importer::assimp
     // Per-file data fixes, decided once from the extension and the whole aiScene.
     struct GeometryFixes
     {
-        bool reverse_winding = false;            // .ter .hmp .bsp .pk3
-        bool flip_v = false;                     // .hmp .bsp .pk3: top-down texture coordinates
-        bool drop_colors = false;                // .blend: legacy MCol exposed as signed bytes
-        bool off_byte_colors = false;            // .off: red, green or blue above 1 selects 0..255
-        std::vector<OffColors::Line> off_colors; // .off: what each vertex line states, if read
-        bool amf_default_white = false;          // .amf: (0, 0, 0, 0) means uncolored
-        bool zero_alpha_opaque = false;          // .irr .irrmesh, .3mf unless it authors alpha 0: RGB only
-        bool synthetic_alpha = false;            // .dxf: alpha is never authored
+        bool reverse_winding = false;   // .ter .hmp .bsp .pk3
+        bool flip_v = false;            // .hmp .bsp .pk3: top-down texture coordinates
+        bool drop_colors = false;       // .blend: legacy MCol exposed as signed bytes
+        bool off_byte_colors = false;   // .off: red, green or blue above 1 selects 0..255
+        bool amf_default_white = false; // .amf: (0, 0, 0, 0) means uncolored
+        bool zero_alpha_opaque = false; // .irr .irrmesh, .3mf unless it authors alpha 0: RGB only
+        bool synthetic_alpha = false;   // .dxf: alpha is never authored
         std::string extension;
     };
 
@@ -62,6 +60,7 @@ namespace importer::assimp
     {
         ProjectionKind kind = ProjectionKind::Plane;
         scene::dvec3 axis = { 0.0, 1.0, 0.0 }; // Assimp's default
+        bool top_cap = true;                   // X3dCylinder: the mesh has a top cap (X3dMesh)
     };
 
     struct ProjectedTexture
@@ -89,16 +88,11 @@ namespace importer::assimp
     // the primitive, since copies carry every stream.
     void project_uvs(scene::Primitive &primitive, const std::vector<UvProjection> &projections);
 
-    // One aiMesh (one primitive type after SortByPType) as a scene primitive.
-    // `material_map` translates an aiScene material index into the scene's, or NONE for an
-    // importer template that stands in for a mesh with no material. False with ctx.fail(reason)
-    // on data the scene cannot hold.
+    // One aiMesh (one primitive type after SortByPType) as a scene primitive using scene
+    // material `material` (MaterialMap::by_mesh). False with ctx.fail(reason) on data the scene
+    // cannot hold.
     [[nodiscard]] bool read_primitive(
-        const aiMesh &mesh,
-        const std::vector<uint32_t> &material_map,
-        const GeometryFixes &fixes,
-        ImportContext &ctx,
-        scene::Primitive &out
+        const aiMesh &mesh, uint32_t material, const GeometryFixes &fixes, ImportContext &ctx, scene::Primitive &out
     );
 
     // Merges the vertices whose every stream, joint sets and morph deltas included, is

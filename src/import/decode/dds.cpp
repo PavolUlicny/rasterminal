@@ -6,6 +6,7 @@
 #include "src/scene/types.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -252,8 +253,8 @@ namespace importer
 
         // The byte stride between the rows of each level. DDSD_PITCH declares the top level's row
         // pitch of an uncompressed format. Old D3DX writers padded every level's rows to four
-        // bytes (24-bit RGB); other padding is read for a single level only, since the file
-        // states no pitch for its mips, and a mipmapped file with one reads packed rows.
+        // bytes (24-bit RGB); other padding applies to the top level only, since the file states
+        // no pitch for its mips, which are read packed.
         std::vector<size_t> row_strides(const DdsHeader &header, const Format &format, uint32_t mip_count)
         {
             const size_t packed = packed_row_bytes(format, header.width);
@@ -270,17 +271,50 @@ namespace importer
                 }
                 else
                 {
-                    strides[level] = padded && mip_count == 1 ? header.pitch : row;
+                    strides[level] = padded && level == 0 ? header.pitch : row;
                 }
             }
             return strides;
         }
 
-        // DXT2, DXT4 and DX10 files with the premultiplied alpha mode store color times alpha;
-        // the scene holds straight alpha. A transparent texel keeps its color, which carries
-        // nothing.
-        void unpremultiply(scene::PixelFormat format, scene::ImageLevel &level) noexcept
+        // 8-bit sRGB codes as linear values, and the linear value where each code rounds up to the
+        // next one when encoded.
+        struct SrgbTables
         {
+            std::array<double, 256> linear = {};
+            std::array<double, 255> round_up = {};
+        };
+
+        double srgb_to_linear(double encoded) noexcept
+        {
+            return encoded <= 0.04045 ? encoded / 12.92 : std::pow((encoded + 0.055) / 1.055, 2.4);
+        }
+
+        const SrgbTables &srgb_tables() noexcept
+        {
+            static const SrgbTables tables = []
+            {
+                SrgbTables out;
+                for (size_t code = 0; code < out.linear.size(); code++)
+                {
+                    out.linear[code] = srgb_to_linear(static_cast<double>(code) / 255.0);
+                }
+                for (size_t code = 0; code < out.round_up.size(); code++)
+                {
+                    out.round_up[code] = srgb_to_linear((static_cast<double>(code) + 0.5) / 255.0);
+                }
+                return out;
+            }();
+            return tables;
+        }
+
+        // DXT2, DXT4 and DX10 files with the premultiplied alpha mode store color times alpha;
+        // the scene holds straight alpha. An *_SRGB format multiplied the linear color, as
+        // DirectXTex does, so the division happens on linear values. A transparent texel keeps
+        // its color, which carries nothing.
+        void unpremultiply(scene::PixelFormat format, bool srgb, scene::ImageLevel &level) noexcept
+        {
+            const SrgbTables *tables = srgb ? &srgb_tables() : nullptr;
             uint8_t *pixels = level.pixels.data();
             const size_t texels = level.pixels.size() / output_bytes_per_texel(format);
             for (size_t i = 0; i < texels; i++)
@@ -293,7 +327,18 @@ namespace importer
                     const uint32_t alpha = texel[3];
                     for (size_t c = 0; alpha != 0 && c < 3; c++)
                     {
-                        texel[c] = static_cast<uint8_t>(std::min(255U, ((texel[c] * 255U) + (alpha / 2)) / alpha));
+                        if (tables != nullptr)
+                        {
+                            const double straight = tables->linear[texel[c]] * 255.0 / static_cast<double>(alpha);
+                            const auto code =
+                                std::upper_bound(tables->round_up.begin(), tables->round_up.end(), straight) -
+                                tables->round_up.begin();
+                            texel[c] = static_cast<uint8_t>(code);
+                        }
+                        else
+                        {
+                            texel[c] = static_cast<uint8_t>(std::min(255U, ((texel[c] * 255U) + (alpha / 2)) / alpha));
+                        }
                     }
                     break;
                 }
@@ -1190,56 +1235,44 @@ namespace importer
                 return false;
             }
 
-            std::vector<size_t> strides = row_strides(header, format, mip_count);
-            const auto payload_for = [&](std::vector<size_t> &sizes, size_t &total)
+            std::vector<size_t> strides;
+            std::vector<size_t> level_sizes;
+            size_t payload_size = 0;
+            // Lays out `levels` levels with the declared pitch or packed rows, and tells whether
+            // the data holds them.
+            const auto layout_fits = [&](uint32_t levels, bool packed)
             {
-                sizes.assign(mip_count, 0);
-                total = 0;
+                mip_count = levels;
+                strides = row_strides(header, format, mip_count);
+                level_sizes.assign(mip_count, 0);
+                payload_size = 0;
                 for (uint32_t level_index = 0; level_index < mip_count; level_index++)
                 {
                     const uint32_t width = std::max(1U, header.width >> level_index);
                     const uint32_t height = std::max(1U, header.height >> level_index);
+                    if (packed)
+                    {
+                        strides[level_index] = packed_row_bytes(format, width);
+                    }
                     size_t level_size = 0;
                     const bool sized = is_block_codec(format.codec)
                                            ? level_data_size(format, width, height, level_size)
                                            : checked_mul(strides[level_index], height, level_size);
-                    if (!sized || !checked_add(total, level_size, total))
+                    if (!sized || !checked_add(payload_size, level_size, payload_size))
                     {
                         return false;
                     }
-                    sizes[level_index] = level_size;
+                    level_sizes[level_index] = level_size;
                 }
-                return true;
+                return reader.remaining() >= payload_size;
             };
-            std::vector<size_t> level_sizes;
-            size_t payload_size = 0;
-            bool sized = payload_for(level_sizes, payload_size);
-            if (!declared_mips && mip_count > 1 && (!sized || reader.remaining() < payload_size))
-            {
-                mip_count = 1;
-                strides = row_strides(header, format, mip_count);
-                sized = payload_for(level_sizes, payload_size);
-            }
-            if (!sized)
-            {
-                error = "DDS data truncated";
-                return false;
-            }
             // A writer that set a pitch but stored packed rows leaves too little data for the
-            // padding; packed rows are what fits.
-            if (reader.remaining() < payload_size && !is_block_codec(format.codec))
-            {
-                for (uint32_t level_index = 0; level_index < mip_count; level_index++)
-                {
-                    strides[level_index] = packed_row_bytes(format, std::max(1U, header.width >> level_index));
-                }
-                if (!payload_for(level_sizes, payload_size))
-                {
-                    error = "DDS data truncated";
-                    return false;
-                }
-            }
-            if (reader.remaining() < payload_size)
+            // padding; packed rows are what fits. Every level count is tried with both before an
+            // undeclared count falls back to one level.
+            const uint32_t stated_mips = mip_count;
+            const bool fits = layout_fits(stated_mips, false) || layout_fits(stated_mips, true) ||
+                              (!declared_mips && stated_mips > 1 && (layout_fits(1, false) || layout_fits(1, true)));
+            if (!fits)
             {
                 error = "DDS data truncated";
                 return false;
@@ -1301,7 +1334,7 @@ namespace importer
             {
                 for (scene::ImageLevel &level : levels)
                 {
-                    unpremultiply(format.output, level);
+                    unpremultiply(format.output, declared_srgb, level);
                 }
             }
             image.format = format.output;

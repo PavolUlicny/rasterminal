@@ -160,6 +160,53 @@ TEST(image_decode, binary_pnm_scales_by_maxval)
     ASSERT_FALSE(importer::decode_image(reinterpret_cast<const uint8_t *>(over.data()), over.size(), rejected, error));
 }
 
+// A comment between the maxval and the raster ends at the one separator byte, a form feed
+// separates as any other whitespace, and a maxval followed by anything else is not a header.
+TEST(image_decode, binary_pnm_header_separators)
+{
+    const std::string commented = std::string("P5 1 1 15#comment\n") + std::string("\x0f", 1);
+    const scene::Image gray = decode(reinterpret_cast<const unsigned char *>(commented.data()), commented.size());
+    ASSERT_EQ(px8(gray.levels[0], 0, 0, 0), 255);
+
+    const std::string form_feed = std::string("P5\f1 1 15\f") + std::string("\x05", 1);
+    const scene::Image fed = decode(reinterpret_cast<const unsigned char *>(form_feed.data()), form_feed.size());
+    ASSERT_EQ(px8(fed.levels[0], 0, 0, 0), 85);
+
+    const std::string glued = std::string("P5 1 1 255x") + std::string("\x0f", 1);
+    scene::Image rejected;
+    std::string error;
+    ASSERT_FALSE(importer::decode_image(reinterpret_cast<const uint8_t *>(glued.data()), glued.size(), rejected, error)
+    );
+}
+
+// A 32768 x 16384 PGM decodes to 2 GiB of RGBA, more than a vector holds on a 32-bit host, so
+// it fails rather than throwing. The 512 MiB raster is built only where that limit applies.
+TEST(image_decode, pnm_output_past_a_vector_fails)
+{
+    if (std::vector<uint8_t>().max_size() >= (size_t{ 1 } << 31U))
+    {
+        return;
+    }
+    std::string pgm = "P5 32768 16384 255\n";
+    pgm.resize(pgm.size() + (size_t{ 1 } << 29U), '\x01');
+    scene::Image image;
+    std::string error;
+    ASSERT_FALSE(importer::decode_image(reinterpret_cast<const uint8_t *>(pgm.data()), pgm.size(), image, error));
+    ASSERT_TRUE(error == "image too large");
+}
+
+// Every decoder states the transfer function, so an image reused after a KTX2 that declared
+// sRGB does not keep that for a PNG, which declares none.
+TEST(image_decode, reused_image_takes_the_new_declared_space)
+{
+    scene::Image image;
+    std::string error;
+    ASSERT_TRUE(importer::decode_image(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len, image, error));
+    ASSERT_TRUE(image.declared_space == scene::ColorSpace::SRGB);
+    ASSERT_TRUE(importer::decode_image(k_png8_rgb_2x2, k_png8_rgb_2x2_len, image, error));
+    ASSERT_TRUE(image.declared_space == scene::ColorSpace::Unknown);
+}
+
 TEST(image_decode, hdr_keeps_floats)
 {
     const scene::Image image = decode(k_hdr_rgbe_2x1, k_hdr_rgbe_2x1_len);

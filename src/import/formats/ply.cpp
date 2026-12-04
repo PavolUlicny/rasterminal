@@ -1221,7 +1221,8 @@ namespace importer
 
         // One Phong material per TextureFile that a textured triangle primitive uses: the face's
         // texnumber, or the first file. A texnumber of -1 leaves the face without a material. Faces
-        // on several textures split into one primitive each.
+        // on several textures split into one primitive each. Without TextureFile lines only -1 is
+        // a valid texnumber: VCGLib writes the column only for two or more files.
         bool assign_textures(
             const ply::File &file,
             const FaceLayout &faces,
@@ -1284,6 +1285,10 @@ namespace importer
                     }
                     face_bucket[face] = bucket_of[slot];
                 }
+            }
+            if (files.empty())
+            {
+                return true;
             }
 
             std::vector<scene::Primitive> split;
@@ -1499,7 +1504,8 @@ namespace importer
         }
 
         const std::vector<std::string> texture_files = ply_texture_files(file.header.comments);
-        if (!texture_files.empty() && !assign_textures(file, face_layout, texture_files, has_faces, ctx, out, mesh))
+        if ((!texture_files.empty() || face_layout.texnumber != kMissing) &&
+            !assign_textures(file, face_layout, texture_files, has_faces, ctx, out, mesh))
         {
             return false;
         }

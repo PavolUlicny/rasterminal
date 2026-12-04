@@ -33,6 +33,23 @@ namespace importer::assimp
             std::vector<std::string> arguments;
         };
 
+        // An entity name ("#00014") as the number it is ("#14"), as Assimp's STEP reader reads
+        // it; any other text unchanged.
+        std::string step_id(std::string text)
+        {
+            if (text.size() < 2 || text.front() != '#' ||
+                !std::all_of(
+                    text.begin() + 1, text.end(),
+                    [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; }
+                ))
+            {
+                return text;
+            }
+            const size_t first = std::min(text.find_first_not_of('0', 1), text.size() - 1);
+            return "#" + text.substr(first);
+        }
+
+        // The arguments of a STEP list, references among them as step_id gives them.
         std::vector<std::string> step_arguments(std::string_view list)
         {
             std::vector<std::string> out(1);
@@ -59,6 +76,7 @@ namespace importer::assimp
                 }
                 out.back().push_back(c);
             }
+            std::transform(out.begin(), out.end(), out.begin(), step_id);
             return out;
         }
 
@@ -159,7 +177,7 @@ namespace importer::assimp
                     instance.type = upper(statement_.substr(equals + 1, open - equals - 1));
                     instance.arguments =
                         step_arguments(std::string_view(statement_).substr(open + 1, statement_.size() - open - 2));
-                    instances_[statement_.substr(0, equals)] = std::move(instance);
+                    instances_[step_id(statement_.substr(0, equals))] = std::move(instance);
                 }
                 statement_.clear();
                 typed_ = false;

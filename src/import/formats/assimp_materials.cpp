@@ -536,11 +536,18 @@ namespace importer::assimp
             float emissive_strength = 1.0f;
         };
 
+        bool collada_counts_from_zero(const ColladaEffect &effect)
+        {
+            return effect.opaque == "RGB_ZERO" || effect.opaque == "A_ZERO";
+        }
+
         // A Collada material's opacity from its effect as written (COLLADA 1.4.1, "Determining
         // Transparency"): A_ONE and A_ZERO weigh <transparency> by the transparent color's
         // alpha, RGB_ONE and RGB_ZERO by its luminance, and the _ZERO modes count from the other
-        // end. A file that writes opacity in <transparency> has it turned around first. nullopt
-        // when the effect states no transparency or a value is not a number.
+        // end. A file that writes opacity in <transparency> has it turned around first. A
+        // <transparent> texture weighs it per texel in the opacity map, so the factor is the
+        // weight alone, and 1 for a _ZERO mode, whose map the scene cannot hold. nullopt when the
+        // effect states no transparency or a value is not a number.
         std::optional<double> collada_opacity(const ColladaEffect &effect, bool inverted_transparency)
         {
             const bool stated = effect.fields.count("transparency") != 0;
@@ -553,6 +560,10 @@ namespace importer::assimp
             {
                 weight = 1.0 - weight;
             }
+            if (effect.transparent_texture)
+            {
+                return collada_counts_from_zero(effect) ? 1.0 : weight;
+            }
             const std::array<double, 4> &color = *effect.transparent;
             if (effect.opaque == "RGB_ZERO" || effect.opaque == "RGB_ONE")
             {
@@ -562,14 +573,15 @@ namespace importer::assimp
             {
                 weight *= color[3];
             }
-            return effect.opaque == "RGB_ZERO" || effect.opaque == "A_ZERO" ? 1.0 - weight : weight;
+            return collada_counts_from_zero(effect) ? 1.0 - weight : weight;
         }
 
-        // `collada` is the material's Collada effect, when the file could be read, and
+        // `collada_effect` is the material's Collada effect, when the file could be read, and
         // `inverted_transparency` the file's convention (ColladaMaterials).
         Values read_values(
             const aiMaterial &source,
             const std::string &extension,
+            bool collada,
             bool zero_alpha_opaque,
             const ColladaEffect *collada_effect,
             bool inverted_transparency,
@@ -578,7 +590,6 @@ namespace importer::assimp
         {
             // Assimp fills a field its Collada effect leaves out with its own default. Without
             // the effect, a value equal to that default is taken as unstated.
-            const bool collada = extension == ".dae";
             const auto collada_default = [&](const char *field, bool equals_default) {
                 return collada &&
                        (collada_effect != nullptr ? collada_effect->fields.count(field) == 0 : equals_default);
@@ -1020,11 +1031,66 @@ namespace importer::assimp
                 slot.transform = source.transform;
             }
         };
+
+        // Each mesh's scene material. `no_appearance` marks X3D Shapes without Appearance, which
+        // share X3D's unlit white instead of Assimp's material 0. A mesh whose sidedness differs
+        // from its material's gets a copy that matches, one per material and side.
+        MaterialMap resolve_mesh_materials(
+            const aiScene &scene,
+            std::vector<uint32_t> by_material,
+            const std::vector<std::optional<bool>> &mesh_double_sided,
+            const std::vector<char> &no_appearance,
+            scene::Scene &out
+        )
+        {
+            MaterialMap map;
+            map.by_mesh.resize(scene.mNumMeshes, scene::NONE);
+            uint32_t unlit_white = scene::NONE;
+            std::map<std::pair<uint32_t, bool>, uint32_t> copies;
+            for (unsigned int m = 0; m < scene.mNumMeshes; m++)
+            {
+                const unsigned int index = scene.mMeshes[m]->mMaterialIndex;
+                uint32_t material = index < by_material.size() ? by_material[index] : scene::NONE;
+                if (no_appearance[m] != 0)
+                {
+                    if (unlit_white == scene::NONE)
+                    {
+                        unlit_white = static_cast<uint32_t>(out.materials.size());
+                        scene::Material &white = out.materials.emplace_back();
+                        white.model = scene::ShadingModel::Unlit;
+                        white.double_sided = mesh_double_sided[m].value_or(false);
+                    }
+                    material = unlit_white;
+                }
+                const std::optional<bool> sided = mesh_double_sided[m];
+                if (material != scene::NONE && sided && out.materials[material].double_sided != *sided)
+                {
+                    const std::pair<uint32_t, bool> key(material, *sided);
+                    const auto found = copies.find(key);
+                    if (found != copies.end())
+                    {
+                        material = found->second;
+                    }
+                    else
+                    {
+                        scene::Material copy = out.materials[material];
+                        copy.double_sided = key.second;
+                        material = static_cast<uint32_t>(out.materials.size());
+                        out.materials.push_back(std::move(copy));
+                        copies.emplace(key, material);
+                    }
+                }
+                map.by_mesh[m] = material;
+            }
+            map.by_material = std::move(by_material);
+            return map;
+        }
     } // namespace
 
-    std::vector<uint32_t> read_materials(
+    MaterialMap read_materials(
         const aiScene &scene,
         const std::string &extension,
+        bool collada,
         ImportContext &ctx,
         scene::Scene &out,
         bool zero_alpha_opaque,
@@ -1045,6 +1111,7 @@ namespace importer::assimp
         // geometry node's solid field but writes none of it, so it comes from the file.
         const bool x3d = extension == ".x3d" || extension == ".x3db";
         std::vector<std::optional<bool>> mesh_double_sided(scene.mNumMeshes);
+        std::vector<char> no_appearance(scene.mNumMeshes, 0);
         if (x3d)
         {
             const X3dGeometries geometries = x3d_geometries(ctx.path);
@@ -1053,6 +1120,7 @@ namespace importer::assimp
                 for (size_t m = 0; m < geometries.meshes.size(); m++)
                 {
                     mesh_double_sided[m] = !geometries.meshes[m].solid;
+                    no_appearance[m] = geometries.meshes[m].appearance ? 0 : 1;
                 }
             }
             else if (geometries.scanned && geometries.non_solid_authored)
@@ -1063,23 +1131,15 @@ namespace importer::assimp
             }
         }
 
-        // The sidedness of an aiMaterial's meshes. Assimp's X3D importer builds one material
-        // per Shape and a Shape holds one geometry, so its meshes agree.
+        // An aiMaterial takes the sidedness of its mesh: Assimp's X3D importer builds one per
+        // Shape with an Appearance, and a Shape holds one geometry.
         std::vector<std::optional<bool>> material_double_sided(scene.mNumMaterials);
         for (unsigned int m = 0; m < scene.mNumMeshes; m++)
         {
             const unsigned int index = scene.mMeshes[m]->mMaterialIndex;
-            if (index >= scene.mNumMaterials || material_map[index] == scene::NONE || !mesh_double_sided[m].has_value())
-            {
-                continue;
-            }
-            if (!material_double_sided[index].has_value())
+            if (index < scene.mNumMaterials && no_appearance[m] == 0 && !material_double_sided[index].has_value())
             {
                 material_double_sided[index] = mesh_double_sided[m];
-            }
-            else if (material_double_sided[index] != mesh_double_sided[m])
-            {
-                ctx.diagnostics.note("X3D geometry of differing 'solid' shares one material, read as its first");
             }
         }
 
@@ -1115,18 +1175,18 @@ namespace importer::assimp
         store.any_uv_channel = any_uv_channel;
         store.amf_origin = extension == ".amf";
 
-        ColladaMaterials collada;
-        if (extension == ".dae")
+        ColladaMaterials collada_scan;
+        if (collada)
         {
-            collada = collada_materials(ctx.path);
-            if (collada.inverted_transparency)
+            collada_scan = collada_materials(ctx.path);
+            if (collada_scan.inverted_transparency)
             {
                 ctx.diagnostics.note(
                     "Collada <transparency> read as opacity: most effects state it near 0, as older exporters write "
                     "an opaque material"
                 );
             }
-            if (collada.decimal_comma)
+            if (collada_scan.decimal_comma)
             {
                 ctx.diagnostics.note("Collada effect values written with a decimal comma, read as a decimal point");
             }
@@ -1213,10 +1273,11 @@ namespace importer::assimp
                 );
             }
 
-            const auto effect = collada.materials.find(material.name);
+            const auto effect = collada_scan.materials.find(material.name);
             Values values = read_values(
-                source, extension, zero_alpha_opaque, effect != collada.materials.end() ? &effect->second : nullptr,
-                collada.inverted_transparency, ctx
+                source, extension, collada, zero_alpha_opaque,
+                effect != collada_scan.materials.end() ? &effect->second : nullptr, collada_scan.inverted_transparency,
+                ctx
             );
             values.double_sided = material_double_sided[i].value_or(values.double_sided);
 
@@ -1267,7 +1328,7 @@ namespace importer::assimp
             }
             // A Collada <constant> effect's color is its emission, unlit; the scene's unlit
             // color is the base color, so the emission moves there.
-            if (extension == ".dae" && values.unlit)
+            if (collada && values.unlit)
             {
                 values.diffuse = values.emissive;
                 values.diffuse_authored = true;
@@ -1342,7 +1403,7 @@ namespace importer::assimp
 
             if (normal.valid)
             {
-                if (extension == ".dae")
+                if (collada)
                 {
                     // Collada's grayscale <bump> maps arrive as NORMALS; the bake converts
                     // only grayscale bump maps.
@@ -1369,7 +1430,28 @@ namespace importer::assimp
                     ctx.diagnostics.note("material '" + material.name + "': non-finite bump scaling, skipped");
                 }
             }
-            store.bind(material.opacity_texture, texture(aiTextureType_OPACITY));
+            TextureSource opacity = texture(aiTextureType_OPACITY);
+            scene::Channel opacity_channel = scene::Channel::Default;
+            if (collada && effect != collada_scan.materials.end() && effect->second.transparent_texture &&
+                opacity.valid)
+            {
+                if (collada_counts_from_zero(effect->second))
+                {
+                    // The opacity there is 1 - transparency x texel, and a scene opacity map
+                    // only multiplies its factor.
+                    ctx.diagnostics.note(
+                        "material '" + material.name + "': Collada <transparent opaque=\"" + effect->second.opaque +
+                        "\"> texture cannot be stored as an opacity map, dropped"
+                    );
+                    opacity = {};
+                }
+                else if (effect->second.opaque != "RGB_ONE")
+                {
+                    opacity_channel = scene::Channel::A;
+                }
+            }
+            store.bind(material.opacity_texture, opacity);
+            material.opacity_texture.channel = opacity_channel;
             store.bind(material.displacement_texture, texture(aiTextureType_DISPLACEMENT));
 
             if (model == scene::ShadingModel::Unlit)
@@ -1397,6 +1479,6 @@ namespace importer::assimp
                 material.phong = std::move(phong);
             }
         }
-        return material_map;
+        return resolve_mesh_materials(scene, std::move(material_map), mesh_double_sided, no_appearance, out);
     }
 } // namespace importer::assimp

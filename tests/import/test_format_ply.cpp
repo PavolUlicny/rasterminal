@@ -641,6 +641,27 @@ TEST(ply_scene, texnumber_is_checked_without_uvs)
     assert_import_rejects(bad.path);
 }
 
+// With no TextureFile line a texnumber can only be -1, since there is no file for 0 to name.
+TEST(ply_scene, texnumber_without_texture_files_is_checked)
+{
+    const std::string head = "ply\nformat ascii 1.0\n"
+                             "element vertex 3\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "property float u\nproperty float v\n"
+                             "element face 2\n"
+                             "property list uchar int vertex_indices\n"
+                             "property int texnumber\n"
+                             "end_header\n"
+                             "0 0 0 0 0\n1 0 0 1 0\n0 1 0 0 1\n";
+    const TmpFile file(tmp_path("ply_scene_tex_nofile.ply"), head + "3 0 1 2 -1\n3 0 2 1 -1\n");
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    ASSERT_EQ(only_primitive(result.scene).material, scene::NONE);
+    ASSERT_TRUE(result.scene.materials.empty());
+
+    const TmpFile bad(tmp_path("ply_scene_tex_nofile_bad.ply"), head + "3 0 1 2 -1\n3 0 2 1 0\n");
+    assert_import_rejects(bad.path);
+}
+
 // A vertex no face uses stays in the face primitive when faces split by texture, as it does
 // when they do not.
 TEST(ply_scene, texnumber_split_keeps_unused_vertices)

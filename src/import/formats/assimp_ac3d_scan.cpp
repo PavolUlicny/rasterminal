@@ -15,12 +15,36 @@
 
 namespace importer::assimp
 {
+    namespace
+    {
+        // One line ended by CR, LF or CR LF, which Assimp's AC3D reader all accept. False at
+        // the end of the stream.
+        bool next_line(std::istream &in, std::string &line)
+        {
+            line.clear();
+            int c = in.get();
+            if (c == std::char_traits<char>::eof())
+            {
+                return false;
+            }
+            for (; c != std::char_traits<char>::eof() && c != '\n' && c != '\r'; c = in.get())
+            {
+                line.push_back(static_cast<char>(c));
+            }
+            if (c == '\r' && in.peek() == '\n')
+            {
+                in.get();
+            }
+            return true;
+        }
+    } // namespace
+
     std::vector<Ac3dObject> ac3d_objects(const std::string &path)
     {
         std::vector<Ac3dObject> objects;
         std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
         std::string line;
-        while (std::getline(in, line))
+        while (next_line(in, line))
         {
             std::istringstream words(line);
             std::string keyword;

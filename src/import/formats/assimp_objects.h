@@ -2,6 +2,7 @@
 
 #include "src/import/context.h"
 #include "src/import/formats/assimp_collada_scan.h"
+#include "src/import/formats/assimp_ogex_scan.h"
 #include "src/scene/scene.h"
 
 #include <cstdint>
@@ -47,12 +48,14 @@ namespace importer::assimp
     // data keeps a note; false only when the scene outgrows the node index range. Camera
     // angles are multiplied by `radians_per_angle_unit`, for formats that declare their own. A
     // Collada camera that `collada_cameras` names reads its projection from the authored
-    // optics, since Assimp drops or misreads them.
+    // optics, and an OpenGEX camera that `ogex_cameras` names from its object's parameters,
+    // since Assimp drops or misreads them.
     [[nodiscard]] bool read_cameras_and_lights(
         const aiScene &source,
         const std::string &extension,
         double radians_per_angle_unit,
         const std::map<std::string, ColladaCamera> &collada_cameras,
+        const std::map<std::string, OgexCamera> &ogex_cameras,
         const NodeLookup &nodes,
         ImportContext &ctx,
         scene::Scene &out

@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <new>
 #include <utility>
 #include <vector>
@@ -57,38 +56,41 @@ namespace importer
             return false;
         }
 
-        // libwebp allocates the canvas itself once the frame headers parse, so a header alone
-        // claiming 16383 x 16383 costs nothing. WebP's 14-bit sides keep the byte count far below
-        // SIZE_MAX even on 32-bit hosts.
-        uint8_t *decoded = nullptr;
-        int decoded_width = 0;
-        int decoded_height = 0;
+        // A header alone may claim 16383 x 16383, so the canvas is allocated only once the frame
+        // headers parse. libwebp parses them before it checks the caller's buffer, so a dry run
+        // with no buffer fails with INVALID_PARAM exactly when the frame is readable. Decoding
+        // into our own buffer then keeps one canvas in memory rather than libwebp's and a copy.
+        // WebP's 14-bit sides keep the byte count far below SIZE_MAX even on 32-bit hosts.
+        WebPDecoderConfig config;
+        if (WebPInitDecoderConfig(&config) == 0)
+        {
+            return false;
+        }
+        config.output.colorspace = MODE_RGBA;
+        config.output.is_external_memory = 1;
+        const size_t canvas_bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+        std::vector<uint8_t> rgba;
         {
 #ifdef _WIN32
             const std::lock_guard<std::mutex> lock(decode_mutex);
 #endif
-            decoded = WebPDecodeRGBA(bytes, size, &decoded_width, &decoded_height);
-        }
-        if (decoded == nullptr)
-        {
-            return false;
-        }
-        const std::unique_ptr<uint8_t, void (*)(void *)> owned(decoded, WebPFree);
-        if (decoded_width != width || decoded_height != height)
-        {
-            return false;
-        }
-
-        // Worker decode has no exception boundary, so turn OOM into a load failure.
-        const size_t out_size = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
-        std::vector<uint8_t> rgba;
-        try
-        {
-            rgba.assign(decoded, decoded + out_size);
-        }
-        catch (const std::bad_alloc &)
-        {
-            return false;
+            if (WebPDecode(bytes, size, &config) != VP8_STATUS_INVALID_PARAM)
+            {
+                return false;
+            }
+            // Worker decode has no exception boundary, so turn OOM into a load failure.
+            try
+            {
+                rgba.resize(canvas_bytes);
+            }
+            catch (const std::bad_alloc &)
+            {
+                return false;
+            }
+            if (WebPDecodeRGBAInto(bytes, size, rgba.data(), canvas_bytes, width * 4) == nullptr)
+            {
+                return false;
+            }
         }
 
         out_rgba = std::move(rgba);

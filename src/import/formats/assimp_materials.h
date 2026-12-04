@@ -15,17 +15,28 @@ struct aiTexture;
 
 namespace importer::assimp
 {
+    // Where each aiScene material and mesh landed in `out.materials`. A mesh's material is its
+    // aiMaterial's, or one the file implies (X3D's unlit white for a Shape without
+    // Appearance), or a copy of either that takes the sidedness the file states on the
+    // geometry (X3D `solid`).
+    struct MaterialMap
+    {
+        std::vector<uint32_t> by_material; // NONE for an importer template
+        std::vector<uint32_t> by_mesh;     // NONE for a mesh with a template or no material
+    };
+
     // Materials, textures, samplers and images. `extension` is the loader's lowercase
     // extension. Never fails: an unreadable texture keeps no reference.
     //
-    // Importer templates that stand in for a mesh with no material are not emitted; the
-    // return value translates each aiScene material index into its index in
-    // `out.materials`, or NONE for a template, so geometry can map meshes that carry one to
-    // no material. `zero_alpha_opaque`: the importer reports an absent diffuse alpha as 0.
-    // `three_mf_textures` gives the sampling of a 3MF texture by the name of its material.
-    [[nodiscard]] std::vector<uint32_t> read_materials(
+    // Importer templates that stand in for a mesh with no material are not emitted, so
+    // geometry maps meshes that carry one to no material. `collada`: Assimp's Collada importer
+    // read the file, whatever its extension. `zero_alpha_opaque`: the importer reports an
+    // absent diffuse alpha as 0. `three_mf_textures` gives the sampling of a 3MF texture by the
+    // name of its material.
+    [[nodiscard]] MaterialMap read_materials(
         const aiScene &scene,
         const std::string &extension,
+        bool collada,
         ImportContext &ctx,
         scene::Scene &out,
         bool zero_alpha_opaque = false,

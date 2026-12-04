@@ -191,9 +191,13 @@ namespace importer::assimp
                     return std::nullopt;
                 }
             }
-            if (std::find(centers.begin(), centers.end(), center) == centers.end())
+            if (centers.empty() || centers.front() != center)
             {
                 centers.push_back(center);
+            }
+            if (centers.size() == 2)
+            {
+                return centers;
             }
         }
         if (result < 0)
@@ -221,13 +225,15 @@ namespace importer::assimp
         size_t shape_depth = 0;
         std::string shape_def;
         std::optional<X3dMesh> shape_mesh;
+        size_t shape_mesh_index = 0;
+        bool shape_appearance = false;
 
         bool geometry_open = false;
         size_t geometry_depth = 0;
         const X3dGeometry *geometry = nullptr;
         std::string geometry_name;
         std::string geometry_def;
-        bool geometry_solid = true;
+        X3dMesh geometry_mesh;
         bool geometry_coordinate = false;
 
         const auto add_mesh = [&](const X3dMesh &mesh)
@@ -236,6 +242,7 @@ namespace importer::assimp
             if (shape_open)
             {
                 shape_mesh = mesh;
+                shape_mesh_index = out.meshes.size() - 1;
             }
         };
         const auto finish_geometry = [&]
@@ -243,7 +250,7 @@ namespace importer::assimp
             std::optional<X3dMesh> mesh;
             if (!geometry->coordinate_child || geometry_coordinate)
             {
-                mesh = X3dMesh{ geometry_solid, std::string(geometry->name) };
+                mesh = geometry_mesh;
                 add_mesh(*mesh);
             }
             if (!geometry_def.empty())
@@ -284,6 +291,11 @@ namespace importer::assimp
                 else if (shape_open && name == "Shape" && open.size() == shape_depth)
                 {
                     shape_open = false;
+                    if (shape_mesh)
+                    {
+                        shape_mesh->appearance = shape_appearance;
+                        out.meshes[shape_mesh_index].appearance = shape_appearance;
+                    }
                     if (!shape_def.empty())
                     {
                         shape_defs[shape_def] = shape_mesh;
@@ -293,8 +305,8 @@ namespace importer::assimp
                 continue;
             }
 
-            const std::optional<std::string_view> use = xml_attribute(tag, "USE");
-            const std::optional<std::string_view> def = xml_attribute(tag, "DEF");
+            const std::optional<std::string> use = xml_attribute(tag, "USE");
+            const std::optional<std::string> def = xml_attribute(tag, "DEF");
             // Assimp rebuilds the shapes of a USE'd grouping node, and skips or reorders the
             // children of the others, none of which this document-order scan can follow.
             static constexpr std::array<std::string_view, 3> kFollowed = { "Group", "StaticGroup", "Transform" };
@@ -318,7 +330,7 @@ namespace importer::assimp
                 }
                 else if (use)
                 {
-                    const auto found = shape_defs.find(std::string(*use));
+                    const auto found = shape_defs.find(*use);
                     if (found == shape_defs.end())
                     {
                         complete = false;
@@ -332,26 +344,35 @@ namespace importer::assimp
                 {
                     shape_open = true;
                     shape_depth = open.size() + 1;
-                    shape_def = def ? std::string(*def) : std::string();
+                    shape_def = def.value_or(std::string());
                     shape_mesh.reset();
+                    shape_appearance = false;
                 }
                 else if (def)
                 {
                     // A Shape with no geometry builds no mesh, and a USE of it none either.
-                    shape_defs[std::string(*def)] = std::nullopt;
+                    shape_defs[*def] = std::nullopt;
                 }
             }
             else if (const X3dGeometry *const type = x3d_geometry(name))
             {
-                bool solid = type->solid;
+                X3dMesh read{ type->solid, std::string(type->name) };
                 if (type->solid_field)
                 {
-                    if (const std::optional<std::string_view> value = xml_attribute(tag, "solid"))
+                    if (const std::optional<std::string> value = xml_attribute(tag, "solid"))
                     {
-                        solid = x3d_bool(*value);
+                        read.solid = x3d_bool(*value);
                     }
                 }
-                out.non_solid_authored = out.non_solid_authored || (type->solid_field && !solid);
+                if (name == "Cone")
+                {
+                    read.top_cap = false;
+                }
+                else if (const std::optional<std::string> top = xml_attribute(tag, "top"); top && name == "Cylinder")
+                {
+                    read.top_cap = x3d_bool(*top);
+                }
+                out.non_solid_authored = out.non_solid_authored || (type->solid_field && !read.solid);
                 // Assimp reads geometry only as a direct child of a Shape. A node it repeats
                 // through a grouping node is not in the mesh order this scan builds.
                 if (!shape_open || geometry_open || open.size() != shape_depth)
@@ -360,7 +381,7 @@ namespace importer::assimp
                 }
                 else if (use)
                 {
-                    const auto found = geometry_defs.find(std::string(*use));
+                    const auto found = geometry_defs.find(*use);
                     if (found == geometry_defs.end())
                     {
                         complete = false;
@@ -376,12 +397,12 @@ namespace importer::assimp
                     std::optional<X3dMesh> mesh;
                     if (!type->coordinate_child)
                     {
-                        mesh = X3dMesh{ solid, std::string(type->name) };
+                        mesh = read;
                         add_mesh(*mesh);
                     }
                     if (def)
                     {
-                        geometry_defs[std::string(*def)] = mesh;
+                        geometry_defs[*def] = mesh;
                     }
                 }
                 else
@@ -390,10 +411,14 @@ namespace importer::assimp
                     geometry_depth = open.size() + 1;
                     geometry = type;
                     geometry_name = std::string(name);
-                    geometry_def = def ? std::string(*def) : std::string();
-                    geometry_solid = solid;
+                    geometry_def = def.value_or(std::string());
+                    geometry_mesh = read;
                     geometry_coordinate = false;
                 }
+            }
+            else if (shape_open && name == "Appearance" && open.size() == shape_depth)
+            {
+                shape_appearance = true;
             }
             else if (geometry_open && name == "Coordinate" && open.size() == geometry_depth)
             {

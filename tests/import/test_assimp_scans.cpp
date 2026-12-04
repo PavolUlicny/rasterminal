@@ -1,10 +1,12 @@
 #include "tests/test.h"
 
+#include "src/import/formats/assimp_ac3d_scan.h"
 #include "src/import/formats/assimp_collada_scan.h"
 #include "src/import/formats/assimp_ifc_scan.h"
 #include "src/import/formats/assimp_ogex_scan.h"
 #include "src/import/formats/assimp_x3d_scan.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
@@ -183,6 +185,45 @@ TEST(assimp_scan, ifc_length_unit)
                                            "#3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n"
     );
     ASSERT_NEAR(importer::assimp::ifc_meters_per_unit(two.path), 0.0, 0.0);
+    // Entity names are numbers, so "#0002" is the "#2" the project names.
+    TmpFile padded(
+        tmp_path("rast_scan_padded.ifc"),
+        head + "#0002=IFCUNITASSIGNMENT((#01));\n#001=IFCSIUNIT(*,.LENGTHUNIT.,.KILO.,.METRE.);\n"
+    );
+    ASSERT_NEAR(importer::assimp::ifc_meters_per_unit(padded.path), 1e3, 0.0);
+}
+
+// Assimp's AC3D reader ends a line at CR as well as LF, so a file from a classic Mac editor
+// still places its objects.
+TEST(assimp_scan, ac3d_lines_end_at_cr_lf_or_both)
+{
+    TmpFile file(
+        tmp_path("rast_scan_ac3d_cr.ac"),
+        "AC3Db\rOBJECT world\rkids 1\r\nOBJECT poly\nloc 5 0 0\rnumvert 3\r0 0 0\r1 0 0\r0 1 0\r"
+        "numsurf 1\rSURF 0x10\rmat 0\rrefs 3\r0 0 0\r1 0 0\r2 0 0\rkids 0\r"
+    );
+    const std::vector<importer::assimp::Ac3dObject> objects = importer::assimp::ac3d_objects(file.path);
+    ASSERT_EQ(objects.size(), size_t{ 2 });
+    ASSERT_FALSE(objects[0].references);
+    ASSERT_TRUE(objects[1].references);
+    ASSERT_NEAR(objects[1].loc[0], 5.0, 0.0);
+}
+
+// Only whether every center is the same matters, so the scan keeps the first and stops at the
+// first that differs; a later center, even an unreadable one, is not read.
+TEST(assimp_scan, x3d_texture_centers_stop_at_the_second_distinct_one)
+{
+    TmpFile file(
+        tmp_path("rast_scan_x3d_centers.x3d"),
+        R"(<?xml version="1.0"?><X3D version="3.3"><Scene>)"
+        R"(<TextureTransform center="0.5 0.5"/><TextureTransform center="0.5 0.5"/>)"
+        R"(<TextureTransform/><TextureTransform center="1 1"/><TextureTransform center="x"/></Scene></X3D>)"
+    );
+    const std::optional<std::vector<std::array<double, 2>>> centers = importer::assimp::x3d_texture_centers(file.path);
+    ASSERT_TRUE(centers.has_value());
+    ASSERT_EQ(centers->size(), size_t{ 2 });
+    ASSERT_NEAR(centers->at(0)[0], 0.5, 0.0);
+    ASSERT_NEAR(centers->at(1)[0], 0.0, 0.0);
 }
 
 // Sidedness follows Assimp's mesh order: a Shape or geometry USE repeats the DEF'd one, a
@@ -352,7 +393,8 @@ TEST(assimp_scan, collada_cameras_follow_the_instancing_node)
 }
 
 // A controller instance names its skeleton root by URL. Two controllers on one node that name
-// different roots leave the node without one.
+// different roots leave the node without one, and so does an instance that names none; both
+// are kept, so that another node's root cannot stand for them.
 TEST(assimp_scan, collada_skeleton_roots_follow_the_instancing_node)
 {
     const TmpFile file(
@@ -372,9 +414,10 @@ TEST(assimp_scan, collada_skeleton_roots_follow_the_instancing_node)
 </COLLADA>)"
     );
 
-    const std::map<std::string, std::string> skeletons = importer::assimp::collada_nodes(file.path).skeletons;
-    ASSERT_EQ(skeletons.size(), size_t{ 1 });
-    const auto body = skeletons.find("body");
-    ASSERT_TRUE(body != skeletons.end());
-    ASSERT_TRUE(body->second == "hips");
+    const std::map<std::string, std::optional<std::string>> skeletons =
+        importer::assimp::collada_nodes(file.path).skeletons;
+    ASSERT_EQ(skeletons.size(), size_t{ 3 });
+    ASSERT_TRUE(skeletons.at("body") == std::optional<std::string>("hips"));
+    ASSERT_FALSE(skeletons.at("pair").has_value());
+    ASSERT_FALSE(skeletons.at("bare").has_value());
 }

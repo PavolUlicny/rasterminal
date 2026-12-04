@@ -758,6 +758,19 @@ TEST(dds, premultiplied_alpha_is_divided_out)
     const scene::Image straight = decode_dds_image(make_dds(file));
     ASSERT_EQ(px8(straight.levels[0], 0, 0, 0), 64);
 
+    // R8G8B8A8_UNORM_SRGB was multiplied in linear space, as DirectXTex does: 137 at alpha 128
+    // is linear 0.2502 over 0.502, which encodes to 187 rather than the 255 of dividing codes.
+    // Full alpha leaves every code as it is.
+    DdsFile srgb = dx10_file(29, 2, 1, { 137, 137, 0, 128, 200, 1, 254, 255 });
+    srgb.misc2 = 2;
+    const scene::Image srgb_image = decode_dds_image(make_dds(srgb));
+    ASSERT_EQ(px8(srgb_image.levels[0], 0, 0, 0), 187);
+    ASSERT_EQ(px8(srgb_image.levels[0], 0, 0, 1), 187);
+    ASSERT_EQ(px8(srgb_image.levels[0], 0, 0, 2), 0);
+    ASSERT_EQ(px8(srgb_image.levels[0], 1, 0, 0), 200);
+    ASSERT_EQ(px8(srgb_image.levels[0], 1, 0, 1), 1);
+    ASSERT_EQ(px8(srgb_image.levels[0], 1, 0, 2), 254);
+
     // BC2 with explicit alpha 0x8 (136) everywhere and color 565 0x4208, about (66, 65, 66).
     DdsFile dxt2;
     dxt2.pf_flags = 0x4;
@@ -807,6 +820,38 @@ TEST(dds, padded_rows)
     file.payload = { 1, 2, 3, 0xEE, 0xEE, 4, 5, 6, 0xEE, 0xEE };
     const scene::Image single = decode_dds_image(make_dds(file));
     ASSERT_EQ(px8(single.levels[0], 0, 1, 0), 6);
+}
+
+// A pitch other than D3DX's four-byte padding pads the top level, the only one it describes,
+// and the mips follow packed. Without DDSD_MIPMAPCOUNT, two packed levels that fit the data are
+// read before the count falls back to one padded level.
+TEST(dds, padded_top_level_with_packed_mips)
+{
+    DdsFile file;
+    file.width = 1;
+    file.height = 2;
+    file.mip_count = 2;
+    file.flags = 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | 0x20000;
+    file.pitch = 5;
+    file.pf_flags = 0x40;
+    file.bits = 24;
+    file.r_mask = 0xFF0000;
+    file.g_mask = 0x00FF00;
+    file.b_mask = 0x0000FF;
+    file.payload = { 1, 2, 3, 0xEE, 0xEE, 4, 5, 6, 0xEE, 0xEE, 7, 8, 9 };
+    const scene::Image padded = decode_dds_image(make_dds(file));
+    ASSERT_EQ(padded.levels.size(), size_t{ 2 });
+    ASSERT_EQ(px8(padded.levels[0], 0, 0, 0), 3);
+    ASSERT_EQ(px8(padded.levels[0], 0, 1, 0), 6);
+    ASSERT_EQ(px8(padded.levels[1], 0, 0, 0), 9);
+
+    file.flags = 0x1 | 0x2 | 0x4 | 0x8 | 0x1000;
+    file.pitch = 4;
+    file.payload = { 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+    const scene::Image packed = decode_dds_image(make_dds(file));
+    ASSERT_EQ(packed.levels.size(), size_t{ 2 });
+    ASSERT_EQ(px8(packed.levels[0], 0, 1, 0), 6);
+    ASSERT_EQ(px8(packed.levels[1], 0, 0, 0), 9);
 }
 
 TEST(dds, zero_masks_are_rejected)

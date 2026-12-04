@@ -202,7 +202,8 @@ namespace importer::assimp
 
         // Records the camera each node in the subtree instances and the skeleton root its
         // controllers name, by the name Assimp gives the node. A node that names different
-        // ones makes its name ambiguous (nullopt).
+        // ones makes its name ambiguous (nullopt), and so does a controller instance that
+        // names no root.
         void collect_collada_nodes(
             const pugi::xml_node &root,
             std::map<std::string, std::optional<std::string>> &instanced,
@@ -242,20 +243,34 @@ namespace importer::assimp
                         { return std::string(instance.attribute("url").as_string()); }
                     );
                     std::vector<std::string> roots;
+                    bool controller = false;
+                    bool unstated = false;
                     for (const pugi::xml_node &instance : element.children("instance_controller"))
                     {
+                        controller = true;
+                        unstated = unstated || !instance.child("skeleton");
                         for (const pugi::xml_node &skeleton : instance.children("skeleton"))
                         {
                             std::string url = skeleton.text().as_string();
                             url.erase(0, url.find_first_not_of(" \t\r\n"));
                             url.erase(url.find_last_not_of(" \t\r\n") + 1);
+                            unstated = unstated || !collada_local_id(url);
                             roots.push_back(std::move(url));
                         }
                     }
                     const auto [camera, distinct_cameras] = single(cameras);
                     record_collada_node_value(instanced, name, camera, distinct_cameras);
-                    const auto [skeleton, distinct_roots] = single(roots);
-                    record_collada_node_value(skeletons, name, skeleton, distinct_roots);
+                    if (controller && !name.empty())
+                    {
+                        const auto [skeleton, distinct_roots] = single(roots);
+                        const std::optional<std::string> stated_root =
+                            unstated || distinct_roots ? std::nullopt : skeleton;
+                        const auto [found, added] = skeletons.emplace(name, stated_root);
+                        if (!added && found->second != stated_root)
+                        {
+                            found->second = std::nullopt;
+                        }
+                    }
                 }
                 const auto children = element.children();
                 std::copy(children.begin(), children.end(), std::back_inserter(pending));
@@ -343,13 +358,7 @@ namespace importer::assimp
                 out.cameras.emplace(name, found->second);
             }
         }
-        for (const auto &[name, root] : skeletons)
-        {
-            if (root)
-            {
-                out.skeletons.emplace(name, *root);
-            }
-        }
+        out.skeletons = std::move(skeletons);
         return out;
     }
 
@@ -414,7 +423,7 @@ namespace importer::assimp
                 }
                 if (transparent.child("texture"))
                 {
-                    out.transparent = std::array<double, 4>{ 1.0, 1.0, 1.0, 1.0 };
+                    out.transparent_texture = true;
                 }
                 else if (const pugi::xml_node color = transparent.child("color"))
                 {

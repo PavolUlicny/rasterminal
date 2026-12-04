@@ -68,36 +68,104 @@ namespace importer::assimp
             return false;
         }
 
-        bool skip_xml_declaration(std::istream &in)
+        // An ignore section of a DOCTYPE, its "<![" read: nested sections open with "<![" and
+        // close with "]]>".
+        bool skip_doctype_ignore(std::istream &in)
         {
-            unsigned brackets = 0;
-            char quote = 0;
+            unsigned depth = 0;
+            std::string recent;
             char c = 0;
             while (in.get(c))
             {
-                if (quote != 0)
+                if (recent.size() == 3)
                 {
-                    if (c == quote)
-                    {
-                        quote = 0;
-                    }
-                    continue;
+                    recent.erase(recent.begin());
                 }
+                recent.push_back(c);
+                if (recent == "<![")
+                {
+                    depth++;
+                    recent.clear();
+                }
+                else if (recent == "]]>")
+                {
+                    if (depth == 0)
+                    {
+                        return true;
+                    }
+                    depth--;
+                    recent.clear();
+                }
+            }
+            return false;
+        }
+
+        // The rest of a markup declaration such as a DOCTYPE, its "<!" read, as pugixml reads
+        // it: quoted strings, comments and processing instructions are skipped whole, a nested
+        // declaration opens with "<!" and closes with '>', and brackets are plain text.
+        bool skip_xml_declaration(std::istream &in)
+        {
+            unsigned depth = 0;
+            char c = 0;
+            while (in.get(c))
+            {
                 if (c == '"' || c == '\'')
                 {
-                    quote = c;
+                    const char quote = c;
+                    while (in.get(c) && c != quote)
+                    {
+                    }
+                    if (!in)
+                    {
+                        return false;
+                    }
                 }
-                else if (c == '[')
+                else if (c == '<')
                 {
-                    brackets++;
+                    char next = 0;
+                    if (!in.get(next))
+                    {
+                        return false;
+                    }
+                    if (next == '?')
+                    {
+                        if (!skip_through(in, "?>"))
+                        {
+                            return false;
+                        }
+                    }
+                    else if (next != '!')
+                    {
+                        return false;
+                    }
+                    else if (in.peek() == '-')
+                    {
+                        in.get();
+                        if (in.get() != '-' || !skip_through(in, "-->"))
+                        {
+                            return false;
+                        }
+                    }
+                    else if (in.peek() == '[')
+                    {
+                        in.get();
+                        if (!skip_doctype_ignore(in))
+                        {
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        depth++;
+                    }
                 }
-                else if (c == ']' && brackets > 0)
+                else if (c == '>')
                 {
-                    brackets--;
-                }
-                else if (c == '>' && brackets == 0)
-                {
-                    return true;
+                    if (depth == 0)
+                    {
+                        return true;
+                    }
+                    depth--;
                 }
             }
             return false;
@@ -417,7 +485,7 @@ namespace importer::assimp
         return true;
     }
 
-    std::optional<std::string_view> xml_attribute(std::string_view tag, std::string_view name)
+    std::optional<std::string> xml_attribute(std::string_view tag, std::string_view name)
     {
         size_t pos = tag.find_first_of(" \t\r\n", 1);
         while (pos != std::string_view::npos)
@@ -451,7 +519,19 @@ namespace importer::assimp
             }
             if (key == name)
             {
-                return tag.substr(pos + 1, value_end - pos - 1);
+                const std::string_view raw = tag.substr(pos + 1, value_end - pos - 1);
+                if (raw.find_first_of("&\t\r\n") == std::string_view::npos)
+                {
+                    return std::string(raw);
+                }
+                std::string element = "<a v=";
+                element.append(tag.substr(pos, value_end - pos + 1)).append("/>");
+                pugi::xml_document document;
+                if (!document.load_buffer(element.data(), element.size()))
+                {
+                    return std::string(raw);
+                }
+                return std::string(document.first_child().attribute("v").as_string());
             }
             pos = value_end + 1;
         }
