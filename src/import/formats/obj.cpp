@@ -466,6 +466,15 @@ namespace importer
                         ignored.emplace_back("-bm");
                     }
                 }
+                // The spec reads bump and scalar maps as luminance unless -imfchan says
+                // otherwise. The PBR extension's scalar maps follow the same rule; the opacity
+                // slot's Default is luminance already.
+                if (slot == Slot::Shininess || slot == Slot::Bump || slot == Slot::Displacement ||
+                    slot == Slot::Roughness || slot == Slot::Metallic || slot == Slot::Clearcoat ||
+                    slot == Slot::ClearcoatRoughness)
+                {
+                    ref.channel = scene::Channel::Luminance;
+                }
                 switch (map.imfchan)
                 {
                 case 'r':

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <string_view>
 
 namespace importer::obj
@@ -47,15 +48,26 @@ namespace importer::obj
             return text;
         }
 
-        // A backslash inside a comment, which starts at a token beginning with '#', is part of
-        // the comment and continues nothing.
-        bool continues(std::string_view line) noexcept
+        bool ends_in_backslash(std::string_view line) noexcept
         {
             const std::string_view content = trim_end(line);
-            if (content.empty() || content.back() != '\\')
+            return !content.empty() && content.back() == '\\';
+        }
+
+        // A backslash inside a comment, which starts at a token beginning with '#', is part of
+        // the comment and continues nothing. In a statement that keeps '#' as text there is no
+        // comment.
+        bool continues(std::string_view line, bool keeps_hash) noexcept
+        {
+            if (!ends_in_backslash(line))
             {
                 return false;
             }
+            if (keeps_hash)
+            {
+                return true;
+            }
+            const std::string_view content = trim_end(line);
             for (size_t i = 0; i < content.size(); i++)
             {
                 if (content[i] == '#' && (i == 0 || is_blank(content[i - 1])))
@@ -74,6 +86,20 @@ namespace importer::obj
             text.remove_prefix(1);
         }
         return trim_end(text);
+    }
+
+    bool strip_byte_order_mark(std::string_view &text, std::string_view format, std::string &error)
+    {
+        if (text.size() >= 3 && text.substr(0, 3) == "\xEF\xBB\xBF")
+        {
+            text.remove_prefix(3);
+        }
+        else if (text.size() >= 2 && (text.substr(0, 2) == "\xFE\xFF" || text.substr(0, 2) == "\xFF\xFE"))
+        {
+            error = std::string(format) + " is UTF-16 text; the format is ASCII";
+            return false;
+        }
+        return true;
     }
 
     std::string_view take_token(std::string_view &rest) noexcept
@@ -117,7 +143,9 @@ namespace importer::obj
             {
                 continue;
             }
-            if (!continues(first))
+            std::string_view head = first;
+            const bool keeps_hash = keeps_hash_ != nullptr && keeps_hash_(take_token(head));
+            if (!continues(first, keeps_hash))
             {
                 statement = first;
                 return true;
@@ -127,7 +155,7 @@ namespace importer::obj
             while (more && position_ < text_.size())
             {
                 const std::string_view part = trim_end(physical());
-                more = continues(part);
+                more = continues(part, keeps_hash);
                 joined_.push_back(' ');
                 joined_.append(more ? part.substr(0, part.size() - 1) : part);
             }
@@ -171,7 +199,7 @@ namespace importer::obj
                     next++;
                 }
             }
-            if (!continues(text.substr(start, end - start)))
+            if (!ends_in_backslash(text.substr(start, end - start)))
             {
                 return next;
             }

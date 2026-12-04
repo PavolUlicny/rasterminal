@@ -46,7 +46,7 @@ namespace
     std::vector<std::pair<uint64_t, std::string>> statements(const std::string &text)
     {
         std::vector<std::pair<uint64_t, std::string>> out;
-        obj::Statements reader(text, 1);
+        obj::Statements reader(text, 1, nullptr);
         std::string_view statement;
         uint64_t line = 0;
         while (reader.next(statement, line))
@@ -181,6 +181,19 @@ TEST(obj_text, comment_backslash_continues_nothing)
     ASSERT_TRUE(list[0].second == "f 1 2 3 # note \\");
     ASSERT_TRUE(list[1].second == "f 4 5 6");
     ASSERT_TRUE(list[2].second == "g a#b c");
+}
+
+// Names keep '#' as text, so a backslash after one still continues the name, while in a
+// face it ends a comment. A cut between pieces never falls after a line ending in a
+// backslash, so it cannot split either kind.
+TEST(obj_reader, name_statements_continue_past_a_hash_token)
+{
+    const std::string text = "v 0 0 0\nusemtl #mat\\\n stone\nf 1 1 1 # note \\\nf 1 1 1\n";
+    const obj::Document document = parse_ok(text);
+    ASSERT_TRUE(document.material_names == std::vector<std::string>({ "#mat  stone" }));
+    ASSERT_EQ(document.elements.size(), size_t{ 2 });
+    ASSERT_EQ(obj::statement_boundary(text, 8, true), text.find("f 1 1 1 #"));
+    ASSERT_EQ(obj::statement_boundary(text, text.find("f 1 1 1 #"), true), text.size());
 }
 
 TEST(obj_reader, vertex_forms)

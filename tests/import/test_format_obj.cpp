@@ -508,6 +508,34 @@ TEST(obj_scene, imfchan_is_explicit)
     ASSERT_TRUE(noted);
 }
 
+// The MTL spec reads bump and scalar maps as luminance by default, which the scene's Default
+// (R) for these slots is not. The PBR extension's scalar maps follow the same rule.
+TEST(obj_scene, scalar_maps_default_to_luminance)
+{
+    TmpFile mtl(
+        tmp_path("obj_scene_scalar_maps.mtl"), "newmtl M\n"
+                                               "map_Ns s.png\nbump h.png\ndisp -imfchan z d.png\n"
+                                               "map_Pr r.png\nmap_Pm -imfchan r m.png\nmap_Pc c.png\nmap_Pcr cr.png\n"
+    );
+    TmpFile obj(
+        tmp_path("obj_scene_scalar_maps.obj"), "mtllib obj_scene_scalar_maps.mtl\n"
+                                               "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                               "usemtl M\nf 1 2 3\n"
+    );
+    const importer::ImportResult result = importer::import_scene(obj.path, importer::ImportOptions{});
+    ASSERT_TRUE(result.ok);
+    const scene::Material &material = only_material(result.scene);
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_TRUE(material.clearcoat.has_value());
+    ASSERT_EQ(material.phong->shininess_texture.channel, scene::Channel::Luminance);
+    ASSERT_EQ(material.bump_texture.channel, scene::Channel::Luminance);
+    ASSERT_EQ(material.displacement_texture.channel, scene::Channel::Luminance);
+    ASSERT_EQ(material.roughness_texture.channel, scene::Channel::Luminance);
+    ASSERT_EQ(material.metallic_texture.channel, scene::Channel::R);
+    ASSERT_EQ(material.clearcoat->texture.channel, scene::Channel::Luminance);
+    ASSERT_EQ(material.clearcoat->roughness_texture.channel, scene::Channel::Luminance);
+}
+
 TEST(obj_scene, texture_paths_use_fallbacks)
 {
     TmpFile bmp(tmp_path("wood.png"), k1x1_red_bmp, sizeof(k1x1_red_bmp));

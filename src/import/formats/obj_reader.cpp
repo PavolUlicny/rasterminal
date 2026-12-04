@@ -132,6 +132,12 @@ namespace importer::obj
             uint64_t error_line = 0;
         };
 
+        // Names and library file names run to the end of the line, '#' included.
+        bool obj_keeps_hash(std::string_view keyword) noexcept
+        {
+            return keyword == "g" || keyword == "o" || keyword == "usemtl" || keyword == "mtllib";
+        }
+
         class ChunkParser
         {
           public:
@@ -139,7 +145,7 @@ namespace importer::obj
 
             void parse(std::string_view text)
             {
-                Statements statements(text, 1);
+                Statements statements(text, 1, obj_keeps_hash);
                 std::string_view statement;
                 uint64_t line = 0;
                 while (statements.next(statement, line))
@@ -871,21 +877,6 @@ namespace importer::obj
             uint64_t line_ = 1;
         };
 
-        // The UTF-8 byte order mark is skipped; UTF-16 is not OBJ text.
-        bool strip_byte_order_mark(std::string_view &text, std::string &error)
-        {
-            if (text.size() >= 3 && text.substr(0, 3) == "\xEF\xBB\xBF")
-            {
-                text.remove_prefix(3);
-            }
-            else if (text.size() >= 2 && (text.substr(0, 2) == "\xFE\xFF" || text.substr(0, 2) == "\xFF\xFE"))
-            {
-                error = "OBJ is UTF-16 text; the format is ASCII";
-                return false;
-            }
-            return true;
-        }
-
         // The position just past the last statement boundary in `text`, or npos.
         size_t last_boundary(std::string_view text, bool complete)
         {
@@ -910,7 +901,7 @@ namespace importer::obj
     bool parse_obj(std::string_view text, int chunks, Document &out, std::string &error)
     {
         out = Document{};
-        if (!strip_byte_order_mark(text, error))
+        if (!strip_byte_order_mark(text, "OBJ", error))
         {
             return false;
         }
@@ -969,7 +960,7 @@ namespace importer::obj
                 }
                 first = false;
                 std::string_view start(buffer);
-                if (!strip_byte_order_mark(start, error))
+                if (!strip_byte_order_mark(start, "OBJ", error))
                 {
                     return false;
                 }

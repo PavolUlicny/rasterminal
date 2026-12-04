@@ -52,6 +52,18 @@ namespace importer::obj
             return text.size() >= 2 && text[0] == '-' && std::isalpha(static_cast<unsigned char>(text[1])) != 0;
         }
 
+        bool is_map_keyword(std::string_view keyword) noexcept
+        {
+            return keyword.substr(0, 4) == "map_" || keyword == "bump" || keyword == "disp" || keyword == "decal" ||
+                   keyword == "refl" || keyword == "norm";
+        }
+
+        // Material names and map file names run to the end of the line, '#' included.
+        bool mtl_keeps_hash(std::string_view keyword) noexcept
+        {
+            return keyword == "newmtl" || is_map_keyword(keyword);
+        }
+
         // CIE XYZ to linear sRGB primaries, D65 white (IEC 61966-2-1).
         Rgb xyz_to_rgb(const Rgb &xyz)
         {
@@ -148,8 +160,7 @@ namespace importer::obj
                 {
                     return scalar(keyword, arguments, *field);
                 }
-                if (keyword.substr(0, 4) == "map_" || keyword == "bump" || keyword == "disp" || keyword == "decal" ||
-                    keyword == "refl" || keyword == "norm")
+                if (is_map_keyword(keyword))
                 {
                     return map(material, keyword, arguments);
                 }
@@ -528,12 +539,12 @@ namespace importer::obj
     bool parse_mtl(std::string_view text, MtlLibrary &out, std::string &error)
     {
         out = MtlLibrary{};
-        if (text.size() >= 3 && text.substr(0, 3) == "\xEF\xBB\xBF")
+        if (!strip_byte_order_mark(text, "MTL", error))
         {
-            text.remove_prefix(3);
+            return false;
         }
         MtlParser parser(out);
-        Statements statements(text, 1);
+        Statements statements(text, 1, mtl_keeps_hash);
         std::string_view statement;
         uint64_t line = 0;
         while (statements.next(statement, line))

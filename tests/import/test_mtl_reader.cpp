@@ -220,4 +220,22 @@ TEST(mtl_reader, rejects_malformed_statements)
     // The line is the one the statement starts on.
     ASSERT_FALSE(obj::parse_mtl("newmtl m\n\nKd 1 \\\n 2\n", library, error));
     ASSERT_TRUE(error == "line 3: Kd takes 1 or 3 numbers, not 2");
+    // MTL, like OBJ, is ASCII; UTF-16 would read as one unknown statement per line.
+    for (const std::string_view bom : { std::string_view("\xFF\xFE", 2), std::string_view("\xFE\xFF", 2) })
+    {
+        ASSERT_FALSE(obj::parse_mtl(std::string(bom) + "newmtl m\n", library, error));
+        ASSERT_TRUE(error == "MTL is UTF-16 text; the format is ASCII");
+    }
+}
+
+// Material names and map file names keep '#' as text, so a backslash after one still continues
+// the line.
+TEST(mtl_reader, names_continue_past_a_hash_token)
+{
+    const obj::MtlLibrary library = parse_ok("newmtl #m\\\n x\nmap_Kd #1\\\n.png\n");
+    ASSERT_EQ(library.materials.size(), size_t{ 1 });
+    const obj::MtlMaterial &material = library.materials[0];
+    ASSERT_TRUE(material.name == "#m  x");
+    ASSERT_EQ(material.maps.size(), size_t{ 1 });
+    ASSERT_TRUE(material.maps[0].file == "#1 .png");
 }
