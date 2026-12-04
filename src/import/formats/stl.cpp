@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -55,6 +54,12 @@ namespace importer
         constexpr bool is_text_byte(uint8_t byte) noexcept
         {
             return (byte >= 0x20U && byte != 0x7FU) || (byte >= 0x09U && byte <= 0x0DU);
+        }
+
+        // DOS text tools end a file with ^Z, and some writers pad one with zero bytes.
+        constexpr bool is_padding_byte(uint8_t byte) noexcept
+        {
+            return byte == 0x00U || byte == 0x1AU;
         }
 
         struct PositionKey
@@ -505,7 +510,8 @@ namespace importer
                 return true;
             }
 
-            bool run(std::FILE *file)
+            // Reads the first `text_bytes` bytes, which must all be text.
+            bool run(std::FILE *file, uint64_t text_bytes)
             {
                 if (std::fseek(file, 0, SEEK_SET) != 0)
                 {
@@ -522,10 +528,17 @@ namespace importer
                 {
                     // A failed fread returns short, which ends the loop before the next read.
                     // NOLINTNEXTLINE(clang-analyzer-unix.Stream)
-                    const size_t got = std::fread(buffer.data(), 1, buffer.size(), file);
+                    const size_t want = static_cast<size_t>(std::min<uint64_t>(buffer.size(), text_bytes));
+                    const size_t got = std::fread(buffer.data(), 1, want, file);
+                    text_bytes -= got;
                     size_t begin = 0;
                     for (size_t i = 0; i < got; i++)
                     {
+                        if (!is_text_byte(static_cast<uint8_t>(buffer[i])))
+                        {
+                            ctx_->fail("ASCII STL has a binary byte at line " + std::to_string(line_number));
+                            return false;
+                        }
                         const bool completes_crlf = after_cr && buffer[i] == '\n';
                         after_cr = buffer[i] == '\r';
                         if (completes_crlf)
@@ -557,7 +570,7 @@ namespace importer
                         ctx_->fail("ASCII STL line longer than 64 KB");
                         return false;
                     }
-                    if (got < buffer.size())
+                    if (got < want || text_bytes == 0)
                     {
                         if (std::ferror(file) != 0)
                         {
@@ -580,10 +593,10 @@ namespace importer
             }
         };
 
-        bool parse_ascii(std::FILE *file, scene::Scene &out, ImportContext &ctx)
+        bool parse_ascii(std::FILE *file, uint64_t text_bytes, scene::Scene &out, ImportContext &ctx)
         {
             AsciiParser parser{ ctx };
-            if (!parser.run(file))
+            if (!parser.run(file, text_bytes))
             {
                 return false;
             }
@@ -611,6 +624,30 @@ namespace importer
                     return false;
                 }
                 c = std::fgetc(file);
+            }
+            return true;
+        }
+        // Where the run of padding bytes that ends the file starts, or `size` without one.
+        bool padding_start(std::FILE *file, uint64_t size, uint64_t &start)
+        {
+            std::array<uint8_t, 4096> buffer = {};
+            start = size;
+            while (start > 0)
+            {
+                const uint64_t chunk = std::min<uint64_t>(buffer.size(), start);
+                if (!platform::seek(file, start - chunk) ||
+                    std::fread(buffer.data(), 1, static_cast<size_t>(chunk), file) != chunk)
+                {
+                    return false;
+                }
+                for (auto i = static_cast<size_t>(chunk); i > 0; i--)
+                {
+                    if (!is_padding_byte(buffer[i - 1]))
+                    {
+                        return true;
+                    }
+                    start--;
+                }
             }
             return true;
         }
@@ -647,11 +684,25 @@ namespace importer
         const bool fits_binary =
             have_triangle_count && file_size >= 0 && static_cast<uint64_t>(file_size) >= expected_binary;
 
-        // A solid-prefixed file is binary when it holds the records it declares, with trailing
+        // Padding that ends a solid-prefixed file is not part of its text. A short ASCII file
+        // can end within the count bytes, and those that are padding say nothing.
+        uint64_t text_bytes = file_size < 0 ? UINT64_MAX : static_cast<uint64_t>(file_size);
+        if (ascii && file_size >= 0 && !padding_start(file.get(), text_bytes, text_bytes))
+        {
+            ctx.fail("could not read the STL file");
+            return false;
+        }
+
+        // A solid-prefixed file is binary when it holds the triangles it declares, with trailing
         // bytes allowed, or when its count is not text. Four text bytes read as a count of at
         // least 151 million, over 7 GB of records, so a truncated binary file has some other byte.
-        const bool count_is_text = std::all_of(std::begin(count_bytes), std::end(count_bytes), is_text_byte);
-        if (fits_binary || (have_triangle_count && !count_is_text))
+        // One that is all text then still fails as ASCII on a byte of its records.
+        bool count_is_text = true;
+        for (size_t k = 0; k < sizeof(count_bytes); k++)
+        {
+            count_is_text = count_is_text && (kHeaderBytes + k >= text_bytes || is_text_byte(count_bytes[k]));
+        }
+        if ((fits_binary && triangle_count > 0) || (have_triangle_count && !count_is_text))
         {
             ascii = false;
         }
@@ -686,6 +737,6 @@ namespace importer
             }
             return parse_binary(file.get(), header, header_size, triangle_count, out, ctx);
         }
-        return parse_ascii(file.get(), out, ctx);
+        return parse_ascii(file.get(), text_bytes, out, ctx);
     }
 } // namespace importer

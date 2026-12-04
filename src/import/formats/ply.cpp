@@ -496,7 +496,17 @@ namespace importer
                                                 columns[layout.rotation[2]].value(row),
                                                 columns[layout.rotation[3]].value(row),
                                                 columns[layout.rotation[0]].value(row) };
-                    double length = std::sqrt((q[0] * q[0]) + (q[1] * q[1]) + (q[2] * q[2]) + (q[3] * q[3]));
+                    // Scaling by the largest component first keeps double components near the
+                    // range's ends from overflowing or underflowing the squared norm. A NaN
+                    // component can lose the max but still makes the length NaN.
+                    const double largest =
+                        std::max({ std::fabs(q[0]), std::fabs(q[1]), std::fabs(q[2]), std::fabs(q[3]) });
+                    double length = 0.0;
+                    if (largest > 0.0 && std::isfinite(largest))
+                    {
+                        q = { q[0] / largest, q[1] / largest, q[2] / largest, q[3] / largest };
+                        length = std::sqrt((q[0] * q[0]) + (q[1] * q[1]) + (q[2] * q[2]) + (q[3] * q[3]));
+                    }
                     if (!(length > 0.0) || !std::isfinite(length))
                     {
                         q = { 0.0, 0.0, 0.0, 1.0 };
@@ -798,16 +808,26 @@ namespace importer
             const ply::Column &indices = file.columns[strips.element][strips.indices];
             const size_t row_count = indices.offsets.empty() ? 0 : indices.offsets.size() - 1;
             out.topology = scene::Topology::Triangles;
+            std::array<uint32_t, 3> window = {};
+            size_t length = 0;
+            // Degenerate triangles in a longer run join strips and are dropped. A run of three
+            // indices is one triangle and is kept like a face with a repeated index.
+            const auto end_run = [&]
+            {
+                if (length == 3 && (window[0] == window[1] || window[1] == window[2] || window[0] == window[2]))
+                {
+                    out.indices.insert(out.indices.end(), window.begin(), window.end());
+                }
+                length = 0;
+            };
             for (size_t row = 0; row < row_count; row++)
             {
-                std::array<uint32_t, 3> window = {};
-                size_t length = 0;
                 for (size_t i = indices.offsets[row]; i < indices.offsets[row + 1]; i++)
                 {
                     const double value = indices.value(i);
                     if (value == -1.0)
                     {
-                        length = 0;
+                        end_run();
                         continue;
                     }
                     if (value < 0.0 || value >= static_cast<double>(vertex_count))
@@ -831,6 +851,7 @@ namespace importer
                     out.indices.push_back(odd ? window[0] : window[1]);
                     out.indices.push_back(window[2]);
                 }
+                end_run();
             }
             if (!out.indices.empty())
             {
@@ -1120,52 +1141,59 @@ namespace importer
             return out;
         }
 
-        // The faces of `all` whose texture is `texture`, with only the vertices they use, in
-        // their order of first use. A face is a polygon_sizes entry, or a triangle without them.
-        scene::Primitive
-        select_faces(const scene::Primitive &all, const std::vector<uint32_t> &textures, uint32_t texture)
+        // The faces of `all` listed in `faces`, with only the vertices they use, in their order of
+        // first use, then the vertices in `unused`. A face is a polygon_sizes entry, or a triangle
+        // without them; `first_corner` gives where each face's triangle indices start. `remap`
+        // holds UINT32_MAX for every vertex on entry and on return, so one buffer serves every call.
+        scene::Primitive select_faces(
+            const scene::Primitive &all,
+            const size_t *faces,
+            size_t face_count,
+            const std::vector<size_t> &first_corner,
+            const std::vector<uint32_t> &unused,
+            std::vector<uint32_t> &remap
+        )
         {
             scene::Primitive out;
             out.topology = all.topology;
             out.faces.smoothing_kind = all.faces.smoothing_kind;
             out.faces.color_space = all.faces.color_space;
-            std::vector<uint32_t> remap(all.vertices.count(), UINT32_MAX);
             std::vector<uint32_t> order;
-            size_t corner = 0;
-            for (size_t face = 0; face < textures.size(); face++)
+            for (size_t i = 0; i < face_count; i++)
             {
-                const size_t corners = all.polygon_sizes.empty() ? 3 : (all.polygon_sizes[face] - 2) * 3;
-                if (textures[face] == texture)
+                const size_t face = faces[i];
+                for (size_t k = first_corner[face]; k < first_corner[face + 1]; k++)
                 {
-                    for (size_t k = corner; k < corner + corners; k++)
+                    const uint32_t vertex = all.indices[k];
+                    if (remap[vertex] == UINT32_MAX)
                     {
-                        const uint32_t vertex = all.indices[k];
-                        if (remap[vertex] == UINT32_MAX)
-                        {
-                            remap[vertex] = static_cast<uint32_t>(order.size());
-                            order.push_back(vertex);
-                        }
-                        out.indices.push_back(remap[vertex]);
+                        remap[vertex] = static_cast<uint32_t>(order.size());
+                        order.push_back(vertex);
                     }
-                    if (!all.polygon_sizes.empty())
-                    {
-                        out.polygon_sizes.push_back(all.polygon_sizes[face]);
-                    }
-                    if (!all.faces.colors.empty())
-                    {
-                        out.faces.colors.push_back(all.faces.colors[face]);
-                    }
-                    if (!all.faces.normals.empty())
-                    {
-                        out.faces.normals.push_back(all.faces.normals[face]);
-                    }
-                    if (!all.faces.smoothing_groups.empty())
-                    {
-                        out.faces.smoothing_groups.push_back(all.faces.smoothing_groups[face]);
-                    }
+                    out.indices.push_back(remap[vertex]);
                 }
-                corner += corners;
+                if (!all.polygon_sizes.empty())
+                {
+                    out.polygon_sizes.push_back(all.polygon_sizes[face]);
+                }
+                if (!all.faces.colors.empty())
+                {
+                    out.faces.colors.push_back(all.faces.colors[face]);
+                }
+                if (!all.faces.normals.empty())
+                {
+                    out.faces.normals.push_back(all.faces.normals[face]);
+                }
+                if (!all.faces.smoothing_groups.empty())
+                {
+                    out.faces.smoothing_groups.push_back(all.faces.smoothing_groups[face]);
+                }
             }
+            for (const uint32_t vertex : order)
+            {
+                remap[vertex] = UINT32_MAX;
+            }
+            order.insert(order.end(), unused.begin(), unused.end());
 
             const scene::VertexData &from = all.vertices;
             scene::VertexData &to = out.vertices;
@@ -1192,7 +1220,8 @@ namespace importer
         }
 
         // One Phong material per TextureFile that a textured triangle primitive uses: the face's
-        // texnumber, or the first file. Faces on several textures split into one primitive each.
+        // texnumber, or the first file. A texnumber of -1 leaves the face without a material. Faces
+        // on several textures split into one primitive each.
         bool assign_textures(
             const ply::File &file,
             const FaceLayout &faces,
@@ -1222,6 +1251,40 @@ namespace importer
                 }
                 return materials[texture];
             };
+            const auto material_or_none = [&](uint32_t texture)
+            { return texture == scene::NONE ? scene::NONE : material_for(texture); };
+
+            // Face texture buckets in order of first use; the last slot of `bucket_of` is the
+            // untextured one. Checked even when no primitive has UVs to use them.
+            std::vector<uint32_t> bucket_texture;
+            std::vector<uint32_t> face_bucket;
+            if (has_faces && faces.texnumber != kMissing)
+            {
+                const ply::Column &column = file.columns[faces.element][faces.texnumber];
+                std::vector<uint32_t> bucket_of(files.size() + 1, scene::NONE);
+                face_bucket.resize(column.size());
+                for (size_t face = 0; face < column.size(); face++)
+                {
+                    const double value = column.value(face);
+                    // VCGLib writes -1 for a face without a texture.
+                    const bool untextured = value == -1.0;
+                    if (!untextured && (value < 0.0 || value >= static_cast<double>(files.size())))
+                    {
+                        ctx.fail(
+                            "face " + std::to_string(face) + " texnumber " +
+                            std::to_string(static_cast<long long>(value)) + " names no TextureFile"
+                        );
+                        return false;
+                    }
+                    const size_t slot = untextured ? files.size() : static_cast<size_t>(value);
+                    if (bucket_of[slot] == scene::NONE)
+                    {
+                        bucket_of[slot] = static_cast<uint32_t>(bucket_texture.size());
+                        bucket_texture.push_back(untextured ? scene::NONE : static_cast<uint32_t>(value));
+                    }
+                    face_bucket[face] = bucket_of[slot];
+                }
+            }
 
             std::vector<scene::Primitive> split;
             for (size_t p = 0; p < mesh.primitives.size(); p++)
@@ -1232,49 +1295,74 @@ namespace importer
                     continue;
                 }
                 // The face primitive comes first and is the only one with texnumbers.
-                if (p != 0 || !has_faces || faces.texnumber == kMissing)
+                if (p != 0 || bucket_texture.empty())
                 {
                     primitive.material = material_for(0);
                     continue;
                 }
-                const ply::Column &column = file.columns[faces.element][faces.texnumber];
-                const size_t face_count = column.size();
-                std::vector<uint32_t> textures(face_count);
-                std::vector<uint32_t> used;
-                for (size_t face = 0; face < face_count; face++)
+                if (bucket_texture.size() == 1)
                 {
-                    const double value = column.value(face);
-                    if (value < 0.0 || value >= static_cast<double>(files.size()))
-                    {
-                        ctx.fail(
-                            "face " + std::to_string(face) + " texnumber " +
-                            std::to_string(static_cast<long long>(value)) + " names no TextureFile"
-                        );
-                        return false;
-                    }
-                    textures[face] = static_cast<uint32_t>(value);
-                    if (std::find(used.begin(), used.end(), textures[face]) == used.end())
-                    {
-                        used.push_back(textures[face]);
-                    }
-                }
-                if (used.size() <= 1)
-                {
-                    primitive.material = material_for(used.empty() ? 0 : used.front());
+                    primitive.material = material_or_none(bucket_texture[0]);
                     continue;
                 }
-                for (const uint32_t texture : used)
+
+                // Faces grouped by bucket, each group in file order.
+                const size_t face_count = face_bucket.size();
+                std::vector<size_t> bucket_start(bucket_texture.size() + 1, 0);
+                for (const uint32_t bucket : face_bucket)
                 {
-                    split.push_back(select_faces(primitive, textures, texture));
-                    split.back().material = material_for(texture);
+                    bucket_start[bucket + 1]++;
+                }
+                for (size_t b = 0; b < bucket_texture.size(); b++)
+                {
+                    bucket_start[b + 1] += bucket_start[b];
+                }
+                std::vector<size_t> grouped(face_count);
+                std::vector<size_t> next(bucket_start.begin(), bucket_start.end() - 1);
+                std::vector<size_t> first_corner(face_count + 1, 0);
+                for (size_t face = 0; face < face_count; face++)
+                {
+                    grouped[next[face_bucket[face]]++] = face;
+                    const size_t corners =
+                        primitive.polygon_sizes.empty() ? 3 : (size_t{ primitive.polygon_sizes[face] } - 2) * 3;
+                    first_corner[face + 1] = first_corner[face] + corners;
+                }
+
+                // Vertices no face uses stay with the first primitive, as they do without a split.
+                std::vector<uint32_t> remap(primitive.vertices.count(), UINT32_MAX);
+                for (const uint32_t vertex : primitive.indices)
+                {
+                    remap[vertex] = 0;
+                }
+                std::vector<uint32_t> unused;
+                const std::vector<uint32_t> none;
+                for (size_t vertex = 0; vertex < remap.size(); vertex++)
+                {
+                    if (remap[vertex] == UINT32_MAX)
+                    {
+                        unused.push_back(static_cast<uint32_t>(vertex));
+                    }
+                    remap[vertex] = UINT32_MAX;
+                }
+                for (size_t b = 0; b < bucket_texture.size(); b++)
+                {
+                    split.push_back(select_faces(
+                        primitive, grouped.data() + bucket_start[b], bucket_start[b + 1] - bucket_start[b],
+                        first_corner, b == 0 ? unused : none, remap
+                    ));
+                    split.back().material = material_or_none(bucket_texture[b]);
                 }
                 primitive = std::move(split.front());
                 split.erase(split.begin());
             }
-            mesh.primitives.insert(
-                mesh.primitives.begin() + 1, std::make_move_iterator(split.begin()),
-                std::make_move_iterator(split.end())
-            );
+            // Without faces or strips the mesh has no primitive yet, and begin() + 1 would be undefined.
+            if (!split.empty())
+            {
+                mesh.primitives.insert(
+                    mesh.primitives.begin() + 1, std::make_move_iterator(split.begin()),
+                    std::make_move_iterator(split.end())
+                );
+            }
             return true;
         }
 

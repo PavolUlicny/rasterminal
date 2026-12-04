@@ -465,6 +465,44 @@ TEST(stl_scene, ascii_allows_trailing_padding)
     ASSERT_EQ(only_primitive(scene).indices.size(), size_t{ 3 });
 }
 
+// An ASCII file shorter than a binary preamble ends inside the count bytes or before them, and
+// its padding fills the rest: the count reads as 1,706,596 triangles in the first file and as
+// zero in the second, neither of which makes it binary.
+TEST(stl_scene, short_ascii_with_padding_in_the_count_bytes)
+{
+    const std::string facet = "facet normal 0 0 1\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendfacet\n";
+    const std::string straddling = "solid\n" + facet + "endsolid\n";
+    ASSERT_EQ(straddling.size(), size_t{ 82 });
+    const std::string before = "solid\n" + facet;
+    ASSERT_TRUE(before.size() < 80);
+    for (const std::string &text : { straddling + "\x1a" + std::string(16, '\0'), before + std::string(20, '\0') })
+    {
+        TmpFile stl(tmp_path("stl_scene_short_ascii_padding.stl"), text);
+        const scene::Scene scene = import_scene_or_fail(stl.path);
+        ASSERT_TRUE(encoding_of(scene) == "ascii");
+        ASSERT_EQ(only_primitive(scene).indices.size(), size_t{ 3 });
+    }
+}
+
+// A truncated binary whose header holds an ASCII facet and whose count is four tab bytes reads
+// as ASCII, and its records' bytes reject it. So does a zero byte inside ASCII text.
+TEST(stl_scene, ascii_rejects_binary_bytes)
+{
+    BinaryStl file("solid\nfacet normal 0 0 1\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendfacet\n");
+    file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 1, 0, 0, 0, 1, 0 });
+    std::string truncated = file.finish();
+    truncated.replace(80, 4, "\t\t\t\t");
+    TmpFile binary(tmp_path("stl_scene_tab_count.stl"), truncated);
+    assert_import_rejects(binary.path);
+
+    std::string text = "solid s\n" + ascii_facet("0 0 1", "0 0 0", "1 0 0", "0 1 0") + "endsolid s\n";
+    text.insert(text.find("endloop"), 1, '\0');
+    TmpFile ascii(tmp_path("stl_scene_ascii_zero_byte.stl"), text);
+    const importer::ImportResult result = importer::import_scene(ascii.path, importer::ImportOptions{});
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error.find("ASCII STL has a binary byte at line 7") != std::string::npos);
+}
+
 TEST(stl_scene, ascii_bom_and_long_leading_whitespace)
 {
     const std::string solid = "solid part\n" + ascii_facet("0 0 1", "0 0 0", "1 0 0", "0 1 0") + "endsolid part\n";

@@ -7,6 +7,7 @@
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -246,6 +247,28 @@ TEST(ply_scene, triangle_strips)
                             "3 0 1 7\n";
     const TmpFile bad_file(tmp_path("ply_scene_bad_strips.ply"), bad);
     assert_import_rejects(bad_file.path);
+}
+
+// A strip run of three indices is one triangle, kept even when degenerate as a face would be,
+// rather than leaving the file as points. Degenerate joins in longer runs are still dropped.
+TEST(ply_scene, three_index_strip_run_is_a_triangle)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 4\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "element tristrips 2\n"
+                             "property list int int vertex_indices\n"
+                             "end_header\n"
+                             "0 0 0\n1 0 0\n0 1 0\n1 1 0\n"
+                             "3 0 1 1\n"
+                             "9 2 2 3 -1 0 1 2 2 3\n";
+    const TmpFile file(tmp_path("ply_scene_degenerate_strip.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    const scene::Primitive &primitive = only_primitive(result.scene);
+    ASSERT_EQ(primitive.topology, scene::Topology::Triangles);
+    const std::vector<uint32_t> expected = { 0, 1, 1, 2, 2, 3, 0, 1, 2 };
+    ASSERT_TRUE(primitive.indices == expected);
 }
 
 // FLT_MAX printed with nine digits is just above FLT_MAX as a double but rounds to it.
@@ -507,6 +530,165 @@ TEST(ply_scene, texnumber_picks_a_texture_file)
     assert_import_rejects(bad.path);
 }
 
+// VCGLib writes texnumber -1 for a face without a texture: such faces get no material, and a
+// file with only those makes no material at all. Other negative numbers are still rejected.
+TEST(ply_scene, texnumber_minus_one_means_no_material)
+{
+    const TmpFile image(tmp_path("ply_scene_tex_none.png"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    const std::string head = "ply\nformat ascii 1.0\n"
+                             "comment TextureFile ply_scene_tex_none.png\n"
+                             "element vertex 5\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "property float u\nproperty float v\n"
+                             "element face 3\n"
+                             "property list uchar int vertex_indices\n"
+                             "property int texnumber\n"
+                             "end_header\n"
+                             "0 0 0 0 0\n1 0 0 1 0\n0 1 0 0 1\n2 0 0 1 1\n2 1 0 0 1\n";
+    {
+        const TmpFile file(tmp_path("ply_scene_tex_mixed.ply"), head + "3 0 1 2 0\n3 1 3 4 -1\n3 2 1 4 0\n");
+        const importer::ImportResult result = import_scene_or_fail(file.path);
+        ASSERT_EQ(result.scene.meshes.size(), size_t{ 1 });
+        const std::vector<scene::Primitive> &primitives = result.scene.meshes[0].primitives;
+        ASSERT_EQ(primitives.size(), size_t{ 2 });
+        ASSERT_EQ(result.scene.materials.size(), size_t{ 1 });
+        ASSERT_EQ(primitives[0].material, uint32_t{ 0 });
+        ASSERT_EQ(primitives[0].indices.size(), size_t{ 6 });
+        ASSERT_EQ(primitives[1].material, scene::NONE);
+        ASSERT_TRUE(primitives[1].vertices.source_position == (std::vector<uint32_t>{ 1, 3, 4 }));
+    }
+    {
+        const TmpFile file(tmp_path("ply_scene_tex_unused.ply"), head + "3 0 1 2 -1\n3 1 3 4 -1\n3 2 1 4 -1\n");
+        const importer::ImportResult result = import_scene_or_fail(file.path);
+        ASSERT_EQ(only_primitive(result.scene).material, scene::NONE);
+        ASSERT_TRUE(result.scene.materials.empty());
+        ASSERT_TRUE(result.scene.images.empty());
+    }
+    const TmpFile bad(tmp_path("ply_scene_tex_minus_two.ply"), head + "3 0 1 2 0\n3 1 3 4 -2\n3 2 1 4 0\n");
+    assert_import_rejects(bad.path);
+}
+
+// Faces on interleaved textures, one a quad and one untextured, fall into one primitive per
+// texture in order of first use, each keeping its faces in file order.
+TEST(ply_scene, texnumber_split_groups_interleaved_faces)
+{
+    const TmpFile first(tmp_path("ply_scene_tex_c.png"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    const TmpFile second(tmp_path("ply_scene_tex_d.png"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "comment TextureFile ply_scene_tex_c.png\n"
+                             "comment TextureFile ply_scene_tex_d.png\n"
+                             "element vertex 8\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "property float u\nproperty float v\n"
+                             "element face 5\n"
+                             "property list uchar int vertex_indices\n"
+                             "property int texnumber\n"
+                             "end_header\n"
+                             "0 0 0 0 0\n1 0 0 0 0\n1 1 0 0 0\n2 1 0 0 0\n"
+                             "2 2 0 0 0\n1 2 0 0 0\n0 2 0 0 0\n0 3 0 0 0\n"
+                             "3 0 1 2 1\n4 2 3 4 5 0\n3 5 6 7 1\n3 0 2 4 -1\n3 1 3 5 0\n";
+    const TmpFile file(tmp_path("ply_scene_tex_interleaved.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    ASSERT_EQ(result.scene.meshes.size(), size_t{ 1 });
+    const std::vector<scene::Primitive> &primitives = result.scene.meshes[0].primitives;
+    ASSERT_EQ(primitives.size(), size_t{ 3 });
+    const auto image_of = [&](const scene::Primitive &primitive)
+    {
+        const scene::Material &material = result.scene.materials[primitive.material];
+        return result.scene.images[result.scene.textures[material.phong->diffuse_texture.texture].image].uri;
+    };
+    const auto sources = [](const scene::Primitive &primitive)
+    {
+        std::vector<uint32_t> sorted = primitive.vertices.source_position;
+        std::sort(sorted.begin(), sorted.end());
+        return sorted;
+    };
+
+    ASSERT_TRUE(image_of(primitives[0]).find("ply_scene_tex_d.png") != std::string::npos);
+    ASSERT_TRUE(primitives[0].polygon_sizes == (std::vector<uint32_t>{ 3, 3 }));
+    ASSERT_TRUE(primitives[0].vertices.source_position == (std::vector<uint32_t>{ 0, 1, 2, 5, 6, 7 }));
+
+    ASSERT_TRUE(image_of(primitives[1]).find("ply_scene_tex_c.png") != std::string::npos);
+    ASSERT_TRUE(primitives[1].polygon_sizes == (std::vector<uint32_t>{ 4, 3 }));
+    ASSERT_EQ(primitives[1].indices.size(), size_t{ 9 });
+    ASSERT_TRUE(sources(primitives[1]) == (std::vector<uint32_t>{ 1, 2, 3, 4, 5 }));
+
+    ASSERT_EQ(primitives[2].material, scene::NONE);
+    ASSERT_TRUE(primitives[2].polygon_sizes == (std::vector<uint32_t>{ 3 }));
+    ASSERT_TRUE(primitives[2].vertices.source_position == (std::vector<uint32_t>{ 0, 2, 4 }));
+}
+
+// Without UVs the faces take no texture, but their texnumbers must still name a TextureFile.
+TEST(ply_scene, texnumber_is_checked_without_uvs)
+{
+    const TmpFile image(tmp_path("ply_scene_tex_nouv.png"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    const std::string head = "ply\nformat ascii 1.0\n"
+                             "comment TextureFile ply_scene_tex_nouv.png\n"
+                             "element vertex 3\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "element face 2\n"
+                             "property list uchar int vertex_indices\n"
+                             "property int texnumber\n"
+                             "end_header\n"
+                             "0 0 0\n1 0 0\n0 1 0\n";
+    const TmpFile file(tmp_path("ply_scene_tex_nouv.ply"), head + "3 0 1 2 0\n3 0 2 1 -1\n");
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    ASSERT_EQ(only_primitive(result.scene).material, scene::NONE);
+    ASSERT_TRUE(result.scene.materials.empty());
+
+    const TmpFile bad(tmp_path("ply_scene_tex_nouv_bad.ply"), head + "3 0 1 2 0\n3 0 2 1 1\n");
+    assert_import_rejects(bad.path);
+}
+
+// A vertex no face uses stays in the face primitive when faces split by texture, as it does
+// when they do not.
+TEST(ply_scene, texnumber_split_keeps_unused_vertices)
+{
+    const TmpFile first(tmp_path("ply_scene_tex_e.png"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    const TmpFile second(tmp_path("ply_scene_tex_f.png"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "comment TextureFile ply_scene_tex_e.png\n"
+                             "comment TextureFile ply_scene_tex_f.png\n"
+                             "element vertex 5\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "property float u\nproperty float v\n"
+                             "element face 2\n"
+                             "property list uchar int vertex_indices\n"
+                             "property int texnumber\n"
+                             "end_header\n"
+                             "0 0 0 0 0\n1 0 0 1 0\n0 1 0 0 1\n7 8 9 0.5 0.25\n1 1 0 1 1\n"
+                             "3 0 1 2 0\n3 1 4 2 1\n";
+    const TmpFile file(tmp_path("ply_scene_tex_unused_vertex.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    ASSERT_EQ(result.scene.meshes.size(), size_t{ 1 });
+    const std::vector<scene::Primitive> &primitives = result.scene.meshes[0].primitives;
+    ASSERT_EQ(primitives.size(), size_t{ 2 });
+    const scene::VertexData &kept = primitives[0].vertices;
+    ASSERT_TRUE(kept.source_position == (std::vector<uint32_t>{ 0, 1, 2, 3 }));
+    ASSERT_NEAR(kept.positions[3].x, 7.0f, 1e-6f);
+    ASSERT_NEAR(kept.uvs[0].values[3].y, 0.25f, 1e-6f);
+    ASSERT_TRUE(primitives[1].vertices.source_position == (std::vector<uint32_t>{ 1, 4, 2 }));
+}
+
+// A TextureFile comment in a file without faces names a texture nothing uses.
+TEST(ply_scene, texture_file_without_faces)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "comment TextureFile ply_scene_tex_points.png\n"
+                             "element vertex 2\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "end_header\n"
+                             "0 0 0\n1 0 0\n";
+    const TmpFile file(tmp_path("ply_scene_tex_points.ply"), text);
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    const scene::Primitive &points = only_primitive(result.scene);
+    ASSERT_EQ(points.topology, scene::Topology::Points);
+    ASSERT_EQ(points.material, scene::NONE);
+    ASSERT_TRUE(result.scene.materials.empty());
+}
+
 TEST(ply_scene, gaussian_splats)
 {
     std::string text = "ply\nformat ascii 1.0\n"
@@ -658,6 +840,39 @@ TEST(ply_scene, splat_rotations_are_normalized)
     ASSERT_EQ(rotation->components, uint32_t{ 4 });
     const float length = std::sqrt(30.0f);
     const float expected[] = { 3.0f / length, 2.0f / length, 1.0f / length, 4.0f / length, 0.0f, 0.0f, 0.0f, 1.0f };
+    ASSERT_EQ(rotation->values.size(), sizeof(expected) / sizeof(expected[0]));
+    for (size_t i = 0; i < rotation->values.size(); i++)
+    {
+        ASSERT_NEAR(rotation->values[i], expected[i], 1e-6f);
+    }
+    const std::vector<std::string> &notes = result.diagnostics.messages();
+    ASSERT_TRUE(
+        std::find(notes.begin(), notes.end(), "1 splat has a zero or non-finite rotation, read as none") != notes.end()
+    );
+}
+
+// Double quaternions whose squared norm overflows or underflows still normalize to their axis.
+// A NaN after a larger component is still read as no rotation.
+TEST(ply_scene, splat_rotations_at_double_range_ends)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 3\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "property float scale_0\nproperty float scale_1\nproperty float scale_2\n"
+                             "property double rot_0\nproperty double rot_1\nproperty double rot_2\n"
+                             "property double rot_3\n"
+                             "property float opacity\n"
+                             "property float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\n"
+                             "end_header\n"
+                             "0 0 0 0 0 0 0 1e200 0 0 0 0 0 0\n"
+                             "1 0 0 0 0 0 0 0 -1e-200 0 0 0 0 0\n"
+                             "2 0 0 0 0 0 1 nan 0 0 0 0 0 0\n";
+    const TmpFile file(tmp_path("ply_scene_splat_rotation_range.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    const scene::CustomAttribute *rotation = custom_attribute(only_primitive(result.scene), "splat:rotation");
+    ASSERT_TRUE(rotation != nullptr);
+    const float expected[] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f };
     ASSERT_EQ(rotation->values.size(), sizeof(expected) / sizeof(expected[0]));
     for (size_t i = 0; i < rotation->values.size(); i++)
     {
