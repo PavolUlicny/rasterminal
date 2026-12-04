@@ -279,6 +279,10 @@ set(RASTERMINAL_RELEASE_OPTS
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>>:
     -fno-plt;-fno-semantic-interposition;
     -fgcse-sm;-fgcse-las;-fipa-pta;-Wno-alloc-size-larger-than>
+  # Clang's fast math also lets the optimizer treat subnormals as zero, which holds only when
+  # crtfastmath.o flushes them at run time. The link step leaves it out (see below), so the
+  # optimizer keeps IEEE subnormals too.
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang,AppleClang>>:-fdenormal-fp-math=ieee>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:MSVC>>:/O2;/fp:fast;/GR-;/Gy>
   # Portable builds omit the machine-specific tier.
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-march=native>
@@ -298,8 +302,13 @@ set(RASTERMINAL_GC_LINK_OPTS
 # Clang warns about compile-only members there; suppress that warning at link time.
 set(RASTERMINAL_LTO_LINK_OPTS
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang,AppleClang>>:-Wno-unused-command-line-argument>)
+# Fast math is the exception. Each object, LTO included, keeps it from compilation, and at link
+# time the flag only adds crtfastmath.o, startup code that makes every thread flush subnormals to
+# zero. Loaders need subnormals: ufbx samples a stepped key one double past its time.
+set(RASTERMINAL_RELEASE_LINK_OPTS ${RASTERMINAL_RELEASE_OPTS})
+list(REMOVE_ITEM RASTERMINAL_RELEASE_LINK_OPTS -ffast-math)
 target_link_options(rasterminal_release_opts INTERFACE
-  ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_RELEASE_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
+  ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_RELEASE_LINK_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
 
 include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo_ok OUTPUT ipo_msg)
@@ -427,6 +436,8 @@ if(RASTERMINAL_BUILD_TESTS)
       -ffunction-sections;-fdata-sections;
       -fomit-frame-pointer;-fstrict-aliasing;
       -fstack-protector-strong;-D_FORTIFY_SOURCE=2;-pipe>
+    # Keeps Clang's optimizer on IEEE subnormals, as in the release options.
+    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang,AppleClang>>:-fdenormal-fp-math=ieee>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:MSVC>>:/O2;/fp:fast;/GS;/Gy>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-march=native>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<CXX_COMPILER_ID:MSVC>>:/arch:AVX2>
@@ -434,8 +445,10 @@ if(RASTERMINAL_BUILD_TESTS)
 
   add_library(rasterminal_test_opts INTERFACE)
   target_compile_options(rasterminal_test_opts INTERFACE ${RASTERMINAL_TEST_OPTS})
+  set(RASTERMINAL_TEST_LINK_OPTS ${RASTERMINAL_TEST_OPTS})
+  list(REMOVE_ITEM RASTERMINAL_TEST_LINK_OPTS -ffast-math)
   target_link_options(rasterminal_test_opts INTERFACE
-    ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_TEST_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
+    ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_TEST_LINK_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
 
   # The test target recompiles project and vendored C++ sources. Keep it out of viewer-only builds.
   add_executable(rasterminal_tests EXCLUDE_FROM_ALL
@@ -449,6 +462,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/platform/test_file.cpp
     tests/platform/test_input_reader.cpp
     tests/platform/test_scoped_threads.cpp
+    tests/platform/test_float_mode.cpp
     tests/terminal/test_framebuffer.cpp
     tests/terminal/test_graphics.cpp
     tests/terminal/test_geometry.cpp

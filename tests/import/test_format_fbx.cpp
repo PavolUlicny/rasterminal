@@ -2936,7 +2936,7 @@ TEST(fbx_scene, step_keys_stay_steps)
 
 // A constant-next key takes the next key's value right after its own time, which Step cannot
 // hold, so the keys stay Linear with the jump one double wide. At time 0 that double is
-// subnormal, which release builds flush to zero, so there the next value starts at the key.
+// subnormal, which a flushing consumer reads as 0, so there the next value starts at the key.
 TEST(fbx_scene, constant_next_keys_jump_within_one_double)
 {
     std::string later = one_second_stack("Hop", "T", "0,10", kStackPlaybackRange, "258,258");

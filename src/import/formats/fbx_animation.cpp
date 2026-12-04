@@ -19,10 +19,6 @@
 
 #include "ufbx.h"
 
-#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
-#include <xmmintrin.h>
-#endif
-
 // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access) ufbx public structs store fields in anonymous unions
 
 namespace importer::fbx
@@ -30,34 +26,6 @@ namespace importer::fbx
     namespace
     {
         using BakedAnimPtr = std::unique_ptr<ufbx_baked_anim, void (*)(ufbx_baked_anim *)>;
-
-        // Release builds link with fast math, which makes the thread flush subnormals to zero.
-        // ufbx samples a stepped key one double past its time, a subnormal next to time 0, and
-        // reads the wrong side of the step when that flushes, so the bake keeps subnormals.
-        ufbx_baked_anim *bake_keeping_subnormals(
-            const ufbx_scene &fbx, const ufbx_anim &anim, const ufbx_bake_opts &opts, ufbx_error &error
-        )
-        {
-#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
-            constexpr unsigned kFlushToZero = 0x8000;
-            constexpr unsigned kDenormalsAreZero = 0x0040;
-            const unsigned saved = _mm_getcsr();
-            _mm_setcsr(saved & ~(kFlushToZero | kDenormalsAreZero));
-            ufbx_baked_anim *baked = ufbx_bake_anim(&fbx, &anim, &opts, &error);
-            _mm_setcsr(saved);
-            return baked;
-#elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
-            constexpr uint64_t kFlushToZero = uint64_t{ 1 } << 24;
-            uint64_t saved = 0;
-            asm volatile("mrs %0, fpcr" : "=r"(saved));
-            asm volatile("msr fpcr, %0" : : "r"(saved & ~kFlushToZero));
-            ufbx_baked_anim *baked = ufbx_bake_anim(&fbx, &anim, &opts, &error);
-            asm volatile("msr fpcr, %0" : : "r"(saved));
-            return baked;
-#else
-            return ufbx_bake_anim(&fbx, &anim, &opts, &error);
-#endif
-        }
 
         // Keys already converted to the scene's time and value arrays, with each key's
         // ufbx_baked_key_flags.
@@ -138,9 +106,9 @@ namespace importer::fbx
         // a STEP_LEFT key holding the old value before the step, or a STEP_RIGHT key starting the
         // next value right after a constant-next key. Each such edge moves one double off its key,
         // so Linear interpolation reproduces the step exactly. Next to time 0 that double is
-        // subnormal, which release builds flush to zero (fast math), so there the edge merges into
-        // its key instead, the same in every build: a STEP_RIGHT edge's value starts at the key
-        // and a STEP_LEFT edge is dropped.
+        // subnormal, which a consumer that flushes subnormals reads as its key's time, so there the
+        // edge merges into its key instead: a STEP_RIGHT edge's value starts at the key and a
+        // STEP_LEFT edge is dropped.
         void place_steps(Keys &keys, uint32_t components)
         {
             const auto subnormal = [](double time) { return std::fabs(time) < std::numeric_limits<double>::min(); };
@@ -731,7 +699,7 @@ namespace importer::fbx
             opts.key_reduction_rotation = true;
             opts.step_handling = UFBX_BAKE_STEP_HANDLING_IDENTICAL_TIME;
             ufbx_error error{};
-            const BakedAnimPtr baked(bake_keeping_subnormals(fbx, *stack.anim, opts, error), ufbx_free_baked_anim);
+            const BakedAnimPtr baked(ufbx_bake_anim(&fbx, stack.anim, &opts, &error), ufbx_free_baked_anim);
             if (baked == nullptr)
             {
                 ctx.diagnostics.note("animation '" + animation.name + "': " + text(error.description) + ", skipped");
