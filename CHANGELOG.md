@@ -17,12 +17,16 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - KTX2, WebP and DDS textures load in every model format, chosen by file content rather than extension. DDS support covers BC1 to BC7 block compression and uncompressed formats.
 - glTF files draw `EXT_mesh_gpu_instancing` instances, `KHR_materials_pbrSpecularGlossiness` materials and `MSFT_texture_dds` textures, hide nodes that `KHR_node_visibility` marks hidden, and draw the most detailed `MSFT_lod` level.
 - OBJ materials use the PBR `Pr`, `Pm`, `map_Pr` and `map_Pm` statements and the `map_Ke` emission map.
+- Binary STL files with facet colors in the VisCAM/SolidView or Materialise Magics convention draw in those colors.
+- PLY faces stored as triangle strips load. A PLY file with several MeshLab `TextureFile` comments textures each face from the file its `texnumber` names; only the first texture was used before.
 
 ### Changed
 
+- OBJ files load faster, because rasterminal now reads them with its own parser on every thread. An 850 MB OBJ file loads in 2.9 seconds instead of 8.1 on a 16-thread laptop.
 - Formats read through Assimp load about 1.6 times faster. rasterminal now computes their missing normals itself, so `--smooth-angle 180` is fully smooth instead of capped at Assimp's 175 degrees.
 - In every format, a texture missing from its stored path is also looked for by file name in the model's directory, and both lookups ignore letter case. A note names the file used.
 - Materials read through Assimp keep the specular color their file states. A material that states none no longer gets a default highlight.
+- glTF normal maps use the tangents the file stores, where it stores them, instead of tangents derived from the texture coordinates.
 - Malformed files fail with an error instead of loading partially. Examples are OBJ faces with out-of-range indices, glTF primitives with a gap in their `TEXCOORD_n` sets, and glTF files whose `extensionsRequired` lists an extension rasterminal does not read.
 - `--bench` draws frames with `--bg` and `--wireframe-color`, as the viewer does. It used to ignore both and always draw on black with a white wireframe. Render times are unaffected, but `--bench-graphics` now encodes the frame a terminal would receive.
 - Sixel images use a palette fitted to each frame instead of the fixed 240-color xterm palette. Colors are much closer to the rendered image, especially in dark and muted scenes, and only the palette's registers are sent. Frames are about the same size on average, because a color pass may also paint pixels that a later pass covers, which merges runs. Muted, detailed scenes such as Sponza are still larger, typically by about a quarter and at most about two and a half times, so they reach xterm's default `maxStringParse` limit at smaller windows.
@@ -34,9 +38,14 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- Concave polygons in OBJ, PLY and FBX files no longer cover area outside the polygon, also when holes join the outline through zero-width bridges, as Maya writes them, and when a face has tens of thousands of corners. PLY polygons were split into fans, OBJ polygons were wrong in some concave cases, and faces above 4096 corners always fanned.
+- Concave polygons in OBJ, PLY and FBX files no longer cover area outside the polygon, whatever their corner count. This includes polygons whose holes join the outline through zero-width bridges, as Maya writes them. PLY polygons were split into fans, OBJ polygons were wrong in some concave cases, and faces above 4096 corners always fanned.
 - OBJ and MTL lines that end in a backslash continue on the next line, as the format defines. A face or texture statement split this way used to fail to load or name the wrong file.
-- X3D `TextureTransform` nodes apply to their textures. They were ignored.
+- AC3D models load upright. They were turned as if they were Z-up, and an object with both a position and a rotation turned about its parent's origin instead of its own.
+- Collada materials that older exporters marked with a transparency of 0 to mean opaque no longer load invisible.
+- X3D `TextureTransform` nodes apply to their textures, shapes with `solid="false"` draw both sides, and shininess uses X3D's scale. Geometry without texture coordinates gets X3D's default mapping, and a shape without an `Appearance` draws unlit in white.
+- In formats read through Assimp, such as LightWave, NFF and X3D, textures mapped by a sphere or cylinder projection no longer smear across the seam. Box projections used to leave the texture coordinates unset, and a projection over a flat model failed the load.
+- OFF files with both vertex normals and vertex colors draw the right colors. Assimp read each color one value early.
+- 3MF colors are read as sRGB, as the format defines, and 3MF textures apply their tile style.
 - On big-endian hosts such as s390x, PLY, STL and glTF files load correctly. Draco-compressed glTF meshes and Collada files with textured materials still do not load there.
 - Below 10 fps, from a low `--fps` cap or a slow machine, auto-rotation and keyboard camera controls run at their documented per-second rates. They used to slow down with the frame rate, so `--fps 5` spun at half the `--spin-speed`. A single key tap still moves as far as at higher frame rates.
 - On POSIX, quitting while the terminal or SSH link has stopped reading output no longer leaves the terminal on the alternate screen with the cursor hidden and mouse tracking or synchronized output still on. Exit discards the unsent frame and waits up to a second for each cleanup write.

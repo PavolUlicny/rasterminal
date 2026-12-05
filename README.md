@@ -270,8 +270,8 @@ Terminals do not report key releases, so only the most recently pressed movement
 | Format | Support |
 | --- | --- |
 | OBJ / MTL | Triangles and polygons of any size, smoothing groups; Phong and PBR materials with diffuse, specular, normal or bump, emissive, roughness and metallic maps |
-| PLY | ASCII and binary, little-endian and big-endian; polygons of any size, vertex and face colors, and the texture a MeshLab `TextureFile` comment names |
-| STL | ASCII and binary; Z-up coordinates remapped to Y-up; ASCII lines limited to 64 KB |
+| PLY | ASCII and binary, little-endian and big-endian; polygons of any size and triangle strips, vertex and face colors, and the textures MeshLab `TextureFile` comments name |
+| STL | ASCII and binary; VisCAM/SolidView and Materialise Magics facet colors; Z-up coordinates remapped to Y-up; ASCII lines limited to 64 KB |
 | glTF 2.0 / GLB | External and embedded data; PBR materials, vertex colors, double-sided materials and a second UV set, `TEXCOORD_1` |
 | FBX | Binary and ASCII; node hierarchy, polygons of any size, Phong and PBR materials, embedded textures; hidden nodes are not drawn, and LOD groups draw their most detailed level |
 
