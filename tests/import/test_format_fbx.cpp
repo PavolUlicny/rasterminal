@@ -2658,6 +2658,53 @@ TEST(fbx_scene, shared_texture_file)
     ASSERT_TRUE(model.samplers[model.textures[2].sampler].wrap_s == scene::Wrap::ClampToEdge);
 }
 
+// The diffuse map's image is neither embedded nor on disk, so the material draws the file's
+// DiffuseColor times DiffuseFactor rather than the neutral factor the map would multiply.
+TEST(fbx_scene, undecoded_map_keeps_the_color_it_replaces)
+{
+    std::string objects = material_objects(kPlainTextureProperties, "");
+    const size_t content = objects.find("\t\tContent: ");
+    ASSERT_TRUE(content != std::string::npos);
+    objects.erase(content, objects.find('\n', content) + 1 - content);
+    const scene::Scene model = import_fbx_ok("undecoded", objects, kMaterialConnections);
+    ASSERT_TRUE(model.images[0].levels.empty());
+    const scene::Material &classic = model.materials[0];
+    ASSERT_TRUE(classic.phong.has_value());
+    ASSERT_TRUE(classic.phong->diffuse_texture.valid());
+    ASSERT_NEAR(classic.phong->diffuse.x, 0.5, 1e-6);
+    ASSERT_NEAR(classic.phong->diffuse.y, 0.0, 1e-6);
+    ASSERT_NEAR(classic.phong->diffuse.z, 0.0, 1e-6);
+    ASSERT_TRUE(classic.base_color_texture.valid());
+    ASSERT_NEAR(classic.base_color.x, 0.5, 1e-6);
+    ASSERT_NEAR(classic.base_color.y, 0.0, 1e-6);
+    ASSERT_NEAR(classic.base_color.z, 0.0, 1e-6);
+    ASSERT_NEAR(classic.base_color.w, 0.75, 1e-6);
+}
+
+// One missing image drives TransparencyFactor, EmissiveColor and EmissiveFactor. The material
+// takes the file's opacity and emission back, and blends as it would without the map.
+TEST(fbx_scene, undecoded_map_keeps_opacity_and_emission)
+{
+    std::string objects = material_objects(kPlainTextureProperties, "");
+    const size_t content = objects.find("\t\tContent: ");
+    ASSERT_TRUE(content != std::string::npos);
+    objects.erase(content, objects.find('\n', content) + 1 - content);
+    const std::string connections = std::string(kMaterialConnections) + "\tC: \"OP\",400,300, \"TransparencyFactor\"\n"
+                                                                        "\tC: \"OP\",400,300, \"EmissiveColor\"\n"
+                                                                        "\tC: \"OP\",400,300, \"EmissiveFactor\"\n";
+    const scene::Scene model = import_fbx_ok("undecoded_opacity", objects, connections);
+    const scene::Material &classic = model.materials[0];
+    ASSERT_TRUE(classic.opacity_texture.valid());
+    ASSERT_TRUE(classic.emissive_texture.valid());
+    ASSERT_TRUE(classic.phong.has_value());
+    ASSERT_NEAR(classic.phong->opacity, 0.75, 1e-6);
+    ASSERT_NEAR(classic.base_color.w, 0.75, 1e-6);
+    ASSERT_TRUE(classic.alpha_mode == scene::AlphaMode::Blend);
+    ASSERT_NEAR(classic.emissive.x, 0.0, 1e-6);
+    ASSERT_NEAR(classic.emissive.y, 1.0, 1e-6);
+    ASSERT_NEAR(classic.emissive_strength, 3.0, 1e-6);
+}
+
 // A texture connected to an FBX color replaces the color, so a black or zero emission value
 // next to an emission map must not switch the map off.
 TEST(fbx_scene, connected_emission_texture_replaces_its_color)

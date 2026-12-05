@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -62,10 +63,11 @@ namespace importer::fbx
             return connected(map) && (map.texture->type == UFBX_TEXTURE_FILE || map.texture->file_textures.count > 0);
         }
 
-        // The factor a texture multiplies. A bound FBX texture replaces its property's value,
-        // so the factor is then neutral; exporters leave stale values beside the map (Blender a
-        // black emission color, 3ds Max a zero emission weight). A map that does not bind leaves
-        // the authored value.
+        // The factor a texture multiplies, for a map whose texture the scene does not keep. A
+        // bound FBX texture replaces its property's value, so the factor is then neutral;
+        // exporters leave stale values beside the map (Blender a black emission color, 3ds Max a
+        // zero emission weight). A map that does not bind leaves the authored value.
+        // TextureRefs::factor does the same for a map whose texture the scene keeps.
         float factor(const ufbx_material_map &map, float fallback) noexcept
         {
             return binds(map) ? 1.0f : map_value(map, fallback);
@@ -80,11 +82,21 @@ namespace importer::fbx
         // or useGlossiness (PBR) toggle is on; ufbx then moves the value and map to the
         // glossiness slot. A glossiness map would need inverting, which a TextureRef cannot
         // state, so it is dropped and the authored value stays.
-        float roughness_factor(
+        float roughness_value(
             const ufbx_material_map &roughness, const ufbx_material_map &glossiness, bool inverted, float fallback
         ) noexcept
         {
-            return inverted ? 1.0f - map_value(glossiness, 1.0f - fallback) : factor(roughness, fallback);
+            return inverted ? 1.0f - map_value(glossiness, 1.0f - fallback) : map_value(roughness, fallback);
+        }
+
+        float neutral(float /*value*/) noexcept
+        {
+            return 1.0f;
+        }
+
+        vec3 neutral(vec3 /*value*/) noexcept
+        {
+            return { 1.0f, 1.0f, 1.0f };
         }
 
         // A feature weight is in use when it is positive or a map drives it.
@@ -121,6 +133,31 @@ namespace importer::fbx
                 : ctx_(&ctx), substituted_(fbx.textures.count, false), sheared_(fbx.textures.count, false),
                   nonfinite_(fbx.textures.count, false)
             {
+            }
+
+            // The material the factors below belong to.
+            void start_material(uint32_t material) noexcept { material_ = material; }
+
+            // Registers `restore` to run if the image of `texture`, a bound map, does not
+            // decode.
+            void replaced(const scene::TextureRef &texture, std::function<void(scene::Material &)> restore)
+            {
+                ctx_->replaced_factors.push_back({ material_, texture.texture, std::move(restore) });
+            }
+
+            // The factor beside `texture`, times `weight`. A bound FBX texture replaces its
+            // property's value, so the factor is neutral beside it, and `set(material, value)`
+            // puts the authored value back if the texture's image does not decode.
+            template <class T, class Set>
+            [[nodiscard]] T factor(const scene::TextureRef &texture, T authored, Set set, float weight = 1.0f)
+            {
+                const T value = authored * weight;
+                if (!texture.valid())
+                {
+                    return value;
+                }
+                replaced(texture, [value, set](scene::Material &material) { set(material, value); });
+                return neutral(authored) * weight;
             }
 
             [[nodiscard]] scene::TextureRef read(const ufbx_material_map &map)
@@ -245,6 +282,7 @@ namespace importer::fbx
             }
 
             ImportContext *ctx_;
+            uint32_t material_ = 0;
             std::vector<bool> substituted_;
             std::vector<bool> sheared_;
             std::vector<bool> nonfinite_;
@@ -345,18 +383,33 @@ namespace importer::fbx
         void read_phong(const ufbx_material &m, float opacity, TextureRefs &refs, scene::Material &out)
         {
             scene::Phong phong;
-            phong.diffuse = factor(m.fbx.diffuse_color, { 0.8f, 0.8f, 0.8f }) * map_value(m.fbx.diffuse_factor, 1.0f);
-            phong.ambient = factor(m.fbx.ambient_color, vec3{}) * map_value(m.fbx.ambient_factor, 1.0f);
-            phong.specular = factor(m.fbx.specular_color, vec3{}) * map_value(m.fbx.specular_factor, 1.0f);
-            phong.shininess = map_value(m.fbx.specular_exponent, 0.0f);
-            phong.opacity = opacity;
-            phong.reflective = factor(m.fbx.reflection_color, vec3{});
-            phong.reflectivity = map_value(m.fbx.reflection_factor, 0.0f);
             phong.diffuse_texture = refs.read(m.fbx.diffuse_color);
             phong.ambient_texture = refs.read(m.fbx.ambient_color);
             phong.specular_texture = refs.read(m.fbx.specular_color);
             phong.shininess_texture = refs.read_scalar(m.fbx.specular_exponent);
             phong.reflection_texture = refs.read(m.fbx.reflection_color);
+            const float diffuse_weight = map_value(m.fbx.diffuse_factor, 1.0f);
+            phong.diffuse = refs.factor(
+                phong.diffuse_texture, map_value(m.fbx.diffuse_color, { 0.8f, 0.8f, 0.8f }),
+                [](scene::Material &material, vec3 value) { material.phong.value().diffuse = value; }, diffuse_weight
+            );
+            const float ambient_weight = map_value(m.fbx.ambient_factor, 1.0f);
+            phong.ambient = refs.factor(
+                phong.ambient_texture, map_value(m.fbx.ambient_color, vec3{}),
+                [](scene::Material &material, vec3 value) { material.phong.value().ambient = value; }, ambient_weight
+            );
+            const float specular_weight = map_value(m.fbx.specular_factor, 1.0f);
+            phong.specular = refs.factor(
+                phong.specular_texture, map_value(m.fbx.specular_color, vec3{}),
+                [](scene::Material &material, vec3 value) { material.phong.value().specular = value; }, specular_weight
+            );
+            phong.shininess = map_value(m.fbx.specular_exponent, 0.0f);
+            phong.opacity = opacity;
+            phong.reflective = refs.factor(
+                phong.reflection_texture, map_value(m.fbx.reflection_color, vec3{}),
+                [](scene::Material &material, vec3 value) { material.phong.value().reflective = value; }
+            );
+            phong.reflectivity = map_value(m.fbx.reflection_factor, 0.0f);
             out.phong = std::move(phong);
         }
 
@@ -370,10 +423,16 @@ namespace importer::fbx
                 return;
             }
             scene::Specular block;
-            block.factor = factor(m.pbr.specular_factor, 1.0f);
             block.texture = refs.read_scalar(m.pbr.specular_factor);
-            block.color = factor(m.pbr.specular_color, { 1.0f, 1.0f, 1.0f });
+            block.factor = refs.factor(
+                block.texture, map_value(m.pbr.specular_factor, 1.0f),
+                [](scene::Material &material, float value) { material.specular.value().factor = value; }
+            );
             block.color_texture = refs.read(m.pbr.specular_color);
+            block.color = refs.factor(
+                block.color_texture, map_value(m.pbr.specular_color, { 1.0f, 1.0f, 1.0f }),
+                [](scene::Material &material, vec3 value) { material.specular.value().color = value; }
+            );
             out.specular = std::move(block);
         }
 
@@ -387,8 +446,11 @@ namespace importer::fbx
             scene::SpecularGlossiness block;
             block.diffuse = out.base_color;
             block.diffuse_texture = out.base_color_texture;
-            block.specular = factor(m.pbr.specular_color, { 1.0f, 1.0f, 1.0f });
             block.specular_glossiness_texture = refs.read(m.pbr.specular_color);
+            block.specular = refs.factor(
+                block.specular_glossiness_texture, map_value(m.pbr.specular_color, { 1.0f, 1.0f, 1.0f }),
+                [](scene::Material &material, vec3 value) { material.specular_glossiness.value().specular = value; }
+            );
             if (block.specular_glossiness_texture.valid())
             {
                 ctx.diagnostics.note(
@@ -421,12 +483,19 @@ namespace importer::fbx
                 return;
             }
             scene::Clearcoat block;
-            block.factor = factor(m.pbr.coat_factor, 0.0f);
             block.texture = refs.read_scalar(m.pbr.coat_factor);
-            block.roughness = roughness_factor(
-                m.pbr.coat_roughness, m.pbr.coat_glossiness, m.features.coat_roughness_as_glossiness.enabled, 0.0f
+            block.factor = refs.factor(
+                block.texture, map_value(m.pbr.coat_factor, 0.0f),
+                [](scene::Material &material, float value) { material.clearcoat.value().factor = value; }
             );
             block.roughness_texture = refs.read_scalar(m.pbr.coat_roughness);
+            block.roughness = refs.factor(
+                block.roughness_texture,
+                roughness_value(
+                    m.pbr.coat_roughness, m.pbr.coat_glossiness, m.features.coat_roughness_as_glossiness.enabled, 0.0f
+                ),
+                [](scene::Material &material, float value) { material.clearcoat.value().roughness = value; }
+            );
             block.normal_texture = refs.read(m.pbr.coat_normal);
             block.color = factor(m.pbr.coat_color, { 1.0f, 1.0f, 1.0f });
             block.ior = map_value(m.pbr.coat_ior, 1.5f);
@@ -448,10 +517,26 @@ namespace importer::fbx
             }
             const float weight = weightless ? 1.0f : factor(m.pbr.sheen_factor, 0.0f);
             scene::Sheen block;
-            block.color = factor(m.pbr.sheen_color, { 1.0f, 1.0f, 1.0f }) * weight;
             block.color_texture = refs.read(m.pbr.sheen_color);
-            block.roughness = factor(m.pbr.sheen_roughness, 0.0f);
+            const vec3 color = map_value(m.pbr.sheen_color, { 1.0f, 1.0f, 1.0f });
+            block.color = color * weight;
+            if (block.color_texture.valid())
+            {
+                block.color = vec3{ 1.0f, 1.0f, 1.0f } * weight;
+                // The weight's map is dropped. When it is the color map, a failed image takes the
+                // weight's value back as well.
+                const bool shared = !weightless && m.pbr.sheen_factor.texture == m.pbr.sheen_color.texture;
+                const vec3 authored = color * (shared ? map_value(m.pbr.sheen_factor, 0.0f) : weight);
+                refs.replaced(
+                    block.color_texture,
+                    [authored](scene::Material &material) { material.sheen.value().color = authored; }
+                );
+            }
             block.roughness_texture = refs.read_scalar(m.pbr.sheen_roughness);
+            block.roughness = refs.factor(
+                block.roughness_texture, map_value(m.pbr.sheen_roughness, 0.0f),
+                [](scene::Material &material, float value) { material.sheen.value().roughness = value; }
+            );
             out.sheen = std::move(block);
         }
 
@@ -462,8 +547,11 @@ namespace importer::fbx
                 return;
             }
             scene::Transmission block;
-            block.factor = factor(m.pbr.transmission_factor, 0.0f);
             block.texture = refs.read_scalar(m.pbr.transmission_factor);
+            block.factor = refs.factor(
+                block.texture, map_value(m.pbr.transmission_factor, 0.0f),
+                [](scene::Material &material, float value) { material.transmission.value().factor = value; }
+            );
             out.transmission = std::move(block);
 
             if (map_value(m.pbr.transmission_depth, 0.0f) <= 0.0f)
@@ -483,10 +571,16 @@ namespace importer::fbx
                 return;
             }
             scene::Subsurface block;
-            block.factor = factor(m.pbr.subsurface_factor, 0.0f);
             block.texture = refs.read_scalar(m.pbr.subsurface_factor);
-            block.color = factor(m.pbr.subsurface_color, { 1.0f, 1.0f, 1.0f });
+            block.factor = refs.factor(
+                block.texture, map_value(m.pbr.subsurface_factor, 0.0f),
+                [](scene::Material &material, float value) { material.subsurface.value().factor = value; }
+            );
             block.color_texture = refs.read(m.pbr.subsurface_color);
+            block.color = refs.factor(
+                block.color_texture, map_value(m.pbr.subsurface_color, { 1.0f, 1.0f, 1.0f }),
+                [](scene::Material &material, vec3 value) { material.subsurface.value().color = value; }
+            );
             block.radius = map_value(m.pbr.subsurface_radius, { 1.0f, 1.0f, 1.0f });
             block.scale = map_value(m.pbr.subsurface_scale, 1.0f);
             block.anisotropy = map_value(m.pbr.subsurface_anisotropy, 0.0f);
@@ -500,8 +594,11 @@ namespace importer::fbx
                 return;
             }
             scene::Iridescence block;
-            block.factor = factor(m.pbr.thin_film_factor, 0.0f);
             block.texture = refs.read_scalar(m.pbr.thin_film_factor);
+            block.factor = refs.factor(
+                block.texture, map_value(m.pbr.thin_film_factor, 0.0f),
+                [](scene::Material &material, float value) { material.iridescence.value().factor = value; }
+            );
             block.ior = map_value(m.pbr.thin_film_ior, 1.3f);
             // Standard Surface states one thickness, in nanometres; glTF's min and max collapse
             // onto it. A map replaces the value, so its texels are the thickness itself, which
@@ -510,6 +607,18 @@ namespace importer::fbx
             const float thickness = map_value(m.pbr.thin_film_thickness, 400.0f);
             block.thickness_min = block.thickness_texture.valid() ? 0.0f : thickness;
             block.thickness_max = block.thickness_texture.valid() ? 1.0f : thickness;
+            if (block.thickness_texture.valid())
+            {
+                refs.replaced(
+                    block.thickness_texture,
+                    [thickness](scene::Material &material)
+                    {
+                        scene::Iridescence &restored = material.iridescence.value();
+                        restored.thickness_min = thickness;
+                        restored.thickness_max = thickness;
+                    }
+                );
+            }
             out.iridescence = std::move(block);
         }
 
@@ -520,8 +629,11 @@ namespace importer::fbx
                 return;
             }
             scene::Anisotropy block;
-            block.strength = factor(m.pbr.specular_anisotropy, 0.0f);
             block.texture = refs.read_scalar(m.pbr.specular_anisotropy);
+            block.strength = refs.factor(
+                block.texture, map_value(m.pbr.specular_anisotropy, 0.0f),
+                [](scene::Material &material, float value) { material.anisotropy.value().strength = value; }
+            );
             // Standard Surface states the rotation in turns; the scene wants radians.
             constexpr float kTurnRadians = 6.283185307179586476925286766559f;
             block.rotation = map_value(m.pbr.specular_rotation, 0.0f) * kTurnRadians;
@@ -556,47 +668,111 @@ namespace importer::fbx
             // Assimp reads maps on both transparency properties as opacity, so they are read as
             // opacity whatever the property's name says. Maya's transparency is the opposite,
             // and the file does not tell the two apart.
+            const ufbx_material_map *opacity_map = &m.pbr.opacity;
             out.opacity_texture = refs.read_scalar(m.pbr.opacity);
             if (!out.opacity_texture.valid())
             {
+                opacity_map = &m.fbx.transparency_color;
                 out.opacity_texture = refs.read_scalar(m.fbx.transparency_color);
             }
             if (!out.opacity_texture.valid())
             {
+                opacity_map = &m.fbx.transparency_factor;
                 out.opacity_texture = refs.read_scalar(m.fbx.transparency_factor);
             }
 
-            // The map replaces the opacity value, whose factor is then neutral.
-            float opacity = 1.0f;
-            if (out.opacity_texture.valid())
+            float authored_opacity = 1.0f;
+            const ufbx_material_map *authored_map = nullptr;
+            if (m.pbr.opacity.has_value)
             {
-                opacity = 1.0f;
-            }
-            else if (m.pbr.opacity.has_value)
-            {
-                opacity = map_value(m.pbr.opacity, 1.0f);
+                authored_opacity = map_value(m.pbr.opacity, 1.0f);
+                authored_map = &m.pbr.opacity;
             }
             else if (m.fbx.transparency_factor.has_value)
             {
                 // FBX writes transparency as a factor. Blender also writes TransparentColor as
                 // the diffuse color, so the color is not multiplied in.
-                opacity = 1.0f - map_value(m.fbx.transparency_factor, 0.0f);
+                authored_opacity = 1.0f - map_value(m.fbx.transparency_factor, 0.0f);
+                authored_map = &m.fbx.transparency_factor;
+            }
+            // The map replaces the opacity value, whose factor is then neutral. A map on
+            // TransparentColor replaces a value the opacity does not read, so it has none to give
+            // back. A Phong material with an opacity map cuts out rather than blends, so a
+            // restore also blends.
+            const float opacity = out.opacity_texture.valid() ? 1.0f : authored_opacity;
+            if (out.opacity_texture.valid() && opacity_map == authored_map && authored_opacity < 1.0f)
+            {
+                refs.replaced(
+                    out.opacity_texture,
+                    [authored_opacity](scene::Material &material)
+                    {
+                        material.base_color.w = authored_opacity;
+                        if (material.phong.has_value())
+                        {
+                            material.phong->opacity = authored_opacity;
+                        }
+                        if (material.specular_glossiness.has_value())
+                        {
+                            material.specular_glossiness->diffuse.w = authored_opacity;
+                        }
+                        material.alpha_mode = scene::AlphaMode::Blend;
+                    }
+                );
             }
 
-            out.emissive = factor(m.pbr.emission_color, vec3{});
-            out.emissive_strength = factor(m.pbr.emission_factor, 1.0f);
             out.emissive_texture = refs.read(m.pbr.emission_color);
+            out.emissive = refs.factor(
+                out.emissive_texture, map_value(m.pbr.emission_color, vec3{}),
+                [](scene::Material &material, vec3 value) { material.emissive = value; }
+            );
+            out.emissive_strength = factor(m.pbr.emission_factor, 1.0f);
+            // The weight's own map never reaches the scene. When it is the emission map, a failed
+            // image takes the weight's value back as well.
+            if (binds(m.pbr.emission_factor) && m.pbr.emission_factor.texture == m.pbr.emission_color.texture &&
+                out.emissive_texture.valid())
+            {
+                refs.replaced(
+                    out.emissive_texture, [strength = map_value(m.pbr.emission_factor, 1.0f)](scene::Material &material)
+                    { material.emissive_strength = strength; }
+                );
+            }
 
-            const vec3 base = factor(m.pbr.base_color, { 1.0f, 1.0f, 1.0f }) * map_value(m.pbr.base_factor, 1.0f);
-            out.base_color = { base.x, base.y, base.z, opacity };
             out.base_color_texture = refs.read(m.pbr.base_color);
+            const float base_weight = map_value(m.pbr.base_factor, 1.0f);
+            const vec3 base_authored = map_value(m.pbr.base_color, { 1.0f, 1.0f, 1.0f }) * base_weight;
+            vec3 base = base_authored;
+            if (out.base_color_texture.valid())
+            {
+                base = vec3{ 1.0f, 1.0f, 1.0f } * base_weight;
+                // The specular-glossiness block copies the base color, so the restore sets both.
+                refs.replaced(
+                    out.base_color_texture,
+                    [base_authored](scene::Material &material)
+                    {
+                        material.base_color = { base_authored.x, base_authored.y, base_authored.z,
+                                                material.base_color.w };
+                        if (material.specular_glossiness.has_value())
+                        {
+                            vec4 &diffuse = material.specular_glossiness->diffuse;
+                            diffuse = { base_authored.x, base_authored.y, base_authored.z, diffuse.w };
+                        }
+                    }
+                );
+            }
+            out.base_color = { base.x, base.y, base.z, opacity };
             // FBX states no metallic or roughness defaults: classic materials are dielectric,
             // and 0.5 is the roughness the renderer would fall back to.
-            out.metallic = factor(m.pbr.metalness, 0.0f);
-            out.roughness =
-                roughness_factor(m.pbr.roughness, m.pbr.glossiness, m.features.roughness_as_glossiness.enabled, 0.5f);
-            out.roughness_texture = refs.read_scalar(m.pbr.roughness);
             out.metallic_texture = refs.read_scalar(m.pbr.metalness);
+            out.metallic = refs.factor(
+                out.metallic_texture, map_value(m.pbr.metalness, 0.0f),
+                [](scene::Material &material, float value) { material.metallic = value; }
+            );
+            out.roughness_texture = refs.read_scalar(m.pbr.roughness);
+            out.roughness = refs.factor(
+                out.roughness_texture,
+                roughness_value(m.pbr.roughness, m.pbr.glossiness, m.features.roughness_as_glossiness.enabled, 0.5f),
+                [](scene::Material &material, float value) { material.roughness = value; }
+            );
             if ((m.features.roughness_as_glossiness.enabled && connected(m.pbr.glossiness)) ||
                 (m.features.coat_roughness_as_glossiness.enabled && connected(m.pbr.coat_glossiness)))
             {
@@ -658,6 +834,7 @@ namespace importer::fbx
         TextureRefs refs(fbx, ctx);
         for (size_t i = 0; i < fbx.materials.count; i++)
         {
+            refs.start_material(static_cast<uint32_t>(i));
             read_material(*fbx.materials.data[i], refs, ctx, out.materials[i]);
         }
     }

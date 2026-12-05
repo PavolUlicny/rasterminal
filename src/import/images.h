@@ -37,4 +37,8 @@ namespace importer
     // without a preferred image; the second the fallbacks of failed preferred images not
     // decoded in the first.
     void decode_images(scene::Scene &scene, int threads, Diagnostics &diagnostics);
+
+    // Restores each replaced factor whose texture has no decoded image. Runs after
+    // decode_images.
+    void restore_replaced_factors(scene::Scene &scene, const std::vector<ReplacedFactor> &factors);
 } // namespace importer

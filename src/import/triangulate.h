@@ -10,7 +10,8 @@ namespace importer
 {
     // Splits polygons into corners - 2 triangles each. Concave polygons, polygons whose holes
     // join the outline through zero-width bridges, and polygons with hundreds of thousands of
-    // corners keep their exact area. Holds scratch memory between calls, so a loader keeps one
+    // corners keep their exact area. A polygon that crosses itself can take time that grows at
+    // least with the square of its corner count. Holds scratch memory between calls, so a loader keeps one
     // per primitive.
     class PolygonTriangulator
     {
@@ -79,6 +80,5 @@ namespace importer
         std::vector<uint32_t> stack_;
         bool indexed_ = false;
         size_t remaining_ = 0;
-        uint64_t work_ = 0;
     };
 } // namespace importer

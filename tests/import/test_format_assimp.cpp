@@ -3734,6 +3734,92 @@ TEST(assimp_scene, x3d_solid_reaches_the_material)
     ASSERT_TRUE(scene.materials[primitives[2].material].double_sided);
 }
 
+// An X3D RGB texture replaces the diffuse color, so the factor beside it is neutral; with the
+// image missing, the material draws the file's color instead.
+TEST(assimp_scene, x3d_undecoded_texture_keeps_the_diffuse_color)
+{
+    const scene::Scene scene = import_scene_ok(
+        "rasterminal_assimp_x3d_undecoded", R"(<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Interchange" version="3.3">
+  <Scene>
+    <Shape>
+      <Appearance>
+        <Material diffuseColor="0.25 0.5 0.75"/>
+        <ImageTexture url="rasterminal_assimp_x3d_absent_paint.png"/>
+      </Appearance>
+      <IndexedFaceSet coordIndex="0 1 2 -1" texCoordIndex="0 1 2 -1">
+        <Coordinate point="0 0 0 1 0 0 0 1 0"/>
+        <TextureCoordinate point="0 0 1 0 0 1"/>
+      </IndexedFaceSet>
+    </Shape>
+  </Scene>
+</X3D>
+)",
+        ".x3d"
+    );
+
+    ASSERT_EQ(scene.materials.size(), size_t{ 1 });
+    const scene::Material &material = scene.materials[0];
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_TRUE(material.phong->diffuse_texture.valid());
+    ASSERT_NEAR(material.phong->diffuse.x, 0.25f, 1e-6f);
+    ASSERT_NEAR(material.phong->diffuse.y, 0.5f, 1e-6f);
+    ASSERT_NEAR(material.phong->diffuse.z, 0.75f, 1e-6f);
+    ASSERT_NEAR(material.base_color.x, 0.25f, 1e-6f);
+}
+
+// Two meshes share one material but differ in sidedness, so the second gets a copy of it,
+// which must get the file's color back as well when the texture's image does not decode.
+TEST(assimp_scene, sidedness_copy_keeps_the_replaced_color)
+{
+    const TempModel file("rasterminal_assimp_x3d_sided.x3d", R"(<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Interchange" version="3.3">
+  <Scene>
+    <Shape>
+      <Appearance/>
+      <IndexedFaceSet solid="false" coordIndex="0 1 2 -1"><Coordinate point="0 0 0 1 0 0 0 1 0"/></IndexedFaceSet>
+    </Shape>
+    <Shape>
+      <Appearance/>
+      <IndexedFaceSet coordIndex="0 1 2 -1"><Coordinate point="0 0 0 1 0 0 0 1 0"/></IndexedFaceSet>
+    </Shape>
+  </Scene>
+</X3D>
+)");
+    aiScene source;
+    source.mNumMaterials = 1;
+    source.mMaterials = new aiMaterial *[1];
+    source.mMaterials[0] = new aiMaterial();
+    const aiColor3D color(0.25f, 0.5f, 0.75f);
+    source.mMaterials[0]->AddProperty(&color, 1, AI_MATKEY_COLOR_DIFFUSE);
+    const aiString texture("rasterminal_assimp_sided_absent.png");
+    source.mMaterials[0]->AddProperty(&texture, AI_MATKEY_TEXTURE_DIFFUSE(0));
+    source.mNumMeshes = 2;
+    source.mMeshes = new aiMesh *[2];
+    for (unsigned int m = 0; m < 2; m++)
+    {
+        source.mMeshes[m] = new aiMesh();
+        source.mMeshes[m]->mNumVertices = 1;
+        source.mMeshes[m]->mTextureCoords[0] = new aiVector3D[1];
+    }
+
+    importer::ImportContext ctx;
+    ctx.path = file.path();
+    scene::Scene out;
+    const importer::assimp::MaterialMap map = importer::assimp::read_materials(source, ".x3d", false, ctx, out);
+    importer::restore_replaced_factors(out, ctx.replaced_factors);
+
+    ASSERT_EQ(map.by_mesh.size(), size_t{ 2 });
+    ASSERT_TRUE(map.by_mesh[0] != map.by_mesh[1]);
+    for (const uint32_t index : map.by_mesh)
+    {
+        const scene::Material &material = out.materials[index];
+        ASSERT_TRUE(material.phong.has_value());
+        ASSERT_TRUE(material.phong->diffuse_texture.valid());
+        ASSERT_NEAR(material.phong->diffuse.x, 0.25f, 1e-6f);
+    }
+}
+
 // The XML parser resolves character references before Assimp reads the field, so "&#116;rue"
 // is true and the face single-sided.
 TEST(assimp_scene, x3d_solid_resolves_character_references)

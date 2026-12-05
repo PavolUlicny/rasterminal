@@ -650,11 +650,11 @@ TEST(triangulate, bridged_maze_keeps_its_area)
     ASSERT_NEAR(total_area(turned, triangles), 65.0, 1e-5 * 65.0);
 }
 
-// No right area exists for random corners; the search must still end with corners - 2
-// triangles inside its work budget.
+// No right area exists for random corners. Nearly every lap of the ear search runs dry, and
+// it must still end with corners - 2 triangles that use every corner.
 TEST(triangulate, garbage_polygon_still_yields_n_minus_2)
 {
-    constexpr size_t count = 50000;
+    constexpr size_t count = 2000;
     Lcg rng{ 11 };
     std::vector<vec3> corners;
     corners.reserve(count);
@@ -761,17 +761,18 @@ TEST(triangulate, sharp_notch_far_from_the_origin)
     }
 }
 
-// 300 teeth of falling length turned 45 degrees: the k-d boxes around the diagonal tooth ends
-// overlap every ear along a tooth, so the search needs 0.16 n^2 units, past the budget that
-// suffices for other valid polygons. Clipping the rest in ring order emitted triangles summing
-// to 127 times the area.
+// 2000 teeth of falling length turned 45 degrees: the axis-aligned k-d boxes around the
+// diagonal tooth ends overlap every ear along a tooth, so each ear test there visits far more
+// of the tree than in most valid polygons. A cap on the search sized for other polygons
+// stopped it early and covered 98 times its area. Every coordinate stays an integer below
+// 2^24, exact in a float.
 TEST(triangulate, turned_comb_keeps_its_area)
 {
-    constexpr int teeth = 300;
+    constexpr int teeth = 2000;
     std::vector<vec3> corners = { { 0, 0, 0 } };
     for (int i = 0; i < teeth; i++)
     {
-        const auto length = static_cast<float>(10000 * (teeth + 1 - i));
+        const auto length = static_cast<float>(4000 * (teeth + 1 - i));
         const auto y = static_cast<float>(2 * i);
         corners.emplace_back(1.0f, y, 0.0f);
         corners.emplace_back(length, y, 0.0f);

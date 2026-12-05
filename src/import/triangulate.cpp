@@ -41,22 +41,6 @@ namespace importer
         // notch that sharp closes almost no area.
         constexpr double kThinReflexTip = 1.0 / 64.0;
 
-        // Bounds the ear search: one unit per ear test, k-d node or candidate corner. A valid
-        // polygon of n corners usually needs at most about sqrt(n) per corner (a long sliver ear
-        // crosses that many k-d cells; a random star of 2^20 corners uses 0.9 sqrt(n)), a
-        // self-intersecting one about n, and a fuzzed file can hold one face with millions of
-        // corners. Past the budget the remaining corners are clipped in ring order, which still
-        // gives corners - 2 triangles but no longer covers the polygon exactly.
-        constexpr double kBudgetPerCorner = 64.0;
-        constexpr double kBudgetPerRootCorner = 2.0;
-
-        // A comb turned 45 degrees needs about n / 6 per corner: the axis-aligned k-d boxes
-        // around its sparse diagonal tooth ends overlap every long ear along a tooth. So the
-        // budget is at least n^2 up to this many units, about 25 ms, which keeps such combs
-        // exact up to about 5000 corners. Above it this term adds at most its square root, 2048
-        // units, per corner, about what a face of a million corners gets anyway.
-        constexpr double kQuadraticBudget = 4194304.0;
-
         // Failed ear tests in a row, after a clip, before the search looks back at the corners
         // beside the clip. Walking on past a clip keeps convex outlines from fanning around
         // one corner; looking back finds the ear a clip opens in spirals, where the rest of
@@ -255,7 +239,6 @@ namespace importer
         }
         clipped_.assign(count, 0);
         remaining_ = count;
-        work_ = 0;
         indexed_ = count > kTreeCorners;
         if (indexed_)
         {
@@ -471,12 +454,6 @@ namespace importer
 
     void PolygonTriangulator::clip_polygon(std::vector<uint32_t> &out)
     {
-        const auto corners = static_cast<double>(x_.size());
-        // Both sides stay 64-bit: a budget for millions of corners exceeds 2^32.
-        const auto budget = static_cast<uint64_t>(std::max(
-            corners * (kBudgetPerCorner + (kBudgetPerRootCorner * std::sqrt(corners))),
-            std::min(corners * corners, kQuadraticBudget)
-        ));
         uint32_t ear = live(0);
         uint32_t before = NONE;
         uint32_t after = NONE;
@@ -486,34 +463,23 @@ namespace importer
         size_t lap = x_.size();
         while (remaining_ > 3)
         {
-            if (work_ > budget)
-            {
-                while (remaining_ > 3)
-                {
-                    const uint32_t following = next_[ear];
-                    clip(ear, out);
-                    ear = following;
-                }
-                break;
-            }
-
             uint32_t chosen = NONE;
-            if (failures == kLookBack && before != NONE)
+            const bool look_back = failures == kLookBack && before != NONE;
+            const uint32_t left = look_back ? live(before) : NONE;
+            const uint32_t right = look_back ? live(after) : NONE;
+            if (left != NONE && left != ear && is_ear(left))
             {
-                for (const uint32_t side : { live(before), live(after) })
-                {
-                    if (side != ear && is_ear(side))
-                    {
-                        chosen = side;
-                        break;
-                    }
-                }
+                chosen = left;
             }
-            if (chosen == NONE && is_ear(ear))
+            else if (right != NONE && right != ear && is_ear(right))
+            {
+                chosen = right;
+            }
+            else if (is_ear(ear))
             {
                 chosen = ear;
             }
-            else if (chosen == NONE && ++failures >= std::min(lap, remaining_))
+            else if (++failures >= std::min(lap, remaining_))
             {
                 lap = std::max(2 * kLookBack, std::min(lap, remaining_) / 2);
                 // A lap found no ear (after a dry lap the next is shorter, so an ear may remain
@@ -529,12 +495,17 @@ namespace importer
                 // telling the right pairing from the position alone fails once another edge
                 // or a third pass touches it, and ruling those out would test every corner
                 // against every edge.
+                // Input that intersects itself can end here for nearly every clip, and each
+                // visit scans the whole ring, so the time grows at least with the square of the
+                // corner count: about 7 seconds for 100,000 random corners and four times that
+                // for twice as many. Accepted: nothing cuts the search short, because a limit
+                // that bounds this case also stops valid polygons whose search costs more than
+                // most, such as a comb turned 45 degrees, and they would lose their exact area.
                 chosen = ear;
                 double smallest = std::fabs(orient(prev_[ear], ear, next_[ear]));
                 uint32_t candidate = next_[ear];
                 for (size_t k = 1; k < remaining_; k++)
                 {
-                    work_++;
                     const double size = std::fabs(orient(prev_[candidate], candidate, next_[candidate]));
                     if (size < smallest)
                     {
@@ -565,7 +536,6 @@ namespace importer
 
     bool PolygonTriangulator::is_ear(uint32_t corner)
     {
-        work_++;
         const uint32_t a = prev_[corner];
         const uint32_t c = next_[corner];
         if (!(orient(a, corner, c) > 0.0))
@@ -578,7 +548,6 @@ namespace importer
         const double max_y = std::max({ y_[a], y_[corner], y_[c] });
         const auto blocked = [&](uint32_t p)
         {
-            work_++;
             return p != a && p != corner && p != c && x_[p] >= min_x && x_[p] <= max_x && y_[p] >= min_y &&
                    y_[p] <= max_y && blocks(p, a, corner, c);
         };
@@ -601,7 +570,6 @@ namespace importer
         {
             const Node &node = nodes_[stack_.back()];
             stack_.pop_back();
-            work_++;
             if (node.alive == 0 || node.max_x < min_x || node.min_x > max_x || node.max_y < min_y ||
                 node.min_y > max_y || outside_edge(node, a, corner) || outside_edge(node, corner, c) ||
                 outside_edge(node, c, a))

@@ -4,12 +4,29 @@
 #include "src/import/resources.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
+
+namespace scene
+{
+    struct Material;
+} // namespace scene
 
 namespace importer
 {
+    // A factor a loader stored neutral because the format's texture replaces the value. When
+    // none of the texture's images decodes, import calls `restore` to put the file's value
+    // back, so the material does not draw the neutral one.
+    struct ReplacedFactor
+    {
+        uint32_t material = 0;
+        uint32_t texture = 0;
+        std::function<void(scene::Material &)> restore;
+    };
+
     struct ImportOptions
     {
         int threads = 1; // image decoding and OBJ parsing; values below 1 mean 1
@@ -28,6 +45,7 @@ namespace importer
         // Normalized resolved path (or "missing:" + authored path) -> image index, so files
         // named several times become one image. Used by add_image_file.
         std::map<std::string, uint32_t> image_files;
+        std::vector<ReplacedFactor> replaced_factors;
         std::string error;
 
         // Keeps the first reason, so a specific message from deep in a parser survives the

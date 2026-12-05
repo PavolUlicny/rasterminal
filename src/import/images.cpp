@@ -324,4 +324,18 @@ namespace importer
             std::vector<uint8_t>().swap(image.bytes);
         }
     }
+
+    void restore_replaced_factors(scene::Scene &scene, const std::vector<ReplacedFactor> &factors)
+    {
+        const auto decoded = [&](uint32_t image)
+        { return image < scene.images.size() && !scene.images[image].levels.empty(); };
+        for (const ReplacedFactor &factor : factors)
+        {
+            const scene::Texture &texture = scene.textures.at(factor.texture);
+            if (!decoded(texture.image) && !decoded(texture.fallback))
+            {
+                factor.restore(scene.materials.at(factor.material));
+            }
+        }
+    }
 } // namespace importer

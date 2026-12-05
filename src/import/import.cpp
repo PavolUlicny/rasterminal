@@ -49,6 +49,7 @@ namespace importer
             }
 
             decode_images(scene, ctx->options.threads, ctx->diagnostics);
+            restore_replaced_factors(scene, ctx->replaced_factors);
 
             const std::string problem = scene::validate(scene);
             if (!problem.empty())

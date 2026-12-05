@@ -356,8 +356,9 @@ namespace importer::fbx
             }
 
             // Quads go through ufbx, which splits a non-planar quad along the diagonal Maya
-            // picks. Larger faces go through the shared triangulator: ufbx's ear clipping is
-            // quadratic in the corner count, and a fuzzed face can hold millions of corners.
+            // picks. Larger faces go through the shared triangulator: once a walk around the
+            // face finds no ear, ufbx clips the remaining corners in ring order, which can cover
+            // area outside a concave face.
             PolygonTriangulator triangulator;
             std::vector<vec3> polygon;
             std::vector<uint32_t> triangles;

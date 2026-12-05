@@ -1034,12 +1034,14 @@ namespace importer::assimp
 
         // Each mesh's scene material. `no_appearance` marks X3D Shapes without Appearance, which
         // share X3D's unlit white instead of Assimp's material 0. A mesh whose sidedness differs
-        // from its material's gets a copy that matches, one per material and side.
+        // from its material's gets a copy that matches, one per material and side, with the
+        // material's replaced factors.
         MaterialMap resolve_mesh_materials(
             const aiScene &scene,
             std::vector<uint32_t> by_material,
             const std::vector<std::optional<bool>> &mesh_double_sided,
             const std::vector<char> &no_appearance,
+            std::vector<ReplacedFactor> &replaced,
             scene::Scene &out
         )
         {
@@ -1075,9 +1077,20 @@ namespace importer::assimp
                     {
                         scene::Material copy = out.materials[material];
                         copy.double_sided = key.second;
+                        const uint32_t original = material;
                         material = static_cast<uint32_t>(out.materials.size());
                         out.materials.push_back(std::move(copy));
                         copies.emplace(key, material);
+                        const size_t registered = replaced.size();
+                        for (size_t r = 0; r < registered; r++)
+                        {
+                            if (replaced[r].material == original)
+                            {
+                                ReplacedFactor entry = replaced[r];
+                                entry.material = material;
+                                replaced.push_back(std::move(entry));
+                            }
+                        }
                     }
                 }
                 map.by_mesh[m] = material;
@@ -1300,8 +1313,10 @@ namespace importer::assimp
                                    extension == ".x3db";
             const bool three_mf_template =
                 extension == ".3mf" && values.diffuse.x == 0.0f && values.diffuse.y == 0.0f && values.diffuse.z == 0.0f;
-            if (diffuse.valid &&
-                (!values.diffuse_authored || (replacing && diffuse.blend == 1.0f) || three_mf_template))
+            // The file's color is set neutral once the map binds, and comes back if its image
+            // does not decode.
+            const bool replaced = diffuse.valid && values.diffuse_authored && replacing && diffuse.blend == 1.0f;
+            if (diffuse.valid && (!values.diffuse_authored || three_mf_template))
             {
                 values.diffuse = { 1.0f, 1.0f, 1.0f };
             }
@@ -1476,11 +1491,30 @@ namespace importer::assimp
                 store.bind(material.roughness_texture, rough);
             }
 
+            const scene::TextureRef &diffuse_bound = phong_model ? phong.diffuse_texture : material.base_color_texture;
+            if (replaced && diffuse_bound.valid())
+            {
+                const vec3 authored = values.diffuse;
+                material.base_color = { 1.0f, 1.0f, 1.0f, material.base_color.w };
+                phong.diffuse = { 1.0f, 1.0f, 1.0f };
+                ctx.replaced_factors.push_back({ material_map[i], diffuse_bound.texture,
+                                                 [authored](scene::Material &restored)
+                                                 {
+                                                     restored.base_color = { authored.x, authored.y, authored.z,
+                                                                             restored.base_color.w };
+                                                     if (restored.phong.has_value())
+                                                     {
+                                                         restored.phong->diffuse = authored;
+                                                     }
+                                                 } });
+            }
             if (phong_model)
             {
                 material.phong = std::move(phong);
             }
         }
-        return resolve_mesh_materials(scene, std::move(material_map), mesh_double_sided, no_appearance, out);
+        return resolve_mesh_materials(
+            scene, std::move(material_map), mesh_double_sided, no_appearance, ctx.replaced_factors, out
+        );
     }
 } // namespace importer::assimp
