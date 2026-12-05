@@ -421,41 +421,26 @@ namespace
         );
     }
 
-    void apply_alpha(Material &material, const scene::Material &source, float blend_alpha)
+    // `opacity` is the model's opacity factor. A Phong factor below 1 blends without a stated
+    // mode, because FBX and Assimp Phong materials leave the mode unstated.
+    void apply_alpha(Material &material, const scene::Material &source, float opacity, bool unstated_blends)
     {
         if (source.alpha_mode == scene::AlphaMode::Mask)
         {
             material.alpha_cutoff = source.alpha_cutoff;
         }
-        else if (source.alpha_mode == scene::AlphaMode::Blend)
+        else if (source.alpha_mode == scene::AlphaMode::Unspecified || source.alpha_mode == scene::AlphaMode::Blend)
         {
-            material.blend = true;
-            material.alpha = blend_alpha;
-        }
-    }
-
-    void apply_phong_alpha(Material &material, const scene::Material &source, const scene::Phong &phong)
-    {
-        if (source.alpha_mode == scene::AlphaMode::Mask)
-        {
-            material.alpha_cutoff = source.alpha_cutoff;
-        }
-        else if (source.alpha_mode == scene::AlphaMode::Blend)
-        {
-            material.blend = true;
-            material.alpha = phong.opacity;
-        }
-        else if (source.alpha_mode == scene::AlphaMode::Unspecified)
-        {
-            // MTL map_d cuts out by the diffuse texture's alpha.
+            // The renderer samples no opacity map, so the map becomes a cutout by the color
+            // texture's alpha and takes precedence over the factor.
             if (source.opacity_texture.valid())
             {
                 material.alpha_cutoff = 0.5f;
             }
-            else if (phong.opacity < 1.0f)
+            else if (source.alpha_mode == scene::AlphaMode::Blend || (unstated_blends && opacity < 1.0f))
             {
                 material.blend = true;
-                material.alpha = phong.opacity;
+                material.alpha = opacity;
             }
         }
     }
@@ -816,7 +801,7 @@ MaterialBaker::Impl::build(const scene::Material &source, const scene::Primitive
         }
         material.double_sided = source.double_sided;
         material.metallic = 0.0f;
-        apply_phong_alpha(material, source, phong);
+        apply_alpha(material, source, phong.opacity, true);
         return material;
     }
 
@@ -848,7 +833,7 @@ MaterialBaker::Impl::build(const scene::Material &source, const scene::Primitive
             bind(material.emissive_map, refs.emissive, primitive);
         }
         material.double_sided = source.double_sided;
-        apply_alpha(material, source, specular_glossiness.diffuse.w);
+        apply_alpha(material, source, specular_glossiness.diffuse.w, false);
         return material;
     }
 
@@ -885,8 +870,14 @@ MaterialBaker::Impl::build(const scene::Material &source, const scene::Primitive
     material.double_sided = source.double_sided;
     material.unlit = source.model == scene::ShadingModel::Unlit;
 
-    apply_alpha(material, source, source.base_color.w);
-    if (!material.blend && material.alpha_cutoff == 0.0f && source.transmission && source.transmission->factor > 0.0f)
+    // Transmission blends unless the material states a mask or a blend, and takes precedence over
+    // an opacity map, which would otherwise cut the glass out.
+    const bool stated = source.alpha_mode == scene::AlphaMode::Mask || source.alpha_mode == scene::AlphaMode::Blend;
+    if (stated || !source.transmission || !(source.transmission->factor > 0.0f))
+    {
+        apply_alpha(material, source, source.base_color.w, false);
+    }
+    else
     {
         material.blend = true;
         material.alpha = clamp(1.0f - source.transmission->factor, GLASS_ALPHA_FLOOR, 1.0f);

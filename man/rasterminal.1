@@ -83,7 +83,8 @@ big-endian hosts, Collada files with textured materials do not load.
 .PP
 Textures load by their content in any model format: PNG, JPEG, BMP, TGA, GIF
 (first frame), PSD, Radiance HDR, binary PGM and PPM, KTX2 (not HDR), WebP
-(not animated) and DDS. KTX2 and DDS cube maps and texture arrays do not load,
+(not animated) and DDS. KTX2 and DDS cube maps and texture arrays with more
+than one layer do not load,
 and DDS textures are limited to 16384 pixels per side.
 The viewer draws a model's triangles in their rest pose. Animation, skinning
 and morph targets do not play, cameras and lights in the file are ignored, and

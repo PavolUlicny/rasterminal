@@ -291,13 +291,13 @@ The glTF loader supports these extensions:
 | `KHR_materials_pbrSpecularGlossiness` | Specular-glossiness materials; glossiness comes from the factor, not the texture |
 | `KHR_materials_emissive_strength` | Emission brighter than the base factor allows |
 | `KHR_materials_transmission` | Transmission factor, approximated with alpha blending |
-| `KHR_materials_volume` | Attenuation color tints a transmissive material |
+| `KHR_materials_volume` | Attenuation color tints the transmission approximation |
 | `KHR_node_visibility` | Hidden nodes are not drawn |
 | `MSFT_lod` | The most detailed level of a node is drawn; a file that requires material levels does not load |
 
 The loader also reads `KHR_materials_anisotropy`, `KHR_materials_clearcoat`, `KHR_materials_diffuse_transmission`, `KHR_materials_dispersion`, `KHR_materials_ior`, `KHR_materials_iridescence`, `KHR_materials_sheen`, `KHR_materials_specular`, `KHR_materials_volume_scatter`, `KHR_materials_variants`, `KHR_lights_punctual`, `EXT_lights_image_based`, `KHR_animation_pointer` and `KHR_gaussian_splatting`, so files that require them load, but the image does not change. A file whose `extensionsRequired` names any other extension does not load.
 
-Textures load by their content, whatever the model format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Radiance HDR, binary PGM and PPM, KTX2 (not HDR), WebP (not animated) and DDS. KTX2 and DDS cube maps and texture arrays do not load, and DDS textures are limited to 16384 pixels per side.
+Textures load by their content, whatever the model format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Radiance HDR, binary PGM and PPM, KTX2 (not HDR), WebP (not animated) and DDS. KTX2 and DDS cube maps and texture arrays with more than one layer do not load, and DDS textures are limited to 16384 pixels per side.
 
 The viewer draws a model's triangles in their rest pose. Animation, skinning and morph targets do not play, cameras and lights in the file are ignored, and points, lines and Gaussian splats are not drawn.
 

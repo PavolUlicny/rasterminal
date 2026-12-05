@@ -272,7 +272,8 @@ echo "$COMMIT"
 To pin an older commit, set `COMMIT` to it instead. Record the printed commit in the table.
 
 Every translation unit that includes `jsmn.h` defines `JSMN_STATIC`, `JSMN_PARENT_LINKS` and
-`JSMN_STRICT` first, as cgltf does for its private copy. Parent links let a closing bracket
+`JSMN_STRICT` first. cgltf's private copy sets the last two and declares its functions `static`
+itself. Parent links let a closing bracket
 find its opening token without scanning back over its siblings, and strict mode adds syntax
 checks that the default mode skips. Strict mode still accepts some invalid JSON, such as `[1,]`. Such a unit must not also define
 `CGLTF_IMPLEMENTATION`, because cgltf's copy declares the same names. jsmn stores offsets in

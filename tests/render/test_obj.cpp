@@ -981,6 +981,21 @@ TEST(obj_valid, mtl_map_d_cuts_out_even_with_d_below_one)
     ASSERT_FALSE(m.materials[1].blend);
 }
 
+TEST(obj_valid, mtl_map_d_cuts_out_a_pbr_material)
+{
+    // Pr selects metallic-roughness shading, which must keep the map_d cutout too.
+    TmpFile mtl(tmp_path("rast_mapd_pbr.mtl"), "newmtl M\nKd 1 1 1\nPr 0.5\nd 0.5\nmap_d mask.png\n");
+    TmpFile obj(
+        tmp_path("rast_mapd_pbr.obj"), "mtllib rast_mapd_pbr.mtl\n"
+                                       "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                       "usemtl M\nf 1 2 3\n"
+    );
+    Mesh m = load_ok(obj.path);
+    ASSERT_TRUE(m.materials.size() >= 2);
+    ASSERT_NEAR(m.materials[1].alpha_cutoff, 0.5f, 1e-6f);
+    ASSERT_FALSE(m.materials[1].blend);
+}
+
 TEST(obj_valid, vertex_colors_extension)
 {
     // OBJ "v x y z r g b" extension: per-vertex RGB encoded directly in the v line.

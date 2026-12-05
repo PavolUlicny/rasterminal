@@ -293,8 +293,7 @@ TEST(obj_scene, phong_material)
     const scene::Material &material = only_material(scene);
     ASSERT_TRUE(material.name == "every");
     ASSERT_EQ(material.model, scene::ShadingModel::Phong);
-    // map_d cuts out, so d 0.75 does not state a blend.
-    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Unspecified);
+    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Blend);
     ASSERT_TRUE(material.phong.has_value());
     const scene::Phong &phong = *material.phong;
 
