@@ -14,9 +14,9 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `--sixel-colors auto|N|MIN-MAX` sets the sixel palette size. A range lets each scene take a size within it; `auto`, the default, is 24 to 64 colors.
 - `--bench-graphics kitty|sixel|blocks` makes `--bench` also encode each frame for that backend and report the encode time and bytes per frame. Kitty uses direct transport, the path a remote session takes.
 - A native FBX loader built on ufbx replaces Assimp's FBX importer. More files open, including FBX 6 ASCII files, and FBX files load about three times faster. Hidden nodes are not drawn, faces marked as holes are left out, and LOD groups draw their most detailed level.
-- KTX2, WebP and DDS textures load in every model format, chosen by file content rather than extension. DDS support covers BC1 to BC7 block compression and uncompressed formats.
+- KTX2, WebP and DDS textures load in every model format, chosen by file content rather than extension. DDS support covers 2D textures with BC1 to BC7 block compression or uncompressed formats.
 - glTF files draw `EXT_mesh_gpu_instancing` instances, `KHR_materials_pbrSpecularGlossiness` materials and `MSFT_texture_dds` textures, hide nodes that `KHR_node_visibility` marks hidden, and draw the most detailed `MSFT_lod` level.
-- OBJ materials use the PBR `Pr`, `Pm`, `map_Pr` and `map_Pm` statements and the `map_Ke` emission map.
+- OBJ materials use the PBR `Pr`, `Pm`, `map_Pr` and `map_Pm` statements.
 - Binary STL files with facet colors in the VisCAM/SolidView or Materialise Magics convention draw in those colors.
 - PLY faces stored as triangle strips load. A PLY file with several MeshLab `TextureFile` comments textures each face from the file its `texnumber` names; only the first texture was used before.
 
@@ -27,7 +27,11 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - In every format, a texture missing from its stored path is also looked for by file name in the model's directory, and both lookups ignore letter case. A note names the file used.
 - Materials read through Assimp keep the specular color their file states. A material that states none no longer gets a default highlight.
 - glTF normal maps use the tangents the file stores, where it stores them, instead of tangents derived from the texture coordinates.
-- Malformed files fail with an error instead of loading partially. Examples are OBJ faces with out-of-range indices, glTF primitives with a gap in their `TEXCOORD_n` sets, and glTF files whose `extensionsRequired` lists an extension rasterminal does not read.
+- Malformed files fail with an error instead of loading partially. Examples are OBJ faces with out-of-range indices and glTF primitives with a gap in their `TEXCOORD_n` sets.
+- A glTF file whose `extensionsRequired` lists an extension rasterminal does not read fails to load, as the glTF specification requires.
+- PLY headers are limited to 1 MB, with lines up to 64 KB.
+- An MTL material with a PBR statement, such as `Pr` or `Pm`, draws with PBR shading, which does not use `map_Ks`.
+- rasterminal prints a `note:` line for each texture it cannot find or decode, and a failed load prints its reason before the summary line.
 - `--bench` draws frames with `--bg` and `--wireframe-color`, as the viewer does. It used to ignore both and always draw on black with a white wireframe. Render times are unaffected, but `--bench-graphics` now encodes the frame a terminal would receive.
 - Sixel images use a palette fitted to each frame instead of the fixed 240-color xterm palette. Colors are much closer to the rendered image, especially in dark and muted scenes, and only the palette's registers are sent. Frames are about the same size on average, because a color pass may also paint pixels that a later pass covers, which merges runs. Muted, detailed scenes such as Sponza are still larger, typically by about a quarter and at most about two and a half times, so they reach xterm's default `maxStringParse` limit at smaller windows.
 - The startup query asks for the terminal's sixel color register count, and the palette never uses more registers than the terminal reports.
@@ -45,6 +49,8 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - X3D `TextureTransform` nodes apply to their textures, shapes with `solid="false"` draw both sides, and shininess uses X3D's scale. Geometry without texture coordinates gets X3D's default mapping, and a shape without an `Appearance` draws unlit in white.
 - In formats read through Assimp, such as LightWave, NFF and X3D, textures mapped by a sphere or cylinder projection no longer smear across the seam. Box projections used to leave the texture coordinates unset, and a projection over a flat model failed the load.
 - OFF files with both vertex normals and vertex colors draw the right colors. Assimp read each color one value early.
+- PLY files with face colors keep their authored vertex normals. They were replaced with computed ones.
+- Binary PGM and PPM textures with 16-bit samples, or with a maxval below the format's maximum, decode correctly. 16-bit samples were read in the wrong byte order, and a lower maxval was not scaled up.
 - 3MF colors are read as sRGB, as the format defines, and 3MF textures apply their tile style.
 - On big-endian hosts such as s390x, PLY, STL and glTF files load correctly. Draco-compressed glTF meshes and Collada files with textured materials still do not load there.
 - Below 10 fps, from a low `--fps` cap or a slow machine, auto-rotation and keyboard camera controls run at their documented per-second rates. They used to slow down with the frame rate, so `--fps 5` spun at half the `--spin-speed`. A single key tap still moves as far as at higher frame rates.

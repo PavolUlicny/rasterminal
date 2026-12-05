@@ -71,7 +71,7 @@ add_compile_definitions(_FILE_OFFSET_BITS=64)
 
 # Vendored libraries
 add_library(rasterminal_vendor INTERFACE)
-# pugixml is compiled into Assimp; the Collada precheck reads one element with it.
+# pugixml is compiled into Assimp; the AMF, 3MF, Collada and X3D scans read XML with it.
 foreach(lib cgltf stb meshoptimizer/src draco/src
             basisu/transcoder basisu/zstd libwebp miniz ufbx jsmn bcdec assimp/contrib/pugixml/src)
   target_include_directories(rasterminal_vendor SYSTEM INTERFACE
@@ -82,6 +82,17 @@ endforeach()
 set_source_files_properties(
   vendor/basisu/basisu_impl.cpp
   PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
+
+# Keeps a vendored target out of LTO. The per-configuration properties are cleared too,
+# because CMAKE_INTERPROCEDURAL_OPTIMIZATION_<CONFIG> on the command line sets them and they
+# override the generic one.
+function(rasterminal_disable_ipo target)
+  set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
+  foreach(config Debug Release RelWithDebInfo MinSizeRel ${CMAKE_BUILD_TYPE} ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${config}" config)
+    set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_${config} FALSE)
+  endforeach()
+endfunction()
 
 # Assimp is static and import-only. Native formats remain exclusive to their loaders.
 # Function scope contains Assimp's variables and must precede the global miniz definitions.
@@ -114,9 +125,8 @@ function(rasterminal_add_assimp)
   set(ASSIMP_BUILD_GLTF_IMPORTER OFF)
   set(ASSIMP_BUILD_FBX_IMPORTER OFF)
   add_subdirectory(vendor/assimp EXCLUDE_FROM_ALL)
-  # Keep project IPO settings out of vendored code.
-  set_property(TARGET assimp PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
-  set_property(TARGET zlibstatic PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
+  rasterminal_disable_ipo(assimp)
+  rasterminal_disable_ipo(zlibstatic)
   # zlib 1.2.13 mistakes Clang's TARGET_OS_MAC builtin for legacy Mac OS and breaks fdopen.
   if(APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
     include(CheckCCompilerFlag)
@@ -197,6 +207,7 @@ add_library(rasterminal_c OBJECT
   vendor/ufbx/ufbx.c
   vendor/bcdec/bcdec_impl.c
   ${WEBP_DEC_SRCS})
+rasterminal_disable_ipo(rasterminal_c)
 # Preserve MSVC's default C mode.
 if(NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
   set_target_properties(rasterminal_c PROPERTIES

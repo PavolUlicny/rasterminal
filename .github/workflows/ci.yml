@@ -393,12 +393,15 @@ jobs:
       - name: Install cppcheck
         run: apt-get update && apt-get install -y cppcheck && cppcheck --version
 
+      # The build defines BCDEC_BC4BC5_PRECISE, which changes bcdec's declarations. -D alone
+      # would check only that configuration; --force keeps every #ifdef combination.
       - name: Run cppcheck
         run: >
           cppcheck --enable=all --std=c++17 --check-level=normal --error-exitcode=1
           --inline-suppr
           --suppress=missingIncludeSystem
           --suppressions-list=cppcheck-suppressions.txt
+          -D BCDEC_BC4BC5_PRECISE --force
           -I .
           -I tooling/assimp-config
           -I vendor/assimp/include
@@ -444,6 +447,7 @@ jobs:
         env:
           CC: ${{ matrix.cc }}
           CXX: ${{ matrix.cxx }}
+          CFLAGS: ${{ matrix.san_flags }}
           CXXFLAGS: ${{ matrix.san_flags }}
           LDFLAGS: ${{ matrix.san_flags }}
         run: cmake -B build -DCMAKE_BUILD_TYPE=Debug

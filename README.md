@@ -10,7 +10,7 @@
 
 **A 3D model viewer that renders entirely in your terminal.**
 
-rasterminal renders on the CPU in real time, with no GPU or display server. It runs on Linux, macOS and Windows, and works over SSH. Native loaders handle OBJ, PLY, STL, glTF and FBX; Assimp handles more than 40 other formats.
+rasterminal renders on the CPU in real time, with no GPU or display server. It runs on Linux, macOS and Windows, and works over SSH. Native loaders handle OBJ, PLY, STL, glTF and FBX; Assimp handles 40 other formats.
 
 ![rasterminal spinning a model](assets/demo.gif)
 
@@ -187,7 +187,7 @@ String values are case-insensitive. Value flags accept `--flag value`, `--flag=v
 | `--cull` / `--no-cull` | none | `on` | Backface culling initial state |
 | `--texture` / `--no-texture` | none | `on` | Texture rendering initial state |
 | `--ao` / `--no-ao` | none | `on` | Baked ambient occlusion |
-| `--smooth-angle` | none | `60` | Crease angle `[0, 180]` for computed normals; ignored for OBJ smoothing groups |
+| `--smooth-angle` | none | `60` | Crease angle `[0, 180]` for computed normals; ignored for OBJ smoothing groups and FBX files, which smooth by their own rules |
 
 ### Camera and motion
 
@@ -269,8 +269,8 @@ Terminals do not report key releases, so only the most recently pressed movement
 
 | Format | Support |
 | --- | --- |
-| OBJ / MTL | Triangles and polygons of any size, smoothing groups; Phong and PBR materials with diffuse, specular, normal or bump, emissive, roughness and metallic maps |
-| PLY | ASCII and binary, little-endian and big-endian; polygons of any size and triangle strips, vertex and face colors, and the textures MeshLab `TextureFile` comments name |
+| OBJ / MTL | Triangles and polygons of any size, smoothing groups; Phong and PBR materials with diffuse, normal or bump, emissive, roughness and metallic maps; specular maps in Phong materials |
+| PLY | ASCII and binary, little-endian and big-endian; polygons of any size and triangle strips, vertex and face colors, and the textures MeshLab `TextureFile` comments name; headers limited to 1 MB with lines up to 64 KB |
 | STL | ASCII and binary; VisCAM/SolidView and Materialise Magics facet colors; Z-up coordinates remapped to Y-up; ASCII lines limited to 64 KB |
 | glTF 2.0 / GLB | External and embedded data; PBR materials, vertex colors, double-sided materials and a second UV set, `TEXCOORD_1` |
 | FBX | Binary and ASCII; node hierarchy, polygons of any size, Phong and PBR materials, embedded textures; hidden nodes are not drawn, and LOD groups draw their most detailed level |
@@ -288,15 +288,16 @@ The glTF loader supports these extensions:
 | `MSFT_texture_dds` | DDS textures |
 | `KHR_texture_transform` | Texture transforms |
 | `KHR_materials_unlit` | Unlit materials |
-| `KHR_materials_pbrSpecularGlossiness` | Specular-glossiness materials |
+| `KHR_materials_pbrSpecularGlossiness` | Specular-glossiness materials; glossiness comes from the factor, not the texture |
 | `KHR_materials_emissive_strength` | Emission brighter than the base factor allows |
-| `KHR_materials_transmission` | Transmission, approximated with alpha blending |
+| `KHR_materials_transmission` | Transmission factor, approximated with alpha blending |
+| `KHR_materials_volume` | Attenuation color tints a transmissive material |
 | `KHR_node_visibility` | Hidden nodes are not drawn |
-| `MSFT_lod` | The most detailed level is drawn |
+| `MSFT_lod` | The most detailed level of a node is drawn; a file that requires material levels does not load |
 
-The loader also reads the other `KHR_materials_*` extensions, `KHR_materials_variants`, `KHR_lights_punctual`, `EXT_lights_image_based`, `KHR_animation_pointer` and `KHR_gaussian_splatting`, so files that require them load, but the image does not change. A file whose `extensionsRequired` names any other extension does not load.
+The loader also reads `KHR_materials_anisotropy`, `KHR_materials_clearcoat`, `KHR_materials_diffuse_transmission`, `KHR_materials_dispersion`, `KHR_materials_ior`, `KHR_materials_iridescence`, `KHR_materials_sheen`, `KHR_materials_specular`, `KHR_materials_volume_scatter`, `KHR_materials_variants`, `KHR_lights_punctual`, `EXT_lights_image_based`, `KHR_animation_pointer` and `KHR_gaussian_splatting`, so files that require them load, but the image does not change. A file whose `extensionsRequired` names any other extension does not load.
 
-Textures load by their content, whatever the model format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Radiance HDR, PNM, KTX2, WebP and DDS.
+Textures load by their content, whatever the model format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Radiance HDR, binary PGM and PPM, KTX2 (not HDR), WebP (not animated) and DDS. KTX2 and DDS cube maps and texture arrays do not load, and DDS textures are limited to 16384 pixels per side.
 
 The viewer draws a model's triangles in their rest pose. Animation, skinning and morph targets do not play, cameras and lights in the file are ignored, and points, lines and Gaussian splats are not drawn.
 
@@ -344,7 +345,7 @@ All third-party libraries are included under [`vendor/`](vendor/). See the [vend
 | [basis_universal](https://github.com/BinomialLLC/basis_universal) | v2_50 | Apache-2.0 | KTX2 / Basis Universal texture transcoding |
 | [zstd](https://github.com/facebook/zstd) | bundled with basis_universal v2_50 | BSD-3 | Zstd decompression for KTX2 UASTC payloads |
 | [libwebp](https://chromium.googlesource.com/webm/libwebp) | v1.6.0 | BSD-3 + PATENTS | WebP texture decoding |
-| [miniz](https://github.com/richgel999/miniz) | 3.1.2 | MIT | zlib deflate for the kitty graphics direct transport |
+| [miniz](https://github.com/richgel999/miniz) | 3.1.2 | MIT | zlib deflate for the kitty graphics direct transport; ZIP reading for 3MF and IFCZIP |
 
 ## License
 

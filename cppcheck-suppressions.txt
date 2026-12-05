@@ -1,9 +1,6 @@
 // Vendored headers are outside project analysis.
 *:vendor/*
 
-// cppcheck cannot cover every stb_image configuration.
-toomanyconfigs
-
 // Tests exercise these header utilities.
 unusedFunction:src/terminal/framebuffer.h
 unusedFunction:src/math/linalg.h
@@ -14,7 +11,7 @@ unusedFunction:src/import/resources.h
 // suppressions to become unmatched if a later cppcheck version stops reporting them.
 unmatchedSuppression:src/main.cpp
 
-// The Windows shared-memory stub makes two framebuffer conditions appear constant.
+// The Windows shared-memory stub makes a framebuffer condition appear constant.
 unmatchedSuppression:src/terminal/framebuffer.cpp
 
 // Header suppressions have no unmatched pair because headers are not primary inputs.

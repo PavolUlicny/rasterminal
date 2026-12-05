@@ -180,7 +180,7 @@ namespace
         refs.mr = valid_ref(material.metallic_roughness_texture);
         refs.roughness = valid_ref(material.roughness_texture);
         refs.metallic = valid_ref(material.metallic_texture);
-        refs.normal = valid_ref(material.normal_texture);
+        refs.normal = material.normal_texture.valid() ? &material.normal_texture : valid_ref(material.bump_texture);
         refs.occlusion = valid_ref(material.occlusion_texture);
         return refs;
     }
@@ -860,10 +860,17 @@ MaterialBaker::Impl::build(const scene::Material &source, const scene::Primitive
     material.roughness = source.roughness;
     bind_mr(material.mr_map, refs, primitive);
     bind(material.diffuse_map, refs.diffuse, primitive);
-    bind(material.normal_map, refs.normal, primitive);
-    if (refs.normal != nullptr)
+    if (refs.normal == &source.bump_texture)
     {
-        material.normal_scale = refs.normal->scale;
+        bind_bump(material.normal_map, refs.normal, primitive);
+    }
+    else
+    {
+        bind(material.normal_map, refs.normal, primitive);
+        if (refs.normal != nullptr)
+        {
+            material.normal_scale = refs.normal->scale;
+        }
     }
     bind(material.occlusion_map, refs.occlusion, primitive);
     if (refs.occlusion != nullptr)

@@ -656,7 +656,7 @@ namespace
             "                                  terminal is --bench-size 240x124\n"
             "          --smooth-angle DEG     Crease angle for computed normals (default: 60)\n"
             "                                  0=faceted, 180=smooth\n"
-            "                                  ignored when an OBJ authors smoothing groups\n"
+            "                                  ignored for OBJ smoothing groups and FBX\n"
             "          --color <mode>         Color output (default: auto)\n"
             "                                  truecolor|24bit|256|auto\n"
             "                                  auto detects from COLORTERM/TERM/TMUX/STY\n"

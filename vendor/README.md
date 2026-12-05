@@ -1,8 +1,9 @@
 # Vendored libraries
 
 Each library is vendored as a header, source subset or full tree according to the
-project's needs. Do not edit vendored files by hand. `vendor/.clang-format` disables
-formatting and `.gitattributes` suppresses their diffs. Use the recipes below for updates.
+project's needs. Do not edit vendored files by hand: the only changes are the ones a recipe
+below makes, such as removing the banner from Draco's generated feature header.
+`vendor/.clang-format` disables formatting and `.gitattributes` suppresses their diffs.
 
 Run the commands below from the repository root unless a recipe changes directory.
 Run the update recipes in Bash. They rely on brace expansion and word splitting
@@ -74,6 +75,11 @@ Enabled:  AMF 3DS AC ASE ASSBIN B3D BVH COLLADA DXF CSM HMP IRRMESH IQM IRR LWO 
           Q3D Q3BSP RAW SIB SMD TERRAGEN 3D X X3D 3MF MMD
 Disabled: OBJ PLY FBX STL USD GLTF
 ```
+
+Project code also uses two dependencies directly. The Assimp scans in `src/import/formats/`
+read AMF, 3MF, Collada and X3D XML with the pugixml copy in `contrib/pugixml`, which CMake puts
+on the include path, so it must survive the pruning above. The 3MF and IFCZIP scans inflate
+ZIP entries with `vendor/miniz`, not with Assimp's zlib.
 
 Inspect the final link graph. Assimp and `zlibstatic` must come from `vendor/assimp/`,
 with no system or downloaded dependency. Keep the zlib 1.2.13 Darwin workaround in the
@@ -256,16 +262,19 @@ jsmn tokenizes the glTF JSON that cgltf does not parse. Upstream's last tag, v1.
 its warning fixes, so the pin is a `master` commit:
 
 ```bash
-COMMIT=<commit>
+COMMIT=$(git ls-remote https://github.com/zserge/jsmn.git HEAD | cut -f1)
 for f in jsmn.h LICENSE; do
     curl -fsSL "https://raw.githubusercontent.com/zserge/jsmn/${COMMIT}/$f" -o "vendor/jsmn/$f"
 done
-git ls-remote https://github.com/zserge/jsmn.git HEAD
+echo "$COMMIT"
 ```
 
+To pin an older commit, set `COMMIT` to it instead. Record the printed commit in the table.
+
 Every translation unit that includes `jsmn.h` defines `JSMN_STATIC`, `JSMN_PARENT_LINKS` and
-`JSMN_STRICT` first, as cgltf does for its private copy. Parent links keep parsing linear in
-the input size, and strict mode rejects invalid JSON. Such a unit must not also define
+`JSMN_STRICT` first, as cgltf does for its private copy. Parent links let a closing bracket
+find its opening token without scanning back over its siblings, and strict mode adds syntax
+checks that the default mode skips. Strict mode still accepts some invalid JSON, such as `[1,]`. Such a unit must not also define
 `CGLTF_IMPLEMENTATION`, because cgltf's copy declares the same names. jsmn stores offsets in
 `int`, so callers reject input longer than `INT_MAX` bytes.
 
@@ -275,12 +284,14 @@ bcdec decodes BC1 to BC7 blocks for DDS textures. Upstream has no tags. The head
 version, and the pin is a `main` commit:
 
 ```bash
-COMMIT=<commit>
+COMMIT=$(git ls-remote https://github.com/iOrange/bcdec.git HEAD | cut -f1)
 for f in bcdec.h LICENSE; do
     curl -fsSL "https://raw.githubusercontent.com/iOrange/bcdec/${COMMIT}/$f" -o "vendor/bcdec/$f"
 done
-git ls-remote https://github.com/iOrange/bcdec.git HEAD
+echo "$COMMIT"
 ```
+
+To pin an older commit, set `COMMIT` to it instead. Record the printed commit in the table.
 
 `bcdec_impl.c` is project-owned and builds the implementation in `rasterminal_c`.
 `BCDEC_BC4BC5_PRECISE` is a global define because it changes the BC4 and BC5 declarations,

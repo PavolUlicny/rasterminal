@@ -365,8 +365,11 @@ namespace importer
 
                 material.base_color = { phong.diffuse.x, phong.diffuse.y, phong.diffuse.z, phong.opacity };
                 material.phong = phong;
-                // A metallic-roughness consumer reads opacity only under a stated blend.
-                material.alpha_mode = phong.opacity < 1.0f ? scene::AlphaMode::Blend : scene::AlphaMode::Unspecified;
+                // A metallic-roughness consumer reads opacity only under a stated blend. A map_d
+                // leaves the mode unstated, because the map cuts out instead of blending.
+                material.alpha_mode = phong.opacity < 1.0f && !material.opacity_texture.valid()
+                                          ? scene::AlphaMode::Blend
+                                          : scene::AlphaMode::Unspecified;
                 // The model follows what the file states, not the values: any physically based
                 // statement selects it, and Pr 0 is a mirror. A map with no factor beside it
                 // reads at full strength, as a map multiplies its factor.

@@ -39,7 +39,10 @@ and fixtures stay at `tests/` root.
 Only `src/platform/` includes OS headers (`<windows.h>`, `<unistd.h>`, `<termios.h>`,
 `<sys/...>`) or branches on the target OS. Other code calls the interfaces in
 `src/platform/`. Compiler- and CPU-specific code, such as intrinsics, diagnostic
-pragmas and inlining attributes, stays next to the code that uses it.
+pragmas and inlining attributes, stays next to the code that uses it. So do C library
+extensions that differ by platform, such as the locale-aware number parsers in
+`src/import/numbers.cpp`, and workarounds for a vendored library's platform gaps, such
+as the Windows lock around libwebp in `src/import/decode/webp.cpp`.
 
 Headers use `.h`.
 

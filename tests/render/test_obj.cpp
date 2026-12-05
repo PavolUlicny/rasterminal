@@ -404,6 +404,22 @@ TEST(obj_bump, chromatic_map_bump_kept_as_normal_map)
     ASSERT_EQ(nm->pixels[2], uint8_t{ 255 });
 }
 
+TEST(obj_bump, pbr_material_converts_its_bump_map)
+{
+    // A PBR statement selects metallic-roughness shading, which must still draw the bump map.
+    const std::vector<uint8_t> tex = bmp_1x1(128, 128, 128);
+    TmpFile bmp(tmp_path("bump_gray.bmp"), tex.data(), tex.size());
+    TmpFile mtl(tmp_path("bump.mtl"), "newmtl M\nKd 0.5 0.5 0.5\nPr 0.5\nmap_Bump bump_gray.bmp\n");
+    TmpFile obj(tmp_path("bump.obj"), kBumpObj);
+
+    Mesh m = load_ok(obj.path);
+    ASSERT_TRUE(m.materials.size() >= 2);
+    const Texture *nm = m.tex_at(m.materials[1].normal_map.tex);
+    ASSERT_TRUE(nm != nullptr);
+    ASSERT_EQ(nm->pixels[0], uint8_t{ 128 });
+    ASSERT_EQ(nm->pixels[2], uint8_t{ 255 });
+}
+
 TEST(obj_bump, explicit_imfchan_forces_height_on_chromatic)
 {
     const std::vector<uint8_t> tex = bmp_1x1(200, 128, 64); // chromatic, but -imfchan declares scalar
@@ -948,6 +964,21 @@ TEST(obj_valid, mtl_map_d_sets_alpha_cutoff)
     Mesh m = load_ok(obj.path);
     ASSERT_TRUE(m.materials.size() >= 2);
     ASSERT_NEAR(m.materials[1].alpha_cutoff, 0.5f, 1e-6f);
+}
+
+TEST(obj_valid, mtl_map_d_cuts_out_even_with_d_below_one)
+{
+    // map_d takes precedence over a scalar dissolve: the material cuts out and does not blend.
+    TmpFile mtl(tmp_path("rast_mapd_d.mtl"), "newmtl M\nKd 1 1 1\nd 0.5\nmap_d mask.png\n");
+    TmpFile obj(
+        tmp_path("rast_mapd_d.obj"), "mtllib rast_mapd_d.mtl\n"
+                                     "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                     "usemtl M\nf 1 2 3\n"
+    );
+    Mesh m = load_ok(obj.path);
+    ASSERT_TRUE(m.materials.size() >= 2);
+    ASSERT_NEAR(m.materials[1].alpha_cutoff, 0.5f, 1e-6f);
+    ASSERT_FALSE(m.materials[1].blend);
 }
 
 TEST(obj_valid, vertex_colors_extension)

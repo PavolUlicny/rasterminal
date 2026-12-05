@@ -27,7 +27,7 @@ namespace importer::gltf
     class JsonValue
     {
       public:
-        // False with `error` set on malformed JSON (jsmn in strict mode).
+        // False with `error` set on JSON that jsmn's strict mode rejects.
         [[nodiscard]] bool parse(std::string_view text, std::string &error);
 
         [[nodiscard]] int member(int object, std::string_view key) const; // object member value

@@ -816,7 +816,8 @@ miniz (https://github.com/richgel999/miniz)
 ================================================================================
 
 rasterminal vendors the miniz single-file amalgamation (`miniz.c`/`miniz.h`),
-used to zlib-compress kitty graphics frames for the direct transport.
+used to zlib-compress kitty graphics frames for the direct transport and to read ZIP
+entries of 3MF and IFCZIP models.
 
 Copyright 2013-2014 RAD Game Tools and Valve Software
 Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC

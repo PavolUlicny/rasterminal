@@ -46,15 +46,19 @@ mode works with redirected streams.
 .TP
 .B .obj
 Wavefront OBJ with optional .mtl files for Phong and PBR materials with
-diffuse, specular, normal or bump, emissive, roughness and metallic maps.
+diffuse, normal or bump, emissive, roughness and metallic maps, plus specular
+maps in Phong materials.
 Polygons of any size and smoothing groups.
 .TP
 .B .ply
-ASCII or binary, little-endian or big-endian, with vertex and face colors.
+ASCII or binary, little-endian or big-endian. Polygons of any size and
+triangle strips, vertex and face colors, and the textures MeshLab
+.B TextureFile
+comments name. Headers are limited to 1 MB, with lines up to 64 KB.
 .TP
 .B .stl
-ASCII or binary. Z\-up coordinates are remapped to Y\-up. ASCII lines are
-limited to 64 KB.
+ASCII or binary, with VisCAM/SolidView and Materialise Magics facet colors.
+Z\-up coordinates are remapped to Y\-up. ASCII lines are limited to 64 KB.
 .TP
 .B .gltf, .glb
 glTF 2.0 with PBR materials, textures, node transforms and mesh instancing.
@@ -78,7 +82,9 @@ textures, using the first texture for each supported material role. On
 big-endian hosts, Collada files with textured materials do not load.
 .PP
 Textures load by their content in any model format: PNG, JPEG, BMP, TGA, GIF
-(first frame), PSD, Radiance HDR, PNM, KTX2, WebP and DDS.
+(first frame), PSD, Radiance HDR, binary PGM and PPM, KTX2 (not HDR), WebP
+(not animated) and DDS. KTX2 and DDS cube maps and texture arrays do not load,
+and DDS textures are limited to 16384 pixels per side.
 The viewer draws a model's triangles in their rest pose. Animation, skinning
 and morph targets do not play, cameras and lights in the file are ignored, and
 points, lines and Gaussian splats are not drawn.
@@ -239,7 +245,8 @@ a hard edge above it. Default
 .B 0
 is faceted,
 .B 180
-is fully smooth. Ignored when an OBJ file defines smoothing groups.
+is fully smooth. Ignored when an OBJ file defines smoothing groups, and for
+FBX files, which smooth by their own rules.
 .TP
 .BI \-\-color " mode"
 Color output:
@@ -276,8 +283,8 @@ prefers kitty, then sixel, then blocks. The default is
 A sixel image is drawn at native resolution with a palette fitted to each
 frame; see
 .BR \-\-sixel\-colors .
-It uses whole 6-pixel bands and leaves the last terminal row clear to prevent scrolling,
-even under
+It uses whole 6-pixel bands and leaves the last terminal row clear to prevent
+scrolling, even under
 .BR \-\-no\-hud .
 It honors the terminal's advertised image limit and centers a limited image when
 the cell size is known. xterm defaults to 1000x1000 pixels and discards larger
