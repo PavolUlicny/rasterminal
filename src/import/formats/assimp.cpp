@@ -1232,7 +1232,10 @@ namespace importer
         // The lookup covers the authored nodes only, so the camera and light helpers appended
         // below never satisfy a name another item references.
         const assimp::NodeLookup nodes = assimp::nodes_by_name(out);
-        assimp::read_skins(*source, mesh_lists, nodes, ctx, out);
+        if (!assimp::read_skins(*source, mesh_lists, nodes, ctx, out))
+        {
+            return false;
+        }
         if (collada)
         {
             set_skeleton_roots(collada_nodes.skeletons, nodes, out);

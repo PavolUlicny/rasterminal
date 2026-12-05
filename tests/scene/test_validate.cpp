@@ -281,6 +281,14 @@ TEST(validate, lod_groups_are_checked)
     s.nodes[0].lod = lod;
     expect_error(s, "nodes[0].lod.levels[2]");
 
+    // The first level that repeats an earlier one is named, not the last.
+    s = valid_scene();
+    s.nodes.resize(4);
+    lod.levels = { 0, 2, 3, 2, 0 };
+    lod.thresholds = { 1.0, 2.0, 3.0, 4.0 };
+    s.nodes[0].lod = lod;
+    expect_error(s, "nodes[0].lod.levels[3]");
+
     // Distances rise and coverage falls; equal neighbours are in order either way.
     s = valid_scene();
     s.nodes.resize(4);
@@ -739,6 +747,11 @@ TEST(validate, animation_playback_ranges_are_paired)
 
     s.animations[0].start = -std::numeric_limits<double>::infinity();
     expect_error(s, "animations[0]");
+
+    // An infinite end is in order after any start, so only the finiteness rule catches it.
+    s.animations[0].start = 0.0;
+    s.animations[0].end = std::numeric_limits<double>::infinity();
+    expect_error(s, "animations[0]");
 }
 
 TEST(validate, animation_channels_are_checked)
@@ -1026,6 +1039,12 @@ TEST(validate, splat_attributes_are_checked)
     ASSERT_TRUE(scene::validate(with_splat("splat:rotation", 4, rotations)).empty());
     rotations[8] = 0.1f;
     expect_error(with_splat("splat:rotation", 4, rotations), C + ".values[8]");
+    // The length may stray 1e-4 from 1.
+    rotations[8] = 0.0f;
+    rotations[11] = 0.8001f;
+    ASSERT_TRUE(scene::validate(with_splat("splat:rotation", 4, rotations)).empty());
+    rotations[11] = 0.80015f;
+    expect_error(with_splat("splat:rotation", 4, rotations), C + ".values[8]");
 
     expect_error(with_splat("splat:sh", 6, std::vector<float>(18, 0.0f)), C + ".components");
     std::vector<float> sh(27, 0.0f);
@@ -1173,12 +1192,24 @@ TEST(validate, blended_skins_need_the_dual_quaternion_share)
     s.skins[0].method = scene::SkinningMethod::Blended;
     expect_error(s, "meshes[0].primitives[0].vertices.custom");
 
+    // The share is one number per vertex; two components are no share.
     scene::CustomAttribute share;
     share.name = "skin:dq_weight";
+    share.components = 2;
+    share.values = { 0.0f, 0.0f, 0.5f, 0.5f, 1.0f, 1.0f };
+    s.meshes[0].primitives[0].vertices.custom.push_back(share);
+    expect_error(s, "meshes[0].primitives[0].vertices.custom");
+
     share.components = 1;
     share.values = { 0.0f, 0.5f, 1.0f };
-    s.meshes[0].primitives[0].vertices.custom.push_back(share);
+    s.meshes[0].primitives[0].vertices.custom.back() = share;
     ASSERT_TRUE(scene::validate(s).empty());
+
+    // Every skinned primitive of the mesh needs its own share.
+    scene::Primitive unshared = s.meshes[0].primitives[0];
+    unshared.vertices.custom.pop_back();
+    s.meshes[0].primitives.push_back(unshared);
+    expect_error(s, "meshes[0].primitives[1].vertices.custom");
 }
 
 TEST(validate, weights_channel_matches_the_target_count)

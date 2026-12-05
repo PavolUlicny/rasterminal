@@ -524,7 +524,8 @@ namespace importer::assimp
         // One joint set group per primitive of a skinned mesh: each vertex's influences sorted
         // by decreasing weight, split into groups of four with joint 0 and weight 0 padding the
         // unused slots. `joint_of_bone` gives the joint index of each of the mesh's bones.
-        void fill_joint_sets(
+        // Fails on a weight that is not finite, which has no place in that order.
+        [[nodiscard]] bool fill_joint_sets(
             const aiMesh &mesh,
             const std::vector<uint16_t> &joint_of_bone,
             const std::string &skin_name,
@@ -550,6 +551,13 @@ namespace importer::assimp
                             ctx.diagnostics.note(std::move(message));
                         }
                         continue;
+                    }
+                    if (!std::isfinite(weight.mWeight))
+                    {
+                        std::string message = "skin '" + skin_name;
+                        message += "': bone '" + name + "' has a weight that is not finite";
+                        ctx.fail(message);
+                        return false;
                     }
                     influences[weight.mVertexId].emplace_back(joint_of_bone[b], weight.mWeight);
                 }
@@ -595,6 +603,7 @@ namespace importer::assimp
                 }
                 out.vertices.joints.push_back(std::move(set));
             }
+            return true;
         }
 
         const char *morph_method_name(aiMorphingMethod method)
@@ -623,7 +632,7 @@ namespace importer::assimp
         return lookup;
     }
 
-    void read_skins(
+    bool read_skins(
         const aiScene &source,
         const std::vector<std::vector<uint32_t>> &mesh_lists,
         const NodeLookup &nodes,
@@ -718,10 +727,13 @@ namespace importer::assimp
             std::set<std::string> range_noted;
             for (size_t p = 0; p < list.size(); ++p)
             {
-                fill_joint_sets(
-                    *source.mMeshes[list[p]], joint_of_bone[p], skin_name, range_noted, ctx,
-                    out.meshes[mesh_index].primitives[p]
-                );
+                if (!fill_joint_sets(
+                        *source.mMeshes[list[p]], joint_of_bone[p], skin_name, range_noted, ctx,
+                        out.meshes[mesh_index].primitives[p]
+                    ))
+                {
+                    return false;
+                }
             }
         }
         for (scene::Node &node : out.nodes)
@@ -731,6 +743,7 @@ namespace importer::assimp
                 node.skin = skin_of_mesh[node.mesh];
             }
         }
+        return true;
     }
 
     void read_morph_targets(

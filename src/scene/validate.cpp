@@ -118,10 +118,12 @@ namespace scene
             // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
             const Scene &s_;
             std::string error_;
-            // Per mesh, filled by check_meshes: the target count every primitive shares, and
-            // one past the largest joint index any joint set uses (0 without joint sets).
+            // Per mesh, filled by check_meshes: the target count every primitive shares, one
+            // past the largest joint index any joint set uses (0 without joint sets), and the
+            // first primitive with joint sets but no skin:dq_weight (SIZE_MAX if none).
             std::vector<size_t> mesh_targets_;
             std::vector<uint32_t> mesh_joint_extent_;
+            std::vector<size_t> mesh_unshared_;
 
             bool fail(const std::string &path, const std::string &message)
             {
@@ -301,20 +303,32 @@ namespace scene
                     continue;
                 }
                 const LodGroup &lod = *node.lod;
+                std::vector<std::pair<uint32_t, size_t>> sorted_levels(lod.levels.size());
                 for (size_t j = 0; j < lod.levels.size(); ++j)
                 {
                     if (!required_ref(lod.levels[j], node_count, "nodes", [&] { return at(field(".lod.levels"), j); }))
                     {
                         return false;
                     }
-                    if (std::find(
-                            lod.levels.begin(), lod.levels.begin() + static_cast<std::ptrdiff_t>(j), lod.levels[j]
-                        ) != lod.levels.begin() + static_cast<std::ptrdiff_t>(j))
+                    sorted_levels[j] = { lod.levels[j], j };
+                }
+                // Sorting keeps a group of many levels from costing a search per level. Equal
+                // nodes sort by position, so the earliest repeat is the one a scan would meet.
+                std::sort(sorted_levels.begin(), sorted_levels.end());
+                size_t repeat = lod.levels.size();
+                for (size_t j = 1; j < sorted_levels.size(); ++j)
+                {
+                    if (sorted_levels[j].first == sorted_levels[j - 1].first)
                     {
-                        return fail(
-                            at(field(".lod.levels"), j), "node " + std::to_string(lod.levels[j]) + " is already a level"
-                        );
+                        repeat = std::min(repeat, sorted_levels[j].second);
                     }
+                }
+                if (repeat < lod.levels.size())
+                {
+                    return fail(
+                        at(field(".lod.levels"), repeat),
+                        "node " + std::to_string(lod.levels[repeat]) + " is already a level"
+                    );
                 }
                 if (!lod.thresholds.empty() && lod.thresholds.size() + 1 != lod.levels.size())
                 {
@@ -531,6 +545,7 @@ namespace scene
         {
             mesh_targets_.resize(s_.meshes.size());
             mesh_joint_extent_.assign(s_.meshes.size(), 0);
+            mesh_unshared_.assign(s_.meshes.size(), SIZE_MAX);
             for (size_t m = 0; m < s_.meshes.size(); ++m)
             {
                 const Mesh &mesh = s_.meshes[m];
@@ -575,6 +590,15 @@ namespace scene
                     if (!check_primitive(m, p) || !check_morph_targets(m, p))
                     {
                         return false;
+                    }
+                    const VertexData &vertices = primitive.vertices;
+                    if (mesh_unshared_[m] == SIZE_MAX && !vertices.joints.empty() &&
+                        std::none_of(
+                            vertices.custom.begin(), vertices.custom.end(), [](const CustomAttribute &attribute)
+                            { return attribute.name == "skin:dq_weight" && attribute.components == 1; }
+                        ))
+                    {
+                        mesh_unshared_[m] = p;
                     }
                 }
 
@@ -1132,25 +1156,13 @@ namespace scene
                     continue;
                 }
                 // Blended skinning mixes the two results per vertex by this share.
-                if (s_.skins[node.skin].method == SkinningMethod::Blended)
+                if (s_.skins[node.skin].method == SkinningMethod::Blended && mesh_unshared_[node.mesh] != SIZE_MAX)
                 {
-                    const Mesh &mesh = s_.meshes[node.mesh];
-                    for (size_t p = 0; p < mesh.primitives.size(); ++p)
-                    {
-                        const VertexData &vertices = mesh.primitives[p].vertices;
-                        const bool shared = std::any_of(
-                            vertices.custom.begin(), vertices.custom.end(), [](const CustomAttribute &attribute)
-                            { return attribute.name == "skin:dq_weight" && attribute.components == 1; }
-                        );
-                        if (!vertices.joints.empty() && !shared)
-                        {
-                            return fail(
-                                at(at("meshes", node.mesh) + ".primitives", p) + ".vertices.custom",
-                                "no skin:dq_weight for blended skins[" + std::to_string(node.skin) +
-                                    "] (bound by nodes[" + std::to_string(i) + "])"
-                            );
-                        }
-                    }
+                    return fail(
+                        at(at("meshes", node.mesh) + ".primitives", mesh_unshared_[node.mesh]) + ".vertices.custom",
+                        "no skin:dq_weight for blended skins[" + std::to_string(node.skin) + "] (bound by nodes[" +
+                            std::to_string(i) + "])"
+                    );
                 }
                 const size_t joint_count = s_.skins[node.skin].joints.size();
                 if (mesh_joint_extent_[node.mesh] <= joint_count)

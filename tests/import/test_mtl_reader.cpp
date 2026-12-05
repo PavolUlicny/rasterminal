@@ -245,11 +245,24 @@ TEST(mtl_reader, names_continue_past_a_hash_token)
 TEST(mtl_reader, value_statements_end_at_a_comment)
 {
     const obj::MtlLibrary library =
-        parse_ok("newmtl m\nKd 1 0.5 0 # orange\nNs 10 #shiny\nillum 2 # lit\nsharpness 60 # note\nfoo a#b c\n");
+        parse_ok("newmtl m\nKd 1 0.5 0 # orange\nNs 10 #shiny\nillum 2 # lit\nsharpness 60 # note\nfoo a#b c\n"
+                 "map_aat on # antialias\n");
     const obj::MtlMaterial &material = library.materials[0];
     ASSERT_TRUE(material.kd.has_value());
     ASSERT_NEAR(material.ns.value_or(-1.0f), 10.0f, 0.0f);
     ASSERT_EQ(material.illum.value_or(-1), 2);
-    const std::vector<std::pair<std::string, std::string>> other = { { "sharpness", "60" }, { "foo", "a#b c" } };
+    const std::vector<std::pair<std::string, std::string>> other = { { "sharpness", "60" },
+                                                                     { "foo", "a#b c" },
+                                                                     { "map_aat", "on" } };
     ASSERT_TRUE(material.other == other);
+}
+
+// A spectral curve is a file name, and a file name may start with '#'; a comment after it
+// still ends the statement.
+TEST(mtl_reader, spectral_curve_file_keeps_its_hash)
+{
+    const obj::MtlLibrary library = parse_ok("newmtl m\nKd spectral #curve.rfl 1 # note\nKs spectral #2.rfl\n");
+    const std::vector<std::pair<std::string, std::string>> spectral = { { "Kd", "spectral #curve.rfl 1" },
+                                                                        { "Ks", "spectral #2.rfl" } };
+    ASSERT_TRUE(library.materials[0].spectral == spectral);
 }

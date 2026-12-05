@@ -367,6 +367,10 @@ namespace importer
                 {
                     ctx.diagnostics.note("ignored vertex list property '" + property.name + "'");
                 }
+                else if (property.name.rfind("splat:", 0) == 0 || property.name.rfind("skin:", 0) == 0)
+                {
+                    ctx.diagnostics.note("ignored vertex property '" + property.name + "': the name is reserved");
+                }
                 else
                 {
                     layout.custom.push_back(p);

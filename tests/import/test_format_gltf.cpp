@@ -3331,6 +3331,12 @@ TEST(gltf_scene, msft_lod)
     );
     ASSERT_FALSE(twice.ok);
     ASSERT_TRUE(twice.error == "node 0: MSFT_lod lists node 0 twice");
+    const importer::ImportResult first_repeat = import_json(
+        "msft_lod_first_repeat", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],)"
+                                 R"("nodes":[{"extensions":{"MSFT_lod":{"ids":[1,2,1,0]}}},{"name":"a"},{"name":"b"}]})"
+    );
+    ASSERT_FALSE(first_repeat.ok);
+    ASSERT_TRUE(first_repeat.error == "node 0: MSFT_lod lists node 1 twice");
 
     // Coverage shrinks from level to level; a rising or negative array switches nothing.
     for (const char *values : { "[0.1,0.5,0.01]", "[0.5,-0.1,-0.2]" })
@@ -3919,18 +3925,30 @@ TEST(gltf_scene, gaussian_splat_values_are_checked)
         ASSERT_NEAR(rotation->values[c], 0.5f, 1e-6f);
     }
 
-    const importer::ImportResult short_rotation = import_attributes(
-        "splat_short_rotation", 1, splat(floats({ 0.0f, 0.0f, 0.0f, 0.9f }), 5126, 1.0f, 0.5f), {}, 0, body
+    // The loader normalizes a length within 0.01 of 1 and rejects one further away.
+    const importer::ImportResult long_rotation = import_attributes(
+        "splat_long_rotation", 1, splat(floats({ 0.0f, 0.0f, 0.0f, 1.009f }), 5126, 1.0f, 0.5f), {}, 0, body
     );
-    ASSERT_FALSE(short_rotation.ok);
+    ASSERT_TRUE(long_rotation.ok);
+    const scene::CustomAttribute *normalized =
+        custom_attribute(long_rotation.scene.meshes[0].primitives[0], "splat:rotation");
+    ASSERT_TRUE(normalized != nullptr);
+    ASSERT_NEAR(normalized->values[3], 1.0f, 1e-6f);
+    const importer::ImportResult longer_rotation = import_attributes(
+        "splat_longer_rotation", 1, splat(floats({ 0.0f, 0.0f, 0.0f, 1.011f }), 5126, 1.0f, 0.5f), {}, 0, body
+    );
+    ASSERT_FALSE(longer_rotation.ok);
     ASSERT_TRUE(
-        short_rotation.error == "mesh 0 primitive 0: KHR_gaussian_splatting:ROTATION 0 is not a unit quaternion"
+        longer_rotation.error == "mesh 0 primitive 0: KHR_gaussian_splatting:ROTATION 0 is not a unit quaternion"
     );
 
     const importer::ImportResult zero_rotation = import_attributes(
         "splat_zero_rotation", 1, splat(floats({ 0.0f, 0.0f, 0.0f, 0.0f }), 5126, 1.0f, 0.5f), {}, 0, body
     );
     ASSERT_FALSE(zero_rotation.ok);
+    ASSERT_TRUE(
+        zero_rotation.error == "mesh 0 primitive 0: KHR_gaussian_splatting:ROTATION 0 is not a unit quaternion"
+    );
 
     const importer::ImportResult opaque =
         import_attributes("splat_opacity", 1, splat(unit, 5126, 1.0f, 1.5f), {}, 0, body);

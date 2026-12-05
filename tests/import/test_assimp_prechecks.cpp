@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -241,6 +242,43 @@ TEST(assimp_prechecks, off_comment_does_not_hide_declared_counts)
 {
     TmpFile file(tmp_path("rast_precheck_counts_comment.off"), "OFF\n# generated model\n999999999 1 0\n");
     expect_reason(".off", file.path, "declared vertex or face count in '" + file.path + "' exceeds the file size");
+}
+
+// pugixml reads UTF-16 and UTF-32, with or without a byte order mark, where the texture check
+// reads bytes; this texture would make Assimp divide by its 32-bit area, which wraps to 0.
+TEST(assimp_prechecks, amf_in_utf16_or_utf32_is_rejected)
+{
+    const std::string text = "<?xml version=\"1.0\"?><amf><texture id=\"t\" type=\"grayscale\" width=\"65536\" "
+                             "height=\"65536\">AQIDBA==</texture></amf>";
+    const auto wide = [&](const std::string &bom, size_t width, bool big_endian)
+    {
+        std::string out = bom;
+        for (const char c : text)
+        {
+            std::string unit(width, '\0');
+            unit[big_endian ? width - 1 : 0] = c;
+            out += unit;
+        }
+        return out;
+    };
+    const std::vector<std::pair<const char *, std::string>> files = {
+        { "le_bom", wide("\xFF\xFE", 2, false) },
+        { "be_bom", wide("\xFE\xFF", 2, true) },
+        { "le", wide("", 2, false) },
+        { "be", wide("", 2, true) },
+        { "utf32_le", wide(std::string("\xFF\xFE\0\0", 4), 4, false) },
+        { "utf32_be", wide("", 4, true) },
+    };
+    for (const auto &[name, contents] : files)
+    {
+        TmpFile file(tmp_path((std::string("rast_precheck_wide_") + name + ".amf").c_str()), contents);
+        expect_reason(
+            ".amf", file.path, "'" + file.path + "' is AMF in UTF-16 or UTF-32, which is unsupported; save it as UTF-8"
+        );
+    }
+
+    TmpFile bom(tmp_path("rast_precheck_utf8_bom.amf"), "\xEF\xBB\xBF<amf unit=\"mm\"/>\n");
+    expect_accepted(".amf", bom.path);
 }
 
 // The CDATA text ends in ']', so its "]]>" overlaps a bracket already read; the section still

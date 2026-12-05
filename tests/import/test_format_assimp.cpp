@@ -2481,6 +2481,19 @@ TEST(assimp_scene, unlit_diffuse_texture_reaches_the_base_color_slot)
     ASSERT_EQ(material.phong->diffuse_texture.texture, material.base_color_texture.texture);
 }
 
+// A weight that is not finite fails the import before the influences are sorted by weight.
+// Collada drops weights that are not above 0, NaN among them, so infinity stands in.
+TEST(assimp_scene, skin_weight_not_finite)
+{
+    std::string dae = kSkinCollada;
+    const std::string weights = "0.3 0.7 1 1";
+    dae.replace(dae.find(weights), weights.size(), "inf 0.7 1 1");
+    const TempModel file("rasterminal_assimp_skin_inf.dae", dae);
+    const importer::ImportResult result = import_path(file.path());
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error == "skin 'skinmesh': bone 'boneA' has a weight that is not finite");
+}
+
 TEST(assimp_scene, skin)
 {
     const scene::Scene scene = import_scene_ok("rasterminal_assimp_skin", kSkinCollada, ".dae");

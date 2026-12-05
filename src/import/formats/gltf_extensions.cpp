@@ -294,13 +294,28 @@ namespace importer::gltf
                     ctx.fail(path + ": MSFT_lod id " + std::to_string(id) + " is out of range");
                     return false;
                 }
-                if (std::find(group.levels.begin(), group.levels.end(), static_cast<uint32_t>(id)) !=
-                    group.levels.end())
-                {
-                    ctx.fail(path + ": MSFT_lod lists node " + std::to_string(id) + " twice");
-                    return false;
-                }
                 group.levels.push_back(static_cast<uint32_t>(id));
+            }
+            // Sorted, a repeat sits next to its first listing; equal nodes sort by position, so
+            // the error names the earliest repeat.
+            std::vector<std::pair<uint32_t, size_t>> sorted_levels(group.levels.size());
+            for (size_t i = 0; i < group.levels.size(); i++)
+            {
+                sorted_levels[i] = { group.levels[i], i };
+            }
+            std::sort(sorted_levels.begin(), sorted_levels.end());
+            size_t repeat = group.levels.size();
+            for (size_t i = 1; i < sorted_levels.size(); i++)
+            {
+                if (sorted_levels[i].first == sorted_levels[i - 1].first)
+                {
+                    repeat = std::min(repeat, sorted_levels[i].second);
+                }
+            }
+            if (repeat < group.levels.size())
+            {
+                ctx.fail(path + ": MSFT_lod lists node " + std::to_string(group.levels[repeat]) + " twice");
+                return false;
             }
 
             std::vector<double> coverage;

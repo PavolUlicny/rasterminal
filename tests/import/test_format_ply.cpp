@@ -339,6 +339,32 @@ TEST(ply_scene, custom_properties)
     ASSERT_TRUE(noted);
 }
 
+// A plain property may not borrow a reserved name: as "splat:scale" it would read as splat
+// data, and with one component it fails validation.
+TEST(ply_scene, reserved_property_names_are_dropped)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 1\n"
+                             "property float x\nproperty float y\nproperty float z\n"
+                             "property float splat:scale\n"
+                             "property float skin:dq_weight\n"
+                             "end_header\n"
+                             "0 0 0 0.5 1\n";
+    const TmpFile file(tmp_path("ply_scene_reserved.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    ASSERT_TRUE(only_primitive(result.scene).vertices.custom.empty());
+    const std::vector<std::string> &notes = result.diagnostics.messages();
+    ASSERT_TRUE(
+        std::find(notes.begin(), notes.end(), "ignored vertex property 'splat:scale': the name is reserved") !=
+        notes.end()
+    );
+    ASSERT_TRUE(
+        std::find(notes.begin(), notes.end(), "ignored vertex property 'skin:dq_weight': the name is reserved") !=
+        notes.end()
+    );
+}
+
 TEST(ply_scene, per_corner_uvs_split_seams_and_keep_source_points)
 {
     // Both triangles use UV (0, 0) at vertex 0 and disagree at vertex 2, so only that

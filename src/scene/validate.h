@@ -38,7 +38,7 @@ namespace scene
     //   primitives of one mesh with different target counts; morph weights whose count differs
     //   from the mesh's target count.
     // - Splat attributes with the wrong component count or non-finite values, a negative
-    //   scale, a rotation that is not a unit quaternion, or an opacity outside [0, 1].
+    //   scale, a rotation whose length is more than 1e-4 from 1, or an opacity outside [0, 1].
     // - Joint indices past the skin's joint count for any node that binds the mesh, and inverse
     //   bind matrices whose count is neither zero nor the joint count. A primitive with joint
     //   sets under a Blended skin without a one-component "skin:dq_weight".

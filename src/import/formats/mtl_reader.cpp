@@ -58,10 +58,17 @@ namespace importer::obj
                    keyword == "refl" || keyword == "norm";
         }
 
-        // Material names and map file names run to the end of the line, '#' included.
+        bool is_color_keyword(std::string_view keyword) noexcept
+        {
+            return keyword == "Ka" || keyword == "Kd" || keyword == "Ks" || keyword == "Ke" || keyword == "Tf" ||
+                   keyword == "Kt";
+        }
+
+        // Material names and map file names run to the end of the line, '#' included. map_aat
+        // is a switch and names no file.
         bool mtl_keeps_hash(std::string_view keyword) noexcept
         {
-            return keyword == "newmtl" || is_map_keyword(keyword);
+            return keyword == "newmtl" || (is_map_keyword(keyword) && keyword != "map_aat");
         }
 
         // CIE XYZ to linear sRGB primaries, D65 white (IEC 61966-2-1).
@@ -88,10 +95,20 @@ namespace importer::obj
                 std::string_view arguments = text;
                 const std::string_view keyword = take_token(arguments);
                 // A token starting with '#' starts a comment, as in OBJ, except where names and
-                // file names keep it as text.
+                // file names keep it as text: a spectral color's curve file is one token.
                 if (!mtl_keeps_hash(keyword))
                 {
-                    for (size_t i = 0; i < arguments.size(); i++)
+                    size_t from = 0;
+                    if (is_color_keyword(keyword))
+                    {
+                        std::string_view rest = arguments;
+                        if (take_token(rest) == "spectral")
+                        {
+                            static_cast<void>(take_token(rest));
+                            from = arguments.size() - rest.size();
+                        }
+                    }
+                    for (size_t i = from; i < arguments.size(); i++)
                     {
                         if (arguments[i] == '#' && (i == 0 || is_blank(arguments[i - 1])))
                         {
@@ -118,8 +135,7 @@ namespace importer::obj
                     out_.orphans++;
                 }
                 MtlMaterial &material = out_.materials.empty() ? orphan_ : out_.materials.back();
-                if (keyword == "Ka" || keyword == "Kd" || keyword == "Ks" || keyword == "Ke" || keyword == "Tf" ||
-                    keyword == "Kt")
+                if (is_color_keyword(keyword))
                 {
                     return color(material, keyword, arguments);
                 }

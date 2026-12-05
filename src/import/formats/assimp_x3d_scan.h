@@ -9,8 +9,9 @@
 namespace importer::assimp
 {
     // Each scan reads only the file at `path`. Assimp also builds the files Inline nodes name
-    // into the scene; their lights keep Assimp's radius and shadows, their texture transforms
-    // take the outer file's centers, and their meshes break the geometry count match.
+    // into the scene; their lights get X3D's default radius and no shadows whatever they
+    // author, their texture transforms take the outer file's centers, and their meshes break
+    // the geometry count match.
 
     // X3D light fields Assimp drops, as the XML encoding writes them. Assimp names a light by
     // its DEF, or by a generated name when it has none, so only DEF'd lights can be matched.

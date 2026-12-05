@@ -51,6 +51,8 @@ namespace scene
     // "COLOR_0". These follow KHR_gaussian_splatting; loaders of other splat
     // sources convert into them.
     // "skin:dq_weight" (1) is the per-vertex dual-quaternion share for SkinningMethod::Blended.
+    // A loader that takes attribute names from the file drops names starting with "splat:" or
+    // "skin:", so a file cannot claim a reserved meaning it does not have.
     struct CustomAttribute
     {
         std::string name;

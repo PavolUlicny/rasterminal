@@ -2965,7 +2965,21 @@ TEST(fbx_scene, lod_group)
     const std::optional<scene::LodGroup> &falling_lod = result.scene.nodes[node_named(result.scene, "Lod")].lod;
     ASSERT_TRUE(falling_lod.has_value());
     ASSERT_TRUE(falling_lod->thresholds.empty());
-    ASSERT_TRUE(has_note(result, "LOD group 'Lod': thresholds are negative or out of order, thresholds are empty"));
+    ASSERT_TRUE(
+        has_note(result, "LOD group 'Lod': thresholds are negative, not finite or out of order, thresholds are empty")
+    );
+
+    // 1e310 overflows to infinity, which rises past any distance but switches nothing.
+    std::string infinite = kLodObjects;
+    infinite.replace(infinite.find(level1), level1.size(), R"("Thresholds|Level1", "Distance", "", "",1e310)");
+    const importer::ImportResult far = import_fbx("lod_infinite", infinite, kLodConnections);
+    ASSERT_TRUE(far.ok);
+    const std::optional<scene::LodGroup> &far_lod = far.scene.nodes[node_named(far.scene, "Lod")].lod;
+    ASSERT_TRUE(far_lod.has_value());
+    ASSERT_TRUE(far_lod->thresholds.empty());
+    ASSERT_TRUE(
+        has_note(far, "LOD group 'Lod': thresholds are negative, not finite or out of order, thresholds are empty")
+    );
 }
 
 // The distance limits and the world-space flag. The limits are camera distances, so they cull
@@ -3002,6 +3016,17 @@ TEST(fbx_scene, lod_group_distance_limits)
     ASSERT_NEAR(std::stod(*find_property(relative.nodes[percent].extras, "lod_distance_max")), 80.0, 1e-12);
     ASSERT_TRUE(find_property(relative.nodes[percent].extras, "lod_level0_distance") == nullptr);
     ASSERT_TRUE(find_property(relative.nodes[percent].extras, "lod_world_space") == nullptr);
+
+    // A maximum distance that overflows to infinity culls nothing.
+    std::string unbounded = kLodLimitObjects;
+    const std::string max = R"("MaxDistance", "double", "Number", "",80)";
+    unbounded.replace(unbounded.find(max), max.size(), R"("MaxDistance", "double", "Number", "",1e310)");
+    const importer::ImportResult far = import_fbx("lod_unbounded", unbounded, kLodLimitConnections);
+    ASSERT_TRUE(far.ok);
+    const std::optional<scene::LodGroup> &far_lod = far.scene.nodes[node_named(far.scene, "LodLim")].lod;
+    ASSERT_TRUE(far_lod.has_value());
+    ASSERT_TRUE(std::isnan(far_lod->cull));
+    ASSERT_TRUE(has_note(far, "LOD group 'LodLim': maximum distance is not finite, nothing is culled"));
 }
 
 TEST(fbx_scene, translation_animation)

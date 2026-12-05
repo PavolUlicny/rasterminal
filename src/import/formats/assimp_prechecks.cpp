@@ -3,6 +3,7 @@
 #include "src/import/formats/assimp_scan.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cctype>
 #include <cstddef>
@@ -454,8 +455,28 @@ namespace importer::assimp
             return plane <= size && (!saw_depth || depth == 0 || (depth <= u32_max && depth <= size / plane));
         }
 
+        // Whether pugixml, which Assimp's AMF reader uses, would read the file as UTF-16 or
+        // UTF-32: a byte order mark, or '<' as a wide character. The checks below read bytes and
+        // would see no tags in such a file.
+        bool amf_is_wide(const std::string &path)
+        {
+            std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+            std::string head(4, '\0');
+            if (!in.read(head.data(), static_cast<std::streamsize>(head.size())))
+            {
+                return false;
+            }
+            // pugixml's UTF-16 and UTF-32 cases; UTF-32 LE starts like UTF-16 LE.
+            constexpr std::array<std::string_view, 6> kWide = {
+                std::string_view("\xFE\xFF", 2), std::string_view("\xFF\xFE", 2),     std::string_view("\0<", 2),
+                std::string_view("<\0", 2),      std::string_view("\0\0\xFE\xFF", 4), std::string_view("\0\0\0<", 4),
+            };
+            return std::any_of(
+                kWide.begin(), kWide.end(), [&](std::string_view prefix) { return head.rfind(prefix, 0) == 0; }
+            );
+        }
+
         // AMF multiplies texture dimensions in 32 bits and infers a missing depth by division.
-        // The tags are read as bytes, so a UTF-16 file's textures pass unchecked.
         bool amf_declared_textures_fit_file(const std::string &path)
         {
             std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
@@ -670,6 +691,12 @@ namespace importer::assimp
         if (extension == ".md5anim" || extension == ".md5camera")
         {
             return "MD5 animation and camera files hold no model geometry";
+        }
+        // XML allows UTF-16 and UTF-32, but AMF exporters write UTF-8 and the texture check
+        // reads bytes.
+        if (extension == ".amf" && amf_is_wide(path))
+        {
+            return "'" + path + "' is AMF in UTF-16 or UTF-32, which is unsupported; save it as UTF-8";
         }
         if (extension == ".amf" && !amf_declared_textures_fit_file(path))
         {

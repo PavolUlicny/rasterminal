@@ -23,9 +23,9 @@ namespace importer::assimp
 
     // One skin per scene mesh whose aiMeshes have bones: joints in first-seen order, inverse
     // bind matrices, joint sets on every primitive and Node::skin on every node with that
-    // mesh. `mesh_lists[m]` holds the aiMesh indices behind scene mesh m. Never fails:
-    // malformed data drops the skin with a note.
-    void read_skins(
+    // mesh. `mesh_lists[m]` holds the aiMesh indices behind scene mesh m. Fails on a weight
+    // that is not finite; other malformed data drops the skin with a note.
+    [[nodiscard]] bool read_skins(
         const aiScene &source,
         const std::vector<std::vector<uint32_t>> &mesh_lists,
         const NodeLookup &nodes,

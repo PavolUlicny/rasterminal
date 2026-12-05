@@ -177,10 +177,11 @@ namespace importer::fbx
                 const double threshold = lod.thresholds[i];
                 const bool against = i > 0 && (group.relative_distances ? threshold > lod.thresholds[i - 1]
                                                                         : threshold < lod.thresholds[i - 1]);
-                if (!(threshold >= 0.0) || against)
+                if (!(threshold >= 0.0) || std::isinf(threshold) || against)
                 {
                     ctx.diagnostics.note(
-                        "LOD group '" + name + "': thresholds are negative or out of order, thresholds are empty"
+                        "LOD group '" + name +
+                        "': thresholds are negative, not finite or out of order, thresholds are empty"
                     );
                     lod.thresholds.clear();
                     break;
@@ -199,9 +200,13 @@ namespace importer::fbx
                     target.extras.properties.push_back(scene::Property{ "lod_distance_max",
                                                                         number_text(group.distance_limit_max) });
                 }
-                else
+                else if (std::isfinite(group.distance_limit_max))
                 {
                     lod.cull = group.distance_limit_max;
+                }
+                else
+                {
+                    ctx.diagnostics.note("LOD group '" + name + "': maximum distance is not finite, nothing is culled");
                 }
             }
             if (group.ignore_parent_transform)

@@ -1167,16 +1167,15 @@ TEST(obj_scene, large_coordinates_keep_precision)
     ASSERT_EQ(static_cast<double>(vertices.positions[2].z) + mesh.origin.z, 10.0625);
 }
 
-// Offsets of 2e38 from an origin of 0 fit in float, though rounding the centre to the
-// power of two above the half extent could not keep them there. 4e38 either side cannot fit.
+// From 0 to 6e38 the centre 3e38 rounds to 2^128, which leaves the low end more than float
+// range away; the exact centre keeps both ends within 3e38. 4e38 either side cannot fit.
 TEST(obj_scene, coordinates_near_float_range_fit)
 {
-    TmpFile obj(tmp_path("obj_scene_float_edge.obj"), "v -2e38 0 0\nv 2e38 0 0\nv 0 1 0\nf 1 2 3\n");
+    TmpFile obj(tmp_path("obj_scene_float_edge.obj"), "v 0 0 0\nv 6e38 0 0\np 1 2\n");
     const scene::Scene scene = import_scene_or_fail(obj.path);
     const scene::Mesh &mesh = scene.meshes[0];
-    ASSERT_EQ(
-        static_cast<double>(mesh.primitives[0].vertices.positions[1].x) + mesh.origin.x, static_cast<double>(2e38f)
-    );
+    ASSERT_EQ(mesh.origin.x, 3e38);
+    ASSERT_EQ(mesh.primitives[0].vertices.positions[0].x, -3e38f);
 
     TmpFile wide(tmp_path("obj_scene_float_wide.obj"), "v -4e38 0 0\nv 4e38 0 0\nv 0 1 0\nf 1 2 3\n");
     ASSERT_FALSE(importer::import_scene(wide.path, importer::ImportOptions{}).ok);
