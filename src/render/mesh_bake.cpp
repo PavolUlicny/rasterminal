@@ -17,7 +17,10 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <limits>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace
@@ -207,18 +210,69 @@ namespace
         return { static_cast<float>(value.x), static_cast<float>(value.y), static_cast<float>(value.z) };
     }
 
+    enum class Placement : uint8_t
+    {
+        Placed,
+        TooManyVertices,
+        // A finite scene position whose world transform leaves float range, which the
+        // renderer's vertices hold.
+        PastFloatRange,
+        // An authored normal or tangent the world transform overflows in double.
+        DirectionNotFinite,
+        // Triangles so large that the float cross products of compute_normals overflow.
+        GeneratedNormalNotFinite,
+    };
+
+    bool is_finite(const vec3 &value)
+    {
+        return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+    }
+
+    // Checked in double, since narrowing a double past float range is undefined.
+    bool fits_float(const Vec3d &value)
+    {
+        constexpr auto kMax = static_cast<double>(std::numeric_limits<float>::max());
+        return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z) &&
+               std::fabs(value.x) <= kMax && std::fabs(value.y) <= kMax && std::fabs(value.z) <= kMax;
+    }
+
+    // Normalizes in float, as the renderer does, while the squared length fits; past that, as
+    // under a one-axis scale below about 1e-19, float would give NaN or zero, so this divides
+    // by the largest component in double first. Non-finite only for a non-finite direction.
+    vec3 unit_direction(const Vec3d &direction)
+    {
+        if (fits_float(direction))
+        {
+            const vec3 narrowed = to_vec3(direction);
+            if (std::isfinite(narrowed.length_sq()))
+            {
+                return normalize(narrowed);
+            }
+        }
+        const double largest = std::max({ std::fabs(direction.x), std::fabs(direction.y), std::fabs(direction.z) });
+        const Vec3d scaled = { direction.x / largest, direction.y / largest, direction.z / largest };
+        const double length = std::sqrt((scaled.x * scaled.x) + (scaled.y * scaled.y) + (scaled.z * scaled.z));
+        return to_vec3({ scaled.x / length, scaled.y / length, scaled.z / length });
+    }
+
     bool vertex_count_fits(size_t current, size_t additional)
     {
         return static_cast<uint64_t>(current) + static_cast<uint64_t>(additional) < static_cast<uint64_t>(UINT32_MAX);
     }
 
-    vec3 world_position(const scene::Primitive &primitive, size_t index, const Mat4 &world)
+    // False when the placed position leaves float range.
+    bool world_position(const scene::Primitive &primitive, size_t index, const Mat4 &world, vec3 &out)
     {
         const vec3 &position = primitive.vertices.positions[index];
         const Vec3d placed = transform_point(
             world, static_cast<double>(position.x), static_cast<double>(position.y), static_cast<double>(position.z)
         );
-        return to_vec3(placed);
+        if (!fits_float(placed))
+        {
+            return false;
+        }
+        out = to_vec3(placed);
+        return true;
     }
 
     vec2 uv_at(const scene::Primitive &primitive, size_t index)
@@ -237,10 +291,7 @@ namespace
             normal,
             Vec3d{ static_cast<double>(authored.x), static_cast<double>(authored.y), static_cast<double>(authored.z) }
         );
-        // Narrowing before normalizing overflows float once the inverse scale passes FLT_MAX,
-        // as for a one-axis scale below about 1e-39, and the normal turns NaN. Accepted: this
-        // bake goes with the renderer rewrite.
-        return normalize(to_vec3(transformed));
+        return unit_direction(transformed);
     }
 
     vec3 world_tangent(const scene::Primitive &primitive, size_t index, const Mat3 &linear)
@@ -250,7 +301,7 @@ namespace
             linear,
             Vec3d{ static_cast<double>(authored.x), static_cast<double>(authored.y), static_cast<double>(authored.z) }
         );
-        return normalize(to_vec3(transformed));
+        return unit_direction(transformed);
     }
 
     bool wants_vertex_alpha(const scene::Scene &scene, const scene::Primitive &primitive)
@@ -470,7 +521,7 @@ namespace
         return result;
     }
 
-    bool append_primitive(
+    Placement append_primitive(
         const scene::Primitive &primitive,
         const PrimitiveMaterial &material,
         bool wants_alpha,
@@ -489,7 +540,7 @@ namespace
         const size_t base = mesh.vertices.size();
         if (!vertex_count_fits(base, count))
         {
-            return false;
+            return Placement::TooManyVertices;
         }
         mesh.vertices.resize(base + count);
         authored_tangents.resize(base + count, vec3{});
@@ -499,13 +550,20 @@ namespace
         for (size_t i = 0; i < count; i++)
         {
             Vertex &vertex = mesh.vertices[base + i];
-            vertex.pos = world_position(primitive, i, world);
+            if (!world_position(primitive, i, world, vertex.pos))
+            {
+                return Placement::PastFloatRange;
+            }
             vertex.normal = has_normals ? world_normal(primitive, i, normal) : vec3{};
             vertex.uv = uv_at(primitive, i);
             vertex.ao = 1.0f;
             if (has_tangents)
             {
                 authored_tangents[base + i] = world_tangent(primitive, i, linear);
+            }
+            if (!is_finite(vertex.normal) || !is_finite(authored_tangents[base + i]))
+            {
+                return Placement::DirectionNotFinite;
             }
         }
 
@@ -515,10 +573,10 @@ namespace
         attach_alpha(mesh, has_alpha, base, count, wants_alpha ? colors : nullptr);
         attach_uv1(mesh, has_uv1, base, count, primitive, material.uses_uv1);
         append_triangles(mesh.triangles, primitive, static_cast<uint32_t>(base), material.index, flip);
-        return true;
+        return Placement::Placed;
     }
 
-    void append_to_batch(
+    Placement append_to_batch(
         const scene::Scene &scene,
         Batch &batch,
         const scene::Primitive &primitive,
@@ -529,11 +587,19 @@ namespace
     {
         const size_t count = primitive.vertices.positions.size();
         const size_t base = batch.mesh.vertices.size();
+        // The batch indexes in 32 bits before append_scratch checks the whole mesh.
+        if (!vertex_count_fits(base, count))
+        {
+            return Placement::TooManyVertices;
+        }
         batch.mesh.vertices.resize(base + count);
         for (size_t i = 0; i < count; i++)
         {
             Vertex &vertex = batch.mesh.vertices[base + i];
-            vertex.pos = world_position(primitive, i, world);
+            if (!world_position(primitive, i, world, vertex.pos))
+            {
+                return Placement::PastFloatRange;
+            }
             vertex.uv = uv_at(primitive, i);
             vertex.ao = 1.0f;
         }
@@ -545,6 +611,7 @@ namespace
         attach_uv1(batch.mesh, batch.has_uv1, base, count, primitive, material.uses_uv1);
         append_triangles(batch.mesh.triangles, primitive, static_cast<uint32_t>(base), material.index, flip);
         batch.ranges.push_back({ &primitive, base });
+        return Placement::Placed;
     }
 
     uint32_t float_bits(float value)
@@ -692,7 +759,7 @@ namespace
         return true;
     }
 
-    bool bake_mesh_instance(
+    Placement bake_mesh_instance(
         const scene::Scene &scene,
         const scene::Mesh &source,
         const Mat4 &node_world,
@@ -727,12 +794,13 @@ namespace
             const PrimitiveMaterial material = material_baker.material_for(primitive);
             if (!primitive.vertices.normals.empty())
             {
-                if (!append_primitive(
-                        primitive, material, wants_vertex_alpha(scene, primitive), world, normal, linear, flip, mesh,
-                        authored_tangents, has_colors, has_alpha, has_uv1
-                    ))
+                const Placement placed = append_primitive(
+                    primitive, material, wants_vertex_alpha(scene, primitive), world, normal, linear, flip, mesh,
+                    authored_tangents, has_colors, has_alpha, has_uv1
+                );
+                if (placed != Placement::Placed)
                 {
-                    return false;
+                    return placed;
                 }
                 continue;
             }
@@ -742,7 +810,11 @@ namespace
             {
                 batch_index = primitive.faces.smoothing_kind == scene::SmoothingKind::Masks ? 1 : 0;
             }
-            append_to_batch(scene, batches[batch_index], primitive, material, world, flip);
+            const Placement placed = append_to_batch(scene, batches[batch_index], primitive, material, world, flip);
+            if (placed != Placement::Placed)
+            {
+                return placed;
+            }
         }
 
         for (size_t batch_index = 0; batch_index < batches.size(); batch_index++)
@@ -763,26 +835,43 @@ namespace
             compute_normals(
                 batch.mesh, crease_cos, &weld, n_groups, groups.empty() ? nullptr : &groups, batch_index == 1
             );
+            if (!std::all_of(
+                    batch.mesh.vertices.begin(), batch.mesh.vertices.end(),
+                    [](const Vertex &vertex) { return is_finite(vertex.normal); }
+                ))
+            {
+                return Placement::GeneratedNormalNotFinite;
+            }
             if (!append_scratch(mesh, authored_tangents, has_colors, has_alpha, has_uv1, batch.mesh))
             {
-                return false;
+                return Placement::TooManyVertices;
             }
         }
-        return true;
+        return Placement::Placed;
     }
 } // namespace
 
-bool bake_legacy_mesh(scene::Scene &scene, const BakeOptions &options, Mesh &mesh, std::vector<vec3> &authored_tangents)
+bool bake_legacy_mesh(
+    scene::Scene &scene,
+    const BakeOptions &options,
+    Mesh &mesh,
+    std::vector<vec3> &authored_tangents,
+    std::string *error
+)
 {
     mesh.clear();
     authored_tangents.clear();
     mesh.materials = { Material{} };
     MaterialBaker material_baker(scene, mesh);
 
-    const auto fail = [&mesh, &authored_tangents]()
+    const auto fail = [&mesh, &authored_tangents, error](std::string reason)
     {
         mesh.clear();
         authored_tangents.clear();
+        if (error != nullptr)
+        {
+            *error = std::move(reason);
+        }
         return false;
     };
 
@@ -791,7 +880,7 @@ bool bake_legacy_mesh(scene::Scene &scene, const BakeOptions &options, Mesh &mes
     {
         if (scene.default_scene >= scene.scenes.size())
         {
-            return fail();
+            return fail("the default scene does not exist");
         }
         roots = scene.scenes[scene.default_scene].nodes;
     }
@@ -859,29 +948,35 @@ bool bake_legacy_mesh(scene::Scene &scene, const BakeOptions &options, Mesh &mes
         if (node.mesh != scene::NONE && node.mesh < scene.meshes.size())
         {
             const scene::Mesh &source = scene.meshes[node.mesh];
+            const auto place = [&](const Mat4 &world)
+            {
+                return bake_mesh_instance(
+                    scene, source, world, crease_cos, material_baker, mesh, authored_tangents, has_colors, has_alpha,
+                    has_uv1
+                );
+            };
+            Placement placed = Placement::Placed;
             if (node.instances.empty())
             {
-                if (!bake_mesh_instance(
-                        scene, source, entry.world, crease_cos, material_baker, mesh, authored_tangents, has_colors,
-                        has_alpha, has_uv1
-                    ))
-                {
-                    return fail();
-                }
+                placed = place(entry.world);
             }
-            else
+            for (size_t i = 0; i < node.instances.size() && placed == Placement::Placed; i++)
             {
-                for (const scene::Trs &instance : node.instances)
-                {
-                    const Mat4 world = multiply(entry.world, trs_matrix(instance));
-                    if (!bake_mesh_instance(
-                            scene, source, world, crease_cos, material_baker, mesh, authored_tangents, has_colors,
-                            has_alpha, has_uv1
-                        ))
-                    {
-                        return fail();
-                    }
-                }
+                placed = place(multiply(entry.world, trs_matrix(node.instances[i])));
+            }
+            const auto mesh_on_node = [&] { return "mesh '" + source.name + "' on node '" + node.name + "' "; };
+            switch (placed)
+            {
+            case Placement::Placed:
+                break;
+            case Placement::TooManyVertices:
+                return fail("the scene has more vertices than the renderer can index");
+            case Placement::PastFloatRange:
+                return fail(mesh_on_node() + "has world coordinates past float range");
+            case Placement::DirectionNotFinite:
+                return fail(mesh_on_node() + "has a normal or tangent its world transform makes not finite");
+            case Placement::GeneratedNormalNotFinite:
+                return fail(mesh_on_node() + "has triangles too large to generate normals for");
             }
         }
 
@@ -896,7 +991,7 @@ bool bake_legacy_mesh(scene::Scene &scene, const BakeOptions &options, Mesh &mes
 
     if (mesh.triangles.empty())
     {
-        return fail();
+        return fail("no triangles to draw");
     }
 
     mesh.has_vertex_colors = has_colors;

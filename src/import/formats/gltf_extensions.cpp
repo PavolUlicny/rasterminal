@@ -327,21 +327,29 @@ namespace importer::gltf
             if (has_coverage)
             {
                 group.metric = scene::LodMetric::ScreenCoverage;
-                const size_t thresholds = group.levels.size() - 1;
-                // Coverage shrinks from level to level and is never negative.
-                bool ordered = true;
-                for (size_t i = 0; i < coverage.size(); i++)
+                const size_t levels = group.levels.size();
+                const size_t thresholds = levels - 1;
+                // Coverage shrinks from level to level and is never negative. The value after the
+                // switches is where the group stops drawing; it is judged apart from them, so
+                // either can be dropped alone.
+                const auto ordered_through = [&coverage](size_t count)
                 {
-                    ordered = ordered && coverage[i] >= 0.0 && (i == 0 || coverage[i] <= coverage[i - 1]);
-                }
+                    for (size_t i = 0; i < count; i++)
+                    {
+                        if (!(coverage[i] >= 0.0) || (i > 0 && coverage[i] > coverage[i - 1]))
+                        {
+                            return false;
+                        }
+                    }
+                    return true;
+                };
+                const std::string counts = path + ": MSFT_screencoverage has " + std::to_string(coverage.size()) +
+                                           " values for " + std::to_string(levels) + " LOD levels";
                 if (coverage.size() < thresholds)
                 {
-                    ctx.diagnostics.note(
-                        path + ": MSFT_screencoverage has " + std::to_string(coverage.size()) + " values for " +
-                        std::to_string(group.levels.size()) + " LOD levels, thresholds are empty"
-                    );
+                    ctx.diagnostics.note(counts + ", thresholds are empty");
                 }
-                else if (!ordered)
+                else if (!ordered_through(thresholds))
                 {
                     ctx.diagnostics.note(
                         path + ": MSFT_screencoverage values are negative or rise, thresholds are empty"
@@ -353,10 +361,25 @@ namespace importer::gltf
                         coverage.begin(), std::next(coverage.begin(), static_cast<std::ptrdiff_t>(thresholds))
                     );
                 }
-                // The last value of a full array is where the group stops drawing.
-                if (ordered && coverage.size() >= group.levels.size())
+                if (coverage.size() > levels)
                 {
-                    group.cull = coverage.back();
+                    ctx.diagnostics.note(counts + ", values after the cull value are ignored");
+                }
+                if (coverage.size() >= levels)
+                {
+                    const double cull = coverage[thresholds];
+                    const auto switches = coverage.begin();
+                    const auto switches_end = std::next(switches, static_cast<std::ptrdiff_t>(thresholds));
+                    if (cull >= 0.0 && std::all_of(switches, switches_end, [cull](double at) { return cull <= at; }))
+                    {
+                        group.cull = cull;
+                    }
+                    else
+                    {
+                        ctx.diagnostics.note(
+                            path + ": MSFT_screencoverage cull value is negative or above a switch, nothing is culled"
+                        );
+                    }
                 }
             }
             out.lod = std::move(group);

@@ -459,6 +459,127 @@ TEST(ply_scene, double_positions_use_an_origin)
     }
 }
 
+// A NaN first in the bounds made the origin, and so every position, NaN; the failure must
+// name the vertex that holds it.
+TEST(ply_scene, double_position_not_finite_names_its_vertex)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 3\n"
+                             "property double x\nproperty double y\nproperty double z\n"
+                             "element face 1\n"
+                             "property list uchar int vertex_indices\n"
+                             "end_header\n"
+                             "0 0 nan\n"
+                             "1 0 0\n"
+                             "0 1 0\n"
+                             "3 0 1 2\n";
+    const TmpFile file(tmp_path("ply_scene_double_nan.ply"), text);
+
+    const importer::ImportResult result = importer::import_scene(file.path, importer::ImportOptions{});
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error == "invalid scene: meshes[0].primitives[0].vertices.positions[0]: not finite");
+}
+
+// Centred on a span of 1e39, the unit triangle's own offsets overflow a float, so without the
+// check the failure named an authored zero.
+TEST(ply_scene, double_positions_past_float_span_fail)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 4\n"
+                             "property double x\nproperty double y\nproperty double z\n"
+                             "element face 2\n"
+                             "property list uchar int vertex_indices\n"
+                             "end_header\n"
+                             "0 0 0\n"
+                             "1 0 0\n"
+                             "0 1 0\n"
+                             "1e39 0 0\n"
+                             "3 0 1 2\n"
+                             "3 1 3 2\n";
+    const TmpFile file(tmp_path("ply_scene_double_span.ply"), text);
+
+    const importer::ImportResult result = importer::import_scene(file.path, importer::ImportOptions{});
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error == "PLY vertex positions span more than float range");
+}
+
+// Adding the bounds of an axis with no span at 1e308 overflows, though the origin is that
+// coordinate and every offset is zero.
+TEST(ply_scene, zero_span_axis_near_double_max_loads)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 3\n"
+                             "property double x\nproperty double y\nproperty double z\n"
+                             "element face 1\n"
+                             "property list uchar int vertex_indices\n"
+                             "end_header\n"
+                             "1e308 0 0\n"
+                             "1e308 1 0\n"
+                             "1e308 0 1\n"
+                             "3 0 1 2\n";
+    const TmpFile file(tmp_path("ply_scene_zero_span.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    const scene::Primitive &primitive = only_primitive(result.scene);
+    ASSERT_NEAR(result.scene.meshes[0].origin.x, 1e308, 0.0);
+    ASSERT_NEAR(primitive.vertices.positions[2].x, 0.0f, 0.0f);
+}
+
+// Per-corner texture coordinates keep only the rows the faces use. Row 0 at 1e20 is dropped,
+// so it must not move the origin: centred on it, x 0 and 1 round to the same float.
+TEST(ply_scene, dropped_rows_leave_the_origin_alone)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 4\n"
+                             "property double x\nproperty double y\nproperty double z\n"
+                             "element face 1\n"
+                             "property list uchar int vertex_indices\n"
+                             "property list uchar float texcoord\n"
+                             "end_header\n"
+                             "1e20 0 0\n"
+                             "0 0 0\n"
+                             "1 0 0\n"
+                             "0 1 0\n"
+                             "3 1 2 3 6 0 0 1 0 0 1\n";
+    const TmpFile file(tmp_path("ply_scene_dropped_row.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    const scene::Primitive &primitive = only_primitive(result.scene);
+    const scene::dvec3 &origin = result.scene.meshes[0].origin;
+    ASSERT_EQ(primitive.vertices.count(), static_cast<size_t>(3));
+    const double expected_x[3] = { 0.0, 1.0, 0.0 };
+    for (size_t i = 0; i < 3; i++)
+    {
+        ASSERT_NEAR(origin.x + static_cast<double>(primitive.vertices.positions[i].x), expected_x[i], 1e-6);
+    }
+}
+
+// A strip row too short for a triangle keeps no rows, so it must not keep the whole table and
+// let the dropped 1e20 row move the origin.
+TEST(ply_scene, strips_without_a_triangle_leave_the_origin_alone)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 4\n"
+                             "property double x\nproperty double y\nproperty double z\n"
+                             "element face 1\n"
+                             "property list uchar int vertex_indices\n"
+                             "property list uchar float texcoord\n"
+                             "element tristrips 1\n"
+                             "property list int int vertex_indices\n"
+                             "end_header\n"
+                             "1e20 0 0\n"
+                             "0 0 0\n"
+                             "1 0 0\n"
+                             "0 1 0\n"
+                             "3 1 2 3 6 0 0 1 0 0 1\n"
+                             "2 1 2\n";
+    const TmpFile file(tmp_path("ply_scene_short_strip.ply"), text);
+
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    const scene::Primitive &primitive = only_primitive(result.scene);
+    ASSERT_NEAR(result.scene.meshes[0].origin.x + static_cast<double>(primitive.vertices.positions[1].x), 1.0, 1e-6);
+}
+
 TEST(ply_scene, texture_file_makes_a_phong_material)
 {
     {

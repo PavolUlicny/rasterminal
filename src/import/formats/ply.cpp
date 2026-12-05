@@ -1,5 +1,6 @@
 #include "src/import/formats/formats.h"
 
+#include "src/import/bounds.h"
 #include "src/import/context.h"
 #include "src/import/formats/ply_reader.h"
 #include "src/import/images.h"
@@ -379,11 +380,51 @@ namespace importer
             return true;
         }
 
+        // The origin double positions are stored against: the centre of the rows the mesh keeps
+        // (`kept`, every row when empty). Float and integer positions keep a zero origin.
+        bool position_origin(
+            const ply::File &file,
+            size_t element_index,
+            const VertexLayout &layout,
+            const std::vector<char> &kept,
+            scene::dvec3 &origin,
+            ImportContext &ctx
+        )
+        {
+            origin = {};
+            const std::vector<ply::Column> &columns = file.columns[element_index];
+            if (columns[layout.x].type != ply::Type::Float64 && columns[layout.y].type != ply::Type::Float64 &&
+                columns[layout.z].type != ply::Type::Float64)
+            {
+                return true;
+            }
+            BoundsCenter bounds;
+            for (size_t row = 0; row < columns[layout.x].size(); row++)
+            {
+                if (kept.empty() || kept[row] != 0)
+                {
+                    bounds.add(
+                        columns[layout.x].value(row), columns[layout.y].value(row), columns[layout.z].value(row)
+                    );
+                }
+            }
+            if (!bounds.fits_float())
+            {
+                ctx.fail("PLY vertex positions span more than float range");
+                return false;
+            }
+            origin = bounds.center();
+            return true;
+        }
+
+        // Rows outside a non-empty `kept` get a zero position: the origin ignores them, so their
+        // offsets may not fit a float.
         scene::VertexData read_vertices(
             const ply::File &file,
             size_t element_index,
             const VertexLayout &layout,
-            scene::dvec3 &origin,
+            const std::vector<char> &kept,
+            const scene::dvec3 &origin,
             ImportContext &ctx
         )
         {
@@ -392,36 +433,13 @@ namespace importer
             scene::VertexData vertices;
             vertices.positions.resize(count);
 
-            origin = {};
-            const bool double_positions = columns[layout.x].type == ply::Type::Float64 ||
-                                          columns[layout.y].type == ply::Type::Float64 ||
-                                          columns[layout.z].type == ply::Type::Float64;
-            if (double_positions && count > 0)
-            {
-                double min_x = columns[layout.x].value(0);
-                double max_x = min_x;
-                double min_y = columns[layout.y].value(0);
-                double max_y = min_y;
-                double min_z = columns[layout.z].value(0);
-                double max_z = min_z;
-                for (size_t row = 1; row < count; row++)
-                {
-                    const double x = columns[layout.x].value(row);
-                    const double y = columns[layout.y].value(row);
-                    const double z = columns[layout.z].value(row);
-                    min_x = std::min(min_x, x);
-                    max_x = std::max(max_x, x);
-                    min_y = std::min(min_y, y);
-                    max_y = std::max(max_y, y);
-                    min_z = std::min(min_z, z);
-                    max_z = std::max(max_z, z);
-                }
-                origin = { (min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5 };
-            }
-
             // The origin stays zero for float positions, so this subtraction is exact then.
             for (size_t row = 0; row < count; row++)
             {
+                if (!kept.empty() && kept[row] == 0)
+                {
+                    continue;
+                }
                 vertices.positions[row] = {
                     static_cast<float>(columns[layout.x].value(row) - origin.x),
                     static_cast<float>(columns[layout.y].value(row) - origin.y),
@@ -797,21 +815,19 @@ namespace importer
             return true;
         }
 
-        // Every other triangle of a strip is wound backwards, so its first two corners swap. A
-        // triangle that repeats a corner only joins two strips and has no area, so it is left
-        // out.
-        bool build_strips(
+        // Triangle indices of every strip row, in file order. Every other triangle of a strip is
+        // wound backwards, so its first two corners swap. A triangle that repeats a corner only
+        // joins two strips and has no area, so it is left out.
+        bool strip_triangles(
             const ply::File &file,
             const StripLayout &strips,
-            const scene::VertexData &read,
-            scene::Primitive &out,
+            size_t vertex_count,
+            std::vector<uint32_t> &out,
             ImportContext &ctx
         )
         {
-            const size_t vertex_count = read.positions.size();
             const ply::Column &indices = file.columns[strips.element][strips.indices];
             const size_t row_count = indices.offsets.empty() ? 0 : indices.offsets.size() - 1;
-            out.topology = scene::Topology::Triangles;
             std::array<uint32_t, 3> window = {};
             size_t length = 0;
             // Degenerate triangles in a longer run join strips and are dropped. A run of three
@@ -820,7 +836,7 @@ namespace importer
             {
                 if (length == 3 && (window[0] == window[1] || window[1] == window[2] || window[0] == window[2]))
                 {
-                    out.indices.insert(out.indices.end(), window.begin(), window.end());
+                    out.insert(out.end(), window.begin(), window.end());
                 }
                 length = 0;
             };
@@ -851,15 +867,11 @@ namespace importer
                         continue;
                     }
                     const bool odd = (length % 2) == 0;
-                    out.indices.push_back(odd ? window[1] : window[0]);
-                    out.indices.push_back(odd ? window[0] : window[1]);
-                    out.indices.push_back(window[2]);
+                    out.push_back(odd ? window[1] : window[0]);
+                    out.push_back(odd ? window[0] : window[1]);
+                    out.push_back(window[2]);
                 }
                 end_run();
-            }
-            if (!out.indices.empty())
-            {
-                out.vertices = read;
             }
             return true;
         }
@@ -1466,20 +1478,49 @@ namespace importer
             }
         }
 
+        const bool has_faces = face_layout.element != kMissing && file.header.elements[face_layout.element].count > 0;
+        const bool has_edges = edge_layout.element != kMissing && file.header.elements[edge_layout.element].count > 0;
+        std::vector<uint32_t> strip_indices;
+        if (strip_layout.element != kMissing && !strip_triangles(file, strip_layout, vertex_count, strip_indices, ctx))
+        {
+            return false;
+        }
+
         scene::dvec3 origin;
         scene::VertexData vertices;
         try
         {
-            vertices = read_vertices(file, vertex_element, vertex_layout, origin, ctx);
+            // Faces with per-corner texture coordinates copy only the rows they use; edges and
+            // strips that make a triangle keep the whole table. A row nothing keeps must not move
+            // the origin, which would cost the kept rows float precision.
+            const bool whole_table =
+                !has_faces || face_layout.texcoords == kMissing || has_edges || !strip_indices.empty();
+            std::vector<char> kept;
+            if (!whole_table)
+            {
+                kept.assign(file.columns[vertex_element][vertex_layout.x].size(), 0);
+                const ply::Column &indices = file.columns[face_layout.element][face_layout.indices];
+                for (size_t i = 0; i < indices.size(); i++)
+                {
+                    const double index = indices.value(i);
+                    // build_faces rejects an index out of range later.
+                    if (index >= 0.0 && index < static_cast<double>(kept.size()))
+                    {
+                        kept[static_cast<size_t>(index)] = 1;
+                    }
+                }
+            }
+            if (!position_origin(file, vertex_element, vertex_layout, kept, origin, ctx))
+            {
+                return false;
+            }
+            vertices = read_vertices(file, vertex_element, vertex_layout, kept, origin, ctx);
         }
         catch (const std::bad_alloc &)
         {
             ctx.fail("out of memory");
             return false;
         }
-
-        const bool has_faces = face_layout.element != kMissing && file.header.elements[face_layout.element].count > 0;
-        const bool has_edges = edge_layout.element != kMissing && file.header.elements[edge_layout.element].count > 0;
 
         scene::Mesh mesh;
         mesh.origin = origin;
@@ -1492,19 +1533,14 @@ namespace importer
             }
             mesh.primitives.push_back(std::move(triangles));
         }
-        bool has_strips = false;
-        if (strip_layout.element != kMissing)
+        const bool has_strips = !strip_indices.empty();
+        if (has_strips)
         {
             scene::Primitive strips;
-            if (!build_strips(file, strip_layout, vertices, strips, ctx))
-            {
-                return false;
-            }
-            has_strips = !strips.indices.empty();
-            if (has_strips)
-            {
-                mesh.primitives.push_back(std::move(strips));
-            }
+            strips.topology = scene::Topology::Triangles;
+            strips.indices = std::move(strip_indices);
+            strips.vertices = vertices;
+            mesh.primitives.push_back(std::move(strips));
         }
 
         const std::vector<std::string> texture_files = ply_texture_files(file.header.comments);

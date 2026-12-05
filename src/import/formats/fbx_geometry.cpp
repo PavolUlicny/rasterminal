@@ -1,5 +1,6 @@
 #include "src/import/formats/fbx_geometry.h"
 
+#include "src/import/bounds.h"
 #include "src/import/context.h"
 #include "src/import/formats/fbx_props.h"
 #include "src/import/triangulate.h"
@@ -9,6 +10,7 @@
 #include "src/scene/types.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -25,16 +27,10 @@ namespace importer::fbx
 {
     namespace
     {
-        // The centre of the bounds of the points `used` marks (every point when null).
-        scene::dvec3 points_origin(const ufbx_vec3 *points, size_t count, const std::vector<char> *used = nullptr)
+        // The bounds of the points `used` marks (every point when null).
+        BoundsCenter points_bounds(const ufbx_vec3 *points, size_t count, const std::vector<char> *used = nullptr)
         {
-            bool any = false;
-            double min_x = 0.0;
-            double max_x = 0.0;
-            double min_y = 0.0;
-            double max_y = 0.0;
-            double min_z = 0.0;
-            double max_z = 0.0;
+            BoundsCenter bounds;
             for (size_t i = 0; i < count; i++)
             {
                 if (used != nullptr && (*used)[i] == 0)
@@ -42,26 +38,21 @@ namespace importer::fbx
                     continue;
                 }
                 const ufbx_vec3 &p = points[i];
-                min_x = !any || p.x < min_x ? p.x : min_x;
-                max_x = !any || p.x > max_x ? p.x : max_x;
-                min_y = !any || p.y < min_y ? p.y : min_y;
-                max_y = !any || p.y > max_y ? p.y : max_y;
-                min_z = !any || p.z < min_z ? p.z : min_z;
-                max_z = !any || p.z > max_z ? p.z : max_z;
-                any = true;
+                bounds.add(static_cast<double>(p.x), static_cast<double>(p.y), static_cast<double>(p.z));
             }
-            return { (min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5 };
+            return bounds;
         }
 
-        // Bounds only the control points the emitted faces reach: a point no face uses, which
-        // files keep, would pull the origin off the geometry and cost it float precision.
-        scene::dvec3 mesh_origin(const ufbx_mesh &mesh)
+        // The control points the emitted faces reach, and the hole faces' too when `holes`. The
+        // origin bounds only emitted ones: a point no face uses, which files keep, would pull it
+        // off the geometry and cost float precision.
+        std::vector<char> used_points(const ufbx_mesh &mesh, bool holes)
         {
             const size_t count = mesh.vertex_position.values.count;
             std::vector<char> used(count, 0);
             for (size_t f = 0; f < mesh.faces.count; f++)
             {
-                if (f < mesh.face_hole.count && mesh.face_hole.data[f])
+                if (!holes && f < mesh.face_hole.count && mesh.face_hole.data[f])
                 {
                     continue;
                 }
@@ -75,7 +66,23 @@ namespace importer::fbx
                     }
                 }
             }
-            return points_origin(mesh.vertex_position.values.data, count, &used);
+            return used;
+        }
+
+        // The first point `used` marks (every point when null) with a coordinate that is not
+        // finite, or SIZE_MAX. ufbx derives normals from the points before the loader runs, so
+        // a later check would report a neighbour's normal instead.
+        size_t first_not_finite(const ufbx_vec3 *points, size_t count, const std::vector<char> *used = nullptr)
+        {
+            for (size_t i = 0; i < count; i++)
+            {
+                if ((used == nullptr || (*used)[i] != 0) &&
+                    (!std::isfinite(points[i].x) || !std::isfinite(points[i].y) || !std::isfinite(points[i].z)))
+                {
+                    return i;
+                }
+            }
+            return SIZE_MAX;
         }
 
         // Only the bitangent gives a tangent's handedness. TangentsW is not one: the FBX SDK
@@ -95,9 +102,9 @@ namespace importer::fbx
         {
           public:
             PrimitiveVertices(
-                const ufbx_mesh &mesh, const std::string &name, scene::Primitive &primitive, ImportContext &ctx
+                const ufbx_mesh &mesh, const std::string &label, scene::Primitive &primitive, ImportContext &ctx
             )
-                : mesh_(&mesh), name_(&name), primitive_(&primitive), ctx_(&ctx)
+                : mesh_(&mesh), label_(&label), primitive_(&primitive), ctx_(&ctx)
             {
                 // A set ufbx lists without data has no values to index.
                 for (size_t i = 0; i < mesh.uv_sets.count; i++)
@@ -126,7 +133,7 @@ namespace importer::fbx
                 const uint32_t position = mesh_->vertex_position.indices.data[corner];
                 if (position >= mesh_->vertex_position.values.count)
                 {
-                    ctx_->fail("FBX mesh '" + *name_ + "' has a position index out of range");
+                    ctx_->fail("FBX mesh " + *label_ + " has a position index out of range");
                     return false;
                 }
                 // Half full at most, so probes stay short.
@@ -143,7 +150,7 @@ namespace importer::fbx
                     {
                         if (primitive_->vertices.positions.size() >= std::numeric_limits<uint32_t>::max())
                         {
-                            ctx_->fail("FBX mesh '" + *name_ + "' has too many vertices in one primitive");
+                            ctx_->fail("FBX mesh " + *label_ + " has too many vertices in one primitive");
                             return false;
                         }
                         result = static_cast<uint32_t>(primitive_->vertices.positions.size());
@@ -288,7 +295,7 @@ namespace importer::fbx
             }
 
             const ufbx_mesh *mesh_;
-            const std::string *name_;
+            const std::string *label_;
             scene::Primitive *primitive_;
             ImportContext *ctx_;
             std::vector<size_t> uv_sets_;      // mesh set index per primitive set
@@ -314,7 +321,7 @@ namespace importer::fbx
 
         bool read_faces(
             const ufbx_mesh &mesh,
-            const std::string &name,
+            const std::string &label,
             const std::vector<uint32_t> &faces,
             scene::Topology topology,
             uint32_t material,
@@ -326,7 +333,7 @@ namespace importer::fbx
             out.topology = topology;
             out.material = material;
 
-            PrimitiveVertices vertices(mesh, name, out, ctx);
+            PrimitiveVertices vertices(mesh, label, out, ctx);
             std::vector<uint32_t> corner_vertices;
             for (const uint32_t face_index : faces)
             {
@@ -367,7 +374,7 @@ namespace importer::fbx
                     const uint32_t count = ufbx_triangulate_face(triangles.data(), triangles.size(), &mesh, face);
                     if (count != face.num_indices - 2)
                     {
-                        ctx.fail("FBX mesh '" + name + "' has a face ufbx could not triangulate");
+                        ctx.fail("FBX mesh " + label + " has a face ufbx could not triangulate");
                         return false;
                     }
                     first = face.index_begin;
@@ -400,14 +407,59 @@ namespace importer::fbx
         }
     } // namespace
 
-    bool read_mesh(const ufbx_mesh &mesh, const MaterialSlots &materials, ImportContext &ctx, scene::Mesh &out)
+    const ufbx_node &authored_node(const ufbx_node &node)
     {
-        out.name = text(mesh.name);
+        const ufbx_node *authored = &node;
+        while ((authored->is_geometry_transform_helper || authored->is_scale_helper) && authored->parent != nullptr)
+        {
+            authored = authored->parent;
+        }
+        return *authored;
+    }
+
+    GeometryName geometry_name(const ufbx_string &name, const ufbx_node &node)
+    {
+        GeometryName result;
+        result.name = text(name);
+        result.label =
+            result.name.empty() ? "on node '" + text(authored_node(node).name) + "'" : "'" + result.name + "'";
+        return result;
+    }
+
+    bool read_mesh(
+        const ufbx_mesh &mesh,
+        const GeometryName &names,
+        const MaterialSlots &materials,
+        ImportContext &ctx,
+        scene::Mesh &out
+    )
+    {
+        const std::string &label = names.label;
+        out.name = names.name;
         out.extras.properties = properties(mesh.props, true);
-        out.origin = mesh_origin(mesh);
+        const std::vector<char> used = used_points(mesh, false);
+        // ufbx generates normals from every face, holes included, so a hole's points reach the
+        // kept faces' normals; only the emitted points place the origin.
+        const bool holes_shade = mesh.generated_normals && mesh.face_hole.count > 0;
+        const std::vector<char> shading = holes_shade ? used_points(mesh, true) : std::vector<char>{};
+        const size_t count = mesh.vertex_position.values.count;
+        if (const size_t bad =
+                first_not_finite(mesh.vertex_position.values.data, count, holes_shade ? &shading : &used);
+            bad != SIZE_MAX)
+        {
+            ctx.fail("FBX mesh " + label + " point " + std::to_string(bad) + " is not finite");
+            return false;
+        }
+        const BoundsCenter bounds = points_bounds(mesh.vertex_position.values.data, count, &used);
+        if (!bounds.fits_float())
+        {
+            ctx.fail("FBX mesh " + label + " spans more than float range");
+            return false;
+        }
+        out.origin = bounds.center();
         if (mesh.vertex_tangent.exists && !has_tangent_frame(mesh))
         {
-            ctx.diagnostics.note("mesh '" + out.name + "': tangents without bitangents have no handedness, dropped");
+            ctx.diagnostics.note("mesh " + label + ": tangents without bitangents have no handedness, dropped");
         }
 
         constexpr scene::Topology kTopologies[] = {
@@ -427,7 +479,7 @@ namespace importer::fbx
             else if (!materials.empty())
             {
                 ctx.diagnostics.note(
-                    "mesh '" + out.name + "': faces use material slot " + std::to_string(part.index) +
+                    "mesh " + label + ": faces use material slot " + std::to_string(part.index) +
                     ", the instance has " + std::to_string(materials.size())
                 );
             }
@@ -466,7 +518,7 @@ namespace importer::fbx
                     continue;
                 }
                 scene::Primitive primitive;
-                if (!read_faces(mesh, out.name, selected, topology, material, out.origin, ctx, primitive))
+                if (!read_faces(mesh, label, selected, topology, material, out.origin, ctx, primitive))
                 {
                     return false;
                 }
@@ -476,21 +528,33 @@ namespace importer::fbx
         return true;
     }
 
-    bool read_line_curve(const ufbx_line_curve &curve, ImportContext &ctx, scene::Mesh &out)
+    bool read_line_curve(const ufbx_line_curve &curve, const GeometryName &names, ImportContext &ctx, scene::Mesh &out)
     {
-        out.name = text(curve.name);
+        const std::string &label = names.label;
+        out.name = names.name;
 
         const size_t point_count = curve.control_points.count;
         if (point_count >= std::numeric_limits<uint32_t>::max())
         {
-            ctx.fail("FBX mesh '" + out.name + "' has too many vertices in one primitive");
+            ctx.fail("FBX mesh " + label + " has too many vertices in one primitive");
             return false;
         }
 
         scene::Primitive primitive;
         primitive.topology = scene::Topology::Lines;
         primitive.material = scene::NONE;
-        out.origin = points_origin(curve.control_points.data, point_count);
+        if (const size_t bad = first_not_finite(curve.control_points.data, point_count); bad != SIZE_MAX)
+        {
+            ctx.fail("FBX mesh " + label + " point " + std::to_string(bad) + " is not finite");
+            return false;
+        }
+        const BoundsCenter bounds = points_bounds(curve.control_points.data, point_count);
+        if (!bounds.fits_float())
+        {
+            ctx.fail("FBX mesh " + label + " spans more than float range");
+            return false;
+        }
+        out.origin = bounds.center();
         primitive.vertices.positions.resize(point_count);
         primitive.vertices.source_position.resize(point_count);
         for (size_t i = 0; i < point_count; i++)
@@ -510,7 +574,7 @@ namespace importer::fbx
             if (segment.index_begin > curve.point_indices.count ||
                 segment.num_indices > curve.point_indices.count - segment.index_begin)
             {
-                ctx.fail("FBX line '" + out.name + "' has an index out of range");
+                ctx.fail("FBX line " + label + " has an index out of range");
                 return false;
             }
             for (uint32_t k = 0; k + 1 < segment.num_indices; k++)
@@ -519,7 +583,7 @@ namespace importer::fbx
                 const uint32_t b = curve.point_indices.data[segment.index_begin + k + 1];
                 if (a >= point_count || b >= point_count)
                 {
-                    ctx.fail("FBX line '" + out.name + "' has an index out of range");
+                    ctx.fail("FBX line " + label + " has an index out of range");
                     return false;
                 }
                 primitive.indices.push_back(a);

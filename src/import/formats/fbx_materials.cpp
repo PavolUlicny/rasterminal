@@ -12,6 +12,7 @@
 #include "src/scene/types.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -197,8 +198,12 @@ namespace importer::fbx
                 if (!std::isfinite(result.offset.x) || !std::isfinite(result.offset.y) ||
                     !std::isfinite(result.rotation) || !std::isfinite(result.scale.x) || !std::isfinite(result.scale.y))
                 {
+                    const char *property = nonfinite_property(file);
                     note_once(
-                        nonfinite_, file, "texture '" + text(file.name) + "': UV transform is not finite, dropped"
+                        nonfinite_, file,
+                        "texture '" + text(file.name) + "': " +
+                            (property != nullptr ? std::string(property) + " is not finite, UV transform dropped"
+                                                 : std::string("UV transform is not finite, dropped"))
                     );
                     return std::nullopt;
                 }
@@ -209,6 +214,25 @@ namespace importer::fbx
                     note_once(sheared_, file, "texture '" + text(file.name) + "': UV transform has shear, dropped");
                 }
                 return result;
+            }
+
+            // The authored property ufbx composed the transform from, or nullptr when only the
+            // composition overflowed.
+            static const char *nonfinite_property(const ufbx_texture &file)
+            {
+                static constexpr std::array<const char *, 5> kProperties = { "Translation", "Rotation", "Scaling",
+                                                                             "TextureRotationPivot",
+                                                                             "TextureScalingPivot" };
+                for (const char *name : kProperties)
+                {
+                    const ufbx_prop *prop = ufbx_find_prop(&file.props, name);
+                    if (prop != nullptr && !(std::isfinite(prop->value_vec3.x) && std::isfinite(prop->value_vec3.y) &&
+                                             std::isfinite(prop->value_vec3.z)))
+                    {
+                        return name;
+                    }
+                }
+                return nullptr;
             }
 
             void note_once(std::vector<bool> &seen, const ufbx_texture &texture, std::string message)
@@ -371,13 +395,10 @@ namespace importer::fbx
                     "material '" + out.name + "': specular texture alpha, if any, is read as glossiness"
                 );
             }
+            // read_material already notes a dropped glossiness map.
             if (m.features.roughness_as_glossiness.enabled)
             {
                 block.glossiness = map_value(m.pbr.glossiness, 0.5f);
-                if (connected(m.pbr.glossiness))
-                {
-                    ctx.diagnostics.note("material '" + out.name + "': glossiness texture is not supported, dropped");
-                }
             }
             else
             {

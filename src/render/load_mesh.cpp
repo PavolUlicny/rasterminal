@@ -33,9 +33,10 @@ bool load_render_mesh(const std::string &path, const MeshLoadOptions &options, M
             return false;
         }
         std::vector<vec3> authored_tangents;
-        if (!bake_legacy_mesh(imported.scene, BakeOptions{ options.crease_angle_deg }, mesh, authored_tangents))
+        std::string error;
+        if (!bake_legacy_mesh(imported.scene, BakeOptions{ options.crease_angle_deg }, mesh, authored_tangents, &error))
         {
-            std::fprintf(stderr, "note: '%s' has no triangles to draw\n", path.c_str());
+            std::fprintf(stderr, "note: '%s': %s\n", path.c_str(), error.c_str());
             mesh.clear();
             return false;
         }

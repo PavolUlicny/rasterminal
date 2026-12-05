@@ -12,6 +12,7 @@
 #include "src/scene/types.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -127,6 +128,27 @@ namespace importer
             );
         }
 
+        // Tessellation sums every control point of a span into each sample, so the samples
+        // cannot say which point was not finite; this names it before tessellating.
+        bool control_points_finite(
+            const ufbx_vec4_list &points, const char *kind, const std::string &label, ImportContext &ctx
+        )
+        {
+            for (size_t i = 0; i < points.count; i++)
+            {
+                const ufbx_vec4 &p = points.data[i];
+                if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !std::isfinite(p.w))
+                {
+                    ctx.fail(
+                        std::string("FBX ") + kind + " " + label + " control point " + std::to_string(i) +
+                        " is not finite"
+                    );
+                    return false;
+                }
+            }
+            return true;
+        }
+
         // A scene node holds one skin index, so a mesh with several skin deformers that bind
         // joints uses only the first, noted once per mesh.
         void read_node_skin(const ufbx_mesh &mesh, scene::Node &node, std::set<uint32_t> &noted, ImportContext &ctx)
@@ -148,6 +170,77 @@ namespace importer
                     " skin deformers bind joints, only the first is used"
                 );
             }
+        }
+
+        // ufbx folds pivots, offsets and pre- and post-rotations into a node's transform, so a
+        // non-finite one would be reported as a component it was folded into. It also moves the
+        // geometric transform to a helper child as that child's Lcl properties, and the scale
+        // and geometric properties to a scale helper under their own names, leaving neutral
+        // values on the node. A non-finite transform with no such property, as from overflow,
+        // stays for validation.
+        bool transform_properties_finite(const ufbx_scene &file, ImportContext &ctx)
+        {
+            struct Property
+            {
+                const char *read;
+                const char *authored;
+            };
+            static constexpr std::array<Property, 12> kProperties = { {
+                { "Lcl Translation", "Lcl Translation" },
+                { "Lcl Rotation", "Lcl Rotation" },
+                { "Lcl Scaling", "Lcl Scaling" },
+                { "PreRotation", "PreRotation" },
+                { "PostRotation", "PostRotation" },
+                { "RotationOffset", "RotationOffset" },
+                { "RotationPivot", "RotationPivot" },
+                { "ScalingOffset", "ScalingOffset" },
+                { "ScalingPivot", "ScalingPivot" },
+                { "GeometricTranslation", "GeometricTranslation" },
+                { "GeometricRotation", "GeometricRotation" },
+                { "GeometricScaling", "GeometricScaling" },
+            } };
+            static constexpr std::array<Property, 3> kGeometryHelper = { {
+                { "Lcl Translation", "GeometricTranslation" },
+                { "Lcl Rotation", "GeometricRotation" },
+                { "Lcl Scaling", "GeometricScaling" },
+            } };
+            for (const ufbx_node *node : file.nodes)
+            {
+                const ufbx_transform &local = node->local_transform;
+                const std::array<ufbx_real, 10> values = {
+                    local.translation.x, local.translation.y, local.translation.z, local.rotation.x, local.rotation.y,
+                    local.rotation.z,    local.rotation.w,    local.scale.x,       local.scale.y,    local.scale.z
+                };
+                if (std::all_of(values.begin(), values.end(), [](ufbx_real v) { return std::isfinite(v); }))
+                {
+                    continue;
+                }
+                const ufbx_node &authored = fbx::authored_node(*node);
+                const auto finite_in = [&](const ufbx_props &props, const auto &properties)
+                {
+                    for (const Property &property : properties)
+                    {
+                        const ufbx_prop *prop = ufbx_find_prop(&props, property.read);
+                        if (prop != nullptr &&
+                            !(std::isfinite(prop->value_vec3.x) && std::isfinite(prop->value_vec3.y) &&
+                              std::isfinite(prop->value_vec3.z)))
+                        {
+                            ctx.fail(
+                                "FBX node '" + fbx::text(authored.name) + "' " + property.authored + " is not finite"
+                            );
+                            return false;
+                        }
+                    }
+                    return true;
+                };
+                const bool own = node->is_geometry_transform_helper ? finite_in(node->props, kGeometryHelper)
+                                                                    : finite_in(node->props, kProperties);
+                if (!own || (&authored != node && !finite_in(authored.props, kProperties)))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         void read_nodes(const ufbx_scene &file, scene::Scene &out, ImportContext &ctx)
@@ -257,20 +350,26 @@ namespace importer
 
                 bool converted = false;
                 scene::Mesh mesh;
+                const fbx::GeometryName names = fbx::geometry_name(attrib->name, node);
                 switch (node.attrib_type)
                 {
                 case UFBX_ELEMENT_MESH:
-                    converted =
-                        fbx::read_mesh(*node.mesh, slots, ctx, mesh) && fbx::read_deformers(*node.mesh, ctx, mesh);
+                    converted = fbx::read_mesh(*node.mesh, names, slots, ctx, mesh) &&
+                                fbx::read_deformers(*node.mesh, ctx, mesh);
                     break;
                 case UFBX_ELEMENT_LINE_CURVE:
-                    converted = fbx::read_line_curve(*ufbx_as_line_curve(attrib), ctx, mesh);
+                    converted = fbx::read_line_curve(*ufbx_as_line_curve(attrib), names, ctx, mesh);
                     break;
                 case UFBX_ELEMENT_NURBS_CURVE:
                 {
+                    const ufbx_nurbs_curve &nurbs = *ufbx_as_nurbs_curve(attrib);
+                    if (!control_points_finite(nurbs.control_points, "curve", names.label, ctx))
+                    {
+                        return false;
+                    }
                     ufbx_error error{};
                     const LineCurvePtr curve(
-                        ufbx_tessellate_nurbs_curve(ufbx_as_nurbs_curve(attrib), nullptr, &error), ufbx_free_line_curve
+                        ufbx_tessellate_nurbs_curve(&nurbs, nullptr, &error), ufbx_free_line_curve
                     );
                     if (curve == nullptr)
                     {
@@ -278,22 +377,25 @@ namespace importer
                         meshes.emplace(std::move(key), scene::NONE);
                         continue;
                     }
-                    converted = fbx::read_line_curve(*curve, ctx, mesh);
+                    converted = fbx::read_line_curve(*curve, names, ctx, mesh);
                     break;
                 }
                 case UFBX_ELEMENT_NURBS_SURFACE:
                 {
+                    const ufbx_nurbs_surface &nurbs = *ufbx_as_nurbs_surface(attrib);
+                    if (!control_points_finite(nurbs.control_points, "surface", names.label, ctx))
+                    {
+                        return false;
+                    }
                     ufbx_error error{};
-                    const MeshPtr surface(
-                        ufbx_tessellate_nurbs_surface(ufbx_as_nurbs_surface(attrib), nullptr, &error), ufbx_free_mesh
-                    );
+                    const MeshPtr surface(ufbx_tessellate_nurbs_surface(&nurbs, nullptr, &error), ufbx_free_mesh);
                     if (surface == nullptr)
                     {
                         note_tessellation_failure(node, error, ctx);
                         meshes.emplace(std::move(key), scene::NONE);
                         continue;
                     }
-                    converted = fbx::read_mesh(*surface, slots, ctx, mesh);
+                    converted = fbx::read_mesh(*surface, names, slots, ctx, mesh);
                     break;
                 }
                 default:
@@ -399,7 +501,7 @@ namespace importer
             out.extras.properties.push_back(std::move(property));
         }
 
-        if (!fbx::read_skins(*file, ctx, out))
+        if (!transform_properties_finite(*file, ctx) || !fbx::read_skins(*file, ctx, out))
         {
             return false;
         }

@@ -177,12 +177,21 @@ namespace importer::fbx
                 const double threshold = lod.thresholds[i];
                 const bool against = i > 0 && (group.relative_distances ? threshold > lod.thresholds[i - 1]
                                                                         : threshold < lod.thresholds[i - 1]);
-                if (!(threshold >= 0.0) || std::isinf(threshold) || against)
+                // ufbx counts levels by children as well, and reads a threshold the file lacks as 0.
+                const std::string key = "Thresholds|Level" + std::to_string(i);
+                const char *problem = ufbx_find_prop(&group.props, key.c_str()) == nullptr ? "is missing"
+                                      : !std::isfinite(threshold)                          ? "is not finite"
+                                      : threshold < 0.0                                    ? "is negative"
+                                      : against                                            ? "is out of order"
+                                                                                           : nullptr;
+                if (problem != nullptr)
                 {
-                    ctx.diagnostics.note(
-                        "LOD group '" + name +
-                        "': thresholds are negative, not finite or out of order, thresholds are empty"
-                    );
+                    std::string note = "LOD group '" + name + "': ";
+                    note += key;
+                    note += ' ';
+                    note += problem;
+                    note += ", thresholds are empty";
+                    ctx.diagnostics.note(std::move(note));
                     lod.thresholds.clear();
                     break;
                 }

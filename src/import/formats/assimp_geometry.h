@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 struct aiMaterial;
@@ -90,9 +91,15 @@ namespace importer::assimp
 
     // One aiMesh (one primitive type after SortByPType) as a scene primitive using scene
     // material `material` (MaterialMap::by_mesh). False with ctx.fail(reason) on data the scene
-    // cannot hold.
+    // cannot hold. `normal_notes` holds the names of meshes whose dropped normals were already
+    // noted: 3DS splits a mesh per material under one name.
     [[nodiscard]] bool read_primitive(
-        const aiMesh &mesh, uint32_t material, const GeometryFixes &fixes, ImportContext &ctx, scene::Primitive &out
+        const aiMesh &mesh,
+        uint32_t material,
+        const GeometryFixes &fixes,
+        std::unordered_set<std::string> &normal_notes,
+        ImportContext &ctx,
+        scene::Primitive &out
     );
 
     // Merges the vertices whose every stream, joint sets and morph deltas included, is

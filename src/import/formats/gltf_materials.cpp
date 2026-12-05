@@ -201,16 +201,34 @@ namespace importer::gltf
                 return true;
             }
             // cgltf reads the transform into floats, so values past float range arrive as
-            // infinities. The extension is then ignored, texCoord override included.
+            // infinities. The extension is then ignored, texCoord override included, as a viewer
+            // without the extension would read the file.
             bool use_transform = view.has_transform != 0;
-            if (use_transform && !(std::isfinite(view.transform.offset[0]) && std::isfinite(view.transform.offset[1]) &&
-                                   std::isfinite(view.transform.rotation) && std::isfinite(view.transform.scale[0]) &&
-                                   std::isfinite(view.transform.scale[1])))
+            const cgltf_texture_transform &authored = view.transform;
+            const char *out_of_range = nullptr;
+            if (!std::isfinite(authored.offset[0]) || !std::isfinite(authored.offset[1]))
             {
-                if (!may_degrade(
-                        data, "KHR_texture_transform",
-                        path + ": KHR_texture_transform values are out of range, ignored", ctx
-                    ))
+                out_of_range = "offset";
+            }
+            else if (!std::isfinite(authored.rotation))
+            {
+                out_of_range = "rotation";
+            }
+            else if (!std::isfinite(authored.scale[0]) || !std::isfinite(authored.scale[1]))
+            {
+                out_of_range = "scale";
+            }
+            if (use_transform && out_of_range != nullptr)
+            {
+                std::string message = path + ": KHR_texture_transform " + out_of_range + " is out of range, ignored";
+                // A required extension fails the file, and a negative base texCoord fails below.
+                if (authored.has_texcoord != 0 && authored.texcoord != view.texcoord && view.texcoord >= 0 &&
+                    !extension_required(data, "KHR_texture_transform"))
+                {
+                    message += ", so texCoord " + std::to_string(view.texcoord) + " is used, not " +
+                               std::to_string(authored.texcoord);
+                }
+                if (!may_degrade(data, "KHR_texture_transform", message, ctx))
                 {
                     return false;
                 }

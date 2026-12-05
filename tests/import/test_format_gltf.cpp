@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -1914,7 +1915,8 @@ TEST(gltf_scene, texture_sources_and_fallbacks)
 }
 
 // KHR_texture_transform values past float range reach cgltf as infinities; the optional
-// extension is ignored, its texCoord override with it, and the file still loads.
+// extension is ignored, its texCoord override with it as for a viewer without the extension,
+// and the file still loads.
 TEST(gltf_scene, out_of_range_texture_transform_is_ignored)
 {
     const std::string json = R"({"asset":{"version":"2.0"},"textures":[{"name":"t"}],)"
@@ -1925,7 +1927,17 @@ TEST(gltf_scene, out_of_range_texture_transform_is_ignored)
     const scene::TextureRef &ref = result.scene.materials[0].base_color_texture;
     ASSERT_FALSE(ref.transform.has_value());
     ASSERT_EQ(ref.uv_set, uint32_t{ 0 });
-    ASSERT_TRUE(has_note(result, "material 0: KHR_texture_transform values are out of range, ignored"));
+    ASSERT_TRUE(has_note(
+        result, "material 0: KHR_texture_transform scale is out of range, ignored, so texCoord 0 is used, not 1"
+    ));
+
+    // No texCoord is used when the base one is negative, which fails the file.
+    std::string negative = json;
+    negative.replace(negative.find(R"("index":0,)"), 10, R"("index":0,"texCoord":-1,)");
+    const importer::ImportResult failed = import_json("texture_transform_negative_base", negative);
+    ASSERT_FALSE(failed.ok);
+    ASSERT_TRUE(failed.error == "material 0: texture texCoord is negative");
+    ASSERT_TRUE(has_note(failed, "material 0: KHR_texture_transform scale is out of range, ignored"));
 }
 
 TEST(gltf_scene, texture_references)
@@ -2833,6 +2845,8 @@ TEST(gltf_scene, weights_pointer_takes_the_target_count)
     ASSERT_EQ(animation.samplers[0].components, uint32_t{ 2 });
 }
 
+// A bad sampler drops its whole clip, the valid channel beside it included, so the clip never
+// plays in part; the empty clip keeps its index.
 TEST(gltf_scene, malformed_animation_keeps_its_slot)
 {
     std::vector<uint8_t> bin;
@@ -2850,8 +2864,9 @@ TEST(gltf_scene, malformed_animation_keeps_its_slot)
                              R"("animations":[)"
                              R"({"name":"good","samplers":[{"input":0,"output":1}],)"
                              R"("channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]},)"
-                             R"({"name":"bad","samplers":[{"input":2,"output":3}],)"
-                             R"("channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],)"
+                             R"({"name":"bad","samplers":[{"input":2,"output":3},{"input":0,"output":1}],)"
+                             R"("channels":[{"sampler":1,"target":{"node":0,"path":"translation"}},)"
+                             R"({"sampler":0,"target":{"node":0,"path":"scale"}}]}],)"
                              R"("accessors":[)"
                              R"({"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},)"
                              R"({"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"},)"
@@ -2877,11 +2892,11 @@ TEST(gltf_scene, malformed_animation_keeps_its_slot)
     ASSERT_TRUE(bad.name == "bad");
     ASSERT_EQ(bad.samplers.size(), size_t{ 0 });
     ASSERT_EQ(bad.channels.size(), size_t{ 0 });
-    ASSERT_TRUE(has_note(result, "animation 1: sampler 0 times are not strictly increasing, skipped"));
+    ASSERT_TRUE(has_note(result, "animation 1: sampler 0 times are not strictly increasing at times[1], skipped"));
 }
 
 // Each malformed animation goes with a note and the static scene stays: count mismatches,
-// times below 0, a one-key cubic spline and two channels on one property.
+// times below 0 or not finite, a one-key cubic spline and two channels on one property.
 TEST(gltf_scene, animation_rules_drop_only_the_animation)
 {
     const auto import_animation = [](const std::string &name, const std::vector<float> &times,
@@ -2926,6 +2941,12 @@ TEST(gltf_scene, animation_rules_drop_only_the_animation)
           "LINEAR",
           translation,
           "animation 0: sampler 0 times start below 0, skipped" },
+        { "anim_nan_time",
+          { 0.0f, std::numeric_limits<float>::quiet_NaN(), 2.0f },
+          std::vector<float>(9, 0.0f),
+          "LINEAR",
+          translation,
+          "animation 0: sampler 0 times[1] is not finite, skipped" },
         { "anim_cubic_one_key",
           { 0.0f },
           std::vector<float>(9, 0.0f),
@@ -3338,8 +3359,10 @@ TEST(gltf_scene, msft_lod)
     ASSERT_FALSE(first_repeat.ok);
     ASSERT_TRUE(first_repeat.error == "node 0: MSFT_lod lists node 1 twice");
 
-    // Coverage shrinks from level to level; a rising or negative array switches nothing.
-    for (const char *values : { "[0.1,0.5,0.01]", "[0.5,-0.1,-0.2]" })
+    // Coverage shrinks from level to level; a rising or negative array switches nothing. The
+    // cull value is judged on its own: 0.01 still lies below every switch.
+    for (const auto &[values, cull] : { std::pair<const char *, double>{ "[0.1,0.5,0.01]", 0.01 },
+                                        std::pair<const char *, double>{ "[0.5,-0.1,-0.2]", -1.0 } })
     {
         const importer::ImportResult rising = import_json(
             "msft_lod_rising", std::string(R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],)"
@@ -3351,9 +3374,52 @@ TEST(gltf_scene, msft_lod)
         const std::optional<scene::LodGroup> &lod = rising.scene.nodes[0].lod;
         ASSERT_TRUE(lod.has_value());
         ASSERT_TRUE(lod->thresholds.empty());
-        ASSERT_TRUE(std::isnan(lod->cull));
         ASSERT_TRUE(has_note(rising, "node 0: MSFT_screencoverage values are negative or rise, thresholds are empty"));
+        if (cull < 0.0)
+        {
+            ASSERT_TRUE(std::isnan(lod->cull));
+            ASSERT_TRUE(has_note(
+                rising, "node 0: MSFT_screencoverage cull value is negative or above a switch, nothing is culled"
+            ));
+        }
+        else
+        {
+            ASSERT_NEAR(lod->cull, cull, 0.0);
+        }
     }
+
+    // The cull value follows the last switch; values past it, here a rising 0.5, change
+    // nothing.
+    const importer::ImportResult surplus = import_json(
+        "msft_lod_surplus", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],)"
+                            R"("nodes":[{"extensions":{"MSFT_lod":{"ids":[1,2]}},)"
+                            R"("extras":{"MSFT_screencoverage":[0.8,0.3,0.1,0.5]}},{"name":"a"},{"name":"b"}]})"
+    );
+    ASSERT_TRUE(surplus.ok);
+    const std::optional<scene::LodGroup> &trimmed = surplus.scene.nodes[0].lod;
+    ASSERT_TRUE(trimmed.has_value());
+    ASSERT_EQ(trimmed->thresholds.size(), size_t{ 2 });
+    ASSERT_NEAR(trimmed->cull, 0.1, 0.0);
+    ASSERT_TRUE(has_note(
+        surplus, "node 0: MSFT_screencoverage has 4 values for 3 LOD levels, values after the cull value are ignored"
+    ));
+
+    // Only the cull value rises, so the switches stay.
+    const importer::ImportResult cull_rises = import_json(
+        "msft_lod_cull_rises", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],)"
+                               R"("nodes":[{"extensions":{"MSFT_lod":{"ids":[1,2]}},)"
+                               R"("extras":{"MSFT_screencoverage":[0.8,0.3,0.5]}},{"name":"a"},{"name":"b"}]})"
+    );
+    ASSERT_TRUE(cull_rises.ok);
+    const std::optional<scene::LodGroup> &switches = cull_rises.scene.nodes[0].lod;
+    ASSERT_TRUE(switches.has_value());
+    ASSERT_EQ(switches->thresholds.size(), size_t{ 2 });
+    ASSERT_NEAR(switches->thresholds[0], 0.8, 0.0);
+    ASSERT_NEAR(switches->thresholds[1], 0.3, 0.0);
+    ASSERT_TRUE(std::isnan(switches->cull));
+    ASSERT_TRUE(
+        has_note(cull_rises, "node 0: MSFT_screencoverage cull value is negative or above a switch, nothing is culled")
+    );
 
     // A level that is an ancestor of its group would loop; the optional group goes, the file
     // stays.
@@ -3448,8 +3514,8 @@ TEST(gltf_scene, required_extensions_do_not_degrade)
           "scene 0: EXT_lights_image_based light 4 is out of range, and the file requires EXT_lights_image_based" },
         { "KHR_texture_transform",
           R"(,"images":[{"uri":"gone.png"}],"textures":[{"source":0}],"materials":[{"emissiveTexture":{"index":0,)"
-          R"("extensions":{"KHR_texture_transform":{"scale":[1e39,1]}}}}])",
-          "material 0: KHR_texture_transform values are out of range, ignored, and the file requires "
+          R"("extensions":{"KHR_texture_transform":{"scale":[1e39,1],"texCoord":1}}}}])",
+          "material 0: KHR_texture_transform scale is out of range, ignored, and the file requires "
           "KHR_texture_transform" },
         { "KHR_gaussian_splatting",
           R"(,"accessors":[{"componentType":5126,"count":1,"type":"VEC3"}],"meshes":[{"primitives":[{"mode":0,)"

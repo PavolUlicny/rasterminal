@@ -47,6 +47,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -250,12 +251,26 @@ namespace importer
             return { q.x / length, q.y / length, q.z / length, q.w / length };
         }
 
+        bool finite(const scene::Trs &trs)
+        {
+            const std::array<double, 10> values = { trs.translation.x, trs.translation.y, trs.translation.z,
+                                                    trs.rotation.x,    trs.rotation.y,    trs.rotation.z,
+                                                    trs.rotation.w,    trs.scale.x,       trs.scale.y,
+                                                    trs.scale.z };
+            return std::all_of(values.begin(), values.end(), [](double value) { return std::isfinite(value); });
+        }
+
         // Fills `out` with a translation, rotation and scale close to the matrix. False when
-        // they do not reproduce it: a projective bottom row, shear, or columns that are not
-        // otherwise orthogonal.
+        // they do not reproduce it: a projective bottom row, shear, columns that are not
+        // otherwise orthogonal, or a value that is not finite.
         bool decompose(const scene::dmat4 &matrix, scene::Trs &out)
         {
             const std::array<double, 16> &m = matrix.m;
+            // MSVC's /fp:fast lets NaN pass the tolerance tests below, so std::isfinite decides.
+            if (!std::all_of(m.begin(), m.end(), [](double value) { return std::isfinite(value); }))
+            {
+                return false;
+            }
             const std::array<scene::dvec3, 3> columns = {
                 { { m[0], m[1], m[2] }, { m[4], m[5], m[6] }, { m[8], m[9], m[10] } }
             };
@@ -299,6 +314,10 @@ namespace importer
             out.translation = { m[12], m[13], m[14] };
             out.rotation = rotation_of(axes);
             out.scale = { scale[0], scale[1], scale[2] };
+            if (!finite(out))
+            {
+                return false;
+            }
             // Assimp's own matrix products leave float rounding in the bottom row.
             const auto within = [](double value, double target) { return std::fabs(value - target) <= 1e-5; };
             if (!within(m[3], 0.0) || !within(m[7], 0.0) || !within(m[11], 0.0) || !within(m[15], 1.0))
@@ -396,15 +415,6 @@ namespace importer
             return true;
         }
 
-        bool finite(const scene::Trs &trs)
-        {
-            const std::array<double, 10> values = { trs.translation.x, trs.translation.y, trs.translation.z,
-                                                    trs.rotation.x,    trs.rotation.y,    trs.rotation.z,
-                                                    trs.rotation.w,    trs.scale.x,       trs.scale.y,
-                                                    trs.scale.z };
-            return std::all_of(values.begin(), values.end(), [](double value) { return std::isfinite(value); });
-        }
-
         // An animation channel replaces its node's translation, rotation and scale, so a node
         // a channel moves takes the TRS closest to its matrix rather than losing the channel.
         void fit_animated_nodes(
@@ -426,9 +436,16 @@ namespace importer
                     {
                         continue;
                     }
+                    // A non-finite matrix stays for validation to reject. Its bottom row never
+                    // reaches the TRS, so the TRS alone cannot show it.
+                    const std::array<double, 16> &m = node.local.matrix->m;
+                    if (!std::all_of(m.begin(), m.end(), [](double value) { return std::isfinite(value); }))
+                    {
+                        continue;
+                    }
                     scene::Trs trs;
                     const bool exact = decompose(*node.local.matrix, trs);
-                    // A non-finite matrix stays for validation to reject.
+                    // A finite matrix can still overflow into its scale; that matrix stays too.
                     if (!finite(trs))
                     {
                         continue;
@@ -526,10 +543,27 @@ namespace importer
         // rotation on its node, so the object turns about its parent's origin and its
         // children lose the loc. The node takes T(loc) R back, and a mesh origin of -loc
         // cancels the baked offset exactly; AC3D objects own their meshes. Line surfaces are
-        // copied without loc, so they take it here as Assimp's polygons did, in float.
-        void
+        // copied without loc, so they take it here as Assimp's polygons did, in float. Assimp
+        // adds loc in float, so a loc past float's integer precision has already rounded the
+        // vertices together; the origin cannot recover them.
+        bool
         restore_ac3d_locations(const std::vector<assimp::Ac3dObject> &objects, ImportContext &ctx, scene::Scene &out)
         {
+            const auto unusable = std::find_if(
+                objects.begin(), objects.end(),
+                [](const assimp::Ac3dObject &object) { return object.loc_range != assimp::Ac3dLoc::Fits; }
+            );
+            if (unusable != objects.end())
+            {
+                // Objects count from 0 in file order, the world included.
+                const std::string object =
+                    unusable->name.empty() ? std::to_string(unusable - objects.begin()) : "'" + unusable->name + "'";
+                ctx.fail(
+                    "AC3D object " + object + " loc is " +
+                    (unusable->loc_range == assimp::Ac3dLoc::NotFinite ? "not finite" : "past float range")
+                );
+                return false;
+            }
             const auto baked = [](const assimp::Ac3dObject &object)
             {
                 return !object.group && object.references &&
@@ -543,7 +577,7 @@ namespace importer
                         "AC3D objects could not be matched to Assimp's nodes, located as Assimp reads them"
                     );
                 }
-                return;
+                return true;
             }
             for (size_t i = 0; i < objects.size(); i++)
             {
@@ -583,6 +617,7 @@ namespace importer
                     }
                 }
             }
+            return true;
         }
 
         // X3D defines default texture coordinates for each geometry node. Assimp's X3D importer
@@ -767,6 +802,7 @@ namespace importer
             std::vector<scene::Primitive> converted;
             std::vector<char> converted_flags;
             std::map<std::vector<uint32_t>, uint32_t> by_list;
+            std::unordered_set<std::string> normal_notes;
             std::vector<std::vector<uint32_t>> *mesh_lists = nullptr;
             std::vector<scene::Mesh> *meshes = nullptr;
             ImportContext *ctx = nullptr;
@@ -785,7 +821,9 @@ namespace importer
                     }
                     if (converted_flags[index] == 0)
                     {
-                        if (!assimp::read_primitive(mesh, materials->by_mesh[index], fixes, *ctx, converted[index]))
+                        if (!assimp::read_primitive(
+                                mesh, materials->by_mesh[index], fixes, normal_notes, *ctx, converted[index]
+                            ))
                         {
                             return false;
                         }
@@ -1215,9 +1253,9 @@ namespace importer
             return false;
         }
 
-        if (ac3d_format(extension))
+        if (ac3d_format(extension) && !restore_ac3d_locations(assimp::ac3d_objects(ctx.path), ctx, out))
         {
-            restore_ac3d_locations(assimp::ac3d_objects(ctx.path), ctx, out);
+            return false;
         }
         if (ifc_format(extension) && !undo_ifc_root_conversion(out.nodes.front()))
         {

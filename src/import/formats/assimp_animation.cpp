@@ -40,16 +40,20 @@ namespace importer::assimp
             {
                 return { 1000.0, 100.0 };
             }
-            // Assimp's SMD reader writes 25 itself, as a guess.
-            if (extension != ".smd" && source.mTicksPerSecond > 0.0 && std::isfinite(source.mTicksPerSecond))
-            {
-                return { source.mTicksPerSecond, source.mTicksPerSecond };
-            }
             // 3DS, SMD and .x without AnimTicksPerSecond key frame numbers at a rate the file
-            // does not give; 25 is the rate Assimp's own viewer assumes.
+            // does not give; 25 is the rate Assimp's own viewer assumes. Assimp's SMD reader
+            // writes 25 itself, as a guess, and 0 means no rate.
+            const double rate = source.mTicksPerSecond;
+            const char *problem = extension == ".smd" || rate == 0.0 ? "the file states no frame rate"
+                                  : !std::isfinite(rate)             ? "the frame rate is not finite"
+                                  : rate < 0.0                       ? "the frame rate is negative"
+                                                                     : nullptr;
+            if (problem == nullptr)
+            {
+                return { rate, rate };
+            }
             ctx.diagnostics.note(
-                "animation '" + std::string(source.mName.C_Str()) +
-                "': the file states no frame rate, 25 frames per second assumed"
+                "animation '" + std::string(source.mName.C_Str()) + "': " + problem + ", 25 frames per second assumed"
             );
             return { 25.0, 25.0 };
         }

@@ -394,8 +394,8 @@ namespace importer::fbx
                 if (const char *problem = keys_problem(blend->keys); problem != nullptr)
                 {
                     ctx.diagnostics.note(
-                        "animation '" + animation.name + "': node '" + node_name + "' weights keys are " + problem +
-                        ", dropped"
+                        "animation '" + animation.name + "': node '" + node_name + "' blend channel '" +
+                        text(blend->channel->name) + "' keys are " + problem + ", the node's weights are dropped"
                     );
                     return;
                 }

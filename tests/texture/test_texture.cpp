@@ -2,6 +2,7 @@
 #include "src/render/texture.h"
 
 #include <cstdint>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -709,6 +710,41 @@ TEST(texture_batch, locate_batch_matches_locate_under_every_wrap_mode)
                 ASSERT_NEAR(fb.ty[i], f.ty, 1e-6f);
                 // Every offset must address a whole texel inside the buffer.
                 ASSERT_TRUE(f.o11 + 4 <= t.pixels.size());
+            }
+        }
+    }
+}
+
+// A texture transform or interpolation past float range reaches the sampler as inf, and
+// wrapping turns inf into NaN, so every path must land on the texel of coordinate 0.
+TEST(texture_batch, non_finite_coords_sample_like_zero)
+{
+    Texture t = batch_ref();
+    const float inf = std::numeric_limits<float>::infinity();
+    const float coords[] = { inf, -inf, std::numeric_limits<float>::quiet_NaN() };
+    const WrapMode modes[] = { WrapMode::Repeat, WrapMode::Clamp, WrapMode::Mirror };
+    for (const WrapMode ws : modes)
+    {
+        for (const WrapMode wt : modes)
+        {
+            t.wrap_s = ws;
+            t.wrap_t = wt;
+            const Texture::Footprint zero = t.locate(0.0f, 0.0f);
+            for (const float c : coords)
+            {
+                const float us[] = { c, 0.0f, c };
+                const float vs[] = { 0.0f, c, c };
+                Texture::FootprintBatch fb{};
+                t.locate_batch(us, vs, 3, fb);
+                for (int i = 0; i < 3; i++)
+                {
+                    const Texture::Footprint f = t.locate(us[i], vs[i]);
+                    ASSERT_EQ(f.o00, zero.o00);
+                    ASSERT_EQ(f.o11, zero.o11);
+                    ASSERT_EQ(fb.o00[i], zero.o00);
+                    ASSERT_EQ(fb.o11[i], zero.o11);
+                    ASSERT_EQ(t.sample_a(us[i], vs[i]), t.sample_a(0.0f, 0.0f));
+                }
             }
         }
     }

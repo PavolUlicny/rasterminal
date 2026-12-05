@@ -25,6 +25,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -939,7 +940,12 @@ namespace importer::assimp
     }
 
     bool read_primitive(
-        const aiMesh &mesh, uint32_t material, const GeometryFixes &fixes, ImportContext &ctx, scene::Primitive &out
+        const aiMesh &mesh,
+        uint32_t material,
+        const GeometryFixes &fixes,
+        std::unordered_set<std::string> &normal_notes,
+        ImportContext &ctx,
+        scene::Primitive &out
     )
     {
         size_t corners = 0;
@@ -979,14 +985,29 @@ namespace importer::assimp
         }
 
         const std::vector<char> used = referenced_vertices(mesh);
+        // Assimp's 3DS and ASE readers compute normals themselves and give a degenerate face a
+        // NaN or zero one, so an unusable normal drops the mesh's normals instead of the file.
         bool keep_normals = mesh.HasNormals();
         if (keep_normals)
         {
             for (unsigned int v = 0; v < mesh.mNumVertices; v++)
             {
                 const aiVector3D &normal = mesh.mNormals[v];
-                if (used[v] != 0 && (!finite(normal) || (normal.x == 0.0f && normal.y == 0.0f && normal.z == 0.0f)))
+                // MSVC's /fp:fast can make NaN compare equal to zero, so finiteness is settled first.
+                const bool non_finite = !finite(normal);
+                const bool zero = !non_finite && normal.x == 0.0f && normal.y == 0.0f && normal.z == 0.0f;
+                if (used[v] != 0 && (non_finite || zero))
                 {
+                    const std::string name = mesh.mName.C_Str();
+                    if (name.empty() || normal_notes.insert(name).second)
+                    {
+                        // The renderer generates normals for triangles only.
+                        ctx.diagnostics.note(
+                            "Assimp mesh '" + name + "' normal " + std::to_string(v) +
+                            (zero ? " is zero" : " is not finite") + ", so the mesh's normals are " +
+                            (out.topology == scene::Topology::Triangles ? "generated" : "dropped")
+                        );
+                    }
                     keep_normals = false;
                     break;
                 }

@@ -209,6 +209,41 @@ TEST(assimp_scan, ac3d_lines_end_at_cr_lf_or_both)
     ASSERT_NEAR(objects[1].loc[0], 5.0, 0.0);
 }
 
+// Assimp reads loc as float, so a loc past float range is as unusable as NaN, and past double
+// range it parses as too large rather than as a number. Assimp's name stops at the closing
+// quote.
+TEST(assimp_scan, ac3d_loc_past_float_range_is_classified)
+{
+    TmpFile file(
+        tmp_path("rast_scan_ac3d_big_loc.ac"),
+        "AC3Db\nOBJECT world\nkids 3\nOBJECT poly\nname \"two words\" trailing\nloc 1e39 0 0\nkids 0\n"
+        "OBJECT poly\nloc 0 1e400 0\nkids 0\nOBJECT poly\nloc 1e39 nan 0\nkids 0\n"
+    );
+    const std::vector<importer::assimp::Ac3dObject> objects = importer::assimp::ac3d_objects(file.path);
+    ASSERT_EQ(objects.size(), size_t{ 4 });
+    ASSERT_TRUE(objects[0].loc_range == importer::assimp::Ac3dLoc::Fits);
+    ASSERT_TRUE(objects[1].loc_range == importer::assimp::Ac3dLoc::PastFloatRange);
+    ASSERT_TRUE(objects[1].name == "two words");
+    ASSERT_TRUE(objects[2].loc_range == importer::assimp::Ac3dLoc::PastFloatRange);
+    ASSERT_TRUE(objects[3].loc_range == importer::assimp::Ac3dLoc::NotFinite);
+}
+
+// Assimp has no data keyword and reads a payload line that starts with loc as a loc, which a
+// later loc replaces; the flag must follow the last one either way.
+TEST(assimp_scan, ac3d_last_loc_decides_finite)
+{
+    TmpFile file(
+        tmp_path("rast_scan_ac3d_last_loc.ac"),
+        "AC3Db\nOBJECT world\nkids 2\nOBJECT poly\ndata 11\nloc nan 0 0\nloc 1 2 3\nkids 0\n"
+        "OBJECT poly\nloc 1 2 3\ndata 11\nloc nan 0 0\nkids 0\n"
+    );
+    const std::vector<importer::assimp::Ac3dObject> objects = importer::assimp::ac3d_objects(file.path);
+    ASSERT_EQ(objects.size(), size_t{ 3 });
+    ASSERT_TRUE(objects[1].loc_range == importer::assimp::Ac3dLoc::Fits);
+    ASSERT_NEAR(objects[1].loc[2], 3.0, 0.0);
+    ASSERT_TRUE(objects[2].loc_range == importer::assimp::Ac3dLoc::NotFinite);
+}
+
 // Only whether every center is the same matters, so the scan keeps the first and stops at the
 // first that differs; a later center, even an unreadable one, is not read.
 TEST(assimp_scan, x3d_texture_centers_stop_at_the_second_distinct_one)

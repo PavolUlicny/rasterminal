@@ -31,8 +31,10 @@
 #include <filesystem>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <string>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1652,13 +1654,118 @@ TEST(assimp_scene, ac3d_loc_applies_after_rot)
     ASSERT_NEAR(scene.nodes[2].local.trs.translation.y, 2.0, 0.0);
 }
 
+// Without the check the error named a node translation or a vertex Assimp moved by loc, and
+// a group's loc reaches only its node. Assimp reads loc as float, so 1e39 becomes inf there.
+// An unnamed object is counted in file order from the world.
+TEST(assimp_scene, ac3d_unusable_loc_names_the_object)
+{
+    const struct
+    {
+        const char *name;
+        const char *loc;
+        const char *error;
+    } cases[] = {
+        { "name \"placed\"\n", "nan 0 0", "AC3D object 'placed' loc is not finite" },
+        { "name \"placed\"\n", "0 inf 0", "AC3D object 'placed' loc is not finite" },
+        { "name \"placed\"\n", "0 0 1e39", "AC3D object 'placed' loc is past float range" },
+        { "name \"placed\"\n", "0 0 1e400", "AC3D object 'placed' loc is past float range" },
+        { "", "1e39 0 0", "AC3D object 1 loc is past float range" },
+    };
+    const std::string triangle =
+        "numvert 3\n0 0 0\n1 0 0\n0 1 0\nnumsurf 1\nSURF 0x10\nmat 0\nrefs 3\n0 0 0\n1 0 0\n2 0 0\nkids 0\n";
+    for (const bool group : { false, true })
+    {
+        for (const auto &c : cases)
+        {
+            // The group holds the polygon as a child, so its loc reaches no vertex.
+            const std::string body =
+                group ? std::string("OBJECT group\n") + c.name + "loc " + c.loc + "\nkids 1\nOBJECT poly\n" + triangle
+                      : std::string("OBJECT poly\n") + c.name + "loc " + c.loc + "\n" + triangle;
+            const TempModel file(
+                "rasterminal_assimp_ac3d_bad_loc.ac",
+                "AC3Db\n"
+                "MATERIAL \"mat\" rgb 1 1 1 amb 0.2 0.2 0.2 emis 0 0 0 spec 0 0 0 shi 0 trans 0\n"
+                "OBJECT world\n"
+                "kids 1\n" +
+                    body
+            );
+            const importer::ImportResult result = import_path(file.path());
+            ASSERT_FALSE(result.ok);
+            ASSERT_TRUE(result.error == c.error);
+        }
+    }
+}
+
 TEST(assimp_scene, normals_all_or_none)
 {
-    const scene::Scene scene = import_scene_ok("rasterminal_assimp_zero_normal", kXZeroNormal, ".x");
-    const scene::Primitive &primitive = only_primitive(scene);
-    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 3 });
-    ASSERT_TRUE(primitive.vertices.normals.empty());
-    ASSERT_TRUE(primitive.vertices.tangents.empty());
+    std::string not_finite = kXZeroNormal;
+    const std::string zero_row = "      0;0;0;,";
+    ASSERT_TRUE(not_finite.find(zero_row) != std::string::npos);
+    not_finite.replace(not_finite.find(zero_row), zero_row.size(), "      0;nan;0;,");
+    for (const auto &[contents, note] :
+         { std::pair<std::string, std::string>{ kXZeroNormal, "Assimp mesh 'Root' normal 1 is zero" },
+           std::pair<std::string, std::string>{ not_finite, "Assimp mesh 'Root' normal 1 is not finite" } })
+    {
+        const TempModel file("rasterminal_assimp_zero_normal.x", contents);
+        const importer::ImportResult result = import_path(file.path());
+        ASSERT_TRUE(result.ok);
+        const scene::Primitive &primitive = only_primitive(result.scene);
+        ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 3 });
+        ASSERT_TRUE(primitive.vertices.normals.empty());
+        ASSERT_TRUE(primitive.vertices.tangents.empty());
+        ASSERT_TRUE(has_note(result, note + ", so the mesh's normals are generated"));
+    }
+}
+
+// 3DS splits a mesh per material under one name, which repeated the note once per part, and
+// the renderer generates normals for triangles only, so lines lose theirs.
+TEST(assimp_scene, unusable_normal_note_once_per_mesh_name)
+{
+    const auto make = [](unsigned int type)
+    {
+        auto mesh = std::make_unique<aiMesh>();
+        mesh->mName = aiString("Split");
+        mesh->mPrimitiveTypes = type;
+        const unsigned int corners = type == aiPrimitiveType_TRIANGLE ? 3 : 2;
+        mesh->mNumVertices = corners;
+        mesh->mVertices = new aiVector3D[corners];
+        mesh->mNormals = new aiVector3D[corners]{};
+        mesh->mNumFaces = 1;
+        mesh->mFaces = new aiFace[1];
+        mesh->mFaces[0].mNumIndices = corners;
+        mesh->mFaces[0].mIndices = new unsigned int[corners];
+        for (unsigned int i = 0; i < corners; i++)
+        {
+            mesh->mVertices[i] = aiVector3D(static_cast<float>(i == 1), static_cast<float>(i == 2), 0.0f);
+            mesh->mFaces[0].mIndices[i] = i;
+        }
+        return mesh;
+    };
+    const auto note_count = [](const importer::ImportContext &ctx, const std::string &note)
+    {
+        const std::vector<std::string> &messages = ctx.diagnostics.messages();
+        return std::count(messages.begin(), messages.end(), note);
+    };
+    {
+        importer::ImportContext ctx;
+        std::unordered_set<std::string> noted;
+        for (int part = 0; part < 2; part++)
+        {
+            scene::Primitive primitive;
+            ASSERT_TRUE(importer::assimp::read_primitive(
+                *make(aiPrimitiveType_TRIANGLE), 0, importer::assimp::GeometryFixes{}, noted, ctx, primitive
+            ));
+            ASSERT_TRUE(primitive.vertices.normals.empty());
+        }
+        ASSERT_EQ(note_count(ctx, "Assimp mesh 'Split' normal 0 is zero, so the mesh's normals are generated"), 1);
+    }
+    importer::ImportContext ctx;
+    std::unordered_set<std::string> noted;
+    scene::Primitive primitive;
+    ASSERT_TRUE(importer::assimp::read_primitive(
+        *make(aiPrimitiveType_LINE), 0, importer::assimp::GeometryFixes{}, noted, ctx, primitive
+    ));
+    ASSERT_EQ(note_count(ctx, "Assimp mesh 'Split' normal 0 is zero, so the mesh's normals are dropped"), 1);
 }
 
 TEST(assimp_scene, precheck_reason_is_the_error)
@@ -2760,7 +2867,8 @@ TEST(assimp_scene, unreferenced_vertices_are_not_checked_and_are_dropped)
     importer::ImportContext ctx;
     scene::Primitive primitive;
     const importer::assimp::GeometryFixes fixes;
-    ASSERT_TRUE(importer::assimp::read_primitive(mesh, scene::NONE, fixes, ctx, primitive));
+    std::unordered_set<std::string> noted;
+    ASSERT_TRUE(importer::assimp::read_primitive(mesh, scene::NONE, fixes, noted, ctx, primitive));
     ASSERT_EQ(primitive.vertices.normals.size(), size_t{ 4 });
     importer::assimp::join_identical_vertices(primitive);
     ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 3 });
@@ -2825,7 +2933,10 @@ TEST(assimp_scene, morph_targets)
     scene::Mesh &converted = out.meshes.emplace_back();
     converted.name = "basemesh";
     const importer::assimp::GeometryFixes fixes;
-    ASSERT_TRUE(importer::assimp::read_primitive(*mesh, scene::NONE, fixes, ctx, converted.primitives.emplace_back()));
+    std::unordered_set<std::string> noted;
+    ASSERT_TRUE(
+        importer::assimp::read_primitive(*mesh, scene::NONE, fixes, noted, ctx, converted.primitives.emplace_back())
+    );
     importer::assimp::read_morph_targets(source, { { 0 } }, ctx, out);
 
     ASSERT_TRUE(ctx.diagnostics.empty());
@@ -3167,6 +3278,24 @@ TEST(assimp_scene, animated_sheared_node_keeps_its_channels)
     ));
 }
 
+// An animated node's matrix becomes a TRS, which has no bottom row, so a NaN there used to be
+// dropped instead of failing the file.
+TEST(assimp_scene, animated_node_with_a_non_finite_bottom_row_fails)
+{
+    std::string x = kXNodeAnimation;
+    const std::string moving =
+        "Frame MovingNode {\n    FrameTransformMatrix {\n      1.000000, 0.000000, 0.000000, 0.000000";
+    const size_t at = x.find(moving);
+    ASSERT_TRUE(at != std::string::npos);
+    x.replace(
+        at, moving.size(), "Frame MovingNode {\n    FrameTransformMatrix {\n      1.000000, 0.000000, 0.000000, nan"
+    );
+    const TempModel file("rasterminal_assimp_nan_bottom_row.x", x);
+    const importer::ImportResult result = import_path(file.path());
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error == "invalid scene: nodes[1].local.matrix: not finite");
+}
+
 // Without AnimTicksPerSecond the rate is a guess, and the import says so.
 TEST(assimp_scene, unstated_frame_rate_is_noted)
 {
@@ -3181,6 +3310,47 @@ TEST(assimp_scene, unstated_frame_rate_is_noted)
 
     ASSERT_NEAR(result.scene.animations[0].samplers[0].times[1], 48.0 / 25.0, 1e-9);
     ASSERT_TRUE(has_note(result, "animation 'Run': the file states no frame rate, 25 frames per second assumed"));
+}
+
+// .assbin stores the rate as a double, so it can be infinite or negative; the note said the
+// file states none. Built by hand because the bundled Assimp has no exporter to write one.
+TEST(assimp_scene, unusable_frame_rate_is_named)
+{
+    const struct
+    {
+        double rate;
+        const char *note;
+    } cases[] = {
+        { std::numeric_limits<double>::infinity(),
+          "animation 'Run': the frame rate is not finite, 25 frames per second assumed" },
+        { -24.0, "animation 'Run': the frame rate is negative, 25 frames per second assumed" },
+    };
+    for (const auto &c : cases)
+    {
+        aiScene source;
+        source.mNumAnimations = 1;
+        source.mAnimations = new aiAnimation *[1];
+        auto *animation = new aiAnimation();
+        source.mAnimations[0] = animation;
+        animation->mName.Set("Run");
+        animation->mTicksPerSecond = c.rate;
+        animation->mNumChannels = 1;
+        animation->mChannels = new aiNodeAnim *[1];
+        auto *channel = new aiNodeAnim();
+        animation->mChannels[0] = channel;
+        channel->mNodeName.Set("Mover");
+        channel->mNumPositionKeys = 2;
+        channel->mPositionKeys =
+            new aiVectorKey[2]{ { 0.0, aiVector3D(0.0f, 0.0f, 0.0f) }, { 50.0, aiVector3D(1.0f, 0.0f, 0.0f) } };
+        scene::Scene out;
+        out.nodes.emplace_back().name = "Mover";
+        importer::ImportContext ctx;
+        importer::assimp::read_animations(source, ".assbin", { { "Mover", 0 } }, ctx, out);
+
+        ASSERT_NEAR(out.animations[0].samplers[0].times[1], 2.0, 1e-12);
+        const std::vector<std::string> &messages = ctx.diagnostics.messages();
+        ASSERT_TRUE(std::find(messages.begin(), messages.end(), c.note) != messages.end());
+    }
 }
 
 // Irrlicht's animators key milliseconds and its rotation animator 10 ms steps, and they repeat,

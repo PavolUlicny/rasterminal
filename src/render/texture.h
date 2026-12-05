@@ -70,10 +70,22 @@ struct Texture
         }
     }
 
+    // Map an infinite or NaN coordinate to 0, since wrapping turns either into NaN and a NaN
+    // texel index cast to int is undefined behaviour. The test reads the exponent bits because
+    // /fp:fast may fold a NaN comparison away.
+    [[nodiscard]] static float finite_or_zero(float c) noexcept
+    {
+        uint32_t bits; // NOLINT(cppcoreguidelines-init-variables): memcpy fills it
+        std::memcpy(&bits, &c, sizeof bits);
+        return (bits & 0x7f800000u) == 0x7f800000u ? 0.0f : c;
+    }
+
     // Keep the common Repeat/Repeat path branch-free per coordinate. Bilinear neighbors
     // remain clamped, preserving the existing seam behavior.
     void wrap_uv(float &u, float &v) const noexcept
     {
+        u = finite_or_zero(u);
+        v = finite_or_zero(v);
         if (wrap_s == WrapMode::Repeat && wrap_t == WrapMode::Repeat)
         {
             u = u - std::floor(u);
@@ -189,8 +201,8 @@ struct Texture
         const bool plain = wrap_s == WrapMode::Repeat && wrap_t == WrapMode::Repeat;
         for (int i = 0; i < n; i++)
         {
-            float uu = u[i];
-            float vv = v[i];
+            float uu = finite_or_zero(u[i]);
+            float vv = finite_or_zero(v[i]);
             if (plain)
             {
                 uu = uu - std::floor(uu);

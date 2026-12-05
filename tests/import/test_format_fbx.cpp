@@ -1651,6 +1651,277 @@ TEST(fbx_scene, origin_bounds_only_used_points)
     }
 }
 
+// A NaN first in the bounds made the origin, and so every position, NaN, and ufbx's
+// generated normals carry it into neighbouring vertices; the failure must name the point. A
+// geometry without a name is named by the node using it, not by the unnamed helper node a
+// geometric transform moves it to.
+TEST(fbx_scene, point_not_finite_is_named)
+{
+    const struct
+    {
+        const char *geometry;
+        const char *model;
+        const char *error;
+    } cases[] = {
+        { "Geometry::Shape", "", "FBX mesh 'Shape' point 0 is not finite" },
+        { "Geometry::", "", "FBX mesh on node 'Bad' point 0 is not finite" },
+        { "Geometry::",
+          "\t\tProperties70:  {\n\t\t\tP: \"GeometricTranslation\", \"Vector3D\", \"Vector\", \"\",0,1,0\n\t\t}\n",
+          "FBX mesh on node 'Bad' point 0 is not finite" },
+    };
+    for (const auto &c : cases)
+    {
+        const std::string objects = std::string(R"FBX(
+	Geometry: 100, ")FBX") + c.geometry +
+                                    R"FBX(", "Mesh" {
+		Vertices: *9 {
+			a: 1.#NAN,0,0,1,0,0,0,1,0
+		}
+		PolygonVertexIndex: *3 {
+			a: 1,2,-1
+		}
+		GeometryVersion: 124
+	}
+	Model: 200, "Model::Bad", "Mesh" {
+		Version: 232
+)FBX" + c.model + "\t}\n";
+        const importer::ImportResult result =
+            import_fbx("nan_point", objects, "\n\tC: \"OO\",200,0\n\tC: \"OO\",100,200\n");
+        ASSERT_FALSE(result.ok);
+        ASSERT_TRUE(result.error == c.error);
+    }
+}
+
+// ufbx folds pivots into the node transform and moves the geometric transform, and a scale
+// that a child ignoring parent scale needs, to helper nodes, so these used to surface as a
+// translation of the node or of a helper.
+TEST(fbx_scene, transform_property_not_finite_is_named)
+{
+    const struct
+    {
+        const char *props;
+        bool child_ignores_scale;
+        const char *error;
+    } cases[] = {
+        { "\t\t\tP: \"Lcl Rotation\", \"Lcl Rotation\", \"\", \"A\",1.#NAN,0,0\n"
+          "\t\t\tP: \"RotationPivot\", \"Vector3D\", \"Vector\", \"\",1,0,0\n",
+          false, "FBX node 'Bad' Lcl Rotation is not finite" },
+        { "\t\t\tP: \"GeometricTranslation\", \"Vector3D\", \"Vector\", \"\",0,1.#INF,0\n", false,
+          "FBX node 'Bad' GeometricTranslation is not finite" },
+        { "\t\t\tP: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",1.#NAN,1,1\n", true,
+          "FBX node 'Bad' Lcl Scaling is not finite" },
+        // The uneven scale a child ignores puts a scale helper between the node and its
+        // geometry helper.
+        { "\t\t\tP: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",1,2,1\n"
+          "\t\t\tP: \"GeometricTranslation\", \"Vector3D\", \"Vector\", \"\",0,1.#INF,0\n",
+          true, "FBX node 'Bad' GeometricTranslation is not finite" },
+    };
+    for (const auto &c : cases)
+    {
+        std::string objects = std::string(R"FBX(
+	Geometry: 100, "Geometry::Shape", "Mesh" {
+		Vertices: *9 {
+			a: 0,0,0,1,0,0,0,1,0
+		}
+		PolygonVertexIndex: *3 {
+			a: 0,1,-3
+		}
+		GeometryVersion: 124
+	}
+	Model: 200, "Model::Bad", "Mesh" {
+		Version: 232
+		Properties70:  {
+)FBX") + c.props + "\t\t}\n\t}\n";
+        std::string connections = "\n\tC: \"OO\",200,0\n\tC: \"OO\",100,200\n";
+        if (c.child_ignores_scale)
+        {
+            objects += "\tModel: 201, \"Model::Kid\", \"Mesh\" {\n\t\tVersion: 232\n\t\tProperties70:  {\n"
+                       "\t\t\tP: \"InheritType\", \"enum\", \"\", \"\",2\n\t\t}\n\t}\n";
+            connections += "\tC: \"OO\",201,200\n\tC: \"OO\",100,201\n";
+        }
+        const importer::ImportResult result = import_fbx("nan_transform", objects, connections);
+        ASSERT_FALSE(result.ok);
+        ASSERT_TRUE(result.error == c.error);
+    }
+}
+
+// The inverse bind matrix is derived from Transform, or from TransformLink when Transform is
+// all zero, so either one used to surface as skins[0].inverse_bind_matrices[0].
+TEST(fbx_scene, cluster_matrix_not_finite_is_named)
+{
+    const std::string identity = "a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1";
+    const struct
+    {
+        const char *transform;
+        const char *link;
+        const char *error;
+    } cases[] = {
+        { "a: 1,0,0,0,0,1,0,0,0,0,1,0,1.#NAN,0,0,1", "a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1",
+          "FBX cluster 'RootCluster' Transform is not finite" },
+        { "a: 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0", "a: 1,0,0,0,0,1,0,0,0,0,1,0,1.#NAN,0,0,1",
+          "FBX cluster 'RootCluster' TransformLink is not finite" },
+        // ufbx derives the all-zero Transform from this link's inverse, 1e100 on x, and the
+        // mesh node's 1e250 scale, which overflows with every authored value finite.
+        { "a: 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0", "a: 1e-100,0,0,0,0,1e50,0,0,0,0,1e50,0,0,0,0,1",
+          "FBX cluster 'RootCluster' bind matrix is not finite" },
+    };
+    for (const auto &c : cases)
+    {
+        std::string objects = deformer_objects("Linear", "50,100");
+        const size_t cluster = objects.find("SubDeformer::RootCluster");
+        ASSERT_TRUE(cluster != std::string::npos);
+        const size_t transform = objects.find(identity, cluster);
+        ASSERT_TRUE(transform != std::string::npos);
+        objects.replace(transform, identity.size(), c.transform);
+        const size_t link = objects.find(identity, transform + 1);
+        ASSERT_TRUE(link != std::string::npos);
+        objects.replace(link, identity.size(), c.link);
+        const std::string mesh_node = "Model: 200, \"Model::Tri\", \"Mesh\" {\n\t\tVersion: 232\n";
+        const size_t node = objects.find(mesh_node);
+        ASSERT_TRUE(node != std::string::npos);
+        objects.insert(
+            node + mesh_node.size(), "\t\tProperties70:  {\n\t\t\tP: \"Lcl Scaling\", \"Lcl Scaling\", \"\", "
+                                     "\"A\",1e250,1e250,1e250\n\t\t}\n"
+        );
+        const importer::ImportResult result = import_fbx("nan_cluster", objects, kDeformerConnections);
+        ASSERT_FALSE(result.ok);
+        ASSERT_TRUE(result.error == c.error);
+    }
+}
+
+// Each NURBS sample sums the control points of its span, so only the source can name the bad
+// point; lines keep their points as they are.
+TEST(fbx_scene, curve_and_surface_points_not_finite_are_named)
+{
+    const struct
+    {
+        const char *from;
+        const char *to;
+        const char *error;
+    } cases[] = {
+        { "a: 0,0,0,1,0,0,1,1,0,0,1,0", "a: 0,0,0,1.#NAN,0,0,1,1,0,0,1,0", "FBX mesh 'Poly' point 1 is not finite" },
+        { "a: 0,0,0,1,2,0,0,1,2,2,0,1", "a: 1.#NAN,0,0,1,2,0,0,1,2,2,0,1",
+          "FBX curve 'Curve' control point 0 is not finite" },
+        { "a: 0,0,0,1,1,0,0,1,0,0,1,1,1,0,1,1", "a: 0,0,0,1,1,0,0,1,0,0,1,1,1,0,1,1.#INF",
+          "FBX surface 'Patch' control point 3 is not finite" },
+    };
+    for (const auto &c : cases)
+    {
+        std::string objects = kCurveObjects;
+        const size_t at = objects.find(c.from);
+        ASSERT_TRUE(at != std::string::npos);
+        objects.replace(at, std::string(c.from).size(), c.to);
+        const importer::ImportResult result = import_fbx("bad_curve", objects, kCurveConnections);
+        ASSERT_FALSE(result.ok);
+        if (result.error != c.error)
+        {
+            ASSERT_FAIL("expected '" + std::string(c.error) + "', got '" + result.error + "'");
+        }
+    }
+}
+
+// ufbx generates smooth normals from every face, holes included, so a point only a hole uses
+// can make a kept face's normal NaN; with authored normals the hole's point is dropped unread.
+TEST(fbx_scene, hole_point_not_finite_is_named_when_normals_are_generated)
+{
+    const std::string normals = R"FBX(		LayerElementNormal: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "Direct"
+			Normals: *18 {
+				a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1
+			}
+		}
+)FBX";
+    for (const bool authored : { false, true })
+    {
+        const std::string objects =
+            std::string(R"FBX(
+	Geometry: 100, "Geometry::Shape", "Mesh" {
+		Vertices: *12 {
+			a: 0,0,0,1,0,0,0,1,0,1.#NAN,1,0
+		}
+		PolygonVertexIndex: *6 {
+			a: 0,1,-3,2,1,-4
+		}
+		GeometryVersion: 124
+)FBX") + (authored ? normals : "") +
+            R"FBX(		LayerElementSmoothing: 0 {
+			Version: 102
+			Name: ""
+			MappingInformationType: "ByPolygon"
+			ReferenceInformationType: "Direct"
+			Smoothing: *2 {
+				a: 1,1
+			}
+		}
+		LayerElementHole: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygon"
+			ReferenceInformationType: "Direct"
+			Hole: *2 {
+				a: 0,1
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementHole"
+				TypedIndex: 0
+			}
+			LayerElement:  {
+				Type: "LayerElementSmoothing"
+				TypedIndex: 0
+			}
+)FBX" +
+            (authored ? "\t\t\tLayerElement:  {\n\t\t\t\tType: \"LayerElementNormal\"\n\t\t\t\tTypedIndex: 0\n\t\t\t}\n"
+                      : "") +
+            R"FBX(		}
+	}
+	Model: 200, "Model::Holey", "Mesh" {
+		Version: 232
+	}
+)FBX";
+        const importer::ImportResult result =
+            import_fbx("hole_point", objects, "\n\tC: \"OO\",200,0\n\tC: \"OO\",100,200\n");
+        if (authored)
+        {
+            ASSERT_TRUE(result.ok);
+        }
+        else
+        {
+            ASSERT_FALSE(result.ok);
+            ASSERT_TRUE(result.error == "FBX mesh 'Shape' point 3 is not finite");
+        }
+    }
+}
+
+// Centred on a span of 1e39, the unit edge's own offsets overflow a float, so without the
+// check the failure named an authored zero.
+TEST(fbx_scene, points_past_float_span_fail)
+{
+    const std::string objects = R"FBX(
+	Geometry: 100, "Geometry::Shape", "Mesh" {
+		Vertices: *9 {
+			a: 0,0,0,1,0,0,1e39,0,0
+		}
+		PolygonVertexIndex: *3 {
+			a: 0,1,-3
+		}
+		GeometryVersion: 124
+	}
+	Model: 200, "Model::Far", "Mesh" {
+		Version: 232
+	}
+)FBX";
+    const importer::ImportResult result =
+        import_fbx("far_point", objects, "\n\tC: \"OO\",200,0\n\tC: \"OO\",100,200\n");
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error == "FBX mesh 'Shape' spans more than float range");
+}
+
 TEST(fbx_scene, per_instance_materials)
 {
     const scene::Scene model = import_fbx_ok("main", kMainObjects, kMainConnections);
@@ -1885,13 +2156,16 @@ TEST(fbx_scene, curves)
     assert_indices(line.primitives[0].indices, { 0, 1, 1, 2, 2, 3, 3, 0 });
     assert_origin(line.origin, 0.5, 0.5, 0.0, 1e-6);
 
+    // Tessellations keep the name of the curve or surface they were made from.
     const scene::Mesh &curve = mesh_for(model, 2);
+    ASSERT_TRUE(curve.name == "Curve");
     ASSERT_EQ(curve.primitives.size(), static_cast<size_t>(1));
     ASSERT_TRUE(curve.primitives[0].topology == scene::Topology::Lines);
     ASSERT_EQ(curve.primitives[0].vertices.count(), static_cast<size_t>(9));
     ASSERT_EQ(curve.primitives[0].indices.size(), static_cast<size_t>(16));
 
     const scene::Mesh &patch = mesh_for(model, 3);
+    ASSERT_TRUE(patch.name == "Patch");
     ASSERT_EQ(patch.primitives.size(), static_cast<size_t>(1));
     const scene::Primitive &surface = patch.primitives[0];
     ASSERT_TRUE(surface.topology == scene::Topology::Triangles);
@@ -2111,7 +2385,7 @@ TEST(fbx_scene, texture_transform_and_wrap)
 }
 
 // Scaling 1e999 parses as infinity, which decomposes into non-finite offset, rotation and
-// scale: the transform is dropped with a note, and the texture itself stays.
+// scale: the transform is dropped with a note naming Scaling, and the texture itself stays.
 TEST(fbx_scene, non_finite_texture_transform_is_dropped)
 {
     const std::string properties = R"FBX(			P: "UVSet", "KString", "", "", "UVMap"
@@ -2126,7 +2400,7 @@ TEST(fbx_scene, non_finite_texture_transform_is_dropped)
     const scene::TextureRef &diffuse = classic.phong->diffuse_texture;
     ASSERT_TRUE(diffuse.valid());
     ASSERT_FALSE(diffuse.transform.has_value());
-    ASSERT_TRUE(has_note(result, "texture 'DiffuseTex': UV transform is not finite, dropped"));
+    ASSERT_TRUE(has_note(result, "texture 'DiffuseTex': Scaling is not finite, UV transform dropped"));
 }
 
 TEST(fbx_scene, physical_material)
@@ -2235,7 +2509,10 @@ TEST(fbx_scene, spec_gloss_maps_are_noted)
     ASSERT_TRUE(spec_gloss.specular_glossiness->specular_glossiness_texture.valid());
     ASSERT_NEAR(spec_gloss.specular_glossiness->glossiness, 0.7, 1e-6);
     ASSERT_TRUE(has_note(result, "material 'SpecGloss': specular texture alpha, if any, is read as glossiness"));
-    ASSERT_TRUE(has_note(result, "material 'SpecGloss': glossiness texture is not supported, dropped"));
+    const std::vector<std::string> &notes = result.diagnostics.messages();
+    ASSERT_EQ(
+        std::count(notes.begin(), notes.end(), "material 'SpecGloss': glossiness texture is not supported, dropped"), 1
+    );
 }
 
 // The 3ds Max glTF material switches sheen on with enableSheen and has no sheen weight, as
@@ -2965,9 +3242,7 @@ TEST(fbx_scene, lod_group)
     const std::optional<scene::LodGroup> &falling_lod = result.scene.nodes[node_named(result.scene, "Lod")].lod;
     ASSERT_TRUE(falling_lod.has_value());
     ASSERT_TRUE(falling_lod->thresholds.empty());
-    ASSERT_TRUE(
-        has_note(result, "LOD group 'Lod': thresholds are negative, not finite or out of order, thresholds are empty")
-    );
+    ASSERT_TRUE(has_note(result, "LOD group 'Lod': Thresholds|Level1 is out of order, thresholds are empty"));
 
     // 1e310 overflows to infinity, which rises past any distance but switches nothing.
     std::string infinite = kLodObjects;
@@ -2977,9 +3252,25 @@ TEST(fbx_scene, lod_group)
     const std::optional<scene::LodGroup> &far_lod = far.scene.nodes[node_named(far.scene, "Lod")].lod;
     ASSERT_TRUE(far_lod.has_value());
     ASSERT_TRUE(far_lod->thresholds.empty());
-    ASSERT_TRUE(
-        has_note(far, "LOD group 'Lod': thresholds are negative, not finite or out of order, thresholds are empty")
-    );
+    ASSERT_TRUE(has_note(far, "LOD group 'Lod': Thresholds|Level1 is not finite, thresholds are empty"));
+
+    std::string negative = kLodObjects;
+    const std::string level0 = R"("Thresholds|Level0", "Distance", "", "",10)";
+    ASSERT_TRUE(negative.find(level0) != std::string::npos);
+    negative.replace(negative.find(level0), level0.size(), R"("Thresholds|Level0", "Distance", "", "",-10)");
+    const importer::ImportResult below = import_fbx("lod_negative", negative, kLodConnections);
+    ASSERT_TRUE(below.ok);
+    ASSERT_TRUE(has_note(below, "LOD group 'Lod': Thresholds|Level0 is negative, thresholds are empty"));
+
+    // ufbx counts the third child as a level and reads the absent switch to it as 0, which
+    // used to be reported as out of order.
+    std::string missing = kLodObjects;
+    const size_t line = missing.find(level1);
+    ASSERT_TRUE(line != std::string::npos);
+    missing.erase(missing.rfind('\n', line) + 1, missing.find('\n', line) - missing.rfind('\n', line));
+    const importer::ImportResult absent = import_fbx("lod_missing", missing, kLodConnections);
+    ASSERT_TRUE(absent.ok);
+    ASSERT_TRUE(has_note(absent, "LOD group 'Lod': Thresholds|Level1 is missing, thresholds are empty"));
 }
 
 // The distance limits and the world-space flag. The limits are camera distances, so they cull
@@ -3222,6 +3513,54 @@ TEST(fbx_scene, blend_weight_animation)
     ASSERT_EQ(sampler.values.size(), static_cast<size_t>(2));
     ASSERT_NEAR(sampler.values[0], 0.0, 1e-6);
     ASSERT_NEAR(sampler.values[1], 1.0, 1e-6);
+}
+
+// The node's weights are one sampler over all its blend channels, so one bad channel drops
+// them all, the animated channel 'Side' beside it included; the note names the bad one.
+TEST(fbx_scene, blend_weight_keys_not_finite_name_the_channel)
+{
+    // A second channel with its own shape and its own valid curve, ids clear of the fixture's.
+    std::string side = one_second_stack("Morph", "DeformPercent", "0,100");
+    side = side.substr(side.find("\tAnimationCurveNode: 520"));
+    side.replace(side.find("520,"), 4, "521,");
+    side.replace(side.find("530,"), 4, "531,");
+    side += R"FBX(	Geometry: 112, "Geometry::Side", "Shape" {
+		Version: 100
+		Indexes: *1 {
+			a: 0
+		}
+		Vertices: *3 {
+			a: 1,0,0
+		}
+	}
+	Deformer: 402, "SubDeformer::Side", "BlendShapeChannel" {
+		Version: 100
+		DeformPercent: 0
+		FullWeights: *1 {
+			a: 100
+		}
+	}
+)FBX";
+    const std::string connections = std::string(kDeformerConnections) + kBlendAnimationConnections +
+                                    "\tC: \"OO\",402,400\n\tC: \"OO\",112,402\n\tC: \"OO\",521,510\n"
+                                    "\tC: \"OP\",531,521, \"d|X\"\n\tC: \"OP\",521,402, \"DeformPercent\"\n";
+    const importer::ImportResult result = import_fbx(
+        "blend_anim_nan",
+        deformer_objects("Blend", "50,100") + one_second_stack("Morph", "DeformPercent", "0,1.#NAN") + side, connections
+    );
+    ASSERT_TRUE(result.ok);
+    ASSERT_TRUE(has_note(
+        result, "animation 'Morph': node 'Tri' blend channel 'Lift' keys are not finite, the node's weights are dropped"
+    ));
+    const uint32_t node = node_named(result.scene, "Tri");
+    ASSERT_EQ(result.scene.meshes[result.scene.nodes[node].mesh].primitives[0].targets.size(), size_t{ 2 });
+    for (const scene::Animation &animation : result.scene.animations)
+    {
+        for (const scene::AnimationChannel &channel : animation.channels)
+        {
+            ASSERT_FALSE(channel.path == scene::AnimationPath::Weights && channel.node == node);
+        }
+    }
 }
 
 TEST(fbx_scene, visibility_animation)

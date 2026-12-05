@@ -342,6 +342,81 @@ TEST(bake, hidden_nodes_are_skipped)
     ASSERT_TRUE(authored_tangents.empty());
 }
 
+// Every scene position is finite and validates; only the node scale carries it past float.
+// Authored and generated normals place vertices on separate paths, so both are covered.
+TEST(bake, world_coordinates_past_float_range_fail_naming_the_mesh)
+{
+    for (const bool authored_normals : { true, false })
+    {
+        scene::Scene scene;
+        const uint32_t mesh_index = add_mesh(
+            scene, { triangle(
+                       { { 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } },
+                       authored_normals ? up_normals(3) : std::vector<vec3>{}
+                   ) }
+        );
+        scene.meshes[mesh_index].name = "Shape";
+        const uint32_t node = add_node(scene, mesh_index);
+        scene.nodes[node].name = "Big";
+        scene.nodes[node].local.trs.scale = { 1e40, 1.0, 1.0 };
+        add_root(scene, node);
+        check_valid(scene);
+
+        Mesh mesh;
+        std::vector<vec3> authored_tangents;
+        std::string error;
+        ASSERT_FALSE(bake_legacy_mesh(scene, BakeOptions{}, mesh, authored_tangents, &error));
+        ASSERT_TRUE(error == "mesh 'Shape' on node 'Big' has world coordinates past float range");
+        ASSERT_TRUE(mesh.vertices.empty());
+    }
+}
+
+// A one-axis scale past 1e19 either way makes a world normal or tangent too long for float
+// before it is normalized, which turned it into NaN.
+TEST(bake, extreme_axis_scales_keep_unit_normals_and_tangents)
+{
+    scene::Scene scene;
+    scene::Primitive flat =
+        triangle({ { 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } }, up_normals(3));
+    scene::Primitive side =
+        triangle({ { 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } }, up_normals(3));
+    side.vertices.tangents.assign(3, vec4{ 1.0f, 0.0f, 0.0f, 1.0f });
+    // The inverse transpose of a 1e-40 z scale stretches the normal by 1e40.
+    const uint32_t thin = add_node(scene, add_mesh(scene, { flat }));
+    scene.nodes[thin].local.trs.scale = { 1.0, 1.0, 1e-40 };
+    const uint32_t wide = add_node(scene, add_mesh(scene, { side }));
+    scene.nodes[wide].local.trs.scale = { 1e40, 1.0, 1.0 };
+    add_root(scene, thin);
+    add_root(scene, wide);
+    check_valid(scene);
+
+    Mesh mesh;
+    std::vector<vec3> authored_tangents;
+    ASSERT_TRUE(bake_legacy_mesh(scene, BakeOptions{}, mesh, authored_tangents));
+    ASSERT_EQ(mesh.vertices.size(), 6u);
+    expect_vec(mesh.vertices[0].normal, 0.0f, 0.0f, 1.0f);
+    expect_vec(authored_tangents[3], 1.0f, 0.0f, 0.0f);
+}
+
+// Edges of 1e20 have cross products past float range, so compute_normals cannot weight them.
+TEST(bake, generated_normals_past_float_range_fail_naming_the_mesh)
+{
+    scene::Scene scene;
+    const uint32_t mesh_index =
+        add_mesh(scene, { triangle({ { 0.0f, 0.0f, 0.0f }, { 1e20f, 0.0f, 0.0f }, { 0.0f, 1e20f, 0.0f } }) });
+    scene.meshes[mesh_index].name = "Shape";
+    const uint32_t node = add_node(scene, mesh_index);
+    scene.nodes[node].name = "Big";
+    add_root(scene, node);
+    check_valid(scene);
+
+    Mesh mesh;
+    std::vector<vec3> authored_tangents;
+    std::string error;
+    ASSERT_FALSE(bake_legacy_mesh(scene, BakeOptions{}, mesh, authored_tangents, &error));
+    ASSERT_TRUE(error == "mesh 'Shape' on node 'Big' has triangles too large to generate normals for");
+}
+
 TEST(bake, lod_draws_the_first_level_only)
 {
     scene::Scene scene;

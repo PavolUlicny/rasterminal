@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <numeric>
 #include <string>
@@ -291,6 +292,63 @@ namespace importer::fbx
             out.morph_weights.push_back(static_cast<float>(channel.weight));
             return true;
         }
+
+        bool finite(const ufbx_matrix &matrix)
+        {
+            return std::all_of(std::begin(matrix.v), std::end(matrix.v), [](ufbx_real v) { return std::isfinite(v); });
+        }
+
+        // The node ufbx derives an all-zero Transform against, found as ufbx finds it: a node
+        // the skin connects to, else the first instance of its mesh, past a geometry helper.
+        const ufbx_node *bind_node(const ufbx_skin_deformer &skin)
+        {
+            const ufbx_node *node = nullptr;
+            const ufbx_mesh *mesh = nullptr;
+            const ufbx_connection_list &connections = skin.element.connections_src;
+            for (size_t i = 0; i < connections.count && node == nullptr; i++)
+            {
+                const ufbx_connection &connection = connections.data[i];
+                if (connection.src_prop.length != 0 || connection.dst_prop.length != 0)
+                {
+                    continue;
+                }
+                node = ufbx_as_node(connection.dst);
+                if (mesh == nullptr)
+                {
+                    mesh = ufbx_as_mesh(connection.dst);
+                }
+            }
+            if (node == nullptr && mesh != nullptr && mesh->instances.count > 0)
+            {
+                node = mesh->instances.data[0];
+            }
+            return node != nullptr && node->is_geometry_transform_helper ? node->parent : node;
+        }
+
+        // Names the authored array only when it alone can make the bind matrix non-finite. ufbx
+        // replaces an all-zero Transform with one derived from TransformLink and keeps no copy,
+        // so a non-finite Transform is certain only when that derivation would be finite; the
+        // mesh node is finite, since a non-finite one fails before skins are read. Only
+        // the bind matrix reaches the scene, so a TransformLink an authored Transform makes
+        // unused, and the fourth matrix row ufbx drops, are not checked.
+        std::string bind_matrix_error(const ufbx_skin_deformer &skin, const ufbx_skin_cluster &cluster)
+        {
+            const std::string prefix = "FBX cluster '" + text(cluster.name) + "' ";
+            if (!finite(cluster.bind_to_world))
+            {
+                return prefix + "TransformLink is not finite";
+            }
+            if (!finite(cluster.mesh_node_to_bone))
+            {
+                const ufbx_node *node = bind_node(skin);
+                const ufbx_matrix world_to_bind = ufbx_matrix_invert(&cluster.bind_to_world);
+                if (node == nullptr || finite(ufbx_matrix_mul(&world_to_bind, &node->node_to_world)))
+                {
+                    return prefix + "Transform is not finite";
+                }
+            }
+            return prefix + "bind matrix is not finite";
+        }
     } // namespace
 
     bool read_skins(const ufbx_scene &fbx, ImportContext &ctx, scene::Scene &out)
@@ -315,6 +373,11 @@ namespace importer::fbx
             for (size_t k = 0; k < skin.clusters.count; k++)
             {
                 const ufbx_skin_cluster &cluster = *skin.clusters.data[k];
+                if (!finite(cluster.geometry_to_bone))
+                {
+                    ctx.fail(bind_matrix_error(skin, cluster));
+                    return false;
+                }
                 target.joints.push_back(cluster.bone_node->typed_id);
                 // ufbx_matrix keeps the three basis columns and the translation; the scene wants
                 // the full column-major 4x4, which is glTF's inverse bind matrix.

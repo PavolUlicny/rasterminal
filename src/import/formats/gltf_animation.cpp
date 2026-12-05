@@ -434,11 +434,11 @@ namespace importer::gltf
                 {
                     if (!std::isfinite(sampler.times[t]))
                     {
-                        return sampler_path + " times are not finite";
+                        return sampler_path + " times[" + std::to_string(t) + "] is not finite";
                     }
                     if (t > 0 && !(sampler.times[t] > sampler.times[t - 1]))
                     {
-                        return sampler_path + " times are not strictly increasing";
+                        return sampler_path + " times are not strictly increasing at times[" + std::to_string(t) + "]";
                     }
                 }
                 if (!sampler.times.empty() && sampler.times[0] < 0.0)
@@ -543,6 +543,8 @@ namespace importer::gltf
         {
             scene::Animation animation;
             const std::string problem = read_animation(data, out, i, data.animations[i], animation, ctx, budget);
+            // The whole animation goes: its other channels alone would play motion the file does
+            // not describe, such as a rotation without the translation keyed with it.
             if (!problem.empty())
             {
                 ctx.diagnostics.note("animation " + std::to_string(i) + ": " + problem + ", skipped");

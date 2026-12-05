@@ -4,11 +4,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <ios>
 #include <iosfwd>
 #include <istream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -66,7 +69,16 @@ namespace importer::assimp
                 continue;
             }
             Ac3dObject &object = objects.back();
-            if (keyword == "refs")
+            if (keyword == "name")
+            {
+                // Assimp ignores text after the closing quote.
+                std::string rest;
+                std::getline(words >> std::ws, rest);
+                const size_t open = rest.find('"');
+                const size_t begin = open == std::string::npos ? 0 : open + 1;
+                object.name = rest.substr(begin, rest.find('"', begin) - begin);
+            }
+            else if (keyword == "refs")
             {
                 unsigned long count = 0;
                 words >> count;
@@ -74,11 +86,26 @@ namespace importer::assimp
             }
             else if (keyword == "loc")
             {
+                // Assimp reads every line starting with loc, a data payload line included, and
+                // keeps the last, so this one replaces the range as well as the values.
+                constexpr auto kFloatMax = static_cast<double>(std::numeric_limits<float>::max());
+                object.loc_range = Ac3dLoc::Fits;
                 for (double &value : object.loc)
                 {
                     std::string text;
                     words >> text;
-                    if (importer::parse_double(text, value) != importer::Parsed::Number)
+                    const importer::Parsed parsed = importer::parse_double(text, value);
+                    if (parsed == importer::Parsed::Number && !std::isfinite(value))
+                    {
+                        object.loc_range = Ac3dLoc::NotFinite;
+                    }
+                    else if ((parsed == importer::Parsed::TooLarge ||
+                              (parsed == importer::Parsed::Number && std::fabs(value) > kFloatMax)) &&
+                             object.loc_range == Ac3dLoc::Fits)
+                    {
+                        object.loc_range = Ac3dLoc::PastFloatRange;
+                    }
+                    if (parsed != importer::Parsed::Number)
                     {
                         value = 0.0;
                     }
