@@ -24,4 +24,14 @@ namespace platform
 #endif
     }
 
+    // Move to `offset` from the start; false on failure.
+    inline bool seek(std::FILE *f, uint64_t offset)
+    {
+#ifdef _WIN32
+        return offset <= static_cast<uint64_t>(INT64_MAX) && _fseeki64(f, static_cast<int64_t>(offset), SEEK_SET) == 0;
+#else
+        return offset <= static_cast<uint64_t>(INT64_MAX) && fseeko(f, static_cast<off_t>(offset), SEEK_SET) == 0;
+#endif
+    }
+
 } // namespace platform

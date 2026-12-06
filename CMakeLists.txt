@@ -71,8 +71,9 @@ add_compile_definitions(_FILE_OFFSET_BITS=64)
 
 # Vendored libraries
 add_library(rasterminal_vendor INTERFACE)
-foreach(lib cgltf stb stl_reader tinyobjloader tinyply meshoptimizer/src draco/src
-            basisu/transcoder basisu/zstd libwebp miniz)
+# pugixml is compiled into Assimp; the AMF, 3MF, Collada and X3D scans read XML with it.
+foreach(lib cgltf stb meshoptimizer/src draco/src
+            basisu/transcoder basisu/zstd libwebp miniz ufbx jsmn bcdec assimp/contrib/pugixml/src)
   target_include_directories(rasterminal_vendor SYSTEM INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/${lib})
 endforeach()
@@ -81,6 +82,17 @@ endforeach()
 set_source_files_properties(
   vendor/basisu/basisu_impl.cpp
   PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
+
+# Keeps a vendored target out of LTO. The per-configuration properties are cleared too,
+# because CMAKE_INTERPROCEDURAL_OPTIMIZATION_<CONFIG> on the command line sets them and they
+# override the generic one.
+function(rasterminal_disable_ipo target)
+  set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
+  foreach(config Debug Release RelWithDebInfo MinSizeRel ${CMAKE_BUILD_TYPE} ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${config}" config)
+    set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_${config} FALSE)
+  endforeach()
+endfunction()
 
 # Assimp is static and import-only. Native formats remain exclusive to their loaders.
 # Function scope contains Assimp's variables and must precede the global miniz definitions.
@@ -111,10 +123,10 @@ function(rasterminal_add_assimp)
   set(ASSIMP_BUILD_PLY_IMPORTER OFF)
   set(ASSIMP_BUILD_STL_IMPORTER OFF)
   set(ASSIMP_BUILD_GLTF_IMPORTER OFF)
+  set(ASSIMP_BUILD_FBX_IMPORTER OFF)
   add_subdirectory(vendor/assimp EXCLUDE_FROM_ALL)
-  # Keep project IPO settings out of vendored code.
-  set_property(TARGET assimp PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
-  set_property(TARGET zlibstatic PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
+  rasterminal_disable_ipo(assimp)
+  rasterminal_disable_ipo(zlibstatic)
   # zlib 1.2.13 mistakes Clang's TARGET_OS_MAC builtin for legacy Mac OS and breaks fdopen.
   if(APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
     include(CheckCCompilerFlag)
@@ -128,6 +140,9 @@ rasterminal_add_assimp()
 # Every miniz consumer must see the same API configuration. The project uses only direct
 # deflate and inflate, including mz_uncompress in tests.
 add_compile_definitions(MINIZ_NO_ZLIB_COMPATIBLE_NAMES MINIZ_NO_STDIO MINIZ_NO_ARCHIVE_APIS)
+# The precise BC4 and BC5 decoders add the signed-format argument to their declarations, so
+# bcdec's implementation and every caller must agree on this define.
+add_compile_definitions(BCDEC_BC4BC5_PRECISE)
 
 # List libwebp sources separately because a unity include collides on file-local symbols.
 # SIMD implementations self-gate on architecture macros. Portable builds keep the SSE2
@@ -189,7 +204,10 @@ set(WEBP_DEC_SRCS
 add_library(rasterminal_c OBJECT
   vendor/basisu/zstd/zstddeclib.c
   vendor/miniz/miniz.c
+  vendor/ufbx/ufbx.c
+  vendor/bcdec/bcdec_impl.c
   ${WEBP_DEC_SRCS})
+rasterminal_disable_ipo(rasterminal_c)
 # Preserve MSVC's default C mode.
 if(NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
   set_target_properties(rasterminal_c PROPERTIES
@@ -199,16 +217,36 @@ endif()
 target_include_directories(rasterminal_c SYSTEM PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/vendor/libwebp)
 # WEBP_USE_THREAD guards libwebp's lazy DSP initialization on POSIX. cpu.h excludes Windows,
-# where concurrent initialization remains unsynchronized and writes the same function pointers.
+# where src/import/decode/webp.cpp serializes decoding instead.
 target_compile_definitions(rasterminal_c PRIVATE WEBP_USE_THREAD)
-# Vendored C code gets the common speed flags but none of the aggressive C++ flags.
+# ufbx reads its configuration only in ufbx.c, so these do not have to reach ufbx.h users.
+# UFBX_UBSAN selects masked shifts and byte-wise loads instead of the x86-64 shift wrap the
+# default relies on, which is undefined in C. The cost was within measurement noise. OBJ
+# has its own reader, and subdivision and scene and skinning evaluation are renderer work
+# with no caller here.
+set_property(SOURCE vendor/ufbx/ufbx.c APPEND PROPERTY COMPILE_DEFINITIONS
+  UFBX_UBSAN UFBX_NO_FORMAT_OBJ UFBX_NO_SUBDIVISION UFBX_NO_SCENE_EVALUATION
+  UFBX_NO_SKINNING_EVALUATION)
+# Signed BC4 and BC5 sign-extend through plain char, which is unsigned on ARM, PowerPC and
+# s390x Linux. MSVC's char is signed.
+set_property(SOURCE vendor/bcdec/bcdec_impl.c APPEND PROPERTY COMPILE_OPTIONS
+  $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-fsigned-char>)
+# The polygon triangulator decides by exact orientation signs which corners are collinear or
+# touch an ear. Fast math and fused multiply-adds change those signs and admit wrong ears in
+# polygons whose outlines touch themselves. The decimal parser's fast path is exact only as one
+# IEEE multiplication or division, which reciprocal math would replace. MSVC gets the same
+# through a pragma in each file.
+set_property(SOURCE src/import/triangulate.cpp src/import/numbers.cpp APPEND PROPERTY COMPILE_OPTIONS
+  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
+# Vendored C code gets the common speed flags but none of the aggressive C++ flags. ufbx needs
+# exact IEEE arithmetic for animation key times, so fast math is left out. The integer codecs
+# compile to identical code either way.
 target_compile_options(rasterminal_c PRIVATE
   $<IF:$<C_COMPILER_ID:MSVC>,/w,-w>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:
-    -O3;-funroll-loops;-ffast-math;-fno-finite-math-only;
-    -ffunction-sections;-fdata-sections;-pipe>
+    -O3;-funroll-loops;-ffunction-sections;-fdata-sections;-pipe>
   $<$<AND:$<CONFIG:Debug>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:-O0;-pipe>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<C_COMPILER_ID:MSVC>>:/O2;/fp:fast;/Gy>
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<C_COMPILER_ID:MSVC>>:/O2;/Gy>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:-march=native>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<C_COMPILER_ID:MSVC>>:/arch:AVX2>)
 
@@ -252,6 +290,10 @@ set(RASTERMINAL_RELEASE_OPTS
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>>:
     -fno-plt;-fno-semantic-interposition;
     -fgcse-sm;-fgcse-las;-fipa-pta;-Wno-alloc-size-larger-than>
+  # Clang's fast math also lets the optimizer treat subnormals as zero, which holds only when
+  # crtfastmath.o flushes them at run time. The link step leaves it out (see below), so the
+  # optimizer keeps IEEE subnormals too.
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang,AppleClang>>:-fdenormal-fp-math=ieee>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:MSVC>>:/O2;/fp:fast;/GR-;/Gy>
   # Portable builds omit the machine-specific tier.
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-march=native>
@@ -271,8 +313,13 @@ set(RASTERMINAL_GC_LINK_OPTS
 # Clang warns about compile-only members there; suppress that warning at link time.
 set(RASTERMINAL_LTO_LINK_OPTS
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang,AppleClang>>:-Wno-unused-command-line-argument>)
+# Fast math is the exception. Each object, LTO included, keeps it from compilation, and at link
+# time the flag only adds crtfastmath.o, startup code that makes every thread flush subnormals to
+# zero. Loaders need subnormals: ufbx samples a stepped key one double past its time.
+set(RASTERMINAL_RELEASE_LINK_OPTS ${RASTERMINAL_RELEASE_OPTS})
+list(REMOVE_ITEM RASTERMINAL_RELEASE_LINK_OPTS -ffast-math)
 target_link_options(rasterminal_release_opts INTERFACE
-  ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_RELEASE_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
+  ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_RELEASE_LINK_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
 
 include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo_ok OUTPUT ipo_msg)
@@ -306,19 +353,66 @@ add_executable(rasterminal
   src/terminal/kitty.cpp
   src/terminal/sixel.cpp
   src/terminal/sixel_palette.cpp
-  src/loaders/mesh.cpp
-  src/loaders/mesh_obj.cpp
-  src/loaders/mesh_ply.cpp
-  src/loaders/mesh_stl.cpp
-  src/loaders/mesh_gltf.cpp
-  src/loaders/mesh_assimp.cpp
-  src/loaders/draco_decode.cpp
+  src/render/mesh_prep.cpp
+  src/render/load_mesh.cpp
+  src/render/mesh_bake.cpp
+  src/render/mesh_bake_materials.cpp
+  src/import/formats/obj.cpp
+  src/import/formats/obj_reader.cpp
+  src/import/formats/obj_text.cpp
+  src/import/formats/mtl_reader.cpp
+  src/import/formats/ply.cpp
+  src/import/formats/stl.cpp
+  src/import/formats/ply_reader.cpp
+  src/import/formats/gltf_document.cpp
+  src/import/formats/gltf_accessors.cpp
+  src/import/formats/gltf_validate.cpp
+  src/import/formats/gltf_meshopt.cpp
+  src/import/decode/draco.cpp
+  src/import/formats/gltf.cpp
+  src/import/formats/gltf_geometry.cpp
+  src/import/formats/gltf_materials.cpp
+  src/import/formats/gltf_objects.cpp
+  src/import/formats/gltf_animation.cpp
+  src/import/formats/gltf_json.cpp
+  src/import/formats/gltf_extensions.cpp
+  src/import/formats/fbx.cpp
+  src/import/formats/fbx_props.cpp
+  src/import/formats/fbx_geometry.cpp
+  src/import/formats/fbx_materials.cpp
+  src/import/formats/fbx_deformers.cpp
+  src/import/formats/fbx_objects.cpp
+  src/import/formats/fbx_animation.cpp
+  src/import/formats/assimp_scan.cpp
+  src/import/formats/assimp_prechecks.cpp
+  src/import/formats/assimp_3mf_scan.cpp
+  src/import/formats/assimp_ac3d_scan.cpp
+  src/import/formats/assimp_amf_scan.cpp
+  src/import/formats/assimp_collada_scan.cpp
+  src/import/formats/assimp_ifc_scan.cpp
+  src/import/formats/assimp_off_scan.cpp
+  src/import/formats/assimp_ogex_scan.cpp
+  src/import/formats/assimp_x3d_scan.cpp
+  src/import/formats/assimp.cpp
+  src/import/formats/assimp_geometry.cpp
+  src/import/formats/assimp_materials.cpp
+  src/import/formats/assimp_objects.cpp
+  src/import/formats/assimp_animation.cpp
   src/render/camera.cpp
   src/render/rasterize.cpp
   src/render/renderer.cpp
   src/render/texture.cpp
-  src/loaders/ktx2_decode.cpp
-  src/loaders/webp_decode.cpp
+  src/import/decode/ktx2.cpp
+  src/import/decode/webp.cpp
+  src/scene/validate.cpp
+  src/import/resources.cpp
+  src/import/triangulate.cpp
+  src/import/numbers.cpp
+  src/import/registry.cpp
+  src/import/import.cpp
+  src/import/images.cpp
+  src/import/decode/image_decode.cpp
+  src/import/decode/dds.cpp
   vendor/meshoptimizer/meshoptimizer_impl.cpp
   vendor/draco/draco_impl.cpp
   vendor/basisu/basisu_impl.cpp
@@ -353,6 +447,8 @@ if(RASTERMINAL_BUILD_TESTS)
       -ffunction-sections;-fdata-sections;
       -fomit-frame-pointer;-fstrict-aliasing;
       -fstack-protector-strong;-D_FORTIFY_SOURCE=2;-pipe>
+    # Keeps Clang's optimizer on IEEE subnormals, as in the release options.
+    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang,AppleClang>>:-fdenormal-fp-math=ieee>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:MSVC>>:/O2;/fp:fast;/GS;/Gy>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-march=native>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<CXX_COMPILER_ID:MSVC>>:/arch:AVX2>
@@ -360,8 +456,10 @@ if(RASTERMINAL_BUILD_TESTS)
 
   add_library(rasterminal_test_opts INTERFACE)
   target_compile_options(rasterminal_test_opts INTERFACE ${RASTERMINAL_TEST_OPTS})
+  set(RASTERMINAL_TEST_LINK_OPTS ${RASTERMINAL_TEST_OPTS})
+  list(REMOVE_ITEM RASTERMINAL_TEST_LINK_OPTS -ffast-math)
   target_link_options(rasterminal_test_opts INTERFACE
-    ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_TEST_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
+    ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_TEST_LINK_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
 
   # The test target recompiles project and vendored C++ sources. Keep it out of viewer-only builds.
   add_executable(rasterminal_tests EXCLUDE_FROM_ALL
@@ -374,6 +472,8 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/platform/test_terminal_session.cpp
     tests/platform/test_file.cpp
     tests/platform/test_input_reader.cpp
+    tests/platform/test_scoped_threads.cpp
+    tests/platform/test_float_mode.cpp
     tests/terminal/test_framebuffer.cpp
     tests/terminal/test_graphics.cpp
     tests/terminal/test_geometry.cpp
@@ -385,27 +485,53 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/terminal/test_hud.cpp
     tests/viewer/test_viewer.cpp
     tests/viewer/test_viewer_setup.cpp
-    tests/loaders/test_obj.cpp
-    tests/loaders/test_ply.cpp
-    tests/loaders/test_stl.cpp
-    tests/loaders/test_assimp.cpp
-    tests/loaders/test_gltf.cpp
-    tests/loaders/test_gltf_topology.cpp
-    tests/loaders/test_gltf_vertex_colors.cpp
-    tests/loaders/test_gltf_textures.cpp
-    tests/loaders/test_gltf_texcoord1.cpp
-    tests/loaders/test_gltf_texture_transform.cpp
-    tests/loaders/test_gltf_draco.cpp
-    tests/loaders/test_gltf_meshopt.cpp
-    tests/loaders/test_gltf_ktx2.cpp
-    tests/loaders/test_gltf_webp.cpp
-    tests/loaders/test_mesh_geometry.cpp
-    tests/loaders/test_mesh_vcache.cpp
-    tests/loaders/test_model_paths.cpp
-    tests/loaders/test_scoped_threads.cpp
+    tests/import/test_byte_reader.cpp
+    tests/import/test_resources.cpp
+    tests/import/test_import.cpp
+    tests/import/test_triangulate.cpp
+    tests/import/test_numbers.cpp
+    tests/import/test_images.cpp
+    tests/import/test_image_decode.cpp
+    tests/import/test_dds.cpp
+    tests/import/test_format_stl.cpp
+    tests/import/test_ply_reader.cpp
+    tests/import/test_format_ply.cpp
+    tests/import/test_obj_reader.cpp
+    tests/import/test_mtl_reader.cpp
+    tests/import/test_format_obj.cpp
+    tests/import/test_gltf_document.cpp
+    tests/import/test_gltf_accessors.cpp
+    tests/import/test_gltf_validate.cpp
+    tests/import/test_gltf_meshopt.cpp
+    tests/import/test_draco.cpp
+    tests/import/test_format_gltf.cpp
+    tests/import/test_gltf_json.cpp
+    tests/import/test_format_fbx.cpp
+    tests/import/test_assimp_prechecks.cpp
+    tests/import/test_assimp_scans.cpp
+    tests/import/test_format_assimp.cpp
+    tests/scene/test_validate.cpp
+    tests/render/test_obj.cpp
+    tests/render/test_ply.cpp
+    tests/render/test_stl.cpp
+    tests/render/test_assimp.cpp
+    tests/render/test_fbx.cpp
+    tests/render/test_gltf.cpp
+    tests/render/test_gltf_topology.cpp
+    tests/render/test_gltf_vertex_colors.cpp
+    tests/render/test_gltf_textures.cpp
+    tests/render/test_gltf_texcoord1.cpp
+    tests/render/test_gltf_texture_transform.cpp
+    tests/render/test_gltf_draco.cpp
+    tests/render/test_gltf_meshopt.cpp
+    tests/render/test_gltf_ktx2.cpp
+    tests/render/test_gltf_webp.cpp
+    tests/render/test_mesh_geometry.cpp
+    tests/render/test_mesh_vcache.cpp
+    tests/render/test_model_paths.cpp
     tests/texture/test_texture.cpp
-    tests/texture/test_ktx2.cpp
-    tests/texture/test_webp.cpp
+    tests/import/test_ktx2.cpp
+    tests/import/test_webp.cpp
     tests/rasterize/test_rasterize.cpp
     tests/rasterize/test_rasterize_texture.cpp
     tests/rasterize/test_rasterize_vcol.cpp
@@ -419,6 +545,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/renderer/test_renderer_unlit.cpp
     tests/renderer/test_renderer_tiled.cpp
     tests/renderer/test_transparency.cpp
+    tests/render/test_bake.cpp
     tests/pipeline/test_camera.cpp
     tests/pipeline/test_clip.cpp
     tests/pipeline/test_clip_near.cpp
@@ -426,19 +553,66 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/math/test_linalg.cpp
     tests/math/test_light.cpp
     src/args.cpp
+    src/import/resources.cpp
+    src/import/triangulate.cpp
+    src/import/numbers.cpp
+    src/import/registry.cpp
+    src/import/import.cpp
+    src/import/images.cpp
+    src/scene/validate.cpp
     src/bench.cpp
     src/terminal/color.cpp
     src/render/renderer.cpp
-    src/loaders/mesh.cpp
-    src/loaders/mesh_obj.cpp
-    src/loaders/mesh_ply.cpp
-    src/loaders/mesh_stl.cpp
-    src/loaders/mesh_gltf.cpp
-    src/loaders/mesh_assimp.cpp
-    src/loaders/draco_decode.cpp
+    src/render/mesh_prep.cpp
+    src/render/load_mesh.cpp
+    src/render/mesh_bake.cpp
+    src/render/mesh_bake_materials.cpp
+    src/import/formats/obj.cpp
+    src/import/formats/obj_reader.cpp
+    src/import/formats/obj_text.cpp
+    src/import/formats/mtl_reader.cpp
+    src/import/formats/ply.cpp
+    src/import/formats/stl.cpp
+    src/import/formats/ply_reader.cpp
+    src/import/formats/gltf_document.cpp
+    src/import/formats/gltf_accessors.cpp
+    src/import/formats/gltf_validate.cpp
+    src/import/formats/gltf_meshopt.cpp
+    src/import/decode/draco.cpp
+    src/import/formats/gltf.cpp
+    src/import/formats/gltf_geometry.cpp
+    src/import/formats/gltf_materials.cpp
+    src/import/formats/gltf_objects.cpp
+    src/import/formats/gltf_animation.cpp
+    src/import/formats/gltf_json.cpp
+    src/import/formats/gltf_extensions.cpp
+    src/import/formats/fbx.cpp
+    src/import/formats/fbx_props.cpp
+    src/import/formats/fbx_geometry.cpp
+    src/import/formats/fbx_materials.cpp
+    src/import/formats/fbx_deformers.cpp
+    src/import/formats/fbx_objects.cpp
+    src/import/formats/fbx_animation.cpp
+    src/import/formats/assimp_scan.cpp
+    src/import/formats/assimp_prechecks.cpp
+    src/import/formats/assimp_3mf_scan.cpp
+    src/import/formats/assimp_ac3d_scan.cpp
+    src/import/formats/assimp_amf_scan.cpp
+    src/import/formats/assimp_collada_scan.cpp
+    src/import/formats/assimp_ifc_scan.cpp
+    src/import/formats/assimp_off_scan.cpp
+    src/import/formats/assimp_ogex_scan.cpp
+    src/import/formats/assimp_x3d_scan.cpp
+    src/import/formats/assimp.cpp
+    src/import/formats/assimp_geometry.cpp
+    src/import/formats/assimp_materials.cpp
+    src/import/formats/assimp_objects.cpp
+    src/import/formats/assimp_animation.cpp
     src/render/texture.cpp
-    src/loaders/ktx2_decode.cpp
-    src/loaders/webp_decode.cpp
+    src/import/decode/ktx2.cpp
+    src/import/decode/webp.cpp
+    src/import/decode/image_decode.cpp
+    src/import/decode/dds.cpp
     src/render/camera.cpp
     src/render/rasterize.cpp
     src/terminal/framebuffer.cpp

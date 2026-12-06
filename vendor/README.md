@@ -1,8 +1,9 @@
 # Vendored libraries
 
 Each library is vendored as a header, source subset or full tree according to the
-project's needs. Do not edit vendored files by hand. `vendor/.clang-format` disables
-formatting and `.gitattributes` suppresses their diffs. Use the recipes below for updates.
+project's needs. Do not edit vendored files by hand: the only changes are the ones a recipe
+below makes, such as removing the banner from Draco's generated feature header.
+`vendor/.clang-format` disables formatting and `.gitattributes` suppresses their diffs.
 
 Run the commands below from the repository root unless a recipe changes directory.
 Run the update recipes in Bash. They rely on brace expansion and word splitting
@@ -22,15 +23,15 @@ cmake --build build --target check -j
 | Assimp | v6.0.5 | `392a658f9c271be965271f45e7521a1b80ea4392` | <https://github.com/assimp/assimp> | BSD-3-Clause plus bundled-component licenses |
 | stb_image | v2.30 | `31c1ad37456438565541f4919958214b6e762fb4` | <https://github.com/nothings/stb> | MIT / Unlicense, dual-licensed |
 | cgltf | master, post-v1.15 | `85cd62382dfea638278962690cf515023f33ed00` | <https://github.com/jkuhlmann/cgltf> | MIT |
-| tinyply | 3.0 | `c9bb690dfe5e9105961e9e28120c48c9ae084bc6` | <https://github.com/ddiakopoulos/tinyply> | public domain |
-| tinyobjloader | v2.0.0rc13 | `2945a967c5303b2c8c14174117c45f3302591150` | <https://github.com/tinyobjloader/tinyobjloader> | MIT |
-| stl_reader | v2.0 | `a130fe0b2ac15d7c2fd642bf1dcbdec600e69151` | <https://github.com/sreiter/stl_reader> | BSD-2-Clause |
 | meshoptimizer | v1.1 | `dc9d09ed83e1004aef47a1c3c597e0ec64848a37` | <https://github.com/zeux/meshoptimizer> | MIT |
 | draco | 1.5.9 | `554628821c3448319d7d4ae48db170b8c63e1aaf` | <https://github.com/google/draco> | Apache-2.0 |
 | basis_universal, `vendor/basisu/` | v2_50 | `9bebe16726b3a61c8c213eeee3b7cffb462ef34e` | <https://github.com/BinomialLLC/basis_universal> | Apache-2.0 |
 | zstd decode amalgamation | bundled with basis_universal `v2_50` | `9bebe16726b3a61c8c213eeee3b7cffb462ef34e` | <https://github.com/BinomialLLC/basis_universal> with a vendored copy of <https://github.com/facebook/zstd> | BSD-3-Clause |
 | libwebp decode subset, `vendor/libwebp/` | v1.6.0 | `4fa21912338357f89e4fd51cf2368325b59e9bd9` | <https://chromium.googlesource.com/webm/libwebp> | BSD-3-Clause + PATENTS |
 | miniz release amalgamation | 3.1.2 | `77d0dce8627735138c51770d1799a1ef48f2117d` | <https://github.com/richgel999/miniz> | MIT |
+| ufbx | v0.23.1 | `26a482ae66871d7de36eb722aa060bce95bce274` | <https://github.com/ufbx/ufbx> | MIT / Unlicense, dual-licensed |
+| jsmn | master, post-v1.1.0 | `25647e692c7906b96ffd2b05ca54c097948e879c` | <https://github.com/zserge/jsmn> | MIT |
+| bcdec | v0.985, untagged | `80859ed3b7afb1c527a2a99d70c61457bea72d0c` | <https://github.com/iOrange/bcdec> | MIT / Unlicense, dual-licensed |
 
 ## Update libraries
 
@@ -66,14 +67,19 @@ Keep tools, samples, tests, Draco, USD and VRML disabled; they depend on pruned 
 
 Assimp builds as a static, import-only library. Exporters, tools, samples, tests,
 documentation, installation, Draco, M3D, USD, VRML and C4D are disabled. OBJ, PLY,
-STL and glTF remain native. A clean configure must report:
+STL, glTF and FBX remain native. A clean configure must report:
 
 ```text
 Enabled:  AMF 3DS AC ASE ASSBIN B3D BVH COLLADA DXF CSM HMP IRRMESH IQM IRR LWO LWS
-          MD2 MD3 MD5 MDC MDL NFF NDO OFF OGRE OPENGEX MS3D COB BLEND IFC XGL FBX
+          MD2 MD3 MD5 MDC MDL NFF NDO OFF OGRE OPENGEX MS3D COB BLEND IFC XGL
           Q3D Q3BSP RAW SIB SMD TERRAGEN 3D X X3D 3MF MMD
-Disabled: OBJ PLY STL USD GLTF
+Disabled: OBJ PLY FBX STL USD GLTF
 ```
+
+Project code also uses two dependencies directly. The Assimp scans in `src/import/formats/`
+read AMF, 3MF, Collada and X3D XML with the pugixml copy in `contrib/pugixml`, which CMake puts
+on the include path, so it must survive the pruning above. The 3MF and IFCZIP scans inflate
+ZIP entries with `vendor/miniz`, not with Assimp's zlib.
 
 Inspect the final link graph. Assimp and `zlibstatic` must come from `vendor/assimp/`,
 with no system or downloaded dependency. Keep the zlib 1.2.13 Darwin workaround in the
@@ -97,15 +103,6 @@ stb has no per-file tags. Use `master` and record the resolved HEAD SHA:
 curl -sL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o vendor/stb/stb_image.h
 curl -sL https://raw.githubusercontent.com/nothings/stb/master/LICENSE      -o vendor/stb/LICENSE
 git ls-remote https://github.com/nothings/stb HEAD
-```
-
-### stl_reader
-
-Flatten stl_reader's `include/stl_reader/stl_reader.h` to `vendor/stl_reader/stl_reader.h`:
-
-```bash
-curl -sL https://raw.githubusercontent.com/sreiter/stl_reader/<tag>/include/stl_reader/stl_reader.h -o vendor/stl_reader/stl_reader.h
-curl -sL https://raw.githubusercontent.com/sreiter/stl_reader/<tag>/LICENSE -o vendor/stl_reader/LICENSE
 ```
 
 ### miniz
@@ -229,3 +226,81 @@ git rev-parse HEAD   # record the commit SHA in the table above
 
 Keep `WEBP_DEC_SRCS` synchronized with the C closure. Update `THIRD_PARTY_NOTICES` when
 the license or PATENTS changes.
+
+### ufbx
+
+ufbx is the `ufbx.c` and `ufbx.h` pair from a release tag. Record the peeled tag commit:
+
+```bash
+TAG=v0.23.1
+for f in ufbx.c ufbx.h LICENSE; do
+    curl -fsSL "https://raw.githubusercontent.com/ufbx/ufbx/${TAG}/$f" -o "vendor/ufbx/$f"
+done
+git ls-remote https://github.com/ufbx/ufbx.git "refs/tags/${TAG}^{}"
+```
+
+`ufbx.c` builds in `rasterminal_c`, whose flags omit fast math because upstream's animation
+tests fail under `-ffast-math`. CMake sets `UFBX_UBSAN`, `UFBX_NO_FORMAT_OBJ`,
+`UFBX_NO_SUBDIVISION`, `UFBX_NO_SCENE_EVALUATION` and `UFBX_NO_SKINNING_EVALUATION` on
+`ufbx.c` only. Check that each macro still exists upstream, because ufbx ignores unknown
+macros and a renamed one silently stops applying. `UFBX_UBSAN` keeps the undefined x86-64
+shift out of release builds.
+
+Run the upstream suite with the project's release flags before committing an update. It
+needs the full feature set, so leave the `UFBX_NO_*` macros out. Every test must pass:
+
+```bash
+git clone --depth 1 --branch "$TAG" https://github.com/ufbx/ufbx.git /tmp/ufbx && cd /tmp/ufbx
+cc -std=gnu11 -O2 -DUFBX_DEV -c test/runner.c -o runner.o
+cc -std=c11 -O3 -funroll-loops -DNDEBUG -DUFBX_DEV -DUFBX_UBSAN -c ufbx.c -o ufbx.o
+cc runner.o ufbx.o -lm -pthread -o runner && ./runner -d data
+```
+
+### jsmn
+
+jsmn tokenizes the glTF JSON that cgltf does not parse. Upstream's last tag, v1.1.0, predates
+its warning fixes, so the pin is a `master` commit:
+
+```bash
+COMMIT=$(git ls-remote https://github.com/zserge/jsmn.git HEAD | cut -f1)
+for f in jsmn.h LICENSE; do
+    curl -fsSL "https://raw.githubusercontent.com/zserge/jsmn/${COMMIT}/$f" -o "vendor/jsmn/$f"
+done
+echo "$COMMIT"
+```
+
+To pin an older commit, set `COMMIT` to it instead. Record the printed commit in the table.
+
+Every translation unit that includes `jsmn.h` defines `JSMN_STATIC`, `JSMN_PARENT_LINKS` and
+`JSMN_STRICT` first. cgltf's private copy sets the last two and declares its functions `static`
+itself. Parent links let a closing bracket
+find its opening token without scanning back over its siblings, and strict mode adds syntax
+checks that the default mode skips. Strict mode still accepts some invalid JSON, such as `[1,]`. Such a unit must not also define
+`CGLTF_IMPLEMENTATION`, because cgltf's copy declares the same names. jsmn stores offsets in
+`int`, so callers reject input longer than `INT_MAX` bytes.
+
+### bcdec
+
+bcdec decodes BC1 to BC7 blocks for DDS textures. Upstream has no tags. The header states its
+version, and the pin is a `main` commit:
+
+```bash
+COMMIT=$(git ls-remote https://github.com/iOrange/bcdec.git HEAD | cut -f1)
+for f in bcdec.h LICENSE; do
+    curl -fsSL "https://raw.githubusercontent.com/iOrange/bcdec/${COMMIT}/$f" -o "vendor/bcdec/$f"
+done
+echo "$COMMIT"
+```
+
+To pin an older commit, set `COMMIT` to it instead. Record the printed commit in the table.
+
+`bcdec_impl.c` is project-owned and builds the implementation in `rasterminal_c`.
+`BCDEC_BC4BC5_PRECISE` is a global define because it changes the BC4 and BC5 declarations,
+and it adds signed-format support. CMake builds `bcdec_impl.c` with `-fsigned-char` because
+the signed paths sign-extend through plain `char`. Check after an update that both still apply.
+
+bcdec reads blocks as little-endian on any host. BC1, BC2 and BC3 store each RGBA pixel as one
+host-order 32-bit word, so the destination must be 4-byte aligned with a pitch that is a
+multiple of 4. On a big-endian host that store reverses the channel order, so callers swap
+each BC1 pixel. BC2 and BC3 write alpha over the red byte there, so callers decode their color
+half through the BC1 path and their alpha half on their own.

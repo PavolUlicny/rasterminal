@@ -2,7 +2,6 @@
 #include "src/math/fastmath.h"
 
 #include <cmath>
-#include <cstdint>
 
 // Pin the polynomial exp2/log2 errors well below one 8-bit channel step.
 // Bounds include headroom for compiler and target rounding.

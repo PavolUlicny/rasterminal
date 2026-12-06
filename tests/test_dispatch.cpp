@@ -1,6 +1,6 @@
 #include "tests/loader_util.h"
 
-// Format-agnostic rejection tests for Mesh::load_model's extension dispatch.
+// Format-agnostic rejection tests for load_render_mesh's extension dispatch.
 // Per-format validity and parser-level rejection live in test_obj/ply/stl.
 
 TEST(reject, missing_file)

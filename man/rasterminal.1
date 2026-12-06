@@ -45,31 +45,52 @@ mode works with redirected streams.
 .SH SUPPORTED FORMATS
 .TP
 .B .obj
-Wavefront OBJ with optional .mtl files for diffuse, specular and normal maps.
+Wavefront OBJ with optional .mtl files for Phong and PBR materials with
+diffuse, normal or bump, emissive, roughness and metallic maps, plus specular
+maps in Phong materials.
+Polygons of any size and smoothing groups.
 .TP
 .B .ply
-ASCII or binary, little-endian or big-endian.
+ASCII or binary, little-endian or big-endian. Polygons of any size and
+triangle strips, vertex and face colors, and the textures MeshLab
+.B TextureFile
+comments name. Headers are limited to 1 MB, with lines up to 64 KB.
 .TP
 .B .stl
-ASCII or binary. Z\-up coordinates are remapped to Y\-up. ASCII lines are
-limited to 64 KB.
+ASCII or binary, with VisCAM/SolidView and Materialise Magics facet colors.
+Z\-up coordinates are remapped to Y\-up. ASCII lines are limited to 64 KB.
 .TP
 .B .gltf, .glb
-glTF 2.0 with PBR materials, textures and node transforms.
+glTF 2.0 with PBR materials, textures, node transforms and mesh instancing.
+Draco-compressed meshes do not load on big-endian hosts.
+.TP
+.B .fbx
+Binary or ASCII FBX with its node hierarchy, Phong and PBR materials and
+embedded textures. Hidden nodes are not drawn, and LOD groups draw their most
+detailed level.
 .TP
 .B Other formats through Assimp
 AMF, 3DS, AC, ASE, Assbin, B3D, Collada, DXF, HMP, IrrMesh, IQM, IRR,
 LWO/LWS, MD2/MD3/MD5/MDC/MDL, NFF/NDO/OFF, Ogre, OpenGEX, MS3D, COB,
-Blender, IFC, XGL, FBX, Q3D/Q3BSP, RAW, SIB, SMD, Terragen, Unreal 3D,
+Blender, IFC, XGL, Q3D/Q3BSP, RAW, SIB, SMD, Terragen, Unreal 3D,
 DirectX X, X3D, 3MF and MMD.
 BVH and CSM are motion-capture formats that provide no model geometry, so
 .B rasterminal
 does not support them.
-The Assimp loader imports static geometry and common materials and textures.
-It flattens scene transforms and instances and uses the first texture for each
-supported material role. It does not import animation, skinning, cameras, lights
-or format-specific metadata. OBJ, PLY, STL and glTF/GLB always use their native
-loaders. A parsing failure reports an error without retrying through Assimp.
+The Assimp loader imports geometry, scene transforms and common materials and
+textures, using the first texture for each supported material role. On
+big-endian hosts, Collada files with textured materials do not load.
+.PP
+Textures load by their content in any model format: PNG, JPEG, BMP, TGA, GIF
+(first frame), PSD, Radiance HDR, binary PGM and PPM, KTX2 (not HDR), WebP
+(not animated) and DDS. KTX2 and DDS cube maps and texture arrays with more
+than one layer do not load,
+and DDS textures are limited to 16384 pixels per side.
+The viewer draws a model's triangles in their rest pose. Animation, skinning
+and morph targets do not play, cameras and lights in the file are ignored, and
+points, lines and Gaussian splats are not drawn.
+OBJ, PLY, STL, glTF/GLB and FBX always use their native loaders. A parsing
+failure reports an error without retrying through Assimp.
 .SH OPTIONS
 .SS Initial state
 .TP
@@ -225,8 +246,8 @@ a hard edge above it. Default
 .B 0
 is faceted,
 .B 180
-is fully smooth. Ignored when an OBJ file defines smoothing groups.
-Assimp-backed formats cap this setting at Assimp's 175-degree maximum.
+is fully smooth. Ignored when an OBJ file defines smoothing groups, and for
+FBX files, which smooth by their own rules.
 .TP
 .BI \-\-color " mode"
 Color output:
@@ -263,8 +284,8 @@ prefers kitty, then sixel, then blocks. The default is
 A sixel image is drawn at native resolution with a palette fitted to each
 frame; see
 .BR \-\-sixel\-colors .
-It uses whole 6-pixel bands and leaves the last terminal row clear to prevent scrolling,
-even under
+It uses whole 6-pixel bands and leaves the last terminal row clear to prevent
+scrolling, even under
 .BR \-\-no\-hud .
 It honors the terminal's advertised image limit and centers a limited image when
 the cell size is known. xterm defaults to 1000x1000 pixels and discards larger

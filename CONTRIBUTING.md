@@ -36,12 +36,22 @@ Includes in `src/` and `tests/` are root-relative, such as
 bare neighboring filenames. Put test sources under `tests/<subsystem>/`; shared helpers
 and fixtures stay at `tests/` root.
 
-Only `src/platform/` includes OS headers (`<windows.h>`, `<unistd.h>`, `<termios.h>`,
-`<sys/...>`) or branches on the target OS. Other code calls the interfaces in
-`src/platform/`. Compiler- and CPU-specific code, such as intrinsics, diagnostic
-pragmas and inlining attributes, stays next to the code that uses it.
+In `src/`, only `src/platform/` includes OS headers (`<windows.h>`, `<unistd.h>`,
+`<termios.h>`, `<sys/...>`) or branches on the target OS. Other code calls the interfaces in
+`src/platform/`; tests may branch on the OS. Compiler- and CPU-specific code, such as intrinsics, diagnostic
+pragmas and inlining attributes, stays next to the code that uses it. So do C library
+extensions that differ by platform, such as the locale-aware number parsers in
+`src/import/numbers.cpp`, and workarounds for a vendored library's platform gaps, such
+as the Windows lock around libwebp in `src/import/decode/webp.cpp`.
 
 Headers use `.h`.
+
+Model loading has two halves. Loaders in `src/import/formats/` read a file into a
+`scene::Scene` (`src/scene/`), keeping what the format stores even when the viewer cannot
+draw it yet, and include nothing from `src/render/`. `src/render/mesh_bake.cpp` turns that
+scene into the renderer's `Mesh`. A new format adds a row to `src/import/registry.cpp`;
+extensions no row claims go to Assimp. Read binary data with `src/import/byte_reader.h`,
+which states each value's byte order, so loaders also work on big-endian hosts.
 
 Keep implementation details near the code and user-facing behavior in the README,
 man page and CLI help.

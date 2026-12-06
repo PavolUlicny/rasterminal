@@ -3,7 +3,8 @@
 // Small header-only helpers shared by format loader tests.
 
 #include "tests/test.h"
-#include "src/loaders/mesh.h"
+#include "src/render/load_mesh.h"
+#include "src/render/mesh.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -59,19 +60,19 @@ struct TmpFile
 {
     Mesh m;
     // ao=false: skip AO bake (expensive on large meshes, irrelevant to loader
-    // correctness). compute_tangents/normals still run via load_model.
-    bool ok = m.load_model(path, /*ao=*/false);
+    // correctness). compute_tangents/normals still run via load_render_mesh.
+    bool ok = load_render_mesh(path, MeshLoadOptions{ /*ao=*/false }, m);
     if (!ok)
     {
-        ASSERT_FAIL("load_model(\"" + path + "\") returned false");
+        ASSERT_FAIL("load_render_mesh(\"" + path + "\") returned false");
     }
     if (m.vertices.empty())
     {
-        ASSERT_FAIL("load_model(\"" + path + "\") produced zero vertices");
+        ASSERT_FAIL("load_render_mesh(\"" + path + "\") produced zero vertices");
     }
     if (m.triangles.empty())
     {
-        ASSERT_FAIL("load_model(\"" + path + "\") produced zero triangles");
+        ASSERT_FAIL("load_render_mesh(\"" + path + "\") produced zero triangles");
     }
     return m;
 }
@@ -79,12 +80,12 @@ struct TmpFile
 [[maybe_unused]] static void assert_rejects(const std::string &path)
 {
     Mesh m;
-    bool ok = m.load_model(path, /*ao=*/false);
+    bool ok = load_render_mesh(path, MeshLoadOptions{ /*ao=*/false }, m);
     if (ok)
     {
-        ASSERT_FAIL("load_model(\"" + path + "\") should have rejected but returned true");
+        ASSERT_FAIL("load_render_mesh(\"" + path + "\") should have rejected but returned true");
     }
-    // After a failed load, load_model clears the mesh; verify.
+    // After a failed load, load_render_mesh clears the mesh; verify.
     if (!m.vertices.empty() || !m.triangles.empty())
     {
         ASSERT_FAIL("rejected load left residual mesh state");

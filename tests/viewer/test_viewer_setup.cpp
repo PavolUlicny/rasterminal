@@ -1,7 +1,7 @@
 #include "src/args.h"
-#include "src/loaders/mesh.h"
 #include "src/math/linalg.h"
 #include "src/render/camera.h"
+#include "src/render/mesh.h"
 #include "src/shading.h"
 #include "src/terminal/graphics.h"
 #include "src/terminal/hud.h"

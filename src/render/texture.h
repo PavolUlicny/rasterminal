@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <string>
 #include <vector>
 
 // Use SSE2 for bilinear blending where available; keep the same arithmetic order elsewhere.
@@ -42,7 +41,7 @@ enum class WrapMode : uint8_t
     Mirror
 };
 
-// Row-major RGBA texture decoded by stb_image or a format-specific decoder.
+// Row-major RGBA texture; the legacy bake fills it from decoded scene images.
 struct Texture
 {
     int width = 0;
@@ -50,18 +49,6 @@ struct Texture
     std::vector<uint8_t> pixels; // RGBA, row-major, top-left first
     WrapMode wrap_s = WrapMode::Repeat;
     WrapMode wrap_t = WrapMode::Repeat;
-
-    // Failure leaves the object unchanged.
-    [[nodiscard]] bool load(const std::string &path);
-
-    // Load an stb_image format from memory. Failure leaves the object unchanged.
-    [[nodiscard]] bool load_from_memory(const uint8_t *data, size_t size);
-
-    // Load KTX2 through basisu. Failure leaves the object unchanged.
-    [[nodiscard]] bool load_ktx2_from_memory(const uint8_t *data, size_t size);
-
-    // Load WebP through libwebp. Failure leaves the object unchanged.
-    [[nodiscard]] bool load_webp_from_memory(const uint8_t *data, size_t size);
 
     [[nodiscard]] bool valid() const { return width > 0 && height > 0; }
 
@@ -83,10 +70,22 @@ struct Texture
         }
     }
 
+    // Map an infinite or NaN coordinate to 0, since wrapping turns either into NaN and a NaN
+    // texel index cast to int is undefined behaviour. The test reads the exponent bits because
+    // /fp:fast may fold a NaN comparison away.
+    [[nodiscard]] static float finite_or_zero(float c) noexcept
+    {
+        uint32_t bits; // NOLINT(cppcoreguidelines-init-variables): memcpy fills it
+        std::memcpy(&bits, &c, sizeof bits);
+        return (bits & 0x7f800000u) == 0x7f800000u ? 0.0f : c;
+    }
+
     // Keep the common Repeat/Repeat path branch-free per coordinate. Bilinear neighbors
     // remain clamped, preserving the existing seam behavior.
     void wrap_uv(float &u, float &v) const noexcept
     {
+        u = finite_or_zero(u);
+        v = finite_or_zero(v);
         if (wrap_s == WrapMode::Repeat && wrap_t == WrapMode::Repeat)
         {
             u = u - std::floor(u);
@@ -202,8 +201,8 @@ struct Texture
         const bool plain = wrap_s == WrapMode::Repeat && wrap_t == WrapMode::Repeat;
         for (int i = 0; i < n; i++)
         {
-            float uu = u[i];
-            float vv = v[i];
+            float uu = finite_or_zero(u[i]);
+            float vv = finite_or_zero(v[i]);
             if (plain)
             {
                 uu = uu - std::floor(uu);

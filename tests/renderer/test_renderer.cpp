@@ -584,7 +584,7 @@ TEST(renderer, zero_factor_with_emissive_texture_renders_dark)
     mesh.materials[0].diffuse = { 0.0f, 0.0f, 0.0f };
     mesh.materials[0].ambient = { 0.0f, 0.0f, 0.0f };
     mesh.materials[0].specular = { 0.0f, 0.0f, 0.0f };
-    // Force the flag true so the renderer forwards the emissive texture; load_model would
+    // Force the flag true so the renderer forwards the emissive texture; prepare_mesh would
     // derive false for a zero factor, but here we want the texture to reach the rasterizer so
     // do_emissive (factor-only) is the gate under test, not the mesh-level has_emissive prune.
     mesh.has_emissive = true;

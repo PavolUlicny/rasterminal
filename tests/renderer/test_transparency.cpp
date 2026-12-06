@@ -55,7 +55,7 @@ namespace
     }
 
     // Finalize a hand-built mesh: set the mesh-level fast-path flags the renderer reads,
-    // and (since these meshes bypass load_model) keep vertex_alpha length-matched.
+    // and (since these meshes bypass load_render_mesh) keep vertex_alpha length-matched.
     void finalize(Mesh &m, uint32_t opaque_count)
     {
         m.has_unlit = true;
@@ -479,7 +479,7 @@ TEST(transparency, mtl_opaque_default)
     ASSERT_FALSE(m.materials[1].blend);
 }
 
-// Mixed opaque + blend materials: load_model partitions triangles per-triangle so opaque
+// Mixed opaque + blend materials: prepare_mesh partitions triangles per-triangle so opaque
 // ones occupy [0, opaque_count). File order lists the glass (blend) face first to prove the
 // partition moves it to the tail; mat_at still resolves each triangle's original material.
 TEST(transparency, material_blend_partitions_triangles)

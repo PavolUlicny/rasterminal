@@ -1,7 +1,7 @@
 #pragma once
 
 #include "src/args.h"
-#include "src/loaders/mesh.h"
+#include "src/render/mesh.h"
 #include "src/terminal/framebuffer.h"
 
 #include <cstdint>

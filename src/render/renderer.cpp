@@ -1,9 +1,9 @@
 #include "src/render/renderer.h"
-#include "src/loaders/mesh.h"
 #include "src/math/light.h"
 #include "src/math/linalg.h"
 #include "src/render/camera.h"
 #include "src/render/clip.h"
+#include "src/render/mesh.h"
 #include "src/render/rasterize.h"
 #include "src/render/texture.h"
 #include "src/terminal/color.h"
@@ -1583,9 +1583,10 @@ void Renderer::render(
         m_show_texture = show_texture;
         m_wireframe_color = wireframe_color;
         m_fb = &fb;
-        // Opaque range. has_transparent meshes carry a real opaque_count from load_model;
-        // for everything else the opaque pass covers all triangles (a manually built Mesh
-        // may leave opaque_count at 0, so don't trust it unless has_transparent is set).
+        // Opaque range. has_transparent meshes carry a real opaque_count from load_render_mesh's
+        // prepare_mesh; for everything else the opaque pass covers all triangles
+        // (a manually built Mesh may leave opaque_count at 0, so don't trust it unless
+        // has_transparent is set).
         m_opaque_count = mesh.has_transparent ? mesh.opaque_count : static_cast<uint32_t>(mesh.triangles.size());
     }
 

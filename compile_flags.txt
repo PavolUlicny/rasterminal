@@ -5,6 +5,7 @@
 -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES
 -DMINIZ_NO_STDIO
 -DMINIZ_NO_ARCHIVE_APIS
+-DBCDEC_BC4BC5_PRECISE
 -isystem
 tooling/assimp-config
 -isystem
@@ -16,12 +17,6 @@ vendor/meshoptimizer/src
 -isystem
 vendor/stb
 -isystem
-vendor/stl_reader
--isystem
-vendor/tinyobjloader
--isystem
-vendor/tinyply
--isystem
 vendor/draco/src
 -isystem
 vendor/basisu/transcoder
@@ -31,3 +26,11 @@ vendor/basisu/zstd
 vendor/libwebp
 -isystem
 vendor/miniz
+-isystem
+vendor/ufbx
+-isystem
+vendor/jsmn
+-isystem
+vendor/bcdec
+-isystem
+vendor/assimp/contrib/pugixml/src

@@ -738,13 +738,11 @@ void Framebuffer::present_kitty()
         // transmit keys then leaves the cursor untouched for the HUD block.
         m_buf += "\033[1;1H";
         // Use direct transport for this frame, then retry startup-verified shm.
-        // On Windows, the shm stub makes !sent statically true in cppcheck's multi-config scan.
         bool sent = false;
         if (m_gfx.shm)
         {
             sent = transmit_shm();
         }
-        // cppcheck-suppress knownConditionTrueFalse
         if (!sent)
         {
             transmit_direct();
