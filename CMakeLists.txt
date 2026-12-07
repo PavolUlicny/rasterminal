@@ -313,6 +313,11 @@ set_property(SOURCE vendor/bcdec/bcdec_impl.c APPEND PROPERTY COMPILE_OPTIONS
 # through a pragma in each file.
 set_property(SOURCE src/import/triangulate.cpp src/import/numbers.cpp APPEND PROPERTY COMPILE_OPTIONS
   $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
+# Environment preparation gives the same bytes for any pool size. Fast math lets each inlined
+# copy of a range body reassociate its sample sums differently (GCC 15 does), so the serial and
+# pooled paths disagree. MSVC gets the same through a pragma in each file.
+set_property(SOURCE src/prep/environment.cpp src/prep/cube_map.cpp APPEND PROPERTY COMPILE_OPTIONS
+  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
 # Vendored C code gets the common speed flags but none of the aggressive C++ flags. ufbx needs
 # exact IEEE arithmetic for animation key times, so fast math is left out. The integer codecs
 # compile to identical code either way.
