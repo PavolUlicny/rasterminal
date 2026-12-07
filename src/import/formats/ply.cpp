@@ -522,21 +522,21 @@ namespace importer
                     // component can lose the max but still makes the length NaN.
                     const double largest =
                         std::max({ std::fabs(q[0]), std::fabs(q[1]), std::fabs(q[2]), std::fabs(q[3]) });
-                    double length = 0.0;
+                    double magnitude = 0.0;
                     if (largest > 0.0 && std::isfinite(largest))
                     {
                         q = { q[0] / largest, q[1] / largest, q[2] / largest, q[3] / largest };
-                        length = std::sqrt((q[0] * q[0]) + (q[1] * q[1]) + (q[2] * q[2]) + (q[3] * q[3]));
+                        magnitude = std::sqrt((q[0] * q[0]) + (q[1] * q[1]) + (q[2] * q[2]) + (q[3] * q[3]));
                     }
-                    if (!(length > 0.0) || !std::isfinite(length))
+                    if (!(magnitude > 0.0) || !std::isfinite(magnitude))
                     {
                         q = { 0.0, 0.0, 0.0, 1.0 };
-                        length = 1.0;
+                        magnitude = 1.0;
                         degenerate++;
                     }
                     for (size_t c = 0; c < 4; c++)
                     {
-                        rotation.values[(row * 4) + c] = static_cast<float>(q[c] / length);
+                        rotation.values[(row * 4) + c] = static_cast<float>(q[c] / magnitude);
                     }
                 }
                 if (degenerate > 0)
@@ -828,16 +828,16 @@ namespace importer
             const ply::Column &indices = file.columns[strips.element][strips.indices];
             const size_t row_count = indices.offsets.empty() ? 0 : indices.offsets.size() - 1;
             std::array<uint32_t, 3> window = {};
-            size_t length = 0;
+            size_t run_length = 0;
             // Degenerate triangles in a longer run join strips and are dropped. A run of three
             // indices is one triangle and is kept like a face with a repeated index.
             const auto end_run = [&]
             {
-                if (length == 3 && (window[0] == window[1] || window[1] == window[2] || window[0] == window[2]))
+                if (run_length == 3 && (window[0] == window[1] || window[1] == window[2] || window[0] == window[2]))
                 {
                     out.insert(out.end(), window.begin(), window.end());
                 }
-                length = 0;
+                run_length = 0;
             };
             for (size_t row = 0; row < row_count; row++)
             {
@@ -860,12 +860,12 @@ namespace importer
                     window[0] = window[1];
                     window[1] = window[2];
                     window[2] = static_cast<uint32_t>(value);
-                    length++;
-                    if (length < 3 || window[0] == window[1] || window[1] == window[2] || window[0] == window[2])
+                    run_length++;
+                    if (run_length < 3 || window[0] == window[1] || window[1] == window[2] || window[0] == window[2])
                     {
                         continue;
                     }
-                    const bool odd = (length % 2) == 0;
+                    const bool odd = (run_length % 2) == 0;
                     out.push_back(odd ? window[1] : window[0]);
                     out.push_back(odd ? window[0] : window[1]);
                     out.push_back(window[2]);

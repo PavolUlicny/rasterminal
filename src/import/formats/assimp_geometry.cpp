@@ -231,12 +231,12 @@ namespace importer::assimp
 
         scene::dvec3 normalized(const scene::dvec3 &v)
         {
-            const double length = std::sqrt(dot3(v, v));
-            if (!(length > 0.0) || !std::isfinite(length))
+            const double magnitude = std::sqrt(dot3(v, v));
+            if (!(magnitude > 0.0) || !std::isfinite(magnitude))
             {
                 return {};
             }
-            return { v.x / length, v.y / length, v.z / length };
+            return { v.x / magnitude, v.y / magnitude, v.z / magnitude };
         }
 
         scene::dvec3 to_dvec3(const vec3 &v)
@@ -351,8 +351,8 @@ namespace importer::assimp
             const double longitude = (std::atan2(d[1], d[0]) + pi) / (2.0 * pi);
             if (kind == ProjectionKind::Sphere)
             {
-                const double length = std::sqrt((d[0] * d[0]) + (d[1] * d[1]) + (d[2] * d[2]));
-                const double latitude = length > 0.0 ? std::asin(std::clamp(d[2] / length, -1.0, 1.0)) : 0.0;
+                const double magnitude = std::sqrt((d[0] * d[0]) + (d[1] * d[1]) + (d[2] * d[2]));
+                const double latitude = magnitude > 0.0 ? std::asin(std::clamp(d[2] / magnitude, -1.0, 1.0)) : 0.0;
                 return { static_cast<float>(longitude), static_cast<float>((latitude + (pi / 2.0)) / pi) };
             }
             if (kind == ProjectionKind::Cylinder)
@@ -430,8 +430,8 @@ namespace importer::assimp
             {
             case ProjectionKind::X3dSphere:
             {
-                const double length = std::sqrt((dx * dx) + (dy * dy) + (dz * dz));
-                const double latitude = length > 0.0 ? std::asin(std::clamp(dy / length, -1.0, 1.0)) : 0.0;
+                const double magnitude = std::sqrt((dx * dx) + (dy * dy) + (dz * dz));
+                const double latitude = magnitude > 0.0 ? std::asin(std::clamp(dy / magnitude, -1.0, 1.0)) : 0.0;
                 return uv(longitude, 0.5 + (latitude / pi));
             }
             case ProjectionKind::X3dCylinder:

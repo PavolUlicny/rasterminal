@@ -16,6 +16,7 @@
 #include "src/import/formats/assimp_scan.h"
 #include "src/import/formats/assimp_x3d_scan.h"
 #include "src/import/numbers.h"
+#include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
@@ -114,92 +115,9 @@ namespace importer
         // Collada X-up: +90 degrees about Z puts +X on +Y.
         constexpr scene::dquat kXUpRotation = { 0.0, 0.0, 0.70710678118654752, 0.70710678118654752 };
 
-        scene::dmat4 compose_trs(const scene::Trs &trs)
+        scene::dmat4 to_matrix(const scene::Trs &trs)
         {
-            const double x = trs.rotation.x;
-            const double y = trs.rotation.y;
-            const double z = trs.rotation.z;
-            const double w = trs.rotation.w;
-            const double sx = trs.scale.x;
-            const double sy = trs.scale.y;
-            const double sz = trs.scale.z;
-
-            scene::dmat4 out;
-            out.m[0] = (1.0 - (2.0 * ((y * y) + (z * z)))) * sx;
-            out.m[1] = (2.0 * ((x * y) + (z * w))) * sx;
-            out.m[2] = (2.0 * ((x * z) - (y * w))) * sx;
-            out.m[3] = 0.0;
-            out.m[4] = (2.0 * ((x * y) - (z * w))) * sy;
-            out.m[5] = (1.0 - (2.0 * ((x * x) + (z * z)))) * sy;
-            out.m[6] = (2.0 * ((y * z) + (x * w))) * sy;
-            out.m[7] = 0.0;
-            out.m[8] = (2.0 * ((x * z) + (y * w))) * sz;
-            out.m[9] = (2.0 * ((y * z) - (x * w))) * sz;
-            out.m[10] = (1.0 - (2.0 * ((x * x) + (y * y)))) * sz;
-            out.m[11] = 0.0;
-            out.m[12] = trs.translation.x;
-            out.m[13] = trs.translation.y;
-            out.m[14] = trs.translation.z;
-            out.m[15] = 1.0;
-            return out;
-        }
-
-        scene::dmat4 rotation_matrix(const scene::dquat &rotation)
-        {
-            scene::Trs trs;
-            trs.rotation = rotation;
-            return compose_trs(trs);
-        }
-
-        scene::dmat4 multiply(const scene::dmat4 &a, const scene::dmat4 &b)
-        {
-            scene::dmat4 out;
-            for (size_t column = 0; column < 4; column++)
-            {
-                for (size_t row = 0; row < 4; row++)
-                {
-                    double sum = 0.0;
-                    for (size_t k = 0; k < 4; k++)
-                    {
-                        sum += a.m[(k * 4) + row] * b.m[(column * 4) + k];
-                    }
-                    out.m[(column * 4) + row] = sum;
-                }
-            }
-            return out;
-        }
-
-        scene::dquat multiply(const scene::dquat &a, const scene::dquat &b)
-        {
-            return { (a.w * b.x) + (a.x * b.w) + (a.y * b.z) - (a.z * b.y),
-                     (a.w * b.y) - (a.x * b.z) + (a.y * b.w) + (a.z * b.x),
-                     (a.w * b.z) + (a.x * b.y) - (a.y * b.x) + (a.z * b.w),
-                     (a.w * b.w) - (a.x * b.x) - (a.y * b.y) - (a.z * b.z) };
-        }
-
-        scene::dvec3 rotate(const scene::dquat &rotation, const scene::dvec3 &value)
-        {
-            const double tx = 2.0 * ((rotation.y * value.z) - (rotation.z * value.y));
-            const double ty = 2.0 * ((rotation.z * value.x) - (rotation.x * value.z));
-            const double tz = 2.0 * ((rotation.x * value.y) - (rotation.y * value.x));
-            return { value.x + (rotation.w * tx) + ((rotation.y * tz) - (rotation.z * ty)),
-                     value.y + (rotation.w * ty) + ((rotation.z * tx) - (rotation.x * tz)),
-                     value.z + (rotation.w * tz) + ((rotation.x * ty) - (rotation.y * tx)) };
-        }
-
-        scene::dvec3 cross(const scene::dvec3 &a, const scene::dvec3 &b)
-        {
-            return { (a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x) };
-        }
-
-        double dot(const scene::dvec3 &a, const scene::dvec3 &b)
-        {
-            return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
-        }
-
-        scene::dvec3 scaled(const scene::dvec3 &value, double factor)
-        {
-            return { value.x * factor, value.y * factor, value.z * factor };
+            return from_trs(trs.translation, trs.rotation, trs.scale);
         }
 
         // `axis` is a unit vector.
@@ -208,7 +126,7 @@ namespace importer
             const scene::dvec3 other =
                 std::fabs(axis.x) < 0.9 ? scene::dvec3{ 1.0, 0.0, 0.0 } : scene::dvec3{ 0.0, 1.0, 0.0 };
             const scene::dvec3 perpendicular = cross(axis, other);
-            return scaled(perpendicular, 1.0 / std::sqrt(dot(perpendicular, perpendicular)));
+            return perpendicular / std::sqrt(dot(perpendicular, perpendicular));
         }
 
         // The rotation whose matrix has `axes` as its columns. When they are not orthonormal the
@@ -247,8 +165,7 @@ namespace importer
                 const double s = 2.0 * std::sqrt(1.0 + m22 - m00 - m11);
                 q = { (m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s };
             }
-            const double length = std::sqrt((q.x * q.x) + (q.y * q.y) + (q.z * q.z) + (q.w * q.w));
-            return { q.x / length, q.y / length, q.z / length, q.w / length };
+            return normalize(q);
         }
 
         bool finite(const scene::Trs &trs)
@@ -288,7 +205,7 @@ namespace importer
                     zero_count++;
                     continue;
                 }
-                axes[i] = scaled(columns[i], 1.0 / scale[i]);
+                axes[i] = columns[i] / scale[i];
                 nonzero = i;
             }
             // A zero scale leaves its axis free; any choice that completes a rotation rebuilds
@@ -306,9 +223,9 @@ namespace importer
             {
                 const size_t free = scale[0] == 0.0 ? 0 : scale[1] == 0.0 ? 1 : 2;
                 const scene::dvec3 completed = cross(axes[(free + 1) % 3], axes[(free + 2) % 3]);
-                const double length = std::sqrt(dot(completed, completed));
+                const double magnitude = std::sqrt(dot(completed, completed));
                 // Parallel columns are no rotation; the perpendicular only keeps `out` finite.
-                axes[free] = length > 0.0 ? scaled(completed, 1.0 / length) : unit_perpendicular(axes[(free + 1) % 3]);
+                axes[free] = magnitude > 0.0 ? completed / magnitude : unit_perpendicular(axes[(free + 1) % 3]);
             }
 
             out.translation = { m[12], m[13], m[14] };
@@ -326,7 +243,7 @@ namespace importer
             }
             // Each column against its own length, so neither a large translation nor a large
             // scale on another axis hides shear.
-            const scene::dmat4 rebuilt = compose_trs(out);
+            const scene::dmat4 rebuilt = to_matrix(out);
             for (size_t column = 0; column < 3; column++)
             {
                 const double tolerance = 1e-5 * std::fabs(scale[column]);
@@ -370,11 +287,11 @@ namespace importer
             const scene::dquat rotation = up == scene::Axis::PosX ? kXUpRotation : kZUpRotation;
             if (root.local.matrix.has_value())
             {
-                root.local.matrix = multiply(rotation_matrix(rotation), *root.local.matrix);
+                root.local.matrix = to_dmat4(rotation) * *root.local.matrix;
                 return;
             }
             root.local.trs.translation = rotate(rotation, root.local.trs.translation);
-            root.local.trs.rotation = multiply(rotation, root.local.trs.rotation);
+            root.local.trs.rotation = rotation * root.local.trs.rotation;
         }
 
         // Assimp's IFC importer puts -90 degrees about X and the SI length unit's scale to
@@ -384,9 +301,8 @@ namespace importer
         bool undo_ifc_root_conversion(scene::Node &root)
         {
             const scene::dquat to_z_up = { -kZUpRotation.x, 0.0, 0.0, kZUpRotation.w };
-            scene::dmat4 matrix = multiply(
-                rotation_matrix(to_z_up), root.local.matrix ? *root.local.matrix : compose_trs(root.local.trs)
-            );
+            scene::dmat4 matrix =
+                to_dmat4(to_z_up) * (root.local.matrix ? *root.local.matrix : to_matrix(root.local.trs));
             const std::array<double, 16> &m = matrix.m;
             const double determinant = (m[0] * ((m[5] * m[10]) - (m[9] * m[6]))) -
                                        (m[4] * ((m[1] * m[10]) - (m[9] * m[2]))) +
@@ -469,7 +385,7 @@ namespace importer
             for (uint32_t at = node; at != scene::NONE; at = scene.nodes[at].parent)
             {
                 const scene::Transform &local = scene.nodes[at].local;
-                world = multiply(local.matrix.has_value() ? *local.matrix : compose_trs(local.trs), world);
+                world = (local.matrix.has_value() ? *local.matrix : to_matrix(local.trs)) * world;
             }
             return world;
         }

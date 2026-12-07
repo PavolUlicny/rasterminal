@@ -832,11 +832,12 @@ namespace scene
                         const auto component = static_cast<double>(values[i + c]);
                         squared += component * component;
                     }
-                    const double length = std::sqrt(squared);
-                    if (std::fabs(length - 1.0) > kTolerance)
+                    const double magnitude = std::sqrt(squared);
+                    if (std::fabs(magnitude - 1.0) > kTolerance)
                     {
                         return fail(
-                            at(path + ".values", i), "length " + std::to_string(length) + ", not a unit quaternion"
+                            at(path + ".values", i),
+                            "magnitude " + std::to_string(magnitude) + ", not a unit quaternion"
                         );
                     }
                 }

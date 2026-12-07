@@ -1,6 +1,7 @@
 #pragma once
 
-#include <array>
+#include "src/math/dlinalg.h"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -14,27 +15,9 @@ namespace scene
 
     // Node and instance transforms are double so geospatial and CAD coordinates survive until a
     // renderer recenters them; vertex data stays float.
-    struct dvec3
-    {
-        double x = 0.0;
-        double y = 0.0;
-        double z = 0.0;
-    };
-
-    // Unit quaternion, x y z w as in glTF.
-    struct dquat
-    {
-        double x = 0.0;
-        double y = 0.0;
-        double z = 0.0;
-        double w = 1.0;
-    };
-
-    // Column-major 4x4: m[column * 4 + row], as in glTF.
-    struct dmat4
-    {
-        std::array<double, 16> m = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
-    };
+    using dvec3 = ::dvec3;
+    using dquat = ::dquat;
+    using dmat4 = ::dmat4;
 
     // The matrix T * R * S: a point is scaled first, then rotated, then translated.
     struct Trs

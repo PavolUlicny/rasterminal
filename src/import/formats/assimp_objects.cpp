@@ -65,14 +65,14 @@ namespace importer::assimp
 
         bool normalized(float x, float y, float z, float &nx, float &ny, float &nz)
         {
-            const float length = std::sqrt((x * x) + (y * y) + (z * z));
-            if (!(length > 1e-12f))
+            const float magnitude = std::sqrt((x * x) + (y * y) + (z * z));
+            if (!(magnitude > 1e-12f))
             {
                 return false;
             }
-            nx = x / length;
-            ny = y / length;
-            nz = z / length;
+            nx = x / magnitude;
+            ny = y / magnitude;
+            nz = z / magnitude;
             return true;
         }
 

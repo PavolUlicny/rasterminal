@@ -11,6 +11,7 @@
 #include "src/import/images.h"
 #include "src/import/import.h"
 #include "src/import/registry.h"
+#include "src/math/dlinalg.h"
 #include "src/scene/attributes.h"
 #include "src/scene/image.h"
 #include "src/scene/material.h"
@@ -4550,13 +4551,6 @@ namespace
             }
         }
         return out;
-    }
-
-    scene::dvec3 transform_point(const scene::dmat4 &m, const scene::dvec3 &p)
-    {
-        return { (m.m[0] * p.x) + (m.m[4] * p.y) + (m.m[8] * p.z) + m.m[12],
-                 (m.m[1] * p.x) + (m.m[5] * p.y) + (m.m[9] * p.z) + m.m[13],
-                 (m.m[2] * p.x) + (m.m[6] * p.y) + (m.m[10] * p.z) + m.m[14] };
     }
 
     using WorldTriangle = std::array<scene::dvec3, 3>;

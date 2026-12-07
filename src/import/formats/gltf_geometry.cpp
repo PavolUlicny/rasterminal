@@ -1055,8 +1055,8 @@ namespace importer::gltf
                     const auto component = static_cast<double>(q[c]);
                     squared += component * component;
                 }
-                const double length = std::sqrt(squared);
-                if (!(std::fabs(length - 1.0) <= kRotationTolerance))
+                const double magnitude = std::sqrt(squared);
+                if (!(std::fabs(magnitude - 1.0) <= kRotationTolerance))
                 {
                     ctx.fail(
                         path + ": KHR_gaussian_splatting:ROTATION " + std::to_string(i) + " is not a unit quaternion"
@@ -1065,7 +1065,7 @@ namespace importer::gltf
                 }
                 for (size_t c = 0; c < 4; ++c)
                 {
-                    q[c] = static_cast<float>(static_cast<double>(q[c]) / length);
+                    q[c] = static_cast<float>(static_cast<double>(q[c]) / magnitude);
                 }
             }
 

@@ -226,7 +226,7 @@ namespace importer
                 error = "image too large";
                 return false;
             }
-            const int length = static_cast<int>(size);
+            const int input_size = static_cast<int>(size);
 
             int w = 0;
             int h = 0;
@@ -234,21 +234,21 @@ namespace importer
             scene::PixelFormat format = scene::PixelFormat::RGBA8;
             size_t component_size = sizeof(uint8_t);
             void *decoded = nullptr;
-            if (stbi_is_hdr_from_memory(data, length))
+            if (stbi_is_hdr_from_memory(data, input_size))
             {
-                decoded = stbi_loadf_from_memory(data, length, &w, &h, &channels, 4);
+                decoded = stbi_loadf_from_memory(data, input_size, &w, &h, &channels, 4);
                 format = scene::PixelFormat::RGBA32F;
                 component_size = sizeof(float);
             }
-            else if (stbi_is_16_bit_from_memory(data, length))
+            else if (stbi_is_16_bit_from_memory(data, input_size))
             {
-                decoded = stbi_load_16_from_memory(data, length, &w, &h, &channels, 4);
+                decoded = stbi_load_16_from_memory(data, input_size, &w, &h, &channels, 4);
                 format = scene::PixelFormat::RGBA16;
                 component_size = sizeof(uint16_t);
             }
             else
             {
-                decoded = stbi_load_from_memory(data, length, &w, &h, &channels, 4);
+                decoded = stbi_load_from_memory(data, input_size, &w, &h, &channels, 4);
             }
             if (decoded == nullptr)
             {
