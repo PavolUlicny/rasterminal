@@ -1,6 +1,7 @@
 #include "tests/test.h"
 #include "src/terminal/input.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -8,28 +9,46 @@
 
 namespace
 {
-    using PK = terminal_input::detail::ParseResult::Kind;
+    using PK = terminal::detail::ParseResult::Kind;
+    using terminal::KeyKind;
+    using terminal::NO_CODE_POINT;
+    namespace keys = terminal::keys;
 
-    terminal_input::detail::ParseResult parse(const std::string &bytes)
+    constexpr uint8_t SHIFT = terminal::modifier_bit(terminal::Modifier::Shift);
+    constexpr uint8_t ALT = terminal::modifier_bit(terminal::Modifier::Alt);
+    constexpr uint8_t CTRL = terminal::modifier_bit(terminal::Modifier::Ctrl);
+
+    terminal::detail::ParseResult parse(const std::string &bytes)
     {
-        return terminal_input::detail::parse_input(bytes.data(), static_cast<int>(bytes.size()));
+        return terminal::detail::parse_input(bytes.data(), static_cast<int>(bytes.size()));
     }
 
     // Require an unbound sequence to be consumed whole.
     void expect_dropped_whole(const std::string &bytes)
     {
-        const terminal_input::detail::ParseResult r = parse(bytes);
+        const terminal::detail::ParseResult r = parse(bytes);
         ASSERT_EQ(r.kind, PK::Drop);
         ASSERT_EQ(r.consumed, static_cast<int>(bytes.size()));
     }
 
-    void expect_key(const std::string &bytes, terminal_input::Key key, int consumed)
+    // Require exactly one key press event that consumes the whole input.
+    void expect_key(const std::string &bytes, uint32_t key, uint8_t modifiers = 0, uint32_t text = NO_CODE_POINT)
     {
-        const terminal_input::detail::ParseResult r = parse(bytes);
+        const terminal::detail::ParseResult r = parse(bytes);
         ASSERT_EQ(r.kind, PK::Complete);
-        ASSERT_EQ(r.consumed, consumed);
-        ASSERT_EQ(r.event.type, terminal_input::InputEvent::Type::Key);
-        ASSERT_EQ(r.event.key, key);
+        ASSERT_EQ(r.consumed, static_cast<int>(bytes.size()));
+        ASSERT_EQ(r.event.type, terminal::InputEvent::Type::Key);
+        ASSERT_EQ(r.event.key.key, key);
+        ASSERT_EQ(r.event.key.modifiers, modifiers);
+        ASSERT_EQ(r.event.key.kind, KeyKind::Press);
+        ASSERT_EQ(r.event.key.text, text);
+        ASSERT_EQ(r.event.key.base, NO_CODE_POINT);
+    }
+
+    // A printable character types itself.
+    void expect_char(const std::string &bytes, uint32_t cp, uint8_t modifiers = 0)
+    {
+        expect_key(bytes, cp, modifiers, cp);
     }
 
     // Every proper prefix must remain buffered as Incomplete.
@@ -37,55 +56,250 @@ namespace
     {
         for (size_t n = 1; n < bytes.size(); n++)
         {
-            const terminal_input::detail::ParseResult r = parse(bytes.substr(0, n));
+            const terminal::detail::ParseResult r = parse(bytes.substr(0, n));
             ASSERT_EQ(r.kind, PK::Incomplete);
         }
     }
+
+    // Drops one byte at a time until the input is empty, never reporting an event.
+    void expect_dropped_byte_by_byte(const std::string &bytes)
+    {
+        std::string rest = bytes;
+        while (!rest.empty())
+        {
+            const terminal::detail::ParseResult r = parse(rest);
+            ASSERT_EQ(r.kind, PK::Drop);
+            ASSERT_EQ(r.consumed, 1);
+            rest.erase(0, 1);
+        }
+    }
+
+    std::string csi(const std::string &params, char final_byte)
+    {
+        return "\033[" + params + final_byte;
+    }
+
+    // The encoded modifier field is 1 + bits; the low four wire bits are ours unchanged.
+    std::string modifier_field(int bits)
+    {
+        return std::to_string(1 + bits);
+    }
 } // namespace
 
-TEST(parse_input, plain_characters)
+TEST(parse_input, printable_characters_type_themselves)
 {
-    expect_key("q", terminal_input::Key::Q, 1);
-    expect_key("w", terminal_input::Key::W, 1);
-    expect_key("1", terminal_input::Key::Num1, 1);
-    expect_key("e", terminal_input::Key::E, 1);
-    expect_key("v", terminal_input::Key::V, 1);
-    // Case folding makes Shift irrelevant.
-    expect_key("E", terminal_input::Key::E, 1);
-    expect_key("V", terminal_input::Key::V, 1);
-    // Unbound bytes must not produce Key::None events.
-    expect_dropped_whole("z");
-    expect_dropped_whole("\a");
+    expect_char("q", 'q');
+    expect_char("1", '1');
+    expect_char(" ", ' ');
+    expect_char("?", '?');
+    expect_char("~", '~');
+    expect_char("[", '[');
+}
+
+TEST(parse_input, an_uppercase_letter_is_the_letter_with_shift)
+{
+    for (uint32_t upper = 'A'; upper <= 'Z'; upper++)
+    {
+        expect_key(std::string(1, static_cast<char>(upper)), upper + 0x20, SHIFT, upper);
+    }
+}
+
+TEST(parse_input, control_bytes_are_ctrl_chords_or_named_keys)
+{
+    for (int b = 1; b <= 26; b++)
+    {
+        if (b == 0x08 || b == 0x09 || b == 0x0D)
+        {
+            continue;
+        }
+        expect_key(std::string(1, static_cast<char>(b)), static_cast<uint32_t>('a' + b - 1), CTRL);
+    }
+    expect_key(std::string(1, '\0'), ' ', CTRL);
+    expect_key("\x1c", '\\', CTRL);
+    expect_key("\x1d", ']', CTRL);
+    expect_key("\x1e", '^', CTRL);
+    expect_key("\x1f", '_', CTRL);
+    expect_key("\t", keys::TAB);
+    expect_key("\r", keys::ENTER);
+    // Terminals send either byte for Backspace (kitty "Legacy functional keys", C0 controls).
+    expect_key("\x7f", keys::BACKSPACE);
+    expect_key("\x08", keys::BACKSPACE);
+}
+
+TEST(parse_input, utf8_characters_decode_to_code_points)
+{
+    expect_char("\xC3\xA9", 0xE9);             // 2 bytes
+    expect_char("\xE2\x82\xAC", 0x20AC);       // 3 bytes
+    expect_char("\xF0\x9F\x98\x80", 0x1F600);  // 4 bytes
+    expect_char("\xF4\x8F\xBF\xBF", 0x10FFFF); // the last code point
+    expect_char("\xD0\xB0", 0x430);            // Cyrillic a stays as typed
+    expect_every_prefix_incomplete("\xF0\x9F\x98\x80");
+}
+
+TEST(parse_input, invalid_utf8_is_dropped_byte_by_byte)
+{
+    expect_dropped_byte_by_byte("\x80");             // a lone continuation byte
+    expect_dropped_byte_by_byte("\xC0\x80");         // overlong NUL
+    expect_dropped_byte_by_byte("\xC1\xBF");         // overlong DEL
+    expect_dropped_byte_by_byte("\xE0\x80\xAF");     // overlong '/'
+    expect_dropped_byte_by_byte("\xF0\x80\x80\xAF"); // overlong '/'
+    expect_dropped_byte_by_byte("\xED\xA0\x80");     // a surrogate
+    expect_dropped_byte_by_byte("\xF4\x90\x80\x80"); // above U+10FFFF
+    expect_dropped_byte_by_byte("\xF5\xFE\xFF");     // leads no character uses
+
+    // A lead cut short by a non-continuation byte drops alone; the next byte is a key.
+    const terminal::detail::ParseResult cut = parse("\xE2\x82q");
+    ASSERT_EQ(cut.kind, PK::Drop);
+    ASSERT_EQ(cut.consumed, 1);
+    expect_dropped_byte_by_byte("\x82");
+    expect_char("q", 'q');
+
+    // A C1 control in UTF-8 is valid but not text: dropped whole.
+    expect_dropped_whole("\xC2\x9B");
 }
 
 TEST(parse_input, bare_escape_is_incomplete_not_a_key)
 {
-    // ESC stays incomplete because it can begin any escape sequence.
+    // ESC stays incomplete because it can begin any escape sequence; the reader times it out.
     ASSERT_EQ(parse("\033").kind, PK::Incomplete);
     ASSERT_EQ(parse("").kind, PK::Incomplete);
+    ASSERT_EQ(parse("\033[").kind, PK::Incomplete);
+    ASSERT_EQ(parse("\033O").kind, PK::Incomplete);
 }
 
-TEST(parse_input, csi_arrows)
+TEST(parse_input, escape_before_a_key_is_alt)
 {
-    expect_key("\033[A", terminal_input::Key::Up, 3);
-    expect_key("\033[B", terminal_input::Key::Down, 3);
-    expect_key("\033[C", terminal_input::Key::Right, 3);
-    expect_key("\033[D", terminal_input::Key::Left, 3);
+    expect_char("\033x", 'x', ALT);
+    expect_key("\033A", 'a', ALT | SHIFT, 'A');
+    // ESC P, X, ], ^ and _ start strings, so Alt with those keys waits for a terminator and
+    // is discarded when it stalls.
+    ASSERT_EQ(parse("\033X").kind, PK::Incomplete);
+    expect_char("\033;", ';', ALT);
+    expect_char("\033 ", ' ', ALT);
+    expect_char("\033\xC3\xA9", 0xE9, ALT);
+    expect_key("\033\x01", 'a', ALT | CTRL);
+    expect_key("\033\r", keys::ENTER, ALT);
+    expect_key("\033\x7f", keys::BACKSPACE, ALT);
+    expect_every_prefix_incomplete("\033\xE2\x82\xAC");
+
+    // When the rest is not a key only the ESC goes, and the rest drops on its own.
+    const terminal::detail::ParseResult r = parse("\033\x80");
+    ASSERT_EQ(r.kind, PK::Drop);
+    ASSERT_EQ(r.consumed, 1);
+}
+
+TEST(parse_input, alt_arrow_reports_the_arrow)
+{
+    // altSendsEscape prefixes the original sequence with another ESC.
+    const terminal::detail::ParseResult r = parse("\033\033[A");
+    ASSERT_EQ(r.kind, PK::Drop);
+    ASSERT_EQ(r.consumed, 1);
+    expect_key("\033[A", keys::UP);
+}
+
+TEST(parse_input, arrows_home_and_end_in_csi_and_ss3)
+{
+    struct Case
+    {
+        char final_byte;
+        uint32_t key;
+    };
+    const Case cases[] = {
+        { 'A', keys::UP },   { 'B', keys::DOWN }, { 'C', keys::RIGHT },
+        { 'D', keys::LEFT }, { 'H', keys::HOME }, { 'F', keys::END },
+    };
+    for (const Case &c : cases)
+    {
+        expect_key(csi("", c.final_byte), c.key);
+        // Cursor key mode (DECCKM) sends SS3.
+        expect_key(std::string("\033O") + c.final_byte, c.key);
+        expect_key(csi("1;1", c.final_byte), c.key);
+    }
     expect_every_prefix_incomplete("\033[A");
-}
-
-TEST(parse_input, ss3_arrows)
-{
-    // DECCKM sends arrows as SS3.
-    expect_key("\033OA", terminal_input::Key::Up, 3);
-    expect_key("\033OD", terminal_input::Key::Left, 3);
     expect_every_prefix_incomplete("\033OA");
 }
 
-TEST(parse_input, ss3_function_keys_dropped)
+TEST(parse_input, every_modifier_combination_on_arrows_and_tilde_keys)
 {
-    expect_dropped_whole("\033OP"); // F1
-    expect_dropped_whole("\033OS"); // F4, whose final 'S' would otherwise orbit
+    // xterm's modifier parameter: 1 + Shift 1, Alt 2, Ctrl 4, Super 8 (xterm's Meta).
+    for (int bits = 0; bits < 16; bits++)
+    {
+        const auto mods = static_cast<uint8_t>(bits);
+        expect_key(csi("1;" + modifier_field(bits), 'A'), keys::UP, mods);
+        expect_key(csi("1;" + modifier_field(bits), 'D'), keys::LEFT, mods);
+        expect_key(csi("1;" + modifier_field(bits), 'H'), keys::HOME, mods);
+        expect_key(csi("5;" + modifier_field(bits), '~'), keys::PAGE_UP, mods);
+        expect_key(csi("3;" + modifier_field(bits), '~'), keys::DEL, mods);
+        expect_key(csi("24;" + modifier_field(bits), '~'), keys::F12, mods);
+    }
+    expect_every_prefix_incomplete("\033[1;5A");
+    expect_every_prefix_incomplete("\033[6;2~");
+}
+
+TEST(parse_input, tilde_keys)
+{
+    expect_key("\033[2~", keys::INSERT);
+    expect_key("\033[3~", keys::DEL);
+    expect_key("\033[5~", keys::PAGE_UP);
+    expect_key("\033[6~", keys::PAGE_DOWN);
+    // Home and End have two numbers each across terminals (kitty "Functional key definitions").
+    expect_key("\033[1~", keys::HOME);
+    expect_key("\033[7~", keys::HOME);
+    expect_key("\033[4~", keys::END);
+    expect_key("\033[8~", keys::END);
+}
+
+TEST(parse_input, function_keys_f1_to_f12)
+{
+    const char ss3[] = { 'P', 'Q', 'R', 'S' };
+    for (int i = 0; i < 4; i++)
+    {
+        const auto key = keys::F1 + static_cast<uint32_t>(i);
+        expect_key(std::string("\033O") + ss3[i], key);
+        expect_key(csi("1;2", ss3[i]), key, SHIFT);
+    }
+    // Every tilde number for F1 to F12, the gaps at 16 and 22 included.
+    const int numbers[] = { 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24 };
+    for (int i = 0; i < 12; i++)
+    {
+        const auto key = keys::F1 + static_cast<uint32_t>(i);
+        expect_key(csi(std::to_string(numbers[i]), '~'), key);
+        expect_key(csi(std::to_string(numbers[i]) + ";5", '~'), key, CTRL);
+    }
+    expect_dropped_whole("\033[16~");
+    expect_dropped_whole("\033[22~");
+    // CSI R is F3 only with modifiers: bare, it is a cursor position report.
+    expect_dropped_whole("\033[R");
+    expect_dropped_whole("\033[12;40R");
+}
+
+TEST(parse_input, shift_tab_is_tab_with_shift)
+{
+    expect_key("\033[Z", keys::TAB, SHIFT);
+    expect_dropped_whole("\033[1;5Z");
+}
+
+TEST(parse_input, malformed_or_unknown_key_csi_consumed_to_final)
+{
+    expect_dropped_whole("\033[200~");                         // bracketed paste start
+    expect_dropped_whole("\033[29~");                          // Menu
+    expect_dropped_whole("\033[~");                            // no number
+    expect_dropped_whole("\033[2:3~");                         // a subfield on the number
+    expect_dropped_whole("\033[2;5;1~");                       // a third field
+    expect_dropped_whole("\033[1;5X");                         // no key has this final
+    expect_dropped_whole("\033[E");                            // keypad Begin
+    expect_dropped_whole("\033[2A");                           // cursor-up count, not a key
+    expect_dropped_whole("\033[1;0A");                         // modifier field 0
+    expect_dropped_whole("\033[1;257A");                       // modifier field past 256
+    expect_dropped_whole("\033[1;5;1A");                       // a third field
+    expect_dropped_whole("\033[1;5:4A");                       // event type 4
+    expect_dropped_whole("\033[1;5:0A");                       // event type 0
+    expect_dropped_whole("\033[?1u");                          // kitty flags reply
+    expect_dropped_whole("\033[>1;2c");                        // secondary device attributes
+    expect_dropped_whole("\033[1 A");                          // intermediate byte
+    expect_dropped_whole("\033[1;5$A");                        // intermediate byte after the parameters
+    expect_dropped_whole("\033[" + std::string(9, '9') + "~"); // past the parameter ceiling
+    expect_every_prefix_incomplete("\033[200~");
 }
 
 TEST(parse_input, parameterized_ss3_consumed_whole)
@@ -94,31 +308,23 @@ TEST(parse_input, parameterized_ss3_consumed_whole)
     expect_dropped_whole("\033O1;2Q");
     expect_dropped_whole("\033O5P");
     expect_every_prefix_incomplete("\033O1;2Q");
+    expect_dropped_whole("\033OE"); // keypad Begin
+    expect_dropped_whole("\033Oz");
 
     // Stop the SS3 scan before a non-parameter byte.
-    const terminal_input::detail::ParseResult plus = parse("\033O1+");
+    const terminal::detail::ParseResult plus = parse("\033O1+");
     ASSERT_EQ(plus.kind, PK::Drop);
     ASSERT_EQ(plus.consumed, 3);
-    expect_key("+", terminal_input::Key::Plus, 1);
-}
-
-TEST(parse_input, unknown_csi_consumed_to_final)
-{
-    expect_dropped_whole("\033[15~");  // F5
-    expect_dropped_whole("\033[1;5A"); // modified ctrl+Up is unbound
-    expect_dropped_whole("\033[H");    // Home
-    expect_dropped_whole("\033[3~");   // Delete
-    expect_dropped_whole("\033[Z");    // shift+tab
-    expect_every_prefix_incomplete("\033[15~");
+    expect_char("+", '+');
 }
 
 TEST(parse_input, cell_size_report)
 {
     // XTWINOPS sends height before width.
-    const terminal_input::detail::ParseResult r = parse("\033[6;33;15t");
+    const terminal::detail::ParseResult r = parse("\033[6;33;15t");
     ASSERT_EQ(r.kind, PK::Complete);
     ASSERT_EQ(r.consumed, 10);
-    ASSERT_EQ(r.event.type, terminal_input::InputEvent::Type::CellSize);
+    ASSERT_EQ(r.event.type, terminal::InputEvent::Type::CellSize);
     ASSERT_EQ(r.event.x, 15);
     ASSERT_EQ(r.event.y, 33);
     expect_every_prefix_incomplete("\033[6;33;15t");
@@ -138,10 +344,10 @@ TEST(parse_input, cell_size_report_malformed_drops)
 TEST(parse_input, sixel_geometry_report)
 {
     // XTSMGRAPHICS sends width before height.
-    const terminal_input::detail::ParseResult r = parse("\033[?2;0;480;312S");
+    const terminal::detail::ParseResult r = parse("\033[?2;0;480;312S");
     ASSERT_EQ(r.kind, PK::Complete);
     ASSERT_EQ(r.consumed, 15);
-    ASSERT_EQ(r.event.type, terminal_input::InputEvent::Type::SixelGeometry);
+    ASSERT_EQ(r.event.type, terminal::InputEvent::Type::SixelGeometry);
     ASSERT_EQ(r.event.x, 480);
     ASSERT_EQ(r.event.y, 312);
     expect_every_prefix_incomplete("\033[?2;0;480;312S");
@@ -161,14 +367,15 @@ TEST(parse_input, sixel_geometry_report_malformed_drops)
     expect_dropped_whole("\033[?2;0;1000001;10S"); // past the accumulation cap
     expect_dropped_whole("\033[?2;0;10:10;5S");    // sub-parameter colon
     expect_dropped_whole("\033[?S");               // no parameters at all
-    expect_dropped_whole("\033[S");                // bare final (scroll-up CSI)
+    // Without the private marker a bare S is F4 (kitty "Legacy functional keys").
+    expect_key("\033[S", terminal::keys::F1 + 3);
 }
 
 TEST(parse_input, sixel_register_body)
 {
     // Only the startup scanner reads item 1; mid-session it drops whole (above).
     const auto body = [](const std::string &csi, int &n)
-    { return terminal_input::detail::parse_sixel_registers_body(csi.data(), 2, static_cast<int>(csi.size()) - 1, n); };
+    { return terminal::detail::parse_sixel_registers_body(csi.data(), 2, static_cast<int>(csi.size()) - 1, n); };
     int n = 0;
     ASSERT_TRUE(body("\033[?1;0;1024S", n));
     ASSERT_EQ(n, 1024);
@@ -233,76 +440,6 @@ TEST(parse_input, long_string_payload_consumed_whole)
     expect_dropped_whole("\033]52;c;" + std::string(400, 'A') + "q\a");
 }
 
-TEST(parse_input, alt_key_chords_dropped)
-{
-    expect_dropped_whole("\033x");
-    expect_dropped_whole("\033z");
-}
-
-TEST(parse_input, alt_arrow_reports_the_arrow)
-{
-    // altSendsEscape prefixes the original sequence with another ESC.
-    const terminal_input::detail::ParseResult r = parse("\033\033[A");
-    ASSERT_EQ(r.kind, PK::Drop);
-    ASSERT_EQ(r.consumed, 1);
-    expect_key("\033[A", terminal_input::Key::Up, 3);
-}
-
-TEST(parse_input, sgr_mouse_press_and_release)
-{
-    const terminal_input::detail::ParseResult press = parse("\033[<0;5;6M");
-    ASSERT_EQ(press.kind, PK::Complete);
-    ASSERT_EQ(press.event.type, terminal_input::InputEvent::Type::MousePress);
-    ASSERT_EQ(press.event.x, 5);
-    ASSERT_EQ(press.event.y, 6);
-
-    const terminal_input::detail::ParseResult rel = parse("\033[<0;5;6m");
-    ASSERT_EQ(rel.kind, PK::Complete);
-    ASSERT_EQ(rel.event.type, terminal_input::InputEvent::Type::MouseRelease);
-
-    const terminal_input::detail::ParseResult wheel = parse("\033[<64;1;1M");
-    ASSERT_EQ(wheel.kind, PK::Complete);
-    ASSERT_EQ(wheel.event.type, terminal_input::InputEvent::Type::ScrollUp);
-
-    const terminal_input::detail::ParseResult drag = parse("\033[<32;7;8M");
-    ASSERT_EQ(drag.kind, PK::Complete);
-    ASSERT_EQ(drag.event.type, terminal_input::InputEvent::Type::MouseMove);
-
-    expect_every_prefix_incomplete("\033[<0;5;6M");
-}
-
-TEST(parse_input, sgr_mouse_oversized_params_are_rejected)
-{
-    // Reject overflow instead of reporting a clamped drag origin.
-    expect_dropped_whole("\033[<0;99999999999999999999;6M");
-}
-
-TEST(parse_input, sgr_mouse_scans_to_its_final_before_deciding)
-{
-    // Consume malformed CSI sequences through their terminator.
-    expect_dropped_whole("\033[<0 1;2M");   // stray space among the parameters
-    expect_dropped_whole("\033[<0;5:6;7M"); // sub-parameter separator
-    expect_dropped_whole("\033[<0;5;6#M");  // CSI intermediate byte
-    expect_dropped_whole("\033[<0;5;6;9M"); // a fourth parameter
-    expect_dropped_whole("\033[<0;5;6A");   // terminated, but not a mouse final
-}
-
-TEST(parse_input, malformed_sgr_mouse_is_dropped_not_reported)
-{
-    // Private CSI sequences must not fall through to arrow parsing.
-    expect_dropped_whole("\033[<0;1;1A");
-
-    // Reject reports without all three mouse parameters.
-    expect_dropped_whole("\033[<M");
-    expect_dropped_whole("\033[<0M");
-    expect_dropped_whole("\033[<0;5M");
-    expect_dropped_whole("\033[<;;M"); // separators present, values absent
-    const terminal_input::detail::ParseResult ok = parse("\033[<0;5;6M");
-    ASSERT_EQ(ok.kind, PK::Complete);
-    ASSERT_EQ(ok.event.x, 5);
-    ASSERT_EQ(ok.event.y, 6);
-}
-
 TEST(parse_input, a_truncated_sequence_never_swallows_the_next_one)
 {
     // Leave ESC for the next sequence.
@@ -322,11 +459,11 @@ TEST(parse_input, a_truncated_sequence_never_swallows_the_next_one)
     for (const Case &c : cases)
     {
         const std::string s(c.bytes);
-        const terminal_input::detail::ParseResult r = parse(s);
+        const terminal::detail::ParseResult r = parse(s);
         ASSERT_EQ(r.kind, PK::Drop);
         ASSERT_EQ(r.consumed, c.consumed);
         // The remaining sequence must still parse as one event.
-        expect_key(s.substr(static_cast<size_t>(r.consumed)), terminal_input::Key::Up, 3);
+        expect_key(s.substr(static_cast<size_t>(r.consumed)), keys::UP);
     }
 }
 
@@ -341,69 +478,20 @@ TEST(parse_input, a_string_sequence_treats_an_embedded_esc_as_payload)
     expect_dropped_whole("\033]0;abc\033\\");
 }
 
-TEST(parse_input, sgr_wheel_is_detected_through_modifier_bits)
-{
-    // Wheel direction uses the low bits; modifier bits must not change it.
-    struct Case
-    {
-        const char *bytes;
-        terminal_input::InputEvent::Type type;
-    };
-    const Case cases[] = {
-        { "\033[<64;1;1M", terminal_input::InputEvent::Type::ScrollUp },
-        { "\033[<65;1;1M", terminal_input::InputEvent::Type::ScrollDown },
-        { "\033[<80;1;1M", terminal_input::InputEvent::Type::ScrollUp },   // ctrl+wheel up
-        { "\033[<81;1;1M", terminal_input::InputEvent::Type::ScrollDown }, // ctrl+wheel down
-        { "\033[<68;1;1M", terminal_input::InputEvent::Type::ScrollUp },   // shift+wheel up
-        { "\033[<69;1;1M", terminal_input::InputEvent::Type::ScrollDown }, // shift+wheel down
-    };
-    for (const Case &c : cases)
-    {
-        const terminal_input::detail::ParseResult r = parse(c.bytes);
-        ASSERT_EQ(r.kind, PK::Complete);
-        ASSERT_EQ(r.event.type, c.type);
-    }
-
-    // Buttons 6 and 7 are horizontal wheel events, not vertical scroll.
-    expect_dropped_whole("\033[<66;1;1M");
-    expect_dropped_whole("\033[<67;1;1M");
-
-    // Wheel releases are malformed and must not produce a second scroll.
-    expect_dropped_whole("\033[<64;1;1m");
-    expect_dropped_whole("\033[<65;1;1m");
-
-    // Motion requires a held button and the press form.
-    expect_dropped_whole("\033[<35;5;6M"); // motion without a button
-    expect_dropped_whole("\033[<32;5;6m"); // motion flag on a release
-
-    // Reject zero and out-of-range SGR coordinates.
-    expect_dropped_whole("\033[<0;0;6M");
-    expect_dropped_whole("\033[<0;5;0M");
-    expect_dropped_whole("\033[<0;999999;6M");
-    expect_dropped_whole("\033[<0;5;999999M");
-
-    // The button parameter contains exactly eight flag bits.
-    expect_dropped_whole("\033[<999999;5;6M");
-    expect_dropped_whole("\033[<256;5;6M");
-
-    // A no-button report cannot be a press.
-    expect_dropped_whole("\033[<3;5;6M");
-
-    // Bit 7 changes the low bits to extended buttons 8 through 11.
-    const terminal_input::detail::ParseResult ext = parse("\033[<163;5;6M");
-    ASSERT_EQ(ext.kind, PK::Complete);
-    ASSERT_EQ(ext.event.type, terminal_input::InputEvent::Type::MouseMove);
-    const terminal_input::detail::ParseResult ext_press = parse("\033[<131;5;6M");
-    ASSERT_EQ(ext_press.kind, PK::Complete);
-    ASSERT_EQ(ext_press.event.type, terminal_input::InputEvent::Type::MousePress);
-}
-
 TEST(parse_input, grammar_properties_hold_over_every_short_byte_string)
 {
-    // Check parser invariants over about one million prefixes up to four bytes.
-    const char alphabet[] = { '\033', '[', ']', 'O', 'M', '<', ';', '0', 'A', 'q', '\a', '\\', 'P', '\0', ' ' };
-    const auto same_event = [](const terminal_input::InputEvent &a, const terminal_input::InputEvent &b)
-    { return a.type == b.type && a.key == b.key && a.x == b.x && a.y == b.y; };
+    // Check parser invariants over every string of up to four bytes from an alphabet that reaches
+    // every grammar branch.
+    const char alphabet[] = { '\033', '[', ']', 'O',  'M',  '<', ';',  ':', '0',    '1',   'A',
+                              'u',    '~', 'q', '\a', '\\', 'P', '\0', ' ', '\xC3', '\xA9' };
+    const auto same_event = [](const terminal::InputEvent &a, const terminal::InputEvent &b)
+    {
+        return a.type == b.type && a.key.key == b.key.key && a.key.modifiers == b.key.modifiers &&
+               a.key.kind == b.key.kind && a.key.text == b.key.text && a.key.base == b.key.base &&
+               a.mouse.button == b.mouse.button && a.mouse.kind == b.mouse.kind &&
+               a.mouse.modifiers == b.mouse.modifiers && a.mouse.x == b.mouse.x && a.mouse.y == b.mouse.y &&
+               a.x == b.x && a.y == b.y;
+    };
 
     // clang-tidy rejects a recursive lambda here.
     std::vector<std::string> stack = { std::string() };
@@ -411,7 +499,7 @@ TEST(parse_input, grammar_properties_hold_over_every_short_byte_string)
     {
         const std::string s = stack.back();
         stack.pop_back();
-        const terminal_input::detail::ParseResult r = parse(s);
+        const terminal::detail::ParseResult r = parse(s);
 
         ASSERT_TRUE(r.consumed >= 0);
         ASSERT_TRUE(r.consumed <= static_cast<int>(s.size()));
@@ -421,7 +509,7 @@ TEST(parse_input, grammar_properties_hold_over_every_short_byte_string)
         {
             for (char extra : alphabet)
             {
-                const terminal_input::detail::ParseResult r2 = parse(s + extra);
+                const terminal::detail::ParseResult r2 = parse(s + extra);
                 ASSERT_EQ(r2.kind, r.kind);
                 ASSERT_EQ(r2.consumed, r.consumed);
                 ASSERT_TRUE(same_event(r2.event, r.event));
@@ -439,14 +527,15 @@ TEST(parse_input, grammar_properties_hold_over_every_short_byte_string)
 
 TEST(parse_input, consumed_length_never_exceeds_input)
 {
-    // Over-consumption would underflow poll_event's buffer compaction.
+    // Over-consumption would underflow the reader's buffer compaction.
     const char *cases[] = { "q",          "\033",         "\033[",    "\033[A",     "\033O",
                             "\033OA",     "\033OP",       "\033[15~", "\033[[A",    "\033[M\x20\x51\x21",
-                            "\033]0;t\a", "\033P1\033\\", "\033x",    "\033\033[A", "\033[<0;5;6M" };
+                            "\033]0;t\a", "\033P1\033\\", "\033x",    "\033\033[A", "\033[<0;5;6M",
+                            "\033[97;5u", "\xC3\xA9",     "\xC3",     "\x80" };
     for (const char *c : cases)
     {
         const std::string s(c);
-        const terminal_input::detail::ParseResult r = parse(s);
+        const terminal::detail::ParseResult r = parse(s);
         ASSERT_TRUE(r.consumed >= 0);
         ASSERT_TRUE(r.consumed <= static_cast<int>(s.size()));
         if (r.kind == PK::Incomplete)
@@ -455,7 +544,7 @@ TEST(parse_input, consumed_length_never_exceeds_input)
         }
         else
         {
-            ASSERT_TRUE(r.consumed > 0); // or poll_event's loop would not terminate
+            ASSERT_TRUE(r.consumed > 0); // or the reader's loop would not terminate
         }
     }
 }

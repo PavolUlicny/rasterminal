@@ -638,6 +638,7 @@ rasterminal_module(terminal
     src/terminal/color.cpp
     src/terminal/graphics.cpp
     src/terminal/geometry.cpp
+    src/terminal/input_reader.cpp
     src/terminal/kitty_query.cpp
     src/terminal/session.cpp
     src/terminal/viewport.cpp
@@ -724,6 +725,8 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/terminal/test_graphics.cpp
     tests/terminal/test_geometry.cpp
     tests/terminal/test_input.cpp
+    tests/terminal/test_input_kitty.cpp
+    tests/terminal/test_input_mouse.cpp
     tests/terminal/test_session.cpp
     tests/terminal/test_text.cpp
     tests/terminal/test_viewport.cpp

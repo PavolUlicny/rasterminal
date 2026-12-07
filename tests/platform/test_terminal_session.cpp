@@ -3,7 +3,6 @@
 #include "tests/platform/test_termios_util.h"
 #include "src/platform/console.h"
 #include "src/platform/control.h"
-#include "src/terminal/input_reader.h"
 #include "src/platform/terminal_io.h"
 #include "src/terminal/query.h"
 
@@ -1084,24 +1083,6 @@ TEST(platform, job_control_workers_inherit_blocked_signals)
     ASSERT_EQ(waitpid(child, &status, 0), child);
     ASSERT_TRUE(WIFEXITED(status));
     ASSERT_EQ(WEXITSTATUS(status), 0);
-}
-
-TEST(platform, input_reset_discards_partial_reports_and_rate_state)
-{
-    auto &pending = platform::detail::pending();
-    pending.len = 4;
-    pending.skipping = true;
-    pending.refills = 7;
-    pending.meter.record(100);
-    pending.meter.window = std::chrono::steady_clock::now();
-    pending.last_growth = pending.meter.window;
-    platform::reset_input_state();
-    ASSERT_EQ(pending.len, 0);
-    ASSERT_FALSE(pending.skipping);
-    ASSERT_EQ(pending.refills, 0);
-    ASSERT_EQ(pending.meter.credit, 0);
-    ASSERT_TRUE(pending.meter.window == std::chrono::steady_clock::time_point{});
-    ASSERT_TRUE(pending.last_growth == std::chrono::steady_clock::time_point{});
 }
 
 TEST(platform, job_control_requests_are_separate_and_continue_cancels_stop)

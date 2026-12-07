@@ -27,7 +27,7 @@ ReplyScan parse_graphics_replies(const char *buf, int len, TermGraphics &out)
         }
         const char c1 = buf[i + 1];
 
-        if (terminal_input::detail::is_string_introducer(c1))
+        if (terminal::detail::is_string_introducer(c1))
         {
             // BEL ends OSC; ST ends every string family. Kitty replies use APC.
             const bool bel_terminates = c1 == ']';
@@ -110,12 +110,12 @@ ReplyScan parse_graphics_replies(const char *buf, int len, TermGraphics &out)
 
         if (c1 == '[')
         {
-            const terminal_input::detail::Scan s = terminal_input::detail::scan_to_csi_final(buf, len, i + 2);
-            if (s.kind == terminal_input::detail::Scan::Kind::Incomplete)
+            const terminal::detail::Scan s = terminal::detail::scan_to_csi_final(buf, len, i + 2);
+            if (s.kind == terminal::detail::Scan::Kind::Incomplete)
             {
                 break;
             }
-            if (s.kind == terminal_input::detail::Scan::Kind::Boundary)
+            if (s.kind == terminal::detail::Scan::Kind::Boundary)
             {
                 // Drop a truncated CSI but preserve the next introducer.
                 i = s.index;
@@ -136,7 +136,7 @@ ReplyScan parse_graphics_replies(const char *buf, int len, TermGraphics &out)
                 // Reuse the mid-session XTWINOPS cell-size parser.
                 int w = 0;
                 int h = 0;
-                if (terminal_input::detail::parse_cell_size_body(buf, i + 2, s.index, w, h))
+                if (terminal::detail::parse_cell_size_body(buf, i + 2, s.index, w, h))
                 {
                     out.cell_w = w;
                     out.cell_h = h;
@@ -149,12 +149,12 @@ ReplyScan parse_graphics_replies(const char *buf, int len, TermGraphics &out)
                 int w = 0;
                 int h = 0;
                 int registers = 0;
-                if (terminal_input::detail::parse_sixel_geometry_body(buf, i + 2, s.index, w, h))
+                if (terminal::detail::parse_sixel_geometry_body(buf, i + 2, s.index, w, h))
                 {
                     out.sixel_max_w = w;
                     out.sixel_max_h = h;
                 }
-                else if (terminal_input::detail::parse_sixel_registers_body(buf, i + 2, s.index, registers))
+                else if (terminal::detail::parse_sixel_registers_body(buf, i + 2, s.index, registers))
                 {
                     out.sixel_registers = registers;
                 }
@@ -184,7 +184,7 @@ ReplyScan parse_graphics_replies(const char *buf, int len, TermGraphics &out)
                         tainted = true;
                         continue;
                     }
-                    if (v <= terminal_input::detail::MAX_CSI_PARAM_VALUE)
+                    if (v <= terminal::detail::MAX_CSI_PARAM_VALUE)
                     {
                         v = (v * 10) + (ch - '0');
                     }

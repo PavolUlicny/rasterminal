@@ -4,23 +4,15 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstring>
 
-#ifdef _WIN32
-#include "src/platform/control.h"
-#else
-#include <poll.h>
-#include <unistd.h>
-#endif
-
-namespace platform
+namespace terminal
 {
     namespace detail
     {
         // Longer terminal replies use the skip path.
         constexpr int MAX_PENDING = 1024;
 
-        // Maximum inter-byte gap, not total sequence time.
+        // Maximum inter-byte gap, not total sequence time. A lone ESC this old is the Esc key.
         constexpr int PARTIAL_TIMEOUT_MS = 50;
 
         // A stalled prefix beyond this is terminal payload, not a keypress.
@@ -82,180 +74,35 @@ namespace platform
             bool skipping = false;
             // Measure arrivals before skip mode starts.
             ArrivalMeter meter;
-            // A drain pass spans poll_event calls until Type::None.
+            // A drain pass spans poll calls until Type::None.
             int refills = 0;
+            bool closed = false;
         };
-
-        inline Pending &pending()
-        {
-            static Pending p;
-            return p;
-        }
-
-        // Read available bytes; zero means idle or closed.
-        inline int read_available(char *out, int cap)
-        {
-#ifdef _WIN32
-            // The console API only yields one byte at a time.
-            int n = 0;
-            while (n < cap && _kbhit())
-            {
-                if (!read_console_byte(out[n]))
-                {
-                    break;
-                }
-                n++;
-            }
-            return n;
-#else
-            // poll() keeps test pipes non-blocking; read the whole available burst.
-            struct pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
-            if (poll(&pfd, 1, 0) <= 0)
-            {
-                return 0;
-            }
-            return static_cast<int>(read(STDIN_FILENO, out, static_cast<size_t>(cap)));
-#endif
-        }
-
-        // Append one bounded read.
-        inline int refill(Pending &p)
-        {
-            const int got = read_available(p.buf + p.len, MAX_PENDING - p.len);
-            if (got <= 0)
-            {
-                return 0;
-            }
-            p.len += got;
-            p.last_growth = std::chrono::steady_clock::now();
-            return got;
-        }
-
-        // Retain the introducer and any trailing ST-prefix ESC.
-        inline void enter_skip(Pending &p)
-        {
-            const bool ends_on_esc = p.buf[p.len - 1] == '\033';
-            p.len = 2;
-            if (ends_on_esc)
-            {
-                p.buf[2] = '\033';
-                p.len = 3;
-            }
-            p.skipping = true;
-        }
     } // namespace detail
 
-    inline void reset_input_state() noexcept
+    // Reassembles split events from the terminal's input and discards stale or unterminated
+    // sequences. Never blocks.
+    class InputReader
     {
-        detail::pending() = {};
-    }
+      public:
+        // fd is the session's input, blocking or not. pixel_mouse says the session turned on SGR
+        // pixel reports (mode 1016), which look the same as cell reports. Windows reads the
+        // process console instead of fd.
+        InputReader(int fd, bool pixel_mouse) noexcept;
 
-    // Reassemble split events and discard stale or unterminated sequences.
+        // One event, or Type::None when no complete event is buffered, which ends the drain pass.
+        // Type::Closed after EOF or a read error, and on every call after that.
+        [[nodiscard]] InputEvent poll();
 
-    // Reset the refill budget when a caller stops draining before Type::None.
-    inline void end_input_pass()
-    {
-        detail::pending().refills = 0;
-    }
+        // Releases the read budget when a caller stops draining before Type::None.
+        void end_input_pass() noexcept;
 
-    inline terminal_input::InputEvent poll_event()
-    {
-        detail::Pending &p = detail::pending();
+        // Tests age the buffered bytes through this instead of sleeping.
+        [[nodiscard]] detail::Pending &pending() noexcept { return m_pending; }
 
-        // Prevent staleness checks on a call that just extended the prefix.
-        bool read_this_call = false;
-
-        // Compact the fixed buffer instead of tracking a second offset.
-        auto consume = [&p](int n)
-        {
-            p.len -= n;
-            if (p.len > 0)
-            {
-                std::memmove(p.buf, p.buf + n, static_cast<size_t>(p.len));
-            }
-        };
-
-        // Each loop consumes buffered bytes or performs one bounded read.
-        for (;;)
-        {
-            if (p.skipping)
-            {
-                // A skipped sequence has a missing middle and must never be decoded.
-                const int end = terminal_input::detail::skip_scan(p.buf, p.len);
-                if (end > 0)
-                {
-                    consume(end);
-                    p.skipping = false;
-                    continue;
-                }
-                // Handle an unfinished skip like any other partial sequence.
-            }
-            else
-            {
-                const terminal_input::detail::ParseResult r = terminal_input::detail::parse_input(p.buf, p.len);
-                if (r.kind != terminal_input::detail::ParseResult::Kind::Incomplete)
-                {
-                    consume(r.consumed);
-                    if (r.kind == terminal_input::detail::ParseResult::Kind::Complete)
-                    {
-                        return r.event;
-                    }
-                    continue;
-                }
-            }
-
-            // Keep the family prefix and scan later bytes for the terminator.
-            if (p.len >= detail::MAX_PENDING)
-            {
-                detail::enter_skip(p);
-                continue;
-            }
-
-            // Refill within the pass budget. A spent budget is not evidence of staleness.
-            if (p.refills >= detail::MAX_REFILLS_PER_PASS)
-            {
-                end_input_pass();
-                return terminal_input::InputEvent{};
-            }
-            p.refills++;
-            const int just_read = detail::refill(p);
-            if (just_read > 0)
-            {
-                read_this_call = true;
-                p.meter.record(just_read);
-                continue;
-            }
-
-            // Share one clock read between the stale-prefix and rate checks.
-            const auto now = std::chrono::steady_clock::now();
-
-            // A growing prefix is not stale; long skips use the arrival-rate floor.
-            if (!p.skipping && !read_this_call && p.len > 0 &&
-                now - p.last_growth > std::chrono::milliseconds(detail::PARTIAL_TIMEOUT_MS))
-            {
-                // Skip stale payload-sized prefixes; discard stale key-sized prefixes.
-                if (p.len >= detail::MAX_KEY_SEQUENCE)
-                {
-                    detail::enter_skip(p);
-                    continue;
-                }
-                p.len = 0;
-                continue;
-            }
-
-            // Abandon an unterminated skip once measured arrivals fall below the floor.
-            const bool starved = p.meter.below_floor(now);
-            if (p.skipping && starved)
-            {
-                p.len = 0;
-                p.skipping = false;
-                continue;
-            }
-
-            // Type::None ends the caller's drain pass.
-            end_input_pass();
-            return terminal_input::InputEvent{};
-        }
-    }
-
-} // namespace platform
+      private:
+        int m_fd;
+        bool m_pixel_mouse;
+        detail::Pending m_pending;
+    };
+} // namespace terminal

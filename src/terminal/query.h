@@ -307,7 +307,7 @@ namespace platform
                     field = &value;
                     digits = false;
                 }
-                else if (c >= '0' && c <= '9' && *field <= terminal_input::detail::MAX_CSI_PARAM_VALUE)
+                else if (c >= '0' && c <= '9' && *field <= terminal::detail::MAX_CSI_PARAM_VALUE)
                 {
                     *field = (*field * 10) + (c - '0');
                     digits = true;
@@ -354,7 +354,7 @@ namespace platform
                     return;
                 }
                 const char c1 = buf[i + 1];
-                if (terminal_input::detail::is_string_introducer(c1))
+                if (terminal::detail::is_string_introducer(c1))
                 {
                     // BEL ends OSC, ST ends every string, and any other ESC starts the next sequence.
                     int next = -1;
@@ -385,12 +385,12 @@ namespace platform
                     i += (c1 == '\033') ? 1 : 2;
                     continue;
                 }
-                const terminal_input::detail::Scan scan = terminal_input::detail::scan_to_csi_final(buf, len, i + 2);
-                if (scan.kind == terminal_input::detail::Scan::Kind::Incomplete)
+                const terminal::detail::Scan scan = terminal::detail::scan_to_csi_final(buf, len, i + 2);
+                if (scan.kind == terminal::detail::Scan::Kind::Incomplete)
                 {
                     return;
                 }
-                if (scan.kind == terminal_input::detail::Scan::Kind::Boundary)
+                if (scan.kind == terminal::detail::Scan::Kind::Boundary)
                 {
                     i = scan.index;
                     continue;
