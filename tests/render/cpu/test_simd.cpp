@@ -483,10 +483,11 @@ namespace
         return all;
     }
 
-    std::vector<uint32_t> rotated(const std::vector<uint32_t> &v, size_t by)
+    // `count` elements of `v` starting at `by`, wrapping around as often as needed.
+    std::vector<uint32_t> rotated(const std::vector<uint32_t> &v, size_t by, size_t count)
     {
-        std::vector<uint32_t> r(v.size());
-        for (size_t i = 0; i < v.size(); ++i)
+        std::vector<uint32_t> r(count);
+        for (size_t i = 0; i < count; ++i)
         {
             r[i] = v[(i + by) % v.size()];
         }
@@ -519,8 +520,8 @@ TEST(simd, every_operation_matches_its_scalar_definition)
             // come from the integers, whose signs mix within each group of eight.
             for (size_t rotation = 0; rotation < n; ++rotation)
             {
-                const std::vector<uint32_t> b = rotated(a, rotation);
-                const std::vector<uint32_t> m = rotated(ints, rotation % ints.size());
+                const std::vector<uint32_t> b = rotated(a, rotation, n);
+                const std::vector<uint32_t> m = rotated(ints, rotation, n);
                 for (const int shift : shifts)
                 {
                     if (!c.shifts && shift != 0)
