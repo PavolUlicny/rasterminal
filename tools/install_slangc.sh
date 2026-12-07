@@ -1,0 +1,49 @@
+#!/bin/sh
+# Download the pinned slangc release for this machine, check its SHA-256 and unpack it.
+#   tools/install_slangc.sh DIR
+# Unpacks into DIR and prints DIR/bin, the directory to put on PATH. The version must match
+# RASTERMINAL_SLANG_VERSION in cmake/slang.cmake.
+set -eu
+
+version=2026.22.1
+dir=${1:?usage: install_slangc.sh DIR}
+
+case "$(uname -s)-$(uname -m)" in
+Linux-x86_64)
+    asset=linux-x86_64-glibc-2.28
+    sha=0c0e243ac15b7878237e6854313f45c791408227d5bc634f3ad1ac487edbfaf5
+    ;;
+Linux-aarch64)
+    asset=linux-aarch64-glibc-2.28
+    sha=fb603ad10e8558874a298b2a701d212ed135f6e6236cf9a7011563f44de7312f
+    ;;
+Darwin-arm64)
+    asset=macos-aarch64
+    sha=1d5370a07be409b94685ea4bd84b7bd191313a6b1fae8795f451009bc0dc3fd7
+    ;;
+MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64)
+    asset=windows-x86_64
+    sha=0e826d17396e734f6cf0e12f47f991e76ea69c8a88aaef74b8a04a0010240db5
+    ;;
+*)
+    echo "install_slangc.sh: no pinned slangc build for $(uname -s) $(uname -m)" >&2
+    exit 1
+    ;;
+esac
+
+file=slang-$version-$asset.tar.gz
+url=https://github.com/shader-slang/slang/releases/download/v$version/$file
+mkdir -p "$dir"
+curl -fsSL --retry 3 -o "$dir/$file" "$url"
+if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$dir/$file" | cut -d' ' -f1)
+else
+    actual=$(shasum -a 256 "$dir/$file" | cut -d' ' -f1)
+fi
+if [ "$actual" != "$sha" ]; then
+    echo "install_slangc.sh: $file has SHA-256 $actual, expected $sha" >&2
+    exit 1
+fi
+tar -xzf "$dir/$file" -C "$dir"
+rm "$dir/$file"
+echo "$dir/bin"

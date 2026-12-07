@@ -65,6 +65,16 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
   endif()
 endif()
 
+# The GPU backend (Vulkan) needs slangc at build time and exists only on 64-bit targets.
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+  option(RASTERMINAL_GPU "Build the Vulkan GPU backend (needs slangc)" ON)
+else()
+  set(RASTERMINAL_GPU OFF CACHE BOOL "Build the Vulkan GPU backend (needs slangc)" FORCE)
+endif()
+if(RASTERMINAL_GPU)
+  include(cmake/slang.cmake)
+endif()
+
 # Use one off_t ABI across every translation unit. This also permits files of 2 GB or more on
 # 32-bit glibc. The define is inert where off_t is already 64-bit and on MSVC.
 add_compile_definitions(_FILE_OFFSET_BITS=64)
