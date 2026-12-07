@@ -98,6 +98,13 @@ namespace testing
         explicit AssertionError(const std::string &msg) : std::runtime_error(msg) {}
     };
 
+    // Thrown by SKIP: the case cannot run on this machine, for the reason given.
+    class Skipped : public std::runtime_error
+    {
+      public:
+        explicit Skipped(const std::string &reason) : std::runtime_error(reason) {}
+    };
+
     // Stringify a value for assertion messages; enum classes print as their
     // underlying integer (std::to_string cannot take them directly).
     template <typename T> inline std::string assert_str(const T &v)
@@ -127,7 +134,7 @@ namespace testing
 
     inline int run_all_tests()
     {
-        int passed = 0, failed = 0;
+        int passed = 0, failed = 0, skipped = 0;
         for (const auto &t : registry())
         {
             try
@@ -135,6 +142,11 @@ namespace testing
                 t.fn();
                 std::printf("  \x1b[32mPASS\x1b[0m  %s.%s\n", t.suite, t.name);
                 passed++;
+            }
+            catch (const Skipped &e)
+            {
+                std::printf("  \x1b[33mSKIP\x1b[0m  %s.%s\n        %s\n", t.suite, t.name, e.what());
+                skipped++;
             }
             catch (const AssertionError &e)
             {
@@ -149,7 +161,7 @@ namespace testing
                 failed++;
             }
         }
-        std::printf("\n%d passed, %d failed (%zu total)\n", passed, failed, registry().size());
+        std::printf("\n%d passed, %d failed, %d skipped (%zu total)\n", passed, failed, skipped, registry().size());
         return failed == 0 ? 0 : 1;
     }
 } // namespace testing
@@ -158,6 +170,8 @@ namespace testing
     static void test_##suite##_##name();                                                                               \
     static const testing::Registrar reg_##suite##_##name(#suite, #name, &test_##suite##_##name);                       \
     static void test_##suite##_##name()
+
+#define SKIP(reason) throw testing::Skipped(reason)
 
 #define ASSERT_FAIL(msg)                                                                                               \
     do                                                                                                                 \
