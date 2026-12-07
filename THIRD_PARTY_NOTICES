@@ -1029,3 +1029,15 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+================================================================================
+MikkTSpace, Blender's C++ port (https://projects.blender.org/blender/blender)
+================================================================================
+
+Copyright 2011 Morten S. Mikkelsen; 2020-2023 Blender Authors;
+2012-2021 Meta Platforms, Inc. and affiliates (mikk_atomic_hash_set.hh).
+
+rasterminal vendors the four headers of Blender's `intern/mikktspace/`,
+unmodified. They are licensed under the Apache License, Version 2.0, the full
+text of which is reproduced above (see the Draco notice). Blender ships no
+NOTICE file for them.

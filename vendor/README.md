@@ -32,6 +32,7 @@ cmake --build build --target check -j
 | ufbx | v0.23.1 | `26a482ae66871d7de36eb722aa060bce95bce274` | <https://github.com/ufbx/ufbx> | MIT / Unlicense, dual-licensed |
 | jsmn | master, post-v1.1.0 | `25647e692c7906b96ffd2b05ca54c097948e879c` | <https://github.com/zserge/jsmn> | MIT |
 | bcdec | v0.985, untagged | `80859ed3b7afb1c527a2a99d70c61457bea72d0c` | <https://github.com/iOrange/bcdec> | MIT / Unlicense, dual-licensed |
+| MikkTSpace, Blender's C++ port, `vendor/mikktspace/` | Blender v5.3.0 | `02f0899d78e374b63e7181d9061e1f7ab03419cc` | <https://projects.blender.org/blender/blender> (`intern/mikktspace/`) | Apache-2.0 |
 | Vulkan Memory Allocator | v3.3.0 | `1d8f600fd424278486eade7ed3e877c99f0846b1` | <https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator> | MIT |
 | volk | vulkan-sdk-1.4.363.0 | `54fc0d7a72887cbfc5b030d26897b2b40ac53fb8` | <https://github.com/zeux/volk> | MIT |
 | Vulkan-Headers, C headers only | vulkan-sdk-1.4.363.0 | `6802bb4733b63ed5efd3adb308a6c885ef180ea1` | <https://github.com/KhronosGroup/Vulkan-Headers> | Apache-2.0 OR MIT |
@@ -348,3 +349,18 @@ git ls-remote https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator 
 ```
 
 Archive SHA-256 at `v3.3.0`: `c4f6bbe6b5a45c2eb610ca9d231158e313086d5b1a40c9922cb42b597419b14e`.
+
+### MikkTSpace
+
+The C++ port lives in Blender's `intern/mikktspace/`; the GitHub mirror serves the same tags. It
+expects Blender to define `uint`, `LIKELY` and `UNLIKELY`, so the including source defines them
+before the include. Check after an update that it still needs nothing else from Blender.
+
+```bash
+TAG=v5.3.0
+for f in mikktspace.hh mikk_atomic_hash_set.hh mikk_float3.hh mikk_util.hh; do
+    curl -fsSL "https://raw.githubusercontent.com/blender/blender/${TAG}/intern/mikktspace/$f" -o "vendor/mikktspace/$f"
+done
+curl -fsSL "https://raw.githubusercontent.com/blender/blender/${TAG}/doc/license/Apache2-license.txt" -o vendor/mikktspace/LICENSE
+git ls-remote https://github.com/blender/blender "refs/tags/${TAG}"
+```
