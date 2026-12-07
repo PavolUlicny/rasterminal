@@ -274,7 +274,10 @@ target_compile_options(rasterminal_warnings INTERFACE
     -Wall;-Wextra;-Wpedantic;-Wshadow;-Wconversion;-Wsign-conversion;
     -Wold-style-cast;-Wcast-align;-Wunused;-Woverloaded-virtual;
     -Wnon-virtual-dtor;-Wnull-dereference;-Wdouble-promotion;
-    -Wformat=2;-Wimplicit-fallthrough;-Wmisleading-indentation;-Werror>
+    -Wformat=2;-Wimplicit-fallthrough;-Wmisleading-indentation;-Werror;
+    # A designated initializer leaves the fields it omits at their defaults on purpose: the
+    # idiom for Vulkan structs and the GPU layer's descriptions.
+    -Wno-missing-field-initializers>
   $<$<CXX_COMPILER_ID:GNU>:
     -Wlogical-op;-Wduplicated-cond;-Wduplicated-branches>
   # AVX10-capable hosts trigger a benign feature-promotion warning under -march=native.
