@@ -33,7 +33,6 @@ unusedFunction:src/render/gpu/vulkan/device.cpp
 unusedFunction:src/render/gpu/vulkan/device.h
 unusedFunction:src/render/gpu/vulkan/passes.cpp
 unusedFunction:src/render/gpu/vulkan/pipelines.cpp
-unusedFunction:src/terminal/color.cpp
 unusedFunction:src/terminal/geometry.cpp
 unusedFunction:src/terminal/geometry.h
 unusedFunction:src/terminal/input.h
@@ -41,6 +40,7 @@ unusedFunction:src/terminal/query.h
 unusedFunction:src/terminal/text.h
 unusedFunction:src/ui/help.cpp
 unusedFunction:src/ui/hud.cpp
+unusedFunction:src/ui/terminal_cells.cpp
 unusedFunction:src/viewer/actions.h
 unusedFunction:src/terminal/session.cpp
 unusedFunction:src/terminal/viewport.cpp

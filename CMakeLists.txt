@@ -670,6 +670,7 @@ rasterminal_module(ui
   SOURCES
     src/ui/help.cpp
     src/ui/hud.cpp
+    src/ui/terminal_cells.cpp
   USES terminal platform math)
 rasterminal_module(input USES terminal platform math)
 rasterminal_module(viewer
@@ -750,6 +751,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/terminal/test_text.cpp
     tests/terminal/test_viewport.cpp
     tests/ui/test_help.cpp
+    tests/ui/test_terminal_cells.cpp
     tests/output/test_blocks.cpp
     tests/output/test_kitty.cpp
     tests/output/test_kitty_encoder.cpp
