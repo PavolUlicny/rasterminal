@@ -46,7 +46,7 @@ namespace prep
 
     // Primitives at most this many triangles (or points, or segments). The transparent node
     // stores the primitive index in 30 bits beside a 2-bit blend mode (PLAN 5.5).
-    inline constexpr uint32_t MAX_PRIMITIVE_ELEMENTS = 1u << 30;
+    inline constexpr uint32_t MAX_PRIMITIVE_ELEMENTS = 1u << 30u;
 
     // Separate arrays per stream. Positions are relative to the source scene::Mesh::origin, as
     // the scene stores them.
