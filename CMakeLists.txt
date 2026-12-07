@@ -618,6 +618,17 @@ if(RASTERMINAL_BUILD_TESTS)
     rasterminal_test_opts)
   target_link_options(rasterminal_tests PRIVATE ${RASTERMINAL_EXE_LINK_OPTS})
   rasterminal_enable_ipo(rasterminal_tests)
+  if(RASTERMINAL_GPU)
+    target_sources(rasterminal_tests PRIVATE
+      tests/render/gpu_test.cpp
+      tests/render/test_gpu_selection.cpp
+      tests/render/test_gpu_layer.cpp)
+    rasterminal_embed_shaders(rasterminal_tests NAMESPACE test_shaders DIR tests/render/shaders
+      SHADERS
+        layer_fill layer_test.slang fill compute
+        layer_upper_half layer_test.slang upper_half vertex
+        layer_solid layer_test.slang solid fragment)
+  endif()
 
   enable_testing()
   # A fixed working directory keeps relative test files independent of the build tree.
