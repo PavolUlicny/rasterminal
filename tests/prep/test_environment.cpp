@@ -7,6 +7,7 @@
 #include "src/platform/thread_pool.h"
 #include "src/prep/cube_map.h"
 #include "src/prep/environment.h"
+#include "src/prep/ggx.h"
 #include "src/prep/prepared_scene.h"
 #include "src/prep/spherical_harmonics.h"
 #include "src/prep/texture_mips.h"
@@ -15,15 +16,21 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <limits>
 #include <memory>
 #include <numbers>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -168,6 +175,188 @@ namespace
     const std::array<vec3, 6> PRINCIPAL = {
         { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } }
     };
+
+    using Clock = std::chrono::steady_clock;
+
+    double milliseconds(Clock::duration d)
+    {
+        return std::chrono::duration<double, std::milli>(d).count();
+    }
+
+    double median(std::vector<double> values)
+    {
+        std::ranges::sort(values);
+        return values[values.size() / 2];
+    }
+
+    // The source cube prepare_environment builds from an RGBA32F equirectangular image.
+    prep::FloatCube source_cube(const scene::Image &image, platform::ThreadPool &pool)
+    {
+        prep::Equirect source;
+        source.width = image.levels[0].width;
+        source.height = image.levels[0].height;
+        source.texels.resize(size_t{ source.width } * source.height);
+        for (size_t i = 0; i < source.texels.size(); ++i)
+        {
+            std::array<float, 3> texel{};
+            std::memcpy(texel.data(), image.levels[0].pixels.data() + (i * 16), sizeof(texel));
+            source.texels[i] = { texel[0], texel[1], texel[2] };
+        }
+        prep::FloatCube cube = prep::equirect_to_cube(source, std::min(512U, source.width / 4), &pool);
+        prep::build_cube_mips(cube);
+        return cube;
+    }
+
+    // Specular level `level` by the prefilter's scheme (GGX importance sampling, filtered
+    // importance sampling, N.L weights) at `count` samples per texel, written independently of it.
+    std::vector<vec3>
+    reference_level(const prep::FloatCube &source, uint32_t level, uint32_t count, platform::ThreadPool &pool)
+    {
+        struct Sample
+        {
+            vec3 direction;
+            float weight = 0.0f;
+            float lod = 0.0f;
+        };
+        const float roughness = static_cast<float>(level) / static_cast<float>(prep::SPECULAR_LEVELS - 1);
+        const float alpha = roughness * roughness;
+        const auto source_size = static_cast<float>(source.size);
+        const float source_texel = 4.0f * PI / (6.0f * source_size * source_size);
+        std::vector<Sample> samples;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const vec3 h = prep::sample_ggx(prep::hammersley(i, count), alpha);
+            const vec3 l = (h * (2.0f * h.z)) - vec3{ 0.0f, 0.0f, 1.0f };
+            if (l.z > 0.0f)
+            {
+                const float pdf = prep::ggx_distribution(h.z, alpha) / 4.0f;
+                const float solid_angle = 1.0f / (static_cast<float>(count) * pdf);
+                samples.push_back(Sample{ normalize(l), l.z, (0.5f * std::log2(solid_angle / source_texel)) + 1.0f });
+            }
+        }
+        const uint32_t size = prep::SPECULAR_SIZE >> level;
+        std::vector<vec3> out(size_t{ size } * size * 6);
+        pool.parallel_for(
+            size_t{ size } * 6, 1,
+            [&](size_t begin, size_t end, size_t)
+            {
+                for (size_t row = begin; row < end; ++row)
+                {
+                    const auto face = static_cast<uint32_t>(row / size);
+                    const auto y = static_cast<uint32_t>(row % size);
+                    for (uint32_t x = 0; x < size; ++x)
+                    {
+                        const vec3 n = prep::cube_texel_direction(size, face, x, y);
+                        const vec3 up = std::fabs(n.z) < 0.999f ? vec3{ 0, 0, 1 } : vec3{ 1, 0, 0 };
+                        const vec3 tangent = normalize(cross(up, n));
+                        const vec3 bitangent = cross(n, tangent);
+                        vec3 sum;
+                        float weight = 0.0f;
+                        for (const Sample &s : samples)
+                        {
+                            const vec3 l =
+                                (tangent * s.direction.x) + (bitangent * s.direction.y) + (n * s.direction.z);
+                            sum += prep::sample_cube_lod(source, s.lod, l) * s.weight;
+                            weight += s.weight;
+                        }
+                        out[(row * size) + x] = sum / weight;
+                    }
+                }
+            }
+        );
+        return out;
+    }
+
+    struct LevelError
+    {
+        double rms = 0.0; // of the relative luminance error
+        double max = 0.0;
+        size_t texels = 0;
+    };
+
+    // Relative luminance errors of the default environment's prefiltered levels 1 to 5 against
+    // 1024-sample references, over texels brighter than 1% of the reference level's mean.
+    std::vector<LevelError> default_environment_errors()
+    {
+        platform::ThreadPool pool(std::max(1U, std::thread::hardware_concurrency()));
+        const scene::Image image = importer::default_environment();
+        const prep::Environment env = prepare_ok(image, &pool);
+        const prep::FloatCube source = source_cube(image, pool);
+        std::vector<LevelError> errors;
+        for (uint32_t level = 1; level < prep::SPECULAR_LEVELS; ++level)
+        {
+            const std::vector<vec3> got = stored_level(env.specular, level);
+            const std::vector<vec3> reference = reference_level(source, level, 1024, pool);
+            double mean = 0.0;
+            for (const vec3 &r : reference)
+            {
+                mean += static_cast<double>(luminance(r));
+            }
+            mean /= static_cast<double>(reference.size());
+            LevelError e;
+            double squares = 0.0;
+            for (size_t i = 0; i < reference.size(); ++i)
+            {
+                const auto want = static_cast<double>(luminance(reference[i]));
+                if (want > 0.01 * mean)
+                {
+                    const double relative = std::fabs(static_cast<double>(luminance(got[i])) - want) / want;
+                    squares += relative * relative;
+                    e.max = std::max(e.max, relative);
+                    ++e.texels;
+                }
+            }
+            e.rms = std::sqrt(squares / static_cast<double>(e.texels));
+            errors.push_back(e);
+        }
+        return errors;
+    }
+
+    // Milliseconds from the start of prepare_environment to each progress step, read by a
+    // watcher thread so the timed code carries no instrumentation. Entry 0 is begin(), entry i
+    // the i-th advance(); a step the watcher missed takes the time it was seen or the end.
+    std::vector<double> progress_marks(const scene::Image &image, platform::ThreadPool &pool)
+    {
+        platform::Progress progress;
+        std::atomic<bool> finished{ false };
+        std::vector<Clock::time_point> marks;
+        const Clock::time_point start = Clock::now();
+        std::thread watcher(
+            [&]
+            {
+                uint64_t seen = 0;
+                bool begun = false;
+                while (!finished.load(std::memory_order_acquire))
+                {
+                    const platform::Progress::Snapshot s = progress.snapshot();
+                    const Clock::time_point now = Clock::now();
+                    if (!begun && s.total > 0)
+                    {
+                        begun = true;
+                        marks.push_back(now);
+                    }
+                    for (; begun && seen < s.done; ++seen)
+                    {
+                        marks.push_back(now);
+                    }
+                    std::this_thread::sleep_for(std::chrono::microseconds(20));
+                }
+            }
+        );
+        const platform::Expected<prep::Environment, std::string> env =
+            prep::prepare_environment(image, &pool, &progress);
+        const Clock::time_point end = Clock::now();
+        finished.store(true, std::memory_order_release);
+        watcher.join();
+        ASSERT_TRUE(env.has_value());
+        std::vector<double> out;
+        for (size_t i = 0; i <= progress.snapshot().total; ++i)
+        {
+            out.push_back(milliseconds((i < marks.size() ? std::min(marks[i], end) : end) - start));
+        }
+        out.push_back(milliseconds(end - start));
+        return out;
+    }
 } // namespace
 
 // The Sample Viewer's panorama layout: +X at the image center, +Z a quarter turn right of it,
@@ -695,4 +884,86 @@ TEST(default_environment, decodes_and_prepares)
     ASSERT_EQ(env.background.levels[0].width, 1024u);
     ASSERT_TRUE(luminance(prep::irradiance_at(env.irradiance, { 0.0f, 1.0f, 0.0f })) > 0.0f);
     ASSERT_TRUE(env.light_color.x >= 0.0f && env.light_color.y >= 0.0f && env.light_color.z >= 0.0f);
+}
+
+// Decode plus prepare of the default environment at 16 threads and at 1, where PLAN 0.2 allows
+// 30 ms at 16, the stage split, and each prefiltered level's error against a 1024-sample
+// reference. Prints only, and only with RASTERMINAL_TIMING set, since the medians take seconds.
+// Minimums print beside the medians: other load on a shared machine moves them less. CPU time is
+// std::clock, which is process time on POSIX.
+TEST(default_environment, timing)
+{
+    if (std::getenv("RASTERMINAL_TIMING") == nullptr) // NOLINT(concurrency-mt-unsafe)
+    {
+        SKIP("set RASTERMINAL_TIMING to time decode and preparation");
+    }
+    constexpr size_t RUNS = 9;
+    for (const size_t threads : { size_t{ 16 }, size_t{ 1 } })
+    {
+        platform::ThreadPool pool(threads);
+        std::vector<double> decode;
+        std::vector<double> prepare;
+        std::vector<double> total;
+        std::vector<double> cpu;
+        for (size_t run = 0; run < RUNS; ++run)
+        {
+            const std::clock_t cpu_start = std::clock();
+            const Clock::time_point start = Clock::now();
+            const scene::Image image = importer::default_environment();
+            const Clock::time_point decoded = Clock::now();
+            const prep::Environment env = prepare_ok(image, &pool);
+            const Clock::time_point end = Clock::now();
+            cpu.push_back(1000.0 * static_cast<double>(std::clock() - cpu_start) / CLOCKS_PER_SEC);
+            decode.push_back(milliseconds(decoded - start));
+            prepare.push_back(milliseconds(end - decoded));
+            total.push_back(milliseconds(end - start));
+        }
+        std::printf(
+            "        pool %zu, median of %zu: decode %.1f ms, prepare %.1f ms, total %.1f ms, CPU %.1f ms\n", threads,
+            RUNS, median(decode), median(prepare), median(total), median(cpu)
+        );
+        std::printf(
+            "        pool %zu, minimum: decode %.1f ms, prepare %.1f ms, total %.1f ms, CPU %.1f ms\n", threads,
+            std::ranges::min(decode), std::ranges::min(prepare), std::ranges::min(total), std::ranges::min(cpu)
+        );
+    }
+
+    const scene::Image image = importer::default_environment();
+    platform::ThreadPool pool(16);
+    std::vector<std::vector<double>> marks(RUNS);
+    for (std::vector<double> &m : marks)
+    {
+        m = progress_marks(image, pool);
+    }
+    const std::array<const char *, 11> stages = { "equirect conversion",
+                                                  "source cube and mips",
+                                                  "specular level 0",
+                                                  "specular level 1",
+                                                  "specular level 2",
+                                                  "specular level 3",
+                                                  "specular level 4",
+                                                  "specular level 5",
+                                                  "specular encode, SH and light",
+                                                  "background",
+                                                  "rest" };
+    ASSERT_EQ(marks[0].size(), stages.size());
+    std::printf("        pool 16 stage split, median of %zu:\n", RUNS);
+    for (size_t i = 0; i < stages.size(); ++i)
+    {
+        std::vector<double> spans(RUNS);
+        for (size_t run = 0; run < RUNS; ++run)
+        {
+            spans[run] = marks[run][i] - (i == 0 ? 0.0 : marks[run][i - 1]);
+        }
+        std::printf("          %-30s %6.2f ms (minimum %.2f)\n", stages[i], median(spans), std::ranges::min(spans));
+    }
+
+    const std::vector<LevelError> errors = default_environment_errors();
+    for (size_t i = 0; i < errors.size(); ++i)
+    {
+        std::printf(
+            "        level %zu against 1024 samples: RMS %.3f%%, max %.3f%% over %zu texels\n", i + 1,
+            100.0 * errors[i].rms, 100.0 * errors[i].max, errors[i].texels
+        );
+    }
 }
