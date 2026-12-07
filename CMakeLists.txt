@@ -49,6 +49,13 @@ if(NOT WIN32)
   endif()
 endif()
 
+# The config file lookup: SHGetKnownFolderPath (shell32), the folder IDs (uuid) and CoTaskMemFree
+# (ole32).
+set(RASTERMINAL_FOLDER_LIBS "")
+if(WIN32)
+  set(RASTERMINAL_FOLDER_LIBS shell32 ole32 uuid)
+endif()
+
 # 32-bit targets
 # CMAKE_SIZEOF_VOID_P reflects native and cross-compiled target width.
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)
@@ -516,9 +523,9 @@ endfunction()
 
 rasterminal_module(math)
 rasterminal_module(platform
-  SOURCES src/platform/thread_pool.cpp
+  SOURCES src/platform/thread_pool.cpp src/platform/config_path.cpp
   USES math
-  LIBS rasterminal_threads ${RASTERMINAL_SHM_LIB})
+  LIBS rasterminal_threads ${RASTERMINAL_SHM_LIB} ${RASTERMINAL_FOLDER_LIBS})
 rasterminal_module(scene
   SOURCES src/scene/validate.cpp
   USES math)
@@ -721,6 +728,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/platform/test_expected.cpp
     tests/platform/test_progress.cpp
     tests/platform/test_float_mode.cpp
+    tests/platform/test_config_path.cpp
     tests/terminal/test_color.cpp
     tests/terminal/test_graphics.cpp
     tests/terminal/test_geometry.cpp
