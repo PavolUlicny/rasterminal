@@ -38,13 +38,17 @@ set(RASTERMINAL_SLANGC_FLAGS
   -target spirv -profile spirv_1_5 -warnings-disable 41012 -warnings-as-errors all
   -I "${PROJECT_SOURCE_DIR}/src/render/shaders")
 
-# rasterminal_embed_shaders(<target> NAMESPACE <ns> SHADERS <symbol> <file> <entry> <stage> ...)
+# rasterminal_embed_shaders(<target> NAMESPACE <ns> [DIR <dir>] SHADERS <symbol> <file> <entry> <stage> ...)
 #
 # Compiles each entry point to SPIR-V and adds a generated source to <target> that defines
 # `const std::uint32_t <symbol>[]` in <ns>; the generated header is <target>_shaders.h on the
-# target's include path. Files are relative to src/render/shaders.
+# target's include path. Files are relative to <dir>, src/render/shaders by default. slangc names
+# the one entry point of each blob "main".
 function(rasterminal_embed_shaders target)
-  cmake_parse_arguments(PARSE_ARGV 1 E "" "NAMESPACE" "SHADERS")
+  cmake_parse_arguments(PARSE_ARGV 1 E "" "NAMESPACE;DIR" "SHADERS")
+  if(NOT E_DIR)
+    set(E_DIR src/render/shaders)
+  endif()
   list(LENGTH E_SHADERS n)
   math(EXPR rem "${n} % 4")
   if(n EQUAL 0 OR NOT rem EQUAL 0)
@@ -62,7 +66,7 @@ function(rasterminal_embed_shaders target)
     list(GET E_SHADERS ${i1} file)
     list(GET E_SHADERS ${i2} entry)
     list(GET E_SHADERS ${i3} stage)
-    set(src "${PROJECT_SOURCE_DIR}/src/render/shaders/${file}")
+    set(src "${PROJECT_SOURCE_DIR}/${E_DIR}/${file}")
     set(spv "${out_dir}/spv/${symbol}.spv")
     add_custom_command(
       OUTPUT "${spv}"
@@ -78,12 +82,15 @@ function(rasterminal_embed_shaders target)
   endforeach()
   set(cpp "${out_dir}/${target}_shaders.cpp")
   set(h "${out_dir}/${target}_shaders.h")
-  string(REPLACE ";" "\\;" items_arg "${items}")
+  # One item per line in a file: a list passed through -D on the command line loses its
+  # separators.
+  list(JOIN items "\n" items_text)
+  file(GENERATE OUTPUT "${out_dir}/items.txt" CONTENT "${items_text}\n")
   add_custom_command(
     OUTPUT "${cpp}" "${h}"
     COMMAND "${CMAKE_COMMAND}" "-DOUT_CPP=${cpp}" "-DOUT_H=${h}" "-DNAMESPACE=${E_NAMESPACE}"
-            "-DITEMS=${items_arg}" -P "${PROJECT_SOURCE_DIR}/cmake/embed.cmake"
-    DEPENDS ${spvs} "${PROJECT_SOURCE_DIR}/cmake/embed.cmake"
+            "-DITEMS_FILE=${out_dir}/items.txt" -P "${PROJECT_SOURCE_DIR}/cmake/embed.cmake"
+    DEPENDS ${spvs} "${out_dir}/items.txt" "${PROJECT_SOURCE_DIR}/cmake/embed.cmake"
     COMMENT "Embedding SPIR-V for ${target}"
     VERBATIM)
   target_sources(${target} PRIVATE "${cpp}")

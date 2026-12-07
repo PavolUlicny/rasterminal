@@ -1,5 +1,6 @@
 # Script mode: write a C++ source and header holding files as constant arrays.
-#   cmake -DOUT_CPP=... -DOUT_H=... -DNAMESPACE=a::b -DITEMS=<symbol>|<file>|<u8 or u32>;... -P embed.cmake
+#   cmake -DOUT_CPP=... -DOUT_H=... -DNAMESPACE=a::b -DITEMS_FILE=<file> -P embed.cmake
+# ITEMS_FILE holds one <symbol>|<file>|<u8 or u32> per line.
 # u32 items (SPIR-V) must be a multiple of four bytes and are read little-endian, the byte order
 # slangc writes. The header declares each array with its element count.
 
@@ -7,7 +8,7 @@ cmake_minimum_required(VERSION 3.22)
 
 set(decls "")
 set(defs "")
-set(items "${ITEMS}")
+file(STRINGS "${ITEMS_FILE}" items)
 foreach(item IN LISTS items)
   string(REPLACE "|" ";" parts "${item}")
   list(GET parts 0 symbol)
