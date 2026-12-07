@@ -226,6 +226,16 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C ${{ matrix.build_type }} --output-on-failure
 
+      # A runner with AVX2 dispatches to the avx2 level, so the baseline level runs only when
+      # forced.
+      - name: Test at the baseline CPU level
+        if: >-
+          runner.os == 'Linux' && runner.arch == 'X64' && matrix.label == 'gcc'
+          && matrix.build_type == 'Release' && matrix.portable == 'ON'
+        env:
+          RASTERMINAL_CPU_ISA: baseline
+        run: ctest --test-dir build -C Release -R '^rasterminal_tests$' --output-on-failure
+
       # Portable builds reach the AVX2 kernels only through runtime dispatch, so this is where a
       # kernel that silently stopped vectorizing would go unnoticed.
       - name: Check vectorization
