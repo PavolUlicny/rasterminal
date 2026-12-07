@@ -3856,6 +3856,43 @@ TEST(assimp_scene, sidedness_copy_keeps_the_replaced_color)
     }
 }
 
+// When the geometry nodes cannot be matched to Assimp's meshes but none says solid="false",
+// every geometry is solid, the X3D default, and the materials are single-sided all the same.
+TEST(assimp_scene, unmatched_x3d_geometry_that_is_all_solid_is_single_sided)
+{
+    const TempModel file("rasterminal_assimp_x3d_unmatched.x3d", R"(<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Interchange" version="3.3">
+  <Scene>
+    <Shape>
+      <Appearance/>
+      <IndexedFaceSet coordIndex="0 1 2 -1"><Coordinate point="0 0 0 1 0 0 0 1 0"/></IndexedFaceSet>
+    </Shape>
+  </Scene>
+</X3D>
+)");
+    aiScene source;
+    source.mNumMaterials = 1;
+    source.mMaterials = new aiMaterial *[1];
+    source.mMaterials[0] = new aiMaterial();
+    source.mNumMeshes = 2;
+    source.mMeshes = new aiMesh *[2];
+    for (unsigned int m = 0; m < 2; m++)
+    {
+        source.mMeshes[m] = new aiMesh();
+    }
+
+    importer::ImportContext ctx;
+    ctx.path = file.path();
+    scene::Scene out;
+    const importer::assimp::MaterialMap map = importer::assimp::read_materials(source, ".x3d", false, ctx, out);
+
+    ASSERT_EQ(map.by_mesh.size(), size_t{ 2 });
+    for (const uint32_t index : map.by_mesh)
+    {
+        ASSERT_EQ(out.materials[index].sidedness, scene::Sidedness::Single);
+    }
+}
+
 // The XML parser resolves character references before Assimp reads the field, so "&#116;rue"
 // is true and the face single-sided.
 TEST(assimp_scene, x3d_solid_resolves_character_references)

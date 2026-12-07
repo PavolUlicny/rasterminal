@@ -1142,6 +1142,11 @@ namespace importer::assimp
                     "X3D 'solid' fields could not be matched to Assimp's meshes, sidedness left unstated"
                 );
             }
+            else if (geometries.scanned)
+            {
+                // Every geometry is solid, the X3D default, so the match does not matter.
+                std::ranges::fill(mesh_sidedness, scene::Sidedness::Single);
+            }
         }
 
         // An aiMaterial takes the sidedness of its mesh: Assimp's X3D importer builds one per
