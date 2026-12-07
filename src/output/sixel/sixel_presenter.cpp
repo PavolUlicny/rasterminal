@@ -60,7 +60,7 @@ namespace output
         {
           public:
             SixelPresenter(const terminal::Capabilities &caps, platform::ThreadPool *pool, sixel::ColorRange colors)
-                : m_pool(pool), m_max_w(caps.sixel_max_width), m_max_h(caps.sixel_max_height), m_cell(caps.cell),
+                : m_pool(pool), m_max_w(caps.sixel_max_width), m_max_h(caps.sixel_max_height),
                   m_palette(sixel::cap_to_registers(
                       colors, static_cast<int>(std::min<uint32_t>(caps.sixel_registers, sixel::MAX_REGISTERS))
                   ))
@@ -73,20 +73,21 @@ namespace output
                 {
                     return {};
                 }
-                m_cell = cell;
                 const terminal_geometry::FbSize size = fit(area, cell, m_max_w, m_max_h);
                 return { static_cast<uint32_t>(size.w), static_cast<uint32_t>(size.h) };
             }
 
-            void encode(const render::Image &image, terminal::CellRect area, std::string &out) override
+            void encode(
+                const render::Image &image, terminal::CellRect area, terminal::CellMetrics cell, std::string &out
+            ) override
             {
                 const auto start = std::chrono::steady_clock::now();
                 const size_t before = out.size();
                 if (image.width != 0 && image.height != 0 && area.cols != 0 && area.rows != 0)
                 {
                     detail::append_cursor_position(
-                        out, area.row + 1 + offset(image.height, area.rows, m_cell.height),
-                        area.col + 1 + offset(image.width, area.cols, m_cell.width)
+                        out, area.row + 1 + offset(image.height, area.rows, cell.height),
+                        area.col + 1 + offset(image.width, area.cols, cell.width)
                     );
                     m_palette.update(image, 0, std::nullopt);
                     map(image);
@@ -173,8 +174,6 @@ namespace output
             platform::ThreadPool *m_pool;
             uint32_t m_max_w;
             uint32_t m_max_h;
-            // The metrics of the last render_size, which encode centers with.
-            mutable terminal::CellMetrics m_cell;
             sixel::FittedPalette m_palette;
             detail::ByteBuffer m_idx;
             sixel::Scratch m_scratch;

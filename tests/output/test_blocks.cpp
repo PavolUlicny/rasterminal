@@ -25,7 +25,7 @@ namespace
     std::string encode(Presenter &p, const TestImage &img, CellRect area)
     {
         std::string out;
-        p.encode(img.view(), area, out);
+        p.encode(img.view(), area, {}, out);
         return out;
     }
 
@@ -115,7 +115,7 @@ TEST(blocks, encode_appends_after_existing_bytes)
 {
     const auto p = blocks();
     std::string out = "HEAD";
-    p->encode(two_by_four().view(), TWO_BY_TWO_AREA, out);
+    p->encode(two_by_four().view(), TWO_BY_TWO_AREA, {}, out);
     ASSERT_TRUE(out == "HEAD" + TRUECOLOR_TWO_BY_FOUR);
     ASSERT_EQ(p->stats().bytes, TRUECOLOR_TWO_BY_FOUR.size());
 }

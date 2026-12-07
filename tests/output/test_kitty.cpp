@@ -37,7 +37,7 @@ namespace
     std::string encode(Presenter &p, const TestImage &img, CellRect area = { 0, 0, 10, 4 })
     {
         std::string out;
-        p.encode(img.view(), area, out);
+        p.encode(img.view(), area, {}, out);
         return out;
     }
 

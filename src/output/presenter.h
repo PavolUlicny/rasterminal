@@ -41,9 +41,10 @@ namespace output
         // the area in pixels, sixel the largest 1:1 image that fits, letterboxed.
         [[nodiscard]] virtual PixelSize render_size(terminal::CellRect area, terminal::CellMetrics cell) const = 0;
 
-        // Appends the bytes that show `image` in `area`. Kitty over shared memory writes the
-        // shared-memory object here, reading the image in place.
-        virtual void encode(const render::Image &image, terminal::CellRect area, std::string &out) = 0;
+        // Appends the bytes that show `image` in `area`, rendered at render_size(area, cell). Kitty
+        // over shared memory writes the shared-memory object here, reading the image in place.
+        virtual void
+        encode(const render::Image &image, terminal::CellRect area, terminal::CellMetrics cell, std::string &out) = 0;
 
         // The terminal lost what was shown (resize, resume from suspend): the next encode sends
         // a full image instead of a difference.

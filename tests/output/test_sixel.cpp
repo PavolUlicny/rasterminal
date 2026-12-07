@@ -41,10 +41,10 @@ namespace
         return output::make_sixel_presenter(caps, pool);
     }
 
-    std::string encode(Presenter &p, const TestImage &img, CellRect area = { 0, 0, 10, 4 })
+    std::string encode(Presenter &p, const TestImage &img, CellRect area = { 0, 0, 10, 4 }, CellMetrics cell = {})
     {
         std::string out;
-        p.encode(img.view(), area, out);
+        p.encode(img.view(), area, cell, out);
         return out;
     }
 
@@ -145,7 +145,7 @@ TEST(sixel_presenter, image_is_centered_where_the_geometry_rules_put_it)
         terminal_geometry::pixel_fb_size(GraphicsBackend::Sixel, 20, 10, 10, 20, { 0, 0, 120, 60, true });
     ASSERT_EQ(size.width, static_cast<uint32_t>(fb.w));
     ASSERT_EQ(size.height, static_cast<uint32_t>(fb.h));
-    const std::string out = encode(*p, TestImage(size.width, size.height), area);
+    const std::string out = encode(*p, TestImage(size.width, size.height), area, cell);
     const std::string cup = "\033[" + std::to_string(area.row + static_cast<uint32_t>(fb.origin_row)) + ";" +
                             std::to_string(area.col + static_cast<uint32_t>(fb.origin_col)) + "H\033P";
     ASSERT_TRUE(out.rfind(cup, 0) == 0);
@@ -155,7 +155,7 @@ TEST(sixel_presenter, image_is_centered_where_the_geometry_rules_put_it)
     const output::PixelSize whole = p->render_size(area, { 6, 6 });
     ASSERT_EQ(whole.width, 120u);
     ASSERT_EQ(whole.height, 60u);
-    ASSERT_TRUE(encode(*p, TestImage(whole.width, whole.height), area).rfind("\033[3;6H\033P", 0) == 0);
+    ASSERT_TRUE(encode(*p, TestImage(whole.width, whole.height), area, { 6, 6 }).rfind("\033[3;6H\033P", 0) == 0);
 }
 
 TEST(sixel_presenter, unknown_cell_size_places_the_image_at_the_area_origin)
@@ -293,13 +293,14 @@ TEST(sixel_presenter, every_frame_is_one_whole_image_at_a_fixed_place)
 {
     const CellRect area{ 0, 0, 20, 8 };
     const auto p = sixel_presenter();
-    const output::PixelSize size = p->render_size(area, { 8, 16 });
+    const CellMetrics cell{ 8, 16 };
+    const output::PixelSize size = p->render_size(area, cell);
     TestImage img = gradient(size.width, size.height);
-    const std::string first = encode(*p, img, area);
+    const std::string first = encode(*p, img, area, cell);
     img.set(5, 40, 255, 0, 255);
-    const std::string second = encode(*p, img, area);
+    const std::string second = encode(*p, img, area, cell);
     p->forget();
-    const std::string third = encode(*p, img, area);
+    const std::string third = encode(*p, img, area, cell);
     for (const std::string *out : { &first, &second, &third })
     {
         ASSERT_TRUE(out->rfind("\033[1;1H\033P", 0) == 0);

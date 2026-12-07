@@ -90,7 +90,9 @@ namespace output
                 return { area.cols, area.rows * 2 };
             }
 
-            void encode(const render::Image &image, terminal::CellRect area, std::string &out) override
+            void encode(
+                const render::Image &image, terminal::CellRect area, terminal::CellMetrics /*cell*/, std::string &out
+            ) override
             {
                 const auto start = std::chrono::steady_clock::now();
                 const size_t before = out.size();

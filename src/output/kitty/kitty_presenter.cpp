@@ -114,7 +114,9 @@ namespace output
                 return { area.cols * cell.width, area.rows * cell.height };
             }
 
-            void encode(const render::Image &image, terminal::CellRect area, std::string &out) override;
+            void encode(
+                const render::Image &image, terminal::CellRect area, terminal::CellMetrics cell, std::string &out
+            ) override;
 
             void forget() override { m_forgotten = true; }
 
@@ -148,7 +150,9 @@ namespace output
             EncodeStats m_stats;
         };
 
-        void KittyPresenter::encode(const render::Image &image, terminal::CellRect area, std::string &out)
+        void KittyPresenter::encode(
+            const render::Image &image, terminal::CellRect area, terminal::CellMetrics /*cell*/, std::string &out
+        )
         {
             const auto start = std::chrono::steady_clock::now();
             const size_t before = out.size();
