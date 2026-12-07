@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <ranges>
 #include <thread>
 #include <vector>
 
@@ -112,7 +113,7 @@ namespace
     bool has_entry(const FittedPalette &p, Color c)
     {
         const auto &e = p.entries();
-        return std::find(e.begin(), e.end(), sixel::detail::percent_round_trip(c)) != e.end();
+        return std::ranges::find(e, sixel::detail::percent_round_trip(c)) != e.end();
     }
 
     // The mapping rule written out per pixel without the table: the nearest entry and up to
@@ -133,11 +134,11 @@ namespace
                 const Color c = f.get(i);
                 const std::size_t cell = quant256_idx(c);
                 uint32_t e = sixel::detail::table_entry(sixel::detail::cell_centre_lab(cell), lab);
-                for (auto it = pins.rbegin(); it != pins.rend(); ++it)
+                for (auto pin : std::views::reverse(pins))
                 {
                     const auto &entries = p.entries();
-                    const auto j = std::find(entries.begin(), entries.end(), sixel::detail::percent_round_trip(*it));
-                    if (quant256_idx(*it) == cell && j != entries.end())
+                    const auto j = std::ranges::find(entries, sixel::detail::percent_round_trip(pin));
+                    if (quant256_idx(pin) == cell && j != entries.end())
                     {
                         e = sixel::detail::pinned_entry(static_cast<int>(j - entries.begin()));
                     }
@@ -253,7 +254,7 @@ TEST(sixel_palette, wu_gives_one_entry_per_distinct_cell)
     {
         const Color c{ static_cast<uint8_t>(std::lround(m[0])), static_cast<uint8_t>(std::lround(m[1])),
                        static_cast<uint8_t>(std::lround(m[2])) };
-        ASSERT_TRUE(std::find(colors.begin(), colors.end(), c) != colors.end());
+        ASSERT_TRUE(std::ranges::find(colors, c) != colors.end());
     }
 
     // Through the whole fit: each entry is one of the colours as the terminal shows it.
@@ -432,7 +433,7 @@ TEST(sixel_palette, required_colour_survives_pixels_the_sampler_misses)
     {
         f.set(x, 100, line);
         const std::vector<uint32_t> sample = sample_of(f);
-        if (std::find(sample.begin(), sample.end(), pack(line)) == sample.end())
+        if (std::ranges::find(sample, pack(line)) == sample.end())
         {
             break;
         }

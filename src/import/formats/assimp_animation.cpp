@@ -82,8 +82,8 @@ namespace importer::assimp
         )
         {
             std::string reason;
-            if (std::any_of(times.begin(), times.end(), [](double time) { return !std::isfinite(time); }) ||
-                std::any_of(values.begin(), values.end(), [](float value) { return !std::isfinite(value); }))
+            if (std::ranges::any_of(times, [](double time) { return !std::isfinite(time); }) ||
+                std::ranges::any_of(values, [](float value) { return !std::isfinite(value); }))
             {
                 reason = "not finite";
             }

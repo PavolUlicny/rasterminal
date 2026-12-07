@@ -100,7 +100,7 @@ namespace importer::gltf
                     }
                     constexpr std::string_view kFilters[] = { "NONE", "OCTAHEDRAL", "QUATERNION", "EXPONENTIAL",
                                                               "COLOR" };
-                    const auto *known = std::find(std::begin(kFilters), std::end(kFilters), filter);
+                    const auto *known = std::ranges::find(kFilters, filter);
                     if (known == std::end(kFilters))
                     {
                         error =

@@ -7,7 +7,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
-#include <filesystem>
 #include <fstream>
 #include <ios>
 #include <iosfwd>
@@ -58,11 +57,10 @@ namespace importer::assimp
                 // Assimp compares the first five characters of the type, ignoring case.
                 std::string type;
                 words >> type;
-                std::transform(
-                    type.begin(), type.end(), type.begin(),
-                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); }
+                std::ranges::transform(
+                    type, type.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); }
                 );
-                objects.emplace_back().group = type.rfind("group", 0) == 0;
+                objects.emplace_back().group = type.starts_with("group");
                 continue;
             }
             if (objects.empty())

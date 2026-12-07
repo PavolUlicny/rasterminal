@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <numbers>
 
 // Vectorizable exp2/log2 approximations for per-pixel shading. Measured error is below
 // 2.4e-7 for exp2 and 9.4e-7 for log2 over their shader ranges, well below one 8-bit step.
@@ -28,7 +29,7 @@ inline float fast_exp2(float x) noexcept
     p = (p * f) + 9.6181291e-3f;
     p = (p * f) + 5.5504109e-2f;
     p = (p * f) + 2.4022651e-1f;
-    p = (p * f) + 6.9314718e-1f;
+    p = (p * f) + std::numbers::ln2_v<float>;
     p = (p * f) + 1.0f;
     // n is in [-126, 126] after the clamp, so the biased exponent is a small positive integer.
     const uint32_t bits = static_cast<uint32_t>(static_cast<int32_t>(n) + 127) << 23u;
@@ -46,7 +47,7 @@ inline float fast_log2(float x) noexcept
     const uint32_t mbits = (bits & 0x7FFFFFu) | 0x3F800000u;
     float m; // NOLINT(cppcoreguidelines-init-variables): memcpy fills it
     std::memcpy(&m, &mbits, sizeof m);
-    const bool fold = m > 1.41421356f;
+    const bool fold = m > std::numbers::sqrt2_v<float>;
     m = fold ? m * 0.5f : m;
     e = fold ? e + 1 : e;
     const float t = (m - 1.0f) / (m + 1.0f);
@@ -62,5 +63,5 @@ inline float fast_log2(float x) noexcept
 
 inline float fast_exp(float x) noexcept
 {
-    return fast_exp2(x * 1.4426950408889634f);
+    return fast_exp2(x * std::numbers::log2e_v<float>);
 }

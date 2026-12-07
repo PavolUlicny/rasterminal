@@ -113,9 +113,8 @@ namespace
 
     const std::string *find_property(const scene::Extras &extras, const std::string &name)
     {
-        const auto found = std::find_if(
-            extras.properties.begin(), extras.properties.end(),
-            [&name](const scene::Property &property) { return property.name == name; }
+        const auto found = std::ranges::find_if(
+            extras.properties, [&name](const scene::Property &property) { return property.name == name; }
         );
         return found == extras.properties.end() ? nullptr : &found->value;
     }
@@ -131,9 +130,8 @@ namespace
 
     uint32_t node_named(const scene::Scene &model, const char *name)
     {
-        const auto found = std::find_if(
-            model.nodes.begin(), model.nodes.end(), [&name](const scene::Node &node) { return node.name == name; }
-        );
+        const auto found =
+            std::ranges::find_if(model.nodes, [&name](const scene::Node &node) { return node.name == name; });
         ASSERT_TRUE(found != model.nodes.end());
         return static_cast<uint32_t>(found - model.nodes.begin());
     }
@@ -181,7 +179,7 @@ namespace
     bool has_note(const importer::ImportResult &result, const std::string &message)
     {
         const std::vector<std::string> &messages = result.diagnostics.messages();
-        return std::find(messages.begin(), messages.end(), message) != messages.end();
+        return std::ranges::find(messages, message) != messages.end();
     }
 
     // A file written under the temporary directory the .fbx fixtures live in, removed together
@@ -2880,7 +2878,7 @@ TEST(fbx_scene, blend_shapes)
     const auto vertex_of = [&primitive](uint32_t point) -> uint32_t
     {
         const std::vector<uint32_t> &sources = primitive.vertices.source_position;
-        const auto found = std::find(sources.begin(), sources.end(), point);
+        const auto found = std::ranges::find(sources, point);
         ASSERT_TRUE(found != sources.end());
         return static_cast<uint32_t>(found - sources.begin());
     };
@@ -3037,7 +3035,7 @@ TEST(fbx_scene, many_influences)
     ASSERT_EQ(primitive.vertices.count(), static_cast<size_t>(3));
 
     const std::vector<uint32_t> &sources = primitive.vertices.source_position;
-    const auto found = std::find(sources.begin(), sources.end(), 0u);
+    const auto found = std::ranges::find(sources, 0u);
     ASSERT_TRUE(found != sources.end());
     const size_t moved = static_cast<size_t>(found - sources.begin());
 

@@ -1,3 +1,5 @@
+# Positional braces read better than designated ones for vector and matrix aggregates, and the
+# code states signed/unsigned conversions with explicit casts where std::cmp_* would repeat them.
 Checks: >-
   bugprone-*,
   cert-*,
@@ -37,4 +39,6 @@ Checks: >-
   -readability-implicit-bool-conversion,
   -readability-function-cognitive-complexity,
   -readability-avoid-nested-conditional-operator,
-  -google-runtime-int
+  -google-runtime-int,
+  -modernize-use-designated-initializers,
+  -modernize-use-integer-sign-comparison

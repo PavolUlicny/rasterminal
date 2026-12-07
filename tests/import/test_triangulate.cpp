@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <vector>
 
 namespace
@@ -161,7 +162,7 @@ namespace
             }
         }
         ASSERT_TRUE(wound);
-        ASSERT_TRUE(std::all_of(used.begin(), used.end(), [](uint8_t u) { return u != 0; }));
+        ASSERT_TRUE(std::ranges::all_of(used, [](uint8_t u) { return u != 0; }));
     }
 
     // A fixed linear congruential generator: the shapes must be the same with every standard
@@ -179,7 +180,7 @@ namespace
 
     std::vector<vec3> star(size_t count, Lcg *rng)
     {
-        constexpr double pi = 3.14159265358979323846;
+        constexpr double pi = std::numbers::pi;
         std::vector<vec3> corners;
         corners.reserve(count);
         for (size_t i = 0; i < count; i++)
@@ -316,7 +317,7 @@ namespace
     // there, so a new corner on an old one would pass every other check as a pinch.
     bool fresh(const std::vector<Lattice> &ring, const Lattice &p)
     {
-        return std::none_of(ring.begin(), ring.end(), [&](const Lattice &corner) { return same_point(corner, p); });
+        return std::ranges::none_of(ring, [&](const Lattice &corner) { return same_point(corner, p); });
     }
 
     size_t pick(Lcg &rng, size_t below)
@@ -400,13 +401,13 @@ namespace
             }
         }
         // With no edges meeting, a ring corner inside the hole means an earlier hole inside it.
-        if (std::any_of(ring.begin(), ring.end(), [&](const Lattice &corner) { return lattice_inside(hole, corner); }))
+        if (std::ranges::any_of(ring, [&](const Lattice &corner) { return lattice_inside(hole, corner); }))
         {
             return false;
         }
         if ((lattice_twice_area(hole) > 0) == (lattice_twice_area(ring) > 0))
         {
-            std::reverse(hole.begin(), hole.end());
+            std::ranges::reverse(hole);
         }
         for (int attempt = 0; attempt < 32; attempt++)
         {
@@ -516,7 +517,7 @@ TEST(triangulate, concave_polygon_keeps_its_area)
                 std::vector<vec3> corners = turn ? rotate(shape) : shape;
                 if (reverse)
                 {
-                    std::reverse(corners.begin(), corners.end());
+                    std::ranges::reverse(corners);
                 }
                 const std::vector<uint32_t> triangles = triangulate(corners);
                 check_triangles(corners, triangles);
@@ -543,7 +544,7 @@ TEST(triangulate, collinear_and_duplicate_corners)
 
 TEST(triangulate, self_intersecting_polygon_still_yields_n_minus_2)
 {
-    constexpr double pi = 3.14159265358979323846;
+    constexpr double pi = std::numbers::pi;
     std::vector<vec3> pentagon;
     for (int i = 0; i < 5; i++)
     {
@@ -576,7 +577,7 @@ TEST(triangulate, huge_polygons_keep_their_area)
             std::vector<vec3> corners = shape;
             if (reverse)
             {
-                std::reverse(corners.begin(), corners.end());
+                std::ranges::reverse(corners);
             }
             const std::vector<uint32_t> triangles = triangulate(corners);
             check_xy_triangles(corners, triangles);
@@ -601,9 +602,9 @@ TEST(triangulate, zero_width_spikes)
             std::vector<vec3> corners = spikes;
             if (reverse)
             {
-                std::reverse(corners.begin(), corners.end());
+                std::ranges::reverse(corners);
             }
-            std::rotate(corners.begin(), corners.begin() + static_cast<std::ptrdiff_t>(start), corners.end());
+            std::ranges::rotate(corners, corners.begin() + static_cast<std::ptrdiff_t>(start));
             const std::vector<uint32_t> triangles = triangulate(corners);
             check_xy_triangles(corners, triangles);
             ASSERT_NEAR(exact_area(corners, triangles), 16.0, 1e-12);
@@ -644,7 +645,7 @@ TEST(triangulate, bridged_maze_keeps_its_area)
     // Rotated out of the XY plane, rounding tilts the zero-area triangles of flat corners
     // either way, so only the count and the area are checked.
     std::vector<vec3> turned = rotate(maze(4));
-    std::reverse(turned.begin(), turned.end());
+    std::ranges::reverse(turned);
     const std::vector<uint32_t> triangles = triangulate(turned);
     ASSERT_EQ(triangles.size(), (turned.size() - 2) * 3);
     ASSERT_NEAR(total_area(turned, triangles), 65.0, 1e-5 * 65.0);
@@ -671,7 +672,7 @@ TEST(triangulate, garbage_polygon_still_yields_n_minus_2)
         ASSERT_TRUE(corner < count);
         used[corner] = 1;
     }
-    ASSERT_TRUE(std::all_of(used.begin(), used.end(), [](uint8_t u) { return u != 0; }));
+    ASSERT_TRUE(std::ranges::all_of(used, [](uint8_t u) { return u != 0; }));
 }
 
 // One triangulator reused across sizes must not carry state from one polygon to the next.
@@ -822,12 +823,12 @@ TEST(triangulate, random_lattice_polygons_keep_their_area)
         }
         if (trial % 4 == 1)
         {
-            std::reverse(corners.begin(), corners.end());
-            std::reverse(placed.begin(), placed.end());
+            std::ranges::reverse(corners);
+            std::ranges::reverse(placed);
         }
         const auto start = static_cast<std::ptrdiff_t>(pick(rng, corners.size()));
-        std::rotate(corners.begin(), corners.begin() + start, corners.end());
-        std::rotate(placed.begin(), placed.begin() + start, placed.end());
+        std::ranges::rotate(corners, corners.begin() + start);
+        std::ranges::rotate(placed, placed.begin() + start);
         const double area = shoelace_area(corners);
         const std::vector<uint32_t> triangles = triangulate(placed);
         check_xy_triangles(corners, triangles);

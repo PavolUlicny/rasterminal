@@ -54,7 +54,7 @@ namespace importer::obj
 
         bool is_map_keyword(std::string_view keyword) noexcept
         {
-            return keyword.substr(0, 4) == "map_" || keyword == "bump" || keyword == "disp" || keyword == "decal" ||
+            return keyword.starts_with("map_") || keyword == "bump" || keyword == "disp" || keyword == "decal" ||
                    keyword == "refl" || keyword == "norm";
         }
 
@@ -512,7 +512,7 @@ namespace importer::obj
                         {
                             return false;
                         }
-                        if (std::find(kProjections.begin(), kProjections.end(), value) == kProjections.end())
+                        if (std::ranges::find(kProjections, value) == kProjections.end())
                         {
                             return fail(map.keyword + " -type '" + std::string(value) + "' is not a projection");
                         }
@@ -544,9 +544,8 @@ namespace importer::obj
                     }
                 }
                 // The file may start with '-', but not as an option the specification names.
-                if (i >= tokens.size() ||
-                    (i == last && is_option(tokens[i].text) &&
-                     std::find(kOptions.begin(), kOptions.end(), tokens[i].text.substr(1)) != kOptions.end()))
+                if (i >= tokens.size() || (i == last && is_option(tokens[i].text) &&
+                                           std::ranges::find(kOptions, tokens[i].text.substr(1)) != kOptions.end()))
                 {
                     return fail(map.keyword + " names no file");
                 }

@@ -11,7 +11,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <ios>
 #include <iosfwd>
@@ -240,7 +239,7 @@ namespace importer::assimp
                 return false;
             }
             const bool has_header = token.find_first_not_of("0123456789") != std::string::npos;
-            const bool has_dimension = token.size() >= 4 && token.compare(token.size() - 4, 4, "nOFF") == 0;
+            const bool has_dimension = token.size() >= 4 && token.ends_with("nOFF");
             if (has_header && !next_token(token))
             {
                 return false;
@@ -472,9 +471,7 @@ namespace importer::assimp
                 std::string_view("\xFE\xFF", 2), std::string_view("\xFF\xFE", 2),     std::string_view("\0<", 2),
                 std::string_view("<\0", 2),      std::string_view("\0\0\xFE\xFF", 4), std::string_view("\0\0\0<", 4),
             };
-            return std::any_of(
-                kWide.begin(), kWide.end(), [&](std::string_view prefix) { return head.rfind(prefix, 0) == 0; }
-            );
+            return std::ranges::any_of(kWide, [&](std::string_view prefix) { return head.starts_with(prefix); });
         }
 
         // AMF multiplies texture dimensions in 32 bits and infers a missing depth by division.

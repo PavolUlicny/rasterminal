@@ -12,7 +12,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <limits>
 #include <numeric>
 #include <string>
@@ -216,9 +215,8 @@ namespace importer::fbx
 
             // In-between shapes reach full effect below the channel's weight 1, so the shapes
             // are ordered by ascending weight to interpolate between neighbors.
-            std::stable_sort(
-                frames.begin(), frames.end(),
-                [](const ShapeFrame &a, const ShapeFrame &b) { return a.weight < b.weight; }
+            std::ranges::stable_sort(
+                frames, [](const ShapeFrame &a, const ShapeFrame &b) { return a.weight < b.weight; }
             );
             for (size_t k = 1; k < frames.size(); k++)
             {
@@ -295,7 +293,7 @@ namespace importer::fbx
 
         bool finite(const ufbx_matrix &matrix)
         {
-            return std::all_of(std::begin(matrix.v), std::end(matrix.v), [](ufbx_real v) { return std::isfinite(v); });
+            return std::ranges::all_of(matrix.v, [](ufbx_real v) { return std::isfinite(v); });
         }
 
         // The node ufbx derives an all-zero Transform against, found as ufbx finds it: a node

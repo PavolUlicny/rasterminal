@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <numbers>
 
 struct vec2
 {
@@ -221,5 +222,5 @@ constexpr float clamp(float v, float lo, float hi) noexcept
 
 constexpr float to_radians(float degrees) noexcept
 {
-    return degrees * (3.14159265358979323846f / 180.0f);
+    return degrees * (std::numbers::pi_v<float> / 180.0f);
 }

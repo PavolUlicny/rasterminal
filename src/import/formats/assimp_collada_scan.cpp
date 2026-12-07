@@ -9,7 +9,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
-#include <filesystem>
 #include <fstream>
 #include <ios>
 #include <iosfwd>
@@ -238,9 +237,8 @@ namespace importer::assimp
                     };
                     std::vector<std::string> cameras;
                     const auto instances = element.children("instance_camera");
-                    std::transform(
-                        instances.begin(), instances.end(), std::back_inserter(cameras),
-                        [](const pugi::xml_node &instance)
+                    std::ranges::transform(
+                        instances, std::back_inserter(cameras), [](const pugi::xml_node &instance)
                         { return std::string(instance.attribute("url").as_string()); }
                     );
                     std::vector<std::string> roots;
@@ -274,7 +272,7 @@ namespace importer::assimp
                     }
                 }
                 const auto children = element.children();
-                std::copy(children.begin(), children.end(), std::back_inserter(pending));
+                std::ranges::copy(children, std::back_inserter(pending));
             }
         }
     } // namespace
@@ -372,7 +370,7 @@ namespace importer::assimp
         {
             if (text.find(',') != std::string::npos && text.find('.') == std::string::npos)
             {
-                std::replace(text.begin(), text.end(), ',', '.');
+                std::ranges::replace(text, ',', '.');
                 decimal_comma = true;
             }
             std::vector<std::optional<double>> values;
@@ -398,13 +396,13 @@ namespace importer::assimp
                 const pugi::xml_node element = pending.back();
                 pending.pop_back();
                 const std::string_view name = element.name();
-                if (std::find(kFields.begin(), kFields.end(), name) != kFields.end() &&
+                if (std::ranges::find(kFields, name) != kFields.end() &&
                     (element.child("color") || element.child("texture") || element.child("float")))
                 {
                     out.fields.emplace(name);
                 }
                 const auto children = element.children();
-                std::copy(children.begin(), children.end(), std::back_inserter(pending));
+                std::ranges::copy(children, std::back_inserter(pending));
             }
 
             pugi::xml_node shading;
@@ -485,7 +483,7 @@ namespace importer::assimp
                 {
                     stated_opaque++;
                 }
-                else if (read.fields.count("transparency") != 0 && read.transparency)
+                else if (read.fields.contains("transparency") && read.transparency)
                 {
                     stated_transparent += *read.transparency < 0.01 ? 1U : 0U;
                     stated_opaque += *read.transparency > 0.99 ? 1U : 0U;

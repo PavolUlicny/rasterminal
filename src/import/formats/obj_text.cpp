@@ -90,11 +90,11 @@ namespace importer::obj
 
     bool strip_byte_order_mark(std::string_view &text, std::string_view format, std::string &error)
     {
-        if (text.size() >= 3 && text.substr(0, 3) == "\xEF\xBB\xBF")
+        if (text.size() >= 3 && text.starts_with("\xEF\xBB\xBF"))
         {
             text.remove_prefix(3);
         }
-        else if (text.size() >= 2 && (text.substr(0, 2) == "\xFE\xFF" || text.substr(0, 2) == "\xFF\xFE"))
+        else if (text.size() >= 2 && (text.starts_with("\xFE\xFF") || text.starts_with("\xFF\xFE")))
         {
             error = std::string(format) + " is UTF-16 text; the format is ASCII";
             return false;

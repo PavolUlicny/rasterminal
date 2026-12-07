@@ -154,7 +154,7 @@ namespace importer
         std::string lower_ascii(std::string_view text)
         {
             std::string out(text);
-            std::transform(out.begin(), out.end(), out.begin(), ascii_lower);
+            std::ranges::transform(out, out.begin(), ascii_lower);
             return out;
         }
 
@@ -327,7 +327,7 @@ namespace importer
             }
             for (auto &[key, spellings] : entries)
             {
-                std::sort(spellings.begin(), spellings.end());
+                std::ranges::sort(spellings);
             }
             cached = listings_.emplace(directory, std::move(entries)).first;
         }
@@ -355,7 +355,7 @@ namespace importer
         }
 
         std::string path(authored);
-        std::replace(path.begin(), path.end(), '\\', '/');
+        std::ranges::replace(path, '\\', '/');
         const bool absolute = is_absolute_path(path);
 
         std::string direct = absolute ? path : directory_ + path;

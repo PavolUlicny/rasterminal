@@ -85,7 +85,7 @@ namespace importer
         {
             const size_t slash = path.find_last_of("/\\");
             std::string out = slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
-            std::replace(out.begin(), out.end(), '\\', '/');
+            std::ranges::replace(out, '\\', '/');
             return out;
         }
 
@@ -257,7 +257,7 @@ namespace importer
                                                     trs.rotation.x,    trs.rotation.y,    trs.rotation.z,
                                                     trs.rotation.w,    trs.scale.x,       trs.scale.y,
                                                     trs.scale.z };
-            return std::all_of(values.begin(), values.end(), [](double value) { return std::isfinite(value); });
+            return std::ranges::all_of(values, [](double value) { return std::isfinite(value); });
         }
 
         // Fills `out` with a translation, rotation and scale close to the matrix. False when
@@ -267,7 +267,7 @@ namespace importer
         {
             const std::array<double, 16> &m = matrix.m;
             // MSVC's /fp:fast lets NaN pass the tolerance tests below, so std::isfinite decides.
-            if (!std::all_of(m.begin(), m.end(), [](double value) { return std::isfinite(value); }))
+            if (!std::ranges::all_of(m, [](double value) { return std::isfinite(value); }))
             {
                 return false;
             }
@@ -439,7 +439,7 @@ namespace importer
                     // A non-finite matrix stays for validation to reject. Its bottom row never
                     // reaches the TRS, so the TRS alone cannot show it.
                     const std::array<double, 16> &m = node.local.matrix->m;
-                    if (!std::all_of(m.begin(), m.end(), [](double value) { return std::isfinite(value); }))
+                    if (!std::ranges::all_of(m, [](double value) { return std::isfinite(value); }))
                     {
                         continue;
                     }
@@ -549,9 +549,8 @@ namespace importer
         bool
         restore_ac3d_locations(const std::vector<assimp::Ac3dObject> &objects, ImportContext &ctx, scene::Scene &out)
         {
-            const auto unusable = std::find_if(
-                objects.begin(), objects.end(),
-                [](const assimp::Ac3dObject &object) { return object.loc_range != assimp::Ac3dLoc::Fits; }
+            const auto unusable = std::ranges::find_if(
+                objects, [](const assimp::Ac3dObject &object) { return object.loc_range != assimp::Ac3dLoc::Fits; }
             );
             if (unusable != objects.end())
             {
@@ -571,7 +570,7 @@ namespace importer
             };
             if (objects.size() != out.nodes.size())
             {
-                if (std::any_of(objects.begin(), objects.end(), baked))
+                if (std::ranges::any_of(objects, baked))
                 {
                     ctx.diagnostics.note(
                         "AC3D objects could not be matched to Assimp's nodes, located as Assimp reads them"
@@ -610,9 +609,8 @@ namespace importer
                             continue;
                         }
                         std::vector<vec3> &positions = primitive.vertices.positions;
-                        std::transform(
-                            positions.begin(), positions.end(), positions.begin(),
-                            [&loc](const vec3 &position) { return position + loc; }
+                        std::ranges::transform(
+                            positions, positions.begin(), [&loc](const vec3 &position) { return position + loc; }
                         );
                     }
                 }
@@ -634,7 +632,7 @@ namespace importer
                 "IndexedFaceSet", "IndexedTriangleFanSet", "IndexedTriangleSet", "IndexedTriangleStripSet",
                 "TriangleFanSet", "TriangleSet",           "TriangleStripSet",
             };
-            const bool composed = std::find(kComposed.begin(), kComposed.end(), geometry) != kComposed.end();
+            const bool composed = std::ranges::find(kComposed, geometry) != kComposed.end();
             for (assimp::UvProjection &projection : projections)
             {
                 if (projection.kind == Kind::Box && geometry == "Box")
@@ -950,8 +948,7 @@ namespace importer
 
         double named_unit_meters(const std::string &name, const std::vector<std::pair<std::string, double>> &units)
         {
-            const auto found =
-                std::find_if(units.begin(), units.end(), [&name](const auto &unit) { return unit.first == name; });
+            const auto found = std::ranges::find_if(units, [&name](const auto &unit) { return unit.first == name; });
             return found != units.end() ? found->second : 0.0;
         }
 
@@ -961,9 +958,8 @@ namespace importer
             {
                 // Assimp compares the name in lowercase and rejects the file for any other.
                 std::string unit = assimp::amf_declared_unit(ctx.path).value_or("");
-                std::transform(
-                    unit.begin(), unit.end(), unit.begin(),
-                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); }
+                std::ranges::transform(
+                    unit, unit.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); }
                 );
                 out.meters_per_unit = named_unit_meters(
                     unit, { { "micron", 1e-6 },
@@ -983,7 +979,7 @@ namespace importer
                                          std::initializer_list<std::string_view> values
                                      )
                 {
-                    if (std::find(values.begin(), values.end(), value) != values.end())
+                    if (std::ranges::find(values, value) != values.end())
                     {
                         return true;
                     }

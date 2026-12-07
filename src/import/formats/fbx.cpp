@@ -211,7 +211,7 @@ namespace importer
                     local.translation.x, local.translation.y, local.translation.z, local.rotation.x, local.rotation.y,
                     local.rotation.z,    local.rotation.w,    local.scale.x,       local.scale.y,    local.scale.z
                 };
-                if (std::all_of(values.begin(), values.end(), [](ufbx_real v) { return std::isfinite(v); }))
+                if (std::ranges::all_of(values, [](ufbx_real v) { return std::isfinite(v); }))
                 {
                     continue;
                 }

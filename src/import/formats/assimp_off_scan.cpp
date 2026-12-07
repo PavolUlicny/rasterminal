@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <filesystem>
 #include <fstream>
 #include <ios>
 #include <iosfwd>
@@ -205,7 +204,7 @@ namespace importer::assimp
         }
         // Assimp reads the keyword's prefixes in this order and leaves an unprefixed file
         // without them.
-        const bool textured = token.compare(0, 2, "ST") == 0;
+        const bool textured = token.starts_with("ST");
         size_t at = textured ? 2 : 0;
         const bool colors = token.size() > at && token[at] == 'C';
         at += colors ? 1 : 0;
@@ -216,7 +215,7 @@ namespace importer::assimp
         const bool dimensioned = token.size() > at && token[at] == 'n';
         at += dimensioned ? 1 : 0;
         std::string pending = token.substr(std::min(at, token.size()));
-        if (pending.compare(0, 3, "OFF") == 0)
+        if (pending.starts_with("OFF"))
         {
             pending.erase(0, 3);
         }

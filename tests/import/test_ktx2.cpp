@@ -97,7 +97,7 @@ TEST(ktx2_decode, orientation_up_flips_rows)
     const size_t kvd = static_cast<size_t>(file[56]) | (static_cast<size_t>(file[57]) << 8U);
     const std::string entry = std::string("KTXorientation") + '\0' + "ru" + std::string(14, '\0');
     ASSERT_EQ(file[kvd], 31);
-    std::copy(entry.begin(), entry.end(), file.begin() + static_cast<std::ptrdiff_t>(kvd + 4));
+    std::ranges::copy(entry, file.begin() + static_cast<std::ptrdiff_t>(kvd + 4));
 
     std::vector<uint8_t> rgba;
     int w = 0;

@@ -221,7 +221,7 @@ namespace importer
             if (find_scalar_set(element, { "nx", "ny", "nz" }, found))
             {
                 layout.has_normals = true;
-                std::copy(found.begin(), found.end(), layout.normal.begin());
+                std::ranges::copy(found, layout.normal.begin());
                 claim(found, claimed);
             }
 
@@ -230,10 +230,10 @@ namespace importer
             };
             const auto has_uv_set = [&element, &found](const std::initializer_list<std::string_view> &names)
             { return find_scalar_set(element, names, found); };
-            if (std::any_of(uv_sets.begin(), uv_sets.end(), has_uv_set))
+            if (std::ranges::any_of(uv_sets, has_uv_set))
             {
                 layout.has_uvs = true;
-                std::copy(found.begin(), found.end(), layout.uv.begin());
+                std::ranges::copy(found, layout.uv.begin());
                 claim(found, claimed);
             }
 
@@ -256,9 +256,9 @@ namespace importer
             }
             if (splat)
             {
-                std::copy(scale_set.begin(), scale_set.end(), layout.scale.begin());
-                std::copy(rotation_set.begin(), rotation_set.end(), layout.rotation.begin());
-                std::copy(base_color_set.begin(), base_color_set.end(), layout.base_color.begin());
+                std::ranges::copy(scale_set, layout.scale.begin());
+                std::ranges::copy(rotation_set, layout.rotation.begin());
+                std::ranges::copy(base_color_set, layout.base_color.begin());
                 claim(scale_set, claimed);
                 claim(rotation_set, claimed);
                 claim(base_color_set, claimed);
@@ -271,10 +271,10 @@ namespace importer
             };
             const auto has_color_set = [&element, &found](const std::initializer_list<std::string_view> &names)
             { return find_scalar_set(element, names, found); };
-            const bool colors = std::any_of(color_sets.begin(), color_sets.end(), has_color_set);
+            const bool colors = std::ranges::any_of(color_sets, has_color_set);
             if (colors)
             {
-                std::copy(found.begin(), found.end(), layout.color.begin());
+                std::ranges::copy(found, layout.color.begin());
                 if (layout.splat)
                 {
                     claim(found, claimed);
@@ -285,7 +285,7 @@ namespace importer
                 {
                     const auto unsupported = [&element](size_t index)
                     { return !color_type_supported(element.properties[index].type); };
-                    if (std::any_of(found.begin(), found.end(), unsupported))
+                    if (std::ranges::any_of(found, unsupported))
                     {
                         ctx.fail("vertex color has an unsupported type");
                         return false;
@@ -317,13 +317,12 @@ namespace importer
                 for (size_t p = 0; p < element.properties.size(); p++)
                 {
                     const ply::Property &property = element.properties[p];
-                    if (property.is_list || property.name.compare(0, 7, "f_rest_") != 0)
+                    if (property.is_list || !property.name.starts_with("f_rest_"))
                     {
                         continue;
                     }
                     const std::string digits = property.name.substr(7);
-                    if (digits.empty() ||
-                        !std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; }))
+                    if (digits.empty() || !std::ranges::all_of(digits, [](char c) { return c >= '0' && c <= '9'; }))
                     {
                         continue;
                     }
@@ -331,7 +330,7 @@ namespace importer
                     canonical = canonical && coefficient != SIZE_MAX && std::to_string(coefficient) == digits;
                     numbered.emplace_back(coefficient, p);
                 }
-                std::sort(numbered.begin(), numbered.end());
+                std::ranges::sort(numbered);
                 std::vector<size_t> rest;
                 rest.reserve(numbered.size());
                 for (size_t i = 0; i < numbered.size(); i++)
@@ -368,7 +367,7 @@ namespace importer
                 {
                     ctx.diagnostics.note("ignored vertex list property '" + property.name + "'");
                 }
-                else if (property.name.rfind("splat:", 0) == 0 || property.name.rfind("skin:", 0) == 0)
+                else if (property.name.starts_with("splat:") || property.name.starts_with("skin:"))
                 {
                     ctx.diagnostics.note("ignored vertex property '" + property.name + "': the name is reserved");
                 }
@@ -687,12 +686,12 @@ namespace importer
                 }
                 const auto unsupported = [&element](size_t index)
                 { return !color_type_supported(element.properties[index].type); };
-                if (std::any_of(found.begin(), found.end(), unsupported))
+                if (std::ranges::any_of(found, unsupported))
                 {
                     ctx.fail("face color has an unsupported type");
                     return false;
                 }
-                std::copy(found.begin(), found.end(), layout.color.begin());
+                std::ranges::copy(found, layout.color.begin());
                 layout.has_colors = true;
                 claim(found, claimed);
 
@@ -725,7 +724,7 @@ namespace importer
             if (find_scalar_set(element, { "nx", "ny", "nz" }, normal))
             {
                 layout.has_normals = true;
-                std::copy(normal.begin(), normal.end(), layout.normal.begin());
+                std::ranges::copy(normal, layout.normal.begin());
                 claim(normal, claimed);
             }
 

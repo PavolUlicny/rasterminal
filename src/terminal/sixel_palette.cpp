@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
@@ -184,8 +185,8 @@ namespace sixel
         )
         {
             out.resize(positions.size());
-            std::transform(
-                positions.begin(), positions.end(), out.begin(), [px](std::size_t i)
+            std::ranges::transform(
+                positions, out.begin(), [px](std::size_t i)
                 { return static_cast<uint32_t>(px[i].load(std::memory_order_relaxed)) & 0x00FFFFFFu; }
             );
         }
@@ -262,7 +263,7 @@ namespace sixel
         {
             for (std::vector<int64_t> *m : { &m_wt, &m_r, &m_g, &m_b, &m_sq })
             {
-                std::fill(m->begin(), m->end(), int64_t{ 0 });
+                std::ranges::fill(*m, int64_t{ 0 });
             }
             for (const uint16_t k : hist.occupied())
             {
@@ -339,7 +340,7 @@ namespace sixel
         {
             while (static_cast<int>(m_boxes.size()) < count)
             {
-                const auto i = static_cast<std::size_t>(std::max_element(m_var.begin(), m_var.end()) - m_var.begin());
+                const auto i = static_cast<std::size_t>(std::ranges::max_element(m_var) - m_var.begin());
                 if (m_var[i] <= 0.0)
                 {
                     return;
@@ -509,7 +510,7 @@ namespace sixel
             pin_entries.reserve(pins.size());
             for (const Color pin : pins)
             {
-                const auto same = std::find(entries.begin(), entries.end(), pin);
+                const auto same = std::ranges::find(entries, pin);
                 if (same != entries.end())
                 {
                     pin_entries.push_back(static_cast<int>(same - entries.begin()));
@@ -526,7 +527,7 @@ namespace sixel
                 float nearest_d = std::numeric_limits<float>::max();
                 for (std::size_t j = 0; j < entries.size(); j++)
                 {
-                    if (std::find(pin_entries.begin(), pin_entries.end(), static_cast<int>(j)) != pin_entries.end())
+                    if (std::ranges::find(pin_entries, static_cast<int>(j)) != pin_entries.end())
                     {
                         continue;
                     }
@@ -641,7 +642,7 @@ namespace sixel
         const auto add = [this, &pinned](uint32_t rgb, std::size_t samples)
         {
             const Color c = unpack(rgb);
-            if (std::find(m_pins.begin(), m_pins.end(), c) == m_pins.end())
+            if (std::ranges::find(m_pins, c) == m_pins.end())
             {
                 m_pins.push_back(c);
                 pinned += samples;
@@ -696,7 +697,7 @@ namespace sixel
             const auto i = static_cast<std::size_t>(j);
             // Round now so the table and the error measure use what the terminal shows.
             const Color c = detail::percent_round_trip(srgb8_from_cielab({ lab.L[i], lab.a[i], lab.b[i] }));
-            if (std::find(palette.begin(), palette.end(), c) == palette.end())
+            if (std::ranges::find(palette, c) == palette.end())
             {
                 palette.push_back(c);
             }
@@ -735,7 +736,7 @@ namespace sixel
 
     bool FittedPalette::has_exact_entry(Color pin) const noexcept
     {
-        return std::find(m_entries.begin(), m_entries.end(), detail::percent_round_trip(pin)) != m_entries.end();
+        return std::ranges::find(m_entries, detail::percent_round_trip(pin)) != m_entries.end();
     }
 
     void FittedPalette::choose_size(int current)
@@ -788,14 +789,14 @@ namespace sixel
         }
         m_pinned_cells.clear();
         // Lowest priority first, so an earlier pin sharing a 6-bit cell overwrites a later one.
-        for (auto it = m_pins.rbegin(); it != m_pins.rend(); ++it)
+        for (const auto &pin : std::views::reverse(m_pins))
         {
-            const auto entry = std::find(m_entries.begin(), m_entries.end(), detail::percent_round_trip(*it));
+            const auto entry = std::ranges::find(m_entries, detail::percent_round_trip(pin));
             if (entry == m_entries.end())
             {
                 continue;
             }
-            const std::size_t cell = quant256_idx(*it);
+            const std::size_t cell = quant256_idx(pin);
             m_table[cell].store(
                 detail::pinned_entry(static_cast<int>(entry - m_entries.begin())), std::memory_order_relaxed
             );
@@ -834,8 +835,7 @@ namespace sixel
             return true;
         }
 
-        const auto step =
-            static_cast<std::size_t>(std::find(m_ladder.begin(), m_ladder.end(), m_budget) - m_ladder.begin());
+        const auto step = static_cast<std::size_t>(std::ranges::find(m_ladder, m_budget) - m_ladder.begin());
         fit(step, m_fresh);
         m_fit_error = m_fresh.error;
         const double current = detail::mean_error(m_cells, m_lab, &m_distances);
@@ -848,7 +848,7 @@ namespace sixel
             // nothing, so coverage hovering at the threshold cannot refit every frame.
             for (const Color pin : m_pins)
             {
-                const bool is_new = std::find(m_prev_pins.begin(), m_prev_pins.end(), pin) == m_prev_pins.end();
+                const bool is_new = std::ranges::find(m_prev_pins, pin) == m_prev_pins.end();
                 if (is_new && !has_exact_entry(pin))
                 {
                     refit = true;

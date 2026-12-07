@@ -119,7 +119,7 @@ TEST(gltf_json, shadowed_objects_are_the_replaced_object_values)
         const auto [first, last] = json.span(token);
         shadowed.push_back(text.substr(first, last - first));
     }
-    std::sort(shadowed.begin(), shadowed.end());
+    std::ranges::sort(shadowed);
     ASSERT_TRUE(shadowed == (std::vector<std::string>{ R"({"k":1})", R"({"x":0})" }));
 }
 

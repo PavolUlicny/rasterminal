@@ -1993,7 +1993,7 @@ TEST(framebuffer, kitty_parallel_deflate_across_threshold_sizes)
         else
         {
             ASSERT_EQ(payload.size(), rgb.size()); // raw fallback
-            std::copy(payload.begin(), payload.end(), rgb.begin());
+            std::ranges::copy(payload, rgb.begin());
         }
         ASSERT_EQ(rgb[0], 1);
         ASSERT_EQ(rgb[1], 2);
@@ -2041,7 +2041,7 @@ TEST(framebuffer, kitty_parallel_deflate_falls_back_when_a_chunk_fails)
     else
     {
         ASSERT_EQ(payload.size(), rgb.size()); // raw fallback
-        std::copy(payload.begin(), payload.end(), rgb.begin());
+        std::ranges::copy(payload, rgb.begin());
     }
     const size_t px = ((static_cast<size_t>(4) * W) + 4) * 3u;
     ASSERT_EQ(rgb[px], 60);

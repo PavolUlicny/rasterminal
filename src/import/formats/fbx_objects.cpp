@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <string>
 #include <utility>
 
@@ -21,7 +22,7 @@ namespace importer::fbx
 {
     namespace
     {
-        constexpr double kPi = 3.14159265358979323846;
+        constexpr double kPi = std::numbers::pi;
         constexpr double kHalfSqrt2 = 0.70710678118654752;
 
         void read_camera(const ufbx_camera &camera, scene::Camera &out)

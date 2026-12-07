@@ -238,9 +238,7 @@ namespace importer
         bool drop_cyclic_lod_groups(const cgltf_data &data, scene::Scene &out, ImportContext &ctx)
         {
             const size_t count = out.nodes.size();
-            if (std::none_of(
-                    out.nodes.begin(), out.nodes.end(), [](const scene::Node &n) { return n.lod.has_value(); }
-                ))
+            if (std::ranges::none_of(out.nodes, [](const scene::Node &n) { return n.lod.has_value(); }))
             {
                 return true;
             }

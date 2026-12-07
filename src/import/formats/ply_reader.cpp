@@ -304,7 +304,7 @@ namespace importer::ply
                 error = "line 1: expected \"ply\"";
                 return false;
             }
-            if (line.size() >= 3 && line.compare(0, 3, "\xEF\xBB\xBF") == 0)
+            if (line.size() >= 3 && line.starts_with("\xEF\xBB\xBF"))
             {
                 line.erase(0, 3);
             }
@@ -462,8 +462,8 @@ namespace importer::ply
                         }
                         property.name = tokens[2];
                     }
-                    const bool duplicate = std::any_of(
-                        element.properties.begin(), element.properties.end(),
+                    const bool duplicate = std::ranges::any_of(
+                        element.properties,
                         [&property](const Property &existing) { return existing.name == property.name; }
                     );
                     if (duplicate)

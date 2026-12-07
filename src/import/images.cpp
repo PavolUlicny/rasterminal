@@ -297,7 +297,7 @@ namespace importer
             attempted[item] = 1;
         }
 
-        std::fill(wanted.begin(), wanted.end(), 0);
+        std::ranges::fill(wanted, 0);
         for (const scene::Texture &texture : scene.textures)
         {
             if (texture.image == scene::NONE || texture.fallback == scene::NONE)

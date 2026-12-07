@@ -200,7 +200,7 @@ namespace importer::gltf
             constexpr std::string_view kMeshes = "/meshes/";
             constexpr std::string_view kWeights = "/weights";
             const std::string_view text = pointer;
-            if (text.size() > kMeshes.size() + kWeights.size() && text.substr(0, kMeshes.size()) == kMeshes &&
+            if (text.size() > kMeshes.size() + kWeights.size() && text.starts_with(kMeshes) &&
                 text.substr(text.size() - kWeights.size()) == kWeights)
             {
                 const std::string_view digits =
@@ -219,7 +219,7 @@ namespace importer::gltf
                  { "/extensions/KHR_node_visibility/visible", "/extensions/KHR_node_selectability/selectable",
                    "/extensions/KHR_node_hoverability/hoverable" })
             {
-                if (text.substr(0, 7) == "/nodes/" && text.size() > flag.size() &&
+                if (text.starts_with("/nodes/") && text.size() > flag.size() &&
                     text.substr(text.size() - flag.size()) == flag)
                 {
                     out.known = true;
@@ -454,9 +454,8 @@ namespace importer::gltf
                 {
                     // KHR_animation_pointer stores booleans as unsigned bytes, any nonzero one
                     // true; the scene holds 0 or 1.
-                    std::transform(
-                        sampler.values.begin(), sampler.values.end(), sampler.values.begin(),
-                        [](float value) { return value != 0.0f ? 1.0f : 0.0f; }
+                    std::ranges::transform(
+                        sampler.values, sampler.values.begin(), [](float value) { return value != 0.0f ? 1.0f : 0.0f; }
                     );
                 }
                 sampler.interpolation = interpolation(source_sampler.interpolation);
@@ -525,7 +524,7 @@ namespace importer::gltf
                 for (size_t slash = target.find('/', 1); slash != std::string::npos;
                      slash = target.find('/', slash + 1))
                 {
-                    if (targets.count(target.substr(0, slash)) != 0)
+                    if (targets.contains(target.substr(0, slash)))
                     {
                         return "channels target both " + target.substr(0, slash) + " and " + target + " within it";
                     }

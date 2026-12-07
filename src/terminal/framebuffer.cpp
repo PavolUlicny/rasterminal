@@ -833,7 +833,7 @@ void Framebuffer::encode_sixel_frame()
 
     // A worker allocation failure is swallowed by run_on_workers. Any uncovered
     // range therefore discards the parallel result and re-encodes serially.
-    const bool complete = std::all_of(m_par_covered.begin(), m_par_covered.end(), [](uint8_t c) { return c != 0u; });
+    const bool complete = std::ranges::all_of(m_par_covered, [](uint8_t c) { return c != 0u; });
     if (!complete)
     {
         m_buf.resize(before_header);

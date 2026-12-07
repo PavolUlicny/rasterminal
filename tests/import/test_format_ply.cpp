@@ -355,13 +355,9 @@ TEST(ply_scene, reserved_property_names_are_dropped)
     const importer::ImportResult result = import_scene_or_fail(file.path);
     ASSERT_TRUE(only_primitive(result.scene).vertices.custom.empty());
     const std::vector<std::string> &notes = result.diagnostics.messages();
+    ASSERT_TRUE(std::ranges::find(notes, "ignored vertex property 'splat:scale': the name is reserved") != notes.end());
     ASSERT_TRUE(
-        std::find(notes.begin(), notes.end(), "ignored vertex property 'splat:scale': the name is reserved") !=
-        notes.end()
-    );
-    ASSERT_TRUE(
-        std::find(notes.begin(), notes.end(), "ignored vertex property 'skin:dq_weight': the name is reserved") !=
-        notes.end()
+        std::ranges::find(notes, "ignored vertex property 'skin:dq_weight': the name is reserved") != notes.end()
     );
 }
 
@@ -748,7 +744,7 @@ TEST(ply_scene, texnumber_split_groups_interleaved_faces)
     const auto sources = [](const scene::Primitive &primitive)
     {
         std::vector<uint32_t> sorted = primitive.vertices.source_position;
-        std::sort(sorted.begin(), sorted.end());
+        std::ranges::sort(sorted);
         return sorted;
     };
 
@@ -1014,9 +1010,7 @@ TEST(ply_scene, splat_rotations_are_normalized)
         ASSERT_NEAR(rotation->values[i], expected[i], 1e-6f);
     }
     const std::vector<std::string> &notes = result.diagnostics.messages();
-    ASSERT_TRUE(
-        std::find(notes.begin(), notes.end(), "1 splat has a zero or non-finite rotation, read as none") != notes.end()
-    );
+    ASSERT_TRUE(std::ranges::find(notes, "1 splat has a zero or non-finite rotation, read as none") != notes.end());
 }
 
 // Double quaternions whose squared norm overflows or underflows still normalize to their axis.
@@ -1047,9 +1041,7 @@ TEST(ply_scene, splat_rotations_at_double_range_ends)
         ASSERT_NEAR(rotation->values[i], expected[i], 1e-6f);
     }
     const std::vector<std::string> &notes = result.diagnostics.messages();
-    ASSERT_TRUE(
-        std::find(notes.begin(), notes.end(), "1 splat has a zero or non-finite rotation, read as none") != notes.end()
-    );
+    ASSERT_TRUE(std::ranges::find(notes, "1 splat has a zero or non-finite rotation, read as none") != notes.end());
 }
 
 TEST(ply_scene, version_without_the_encoding)
@@ -1063,10 +1055,8 @@ TEST(ply_scene, version_without_the_encoding)
     const importer::ImportResult result = import_scene_or_fail(file.path);
     ASSERT_TRUE(result.scene.source.version == "1.0");
     const std::vector<scene::Property> &properties = result.scene.extras.properties;
-    const auto encoding = std::find_if(
-        properties.begin(), properties.end(),
-        [](const scene::Property &property) { return property.name == "encoding"; }
-    );
+    const auto encoding =
+        std::ranges::find_if(properties, [](const scene::Property &property) { return property.name == "encoding"; });
     ASSERT_TRUE(encoding != properties.end());
     ASSERT_TRUE(encoding->value == "binary_little_endian");
 }

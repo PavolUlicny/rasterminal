@@ -358,10 +358,8 @@ namespace importer::gltf
         {
             const std::vector<int> tokens = document.shadowed_objects();
             std::vector<std::pair<size_t, size_t>> spans(tokens.size());
-            std::transform(
-                tokens.begin(), tokens.end(), spans.begin(), [&](int token) { return document.span(token); }
-            );
-            std::sort(spans.begin(), spans.end());
+            std::ranges::transform(tokens, spans.begin(), [&](int token) { return document.span(token); });
+            std::ranges::sort(spans);
             size_t blanked_to = 0;
             for (const auto &[first, last] : spans)
             {

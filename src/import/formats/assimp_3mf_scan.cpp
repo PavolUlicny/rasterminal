@@ -32,8 +32,8 @@ namespace importer::assimp
             return out;
         }
         const auto relationships_list = document.child("Relationships").children("Relationship");
-        const auto found = std::find_if(
-            relationships_list.begin(), relationships_list.end(),
+        const auto found = std::ranges::find_if(
+            relationships_list,
             [](const pugi::xml_node &relationship)
             {
                 return std::string_view(relationship.attribute("Type").as_string()) ==

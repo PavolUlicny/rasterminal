@@ -271,7 +271,7 @@ namespace importer::gltf
                     }
                     else
                     {
-                        const auto entry = std::find(splat.sh.begin(), splat.sh.end(), &attribute);
+                        const auto entry = std::ranges::find(splat.sh, &attribute);
                         if (entry != splat.sh.end())
                         {
                             const size_t index = static_cast<size_t>(entry - splat.sh.begin());
@@ -345,8 +345,8 @@ namespace importer::gltf
             {
                 return false;
             }
-            if (!std::all_of(
-                    out.texcoords.begin(), out.texcoords.end(),
+            if (!std::ranges::all_of(
+                    out.texcoords,
                     [&](const auto &entry)
                     {
                         return check_attribute_type(*entry.second.attribute, quantized, path, ctx) &&
@@ -356,8 +356,8 @@ namespace importer::gltf
             {
                 return false;
             }
-            if (!std::all_of(
-                    out.colors.begin(), out.colors.end(),
+            if (!std::ranges::all_of(
+                    out.colors,
                     [&](const auto &entry)
                     {
                         return check_attribute_type(*entry.second.attribute, quantized, path, ctx) &&
@@ -367,8 +367,8 @@ namespace importer::gltf
             {
                 return false;
             }
-            if (!std::all_of(
-                    out.joints.begin(), out.joints.end(),
+            if (!std::ranges::all_of(
+                    out.joints,
                     [&](const auto &entry)
                     {
                         return check_attribute_type(*entry.second.attribute, quantized, path, ctx) &&
@@ -378,8 +378,8 @@ namespace importer::gltf
             {
                 return false;
             }
-            if (!std::all_of(
-                    out.weights.begin(), out.weights.end(),
+            if (!std::ranges::all_of(
+                    out.weights,
                     [&](const auto &entry)
                     {
                         return check_attribute_type(*entry.second.attribute, quantized, path, ctx) &&
@@ -396,9 +396,8 @@ namespace importer::gltf
                 return false;
             }
 
-            const auto missing_weight = std::find_if(
-                out.joints.begin(), out.joints.end(),
-                [&](const auto &entry) { return out.weights.find(entry.first) == out.weights.end(); }
+            const auto missing_weight = std::ranges::find_if(
+                out.joints, [&](const auto &entry) { return out.weights.find(entry.first) == out.weights.end(); }
             );
             if (missing_weight != out.joints.end())
             {
@@ -408,9 +407,8 @@ namespace importer::gltf
                 );
                 return false;
             }
-            const auto missing_joint = std::find_if(
-                out.weights.begin(), out.weights.end(),
-                [&](const auto &entry) { return out.joints.find(entry.first) == out.joints.end(); }
+            const auto missing_joint = std::ranges::find_if(
+                out.weights, [&](const auto &entry) { return out.joints.find(entry.first) == out.joints.end(); }
             );
             if (missing_joint != out.weights.end())
             {
@@ -460,8 +458,8 @@ namespace importer::gltf
             }
             const auto collect = [&sources](std::map<int, AttributeSource> &sets)
             {
-                std::transform(
-                    sets.begin(), sets.end(), std::back_inserter(sources),
+                std::ranges::transform(
+                    sets, std::back_inserter(sources),
                     [](std::pair<const int, AttributeSource> &entry) { return &entry.second; }
                 );
             };
@@ -469,9 +467,8 @@ namespace importer::gltf
             collect(attributes.colors);
             collect(attributes.joints);
             collect(attributes.weights);
-            std::transform(
-                attributes.custom.begin(), attributes.custom.end(), std::back_inserter(sources),
-                [](AttributeSource &entry) { return &entry; }
+            std::ranges::transform(
+                attributes.custom, std::back_inserter(sources), [](AttributeSource &entry) { return &entry; }
             );
             if (attributes.has_splat)
             {
@@ -479,9 +476,8 @@ namespace importer::gltf
                 sources.push_back(&attributes.splat.rotation);
                 sources.push_back(&attributes.splat.opacity);
                 sources.push_back(&attributes.splat.base_color);
-                std::transform(
-                    attributes.splat.sh.begin(), attributes.splat.sh.end(), std::back_inserter(sources),
-                    [](AttributeSource &entry) { return &entry; }
+                std::ranges::transform(
+                    attributes.splat.sh, std::back_inserter(sources), [](AttributeSource &entry) { return &entry; }
                 );
             }
 
@@ -683,10 +679,8 @@ namespace importer::gltf
                     ctx.fail(path + ": " + error);
                     return false;
                 }
-                if (primitive.indices->is_sparse != 0 && std::any_of(
-                                                             source_indices.begin(), source_indices.end(),
-                                                             [&](uint32_t index) { return index >= position.count; }
-                                                         ))
+                if (primitive.indices->is_sparse != 0 &&
+                    std::ranges::any_of(source_indices, [&](uint32_t index) { return index >= position.count; }))
                 {
                     ctx.fail(path + ": an index is past the vertex count");
                     return false;
@@ -972,9 +966,8 @@ namespace importer::gltf
                     {
                         return false;
                     }
-                    const auto too_large = std::find_if(
-                        joint_values.begin(), joint_values.end(),
-                        [](uint32_t value) { return value > std::numeric_limits<uint16_t>::max(); }
+                    const auto too_large = std::ranges::find_if(
+                        joint_values, [](uint32_t value) { return value > std::numeric_limits<uint16_t>::max(); }
                     );
                     if (too_large != joint_values.end())
                     {
@@ -1260,7 +1253,7 @@ namespace importer::gltf
                         shape.tangents = as_vec3(values);
                         break;
                     case cgltf_attribute_type_texcoord:
-                        if (base.texcoords.find(attribute.index) == base.texcoords.end())
+                        if (!base.texcoords.contains(attribute.index))
                         {
                             ctx.fail(path + ": TEXCOORD_" + std::to_string(attribute.index) + " has no base set");
                             return false;
@@ -1278,7 +1271,7 @@ namespace importer::gltf
                         break;
                     case cgltf_attribute_type_color:
                     {
-                        if (base.colors.find(attribute.index) == base.colors.end())
+                        if (!base.colors.contains(attribute.index))
                         {
                             ctx.fail(path + ": COLOR_" + std::to_string(attribute.index) + " has no base set");
                             return false;

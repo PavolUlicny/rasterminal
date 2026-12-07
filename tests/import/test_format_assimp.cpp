@@ -33,6 +33,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <string>
 #include <system_error>
 #include <unordered_set>
@@ -267,8 +268,8 @@ Frame Root {
 
     bool has_property(const scene::Extras &extras, const std::string &name, const std::string &value)
     {
-        return std::any_of(
-            extras.properties.begin(), extras.properties.end(), [&name, &value](const scene::Property &property)
+        return std::ranges::any_of(
+            extras.properties, [&name, &value](const scene::Property &property)
             { return property.name == name && property.value == value; }
         );
     }
@@ -276,7 +277,7 @@ Frame Root {
     bool has_note(const importer::ImportResult &result, const std::string &message)
     {
         const std::vector<std::string> &messages = result.diagnostics.messages();
-        return std::find(messages.begin(), messages.end(), message) != messages.end();
+        return std::ranges::find(messages, message) != messages.end();
     }
 
     void put_le(std::string &out, uint32_t value, size_t bytes)
@@ -1937,9 +1938,8 @@ namespace
 
     float opacity_of(const scene::Scene &scene, const std::string &name)
     {
-        const auto found = std::find_if(
-            scene.materials.begin(), scene.materials.end(),
-            [&name](const scene::Material &material) { return material.name == name; }
+        const auto found = std::ranges::find_if(
+            scene.materials, [&name](const scene::Material &material) { return material.name == name; }
         );
         return found != scene.materials.end() ? found->phong.value_or(scene::Phong{}).opacity : -1.0f;
     }
@@ -2487,9 +2487,8 @@ TEST(assimp_scene, uv_channel_disagreement_follows_the_first_mesh)
     ASSERT_EQ(phong.diffuse_texture.uv_set, uint32_t{ 1 });
     const std::vector<std::string> &messages = ctx.diagnostics.messages();
     ASSERT_TRUE(
-        std::find(
-            messages.begin(), messages.end(),
-            "material 'shared': its meshes disagree on UV channel 2, using the first mesh's set"
+        std::ranges::find(
+            messages, "material 'shared': its meshes disagree on UV channel 2, using the first mesh's set"
         ) != messages.end()
     );
 }
@@ -3350,7 +3349,7 @@ TEST(assimp_scene, unusable_frame_rate_is_named)
 
         ASSERT_NEAR(out.animations[0].samplers[0].times[1], 2.0, 1e-12);
         const std::vector<std::string> &messages = ctx.diagnostics.messages();
-        ASSERT_TRUE(std::find(messages.begin(), messages.end(), c.note) != messages.end());
+        ASSERT_TRUE(std::ranges::find(messages, c.note) != messages.end());
     }
 }
 
@@ -3399,8 +3398,8 @@ TEST(assimp_scene, irrlicht_animator_keys_are_milliseconds_and_rotation_steps)
     ASSERT_NEAR(out.animations[1].samplers[0].times[1], 0.4, 1e-12);
     const std::vector<std::string> &messages = ctx.diagnostics.messages();
     ASSERT_TRUE(
-        std::find(
-            messages.begin(), messages.end(),
+        std::ranges::find(
+            messages,
             "animation 'Irr_GlobalAnimChannel': node 'Mover' repeats or extrapolates beyond its keys, which the "
             "scene cannot hold; it holds the end keys instead"
         ) != messages.end()
@@ -3636,9 +3635,8 @@ TEST(assimp_scene, x3d_light_cones_range_and_shadows)
     );
 
     ASSERT_EQ(scene.lights.size(), size_t{ 2 });
-    const auto lamp = std::find_if(
-        scene.lights.begin(), scene.lights.end(), [](const scene::Light &light) { return light.name == "lamp"; }
-    );
+    const auto lamp =
+        std::ranges::find_if(scene.lights, [](const scene::Light &light) { return light.name == "lamp"; });
     ASSERT_TRUE(lamp != scene.lights.end());
     ASSERT_EQ(lamp->type, scene::LightType::Spot);
     ASSERT_NEAR(lamp->inner_cone, 0.3f, 1e-6f);
@@ -4085,11 +4083,7 @@ CameraObject $square
     );
     ASSERT_EQ(scene.cameras.size(), size_t{ 2 });
     const auto camera = [&scene](const char *name)
-    {
-        return *std::find_if(
-            scene.cameras.begin(), scene.cameras.end(), [name](const scene::Camera &c) { return c.name == name; }
-        );
-    };
+    { return *std::ranges::find_if(scene.cameras, [name](const scene::Camera &c) { return c.name == name; }); };
     const scene::Camera wide = camera("Wide");
     ASSERT_NEAR(wide.yfov, 1.0471976, 1e-6);
     ASSERT_NEAR(wide.aspect_ratio, 1.7320508, 1e-6);
@@ -4240,7 +4234,8 @@ TEST(assimp_scene, sphere_projection_seam_and_poles)
             }
             // On the seam one libm's longitude sits just below a whole turn and another's at 0,
             // the same point of the texture, so the distance is taken around the circle.
-            const float longitude = (std::atan2(p.x, p.z) + 3.14159265F) / (2.0F * 3.14159265F);
+            const float longitude =
+                (std::atan2(p.x, p.z) + std::numbers::pi_v<float>) / (2.0F * std::numbers::pi_v<float>);
             const float apart = std::fabs(uvs[v].x - longitude);
             ASSERT_NEAR(apart - std::round(apart), 0.0F, 1e-4F);
         }
@@ -4365,9 +4360,8 @@ TEST(assimp_scene, x3d_cylinder_caps_cut_a_circle_from_the_image)
     {
         std::array<uint32_t, 3> corners = { primitive.indices[t], primitive.indices[t + 1], primitive.indices[t + 2] };
         const float y = primitive.vertices.positions[corners[0]].y;
-        if (std::any_of(
-                corners.begin(), corners.end(),
-                [&](uint32_t v) { return primitive.vertices.positions[v].y != y || std::fabs(y) != 1.0F; }
+        if (std::ranges::any_of(
+                corners, [&](uint32_t v) { return primitive.vertices.positions[v].y != y || std::fabs(y) != 1.0F; }
             ))
         {
             continue;

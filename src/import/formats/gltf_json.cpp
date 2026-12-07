@@ -203,14 +203,13 @@ namespace importer::gltf
             }
             const std::string plain = decode_json_string(raw);
             // Decoding never lengthens a string; text that still needs escapes keeps them.
-            if (std::any_of(
-                    plain.begin(), plain.end(),
-                    [](char c) { return c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20; }
+            if (std::ranges::any_of(
+                    plain, [](char c) { return c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20; }
                 ))
             {
                 continue;
             }
-            std::copy(plain.begin(), plain.end(), text + start);
+            std::ranges::copy(plain, text + start);
             text[start + plain.size()] = '"';
             std::fill(text + start + plain.size() + 1, text + end + 1, ' ');
         }

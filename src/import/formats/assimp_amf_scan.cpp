@@ -3,7 +3,6 @@
 #include "src/import/formats/assimp_scan.h"
 #include "src/platform/path.h"
 
-#include <filesystem>
 #include <fstream>
 #include <ios>
 #include <iosfwd>

@@ -103,7 +103,7 @@ namespace importer::assimp
     TexelLayout embedded_texel_layout(std::string_view hint, bool amf_origin)
     {
         const std::string_view head = hint.substr(0, 8);
-        const bool well_formed_rgba = head.size() == 8 && head.compare(0, 4, "rgba") == 0 &&
+        const bool well_formed_rgba = head.size() == 8 && head.starts_with("rgba") &&
                                       head.find_first_not_of("80", 4) == std::string_view::npos &&
                                       head.find('8', 4) != std::string_view::npos;
         return amf_origin && well_formed_rgba ? TexelLayout::RgbaInterleaved : TexelLayout::ArgbTexels;
@@ -388,8 +388,8 @@ namespace importer::assimp
                 if (mapping != aiTextureMapping_UV)
                 {
                     const MaterialProjections projections = material_projections(material);
-                    const auto found = std::find_if(
-                        projections.textures.begin(), projections.textures.end(), [&](const ProjectedTexture &texture)
+                    const auto found = std::ranges::find_if(
+                        projections.textures, [&](const ProjectedTexture &texture)
                         { return texture.type == static_cast<unsigned int>(type) && texture.index == tex_index; }
                     );
                     if (found == projections.textures.end())
@@ -432,7 +432,7 @@ namespace importer::assimp
                 numeric_star_ref ? authored.c_str() : authored.c_str() + (authored[0] == '*' ? 1 : 0)
             );
             // Blender's // prefix is model-relative, not UNC.
-            if (extension == ".blend" && authored.rfind("//", 0) == 0)
+            if (extension == ".blend" && authored.starts_with("//"))
             {
                 authored.erase(0, 2);
             }
@@ -550,8 +550,8 @@ namespace importer::assimp
         // effect states no transparency or a value is not a number.
         std::optional<double> collada_opacity(const ColladaEffect &effect, bool inverted_transparency)
         {
-            const bool stated = effect.fields.count("transparency") != 0;
-            if ((!stated && effect.fields.count("transparent") == 0) || !effect.transparency || !effect.transparent)
+            const bool stated = effect.fields.contains("transparency");
+            if ((!stated && !effect.fields.contains("transparent")) || !effect.transparency || !effect.transparent)
             {
                 return std::nullopt;
             }
@@ -592,7 +592,7 @@ namespace importer::assimp
             // the effect, a value equal to that default is taken as unstated.
             const auto collada_default = [&](const char *field, bool equals_default) {
                 return collada &&
-                       (collada_effect != nullptr ? collada_effect->fields.count(field) == 0 : equals_default);
+                       (collada_effect != nullptr ? !collada_effect->fields.contains(field) : equals_default);
             };
             Values out;
             const auto note_skipped = [&](const char *key)

@@ -10,7 +10,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
-#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <ios>
@@ -77,7 +76,7 @@ namespace importer::assimp
                 }
                 out.back().push_back(c);
             }
-            std::transform(out.begin(), out.end(), out.begin(), step_id);
+            std::ranges::transform(out, out.begin(), step_id);
             return out;
         }
 
@@ -187,9 +186,8 @@ namespace importer::assimp
 
             static std::string upper(std::string text)
             {
-                std::transform(
-                    text.begin(), text.end(), text.begin(),
-                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); }
+                std::ranges::transform(
+                    text, text.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); }
                 );
                 return text;
             }
@@ -230,9 +228,7 @@ namespace importer::assimp
             // An index, since std::array's iterator is a pointer only in some standard libraries.
             const auto index = static_cast<size_t>(std::distance(
                 kPrefixes.begin(),
-                std::find_if(
-                    kPrefixes.begin(), kPrefixes.end(), [&prefix](const auto &entry) { return entry.first == prefix; }
-                )
+                std::ranges::find_if(kPrefixes, [&prefix](const auto &entry) { return entry.first == prefix; })
             ));
             return index < kPrefixes.size() ? kPrefixes.at(index).second : 0.0;
         }
@@ -317,9 +313,8 @@ namespace importer::assimp
         const std::map<std::string, StepInstance> &instances = scanner.instances();
 
         // IfcProject's ninth attribute is UnitsInContext, the same in IFC2x3 and IFC4.
-        const auto project = std::find_if(
-            instances.begin(), instances.end(), [](const auto &entry) { return entry.second.type == "IFCPROJECT"; }
-        );
+        const auto project =
+            std::ranges::find_if(instances, [](const auto &entry) { return entry.second.type == "IFCPROJECT"; });
         if (project == instances.end() || project->second.arguments.size() < 9)
         {
             return 0.0;

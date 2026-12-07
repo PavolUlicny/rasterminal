@@ -385,7 +385,7 @@ namespace importer
 
             bool process(std::string_view line, size_t line_number)
             {
-                if (line_number == 1 && line.substr(0, kUtf8Bom.size()) == kUtf8Bom)
+                if (line_number == 1 && line.starts_with(kUtf8Bom))
                 {
                     line.remove_prefix(kUtf8Bom.size());
                 }

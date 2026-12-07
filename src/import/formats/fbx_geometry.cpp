@@ -209,13 +209,11 @@ namespace importer::fbx
                 {
                     return false;
                 }
-                return std::all_of(
-                           uv_sets_.begin(), uv_sets_.end(),
-                           [&](size_t set) { return same(mesh_->uv_sets.data[set].vertex_uv); }
+                return std::ranges::all_of(
+                           uv_sets_, [&](size_t set) { return same(mesh_->uv_sets.data[set].vertex_uv); }
                        ) &&
-                       std::all_of(
-                           color_sets_.begin(), color_sets_.end(),
-                           [&](size_t set) { return same(mesh_->color_sets.data[set].vertex_color); }
+                       std::ranges::all_of(
+                           color_sets_, [&](size_t set) { return same(mesh_->color_sets.data[set].vertex_color); }
                        );
             }
 

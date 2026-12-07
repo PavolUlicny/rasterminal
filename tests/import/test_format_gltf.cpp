@@ -199,9 +199,7 @@ namespace
     bool has_note(const importer::ImportResult &result, const std::string &expected)
     {
         const std::vector<std::string> &messages = result.diagnostics.messages();
-        return std::any_of(
-            messages.begin(), messages.end(), [&expected](const std::string &message) { return message == expected; }
-        );
+        return std::ranges::any_of(messages, [&expected](const std::string &message) { return message == expected; });
     }
 
     std::string base64_encode(const std::vector<uint8_t> &bytes)
@@ -1547,8 +1545,7 @@ TEST(gltf_scene, draco_cube)
     // four accessors.
     std::vector<uint8_t> renumbered = bin;
     const uint8_t position_entry[] = { 0, 9, 3, 0, 0 };
-    const auto at =
-        std::search(renumbered.begin(), renumbered.end(), std::begin(position_entry), std::end(position_entry));
+    const auto at = std::ranges::search(renumbered, position_entry).begin();
     ASSERT_TRUE(at != renumbered.end());
     at[4] = 99;
     std::string renumbered_json = json;

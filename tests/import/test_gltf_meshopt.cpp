@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -397,8 +398,22 @@ TEST(gltf_meshopt_decode, filters)
     constexpr size_t small_count = 3;
     // Octahedral normals at 16-bit (stride 8) and 8-bit (stride 4).
     const float oct_normals[16] = {
-        0.0f, 0.0f, 1.0f, 0.0f, 1.0f,        0.0f,        0.0f,        0.0f,
-        0.0f, 1.0f, 0.0f, 0.0f, 0.57735027f, 0.57735027f, 0.57735027f, 0.0f,
+        0.0f,
+        0.0f,
+        1.0f,
+        0.0f,
+        1.0f,
+        0.0f,
+        0.0f,
+        0.0f,
+        0.0f,
+        1.0f,
+        0.0f,
+        0.0f,
+        std::numbers::inv_sqrt3_v<float>,
+        std::numbers::inv_sqrt3_v<float>,
+        std::numbers::inv_sqrt3_v<float>,
+        0.0f,
     };
     std::vector<uint8_t> oct16(normal_count * 8);
     meshopt_encodeFilterOct(oct16.data(), normal_count, 8, 16, oct_normals);

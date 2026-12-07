@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -35,7 +36,7 @@ namespace importer::assimp
 {
     namespace
     {
-        constexpr double kPi = 3.14159265358979323846;
+        constexpr double kPi = std::numbers::pi;
 
         bool finite(float value)
         {
@@ -446,7 +447,7 @@ namespace importer::assimp
                 const ColladaCamera *const collada = authored != authored_cameras.end() ? &authored->second : nullptr;
                 // Assimp names a Collada node without id or sid by this prefix, which the
                 // optics reader cannot reproduce.
-                if (collada == nullptr && name.rfind("$ColladaAutoName$", 0) == 0)
+                if (collada == nullptr && name.starts_with("$ColladaAutoName$"))
                 {
                     ctx.diagnostics.note(
                         "camera '" + name + "': its node has no id or sid, so its optics were not read"
@@ -568,9 +569,8 @@ namespace importer::assimp
             for (size_t v = 0; v < influences.size(); ++v)
             {
                 std::vector<std::pair<uint16_t, float>> &pairs = influences[v];
-                std::stable_sort(
-                    pairs.begin(), pairs.end(),
-                    [](const std::pair<uint16_t, float> &a, const std::pair<uint16_t, float> &b)
+                std::ranges::stable_sort(
+                    pairs, [](const std::pair<uint16_t, float> &a, const std::pair<uint16_t, float> &b)
                     { return a.second > b.second; }
                 );
                 if (used[v] != 0)
@@ -688,9 +688,8 @@ namespace importer::assimp
                     }
                     const scene::dmat4 offset = to_matrix(bone.mOffsetMatrix);
                     std::vector<size_t> &candidates = joints_of_node[node->second];
-                    const auto same = std::find_if(
-                        candidates.begin(), candidates.end(),
-                        [&offsets, &offset](size_t joint) { return offsets[joint].m == offset.m; }
+                    const auto same = std::ranges::find_if(
+                        candidates, [&offsets, &offset](size_t joint) { return offsets[joint].m == offset.m; }
                     );
                     size_t joint = joints.size();
                     if (same != candidates.end())

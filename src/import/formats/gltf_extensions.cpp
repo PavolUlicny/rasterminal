@@ -303,7 +303,7 @@ namespace importer::gltf
             {
                 sorted_levels[i] = { group.levels[i], i };
             }
-            std::sort(sorted_levels.begin(), sorted_levels.end());
+            std::ranges::sort(sorted_levels);
             size_t repeat = group.levels.size();
             for (size_t i = 1; i < sorted_levels.size(); i++)
             {
@@ -628,9 +628,7 @@ namespace importer::gltf
         for (size_t i = 0; i < data.extensions_required_count; ++i)
         {
             const std::string name = json_text(data.extensions_required[i]);
-            if (!std::binary_search(
-                    std::begin(SUPPORTED_EXTENSIONS), std::end(SUPPORTED_EXTENSIONS), std::string_view(name)
-                ))
+            if (!std::ranges::binary_search(SUPPORTED_EXTENSIONS, std::string_view(name)))
             {
                 ctx.fail("extension " + name + " is required but not supported");
                 return false;
@@ -751,9 +749,8 @@ namespace importer::gltf
                 complete = complete && attribute != nullptr;
                 coefficients.push_back(attribute);
             }
-            const bool any = std::any_of(
-                coefficients.begin(), coefficients.end(), [](const cgltf_attribute *entry) { return entry != nullptr; }
-            );
+            const bool any =
+                std::ranges::any_of(coefficients, [](const cgltf_attribute *entry) { return entry != nullptr; });
             const std::string degree_name = "SH_DEGREE_" + std::to_string(degree);
             if (any && !complete)
             {
@@ -798,7 +795,7 @@ namespace importer::gltf
         for (size_t i = 0; i < count; ++i)
         {
             const std::string name = json_text(extensions[i].name);
-            const bool skipped = std::find(mapped.begin(), mapped.end(), std::string_view(name)) != mapped.end();
+            const bool skipped = std::ranges::find(mapped, std::string_view(name)) != mapped.end();
             if (!skipped)
             {
                 out.extensions.push_back(scene::Property{ name,

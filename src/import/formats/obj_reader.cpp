@@ -94,9 +94,8 @@ namespace importer::obj
 
         void count_skipped(std::vector<Skipped> &skipped, std::string_view keyword, uint64_t count, bool known)
         {
-            const auto found = std::find_if(
-                skipped.begin(), skipped.end(), [&](const Skipped &entry) { return entry.keyword == keyword; }
-            );
+            const auto found =
+                std::ranges::find_if(skipped, [&](const Skipped &entry) { return entry.keyword == keyword; });
             if (found != skipped.end())
             {
                 found->count += count;
@@ -511,9 +510,7 @@ namespace importer::obj
                     chunk_.libraries.emplace_back(name);
                     return true;
                 }
-                const bool known =
-                    std::find(kKnownSkipped.begin(), kKnownSkipped.end(), keyword) != kKnownSkipped.end() ||
-                    keyword == "csh";
+                const bool known = std::ranges::find(kKnownSkipped, keyword) != kKnownSkipped.end() || keyword == "csh";
                 count_skipped(chunk_.skipped, keyword, 1, known);
                 return true;
             }
@@ -751,9 +748,9 @@ namespace importer::obj
             // Writes a chunk's entries where `at` puts them, a range no other chunk writes.
             void write(const Chunk &chunk, const Placement &at, bool colored)
             {
-                std::copy(chunk.positions.begin(), chunk.positions.end(), out_.positions.data() + (at.positions * 3));
-                std::copy(chunk.texcoords.begin(), chunk.texcoords.end(), out_.texcoords.data() + (at.texcoords * 2));
-                std::copy(chunk.normals.begin(), chunk.normals.end(), out_.normals.data() + (at.normals * 3));
+                std::ranges::copy(chunk.positions, out_.positions.data() + (at.positions * 3));
+                std::ranges::copy(chunk.texcoords, out_.texcoords.data() + (at.texcoords * 2));
+                std::ranges::copy(chunk.normals, out_.normals.data() + (at.normals * 3));
                 if (colored)
                 {
                     float *colors = out_.colors.data() + (at.positions * 3);
@@ -765,13 +762,13 @@ namespace importer::obj
                     }
                     else
                     {
-                        std::copy(chunk.colors.begin(), chunk.colors.end(), colors);
-                        std::copy(chunk.colored.begin(), chunk.colored.end(), flags);
+                        std::ranges::copy(chunk.colors, colors);
+                        std::ranges::copy(chunk.colored, flags);
                     }
                 }
 
                 Corner *corners = out_.corners.data() + at.corners;
-                std::copy(chunk.corners.begin(), chunk.corners.end(), corners);
+                std::ranges::copy(chunk.corners, corners);
                 const auto resolve = [](uint32_t &field, uint32_t flags, uint32_t bit, size_t base)
                 {
                     if ((flags & bit) == 0U)
@@ -796,8 +793,8 @@ namespace importer::obj
                     resolve(corner.normal, flags, kRelativeNormal, at.normals);
                 }
 
-                std::transform(
-                    chunk.elements.begin(), chunk.elements.end(), out_.elements.data() + at.elements,
+                std::ranges::transform(
+                    chunk.elements, out_.elements.data() + at.elements,
                     [&](Element element)
                     {
                         element.state = at.states[element.state];

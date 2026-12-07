@@ -538,9 +538,8 @@ namespace importer
                 {
                     ignored.emplace_back("-type");
                 }
-                std::transform(
-                    map.unknown.begin(), map.unknown.end(), std::back_inserter(ignored),
-                    [](const std::string &option) { return "-" + option; }
+                std::ranges::transform(
+                    map.unknown, std::back_inserter(ignored), [](const std::string &option) { return "-" + option; }
                 );
                 kept = !ignored.empty();
                 if (kept)
@@ -756,8 +755,8 @@ namespace importer
                             }
                             triangles.clear();
                             triangulator.triangulate(polygon.data(), polygon.size(), triangles);
-                            std::transform(
-                                triangles.begin(), triangles.end(), std::back_inserter(indices),
+                            std::ranges::transform(
+                                triangles, std::back_inserter(indices),
                                 [&](uint32_t triangle_corner) { return ids[triangle_corner]; }
                             );
                             pending.polygons = true;
@@ -855,7 +854,7 @@ namespace importer
                     used[corner.position] = 1;
                 }
                 // Every element has a corner, so some position is used.
-                const size_t first = static_cast<size_t>(std::find(used.begin(), used.end(), 1) - used.begin());
+                const size_t first = static_cast<size_t>(std::ranges::find(used, 1) - used.begin());
                 std::array<double, 3> low = { positions[first * 3], positions[(first * 3) + 1],
                                               positions[(first * 3) + 2] };
                 std::array<double, 3> high = low;

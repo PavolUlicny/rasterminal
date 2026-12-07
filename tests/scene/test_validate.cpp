@@ -128,7 +128,7 @@ namespace
     void expect_error(const scene::Scene &s, const std::string &path)
     {
         const std::string result = scene::validate(s);
-        if (result.rfind(path + ": ", 0) != 0)
+        if (!result.starts_with(path + ": "))
         {
             ASSERT_FAIL("expected \"" + path + "\", got \"" + result + "\"");
         }

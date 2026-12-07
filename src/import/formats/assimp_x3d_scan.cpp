@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <filesystem>
 #include <fstream>
 #include <ios>
 #include <iosfwd>
@@ -68,10 +67,8 @@ namespace importer::assimp
         {
             // An index, since std::array's iterator is a pointer only in some standard libraries.
             const auto index = static_cast<size_t>(std::distance(
-                kX3dGeometries.begin(), std::find_if(
-                                            kX3dGeometries.begin(), kX3dGeometries.end(),
-                                            [name](const X3dGeometry &type) { return type.name == name; }
-                                        )
+                kX3dGeometries.begin(),
+                std::ranges::find_if(kX3dGeometries, [name](const X3dGeometry &type) { return type.name == name; })
             ));
             return index < kX3dGeometries.size() ? &kX3dGeometries.at(index) : nullptr;
         }
@@ -317,8 +314,8 @@ namespace importer::assimp
                 "HAnimJoint",    "HAnimSegment",   "HAnimSite",   "Inline",      "LOD",          "LayoutGroup",
                 "PickableGroup", "ScreenGroup",    "Switch",      "Viewport",
             };
-            if ((use && std::find(kFollowed.begin(), kFollowed.end(), name) != kFollowed.end()) ||
-                std::find(kUnfollowed.begin(), kUnfollowed.end(), name) != kUnfollowed.end())
+            if ((use && std::ranges::find(kFollowed, name) != kFollowed.end()) ||
+                std::ranges::find(kUnfollowed, name) != kUnfollowed.end())
             {
                 complete = false;
             }

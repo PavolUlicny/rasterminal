@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -50,7 +51,7 @@ namespace importer::fbx
                     return "not strictly increasing";
                 }
             }
-            if (std::any_of(keys.values.begin(), keys.values.end(), [](float value) { return !std::isfinite(value); }))
+            if (std::ranges::any_of(keys.values, [](float value) { return !std::isfinite(value); }))
             {
                 return "not finite";
             }
@@ -226,9 +227,8 @@ namespace importer::fbx
                 const float *first = keys.values.data() + (a * components);
                 return std::equal(first, first + components, keys.values.data() + (b * components));
             };
-            if (std::any_of(
-                    keys.flags.begin(), keys.flags.end(),
-                    [](uint32_t flags) { return (flags & UFBX_BAKED_KEY_STEP_RIGHT) != 0; }
+            if (std::ranges::any_of(
+                    keys.flags, [](uint32_t flags) { return (flags & UFBX_BAKED_KEY_STEP_RIGHT) != 0; }
                 ))
             {
                 return scene::Interpolation::Linear;
@@ -326,7 +326,7 @@ namespace importer::fbx
             {
                 return values.back();
             }
-            const auto upper = std::upper_bound(times.begin(), times.end(), time);
+            const auto upper = std::ranges::upper_bound(times, time);
             const size_t b = static_cast<size_t>(upper - times.begin());
             if (times[b - 1] == time)
             {
@@ -369,8 +369,8 @@ namespace importer::fbx
             bool any = false;
             for (size_t t = 0; t < channels.size(); t++)
             {
-                const auto found = std::find_if(
-                    blends.begin(), blends.end(), [channel = channels[t]](const BlendKeys &blend)
+                const auto found = std::ranges::find_if(
+                    blends, [channel = channels[t]](const BlendKeys &blend)
                     { return blend.channel == channel && !blend.keys.times.empty(); }
                 );
                 if (found != blends.end())
@@ -409,8 +409,9 @@ namespace importer::fbx
                     keys.times.insert(keys.times.end(), blend->keys.times.begin(), blend->keys.times.end());
                 }
             }
-            std::sort(keys.times.begin(), keys.times.end());
-            keys.times.erase(std::unique(keys.times.begin(), keys.times.end()), keys.times.end());
+            std::ranges::sort(keys.times);
+            const auto [first, last] = std::ranges::unique(keys.times);
+            keys.times.erase(first, last);
 
             keys.values.reserve(keys.times.size() * channels.size());
             for (const double time : keys.times)
@@ -435,7 +436,7 @@ namespace importer::fbx
             );
         }
 
-        constexpr double kRadiansPerDegree = 3.14159265358979323846 / 180.0;
+        constexpr double kRadiansPerDegree = std::numbers::pi / 180.0;
 
         // A light property the scene animates through a KHR_lights_punctual pointer.
         bool add_light_channel(
@@ -562,7 +563,7 @@ namespace importer::fbx
             // As for the static property, only 0 hides.
             Keys keys =
                 scalar_keys(prop, [](double value) { return std::isfinite(value) && value != 0.0 ? 1.0 : 0.0; });
-            const bool hides = std::find(keys.values.begin(), keys.values.end(), 0.0f) != keys.values.end();
+            const bool hides = std::ranges::find(keys.values, 0.0f) != keys.values.end();
             add_channel(
                 animation, "node '" + out.nodes[node.typed_id].name + "'", "visibility", std::move(keys), 1,
                 scene::Interpolation::Step, node.typed_id, scene::AnimationPath::Pointer, ctx,

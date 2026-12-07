@@ -65,7 +65,7 @@ namespace scene
 
         bool is_finite(const dmat4 &m)
         {
-            return std::all_of(m.m.begin(), m.m.end(), [](double v) { return std::isfinite(v); });
+            return std::ranges::all_of(m.m, [](double v) { return std::isfinite(v); });
         }
 
         bool is_finite(const Trs &trs)
@@ -314,7 +314,7 @@ namespace scene
                 }
                 // Sorting keeps a group of many levels from costing a search per level. Equal
                 // nodes sort by position, so the earliest repeat is the one a scan would meet.
-                std::sort(sorted_levels.begin(), sorted_levels.end());
+                std::ranges::sort(sorted_levels);
                 size_t repeat = lod.levels.size();
                 for (size_t j = 1; j < sorted_levels.size(); ++j)
                 {
@@ -377,7 +377,7 @@ namespace scene
         bool Checker::check_lod_levels()
         {
             const size_t node_count = s_.nodes.size();
-            if (std::none_of(s_.nodes.begin(), s_.nodes.end(), [](const Node &node) { return node.lod.has_value(); }))
+            if (std::ranges::none_of(s_.nodes, [](const Node &node) { return node.lod.has_value(); }))
             {
                 return true;
             }
@@ -593,8 +593,8 @@ namespace scene
                     }
                     const VertexData &vertices = primitive.vertices;
                     if (mesh_unshared_[m] == SIZE_MAX && !vertices.joints.empty() &&
-                        std::none_of(
-                            vertices.custom.begin(), vertices.custom.end(), [](const CustomAttribute &attribute)
+                        std::ranges::none_of(
+                            vertices.custom, [](const CustomAttribute &attribute)
                             { return attribute.name == "skin:dq_weight" && attribute.components == 1; }
                         ))
                     {
@@ -743,8 +743,7 @@ namespace scene
                     field(".indices"), std::to_string(indices.size()) + " indices do not form whole " + corner_name
                 );
             }
-            const auto bad_index =
-                std::find_if(indices.begin(), indices.end(), [n](uint32_t index) { return index >= n; });
+            const auto bad_index = std::ranges::find_if(indices, [n](uint32_t index) { return index >= n; });
             if (bad_index != indices.end())
             {
                 return fail(
@@ -1382,7 +1381,7 @@ namespace scene
     {
         constexpr std::string_view kPrefix = "/nodes/";
         const std::string_view text = pointer;
-        if (text.substr(0, kPrefix.size()) != kPrefix)
+        if (!text.starts_with(kPrefix))
         {
             return false;
         }

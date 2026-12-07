@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <numbers>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -334,7 +335,7 @@ namespace importer::assimp
         // across the bounds for a plane. A flat extent maps to 0 where Assimp divides by zero.
         vec2 project(ProjectionKind kind, const ProjectionFrame &frame, const FrameBounds &bounds, const vec3 &position)
         {
-            constexpr double pi = 3.14159265358979323846;
+            constexpr double pi = std::numbers::pi;
             std::array<double, 3> p{};
             std::array<double, 3> d{};
             for (size_t i = 0; i < 3; i++)
@@ -406,7 +407,7 @@ namespace importer::assimp
         // the longest extent and T along the next at the same scale, ties going X, Y, Z.
         vec2 x3d_project(ProjectionKind kind, int part, const FrameBounds &bounds, const vec3 &position)
         {
-            constexpr double pi = 3.14159265358979323846;
+            constexpr double pi = std::numbers::pi;
             const std::array<double, 3> p = { static_cast<double>(position.x), static_cast<double>(position.y),
                                               static_cast<double>(position.z) };
             std::array<double, 3> extent{};
@@ -461,9 +462,7 @@ namespace importer::assimp
             default:
             {
                 std::array<size_t, 3> order = { 0, 1, 2 };
-                std::stable_sort(
-                    order.begin(), order.end(), [&extent](size_t a, size_t b) { return extent.at(a) > extent.at(b); }
-                );
+                std::ranges::stable_sort(order, [&extent](size_t a, size_t b) { return extent.at(a) > extent.at(b); });
                 const double scale = extent.at(order[0]);
                 if (scale <= 0.0)
                 {
@@ -514,15 +513,12 @@ namespace importer::assimp
     void join_identical_vertices(scene::Primitive &primitive)
     {
         const size_t count = primitive.vertices.count();
-        const auto sparse = [](const scene::MorphTarget &target)
-        {
-            return std::any_of(
-                target.shapes.begin(), target.shapes.end(),
-                [](const scene::MorphShape &shape) { return !shape.vertices.empty(); }
+        const auto sparse = [](const scene::MorphTarget &target) {
+            return std::ranges::any_of(
+                target.shapes, [](const scene::MorphShape &shape) { return !shape.vertices.empty(); }
             );
         };
-        if (count == 0 || primitive.indices.empty() ||
-            std::any_of(primitive.targets.begin(), primitive.targets.end(), sparse))
+        if (count == 0 || primitive.indices.empty() || std::ranges::any_of(primitive.targets, sparse))
         {
             return;
         }
@@ -581,9 +577,8 @@ namespace importer::assimp
             return;
         }
 
-        std::transform(
-            primitive.indices.begin(), primitive.indices.end(), primitive.indices.begin(),
-            [&remap](uint32_t index) { return remap[index]; }
+        std::ranges::transform(
+            primitive.indices, primitive.indices.begin(), [&remap](uint32_t index) { return remap[index]; }
         );
         auto gather = [&](auto &values, size_t per_vertex)
         {
@@ -652,7 +647,7 @@ namespace importer::assimp
                 counts[material] += mesh.HasTextureCoords(k) ? 1U : 0U;
             }
         }
-        std::replace(counts.begin(), counts.end(), scene::NONE, uint32_t{ 0 });
+        std::ranges::replace(counts, scene::NONE, uint32_t{ 0 });
         return counts;
     }
 
@@ -702,7 +697,7 @@ namespace importer::assimp
                 return other.kind == projection.kind && other.axis.x == projection.axis.x &&
                        other.axis.y == projection.axis.y && other.axis.z == projection.axis.z;
             };
-            auto found = std::find_if(out.projections.begin(), out.projections.end(), same);
+            auto found = std::ranges::find_if(out.projections, same);
             if (found == out.projections.end())
             {
                 out.projections.push_back(projection);
@@ -782,13 +777,11 @@ namespace importer::assimp
 
         if (primitive.topology == scene::Topology::Triangles && !primitive.indices.empty())
         {
-            bool dense = std::all_of(
-                primitive.targets.begin(), primitive.targets.end(),
-                [](const scene::MorphTarget &target)
-                {
-                    return std::all_of(
-                        target.shapes.begin(), target.shapes.end(),
-                        [](const scene::MorphShape &shape) { return shape.vertices.empty(); }
+            bool dense = std::ranges::all_of(
+                primitive.targets,
+                [](const scene::MorphTarget &target) {
+                    return std::ranges::all_of(
+                        target.shapes, [](const scene::MorphShape &shape) { return shape.vertices.empty(); }
                     );
                 }
             );
@@ -831,8 +824,8 @@ namespace importer::assimp
                         // A cap face lies in the top or bottom plane of the bounds.
                         const auto in_plane = [&corner_positions](double y)
                         {
-                            return std::all_of(
-                                corner_positions.begin(), corner_positions.end(),
+                            return std::ranges::all_of(
+                                corner_positions,
                                 [y](const vec3 &position) { return static_cast<double>(position.y) == y; }
                             );
                         };
@@ -910,9 +903,8 @@ namespace importer::assimp
                         continue;
                     }
                     std::vector<uint32_t> &own = copies[v];
-                    const auto found = std::find_if(
-                        own.begin(), own.end(), [&](uint32_t copy) { return same(&uvs[copy * width], wanted); }
-                    );
+                    const auto found =
+                        std::ranges::find_if(own, [&](uint32_t copy) { return same(&uvs[copy * width], wanted); });
                     if (found != own.end())
                     {
                         primitive.indices[t + c] = *found;

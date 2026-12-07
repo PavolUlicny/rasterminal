@@ -264,8 +264,8 @@ namespace importer
         const size_t count = x_.size();
         members_.resize(count);
         std::iota(members_.begin(), members_.end(), uint32_t{ 0 });
-        std::sort(
-            members_.begin(), members_.end(),
+        std::ranges::sort(
+            members_,
             [this](uint32_t a, uint32_t b)
             {
                 if (x_[a] != x_[b])

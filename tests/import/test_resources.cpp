@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <ranges>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -34,9 +35,9 @@ namespace
             {
                 std::filesystem::remove(file, ec);
             }
-            for (auto it = dirs.rbegin(); it != dirs.rend(); ++it)
+            for (const auto &dir : std::views::reverse(dirs))
             {
-                std::filesystem::remove(*it, ec);
+                std::filesystem::remove(dir, ec);
             }
             std::filesystem::remove(root, ec);
         }
@@ -55,9 +56,9 @@ namespace
             std::error_code ec;
             std::filesystem::create_directories(parent, ec);
             ASSERT_TRUE(!ec);
-            for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+            for (const auto &dir : std::views::reverse(chain))
             {
-                dirs.push_back(*it);
+                dirs.push_back(dir);
             }
         }
 

@@ -801,9 +801,8 @@ namespace
     bool noted(const importer::ImportResult &result, const std::string &text)
     {
         const std::vector<std::string> &messages = result.diagnostics.messages();
-        return std::any_of(
-            messages.begin(), messages.end(),
-            [&](const std::string &message) { return message.find(text) != std::string::npos; }
+        return std::ranges::any_of(
+            messages, [&](const std::string &message) { return message.find(text) != std::string::npos; }
         );
     }
 

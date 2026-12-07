@@ -331,8 +331,7 @@ namespace importer
                         {
                             const double straight = tables->linear[texel[c]] * 255.0 / static_cast<double>(alpha);
                             const auto code =
-                                std::upper_bound(tables->round_up.begin(), tables->round_up.end(), straight) -
-                                tables->round_up.begin();
+                                std::ranges::upper_bound(tables->round_up, straight) - tables->round_up.begin();
                             texel[c] = static_cast<uint8_t>(code);
                         }
                         else

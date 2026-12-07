@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <ios>
@@ -203,9 +202,7 @@ namespace importer::assimp
                 return false;
             }
             size_t at = open.size() - types.size();
-            return std::all_of(
-                types.begin(), types.end(), [&](std::string_view type) { return open[at++].type == type; }
-            );
+            return std::ranges::all_of(types, [&](std::string_view type) { return open[at++].type == type; });
         };
         std::string token;
         while (next_ogex_token(in, token))
@@ -333,7 +330,7 @@ namespace importer::assimp
     std::optional<double> ogex_float(std::string_view literal)
     {
         std::string text(literal);
-        text.erase(std::remove(text.begin(), text.end(), '_'), text.end());
+        std::erase(text, '_');
         if (text.empty())
         {
             return std::nullopt;
