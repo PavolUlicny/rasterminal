@@ -3,7 +3,7 @@
 [![CI](https://github.com/PavolUlicny/rasterminal/actions/workflows/ci.yml/badge.svg)](https://github.com/PavolUlicny/rasterminal/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/PavolUlicny/rasterminal?include_prereleases&sort=semver)](https://github.com/PavolUlicny/rasterminal/releases)
 [![License: MIT](https://img.shields.io/github/license/PavolUlicny/rasterminal?color=blue)](LICENSE)
-[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/17)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/20)
 ![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)
 ![Dependencies](https://img.shields.io/badge/dependencies-vendored-brightgreen)
 [![Last commit](https://img.shields.io/github/last-commit/PavolUlicny/rasterminal)](https://github.com/PavolUlicny/rasterminal/commits/main)
@@ -18,7 +18,7 @@ rasterminal renders on the CPU in real time, with no GPU or display server. It r
 
 ## Quick start
 
-Download a [prebuilt binary](#prebuilt-binaries), or build from source with CMake 3.22 or newer and a C++17 toolchain. Third-party libraries are included in the repository.
+Download a [prebuilt binary](#prebuilt-binaries), or build from source with CMake 3.22 or newer and a C++20 toolchain. Third-party libraries are included in the repository.
 
 ```sh
 # Clone and build
@@ -47,7 +47,7 @@ More models are available in the [Khronos glTF Sample Assets](https://github.com
 
 ## How it works
 
-The C++17 renderer handles transforms, near-plane clipping, perspective-correct rasterization, depth testing and backface culling. Texture sampling, baked ambient occlusion and Blinn-Phong lighting give models their color and shading.
+The renderer handles transforms, near-plane clipping, perspective-correct rasterization, depth testing and backface culling. Texture sampling, baked ambient occlusion and Blinn-Phong lighting give models their color and shading.
 
 An exact per-pixel A-buffer composites transparent fragments, including intersecting and double-sided surfaces. A persistent worker pool shares rendering and frame encoding across CPU cores.
 
@@ -101,7 +101,7 @@ Extract the `.zip` and run `rasterminal.exe` in Windows Terminal or another term
 
 ## Build
 
-Building requires CMake 3.22 or newer, a C++17 compiler and a C compiler. GCC, Clang, AppleClang and MSVC are supported. Use a preset to configure, build and test:
+Building requires CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang, AppleClang and MSVC are supported. Use a preset to configure, build and test:
 
 ```sh
 cmake --preset release

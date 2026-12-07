@@ -397,7 +397,7 @@ jobs:
       # would check only that configuration; --force keeps every #ifdef combination.
       - name: Run cppcheck
         run: >
-          cppcheck --enable=all --std=c++17 --check-level=normal --error-exitcode=1
+          cppcheck --enable=all --std=c++20 --check-level=normal --error-exitcode=1
           --inline-suppr
           --suppress=missingIncludeSystem
           --suppressions-list=cppcheck-suppressions.txt

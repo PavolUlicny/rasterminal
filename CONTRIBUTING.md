@@ -21,7 +21,7 @@ compiler processes.
 The default build omits the test binary. Building the `check` target compiles it and runs
 the suite.
 
-You need CMake 3.22 or newer, a C++17 compiler and a C compiler. GCC, Clang,
+You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang,
 AppleClang and MSVC are supported. Third-party code is vendored under `vendor/`. See the README's
 [build section](README.md#build) for other configurations and platforms.
 
