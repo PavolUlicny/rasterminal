@@ -3,19 +3,43 @@
 
 // Tests exercise these header utilities.
 unusedFunction:src/math/linalg.h
+unusedFunction:src/math/dlinalg.h
 // The import test reads Resources::directory() to check what import_scene gives a loader.
 unusedFunction:src/import/resources.h
-// The viewer that called these is being rewritten; its app module calls them again. Drop these
-// lines when it lands.
+// No caller until the rewritten app lands; tests call them meanwhile. The task that adds a
+// file's caller deletes its line (run cppcheck single-threaded to see which still match).
+unusedFunction:src/frame/frame_desc.h
+unusedFunction:src/frame/runtime.cpp
+unusedFunction:src/frame/runtime.h
 unusedFunction:src/import/import.cpp
+unusedFunction:src/output/blocks/blocks.cpp
+unusedFunction:src/output/kitty/kitty_presenter.cpp
+unusedFunction:src/output/png/png.cpp
+unusedFunction:src/output/sixel/sixel.h
+unusedFunction:src/output/sixel/sixel_palette.h
+unusedFunction:src/output/sixel/sixel_presenter.cpp
+unusedFunction:src/platform/console.h
 unusedFunction:src/platform/control.h
+unusedFunction:src/platform/progress.h
 unusedFunction:src/platform/terminal_io.h
+unusedFunction:src/prep/material.h
+unusedFunction:src/prep/materials.cpp
+unusedFunction:src/prep/textures.cpp
+unusedFunction:src/render/gpu/vulkan/device.cpp
+unusedFunction:src/render/gpu/vulkan/device.h
+unusedFunction:src/render/gpu/vulkan/passes.cpp
+unusedFunction:src/render/gpu/vulkan/pipelines.cpp
 unusedFunction:src/terminal/color.cpp
 unusedFunction:src/terminal/geometry.cpp
 unusedFunction:src/terminal/geometry.h
-unusedFunction:src/terminal/graphics.cpp
 unusedFunction:src/terminal/input.h
-unusedFunction:src/output/sixel/sixel.h
+unusedFunction:src/terminal/query.h
+unusedFunction:src/terminal/session.cpp
+unusedFunction:src/terminal/viewport.cpp
+unusedFunction:src/viewer/options.cpp
+
+// MikkTSpace calls these through the function pointers in its interface struct.
+unusedFunction:src/prep/mikktspace.cpp
 
 // The Windows shared-memory stub makes the kitty presenter's shared-memory check appear constant.
 unmatchedSuppression:src/output/kitty/kitty_presenter.cpp
