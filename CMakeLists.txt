@@ -83,7 +83,8 @@ add_compile_definitions(_FILE_OFFSET_BITS=64)
 add_library(rasterminal_vendor INTERFACE)
 # pugixml is compiled into Assimp; the AMF, 3MF, Collada and X3D scans read XML with it.
 foreach(lib cgltf stb meshoptimizer/src draco/src
-            basisu/transcoder basisu/zstd libwebp miniz ufbx jsmn bcdec assimp/contrib/pugixml/src)
+            basisu/transcoder basisu/zstd libwebp miniz ufbx jsmn bcdec assimp/contrib/pugixml/src
+            tinyexr)
   target_include_directories(rasterminal_vendor SYSTEM INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/${lib})
 endforeach()
@@ -471,6 +472,7 @@ rasterminal_module(import
     src/import/decode/webp.cpp
     src/import/decode/image_decode.cpp
     src/import/decode/dds.cpp
+    src/import/decode/exr.cpp
     vendor/draco/draco_impl.cpp
     vendor/basisu/basisu_impl.cpp
   USES scene platform math
@@ -484,6 +486,11 @@ rasterminal_module(prep
     src/prep/textures.cpp
   USES scene platform math
   LIBS rasterminal_meshoptimizer)
+# tinyexr's implementation lives in src/import/decode/exr.cpp. ZIP-compressed files inflate through
+# the vendored miniz; tinyexr's own threads and OpenMP stay off, since the importer already decodes
+# images in parallel.
+set_property(SOURCE src/import/decode/exr.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  TINYEXR_USE_MINIZ=1 TINYEXR_USE_THREAD=0 TINYEXR_USE_OPENMP=0)
 # Only src/prep/mikktspace.cpp includes the MikkTSpace port.
 target_include_directories(rasterminal_prep SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/mikktspace)
 rasterminal_module(frame
@@ -623,6 +630,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_images.cpp
     tests/import/test_image_decode.cpp
     tests/import/test_dds.cpp
+    tests/import/test_exr.cpp
     tests/import/test_fixtures.cpp
     tests/import/test_model_paths.cpp
     tests/import/test_format_stl.cpp

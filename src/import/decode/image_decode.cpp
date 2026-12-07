@@ -2,6 +2,7 @@
 
 #include "src/import/byte_reader.h"
 #include "src/import/decode/dds.h"
+#include "src/import/decode/exr.h"
 #include "src/import/decode/ktx2.h"
 #include "src/import/decode/webp.h"
 #include "src/scene/image.h"
@@ -333,6 +334,11 @@ namespace importer
             if (is_dds(data, size))
             {
                 return decode_dds(data, size, image, error);
+            }
+
+            if (is_exr(data, size))
+            {
+                return decode_exr(data, size, image, error);
             }
 
             if (is_binary_pnm(data, size))
