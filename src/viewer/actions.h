@@ -207,20 +207,18 @@ namespace viewer
         ActionInfo{ Action::Quit, "quit", Section::Interface, Payload::None, "Quit" },
     };
 
-    static_assert(
-        []
+    constexpr bool actions_in_order()
+    {
+        for (size_t i = 0; i < ACTIONS.size(); ++i)
         {
-            for (size_t i = 0; i < ACTIONS.size(); ++i)
+            if (static_cast<size_t>(ACTIONS[i].action) != i)
             {
-                if (static_cast<size_t>(ACTIONS[i].action) != i)
-                {
-                    return false;
-                }
+                return false;
             }
-            return static_cast<size_t>(Action::Quit) + 1 == ACTIONS.size();
-        }(),
-        "ACTIONS must list every Action in order"
-    );
+        }
+        return static_cast<size_t>(Action::Quit) + 1 == ACTIONS.size();
+    }
+    static_assert(actions_in_order(), "ACTIONS must list every Action in order");
 
     [[nodiscard]] constexpr const ActionInfo &info(Action action) noexcept
     {
