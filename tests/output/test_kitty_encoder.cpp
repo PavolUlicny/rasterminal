@@ -1,4 +1,4 @@
-#include "src/terminal/kitty.h"
+#include "src/output/kitty/kitty.h"
 #include "src/terminal/kitty_query.h"
 #include "tests/b64_test_util.h"
 #include "tests/test.h"
@@ -165,8 +165,8 @@ TEST(kitty, deflated_transmit_roundtrip)
     const int w = 40;
     const int h = 30;
     const auto rgb = test_rgb(w, h);
-    // unsigned int intermediary for the same -Wuseless-cast/LLP64 reason as
-    // framebuffer.cpp's transmit_direct.
+    // mz_ulong is 32 bits on LLP64 and 64 on LP64; going through unsigned int keeps either
+    // cast from tripping -Wuseless-cast.
     const auto src_len = static_cast<unsigned int>(rgb.size());
     mz_ulong z_len = mz_compressBound(src_len);
     std::vector<unsigned char> z(z_len);

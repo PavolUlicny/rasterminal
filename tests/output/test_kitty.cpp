@@ -1,9 +1,9 @@
 #include "src/output/kitty/kitty_presenter.h"
 
+#include "src/output/kitty/kitty.h"
 #include "src/output/presenter.h"
 #include "src/platform/thread_pool.h"
 #include "src/terminal/cells.h"
-#include "src/terminal/kitty.h"
 #include "src/terminal/session.h"
 #include "tests/b64_test_util.h"
 #include "tests/output_test_util.h"

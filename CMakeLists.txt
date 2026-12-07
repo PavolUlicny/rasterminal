@@ -519,7 +519,6 @@ rasterminal_module(terminal
     src/terminal/color.cpp
     src/terminal/graphics.cpp
     src/terminal/geometry.cpp
-    src/terminal/kitty.cpp
     src/terminal/kitty_query.cpp
     src/terminal/session.cpp
     src/terminal/viewport.cpp
@@ -528,6 +527,7 @@ rasterminal_module(terminal
 rasterminal_module(output
   SOURCES
     src/output/blocks/blocks.cpp
+    src/output/kitty/kitty.cpp
     src/output/kitty/kitty_presenter.cpp
     src/output/png/png.cpp
     src/output/sixel/sixel.cpp
@@ -604,12 +604,12 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/terminal/test_graphics.cpp
     tests/terminal/test_geometry.cpp
     tests/terminal/test_input.cpp
-    tests/terminal/test_kitty.cpp
     tests/terminal/test_session.cpp
     tests/terminal/test_text.cpp
     tests/terminal/test_viewport.cpp
     tests/output/test_blocks.cpp
     tests/output/test_kitty.cpp
+    tests/output/test_kitty_encoder.cpp
     tests/output/test_png.cpp
     tests/output/test_sixel_encoder.cpp
     tests/output/test_sixel_palette.cpp

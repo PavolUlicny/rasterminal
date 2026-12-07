@@ -2,13 +2,13 @@
 
 #include "src/output/buffer.h"
 #include "src/output/escape.h"
+#include "src/output/kitty/kitty.h"
 #include "src/output/parallel.h"
 #include "src/output/presenter.h"
 #include "src/platform/shared_memory.h"
 #include "src/platform/thread_pool.h"
 #include "src/render/image.h"
 #include "src/terminal/cells.h"
-#include "src/terminal/kitty.h"
 #include "src/terminal/session.h"
 
 #include "miniz.h" // zlib deflate for direct transmission; the build sets its configuration

@@ -1,4 +1,4 @@
-#include "src/terminal/kitty.h"
+#include "src/output/kitty/kitty.h"
 
 #include "src/terminal/kitty_query.h"
 

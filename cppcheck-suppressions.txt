@@ -15,7 +15,6 @@ unusedFunction:src/terminal/geometry.cpp
 unusedFunction:src/terminal/geometry.h
 unusedFunction:src/terminal/graphics.cpp
 unusedFunction:src/terminal/input.h
-unusedFunction:src/terminal/kitty.cpp
 unusedFunction:src/output/sixel/sixel.h
 
 // The Windows shared-memory stub makes the kitty presenter's shared-memory check appear constant.
