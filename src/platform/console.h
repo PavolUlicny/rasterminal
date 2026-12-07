@@ -2,13 +2,17 @@
 
 #include "src/platform/terminal_io.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <climits>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <string_view>
 
 #ifdef _WIN32
-#include <algorithm>
+#include <cwchar>
 #include <string>
 #endif
 
@@ -134,6 +138,9 @@ namespace platform
         }
 
 #ifdef _WIN32
+        // A Windows console belongs to the process, so a session's descriptor selects nothing.
+        explicit ConsoleStateGuard(int) noexcept { capture(GetConsoleMode, GetConsoleOutputCP); }
+
         ConsoleStateGuard(
             detail::GetConsoleModeFn get_mode,
             detail::GetConsoleOutputCPFn get_output_cp,
@@ -145,6 +152,9 @@ namespace platform
             capture(get_mode, get_output_cp);
         }
 #else
+        // A session's own terminal descriptor instead of standard input.
+        explicit ConsoleStateGuard(int tty_fd) noexcept : m_fd(tty_fd) { capture(); }
+
         ConsoleStateGuard(
             detail::TcgetattrFn get_termios, detail::TcsetattrFn set_termios, detail::TcflushFn flush_input
         ) noexcept
@@ -287,6 +297,8 @@ namespace platform
         ConsoleStateGuard &operator=(ConsoleStateGuard &&) = delete;
 
       private:
+        friend class TerminalRestore;
+
 #ifdef _WIN32
         bool retry_input_cleanup() noexcept;
 
@@ -328,10 +340,10 @@ namespace platform
 #else
         bool read_input_mode(termios &mode) noexcept
         {
-            int result = m_get_termios(STDIN_FILENO, &mode);
+            int result = m_get_termios(m_fd, &mode);
             while (result != 0 && errno == EINTR)
             {
-                result = m_get_termios(STDIN_FILENO, &mode);
+                result = m_get_termios(m_fd, &mode);
             }
             return result == 0;
         }
@@ -386,23 +398,24 @@ namespace platform
         bool set_input_mode(const termios &mode) noexcept
         {
             // TCSAFLUSH can block under flow control, so flush input separately.
-            int result = m_set_termios(STDIN_FILENO, TCSANOW, &mode);
+            int result = m_set_termios(m_fd, TCSANOW, &mode);
             while (result != 0 && errno == EINTR)
             {
-                result = m_set_termios(STDIN_FILENO, TCSANOW, &mode);
+                result = m_set_termios(m_fd, TCSANOW, &mode);
             }
             if (result != 0)
             {
                 return false;
             }
-            result = m_flush_input(STDIN_FILENO, TCIFLUSH);
+            result = m_flush_input(m_fd, TCIFLUSH);
             while (result != 0 && errno == EINTR)
             {
-                result = m_flush_input(STDIN_FILENO, TCIFLUSH);
+                result = m_flush_input(m_fd, TCIFLUSH);
             }
             return result == 0;
         }
 
+        int m_fd = STDIN_FILENO;
         termios m_input_mode = {};
         bool m_restore_pending = false;
         detail::TcgetattrFn m_get_termios = tcgetattr;
@@ -690,4 +703,344 @@ namespace platform
         return output_restarted && released;
     }
 
+    // The startup query needs replies unechoed and unbuffered (POSIX) and VT sequences in both
+    // directions (Windows). Nothing visible changes. Only POSIX changes the guard.
+    // cppcheck-suppress constParameterReference
+    inline bool begin_query_mode(ConsoleStateGuard &console)
+    {
+#ifdef _WIN32
+        return console.valid() && init_console_output() && enable_vt_input();
+#else
+        return console.enable_raw_mode();
+#endif
+    }
+
+    inline bool end_query_mode(ConsoleStateGuard &console)
+    {
+#ifdef _WIN32
+        return console.restore_input_mode();
+#else
+        return console.restore_raw_mode();
+#endif
+    }
+
+    // The Windows console keeps its title outside the escape stream. Elsewhere set() returns
+    // false and the caller sends the title as escapes.
+    class ConsoleTitle
+    {
+      public:
+        ConsoleTitle() = default;
+        ~ConsoleTitle() = default;
+
+        // NOLINTNEXTLINE(readability-convert-member-functions-to-static): Windows keeps the saved title
+        bool set([[maybe_unused]] std::string_view utf8)
+        {
+#ifdef _WIN32
+            if (utf8.size() > static_cast<size_t>(INT_MAX))
+            {
+                return false;
+            }
+            const int count = static_cast<int>(utf8.size());
+            const int wide_count = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), count, nullptr, 0);
+            std::wstring wide(static_cast<size_t>(wide_count), L'\0');
+            if (count > 0 &&
+                (wide_count <= 0 ||
+                 MultiByteToWideChar(CP_UTF8, 0, utf8.data(), count, wide.data(), wide_count) != wide_count))
+            {
+                return false;
+            }
+            if (!m_saved)
+            {
+                // A zero return is also an empty title, which restores as empty.
+                std::wstring previous(MAX_TITLE, L'\0');
+                const DWORD length = GetConsoleTitleW(previous.data(), static_cast<DWORD>(previous.size()));
+                previous.resize(std::min<size_t>(length, MAX_TITLE - 1));
+                m_previous = std::move(previous);
+                m_saved = true;
+            }
+            return SetConsoleTitleW(wide.c_str()) != 0;
+#else
+            return false;
+#endif
+        }
+
+        void restore() noexcept
+        {
+#ifdef _WIN32
+            if (m_saved)
+            {
+                SetConsoleTitleW(m_previous.c_str());
+                m_saved = false;
+            }
+#endif
+        }
+
+        ConsoleTitle(const ConsoleTitle &) = delete;
+        ConsoleTitle &operator=(const ConsoleTitle &) = delete;
+        ConsoleTitle(ConsoleTitle &&) = delete;
+        ConsoleTitle &operator=(ConsoleTitle &&) = delete;
+
+#ifdef _WIN32
+        // Restore handlers copy the saved title into a fixed slot of this many characters.
+        static constexpr size_t MAX_TITLE = 1024;
+
+      private:
+        friend class TerminalRestore;
+        std::wstring m_previous;
+        bool m_saved = false;
+#endif
+    };
+
+    namespace detail
+    {
+        // What a restore handler needs, prepared ahead because a handler may not allocate. The
+        // owner fills the slot that is not published and then publishes it, so a handler never
+        // reads a half-written slot.
+        struct TerminalRestoreSlot
+        {
+            char bytes[256] = {};
+            size_t size = 0;
+#ifdef _WIN32
+            HANDLE output_file = INVALID_HANDLE_VALUE;
+            HANDLE input = INVALID_HANDLE_VALUE;
+            HANDLE output = INVALID_HANDLE_VALUE;
+            DWORD input_mode = 0;
+            DWORD output_mode = 0;
+            UINT output_cp = 0;
+            bool restore_modes = false;
+            wchar_t title[ConsoleTitle::MAX_TITLE] = {};
+            bool restore_title = false;
+#else
+            int out_fd = -1;
+            int tty_fd = -1;
+            termios mode = {};
+            bool restore_mode = false;
+#endif
+        };
+
+        // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): read by restore handlers
+        inline TerminalRestoreSlot terminal_restore_slots[2] = {};
+        // The published slot, or -1. Lock-free, so a signal handler may use it.
+        inline std::atomic_int terminal_restore_slot{ -1 };
+        inline bool terminal_restore_installed = false;
+        // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
+        static_assert(std::atomic_int::is_always_lock_free);
+
+#ifdef _WIN32
+        inline BOOL WINAPI restore_console_on_event(DWORD event) noexcept
+        {
+            // With the app's interrupt hook installed, Ctrl+C ends the loop and the session
+            // restores on the way out.
+            if ((event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) && console_input_thread.load() != nullptr)
+            {
+                return FALSE;
+            }
+            const int slot = terminal_restore_slot.exchange(-1);
+            if (slot >= 0)
+            {
+                const TerminalRestoreSlot &restore = terminal_restore_slots[slot];
+                DWORD written = 0;
+                WriteFile(restore.output_file, restore.bytes, static_cast<DWORD>(restore.size), &written, nullptr);
+                if (restore.restore_modes)
+                {
+                    SetConsoleMode(restore.input, restore.input_mode);
+                    SetConsoleMode(restore.output, restore.output_mode);
+                    SetConsoleOutputCP(restore.output_cp);
+                }
+                if (restore.restore_title)
+                {
+                    SetConsoleTitleW(restore.title);
+                }
+            }
+            // The next handler, or the default one, still ends the process.
+            return FALSE;
+        }
+#else
+        inline constexpr int RESTORE_SIGNALS[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTERM, SIGHUP };
+        // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): owned by TerminalRestore
+        inline struct sigaction restore_previous_actions[std::size(RESTORE_SIGNALS)] = {};
+        inline bool restore_handler_set[std::size(RESTORE_SIGNALS)] = {};
+        // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
+
+        // A dying process waits at most about a second for a stalled terminal.
+        inline void write_restore_bytes(int fd, const char *data, size_t size) noexcept
+        {
+            int waits = 0;
+            while (size > 0 && waits < 20)
+            {
+                const ssize_t written = write(fd, data, size);
+                if (written > 0)
+                {
+                    data += written;
+                    size -= static_cast<size_t>(written);
+                }
+                else if (written < 0 && errno == EAGAIN)
+                {
+                    pollfd output = { fd, POLLOUT, 0 };
+                    poll(&output, 1, 50);
+                    waits++;
+                }
+                else if (written == 0 || errno != EINTR)
+                {
+                    return;
+                }
+            }
+        }
+
+        // Async-signal-safe: only atomics, tcsetattr, write, poll, sigaction and raise.
+        inline void restore_terminal_on_signal(int number) noexcept
+        {
+            const int slot = terminal_restore_slot.exchange(-1);
+            if (slot >= 0)
+            {
+                const TerminalRestoreSlot &restore = terminal_restore_slots[slot];
+                if (restore.restore_mode)
+                {
+                    // Clearing IXON restarts output stopped by Ctrl+S, as
+                    // restart_terminal_output_for_cleanup does.
+                    termios running = restore.mode;
+                    running.c_iflag &= ~static_cast<tcflag_t>(IXON);
+                    tcsetattr(restore.tty_fd, TCSANOW, &running);
+                }
+                write_restore_bytes(restore.out_fd, restore.bytes, restore.size);
+                if (restore.restore_mode)
+                {
+                    tcsetattr(restore.tty_fd, TCSANOW, &restore.mode);
+                }
+            }
+            struct sigaction action = {};
+            action.sa_handler = SIG_DFL;
+            sigemptyset(&action.sa_mask);
+            sigaction(number, &action, nullptr);
+            // The signal stays blocked until this handler returns, then the default action runs.
+            // A fault re-executes its instruction and arrives again by itself.
+            std::raise(number);
+        }
+#endif
+    } // namespace detail
+
+    // Restores a session's terminal when the process dies: from a fatal signal, SIGTERM or
+    // SIGHUP on POSIX, and from a console control event on Windows. One instance per process
+    // installs handlers; arm() on any other instance does nothing.
+    class TerminalRestore
+    {
+      public:
+        TerminalRestore() noexcept = default;
+
+        ~TerminalRestore() noexcept
+        {
+            if (!m_installed)
+            {
+                return;
+            }
+            disarm();
+#ifdef _WIN32
+            SetConsoleCtrlHandler(detail::restore_console_on_event, FALSE);
+#else
+            for (size_t i = 0; i < std::size(detail::RESTORE_SIGNALS); i++)
+            {
+                if (detail::restore_handler_set[i])
+                {
+                    sigaction(detail::RESTORE_SIGNALS[i], &detail::restore_previous_actions[i], nullptr);
+                    detail::restore_handler_set[i] = false;
+                }
+            }
+#endif
+            detail::terminal_restore_installed = false;
+        }
+
+        bool install() noexcept
+        {
+            if (detail::terminal_restore_installed)
+            {
+                return false;
+            }
+#ifdef _WIN32
+            if (SetConsoleCtrlHandler(detail::restore_console_on_event, TRUE) == 0)
+            {
+                return false;
+            }
+#else
+            struct sigaction action = {};
+            action.sa_handler = detail::restore_terminal_on_signal;
+            // SIGTTOU stays blocked so tcsetattr works from a background process group.
+            if (sigemptyset(&action.sa_mask) != 0 || sigaddset(&action.sa_mask, SIGTTOU) != 0)
+            {
+                return false;
+            }
+            if (!std::ranges::all_of(
+                    detail::RESTORE_SIGNALS, [&action](int number) { return sigaddset(&action.sa_mask, number) == 0; }
+                ))
+            {
+                return false;
+            }
+            for (size_t i = 0; i < std::size(detail::RESTORE_SIGNALS); i++)
+            {
+                struct sigaction &previous = detail::restore_previous_actions[i];
+                // A signal ignored at startup (nohup) stays ignored.
+                if (sigaction(detail::RESTORE_SIGNALS[i], nullptr, &previous) != 0 || previous.sa_handler == SIG_IGN)
+                {
+                    continue;
+                }
+                detail::restore_handler_set[i] = sigaction(detail::RESTORE_SIGNALS[i], &action, nullptr) == 0;
+            }
+#endif
+            detail::terminal_restore_installed = true;
+            m_installed = true;
+            return true;
+        }
+
+        // Publishes what a handler restores: the bytes that undo the session's escapes, the
+        // console state the guard saved and, on Windows, the title saved before set().
+        void
+        arm(const ConsoleStateGuard &console,
+            [[maybe_unused]] const ConsoleTitle &title,
+            [[maybe_unused]] int out_fd,
+            std::string_view bytes) const noexcept
+        {
+            if (!m_installed)
+            {
+                return;
+            }
+            const int next = detail::terminal_restore_slot.load() == 0 ? 1 : 0;
+            detail::TerminalRestoreSlot &slot = detail::terminal_restore_slots[next];
+            slot.size = std::min(bytes.size(), sizeof slot.bytes);
+            std::memcpy(slot.bytes, bytes.data(), slot.size);
+#ifdef _WIN32
+            slot.output_file = reinterpret_cast<HANDLE>(_get_osfhandle(out_fd));
+            slot.restore_modes = console.m_snapshot_complete;
+            slot.input = console.m_input;
+            slot.output = console.m_output;
+            slot.input_mode = console.m_input_mode;
+            slot.output_mode = console.m_output_mode;
+            slot.output_cp = console.m_output_cp;
+            slot.restore_title = title.m_saved;
+            const size_t length = std::min(title.m_previous.size(), ConsoleTitle::MAX_TITLE - 1);
+            std::wmemcpy(slot.title, title.m_previous.c_str(), length);
+            slot.title[length] = L'\0';
+#else
+            slot.out_fd = out_fd;
+            slot.tty_fd = console.m_fd;
+            slot.mode = console.m_input_mode;
+            slot.restore_mode = console.m_snapshot_complete;
+#endif
+            detail::terminal_restore_slot.store(next);
+        }
+
+        void disarm() const noexcept
+        {
+            if (m_installed)
+            {
+                detail::terminal_restore_slot.store(-1);
+            }
+        }
+
+        TerminalRestore(const TerminalRestore &) = delete;
+        TerminalRestore &operator=(const TerminalRestore &) = delete;
+        TerminalRestore(TerminalRestore &&) = delete;
+        TerminalRestore &operator=(TerminalRestore &&) = delete;
+
+      private:
+        bool m_installed = false;
+    };
 } // namespace platform

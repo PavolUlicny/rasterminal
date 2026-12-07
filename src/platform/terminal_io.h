@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/uio.h>
 #include <termios.h>
 #include <unistd.h>
 #endif
@@ -38,25 +39,25 @@ namespace platform
         using TcgetattrFn = int (*)(int, termios *);
         using TcsetattrFn = int (*)(int, int, const termios *);
 
-        inline bool set_output_flags(int flags) noexcept
+        inline bool set_output_flags(int flags, int fd = STDOUT_FILENO) noexcept
         {
-            int result = fcntl(STDOUT_FILENO, F_SETFL, flags);
+            int result = fcntl(fd, F_SETFL, flags);
             while (result < 0 && errno == EINTR)
             {
-                result = fcntl(STDOUT_FILENO, F_SETFL, flags);
+                result = fcntl(fd, F_SETFL, flags);
             }
             return result == 0;
         }
 
         // stdout may share file-status flags with the shell.
-        inline int make_output_nonblocking() noexcept
+        inline int make_output_nonblocking(int fd = STDOUT_FILENO) noexcept
         {
-            int flags = fcntl(STDOUT_FILENO, F_GETFL, 0);
+            int flags = fcntl(fd, F_GETFL, 0);
             while (flags < 0 && errno == EINTR)
             {
-                flags = fcntl(STDOUT_FILENO, F_GETFL, 0);
+                flags = fcntl(fd, F_GETFL, 0);
             }
-            if (flags < 0 || !set_output_flags(static_cast<int>(static_cast<unsigned>(flags) | O_NONBLOCK)))
+            if (flags < 0 || !set_output_flags(static_cast<int>(static_cast<unsigned>(flags) | O_NONBLOCK), fd))
             {
                 return -1;
             }
@@ -212,19 +213,24 @@ namespace platform
     {
         return true;
     }
+
+    inline bool restart_terminal_output_for_cleanup(int) noexcept
+    {
+        return true;
+    }
 #else
     inline bool restart_terminal_output_for_cleanup(
-        detail::TcgetattrFn get_termios = tcgetattr, detail::TcsetattrFn set_termios = tcsetattr
+        detail::TcgetattrFn get_termios = tcgetattr, detail::TcsetattrFn set_termios = tcsetattr, int fd = STDOUT_FILENO
     ) noexcept
     {
         return detail::with_sigttou_blocked(
-            [get_termios, set_termios]()
+            [get_termios, set_termios, fd]()
             {
                 termios captured = {};
-                int result = get_termios(STDOUT_FILENO, &captured);
+                int result = get_termios(fd, &captured);
                 while (result < 0 && errno == EINTR)
                 {
-                    result = get_termios(STDOUT_FILENO, &captured);
+                    result = get_termios(fd, &captured);
                 }
                 if (result < 0)
                 {
@@ -237,20 +243,25 @@ namespace platform
 
                 termios running = captured;
                 running.c_iflag &= ~static_cast<tcflag_t>(IXON);
-                result = set_termios(STDOUT_FILENO, TCSANOW, &running);
+                result = set_termios(fd, TCSANOW, &running);
                 while (result < 0 && errno == EINTR)
                 {
-                    result = set_termios(STDOUT_FILENO, TCSANOW, &running);
+                    result = set_termios(fd, TCSANOW, &running);
                 }
                 const bool restarted = result == 0;
-                result = set_termios(STDOUT_FILENO, TCSANOW, &captured);
+                result = set_termios(fd, TCSANOW, &captured);
                 while (result < 0 && errno == EINTR)
                 {
-                    result = set_termios(STDOUT_FILENO, TCSANOW, &captured);
+                    result = set_termios(fd, TCSANOW, &captured);
                 }
                 return restarted && result == 0;
             }
         );
+    }
+
+    inline bool restart_terminal_output_for_cleanup(int fd) noexcept
+    {
+        return restart_terminal_output_for_cleanup(tcgetattr, tcsetattr, fd);
     }
 #endif
 
@@ -282,18 +293,18 @@ namespace platform
     // Drop output the terminal has not consumed, such as an abandoned frame, so
     // a following cleanup fits in the queue. This also drops other writers' queued
     // bytes, and on Linux PTYs bytes already moved to the master side survive.
-    inline bool discard_terminal_output() noexcept
+    inline bool discard_terminal_output([[maybe_unused]] int fd = 1) noexcept
     {
 #ifdef _WIN32
         return true;
 #else
         return detail::with_sigttou_blocked(
-            []()
+            [fd]()
             {
-                int result = tcflush(STDOUT_FILENO, TCOFLUSH);
+                int result = tcflush(fd, TCOFLUSH);
                 while (result < 0 && errno == EINTR)
                 {
-                    result = tcflush(STDOUT_FILENO, TCOFLUSH);
+                    result = tcflush(fd, TCOFLUSH);
                 }
                 return result == 0;
             }
@@ -306,6 +317,255 @@ namespace platform
         // ST ends a truncated kitty APC or sixel DCS; its ESC aborts a partial CSI.
         // Use it without CAN, which Ghostty 1.3.1 prints in the ground state.
         return write_cleanup("\033\\\033[?2026l\033[?7h");
+    }
+
+    // The terminal a session runs on. POSIX opens /dev/tty, a file description of its own, so
+    // O_NONBLOCK on it never reaches the shell through a shared stdout. Windows uses the
+    // process console through the standard descriptors.
+    struct TerminalFds
+    {
+        int in = -1;
+        int out = -1;
+        bool owned = false;
+    };
+
+    inline TerminalFds open_controlling_terminal() noexcept
+    {
+#ifdef _WIN32
+        return { _fileno(stdin), _fileno(stdout), false };
+#else
+        int fd = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
+        while (fd < 0 && errno == EINTR)
+        {
+            fd = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
+        }
+        return { fd, fd, fd >= 0 };
+#endif
+    }
+
+    inline void close_terminal(const TerminalFds &fds) noexcept
+    {
+        if (fds.owned)
+        {
+#ifdef _WIN32
+            _close(fds.in);
+#else
+            close(fds.in);
+#endif
+        }
+    }
+
+    // Returns the previous file status flags, or -1. Windows console writes have no such mode.
+    inline int make_terminal_nonblocking([[maybe_unused]] int fd) noexcept
+    {
+#ifdef _WIN32
+        return 0;
+#else
+        return detail::make_output_nonblocking(fd);
+#endif
+    }
+
+    inline bool restore_terminal_flags([[maybe_unused]] int fd, [[maybe_unused]] int flags) noexcept
+    {
+#ifdef _WIN32
+        return true;
+#else
+        return detail::set_output_flags(flags, fd);
+#endif
+    }
+
+    struct OutputSpan
+    {
+        const char *data = nullptr;
+        size_t size = 0;
+    };
+
+    enum class OutputStatus : std::uint8_t
+    {
+        Written,
+        Canceled, // a control request arrived first; a prefix may have reached the terminal
+        Stalled,  // the budget ran out before every byte went out
+        Closed,   // the terminal hung up, or the write failed for another reason
+    };
+
+    namespace detail
+    {
+        // Consumes the spans as bytes go out. A negative budget waits without a bound.
+        inline OutputStatus write_spans(
+            int fd, OutputSpan *spans, size_t count, bool cancel_on_control, [[maybe_unused]] int budget_ms
+        ) noexcept
+        {
+#ifdef _WIN32
+            for (size_t i = 0; i < count; i++)
+            {
+                while (spans[i].size > 0)
+                {
+                    if (cancel_on_control && control_requested())
+                    {
+                        return OutputStatus::Canceled;
+                    }
+                    const auto chunk = static_cast<unsigned>(std::min(spans[i].size, static_cast<size_t>(INT_MAX)));
+                    const int written = _write(fd, spans[i].data, chunk);
+                    if (written > 0)
+                    {
+                        spans[i].data += written;
+                        spans[i].size -= static_cast<size_t>(written);
+                    }
+                    else if (written == 0 || errno != EINTR)
+                    {
+                        return OutputStatus::Closed;
+                    }
+                }
+            }
+            return OutputStatus::Written;
+#else
+            const auto start = std::chrono::steady_clock::now();
+            size_t first = 0;
+            for (;;)
+            {
+                while (first < count && spans[first].size == 0)
+                {
+                    first++;
+                }
+                if (first == count)
+                {
+                    return OutputStatus::Written;
+                }
+                if (cancel_on_control && control_requested())
+                {
+                    return OutputStatus::Canceled;
+                }
+                constexpr size_t MAX_VECTORS = 8;
+                iovec vectors[MAX_VECTORS] = {};
+                int used = 0;
+                for (size_t i = first; i < count && used < static_cast<int>(MAX_VECTORS); i++)
+                {
+                    if (spans[i].size > 0)
+                    {
+                        // writev never writes through iov_base; POSIX declares it without const.
+                        vectors[used].iov_base =
+                            const_cast<char *>(spans[i].data); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+                        vectors[used].iov_len = spans[i].size;
+                        used++;
+                    }
+                }
+                const ssize_t written = writev(fd, vectors, used);
+                if (written > 0)
+                {
+                    auto left = static_cast<size_t>(written);
+                    while (left > 0 && first < count)
+                    {
+                        const size_t taken = std::min(left, spans[first].size);
+                        spans[first].data += taken;
+                        spans[first].size -= taken;
+                        left -= taken;
+                        if (spans[first].size == 0)
+                        {
+                            first++;
+                        }
+                    }
+                    continue;
+                }
+                if (written < 0 && errno == EINTR)
+                {
+                    continue;
+                }
+                if (written < 0 && errno == EAGAIN)
+                {
+                    // Short slices keep a control request prompt while Ctrl+S holds the output.
+                    int timeout_ms = 50;
+                    if (budget_ms >= 0)
+                    {
+                        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                 std::chrono::steady_clock::now() - start
+                        )
+                                                 .count();
+                        if (elapsed >= budget_ms)
+                        {
+                            return OutputStatus::Stalled;
+                        }
+                        timeout_ms = std::min(timeout_ms, budget_ms - static_cast<int>(elapsed));
+                    }
+                    pollfd output = { fd, POLLOUT, 0 };
+                    const int ready = poll(&output, 1, timeout_ms);
+                    if ((ready < 0 && errno != EINTR) ||
+                        (ready > 0 && (static_cast<unsigned>(output.revents) &
+                                       static_cast<unsigned>(POLLERR | POLLHUP | POLLNVAL)) != 0))
+                    {
+                        return OutputStatus::Closed;
+                    }
+                    continue;
+                }
+                // EIO after a hang-up, EPIPE, or anything else: nothing more reaches the terminal.
+                return OutputStatus::Closed;
+            }
+#endif
+        }
+    } // namespace detail
+
+    // Writes the spans in order with one gathered write per attempt, without copying them. The
+    // descriptor must be nonblocking: a stopped output (Ctrl+S) is waited out in short polls.
+    inline OutputStatus write_terminal_spans(int fd, OutputSpan *spans, size_t count, bool cancel_on_control) noexcept
+    {
+        return detail::write_spans(fd, spans, count, cancel_on_control, -1);
+    }
+
+    // Cleanup writes stay bounded and may run from a background process group.
+    inline OutputStatus write_terminal_cleanup(int fd, OutputSpan *spans, size_t count, int budget_ms) noexcept
+    {
+#ifdef _WIN32
+        return detail::write_spans(fd, spans, count, false, budget_ms);
+#else
+        OutputStatus status = OutputStatus::Closed;
+        detail::with_sigttou_blocked(
+            [&status, fd, spans, count, budget_ms]()
+            {
+                status = detail::write_spans(fd, spans, count, false, budget_ms);
+                return true;
+            }
+        );
+        return status;
+#endif
+    }
+
+    struct TerminalSize
+    {
+        int cols = 80;
+        int rows = 24;
+        int pixel_width = 0; // zero unless the terminal reports both pixel axes
+        int pixel_height = 0;
+    };
+
+    inline TerminalSize terminal_size(int fd) noexcept
+    {
+        TerminalSize size;
+#ifdef _WIN32
+        CONSOLE_SCREEN_BUFFER_INFO csbi = {};
+        const auto output = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+        if (GetConsoleScreenBufferInfo(output, &csbi) != 0)
+        {
+            const int cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+            const int rows = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
+            if (cols > 0 && rows > 0)
+            {
+                size.cols = cols;
+                size.rows = rows;
+            }
+        }
+#else
+        struct winsize ws = {};
+        if (ioctl(fd, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0)
+        {
+            size.cols = ws.ws_col;
+            size.rows = ws.ws_row;
+            if (ws.ws_xpixel > 0 && ws.ws_ypixel > 0)
+            {
+                size.pixel_width = ws.ws_xpixel;
+                size.pixel_height = ws.ws_ypixel;
+            }
+        }
+#endif
+        return size;
     }
 
     inline void get_terminal_size(int &cols, int &rows)

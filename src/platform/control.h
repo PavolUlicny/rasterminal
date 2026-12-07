@@ -519,7 +519,7 @@ namespace platform
     };
 
     // Call after releasing terminal state; resume only in the foreground.
-    inline bool suspend_process() noexcept
+    inline bool suspend_process([[maybe_unused]] int tty_fd = 0) noexcept
     {
 #ifdef _WIN32
         return true;
@@ -532,7 +532,7 @@ namespace platform
             }
             while (!control_requested())
             {
-                const pid_t foreground = tcgetpgrp(STDIN_FILENO);
+                const pid_t foreground = tcgetpgrp(tty_fd);
                 if (foreground < 0)
                 {
                     return false;
@@ -548,6 +548,42 @@ namespace platform
                 return true;
             }
         }
+#endif
+    }
+
+    // Stops the process as Ctrl+Z would, whether or not the job-control handlers are installed,
+    // and returns once it runs in the foreground of tty_fd again. Call after releasing terminal
+    // state. False when tty_fd is not the controlling terminal, which leaves nothing to wait for.
+    inline bool stop_for_job_control([[maybe_unused]] int tty_fd) noexcept
+    {
+#ifdef _WIN32
+        return true;
+#else
+        if (detail::job_control_installed)
+        {
+            // The handler turns SIGTSTP into a request; the handoff stops with the default action.
+            detail::suspend_flag = 1;
+            return suspend_process(tty_fd);
+        }
+        // An inherited SIG_IGN makes this a no-op, as Ctrl+Z would be.
+        if (std::raise(SIGTSTP) != 0)
+        {
+            return false;
+        }
+        while (!interrupt_requested())
+        {
+            const pid_t foreground = tcgetpgrp(tty_fd);
+            if (foreground < 0)
+            {
+                return false;
+            }
+            if (foreground == getpgrp())
+            {
+                return true;
+            }
+            poll(nullptr, 0, 50);
+        }
+        return true;
 #endif
     }
 
