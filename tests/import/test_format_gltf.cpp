@@ -2051,7 +2051,7 @@ TEST(gltf_scene, core_material)
     ASSERT_NEAR(material.dispersion, 0.4f, 1e-6f);
     ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Mask);
     ASSERT_NEAR(material.alpha_cutoff, 0.3f, 1e-6f);
-    ASSERT_TRUE(material.double_sided);
+    ASSERT_EQ(material.sidedness, scene::Sidedness::Double);
     ASSERT_EQ(material.model, scene::ShadingModel::MetallicRoughness);
     ASSERT_EQ(material.roughness_texture.texture, scene::NONE);
     ASSERT_EQ(material.metallic_texture.texture, scene::NONE);
@@ -2186,6 +2186,18 @@ TEST(gltf_scene, shading_models)
     ASSERT_EQ(scene.materials[0].model, scene::ShadingModel::Unlit);
     ASSERT_EQ(scene.materials[1].model, scene::ShadingModel::SpecularGlossiness);
     ASSERT_EQ(scene.materials[2].model, scene::ShadingModel::MetallicRoughness);
+}
+
+// The spec defaults doubleSided to false, so glTF always states sidedness.
+TEST(gltf_scene, sidedness_is_always_stated)
+{
+    const std::string json = R"({"asset":{"version":"2.0"},"materials":[)"
+                             R"({"doubleSided":true},{"doubleSided":false},{}]})";
+    const scene::Scene scene = import_json_ok("sidedness", json);
+    ASSERT_EQ(scene.materials.size(), size_t{ 3 });
+    ASSERT_EQ(scene.materials[0].sidedness, scene::Sidedness::Double);
+    ASSERT_EQ(scene.materials[1].sidedness, scene::Sidedness::Single);
+    ASSERT_EQ(scene.materials[2].sidedness, scene::Sidedness::Single);
 }
 
 TEST(gltf_scene, primitive_material_index)

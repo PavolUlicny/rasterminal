@@ -262,9 +262,9 @@ namespace importer
                 {
                     phong.opacity = 1.0f - *source.tr;
                 }
+                phong.optical_density = source.ni;
                 if (source.ni)
                 {
-                    phong.optical_density = *source.ni;
                     material.ior = *source.ni;
                 }
                 if (source.tf)

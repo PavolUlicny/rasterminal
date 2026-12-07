@@ -2272,10 +2272,42 @@ TEST(assimp_scene, phong_keys_are_read_as_authored)
     ASSERT_NEAR(phong.transmission_filter.y, 0.5f, 0.0f);
     ASSERT_NEAR(phong.reflective.x, 0.5f, 0.0f);
     ASSERT_NEAR(phong.reflectivity, 0.3f, 0.0f);
-    ASSERT_NEAR(phong.optical_density, 1.33f, 0.0f);
+    ASSERT_TRUE(phong.optical_density.has_value());
+    ASSERT_NEAR(phong.optical_density.value_or(0.0f), 1.33f, 0.0f);
     ASSERT_NEAR(out.materials[0].ior, 1.33f, 0.0f);
     ASSERT_TRUE(out.materials[0].bump_texture.valid());
     ASSERT_NEAR(out.materials[0].bump_texture.scale, 4.0f, 0.0f);
+}
+
+// TWOSIDED states sidedness either way; a material without it states none. REFRACTI is
+// optional too.
+TEST(assimp_scene, twosided_and_refracti_are_stated_only_when_present)
+{
+    aiScene source;
+    source.mNumMaterials = 3;
+    source.mMaterials = new aiMaterial *[3];
+    for (unsigned int i = 0; i < 3; i++)
+    {
+        source.mMaterials[i] = new aiMaterial();
+    }
+    const int two_sided = 1;
+    source.mMaterials[0]->AddProperty(&two_sided, 1, AI_MATKEY_TWOSIDED);
+    const int one_sided = 0;
+    source.mMaterials[1]->AddProperty(&one_sided, 1, AI_MATKEY_TWOSIDED);
+    const aiColor3D white(1.0f, 1.0f, 1.0f);
+    source.mMaterials[2]->AddProperty(&white, 1, AI_MATKEY_COLOR_DIFFUSE);
+
+    importer::ImportContext ctx;
+    scene::Scene out;
+    (void)importer::assimp::read_materials(source, ".3ds", false, ctx, out);
+
+    ASSERT_EQ(out.materials.size(), size_t{ 3 });
+    ASSERT_EQ(out.materials[0].sidedness, scene::Sidedness::Double);
+    ASSERT_EQ(out.materials[1].sidedness, scene::Sidedness::Single);
+    ASSERT_EQ(out.materials[2].sidedness, scene::Sidedness::Unstated);
+    ASSERT_TRUE(out.materials[2].phong.has_value());
+    ASSERT_FALSE(out.materials[2].phong.value_or(scene::Phong{}).optical_density.has_value());
+    ASSERT_NEAR(out.materials[2].ior, 1.5f, 0.0f);
 }
 
 // An LWO-style layer: half strength, added, inverted and untiled, none of which a scene texture
@@ -3733,9 +3765,9 @@ TEST(assimp_scene, x3d_solid_reaches_the_material)
     {
         ASSERT_TRUE(primitive.material != scene::NONE);
     }
-    ASSERT_TRUE(scene.materials[primitives[0].material].double_sided);
-    ASSERT_FALSE(scene.materials[primitives[1].material].double_sided);
-    ASSERT_TRUE(scene.materials[primitives[2].material].double_sided);
+    ASSERT_EQ(scene.materials[primitives[0].material].sidedness, scene::Sidedness::Double);
+    ASSERT_EQ(scene.materials[primitives[1].material].sidedness, scene::Sidedness::Single);
+    ASSERT_EQ(scene.materials[primitives[2].material].sidedness, scene::Sidedness::Double);
 }
 
 // An X3D RGB texture replaces the diffuse color, so the factor beside it is neutral; with the
@@ -3843,7 +3875,7 @@ TEST(assimp_scene, x3d_solid_resolves_character_references)
     );
     const scene::Primitive &primitive = only_primitive(scene);
     ASSERT_TRUE(primitive.material != scene::NONE);
-    ASSERT_FALSE(scene.materials[primitive.material].double_sided);
+    ASSERT_EQ(scene.materials[primitive.material].sidedness, scene::Sidedness::Single);
 }
 
 // A Shape without Appearance is drawn unlit in white. Assimp gives its mesh material 0, which
@@ -3879,15 +3911,15 @@ TEST(assimp_scene, x3d_shape_without_appearance_is_unlit_white_with_its_own_side
     const scene::Material &red = scene.materials[primitives[0].material];
     ASSERT_EQ(red.model, scene::ShadingModel::Phong);
     ASSERT_NEAR(red.phong.value_or(scene::Phong{}).diffuse.y, 0.0f, 0.0f);
-    ASSERT_FALSE(red.double_sided);
+    ASSERT_EQ(red.sidedness, scene::Sidedness::Single);
 
     const scene::Material &open = scene.materials[primitives[1].material];
     const scene::Material &closed = scene.materials[primitives[2].material];
     ASSERT_EQ(open.model, scene::ShadingModel::Unlit);
     ASSERT_EQ(closed.model, scene::ShadingModel::Unlit);
     ASSERT_NEAR(open.base_color.y, 1.0f, 0.0f);
-    ASSERT_TRUE(open.double_sided);
-    ASSERT_FALSE(closed.double_sided);
+    ASSERT_EQ(open.sidedness, scene::Sidedness::Double);
+    ASSERT_EQ(closed.sidedness, scene::Sidedness::Single);
 }
 
 // X3D transforms texture coordinates as Tc' = -C * S * R * C * T * Tc. Assimp keeps only

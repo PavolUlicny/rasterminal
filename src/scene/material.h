@@ -70,6 +70,15 @@ namespace scene
         Multiply,
     };
 
+    // Whether back faces show. Unstated: the format has no sidedness flag (OBJ, STL, PLY, most
+    // Assimp formats), or the file leaves it out where the format makes it optional.
+    enum class Sidedness : uint8_t
+    {
+        Unstated,
+        Single,
+        Double,
+    };
+
     // Which block describes the surface. The others may still be filled, for example an MTL
     // file with both classic and PBR keys.
     enum class ShadingModel : uint8_t
@@ -191,7 +200,7 @@ namespace scene
         float shininess = 0.0f;                          // specular exponent as authored (MTL Ns, FBX shininess)
         float shininess_strength = 1.0f;                 // 3DS, Assimp
         float opacity = 1.0f;                            // MTL d, or 1 - Tr
-        float optical_density = 1.0f;                    // MTL Ni
+        std::optional<float> optical_density;            // MTL Ni, Assimp REFRACTI
         vec3 transmission_filter = { 1.0f, 1.0f, 1.0f }; // MTL Tf, Assimp COLOR_TRANSPARENT
         vec3 reflective = { 0.0f, 0.0f, 0.0f };          // Assimp COLOR_REFLECTIVE, FBX Reflection
         float reflectivity = 0.0f;                       // Assimp REFLECTIVITY, FBX ReflectionFactor
@@ -205,7 +214,7 @@ namespace scene
 
     // The fields each shading model reads. Every model reads normal_texture, bump_texture,
     // displacement_texture, occlusion_texture, the emissive fields, lightmap_texture, the alpha
-    // fields, double_sided and opacity_texture. Opacity is the model's opacity factor times
+    // fields, sidedness and opacity_texture. Opacity is the model's opacity factor times
     // opacity_texture, or times the alpha of its color texture when opacity_texture is empty:
     // - MetallicRoughness: the core fields and the extension blocks; opacity factor
     //   base_color.a, color texture base_color_texture.
@@ -263,7 +272,7 @@ namespace scene
 
         ShadingModel model = ShadingModel::MetallicRoughness;
         AlphaMode alpha_mode = AlphaMode::Unspecified;
-        bool double_sided = false;
+        Sidedness sidedness = Sidedness::Unstated;
         bool thin_walled = false; // Standard Surface, OpenPBR
     };
 } // namespace scene

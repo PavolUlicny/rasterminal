@@ -661,7 +661,12 @@ namespace importer::fbx
             {
                 out.model = scene::ShadingModel::Phong;
             }
-            out.double_sided = m.features.double_sided.enabled;
+            // Only the 3ds Max glTF material has a sidedness property; ufbx marks it explicit
+            // when the file has it.
+            if (m.features.double_sided.is_explicit)
+            {
+                out.sidedness = m.features.double_sided.enabled ? scene::Sidedness::Double : scene::Sidedness::Single;
+            }
             out.thin_walled = m.features.thin_walled.enabled;
 
             // Blender connects its alpha map to TransparencyFactor without inverting it, and

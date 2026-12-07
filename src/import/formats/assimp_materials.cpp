@@ -523,13 +523,12 @@ namespace importer::assimp
             vec3 transmission_filter = { 1.0f, 1.0f, 1.0f };
             vec3 reflective = { 0.0f, 0.0f, 0.0f };
             float reflectivity = 0.0f;
-            float optical_density = 1.0f;
-            bool ior_authored = false;
+            std::optional<float> optical_density;
             vec3 emissive = { 0.0f, 0.0f, 0.0f };
             float alpha = 1.0f;
             float metallic = 0.0f;
             float roughness = 1.0f;
-            bool double_sided = false;
+            scene::Sidedness sidedness = scene::Sidedness::Unstated;
             bool unlit = false;
             bool blend = false;
             bool metallic_authored = false;
@@ -742,7 +741,6 @@ namespace importer::assimp
                 if (finite(scalar))
                 {
                     out.optical_density = scalar;
-                    out.ior_authored = true;
                 }
                 else
                 {
@@ -855,7 +853,7 @@ namespace importer::assimp
             }
             if (source.Get(AI_MATKEY_TWOSIDED, integer) == AI_SUCCESS)
             {
-                out.double_sided = integer != 0;
+                out.sidedness = integer != 0 ? scene::Sidedness::Double : scene::Sidedness::Single;
             }
             if (extension == ".irr")
             {
@@ -864,7 +862,7 @@ namespace importer::assimp
                 if (source.Get(AI_MATKEY_NAME, material_name) == AI_SUCCESS &&
                     std::strncmp(material_name.C_Str(), "SkyboxSide_", 11) == 0)
                 {
-                    out.double_sided = true;
+                    out.sidedness = scene::Sidedness::Double;
                 }
             }
             // Texture alpha alone does not select the transparent pass.
@@ -1039,7 +1037,7 @@ namespace importer::assimp
         MaterialMap resolve_mesh_materials(
             const aiScene &scene,
             std::vector<uint32_t> by_material,
-            const std::vector<std::optional<bool>> &mesh_double_sided,
+            const std::vector<scene::Sidedness> &mesh_sidedness,
             const std::vector<char> &no_appearance,
             std::vector<ReplacedFactor> &replaced,
             scene::Scene &out
@@ -1048,7 +1046,7 @@ namespace importer::assimp
             MaterialMap map;
             map.by_mesh.resize(scene.mNumMeshes, scene::NONE);
             uint32_t unlit_white = scene::NONE;
-            std::map<std::pair<uint32_t, bool>, uint32_t> copies;
+            std::map<std::pair<uint32_t, scene::Sidedness>, uint32_t> copies;
             for (unsigned int m = 0; m < scene.mNumMeshes; m++)
             {
                 const unsigned int index = scene.mMeshes[m]->mMaterialIndex;
@@ -1060,14 +1058,15 @@ namespace importer::assimp
                         unlit_white = static_cast<uint32_t>(out.materials.size());
                         scene::Material &white = out.materials.emplace_back();
                         white.model = scene::ShadingModel::Unlit;
-                        white.double_sided = mesh_double_sided[m].value_or(false);
+                        white.sidedness = mesh_sidedness[m];
                     }
                     material = unlit_white;
                 }
-                const std::optional<bool> sided = mesh_double_sided[m];
-                if (material != scene::NONE && sided && out.materials[material].double_sided != *sided)
+                const scene::Sidedness sided = mesh_sidedness[m];
+                if (material != scene::NONE && sided != scene::Sidedness::Unstated &&
+                    out.materials[material].sidedness != sided)
                 {
-                    const std::pair<uint32_t, bool> key(material, *sided);
+                    const std::pair<uint32_t, scene::Sidedness> key(material, sided);
                     const auto found = copies.find(key);
                     if (found != copies.end())
                     {
@@ -1076,7 +1075,7 @@ namespace importer::assimp
                     else
                     {
                         scene::Material copy = out.materials[material];
-                        copy.double_sided = key.second;
+                        copy.sidedness = key.second;
                         const uint32_t original = material;
                         material = static_cast<uint32_t>(out.materials.size());
                         out.materials.push_back(std::move(copy));
@@ -1123,7 +1122,7 @@ namespace importer::assimp
         // Sidedness the file states on geometry, by aiMesh. Assimp's X3D importer reads the
         // geometry node's solid field but writes none of it, so it comes from the file.
         const bool x3d = extension == ".x3d" || extension == ".x3db";
-        std::vector<std::optional<bool>> mesh_double_sided(scene.mNumMeshes);
+        std::vector<scene::Sidedness> mesh_sidedness(scene.mNumMeshes, scene::Sidedness::Unstated);
         std::vector<char> no_appearance(scene.mNumMeshes, 0);
         if (x3d)
         {
@@ -1132,27 +1131,29 @@ namespace importer::assimp
             {
                 for (size_t m = 0; m < geometries.meshes.size(); m++)
                 {
-                    mesh_double_sided[m] = !geometries.meshes[m].solid;
+                    mesh_sidedness[m] =
+                        geometries.meshes[m].solid ? scene::Sidedness::Single : scene::Sidedness::Double;
                     no_appearance[m] = geometries.meshes[m].appearance ? 0 : 1;
                 }
             }
             else if (geometries.scanned && geometries.non_solid_authored)
             {
                 ctx.diagnostics.note(
-                    "X3D 'solid' fields could not be matched to Assimp's meshes, geometry read as solid"
+                    "X3D 'solid' fields could not be matched to Assimp's meshes, sidedness left unstated"
                 );
             }
         }
 
         // An aiMaterial takes the sidedness of its mesh: Assimp's X3D importer builds one per
         // Shape with an Appearance, and a Shape holds one geometry.
-        std::vector<std::optional<bool>> material_double_sided(scene.mNumMaterials);
+        std::vector<scene::Sidedness> material_sidedness(scene.mNumMaterials, scene::Sidedness::Unstated);
         for (unsigned int m = 0; m < scene.mNumMeshes; m++)
         {
             const unsigned int index = scene.mMeshes[m]->mMaterialIndex;
-            if (index < scene.mNumMaterials && no_appearance[m] == 0 && !material_double_sided[index].has_value())
+            if (index < scene.mNumMaterials && no_appearance[m] == 0 &&
+                material_sidedness[index] == scene::Sidedness::Unstated)
             {
-                material_double_sided[index] = mesh_double_sided[m];
+                material_sidedness[index] = mesh_sidedness[m];
             }
         }
 
@@ -1292,7 +1293,10 @@ namespace importer::assimp
                 effect != collada_scan.materials.end() ? &effect->second : nullptr, collada_scan.inverted_transparency,
                 ctx
             );
-            values.double_sided = material_double_sided[i].value_or(values.double_sided);
+            if (material_sidedness[i] != scene::Sidedness::Unstated)
+            {
+                values.sidedness = material_sidedness[i];
+            }
 
             TextureSource diffuse = texture(aiTextureType_BASE_COLOR);
             if (!diffuse.valid)
@@ -1362,11 +1366,11 @@ namespace importer::assimp
             material.roughness = values.roughness;
             material.emissive = values.emissive;
             material.emissive_strength = values.emissive_strength;
-            if (values.ior_authored)
+            if (values.optical_density)
             {
-                material.ior = values.optical_density;
+                material.ior = *values.optical_density;
             }
-            material.double_sided = values.double_sided;
+            material.sidedness = values.sidedness;
             material.alpha_mode = values.blend ? scene::AlphaMode::Blend : scene::AlphaMode::Unspecified;
 
             scene::ShadingModel model = scene::ShadingModel::Phong;
@@ -1514,7 +1518,7 @@ namespace importer::assimp
             }
         }
         return resolve_mesh_materials(
-            scene, std::move(material_map), mesh_double_sided, no_appearance, ctx.replaced_factors, out
+            scene, std::move(material_map), mesh_sidedness, no_appearance, ctx.replaced_factors, out
         );
     }
 } // namespace importer::assimp

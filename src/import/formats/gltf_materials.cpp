@@ -288,7 +288,7 @@ namespace importer::gltf
                 break;
             }
             out.alpha_cutoff = source.alpha_cutoff;
-            out.double_sided = source.double_sided != 0;
+            out.sidedness = source.double_sided != 0 ? scene::Sidedness::Double : scene::Sidedness::Single;
 
             const cgltf_pbr_metallic_roughness &pbr = source.pbr_metallic_roughness;
             out.base_color = { pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2],

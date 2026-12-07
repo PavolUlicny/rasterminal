@@ -607,6 +607,9 @@ TEST(ply_scene, texture_file_makes_a_phong_material)
         }
         ASSERT_EQ(material.phong->diffuse_texture.texture, uint32_t{ 0 });
         ASSERT_NEAR(material.phong->diffuse.x, 1.0f, 1e-6f);
+        // PLY has no sidedness or refraction property.
+        ASSERT_EQ(material.sidedness, scene::Sidedness::Unstated);
+        ASSERT_FALSE(material.phong->optical_density.has_value());
         ASSERT_EQ(only_primitive(result.scene).material, uint32_t{ 0 });
     }
 

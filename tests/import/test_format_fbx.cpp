@@ -2477,6 +2477,56 @@ TEST(fbx_scene, glossiness_materials)
     ASSERT_NEAR(inverted.clearcoat->roughness, 0.4, 1e-6);
 }
 
+namespace
+{
+    // 3ds Max glTF materials (ClassIDa 0x38420192, ClassIDb 0x45fe4e1b), the only FBX material
+    // ufbx reads a sidedness flag from: one double-sided, one single-sided, one leaving it out.
+    constexpr const char *kSidedObjects = R"FBX(	Material: 302, "Material::Double", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",943849874
+			P: "3dsMax|ClassIDb", "int", "Integer", "",1174294043
+			P: "3dsMax|main|DoubleSided", "Bool", "", "A",1
+		}
+	}
+	Material: 303, "Material::Single", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",943849874
+			P: "3dsMax|ClassIDb", "int", "Integer", "",1174294043
+			P: "3dsMax|main|DoubleSided", "Bool", "", "A",0
+		}
+	}
+	Material: 304, "Material::Unflagged", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",943849874
+			P: "3dsMax|ClassIDb", "int", "Integer", "",1174294043
+		}
+	}
+)FBX";
+} // namespace
+
+TEST(fbx_scene, sidedness_is_stated_only_by_the_flag)
+{
+    const std::string connections =
+        std::string(kMaterialConnections) + "\tC: \"OO\",302,200\n\tC: \"OO\",303,200\n\tC: \"OO\",304,200\n";
+    const scene::Scene model =
+        import_fbx_ok("sidedness", material_objects(kPlainTextureProperties, kSidedObjects), connections);
+    ASSERT_EQ(model.materials.size(), static_cast<size_t>(5));
+    ASSERT_EQ(model.materials[0].sidedness, scene::Sidedness::Unstated);
+    ASSERT_EQ(model.materials[1].sidedness, scene::Sidedness::Unstated);
+    ASSERT_TRUE(model.materials[2].name == "Double");
+    ASSERT_EQ(model.materials[2].sidedness, scene::Sidedness::Double);
+    ASSERT_TRUE(model.materials[3].name == "Single");
+    ASSERT_EQ(model.materials[3].sidedness, scene::Sidedness::Single);
+    ASSERT_TRUE(model.materials[4].name == "Unflagged");
+    ASSERT_EQ(model.materials[4].sidedness, scene::Sidedness::Unstated);
+}
+
 // A map on a specular property the material leaves out still makes the block: the material
 // states no value, but the map replaces it anyway.
 TEST(fbx_scene, specular_map_without_values)

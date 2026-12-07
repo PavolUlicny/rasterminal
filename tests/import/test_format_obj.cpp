@@ -310,7 +310,8 @@ TEST(obj_scene, phong_material)
     ASSERT_NEAR(phong.specular.z, 0.9f, 1e-6f);
     ASSERT_NEAR(phong.shininess, 42.0f, 1e-6f);
     ASSERT_NEAR(phong.opacity, 0.75f, 1e-6f);
-    ASSERT_NEAR(phong.optical_density, 1.33f, 1e-6f);
+    ASSERT_TRUE(phong.optical_density.has_value());
+    ASSERT_NEAR(phong.optical_density.value_or(0.0f), 1.33f, 1e-6f);
     ASSERT_NEAR(phong.transmission_filter.x, 0.9f, 1e-6f);
     ASSERT_NEAR(phong.transmission_filter.y, 0.8f, 1e-6f);
     ASSERT_NEAR(phong.transmission_filter.z, 0.7f, 1e-6f);
@@ -1664,7 +1665,8 @@ TEST(obj_scene, smoothing_directives_reach_every_face)
     ASSERT_EQ(across[1], uint32_t{ 1 });
 }
 
-TEST(obj_scene, mtl_materials_are_single_sided)
+// MTL has no sidedness key, and Ni is optional.
+TEST(obj_scene, mtl_without_ni_states_no_sidedness_or_optical_density)
 {
     TmpFile mtl(tmp_path("obj_scene_sided.mtl"), "newmtl m\nKd 1 1 1\n");
     TmpFile obj(
@@ -1672,5 +1674,7 @@ TEST(obj_scene, mtl_materials_are_single_sided)
     );
     const scene::Scene scene = import_scene_or_fail(obj.path);
     ASSERT_EQ(scene.materials.size(), size_t{ 1 });
-    ASSERT_FALSE(scene.materials[0].double_sided);
+    ASSERT_EQ(scene.materials[0].sidedness, scene::Sidedness::Unstated);
+    ASSERT_TRUE(scene.materials[0].phong.has_value());
+    ASSERT_FALSE(scene.materials[0].phong.value_or(scene::Phong{}).optical_density.has_value());
 }
