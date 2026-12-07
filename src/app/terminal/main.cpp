@@ -1,7 +1,9 @@
 #include "src/app/terminal/help.h"
 #include "src/version.h"
 #include "src/viewer/command_line.h"
-#include "src/viewer/settings.h"
+#include "src/viewer/config.h"
+#include "src/viewer/formats.h"
+#include "src/viewer/info.h"
 
 #include <cstdio>
 #include <optional>
@@ -20,8 +22,8 @@ namespace
     }
 } // namespace
 
-// The viewer is being rewritten. Until the app module lands, the binary parses its options,
-// answers --help and --version, and refuses everything else.
+// The viewer is being rewritten. Until the app module lands, the binary parses its options and
+// config, answers --help, --version, --formats and --info, and refuses everything else.
 int main(int argc, char *argv[])
 {
     const std::vector<std::string_view> args(argv + 1, argv + argc);
@@ -30,6 +32,7 @@ int main(int argc, char *argv[])
     {
         return usage_error(line.error());
     }
+    // These answer before the config is read, so a broken config cannot block them.
     if (line->help)
     {
         std::fputs(app::help_text().c_str(), stdout);
@@ -40,18 +43,28 @@ int main(int argc, char *argv[])
         std::printf("rasterminal %s\n", RASTERMINAL_VERSION);
         return 0;
     }
-    viewer::Settings settings;
-    // The first failing assignment's message is the result, which std::any_of cannot return.
-    for (const viewer::Assignment &assignment : line->assignments)
+    if (line->formats)
     {
-        if (const std::optional<std::string> error = viewer::apply(settings, assignment))
-        { // cppcheck-suppress useStlAlgorithm
-            return usage_error(*error);
-        }
+        std::fputs(viewer::formats_text().c_str(), stdout);
+        return 0;
     }
-    if (const std::optional<std::string> error = viewer::validate(settings, *line))
+    const auto config = viewer::load_config(*line);
+    if (!config)
+    {
+        return usage_error(config.error());
+    }
+    const auto settings = viewer::resolve_settings(*config, *line);
+    if (!settings)
+    {
+        return usage_error(settings.error());
+    }
+    if (const std::optional<std::string> error = viewer::validate(*settings, *line))
     {
         return usage_error(*error);
+    }
+    if (line->info)
+    {
+        return viewer::print_info(line->files, *settings, stdout, stderr);
     }
     std::fputs("rasterminal: not implemented\n", stderr);
     return 1;
