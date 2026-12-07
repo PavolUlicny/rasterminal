@@ -1,0 +1,836 @@
+#include "src/prep/materials.h"
+
+#include "src/math/linalg.h"
+#include "src/platform/thread_pool.h"
+#include "src/prep/material.h"
+#include "src/scene/image.h"
+#include "src/scene/material.h"
+#include "src/scene/scene.h"
+#include "src/scene/types.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <map>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace prep
+{
+    namespace
+    {
+        float srgb_to_linear(float c)
+        {
+            return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+        }
+
+        Channel resolve_channel(scene::Channel channel, Channel slot_default)
+        {
+            switch (channel)
+            {
+            case scene::Channel::Default:
+                return slot_default;
+            case scene::Channel::R:
+                return Channel::R;
+            case scene::Channel::G:
+                return Channel::G;
+            case scene::Channel::B:
+                return Channel::B;
+            case scene::Channel::A:
+                return Channel::A;
+            case scene::Channel::Luminance:
+                return Channel::Luminance;
+            }
+            return slot_default;
+        }
+
+        // scene::UvTransform maps top-left coordinates (u, w) with w = 1 - v. Substituting
+        // w = 1 - v on both sides gives the affine map on v-up coordinates.
+        std::array<float, 6> uv_matrix(const std::optional<scene::UvTransform> &transform)
+        {
+            if (!transform)
+            {
+                return { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+            }
+            const float c = std::cos(transform->rotation);
+            const float s = std::sin(transform->rotation);
+            const float sx = transform->scale.x;
+            const float sy = transform->scale.y;
+            const vec2 offset = transform->offset;
+            return { sx * c, -sy * s, offset.x + (sy * s), sx * s, sy * c, 1.0f - offset.y - (sy * c) };
+        }
+
+        // How the values a slot reads cover the surface: all full, only empty or full, or
+        // anything else. Ordered so the combination of two parts is their maximum.
+        enum class Coverage : uint8_t
+        {
+            Opaque,
+            Binary,
+            Partial,
+        };
+
+        // Component states: 0 empty, 1 in between, 2 full.
+        uint8_t component_state(const uint8_t *texel, size_t component, scene::PixelFormat format)
+        {
+            switch (format)
+            {
+            case scene::PixelFormat::RGBA8:
+            {
+                const uint8_t value = texel[component];
+                return value == 0 ? 0 : (value == UINT8_MAX ? 2 : 1);
+            }
+            case scene::PixelFormat::RGBA16:
+            {
+                uint16_t value = 0;
+                std::memcpy(&value, texel + (component * sizeof(value)), sizeof(value));
+                return value == 0 ? 0 : (value == UINT16_MAX ? 2 : 1);
+            }
+            case scene::PixelFormat::RGBA32F:
+            {
+                float value = 0.0f;
+                std::memcpy(&value, texel + (component * sizeof(value)), sizeof(value));
+                // Checked first: MSVC's /fp:fast lets NaN pass the comparisons below.
+                if (!std::isfinite(value))
+                {
+                    return 1;
+                }
+                return value <= 0.0f ? 0 : (value >= 1.0f ? 2 : 1);
+            }
+            }
+            return 1;
+        }
+
+        size_t texel_bytes(scene::PixelFormat format)
+        {
+            switch (format)
+            {
+            case scene::PixelFormat::RGBA8:
+                return 4;
+            case scene::PixelFormat::RGBA16:
+                return 8;
+            case scene::PixelFormat::RGBA32F:
+                return 16;
+            }
+            return 4;
+        }
+
+        Coverage scan_rows(const scene::Image &image, Channel channel, size_t first, size_t last)
+        {
+            const scene::ImageLevel &level = image.levels.front();
+            const size_t stride = texel_bytes(image.format);
+            const size_t row_bytes = static_cast<size_t>(level.width) * stride;
+            bool any_empty = false;
+            for (size_t y = first; y < last; ++y)
+            {
+                const uint8_t *row = level.pixels.data() + (y * row_bytes);
+                for (size_t x = 0; x < level.width; ++x)
+                {
+                    const uint8_t *texel = row + (x * stride);
+                    uint8_t state = 0;
+                    if (channel == Channel::Luminance)
+                    {
+                        // Luminance weights are positive and sum to 1, so it is empty or full
+                        // exactly when R, G and B all are.
+                        const uint8_t r = component_state(texel, 0, image.format);
+                        const uint8_t g = component_state(texel, 1, image.format);
+                        const uint8_t b = component_state(texel, 2, image.format);
+                        state = (r == g && g == b) ? r : 1;
+                    }
+                    else
+                    {
+                        state = component_state(texel, static_cast<size_t>(channel), image.format);
+                    }
+                    if (state == 1)
+                    {
+                        return Coverage::Partial;
+                    }
+                    any_empty = any_empty || state == 0;
+                }
+            }
+            return any_empty ? Coverage::Binary : Coverage::Opaque;
+        }
+
+        // Texels per range when a scan runs on the pool.
+        constexpr size_t SCAN_CHUNK_TEXELS = 65536;
+
+        Coverage scan(const scene::Image &image, Channel channel, platform::ThreadPool *pool)
+        {
+            if (image.levels.empty())
+            {
+                return Coverage::Opaque;
+            }
+            if (channel == Channel::A)
+            {
+                switch (image.source_channels)
+                {
+                case scene::SourceChannels::Red:
+                case scene::SourceChannels::Gray:
+                case scene::SourceChannels::RG:
+                case scene::SourceChannels::RGB:
+                    return Coverage::Opaque;
+                case scene::SourceChannels::Unknown:
+                case scene::SourceChannels::Alpha:
+                case scene::SourceChannels::GrayAlpha:
+                case scene::SourceChannels::RGBA:
+                    break;
+                }
+            }
+            const scene::ImageLevel &level = image.levels.front();
+            const size_t row_bytes = static_cast<size_t>(level.width) * texel_bytes(image.format);
+            if (row_bytes == 0)
+            {
+                return Coverage::Opaque;
+            }
+            const size_t rows = std::min<size_t>(level.height, level.pixels.size() / row_bytes);
+            const size_t grain = std::max<size_t>(1, SCAN_CHUNK_TEXELS / level.width);
+            if (pool == nullptr || rows <= grain)
+            {
+                return scan_rows(image, channel, 0, rows);
+            }
+            std::vector<Coverage> parts((rows + grain - 1) / grain, Coverage::Opaque);
+            // Partial is the maximum, so once a range finds it the others cannot change the result.
+            std::atomic<bool> partial{ false };
+            pool->parallel_for(
+                rows, grain,
+                [&](size_t begin, size_t end, size_t)
+                {
+                    if (partial.load(std::memory_order_relaxed))
+                    {
+                        return;
+                    }
+                    parts[begin / grain] = scan_rows(image, channel, begin, end);
+                    if (parts[begin / grain] == Coverage::Partial)
+                    {
+                        partial.store(true, std::memory_order_relaxed);
+                    }
+                }
+            );
+            if (partial.load())
+            {
+                return Coverage::Partial;
+            }
+            return *std::ranges::max_element(parts);
+        }
+
+        // What a slot needs from the texture it samples. Alpha reads the same through an sRGB
+        // and a linear view, so it asks for neither.
+        enum class View : uint8_t
+        {
+            Srgb,
+            Linear,
+            Alpha,
+        };
+
+        // Load notes, one per kind, listing the materials in order. Kinds keep the order in
+        // which a material first raised them.
+        class Notes
+        {
+          public:
+            void add(const std::string &kind, uint32_t material)
+            {
+                auto [it, inserted] = m_index.try_emplace(kind, m_kinds.size());
+                if (inserted)
+                {
+                    m_kinds.push_back({ kind, {} });
+                }
+                std::vector<uint32_t> &materials = m_kinds[it->second].materials;
+                if (materials.empty() || materials.back() != material)
+                {
+                    materials.push_back(material);
+                }
+            }
+
+            [[nodiscard]] std::vector<std::string> format(const std::vector<scene::Material> &materials) const
+            {
+                std::vector<std::string> out;
+                out.reserve(m_kinds.size());
+                for (const Kind &kind : m_kinds)
+                {
+                    std::string line = kind.materials.size() == 1 ? "material " : "materials ";
+                    for (size_t i = 0; i < kind.materials.size(); ++i)
+                    {
+                        if (i > 0)
+                        {
+                            line += ", ";
+                        }
+                        const std::string &name = materials[kind.materials[i]].name;
+                        line += name.empty() ? "#" + std::to_string(kind.materials[i]) : "'" + name + "'";
+                    }
+                    line += ": ";
+                    line += kind.text;
+                    out.push_back(std::move(line));
+                }
+                return out;
+            }
+
+          private:
+            struct Kind
+            {
+                std::string text;
+                std::vector<uint32_t> materials;
+            };
+            std::vector<Kind> m_kinds;
+            std::map<std::string, size_t> m_index;
+        };
+
+        class Builder
+        {
+          public:
+            Builder(const scene::Scene &scene, platform::ThreadPool *pool) : m_scene(&scene), m_pool(pool) {}
+
+            MaterialResult run()
+            {
+                const size_t count = m_scene->materials.size() + 1;
+                m_out.materials.reserve(count);
+                m_out.uv_sets.reserve(count);
+                m_out.normal_mapped.reserve(count);
+
+                Material fallback;
+                const float grey = srgb_to_linear(0.8f);
+                fallback.base_color = { grey, grey, grey, 1.0f };
+                fallback.roughness = 0.5f;
+                fallback.metallic = 0.0f;
+                fallback.double_sided = true;
+                m_out.materials.push_back(fallback);
+                m_out.uv_sets.emplace_back();
+                m_out.normal_mapped.push_back(0);
+
+                for (uint32_t i = 0; i < m_scene->materials.size(); ++i)
+                {
+                    prepare(m_scene->materials[i], i);
+                }
+
+                for (TextureUse &use : m_out.textures)
+                {
+                    if (!use.srgb && !use.linear)
+                    {
+                        use.linear = true;
+                    }
+                    std::ranges::sort(use.coverage_cutoffs);
+                    const auto [first, last] = std::ranges::unique(use.coverage_cutoffs);
+                    use.coverage_cutoffs.erase(first, last);
+                }
+                m_out.notes = m_notes.format(m_scene->materials);
+                return std::move(m_out);
+            }
+
+          private:
+            struct Source
+            {
+                uint32_t image = scene::NONE;
+                uint32_t sampler = scene::NONE;
+            };
+
+            // The decoded image a scene texture samples: `image`, else `fallback`, else none.
+            [[nodiscard]] std::optional<Source> resolve(const scene::TextureRef &ref) const
+            {
+                if (!ref.valid() || ref.texture >= m_scene->textures.size())
+                {
+                    return std::nullopt;
+                }
+                const scene::Texture &texture = m_scene->textures[ref.texture];
+                for (const uint32_t image : { texture.image, texture.fallback })
+                {
+                    if (image < m_scene->images.size() && !m_scene->images[image].levels.empty())
+                    {
+                        return Source{ image, texture.sampler };
+                    }
+                }
+                return std::nullopt;
+            }
+
+            uint32_t use_index(const TextureUse &key, View view)
+            {
+                const auto map_key =
+                    std::make_tuple(key.source, key.image, key.sampler, key.bump_scale, key.shininess, key.channel);
+                auto [it, inserted] = m_uses.try_emplace(map_key, static_cast<uint32_t>(m_out.textures.size()));
+                if (inserted)
+                {
+                    m_out.textures.push_back(key);
+                }
+                TextureUse &use = m_out.textures[it->second];
+                use.srgb = use.srgb || view == View::Srgb;
+                use.linear = use.linear || view == View::Linear;
+                return it->second;
+            }
+
+            static uint32_t uv_index(std::vector<UvSet> &sets, const scene::TextureRef &ref)
+            {
+                const UvSet wanted{ ref.uv_set, ref.uv_set_name };
+                const auto found = std::ranges::find(sets, wanted);
+                if (found != sets.end())
+                {
+                    return static_cast<uint32_t>(found - sets.begin());
+                }
+                sets.push_back(wanted);
+                return static_cast<uint32_t>(sets.size() - 1);
+            }
+
+            TextureSlot slot_for(
+                const scene::TextureRef &ref,
+                const Source &source,
+                const TextureUse &key,
+                View view,
+                std::vector<UvSet> &sets
+            )
+            {
+                TextureUse use = key;
+                use.image = source.image;
+                use.sampler = source.sampler;
+                TextureSlot slot;
+                slot.texture = use_index(use, view);
+                slot.uv_set = uv_index(sets, ref);
+                slot.transform = uv_matrix(ref.transform);
+                return slot;
+            }
+
+            // A slot sampling the scene image itself; empty when the texture did not decode.
+            TextureSlot scene_slot(const scene::TextureRef &ref, Channel channel, bool srgb, std::vector<UvSet> &sets)
+            {
+                const std::optional<Source> source = resolve(ref);
+                if (!source)
+                {
+                    return {};
+                }
+                const View view = srgb ? View::Srgb : (channel == Channel::A ? View::Alpha : View::Linear);
+                TextureSlot slot = slot_for(ref, *source, TextureUse{}, view, sets);
+                slot.channel = static_cast<uint32_t>(channel);
+                return slot;
+            }
+
+            // Fallbacks are in range, so the range checks below pass them unchanged.
+            float finite(float value, float fallback, const char *field)
+            {
+                // Checked before any comparison: MSVC's /fp:fast lets NaN pass them.
+                if (!std::isfinite(value))
+                {
+                    m_notes.add(std::string(field) + " is not finite, default used", m_current);
+                    return fallback;
+                }
+                return value;
+            }
+
+            float in_range(float value, float lo, float hi, float fallback, const char *field, const char *range)
+            {
+                value = finite(value, fallback, field);
+                if (value < lo || value > hi)
+                {
+                    m_notes.add(std::string(field) + " outside " + range + ", clamped", m_current);
+                    return std::clamp(value, lo, hi);
+                }
+                return value;
+            }
+
+            float unit(float value, float fallback, const char *field)
+            {
+                return in_range(value, 0.0f, 1.0f, fallback, field, "[0, 1]");
+            }
+
+            float non_negative(float value, float fallback, const char *field)
+            {
+                value = finite(value, fallback, field);
+                if (value < 0.0f)
+                {
+                    m_notes.add(std::string(field) + " below 0, clamped", m_current);
+                    return 0.0f;
+                }
+                return value;
+            }
+
+            vec3 unit3(const vec3 &value, const vec3 &fallback, const char *field)
+            {
+                return { unit(value.x, fallback.x, field), unit(value.y, fallback.y, field),
+                         unit(value.z, fallback.z, field) };
+            }
+
+            void prepare(const scene::Material &material, uint32_t index)
+            {
+                m_current = index;
+                Material out;
+                std::vector<UvSet> sets;
+                out.double_sided = material.sidedness != scene::Sidedness::Single;
+
+                // scene::validate guarantees the model's block; checking it keeps the access safe
+                // on its face.
+                const scene::TextureRef *color = &material.base_color_texture;
+                if (material.model == scene::ShadingModel::SpecularGlossiness && material.specular_glossiness)
+                {
+                    color = &specular_glossiness(material, *material.specular_glossiness, out, sets);
+                }
+                else if (material.model == scene::ShadingModel::Phong && material.phong)
+                {
+                    color = &phong(*material.phong, out, sets);
+                }
+                else
+                {
+                    const scene::Material defaults;
+                    const vec3 base = unit3(material.base_color.xyz(), defaults.base_color.xyz(), "base color");
+                    out.base_color = { base, unit(material.base_color.w, defaults.base_color.w, "base color") };
+                    if (material.model == scene::ShadingModel::Unlit)
+                    {
+                        out.unlit = true;
+                        out.metallic = 0.0f;
+                    }
+                    else
+                    {
+                        metallic_roughness(material, out, sets);
+                    }
+                }
+                out.base_color_texture = scene_slot(*color, Channel::R, true, sets);
+                out.opacity_texture = scene_slot(
+                    material.opacity_texture, resolve_channel(material.opacity_texture.channel, Channel::Luminance),
+                    false, sets
+                );
+
+                if (!out.unlit)
+                {
+                    lighting_slots(material, out, sets);
+                }
+
+                classify_alpha(material, *color, out);
+
+                if (material.model == scene::ShadingModel::MetallicRoughness)
+                {
+                    extensions(material, out);
+                }
+                if (out.alpha_class == AlphaClass::Mask)
+                {
+                    add_coverage(out);
+                }
+
+                m_out.normal_mapped.push_back(out.normal_texture.present() ? 1 : 0);
+                m_out.materials.push_back(out);
+                m_out.uv_sets.push_back(std::move(sets));
+            }
+
+            void metallic_roughness(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            {
+                const scene::Material defaults;
+                out.metallic = unit(material.metallic, defaults.metallic, "metallic");
+                out.roughness = unit(material.roughness, defaults.roughness, "roughness");
+                if (material.metallic_roughness_texture.valid())
+                {
+                    const scene::TextureRef &packed = material.metallic_roughness_texture;
+                    out.metallic_texture = scene_slot(packed, resolve_channel(packed.channel, Channel::B), false, sets);
+                    out.roughness_texture =
+                        scene_slot(packed, resolve_channel(packed.channel, Channel::G), false, sets);
+                }
+                else
+                {
+                    out.metallic_texture = scene_slot(
+                        material.metallic_texture, resolve_channel(material.metallic_texture.channel, Channel::R),
+                        false, sets
+                    );
+                    out.roughness_texture = scene_slot(
+                        material.roughness_texture, resolve_channel(material.roughness_texture.channel, Channel::R),
+                        false, sets
+                    );
+                }
+                out.ior = in_range(material.ior, 1.0f, 3.0f, defaults.ior, "ior", "[1, 3]");
+            }
+
+            // Returns the color texture, whose alpha is the opacity source.
+            const scene::TextureRef &specular_glossiness(
+                const scene::Material &material,
+                const scene::SpecularGlossiness &sg,
+                Material &out,
+                std::vector<UvSet> &sets
+            )
+            {
+                const scene::SpecularGlossiness defaults;
+                const vec3 diffuse = unit3(sg.diffuse.xyz(), defaults.diffuse.xyz(), "diffuse");
+                out.base_color = { diffuse, unit(sg.diffuse.w, defaults.diffuse.w, "diffuse") };
+                out.specular_glossiness = true;
+                out.metallic = 0.0f;
+                out.specular = unit3(sg.specular, defaults.specular, "specular");
+                out.roughness = 1.0f - unit(sg.glossiness, defaults.glossiness, "glossiness");
+                const scene::TextureRef &packed = sg.specular_glossiness_texture;
+                out.specular_texture = scene_slot(packed, Channel::R, true, sets);
+                out.glossiness_texture = scene_slot(packed, resolve_channel(packed.channel, Channel::A), false, sets);
+                out.ior = in_range(material.ior, 1.0f, 3.0f, scene::Material{}.ior, "ior", "[1, 3]");
+                return sg.diffuse_texture;
+            }
+
+            // Returns the color texture, whose alpha is the opacity source.
+            const scene::TextureRef &phong(const scene::Phong &phong, Material &out, std::vector<UvSet> &sets)
+            {
+                const scene::Phong defaults;
+                const vec3 diffuse = unit3(phong.diffuse, defaults.diffuse, "diffuse");
+                out.base_color = { diffuse, unit(phong.opacity, defaults.opacity, "opacity") };
+                const float exponent = non_negative(phong.shininess, defaults.shininess, "shininess");
+                out.metallic = 0.0f;
+                out.roughness = phong_roughness(exponent);
+
+                out.ior = 1.5f;
+                if (phong.optical_density)
+                {
+                    const float ni = finite(*phong.optical_density, out.ior, "optical density");
+                    // Exporters often write Ni 1.0, which would remove all specular.
+                    if (ni >= 1.05f && ni <= 3.0f)
+                    {
+                        out.ior = ni;
+                    }
+                }
+
+                const scene::TextureRef &shininess = phong.shininess_texture;
+                if (const std::optional<Source> source = resolve(shininess))
+                {
+                    TextureUse key;
+                    key.source = TextureUse::Source::ShininessToRoughness;
+                    key.shininess = exponent;
+                    key.channel = resolve_channel(shininess.channel, Channel::R);
+                    out.roughness_texture = slot_for(shininess, *source, key, View::Linear, sets);
+                    out.roughness = 1.0f;
+                }
+                return phong.diffuse_texture;
+            }
+
+            static float phong_roughness(float exponent)
+            {
+                // The Beckmann width matching Blinn-Phong, used as the GGX alpha.
+                const float alpha = std::sqrt(2.0f / (exponent + 2.0f));
+                return std::sqrt(alpha);
+            }
+
+            // Normal, occlusion, emission and the lightmap layer, which only lit materials read.
+            void lighting_slots(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            {
+                const scene::TextureRef &normal = material.normal_texture;
+                out.normal_texture = scene_slot(normal, Channel::R, false, sets);
+                if (out.normal_texture.present())
+                {
+                    out.normal_texture.scale = finite(normal.scale, 1.0f, "normal scale");
+                }
+                const std::optional<Source> bump = resolve(material.bump_texture);
+                if (bump && out.normal_texture.present())
+                {
+                    m_notes.add("has both a normal map and a bump map, bump map ignored", m_current);
+                }
+                else if (bump)
+                {
+                    TextureUse key;
+                    key.source = TextureUse::Source::BumpToNormal;
+                    key.bump_scale = finite(material.bump_texture.scale, 1.0f, "bump scale");
+                    key.channel = resolve_channel(material.bump_texture.channel, Channel::R);
+                    out.normal_texture = slot_for(material.bump_texture, *bump, key, View::Linear, sets);
+                }
+
+                const scene::TextureRef &occlusion = material.occlusion_texture;
+                out.occlusion_texture =
+                    scene_slot(occlusion, resolve_channel(occlusion.channel, Channel::R), false, sets);
+                if (out.occlusion_texture.present())
+                {
+                    out.occlusion_texture.scale = unit(occlusion.scale, 1.0f, "occlusion strength");
+                }
+
+                const scene::Material defaults;
+                const vec3 emissive = {
+                    non_negative(material.emissive.x, defaults.emissive.x, "emissive"),
+                    non_negative(material.emissive.y, defaults.emissive.y, "emissive"),
+                    non_negative(material.emissive.z, defaults.emissive.z, "emissive"),
+                };
+                const float strength =
+                    non_negative(material.emissive_strength, defaults.emissive_strength, "emissive strength");
+                // Two large finite factors can overflow; the product stays finite.
+                const float max = std::numeric_limits<float>::max();
+                out.emissive = { std::min(emissive.x * strength, max), std::min(emissive.y * strength, max),
+                                 std::min(emissive.z * strength, max) };
+                out.emissive_texture = scene_slot(material.emissive_texture, Channel::R, true, sets);
+
+                const TextureSlot lightmap = scene_slot(material.lightmap_texture, Channel::R, true, sets);
+                if (lightmap.present())
+                {
+                    const LightmapParams params{ lightmap };
+                    const auto words = std::bit_cast<std::array<uint32_t, block_words<LightmapParams>()>>(params);
+                    out.layer_mask |= 1u << static_cast<uint32_t>(Layer::Lightmap);
+                    out.layer_offset = static_cast<uint32_t>(m_out.layer_table.size());
+                    m_out.layer_table.insert(m_out.layer_table.end(), words.begin(), words.end());
+                }
+            }
+
+            void classify_alpha(const scene::Material &material, const scene::TextureRef &color, Material &out)
+            {
+                // Which source the model's rule picks; a texture that did not decode leaves the
+                // factor alone.
+                if (material.opacity_texture.valid())
+                {
+                    out.opacity_source =
+                        out.opacity_texture.present() ? OpacitySource::OpacityTexture : OpacitySource::Factor;
+                }
+                else if (color.valid())
+                {
+                    out.opacity_source =
+                        out.base_color_texture.present() ? OpacitySource::ColorAlpha : OpacitySource::Factor;
+                }
+
+                switch (material.alpha_mode)
+                {
+                case scene::AlphaMode::Opaque:
+                    out.alpha_class = AlphaClass::Opaque;
+                    return;
+                case scene::AlphaMode::Mask:
+                    out.alpha_class = AlphaClass::Mask;
+                    out.alpha_cutoff = unit(material.alpha_cutoff, scene::Material{}.alpha_cutoff, "alpha cutoff");
+                    return;
+                case scene::AlphaMode::Additive:
+                    out.alpha_class = AlphaClass::Blend;
+                    out.blend_mode = BlendMode::Additive;
+                    return;
+                case scene::AlphaMode::Multiply:
+                    out.alpha_class = AlphaClass::Blend;
+                    out.blend_mode = BlendMode::Multiply;
+                    return;
+                case scene::AlphaMode::Blend:
+                    if (m_scene->source.format == "glTF")
+                    {
+                        out.alpha_class = AlphaClass::Blend;
+                        return;
+                    }
+                    break;
+                case scene::AlphaMode::Unspecified:
+                    break;
+                }
+
+                if (out.base_color.w < 1.0f)
+                {
+                    out.alpha_class = AlphaClass::Blend;
+                    return;
+                }
+                const TextureSlot *slot = source_slot(out);
+                if (slot == nullptr)
+                {
+                    out.alpha_class = AlphaClass::Opaque;
+                    return;
+                }
+                const Coverage coverage = coverage_of(*slot, source_channel(out));
+                if (coverage == Coverage::Opaque)
+                {
+                    out.alpha_class = AlphaClass::Opaque;
+                }
+                else if (coverage == Coverage::Binary)
+                {
+                    out.alpha_class = AlphaClass::Mask;
+                    out.alpha_cutoff = 0.5f;
+                }
+                else
+                {
+                    out.alpha_class = AlphaClass::Blend;
+                }
+            }
+
+            // The texture slot opacity reads; null when the factor stands alone.
+            static const TextureSlot *source_slot(const Material &out)
+            {
+                switch (out.opacity_source)
+                {
+                case OpacitySource::Factor:
+                    return nullptr;
+                case OpacitySource::ColorAlpha:
+                    return &out.base_color_texture;
+                case OpacitySource::OpacityTexture:
+                    return &out.opacity_texture;
+                }
+                return nullptr;
+            }
+
+            [[nodiscard]] static Channel source_channel(const Material &out)
+            {
+                return out.opacity_source == OpacitySource::ColorAlpha
+                           ? Channel::A
+                           : static_cast<Channel>(out.opacity_texture.channel);
+            }
+
+            Coverage coverage_of(const TextureSlot &slot, Channel channel)
+            {
+                const uint32_t image = m_out.textures[slot.texture].image;
+                const auto key = std::make_pair(image, channel);
+                const auto found = m_coverage.find(key);
+                if (found != m_coverage.end())
+                {
+                    return found->second;
+                }
+                const Coverage coverage = scan(m_scene->images[image], channel, m_pool);
+                m_coverage.emplace(key, coverage);
+                return coverage;
+            }
+
+            // Coverage-preserving mips apply to the alpha channel, so only a mask that reads
+            // alpha asks for them.
+            void add_coverage(const Material &out)
+            {
+                const TextureSlot *slot = source_slot(out);
+                if (slot != nullptr && source_channel(out) == Channel::A)
+                {
+                    m_out.textures[slot->texture].coverage_cutoffs.push_back(out.alpha_cutoff);
+                }
+            }
+
+            void extensions(const scene::Material &material, Material &out)
+            {
+                if (material.transmission)
+                {
+                    const float factor = unit(material.transmission->factor, 0.0f, "transmission");
+                    // Only an opaque material takes the blend stand-in: a cutout would lose its mask and an
+                    // already blended material keeps the opacity its author set.
+                    if (factor > 0.0f && out.alpha_class == AlphaClass::Opaque)
+                    {
+                        out.alpha_class = AlphaClass::Blend;
+                        out.blend_mode = BlendMode::Blend;
+                        out.opacity_source = OpacitySource::Factor;
+                        out.base_color.w = 1.0f - factor;
+                        m_notes.add(
+                            "transmission is not supported yet, drawn as blend with opacity 1 - transmission", m_current
+                        );
+                    }
+                    else if (factor > 0.0f)
+                    {
+                        m_notes.add("transmission is not supported yet, ignored", m_current);
+                    }
+                }
+                const std::pair<bool, const char *> ignored[] = {
+                    { material.clearcoat.has_value(), "clearcoat" },
+                    { material.sheen.has_value(), "sheen" },
+                    { material.volume.has_value(), "volume" },
+                    { material.volume_scatter.has_value(), "volume scatter" },
+                    { material.specular.has_value(), "specular" },
+                    { material.iridescence.has_value(), "iridescence" },
+                    { material.anisotropy.has_value(), "anisotropy" },
+                    { material.diffuse_transmission.has_value(), "diffuse transmission" },
+                    { material.subsurface.has_value(), "subsurface" },
+                    { material.dispersion != 0.0f, "dispersion" },
+                    { material.diffuse_roughness != 0.0f, "diffuse roughness" },
+                    { material.thin_walled, "thin walled" },
+                };
+                for (const auto &[present, name] : ignored)
+                {
+                    if (present)
+                    {
+                        m_notes.add(std::string(name) + " is not supported yet, ignored", m_current);
+                    }
+                }
+            }
+
+            const scene::Scene *m_scene;
+            platform::ThreadPool *m_pool;
+            MaterialResult m_out;
+            Notes m_notes;
+            uint32_t m_current = 0;
+            std::map<std::tuple<TextureUse::Source, uint32_t, uint32_t, float, float, Channel>, uint32_t> m_uses;
+            std::map<std::pair<uint32_t, Channel>, Coverage> m_coverage;
+        };
+    } // namespace
+
+    MaterialResult prepare_materials(const scene::Scene &scene, platform::ThreadPool *pool)
+    {
+        return Builder(scene, pool).run();
+    }
+} // namespace prep

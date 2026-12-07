@@ -468,7 +468,9 @@ rasterminal_module(import
     vendor/basisu/basisu_impl.cpp
   USES scene platform math
   LIBS assimp::assimp rasterminal_vendor rasterminal_c)
-rasterminal_module(prep USES scene platform math)
+rasterminal_module(prep
+  SOURCES src/prep/materials.cpp
+  USES scene platform math)
 rasterminal_module(frame USES prep scene platform math)
 set(RASTERMINAL_RENDER_SOURCES "")
 set(RASTERMINAL_RENDER_LIBS "")
@@ -614,6 +616,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/math/test_projection.cpp
     tests/math/test_camera.cpp
     tests/prep/test_material.cpp
+    tests/prep/test_materials.cpp
     tests/render/test_interfaces.cpp
     tests/viewer/test_actions.cpp
     tests/viewer/test_options.cpp

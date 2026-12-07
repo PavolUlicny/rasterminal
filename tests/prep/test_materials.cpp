@@ -1,0 +1,1039 @@
+#include "tests/test.h"
+
+#include "src/import/import.h"
+#include "src/math/linalg.h"
+#include "src/platform/path.h"
+#include "src/platform/thread_pool.h"
+#include "src/prep/material.h"
+#include "src/prep/materials.h"
+#include "src/scene/image.h"
+#include "src/scene/material.h"
+#include "src/scene/scene.h"
+#include "src/scene/types.h"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <limits>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    // One-level RGBA8 image from per-texel alpha values; color is mid grey.
+    scene::Image alpha_image(
+        const std::vector<uint8_t> &alpha,
+        scene::SourceChannels channels = scene::SourceChannels::RGBA,
+        uint32_t width = 0
+    )
+    {
+        scene::Image image;
+        image.format = scene::PixelFormat::RGBA8;
+        image.source_channels = channels;
+        scene::ImageLevel level;
+        level.width = width == 0 ? static_cast<uint32_t>(alpha.size()) : width;
+        level.height = static_cast<uint32_t>(alpha.size()) / level.width;
+        for (const uint8_t a : alpha)
+        {
+            level.pixels.insert(level.pixels.end(), { 128, 128, 128, a });
+        }
+        image.levels.push_back(std::move(level));
+        return image;
+    }
+
+    // Grey RGBA8 image whose R, G and B carry `values`; alpha is 255.
+    scene::Image grey_image(const std::vector<uint8_t> &values)
+    {
+        scene::Image image;
+        image.source_channels = scene::SourceChannels::Gray;
+        scene::ImageLevel level;
+        level.width = static_cast<uint32_t>(values.size());
+        level.height = 1;
+        for (const uint8_t v : values)
+        {
+            level.pixels.insert(level.pixels.end(), { v, v, v, 255 });
+        }
+        image.levels.push_back(std::move(level));
+        return image;
+    }
+
+    template <class T> scene::Image wide_image(scene::PixelFormat format, const std::vector<T> &alpha)
+    {
+        scene::Image image;
+        image.format = format;
+        image.source_channels = scene::SourceChannels::RGBA;
+        scene::ImageLevel level;
+        level.width = static_cast<uint32_t>(alpha.size());
+        level.height = 1;
+        level.pixels.resize(alpha.size() * 4 * sizeof(T));
+        for (size_t i = 0; i < alpha.size(); ++i)
+        {
+            std::memcpy(level.pixels.data() + (((i * 4) + 3) * sizeof(T)), &alpha[i], sizeof(T));
+        }
+        image.levels.push_back(std::move(level));
+        return image;
+    }
+
+    uint32_t add_image(scene::Scene &s, scene::Image image)
+    {
+        s.images.push_back(std::move(image));
+        return static_cast<uint32_t>(s.images.size() - 1);
+    }
+
+    uint32_t add_texture(scene::Scene &s, uint32_t image, uint32_t sampler = scene::NONE)
+    {
+        scene::Texture texture;
+        texture.image = image;
+        texture.sampler = sampler;
+        s.textures.push_back(texture);
+        return static_cast<uint32_t>(s.textures.size() - 1);
+    }
+
+    scene::TextureRef ref(uint32_t texture, uint32_t uv_set = 0)
+    {
+        scene::TextureRef r;
+        r.texture = texture;
+        r.uv_set = uv_set;
+        return r;
+    }
+
+    scene::Material named(const char *name)
+    {
+        scene::Material m;
+        m.name = name;
+        return m;
+    }
+
+    scene::Phong exponent(float shininess)
+    {
+        scene::Phong phong;
+        phong.shininess = shininess;
+        return phong;
+    }
+
+    scene::Material phong_material(const char *name, const scene::Phong &phong)
+    {
+        scene::Material m = named(name);
+        m.model = scene::ShadingModel::Phong;
+        m.phong = phong;
+        return m;
+    }
+
+    scene::Scene obj_scene()
+    {
+        scene::Scene s;
+        s.source.format = "Wavefront OBJ";
+        return s;
+    }
+
+    bool has_note(const prep::MaterialResult &result, const std::string &note)
+    {
+        return std::ranges::find(result.notes, note) != result.notes.end();
+    }
+
+    // Compares whole note lists and shows both on a mismatch.
+    void expect_notes(const prep::MaterialResult &result, const std::vector<std::string> &expected)
+    {
+        if (result.notes != expected)
+        {
+            std::string message = "notes differ; got:";
+            for (const std::string &note : result.notes)
+            {
+                message += "\n  " + note;
+            }
+            message += "\nexpected:";
+            for (const std::string &note : expected)
+            {
+                message += "\n  " + note;
+            }
+            ASSERT_FAIL(message);
+        }
+    }
+
+    float phong_roughness(float ns)
+    {
+        return std::sqrt(std::sqrt(2.0f / (ns + 2.0f)));
+    }
+
+    // Writes a model under the temporary directory and removes it when the test ends.
+    class TempModel
+    {
+      public:
+        TempModel(const std::string &name, const std::string &text)
+            : m_path(platform::path_utf8(std::filesystem::temp_directory_path() / ("rasterminal_prep_" + name)))
+        {
+            std::FILE *out = std::fopen(m_path.c_str(), "wb");
+            ASSERT_TRUE(out != nullptr);
+            const size_t written = std::fwrite(text.data(), 1, text.size(), out);
+            const int closed = std::fclose(out);
+            if (written != text.size() || closed != 0)
+            {
+                std::remove(m_path.c_str());
+                ASSERT_FAIL("short write while building " + name);
+            }
+        }
+        ~TempModel()
+        {
+            std::error_code ec;
+            std::filesystem::remove(m_path, ec);
+        }
+        TempModel(const TempModel &) = delete;
+        TempModel &operator=(const TempModel &) = delete;
+        TempModel(TempModel &&) = delete;
+        TempModel &operator=(TempModel &&) = delete;
+
+        [[nodiscard]] const std::string &path() const noexcept { return m_path; }
+
+      private:
+        std::string m_path;
+    };
+
+    scene::Scene import_ok(const std::string &path)
+    {
+        importer::ImportResult result = importer::import_scene(path, importer::ImportOptions{});
+        if (!result.ok)
+        {
+            ASSERT_FAIL("import of " + path + " failed: " + result.error);
+        }
+        return std::move(result.scene);
+    }
+
+    prep::Material by_name(const prep::MaterialResult &result, const scene::Scene &s, const std::string &name)
+    {
+        for (size_t i = 0; i < s.materials.size(); ++i)
+        {
+            if (s.materials[i].name == name)
+            {
+                return result.materials[i + 1];
+            }
+        }
+        ASSERT_FAIL("no material " + name);
+    }
+} // namespace
+
+TEST(prep_materials, default_material_and_index_shift)
+{
+    scene::Scene s = obj_scene();
+    s.materials.push_back(named("first"));
+    s.materials.push_back(named("second"));
+    s.materials[1].roughness = 0.25f;
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+
+    ASSERT_EQ(result.materials.size(), size_t{ 3 });
+    ASSERT_EQ(result.uv_sets.size(), size_t{ 3 });
+    ASSERT_EQ(result.normal_mapped.size(), size_t{ 3 });
+    // sRGB 0.8 stored linear.
+    const prep::Material &fallback = result.materials[0];
+    ASSERT_NEAR(fallback.base_color.x, 0.603827, 1e-5);
+    ASSERT_NEAR(fallback.base_color.y, 0.603827, 1e-5);
+    ASSERT_NEAR(fallback.base_color.z, 0.603827, 1e-5);
+    ASSERT_NEAR(fallback.base_color.w, 1.0, 0.0);
+    ASSERT_NEAR(fallback.roughness, 0.5, 0.0);
+    ASSERT_NEAR(fallback.metallic, 0.0, 0.0);
+    ASSERT_TRUE(fallback.double_sided);
+    ASSERT_TRUE(fallback.alpha_class == prep::AlphaClass::Opaque);
+    ASSERT_NEAR(result.materials[1].roughness, 1.0, 0.0);
+    ASSERT_NEAR(result.materials[2].roughness, 0.25, 0.0);
+    ASSERT_TRUE(result.notes.empty());
+}
+
+TEST(prep_materials, sidedness_tri_state)
+{
+    scene::Scene s = obj_scene();
+    for (const scene::Sidedness sided :
+         { scene::Sidedness::Unstated, scene::Sidedness::Single, scene::Sidedness::Double })
+    {
+        scene::Material m;
+        m.sidedness = sided;
+        s.materials.push_back(m);
+    }
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    ASSERT_TRUE(result.materials[1].double_sided);
+    ASSERT_FALSE(result.materials[2].double_sided);
+    ASSERT_TRUE(result.materials[3].double_sided);
+}
+
+TEST(prep_materials, alpha_classified_from_the_data)
+{
+    scene::Scene s = obj_scene();
+    const uint32_t full = add_texture(s, add_image(s, alpha_image({ 255, 255, 255, 255 })));
+    const uint32_t cutout = add_texture(s, add_image(s, alpha_image({ 0, 255, 255, 0 })));
+    const uint32_t soft = add_texture(s, add_image(s, alpha_image({ 0, 128, 255, 255 })));
+    // The alpha bytes would make it a cutout; RGB says they are the decoder's fill.
+    const uint32_t no_alpha = add_texture(s, add_image(s, alpha_image({ 0, 255 }, scene::SourceChannels::RGB)));
+    const uint32_t mask_map = add_texture(s, add_image(s, grey_image({ 0, 255, 0 })));
+
+    const auto with_color = [&](const char *name, uint32_t texture)
+    {
+        scene::Material m = named(name);
+        m.base_color_texture = ref(texture);
+        return m;
+    };
+    scene::Material faded = named("faded");
+    faded.base_color.w = 0.5f;
+    s.materials.push_back(faded);
+    s.materials.push_back(with_color("full", full));
+    s.materials.push_back(with_color("cutout", cutout));
+    s.materials.push_back(with_color("soft", soft));
+    s.materials.push_back(with_color("no_alpha", no_alpha));
+    // opacity_texture wins over the color texture's alpha.
+    scene::Material masked = with_color("masked", soft);
+    masked.opacity_texture = ref(mask_map);
+    s.materials.push_back(masked);
+    // OBJ states d < 1 or map_d as Blend; no source left means opaque.
+    scene::Material stated = named("stated");
+    stated.alpha_mode = scene::AlphaMode::Blend;
+    s.materials.push_back(stated);
+    scene::Material additive = with_color("additive", full);
+    additive.alpha_mode = scene::AlphaMode::Additive;
+    s.materials.push_back(additive);
+    scene::Material multiply = named("multiply");
+    multiply.alpha_mode = scene::AlphaMode::Multiply;
+    s.materials.push_back(multiply);
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const auto &m = result.materials;
+    ASSERT_TRUE(m[1].alpha_class == prep::AlphaClass::Blend);
+    ASSERT_TRUE(m[1].opacity_source == prep::OpacitySource::Factor);
+    ASSERT_TRUE(m[2].alpha_class == prep::AlphaClass::Opaque);
+    ASSERT_TRUE(m[2].opacity_source == prep::OpacitySource::ColorAlpha);
+    ASSERT_TRUE(m[3].alpha_class == prep::AlphaClass::Mask);
+    ASSERT_NEAR(m[3].alpha_cutoff, 0.5, 0.0);
+    ASSERT_TRUE(m[4].alpha_class == prep::AlphaClass::Blend);
+    ASSERT_TRUE(m[5].alpha_class == prep::AlphaClass::Opaque);
+    ASSERT_TRUE(m[6].alpha_class == prep::AlphaClass::Mask);
+    ASSERT_TRUE(m[6].opacity_source == prep::OpacitySource::OpacityTexture);
+    ASSERT_EQ(m[6].opacity_texture.channel, static_cast<uint32_t>(prep::Channel::Luminance));
+    ASSERT_TRUE(m[7].alpha_class == prep::AlphaClass::Opaque);
+    ASSERT_TRUE(m[8].alpha_class == prep::AlphaClass::Blend);
+    ASSERT_TRUE(m[8].blend_mode == prep::BlendMode::Additive);
+    ASSERT_TRUE(m[9].alpha_class == prep::AlphaClass::Blend);
+    ASSERT_TRUE(m[9].blend_mode == prep::BlendMode::Multiply);
+
+    // The cutout mask reads alpha, so its texture keeps coverage per mip; the luminance mask
+    // does not read alpha.
+    const prep::TextureUse &cutout_use = result.textures[m[3].base_color_texture.texture];
+    ASSERT_TRUE(cutout_use.coverage_cutoffs == std::vector<float>{ 0.5f });
+    ASSERT_TRUE(result.textures[m[6].opacity_texture.texture].coverage_cutoffs.empty());
+}
+
+TEST(prep_materials, gltf_alpha_modes_map_directly)
+{
+    scene::Scene s;
+    s.source.format = "glTF";
+    const uint32_t soft = add_texture(s, add_image(s, alpha_image({ 0, 128 })));
+    const uint32_t full = add_texture(s, add_image(s, alpha_image({ 255, 255 })));
+    scene::Material opaque = named("opaque");
+    opaque.alpha_mode = scene::AlphaMode::Opaque;
+    opaque.base_color_texture = ref(soft);
+    opaque.base_color.w = 0.5f;
+    scene::Material mask = named("mask");
+    mask.alpha_mode = scene::AlphaMode::Mask;
+    mask.alpha_cutoff = 0.3f;
+    mask.base_color_texture = ref(soft);
+    scene::Material blend = named("blend");
+    blend.alpha_mode = scene::AlphaMode::Blend;
+    blend.base_color_texture = ref(full);
+    s.materials = { opaque, mask, blend };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    ASSERT_TRUE(result.materials[1].alpha_class == prep::AlphaClass::Opaque);
+    ASSERT_TRUE(result.materials[2].alpha_class == prep::AlphaClass::Mask);
+    ASSERT_NEAR(result.materials[2].alpha_cutoff, 0.3, 1e-7);
+    ASSERT_TRUE(result.materials[3].alpha_class == prep::AlphaClass::Blend);
+    ASSERT_TRUE(
+        result.textures[result.materials[2].base_color_texture.texture].coverage_cutoffs == std::vector<float>{ 0.3f }
+    );
+}
+
+TEST(prep_materials, alpha_scan_reads_wide_formats)
+{
+    scene::Scene s = obj_scene();
+    const uint32_t cut16 =
+        add_texture(s, add_image(s, wide_image<uint16_t>(scene::PixelFormat::RGBA16, { 0, 65535, 65535 })));
+    const uint32_t soft16 =
+        add_texture(s, add_image(s, wide_image<uint16_t>(scene::PixelFormat::RGBA16, { 65535, 65534 })));
+    const uint32_t full32 =
+        add_texture(s, add_image(s, wide_image<float>(scene::PixelFormat::RGBA32F, { 1.0f, 1.0f })));
+    const uint32_t soft32 =
+        add_texture(s, add_image(s, wide_image<float>(scene::PixelFormat::RGBA32F, { 1.0f, 0.5f })));
+    const uint32_t nan32 = add_texture(
+        s,
+        add_image(s, wide_image<float>(scene::PixelFormat::RGBA32F, { 0.0f, std::numeric_limits<float>::quiet_NaN() }))
+    );
+    for (const uint32_t texture : { cut16, soft16, full32, soft32, nan32 })
+    {
+        scene::Material m;
+        m.base_color_texture = ref(texture);
+        s.materials.push_back(m);
+    }
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    ASSERT_TRUE(result.materials[1].alpha_class == prep::AlphaClass::Mask);
+    ASSERT_TRUE(result.materials[2].alpha_class == prep::AlphaClass::Blend);
+    ASSERT_TRUE(result.materials[3].alpha_class == prep::AlphaClass::Opaque);
+    ASSERT_TRUE(result.materials[4].alpha_class == prep::AlphaClass::Blend);
+    ASSERT_TRUE(result.materials[5].alpha_class == prep::AlphaClass::Blend);
+}
+
+TEST(prep_materials, phong_to_pbr)
+{
+    scene::Scene s = obj_scene();
+    const float exponents[] = { 0.0f, 10.0f, 100.0f, 1000.0f };
+    for (const float ns : exponents)
+    {
+        s.materials.push_back(phong_material("ns", exponent(ns)));
+    }
+    s.materials.push_back(phong_material("negative", exponent(-5.0f)));
+    for (const float ni : { 1.0f, 1.33f, 5.0f })
+    {
+        scene::Phong phong = exponent(10.0f);
+        phong.optical_density = ni;
+        s.materials.push_back(phong_material("ni", phong));
+    }
+    scene::Phong colors = exponent(10.0f);
+    colors.diffuse = { 0.2f, 0.4f, 0.6f };
+    colors.specular = { 1.0f, 0.0f, 0.0f };
+    colors.opacity = 0.75f;
+    scene::Material colored = phong_material("colored", colors);
+    // The core fields hold what the file states for PBR consumers; Phong ignores them.
+    colored.base_color = { 0.9f, 0.9f, 0.9f, 1.0f };
+    colored.metallic = 1.0f;
+    s.materials.push_back(colored);
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    for (size_t i = 0; i < 4; ++i)
+    {
+        const prep::Material &m = result.materials[i + 1];
+        ASSERT_NEAR(m.roughness, phong_roughness(exponents[i]), 1e-6);
+        ASSERT_NEAR(m.metallic, 0.0, 0.0);
+        ASSERT_NEAR(m.ior, 1.5, 0.0);
+    }
+    ASSERT_NEAR(result.materials[1].roughness, 1.0, 1e-7);
+    ASSERT_NEAR(result.materials[2].roughness, 0.638943, 1e-5);
+    ASSERT_NEAR(result.materials[4].roughness, 0.211369, 1e-5);
+    // A negative exponent is clamped to 0 first.
+    ASSERT_NEAR(result.materials[5].roughness, 1.0, 1e-7);
+    ASSERT_TRUE(has_note(result, "material 'negative': shininess below 0, clamped"));
+    ASSERT_NEAR(result.materials[6].ior, 1.5, 0.0);
+    ASSERT_NEAR(result.materials[7].ior, 1.33, 1e-6);
+    ASSERT_NEAR(result.materials[8].ior, 1.5, 0.0);
+
+    const prep::Material &c = result.materials[9];
+    ASSERT_NEAR(c.base_color.x, 0.2, 1e-7);
+    ASSERT_NEAR(c.base_color.y, 0.4, 1e-7);
+    ASSERT_NEAR(c.base_color.z, 0.6, 1e-7);
+    ASSERT_NEAR(c.base_color.w, 0.75, 1e-7);
+    ASSERT_NEAR(c.metallic, 0.0, 0.0);
+    ASSERT_TRUE(c.alpha_class == prep::AlphaClass::Blend);
+    ASSERT_FALSE(c.specular_glossiness);
+    ASSERT_EQ(result.notes.size(), size_t{ 1 });
+}
+
+TEST(prep_materials, phong_textures)
+{
+    scene::Scene s = obj_scene();
+    const uint32_t diffuse = add_texture(s, add_image(s, alpha_image({ 255 })));
+    const uint32_t shininess = add_texture(s, add_image(s, grey_image({ 200 })));
+    scene::Phong phong = exponent(50.0f);
+    phong.diffuse_texture = ref(diffuse);
+    phong.shininess_texture = ref(shininess);
+    phong.shininess_texture.channel = scene::Channel::G;
+    s.materials.push_back(phong_material("textured", phong));
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const prep::Material &out = result.materials[1];
+    ASSERT_TRUE(out.base_color_texture.present());
+    ASSERT_TRUE(result.textures[out.base_color_texture.texture].srgb);
+    // The derived map holds the final roughness, so the factor is 1.
+    ASSERT_NEAR(out.roughness, 1.0, 0.0);
+    ASSERT_TRUE(out.roughness_texture.present());
+    const prep::TextureUse &derived = result.textures[out.roughness_texture.texture];
+    ASSERT_TRUE(derived.source == prep::TextureUse::Source::ShininessToRoughness);
+    ASSERT_EQ(derived.image, 1u);
+    ASSERT_NEAR(derived.shininess, 50.0, 0.0);
+    ASSERT_TRUE(derived.channel == prep::Channel::G);
+    ASSERT_TRUE(derived.linear);
+    ASSERT_FALSE(derived.srgb);
+    ASSERT_EQ(out.roughness_texture.channel, static_cast<uint32_t>(prep::Channel::R));
+}
+
+TEST(prep_materials, specular_glossiness_unlit_and_lightmap)
+{
+    scene::Scene s;
+    s.source.format = "glTF";
+    const uint32_t packed = add_texture(s, add_image(s, alpha_image({ 255, 255 })));
+    const uint32_t light = add_texture(s, add_image(s, alpha_image({ 255 })));
+    const uint32_t normal = add_texture(s, add_image(s, alpha_image({ 255 })));
+
+    scene::Material sg = named("sg");
+    sg.model = scene::ShadingModel::SpecularGlossiness;
+    scene::SpecularGlossiness &gloss = sg.specular_glossiness.emplace();
+    gloss.diffuse = { 0.5f, 0.25f, 0.125f, 1.0f };
+    gloss.specular = { 0.04f, 0.05f, 0.06f };
+    gloss.glossiness = 0.75f;
+    gloss.specular_glossiness_texture = ref(packed);
+    sg.alpha_mode = scene::AlphaMode::Opaque;
+
+    scene::Material unlit = named("unlit");
+    unlit.model = scene::ShadingModel::Unlit;
+    unlit.base_color = { 0.1f, 0.2f, 0.3f, 1.0f };
+    unlit.normal_texture = ref(normal);
+    unlit.alpha_mode = scene::AlphaMode::Opaque;
+
+    scene::Material baked = named("baked");
+    baked.lightmap_texture = ref(light, 1);
+    baked.alpha_mode = scene::AlphaMode::Opaque;
+    s.materials = { sg, unlit, baked, baked };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const prep::Material &g = result.materials[1];
+    ASSERT_TRUE(g.specular_glossiness);
+    ASSERT_NEAR(g.base_color.x, 0.5, 0.0);
+    ASSERT_NEAR(g.base_color.y, 0.25, 0.0);
+    ASSERT_NEAR(g.specular.x, 0.04, 1e-7);
+    ASSERT_NEAR(g.specular.z, 0.06, 1e-7);
+    ASSERT_NEAR(g.roughness, 0.25, 1e-7);
+    ASSERT_NEAR(g.metallic, 0.0, 0.0);
+    ASSERT_EQ(g.specular_texture.texture, g.glossiness_texture.texture);
+    ASSERT_EQ(g.glossiness_texture.channel, static_cast<uint32_t>(prep::Channel::A));
+    // Alpha reads the same through the sRGB view, so the glossiness slot adds no linear view.
+    ASSERT_TRUE(result.textures[g.specular_texture.texture].srgb);
+    ASSERT_FALSE(result.textures[g.specular_texture.texture].linear);
+
+    const prep::Material &u = result.materials[2];
+    ASSERT_TRUE(u.unlit);
+    ASSERT_NEAR(u.base_color.z, 0.3, 1e-7);
+    ASSERT_FALSE(u.normal_texture.present());
+    ASSERT_EQ(result.normal_mapped[2], uint8_t{ 0 });
+
+    // Both baked materials have their own block; layer_block finds each.
+    for (size_t i = 3; i < 5; ++i)
+    {
+        const prep::Material &b = result.materials[i];
+        ASSERT_TRUE(prep::has_layer(b, prep::Layer::Lightmap));
+        ASSERT_EQ(b.layer_offset, static_cast<uint32_t>((i - 3) * prep::LAYERS[0].words));
+        const auto block = prep::layer_block(b, result.layer_table, prep::Layer::Lightmap);
+        ASSERT_EQ(block.size(), size_t{ prep::LAYERS[0].words });
+        std::array<uint32_t, prep::block_words<prep::LightmapParams>()> words{};
+        std::ranges::copy(block, words.begin());
+        const auto params = std::bit_cast<prep::LightmapParams>(words);
+        ASSERT_TRUE(params.texture.present());
+        ASSERT_TRUE(result.textures[params.texture.texture].srgb);
+        ASSERT_EQ(result.textures[params.texture.texture].image, 1u);
+        ASSERT_EQ(params.texture.uv_set, 0u);
+        ASSERT_EQ(result.uv_sets[i].size(), size_t{ 1 });
+        ASSERT_EQ(result.uv_sets[i][0].index, 1u);
+    }
+    ASSERT_EQ(result.layer_table.size(), size_t{ 2 } * prep::LAYERS[0].words);
+    ASSERT_EQ(result.materials[1].layer_mask, 0u);
+}
+
+TEST(prep_materials, transmission_and_extension_notes)
+{
+    scene::Scene s;
+    s.source.format = "glTF";
+    scene::Material glass = named("glass");
+    glass.alpha_mode = scene::AlphaMode::Opaque;
+    glass.transmission = scene::Transmission{ .factor = 0.25f, .texture = {} };
+    glass.clearcoat.emplace();
+    // Only opaque materials take the blend stand-in; the others keep their own alpha.
+    scene::Material tinted = named("tinted");
+    tinted.alpha_mode = scene::AlphaMode::Blend;
+    tinted.base_color.w = 0.4f;
+    tinted.transmission = scene::Transmission{ .factor = 0.5f, .texture = {} };
+    tinted.sheen.emplace();
+    tinted.clearcoat.emplace();
+    const uint32_t cutout = add_texture(s, add_image(s, alpha_image({ 0, 255 })));
+    scene::Material leaf = named("leaf");
+    leaf.alpha_mode = scene::AlphaMode::Mask;
+    leaf.base_color_texture = ref(cutout);
+    leaf.transmission = scene::Transmission{ .factor = 0.5f, .texture = {} };
+    scene::Material fancy;
+    fancy.alpha_mode = scene::AlphaMode::Opaque;
+    fancy.volume.emplace();
+    fancy.volume_scatter.emplace();
+    fancy.specular.emplace();
+    fancy.iridescence.emplace();
+    fancy.anisotropy.emplace();
+    fancy.diffuse_transmission.emplace();
+    fancy.subsurface.emplace();
+    fancy.dispersion = 0.1f;
+    fancy.diffuse_roughness = 0.2f;
+    fancy.thin_walled = true;
+    s.materials = { glass, tinted, leaf, fancy };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    ASSERT_TRUE(result.materials[1].alpha_class == prep::AlphaClass::Blend);
+    ASSERT_TRUE(result.materials[1].opacity_source == prep::OpacitySource::Factor);
+    ASSERT_NEAR(result.materials[1].base_color.w, 0.75, 1e-7);
+    ASSERT_NEAR(result.materials[2].base_color.w, 0.4, 1e-7);
+    ASSERT_TRUE(result.materials[3].alpha_class == prep::AlphaClass::Mask);
+    ASSERT_NEAR(result.materials[3].base_color.w, 1.0, 1e-7);
+    ASSERT_FALSE(result.textures[result.materials[3].base_color_texture.texture].coverage_cutoffs.empty());
+
+    const std::vector<std::string> expected = {
+        "material 'glass': transmission is not supported yet, drawn as blend with opacity 1 - transmission",
+        "materials 'glass', 'tinted': clearcoat is not supported yet, ignored",
+        "materials 'tinted', 'leaf': transmission is not supported yet, ignored",
+        "material 'tinted': sheen is not supported yet, ignored",
+        "material #3: volume is not supported yet, ignored",
+        "material #3: volume scatter is not supported yet, ignored",
+        "material #3: specular is not supported yet, ignored",
+        "material #3: iridescence is not supported yet, ignored",
+        "material #3: anisotropy is not supported yet, ignored",
+        "material #3: diffuse transmission is not supported yet, ignored",
+        "material #3: subsurface is not supported yet, ignored",
+        "material #3: dispersion is not supported yet, ignored",
+        "material #3: diffuse roughness is not supported yet, ignored",
+        "material #3: thin walled is not supported yet, ignored",
+    };
+    expect_notes(result, expected);
+}
+
+TEST(prep_materials, bump_becomes_a_derived_normal_map)
+{
+    scene::Scene s = obj_scene();
+    const uint32_t bump = add_texture(s, add_image(s, grey_image({ 0, 128 })));
+    const uint32_t normal = add_texture(s, add_image(s, alpha_image({ 255 })));
+    scene::Material bumpy = named("bumpy");
+    bumpy.bump_texture = ref(bump);
+    bumpy.bump_texture.scale = 2.0f;
+    scene::Material both = named("both");
+    both.bump_texture = ref(bump);
+    both.normal_texture = ref(normal);
+    both.normal_texture.scale = 0.5f;
+    scene::Material plain = named("plain");
+    s.materials = { bumpy, both, plain };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const prep::Material &b = result.materials[1];
+    ASSERT_TRUE(b.normal_texture.present());
+    ASSERT_NEAR(b.normal_texture.scale, 1.0, 0.0);
+    const prep::TextureUse &derived = result.textures[b.normal_texture.texture];
+    ASSERT_TRUE(derived.source == prep::TextureUse::Source::BumpToNormal);
+    ASSERT_EQ(derived.image, 0u);
+    ASSERT_NEAR(derived.bump_scale, 2.0, 0.0);
+    ASSERT_TRUE(derived.linear);
+    ASSERT_EQ(result.normal_mapped[1], uint8_t{ 1 });
+
+    const prep::Material &n = result.materials[2];
+    ASSERT_TRUE(result.textures[n.normal_texture.texture].source == prep::TextureUse::Source::Scene);
+    ASSERT_EQ(result.textures[n.normal_texture.texture].image, 1u);
+    ASSERT_NEAR(n.normal_texture.scale, 0.5, 0.0);
+    ASSERT_EQ(result.normal_mapped[2], uint8_t{ 1 });
+    ASSERT_EQ(result.normal_mapped[3], uint8_t{ 0 });
+    expect_notes(result, { "material 'both': has both a normal map and a bump map, bump map ignored" });
+}
+
+TEST(prep_materials, fallbacks_and_texture_dedup)
+{
+    scene::Scene s = obj_scene();
+    const uint32_t decoded = add_image(s, alpha_image({ 255 }));
+    const uint32_t failed = add_image(s, scene::Image{});
+    scene::Texture with_fallback;
+    with_fallback.image = failed;
+    with_fallback.fallback = decoded;
+    s.textures.push_back(with_fallback);
+    scene::Texture broken;
+    broken.image = failed;
+    s.textures.push_back(broken);
+    const uint32_t direct = add_texture(s, decoded);
+    const uint32_t clamped_sampler = add_texture(s, decoded, 0);
+    s.samplers.emplace_back();
+
+    scene::Material color = named("color");
+    color.base_color_texture = ref(0);
+    color.emissive_texture = ref(direct);
+    scene::Material data = named("data");
+    data.occlusion_texture = ref(direct);
+    data.normal_texture = ref(1);
+    data.metallic_texture = ref(clamped_sampler);
+    s.materials = { color, data };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    // Texture 0 falls back to the decoded image; texture 2 samples it directly with the same
+    // default sampler, so both are one use, sampled as sRGB and as linear data.
+    const prep::Material &c = result.materials[1];
+    const prep::Material &d = result.materials[2];
+    ASSERT_EQ(c.base_color_texture.texture, c.emissive_texture.texture);
+    ASSERT_EQ(d.occlusion_texture.texture, c.base_color_texture.texture);
+    const prep::TextureUse &shared = result.textures[c.base_color_texture.texture];
+    ASSERT_EQ(shared.image, decoded);
+    ASSERT_EQ(shared.sampler, scene::NONE);
+    ASSERT_TRUE(shared.srgb);
+    ASSERT_TRUE(shared.linear);
+    ASSERT_FALSE(d.normal_texture.present());
+    ASSERT_EQ(result.normal_mapped[2], uint8_t{ 0 });
+    ASSERT_TRUE(d.metallic_texture.texture != c.base_color_texture.texture);
+    ASSERT_EQ(result.textures[d.metallic_texture.texture].sampler, 0u);
+    ASSERT_EQ(result.textures.size(), size_t{ 2 });
+    ASSERT_TRUE(result.notes.empty());
+}
+
+TEST(prep_materials, channel_selectors)
+{
+    scene::Scene s;
+    s.source.format = "glTF";
+    const uint32_t tex = add_texture(s, add_image(s, alpha_image({ 255 })));
+    scene::Material packed = named("packed");
+    packed.metallic_roughness_texture = ref(tex);
+    packed.occlusion_texture = ref(tex);
+    packed.opacity_texture = ref(tex);
+    scene::Material separate = named("separate");
+    separate.metallic_texture = ref(tex);
+    separate.roughness_texture = ref(tex);
+    separate.roughness_texture.channel = scene::Channel::A;
+    separate.opacity_texture = ref(tex);
+    separate.opacity_texture.channel = scene::Channel::G;
+    s.materials = { packed, separate };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const auto channel = [](const prep::TextureSlot &slot) { return static_cast<prep::Channel>(slot.channel); };
+    const prep::Material &p = result.materials[1];
+    ASSERT_TRUE(channel(p.metallic_texture) == prep::Channel::B);
+    ASSERT_TRUE(channel(p.roughness_texture) == prep::Channel::G);
+    ASSERT_TRUE(channel(p.occlusion_texture) == prep::Channel::R);
+    ASSERT_TRUE(channel(p.opacity_texture) == prep::Channel::Luminance);
+    const prep::Material &q = result.materials[2];
+    ASSERT_TRUE(channel(q.metallic_texture) == prep::Channel::R);
+    ASSERT_TRUE(channel(q.roughness_texture) == prep::Channel::A);
+    ASSERT_TRUE(channel(q.opacity_texture) == prep::Channel::G);
+}
+
+TEST(prep_materials, uv_sets_by_index_and_name)
+{
+    scene::Scene s = obj_scene();
+    const uint32_t tex = add_texture(s, add_image(s, alpha_image({ 255 })));
+    scene::Material m = named("uvs");
+    m.base_color_texture = ref(tex, 0);
+    m.normal_texture = ref(tex, 1);
+    m.occlusion_texture = ref(tex, 0);
+    m.emissive_texture = ref(tex, 0);
+    m.emissive_texture.uv_set_name = "UVMap";
+    m.metallic_texture = ref(tex, 1);
+    s.materials = { m, named("none") };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    // Equal requests share an entry; the order of the list is free.
+    const std::vector<prep::UvSet> &sets = result.uv_sets[1];
+    ASSERT_EQ(sets.size(), size_t{ 3 });
+    const prep::Material &out = result.materials[1];
+    const auto set_of = [&sets](const prep::TextureSlot &slot) { return sets.at(slot.uv_set); };
+    ASSERT_TRUE(set_of(out.base_color_texture) == (prep::UvSet{ 0, "" }));
+    ASSERT_TRUE(set_of(out.normal_texture) == (prep::UvSet{ 1, "" }));
+    ASSERT_TRUE(set_of(out.occlusion_texture) == (prep::UvSet{ 0, "" }));
+    ASSERT_TRUE(set_of(out.emissive_texture) == (prep::UvSet{ 0, "UVMap" }));
+    ASSERT_TRUE(set_of(out.metallic_texture) == (prep::UvSet{ 1, "" }));
+    ASSERT_TRUE(result.uv_sets[0].empty());
+    ASSERT_TRUE(result.uv_sets[2].empty());
+}
+
+TEST(prep_materials, uv_transform_on_sample_points)
+{
+    scene::Scene s = obj_scene();
+    const uint32_t tex = add_texture(s, add_image(s, alpha_image({ 255 })));
+    scene::UvTransform t;
+    t.offset = { 0.1f, 0.2f };
+    t.rotation = 0.3f;
+    t.scale = { 2.0f, 0.5f };
+    scene::Material m;
+    m.base_color_texture = ref(tex);
+    m.base_color_texture.transform = t;
+    s.materials = { m };
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const std::array<float, 6> &k = result.materials[1].base_color_texture.transform;
+
+    const vec2 points[] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 0.0f, 1.0f }, { 0.25f, 0.75f }, { -1.5f, 2.0f } };
+    for (const vec2 p : points)
+    {
+        // KHR_texture_transform on the top-left form, then back to v-up.
+        const float w = 1.0f - p.y;
+        const float c = std::cos(t.rotation);
+        const float sn = std::sin(t.rotation);
+        const float u2 = t.offset.x + (t.scale.x * c * p.x) + (t.scale.y * sn * w);
+        const float w2 = t.offset.y - (t.scale.x * sn * p.x) + (t.scale.y * c * w);
+        ASSERT_NEAR((k[0] * p.x) + (k[1] * p.y) + k[2], u2, 1e-6);
+        ASSERT_NEAR((k[3] * p.x) + (k[4] * p.y) + k[5], 1.0f - w2, 1e-6);
+    }
+    // No transform is the identity.
+    scene::Scene plain = obj_scene();
+    add_texture(plain, add_image(plain, alpha_image({ 255 })));
+    scene::Material n;
+    n.base_color_texture = ref(0);
+    plain.materials = { n };
+    const std::array<float, 6> identity = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+    ASSERT_TRUE(prep::prepare_materials(plain, nullptr).materials[1].base_color_texture.transform == identity);
+}
+
+TEST(prep_materials, clamps_and_replaces_non_finite_values)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    scene::Scene s;
+    s.source.format = "glTF";
+    scene::Material wild = named("wild");
+    wild.base_color = { 1.5f, -0.2f, nan, 1.0f };
+    wild.metallic = inf;
+    wild.roughness = -1.0f;
+    wild.emissive = { -1.0f, 2.0f, 0.0f };
+    wild.emissive_strength = 2.0f;
+    wild.ior = 0.5f;
+    wild.alpha_mode = scene::AlphaMode::Mask;
+    wild.alpha_cutoff = 2.0f;
+    scene::Material low = named("low");
+    low.roughness = 0.01f;
+    low.metallic = nan;
+    low.ior = 4.0f;
+    low.alpha_mode = scene::AlphaMode::Opaque;
+    s.materials = { wild, low };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const prep::Material &w = result.materials[1];
+    ASSERT_NEAR(w.base_color.x, 1.0, 0.0);
+    ASSERT_NEAR(w.base_color.y, 0.0, 0.0);
+    ASSERT_NEAR(w.base_color.z, 1.0, 0.0);
+    ASSERT_NEAR(w.metallic, 1.0, 0.0);
+    ASSERT_NEAR(w.roughness, 0.0, 0.0);
+    ASSERT_NEAR(w.emissive.x, 0.0, 0.0);
+    ASSERT_NEAR(w.emissive.y, 4.0, 0.0);
+    ASSERT_NEAR(w.ior, 1.0, 0.0);
+    ASSERT_NEAR(w.alpha_cutoff, 1.0, 0.0);
+    // The shading clamps roughness to 0.03, not preparation.
+    ASSERT_NEAR(result.materials[2].roughness, 0.01, 1e-7);
+    ASSERT_NEAR(result.materials[2].metallic, 1.0, 0.0);
+    ASSERT_NEAR(result.materials[2].ior, 3.0, 0.0);
+
+    const std::vector<std::string> expected = {
+        "material 'wild': base color outside [0, 1], clamped",
+        "material 'wild': base color is not finite, default used",
+        "materials 'wild', 'low': metallic is not finite, default used",
+        "material 'wild': roughness outside [0, 1], clamped",
+        "materials 'wild', 'low': ior outside [1, 3], clamped",
+        "material 'wild': emissive below 0, clamped",
+        "material 'wild': alpha cutoff outside [0, 1], clamped",
+    };
+    expect_notes(result, expected);
+}
+
+TEST(prep_materials, same_result_for_any_pool)
+{
+    // Large enough for the scan to split into ranges; the one soft texel is in the last row.
+    constexpr uint32_t size = 512;
+    std::vector<uint8_t> soft(size_t{ size } * size, 255);
+    soft.back() = 128;
+    std::vector<uint8_t> cutout(size_t{ size } * size, 255);
+    for (size_t i = 0; i < cutout.size(); i += 7)
+    {
+        cutout[i] = 0;
+    }
+    scene::Scene s = obj_scene();
+    const uint32_t soft_tex = add_texture(s, add_image(s, alpha_image(soft, scene::SourceChannels::RGBA, size)));
+    const uint32_t cut_tex = add_texture(s, add_image(s, alpha_image(cutout, scene::SourceChannels::RGBA, size)));
+    const uint32_t opaque_tex = add_texture(
+        s, add_image(s, alpha_image(std::vector<uint8_t>(soft.size(), 255), scene::SourceChannels::RGBA, size))
+    );
+    for (const uint32_t texture : { soft_tex, cut_tex, opaque_tex })
+    {
+        scene::Material m;
+        m.base_color_texture = ref(texture);
+        s.materials.push_back(m);
+    }
+
+    const prep::MaterialResult serial = prep::prepare_materials(s, nullptr);
+    ASSERT_TRUE(serial.materials[1].alpha_class == prep::AlphaClass::Blend);
+    ASSERT_TRUE(serial.materials[2].alpha_class == prep::AlphaClass::Mask);
+    ASSERT_TRUE(serial.materials[3].alpha_class == prep::AlphaClass::Opaque);
+    for (const size_t threads : { size_t{ 1 }, size_t{ 8 } })
+    {
+        platform::ThreadPool pool(threads);
+        const prep::MaterialResult pooled = prep::prepare_materials(s, &pool);
+        ASSERT_EQ(pooled.materials.size(), serial.materials.size());
+        for (size_t i = 0; i < serial.materials.size(); ++i)
+        {
+            ASSERT_TRUE(pooled.materials[i].alpha_class == serial.materials[i].alpha_class);
+            ASSERT_NEAR(pooled.materials[i].alpha_cutoff, serial.materials[i].alpha_cutoff, 0.0);
+        }
+        ASSERT_EQ(pooled.textures.size(), serial.textures.size());
+        for (size_t i = 0; i < serial.textures.size(); ++i)
+        {
+            ASSERT_TRUE(pooled.textures[i].coverage_cutoffs == serial.textures[i].coverage_cutoffs);
+        }
+        ASSERT_TRUE(pooled.notes == serial.notes);
+    }
+}
+
+TEST(prep_materials, mtl_fixture)
+{
+    const scene::Scene s = import_ok("tests/fixtures/bump_dome.obj");
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    // Kd 0.8, Ns 32, map_Bump, no Ni and no d.
+    const prep::Material m = by_name(result, s, "M");
+    ASSERT_NEAR(m.base_color.x, 0.8, 1e-6);
+    ASSERT_NEAR(m.base_color.w, 1.0, 0.0);
+    ASSERT_NEAR(m.metallic, 0.0, 0.0);
+    ASSERT_NEAR(m.roughness, phong_roughness(32.0f), 1e-6);
+    ASSERT_NEAR(m.ior, 1.5, 0.0);
+    ASSERT_TRUE(m.double_sided);
+    ASSERT_TRUE(m.alpha_class == prep::AlphaClass::Opaque);
+    ASSERT_TRUE(m.normal_texture.present());
+    ASSERT_TRUE(result.textures[m.normal_texture.texture].source == prep::TextureUse::Source::BumpToNormal);
+    ASSERT_TRUE(result.notes.empty());
+}
+
+namespace
+{
+    // A triangle with the 3ds Max Classic Phong material and a Physical material with a coat,
+    // as the FBX importer tests build them, without textures.
+    constexpr const char *kFbxMaterials = R"FBX(; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+	Creator: "rasterminal test"
+}
+Objects:  {
+	Geometry: 100, "Geometry::Shape", "Mesh" {
+		Vertices: *9 {
+			a: 0,0,0,1,0,0,0,1,0
+		}
+		PolygonVertexIndex: *3 {
+			a: 0,1,-3
+		}
+		GeometryVersion: 124
+	}
+	Model: 200, "Model::MatNode", "Mesh" {
+		Version: 232
+	}
+	Material: 300, "Material::Classic", "" {
+		Version: 102
+		ShadingModel: "phong"
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A",1,0,0
+			P: "DiffuseFactor", "Number", "", "A",0.5
+			P: "SpecularColor", "Color", "", "A",0.25,0.25,0.25
+			P: "Shininess", "Number", "", "A",20
+			P: "ShininessExponent", "Number", "", "A",20
+			P: "EmissiveColor", "Color", "", "A",0,1,0
+			P: "EmissiveFactor", "Number", "", "A",3
+			P: "TransparencyFactor", "Number", "", "A",0.25
+		}
+	}
+	Material: 301, "Material::Physical", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",1030429932
+			P: "3dsMax|ClassIDb", "int", "Integer", "",-559038463
+			P: "3dsMax|Parameters|base_weight", "Float", "", "A",0.5
+			P: "3dsMax|Parameters|base_color", "ColorAndAlpha", "", "A",0.2,0.4,0.6,1
+			P: "3dsMax|Parameters|metalness", "Float", "", "A",0.8
+			P: "3dsMax|Parameters|roughness", "Float", "", "A",0.3
+			P: "3dsMax|Parameters|coating", "Float", "", "A",0.7
+		}
+	}
+}
+Connections:  {
+	C: "OO",200,0
+	C: "OO",100,200
+	C: "OO",300,200
+	C: "OO",301,200
+}
+)FBX";
+
+    // Two Collada Phong effects on one triangle each: one plain, one with transparency and an
+    // index of refraction.
+    constexpr const char *kColladaMaterials = R"(<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset><up_axis>Y_UP</up_axis></asset>
+  <library_effects>
+    <effect id="fx0"><profile_COMMON><technique sid="common"><phong>
+      <diffuse><color>0.2 0.4 0.6 1</color></diffuse>
+      <shininess><float>50</float></shininess>
+    </phong></technique></profile_COMMON></effect>
+    <effect id="fx1"><profile_COMMON><technique sid="common"><phong>
+      <diffuse><color>0.5 0.5 0.5 1</color></diffuse>
+      <shininess><float>0</float></shininess>
+      <transparent opaque="A_ONE"><color>1 1 1 1</color></transparent>
+      <transparency><float>0.5</float></transparency>
+      <index_of_refraction><float>1.33</float></index_of_refraction>
+    </phong></technique></profile_COMMON></effect>
+  </library_effects>
+  <library_materials>
+    <material id="mat0" name="Plain"><instance_effect url="#fx0"/></material>
+    <material id="mat1" name="Glassy"><instance_effect url="#fx1"/></material>
+  </library_materials>
+  <library_geometries>
+    <geometry id="shape" name="Shape"><mesh>
+      <source id="pos"><float_array id="pos-array" count="9">0 0 0 1 0 0 0 1 0</float_array>
+        <technique_common><accessor source="#pos-array" count="3" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common>
+      </source>
+      <vertices id="vtx"><input semantic="POSITION" source="#pos"/></vertices>
+      <triangles material="mat0" count="1"><input semantic="VERTEX" source="#vtx" offset="0"/><p>0 1 2</p></triangles>
+      <triangles material="mat1" count="1"><input semantic="VERTEX" source="#vtx" offset="0"/><p>0 2 1</p></triangles>
+    </mesh></geometry>
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="scene" name="Scene">
+      <node id="node" name="Node"><instance_geometry url="#shape"><bind_material><technique_common>
+        <instance_material symbol="mat0" target="#mat0"/>
+        <instance_material symbol="mat1" target="#mat1"/>
+      </technique_common></bind_material></instance_geometry></node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#scene"/></scene>
+</COLLADA>
+)";
+} // namespace
+
+TEST(prep_materials, fbx_fixture)
+{
+    const TempModel file("materials.fbx", kFbxMaterials);
+    const scene::Scene s = import_ok(file.path());
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+
+    const prep::Material classic = by_name(result, s, "Classic");
+    ASSERT_NEAR(classic.base_color.x, 0.5, 1e-6);
+    ASSERT_NEAR(classic.base_color.y, 0.0, 1e-6);
+    ASSERT_NEAR(classic.base_color.w, 0.75, 1e-6);
+    ASSERT_TRUE(classic.alpha_class == prep::AlphaClass::Blend);
+    ASSERT_NEAR(classic.roughness, phong_roughness(20.0f), 1e-6);
+    ASSERT_NEAR(classic.metallic, 0.0, 0.0);
+    ASSERT_NEAR(classic.emissive.y, 3.0, 1e-6);
+    ASSERT_NEAR(classic.ior, 1.5, 0.0);
+
+    const prep::Material physical = by_name(result, s, "Physical");
+    ASSERT_NEAR(physical.metallic, 0.8, 1e-6);
+    ASSERT_NEAR(physical.roughness, 0.3, 1e-6);
+    ASSERT_TRUE(physical.alpha_class == prep::AlphaClass::Opaque);
+    ASSERT_TRUE(has_note(result, "material 'Physical': clearcoat is not supported yet, ignored"));
+}
+
+TEST(prep_materials, collada_fixture)
+{
+    const TempModel file("materials.dae", kColladaMaterials);
+    const scene::Scene s = import_ok(file.path());
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+
+    const prep::Material plain = by_name(result, s, "Plain");
+    ASSERT_NEAR(plain.base_color.x, 0.2, 1e-6);
+    ASSERT_NEAR(plain.base_color.y, 0.4, 1e-6);
+    ASSERT_NEAR(plain.base_color.z, 0.6, 1e-6);
+    ASSERT_NEAR(plain.roughness, phong_roughness(50.0f), 1e-6);
+    ASSERT_NEAR(plain.metallic, 0.0, 0.0);
+    ASSERT_TRUE(plain.alpha_class == prep::AlphaClass::Opaque);
+    // Assimp's Collada importer always states sidedness: single unless the effect says double.
+    ASSERT_FALSE(plain.double_sided);
+
+    const prep::Material glassy = by_name(result, s, "Glassy");
+    ASSERT_NEAR(glassy.roughness, 1.0, 1e-7);
+    ASSERT_NEAR(glassy.ior, 1.33, 1e-6);
+    ASSERT_NEAR(glassy.base_color.w, 0.5, 1e-6);
+    ASSERT_TRUE(glassy.alpha_class == prep::AlphaClass::Blend);
+}
