@@ -28,12 +28,14 @@ namespace platform
         template <class U = T>
             requires std::constructible_from<T, U &&> && (!std::same_as<std::remove_cvref_t<U>, Expected>) &&
                      (!std::same_as<std::remove_cvref_t<U>, Unexpected<E>>)
+        // cppcheck-suppress noExplicitConstructor
         Expected(U &&value) : m_state(std::in_place_index<0>, std::forward<U>(value))
         {
         }
 
         template <class G>
             requires std::constructible_from<E, G &&>
+        // cppcheck-suppress noExplicitConstructor
         Expected(Unexpected<G> error) : m_state(std::in_place_index<1>, std::move(error.error))
         {
         }
