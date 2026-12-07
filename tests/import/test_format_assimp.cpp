@@ -1,3 +1,4 @@
+#include "tests/inline_bmp.h"
 #include "tests/test.h"
 
 #include "src/import/context.h"
@@ -19,16 +20,20 @@
 
 #include "miniz.h"
 
+#include <assimp/AssertHandler.h>
 #include <assimp/anim.h>
 #include <assimp/material.h>
 #include <assimp/mesh.h>
 #include <assimp/scene.h>
+#include <assimp/texture.h>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <iterator>
 #include <limits>
@@ -4398,4 +4403,1075 @@ TEST(assimp_scene, x3d_lone_bottom_cap_keeps_the_bottom_mapping)
             ASSERT_NEAR(uvs[v].y, 0.5F + (p.z / 2.0F), 1e-6F);
         }
     }
+}
+
+namespace
+{
+    // The formats ASSIMP_TABLE leaves out reach Assimp only through the default registry.
+    importer::ImportResult import_default(const std::string &path)
+    {
+        return importer::import_scene(path, importer::ImportOptions{});
+    }
+
+    scene::Scene import_default_ok(const std::string &name, const std::string &contents)
+    {
+        const TempModel file(name, contents);
+        importer::ImportResult result = import_default(file.path());
+        if (!result.ok)
+        {
+            ASSERT_FAIL("import of " + name + " failed: " + result.error);
+        }
+        return std::move(result.scene);
+    }
+
+    template <size_t N> std::string file_bytes(const uint8_t (&data)[N])
+    {
+        return { reinterpret_cast<const char *>(data), N };
+    }
+
+    void put_f32_le(std::string &out, float value)
+    {
+        put_le(out, std::bit_cast<uint32_t>(value), 4);
+    }
+
+    scene::dmat4 local_matrix(const scene::Transform &local)
+    {
+        if (local.matrix.has_value())
+        {
+            return *local.matrix;
+        }
+        const scene::Trs &trs = local.trs;
+        const double x = trs.rotation.x;
+        const double y = trs.rotation.y;
+        const double z = trs.rotation.z;
+        const double w = trs.rotation.w;
+        scene::dmat4 out;
+        out.m = { (1.0 - (2.0 * ((y * y) + (z * z)))) * trs.scale.x,
+                  (2.0 * ((x * y) + (z * w))) * trs.scale.x,
+                  (2.0 * ((x * z) - (y * w))) * trs.scale.x,
+                  0.0,
+                  (2.0 * ((x * y) - (z * w))) * trs.scale.y,
+                  (1.0 - (2.0 * ((x * x) + (z * z)))) * trs.scale.y,
+                  (2.0 * ((y * z) + (x * w))) * trs.scale.y,
+                  0.0,
+                  (2.0 * ((x * z) + (y * w))) * trs.scale.z,
+                  (2.0 * ((y * z) - (x * w))) * trs.scale.z,
+                  (1.0 - (2.0 * ((x * x) + (y * y)))) * trs.scale.z,
+                  0.0,
+                  trs.translation.x,
+                  trs.translation.y,
+                  trs.translation.z,
+                  1.0 };
+        return out;
+    }
+
+    scene::dmat4 multiply(const scene::dmat4 &a, const scene::dmat4 &b)
+    {
+        scene::dmat4 out;
+        for (size_t column = 0; column < 4; column++)
+        {
+            for (size_t row = 0; row < 4; row++)
+            {
+                double sum = 0.0;
+                for (size_t k = 0; k < 4; k++)
+                {
+                    sum += a.m[(k * 4) + row] * b.m[(column * 4) + k];
+                }
+                out.m[(column * 4) + row] = sum;
+            }
+        }
+        return out;
+    }
+
+    scene::dvec3 transform_point(const scene::dmat4 &m, const scene::dvec3 &p)
+    {
+        return { (m.m[0] * p.x) + (m.m[4] * p.y) + (m.m[8] * p.z) + m.m[12],
+                 (m.m[1] * p.x) + (m.m[5] * p.y) + (m.m[9] * p.z) + m.m[13],
+                 (m.m[2] * p.x) + (m.m[6] * p.y) + (m.m[10] * p.z) + m.m[14] };
+    }
+
+    using WorldTriangle = std::array<scene::dvec3, 3>;
+
+    std::vector<WorldTriangle> world_triangles(const scene::Scene &scene)
+    {
+        std::vector<WorldTriangle> out;
+        for (size_t n = 0; n < scene.nodes.size(); n++)
+        {
+            const scene::Node &node = scene.nodes[n];
+            if (node.mesh == scene::NONE)
+            {
+                continue;
+            }
+            scene::dmat4 world = local_matrix(node.local);
+            for (uint32_t parent = node.parent; parent != scene::NONE; parent = scene.nodes[parent].parent)
+            {
+                world = multiply(local_matrix(scene.nodes[parent].local), world);
+            }
+            const scene::Mesh &mesh = scene.meshes[node.mesh];
+            for (const scene::Primitive &primitive : mesh.primitives)
+            {
+                if (primitive.topology != scene::Topology::Triangles)
+                {
+                    continue;
+                }
+                const bool indexed = !primitive.indices.empty();
+                const size_t count = indexed ? primitive.indices.size() : primitive.vertices.positions.size();
+                for (size_t first = 0; first + 2 < count; first += 3)
+                {
+                    WorldTriangle triangle;
+                    for (size_t corner = 0; corner < 3; corner++)
+                    {
+                        const size_t v = indexed ? primitive.indices[first + corner] : first + corner;
+                        const vec3 &p = primitive.vertices.positions[v];
+                        triangle[corner] = transform_point(
+                            world, { mesh.origin.x + static_cast<double>(p.x), mesh.origin.y + static_cast<double>(p.y),
+                                     mesh.origin.z + static_cast<double>(p.z) }
+                        );
+                    }
+                    out.push_back(triangle);
+                }
+            }
+        }
+        return out;
+    }
+
+    struct Bounds
+    {
+        scene::dvec3 lo;
+        scene::dvec3 hi;
+    };
+
+    Bounds world_bounds(const scene::Scene &scene)
+    {
+        const std::vector<WorldTriangle> triangles = world_triangles(scene);
+        ASSERT_FALSE(triangles.empty());
+        Bounds out{ triangles[0][0], triangles[0][0] };
+        for (const WorldTriangle &triangle : triangles)
+        {
+            for (const scene::dvec3 &p : triangle)
+            {
+                out.lo = { std::min(out.lo.x, p.x), std::min(out.lo.y, p.y), std::min(out.lo.z, p.z) };
+                out.hi = { std::max(out.hi.x, p.x), std::max(out.hi.y, p.y), std::max(out.hi.z, p.z) };
+            }
+        }
+        return out;
+    }
+
+    const scene::Image &image_of(const scene::Scene &scene, const scene::TextureRef &ref)
+    {
+        ASSERT_TRUE(ref.valid());
+        ASSERT_TRUE(ref.texture < scene.textures.size());
+        const scene::Texture &texture = scene.textures[ref.texture];
+        ASSERT_TRUE(texture.image < scene.images.size());
+        return scene.images[texture.image];
+    }
+
+    const scene::ImageLevel &top_level(const scene::Scene &scene, const scene::TextureRef &ref)
+    {
+        const scene::Image &image = image_of(scene, ref);
+        ASSERT_FALSE(image.levels.empty());
+        ASSERT_FALSE(image.levels[0].pixels.empty());
+        return image.levels[0];
+    }
+
+    const scene::Material &only_material(const scene::Scene &scene)
+    {
+        ASSERT_EQ(scene.materials.size(), size_t{ 1 });
+        return scene.materials[0];
+    }
+
+    constexpr const char *kTriangleCollada = R"(<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset><unit name="meter" meter="1"/><up_axis>Y_UP</up_axis></asset>
+  <library_geometries>
+    <geometry id="triangle" name="triangle"><mesh>
+      <source id="positions">
+        <float_array id="positions-array" count="9">0 0 0 1 0 0 0 1 0</float_array>
+        <technique_common><accessor source="#positions-array" count="3" stride="3">
+          <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+        </accessor></technique_common>
+      </source>
+      <vertices id="vertices"><input semantic="POSITION" source="#positions"/></vertices>
+      <triangles count="1"><input semantic="VERTEX" source="#vertices" offset="0"/><p>0 1 2</p></triangles>
+    </mesh></geometry>
+  </library_geometries>
+  <library_visual_scenes><visual_scene id="scene"><node id="node">
+    <translate>2 3 4</translate><scale>-2 3 1</scale><instance_geometry url="#triangle"/>
+  </node></visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#scene"/></scene>
+</COLLADA>)";
+
+    // The material binds CHANNEL1 to TEXCOORD set 1, which the mesh does not have.
+    constexpr const char *kUv1FallbackCollada = R"(<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <library_images><image id="image"><init_from>rast_assimp_uv0.bmp</init_from></image></library_images>
+  <library_effects><effect id="effect"><profile_COMMON>
+    <newparam sid="surface"><surface type="2D"><init_from>image</init_from></surface></newparam>
+    <newparam sid="sampler"><sampler2D><source>surface</source></sampler2D></newparam>
+    <technique sid="common"><lambert><diffuse><texture texture="sampler" texcoord="CHANNEL1"/></diffuse></lambert></technique>
+  </profile_COMMON></effect></library_effects>
+  <library_materials><material id="material"><instance_effect url="#effect"/></material></library_materials>
+  <library_geometries><geometry id="triangle"><mesh>
+    <source id="positions"><float_array id="positions-array" count="9">0 0 0 1 0 0 0 1 0</float_array>
+      <technique_common><accessor source="#positions-array" count="3" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common>
+    </source>
+    <source id="uv0"><float_array id="uv0-array" count="6">0 0 1 0 0 1</float_array>
+      <technique_common><accessor source="#uv0-array" count="3" stride="2"><param name="S" type="float"/><param name="T" type="float"/></accessor></technique_common>
+    </source>
+    <vertices id="vertices"><input semantic="POSITION" source="#positions"/></vertices>
+    <triangles material="material-symbol" count="1"><input semantic="VERTEX" source="#vertices" offset="0"/><input semantic="TEXCOORD" source="#uv0" offset="1" set="0"/><p>0 0 1 1 2 2</p></triangles>
+  </mesh></geometry></library_geometries>
+  <library_visual_scenes><visual_scene id="scene"><node><instance_geometry url="#triangle"><bind_material><technique_common>
+    <instance_material symbol="material-symbol" target="#material"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="1"/></instance_material>
+  </technique_common></bind_material></instance_geometry></node></visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#scene"/></scene>
+</COLLADA>)";
+
+    constexpr const char *kBumpCollada = R"(<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <library_images><image id="bumpimg"><init_from>rast_assimp_height.bmp</init_from></image></library_images>
+  <library_effects><effect id="effect"><profile_COMMON>
+    <newparam sid="bumpsurface"><surface type="2D"><init_from>bumpimg</init_from></surface></newparam>
+    <newparam sid="bumpsampler"><sampler2D><source>bumpsurface</source></sampler2D></newparam>
+    <technique sid="common"><lambert>
+      <diffuse><color>1 1 1 1</color></diffuse>
+      <bump><texture texture="bumpsampler" texcoord="CHANNEL0"/></bump>
+    </lambert></technique>
+  </profile_COMMON></effect></library_effects>
+  <library_materials><material id="material"><instance_effect url="#effect"/></material></library_materials>
+  <library_geometries><geometry id="triangle"><mesh>
+    <source id="positions"><float_array id="positions-array" count="9">0 0 0 1 0 0 0 1 0</float_array>
+      <technique_common><accessor source="#positions-array" count="3" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common>
+    </source>
+    <source id="uv0"><float_array id="uv0-array" count="6">0 0 1 0 0 1</float_array>
+      <technique_common><accessor source="#uv0-array" count="3" stride="2"><param name="S" type="float"/><param name="T" type="float"/></accessor></technique_common>
+    </source>
+    <vertices id="vertices"><input semantic="POSITION" source="#positions"/></vertices>
+    <triangles material="material-symbol" count="1"><input semantic="VERTEX" source="#vertices" offset="0"/><input semantic="TEXCOORD" source="#uv0" offset="1" set="0"/><p>0 0 1 1 2 2</p></triangles>
+  </mesh></geometry></library_geometries>
+  <library_visual_scenes><visual_scene id="scene"><node><instance_geometry url="#triangle"><bind_material><technique_common>
+    <instance_material symbol="material-symbol" target="#material"/>
+  </technique_common></bind_material></instance_geometry></node></visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#scene"/></scene>
+</COLLADA>)";
+
+    // A 1x1 32-bit TGA, red with alpha 0.
+    constexpr uint8_t k1x1_transparent_red_tga[] = {
+        0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 0x28, 0, 0, 255, 0,
+    };
+
+    std::string textured_x(const char *texture_name, float alpha)
+    {
+        return R"(xof 0303txt 0032
+Frame Root {
+  Mesh Triangle {
+    3;
+    0;0;0;,
+    1;0;0;,
+    0;1;0;;
+    1;
+    3;0,1,2;;
+    MeshTextureCoords {
+      3;
+      0;0;,
+      1;0;,
+      0;1;;
+    }
+    MeshMaterialList {
+      1;
+      1;
+      0;
+      Material {
+        0.2;0.4;0.6;)" +
+               std::to_string(alpha) + R"(;;
+        48.0;
+        0.1;0.2;0.3;;
+        0.05;0.1;0.15;;
+        TextureFilename { ")" +
+               texture_name + R"("; }
+      }
+    }
+  }
+})";
+    }
+
+    // Assimp routes the second texture to its HEIGHT slot by the file name.
+    std::string textured_x_with_height(const char *texture_name, const char *height_name)
+    {
+        return R"(xof 0303txt 0032
+Frame Root {
+  Mesh Triangle {
+    3;
+    0;0;0;,
+    1;0;0;,
+    0;1;0;;
+    1;
+    3;0,1,2;;
+    MeshTextureCoords {
+      3;
+      0;0;,
+      1;0;,
+      0;1;;
+    }
+    MeshMaterialList {
+      1;
+      1;
+      0;
+      Material {
+        0.2;0.4;0.6;1.0;;
+        48.0;
+        0.1;0.2;0.3;;
+        0.05;0.1;0.15;;
+        TextureFilename { ")" +
+               std::string(texture_name) + R"("; }
+        TextureFilename { ")" +
+               std::string(height_name) + R"("; }
+      }
+    }
+  }
+})";
+    }
+
+    // Assimp reports AMF's tiled="true" through its mapping-mode enum the other way round.
+    constexpr const char *kAmfTiledTexture = R"(<?xml version="1.0" encoding="utf-8"?>
+<amf unit="millimeter">
+  <texture id="rt" width="1" height="1" depth="1" type="grayscale" tiled="true">AA==</texture>
+  <texture id="gt" width="1" height="1" depth="1" type="grayscale" tiled="true">AA==</texture>
+  <texture id="bt" width="1" height="1" depth="1" type="grayscale" tiled="true">AA==</texture>
+  <object id="obj"><mesh>
+    <vertices>
+      <vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex>
+      <vertex><coordinates><x>1</x><y>0</y><z>0</z></coordinates></vertex>
+      <vertex><coordinates><x>0</x><y>1</y><z>0</z></coordinates></vertex>
+    </vertices>
+    <volume>
+      <triangle><v1>0</v1><v2>1</v2><v3>2</v3>
+        <texmap rtexid="rt" gtexid="gt" btexid="bt">
+          <utex1>0</utex1><utex2>1</utex2><utex3>0</utex3>
+          <vtex1>0</vtex1><vtex2>0</vtex2><vtex3>1</vtex3>
+        </texmap>
+      </triangle>
+    </volume>
+  </mesh></object>
+</amf>)";
+
+    constexpr const char *kAmfVertexColor = R"(<?xml version="1.0" encoding="utf-8"?>
+<amf unit="millimeter">
+  <object id="obj"><mesh>
+    <vertices>
+      <vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex>
+      <vertex><coordinates><x>1</x><y>0</y><z>0</z></coordinates></vertex>
+      <vertex><coordinates><x>0</x><y>1</y><z>0</z></coordinates></vertex>
+    </vertices>
+    <volume>
+      <triangle><v1>0</v1><v2>1</v2><v3>2</v3>
+        <color><r>1</r><g>0.5</g><b>0</b><a>0.25</a></color>
+      </triangle>
+    </volume>
+  </mesh></object>
+</amf>)";
+
+    // Assimp gives a volume without a color source the color {0, 0, 0, 0}.
+    constexpr const char *kAmfUncoloredTriangle = R"(<?xml version="1.0" encoding="utf-8"?>
+<amf unit="millimeter">
+  <object id="obj"><mesh>
+    <vertices>
+      <vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex>
+      <vertex><coordinates><x>1</x><y>0</y><z>0</z></coordinates></vertex>
+      <vertex><coordinates><x>0</x><y>1</y><z>0</z></coordinates></vertex>
+    </vertices>
+    <volume>
+      <triangle><v1>0</v1><v2>1</v2><v3>2</v3></triangle>
+    </volume>
+  </mesh></object>
+</amf>)";
+
+    constexpr const char *kZupSmd = R"(version 1
+nodes
+0 "root" -1
+end
+skeleton
+time 0
+0 0 0 0 0 0 0
+end
+triangles
+none
+0 0 0 0  0 0 1  0 0
+0 1 0 0  0 0 1  1 0
+0 0 0 2  0 0 1  0 1
+end
+)";
+
+    constexpr const char *kBvhMotionOnly = R"(HIERARCHY
+ROOT hips
+{
+  OFFSET 0 0 0
+  CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation
+  End Site
+  {
+    OFFSET 0 10 0
+  }
+}
+MOTION
+Frames: 1
+Frame Time: 0
+0 0 0 0 0 0
+)";
+
+    // Assimp stores X3D's repeatS="true" in an enum where 1 means clamp.
+    constexpr const char *kX3dTexturedBox = R"(<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Interchange">
+<Scene>
+<Shape>
+<Appearance>
+<ImageTexture url="rast_assimp_red.bmp" repeatS="true" repeatT="true"/>
+<Material diffuseColor="1 0 0"/>
+</Appearance>
+<Box size="1 1 1"/>
+</Shape>
+</Scene>
+</X3D>)";
+
+    // Color 7 is DXF's default; Assimp gives it a 0.6 gray that repeats 0.6 in alpha.
+    constexpr const char *kDxfDefaultColorFace = "0\nSECTION\n2\nENTITIES\n0\n3DFACE\n8\nlayer0\n"
+                                                 "10\n0.0\n20\n0.0\n30\n0.0\n"
+                                                 "11\n1.0\n21\n0.0\n31\n0.0\n"
+                                                 "12\n1.0\n22\n1.0\n32\n0.0\n"
+                                                 "13\n0.0\n23\n1.0\n33\n0.0\n"
+                                                 "62\n7\n0\nENDSEC\n0\nEOF\n";
+
+    constexpr const char *kMd5MeshTriangle = "MD5Version 10\n"
+                                             "commandline \"\"\n\n"
+                                             "numJoints 1\n"
+                                             "numMeshes 1\n\n"
+                                             "joints {\n"
+                                             "\t\"origin\"\t-1 ( 0 0 0 ) ( 0 0 0 )\n"
+                                             "}\n\n"
+                                             "mesh {\n"
+                                             "\tshader \"rast_assimp_absent_texture\"\n\n"
+                                             "\tnumverts 3\n"
+                                             "\tvert 0 ( 0.0 0.0 ) 0 1 0\n"
+                                             "\tvert 1 ( 1.0 0.0 ) 1 1 0\n"
+                                             "\tvert 2 ( 0.0 1.0 ) 2 1 0\n\n"
+                                             "\tnumtris 1\n"
+                                             "\ttri 0 0 1 2\n\n"
+                                             "\tnumweights 3\n"
+                                             "\tweight 0 0 1 ( 0 0 0 )\n"
+                                             "\tweight 1 0 1 ( 1 0 0 )\n"
+                                             "\tweight 2 0 1 ( 0 1 0 )\n"
+                                             "}\n";
+
+    // OpenGEX defaults to Z-up; Assimp drops the up metric and converts nothing.
+    constexpr const char *kOgexZupTriangle = R"(Metric (key = "distance") {float {1}}
+Metric (key = "angle") {float {1}}
+Metric (key = "time") {float {1}}
+Metric (key = "up") {string {"z"}}
+
+GeometryNode $node1
+{
+	Name {string {"Tri"}}
+	ObjectRef {ref {$geometry1}}
+	MaterialRef {ref {$material1}}
+
+	Transform
+	{
+		float[16]
+		{
+			{0x3F800000, 0x00000000, 0x00000000, 0x00000000,
+			 0x00000000, 0x3F800000, 0x00000000, 0x00000000,
+			 0x00000000, 0x00000000, 0x3F800000, 0x00000000,
+			 0xBEF33B00, 0x411804DE, 0x00000000, 0x3F800000}
+		}
+	}
+}
+
+GeometryObject $geometry1
+{
+	Mesh (primitive = "triangles")
+	{
+		VertexArray (attrib = "position")
+		{
+			float[3]
+			{
+				{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 2.0}
+			}
+		}
+
+		IndexArray
+		{
+			unsigned_int32[3]
+			{
+				{0, 1, 2}
+			}
+		}
+	}
+}
+
+Material $material1
+{
+	Name {string {"mat"}}
+	Color (attrib = "diffuse") {float[3] {{1.0, 1.0, 1.0}}}
+}
+)";
+
+    void append_i16_le(std::string &out, int16_t v)
+    {
+        put_le(out, static_cast<uint16_t>(v), 2);
+    }
+
+    // SCAL removes Assimp's default x30 terrain scale. Chunks are four-byte aligned.
+    std::string terragen_flat_grid()
+    {
+        std::string out = "TERRAGENTERRAIN ";
+        out += "SCAL";
+        put_f32_le(out, 1.0f);
+        put_f32_le(out, 1.0f);
+        put_f32_le(out, 1.0f);
+        out += "SIZE";
+        append_i16_le(out, 3); // the grid is the value plus 1 on each axis
+        out.append(2, '\0');
+        out += "ALTW";
+        append_i16_le(out, 0); // Assimp replaces a height scale of 0 with 1
+        append_i16_le(out, 0); // base height
+        for (int i = 0; i < 16; i++)
+        {
+            append_i16_le(out, 100);
+        }
+        return out;
+    }
+
+    // XPTS and YPTS have two-byte bodies, so they test the chunk alignment.
+    std::string terragen_declared_grid()
+    {
+        std::string out = "TERRAGENTERRAIN ";
+        out += "XPTS";
+        append_i16_le(out, 129);
+        out.append(2, '\0');
+        out += "YPTS";
+        append_i16_le(out, 129);
+        out.append(2, '\0');
+        out += "ALTW";
+        append_i16_le(out, 0);
+        append_i16_le(out, 0);
+        for (int i = 0; i < 129 * 129; i++)
+        {
+            append_i16_le(out, 0);
+        }
+        return out;
+    }
+
+    // One triangle with three texture coordinates and one frame, and a skin that names an
+    // absent file. Assimp requires every region to end before the end of the file.
+    std::string md2_triangle()
+    {
+        constexpr uint32_t header_size = 17 * 4;
+        constexpr uint32_t offset_skins = header_size;
+        constexpr uint32_t offset_texcoords = offset_skins + 64;
+        constexpr uint32_t offset_triangles = offset_texcoords + (3 * 4);
+        constexpr uint32_t offset_frames = offset_triangles + 12;
+        constexpr uint32_t frame_size = 40 + (3 * 4);
+        constexpr uint32_t offset_end = offset_frames + frame_size;
+
+        std::string out;
+        for (const uint32_t field : { 0x32504449u, 8u, 4u, 4u, frame_size, 1u, 3u, 3u, 1u, 0u, 1u, offset_skins,
+                                      offset_texcoords, offset_triangles, offset_end, offset_frames, offset_end })
+        {
+            put_le(out, field, 4);
+        }
+        std::string skin = "rast_assimp_absent.bmp";
+        skin.resize(64, '\0');
+        out += skin;
+        for (const uint32_t st : { 0u, 0u, 4u, 0u, 0u, 4u })
+        {
+            put_le(out, st, 2);
+        }
+        for (const uint32_t index : { 0u, 1u, 2u, 0u, 1u, 2u })
+        {
+            put_le(out, index, 2);
+        }
+        for (const float value : { 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f })
+        {
+            put_f32_le(out, value);
+        }
+        std::string name = "frame0";
+        name.resize(16, '\0');
+        out += name;
+        for (const uint32_t vertex : { 0u, 10u, 10u << 8u })
+        {
+            put_le(out, vertex, 4);
+        }
+        out.append(128, '\0');
+        return out;
+    }
+} // namespace
+
+TEST(assimp_scene, embedded_format_hint_is_bounded_to_the_descriptor)
+{
+    aiTexture texture;
+    std::memcpy(texture.achFormatHint, "rgba8888X", sizeof texture.achFormatHint);
+    ASSERT_TRUE(importer::assimp::embedded_format_hint(texture) == "rgba8888");
+
+    std::memset(texture.achFormatHint, 'X', sizeof texture.achFormatHint);
+    std::memcpy(texture.achFormatHint, "webp", 5);
+    ASSERT_TRUE(importer::assimp::embedded_format_hint(texture) == "webp");
+}
+
+// HL1 MDL and AMF use the same hint for opposite byte layouts.
+TEST(assimp_scene, embedded_texel_layout_gates_raw_bytes_on_amf_origin)
+{
+    using importer::assimp::TexelLayout;
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("rgba8888", true), TexelLayout::RgbaInterleaved);
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("rgba8880", true), TexelLayout::RgbaInterleaved);
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("rgba8000", true), TexelLayout::RgbaInterleaved);
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("rgba8888", false), TexelLayout::ArgbTexels);
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("", true), TexelLayout::ArgbTexels);
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("", false), TexelLayout::ArgbTexels);
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("png", true), TexelLayout::ArgbTexels);
+    // AMF leaves the ninth hint byte uninitialized.
+    ASSERT_EQ(
+        importer::assimp::embedded_texel_layout(std::string_view("rgba8880B", 9), true), TexelLayout::RgbaInterleaved
+    );
+    ASSERT_EQ(importer::assimp::embedded_texel_layout("rgba8828", true), TexelLayout::ArgbTexels);
+}
+
+// Assimp's prefix lookup can write a longer Blender property through the one int slot.
+TEST(assimp_scene, blend_func_ignores_a_longer_key_sharing_its_prefix)
+{
+    aiMaterial material;
+    const aiColor3D diffuse(0.25f, 0.5f, 0.75f);
+    material.AddProperty(&diffuse, 1, "$mat.blend.diffuse.color", 0, 0);
+    int blend_func = -1;
+    ASSERT_FALSE(importer::assimp::get_blend_func(material, blend_func));
+    ASSERT_EQ(blend_func, -1);
+}
+
+TEST(assimp_scene, blend_func_is_found_behind_a_longer_key_sharing_its_prefix)
+{
+    aiMaterial material;
+    const aiColor3D diffuse(0.25f, 0.5f, 0.75f);
+    material.AddProperty(&diffuse, 1, "$mat.blend.diffuse.color", 0, 0);
+    const int mode = static_cast<int>(aiBlendMode_Additive);
+    material.AddProperty(&mode, 1, AI_MATKEY_BLEND_FUNC);
+    int blend_func = -1;
+    ASSERT_TRUE(importer::assimp::get_blend_func(material, blend_func));
+    ASSERT_EQ(blend_func, static_cast<int>(aiBlendMode_Additive));
+}
+
+TEST(assimp_scene, blend_func_is_absent_when_no_material_key_carries_it)
+{
+    aiMaterial material;
+    int blend_func = -1;
+    ASSERT_FALSE(importer::assimp::get_blend_func(material, blend_func));
+    ASSERT_EQ(blend_func, -1);
+}
+
+// The real malformed 3MF that trips an Assimp assertion leaks under sanitizers, so the
+// handler is called directly once an import has installed it.
+TEST(assimp_scene, an_assert_violation_reports_instead_of_aborting)
+{
+    const std::filesystem::path absent = std::filesystem::temp_directory_path() / "rasterminal_assimp_absent.dae";
+    std::error_code ec;
+    std::filesystem::remove(absent, ec);
+    ASSERT_FALSE(import_path(platform::path_utf8(absent)).ok);
+#ifdef ASSIMP_BUILD_DEBUG
+    Assimp::aiAssertViolation("rasterminal test violation", __FILE__, __LINE__);
+#endif
+}
+
+TEST(assimp_scene, uppercase_off_quad_is_triangulated)
+{
+    const scene::Scene scene =
+        import_default_ok("rasterminal_assimp_quad.OFF", "OFF\n4 1 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n4 0 1 2 3\n");
+    ASSERT_EQ(world_triangles(scene).size(), size_t{ 2 });
+}
+
+TEST(assimp_scene, motion_only_files_are_rejected)
+{
+    struct Case
+    {
+        const char *name;
+        const char *contents;
+        const char *error;
+    };
+    for (const Case &c : { Case{ "rasterminal_assimp_anim.md5anim", "MD5Version 10\nnumFrames 1\n",
+                                 "MD5 animation and camera files hold no model geometry" },
+                           Case{ "rasterminal_assimp_motion.bvh", kBvhMotionOnly,
+                                 "BVH motion-capture format is unsupported because it provides no model geometry" },
+                           Case{ "rasterminal_assimp_motion.csm", "$Filename motion.csm\n",
+                                 "CSM motion-capture format is unsupported because it provides no model geometry" } })
+    {
+        const TempModel file(c.name, c.contents);
+        const importer::ImportResult result = import_default(file.path());
+        ASSERT_FALSE(result.ok);
+        if (result.error != c.error)
+        {
+            ASSERT_FAIL(std::string(c.name) + ": " + result.error);
+        }
+    }
+}
+
+TEST(assimp_scene, collada_node_transform_places_the_mesh)
+{
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_transform", kTriangleCollada, ".dae");
+    const Bounds bounds = world_bounds(scene);
+    ASSERT_NEAR(bounds.lo.x, 0.0, 1e-5);
+    ASSERT_NEAR(bounds.lo.y, 3.0, 1e-5);
+    ASSERT_NEAR(bounds.lo.z, 4.0, 1e-5);
+    ASSERT_NEAR(bounds.hi.x, 2.0, 1e-5);
+    ASSERT_NEAR(bounds.hi.y, 6.0, 1e-5);
+    ASSERT_NEAR(bounds.hi.z, 4.0, 1e-5);
+}
+
+TEST(assimp_scene, missing_second_uv_set_is_kept)
+{
+    const TempModel texture("rast_assimp_uv0.bmp", file_bytes(k1x1_red_bmp));
+    const scene::Scene scene = import_scene_ok("rast_assimp_uv1_fallback", kUv1FallbackCollada, ".dae");
+    const scene::Phong phong = only_material(scene).phong.value_or(scene::Phong{});
+    ASSERT_TRUE(phong.diffuse_texture.valid());
+    // The old bake fell back to set 0; the scene keeps the authored set for the renderer to resolve.
+    ASSERT_EQ(phong.diffuse_texture.uv_set, uint32_t{ 1 });
+}
+
+TEST(assimp_scene, x_maps_material_texture_and_alpha)
+{
+    const TempModel texture("rast_assimp_red.bmp", file_bytes(k1x1_red_bmp));
+    const scene::Scene scene = import_scene_ok("rast_assimp_material", textured_x("rast_assimp_red.bmp", 0.5f), ".x");
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    const scene::Phong phong = material.phong.value_or(scene::Phong{});
+    ASSERT_NEAR(phong.diffuse.x, 0.2f, 1e-5f);
+    ASSERT_NEAR(phong.diffuse.y, 0.4f, 1e-5f);
+    ASSERT_NEAR(phong.diffuse.z, 0.6f, 1e-5f);
+    ASSERT_NEAR(phong.opacity, 0.5f, 1e-5f);
+    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Blend);
+    ASSERT_EQ(scene.textures.size(), size_t{ 1 });
+    ASSERT_EQ(top_level(scene, phong.diffuse_texture).pixels[0], uint8_t{ 255 });
+}
+
+TEST(assimp_scene, x_preserves_fully_transparent_materials)
+{
+    const TempModel texture("rast_assimp_zero_alpha.bmp", file_bytes(k1x1_red_bmp));
+    const scene::Scene scene =
+        import_scene_ok("rast_assimp_zero_alpha", textured_x("rast_assimp_zero_alpha.bmp", 0.0f), ".x");
+    const scene::Material &material = only_material(scene);
+    ASSERT_NEAR(material.phong.value_or(scene::Phong{}).opacity, 0.0f, 0.0f);
+    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Blend);
+}
+
+TEST(assimp_scene, diffuse_texture_alpha_does_not_enable_blending)
+{
+    const TempModel texture("rast_assimp_transparent.tga", file_bytes(k1x1_transparent_red_tga));
+    const scene::Scene scene =
+        import_scene_ok("rast_assimp_opaque_texture", textured_x("rast_assimp_transparent.tga", 1.0f), ".x");
+    const scene::Material &material = only_material(scene);
+    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Unspecified);
+    const scene::Phong phong = material.phong.value_or(scene::Phong{});
+    ASSERT_EQ(top_level(scene, phong.diffuse_texture).pixels[3], uint8_t{ 0 });
+}
+
+TEST(assimp_scene, amf_tiled_texture_maps_to_repeat_wrap)
+{
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_tiled", kAmfTiledTexture, ".amf");
+    const scene::Phong phong = only_material(scene).phong.value_or(scene::Phong{});
+    ASSERT_EQ(sampler_of(scene, phong.diffuse_texture).wrap_s, scene::Wrap::Repeat);
+    ASSERT_EQ(sampler_of(scene, phong.diffuse_texture).wrap_t, scene::Wrap::Repeat);
+}
+
+TEST(assimp_scene, amf_translucent_vertex_color_keeps_its_alpha)
+{
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_vcolor", kAmfVertexColor, ".amf");
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.vertices.colors.size(), size_t{ 1 });
+    const scene::ColorSet &colors = primitive.vertices.colors[0];
+    ASSERT_TRUE(colors.has_alpha);
+    ASSERT_EQ(colors.values.size(), primitive.vertices.positions.size());
+    for (const vec4 &color : colors.values)
+    {
+        ASSERT_NEAR(color.x, 1.0f, 1e-5f);
+        ASSERT_NEAR(color.y, 0.5f, 1e-5f);
+        ASSERT_NEAR(color.z, 0.0f, 1e-5f);
+        ASSERT_NEAR(color.w, 0.25f, 1e-5f);
+    }
+}
+
+TEST(assimp_scene, amf_uncolored_volume_is_not_read_as_black_transparent)
+{
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_uncolored", kAmfUncoloredTriangle, ".amf");
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.vertices.colors.size(), size_t{ 1 });
+    const scene::ColorSet &colors = primitive.vertices.colors[0];
+    ASSERT_FALSE(colors.has_alpha);
+    for (const vec4 &color : colors.values)
+    {
+        ASSERT_NEAR(color.x, 1.0f, 0.0f);
+        ASSERT_NEAR(color.y, 1.0f, 0.0f);
+        ASSERT_NEAR(color.z, 1.0f, 0.0f);
+        ASSERT_NEAR(color.w, 1.0f, 0.0f);
+    }
+}
+
+// AMF is Z-up per ISO/ASTM 52915 and Assimp converts nothing.
+TEST(assimp_scene, amf_zup_geometry_is_turned_to_yup)
+{
+    const scene::Scene scene = import_scene_ok(
+        "rasterminal_assimp_zup", R"(<?xml version="1.0" encoding="utf-8"?>
+<amf unit="millimeter">
+  <object id="obj"><mesh>
+    <vertices>
+      <vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex>
+      <vertex><coordinates><x>1</x><y>0</y><z>0</z></coordinates></vertex>
+      <vertex><coordinates><x>0</x><y>-1</y><z>2</z></coordinates></vertex>
+    </vertices>
+    <volume>
+      <triangle><v1>0</v1><v2>1</v2><v3>2</v3></triangle>
+    </volume>
+  </mesh></object>
+</amf>)",
+        ".amf"
+    );
+    ASSERT_EQ(scene.source.up, scene::Axis::PosZ);
+    ASSERT_NEAR(world_bounds(scene).hi.y, 2.0, 1e-5);
+}
+
+TEST(assimp_scene, malformed_native_model_is_not_retried_through_assimp)
+{
+    const TempModel file("rasterminal_assimp_no_retry.obj", "this is not an obj\n");
+    const importer::ImportResult result = import_default(file.path());
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error.find("Assimp") == std::string::npos);
+    for (const std::string &message : result.diagnostics.messages())
+    {
+        ASSERT_TRUE(message.find("Assimp") == std::string::npos);
+    }
+}
+
+TEST(assimp_scene, smd_zup_geometry_is_turned_to_yup)
+{
+    const scene::Scene scene = import_default_ok("rasterminal_assimp_zup.smd", kZupSmd);
+    const Bounds bounds = world_bounds(scene);
+    ASSERT_NEAR(bounds.hi.y, 2.0, 1e-5);
+    ASSERT_NEAR(bounds.lo.z, 0.0, 1e-5);
+    ASSERT_NEAR(bounds.hi.z, 0.0, 1e-5);
+}
+
+TEST(assimp_scene, terragen_grid_is_turned_to_yup_and_faces_the_sky)
+{
+    const scene::Scene scene = import_default_ok("rasterminal_assimp_terrain.ter", terragen_flat_grid());
+    const Bounds bounds = world_bounds(scene);
+    ASSERT_NEAR(bounds.lo.y, 100.0, 1e-3);
+    ASSERT_NEAR(bounds.hi.y, 100.0, 1e-3);
+    ASSERT_NEAR(bounds.lo.z, -3.0, 1e-5);
+    ASSERT_NEAR(bounds.hi.z, 0.0, 1e-5);
+    // Assimp winds the quads clockwise seen from above.
+    for (const WorldTriangle &t : world_triangles(scene))
+    {
+        const scene::dvec3 ab = { t[1].x - t[0].x, t[1].y - t[0].y, t[1].z - t[0].z };
+        const scene::dvec3 ac = { t[2].x - t[0].x, t[2].y - t[0].y, t[2].z - t[0].z };
+        ASSERT_TRUE((ab.z * ac.x) - (ab.x * ac.z) > 0.0);
+    }
+}
+
+TEST(assimp_scene, terragen_declared_grid_loads)
+{
+    const scene::Scene scene = import_default_ok("rasterminal_assimp_xpts.ter", terragen_declared_grid());
+    ASSERT_FALSE(world_triangles(scene).empty());
+    // Terragen states no normals, so they come from the turned faces, not from the authored winding.
+    for (const scene::Mesh &mesh : scene.meshes)
+    {
+        for (const scene::Primitive &primitive : mesh.primitives)
+        {
+            ASSERT_TRUE(primitive.vertices.normals.empty());
+        }
+    }
+}
+
+// DXF's default gray repeats 0.6 in alpha, and its 0.05 ambient and specular are Assimp's.
+TEST(assimp_scene, dxf_default_color_states_no_opacity_or_ambient)
+{
+    const scene::Scene scene = import_default_ok("rasterminal_assimp_face.dxf", kDxfDefaultColorFace);
+    const scene::Material &material = only_material(scene);
+    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Unspecified);
+    const scene::Phong phong = material.phong.value_or(scene::Phong{});
+    ASSERT_NEAR(phong.opacity, 1.0f, 0.0f);
+    ASSERT_NEAR(phong.ambient.x, 0.0f, 0.0f);
+    ASSERT_NEAR(phong.specular.x, 0.0f, 0.0f);
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.vertices.colors.size(), size_t{ 1 });
+    ASSERT_FALSE(primitive.vertices.colors[0].has_alpha);
+}
+
+// RAW names a texture but has no texture coordinates.
+TEST(assimp_scene, raw_texture_slot_without_uvs_is_dropped)
+{
+    const TempModel texture("rast_assimp_raw_tex.bmp", file_bytes(k1x1_red_bmp));
+    const scene::Scene scene =
+        import_default_ok("rasterminal_assimp_lines.raw", "rast_assimp_raw_tex.bmp\n0 0 0 1 0 0 0 1 0\n");
+    ASSERT_FALSE(world_triangles(scene).empty());
+    ASSERT_TRUE(scene.textures.empty());
+    ASSERT_TRUE(scene.images.empty());
+}
+
+TEST(assimp_scene, x3d_repeat_bools_map_to_repeat_wrap)
+{
+    const TempModel texture("rast_assimp_red.bmp", file_bytes(k1x1_red_bmp));
+    const scene::Scene scene = import_scene_ok("rast_assimp_box", kX3dTexturedBox, ".x3d");
+    const scene::Phong phong = only_material(scene).phong.value_or(scene::Phong{});
+    ASSERT_EQ(sampler_of(scene, phong.diffuse_texture).wrap_s, scene::Wrap::Repeat);
+    ASSERT_EQ(sampler_of(scene, phong.diffuse_texture).wrap_t, scene::Wrap::Repeat);
+}
+
+// Assimp joins X3D's fallback URLs into one string.
+TEST(assimp_scene, x3d_multi_url_takes_the_first)
+{
+    const TempModel texture("rast_assimp_multi.bmp", file_bytes(k1x1_red_bmp));
+    const scene::Scene scene = import_scene_ok(
+        "rast_assimp_multi", R"(<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Interchange">
+<Scene>
+<Shape>
+<Appearance>
+<ImageTexture url='"rast_assimp_multi.bmp" "rast_assimp_missing.png"'/>
+<Material diffuseColor="1 0 0"/>
+</Appearance>
+<Box size="1 1 1"/>
+</Shape>
+</Scene>
+</X3D>)",
+        ".x3d"
+    );
+    const scene::Phong phong = only_material(scene).phong.value_or(scene::Phong{});
+    ASSERT_TRUE(image_of(scene, phong.diffuse_texture).path == texture.path());
+    ASSERT_EQ(top_level(scene, phong.diffuse_texture).pixels[0], uint8_t{ 255 });
+}
+
+TEST(assimp_scene, collada_shared_diffuse_and_bump_image)
+{
+    const TempModel image("rast_assimp_height.bmp", file_bytes(k1x1_gray_bmp));
+    std::string dae = kBumpCollada;
+    const std::string diffuse = "<diffuse><color>1 1 1 1</color></diffuse>";
+    const size_t pos = dae.find(diffuse);
+    ASSERT_TRUE(pos != std::string::npos);
+    dae.replace(pos, diffuse.size(), R"(<diffuse><texture texture="bumpsampler" texcoord="CHANNEL0"/></diffuse>)");
+    const scene::Scene scene = import_scene_ok("rast_assimp_shared_roles", dae, ".dae");
+    const scene::Material &material = only_material(scene);
+    const scene::Phong phong = material.phong.value_or(scene::Phong{});
+    ASSERT_EQ(top_level(scene, phong.diffuse_texture).pixels[2], uint8_t{ 128 });
+    ASSERT_EQ(top_level(scene, material.bump_texture).pixels[2], uint8_t{ 128 });
+    ASSERT_FALSE(material.normal_texture.valid());
+}
+
+TEST(assimp_scene, x_height_texture_reaches_the_bump_slot)
+{
+    const TempModel diffuse("rast_assimp_red.bmp", file_bytes(k1x1_red_bmp));
+    const TempModel bump("rast_assimp_height.bmp", file_bytes(k1x1_gray_bmp));
+    const scene::Scene scene = import_scene_ok(
+        "rast_assimp_height", textured_x_with_height("rast_assimp_red.bmp", "rast_assimp_height.bmp"), ".x"
+    );
+    const scene::Material &material = only_material(scene);
+    ASSERT_FALSE(material.normal_texture.valid());
+    ASSERT_TRUE(image_of(scene, material.bump_texture).path == bump.path());
+    ASSERT_EQ(top_level(scene, material.bump_texture).pixels[0], uint8_t{ 128 });
+}
+
+TEST(assimp_scene, x_missing_height_texture_does_not_decode)
+{
+    const TempModel diffuse("rast_assimp_red.bmp", file_bytes(k1x1_red_bmp));
+    const scene::Scene scene = import_scene_ok(
+        "rast_assimp_bump", textured_x_with_height("rast_assimp_red.bmp", "rast_assimp_colored_height.bmp"), ".x"
+    );
+    const scene::Material &material = only_material(scene);
+    ASSERT_FALSE(material.normal_texture.valid());
+    ASSERT_TRUE(image_of(scene, material.bump_texture).levels.empty());
+}
+
+TEST(assimp_scene, md5mesh_loads_despite_a_corrupt_anim_sidecar)
+{
+    const TempModel corrupt_anim("rasterminal_assimp_dude.md5anim", "MD5Version 10\ngarbage {\n");
+    const scene::Scene scene = import_default_ok("rasterminal_assimp_dude.md5mesh", kMd5MeshTriangle);
+    ASSERT_EQ(world_triangles(scene).size(), size_t{ 1 });
+}
+
+TEST(assimp_scene, md5mesh_long_commandline_is_accepted)
+{
+    std::string contents = kMd5MeshTriangle;
+    const size_t command = contents.find("commandline \"\"");
+    ASSERT_TRUE(command != std::string::npos);
+    contents.replace(command, 14, "commandline \"" + std::string(size_t{ 70 } * 1024, 'x') + "\"");
+    const scene::Scene scene = import_default_ok("rasterminal_assimp_long_command.md5mesh", contents);
+    ASSERT_EQ(world_triangles(scene).size(), size_t{ 1 });
+}
+
+// Assimp's MD2 material carries a hardcoded specular color and ambient.
+TEST(assimp_scene, md2_synthetic_specular_is_ignored)
+{
+    const scene::Scene scene = import_default_ok("rasterminal_assimp_tris.md2", md2_triangle());
+    ASSERT_EQ(world_triangles(scene).size(), size_t{ 1 });
+    const scene::Phong phong = only_material(scene).phong.value_or(scene::Phong{});
+    ASSERT_NEAR(phong.diffuse.x, 1.0f, 1e-5f);
+    ASSERT_NEAR(phong.specular.x, 0.0f, 0.0f);
+    ASSERT_NEAR(phong.specular.y, 0.0f, 0.0f);
+    ASSERT_NEAR(phong.ambient.x, 0.0f, 0.0f);
+}
+
+// Irrlicht's six-digit colors leave Assimp's alpha at 0.
+TEST(assimp_scene, irrmesh_six_digit_hex_colors_stay_opaque)
+{
+    const scene::Scene scene = import_default_ok("rasterminal_assimp_hex.irrmesh", R"(<?xml version="1.0"?>
+<mesh>
+  <buffer>
+    <material/>
+    <vertices vertexCount="3" type="standard">
+0 0 0 0 0 1 ff0000 0 0
+1 0 0 0 0 1 00ff00 1 0
+0 1 0 0 0 1 ff0000 0 1</vertices>
+    <indices indexCount="3">0 1 2</indices>
+  </buffer>
+</mesh>)");
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.vertices.colors.size(), size_t{ 1 });
+    ASSERT_FALSE(primitive.vertices.colors[0].has_alpha);
+}
+
+TEST(assimp_scene, ogex_zup_default_is_turned_to_yup)
+{
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_zup", kOgexZupTriangle, ".ogex");
+    ASSERT_EQ(scene.source.up, scene::Axis::PosZ);
+    const Bounds bounds = world_bounds(scene);
+    ASSERT_NEAR(bounds.hi.y - bounds.lo.y, 2.0, 1e-5);
+    ASSERT_TRUE(bounds.hi.z - bounds.lo.z < 0.5);
+
+    std::string yup = kOgexZupTriangle;
+    const size_t value = yup.find("\"z\"}}");
+    ASSERT_TRUE(value != std::string::npos);
+    yup.replace(value, 5, "\"y\"}}");
+    const scene::Scene kept = import_scene_ok("rasterminal_assimp_yup", yup, ".ogex");
+    ASSERT_EQ(kept.source.up, scene::Axis::PosY);
+    const Bounds kept_bounds = world_bounds(kept);
+    ASSERT_NEAR(kept_bounds.hi.z - kept_bounds.lo.z, 2.0, 1e-5);
+    ASSERT_TRUE(kept_bounds.hi.y - kept_bounds.lo.y < 0.5);
+}
+
+TEST(assimp_scene, amf_ignores_texture_text_in_comments_and_cdata)
+{
+    std::string contents = kAmfTexturedTriangle;
+    const size_t root_start = contents.find("<amf");
+    ASSERT_TRUE(root_start != std::string::npos);
+    const size_t root = contents.find('>', root_start);
+    ASSERT_TRUE(root != std::string::npos);
+    contents.insert(
+        root + 1, "<!-- <texture width=\"65536\" height=\"65536\" depth=\"2\"> -->\n"
+                  "<![CDATA[<texture width=\"65536\" height=\"65536\" depth=\"2\">]]>\n"
+    );
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_texture_markup", contents, ".amf");
+    ASSERT_EQ(scene.images.size(), size_t{ 1 });
+}
+
+TEST(assimp_scene, amf_accepts_a_long_texture_opening_tag)
+{
+    std::string contents = kAmfTexturedTriangle;
+    const size_t width = contents.find("width=\"1\"");
+    ASSERT_TRUE(width != std::string::npos);
+    contents.insert(width, "note=\"" + std::string(size_t{ 5 } * 1024, 'x') + "\" ");
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_long_texture_tag", contents, ".amf");
+    ASSERT_EQ(scene.images.size(), size_t{ 1 });
 }

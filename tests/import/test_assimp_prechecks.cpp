@@ -417,3 +417,53 @@ TEST(assimp_prechecks, missing_terragen_file_is_accepted)
     std::remove(absent.c_str());
     expect_accepted(".ter", absent);
 }
+
+TEST(assimp_prechecks, off_cr_comment_does_not_hide_declared_counts)
+{
+    TmpFile file(tmp_path("rast_precheck_counts_cr_comment.off"), "OFF\r# generated model\r999999999 1 0\r");
+    expect_reason(".off", file.path, "declared vertex or face count in '" + file.path + "' exceeds the file size");
+}
+
+// nOFF puts the dimension on its own line before the counts.
+TEST(assimp_prechecks, noff_dimension_precedes_declared_counts)
+{
+    TmpFile file(tmp_path("rast_precheck_counts_noff.off"), "nOFF\n3\n3 999999999 0\n");
+    expect_reason(".off", file.path, "declared vertex or face count in '" + file.path + "' exceeds the file size");
+
+    TmpFile combined(tmp_path("rast_precheck_counts_cnoff.off"), "CnOFF\n3\n3 999999999 0\n");
+    expect_reason(
+        ".off", combined.path, "declared vertex or face count in '" + combined.path + "' exceeds the file size"
+    );
+}
+
+TEST(assimp_prechecks, off_count_arithmetic_cannot_wrap)
+{
+    TmpFile file(tmp_path("rast_precheck_counts_wrap.off"), "OFF\n3074457345618258603 1 0\n");
+    expect_reason(".off", file.path, "declared vertex or face count in '" + file.path + "' exceeds the file size");
+}
+
+TEST(assimp_prechecks, amf_scans_texture_after_a_long_prefix)
+{
+    std::string contents = "<?xml version=\"1.0\"?>\n<amf unit=\"millimeter\">\n<!--";
+    contents.append((size_t{ 8 } * 1024 * 1024) + 1, 'x');
+    contents += "-->\n<texture id=\"t\" type=\"grayscale\" width=\"65536\" height=\"65536\" "
+                "depth=\"2\">AA==</texture>\n</amf>\n";
+    TmpFile file(tmp_path("rast_precheck_bigtex_late.amf"), contents);
+    expect_reason(".amf", file.path, "declared texture size in '" + file.path + "' exceeds the file size");
+}
+
+TEST(assimp_prechecks, md5mesh_overlong_line_does_not_hide_counts)
+{
+    const std::string contents = "MD5Version 10\ncommandline \"" + std::string(size_t{ 70 } * 1024, 'x') +
+                                 "\"\nnumJoints 1\nnumMeshes 1\nnumverts 2000000000\n";
+    TmpFile file(tmp_path("rast_precheck_big_long.md5mesh"), contents);
+    expect_reason(".md5mesh", file.path, "declared element counts in '" + file.path + "' exceed the file size");
+}
+
+TEST(assimp_prechecks, ac_overlong_line_does_not_hide_subdivision)
+{
+    const std::string contents =
+        "AC3Db\ndata \"" + std::string(size_t{ 70 } * 1024, 'x') + "\"\nsubdiv 7\nOBJECT world\nkids 0\n";
+    TmpFile file(tmp_path("rast_precheck_subdiv_long.ac"), contents);
+    expect_reason(".ac", file.path, "subdivision level in '" + file.path + "' exceeds the supported maximum of 6");
+}
