@@ -1223,3 +1223,397 @@ TEST(obj_scene, long_vertex_chains_still_dedupe)
     const auto half = static_cast<std::ptrdiff_t>(indices.size() / 2);
     ASSERT_TRUE(std::equal(indices.begin(), indices.begin() + half, indices.begin() + half));
 }
+
+namespace
+{
+    // `name`.mtl holds `mtl_text`; `name`.obj draws one triangle with `body` after the vertices,
+    // or with material M when `body` is empty. Both files live as long as the returned holder.
+    struct MtlModel
+    {
+        TmpFile mtl;
+        TmpFile obj;
+        MtlModel(const std::string &name, const std::string &mtl_text, const std::string &body = "usemtl M\nf 1 2 3\n")
+            : mtl(tmp_path((name + ".mtl").c_str()), mtl_text),
+              obj(tmp_path((name + ".obj").c_str()), "mtllib " + name + ".mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\n" + body)
+        {
+        }
+    };
+
+    std::vector<uint8_t> bmp_1x1(uint8_t r, uint8_t g, uint8_t b)
+    {
+        std::vector<uint8_t> bytes(k1x1_red_bmp, k1x1_red_bmp + sizeof(k1x1_red_bmp));
+        bytes[54] = b;
+        bytes[55] = g;
+        bytes[56] = r;
+        return bytes;
+    }
+
+    const scene::Image &image_of(const scene::Scene &scene, const scene::TextureRef &ref)
+    {
+        ASSERT_TRUE(ref.texture < scene.textures.size());
+        const uint32_t image = scene.textures[ref.texture].image;
+        ASSERT_TRUE(image < scene.images.size());
+        return scene.images[image];
+    }
+
+    const scene::UvTransform &transform_of(const scene::TextureRef &ref)
+    {
+        ASSERT_TRUE(ref.valid());
+        ASSERT_TRUE(ref.transform.has_value());
+        return *ref.transform;
+    }
+
+    const scene::Sampler *sampler_of(const scene::Scene &scene, const scene::TextureRef &ref)
+    {
+        ASSERT_TRUE(ref.texture < scene.textures.size());
+        const uint32_t sampler = scene.textures[ref.texture].sampler;
+        return sampler == scene::NONE ? nullptr : &scene.samplers[sampler];
+    }
+} // namespace
+
+// Faces before the first usemtl, and every face of a file that never names one, have no
+// material even when a library defines some.
+TEST(obj_scene, faces_without_usemtl_have_no_material)
+{
+    TmpFile plain(tmp_path("obj_scene_no_mtl.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    const scene::Scene plain_scene = import_scene_or_fail(plain.path);
+    ASSERT_TRUE(plain_scene.materials.empty());
+    ASSERT_EQ(plain_scene.meshes[0].primitives[0].material, scene::NONE);
+
+    const MtlModel unused("obj_scene_unused_mtl", "newmtl M\nKd 1 0 0\n", "f 1 2 3\n");
+    const scene::Scene unused_scene = import_scene_or_fail(unused.obj.path);
+    ASSERT_EQ(unused_scene.meshes[0].primitives.size(), size_t{ 1 });
+    ASSERT_EQ(unused_scene.meshes[0].primitives[0].material, scene::NONE);
+
+    const MtlModel later("obj_scene_later_mtl", "newmtl red\nKd 1 0 0\n", "f 1 2 3\nusemtl red\nf 3 2 1\n");
+    const scene::Scene later_scene = import_scene_or_fail(later.obj.path);
+    const std::vector<scene::Primitive> &primitives = later_scene.meshes[0].primitives;
+    ASSERT_EQ(primitives.size(), size_t{ 2 });
+    ASSERT_EQ(primitives[0].material, scene::NONE);
+    ASSERT_EQ(primitives[1].material, uint32_t{ 0 });
+    ASSERT_TRUE(later_scene.materials[0].phong.has_value());
+    ASSERT_NEAR(later_scene.materials[0].phong->diffuse.x, 1.0f, 1e-6f);
+    ASSERT_NEAR(later_scene.materials[0].phong->diffuse.z, 0.0f, 1e-6f);
+}
+
+// A failed import hands back an empty scene, not what the loader built before the failure.
+TEST(obj_scene, failed_import_returns_an_empty_scene)
+{
+    const MtlModel model("obj_scene_failed", "newmtl M\nmap_Kd obj_scene_failed.bmp\n", "usemtl M\nf 1 2 3\nf 1 2 9\n");
+    TmpFile image(tmp_path("obj_scene_failed.bmp"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    const importer::ImportResult result = importer::import_scene(model.obj.path, importer::ImportOptions{});
+    ASSERT_FALSE(result.ok);
+    ASSERT_FALSE(result.error.empty());
+    ASSERT_TRUE(result.scene.nodes.empty());
+    ASSERT_TRUE(result.scene.meshes.empty());
+    ASSERT_TRUE(result.scene.materials.empty());
+    ASSERT_TRUE(result.scene.textures.empty());
+    ASSERT_TRUE(result.scene.images.empty());
+}
+
+// A map statement between two factor statements takes only its own arguments.
+TEST(obj_scene, map_between_factors_leaves_them_alone)
+{
+    const MtlModel model(
+        "obj_scene_map_between", "newmtl M\nKd 0.5 0.5 0.5\nmap_Ks no_such_specular.png\nKs 0.7 0.7 0.7\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(model.obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_NEAR(material.phong->diffuse.x, 0.5f, 1e-6f);
+    ASSERT_NEAR(material.phong->specular.x, 0.7f, 1e-6f);
+    ASSERT_TRUE(image_uri(scene, material.phong->specular_texture) == "no_such_specular.png");
+    ASSERT_TRUE(image_of(scene, material.phong->specular_texture).levels.empty());
+}
+
+// The PBR statements switch the model but keep the classic maps a renderer still draws.
+TEST(obj_scene, pbr_material_keeps_bump_and_opacity_maps)
+{
+    const MtlModel model(
+        "obj_scene_pbr_maps", "newmtl M\nKd 1 1 1\nPr 0.5\nd 0.5\nmap_d mask.png\nmap_Bump bump.png\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(model.obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_EQ(material.model, scene::ShadingModel::MetallicRoughness);
+    ASSERT_TRUE(image_uri(scene, material.bump_texture) == "bump.png");
+    ASSERT_TRUE(image_uri(scene, material.opacity_texture) == "mask.png");
+    ASSERT_NEAR(material.base_color.w, 0.5f, 1e-6f);
+    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Blend);
+}
+
+// map_d without d is still an opacity map, and the material says it blends.
+TEST(obj_scene, opacity_map_alone_blends)
+{
+    const MtlModel model("obj_scene_map_d", "newmtl M\nKd 1 1 1\nmap_d mask.png\n");
+    const scene::Scene scene = import_scene_or_fail(model.obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(image_uri(scene, material.opacity_texture) == "mask.png");
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_NEAR(material.phong->opacity, 1.0f, 1e-6f);
+    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Blend);
+}
+
+// Maps whose files are missing keep their references, options included, and do not disturb a
+// map that decodes.
+TEST(obj_scene, missing_maps_are_not_fatal)
+{
+    TmpFile diffuse(tmp_path("obj_scene_missing_maps_kd.bmp"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    const MtlModel model(
+        "obj_scene_missing_maps", "newmtl M\nKd 1 1 1\nKe 1 1 1\n"
+                                  "map_Ke obj_scene_missing_ke.bmp\n"
+                                  "map_Kd obj_scene_missing_maps_kd.bmp\n"
+                                  "map_Bump obj_scene_missing_bump.bmp\n"
+                                  "map_Kn obj_scene_missing_kn.bmp\n"
+                                  "map_Ks -s 2 2 1 obj_scene_missing_ks.bmp\n"
+    );
+    const importer::ImportResult result = importer::import_scene(model.obj.path, importer::ImportOptions{});
+    ASSERT_TRUE(result.ok);
+    const scene::Scene &scene = result.scene;
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_EQ(image_of(scene, material.phong->diffuse_texture).levels.size(), size_t{ 1 });
+    ASSERT_TRUE(image_of(scene, material.emissive_texture).levels.empty());
+    ASSERT_TRUE(image_of(scene, material.bump_texture).levels.empty());
+    ASSERT_TRUE(image_of(scene, material.normal_texture).levels.empty());
+    ASSERT_TRUE(image_of(scene, material.phong->specular_texture).levels.empty());
+    ASSERT_NEAR(transform_of(material.phong->specular_texture).scale.x, 2.0f, 1e-6f);
+    ASSERT_FALSE(result.diagnostics.empty());
+}
+
+// The scene stores the emissive factor as the file states it: map_Ke without Ke is a map
+// times zero, and absent Ke and map_Ke leave no emission.
+TEST(obj_scene, emissive_factor_is_as_authored)
+{
+    const MtlModel dark("obj_scene_ke_dark", "newmtl M\nKd 1 1 1\nmap_Ke glow.png\n");
+    const scene::Scene dark_scene = import_scene_or_fail(dark.obj.path);
+    const scene::Material &dark_material = only_material(dark_scene);
+    ASSERT_TRUE(image_uri(dark_scene, dark_material.emissive_texture) == "glow.png");
+    ASSERT_NEAR(dark_material.emissive.x, 0.0f, 0.0f);
+    ASSERT_NEAR(dark_material.emissive.y, 0.0f, 0.0f);
+    ASSERT_NEAR(dark_material.emissive.z, 0.0f, 0.0f);
+
+    const MtlModel none("obj_scene_ke_none", "newmtl M\nKd 0.5 0.5 0.5\n");
+    const scene::Scene none_scene = import_scene_or_fail(none.obj.path);
+    const scene::Material &none_material = only_material(none_scene);
+    ASSERT_FALSE(none_material.emissive_texture.valid());
+    ASSERT_NEAR(none_material.emissive.x, 0.0f, 0.0f);
+    // Ka is not copied from Kd: an absent Ka keeps the scene default.
+    ASSERT_TRUE(none_material.phong.has_value());
+    ASSERT_NEAR(none_material.phong->ambient.x, 0.0f, 0.0f);
+    ASSERT_NEAR(none_material.phong->ambient.y, 0.0f, 0.0f);
+    ASSERT_NEAR(none_material.phong->ambient.z, 0.0f, 0.0f);
+}
+
+// Discrepancy: the old loader clamped a negative Ke channel to zero, since emission cannot be
+// negative. The scene keeps the channel as authored, so a consumer has to clamp it.
+TEST(obj_scene, negative_emissive_channels_are_kept_as_authored)
+{
+    const MtlModel model("obj_scene_ke_negative", "newmtl M\nKe 0.5 -1.0 -0.2\n");
+    const scene::Scene scene = import_scene_or_fail(model.obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_NEAR(material.emissive.x, 0.5f, 1e-6f);
+    ASSERT_NEAR(material.emissive.y, -1.0f, 1e-6f);
+    ASSERT_NEAR(material.emissive.z, -0.2f, 1e-6f);
+}
+
+// A negative -s flips the texture; neither it nor a negative -o is clamped.
+TEST(obj_scene, negative_texture_options_are_kept)
+{
+    const MtlModel model("obj_scene_texopt_negative", "newmtl M\nmap_Kd -s -1 2 1 -o -0.5 0 0 d.png\n");
+    const scene::Scene scene = import_scene_or_fail(model.obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    const scene::UvTransform &transform = transform_of(material.phong->diffuse_texture);
+    ASSERT_NEAR(transform.scale.x, -1.0f, 1e-6f);
+    ASSERT_NEAR(transform.scale.y, 2.0f, 1e-6f);
+    ASSERT_NEAR(transform.offset.x, -0.5f, 1e-6f);
+    ASSERT_NEAR(transform.offset.y, 1.0f - 0.0f - 2.0f, 1e-6f);
+    ASSERT_NEAR(transform.rotation, 0.0f, 0.0f);
+}
+
+// Options that leave u and v alone: an explicit identity, turbulence (procedural noise no UV
+// transform can express) and a map with no options at all.
+TEST(obj_scene, identity_texture_options_leave_no_transform)
+{
+    const MtlModel model(
+        "obj_scene_texopt_identity", "newmtl M\nmap_Kd -s 1 1 1 -o 0 0 0 d.png\nmap_Ks s.png\nmap_Ka -t 1 1 1 a.png\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(model.obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_TRUE(material.phong->diffuse_texture.valid());
+    ASSERT_FALSE(material.phong->diffuse_texture.transform.has_value());
+    ASSERT_TRUE(material.phong->specular_texture.valid());
+    ASSERT_FALSE(material.phong->specular_texture.transform.has_value());
+    ASSERT_TRUE(material.phong->ambient_texture.valid());
+    ASSERT_FALSE(material.phong->ambient_texture.transform.has_value());
+}
+
+// The third -s value scales w, which 2D textures do not have, and -t is turbulence.
+TEST(obj_scene, texture_scale_ignores_w_and_turbulence)
+{
+    const MtlModel model("obj_scene_texopt_w", "newmtl M\nmap_Kd -s 2 2 9 -t 1 1 1 d.png\n");
+    const scene::Scene scene = import_scene_or_fail(model.obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    const scene::UvTransform &transform = transform_of(material.phong->diffuse_texture);
+    ASSERT_NEAR(transform.scale.x, 2.0f, 1e-6f);
+    ASSERT_NEAR(transform.scale.y, 2.0f, 1e-6f);
+    ASSERT_NEAR(transform.offset.x, 0.0f, 1e-6f);
+    ASSERT_NEAR(transform.offset.y, 1.0f - 2.0f, 1e-6f);
+}
+
+TEST(obj_scene, texture_options_per_slot)
+{
+    const MtlModel model(
+        "obj_scene_texopt_slots", "newmtl M\nKe 1 1 1\n"
+                                  "map_Kd -s 2 2 1 d.png\n"
+                                  "map_Ks -o 0.5 0.25 0 d.png\n"
+                                  "norm -s 3 3 1 -o 0.2 0.4 0 n.png\n"
+                                  "map_Bump -s 4 4 1 -o 0.1 0 0 b.png\n"
+                                  "map_Ke -s 2 5 1 e.png\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(model.obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+
+    const scene::UvTransform &diffuse = transform_of(material.phong->diffuse_texture);
+    ASSERT_NEAR(diffuse.scale.x, 2.0f, 1e-6f);
+    ASSERT_NEAR(diffuse.offset.x, 0.0f, 1e-6f);
+
+    const scene::UvTransform &specular = transform_of(material.phong->specular_texture);
+    ASSERT_NEAR(specular.scale.x, 1.0f, 1e-6f);
+    ASSERT_NEAR(specular.offset.x, 0.5f, 1e-6f);
+    ASSERT_NEAR(specular.offset.y, 1.0f - 0.25f - 1.0f, 1e-6f);
+
+    const scene::UvTransform &normal = transform_of(material.normal_texture);
+    ASSERT_NEAR(normal.scale.x, 3.0f, 1e-6f);
+    ASSERT_NEAR(normal.scale.y, 3.0f, 1e-6f);
+    ASSERT_NEAR(normal.offset.x, 0.2f, 1e-6f);
+    ASSERT_NEAR(normal.offset.y, 1.0f - 0.4f - 3.0f, 1e-6f);
+
+    const scene::UvTransform &bump = transform_of(material.bump_texture);
+    ASSERT_NEAR(bump.scale.x, 4.0f, 1e-6f);
+    ASSERT_NEAR(bump.offset.x, 0.1f, 1e-6f);
+
+    const scene::UvTransform &emissive = transform_of(material.emissive_texture);
+    ASSERT_NEAR(emissive.scale.x, 2.0f, 1e-6f);
+    ASSERT_NEAR(emissive.scale.y, 5.0f, 1e-6f);
+}
+
+// One file named by several maps is one image, whatever the options, the slots or the
+// materials that use it; the image keeps its decoded texels.
+TEST(obj_scene, maps_of_one_file_share_an_image)
+{
+    const std::vector<uint8_t> gray = bmp_1x1(128, 128, 128);
+    TmpFile image(tmp_path("obj_scene_shared_gray.bmp"), gray.data(), gray.size());
+    const MtlModel model(
+        "obj_scene_shared_image",
+        "newmtl A\nmap_Kd -s 2 2 1 obj_scene_shared_gray.bmp\n"
+        "newmtl B\nmap_Kd -s 5 5 1 obj_scene_shared_gray.bmp\n"
+        "map_Bump obj_scene_shared_gray.bmp\n",
+        "usemtl A\nf 1 2 3\nusemtl B\nf 3 2 1\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(model.obj.path);
+    ASSERT_EQ(scene.images.size(), size_t{ 1 });
+    ASSERT_EQ(scene.materials.size(), size_t{ 2 });
+    const scene::Material &a = scene.materials[0];
+    const scene::Material &b = scene.materials[1];
+    ASSERT_TRUE(a.phong.has_value() && b.phong.has_value());
+    ASSERT_EQ(scene.textures[a.phong->diffuse_texture.texture].image, uint32_t{ 0 });
+    ASSERT_EQ(scene.textures[b.phong->diffuse_texture.texture].image, uint32_t{ 0 });
+    ASSERT_EQ(scene.textures[b.bump_texture.texture].image, uint32_t{ 0 });
+    ASSERT_NEAR(transform_of(a.phong->diffuse_texture).scale.x, 2.0f, 1e-6f);
+    ASSERT_NEAR(transform_of(b.phong->diffuse_texture).scale.x, 5.0f, 1e-6f);
+    ASSERT_EQ(scene.images[0].levels.size(), size_t{ 1 });
+    ASSERT_EQ(scene.images[0].levels[0].pixels[0], uint8_t{ 128 });
+    ASSERT_EQ(scene.images[0].levels[0].pixels[2], uint8_t{ 128 });
+}
+
+// -clamp belongs to the texture that samples an image, not to the image: one file clamped in
+// one material and tiled in another is one image under two wrap modes.
+TEST(obj_scene, clamp_is_per_map)
+{
+    TmpFile image(tmp_path("obj_scene_clamp.bmp"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    const MtlModel split(
+        "obj_scene_clamp_split",
+        "newmtl A\nmap_Kd -clamp on obj_scene_clamp.bmp\n"
+        "newmtl B\nmap_Kd obj_scene_clamp.bmp\n",
+        "usemtl A\nf 1 2 3\nusemtl B\nf 3 2 1\n"
+    );
+    const scene::Scene split_scene = import_scene_or_fail(split.obj.path);
+    ASSERT_EQ(split_scene.images.size(), size_t{ 1 });
+    const scene::Sampler *clamped = sampler_of(split_scene, split_scene.materials[0].phong->diffuse_texture);
+    ASSERT_TRUE(clamped != nullptr);
+    ASSERT_EQ(clamped->wrap_s, scene::Wrap::ClampToEdge);
+    const scene::Sampler *tiled = sampler_of(split_scene, split_scene.materials[1].phong->diffuse_texture);
+    ASSERT_TRUE(tiled == nullptr || (tiled->wrap_s == scene::Wrap::Repeat && tiled->wrap_t == scene::Wrap::Repeat));
+
+    const MtlModel both(
+        "obj_scene_clamp_both",
+        "newmtl A\nmap_Kd -clamp on obj_scene_clamp.bmp\n"
+        "newmtl B\nmap_Kd -clamp on obj_scene_clamp.bmp\n",
+        "usemtl A\nf 1 2 3\nusemtl B\nf 3 2 1\n"
+    );
+    const scene::Scene both_scene = import_scene_or_fail(both.obj.path);
+    ASSERT_EQ(both_scene.images.size(), size_t{ 1 });
+    for (const scene::Material &material : both_scene.materials)
+    {
+        const scene::Sampler *sampler = sampler_of(both_scene, material.phong->diffuse_texture);
+        ASSERT_TRUE(sampler != nullptr);
+        ASSERT_EQ(sampler->wrap_s, scene::Wrap::ClampToEdge);
+        ASSERT_EQ(sampler->wrap_t, scene::Wrap::ClampToEdge);
+    }
+}
+
+TEST(obj_scene, images_decode_on_several_threads)
+{
+    TmpFile first(tmp_path("obj_scene_par_a.bmp"), k1x1_red_bmp, sizeof(k1x1_red_bmp));
+    const std::vector<uint8_t> green = bmp_1x1(0, 255, 0);
+    TmpFile second(tmp_path("obj_scene_par_b.bmp"), green.data(), green.size());
+    const MtlModel model(
+        "obj_scene_parallel", "newmtl A\nmap_Kd obj_scene_par_a.bmp\nnewmtl B\nmap_Kd obj_scene_par_b.bmp\n",
+        "usemtl A\nf 1 2 3\nusemtl B\nf 3 2 1\n"
+    );
+    importer::ImportOptions options;
+    options.threads = 4;
+    const importer::ImportResult result = importer::import_scene(model.obj.path, options);
+    ASSERT_TRUE(result.ok);
+    const scene::Scene &scene = result.scene;
+    ASSERT_EQ(scene.images.size(), size_t{ 2 });
+    const scene::Image &a = image_of(scene, scene.materials[0].phong->diffuse_texture);
+    const scene::Image &b = image_of(scene, scene.materials[1].phong->diffuse_texture);
+    ASSERT_EQ(a.levels.size(), size_t{ 1 });
+    ASSERT_EQ(b.levels.size(), size_t{ 1 });
+    ASSERT_EQ(a.levels[0].pixels[0], uint8_t{ 255 });
+    ASSERT_EQ(b.levels[0].pixels[1], uint8_t{ 255 });
+    ASSERT_EQ(b.levels[0].pixels[0], uint8_t{ 0 });
+}
+
+// Corners split by a texture seam each take the color of the v line they came from.
+TEST(obj_scene, seam_split_vertices_keep_their_color)
+{
+    TmpFile obj(
+        tmp_path("obj_scene_seam_colors.obj"), "v 0 0 0 0.8 0.2 0.1\nv 1 0 0 0.8 0.2 0.1\n"
+                                               "v 0 1 0 0.8 0.2 0.1\nv 0 0 1 0.8 0.2 0.1\n"
+                                               "vt 0 0\nvt 1 0\nvt 0 1\nvt 0.5 0.5\nvt 0.6 0.6\nvt 0.2 0.8\n"
+                                               "f 1/1 2/2 3/3\nf 2/5 1/4 4/6\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Primitive &primitive = scene.meshes[0].primitives[0];
+    ASSERT_EQ(primitive.vertices.colors.size(), size_t{ 1 });
+    ASSERT_EQ(primitive.vertices.colors[0].values.size(), primitive.vertices.count());
+    size_t at_origin = 0;
+    for (size_t i = 0; i < primitive.vertices.count(); i++)
+    {
+        if (primitive.vertices.source_position[i] == 0)
+        {
+            at_origin++;
+            const vec4 &color = primitive.vertices.colors[0].values[i];
+            ASSERT_NEAR(color.x, 0.8f, 1e-6f);
+            ASSERT_NEAR(color.y, 0.2f, 1e-6f);
+            ASSERT_NEAR(color.z, 0.1f, 1e-6f);
+        }
+    }
+    ASSERT_EQ(at_origin, size_t{ 2 });
+}
