@@ -1,0 +1,65 @@
+#pragma once
+
+// The table of kernels each CPU ISA level exports (PLAN 5.10). Every entry is compiled for its
+// level, so code reaches it only through the table select_kernels (isa.h) chose.
+
+#include "src/render/cpu/isa.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace render::cpu
+{
+    // The shared shading functions, and the polynomial standard functions under them, that the
+    // table evaluates for the shared-math test, numbered as
+    // src/render/shaders/shared_math_check.slang numbers them.
+    enum class SharedFn : uint8_t
+    {
+        SrgbEncode,
+        SrgbDecode,
+        TonemapKhronosNeutral,
+        TonemapAgx,
+        TonemapAces,
+        TonemapNone,
+        Exp2,
+        Log2,
+        Pow,
+    };
+
+    // Structure of arrays, `count` elements per channel. Functions of one value read and write
+    // channel 0; pow reads its base from channel 0 and its exponent from channel 1.
+    struct SharedArrays
+    {
+        std::array<const float *, 3> in{};
+        std::array<float *, 3> out{};
+        size_t count = 0;
+    };
+
+    struct Kernels
+    {
+        Level level = Level::Baseline;
+        // Evaluate a shared function on every element: one at a time through the scalar
+        // compilation of the shared math, or eight at a time through the 8-wide one.
+        void (*shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
+        void (*shared_wide)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
+    };
+
+    // One table per level, defined by that level's kernels_isa.cpp; only the compiled levels exist.
+    namespace baseline
+    {
+        extern const Kernels kernels;
+    }
+    namespace avx2
+    {
+        extern const Kernels kernels;
+    }
+    namespace neon
+    {
+        extern const Kernels kernels;
+    }
+    namespace native
+    {
+        extern const Kernels kernels;
+    }
+} // namespace render::cpu

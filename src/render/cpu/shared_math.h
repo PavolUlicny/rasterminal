@@ -1,0 +1,122 @@
+#pragma once
+
+// The shared shading math (PLAN 5.12) on the CPU: the aliases the shared files are written in, the
+// standard functions of the subset, and the shared files themselves, compiled twice: over float in
+// `scalar` and over the SIMD types in `wide`. Include it inside a per-ISA region after
+// simd/simd.h.
+//
+// Both namespaces compile the same text (shared_math_body.h and the shared files) on lane
+// primitives with the same semantics, and per-ISA objects compile without fast math or
+// contraction (CMakeLists.txt), so within a level a lane of a wide evaluation and the scalar
+// evaluation of the same input have identical bits. Other levels may differ in the last bits.
+
+namespace scalar
+{
+    using real = float;
+    using mask = bool;
+    using ivec = int32_t;
+    using uvec = uint32_t;
+    using sint = int;
+    using sreal = float;
+
+    // The lane primitives, as simd.h defines them for the SIMD types.
+    inline real select(mask m, real a, real b) noexcept
+    {
+        return m ? a : b;
+    }
+    inline ivec select(mask m, ivec a, ivec b) noexcept
+    {
+        return m ? a : b;
+    }
+    inline real min(real a, real b) noexcept
+    {
+        return a < b ? a : b;
+    }
+    inline real max(real a, real b) noexcept
+    {
+        return a > b ? a : b;
+    }
+    inline real abs(real a) noexcept
+    {
+        return std::bit_cast<real>(std::bit_cast<uint32_t>(a) & 0x7fffffffu);
+    }
+    inline real sqrt(real a) noexcept
+    {
+        return std::sqrt(a);
+    }
+    inline ivec as_ivec(real a) noexcept
+    {
+        return std::bit_cast<ivec>(a);
+    }
+    inline real as_real(ivec a) noexcept
+    {
+        return std::bit_cast<real>(a);
+    }
+    inline real to_real(ivec a) noexcept
+    {
+        return static_cast<real>(a);
+    }
+    // For values within the int32 range only.
+    inline ivec trunc_to_ivec(real a) noexcept
+    {
+        return static_cast<ivec>(a);
+    }
+    // simd_vec.h's emulation, so the scalar floor gives the same bits as every SIMD one: only
+    // magnitudes below 2^23 need rounding, and ORing in the input's sign keeps -0.
+    inline real floor(real a) noexcept
+    {
+        if (!(abs(a) < 8388608.0f))
+        {
+            return a;
+        }
+        const real t = static_cast<real>(static_cast<ivec>(a));
+        const real r = t > a ? t - 1.0f : t;
+        return std::bit_cast<real>(std::bit_cast<uint32_t>(r) | (std::bit_cast<uint32_t>(a) & 0x80000000u));
+    }
+
+#include "src/render/cpu/shared_math_body.h" // IWYU pragma: export
+
+#include "src/render/shaders/shared/srgb.slang"    // IWYU pragma: export
+#include "src/render/shaders/shared/tonemap.slang" // IWYU pragma: export
+} // namespace scalar
+
+namespace wide
+{
+    using real = simd::f32x8;
+    using mask = simd::m32x8;
+    using ivec = simd::i32x8;
+    using uvec = simd::u32x8;
+    using sint = int;
+    using sreal = float;
+
+    using simd::abs;
+    using simd::floor;
+    using simd::max;
+    using simd::min;
+    using simd::select;
+    using simd::sqrt;
+    inline ivec as_ivec(const real &a) noexcept
+    {
+        return simd::as_i32(a);
+    }
+    inline real as_real(const ivec &a) noexcept
+    {
+        return simd::as_f32(a);
+    }
+    inline real to_real(const ivec &a) noexcept
+    {
+        return simd::to_f32(a);
+    }
+    inline ivec trunc_to_ivec(const real &a) noexcept
+    {
+        return simd::trunc_to_i32(a);
+    }
+
+    // The same text again, over the SIMD types.
+    // NOLINTBEGIN(readability-duplicate-include)
+#include "src/render/cpu/shared_math_body.h" // IWYU pragma: export
+
+#include "src/render/shaders/shared/srgb.slang"    // IWYU pragma: export
+#include "src/render/shaders/shared/tonemap.slang" // IWYU pragma: export
+    // NOLINTEND(readability-duplicate-include)
+} // namespace wide
