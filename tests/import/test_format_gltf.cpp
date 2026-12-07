@@ -115,7 +115,8 @@ namespace
         {
             std::FILE *out = std::fopen(path_.c_str(), "wb");
             ASSERT_TRUE(out != nullptr);
-            const size_t written = std::fwrite(bytes.data(), 1, bytes.size(), out);
+            // An empty vector's data() may be null, which fwrite rejects even for zero bytes.
+            const size_t written = bytes.empty() ? 0 : std::fwrite(bytes.data(), 1, bytes.size(), out);
             const int closed = std::fclose(out);
             if (written != bytes.size() || closed != 0)
             {
@@ -149,7 +150,8 @@ namespace
             std::filesystem::create_directories(path_.parent_path(), ec);
             std::FILE *out = std::fopen(platform::path_utf8(path_).c_str(), "wb");
             ASSERT_TRUE(out != nullptr);
-            const size_t written = std::fwrite(bytes.data(), 1, bytes.size(), out);
+            // An empty vector's data() may be null, which fwrite rejects even for zero bytes.
+            const size_t written = bytes.empty() ? 0 : std::fwrite(bytes.data(), 1, bytes.size(), out);
             const int closed = std::fclose(out);
             if (written != bytes.size() || closed != 0)
             {
