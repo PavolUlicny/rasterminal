@@ -550,3 +550,144 @@ TEST(stl_scene, ascii_line_endings)
         ASSERT_EQ(only_primitive(scene).indices.size(), FACETS * 3);
     }
 }
+
+TEST(stl_scene, ascii_keeps_file_positions_and_authored_normals)
+{
+    // The authored facet normal points away from the counter-clockwise winding on purpose.
+    const std::string text = "solid s\n" + ascii_facet("0 0 -1", "1 2 3", "4 5 6", "7 8 9") + "endsolid s\n";
+    TmpFile stl(tmp_path("stl_scene_positions.stl"), text);
+
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    const scene::Primitive &primitive = only_primitive(scene);
+    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 3 });
+    ASSERT_NEAR(primitive.vertices.positions[0].x, 1.0f, 1e-6f);
+    ASSERT_NEAR(primitive.vertices.positions[0].y, 2.0f, 1e-6f);
+    ASSERT_NEAR(primitive.vertices.positions[0].z, 3.0f, 1e-6f);
+    ASSERT_NEAR(primitive.vertices.positions[1].x, 4.0f, 1e-6f);
+    ASSERT_NEAR(primitive.vertices.positions[2].x, 7.0f, 1e-6f);
+
+    ASSERT_EQ(primitive.material, scene::NONE);
+    ASSERT_TRUE(scene.materials.empty());
+    ASSERT_TRUE(primitive.vertices.colors.empty());
+    ASSERT_TRUE(primitive.faces.colors.empty());
+    ASSERT_TRUE(primitive.vertices.normals.empty());
+    ASSERT_EQ(primitive.faces.normals.size(), size_t{ 1 });
+    ASSERT_NEAR(primitive.faces.normals[0].z, -1.0f, 1e-6f);
+}
+
+TEST(stl_scene, rejects_files_without_triangles)
+{
+    TmpFile tiny(tmp_path("stl_scene_tiny.stl"), "abc");
+    assert_import_rejects(tiny.path);
+
+    TmpFile bare_solid(tmp_path("stl_scene_bare_solid.stl"), "solid\n");
+    assert_import_rejects(bare_solid.path);
+
+    TmpFile header_only(tmp_path("stl_scene_header_only.stl"), std::string(80, 'X'));
+    assert_import_rejects(header_only.path);
+
+    TmpFile zero(tmp_path("stl_scene_zero_triangles.stl"), BinaryStl(std::string(80, 'X')).finish());
+    assert_import_rejects(zero.path);
+
+    TmpFile empty_solid(tmp_path("stl_scene_empty_solid.stl"), "solid empty\nendsolid empty\n");
+    assert_import_rejects(empty_solid.path);
+}
+
+TEST(stl_scene, missing_file_is_rejected)
+{
+    assert_import_rejects(tmp_path("stl_scene_no_such_file.stl"));
+}
+
+TEST(stl_scene, non_finite_position_is_rejected)
+{
+    std::string bytes(80, 'X');
+    emit_u32_le(bytes, 1);
+    for (int i = 0; i < 3; i++)
+    {
+        emit_f32_le(bytes, 0.0f);
+    }
+    emit_u32_le(bytes, 0x7FC00000U); // quiet NaN
+    for (const float value : { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f })
+    {
+        emit_f32_le(bytes, value);
+    }
+    bytes.append(2, '\0');
+    TmpFile stl(tmp_path("stl_scene_nan.stl"), bytes);
+    assert_import_rejects(stl.path);
+}
+
+// The binary layout is a lower bound on the size, so bytes after the last record are ignored,
+// whether or not the header starts with `solid`.
+TEST(stl_scene, binary_ignores_trailing_bytes)
+{
+    for (const std::string header : { "plain header", "solid binary with trailing bytes" })
+    {
+        BinaryStl file(header);
+        file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 1, 0, 0, 0, 1, 0 });
+        TmpFile stl(tmp_path("stl_scene_trailing.stl"), file.finish() + std::string(20, '\xFF'));
+        const scene::Scene scene = import_scene_or_fail(stl.path);
+        ASSERT_TRUE(encoding_of(scene) == "binary");
+        ASSERT_EQ(only_primitive(scene).indices.size(), size_t{ 3 });
+    }
+}
+
+// Keywords and a newline in a header that does not start with `solid` do not make it ASCII.
+TEST(stl_scene, binary_header_with_ascii_keywords)
+{
+    std::string header = "STL export of solid part; facet normal data included\n";
+    header.resize(80, '\0');
+    BinaryStl file(header);
+    file.add({ 0.0f, 0.0f, 1.0f }, { 0, 0, 0, 1, 0, 0, 0, 1, 0 });
+    TmpFile stl(tmp_path("stl_scene_chatty_header.stl"), file.finish());
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    ASSERT_TRUE(encoding_of(scene) == "binary");
+    ASSERT_EQ(only_primitive(scene).indices.size(), size_t{ 3 });
+}
+
+// Over 64 KB of records with no newline byte: the ASCII line length limit must not apply.
+TEST(stl_scene, binary_without_newlines_ignores_the_line_limit)
+{
+    BinaryStl file(std::string(80, 'X'));
+    for (int i = 0; i < 1400; i++)
+    {
+        file.add({ 0.0f, 0.0f, 0.0f }, { 0, 0, 0, 1, 0, 0, 0, 1, 0 });
+    }
+    const std::string bytes = file.finish();
+    ASSERT_TRUE(bytes.size() > size_t{ 64 } * 1024);
+    ASSERT_TRUE(bytes.find('\n') == std::string::npos);
+    TmpFile stl(tmp_path("stl_scene_no_newlines.stl"), bytes);
+    const scene::Scene scene = import_scene_or_fail(stl.path);
+    ASSERT_EQ(only_primitive(scene).indices.size(), size_t{ 4200 });
+}
+
+TEST(stl_scene, ascii_line_over_the_limit_is_rejected)
+{
+    std::string text = "solid s\n" + ascii_facet("0 0 1", "0 0 0", "1 0 0", "0 1 0");
+    text.append(70000, 'j');
+    text += "\nendsolid s\n";
+    TmpFile stl(tmp_path("stl_scene_long_line.stl"), text);
+    assert_import_rejects(stl.path);
+}
+
+// Variants of the first line that still classify as ASCII: a tab or CRLF before `solid`, the
+// keyword in upper case, a name that puts the first newline past byte 256, and a whole file
+// shorter than a binary header.
+TEST(stl_scene, ascii_first_line_variants)
+{
+    const std::string facet = ascii_facet("0 0 1", "0 0 0", "1 0 0", "0 1 0");
+    std::string crlf = "\nsolid s\n" + facet + "endsolid s\n";
+    for (size_t at = crlf.find('\n'); at != std::string::npos; at = crlf.find('\n', at + 2))
+    {
+        crlf.insert(at, 1, '\r');
+    }
+    const std::string tiny = "solid\nfacet normal 0 0 0\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendfacet";
+    ASSERT_TRUE(tiny.size() < 80);
+    for (const std::string &text : { "\tsolid s\n" + facet + "endsolid s\n", crlf, "SOLID s\n" + facet + "endsolid s\n",
+                                     "solid " + std::string(300, 'n') + "\n" + facet + "endsolid\n", tiny })
+    {
+        TmpFile stl(tmp_path("stl_scene_first_line.stl"), text);
+        const scene::Scene scene = import_scene_or_fail(stl.path);
+        ASSERT_TRUE(encoding_of(scene) == "ascii");
+        ASSERT_EQ(only_primitive(scene).indices.size(), size_t{ 3 });
+    }
+}
