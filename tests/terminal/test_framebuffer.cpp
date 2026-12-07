@@ -1,9 +1,7 @@
 #include "tests/test.h"
 #include "tests/b64_test_util.h"
-#include "tests/rasterize_test_util.h"
 #include "tests/sixel_test_util.h"
 #include "src/terminal/framebuffer.h"
-#include "src/render/renderer.h"
 #include "src/platform/console.h"
 #include "src/platform/control.h"
 #include "src/platform/terminal_io.h"
@@ -18,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -34,6 +33,57 @@
 
 namespace
 {
+    // Redirect stdout for resize/present tests, which emit even in headless mode.
+    // Pure draw/readback tests should construct a headless framebuffer instead.
+    struct FdRedirect
+    {
+        int saved_out;
+        FdRedirect() : saved_out(test_dup(TEST_STDOUT))
+        {
+            std::fflush(stdout);
+
+            int dn = test_devnull();
+            if (dn < 0)
+            {
+                return; // /dev/null unavailable: leave stdout alone rather than corrupt it
+            }
+            test_dup2(dn, TEST_STDOUT);
+            test_close(dn);
+        }
+        ~FdRedirect()
+        {
+            std::fflush(stdout);
+            if (saved_out >= 0)
+            {
+                test_dup2(saved_out, TEST_STDOUT);
+                test_close(saved_out);
+            }
+        }
+        FdRedirect(const FdRedirect &) = delete;
+        FdRedirect &operator=(const FdRedirect &) = delete;
+        FdRedirect(FdRedirect &&) = delete;
+        FdRedirect &operator=(FdRedirect &&) = delete;
+    };
+
+    // A thread per worker on every call, so sanitizers see the encoders' chunks run concurrently.
+    Framebuffer::ParallelRunner thread_runner(int n_workers)
+    {
+        return { [n_workers](const std::function<void(int, int)> &fn)
+                 {
+                     std::vector<std::thread> threads;
+                     threads.reserve(static_cast<size_t>(n_workers));
+                     for (int i = 0; i < n_workers; i++)
+                     {
+                         threads.emplace_back(fn, i, n_workers);
+                     }
+                     for (std::thread &t : threads)
+                     {
+                         t.join();
+                     }
+                 },
+                 n_workers };
+    }
+
     // Counts cursor advances of both forms, bare \033[C and counted \033[NC. Searching for the
     // literal "\033[C" would miss "\033[3C", so an "emitted no advance" assertion must count.
     size_t count_cursor_advances(const std::string &s)
@@ -1880,10 +1930,8 @@ TEST(framebuffer, kitty_parallel_deflate_on_a_real_worker_pool)
     // the deterministic sequential runner above.
     constexpr int W = 1200;
     constexpr int H = 600;
-    Renderer renderer(4);
     Framebuffer fb(W, H, /*headless=*/true, ColorMode::TrueColor, direct_kitty_config(150, 37));
-    fb.set_parallel_runner({ [&renderer](const std::function<void(int, int)> &fn) { renderer.run_on_workers(fn); },
-                             renderer.worker_count() });
+    fb.set_parallel_runner(thread_runner(4));
     fb.clear({ 3, 4, 5 });
     (void)fb.commit_pixel(W - 1, H - 1, 0.5f, { 77, 78, 79 });
 
@@ -1912,7 +1960,6 @@ TEST(framebuffer, kitty_parallel_deflate_across_threshold_sizes)
     // Straddle the pixel and byte thresholds: 512x512 reaches parallel staging,
     // 592x592 reaches chunked deflate, and tiny frames stay serial. Inflate every result.
     const int sizes[][2] = { { 1, 1 }, { 3, 7 }, { 64, 6 }, { 65, 5 }, { 511, 511 }, { 512, 512 }, { 592, 592 } };
-    Renderer renderer(4);
     for (const auto &s : sizes)
     {
         const int W = s[0];
@@ -1920,8 +1967,7 @@ TEST(framebuffer, kitty_parallel_deflate_across_threshold_sizes)
         Framebuffer fb(
             W, H, /*headless=*/true, ColorMode::TrueColor, direct_kitty_config(std::max(1, W / 8), std::max(1, H / 16))
         );
-        fb.set_parallel_runner({ [&renderer](const std::function<void(int, int)> &fn) { renderer.run_on_workers(fn); },
-                                 renderer.worker_count() });
+        fb.set_parallel_runner(thread_runner(4));
         fb.clear({ 17, 34, 51 });
         (void)fb.commit_pixel(0, 0, 0.5f, { 1, 2, 3 });
 
@@ -2074,7 +2120,6 @@ TEST(framebuffer, sixel_parallel_across_threshold_sizes)
     // per worker, and the quantize splits by pixel count, so these straddle both. A
     // height under 6 is less than one band; 512x512 is the quantize split point.
     const int sizes[][2] = { { 1, 1 }, { 4, 5 }, { 64, 6 }, { 64, 7 }, { 511, 511 }, { 512, 512 }, { 592, 592 } };
-    Renderer renderer(4);
     for (const auto &s : sizes)
     {
         const int W = s[0];
@@ -2088,8 +2133,7 @@ TEST(framebuffer, sixel_parallel_across_threshold_sizes)
             );
             if (arm == 1)
             {
-                fb.set_parallel_runner({ [&renderer](const std::function<void(int, int)> &fn)
-                                         { renderer.run_on_workers(fn); }, renderer.worker_count() });
+                fb.set_parallel_runner(thread_runner(4));
             }
             fb.clear({ 17, 34, 51 });
             (void)fb.commit_pixel(0, 0, 0.5f, { 200, 100, 50 });
@@ -2133,10 +2177,8 @@ TEST(framebuffer, sixel_parallel_matches_serial_byte_for_byte)
         serial = cap.read();
     }
     {
-        Renderer renderer(4);
         Framebuffer fb(W, H, /*headless=*/true, ColorMode::TrueColor, sixel_config(112, 37));
-        fb.set_parallel_runner({ [&renderer](const std::function<void(int, int)> &fn) { renderer.run_on_workers(fn); },
-                                 renderer.worker_count() });
+        fb.set_parallel_runner(thread_runner(4));
         paint(fb);
         CaptureStdout cap;
         fb.present();

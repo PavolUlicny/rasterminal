@@ -342,81 +342,7 @@ endif()
 
 # Main binary
 add_executable(rasterminal
-  src/main.cpp
-  src/args.cpp
-  src/bench.cpp
-  src/terminal/color.cpp
-  src/terminal/framebuffer.cpp
-  src/terminal/hud.cpp
-  src/terminal/graphics.cpp
-  src/terminal/geometry.cpp
-  src/terminal/kitty.cpp
-  src/terminal/sixel.cpp
-  src/terminal/sixel_palette.cpp
-  src/render/mesh_prep.cpp
-  src/render/load_mesh.cpp
-  src/render/mesh_bake.cpp
-  src/render/mesh_bake_materials.cpp
-  src/import/formats/obj.cpp
-  src/import/formats/obj_reader.cpp
-  src/import/formats/obj_text.cpp
-  src/import/formats/mtl_reader.cpp
-  src/import/formats/ply.cpp
-  src/import/formats/stl.cpp
-  src/import/formats/ply_reader.cpp
-  src/import/formats/gltf_document.cpp
-  src/import/formats/gltf_accessors.cpp
-  src/import/formats/gltf_validate.cpp
-  src/import/formats/gltf_meshopt.cpp
-  src/import/decode/draco.cpp
-  src/import/formats/gltf.cpp
-  src/import/formats/gltf_geometry.cpp
-  src/import/formats/gltf_materials.cpp
-  src/import/formats/gltf_objects.cpp
-  src/import/formats/gltf_animation.cpp
-  src/import/formats/gltf_json.cpp
-  src/import/formats/gltf_extensions.cpp
-  src/import/formats/fbx.cpp
-  src/import/formats/fbx_props.cpp
-  src/import/formats/fbx_geometry.cpp
-  src/import/formats/fbx_materials.cpp
-  src/import/formats/fbx_deformers.cpp
-  src/import/formats/fbx_objects.cpp
-  src/import/formats/fbx_animation.cpp
-  src/import/formats/assimp_scan.cpp
-  src/import/formats/assimp_prechecks.cpp
-  src/import/formats/assimp_3mf_scan.cpp
-  src/import/formats/assimp_ac3d_scan.cpp
-  src/import/formats/assimp_amf_scan.cpp
-  src/import/formats/assimp_collada_scan.cpp
-  src/import/formats/assimp_ifc_scan.cpp
-  src/import/formats/assimp_off_scan.cpp
-  src/import/formats/assimp_ogex_scan.cpp
-  src/import/formats/assimp_x3d_scan.cpp
-  src/import/formats/assimp.cpp
-  src/import/formats/assimp_geometry.cpp
-  src/import/formats/assimp_materials.cpp
-  src/import/formats/assimp_objects.cpp
-  src/import/formats/assimp_animation.cpp
-  src/render/camera.cpp
-  src/render/rasterize.cpp
-  src/render/renderer.cpp
-  src/render/texture.cpp
-  src/import/decode/ktx2.cpp
-  src/import/decode/webp.cpp
-  src/scene/validate.cpp
-  src/import/resources.cpp
-  src/import/triangulate.cpp
-  src/import/numbers.cpp
-  src/import/registry.cpp
-  src/import/import.cpp
-  src/import/images.cpp
-  src/import/decode/image_decode.cpp
-  src/import/decode/dds.cpp
-  vendor/meshoptimizer/meshoptimizer_impl.cpp
-  vendor/draco/draco_impl.cpp
-  vendor/basisu/basisu_impl.cpp
-  $<TARGET_OBJECTS:rasterminal_c>
+  src/app/terminal/main.cpp
   ${RASTERMINAL_WINDOWS_MANIFEST})
 # The repository root keeps project includes stable across source subdirectories.
 target_include_directories(rasterminal PRIVATE ${PROJECT_SOURCE_DIR})
@@ -465,9 +391,6 @@ if(RASTERMINAL_BUILD_TESTS)
   add_executable(rasterminal_tests EXCLUDE_FROM_ALL
     tests/test_main.cpp
     tests/test_assertions.cpp
-    tests/test_dispatch.cpp
-    tests/test_args.cpp
-    tests/test_bench.cpp
     tests/platform/test_console.cpp
     tests/platform/test_terminal_session.cpp
     tests/platform/test_file.cpp
@@ -482,9 +405,6 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/terminal/test_sixel.cpp
     tests/terminal/test_sixel_palette.cpp
     tests/terminal/test_text.cpp
-    tests/terminal/test_hud.cpp
-    tests/viewer/test_viewer.cpp
-    tests/viewer/test_viewer_setup.cpp
     tests/import/test_byte_reader.cpp
     tests/import/test_resources.cpp
     tests/import/test_import.cpp
@@ -511,48 +431,10 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_assimp_scans.cpp
     tests/import/test_format_assimp.cpp
     tests/scene/test_validate.cpp
-    tests/render/test_obj.cpp
-    tests/render/test_ply.cpp
-    tests/render/test_stl.cpp
-    tests/render/test_assimp.cpp
-    tests/render/test_fbx.cpp
-    tests/render/test_gltf.cpp
-    tests/render/test_gltf_topology.cpp
-    tests/render/test_gltf_vertex_colors.cpp
-    tests/render/test_gltf_textures.cpp
-    tests/render/test_gltf_texcoord1.cpp
-    tests/render/test_gltf_texture_transform.cpp
-    tests/render/test_gltf_draco.cpp
-    tests/render/test_gltf_meshopt.cpp
-    tests/render/test_gltf_ktx2.cpp
-    tests/render/test_gltf_webp.cpp
-    tests/render/test_mesh_geometry.cpp
-    tests/render/test_mesh_vcache.cpp
-    tests/render/test_model_paths.cpp
-    tests/texture/test_texture.cpp
     tests/import/test_ktx2.cpp
     tests/import/test_webp.cpp
-    tests/rasterize/test_rasterize.cpp
-    tests/rasterize/test_rasterize_texture.cpp
-    tests/rasterize/test_rasterize_vcol.cpp
-    tests/rasterize/test_rasterize_alpha.cpp
-    tests/rasterize/test_rasterize_emissive.cpp
-    tests/rasterize/test_rasterize_tonemap.cpp
-    tests/renderer/test_renderer.cpp
-    tests/renderer/test_renderer_ao_clip.cpp
-    tests/renderer/test_renderer_vcol.cpp
-    tests/renderer/test_renderer_misc.cpp
-    tests/renderer/test_renderer_unlit.cpp
-    tests/renderer/test_renderer_tiled.cpp
-    tests/renderer/test_transparency.cpp
-    tests/render/test_bake.cpp
-    tests/pipeline/test_camera.cpp
-    tests/pipeline/test_clip.cpp
-    tests/pipeline/test_clip_near.cpp
     tests/math/test_fastmath.cpp
     tests/math/test_linalg.cpp
-    tests/math/test_light.cpp
-    src/args.cpp
     src/import/resources.cpp
     src/import/triangulate.cpp
     src/import/numbers.cpp
@@ -560,13 +442,7 @@ if(RASTERMINAL_BUILD_TESTS)
     src/import/import.cpp
     src/import/images.cpp
     src/scene/validate.cpp
-    src/bench.cpp
     src/terminal/color.cpp
-    src/render/renderer.cpp
-    src/render/mesh_prep.cpp
-    src/render/load_mesh.cpp
-    src/render/mesh_bake.cpp
-    src/render/mesh_bake_materials.cpp
     src/import/formats/obj.cpp
     src/import/formats/obj_reader.cpp
     src/import/formats/obj_text.cpp
@@ -608,15 +484,11 @@ if(RASTERMINAL_BUILD_TESTS)
     src/import/formats/assimp_materials.cpp
     src/import/formats/assimp_objects.cpp
     src/import/formats/assimp_animation.cpp
-    src/render/texture.cpp
     src/import/decode/ktx2.cpp
     src/import/decode/webp.cpp
     src/import/decode/image_decode.cpp
     src/import/decode/dds.cpp
-    src/render/camera.cpp
-    src/render/rasterize.cpp
     src/terminal/framebuffer.cpp
-    src/terminal/hud.cpp
     src/terminal/graphics.cpp
     src/terminal/geometry.cpp
     src/terminal/kitty.cpp
@@ -638,12 +510,6 @@ if(RASTERMINAL_BUILD_TESTS)
     ${RASTERMINAL_SHM_LIB})
   target_link_options(rasterminal_tests PRIVATE
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>>:-Wno-maybe-uninitialized>)
-  if(NOT WIN32)
-    # POSIX terminal integration tests launch the production executable in a pty.
-    add_dependencies(rasterminal_tests rasterminal)
-    target_compile_definitions(rasterminal_tests PRIVATE
-      RASTERMINAL_TEST_BINARY="$<TARGET_FILE:rasterminal>")
-  endif()
   if(ipo_ok)
     set_property(TARGET rasterminal_tests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
     set_property(TARGET rasterminal_tests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO TRUE)

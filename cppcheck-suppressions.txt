@@ -6,10 +6,19 @@ unusedFunction:src/terminal/framebuffer.h
 unusedFunction:src/math/linalg.h
 // The import test reads Resources::directory() to check what import_scene gives a loader.
 unusedFunction:src/import/resources.h
-
-// Platform stubs make checks constant in individual configurations. Permit their inline
-// suppressions to become unmatched if a later cppcheck version stops reporting them.
-unmatchedSuppression:src/main.cpp
+// The viewer that called these is being rewritten; its app module calls them again. Drop these
+// lines when it lands.
+unusedFunction:src/import/import.cpp
+unusedFunction:src/platform/control.h
+unusedFunction:src/platform/terminal_io.h
+unusedFunction:src/terminal/color.cpp
+unusedFunction:src/terminal/framebuffer.cpp
+unusedFunction:src/terminal/geometry.cpp
+unusedFunction:src/terminal/geometry.h
+unusedFunction:src/terminal/graphics.cpp
+unusedFunction:src/terminal/input.h
+unusedFunction:src/terminal/kitty.cpp
+unusedFunction:src/terminal/sixel.h
 
 // The Windows shared-memory stub makes a framebuffer condition appear constant.
 unmatchedSuppression:src/terminal/framebuffer.cpp
@@ -17,6 +26,5 @@ unmatchedSuppression:src/terminal/framebuffer.cpp
 // Header suppressions have no unmatched pair because headers are not primary inputs.
 
 // Keep these explicit loops; some must remain constexpr.
-useStlAlgorithm:src/render/mesh_prep.cpp
 useStlAlgorithm:src/platform/control.h
 useStlAlgorithm:src/platform/terminal_io.h

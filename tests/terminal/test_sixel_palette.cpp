@@ -1,10 +1,8 @@
 #include "src/terminal/sixel_palette.h"
 
-#include "src/args.h"
 #include "src/terminal/cielab.h"
 #include "src/terminal/color.h"
 #include "src/terminal/sixel.h"
-#include "src/viewer/scene_colors.h"
 #include "tests/test.h"
 
 #include <algorithm>
@@ -421,37 +419,6 @@ TEST(sixel_palette, earlier_pin_owns_a_shared_cell)
     ASSERT_TRUE(has_entry(p, dark));
     const auto plane = map(p, f);
     ASSERT_TRUE(p.entries()[plane[0]] == dark);
-}
-
-TEST(sixel_palette, pinnable_colours_occupy_distinct_cells)
-{
-    // A new background or wireframe colour sharing a 6-bit cell with another pinnable colour
-    // would lose exactness for one of them.
-    std::vector<Color> colors = { { 0, 0, 0 } };
-    for (int b = 0; b < BACKGROUND_COUNT; b++)
-    {
-        colors.push_back(viewer::background_color(static_cast<Background>(b)));
-    }
-    for (int w = 0; w < WIREFRAME_COLOR_COUNT; w++)
-    {
-        colors.push_back(viewer::wireframe_color_of(static_cast<WireframeColor>(w)));
-    }
-    std::vector<Color> distinct;
-    for (const Color c : colors)
-    {
-        if (std::find(distinct.begin(), distinct.end(), c) == distinct.end())
-        {
-            distinct.push_back(c);
-        }
-    }
-    ASSERT_EQ(distinct.size(), 9u);
-    for (std::size_t i = 0; i < distinct.size(); i++)
-    {
-        for (std::size_t j = i + 1; j < distinct.size(); j++)
-        {
-            ASSERT_TRUE(quant256_idx(distinct[i]) != quant256_idx(distinct[j]));
-        }
-    }
 }
 
 TEST(sixel_palette, required_colour_survives_pixels_the_sampler_misses)
