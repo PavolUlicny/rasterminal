@@ -1,0 +1,213 @@
+#pragma once
+
+// Every option's value, typed, with the OPTIONS.md defaults. Unset optionals are the states
+// OPTIONS.md names in words: auto, none, measured, the file's default. Later tasks fill the
+// measured ones per presenter; the app decides what the rest mean on this machine.
+
+#include "src/frame/look.h"
+#include "src/math/dlinalg.h"
+#include "src/scene/scene.h"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <variant>
+
+namespace viewer
+{
+    // Choices below the viewer's reach, which the app translates.
+    enum class Backend : uint8_t
+    {
+        Auto,
+        Gpu,
+        Cpu,
+    };
+
+    enum class Graphics : uint8_t
+    {
+        Auto,
+        Kitty,
+        Sixel,
+        Blocks,
+    };
+
+    enum class ColorDepth : uint8_t
+    {
+        Auto,
+        Truecolor,
+        Palette256,
+    };
+
+    enum class BenchGraphics : uint8_t
+    {
+        Kitty,
+        Sixel,
+        Blocks,
+    };
+
+    enum class View : uint8_t
+    {
+        Front,
+        Back,
+        Left,
+        Right,
+        Top,
+        Bottom,
+        Iso,
+    };
+
+    enum class SpinDirection : uint8_t
+    {
+        Left,
+        Right,
+    };
+
+    struct PixelSize
+    {
+        uint32_t width = 0;
+        uint32_t height = 0;
+    };
+
+    // sRGB bytes as written, not yet linearized.
+    struct Rgb
+    {
+        uint8_t r = 0;
+        uint8_t g = 0;
+        uint8_t b = 0;
+    };
+
+    struct BackgroundColor
+    {
+        Rgb top;
+        std::optional<Rgb> bottom; // set for a gradient
+    };
+
+    // A scene item or device as written: a non-negative integer is an index, anything else a name
+    // (a GPU name matches as a substring).
+    using ItemRef = std::variant<uint32_t, std::string>;
+
+    // Both bounds inclusive; a single N gives MIN = MAX = N.
+    struct SixelColors
+    {
+        uint16_t min = 0;
+        uint16_t max = 0;
+    };
+
+    enum class EnvironmentSource : uint8_t
+    {
+        Default,
+        None,
+        File,
+    };
+
+    struct EnvironmentChoice
+    {
+        EnvironmentSource source = EnvironmentSource::Default;
+        std::string path; // File only
+    };
+
+    enum class AnimationSelect : uint8_t
+    {
+        First, // the first animation, or none when the file has none
+        All,
+        None,
+        One, // `item`
+    };
+
+    struct AnimationChoice
+    {
+        AnimationSelect select = AnimationSelect::First;
+        ItemRef item;
+    };
+
+    // Fields follow OPTIONS.md's sections rather than size; a run holds one Settings.
+    // NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding)
+    struct Settings
+    {
+        // Files and modes
+        std::optional<std::string> output; // "-" is stdout
+        uint32_t output_fps = 30;
+        std::optional<PixelSize> size; // unset: the terminal's size, 1920x1080 with --output
+        std::string screenshot_file = "{model}_{n}.png";
+        std::optional<PixelSize> screenshot_size; // unset: the view's aspect at 1080 pixels high
+        scene::Axis up = scene::Axis::PosY;
+        bool watch = true;
+        bool input = true;
+        std::optional<uint32_t> threads; // unset: the hardware threads
+
+        // Rendering backend and terminal output
+        Backend backend = Backend::Auto;
+        std::optional<ItemRef> gpu; // unset: auto
+        Graphics graphics = Graphics::Auto;
+        ColorDepth color = ColorDepth::Auto;
+        std::optional<SixelColors> sixel_colors; // unset: auto
+        std::optional<uint32_t> max_fps = 30;    // unset: none
+        bool hud = true;
+        bool show_fps = false;
+        std::optional<bool> fxaa;            // unset: measured
+        std::optional<uint32_t> supersample; // unset: auto
+        bool transparent_background = false;
+
+        // Look
+        frame::Style style = frame::Style::Pbr;
+        frame::SolidLighting solid_lighting = frame::SolidLighting::Studio;
+        frame::SolidColor solid_color = frame::SolidColor::Material;
+        frame::Inspect inspect = frame::Inspect::None;
+        bool flat_shading = false;
+        bool edges = false;
+        std::optional<Rgb> edge_color; // unset: measured
+        bool cull = true;
+        bool backface_highlight = false;
+        bool textures = true;
+        double smooth_angle = 60.0; // degrees
+        double point_size = 3.0;    // pixels
+        frame::PointShape point_shape = frame::PointShape::Circle;
+        double line_width = 1.0;        // pixels
+        std::optional<ItemRef> variant; // unset: the file's default
+
+        // Lighting
+        EnvironmentChoice environment;
+        double environment_intensity = 1.0;
+        double environment_rotation = 0.0; // degrees
+        bool scene_lights = true;
+        bool headlight = false;
+        bool shadows = false;
+        bool ground = false;
+        std::optional<bool> ao; // unset: measured
+        double exposure = 0.0;  // EV
+        frame::ToneMapper tone_mapping = frame::ToneMapper::KhronosNeutral;
+        frame::Background background = frame::Background::Gradient;
+        std::optional<BackgroundColor> background_color; // unset: measured
+
+        // Camera
+        std::optional<ItemRef> camera; // unset: auto
+        View view = View::Front;
+        double yaw = 0.0;     // degrees
+        double pitch = -17.2; // degrees
+        double zoom = 1.0;
+        std::optional<dvec3> camera_position;
+        std::optional<dvec3> camera_target;
+        std::optional<dvec3> camera_up;
+        scene::Projection projection = scene::Projection::Perspective;
+        double fov = 40.0; // vertical, degrees
+        bool first_person = false;
+        double first_person_speed = 1.0;
+        bool spin = false;
+        double spin_speed = 45.0; // degrees per second
+        SpinDirection spin_direction = SpinDirection::Left;
+
+        // Animation
+        AnimationChoice animation;
+        bool play = true;
+        double animation_speed = 1.0;
+        double animation_time = 0.0; // seconds
+
+        // Developer
+        std::optional<uint32_t> bench; // measured frames; unset: no bench
+        PixelSize bench_size = { 1920, 1080 };
+        uint32_t bench_warmup = 20;
+        std::optional<BenchGraphics> bench_graphics; // unset: render only
+        bool bench_json = false;
+        bool gpu_validation = false;
+    };
+} // namespace viewer

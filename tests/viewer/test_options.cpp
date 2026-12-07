@@ -1,0 +1,165 @@
+#include "tests/test.h"
+#include "src/viewer/options.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <set>
+#include <string>
+#include <string_view>
+
+namespace
+{
+    bool is_kebab_case(std::string_view text)
+    {
+        if (text.empty() || text.front() == '-' || text.back() == '-' || text.find("--") != std::string_view::npos)
+        {
+            return false;
+        }
+        return std::ranges::all_of(
+            text, [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }
+        );
+    }
+
+    bool is_ascii(std::string_view text)
+    {
+        return std::ranges::all_of(
+            text, [](char c) { return static_cast<unsigned char>(c) <= 0x7e && (c >= 0x20 || c == '\n'); }
+        );
+    }
+} // namespace
+
+TEST(viewer_options, table_lists_options_md_in_order)
+{
+    // OPTIONS.md's option tables, top to bottom. Keep in step with that file: the table is the
+    // only list the program reads, so this is where a drift between them shows.
+    const std::array<std::string_view, 78> expected = {
+        // Files and modes
+        "output", "output-fps", "size", "info", "formats", "screenshot-file", "screenshot-size", "up", "watch",
+        "config", "no-config", "input", "threads", "help", "version",
+        // Rendering backend and terminal output
+        "backend", "gpu", "graphics", "color", "sixel-colors", "max-fps", "hud", "show-fps", "fxaa", "supersample",
+        "transparent-background",
+        // Look
+        "style", "solid-lighting", "solid-color", "inspect", "flat-shading", "edges", "edge-color", "cull",
+        "backface-highlight", "textures", "smooth-angle", "point-size", "point-shape", "line-width", "variant",
+        // Lighting
+        "environment", "environment-intensity", "environment-rotation", "scene-lights", "headlight", "shadows",
+        "ground", "ao", "exposure", "tone-mapping", "background", "background-color",
+        // Camera
+        "camera", "view", "yaw", "pitch", "zoom", "camera-position", "camera-target", "camera-up", "projection", "fov",
+        "first-person", "first-person-speed", "spin", "spin-speed", "spin-direction",
+        // Animation
+        "animation", "play", "animation-speed", "animation-time",
+        // Developer
+        "bench", "bench-size", "bench-warmup", "bench-graphics", "bench-json", "gpu-validation"
+    };
+    const auto table = viewer::options();
+    ASSERT_EQ(table.size(), expected.size());
+    std::set<std::string_view> seen;
+    for (size_t i = 0; i < table.size(); ++i)
+    {
+        if (table[i].name != expected[i])
+        {
+            ASSERT_FAIL("entry " + std::to_string(i) + " is " + std::string(table[i].name));
+        }
+        ASSERT_TRUE(seen.insert(table[i].name).second);
+        ASSERT_TRUE(&viewer::option_info(table[i].option) == &table[i]);
+        ASSERT_TRUE(viewer::find_option(table[i].name) == &table[i]);
+    }
+}
+
+TEST(viewer_options, short_names_are_exactly_h_v_o_j)
+{
+    std::string shorts;
+    for (const viewer::OptionInfo &option : viewer::options())
+    {
+        if (option.short_name != 0)
+        {
+            shorts += option.short_name;
+        }
+    }
+    ASSERT_TRUE(shorts == "ojhV");
+    ASSERT_TRUE(viewer::find_short_option('h')->option == viewer::Option::Help);
+    ASSERT_TRUE(viewer::find_short_option('V')->option == viewer::Option::Version);
+    ASSERT_TRUE(viewer::find_short_option('o')->option == viewer::Option::Output);
+    ASSERT_TRUE(viewer::find_short_option('j')->option == viewer::Option::Threads);
+    ASSERT_TRUE(viewer::find_short_option('v') == nullptr);
+    ASSERT_TRUE(viewer::find_short_option(0) == nullptr);
+}
+
+TEST(viewer_options, lookup_is_exact)
+{
+    ASSERT_TRUE(viewer::find_option("sty") == nullptr);
+    ASSERT_TRUE(viewer::find_option("Style") == nullptr);
+    ASSERT_TRUE(viewer::find_option("--style") == nullptr);
+    ASSERT_TRUE(viewer::find_option("no-watch") == nullptr);
+    ASSERT_TRUE(viewer::find_option("") == nullptr);
+    ASSERT_TRUE(viewer::find_option("no-config")->option == viewer::Option::NoConfig);
+}
+
+TEST(viewer_options, entries_follow_the_naming_rules)
+{
+    for (const viewer::OptionInfo &option : viewer::options())
+    {
+        const std::string name(option.name);
+        if (!is_kebab_case(option.name))
+        {
+            ASSERT_FAIL(name + " is not kebab-case");
+        }
+        if (option.help.empty() || !is_ascii(option.help) || !is_ascii(option.default_text))
+        {
+            ASSERT_FAIL(name + " needs plain ASCII help text");
+        }
+        const bool takes_value = option.kind != viewer::ValueKind::Switch && option.kind != viewer::ValueKind::Command;
+        if (takes_value == option.value_name.empty())
+        {
+            ASSERT_FAIL(name + ": a value name goes with a value");
+        }
+        if (option.kind == viewer::ValueKind::Word && option.words.size() < 2)
+        {
+            ASSERT_FAIL(name + " offers fewer than two words");
+        }
+        for (const std::string_view word : option.words)
+        {
+            // --up's words are signed axes, which OPTIONS.md spells with the sign.
+            const bool valid = option.option == viewer::Option::Up
+                                   ? word.size() == 2 && (word[0] == '+' || word[0] == '-') &&
+                                         std::string_view("xyz").find(word[1]) != std::string_view::npos
+                                   : is_kebab_case(word);
+            if (!valid)
+            {
+                ASSERT_FAIL(name + " has the word '" + std::string(word) + "'");
+            }
+        }
+    }
+}
+
+TEST(viewer_options, only_commands_and_config_stay_out_of_the_config_file)
+{
+    std::set<std::string_view> outside;
+    for (const viewer::OptionInfo &option : viewer::options())
+    {
+        if (!option.config)
+        {
+            outside.insert(option.name);
+        }
+        if (option.kind == viewer::ValueKind::Command)
+        {
+            ASSERT_FALSE(option.config);
+        }
+    }
+    const std::set<std::string_view> expected = { "help", "version", "formats", "info", "config", "no-config" };
+    ASSERT_TRUE(outside == expected);
+}
+
+TEST(viewer_options, sections_are_contiguous_and_in_order)
+{
+    const auto table = viewer::options();
+    for (size_t i = 1; i < table.size(); ++i)
+    {
+        ASSERT_TRUE(table[i - 1].section <= table[i].section);
+    }
+    ASSERT_TRUE(table.front().section == viewer::OptionSection::Files);
+    ASSERT_TRUE(table.back().section == viewer::OptionSection::Developer);
+}

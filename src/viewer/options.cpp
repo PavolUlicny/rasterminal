@@ -1,0 +1,790 @@
+#include "src/viewer/options.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <span>
+#include <string_view>
+
+namespace viewer
+{
+    namespace
+    {
+        using namespace std::string_view_literals;
+
+        // Word lists follow the order of the enums they select (settings.h, frame/look.h), except
+        // --up, whose words map through a table in the parser.
+        constexpr std::array UP_WORDS = { "+y"sv, "-y"sv, "+x"sv, "-x"sv, "+z"sv, "-z"sv };
+        constexpr std::array BACKEND_WORDS = { "auto"sv, "gpu"sv, "cpu"sv };
+        constexpr std::array GRAPHICS_WORDS = { "auto"sv, "kitty"sv, "sixel"sv, "blocks"sv };
+        constexpr std::array COLOR_WORDS = { "auto"sv, "truecolor"sv, "256"sv };
+        constexpr std::array STYLE_WORDS = { "pbr"sv, "solid"sv, "unlit"sv, "wireframe"sv };
+        constexpr std::array SOLID_LIGHTING_WORDS = { "studio"sv, "matcap"sv };
+        constexpr std::array SOLID_COLOR_WORDS = { "material"sv, "neutral"sv, "random"sv };
+        constexpr std::array INSPECT_WORDS = { "none"sv, "base-color"sv, "normals"sv, "uv-checker"sv };
+        constexpr std::array POINT_SHAPE_WORDS = { "circle"sv, "sphere"sv };
+        constexpr std::array TONE_MAPPING_WORDS = { "khronos-neutral"sv, "agx"sv, "aces"sv, "none"sv };
+        constexpr std::array BACKGROUND_WORDS = { "color"sv, "gradient"sv, "environment"sv };
+        constexpr std::array VIEW_WORDS = { "front"sv, "back"sv, "left"sv, "right"sv, "top"sv, "bottom"sv, "iso"sv };
+        constexpr std::array PROJECTION_WORDS = { "perspective"sv, "orthographic"sv };
+        constexpr std::array SPIN_DIRECTION_WORDS = { "left"sv, "right"sv };
+        constexpr std::array BENCH_GRAPHICS_WORDS = { "kitty"sv, "sixel"sv, "blocks"sv };
+
+        constexpr std::array AUTO_WORD = { "auto"sv };
+        constexpr std::array NONE_WORD = { "none"sv };
+        constexpr std::array ANIMATION_WORDS = { "all"sv, "none"sv };
+        constexpr std::array ENVIRONMENT_WORDS = { "default"sv, "none"sv };
+
+        constexpr auto FILES = OptionSection::Files;
+        constexpr auto OUTPUT = OptionSection::Output;
+        constexpr auto LOOK = OptionSection::Look;
+        constexpr auto LIGHTING = OptionSection::Lighting;
+        constexpr auto CAMERA = OptionSection::Camera;
+        constexpr auto ANIMATION = OptionSection::Animation;
+        constexpr auto DEVELOPER = OptionSection::Developer;
+
+        constexpr std::array OPTIONS = {
+            // Files and modes
+            OptionInfo{
+                .option = Option::Output,
+                .name = "output",
+                .short_name = 'o',
+                .kind = ValueKind::Path,
+                .value_name = "PATH",
+                .help = "Render one image headless and exit. With -, the PNG goes to stdout. A name with {frame} "
+                        "renders the animation as an image sequence. Names take the templates {model}, {n}, "
+                        "{frame}, {frame:4} and {date}; {{ and }} write braces.",
+                .section = FILES,
+            },
+            OptionInfo{
+                .option = Option::OutputFps,
+                .name = "output-fps",
+                .kind = ValueKind::Integer,
+                .default_text = "30",
+                .value_name = "N",
+                .help = "Frames per second of an image sequence, from 1 to 1000.",
+                .section = FILES,
+            },
+            OptionInfo{
+                .option = Option::Size,
+                .name = "size",
+                .kind = ValueKind::Size,
+                .default_text = "the terminal size, 1920x1080 with --output",
+                .value_name = "WxH",
+                .help = "Output size in pixels, each side from 1 to 16384.",
+                .section = FILES,
+            },
+            OptionInfo{
+                .option = Option::Info,
+                .name = "info",
+                .kind = ValueKind::Command,
+                .help = "Print the scene report (nodes, meshes, materials, animations, cameras, lights, warnings) "
+                        "and exit.",
+                .section = FILES,
+                .config = false,
+            },
+            OptionInfo{
+                .option = Option::Formats,
+                .name = "formats",
+                .kind = ValueKind::Command,
+                .help = "List the supported formats and exit.",
+                .section = FILES,
+                .config = false,
+            },
+            OptionInfo{
+                .option = Option::ScreenshotFile,
+                .name = "screenshot-file",
+                .kind = ValueKind::Path,
+                .default_text = "{model}_{n}.png",
+                .value_name = "PATH",
+                .help = "Where the screenshot key saves, relative to the working directory. Takes the templates of "
+                        "--output.",
+                .section = FILES,
+            },
+            OptionInfo{
+                .option = Option::ScreenshotSize,
+                .name = "screenshot-size",
+                .kind = ValueKind::Size,
+                .default_text = "the view's aspect at 1080 pixels high",
+                .value_name = "WxH",
+                .help = "Screenshot size. Screenshots render offscreen, without the HUD.",
+                .section = FILES,
+            },
+            OptionInfo{
+                .option = Option::Up,
+                .name = "up",
+                .kind = ValueKind::Word,
+                .words = UP_WORDS,
+                .default_text = "+y",
+                .value_name = "AXIS",
+                .help = "The scene's up axis.",
+                .section = FILES,
+            },
+            OptionInfo{
+                .option = Option::Watch,
+                .name = "watch",
+                .default_text = "on",
+                .help = "Reload when the file changes on disk.",
+                .section = FILES,
+            },
+            OptionInfo{
+                .option = Option::Config,
+                .name = "config",
+                .kind = ValueKind::Path,
+                .default_text = "the platform config directory",
+                .value_name = "PATH",
+                .help = "Config file to read.",
+                .section = FILES,
+                .config = false,
+            },
+            OptionInfo{
+                .option = Option::NoConfig,
+                .name = "no-config",
+                .kind = ValueKind::Command,
+                .help = "Ignore every config file.",
+                .section = FILES,
+                .config = false,
+            },
+            OptionInfo{
+                .option = Option::Input,
+                .name = "input",
+                .default_text = "on",
+                .help = "Take keyboard and mouse input.",
+                .section = FILES,
+            },
+            OptionInfo{
+                .option = Option::Threads,
+                .name = "threads",
+                .short_name = 'j',
+                .kind = ValueKind::Integer,
+                .default_text = "the hardware threads",
+                .value_name = "N",
+                .help = "CPU workers, from 1 to 1024.",
+                .section = FILES,
+            },
+            OptionInfo{
+                .option = Option::Help,
+                .name = "help",
+                .short_name = 'h',
+                .kind = ValueKind::Command,
+                .help = "Print this help and exit.",
+                .section = FILES,
+                .config = false,
+            },
+            OptionInfo{
+                .option = Option::Version,
+                .name = "version",
+                .short_name = 'V',
+                .kind = ValueKind::Command,
+                .help = "Print the version and exit.",
+                .section = FILES,
+                .config = false,
+            },
+
+            // Rendering backend and terminal output
+            OptionInfo{
+                .option = Option::Backend,
+                .name = "backend",
+                .kind = ValueKind::Word,
+                .words = BACKEND_WORDS,
+                .default_text = "auto",
+                .value_name = "BACKEND",
+                .help = "Rendering backend. auto falls back to the CPU and says why.",
+                .section = OUTPUT,
+            },
+            OptionInfo{
+                .option = Option::Gpu,
+                .name = "gpu",
+                .kind = ValueKind::Text,
+                .words = AUTO_WORD,
+                .default_text = "auto",
+                .value_name = "GPU",
+                .help = "Which GPU to use when several exist: an index in the system's order, or part of its name. "
+                        "auto takes the first hardware device and never a CPU-type Vulkan device.",
+                .section = OUTPUT,
+            },
+            OptionInfo{
+                .option = Option::Graphics,
+                .name = "graphics",
+                .kind = ValueKind::Word,
+                .words = GRAPHICS_WORDS,
+                .default_text = "auto",
+                .value_name = "PROTOCOL",
+                .help = "Terminal graphics protocol.",
+                .section = OUTPUT,
+            },
+            OptionInfo{
+                .option = Option::Color,
+                .name = "color",
+                .kind = ValueKind::Word,
+                .words = COLOR_WORDS,
+                .default_text = "auto",
+                .value_name = "DEPTH",
+                .help = "Terminal color depth.",
+                .section = OUTPUT,
+            },
+            // Integer, though MIN-MAX also parses: the kind only shapes help and config, and the
+            // parser reads this value itself.
+            OptionInfo{
+                .option = Option::SixelColors,
+                .name = "sixel-colors",
+                .kind = ValueKind::Integer,
+                .words = AUTO_WORD,
+                .default_text = "auto",
+                .value_name = "N|MIN-MAX",
+                .help = "Sixel palette size: auto, N colors, or an adaptive range MIN-MAX, each from 2 to 256.",
+                .section = OUTPUT,
+            },
+            OptionInfo{
+                .option = Option::MaxFps,
+                .name = "max-fps",
+                .kind = ValueKind::Integer,
+                .words = NONE_WORD,
+                .default_text = "30",
+                .value_name = "N",
+                .help = "Frame rate limit, from 1 to 1000, or none.",
+                .section = OUTPUT,
+            },
+            OptionInfo{
+                .option = Option::Hud,
+                .name = "hud",
+                .default_text = "on",
+                .help = "Show the HUD.",
+                .section = OUTPUT,
+            },
+            OptionInfo{
+                .option = Option::ShowFps,
+                .name = "show-fps",
+                .default_text = "off",
+                .help = "Show frames per second in the HUD.",
+                .section = OUTPUT,
+            },
+            OptionInfo{
+                .option = Option::Fxaa,
+                .name = "fxaa",
+                .default_text = "measured per presenter",
+                .help = "Smooth edges with FXAA.",
+                .section = OUTPUT,
+            },
+            OptionInfo{
+                .option = Option::Supersample,
+                .name = "supersample",
+                .kind = ValueKind::Integer,
+                .words = AUTO_WORD,
+                .default_text = "auto",
+                .value_name = "N",
+                .help = "Render at N times the output size, then downsample: auto, or 1 to 4.",
+                .section = OUTPUT,
+            },
+            OptionInfo{
+                .option = Option::TransparentBackground,
+                .name = "transparent-background",
+                .default_text = "off",
+                .help = "Leave the background transparent in PNG output and kitty graphics.",
+                .section = OUTPUT,
+            },
+
+            // Look
+            OptionInfo{
+                .option = Option::Style,
+                .name = "style",
+                .kind = ValueKind::Word,
+                .words = STYLE_WORDS,
+                .default_text = "pbr",
+                .value_name = "STYLE",
+                .help = "How surfaces are drawn.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::SolidLighting,
+                .name = "solid-lighting",
+                .kind = ValueKind::Word,
+                .words = SOLID_LIGHTING_WORDS,
+                .default_text = "studio",
+                .value_name = "LIGHTING",
+                .help = "Lighting of the solid style.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::SolidColor,
+                .name = "solid-color",
+                .kind = ValueKind::Word,
+                .words = SOLID_COLOR_WORDS,
+                .default_text = "material",
+                .value_name = "SOURCE",
+                .help = "Surface color of the solid style.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::Inspect,
+                .name = "inspect",
+                .kind = ValueKind::Word,
+                .words = INSPECT_WORDS,
+                .default_text = "none",
+                .value_name = "VIEW",
+                .help = "Inspection view.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::FlatShading,
+                .name = "flat-shading",
+                .default_text = "off",
+                .help = "Faceted normals.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::Edges,
+                .name = "edges",
+                .default_text = "off",
+                .help = "Draw edges over the style.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::EdgeColor,
+                .name = "edge-color",
+                .kind = ValueKind::Color,
+                .default_text = "measured",
+                .value_name = "COLOR",
+                .help = "Color of edges and of the wireframe style, as #rrggbb or r,g,b.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::Cull,
+                .name = "cull",
+                .default_text = "on",
+                .help = "Cull back faces of single-sided materials, as glTF specifies. Formats that do not state "
+                        "sidedness (OBJ, STL, most assimp formats) count as double-sided, so open meshes keep their "
+                        "back faces. --no-cull never culls.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::BackfaceHighlight,
+                .name = "backface-highlight",
+                .default_text = "off",
+                .help = "Highlight back faces.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::Textures,
+                .name = "textures",
+                .default_text = "on",
+                .help = "Draw textures.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::SmoothAngle,
+                .name = "smooth-angle",
+                .kind = ValueKind::Number,
+                .default_text = "60",
+                .value_name = "DEGREES",
+                .help = "Crease angle for generated normals, from 0 to 180.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::PointSize,
+                .name = "point-size",
+                .kind = ValueKind::Number,
+                .default_text = "3",
+                .value_name = "PIXELS",
+                .help = "Point size, above 0 and at most 64.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::PointShape,
+                .name = "point-shape",
+                .kind = ValueKind::Word,
+                .words = POINT_SHAPE_WORDS,
+                .default_text = "circle",
+                .value_name = "SHAPE",
+                .help = "Flat discs, or shaded spheres that write sphere depth.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::LineWidth,
+                .name = "line-width",
+                .kind = ValueKind::Number,
+                .default_text = "1",
+                .value_name = "PIXELS",
+                .help = "Line width, above 0 and at most 16.",
+                .section = LOOK,
+            },
+            OptionInfo{
+                .option = Option::Variant,
+                .name = "variant",
+                .kind = ValueKind::Text,
+                .default_text = "the file's default",
+                .value_name = "VARIANT",
+                .help = "Material variant, by name or index.",
+                .section = LOOK,
+            },
+
+            // Lighting
+            OptionInfo{
+                .option = Option::Environment,
+                .name = "environment",
+                .kind = ValueKind::Path,
+                .words = ENVIRONMENT_WORDS,
+                .default_text = "default",
+                .value_name = "PATH",
+                .help = "Environment light: default, none, or an equirectangular .hdr, .exr, PNG or JPEG file.",
+                .section = LIGHTING,
+            },
+            OptionInfo{
+                .option = Option::EnvironmentIntensity,
+                .name = "environment-intensity",
+                .kind = ValueKind::Number,
+                .default_text = "1",
+                .value_name = "FACTOR",
+                .help = "Environment brightness, 0 or more.",
+                .section = LIGHTING,
+            },
+            OptionInfo{
+                .option = Option::EnvironmentRotation,
+                .name = "environment-rotation",
+                .kind = ValueKind::Number,
+                .default_text = "0",
+                .value_name = "DEGREES",
+                .help = "Environment rotation around the up axis.",
+                .section = LIGHTING,
+            },
+            OptionInfo{
+                .option = Option::SceneLights,
+                .name = "scene-lights",
+                .default_text = "on",
+                .help = "Use the file's own lights.",
+                .section = LIGHTING,
+            },
+            OptionInfo{
+                .option = Option::Headlight,
+                .name = "headlight",
+                .default_text = "off",
+                .help = "Light from the camera.",
+                .section = LIGHTING,
+            },
+            OptionInfo{
+                .option = Option::Shadows,
+                .name = "shadows",
+                .default_text = "off",
+                .help = "Cast shadows.",
+                .section = LIGHTING,
+            },
+            OptionInfo{
+                .option = Option::Ground,
+                .name = "ground",
+                .default_text = "off",
+                .help = "Catch shadows on a ground under the model.",
+                .section = LIGHTING,
+            },
+            OptionInfo{
+                .option = Option::Ao,
+                .name = "ao",
+                .default_text = "measured",
+                .help = "Screen-space ambient occlusion.",
+                .section = LIGHTING,
+            },
+            OptionInfo{
+                .option = Option::Exposure,
+                .name = "exposure",
+                .kind = ValueKind::Number,
+                .default_text = "0",
+                .value_name = "EV",
+                .help = "Exposure in EV.",
+                .section = LIGHTING,
+            },
+            OptionInfo{
+                .option = Option::ToneMapping,
+                .name = "tone-mapping",
+                .kind = ValueKind::Word,
+                .words = TONE_MAPPING_WORDS,
+                .default_text = "khronos-neutral",
+                .value_name = "OPERATOR",
+                .help = "Tone mapping operator.",
+                .section = LIGHTING,
+            },
+            OptionInfo{
+                .option = Option::Background,
+                .name = "background",
+                .kind = ValueKind::Word,
+                .words = BACKGROUND_WORDS,
+                .default_text = "gradient",
+                .value_name = "FILL",
+                .help = "What fills the background.",
+                .section = LIGHTING,
+            },
+            OptionInfo{
+                .option = Option::BackgroundColor,
+                .name = "background-color",
+                .kind = ValueKind::Color,
+                .default_text = "measured",
+                .value_name = "COLOR[/COLOR]",
+                .help = "Background color as #rrggbb or r,g,b. Two colors separated by / make a gradient, top then "
+                        "bottom.",
+                .section = LIGHTING,
+            },
+
+            // Camera
+            OptionInfo{
+                .option = Option::Camera,
+                .name = "camera",
+                .kind = ValueKind::Text,
+                .words = AUTO_WORD,
+                .default_text = "auto",
+                .value_name = "CAMERA",
+                .help = "auto frames the model; a name or index picks a scene camera.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::View,
+                .name = "view",
+                .kind = ValueKind::Word,
+                .words = VIEW_WORDS,
+                .default_text = "front",
+                .value_name = "VIEW",
+                .help = "Standard view.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::Yaw,
+                .name = "yaw",
+                .kind = ValueKind::Number,
+                .default_text = "0",
+                .value_name = "DEGREES",
+                .help = "Turn around the up axis, applied after --view.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::Pitch,
+                .name = "pitch",
+                .kind = ValueKind::Number,
+                .default_text = "-17.2",
+                .value_name = "DEGREES",
+                .help = "Tilt up or down, applied after --view.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::Zoom,
+                .name = "zoom",
+                .kind = ValueKind::Number,
+                .default_text = "1",
+                .value_name = "FACTOR",
+                .help = "Zoom, above 0, applied after --view.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::CameraPosition,
+                .name = "camera-position",
+                .kind = ValueKind::Vector,
+                .value_name = "X,Y,Z",
+                .help = "Exact camera position, applied after all of the above.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::CameraTarget,
+                .name = "camera-target",
+                .kind = ValueKind::Vector,
+                .value_name = "X,Y,Z",
+                .help = "Point the exact camera looks at. Needs --camera-position.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::CameraUp,
+                .name = "camera-up",
+                .kind = ValueKind::Vector,
+                .value_name = "X,Y,Z",
+                .help = "Up direction of the exact camera. Needs --camera-position.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::Projection,
+                .name = "projection",
+                .kind = ValueKind::Word,
+                .words = PROJECTION_WORDS,
+                .default_text = "perspective",
+                .value_name = "PROJECTION",
+                .help = "Camera projection.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::Fov,
+                .name = "fov",
+                .kind = ValueKind::Number,
+                .default_text = "40",
+                .value_name = "DEGREES",
+                .help = "Vertical field of view, from 1 to 179.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::FirstPerson,
+                .name = "first-person",
+                .default_text = "off",
+                .help = "Start in first-person mode.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::FirstPersonSpeed,
+                .name = "first-person-speed",
+                .kind = ValueKind::Number,
+                .default_text = "1",
+                .value_name = "FACTOR",
+                .help = "First-person movement speed, above 0.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::Spin,
+                .name = "spin",
+                .default_text = "off",
+                .help = "Turn the model like a turntable.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::SpinSpeed,
+                .name = "spin-speed",
+                .kind = ValueKind::Number,
+                .default_text = "45",
+                .value_name = "DEGREES",
+                .help = "Spin speed in degrees per second, 0 or more.",
+                .section = CAMERA,
+            },
+            OptionInfo{
+                .option = Option::SpinDirection,
+                .name = "spin-direction",
+                .kind = ValueKind::Word,
+                .words = SPIN_DIRECTION_WORDS,
+                .default_text = "left",
+                .value_name = "DIRECTION",
+                .help = "Spin direction.",
+                .section = CAMERA,
+            },
+
+            // Animation
+            OptionInfo{
+                .option = Option::Animation,
+                .name = "animation",
+                .kind = ValueKind::Text,
+                .words = ANIMATION_WORDS,
+                .default_text = "the first animation",
+                .value_name = "ANIMATION",
+                .help = "Animation to play: a name, an index, all or none.",
+                .section = ANIMATION,
+            },
+            OptionInfo{
+                .option = Option::Play,
+                .name = "play",
+                .default_text = "on",
+                .help = "Start playing.",
+                .section = ANIMATION,
+            },
+            OptionInfo{
+                .option = Option::AnimationSpeed,
+                .name = "animation-speed",
+                .kind = ValueKind::Number,
+                .default_text = "1",
+                .value_name = "FACTOR",
+                .help = "Playback speed. Negative plays backward.",
+                .section = ANIMATION,
+            },
+            OptionInfo{
+                .option = Option::AnimationTime,
+                .name = "animation-time",
+                .kind = ValueKind::Number,
+                .default_text = "0",
+                .value_name = "SECONDS",
+                .help = "Start time, 0 or more. With --output, the frame rendered.",
+                .section = ANIMATION,
+            },
+
+            // Developer
+            OptionInfo{
+                .option = Option::Bench,
+                .name = "bench",
+                .kind = ValueKind::Integer,
+                .value_name = "N",
+                .help = "Render N measured frames headless, 1 or more, and report the median, p95 and max of each "
+                        "stage. 200 is the usual count.",
+                .section = DEVELOPER,
+            },
+            OptionInfo{
+                .option = Option::BenchSize,
+                .name = "bench-size",
+                .kind = ValueKind::Size,
+                .default_text = "1920x1080",
+                .value_name = "WxH",
+                .help = "Bench render size.",
+                .section = DEVELOPER,
+            },
+            OptionInfo{
+                .option = Option::BenchWarmup,
+                .name = "bench-warmup",
+                .kind = ValueKind::Integer,
+                .default_text = "20",
+                .value_name = "N",
+                .help = "Frames run before measuring, 0 or more.",
+                .section = DEVELOPER,
+            },
+            OptionInfo{
+                .option = Option::BenchGraphics,
+                .name = "bench-graphics",
+                .kind = ValueKind::Word,
+                .words = BENCH_GRAPHICS_WORDS,
+                .value_name = "PROTOCOL",
+                .help = "Also encode each frame for this terminal graphics protocol.",
+                .section = DEVELOPER,
+            },
+            OptionInfo{
+                .option = Option::BenchJson,
+                .name = "bench-json",
+                .default_text = "off",
+                .help = "Machine-readable bench report on stdout.",
+                .section = DEVELOPER,
+            },
+            OptionInfo{
+                .option = Option::GpuValidation,
+                .name = "gpu-validation",
+                .default_text = "off",
+                .help = "Khronos validation layer with synchronization validation. Messages go to stderr.",
+                .section = DEVELOPER,
+            },
+        };
+
+        constexpr bool options_in_order()
+        {
+            for (size_t i = 0; i < OPTIONS.size(); ++i)
+            {
+                if (static_cast<size_t>(OPTIONS[i].option) != i)
+                {
+                    return false;
+                }
+            }
+            return static_cast<size_t>(Option::GpuValidation) + 1 == OPTIONS.size();
+        }
+        static_assert(options_in_order(), "OPTIONS must list every Option in order");
+    } // namespace
+
+    std::span<const OptionInfo> options() noexcept
+    {
+        return OPTIONS;
+    }
+
+    const OptionInfo &option_info(Option option) noexcept
+    {
+        return OPTIONS[static_cast<size_t>(option)];
+    }
+
+    const OptionInfo *find_option(std::string_view long_name) noexcept
+    {
+        const std::span<const OptionInfo> table = OPTIONS;
+        const auto found = std::ranges::find(table, long_name, &OptionInfo::name);
+        return found == table.end() ? nullptr : &*found;
+    }
+
+    const OptionInfo *find_short_option(char short_name) noexcept
+    {
+        if (short_name == 0)
+        {
+            return nullptr;
+        }
+        const std::span<const OptionInfo> table = OPTIONS;
+        const auto found = std::ranges::find(table, short_name, &OptionInfo::short_name);
+        return found == table.end() ? nullptr : &*found;
+    }
+} // namespace viewer
