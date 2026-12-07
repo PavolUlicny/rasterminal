@@ -16,6 +16,15 @@ namespace render
     enum class CpuIsa : uint8_t;
 }
 
+// The calling convention of every function a per-ISA object exports through a table. On 32-bit
+// MSVC those objects compile with /Gv (CMakeLists.txt), and their exports stay __cdecl so the
+// rest of the program calls them as it declares them.
+#if defined(_MSC_VER) && defined(_M_IX86)
+#define RASTERMINAL_KERNEL_CALL __cdecl
+#else
+#define RASTERMINAL_KERNEL_CALL
+#endif
+
 namespace render::cpu
 {
     // Portable builds compile Baseline and Avx2 on x86-64, Baseline on 32-bit x86 and other

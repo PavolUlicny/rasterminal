@@ -121,7 +121,7 @@ namespace render::cpu::RASTERMINAL_ISA
             simd::store_masked(a.out[2] + full, live, r.z);
         }
 
-        void shared_scalar(SharedFn fn, const SharedArrays &a) noexcept
+        void RASTERMINAL_KERNEL_CALL shared_scalar(SharedFn fn, const SharedArrays &a) noexcept
         {
             switch (fn)
             {
@@ -155,7 +155,7 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        void shared_wide(SharedFn fn, const SharedArrays &a) noexcept
+        void RASTERMINAL_KERNEL_CALL shared_wide(SharedFn fn, const SharedArrays &a) noexcept
         {
             switch (fn)
             {

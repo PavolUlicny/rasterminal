@@ -212,7 +212,7 @@ namespace render::cpu::RASTERMINAL_ISA
             std::memcpy(out, stored, sizeof stored);
         }
 
-        void apply(
+        void RASTERMINAL_KERNEL_CALL apply(
             SimdOp op, const uint32_t *m, const uint32_t *a, const uint32_t *b, uint32_t *out, size_t count, int shift
         ) noexcept
         {
@@ -245,24 +245,24 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        void gather_f32(const float *base, const int32_t *index, float *out) noexcept
+        void RASTERMINAL_KERNEL_CALL gather_f32(const float *base, const int32_t *index, float *out) noexcept
         {
             simd::storeu(out, simd::gather(base, simd::loadu(index)));
         }
-        void gather_i32(const int32_t *base, const int32_t *index, int32_t *out) noexcept
+        void RASTERMINAL_KERNEL_CALL gather_i32(const int32_t *base, const int32_t *index, int32_t *out) noexcept
         {
             simd::storeu(out, simd::gather(base, simd::loadu(index)));
         }
-        void store_masked_f32(float *dst, const int32_t *mask, const float *src) noexcept
+        void RASTERMINAL_KERNEL_CALL store_masked_f32(float *dst, const int32_t *mask, const float *src) noexcept
         {
             simd::store_masked(dst, simd::loadu(mask) < 0, simd::loadu(src));
         }
-        void store_masked_i32(int32_t *dst, const int32_t *mask, const int32_t *src) noexcept
+        void RASTERMINAL_KERNEL_CALL store_masked_i32(int32_t *dst, const int32_t *mask, const int32_t *src) noexcept
         {
             simd::store_masked(dst, simd::loadu(mask) < 0, simd::loadu(src));
         }
 
-        void lengths(double *global, float *shared_scalar, float *shared_wide) noexcept
+        void RASTERMINAL_KERNEL_CALL lengths(double *global, float *shared_scalar, float *shared_wide) noexcept
         {
             *global = ::length(dvec3{ 3.0, 4.0, 12.0 });
             *shared_scalar = scalar::length(scalar::real3(3.0f, 4.0f, 12.0f));

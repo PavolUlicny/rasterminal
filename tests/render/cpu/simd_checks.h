@@ -3,6 +3,8 @@
 // The SIMD operations of each compiled CPU level, exposed lane by lane so test_simd.cpp can
 // compare them with scalar references. simd_checks_isa.cpp defines one table per level.
 
+#include "src/render/cpu/isa.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -110,18 +112,24 @@ namespace render::cpu::checks
     {
         // out[i] = op(m[i], a[i], b[i]) for `count` lanes, a multiple of 8. The pointers need no
         // alignment.
-        void (*apply)(
+        void(RASTERMINAL_KERNEL_CALL *apply)(
             SimdOp op, const uint32_t *m, const uint32_t *a, const uint32_t *b, uint32_t *out, size_t count, int shift
         ) noexcept = nullptr;
         // Eight lanes: out[i] = base[index[i]].
-        void (*gather_f32)(const float *base, const int32_t *index, float *out) noexcept = nullptr;
-        void (*gather_i32)(const int32_t *base, const int32_t *index, int32_t *out) noexcept = nullptr;
+        void(RASTERMINAL_KERNEL_CALL *gather_f32)(const float *base, const int32_t *index, float *out) noexcept =
+            nullptr;
+        void(RASTERMINAL_KERNEL_CALL *gather_i32)(const int32_t *base, const int32_t *index, int32_t *out) noexcept =
+            nullptr;
         // Eight lanes: dst[i] = src[i] where mask[i] < 0.
-        void (*store_masked_f32)(float *dst, const int32_t *mask, const float *src) noexcept = nullptr;
-        void (*store_masked_i32)(int32_t *dst, const int32_t *mask, const int32_t *src) noexcept = nullptr;
+        void(RASTERMINAL_KERNEL_CALL *store_masked_f32)(float *dst, const int32_t *mask, const float *src) noexcept =
+            nullptr;
+        void(RASTERMINAL_KERNEL_CALL *store_masked_i32)(
+            int32_t *dst, const int32_t *mask, const int32_t *src
+        ) noexcept = nullptr;
         // The length of (3, 4, 12) through the global double ::length of src/math/dlinalg.h and
         // through the shared math's scalar and wide length, called from the same namespace.
-        void (*lengths)(double *global, float *shared_scalar, float *shared_wide) noexcept = nullptr;
+        void(RASTERMINAL_KERNEL_CALL *lengths)(double *global, float *shared_scalar, float *shared_wide) noexcept =
+            nullptr;
     };
 } // namespace render::cpu::checks
 

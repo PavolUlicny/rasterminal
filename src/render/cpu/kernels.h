@@ -41,8 +41,8 @@ namespace render::cpu
         Level level = Level::Baseline;
         // Evaluate a shared function on every element: one at a time through the scalar
         // compilation of the shared math, or eight at a time through the 8-wide one.
-        void (*shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
-        void (*shared_wide)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
+        void(RASTERMINAL_KERNEL_CALL *shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
+        void(RASTERMINAL_KERNEL_CALL *shared_wide)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
     };
 
     // One table per level, defined by that level's kernels_isa.cpp; only the compiled levels exist.
