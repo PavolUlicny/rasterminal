@@ -2,6 +2,7 @@
 
 #include "tests/loader_util.h"
 
+#include "src/frame/animation.h"
 #include "src/frame/frame_desc.h"
 #include "src/frame/frame_input.h"
 #include "src/frame/look.h"
@@ -9,6 +10,8 @@
 #include "src/import/import.h"
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
+#include "src/platform/thread_pool.h"
+#include "src/prep/geometry.h"
 #include "src/prep/material.h"
 #include "src/prep/materials.h"
 #include "src/prep/prepared_scene.h"
@@ -19,6 +22,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <numbers>
 #include <string>
@@ -228,6 +233,223 @@ namespace
             ASSERT_FAIL("import_scene(\"" + path + "\") failed: " + result.error);
         }
         return prepare(std::move(result.scene));
+    }
+
+    scene::AnimationSampler linear_sampler(std::vector<double> times, std::vector<float> values, uint32_t components)
+    {
+        scene::AnimationSampler sampler;
+        sampler.times = std::move(times);
+        sampler.values = std::move(values);
+        sampler.components = components;
+        return sampler;
+    }
+
+    // Adds a channel driving `path` of `node`, with a sampler of its own, to `animation`.
+    void
+    add_channel(scene::Animation &animation, uint32_t node, scene::AnimationPath path, scene::AnimationSampler sampler)
+    {
+        scene::AnimationChannel channel;
+        channel.sampler = static_cast<uint32_t>(animation.samplers.size());
+        channel.node = node;
+        channel.path = path;
+        animation.samplers.push_back(std::move(sampler));
+        animation.channels.push_back(channel);
+    }
+
+    // `count` vertices zigzagging along +X from 0 to 2, skinned by joint 0 at the origin and
+    // joint 1 at x = 1 with weights by x. Animation 0 turns joint 1 from 0 to 90 degrees about Z
+    // over a second and drives a dense morph target, which lifts every vertex along Z, from 0
+    // to 1. The skinned node sits 2 units down -Z with three instances, which do not apply.
+    prep::PreparedScene skinned_strip(size_t count)
+    {
+        prep::PreparedScene s = scene_with_meshes(1);
+        prep::PreparedPrimitive &p = s.meshes[0].primitives[0];
+        p.positions.clear();
+        p.indices.clear();
+        scene::JointSet set;
+        for (size_t i = 0; i < count; ++i)
+        {
+            const float x = 2.0f * static_cast<float>(i) / static_cast<float>(count - 1);
+            p.positions.emplace_back(x, i % 2 == 0 ? 0.0f : 0.1f, 0.0f);
+            p.normals.emplace_back(0.0f, 0.0f, 1.0f);
+            p.tangents.emplace_back(1.0f, 0.0f, 0.0f, 1.0f);
+            set.joints.push_back({ 0, 1, 0, 0 });
+            set.weights.emplace_back(1.0f - (x * 0.5f), x * 0.5f, 0.0f, 0.0f);
+            if (i + 2 < count)
+            {
+                p.indices.insert(
+                    p.indices.end(),
+                    { static_cast<uint32_t>(i), static_cast<uint32_t>(i + 1), static_cast<uint32_t>(i + 2) }
+                );
+            }
+        }
+        p.joints = { set };
+        p.bounds = bounds_of(p.positions);
+        scene::MorphShape lift;
+        lift.positions.assign(count, { 0.0f, 0.0f, 0.5f });
+        lift.normals.assign(count, { 0.1f, 0.0f, 0.0f });
+        p.targets.resize(1);
+        p.targets[0].shapes = { lift };
+
+        scene::Node skinned = mesh_node(0, { 0.0, 0.0, -2.0 });
+        skinned.skin = 0;
+        skinned.instances.resize(3);
+        add_node(s, skinned);
+        const uint32_t root = add_node(s, scene::Node{});
+        scene::Node bend;
+        bend.local.trs.translation = { 1.0, 0.0, 0.0 };
+        const uint32_t joint = add_node(s, bend, root);
+        scene::Skin skin;
+        skin.joints = { root, joint };
+        skin.inverse_bind_matrices = { dmat4{}, from_trs({ -1.0, 0.0, 0.0 }, {}, { 1.0, 1.0, 1.0 }) };
+        s.metadata.skins.push_back(skin);
+
+        const auto h = static_cast<float>(std::sqrt(0.5));
+        scene::Animation animation;
+        add_channel(
+            animation, joint, scene::AnimationPath::Rotation,
+            linear_sampler({ 0.0, 1.0 }, { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, h, h }, 4)
+        );
+        add_channel(animation, 0, scene::AnimationPath::Weights, linear_sampler({ 0.0, 1.0 }, { 0.0f, 1.0f }, 1));
+        s.metadata.animations.push_back(animation);
+        return s;
+    }
+
+    frame::FrameInput playing(const dvec3 &eye, uint32_t animation, double time)
+    {
+        frame::FrameInput input = input_at(eye);
+        input.animation = animation;
+        input.time = time;
+        return input;
+    }
+
+    bool same_vec3s(const std::vector<vec3> &a, const std::vector<vec3> &b)
+    {
+        return std::ranges::equal(
+            a, b, [](const vec3 &x, const vec3 &y) { return x.x == y.x && x.y == y.y && x.z == y.z; }
+        );
+    }
+
+    bool same_vec4s(const std::vector<vec4> &a, const std::vector<vec4> &b)
+    {
+        return std::ranges::equal(
+            a, b, [](const vec4 &x, const vec4 &y) { return x.x == y.x && x.y == y.y && x.z == y.z && x.w == y.w; }
+        );
+    }
+
+    // A glTF sample model from the cache tools/fetch_scenes.py fills, or from
+    // $RASTERMINAL_SAMPLE_ASSETS; empty when it is not there.
+    std::string sample_model(const std::string &relative)
+    {
+        std::vector<std::string> roots;
+        // NOLINTBEGIN(concurrency-mt-unsafe): tests run on one thread.
+        if (const char *assets = std::getenv("RASTERMINAL_SAMPLE_ASSETS"))
+        {
+            roots.emplace_back(assets);
+        }
+        if (const char *cache = std::getenv("XDG_CACHE_HOME"))
+        {
+            roots.push_back(std::string(cache) + "/rasterminal/glTF-Sample-Assets");
+        }
+        if (const char *home = std::getenv("HOME"))
+        {
+            roots.push_back(std::string(home) + "/.cache/rasterminal/glTF-Sample-Assets");
+        }
+        // NOLINTEND(concurrency-mt-unsafe)
+        for (const std::string &root : roots)
+        {
+            const std::filesystem::path path = std::filesystem::path(root) / "Models" / relative;
+            std::error_code error;
+            if (std::filesystem::is_regular_file(path, error))
+            {
+                return path.string();
+            }
+        }
+        return {};
+    }
+
+    // Through the importer and preparation's materials and geometry, which keep the morph
+    // targets and joint sets the frame module deforms.
+    prep::PreparedScene load_prepared(const std::string &path)
+    {
+        importer::ImportResult result = importer::import_scene(path, importer::ImportOptions{});
+        if (!result.ok)
+        {
+            ASSERT_FAIL("import_scene(\"" + path + "\") failed: " + result.error);
+        }
+        prep::MaterialResult materials = prep::prepare_materials(result.scene, nullptr);
+        prep::GeometryResult geometry = prep::prepare_geometry(result.scene, materials, {}, nullptr, nullptr);
+        prep::PreparedScene out;
+        out.materials = std::move(materials.materials);
+        out.meshes = std::move(geometry.meshes);
+        out.metadata = std::move(result.scene);
+        out.metadata.meshes.clear();
+        out.bounds = frame::world_bounds(out, scene::Axis::PosY);
+        return out;
+    }
+
+    // Plays every animation, then all at once, over three loops forward and one backward, on
+    // the pool. Every deformed vertex stays finite and within ten radii of the rest bounds.
+    // Returns how far any deformed vertex moved from where its entry was first drawn.
+    double play_through(const prep::PreparedScene &s, platform::ThreadPool *pool)
+    {
+        frame::Runtime runtime(s, pool);
+        frame::FrameDesc out;
+        const prep::WorldBounds &rest = s.bounds;
+        const double reach = (10.0 * rest.radius) + 1.0;
+        std::vector<uint32_t> selections(s.metadata.animations.size() + 1, frame::ALL_ANIMATIONS);
+        for (size_t a = 0; a < s.metadata.animations.size(); ++a)
+        {
+            selections[a] = static_cast<uint32_t>(a);
+        }
+        std::vector<std::vector<vec3>> first; // per deformed entry, its first streams
+        double farthest = 0.0;
+        for (const uint32_t selection : selections)
+        {
+            const frame::PlaybackRange range = frame::playback_range(s.metadata, selection);
+            const double duration = range.end - range.start;
+            for (int step = -12; step < 36; ++step)
+            {
+                const dvec3 eye = rest.center + dvec3{ 0.0, 0.0, 3.0 * rest.radius };
+                runtime.update(playing(eye, selection, range.start + (duration * step / 12.0)), out);
+                for (const frame::Draw &draw : out.draws)
+                {
+                    if (draw.deformed == scene::NONE)
+                    {
+                        continue;
+                    }
+                    const frame::Deformed &streams = out.deformed[draw.deformed];
+                    for (const vec3 &n : streams.normals)
+                    {
+                        ASSERT_TRUE(std::isfinite(n.x) && std::isfinite(n.y) && std::isfinite(n.z));
+                    }
+                    const frame::InstanceTransform &t = out.instances[draw.first_instance];
+                    const auto row = [&](size_t r, const vec3 &p)
+                    {
+                        const vec4 &m = t.rows[r];
+                        return static_cast<double>((m.x * p.x) + (m.y * p.y) + (m.z * p.z) + m.w);
+                    };
+                    for (const vec3 &p : streams.positions)
+                    {
+                        const dvec3 world = out.view.eye + dvec3{ row(0, p), row(1, p), row(2, p) };
+                        ASSERT_TRUE(std::isfinite(world.x) && std::isfinite(world.y) && std::isfinite(world.z));
+                        ASSERT_TRUE(length(world - rest.center) < reach);
+                    }
+                    first.resize(out.deformed.size());
+                    std::vector<vec3> &start = first[draw.deformed];
+                    if (start.empty())
+                    {
+                        start = streams.positions;
+                    }
+                    for (size_t v = 0; v < start.size(); ++v)
+                    {
+                        const vec3 d = streams.positions[v] - start[v];
+                        farthest = std::max(farthest, static_cast<double>(std::sqrt(dot(d, d))));
+                    }
+                }
+            }
+        }
+        return farthest;
     }
 } // namespace
 
@@ -932,4 +1154,200 @@ TEST(frame, gltf_with_camera_lod_variants_and_light)
     runtime.update(input, out);
     ASSERT_TRUE(drawn_meshes(out) == std::vector<uint32_t>{ 0 });
     ASSERT_EQ(out.draws[0].material, uint32_t{ 2 });
+}
+
+// A skinned node draws once: its instances and its own transform do not apply. The streams are
+// relative to the anchor, the node's world translation, and the instance moves them there.
+TEST(frame, a_skinned_node_draws_once_at_its_anchor)
+{
+    const prep::PreparedScene s = skinned_strip(5);
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.0), out);
+    ASSERT_EQ(out.draws.size(), size_t{ 1 });
+    ASSERT_EQ(out.draws[0].instance_count, uint32_t{ 1 });
+    ASSERT_EQ(out.draws[0].deformed, uint32_t{ 0 });
+    ASSERT_FALSE(out.draws[0].flip_winding);
+    const frame::InstanceTransform &t = out.instances[0];
+    assert_vec3_near({ t.rows[0].x, t.rows[1].y, t.rows[2].z }, { 1.0f, 1.0f, 1.0f }, 0.0f);
+    assert_vec3_near({ t.rows[0].y, t.rows[0].z, t.rows[1].x }, { 0.0f, 0.0f, 0.0f }, 0.0f);
+    assert_vec3_near(instance_translation(out, 0), { 0.0f, 0.0f, -12.0f }, 0.0f);
+    // At time 0 the joints are at their bind pose, so the strip lies where its vertices say,
+    // 2 units in front of the anchor, whatever the skinned node's transform.
+    assert_vec3_near(out.deformed[0].positions[4], { 2.0f, 0.0f, 2.0f }, 1e-6f);
+
+    // A quarter second later joint 1 has turned 22.5 degrees and the morph lifts by 0.125; the
+    // tip, wholly on joint 1, swings about (1, 0, 0).
+    runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.25), out);
+    const double a = std::numbers::pi / 8.0;
+    assert_vec3_near(
+        out.deformed[0].positions[4],
+        { static_cast<float>(1.0 + std::cos(a)), static_cast<float>(std::sin(a)), 2.125f }, 1e-6f
+    );
+}
+
+TEST(frame, deformed_streams_change_with_time_not_with_the_camera)
+{
+    const prep::PreparedScene s = skinned_strip(5);
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.5), out);
+    ASSERT_TRUE(out.deformed[0].changed);
+    ASSERT_TRUE(out.dirty.geometry);
+
+    // A sentinel left in the stream shows nothing rewrote it.
+    out.deformed[0].positions[0] = { 99.0f, 99.0f, 99.0f };
+    frame::FrameInput moved = playing({ 3.0, 1.0, 7.0 }, 0, 0.5);
+    moved.camera.orientation = from_axis_angle({ 0.0, 1.0, 0.0 }, 0.3);
+    runtime.update(moved, out);
+    ASSERT_FALSE(out.deformed[0].changed);
+    ASSERT_FALSE(out.dirty.geometry || out.dirty.transforms);
+    assert_vec3_near(out.deformed[0].positions[0], { 99.0f, 99.0f, 99.0f }, 0.0f);
+
+    // A time a whole loop later wraps to the same pose.
+    runtime.update(playing({ 3.0, 1.0, 7.0 }, 0, 1.5), out);
+    ASSERT_FALSE(out.deformed[0].changed);
+
+    runtime.update(playing({ 3.0, 1.0, 7.0 }, 0, 0.6), out);
+    ASSERT_TRUE(out.deformed[0].changed);
+    ASSERT_TRUE(out.dirty.geometry && out.dirty.transforms);
+    assert_vec3_near(out.deformed[0].positions[0], { 0.0f, 0.0f, 2.3f }, 1e-6f);
+}
+
+// Animation 0 moves a lamp's parent; animation 1 holds the parent still elsewhere and drives a
+// morph.
+TEST(frame, dirty_flags_follow_the_animation)
+{
+    prep::PreparedScene s = scene_with_meshes(1);
+    scene::MorphShape lift;
+    lift.positions.assign(3, { 0.0f, 0.0f, 1.0f });
+    s.meshes[0].primitives[0].targets.resize(1);
+    s.meshes[0].primitives[0].targets[0].shapes = { lift };
+    const uint32_t mover = add_node(s, scene::Node{});
+    scene::Node lamp;
+    lamp.light = 0;
+    add_node(s, lamp, mover);
+    s.metadata.lights.emplace_back();
+    const uint32_t morphing = add_node(s, mesh_node(0));
+
+    scene::Animation slide;
+    add_channel(slide, mover, scene::AnimationPath::Translation, linear_sampler({ 0.0, 1.0 }, { 0, 0, 0, 1, 0, 0 }, 3));
+    s.metadata.animations.push_back(slide);
+    scene::Animation hold;
+    add_channel(hold, mover, scene::AnimationPath::Translation, linear_sampler({ 0.0, 1.0 }, { 2, 0, 0, 2, 0, 0 }, 3));
+    add_channel(hold, morphing, scene::AnimationPath::Weights, linear_sampler({ 0.0, 1.0 }, { 0, 1 }, 1));
+    s.metadata.animations.push_back(hold);
+
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    const frame::Dirty &d = out.dirty;
+    runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.25), out);
+    runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.5), out);
+    ASSERT_TRUE(d.transforms && d.lights && d.shadows_invalid());
+    ASSERT_FALSE(d.geometry || d.materials || d.environment || d.up_axis);
+    assert_vec3_near(out.lights[0].position, { 0.5f, 0.0f, -10.0f }, 1e-6f);
+
+    runtime.update(playing({ 1.0, 0.0, 10.0 }, 0, 0.5), out);
+    ASSERT_FALSE(d.transforms || d.lights || d.geometry || d.shadows_invalid());
+
+    runtime.update(playing({ 1.0, 0.0, 10.0 }, 1, 0.25), out);
+    ASSERT_TRUE(d.transforms && d.lights && d.geometry);
+    runtime.update(playing({ 1.0, 0.0, 10.0 }, 1, 0.5), out);
+    ASSERT_TRUE(d.geometry);
+    ASSERT_FALSE(d.transforms || d.lights);
+
+    // The rest pose puts the parent back and the weights to zero.
+    runtime.update(playing({ 1.0, 0.0, 10.0 }, scene::NONE, 0.5), out);
+    ASSERT_TRUE(d.transforms && d.lights && d.geometry);
+    assert_vec3_near(out.lights[0].position, { -1.0f, 0.0f, -10.0f }, 1e-6f);
+}
+
+// The owner slides from z = 0 to z = -20 over a second; past 15 units from the camera the
+// group switches to level 1.
+TEST(frame, lod_switches_as_an_animated_owner_moves)
+{
+    prep::PreparedScene s = scene_with_meshes(2);
+    const uint32_t owner = add_node(s, mesh_node(0));
+    const auto level1 = static_cast<uint32_t>(s.metadata.nodes.size());
+    s.metadata.nodes.push_back(mesh_node(1));
+    scene::LodGroup lod;
+    lod.levels = { owner, level1 };
+    lod.thresholds = { 15.0 };
+    lod.metric = scene::LodMetric::Distance;
+    s.metadata.nodes[owner].lod = lod;
+    scene::Animation slide;
+    add_channel(
+        slide, owner, scene::AnimationPath::Translation, linear_sampler({ 0.0, 1.0 }, { 0, 0, 0, 0, 0, -20 }, 3)
+    );
+    s.metadata.animations.push_back(slide);
+
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.1), out);
+    ASSERT_TRUE(drawn_meshes(out) == std::vector<uint32_t>{ 0 });
+    assert_vec3_near(instance_translation(out, 0), { 0.0f, 0.0f, -12.0f }, 1e-6f);
+    runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.5), out);
+    ASSERT_TRUE(drawn_meshes(out) == std::vector<uint32_t>{ 1 });
+    ASSERT_TRUE(out.dirty.geometry);
+}
+
+TEST(frame, deformation_is_independent_of_the_pool_and_reuses_its_arrays)
+{
+    const prep::PreparedScene s = skinned_strip(20000);
+    platform::ThreadPool one(1);
+    platform::ThreadPool eight(8);
+    frame::Runtime a(s, &one);
+    frame::Runtime b(s, &eight);
+    frame::FrameDesc out_a;
+    frame::FrameDesc out_b;
+    for (const double time : { 0.3, 0.7 })
+    {
+        a.update(playing({ 0.0, 0.0, 10.0 }, 0, time), out_a);
+        b.update(playing({ 0.0, 0.0, 10.0 }, 0, time), out_b);
+        ASSERT_TRUE(same_vec3s(out_a.deformed[0].positions, out_b.deformed[0].positions));
+        ASSERT_TRUE(same_vec3s(out_a.deformed[0].normals, out_b.deformed[0].normals));
+        ASSERT_TRUE(same_vec4s(out_a.deformed[0].tangents, out_b.deformed[0].tangents));
+    }
+
+    const auto arrays = [&]
+    {
+        const frame::Deformed &d = out_b.deformed[0];
+        return std::vector<const void *>{ out_b.draws.data(), out_b.instances.data(), out_b.deformed.data(),
+                                          d.positions.data(), d.normals.data(),       d.tangents.data(),
+                                          out_b.lights.data() };
+    };
+    const std::vector<const void *> before = arrays();
+    for (const double time : { 0.8, 0.9, 0.95 })
+    {
+        b.update(playing({ 1.0, 0.0, 10.0 + time }, 0, time), out_b);
+        ASSERT_TRUE(out_b.deformed[0].changed);
+        ASSERT_TRUE(arrays() == before);
+    }
+}
+
+TEST(frame, fox_fixture_plays_every_animation)
+{
+    const std::string path = sample_model("Fox/glTF-Binary/Fox.glb");
+    if (path.empty())
+    {
+        SKIP("Fox.glb is not fetched (tools/fetch_scenes.py --set ci)");
+    }
+    const prep::PreparedScene s = load_prepared(path);
+    ASSERT_EQ(s.metadata.animations.size(), size_t{ 3 });
+    platform::ThreadPool pool(4);
+    const double moved = play_through(s, &pool);
+    ASSERT_TRUE(moved > 0.01 * s.bounds.radius);
+}
+
+TEST(frame, morph_stress_test_fixture_plays_every_animation)
+{
+    const std::string path = sample_model("MorphStressTest/glTF-Binary/MorphStressTest.glb");
+    if (path.empty())
+    {
+        SKIP("MorphStressTest.glb is not fetched (tools/fetch_scenes.py --set perf)");
+    }
+    const prep::PreparedScene s = load_prepared(path);
+    platform::ThreadPool pool(4);
+    const double moved = play_through(s, &pool);
+    ASSERT_TRUE(moved > 0.01 * s.bounds.radius);
 }

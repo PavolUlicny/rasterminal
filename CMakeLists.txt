@@ -488,6 +488,8 @@ rasterminal_module(prep
 target_include_directories(rasterminal_prep SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/mikktspace)
 rasterminal_module(frame
   SOURCES
+    src/frame/animation.cpp
+    src/frame/deform.cpp
     src/frame/hierarchy.cpp
     src/frame/runtime.cpp
   USES prep scene platform math)
@@ -642,6 +644,8 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/prep/test_materials.cpp
     tests/prep/test_geometry.cpp
     tests/prep/test_textures.cpp
+    tests/frame/test_animation.cpp
+    tests/frame/test_deform.cpp
     tests/frame/test_runtime.cpp
     tests/render/test_interfaces.cpp
     tests/viewer/test_actions.cpp

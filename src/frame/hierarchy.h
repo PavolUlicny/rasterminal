@@ -25,7 +25,7 @@ namespace frame::detail
     // What does not change while the scene is loaded.
     struct Hierarchy
     {
-        std::vector<dmat4> local;
+        std::vector<dmat4> local; // at the rest pose
         // The node whose world transform a node's local one applies to: the parent, or for a LOD
         // level without one, the parent of the first group's owner.
         std::vector<uint32_t> world_parent;
@@ -41,8 +41,15 @@ namespace frame::detail
     // The rotation that turns the file's up axis to +Y; Unknown is +Y.
     [[nodiscard]] dmat4 up_rotation(scene::Axis up) noexcept;
 
-    // World transforms of every node, `up` applied at the root.
-    void compute_worlds(const Hierarchy &hierarchy, const dmat4 &up, std::vector<dmat4> &world);
+    // World transforms of every node from `local` (one per node, Hierarchy::local or a pose), `up`
+    // applied at the root.
+    void compute_worlds(
+        const Hierarchy &hierarchy, std::span<const dmat4> local, const dmat4 &up, std::vector<dmat4> &world
+    );
+
+    // The unit quaternion of the rotation matrix with columns x, y and z, which must be
+    // orthonormal and right-handed.
+    [[nodiscard]] dquat rotation_quat(const dvec3 &x, const dvec3 &y, const dvec3 &z) noexcept;
 
     // Calls visit(node) for each node drawn from `starts`, depth first: a hidden node hides its
     // subtree, children that are LOD levels are left to their group, and each group draws the

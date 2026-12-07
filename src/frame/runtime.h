@@ -3,6 +3,8 @@
 // The scene runtime (PLAN 4.6): per-scene state that turns a prepared scene and the viewer's
 // frame input into a frame description each frame.
 
+#include "src/frame/animation.h"
+#include "src/frame/deform.h"
 #include "src/frame/frame_desc.h"
 #include "src/frame/frame_input.h"
 #include "src/frame/hierarchy.h"
@@ -15,22 +17,32 @@
 #include <string>
 #include <vector>
 
+namespace platform
+{
+    class ThreadPool;
+} // namespace platform
+
 namespace frame
 {
     class Runtime
     {
       public:
-        // The scene must outlive the runtime. Nothing is computed until the first update.
-        explicit Runtime(const prep::PreparedScene &scene);
+        // The scene, and the pool when given, must outlive the runtime. The pool deforms large
+        // primitives in parallel; null deforms on the caller. Only animation channels are
+        // resolved here; nothing is placed until the first update.
+        explicit Runtime(const prep::PreparedScene &scene, platform::ThreadPool *pool = nullptr);
 
-        // Fills `out` in place, keeping its arrays' capacity. With the same scene and only the
-        // camera moving, nothing is allocated.
+        // Fills `out` in place, keeping its arrays' capacity. Pass the same `out` every frame:
+        // deformed streams are rewritten only when they change. With the same scene and only the
+        // camera moving, or the same animation playing, nothing is allocated.
         void update(const FrameInput &input, FrameDesc &out);
 
-        // World bounds for the current up axis (world_bounds below), valid after an update.
+        // World bounds at the rest pose for the current up axis (world_bounds below), valid after
+        // an update. Animation does not move them, so the shadow anchor stays put.
         [[nodiscard]] const prep::WorldBounds &bounds() const noexcept { return m_bounds; }
 
-        // Load notes the runtime adds, one per kind, after the first update.
+        // Load notes the runtime adds after the first update: one per kind, and one per animation
+        // with properties it does not play.
         [[nodiscard]] const std::vector<std::string> &notes() const noexcept { return m_notes; }
 
       private:
@@ -43,7 +55,30 @@ namespace frame
             uint32_t primitive = 0;
             uint32_t material = 0;
             uint32_t node = 0;
-            uint32_t sequence = 0; // generation order, which keeps the sort stable
+            uint32_t instance = scene::NONE;
+            uint32_t deformed = scene::NONE; // index into m_entries
+            uint32_t sequence = 0;           // generation order, which keeps the sort stable
+        };
+
+        // One primitive of one node that is morphed or skinned: FrameDesc::deformed at the same
+        // index.
+        struct Entry
+        {
+            uint32_t node = 0;
+            uint32_t mesh = 0;
+            uint32_t primitive = 0;
+            uint32_t skin = scene::NONE; // index into m_skins when skinned
+            bool drawn = false;
+            bool valid = false; // the streams in FrameDesc::deformed match the current inputs
+        };
+
+        struct SkinState
+        {
+            uint32_t node = 0;
+            uint32_t skin = 0;
+            scene::SkinningMethod method = scene::SkinningMethod::Linear;
+            detail::SkinPose pose;
+            bool changed = true;
         };
 
         // A primitive instance's transform to world space: the linear part in float, row-major,
@@ -56,6 +91,7 @@ namespace frame
 
         struct LightNode
         {
+            uint32_t node = 0;
             uint32_t light = 0;
             dvec3 position;  // world
             dvec3 direction; // world, the node's -Z
@@ -73,22 +109,41 @@ namespace frame
         };
 
         void start();
-        void place_scene(scene::Axis up);
+        void find_deformed();
+        void place_rest(scene::Axis up);
+        [[nodiscard]] bool pose_nodes(const FrameInput &input, bool up_changed);
+        void place_groups();
         [[nodiscard]] Eye eye_for(const FrameInput &input) const;
         static void fill_view(const FrameInput &input, const Eye &eye, View &view);
         [[nodiscard]] bool select_levels(const Eye &eye, double aspect);
+        [[nodiscard]] Placement placement_of(const Item &item, bool &flip) const;
         void build_draws(uint32_t variant);
+        [[nodiscard]] bool place_items();
+        void place_lights();
+        [[nodiscard]] bool lights_moved() const;
+        [[nodiscard]] bool deform_entries(FrameDesc &out);
         void fill_draws(const FrameInput &input, const dvec3 &eye, FrameDesc &out) const;
         void fill_lights(const FrameInput &input, const Eye &eye, FrameDesc &out) const;
 
         const prep::PreparedScene *m_scene; // never null
+        platform::ThreadPool *m_pool;
         bool m_started = false;
         FrameInput m_previous;
 
         detail::Hierarchy m_hierarchy;
+        detail::Animator m_animator;
+        dmat4 m_up;
+        std::vector<dmat4> m_local; // the pose: Hierarchy::local with animated nodes replaced
         std::vector<dmat4> m_world;
+        std::vector<dmat4> m_previous_world;
         prep::WorldBounds m_bounds;
         std::vector<uint32_t> m_camera_nodes; // per scene camera, the node carrying it
+
+        std::vector<SkinState> m_skins;
+        std::vector<uint32_t> m_skin_of;     // per node, index into m_skins or NONE
+        std::vector<Entry> m_entries;        // by node, then primitive
+        std::vector<uint32_t> m_entry_first; // per node, its first entry or NONE
+        std::vector<detail::MorphTerm> m_terms;
 
         // Per LOD group: the bounding sphere screen coverage measures, the owner's world origin
         // distance measures, and the level drawn this frame (NONE for none).

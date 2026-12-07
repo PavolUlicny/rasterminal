@@ -1,5 +1,7 @@
 #include "src/frame/runtime.h"
 
+#include "src/frame/animation.h"
+#include "src/frame/deform.h"
 #include "src/frame/frame_desc.h"
 #include "src/frame/frame_input.h"
 #include "src/frame/hierarchy.h"
@@ -21,8 +23,10 @@
 #include <limits>
 #include <numbers>
 #include <span>
+#include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace frame
@@ -122,13 +126,20 @@ namespace frame
         // deterministic without the buffer std::stable_sort allocates.
         template <class Item> auto sort_key(const Item &item)
         {
-            return std::tie(item.draw_class, item.mesh, item.primitive, item.material, item.flip, item.sequence);
+            return std::tie(
+                item.draw_class, item.mesh, item.primitive, item.material, item.flip, item.deformed, item.sequence
+            );
         }
 
         template <class Item> bool same_draw(const Item &a, const Item &b) noexcept
         {
             return a.draw_class == b.draw_class && a.mesh == b.mesh && a.primitive == b.primitive &&
-                   a.material == b.material && a.flip == b.flip;
+                   a.material == b.material && a.flip == b.flip && a.deformed == b.deformed;
+        }
+
+        bool same_matrices(const std::vector<dmat4> &a, const std::vector<dmat4> &b) noexcept
+        {
+            return std::ranges::equal(a, b, [](const dmat4 &x, const dmat4 &y) { return x.m == y.m; });
         }
 
         mat4 rotation_matrix(const std::array<dvec3, 3> &axes) noexcept
@@ -167,12 +178,17 @@ namespace frame
         }
     } // namespace
 
-    Runtime::Runtime(const prep::PreparedScene &scene) : m_scene(&scene) {}
+    Runtime::Runtime(const prep::PreparedScene &scene, platform::ThreadPool *pool)
+        : m_scene(&scene), m_pool(pool), m_animator(scene.metadata, scene.meshes)
+    {
+    }
 
     void Runtime::start()
     {
         const scene::Scene &meta = m_scene->metadata;
         m_hierarchy = detail::build_hierarchy(meta);
+        m_local = m_hierarchy.local;
+        find_deformed();
         m_camera_nodes.assign(meta.cameras.size(), scene::NONE);
         for (size_t i = 0; i < meta.nodes.size(); ++i)
         {
@@ -191,17 +207,106 @@ namespace frame
         {
             m_notes.emplace_back("area lights are drawn as spot lights with a 90 degree cone");
         }
+        if (std::ranges::any_of(
+                m_skins, [&](const SkinState &s) { return meta.skins[s.skin].method == scene::SkinningMethod::Blended; }
+            ))
+        {
+            m_notes.emplace_back("blended skins are skinned linearly: preparation does not keep skin:dq_weight");
+        }
+        const std::vector<std::string> &played = m_animator.notes();
+        m_notes.insert(m_notes.end(), played.begin(), played.end());
     }
 
-    // World transforms, the scene bounds and the LOD groups' spheres: everything that moves
-    // with a node, here only with the up axis until animation arrives.
-    void Runtime::place_scene(scene::Axis up)
+    // Every primitive that deforms gets an entry: those with morph targets, and those with
+    // joint sets under a skinned node. A skinned node's primitives without joint sets and
+    // targets draw through the node's world transform, which is where scene.h places them.
+    void Runtime::find_deformed()
     {
-        detail::compute_worlds(m_hierarchy, detail::up_rotation(up), m_world);
+        const scene::Scene &meta = m_scene->metadata;
+        m_skin_of.assign(meta.nodes.size(), scene::NONE);
+        m_entry_first.assign(meta.nodes.size(), scene::NONE);
+        for (size_t n = 0; n < meta.nodes.size(); ++n)
+        {
+            const scene::Node &node = meta.nodes[n];
+            if (node.mesh >= m_scene->meshes.size())
+            {
+                continue;
+            }
+            const std::vector<prep::PreparedPrimitive> &primitives = m_scene->meshes[node.mesh].primitives;
+            const auto index = static_cast<uint32_t>(n);
+            const bool skinned =
+                node.skin < meta.skins.size() && std::ranges::any_of(
+                                                     primitives, [](const prep::PreparedPrimitive &p)
+                                                     { return !p.joints.empty() && !p.positions.empty(); }
+                                                 );
+            if (skinned)
+            {
+                m_skin_of[n] = static_cast<uint32_t>(m_skins.size());
+                SkinState state;
+                state.node = index;
+                state.skin = node.skin;
+                // Blended needs a dual quaternion share per vertex, which prepared primitives
+                // do not carry.
+                const scene::SkinningMethod method = meta.skins[node.skin].method;
+                state.method = method == scene::SkinningMethod::Blended ? scene::SkinningMethod::Linear : method;
+                m_skins.push_back(std::move(state));
+            }
+            for (size_t p = 0; p < primitives.size(); ++p)
+            {
+                const prep::PreparedPrimitive &primitive = primitives[p];
+                const bool skin = skinned && !primitive.joints.empty();
+                if (primitive.positions.empty() || (!skin && primitive.targets.empty()))
+                {
+                    continue;
+                }
+                if (m_entry_first[n] == scene::NONE)
+                {
+                    m_entry_first[n] = static_cast<uint32_t>(m_entries.size());
+                }
+                Entry entry;
+                entry.node = index;
+                entry.mesh = node.mesh;
+                entry.primitive = static_cast<uint32_t>(p);
+                entry.skin = skin ? m_skin_of[n] : scene::NONE;
+                m_entries.push_back(entry);
+            }
+        }
+    }
+
+    // The rest pose's world transforms and bounds for the up axis.
+    void Runtime::place_rest(scene::Axis up)
+    {
+        m_up = detail::up_rotation(up);
+        detail::compute_worlds(m_hierarchy, m_hierarchy.local, m_up, m_world);
         dbox box;
         detail::add_drawn_bounds(*m_scene, m_hierarchy, m_world, m_hierarchy.roots, m_stack, box);
         m_bounds = world_bounds_of(box);
+    }
 
+    // Poses the nodes for the input's animation and time. Returns whether any world transform
+    // changed; skins are posed again when one did.
+    bool Runtime::pose_nodes(const FrameInput &input, bool up_changed)
+    {
+        const bool sampled = m_animator.update(input.animation, input.time, m_hierarchy.local, m_local);
+        bool moved = up_changed;
+        if (up_changed || sampled)
+        {
+            std::swap(m_world, m_previous_world);
+            detail::compute_worlds(m_hierarchy, m_local, m_up, m_world);
+            moved = up_changed || !same_matrices(m_world, m_previous_world);
+        }
+        const scene::Scene &meta = m_scene->metadata;
+        for (SkinState &state : m_skins)
+        {
+            state.changed =
+                moved && detail::pose_skin(meta.skins[state.skin], m_world, state.node, state.method, state.pose);
+        }
+        return moved;
+    }
+
+    // The LOD groups' spheres and owner origins follow animated nodes.
+    void Runtime::place_groups()
+    {
         for (size_t g = 0; g < m_hierarchy.groups.size(); ++g)
         {
             const uint32_t owner = m_hierarchy.groups[g].owner;
@@ -361,6 +466,31 @@ namespace frame
         return changed;
     }
 
+    Runtime::Placement Runtime::placement_of(const Item &item, bool &flip) const
+    {
+        Placement placement;
+        // Skinned streams are in world orientation relative to the skin's anchor.
+        if (item.deformed != scene::NONE && m_entries[item.deformed].skin != scene::NONE)
+        {
+            const detail::SkinPose &pose = m_skins[m_entries[item.deformed].skin].pose;
+            placement.linear = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+            placement.translation = pose.anchor;
+            flip = pose.flip;
+            return placement;
+        }
+        const dmat4 model = detail::model_matrix(*m_scene, m_world, item.node, item.instance);
+        for (size_t r = 0; r < 3; ++r)
+        {
+            for (size_t c = 0; c < 3; ++c)
+            {
+                placement.linear[(r * 3) + c] = static_cast<float>(model.m[(c * 4) + r]);
+            }
+        }
+        placement.translation = translation(model);
+        flip = determinant3(model) < 0.0;
+        return placement;
+    }
+
     void Runtime::build_draws(uint32_t variant)
     {
         const scene::Scene &meta = m_scene->metadata;
@@ -368,43 +498,36 @@ namespace frame
         m_items.clear();
         m_item_placements.clear();
         m_lights.clear();
+        for (Entry &entry : m_entries)
+        {
+            entry.drawn = false;
+        }
 
         const auto level_of = [this](uint32_t group) { return m_levels[group]; };
         const auto add = [&](uint32_t index)
         {
             const scene::Node &node = meta.nodes[index];
-            const dmat4 &world = m_world[index];
             if (node.light < meta.lights.size())
             {
-                m_lights.push_back({ node.light, translation(world),
+                const dmat4 &world = m_world[index];
+                m_lights.push_back({ index, node.light, translation(world),
                                      normalize(transform_direction(world, { 0.0, 0.0, -1.0 })) });
             }
             if (node.mesh >= m_scene->meshes.size())
             {
                 return;
             }
-            // TODO(2.10b): skinned primitives draw at the rest pose through the node's world
-            // transform; deform them through their joints into FrameDesc::deformed instead.
             const bool many = detail::instanced(node);
             const size_t count = many ? node.instances.size() : 1;
             const std::vector<prep::PreparedPrimitive> &primitives = m_scene->meshes[node.mesh].primitives;
             for (size_t j = 0; j < count; ++j)
             {
-                const dmat4 model =
-                    detail::model_matrix(*m_scene, m_world, index, many ? static_cast<uint32_t>(j) : scene::NONE);
-                Placement placement;
-                for (size_t r = 0; r < 3; ++r)
-                {
-                    for (size_t c = 0; c < 3; ++c)
-                    {
-                        placement.linear[(r * 3) + c] = static_cast<float>(model.m[(c * 4) + r]);
-                    }
-                }
-                placement.translation = translation(model);
-                const bool flip = determinant3(model) < 0.0;
+                uint32_t entry = m_entry_first[index];
                 for (size_t p = 0; p < primitives.size(); ++p)
                 {
                     const prep::PreparedPrimitive &primitive = primitives[p];
+                    const bool deformed =
+                        entry < m_entries.size() && m_entries[entry].node == index && m_entries[entry].primitive == p;
                     if (primitive.positions.empty())
                     {
                         continue;
@@ -413,14 +536,19 @@ namespace frame
                     const prep::Material *record = material < materials.size() ? &materials[material] : nullptr;
                     Item item;
                     item.draw_class = draw_class_of(primitive.topology, record);
-                    item.flip = flip;
                     item.mesh = node.mesh;
                     item.primitive = static_cast<uint32_t>(p);
                     item.material = material;
                     item.node = index;
+                    item.instance = many ? static_cast<uint32_t>(j) : scene::NONE;
+                    item.deformed = deformed ? entry : scene::NONE;
                     item.sequence = static_cast<uint32_t>(m_items.size());
+                    m_item_placements.push_back(placement_of(item, item.flip));
                     m_items.push_back(item);
-                    m_item_placements.push_back(placement);
+                    if (deformed)
+                    {
+                        m_entries[entry++].drawn = true;
+                    }
                 }
             }
         };
@@ -440,6 +568,7 @@ namespace frame
                 draw.primitive = item.primitive;
                 draw.material = item.material;
                 draw.first_instance = static_cast<uint32_t>(i);
+                draw.deformed = item.deformed;
                 draw.draw_class = item.draw_class;
                 draw.flip_winding = item.flip;
                 m_draws.push_back(draw);
@@ -448,6 +577,88 @@ namespace frame
             m_placements[i] = m_item_placements[item.sequence];
             m_instance_nodes[i] = item.node;
         }
+        for (Entry &entry : m_entries)
+        {
+            entry.valid = entry.valid && entry.drawn;
+        }
+    }
+
+    // Placements again after nodes moved. Returns false when a determinant sign changed, which
+    // moves instances between draws: the draw list must be built again.
+    bool Runtime::place_items()
+    {
+        for (size_t i = 0; i < m_items.size(); ++i)
+        {
+            bool flip = false;
+            m_placements[i] = placement_of(m_items[i], flip);
+            if (flip != m_items[i].flip)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void Runtime::place_lights()
+    {
+        for (LightNode &light : m_lights)
+        {
+            const dmat4 &world = m_world[light.node];
+            light.position = translation(world);
+            light.direction = normalize(transform_direction(world, { 0.0, 0.0, -1.0 }));
+        }
+    }
+
+    // Valid after pose computed new world transforms.
+    bool Runtime::lights_moved() const
+    {
+        return std::ranges::any_of(
+            m_lights, [&](const LightNode &light) { return m_world[light.node].m != m_previous_world[light.node].m; }
+        );
+    }
+
+    // Recomputes the drawn entries whose inputs changed: the node's morph weights, its skin's
+    // joint matrices, or the entry was not drawn last frame. Returns whether any did.
+    bool Runtime::deform_entries(FrameDesc &out)
+    {
+        if (out.deformed.size() != m_entries.size())
+        {
+            out.deformed.resize(m_entries.size());
+            for (Entry &entry : m_entries)
+            {
+                entry.valid = false;
+            }
+        }
+        bool any = false;
+        for (size_t e = 0; e < m_entries.size(); ++e)
+        {
+            Entry &entry = m_entries[e];
+            Deformed &streams = out.deformed[e];
+            const prep::PreparedMesh &mesh = m_scene->meshes[entry.mesh];
+            const prep::PreparedPrimitive &primitive = mesh.primitives[entry.primitive];
+            const bool stale = !entry.valid || (entry.skin != scene::NONE && m_skins[entry.skin].changed) ||
+                               (!primitive.targets.empty() && m_animator.weights_changed(entry.node));
+            streams.changed = entry.drawn && stale;
+            if (!streams.changed)
+            {
+                continue;
+            }
+            m_terms.clear();
+            const std::span<const float> weights = m_animator.weights(entry.node);
+            for (size_t t = 0; t < std::min(weights.size(), primitive.targets.size()); ++t)
+            {
+                detail::add_morph_terms(primitive.targets[t], weights[t], m_terms);
+            }
+            detail::DeformSource source;
+            source.primitive = &primitive;
+            source.terms = m_terms;
+            source.origin = mesh.origin;
+            source.skin = entry.skin != scene::NONE ? &m_skins[entry.skin].pose : nullptr;
+            detail::deform(source, streams, m_pool);
+            entry.valid = true;
+            any = true;
+        }
+        return any;
     }
 
     void Runtime::fill_draws(const FrameInput &input, const dvec3 &eye, FrameDesc &out) const
@@ -549,18 +760,33 @@ namespace frame
         const bool variant_changed = fresh || input.variant != previous.variant;
         if (up_changed)
         {
-            place_scene(input.up);
+            place_rest(input.up);
+        }
+        const bool moved = pose_nodes(input, up_changed);
+        if (moved)
+        {
+            place_groups();
         }
 
         const Eye eye = eye_for(input);
         fill_view(input, eye, out.view);
         const bool levels_changed = select_levels(eye, viewport_aspect(input));
-        if (up_changed || variant_changed || levels_changed)
+        bool rebuild = up_changed || variant_changed || levels_changed;
+        if (!rebuild && moved && !place_items())
+        {
+            rebuild = true;
+        }
+        if (rebuild)
         {
             build_draws(input.variant);
         }
+        else if (moved)
+        {
+            place_lights();
+        }
+        const bool lights_changed = up_changed || (moved && lights_moved());
         fill_draws(input, eye.position, out);
-        out.deformed.clear();
+        const bool deformed = deform_entries(out);
         fill_lights(input, eye, out);
         out.derived_light = false;
         out.shadow_maps.clear();
@@ -579,10 +805,10 @@ namespace frame
         out.environment_rotation = to_mat4(to_dmat4(turn) * up * own);
 
         Dirty &dirty = out.dirty;
-        dirty.geometry = fresh || levels_changed;
-        dirty.transforms = up_changed;
+        dirty.geometry = fresh || levels_changed || deformed;
+        dirty.transforms = moved;
         dirty.materials = variant_changed;
-        dirty.lights = up_changed || levels_changed || input.scene_lights != previous.scene_lights ||
+        dirty.lights = lights_changed || levels_changed || input.scene_lights != previous.scene_lights ||
                        input.headlight != previous.headlight;
         dirty.environment = fresh || (up_changed && chosen > 0) ||
                             input.look.environment != previous.look.environment ||
@@ -597,7 +823,7 @@ namespace frame
     {
         const detail::Hierarchy hierarchy = detail::build_hierarchy(scene.metadata);
         std::vector<dmat4> world;
-        detail::compute_worlds(hierarchy, detail::up_rotation(up), world);
+        detail::compute_worlds(hierarchy, hierarchy.local, detail::up_rotation(up), world);
         std::vector<uint32_t> stack;
         dbox box;
         detail::add_drawn_bounds(scene, hierarchy, world, hierarchy.roots, stack, box);

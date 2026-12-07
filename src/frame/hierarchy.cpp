@@ -8,6 +8,7 @@
 #include "src/scene/types.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -145,14 +146,44 @@ namespace frame::detail
         return rotation_to_y(axis);
     }
 
-    void compute_worlds(const Hierarchy &hierarchy, const dmat4 &up, std::vector<dmat4> &world)
+    void
+    compute_worlds(const Hierarchy &hierarchy, std::span<const dmat4> local, const dmat4 &up, std::vector<dmat4> &world)
     {
-        world.resize(hierarchy.local.size());
+        world.resize(local.size());
         for (const uint32_t n : hierarchy.order)
         {
             const uint32_t parent = hierarchy.world_parent[n];
-            world[n] = (parent == scene::NONE ? up : world[parent]) * hierarchy.local[n];
+            world[n] = (parent == scene::NONE ? up : world[parent]) * local[n];
         }
+    }
+
+    // Shepperd's method: divides by the largest of the four diagonal combinations, so no
+    // rotation loses precision.
+    dquat rotation_quat(const dvec3 &x, const dvec3 &y, const dvec3 &z) noexcept
+    {
+        const double trace = x.x + y.y + z.z;
+        dquat q;
+        if (trace > 0.0)
+        {
+            const double s = 2.0 * std::sqrt(trace + 1.0);
+            q = { (y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, 0.25 * s };
+        }
+        else if (x.x > y.y && x.x > z.z)
+        {
+            const double s = 2.0 * std::sqrt(1.0 + x.x - y.y - z.z);
+            q = { 0.25 * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s };
+        }
+        else if (y.y > z.z)
+        {
+            const double s = 2.0 * std::sqrt(1.0 + y.y - x.x - z.z);
+            q = { (y.x + x.y) / s, 0.25 * s, (z.y + y.z) / s, (z.x - x.z) / s };
+        }
+        else
+        {
+            const double s = 2.0 * std::sqrt(1.0 + z.z - x.x - y.y);
+            q = { (z.x + x.z) / s, (z.y + y.z) / s, 0.25 * s, (x.y - y.x) / s };
+        }
+        return normalize(q);
     }
 
     dmat4 model_matrix(

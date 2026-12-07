@@ -1,0 +1,410 @@
+#include "tests/test.h"
+
+#include "src/frame/animation.h"
+#include "src/frame/frame_desc.h"
+#include "src/frame/frame_input.h"
+#include "src/frame/runtime.h"
+#include "src/math/dlinalg.h"
+#include "src/math/linalg.h"
+#include "src/prep/material.h"
+#include "src/prep/prepared_scene.h"
+#include "src/scene/scene.h"
+#include "src/scene/types.h"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <numbers>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    constexpr double PI = std::numbers::pi;
+
+    scene::AnimationSampler sampler_of(
+        std::vector<double> times,
+        std::vector<float> values,
+        uint32_t components,
+        scene::Interpolation interpolation = scene::Interpolation::Linear
+    )
+    {
+        scene::AnimationSampler s;
+        s.times = std::move(times);
+        s.values = std::move(values);
+        s.components = components;
+        s.interpolation = interpolation;
+        return s;
+    }
+
+    // One channel driving `path` of `node` through a sampler of its own.
+    scene::Animation animation_of(uint32_t node, scene::AnimationPath path, scene::AnimationSampler sampler)
+    {
+        scene::Animation a;
+        a.samplers.push_back(std::move(sampler));
+        scene::AnimationChannel channel;
+        channel.sampler = 0;
+        channel.node = node;
+        channel.path = path;
+        a.channels.push_back(channel);
+        return a;
+    }
+
+    std::vector<double> sample_at(const scene::AnimationSampler &s, double t, bool rotation = false)
+    {
+        std::vector<double> out(s.components);
+        uint32_t key = 0;
+        frame::detail::sample(s, t, rotation, key, out);
+        return out;
+    }
+
+    void assert_values(const std::vector<double> &got, const std::vector<double> &want, double eps)
+    {
+        ASSERT_EQ(got.size(), want.size());
+        for (size_t i = 0; i < got.size(); ++i)
+        {
+            ASSERT_NEAR(got[i], want[i], eps);
+        }
+    }
+
+    void assert_vec3_near(const vec3 &a, const vec3 &b, float eps)
+    {
+        ASSERT_NEAR(a.x, b.x, eps);
+        ASSERT_NEAR(a.y, b.y, eps);
+        ASSERT_NEAR(a.z, b.z, eps);
+    }
+
+    dquat quat_of(const std::vector<double> &v)
+    {
+        return { v[0], v[1], v[2], v[3] };
+    }
+
+    prep::PreparedPrimitive triangle()
+    {
+        prep::PreparedPrimitive p;
+        p.positions = { { -1.0f, -1.0f, 0.0f }, { 1.0f, -1.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } };
+        p.normals = { { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f } };
+        p.indices = { 0, 1, 2 };
+        p.bounds.min = { -1.0f, -1.0f, 0.0f };
+        p.bounds.max = { 1.0f, 1.0f, 0.0f };
+        p.bounds.radius = 1.5f;
+        return p;
+    }
+
+    // A one-triangle mesh and no nodes.
+    prep::PreparedScene scene_with_mesh()
+    {
+        prep::PreparedScene s;
+        s.materials.push_back(prep::Material{});
+        prep::PreparedMesh mesh;
+        mesh.primitives.push_back(triangle());
+        s.meshes.push_back(std::move(mesh));
+        s.metadata.scenes.emplace_back();
+        s.metadata.default_scene = 0;
+        return s;
+    }
+
+    uint32_t add_root(prep::PreparedScene &s, scene::Node node)
+    {
+        const auto index = static_cast<uint32_t>(s.metadata.nodes.size());
+        s.metadata.scenes[0].nodes.push_back(index);
+        s.metadata.nodes.push_back(std::move(node));
+        return index;
+    }
+
+    // A free camera at the origin looking down -Z.
+    frame::FrameInput input_at_time(uint32_t animation, double time)
+    {
+        frame::FrameInput input;
+        input.camera.yfov = PI / 2.0;
+        input.output_width = 100;
+        input.output_height = 100;
+        input.animation = animation;
+        input.time = time;
+        return input;
+    }
+
+    vec3 instance_translation(const frame::FrameDesc &desc, size_t i)
+    {
+        const frame::InstanceTransform &t = desc.instances[i];
+        return { t.rows[0].w, t.rows[1].w, t.rows[2].w };
+    }
+} // namespace
+
+TEST(frame_animation, playback_range_is_stated_or_runs_over_the_keys)
+{
+    scene::Scene s;
+    s.animations.push_back(
+        animation_of(0, scene::AnimationPath::Scale, sampler_of({ 1.0, 3.0 }, { 0, 0, 0, 1, 1, 1 }, 3))
+    );
+    s.animations.push_back(
+        animation_of(0, scene::AnimationPath::Scale, sampler_of({ -1.0, 2.0 }, { 0, 0, 0, 1, 1, 1 }, 3))
+    );
+    scene::Animation stated =
+        animation_of(0, scene::AnimationPath::Scale, sampler_of({ 0.0, 9.0 }, { 0, 0, 0, 1, 1, 1 }, 3));
+    stated.start = 0.5;
+    stated.end = 1.5;
+    s.animations.push_back(stated);
+
+    // Keys from 1 to 3 still start the range at 0, as glTF players do.
+    const frame::PlaybackRange derived = frame::playback_range(s, 0);
+    ASSERT_EQ(derived.start, 0.0);
+    ASSERT_EQ(derived.end, 3.0);
+    ASSERT_EQ(frame::playback_range(s, 1).start, -1.0);
+    ASSERT_EQ(frame::playback_range(s, 2).start, 0.5);
+    ASSERT_EQ(frame::playback_range(s, 2).end, 1.5);
+    // The stated range wins over the keys at 9 seconds.
+    const frame::PlaybackRange all = frame::playback_range(s, frame::ALL_ANIMATIONS);
+    ASSERT_EQ(all.start, -1.0);
+    ASSERT_EQ(all.end, 3.0);
+    ASSERT_EQ(frame::playback_range(s, scene::NONE).end, 0.0);
+    ASSERT_EQ(frame::playback_range(s, 7).end, 0.0);
+}
+
+TEST(frame_animation, playback_time_loops_both_ways)
+{
+    const frame::PlaybackRange range{ 1.0, 4.0 };
+    ASSERT_NEAR(frame::detail::playback_time(range, 0.5), 1.5, 1e-12);
+    ASSERT_NEAR(frame::detail::playback_time(range, 4.0), 2.0, 1e-12);
+    ASSERT_NEAR(frame::detail::playback_time(range, 3.0), 1.0, 1e-12);
+    // Backward playback: -0.5 is 2.5 seconds into the range.
+    ASSERT_NEAR(frame::detail::playback_time(range, -0.5), 3.5, 1e-12);
+    ASSERT_NEAR(frame::detail::playback_time(range, -6.0), 1.0, 1e-12);
+    ASSERT_EQ(frame::detail::playback_time({ 2.0, 2.0 }, 5.0), 2.0);
+    ASSERT_EQ(frame::detail::playback_time(range, std::numeric_limits<double>::infinity()), 1.0);
+}
+
+TEST(frame_animation, translation_by_step_linear_and_cubic_spline)
+{
+    const std::vector<float> values = { 0, 0, 0, 2, 0, 0, 2, 4, 0 };
+    const scene::AnimationSampler step = sampler_of({ 0.0, 1.0, 3.0 }, values, 3, scene::Interpolation::Step);
+    assert_values(sample_at(step, 0.5), { 0, 0, 0 }, 0.0);
+    assert_values(sample_at(step, 1.0), { 2, 0, 0 }, 0.0);
+    assert_values(sample_at(step, 2.9), { 2, 0, 0 }, 0.0);
+
+    const scene::AnimationSampler linear = sampler_of({ 0.0, 1.0, 3.0 }, values, 3);
+    assert_values(sample_at(linear, 0.5), { 1, 0, 0 }, 1e-12);
+    assert_values(sample_at(linear, 1.0), { 2, 0, 0 }, 1e-12);
+    assert_values(sample_at(linear, 2.0), { 2, 2, 0 }, 1e-12);
+    assert_values(sample_at(linear, -1.0), { 0, 0, 0 }, 0.0);
+    assert_values(sample_at(linear, 5.0), { 2, 4, 0 }, 0.0);
+
+    // Keys 0 and 1 at times 0 and 2 on x, out-tangent 1, in-tangent 0. Midway the Hermite
+    // basis gives 0.5 * 0 + 0.25 * 1 * dt + 0.5 * 1 = 0.75 with the tangent scaled by dt = 2;
+    // unscaled it would be 0.625. y holds 3 with zero tangents.
+    const scene::AnimationSampler cubic = sampler_of(
+        { 0.0, 2.0 }, { 0, 0, 0, 0, 3, 0, 1, 0, 0, 0, 0, 0, 1, 3, 0, 5, 0, 0 }, 3, scene::Interpolation::CubicSpline
+    );
+    assert_values(sample_at(cubic, 1.0), { 0.75, 3, 0 }, 1e-12);
+    assert_values(sample_at(cubic, 0.0), { 0, 3, 0 }, 0.0);
+    assert_values(sample_at(cubic, 2.0), { 1, 3, 0 }, 0.0);
+    // Held outside: the value, never a tangent.
+    assert_values(sample_at(cubic, -1.0), { 0, 3, 0 }, 0.0);
+    assert_values(sample_at(cubic, 9.0), { 1, 3, 0 }, 0.0);
+
+    const scene::AnimationSampler single = sampler_of({ 4.0 }, { 7, 8, 9 }, 3);
+    assert_values(sample_at(single, 0.0), { 7, 8, 9 }, 0.0);
+}
+
+// The cached segment must give what a fresh search gives, whichever way time moves.
+TEST(frame_animation, the_cached_key_matches_a_fresh_search)
+{
+    std::vector<double> times;
+    std::vector<float> values;
+    for (int i = 0; i < 50; ++i)
+    {
+        times.push_back(0.1 * i);
+        values.push_back(static_cast<float>((i * 7) % 13));
+    }
+    const scene::AnimationSampler s = sampler_of(times, values, 1);
+    uint32_t key = 0;
+    std::vector<double> cached(1);
+    for (const double t : { 0.05, 0.13, 0.21, 2.0, 1.95, 1.87, 4.8, 0.31, 3.33, 3.25 })
+    {
+        frame::detail::sample(s, t, false, key, cached);
+        ASSERT_EQ(cached[0], sample_at(s, t)[0]);
+    }
+}
+
+TEST(frame_animation, rotation_slerps_along_the_shorter_arc)
+{
+    // The second key is the 90 degree turn about Z with its sign flipped: the same rotation, so
+    // the shorter arc turns 45 degrees halfway.
+    const double h = std::sqrt(0.5);
+    const scene::AnimationSampler s =
+        sampler_of({ 0.0, 1.0 }, { 0, 0, 0, 1, 0, 0, static_cast<float>(-h), static_cast<float>(-h) }, 4);
+    const dvec3 x = rotate(quat_of(sample_at(s, 0.5, true)), { 1.0, 0.0, 0.0 });
+    ASSERT_NEAR(x.x, h, 1e-7);
+    ASSERT_NEAR(x.y, h, 1e-7);
+
+    // A quarter of the way slerp turns exactly 22.5 degrees; normalized lerp would give 21.6.
+    const dvec3 q = rotate(quat_of(sample_at(s, 0.25, true)), { 1.0, 0.0, 0.0 });
+    ASSERT_NEAR(std::atan2(q.y, q.x), PI / 8.0, 1e-7);
+}
+
+TEST(frame_animation, cubic_rotation_is_normalized)
+{
+    const double h = std::sqrt(0.5);
+    const auto f = [](double v) { return static_cast<float>(v); };
+    const scene::AnimationSampler s = sampler_of(
+        { 0.0, 1.0 }, { 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, f(h), f(h), 0, 0, 0, 0 }, 4,
+        scene::Interpolation::CubicSpline
+    );
+    const dquat q = quat_of(sample_at(s, 0.5, true));
+    ASSERT_NEAR((q.x * q.x) + (q.y * q.y) + (q.z * q.z) + (q.w * q.w), 1.0, 1e-12);
+}
+
+TEST(frame_animation, a_weights_channel_drives_the_morph)
+{
+    prep::PreparedScene s = scene_with_mesh();
+    scene::MorphTarget target;
+    scene::MorphShape shape;
+    shape.positions.assign(3, { 0.0f, 0.0f, 1.0f });
+    target.shapes.push_back(shape);
+    s.meshes[0].primitives[0].targets.push_back(target);
+    scene::Node node;
+    node.mesh = 0;
+    add_root(s, node);
+    s.metadata.animations.push_back(
+        animation_of(0, scene::AnimationPath::Weights, sampler_of({ 0.0, 2.0 }, { 0, 2 }, 1))
+    );
+
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(input_at_time(0, 0.5), out);
+    ASSERT_EQ(out.deformed.size(), size_t{ 1 });
+    ASSERT_EQ(out.draws[0].deformed, uint32_t{ 0 });
+    ASSERT_NEAR(out.deformed[0].positions[2].z, 0.5f, 1e-6f);
+    ASSERT_EQ(out.deformed[0].positions[2].y, 1.0f);
+
+    // The rest pose takes the default weights, zero here.
+    runtime.update(input_at_time(scene::NONE, 0.5), out);
+    ASSERT_TRUE(out.deformed[0].changed);
+    ASSERT_EQ(out.deformed[0].positions[2].z, 0.0f);
+}
+
+TEST(frame_animation, default_weights_come_from_the_node_then_the_mesh_then_zero)
+{
+    prep::PreparedScene s = scene_with_mesh();
+    scene::MorphTarget target;
+    target.shapes.emplace_back();
+    s.meshes[0].primitives[0].targets = { target, target };
+    s.meshes[0].morph_weights = { 0.3f, 0.4f };
+    s.meshes.push_back(s.meshes[0]);
+    s.meshes[1].morph_weights.clear();
+    s.meshes.push_back(scene_with_mesh().meshes[0]);
+
+    scene::Node own;
+    own.mesh = 0;
+    own.morph_weights = { 0.1f, 0.2f };
+    add_root(s, own);
+    scene::Node from_mesh;
+    from_mesh.mesh = 0;
+    add_root(s, from_mesh);
+    scene::Node zero;
+    zero.mesh = 1;
+    add_root(s, zero);
+    scene::Node none;
+    none.mesh = 2;
+    add_root(s, none);
+
+    const frame::detail::Animator animator(s.metadata, s.meshes);
+    const auto weights = [&](uint32_t n)
+    {
+        const std::span<const float> w = animator.weights(n);
+        return std::vector<float>(w.begin(), w.end());
+    };
+    ASSERT_TRUE(weights(0) == std::vector<float>({ 0.1f, 0.2f }));
+    ASSERT_TRUE(weights(1) == std::vector<float>({ 0.3f, 0.4f }));
+    ASSERT_TRUE(weights(2) == std::vector<float>({ 0.0f, 0.0f }));
+    ASSERT_TRUE(weights(3).empty());
+}
+
+// A pointer at a node's translation plays like the node path; a pointer at anything else is
+// noted once for its animation and not played.
+TEST(frame_animation, pointer_channels_other_than_node_paths_are_noted_once)
+{
+    prep::PreparedScene s = scene_with_mesh();
+    scene::Node node;
+    node.mesh = 0;
+    add_root(s, node);
+
+    scene::Animation a;
+    a.name = "colors";
+    a.samplers.push_back(sampler_of({ 0.0, 1.0 }, { 0, 0, 0, 1, 1, 1, 1, 1 }, 4));
+    a.samplers.push_back(sampler_of({ 0.0, 1.0 }, { 0, 0, 0, 0, 0, 4 }, 3));
+    scene::AnimationChannel color;
+    color.sampler = 0;
+    color.path = scene::AnimationPath::Pointer;
+    color.pointer = "/materials/0/pbrMetallicRoughness/baseColorFactor";
+    a.channels = { color, color };
+    scene::AnimationChannel moved;
+    moved.sampler = 1;
+    moved.path = scene::AnimationPath::Pointer;
+    moved.pointer = "/nodes/0/translation";
+    a.channels.push_back(moved);
+    s.metadata.animations.push_back(a);
+    s.metadata.animations.push_back(animation_of(0, scene::AnimationPath::Scale, sampler_of({ 0.0 }, { 1, 1, 1 }, 3)));
+
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(input_at_time(frame::ALL_ANIMATIONS, 0.5), out);
+    ASSERT_EQ(runtime.notes().size(), size_t{ 1 });
+    ASSERT_TRUE(
+        runtime.notes()[0] == "animation \"colors\": animated properties other than node transforms and morph "
+                              "weights are not played yet"
+    );
+    ASSERT_NEAR(instance_translation(out, 0).z, 2.0f, 1e-6f);
+}
+
+// scene.h forbids it, but a scene built in code can animate a matrix node: the matrix splits
+// into translation, rotation and scale once, and the channel replaces only the rotation.
+TEST(frame_animation, a_matrix_node_animated_in_rotation_keeps_translation_and_scale)
+{
+    prep::PreparedScene s = scene_with_mesh();
+    scene::Node node;
+    node.mesh = 0;
+    node.local.matrix = from_trs({ 1.0, 2.0, 3.0 }, from_axis_angle({ 1.0, 0.0, 0.0 }, 0.4), { 2.0, 3.0, 4.0 });
+    add_root(s, node);
+    const dquat turn = from_axis_angle({ 0.0, 1.0, 0.0 }, PI / 2.0);
+    const auto f = [](double v) { return static_cast<float>(v); };
+    s.metadata.animations.push_back(animation_of(
+        0, scene::AnimationPath::Rotation, sampler_of({ 0.0 }, { f(turn.x), f(turn.y), f(turn.z), f(turn.w) }, 4)
+    ));
+
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(input_at_time(0, 0.0), out);
+    ASSERT_TRUE(runtime.notes().empty());
+    const frame::InstanceTransform &t = out.instances[0];
+    assert_vec3_near({ t.rows[0].w, t.rows[1].w, t.rows[2].w }, { 1.0f, 2.0f, 3.0f }, 1e-6f);
+    // Ry(90) * diag(2, 3, 4): x goes to -z scaled by 2, z to +x scaled by 4.
+    assert_vec3_near({ t.rows[0].x, t.rows[1].x, t.rows[2].x }, { 0.0f, 0.0f, -2.0f }, 1e-6f);
+    assert_vec3_near({ t.rows[0].y, t.rows[1].y, t.rows[2].y }, { 0.0f, 3.0f, 0.0f }, 1e-6f);
+    assert_vec3_near({ t.rows[0].z, t.rows[1].z, t.rows[2].z }, { 4.0f, 0.0f, 0.0f }, 1e-6f);
+
+    // A sheared matrix loses the shear, with a note.
+    prep::PreparedScene sheared = s;
+    dmat4 m;
+    m.m[4] = 0.5;
+    sheared.metadata.nodes[0].local.matrix = m;
+    frame::Runtime other(sheared);
+    other.update(input_at_time(0, 0.0), out);
+    ASSERT_EQ(other.notes().size(), size_t{ 1 });
+}
+
+TEST(frame_animation, decompose_puts_a_mirror_in_the_x_scale)
+{
+    const dmat4 m = from_trs({ 4.0, 5.0, 6.0 }, from_axis_angle({ 0.0, 0.0, 1.0 }, 0.7), { -2.0, 3.0, 0.5 });
+    scene::Trs trs;
+    ASSERT_TRUE(frame::detail::decompose(m, trs));
+    const dmat4 back = from_trs(trs.translation, trs.rotation, trs.scale);
+    for (size_t i = 0; i < 16; ++i)
+    {
+        ASSERT_NEAR(back.m[i], m.m[i], 1e-12);
+    }
+    ASSERT_TRUE(trs.scale.x < 0.0);
+}
