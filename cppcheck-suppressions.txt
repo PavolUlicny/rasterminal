@@ -13,6 +13,7 @@ unusedFunction:src/frame/runtime.cpp
 unusedFunction:src/frame/runtime.h
 unusedFunction:src/import/environment.cpp
 unusedFunction:src/import/import.cpp
+unusedFunction:src/input/mapper.h
 unusedFunction:src/output/blocks/blocks.cpp
 unusedFunction:src/output/kitty/kitty_presenter.cpp
 unusedFunction:src/output/png/png.cpp
