@@ -1,0 +1,61 @@
+#pragma once
+
+// Texel encodings and mip chains of prepared images (PLAN 6.3).
+
+#include "src/platform/thread_pool.h"
+#include "src/prep/prepared_scene.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+
+namespace prep
+{
+    [[nodiscard]] size_t texel_size(TexelFormat format);
+
+    // The exact piecewise sRGB decode, not a gamma approximation.
+    [[nodiscard]] float srgb_to_linear(float encoded);
+
+    // Round to nearest even; overflow becomes infinity.
+    [[nodiscard]] uint16_t float_to_half(float value);
+    [[nodiscard]] float half_to_float(uint16_t half);
+
+    // [0, 1] to 8 bits, rounding to nearest; non-finite values become 0.
+    [[nodiscard]] uint8_t unorm8(float value);
+
+    // Sets `levels` to the full chain from width by height down to 1 by 1, each level
+    // max(1, floor(previous / 2)) on each side, and sizes `texels` to hold it (one layer).
+    void lay_out_levels(PreparedImage &image, uint32_t width, uint32_t height);
+
+    struct MipOptions
+    {
+        // RGBA8 only: R, G and B are sRGB-encoded. They are filtered in linear and encoded back.
+        bool srgb = false;
+        // RGBA8 only: R, G and B encode a unit vector as n * 0.5 + 0.5, renormalized per texel.
+        bool normal = false;
+        // Above 0: each level's alpha is scaled so the fraction of texels at or above this
+        // cutoff matches level 0's.
+        float coverage_cutoff = 0.0f;
+    };
+
+    // Fills levels 1 and up from level 0, which `image` holds after lay_out_levels. Box filter,
+    // straight (not premultiplied) alpha, every channel filtered linearly. The pool runs rows of
+    // large levels; the bytes do not depend on it.
+    void generate_mips(PreparedImage &image, const MipOptions &options, platform::ThreadPool *pool);
+
+    // Texels per range when rows run on the pool.
+    inline constexpr size_t ROW_CHUNK_TEXELS = 65536;
+
+    // Calls body(first_row, end_row) over [0, rows), on the pool when the rows hold enough texels
+    // to be worth splitting.
+    template <class Body> void for_rows(platform::ThreadPool *pool, uint32_t rows, uint32_t width, const Body &body)
+    {
+        const size_t grain = std::max<size_t>(1, ROW_CHUNK_TEXELS / std::max<uint32_t>(width, 1));
+        if (pool == nullptr || rows <= grain)
+        {
+            body(size_t{ 0 }, size_t{ rows });
+            return;
+        }
+        pool->parallel_for(rows, grain, [&](size_t begin, size_t end, size_t) { body(begin, end); });
+    }
+} // namespace prep

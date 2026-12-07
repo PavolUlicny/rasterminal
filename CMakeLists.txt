@@ -480,6 +480,8 @@ rasterminal_module(prep
     src/prep/materials.cpp
     src/prep/geometry.cpp
     src/prep/mikktspace.cpp
+    src/prep/texture_mips.cpp
+    src/prep/textures.cpp
   USES scene platform math
   LIBS rasterminal_meshoptimizer)
 # Only src/prep/mikktspace.cpp includes the MikkTSpace port.
@@ -639,6 +641,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/prep/test_material.cpp
     tests/prep/test_materials.cpp
     tests/prep/test_geometry.cpp
+    tests/prep/test_textures.cpp
     tests/frame/test_runtime.cpp
     tests/render/test_interfaces.cpp
     tests/viewer/test_actions.cpp
