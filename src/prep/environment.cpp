@@ -36,6 +36,7 @@ namespace prep
         // Cube texels per pool range; each one takes PREFILTER_SAMPLES trilinear reads.
         constexpr size_t PREFILTER_GRAIN_TEXELS = 256;
         constexpr size_t ENCODE_GRAIN_TEXELS = 16384;
+        constexpr size_t CONVERT_GRAIN_TEXELS = 16384;
         constexpr const char *CANCELLED = "cancelled";
 
         const std::array<float, 256> &srgb8_table()
@@ -107,7 +108,7 @@ namespace prep
             return {};
         }
 
-        platform::Expected<Equirect, std::string> to_equirect(const scene::Image &image)
+        platform::Expected<Equirect, std::string> to_equirect(const scene::Image &image, platform::ThreadPool *pool)
         {
             if (image.levels.empty())
             {
@@ -128,18 +129,41 @@ namespace prep
             out.width = level.width;
             out.height = level.height;
             out.texels.resize(size_t{ level.width } * level.height);
-            std::string error;
-            for (uint32_t y = 0; y < level.height; ++y)
+            const size_t grain = std::max<size_t>(1, CONVERT_GRAIN_TEXELS / level.width);
+            // One error per range; the lowest range's is the first bad texel in row order.
+            std::vector<std::string> errors((level.height + grain - 1) / grain);
+            const auto rows = [&](size_t begin, size_t end, size_t /*slot*/)
             {
-                for (uint32_t x = 0; x < level.width; ++x)
+                for (size_t y = begin; y < end; ++y)
                 {
-                    const size_t i = (size_t{ y } * level.width) + x;
-                    out.texels[i] = linear_texel(image, i);
-                    if (!valid_radiance(out.texels[i], x, y, "environment", error))
+                    for (uint32_t x = 0; x < level.width; ++x)
                     {
-                        return Unexpected{ std::move(error) };
+                        const size_t i = (y * level.width) + x;
+                        out.texels[i] = linear_texel(image, i);
+                        if (!valid_radiance(
+                                out.texels[i], x, static_cast<uint32_t>(y), "environment", errors[begin / grain]
+                            ))
+                        {
+                            return;
+                        }
                     }
                 }
+            };
+            if (pool == nullptr)
+            {
+                for (size_t begin = 0; begin < level.height; begin += grain)
+                {
+                    rows(begin, std::min<size_t>(level.height, begin + grain), 0);
+                }
+            }
+            else
+            {
+                pool->parallel_for(level.height, grain, rows);
+            }
+            const auto failed = std::ranges::find_if(errors, [](const std::string &e) { return !e.empty(); });
+            if (failed != errors.end())
+            {
+                return Unexpected{ std::move(*failed) };
             }
             return out;
         }
@@ -458,7 +482,7 @@ namespace prep
         {
             return Unexpected{ std::string(CANCELLED) };
         }
-        platform::Expected<Equirect, std::string> source = to_equirect(equirect);
+        platform::Expected<Equirect, std::string> source = to_equirect(equirect, pool);
         if (!source)
         {
             return Unexpected{ std::move(source.error()) };

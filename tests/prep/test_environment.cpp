@@ -688,6 +688,25 @@ TEST(environment, inputs)
     ASSERT_TRUE(prepare_error(scene::Image{}) == "environment image is not decoded");
 }
 
+// Rows far apart convert in different ranges on the pool; the error still names the first bad
+// texel in row order.
+TEST(environment, pool_reports_the_first_bad_texel)
+{
+    platform::ThreadPool pool(8);
+    scene::Image image = float_image(256, 128, [](const vec3 &, uint32_t, uint32_t) { return vec3{ 1, 1, 1 }; });
+    set_float_texel(image, 7, 120, -1.0f);
+    set_float_texel(image, 9, 2, std::numeric_limits<float>::quiet_NaN());
+    const auto error = [&]
+    {
+        const platform::Expected<prep::Environment, std::string> env = prep::prepare_environment(image, &pool, nullptr);
+        ASSERT_FALSE(env.has_value());
+        return env.error();
+    };
+    ASSERT_TRUE(error() == "environment texel (9, 2) is not finite");
+    set_float_texel(image, 9, 2, 1.0f);
+    ASSERT_TRUE(error() == "environment texel (7, 120) is negative");
+}
+
 TEST(environment, background_is_capped)
 {
     platform::ThreadPool pool(8);
