@@ -32,6 +32,7 @@ cmake --build build --target check -j
 | ufbx | v0.23.1 | `26a482ae66871d7de36eb722aa060bce95bce274` | <https://github.com/ufbx/ufbx> | MIT / Unlicense, dual-licensed |
 | jsmn | master, post-v1.1.0 | `25647e692c7906b96ffd2b05ca54c097948e879c` | <https://github.com/zserge/jsmn> | MIT |
 | bcdec | v0.985, untagged | `80859ed3b7afb1c527a2a99d70c61457bea72d0c` | <https://github.com/iOrange/bcdec> | MIT / Unlicense, dual-licensed |
+| Vulkan Memory Allocator | v3.3.0 | `1d8f600fd424278486eade7ed3e877c99f0846b1` | <https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator> | MIT |
 | volk | vulkan-sdk-1.4.363.0 | `54fc0d7a72887cbfc5b030d26897b2b40ac53fb8` | <https://github.com/zeux/volk> | MIT |
 | Vulkan-Headers, C headers only | vulkan-sdk-1.4.363.0 | `6802bb4733b63ed5efd3adb308a6c885ef180ea1` | <https://github.com/KhronosGroup/Vulkan-Headers> | Apache-2.0 OR MIT |
 
@@ -334,3 +335,16 @@ cp /tmp/volk/{volk.h,volk.c,LICENSE.md} vendor/volk/
 Archive SHA-256 at `vulkan-sdk-1.4.363.0`: Vulkan-Headers
 `4a078be12bef21cfebc09d878b77a63cff9d68f899254a0b00d0e37ef73e7f7e`, volk
 `1547d8d74395d4048fb3f4a6313da56db626e89b55db238d0d7e8944c8a645f3`.
+
+### Vulkan Memory Allocator
+
+```bash
+TAG=v3.3.0
+curl -fL "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/archive/refs/tags/${TAG}.tar.gz" -o /tmp/vma.tar.gz
+sha256sum /tmp/vma.tar.gz
+rm -rf /tmp/vma && mkdir /tmp/vma && tar -xzf /tmp/vma.tar.gz --strip-components=1 -C /tmp/vma
+cp /tmp/vma/include/vk_mem_alloc.h /tmp/vma/LICENSE.txt vendor/vma/
+git ls-remote https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator "refs/tags/${TAG}"
+```
+
+Archive SHA-256 at `v3.3.0`: `c4f6bbe6b5a45c2eb610ca9d231158e313086d5b1a40c9922cb42b597419b14e`.
