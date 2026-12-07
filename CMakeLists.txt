@@ -522,8 +522,6 @@ rasterminal_module(terminal
     src/terminal/kitty.cpp
     src/terminal/kitty_query.cpp
     src/terminal/session.cpp
-    src/terminal/sixel.cpp
-    src/terminal/sixel_palette.cpp
     src/terminal/viewport.cpp
   USES platform math
   LIBS rasterminal_vendor rasterminal_c)
@@ -532,6 +530,8 @@ rasterminal_module(output
     src/output/blocks/blocks.cpp
     src/output/kitty/kitty_presenter.cpp
     src/output/png/png.cpp
+    src/output/sixel/sixel.cpp
+    src/output/sixel/sixel_palette.cpp
   USES terminal platform math
   LIBS rasterminal_vendor rasterminal_c)
 rasterminal_module(ui USES terminal platform math)
@@ -606,13 +606,13 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/terminal/test_input.cpp
     tests/terminal/test_kitty.cpp
     tests/terminal/test_session.cpp
-    tests/terminal/test_sixel.cpp
-    tests/terminal/test_sixel_palette.cpp
     tests/terminal/test_text.cpp
     tests/terminal/test_viewport.cpp
     tests/output/test_blocks.cpp
     tests/output/test_kitty.cpp
     tests/output/test_png.cpp
+    tests/output/test_sixel_encoder.cpp
+    tests/output/test_sixel_palette.cpp
     tests/import/test_byte_reader.cpp
     tests/import/test_resources.cpp
     tests/import/test_import.cpp

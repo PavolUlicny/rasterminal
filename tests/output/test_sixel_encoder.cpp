@@ -1,4 +1,4 @@
-#include "src/terminal/sixel.h"
+#include "src/output/sixel/sixel.h"
 
 #include "tests/sixel_test_util.h"
 #include "tests/test.h"

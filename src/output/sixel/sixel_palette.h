@@ -2,9 +2,10 @@
 
 // Per-frame sixel palette fitted to the image, and the table that maps pixels onto it.
 
+#include "src/output/sixel/sixel.h"
+#include "src/render/image.h"
 #include "src/terminal/cielab.h"
 #include "src/terminal/color.h"
-#include "src/terminal/sixel.h"
 
 #include <array>
 #include <atomic>
@@ -33,9 +34,8 @@ namespace sixel
         int sample_positions(int width, int height, std::vector<std::size_t> &out);
 
         // The packed 0x00BBGGRR colours of the pixels at `positions`, replacing `out`.
-        void read_sample(
-            const std::atomic<uint64_t> *px, const std::vector<std::size_t> &positions, std::vector<uint32_t> &out
-        );
+        void
+        read_sample(const render::Image &image, const std::vector<std::size_t> &positions, std::vector<uint32_t> &out);
 
         // Sample counts per 5-bit-per-channel cell, with channel sums and the sum of squares.
         class Histogram
@@ -153,8 +153,8 @@ namespace sixel
         [[nodiscard]] Color percent_round_trip(Color c) noexcept;
     } // namespace detail
 
-    // Owns the fitted palette, its register block and the lazy 64^3 lookup table. Pixels are
-    // framebuffer slots: colour 0x00BBGGRR in the low 24 bits, other bits ignored.
+    // Owns the fitted palette, its register block and the lazy 64^3 lookup table. Pixels come
+    // from an RGBA8 image whose alpha is ignored.
     class FittedPalette
     {
       public:
@@ -170,13 +170,11 @@ namespace sixel
         // has no exact entry, or an adaptive range must step up. `required` must be an exact
         // entry whether or not the sample saw it. Returns true when it installed a new palette.
         // Calling thread only, before any map_rows call for this frame.
-        bool update(
-            const std::atomic<uint64_t> *px, int width, int height, uint32_t clear_rgb, std::optional<uint32_t> required
-        );
+        bool update(const render::Image &image, uint32_t clear_rgb, std::optional<uint32_t> required);
 
         // Map rows [y0, y1) of the frame to register numbers in `out`, the frame-sized plane.
         // Safe concurrently on disjoint row ranges.
-        void map_rows(const std::atomic<uint64_t> *px, int width, int y0, int y1, unsigned char *out) const noexcept;
+        void map_rows(const render::Image &image, uint32_t y0, uint32_t y1, unsigned char *out) const noexcept;
 
         [[nodiscard]] const std::string &register_block() const noexcept { return m_block; }
         // Registers emitted, at most budget().

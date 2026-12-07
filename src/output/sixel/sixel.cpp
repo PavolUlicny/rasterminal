@@ -1,4 +1,4 @@
-#include "src/terminal/sixel.h"
+#include "src/output/sixel/sixel.h"
 
 #include "src/terminal/color.h"
 

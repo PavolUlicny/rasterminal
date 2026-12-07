@@ -1,8 +1,9 @@
-#include "src/terminal/sixel_palette.h"
+#include "src/output/sixel/sixel_palette.h"
 
+#include "src/output/sixel/sixel.h"
+#include "src/render/image.h"
 #include "src/terminal/cielab.h"
 #include "src/terminal/color.h"
-#include "src/terminal/sixel.h"
 
 #include <algorithm>
 #include <array>
@@ -45,6 +46,13 @@ namespace
     constexpr double STEP_DOWN_BAND = 1.1;
 
     constexpr std::size_t TABLE_CELLS = QUANT256_LUT_SIZE;
+
+    // RGBA8 bytes packed as 0x00BBGGRR, the layout the quantizer tables index; alpha is ignored.
+    uint32_t pack_pixel(const uint8_t *px) noexcept
+    {
+        return static_cast<uint32_t>(px[0]) | (static_cast<uint32_t>(px[1]) << 8u) |
+               (static_cast<uint32_t>(px[2]) << 16u);
+    }
 
     constexpr Color unpack(uint32_t rgb) noexcept
     {
@@ -180,14 +188,18 @@ namespace sixel
             return static_cast<int>(s);
         }
 
-        void read_sample(
-            const std::atomic<uint64_t> *px, const std::vector<std::size_t> &positions, std::vector<uint32_t> &out
-        )
+        void
+        read_sample(const render::Image &image, const std::vector<std::size_t> &positions, std::vector<uint32_t> &out)
         {
             out.resize(positions.size());
             std::ranges::transform(
-                positions, out.begin(), [px](std::size_t i)
-                { return static_cast<uint32_t>(px[i].load(std::memory_order_relaxed)) & 0x00FFFFFFu; }
+                positions, out.begin(),
+                [&image](std::size_t i)
+                {
+                    const auto y = static_cast<uint32_t>(i / image.width);
+                    const std::size_t x = i % image.width;
+                    return pack_pixel(image.row(y) + (x * 4u));
+                }
             );
         }
 
@@ -804,14 +816,14 @@ namespace sixel
         }
     }
 
-    bool FittedPalette::update(
-        const std::atomic<uint64_t> *px, int width, int height, uint32_t clear_rgb, std::optional<uint32_t> required
-    )
+    bool FittedPalette::update(const render::Image &image, uint32_t clear_rgb, std::optional<uint32_t> required)
     {
-        if (width <= 0 || height <= 0)
+        if (image.width == 0 || image.height == 0)
         {
             return false;
         }
+        const auto width = static_cast<int>(image.width);
+        const auto height = static_cast<int>(image.height);
         if (width != m_positions_width || height != m_positions_height)
         {
             m_positions.clear();
@@ -819,7 +831,7 @@ namespace sixel
             m_positions_width = width;
             m_positions_height = height;
         }
-        detail::read_sample(px, m_positions, m_sample);
+        detail::read_sample(image, m_positions, m_sample);
         m_hist.clear();
         m_hist.add_all(m_sample);
         m_cells.assign(m_hist);
@@ -877,21 +889,20 @@ namespace sixel
         return value;
     }
 
-    void FittedPalette::map_rows(const std::atomic<uint64_t> *px, int width, int y0, int y1, unsigned char *out)
-        const noexcept
+    void
+    FittedPalette::map_rows(const render::Image &image, uint32_t y0, uint32_t y1, unsigned char *out) const noexcept
     {
-        const auto w = static_cast<std::size_t>(width);
+        const std::size_t w = image.width;
         const std::atomic<uint32_t> *table = m_table.get();
-        for (int y = y0; y < y1; y++)
+        for (uint32_t y = y0; y < y1; y++)
         {
-            const std::atomic<uint64_t> *row = px + (static_cast<std::size_t>(y) * w);
+            const uint8_t *row = image.row(y);
             unsigned char *dst = out + (static_cast<std::size_t>(y) * w);
             // No register matches 256, so a row's first pixel takes its cell's nearest entry.
             uint32_t prev = 256u;
             for (std::size_t x = 0; x < w; x++)
             {
-                const std::size_t cell =
-                    quant256_idx_packed(static_cast<uint32_t>(row[x].load(std::memory_order_relaxed)));
+                const std::size_t cell = quant256_idx_packed(pack_pixel(row + (x * 4u)));
                 uint32_t e = table[cell].load(std::memory_order_relaxed);
                 if (e == detail::EMPTY_ENTRY)
                 {

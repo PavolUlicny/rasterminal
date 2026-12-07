@@ -1,13 +1,13 @@
-#include "src/terminal/sixel_palette.h"
+#include "src/output/sixel/sixel_palette.h"
 
+#include "src/output/sixel/sixel.h"
+#include "src/render/image.h"
 #include "src/terminal/cielab.h"
 #include "src/terminal/color.h"
-#include "src/terminal/sixel.h"
 #include "tests/test.h"
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -30,42 +30,67 @@ namespace
         return static_cast<uint32_t>(c.r) | (static_cast<uint32_t>(c.g) << 8u) | (static_cast<uint32_t>(c.b) << 16u);
     }
 
-    // Framebuffer-shaped pixels: colour in the low 24 bits, a depth-like value above it that
-    // the palette must ignore.
+    // RGBA8 pixels with a padding byte at each row end and an alpha the palette must ignore.
     struct Frame
     {
         int w;
         int h;
-        std::vector<std::atomic<uint64_t>> px;
+        std::size_t stride;
+        std::vector<uint8_t> bytes;
 
         Frame(int width, int height, Color fill)
-            : w(width), h(height), px(static_cast<std::size_t>(width) * static_cast<std::size_t>(height))
+            : w(width), h(height), stride((static_cast<std::size_t>(width) * 4u) + 1u),
+              bytes(stride * static_cast<std::size_t>(height), 0xEE)
         {
             fill_all(fill);
         }
 
         void fill_all(Color c)
         {
-            for (auto &p : px)
+            for (std::size_t i = 0; i < size(); i++)
             {
-                p.store(0x3F80000000000000ull | pack(c), std::memory_order_relaxed);
+                set_index(i, c);
             }
         }
 
         void set(int x, int y, Color c)
         {
-            px[(static_cast<std::size_t>(y) * static_cast<std::size_t>(w)) + static_cast<std::size_t>(x)].store(
-                0x3F80000000000000ull | pack(c), std::memory_order_relaxed
-            );
+            set_index((static_cast<std::size_t>(y) * static_cast<std::size_t>(w)) + static_cast<std::size_t>(x), c);
+        }
+
+        void set_index(std::size_t i, Color c)
+        {
+            uint8_t *p = at(i);
+            p[0] = c.r;
+            p[1] = c.g;
+            p[2] = c.b;
+            p[3] = 0x80;
         }
 
         [[nodiscard]] Color get(std::size_t i) const
         {
-            const auto v = static_cast<uint32_t>(px[i].load(std::memory_order_relaxed));
-            return { static_cast<uint8_t>(v), static_cast<uint8_t>(v >> 8u), static_cast<uint8_t>(v >> 16u) };
+            const uint8_t *p = at(i);
+            return { p[0], p[1], p[2] };
         }
 
-        [[nodiscard]] std::size_t size() const { return px.size(); }
+        [[nodiscard]] std::size_t size() const { return static_cast<std::size_t>(w) * static_cast<std::size_t>(h); }
+
+        [[nodiscard]] render::Image view() const
+        {
+            return { static_cast<uint32_t>(w), static_cast<uint32_t>(h), stride, bytes.data(), true };
+        }
+
+      private:
+        [[nodiscard]] uint8_t *at(std::size_t i)
+        {
+            const auto width = static_cast<std::size_t>(w);
+            return bytes.data() + ((i / width) * stride) + ((i % width) * 4u);
+        }
+        [[nodiscard]] const uint8_t *at(std::size_t i) const
+        {
+            const auto width = static_cast<std::size_t>(w);
+            return bytes.data() + ((i / width) * stride) + ((i % width) * 4u);
+        }
     };
 
     bool update(FittedPalette &p, const Frame &f, Color clear = {}, std::optional<Color> required = std::nullopt)
@@ -75,26 +100,26 @@ namespace
         {
             req = pack(*required);
         }
-        return p.update(f.px.data(), f.w, f.h, pack(clear), req);
+        return p.update(f.view(), pack(clear), req);
     }
 
     std::vector<unsigned char> map(const FittedPalette &p, const Frame &f)
     {
         std::vector<unsigned char> out(f.size());
-        p.map_rows(f.px.data(), f.w, 0, f.h, out.data());
+        p.map_rows(f.view(), 0, static_cast<uint32_t>(f.h), out.data());
         return out;
     }
 
-    // Map with one thread per row range, as the framebuffer's pool does.
+    // Map with one thread per row range.
     std::vector<unsigned char> map_threads(const FittedPalette &p, const Frame &f, int threads)
     {
         std::vector<unsigned char> out(f.size());
         std::vector<std::thread> workers;
         for (int t = 0; t < threads; t++)
         {
-            const int y0 = f.h * t / threads;
-            const int y1 = f.h * (t + 1) / threads;
-            workers.emplace_back([&p, &f, &out, y0, y1] { p.map_rows(f.px.data(), f.w, y0, y1, out.data()); });
+            const auto y0 = static_cast<uint32_t>(f.h * t / threads);
+            const auto y1 = static_cast<uint32_t>(f.h * (t + 1) / threads);
+            workers.emplace_back([&p, &f, &out, y0, y1] { p.map_rows(f.view(), y0, y1, out.data()); });
         }
         for (auto &w : workers)
         {
@@ -184,7 +209,7 @@ namespace
         std::vector<std::size_t> positions;
         (void)sixel::detail::sample_positions(f.w, f.h, positions);
         std::vector<uint32_t> out;
-        sixel::detail::read_sample(f.px.data(), positions, out);
+        sixel::detail::read_sample(f.view(), positions, out);
         return out;
     }
 } // namespace
@@ -215,7 +240,7 @@ TEST(sixel_palette, sampler_never_exceeds_the_bound)
     ASSERT_EQ(sample_count(7, 7), 49u);
 }
 
-// The palette outlives framebuffer resizes. Each step keeps the width, the height or the pixel
+// The palette outlives output resizes. Each step keeps the width, the height or the pixel
 // count, and the pixel count never drops, so stale positions from an incomplete cache key stay
 // in bounds but read the wrong pixels. A fresh fit's error depends only on the sample, so it
 // matches a new palette's whether or not the old one refits.
@@ -659,7 +684,7 @@ TEST(sixel_palette, background_hovering_at_one_percent_refits_once)
         const std::size_t strip = frame % 2 == 0 ? 135 : 165;
         for (std::size_t i = 0; i < strip; i++)
         {
-            g.px[sampled[i]].store(0x3F80000000000000ull | pack(gray), std::memory_order_relaxed);
+            g.set_index(sampled[i], gray);
         }
         const std::vector<uint32_t> sample = sample_of(g);
         ASSERT_EQ(static_cast<std::size_t>(std::count(sample.begin(), sample.end(), pack(gray))), strip);
