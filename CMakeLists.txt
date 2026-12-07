@@ -828,6 +828,8 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/viewer/test_hud_content.cpp
     tests/input/test_bindings.cpp
     tests/input/test_mapper.cpp
+    tests/parity/image_diff.cpp
+    tests/parity/test_image_diff.cpp
     src/app/terminal/help.cpp
     ${RASTERMINAL_WINDOWS_MANIFEST})
   target_link_libraries(rasterminal_tests PRIVATE
