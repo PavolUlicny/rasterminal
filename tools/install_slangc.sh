@@ -34,16 +34,18 @@ esac
 file=slang-$version-$asset.tar.gz
 url=https://github.com/shader-slang/slang/releases/download/v$version/$file
 mkdir -p "$dir"
-curl -fsSL --retry 3 -o "$dir/$file" "$url"
+# Work inside DIR: GNU tar reads a drive letter in a Windows path as a remote host.
+cd "$dir"
+curl -fsSL --retry 3 -o "$file" "$url"
 if command -v sha256sum >/dev/null 2>&1; then
-    actual=$(sha256sum "$dir/$file" | cut -d' ' -f1)
+    actual=$(sha256sum "$file" | cut -d' ' -f1)
 else
-    actual=$(shasum -a 256 "$dir/$file" | cut -d' ' -f1)
+    actual=$(shasum -a 256 "$file" | cut -d' ' -f1)
 fi
 if [ "$actual" != "$sha" ]; then
     echo "install_slangc.sh: $file has SHA-256 $actual, expected $sha" >&2
     exit 1
 fi
-tar -xzf "$dir/$file" -C "$dir"
-rm "$dir/$file"
-echo "$dir/bin"
+tar -xzf "$file"
+rm "$file"
+echo "$(pwd)/bin"

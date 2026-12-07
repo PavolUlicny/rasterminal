@@ -52,6 +52,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - uses: ./.github/actions/slangc
+
       # Use build/ on every platform so verification and packaging share one artifact path.
       # The test target is EXCLUDE_FROM_ALL and is not part of release archives.
       - name: Build (Linux)

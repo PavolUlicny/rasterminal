@@ -96,6 +96,22 @@ jobs:
               portable: ON,
             }
           - {
+              os: ubuntu-24.04-arm,
+              label: gcc,
+              cc: gcc,
+              cxx: g++,
+              build_type: Release,
+              portable: OFF,
+            }
+          - {
+              os: ubuntu-24.04-arm,
+              label: clang,
+              cc: clang,
+              cxx: clang++,
+              build_type: Debug,
+              portable: OFF,
+            }
+          - {
               os: macos-latest,
               label: appleclang,
               build_type: Release,
@@ -145,6 +161,24 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - uses: ./.github/actions/slangc
+
+      # GPU tests run on lavapipe. RASTERMINAL_REQUIRE_GPU turns their no-device skip into a
+      # failure.
+      - name: Install lavapipe
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers vulkan-tools
+          # Newer Mesa packages drop the architecture from the manifest name.
+          d=/usr/share/vulkan/icd.d
+          for icd in "$d/lvp_icd.$(uname -m).json" "$d/lvp_icd.json"; do
+            [ -e "$icd" ] && break
+          done
+          VK_DRIVER_FILES=$icd vulkaninfo --summary
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+          echo "RASTERMINAL_REQUIRE_GPU=1" >> "$GITHUB_ENV"
+
       - name: Configure
         run: >
           cmake -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
@@ -168,6 +202,14 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build -C ${{ matrix.build_type }} --output-on-failure
+
+      # Portable builds reach the AVX2 kernels only through runtime dispatch, so this is where a
+      # kernel that silently stopped vectorizing would go unnoticed.
+      - name: Check vectorization
+        if: >-
+          runner.os == 'Linux' && runner.arch == 'X64'
+          && matrix.build_type == 'Release' && matrix.portable == 'ON'
+        run: python3 tools/check_vectorized.py build/rasterminal
 
       - name: Verify static link (dist)
         if: matrix.static_libstdcxx == 'ON'
@@ -240,6 +282,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/slangc
 
       # Every configure preset needs matching build and test presets. Build presets must name
       # the EXCLUDE_FROM_ALL test target before ctest runs.
@@ -368,6 +412,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - uses: ./.github/actions/slangc
+
       - name: Configure
         run: >
           cmake -B build -DCMAKE_BUILD_TYPE=Debug
@@ -453,6 +499,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/slangc
 
       - name: Configure
         env:

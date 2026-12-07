@@ -1,0 +1,22 @@
+name: Install slangc
+description: Install the pinned slangc release (tools/install_slangc.sh) and put it on PATH.
+runs:
+  using: composite
+  steps:
+    # The key names the install script's hash, which changes with the pinned version.
+    - uses: actions/cache@v6
+      id: cache
+      with:
+        path: ${{ runner.temp }}/slang
+        key: slangc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/install_slangc.sh') }}
+
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: tools/install_slangc.sh "$RUNNER_TEMP/slang"
+
+    - shell: bash
+      run: |
+        bin="$RUNNER_TEMP/slang/bin"
+        "$bin/slangc" -v
+        if command -v cygpath >/dev/null; then bin=$(cygpath -w "$bin"); fi
+        echo "$bin" >> "$GITHUB_PATH"
