@@ -1,15 +1,15 @@
 #include "src/ui/hud.h"
 
-#include "src/terminal/text.h"
+#include "src/ui/cell_text.h"
 #include "src/ui/cells.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
+#include <ranges>
 #include <span>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -19,44 +19,8 @@ namespace ui
     {
         constexpr uint32_t GAP = 2; // blank cells between fields, and the least between the columns
 
-        uint32_t cells(std::string_view text)
-        {
-            return static_cast<uint32_t>(display_width(text));
-        }
-
-        // The longest run of whole code points from the start that is at most `width` cells wide.
-        std::string_view prefix_within(std::string_view text, uint32_t width)
-        {
-            size_t end = 0;
-            while (end < text.size())
-            {
-                const size_t next = end + text_detail::decode_utf8(text.data() + end, text.size() - end).len;
-                if (cells(text.substr(0, next)) > width)
-                {
-                    break;
-                }
-                end = next;
-            }
-            return text.substr(0, end);
-        }
-
-        // At most `width` cells, ending in "..." when cut and the width leaves room for one
-        // more cell besides it.
-        std::string cut(std::string_view text, uint32_t width)
-        {
-            constexpr std::string_view ELLIPSIS = "...";
-            if (cells(text) <= width)
-            {
-                return std::string(text);
-            }
-            if (width <= ELLIPSIS.size())
-            {
-                return std::string(prefix_within(text, width));
-            }
-            std::string out(prefix_within(text, width - static_cast<uint32_t>(ELLIPSIS.size())));
-            out += ELLIPSIS;
-            return out;
-        }
+        using cell_text::cells;
+        using cell_text::cut;
 
         struct Placed
         {
@@ -128,8 +92,9 @@ namespace ui
             p.text = std::move(text);
         };
 
+        const std::vector<size_t> order = give_up_order(fields);
         size_t shown = fields.size();
-        for (const size_t i : give_up_order(fields))
+        for (const size_t i : order)
         {
             if (fits())
             {
@@ -165,6 +130,29 @@ namespace ui
             }
             p.shown = false;
             --shown;
+        }
+
+        // A later step can free more than it needed, so fields that gave up space take back the
+        // widest form that still fits, highest priority first.
+        for (const size_t i : std::views::reverse(order))
+        {
+            const Field &field = fields[i];
+            Placed &p = placed[i];
+            for (const std::string *form : { &field.text, &field.short_text })
+            {
+                if (form->empty() || (p.shown && cells(*form) <= p.width))
+                {
+                    continue;
+                }
+                const Placed before = p;
+                p.shown = true;
+                set_text(p, *form);
+                if (fits())
+                {
+                    break;
+                }
+                p = before;
+            }
         }
 
         uint32_t right_width = 0;

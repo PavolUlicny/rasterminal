@@ -27,8 +27,9 @@ namespace viewer
         constexpr uint32_t VARIANT_PRIORITY = 60;
         constexpr uint32_t INSPECTION_PRIORITY = 50;
         constexpr uint32_t STYLE_PRIORITY = 40;
-        constexpr uint32_t TAG_PRIORITY = 39;
-        constexpr uint32_t HELP_PRIORITY = 20;
+        // The help hint outranks the tags: the key set is new, and the hint is how people find it.
+        constexpr uint32_t HELP_PRIORITY = 39;
+        constexpr uint32_t TAG_PRIORITY = 38;
 
         // to_chars ignores the locale. A negative zero prints as zero.
         std::string number(double value, std::chars_format format, int precision)
@@ -94,7 +95,7 @@ namespace viewer
             const std::string speed = factor(animation.speed);
             if (speed != "1")
             {
-                text += " x" + speed;
+                text += ' ' + speed + 'x';
             }
             return { text, mark + ' ' + time + 's', ANIMATION_PRIORITY, 10, ui::Role::Normal, ui::Column::Left };
         }

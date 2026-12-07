@@ -80,7 +80,7 @@ TEST(viewer_hud_content, default_state_shows_the_style_and_the_help_hint)
     const viewer::HudState state;
     expect_texts(state, { "PBR", "? help" });
     expect_field(find(state, "PBR"), "", 40, 0, ui::Role::Accent);
-    expect_field(find(state, "? help"), "?", 20, 0, ui::Role::Dim, ui::Column::Right);
+    expect_field(find(state, "? help"), "?", 39, 0, ui::Role::Dim, ui::Column::Right);
 }
 
 TEST(viewer_hud_content, every_field_in_bar_order)
@@ -116,19 +116,19 @@ TEST(viewer_hud_content, every_field_in_bar_order)
     expect_field(find(state, "Var Red"), "Var", 60, 8, ui::Role::Normal);
     expect_field(find(state, "Base color"), "Base", 50, 0, ui::Role::Accent);
     expect_field(find(state, "Wireframe"), "Wire", 40, 0, ui::Role::Accent);
-    expect_field(find(state, "Ortho"), "", 39, 0, ui::Role::Normal);
-    expect_field(find(state, "Flat"), "", 38, 0, ui::Role::Normal);
-    expect_field(find(state, "Edges"), "", 37, 0, ui::Role::Normal);
-    expect_field(find(state, "Backs"), "", 36, 0, ui::Role::Normal);
-    expect_field(find(state, "No tex"), "", 34, 0, ui::Role::Normal);
-    expect_field(find(state, "Shadows"), "", 33, 0, ui::Role::Normal);
-    expect_field(find(state, "Ground"), "", 32, 0, ui::Role::Normal);
-    expect_field(find(state, "AO"), "", 31, 0, ui::Role::Normal);
-    expect_field(find(state, "Headlight"), "", 30, 0, ui::Role::Normal);
+    expect_field(find(state, "Ortho"), "", 38, 0, ui::Role::Normal);
+    expect_field(find(state, "Flat"), "", 37, 0, ui::Role::Normal);
+    expect_field(find(state, "Edges"), "", 36, 0, ui::Role::Normal);
+    expect_field(find(state, "Backs"), "", 35, 0, ui::Role::Normal);
+    expect_field(find(state, "No tex"), "", 33, 0, ui::Role::Normal);
+    expect_field(find(state, "Shadows"), "", 32, 0, ui::Role::Normal);
+    expect_field(find(state, "Ground"), "", 31, 0, ui::Role::Normal);
+    expect_field(find(state, "AO"), "", 30, 0, ui::Role::Normal);
+    expect_field(find(state, "Headlight"), "", 29, 0, ui::Role::Normal);
     expect_field(find(state, "60 fps"), "60", 110, 0, ui::Role::Dim, ui::Column::Right);
 
     state.look.back_faces = frame::BackFaces::Highlighted;
-    expect_field(find(state, "Back tint"), "", 35, 0, ui::Role::Normal);
+    expect_field(find(state, "Back tint"), "", 34, 0, ui::Role::Normal);
 }
 
 TEST(viewer_hud_content, message_kinds_set_the_role)
@@ -158,13 +158,13 @@ TEST(viewer_hud_content, animation_spellings)
 {
     viewer::HudState state;
     state.animation = viewer::HudAnimation{ "run", 0, false, 1.2, 3.4, 0.5 };
-    expect_field(find(state, "|| run 1.2/3.4s x0.5"), "|| 1.2s", 80, 10, ui::Role::Normal);
+    expect_field(find(state, "|| run 1.2/3.4s 0.5x"), "|| 1.2s", 80, 10, ui::Role::Normal);
     state.animation = viewer::HudAnimation{ "", 3, true, 0.0, 2.0, 2.0 };
-    expect_field(find(state, "> #3 0.0/2.0s x2"), "> 0.0s", 80, 10, ui::Role::Normal);
+    expect_field(find(state, "> #3 0.0/2.0s 2x"), "> 0.0s", 80, 10, ui::Role::Normal);
     state.animation = viewer::HudAnimation{ "walk", 1, true, 0.25, 1.0, -1.0 };
-    find(state, "> walk 0.2/1.0s x-1");
+    find(state, "> walk 0.2/1.0s -1x");
     state.animation->speed = 0.25;
-    find(state, "> walk 0.2/1.0s x0.25");
+    find(state, "> walk 0.2/1.0s 0.25x");
 }
 
 // Up to three significant digits without trailing zeros; one decimal below 10 fps.

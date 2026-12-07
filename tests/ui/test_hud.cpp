@@ -78,12 +78,12 @@ namespace
 TEST(ui_hud, full_state_at_each_breakpoint)
 {
     const std::vector<ui::Field> bar = full_bar();
-    expect_row(bar, 80, "Walk 1.5x  > run 1.2/3.4s x0.5  Cam Lobby  Var Red  Normals  PBR  Edges   60 fps");
-    expect_row(bar, 30, "Walk 1.5x  > 1.2s       60 fps");
-    expect_row(bar, 28, "Walk 1.5x  > 1.2s     60 fps");
-    expect_row(bar, 24, "Walk 1.5x         60 fps");
-    expect_row(bar, 20, "Walk 1.5x     60 fps");
-    expect_row(bar, 16, "Walk      60 fps");
+    expect_row(bar, 80, "Walk 1.5x  > run 1.2/3.4s 0.5x  Cam Lobby  Var Red  Normals  PBR  ? help  60 fps");
+    expect_row(bar, 30, "Walk 1.5x  > 1.2s  Cam  60 fps");
+    expect_row(bar, 28, "Walk 1.5x  > 1.2s  ?  60 fps");
+    expect_row(bar, 24, "Walk 1.5x  Cam    60 fps");
+    expect_row(bar, 20, "Walk 1.5x  ?  60 fps");
+    expect_row(bar, 16, "Walk   ?  60 fps");
     expect_row(bar, 12, "Walk  60 fps");
 }
 
