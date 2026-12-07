@@ -5,6 +5,7 @@
 // suspend and after a crash signal.
 
 #include "src/terminal/cells.h"
+#include "src/terminal/input_reader.h"
 
 #include <cstdint>
 #include <memory>
@@ -67,6 +68,9 @@ namespace terminal
 
         [[nodiscard]] const Capabilities &capabilities() const noexcept;
         [[nodiscard]] Size size() const;
+
+        // A reader of the session's input, told whether mouse reports will carry pixels.
+        [[nodiscard]] InputReader input_reader() const noexcept;
 
         // Alternate screen, raw mode, hidden cursor, mouse reporting, and the kitty keyboard
         // flags pushed after the alternate screen is entered (kitty keyboard keeps one stack per

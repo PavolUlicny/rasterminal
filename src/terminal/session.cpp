@@ -3,6 +3,7 @@
 #include "src/platform/console.h"
 #include "src/platform/control.h"
 #include "src/platform/terminal_io.h"
+#include "src/terminal/input_reader.h"
 #include "src/terminal/query.h"
 
 #include <array>
@@ -443,6 +444,11 @@ namespace terminal
     Size Session::size() const
     {
         return m_state->size();
+    }
+
+    InputReader Session::input_reader() const noexcept
+    {
+        return { m_state->terminal.fds.in, m_state->caps.pixel_mouse };
     }
 
     void Session::enter(bool mouse)
