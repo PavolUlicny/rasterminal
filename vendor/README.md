@@ -32,6 +32,7 @@ cmake --build build --target check -j
 | ufbx | v0.23.1 | `26a482ae66871d7de36eb722aa060bce95bce274` | <https://github.com/ufbx/ufbx> | MIT / Unlicense, dual-licensed |
 | jsmn | master, post-v1.1.0 | `25647e692c7906b96ffd2b05ca54c097948e879c` | <https://github.com/zserge/jsmn> | MIT |
 | bcdec | v0.985, untagged | `80859ed3b7afb1c527a2a99d70c61457bea72d0c` | <https://github.com/iOrange/bcdec> | MIT / Unlicense, dual-licensed |
+| tinyexr, single header | v3.4.0 | `9b565f64599fe25accf6ba41245c07587c4fa7f4` | <https://github.com/syoyo/tinyexr> | BSD-3-Clause, with OpenEXR code under its BSD-3-Clause license |
 | MikkTSpace, Blender's C++ port, `vendor/mikktspace/` | Blender v5.3.0 | `02f0899d78e374b63e7181d9061e1f7ab03419cc` | <https://projects.blender.org/blender/blender> (`intern/mikktspace/`) | Apache-2.0 |
 | Vulkan Memory Allocator | v3.3.0 | `1d8f600fd424278486eade7ed3e877c99f0846b1` | <https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator> | MIT |
 | volk | vulkan-sdk-1.4.363.0 | `54fc0d7a72887cbfc5b030d26897b2b40ac53fb8` | <https://github.com/zeux/volk> | MIT |
@@ -364,3 +365,19 @@ done
 curl -fsSL "https://raw.githubusercontent.com/blender/blender/${TAG}/doc/license/Apache2-license.txt" -o vendor/mikktspace/LICENSE
 git ls-remote https://github.com/blender/blender "refs/tags/${TAG}"
 ```
+
+### tinyexr
+
+Only the single-header library and the two headers it includes are vendored; the C library under
+`src/` is not. It decodes ZIP-compressed images through the vendored miniz (`TINYEXR_USE_MINIZ`).
+
+```bash
+TAG=v3.4.0
+curl -fL "https://github.com/syoyo/tinyexr/archive/refs/tags/${TAG}.tar.gz" -o /tmp/tinyexr.tar.gz
+sha256sum /tmp/tinyexr.tar.gz
+rm -rf /tmp/tinyexr && mkdir /tmp/tinyexr && tar -xzf /tmp/tinyexr.tar.gz --strip-components=1 -C /tmp/tinyexr
+cp /tmp/tinyexr/{tinyexr.h,exr_reader.hh,streamreader.hh,LICENSE} vendor/tinyexr/
+git ls-remote https://github.com/syoyo/tinyexr "refs/tags/${TAG}^{}"
+```
+
+Archive SHA-256 at `v3.4.0`: `1eed7356fcc8525d08b72deec4e8c1c822a2af888c8debc8094bc77000bd2481`.
