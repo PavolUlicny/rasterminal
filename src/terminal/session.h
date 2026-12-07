@@ -1,0 +1,82 @@
+#pragma once
+
+// The terminal session (PLAN 4.3, 7.2): the only owner of terminal state. Everything that
+// changes how the terminal behaves goes through here, so one place restores it on exit, on
+// suspend and after a crash signal. Task 2.3a builds it from the parts of today's Framebuffer
+// that are not image encoding.
+
+#include "src/terminal/cells.h"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+
+namespace terminal
+{
+    // What the startup query found. Zero sizes mean unreported.
+    struct Capabilities
+    {
+        bool kitty_graphics = false;
+        bool kitty_shared_memory = false; // verified with a real object, not only the reply
+        bool sixel = false;
+        uint32_t sixel_registers = 0;
+        uint32_t sixel_max_width = 0; // XTSMGRAPHICS; xterm discards larger images
+        uint32_t sixel_max_height = 0;
+        bool synchronized_output = false; // mode 2026
+        bool kitty_keyboard = false;      // the flags reply arrived before DA1 (PLAN 7.3)
+        bool pixel_mouse = false;         // SGR pixel reports, mode 1016
+        bool truecolor = false;
+        CellMetrics cell;
+    };
+
+    struct Size
+    {
+        uint32_t cols = 0;
+        uint32_t rows = 0;
+        CellMetrics cell;
+    };
+
+    enum class WriteResult : uint8_t
+    {
+        Written,
+        Closed, // the terminal hung up; the program exits
+    };
+
+    class Session
+    {
+      public:
+        // Queries the terminal on the controlling tty. Changes nothing visible yet.
+        Session();
+        // Restores every mode the session changed, in reverse order.
+        ~Session();
+
+        Session(const Session &) = delete;
+        Session &operator=(const Session &) = delete;
+        Session(Session &&) = delete;
+        Session &operator=(Session &&) = delete;
+
+        [[nodiscard]] const Capabilities &capabilities() const noexcept;
+        [[nodiscard]] Size size() const;
+
+        // Alternate screen, raw mode, hidden cursor, mouse reporting, and the kitty keyboard
+        // flags pushed after the alternate screen is entered (kitty keeps one stack per screen).
+        void enter(bool mouse);
+        void leave();
+
+        // Writes one frame's bytes inside a synchronized update when the terminal has one.
+        // Retries short writes and waits out a stopped output (Ctrl+S); never returns early.
+        WriteResult write(std::string_view bytes);
+
+        // Ctrl+Z: leave, raise SIGTSTP, and enter again on SIGCONT. The caller then calls
+        // forget() on its presenter, since the terminal lost the image.
+        void suspend();
+
+        // The file name in the window title; the previous title comes back on leave().
+        void set_title(std::string_view title);
+
+      private:
+        struct State;
+        std::unique_ptr<State> m_state;
+    };
+} // namespace terminal
