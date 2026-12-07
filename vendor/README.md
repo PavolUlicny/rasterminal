@@ -32,6 +32,7 @@ cmake --build build --target check -j
 | ufbx | v0.23.1 | `26a482ae66871d7de36eb722aa060bce95bce274` | <https://github.com/ufbx/ufbx> | MIT / Unlicense, dual-licensed |
 | jsmn | master, post-v1.1.0 | `25647e692c7906b96ffd2b05ca54c097948e879c` | <https://github.com/zserge/jsmn> | MIT |
 | bcdec | v0.985, untagged | `80859ed3b7afb1c527a2a99d70c61457bea72d0c` | <https://github.com/iOrange/bcdec> | MIT / Unlicense, dual-licensed |
+| Vulkan-Headers, C headers only | vulkan-sdk-1.4.363.0 | `6802bb4733b63ed5efd3adb308a6c885ef180ea1` | <https://github.com/KhronosGroup/Vulkan-Headers> | Apache-2.0 OR MIT |
 
 ## Update libraries
 
@@ -304,3 +305,31 @@ host-order 32-bit word, so the destination must be 4-byte aligned with a pitch t
 multiple of 4. On a big-endian host that store reverses the channel order, so callers swap
 each BC1 pixel. BC2 and BC3 write alpha over the red byte there, so callers decode their color
 half through the BC1 path and their alpha half on their own.
+
+### Vulkan-Headers and volk
+
+Both are pinned to the same Vulkan SDK tag, the newest one at least two weeks old that both
+repositories carry. Only the C headers are vendored; `vulkan.hpp` and the C++ modules are not.
+
+```bash
+TAG=vulkan-sdk-1.4.363.0
+for repo in KhronosGroup/Vulkan-Headers zeux/volk; do
+    name=${repo#*/}
+    curl -fL "https://github.com/${repo}/archive/refs/tags/${TAG}.tar.gz" -o "/tmp/${name}.tar.gz"
+    sha256sum "/tmp/${name}.tar.gz"
+    rm -rf "/tmp/${name}" && mkdir "/tmp/${name}"
+    tar -xzf "/tmp/${name}.tar.gz" --strip-components=1 -C "/tmp/${name}"
+    git ls-remote "https://github.com/${repo}" "refs/tags/${TAG}"
+done
+rm -rf vendor/vulkan-headers vendor/volk
+mkdir -p vendor/vulkan-headers/include/{vulkan,vk_video} vendor/vulkan-headers/LICENSES vendor/volk
+cp /tmp/Vulkan-Headers/include/vulkan/*.h vendor/vulkan-headers/include/vulkan/
+cp /tmp/Vulkan-Headers/include/vk_video/*.h vendor/vulkan-headers/include/vk_video/
+cp /tmp/Vulkan-Headers/LICENSE.md vendor/vulkan-headers/
+cp /tmp/Vulkan-Headers/LICENSES/*.txt vendor/vulkan-headers/LICENSES/
+cp /tmp/volk/{volk.h,volk.c,LICENSE.md} vendor/volk/
+```
+
+Archive SHA-256 at `vulkan-sdk-1.4.363.0`: Vulkan-Headers
+`4a078be12bef21cfebc09d878b77a63cff9d68f899254a0b00d0e37ef73e7f7e`, volk
+`1547d8d74395d4048fb3f4a6313da56db626e89b55db238d0d7e8944c8a645f3`.

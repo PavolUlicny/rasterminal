@@ -346,6 +346,7 @@ All third-party libraries are included under [`vendor/`](vendor/). See the [vend
 | [zstd](https://github.com/facebook/zstd) | bundled with basis_universal v2_50 | BSD-3 | Zstd decompression for KTX2 UASTC payloads |
 | [libwebp](https://chromium.googlesource.com/webm/libwebp) | v1.6.0 | BSD-3 + PATENTS | WebP texture decoding |
 | [miniz](https://github.com/richgel999/miniz) | 3.1.2 | MIT | zlib deflate for the kitty graphics direct transport; ZIP reading for 3MF and IFCZIP |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | vulkan-sdk-1.4.363.0 | Apache-2.0 OR MIT | Vulkan API declarations for the GPU backend |
 
 ## License
 
