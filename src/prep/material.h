@@ -112,20 +112,18 @@ namespace prep
         LayerInfo{ Layer::Lightmap, "lightmap", block_words<LightmapParams>(), Hooks{ .result = true } },
     };
 
-    static_assert(
-        []
+    constexpr bool layers_in_order()
+    {
+        for (size_t i = 0; i < LAYERS.size(); ++i)
         {
-            for (size_t i = 0; i < LAYERS.size(); ++i)
+            if (static_cast<size_t>(LAYERS[i].layer) != i)
             {
-                if (static_cast<size_t>(LAYERS[i].layer) != i)
-                {
-                    return false;
-                }
+                return false;
             }
-            return LAYERS.size() <= 32;
-        }(),
-        "LAYERS must list every Layer in order, and a mask holds 32"
-    );
+        }
+        return LAYERS.size() <= 32;
+    }
+    static_assert(layers_in_order(), "LAYERS must list every Layer in order, and a mask holds 32");
 
     struct Material
     {
