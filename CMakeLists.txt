@@ -680,7 +680,8 @@ rasterminal_module(viewer
     src/viewer/config.cpp
     src/viewer/formats.cpp
     src/viewer/info.cpp
-  USES frame prep import scene platform math)
+    src/viewer/hud_content.cpp
+  USES ui terminal frame prep import scene platform math)
 
 # GCC LTO loses Draco's per-file suppression during link-time recompilation. Keep the
 # suppression on the link step so project compilation still checks -Wmaybe-uninitialized.
@@ -751,6 +752,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/terminal/test_text.cpp
     tests/terminal/test_viewport.cpp
     tests/ui/test_help.cpp
+    tests/ui/test_hud.cpp
     tests/ui/test_terminal_cells.cpp
     tests/output/test_blocks.cpp
     tests/output/test_kitty.cpp
@@ -814,6 +816,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/viewer/test_config.cpp
     tests/viewer/test_formats.cpp
     tests/viewer/test_info.cpp
+    tests/viewer/test_hud_content.cpp
     src/app/terminal/help.cpp
     ${RASTERMINAL_WINDOWS_MANIFEST})
   target_link_libraries(rasterminal_tests PRIVATE
