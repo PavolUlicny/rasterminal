@@ -596,7 +596,7 @@ TEST(prep_geometry, edge_masks_follow_the_triangulator)
             const size_t ca = corner_of[k].at({ a.x, a.y }).second;
             const size_t cb = corner_of[k].at({ b.x, b.y }).second;
             const bool consecutive = (ca + 1) % n == cb || (cb + 1) % n == ca;
-            ASSERT_EQ((out.edge_masks[t] >> i) & 1u, consecutive ? 1u : 0u);
+            ASSERT_EQ((static_cast<unsigned>(out.edge_masks[t]) >> i) & 1u, consecutive ? 1u : 0u);
             outline[k] += consecutive ? 1 : 0;
         }
     }
@@ -633,7 +633,7 @@ TEST(prep_geometry, cache_order_keeps_masks_with_triangles)
             const vec3 &a = out.positions[out.indices[(t * 3) + i]];
             const vec3 &b = out.positions[out.indices[(t * 3) + ((i + 1) % 3)]];
             const bool diagonal = a.x != b.x && a.y != b.y;
-            ASSERT_EQ((out.edge_masks[t] >> i) & 1u, diagonal ? 0u : 1u);
+            ASSERT_EQ((static_cast<unsigned>(out.edge_masks[t]) >> i) & 1u, diagonal ? 0u : 1u);
         }
     }
     ASSERT_EQ(out.edges.size(), size_t{ 2 } * 2 * 24 * 25);
