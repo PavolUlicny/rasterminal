@@ -32,6 +32,7 @@ cmake --build build --target check -j
 | ufbx | v0.23.1 | `26a482ae66871d7de36eb722aa060bce95bce274` | <https://github.com/ufbx/ufbx> | MIT / Unlicense, dual-licensed |
 | jsmn | master, post-v1.1.0 | `25647e692c7906b96ffd2b05ca54c097948e879c` | <https://github.com/zserge/jsmn> | MIT |
 | bcdec | v0.985, untagged | `80859ed3b7afb1c527a2a99d70c61457bea72d0c` | <https://github.com/iOrange/bcdec> | MIT / Unlicense, dual-licensed |
+| volk | vulkan-sdk-1.4.363.0 | `54fc0d7a72887cbfc5b030d26897b2b40ac53fb8` | <https://github.com/zeux/volk> | MIT |
 | Vulkan-Headers, C headers only | vulkan-sdk-1.4.363.0 | `6802bb4733b63ed5efd3adb308a6c885ef180ea1` | <https://github.com/KhronosGroup/Vulkan-Headers> | Apache-2.0 OR MIT |
 
 ## Update libraries
