@@ -1,0 +1,555 @@
+#include "src/prep/environment.h"
+
+#include "src/math/linalg.h"
+#include "src/platform/expected.h"
+#include "src/platform/progress.h"
+#include "src/platform/thread_pool.h"
+#include "src/prep/cube_map.h"
+#include "src/prep/ggx.h"
+#include "src/prep/prepared_scene.h"
+#include "src/prep/spherical_harmonics.h"
+#include "src/prep/texture_mips.h"
+#include "src/scene/image.h"
+#include "src/scene/scene.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <numbers>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace prep
+{
+    namespace
+    {
+        using platform::Unexpected;
+
+        constexpr uint32_t MAX_SOURCE_FACE = 512;
+        constexpr uint32_t PREFILTER_SAMPLES = 64;
+        constexpr float HALF_MAX = 65504.0f;
+        constexpr size_t RGBA16F_BYTES = 8;
+        // Cube texels per pool range; each one takes PREFILTER_SAMPLES trilinear reads.
+        constexpr size_t PREFILTER_GRAIN_TEXELS = 256;
+        constexpr const char *CANCELLED = "cancelled";
+
+        const std::array<float, 256> &srgb8_table()
+        {
+            static const std::array<float, 256> table = []
+            {
+                std::array<float, 256> out{};
+                for (size_t i = 0; i < out.size(); ++i)
+                {
+                    out[i] = srgb_to_linear(static_cast<float>(i) / 255.0f);
+                }
+                return out;
+            }();
+            return table;
+        }
+
+        uint16_t load16(const uint8_t *bytes)
+        {
+            uint16_t value = 0;
+            std::memcpy(&value, bytes, sizeof(value));
+            return value;
+        }
+
+        float load32f(const uint8_t *bytes)
+        {
+            float value = 0.0f;
+            std::memcpy(&value, bytes, sizeof(value));
+            return value;
+        }
+
+        // Checked before any comparison: MSVC's /fp:fast lets NaN pass one.
+        bool valid_radiance(const vec3 &c, uint32_t x, uint32_t y, const char *what, std::string &error)
+        {
+            const char *problem = nullptr;
+            if (!std::isfinite(c.x) || !std::isfinite(c.y) || !std::isfinite(c.z))
+            {
+                problem = " is not finite";
+            }
+            else if (c.x < 0.0f || c.y < 0.0f || c.z < 0.0f)
+            {
+                problem = " is negative";
+            }
+            else
+            {
+                return true;
+            }
+            error = std::string(what) + " texel (" + std::to_string(x) + ", " + std::to_string(y) + ")" + problem;
+            return false;
+        }
+
+        // Texel i of a decoded level as linear RGB; RGBA8 and RGBA16 are sRGB.
+        vec3 linear_texel(const scene::Image &image, size_t i)
+        {
+            const uint8_t *p = image.levels[0].pixels.data();
+            switch (image.format)
+            {
+            case scene::PixelFormat::RGBA8:
+            {
+                const std::array<float, 256> &table = srgb8_table();
+                return { table[p[(i * 4) + 0]], table[p[(i * 4) + 1]], table[p[(i * 4) + 2]] };
+            }
+            case scene::PixelFormat::RGBA16:
+                return { srgb_to_linear(static_cast<float>(load16(p + (i * 8) + 0)) / 65535.0f),
+                         srgb_to_linear(static_cast<float>(load16(p + (i * 8) + 2)) / 65535.0f),
+                         srgb_to_linear(static_cast<float>(load16(p + (i * 8) + 4)) / 65535.0f) };
+            case scene::PixelFormat::RGBA32F:
+                return { load32f(p + (i * 16) + 0), load32f(p + (i * 16) + 4), load32f(p + (i * 16) + 8) };
+            }
+            return {};
+        }
+
+        platform::Expected<Equirect, std::string> to_equirect(const scene::Image &image)
+        {
+            if (image.levels.empty())
+            {
+                return Unexpected{ std::string("environment image is not decoded") };
+            }
+            const scene::ImageLevel &level = image.levels[0];
+            if (level.width != size_t{ level.height } * 2)
+            {
+                return Unexpected{ "environment image is " + std::to_string(level.width) + " by " +
+                                   std::to_string(level.height) +
+                                   "; an equirectangular image is twice as wide as tall" };
+            }
+            if (level.width < 4)
+            {
+                return Unexpected{ std::string("environment image is smaller than 4 by 2") };
+            }
+            Equirect out;
+            out.width = level.width;
+            out.height = level.height;
+            out.texels.resize(size_t{ level.width } * level.height);
+            std::string error;
+            for (uint32_t y = 0; y < level.height; ++y)
+            {
+                for (uint32_t x = 0; x < level.width; ++x)
+                {
+                    const size_t i = (size_t{ y } * level.width) + x;
+                    out.texels[i] = linear_texel(image, i);
+                    if (!valid_radiance(out.texels[i], x, y, "environment", error))
+                    {
+                        return Unexpected{ std::move(error) };
+                    }
+                }
+            }
+            return out;
+        }
+
+        // Values above the half-float maximum clamp only here, in what is stored.
+        void store_rgba16f(const vec3 &c, uint8_t *out)
+        {
+            const std::array<uint16_t, 4> half = { float_to_half(std::min(c.x, HALF_MAX)),
+                                                   float_to_half(std::min(c.y, HALF_MAX)),
+                                                   float_to_half(std::min(c.z, HALF_MAX)), float_to_half(1.0f) };
+            std::memcpy(out, half.data(), sizeof(half));
+        }
+
+        PreparedImage encode_cube(const FloatCube &cube)
+        {
+            PreparedImage image;
+            image.format = TexelFormat::RGBA16F;
+            image.layers = 6;
+            image.linear = true;
+            size_t offset = 0;
+            for (size_t k = 0; k < cube.levels.size(); ++k)
+            {
+                const uint32_t size = cube.level_size(k);
+                image.levels.push_back(MipLevel{ size, size, offset });
+                offset += cube.levels[k].size() * RGBA16F_BYTES;
+            }
+            image.texels.resize(offset);
+            for (size_t k = 0; k < cube.levels.size(); ++k)
+            {
+                uint8_t *out = image.texels.data() + image.levels[k].offset;
+                for (const vec3 &c : cube.levels[k])
+                {
+                    store_rgba16f(c, out);
+                    out += RGBA16F_BYTES;
+                }
+            }
+            return image;
+        }
+
+        struct PrefilterSample
+        {
+            vec3 direction;      // around +z, the normal
+            float weight = 0.0f; // N.L
+            float lod = 0.0f;
+        };
+
+        // With N = V = R every texel of a level sees the same samples in its own frame. Each
+        // reads the source at the level whose texels match the sample's solid angle (Krivanek and
+        // Colbert 2008, "Real-time Shading with Filtered Importance Sampling").
+        std::vector<PrefilterSample> prefilter_samples(float roughness, uint32_t source_size)
+        {
+            const float alpha = roughness * roughness;
+            const float source_texel = 4.0f * std::numbers::pi_v<float> /
+                                       (6.0f * static_cast<float>(source_size) * static_cast<float>(source_size));
+            std::vector<PrefilterSample> samples;
+            for (uint32_t i = 0; i < PREFILTER_SAMPLES; ++i)
+            {
+                const vec3 h = sample_ggx(hammersley(i, PREFILTER_SAMPLES), alpha);
+                const vec3 l = (h * (2.0f * h.z)) - vec3{ 0.0f, 0.0f, 1.0f };
+                if (l.z <= 0.0f)
+                {
+                    continue;
+                }
+                // pdf(L) = D(h) (N.H) / (4 V.H), and V.H = N.H here.
+                const float pdf = ggx_distribution(h.z, alpha) / 4.0f;
+                const float sample_angle = 1.0f / (static_cast<float>(PREFILTER_SAMPLES) * pdf);
+                const float lod = (0.5f * std::log2(sample_angle / source_texel)) + 1.0f;
+                samples.push_back(PrefilterSample{ normalize(l), l.z, lod });
+            }
+            return samples;
+        }
+
+        template <class Stopped>
+        void for_cube_rows(platform::ThreadPool *pool, uint32_t size, const Stopped &stopped, const auto &row)
+        {
+            const size_t count = size_t{ size } * 6;
+            const auto body = [&](size_t begin, size_t end, size_t /*slot*/)
+            {
+                if (stopped())
+                {
+                    return;
+                }
+                for (size_t r = begin; r < end; ++r)
+                {
+                    row(static_cast<uint32_t>(r / size), static_cast<uint32_t>(r % size));
+                }
+            };
+            if (pool == nullptr)
+            {
+                body(0, count, 0);
+            }
+            else
+            {
+                pool->parallel_for(count, std::max<size_t>(1, PREFILTER_GRAIN_TEXELS / size), body);
+            }
+        }
+
+        // The specular cube from a source cube with its mip chain: level 0 resampled to
+        // SPECULAR_SIZE, then one GGX level per roughness step. Returns false when stopped.
+        template <class Stopped>
+        bool prefilter(
+            const FloatCube &source,
+            platform::ThreadPool *pool,
+            platform::Progress *progress,
+            const Stopped &stopped,
+            FloatCube &out
+        )
+        {
+            out.size = SPECULAR_SIZE;
+            out.levels.assign(SPECULAR_LEVELS, {});
+            for (uint32_t k = 0; k < SPECULAR_LEVELS; ++k)
+            {
+                const uint32_t size = out.level_size(k);
+                std::vector<vec3> &texels = out.levels[k];
+                texels.resize(size_t{ size } * size * 6);
+                // Level 0 is a mirror and takes no samples; GGX at alpha 0 has no finite pdf.
+                const std::vector<PrefilterSample> samples =
+                    k == 0 ? std::vector<PrefilterSample>{}
+                           : prefilter_samples(
+                                 static_cast<float>(k) / static_cast<float>(SPECULAR_LEVELS - 1), source.size
+                             );
+                for_cube_rows(
+                    pool, size, stopped,
+                    [&](uint32_t face, uint32_t y)
+                    {
+                        for (uint32_t x = 0; x < size; ++x)
+                        {
+                            const vec3 n = cube_texel_direction(size, face, x, y);
+                            vec3 &result = texels[(((size_t{ face } * size) + y) * size) + x];
+                            if (k == 0)
+                            {
+                                result = sample_cube(source, 0, n);
+                                continue;
+                            }
+                            const vec3 up =
+                                std::fabs(n.z) < 0.999f ? vec3{ 0.0f, 0.0f, 1.0f } : vec3{ 1.0f, 0.0f, 0.0f };
+                            const vec3 tangent = normalize(cross(up, n));
+                            const vec3 bitangent = cross(n, tangent);
+                            vec3 sum;
+                            float weight = 0.0f;
+                            for (const PrefilterSample &s : samples)
+                            {
+                                const vec3 l =
+                                    (tangent * s.direction.x) + (bitangent * s.direction.y) + (n * s.direction.z);
+                                sum += sample_cube_lod(source, s.lod, l) * s.weight;
+                                weight += s.weight;
+                            }
+                            result = sum / weight;
+                        }
+                    }
+                );
+                if (stopped())
+                {
+                    return false;
+                }
+                if (progress != nullptr)
+                {
+                    progress->advance();
+                }
+            }
+            return true;
+        }
+
+        PreparedImage encode_background(const Equirect &source)
+        {
+            const uint32_t width = std::min(source.width, BACKGROUND_MAX_WIDTH);
+            const uint32_t height = width / 2;
+            std::vector<vec3> resized;
+            const std::vector<vec3> *texels = &source.texels;
+            if (width != source.width)
+            {
+                resized.resize(size_t{ width } * height);
+                box_resample(source.texels.data(), source.width, source.height, resized.data(), width, height);
+                texels = &resized;
+            }
+            PreparedImage image;
+            image.format = TexelFormat::RGBA16F;
+            image.linear = true;
+            image.levels.push_back(MipLevel{ width, height, 0 });
+            image.texels.resize(texels->size() * RGBA16F_BYTES);
+            for (size_t i = 0; i < texels->size(); ++i)
+            {
+                store_rgba16f((*texels)[i], image.texels.data() + (i * RGBA16F_BYTES));
+            }
+            return image;
+        }
+
+        void set_irradiance(Environment &env, const Sh9 &radiance)
+        {
+            env.irradiance = radiance;
+            const DerivedLight light = derive_light(radiance);
+            if (light.found)
+            {
+                env.light_direction = light.direction;
+                env.light_color = light.color;
+            }
+            env.ambient = light.ambient;
+        }
+
+        std::string light_name(const scene::ImageBasedLight &light)
+        {
+            return light.name.empty() ? std::string("EXT_lights_image_based light")
+                                      : "EXT_lights_image_based light \"" + light.name + "\"";
+        }
+
+        // A face texel as linear radiance; see decode_ibl_level for the encodings.
+        bool ibl_texel(const scene::Image &image, size_t i, vec3 &out, std::string &error)
+        {
+            const uint8_t *p = image.levels[0].pixels.data();
+            std::array<float, 4> c{};
+            switch (image.format)
+            {
+            case scene::PixelFormat::RGBA8:
+                for (size_t k = 0; k < 4; ++k)
+                {
+                    c[k] = static_cast<float>(p[(i * 4) + k]) / 255.0f;
+                }
+                break;
+            case scene::PixelFormat::RGBA16:
+                for (size_t k = 0; k < 4; ++k)
+                {
+                    c[k] = static_cast<float>(load16(p + (i * 8) + (k * 2))) / 65535.0f;
+                }
+                break;
+            case scene::PixelFormat::RGBA32F:
+                out = { load32f(p + (i * 16) + 0), load32f(p + (i * 16) + 4), load32f(p + (i * 16) + 8) };
+                return true;
+            }
+            if (image.source_channels == scene::SourceChannels::RGBA)
+            {
+                if (c[3] <= 0.0f)
+                {
+                    error = "has an RGBD texel with alpha 0";
+                    return false;
+                }
+                out = vec3{ c[0], c[1], c[2] } / c[3];
+                return true;
+            }
+            out = { srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]) };
+            return true;
+        }
+    } // namespace
+
+    platform::Expected<std::vector<vec3>, std::string>
+    decode_ibl_level(const scene::Scene &scene, const std::array<uint32_t, 6> &faces, uint32_t &size)
+    {
+        size = 0;
+        std::vector<vec3> texels;
+        for (uint32_t f = 0; f < faces.size(); ++f)
+        {
+            const std::string name = "face image " + std::to_string(faces[f]);
+            if (faces[f] >= scene.images.size() || scene.images[faces[f]].levels.empty())
+            {
+                return Unexpected{ name + " is not decoded" };
+            }
+            const scene::Image &image = scene.images[faces[f]];
+            const scene::ImageLevel &level = image.levels[0];
+            if (level.width != level.height || (f > 0 && level.width != size))
+            {
+                return Unexpected{ name + " is " + std::to_string(level.width) + " by " + std::to_string(level.height) +
+                                   "; the faces of a level are equal squares" };
+            }
+            size = level.width;
+            texels.resize(size_t{ size } * size * 6);
+            for (uint32_t y = 0; y < size; ++y)
+            {
+                for (uint32_t x = 0; x < size; ++x)
+                {
+                    // The file stores each face flipped about its vertical axis.
+                    const size_t stored = (size_t{ y } * size) + (size - 1 - x);
+                    vec3 &out = texels[(((size_t{ f } * size) + y) * size) + x];
+                    std::string error;
+                    if (!ibl_texel(image, stored, out, error))
+                    {
+                        return Unexpected{ std::string(name).append(" ").append(error) };
+                    }
+                    if (!valid_radiance(out, size - 1 - x, y, name.c_str(), error))
+                    {
+                        return Unexpected{ std::move(error) };
+                    }
+                }
+            }
+        }
+        return texels;
+    }
+
+    platform::Expected<Environment, std::string>
+    prepare_environment(const scene::Image &equirect, platform::ThreadPool *pool, platform::Progress *progress)
+    {
+        const auto stopped = [progress] { return progress != nullptr && progress->cancelled(); };
+        if (stopped())
+        {
+            return Unexpected{ std::string(CANCELLED) };
+        }
+        platform::Expected<Equirect, std::string> source = to_equirect(equirect);
+        if (!source)
+        {
+            return Unexpected{ std::move(source.error()) };
+        }
+        // Stages: the source cube, each specular level, SH, background.
+        if (progress != nullptr)
+        {
+            progress->begin("environment", SPECULAR_LEVELS + 3);
+        }
+
+        FloatCube cube = equirect_to_cube(*source, std::min(MAX_SOURCE_FACE, source->width / 4), pool);
+        build_cube_mips(cube);
+        if (progress != nullptr)
+        {
+            progress->advance();
+        }
+        Environment env;
+        FloatCube specular;
+        if (stopped() || !prefilter(cube, pool, progress, stopped, specular))
+        {
+            return Unexpected{ std::string(CANCELLED) };
+        }
+        env.specular = encode_cube(specular);
+
+        set_irradiance(env, project_radiance(*source));
+        if (progress != nullptr)
+        {
+            progress->advance();
+        }
+        env.background = encode_background(*source);
+        if (progress != nullptr)
+        {
+            progress->advance();
+        }
+        if (stopped())
+        {
+            return Unexpected{ std::string(CANCELLED) };
+        }
+        return env;
+    }
+
+    platform::Expected<Environment, std::string> prepare_image_based_light(
+        const scene::Scene &scene,
+        const scene::ImageBasedLight &light,
+        platform::ThreadPool *pool,
+        std::vector<std::string> &notes
+    )
+    {
+        const std::string name = light_name(light);
+        if (light.specular_images.empty())
+        {
+            return Unexpected{ name + " has no specular images" };
+        }
+        const auto finite = [](const vec3 &c)
+        { return std::isfinite(c.x) && std::isfinite(c.y) && std::isfinite(c.z); };
+        if (!std::ranges::all_of(light.irradiance_coefficients, finite))
+        {
+            return Unexpected{ name + " has a non-finite irradiance coefficient" };
+        }
+
+        // Shipped levels are usable as stored only when they are exactly the levels prefiltering
+        // would make.
+        bool shipped = light.specular_images.size() == SPECULAR_LEVELS;
+        for (size_t k = 0; shipped && k < SPECULAR_LEVELS; ++k)
+        {
+            for (const uint32_t index : light.specular_images[k])
+            {
+                const bool fits = index < scene.images.size() && !scene.images[index].levels.empty() &&
+                                  scene.images[index].levels[0].width == (SPECULAR_SIZE >> k);
+                shipped = shipped && fits;
+            }
+        }
+
+        Environment env;
+        FloatCube cube;
+        const size_t decoded_levels = shipped ? SPECULAR_LEVELS : 1;
+        for (size_t k = 0; k < decoded_levels; ++k)
+        {
+            uint32_t size = 0;
+            platform::Expected<std::vector<vec3>, std::string> level =
+                decode_ibl_level(scene, light.specular_images[k], size);
+            if (!level)
+            {
+                return Unexpected{ name + ": " + level.error() };
+            }
+            if (k == 0)
+            {
+                cube.size = size;
+            }
+            cube.levels.push_back(std::move(*level));
+        }
+        if (shipped)
+        {
+            env.specular = encode_cube(cube);
+        }
+        else
+        {
+            notes.push_back(
+                name + " has " + std::to_string(light.specular_images.size()) + " levels from " +
+                std::to_string(cube.size) + ", not " + std::to_string(SPECULAR_LEVELS) + " from " +
+                std::to_string(SPECULAR_SIZE) + "; level 0 was resampled to " + std::to_string(SPECULAR_SIZE) +
+                " and prefiltered"
+            );
+            build_cube_mips(cube);
+            FloatCube specular;
+            prefilter(cube, pool, nullptr, [] { return false; }, specular);
+            env.specular = encode_cube(specular);
+        }
+
+        // The extension stores irradiance SH ("spherical harmonic coefficients for irradiance");
+        // Babylon.js, where it originates, applies only the Lambert 1 / pi to them
+        // (EXT_lights_image_based.pure.ts, convertIrradianceToLambertianRadiance), so they are
+        // already cosine-convolved. Dividing by the per-band factors gives radiance SH.
+        set_irradiance(env, deconvolve_cosine(light.irradiance_coefficients));
+        env.rotation = light.rotation;
+        env.intensity = light.intensity;
+        return env;
+    }
+} // namespace prep

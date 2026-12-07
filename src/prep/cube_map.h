@@ -1,0 +1,82 @@
+#pragma once
+
+// Float cube maps and equirectangular images for environment preparation (PLAN 6.4). Linear RGB,
+// full float range; only the stored PreparedImage is half float.
+
+#include "src/math/linalg.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace platform
+{
+    class ThreadPool;
+} // namespace platform
+
+namespace prep
+{
+    // Row-major, top row first, as scene::Image stores it.
+    struct Equirect
+    {
+        uint32_t width = 0;
+        uint32_t height = 0;
+        std::vector<vec3> texels;
+    };
+
+    // Face-major levels: level k is 6 faces of size(k) by size(k), +X -X +Y -Y +Z -Z, each
+    // row-major with the first row at t = 0.
+    struct FloatCube
+    {
+        std::vector<std::vector<vec3>> levels;
+        uint32_t size = 0; // of level 0
+
+        [[nodiscard]] uint32_t level_size(size_t level) const { return std::max<uint32_t>(1, size >> level); }
+    };
+
+    struct CubeCoord
+    {
+        uint32_t face = 0;
+        float s = 0.0f; // [0, 1] across the face, as the sampler addresses it
+        float t = 0.0f;
+    };
+
+    // The Khronos glTF Sample Viewer's panorama mapping (source/shaders/panorama_to_cubemap.frag,
+    // dirToUV, with its cube render and the unflipped panorama upload folded in): +X at the
+    // image's horizontal center, +Z a quarter turn to the right of it, +Y on the top row. `d` is
+    // a unit vector; v = 0 is the top edge of the image.
+    [[nodiscard]] vec2 equirect_uv(const vec3 &d);
+
+    // The Vulkan spec's cube face selection ("Cube Map Face Selection": sc, tc and ma per
+    // major axis), which the GPU samples with. `d` need not be unit length.
+    [[nodiscard]] CubeCoord cube_coord(const vec3 &d);
+
+    // The inverse: an unnormalized direction through face coordinates sc, tc in [-1, 1].
+    [[nodiscard]] vec3 cube_direction(uint32_t face, float sc, float tc);
+
+    // The unit direction through the center of texel (x, y) of a face of `size` texels.
+    [[nodiscard]] vec3 cube_texel_direction(uint32_t size, uint32_t face, uint32_t x, uint32_t y);
+
+    // Bilinear, wrapping in u and clamping in v.
+    [[nodiscard]] vec3 sample_equirect(const Equirect &image, vec2 uv);
+
+    // Bilinear within one level. A tap past a face edge reads the neighbor face's texel, so the
+    // filter is continuous across seams; at a corner the missing fourth texel repeats a neighbor.
+    [[nodiscard]] vec3 sample_cube(const FloatCube &cube, size_t level, const vec3 &d);
+
+    // Trilinear between the two levels around `lod`, clamped to the chain.
+    [[nodiscard]] vec3 sample_cube_lod(const FloatCube &cube, float lod, const vec3 &d);
+
+    // Area-weighted box resampling: a destination texel averages the source texels it covers,
+    // weighted by overlap. Upsampling replicates.
+    void box_resample(
+        const vec3 *src, uint32_t src_width, uint32_t src_height, vec3 *dst, uint32_t dst_width, uint32_t dst_height
+    );
+
+    // Level 0 of a `size` cube sampled from the equirectangular image.
+    [[nodiscard]] FloatCube equirect_to_cube(const Equirect &image, uint32_t size, platform::ThreadPool *pool);
+
+    // Adds box-filtered levels below level 0 down to 1 by 1, each max(1, floor(previous / 2)).
+    void build_cube_mips(FloatCube &cube);
+} // namespace prep
