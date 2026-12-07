@@ -521,6 +521,8 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/platform/test_file.cpp
     tests/terminal/test_input_reader.cpp
     tests/platform/test_scoped_threads.cpp
+    tests/platform/test_expected.cpp
+    tests/platform/test_progress.cpp
     tests/platform/test_float_mode.cpp
     tests/terminal/test_framebuffer.cpp
     tests/terminal/test_graphics.cpp
