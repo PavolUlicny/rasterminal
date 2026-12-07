@@ -82,10 +82,17 @@ TEST(mat4, default_constructor_is_zero)
 
 TEST(mat4, multiplication_is_associative)
 {
-    // (A*B)*C == A*(B*C) for any matrices: use three well-conditioned view matrices.
-    mat4 A = look_at(vec3{ 1.0f, 2.0f, 3.0f }, vec3{ 0.0f, 0.0f, 0.0f }, vec3{ 0.0f, 1.0f, 0.0f });
-    mat4 B = look_at(vec3{ 0.0f, 0.0f, 5.0f }, vec3{ 1.0f, 0.0f, 0.0f }, vec3{ 0.0f, 1.0f, 0.0f });
-    mat4 C = look_at(vec3{ -2.0f, 1.0f, 4.0f }, vec3{ 1.0f, 1.0f, 1.0f }, vec3{ 0.0f, 1.0f, 0.0f });
+    // (A*B)*C == A*(B*C) for any matrices: three dense ones with no special structure.
+    mat4 A, B, C;
+    for (int c = 0; c < 4; c++)
+    {
+        for (int r = 0; r < 4; r++)
+        {
+            A.m[c][r] = static_cast<float>((c * 4) + r + 1) * 0.1f;
+            B.m[c][r] = static_cast<float>((r * 3) - c) * 0.2f;
+            C.m[c][r] = (c == r ? 2.0f : 0.0f) + (static_cast<float>(c + r) * 0.05f);
+        }
+    }
     vec4 p{ 1.0f, 1.0f, 1.0f, 1.0f };
     vec4 lhs = (A * B) * C * p;
     vec4 rhs = A * (B * C) * p;
@@ -110,43 +117,6 @@ TEST(mat4, multiplication_is_noncommutative)
     vec4 rt = R * T * origin; // translate first → (1,0,0), then rotate 90° about y → (0,0,-1)
     float diff = (tr - rt).xyz().length();
     ASSERT_TRUE(diff > 0.5f);
-}
-
-// projection
-
-TEST(perspective, point_on_near_plane_has_z_ndc_minus_one)
-{
-    mat4 P = perspective(to_radians(60.0f), 1.0f, 1.0f, 100.0f);
-    vec4 clip = P * vec4{ 0, 0, -1, 1 }; // point at z=-near
-    vec3 ndc = clip.perspective_divide();
-    ASSERT_NEAR(ndc.z, -1.0f, 1e-5f);
-}
-
-TEST(perspective, point_on_far_plane_has_z_ndc_plus_one)
-{
-    mat4 P = perspective(to_radians(60.0f), 1.0f, 1.0f, 100.0f);
-    vec4 clip = P * vec4{ 0, 0, -100, 1 };
-    vec3 ndc = clip.perspective_divide();
-    ASSERT_NEAR(ndc.z, 1.0f, 1e-5f);
-}
-
-TEST(perspective, off_axis_point_within_frustum_projects_inside_ndc)
-{
-    mat4 P = perspective(to_radians(60.0f), 1.0f, 1.0f, 100.0f);
-    vec4 clip = P * vec4{ 0.5f, 0.3f, -10.0f, 1.0f };
-    vec3 ndc = clip.perspective_divide();
-    ASSERT_TRUE(ndc.x > -1.0f && ndc.x < 1.0f);
-    ASSERT_TRUE(ndc.y > -1.0f && ndc.y < 1.0f);
-    ASSERT_TRUE(ndc.z > -1.0f && ndc.z < 1.0f);
-}
-
-TEST(perspective, wide_aspect_squashes_x_relative_to_y)
-{
-    // aspect=2: the x extent is twice the y extent, so equal scene coords produce smaller ndc.x.
-    mat4 P = perspective(to_radians(60.0f), 2.0f, 1.0f, 100.0f);
-    vec4 clip = P * vec4{ 1.0f, 1.0f, -5.0f, 1.0f };
-    vec3 ndc = clip.perspective_divide();
-    ASSERT_TRUE(std::abs(ndc.x) < std::abs(ndc.y));
 }
 
 // utilities
@@ -387,89 +357,6 @@ TEST(vec2, arithmetic_operators)
     ASSERT_NEAR(q.y, 3.5f, 1e-6f);
 }
 
-// look_at
-
-TEST(look_at, eye_transforms_to_origin)
-{
-    vec3 eye{ 0, 0, 5 }, target{ 0, 0, 0 }, up{ 0, 1, 0 };
-    mat4 V = look_at(eye, target, up);
-    vec4 e = V * vec4{ eye, 1.0f };
-    ASSERT_NEAR(e.x, 0.0f, 1e-5f);
-    ASSERT_NEAR(e.y, 0.0f, 1e-5f);
-    ASSERT_NEAR(e.z, 0.0f, 1e-5f);
-}
-
-TEST(look_at, target_lands_on_negative_z_at_distance)
-{
-    vec3 eye{ 0, 0, 5 }, target{ 0, 0, 0 }, up{ 0, 1, 0 };
-    mat4 V = look_at(eye, target, up);
-    vec4 t = V * vec4{ target, 1.0f };
-    ASSERT_NEAR(t.x, 0.0f, 1e-5f);
-    ASSERT_NEAR(t.y, 0.0f, 1e-5f);
-    ASSERT_NEAR(t.z, -5.0f, 1e-5f);
-}
-
-TEST(look_at, upper_left_3x3_is_orthonormal)
-{
-    // Rows of the rotation part must be unit-length and mutually orthogonal.
-    vec3 eye{ 1, 2, 3 }, target{ -1, 0, 1 }, up{ 0, 1, 0 };
-    mat4 V = look_at(eye, target, up);
-    vec3 row0{ V.m[0][0], V.m[1][0], V.m[2][0] };
-    vec3 row1{ V.m[0][1], V.m[1][1], V.m[2][1] };
-    vec3 row2{ V.m[0][2], V.m[1][2], V.m[2][2] };
-    ASSERT_NEAR(row0.length(), 1.0f, 1e-5f);
-    ASSERT_NEAR(row1.length(), 1.0f, 1e-5f);
-    ASSERT_NEAR(row2.length(), 1.0f, 1e-5f);
-    ASSERT_NEAR(dot(row0, row1), 0.0f, 1e-5f);
-    ASSERT_NEAR(dot(row0, row2), 0.0f, 1e-5f);
-    ASSERT_NEAR(dot(row1, row2), 0.0f, 1e-5f);
-}
-
-TEST(look_at, non_unit_up_is_reorthogonalised)
-{
-    // up is neither unit-length nor perpendicular to forward; cross+normalize fixes it.
-    vec3 eye{ 0, 0, 5 }, target{ 0, 0, 0 }, up{ 0.5f, 1.0f, 0.0f };
-    mat4 V = look_at(eye, target, up);
-    vec3 row0{ V.m[0][0], V.m[1][0], V.m[2][0] };
-    vec3 row1{ V.m[0][1], V.m[1][1], V.m[2][1] };
-    vec3 row2{ V.m[0][2], V.m[1][2], V.m[2][2] };
-    ASSERT_NEAR(row0.length(), 1.0f, 1e-5f);
-    ASSERT_NEAR(row1.length(), 1.0f, 1e-5f);
-    ASSERT_NEAR(row2.length(), 1.0f, 1e-5f);
-    ASSERT_NEAR(dot(row0, row1), 0.0f, 1e-5f);
-}
-
-TEST(look_at, up_parallel_to_forward_degenerates_right_row)
-{
-    // forward = (0,0,-1), up = (0,0,1) → cross = 0 → normalize returns 0 → r row is zero.
-    vec3 eye{ 0, 0, 5 }, target{ 0, 0, 0 }, up{ 0, 0, 1 };
-    mat4 V = look_at(eye, target, up);
-    ASSERT_NEAR(V.m[0][0], 0.0f, 1e-6f);
-    ASSERT_NEAR(V.m[1][0], 0.0f, 1e-6f);
-    ASSERT_NEAR(V.m[2][0], 0.0f, 1e-6f);
-}
-
-TEST(look_at, eye_equals_target_degenerates_rotation)
-{
-    // forward = normalize(0) = 0 → all rotation rows are zero.
-    vec3 pos{ 1, 2, 3 };
-    mat4 V = look_at(pos, pos, vec3{ 0, 1, 0 });
-    vec3 row0{ V.m[0][0], V.m[1][0], V.m[2][0] };
-    vec3 row1{ V.m[0][1], V.m[1][1], V.m[2][1] };
-    ASSERT_NEAR(row0.length(), 0.0f, 1e-6f);
-    ASSERT_NEAR(row1.length(), 0.0f, 1e-6f);
-}
-
-TEST(look_at, non_axis_aligned_eye_maps_to_origin)
-{
-    vec3 eye{ 3, 4, 5 }, target{ 1, 1, 1 }, up{ 0, 1, 0 };
-    mat4 V = look_at(eye, target, up);
-    vec4 e = V * vec4{ eye, 1.0f };
-    ASSERT_NEAR(e.x, 0.0f, 1e-4f);
-    ASSERT_NEAR(e.y, 0.0f, 1e-4f);
-    ASSERT_NEAR(e.z, 0.0f, 1e-4f);
-}
-
 // quat
 
 TEST(quat, identity_rotate_is_no_op)
@@ -652,26 +539,6 @@ TEST(util, to_radians_negative)
 TEST(util, to_radians_360)
 {
     ASSERT_NEAR(to_radians(360.0f), 2.0f * 3.14159265f, 1e-5f);
-}
-
-// perspective() degenerate planes
-
-TEST(perspective, near_equals_far_produces_nonfinite)
-{
-    // (far - near) = 0 → divide by zero → non-finite m[2][2] and m[3][2].
-    // volatile prevents MSVC from constant-folding at compile time (C4723).
-    volatile float same = 1.0f;
-    mat4 P = perspective(to_radians(60.0f), 1.0f, static_cast<float>(same), static_cast<float>(same));
-    ASSERT_FALSE(std::isfinite(P.m[2][2]));
-}
-
-TEST(perspective, near_greater_than_far_produces_finite)
-{
-    // far < near: denominator (far - near) is negative but non-zero → finite result.
-    // Depth range is inverted but no singularity occurs.
-    mat4 P = perspective(to_radians(60.0f), 1.0f, 10.0f, 1.0f);
-    ASSERT_TRUE(std::isfinite(P.m[2][2]));
-    ASSERT_TRUE(std::isfinite(P.m[3][2]));
 }
 
 // normalize(quat) 1e-8 threshold boundary

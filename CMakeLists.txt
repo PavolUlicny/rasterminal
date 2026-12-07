@@ -604,6 +604,10 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_webp.cpp
     tests/math/test_fastmath.cpp
     tests/math/test_linalg.cpp
+    tests/math/test_dlinalg.cpp
+    tests/math/test_bounds.cpp
+    tests/math/test_projection.cpp
+    tests/math/test_camera.cpp
     tests/prep/test_material.cpp
     tests/render/test_interfaces.cpp
     tests/viewer/test_actions.cpp

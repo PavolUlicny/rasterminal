@@ -1,7 +1,11 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
+#include <optional>
 
 struct vec2
 {
@@ -136,42 +140,87 @@ struct mat4
     }
 };
 
-inline mat4 look_at(const vec3 &eye, const vec3 &target, const vec3 &up) noexcept
+namespace linalg_detail
 {
-    const vec3 f = normalize(target - eye); // forward
-    const vec3 r = normalize(cross(f, up)); // right
-    const vec3 u = cross(r, f);             // up (reorthogonalized)
+    // Inverts a 4x4 by Eberly's cofactor expansion. The formula is written for row-major storage
+    // and holds for column-major too, since the inverse of the transpose is the transpose of the
+    // inverse. Returns false, with `out` unspecified, when the determinant is zero or the
+    // result is not finite.
+    inline bool invert(const std::array<double, 16> &a, std::array<double, 16> &out) noexcept
+    {
+        const double s0 = (a[0] * a[5]) - (a[1] * a[4]);
+        const double s1 = (a[0] * a[6]) - (a[2] * a[4]);
+        const double s2 = (a[0] * a[7]) - (a[3] * a[4]);
+        const double s3 = (a[1] * a[6]) - (a[2] * a[5]);
+        const double s4 = (a[1] * a[7]) - (a[3] * a[5]);
+        const double s5 = (a[2] * a[7]) - (a[3] * a[6]);
+        const double c5 = (a[10] * a[15]) - (a[11] * a[14]);
+        const double c4 = (a[9] * a[15]) - (a[11] * a[13]);
+        const double c3 = (a[9] * a[14]) - (a[10] * a[13]);
+        const double c2 = (a[8] * a[15]) - (a[11] * a[12]);
+        const double c1 = (a[8] * a[14]) - (a[10] * a[12]);
+        const double c0 = (a[8] * a[13]) - (a[9] * a[12]);
+        const double det = (s0 * c5) - (s1 * c4) + (s2 * c3) + (s3 * c2) - (s4 * c1) + (s5 * c0);
+        // Checked before comparing: under MSVC /fp:fast a NaN can compare equal to zero.
+        if (!std::isfinite(det) || det == 0.0)
+        {
+            return false;
+        }
+        const double inv = 1.0 / det;
+        if (!std::isfinite(inv))
+        {
+            return false;
+        }
+        out[0] = ((a[5] * c5) - (a[6] * c4) + (a[7] * c3)) * inv;
+        out[1] = ((-a[1] * c5) + (a[2] * c4) - (a[3] * c3)) * inv;
+        out[2] = ((a[13] * s5) - (a[14] * s4) + (a[15] * s3)) * inv;
+        out[3] = ((-a[9] * s5) + (a[10] * s4) - (a[11] * s3)) * inv;
+        out[4] = ((-a[4] * c5) + (a[6] * c2) - (a[7] * c1)) * inv;
+        out[5] = ((a[0] * c5) - (a[2] * c2) + (a[3] * c1)) * inv;
+        out[6] = ((-a[12] * s5) + (a[14] * s2) - (a[15] * s1)) * inv;
+        out[7] = ((a[8] * s5) - (a[10] * s2) + (a[11] * s1)) * inv;
+        out[8] = ((a[4] * c4) - (a[5] * c2) + (a[7] * c0)) * inv;
+        out[9] = ((-a[0] * c4) + (a[1] * c2) - (a[3] * c0)) * inv;
+        out[10] = ((a[12] * s4) - (a[13] * s2) + (a[15] * s0)) * inv;
+        out[11] = ((-a[8] * s4) + (a[9] * s2) - (a[11] * s0)) * inv;
+        out[12] = ((-a[4] * c3) + (a[5] * c1) - (a[6] * c0)) * inv;
+        out[13] = ((a[0] * c3) - (a[1] * c1) + (a[2] * c0)) * inv;
+        out[14] = ((-a[12] * s3) + (a[13] * s1) - (a[14] * s0)) * inv;
+        out[15] = ((a[8] * s3) - (a[9] * s1) + (a[10] * s0)) * inv;
+        return std::ranges::all_of(out, [](double v) { return std::isfinite(v); });
+    }
+} // namespace linalg_detail
 
-    mat4 m = mat4::identity();
-    m.m[0][0] = r.x;
-    m.m[1][0] = r.y;
-    m.m[2][0] = r.z;
-    m.m[0][1] = u.x;
-    m.m[1][1] = u.y;
-    m.m[2][1] = u.z;
-    m.m[0][2] = -f.x;
-    m.m[1][2] = -f.y;
-    m.m[2][2] = -f.z;
-    m.m[3][0] = -dot(r, eye);
-    m.m[3][1] = -dot(u, eye);
-    m.m[3][2] = dot(f, eye);
-    return m;
-}
-
-// fov_y is in radians; plane distances are positive. Avoid `near` and `far`:
-// <windows.h> defines both as empty macros even with NOMINMAX. CI caught this
-// when an include reorder exposed them.
-inline mat4 perspective(float fov_y, float aspect, float near_plane, float far_plane) noexcept
+// The inverse, or nullopt for a singular matrix or one whose inverse overflows a float.
+// Computed in double.
+inline std::optional<mat4> inverse(const mat4 &m) noexcept
 {
-    const float tan_half = std::tan(fov_y / 2.0f);
-
-    mat4 m;
-    m.m[0][0] = 1.0f / (aspect * tan_half);
-    m.m[1][1] = 1.0f / tan_half;
-    m.m[2][2] = -(far_plane + near_plane) / (far_plane - near_plane);
-    m.m[3][2] = -(2.0f * far_plane * near_plane) / (far_plane - near_plane);
-    m.m[2][3] = -1.0f;
-    return m;
+    std::array<double, 16> a{};
+    for (size_t c = 0; c < 4; c++)
+    {
+        for (size_t r = 0; r < 4; r++)
+        {
+            a[(c * 4) + r] = static_cast<double>(m.m[c][r]);
+        }
+    }
+    std::array<double, 16> inv{};
+    if (!linalg_detail::invert(a, inv))
+    {
+        return std::nullopt;
+    }
+    mat4 result;
+    for (size_t c = 0; c < 4; c++)
+    {
+        for (size_t r = 0; r < 4; r++)
+        {
+            result.m[c][r] = static_cast<float>(inv[(c * 4) + r]);
+            if (!std::isfinite(result.m[c][r]))
+            {
+                return std::nullopt;
+            }
+        }
+    }
+    return result;
 }
 
 struct quat
