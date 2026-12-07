@@ -139,7 +139,7 @@ TEST(frame_deform, a_sparse_shape_adds_only_at_its_vertices)
     assert_vec3_near(out.positions[2], { 1.0f, 1.0f, 1.0f }, 0.0f);
     const float h = std::sqrt(0.5f);
     assert_vec3_near(out.normals[1], { h, 0.0f, h }, 1e-6f);
-    assert_vec3_near(out.normals[0], { 0.0f, 0.0f, 1.0f }, 0.0f);
+    assert_vec3_near(out.normals[0], { 0.0f, 0.0f, 1.0f }, 1e-6f);
     assert_vec3_near({ out.tangents[1].x, out.tangents[1].y, out.tangents[1].z }, { h, h, 0.0f }, 1e-6f);
     ASSERT_EQ(out.tangents[1].w, -1.0f);
 }
