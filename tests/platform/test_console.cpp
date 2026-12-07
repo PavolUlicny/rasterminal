@@ -14,7 +14,7 @@
 
 #ifdef _WIN32
 #include "src/platform/control.h"
-#include "src/platform/terminal_query.h"
+#include "src/terminal/query.h"
 #include <atomic>
 #include <cstdint>
 #include <thread>

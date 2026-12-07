@@ -3,9 +3,9 @@
 #include "tests/platform/test_termios_util.h"
 #include "src/platform/console.h"
 #include "src/platform/control.h"
-#include "src/platform/input_reader.h"
+#include "src/terminal/input_reader.h"
 #include "src/platform/terminal_io.h"
-#include "src/platform/terminal_query.h"
+#include "src/terminal/query.h"
 
 #include <chrono>
 #include <csignal>

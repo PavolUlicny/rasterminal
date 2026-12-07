@@ -1,6 +1,6 @@
 #pragma once
 
-// Stateless terminal escape-sequence grammar. src/platform/input_reader.h owns buffering and timing.
+// Stateless terminal escape-sequence grammar. src/terminal/input_reader.h owns buffering and timing.
 
 #include <cstdint>
 

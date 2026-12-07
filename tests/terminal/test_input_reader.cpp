@@ -1,5 +1,5 @@
 #include "tests/test.h"
-#include "src/platform/input_reader.h"
+#include "src/terminal/input_reader.h"
 #include "src/terminal/input.h"
 
 #include <chrono>

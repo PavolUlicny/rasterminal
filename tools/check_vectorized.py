@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Require packed AVX instructions in the AVX2 variants of the CPU backend's hot functions.
+
+  check_vectorized.py BINARY
+
+Release builds link with LTO, so object files hold compiler IR rather than machine code; the check
+disassembles the linked binary instead. Each entry in HOT names a demangled function by regular
+expression. Every function matching it must contain at least MIN_PACKED packed single-precision
+AVX instructions on ymm registers, and every entry must match at least one function, so a renamed
+or fully inlined kernel fails the check instead of passing it silently. Mark listed kernels
+noinline so they keep a symbol.
+
+The list is empty until the CPU backend's kernels exist.
+"""
+
+import re
+import shutil
+import subprocess
+import sys
+
+# (demangled name regex, why it must vectorize)
+HOT = []
+
+MIN_PACKED = 4
+PACKED = re.compile(r"\bv\w+ps\b.*%ymm")
+FUNC = re.compile(r"^[0-9a-f]+ <(.+)>:$")
+
+
+def functions(binary):
+    out = subprocess.run(["objdump", "-d", "-C", "--no-show-raw-insn", binary],
+                         capture_output=True, text=True, check=True).stdout
+    current = None
+    bodies = {}
+    for line in out.splitlines():
+        m = FUNC.match(line)
+        if m:
+            current = m.group(1)
+            bodies[current] = 0
+        elif current is not None and PACKED.search(line):
+            bodies[current] += 1
+    return bodies
+
+
+def main(argv):
+    if len(argv) != 2:
+        print(__doc__.strip().splitlines()[2].strip())
+        return 2
+    if shutil.which("objdump") is None:
+        print("objdump not found")
+        return 2
+    bodies = functions(argv[1])
+    errors = []
+    for pattern, why in HOT:
+        rx = re.compile(pattern)
+        matched = {name: n for name, n in bodies.items() if rx.search(name)}
+        if not matched:
+            errors.append(f"{pattern}: no function matches ({why})")
+        for name, n in matched.items():
+            if n < MIN_PACKED:
+                errors.append(f"{name}: {n} packed ymm instructions, need {MIN_PACKED} ({why})")
+    for e in errors:
+        print(e)
+    print(f"checked {len(HOT)} entries")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

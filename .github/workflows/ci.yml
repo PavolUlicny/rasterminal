@@ -331,6 +331,20 @@ jobs:
           git ls-files -z '*.md' ':!:vendor/*/**'
           | xargs -0 npx --yes markdownlint-cli@0.50.0
 
+  source-checks:
+    name: layer and shared-math checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Module layers
+        run: python3 tools/check_layers.py
+
+      - name: Shared shading math
+        run: |
+          python3 tools/check_shared_math.py --self-test
+          python3 tools/check_shared_math.py
+
   clang-format:
     name: clang-format
     runs-on: ubuntu-latest

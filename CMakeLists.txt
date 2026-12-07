@@ -200,8 +200,8 @@ set(WEBP_DEC_SRCS
 
 # Vendored C sources
 # Build these once with C-only flags and no LTO. Mixed GCC C and Clang C++ builds cannot link
-# GCC LTO objects, and an object library ensures every decoder object reaches both executables.
-add_library(rasterminal_c OBJECT
+# GCC LTO objects.
+add_library(rasterminal_c STATIC
   vendor/basisu/zstd/zstddeclib.c
   vendor/miniz/miniz.c
   vendor/ufbx/ufbx.c
@@ -340,33 +340,146 @@ elseif(WIN32)
   set(RASTERMINAL_WINDOWS_MANIFEST src/platform/rasterminal.manifest)
 endif()
 
-# Main binary
+function(rasterminal_enable_ipo target)
+  if(ipo_ok)
+    set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+    set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO TRUE)
+    set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL TRUE)
+  endif()
+endfunction()
+
+# Modules, one per directory under src/. Each is a library that links only the modules it may
+# use, so a wrong dependency fails to link; tools/check_layers.py checks includes against the same
+# USES lists, since header-only use links nothing. A module without sources yet is an interface
+# library and becomes static when its first source lands.
+function(rasterminal_module name)
+  cmake_parse_arguments(PARSE_ARGV 1 M "" "" "SOURCES;USES;LIBS")
+  set(target rasterminal_${name})
+  list(TRANSFORM M_USES PREPEND rasterminal_)
+  if(M_SOURCES)
+    add_library(${target} STATIC ${M_SOURCES})
+    target_include_directories(${target} PUBLIC ${PROJECT_SOURCE_DIR})
+    target_link_libraries(${target}
+      PUBLIC ${M_USES} ${M_LIBS}
+      PRIVATE rasterminal_warnings rasterminal_release_opts)
+    rasterminal_enable_ipo(${target})
+  else()
+    add_library(${target} INTERFACE)
+    target_include_directories(${target} INTERFACE ${PROJECT_SOURCE_DIR})
+    target_link_libraries(${target} INTERFACE ${M_USES} ${M_LIBS})
+  endif()
+endfunction()
+
+rasterminal_module(math)
+rasterminal_module(platform
+  USES math
+  LIBS rasterminal_threads ${RASTERMINAL_SHM_LIB})
+rasterminal_module(scene
+  SOURCES src/scene/validate.cpp
+  USES math)
+rasterminal_module(import
+  SOURCES
+    src/import/resources.cpp
+    src/import/triangulate.cpp
+    src/import/numbers.cpp
+    src/import/registry.cpp
+    src/import/import.cpp
+    src/import/images.cpp
+    src/import/formats/obj.cpp
+    src/import/formats/obj_reader.cpp
+    src/import/formats/obj_text.cpp
+    src/import/formats/mtl_reader.cpp
+    src/import/formats/ply.cpp
+    src/import/formats/stl.cpp
+    src/import/formats/ply_reader.cpp
+    src/import/formats/gltf_document.cpp
+    src/import/formats/gltf_accessors.cpp
+    src/import/formats/gltf_validate.cpp
+    src/import/formats/gltf_meshopt.cpp
+    src/import/formats/gltf.cpp
+    src/import/formats/gltf_geometry.cpp
+    src/import/formats/gltf_materials.cpp
+    src/import/formats/gltf_objects.cpp
+    src/import/formats/gltf_animation.cpp
+    src/import/formats/gltf_json.cpp
+    src/import/formats/gltf_extensions.cpp
+    src/import/formats/fbx.cpp
+    src/import/formats/fbx_props.cpp
+    src/import/formats/fbx_geometry.cpp
+    src/import/formats/fbx_materials.cpp
+    src/import/formats/fbx_deformers.cpp
+    src/import/formats/fbx_objects.cpp
+    src/import/formats/fbx_animation.cpp
+    src/import/formats/assimp_scan.cpp
+    src/import/formats/assimp_prechecks.cpp
+    src/import/formats/assimp_3mf_scan.cpp
+    src/import/formats/assimp_ac3d_scan.cpp
+    src/import/formats/assimp_amf_scan.cpp
+    src/import/formats/assimp_collada_scan.cpp
+    src/import/formats/assimp_ifc_scan.cpp
+    src/import/formats/assimp_off_scan.cpp
+    src/import/formats/assimp_ogex_scan.cpp
+    src/import/formats/assimp_x3d_scan.cpp
+    src/import/formats/assimp.cpp
+    src/import/formats/assimp_geometry.cpp
+    src/import/formats/assimp_materials.cpp
+    src/import/formats/assimp_objects.cpp
+    src/import/formats/assimp_animation.cpp
+    src/import/decode/draco.cpp
+    src/import/decode/ktx2.cpp
+    src/import/decode/webp.cpp
+    src/import/decode/image_decode.cpp
+    src/import/decode/dds.cpp
+    vendor/meshoptimizer/meshoptimizer_impl.cpp
+    vendor/draco/draco_impl.cpp
+    vendor/basisu/basisu_impl.cpp
+  USES scene platform math
+  LIBS assimp::assimp rasterminal_vendor rasterminal_c)
+rasterminal_module(prep USES scene platform math)
+rasterminal_module(frame USES prep scene platform math)
+rasterminal_module(render USES frame prep scene platform math)
+rasterminal_module(terminal
+  SOURCES
+    src/terminal/color.cpp
+    src/terminal/framebuffer.cpp
+    src/terminal/graphics.cpp
+    src/terminal/geometry.cpp
+    src/terminal/kitty.cpp
+    src/terminal/sixel.cpp
+    src/terminal/sixel_palette.cpp
+  USES platform math
+  LIBS rasterminal_vendor rasterminal_c)
+rasterminal_module(output USES terminal platform math)
+rasterminal_module(ui USES terminal platform math)
+rasterminal_module(input USES terminal platform math)
+rasterminal_module(viewer USES frame prep import scene platform math)
+
+# GCC LTO loses Draco's per-file suppression during link-time recompilation. Keep the
+# suppression on the link step so project compilation still checks -Wmaybe-uninitialized.
+set(RASTERMINAL_EXE_LINK_OPTS
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>>:-Wno-maybe-uninitialized>)
+
+# The app module is the executable.
 add_executable(rasterminal
   src/app/terminal/main.cpp
   ${RASTERMINAL_WINDOWS_MANIFEST})
-# The repository root keeps project includes stable across source subdirectories.
-target_include_directories(rasterminal PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(rasterminal PRIVATE
-  assimp::assimp
-  rasterminal_vendor
+  rasterminal_viewer
+  rasterminal_input
+  rasterminal_ui
+  rasterminal_output
+  rasterminal_render
   rasterminal_warnings
-  rasterminal_release_opts
-  rasterminal_threads
-  ${RASTERMINAL_SHM_LIB})
-# GCC LTO loses Draco's per-file suppression during link-time recompilation. Keep the
-# suppression on the link step so project compilation still checks -Wmaybe-uninitialized.
+  rasterminal_release_opts)
 target_link_options(rasterminal PRIVATE
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>>:-Wno-maybe-uninitialized>
+  ${RASTERMINAL_EXE_LINK_OPTS}
   $<$<AND:$<BOOL:${RASTERMINAL_STATIC_LIBSTDCXX}>,$<CXX_COMPILER_ID:GNU,Clang>,$<NOT:$<PLATFORM_ID:Darwin>>>:-static-libstdc++;-static-libgcc>)
-if(ipo_ok)
-  set_property(TARGET rasterminal PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
-  set_property(TARGET rasterminal PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO TRUE)
-  set_property(TARGET rasterminal PROPERTY INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL TRUE)
-endif()
+rasterminal_enable_ipo(rasterminal)
 
 # Test binary
 if(RASTERMINAL_BUILD_TESTS)
-  # The test framework needs RTTI. Non-Debug test builds explicitly enable stack and fortify checks.
+  # The test framework needs RTTI, so test sources take their own options; the modules they
+  # link keep the release options.
   set(RASTERMINAL_TEST_OPTS
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:
       -O3;-funroll-loops;-ffast-math;-fno-finite-math-only;
@@ -387,14 +500,13 @@ if(RASTERMINAL_BUILD_TESTS)
   target_link_options(rasterminal_test_opts INTERFACE
     ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_TEST_LINK_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
 
-  # The test target recompiles project and vendored C++ sources. Keep it out of viewer-only builds.
   add_executable(rasterminal_tests EXCLUDE_FROM_ALL
     tests/test_main.cpp
     tests/test_assertions.cpp
     tests/platform/test_console.cpp
     tests/platform/test_terminal_session.cpp
     tests/platform/test_file.cpp
-    tests/platform/test_input_reader.cpp
+    tests/terminal/test_input_reader.cpp
     tests/platform/test_scoped_threads.cpp
     tests/platform/test_float_mode.cpp
     tests/terminal/test_framebuffer.cpp
@@ -435,86 +547,17 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_webp.cpp
     tests/math/test_fastmath.cpp
     tests/math/test_linalg.cpp
-    src/import/resources.cpp
-    src/import/triangulate.cpp
-    src/import/numbers.cpp
-    src/import/registry.cpp
-    src/import/import.cpp
-    src/import/images.cpp
-    src/scene/validate.cpp
-    src/terminal/color.cpp
-    src/import/formats/obj.cpp
-    src/import/formats/obj_reader.cpp
-    src/import/formats/obj_text.cpp
-    src/import/formats/mtl_reader.cpp
-    src/import/formats/ply.cpp
-    src/import/formats/stl.cpp
-    src/import/formats/ply_reader.cpp
-    src/import/formats/gltf_document.cpp
-    src/import/formats/gltf_accessors.cpp
-    src/import/formats/gltf_validate.cpp
-    src/import/formats/gltf_meshopt.cpp
-    src/import/decode/draco.cpp
-    src/import/formats/gltf.cpp
-    src/import/formats/gltf_geometry.cpp
-    src/import/formats/gltf_materials.cpp
-    src/import/formats/gltf_objects.cpp
-    src/import/formats/gltf_animation.cpp
-    src/import/formats/gltf_json.cpp
-    src/import/formats/gltf_extensions.cpp
-    src/import/formats/fbx.cpp
-    src/import/formats/fbx_props.cpp
-    src/import/formats/fbx_geometry.cpp
-    src/import/formats/fbx_materials.cpp
-    src/import/formats/fbx_deformers.cpp
-    src/import/formats/fbx_objects.cpp
-    src/import/formats/fbx_animation.cpp
-    src/import/formats/assimp_scan.cpp
-    src/import/formats/assimp_prechecks.cpp
-    src/import/formats/assimp_3mf_scan.cpp
-    src/import/formats/assimp_ac3d_scan.cpp
-    src/import/formats/assimp_amf_scan.cpp
-    src/import/formats/assimp_collada_scan.cpp
-    src/import/formats/assimp_ifc_scan.cpp
-    src/import/formats/assimp_off_scan.cpp
-    src/import/formats/assimp_ogex_scan.cpp
-    src/import/formats/assimp_x3d_scan.cpp
-    src/import/formats/assimp.cpp
-    src/import/formats/assimp_geometry.cpp
-    src/import/formats/assimp_materials.cpp
-    src/import/formats/assimp_objects.cpp
-    src/import/formats/assimp_animation.cpp
-    src/import/decode/ktx2.cpp
-    src/import/decode/webp.cpp
-    src/import/decode/image_decode.cpp
-    src/import/decode/dds.cpp
-    src/terminal/framebuffer.cpp
-    src/terminal/graphics.cpp
-    src/terminal/geometry.cpp
-    src/terminal/kitty.cpp
-    src/terminal/sixel.cpp
-    src/terminal/sixel_palette.cpp
-    vendor/meshoptimizer/meshoptimizer_impl.cpp
-    vendor/draco/draco_impl.cpp
-    vendor/basisu/basisu_impl.cpp
-    $<TARGET_OBJECTS:rasterminal_c>
     ${RASTERMINAL_WINDOWS_MANIFEST})
-  # Tests use repository-root includes for project code and shared fixtures.
-  target_include_directories(rasterminal_tests PRIVATE ${PROJECT_SOURCE_DIR})
   target_link_libraries(rasterminal_tests PRIVATE
-    assimp::assimp
-    rasterminal_vendor
+    rasterminal_viewer
+    rasterminal_input
+    rasterminal_ui
+    rasterminal_output
+    rasterminal_render
     rasterminal_warnings
-    rasterminal_test_opts
-    rasterminal_threads
-    ${RASTERMINAL_SHM_LIB})
-  target_link_options(rasterminal_tests PRIVATE
-    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>>:-Wno-maybe-uninitialized>)
-  if(ipo_ok)
-    set_property(TARGET rasterminal_tests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
-    set_property(TARGET rasterminal_tests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO TRUE)
-    set_property(TARGET rasterminal_tests PROPERTY INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL TRUE)
-  endif()
+    rasterminal_test_opts)
+  target_link_options(rasterminal_tests PRIVATE ${RASTERMINAL_EXE_LINK_OPTS})
+  rasterminal_enable_ipo(rasterminal_tests)
 
   enable_testing()
   # A fixed working directory keeps relative test files independent of the build tree.

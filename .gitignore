@@ -46,3 +46,5 @@ build*/
 
 perf.data
 perf.data.old
+
+__pycache__/
