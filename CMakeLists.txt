@@ -520,6 +520,7 @@ rasterminal_module(terminal
     src/terminal/session.cpp
     src/terminal/sixel.cpp
     src/terminal/sixel_palette.cpp
+    src/terminal/viewport.cpp
   USES platform math
   LIBS rasterminal_vendor rasterminal_c)
 rasterminal_module(output USES terminal platform math)
@@ -598,6 +599,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/terminal/test_sixel.cpp
     tests/terminal/test_sixel_palette.cpp
     tests/terminal/test_text.cpp
+    tests/terminal/test_viewport.cpp
     tests/import/test_byte_reader.cpp
     tests/import/test_resources.cpp
     tests/import/test_import.cpp
