@@ -446,6 +446,10 @@ jobs:
           -DCMAKE_CXX_COMPILER=clang++
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
+      # Tests include headers the build generates (embedded SPIR-V); clang-tidy needs them.
+      - name: Generate sources
+        run: cmake --build build --target rasterminal_generated
+
       - name: Install clang-tidy-22
         run: |
           wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 22
