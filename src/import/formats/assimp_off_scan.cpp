@@ -1,4 +1,5 @@
 #include "src/import/formats/assimp_off_scan.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -184,7 +185,7 @@ namespace importer::assimp
     OffColors off_vertex_colors(const std::string &path)
     {
         OffColors out;
-        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        std::ifstream in(platform::utf8_path(path), std::ios::binary);
         if (!in)
         {
             return out;

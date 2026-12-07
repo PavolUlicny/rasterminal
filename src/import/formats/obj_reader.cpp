@@ -3,6 +3,7 @@
 #include "src/import/formats/obj_text.h"
 #include "src/import/numbers.h"
 #include "src/platform/scoped_threads.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <array>
@@ -914,7 +915,7 @@ namespace importer::obj
     bool read_obj(const std::string &path, const ReadOptions &options, Document &out, std::string &error)
     {
         out = Document{};
-        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        std::ifstream in(platform::utf8_path(path), std::ios::binary);
         if (!in)
         {
             error = "cannot read " + path;
@@ -930,7 +931,7 @@ namespace importer::obj
         // A file smaller than a block is read whole by one read one byte longer than it, which
         // also finds its end, so the buffer stays the size of the file.
         std::error_code ec;
-        const uintmax_t size = std::filesystem::file_size(std::filesystem::u8path(path), ec);
+        const uintmax_t size = std::filesystem::file_size(platform::utf8_path(path), ec);
         if (!ec && size < block)
         {
             block = static_cast<size_t>(size) + 1;

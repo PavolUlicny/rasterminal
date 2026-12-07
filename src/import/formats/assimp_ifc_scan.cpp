@@ -1,6 +1,7 @@
 #include "src/import/formats/assimp_ifc_scan.h"
 
 #include "src/import/formats/assimp_scan.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <array>
@@ -306,7 +307,7 @@ namespace importer::assimp
         }
         else
         {
-            std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+            std::ifstream in(platform::utf8_path(path), std::ios::binary);
             std::string chunk(size_t{ 1 } << 20U, '\0');
             while (in.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) || in.gcount() > 0)
             {

@@ -1,5 +1,6 @@
 #include "tests/test.h"
 #include "src/import/resources.h"
+#include "src/platform/path.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -19,9 +20,7 @@ namespace
         std::vector<std::filesystem::path> dirs;
 
         explicit TempDir(const std::string &test_name)
-            : root(
-                  std::filesystem::temp_directory_path() / std::filesystem::u8path("rasterminal_resources_" + test_name)
-              )
+            : root(std::filesystem::temp_directory_path() / platform::utf8_path("rasterminal_resources_" + test_name))
         {
             std::error_code ec;
             std::filesystem::remove_all(root, ec);
@@ -64,7 +63,7 @@ namespace
 
         void write(const std::string &name, const void *data, size_t n)
         {
-            const std::filesystem::path full = root / std::filesystem::u8path(name);
+            const std::filesystem::path full = root / platform::utf8_path(name);
             make_directories(full.parent_path());
             files.push_back(full);
             std::ofstream out(full, std::ios::binary);
@@ -75,24 +74,24 @@ namespace
 
         void write(const std::string &name, const std::string &text) { write(name, text.data(), text.size()); }
 
-        void mkdir(const std::string &name) { make_directories(root / std::filesystem::u8path(name)); }
+        void mkdir(const std::string &name) { make_directories(root / platform::utf8_path(name)); }
 
         [[nodiscard]] std::string path(const std::string &name) const
         {
-            return (root / std::filesystem::u8path(name)).u8string();
+            return platform::path_utf8(root / platform::utf8_path(name));
         }
 
         [[nodiscard]] bool exists(const std::string &name) const
         {
             std::error_code ec;
-            const bool found = std::filesystem::exists(root / std::filesystem::u8path(name), ec);
+            const bool found = std::filesystem::exists(root / platform::utf8_path(name), ec);
             return !ec && found;
         }
 
         [[nodiscard]] static bool exists_at(const std::string &path)
         {
             std::error_code ec;
-            const bool found = std::filesystem::is_regular_file(std::filesystem::u8path(path), ec);
+            const bool found = std::filesystem::is_regular_file(platform::utf8_path(path), ec);
             return !ec && found;
         }
 
@@ -325,7 +324,7 @@ TEST(resources, resolve_absolute_path)
     // resolve() writes '/' separators, so on Windows the spelling differs from the input.
     const std::string resolved = resources.resolve(absolute, diagnostics);
     std::error_code ec;
-    ASSERT_TRUE(std::filesystem::equivalent(std::filesystem::u8path(resolved), std::filesystem::u8path(absolute), ec));
+    ASSERT_TRUE(std::filesystem::equivalent(platform::utf8_path(resolved), platform::utf8_path(absolute), ec));
     ASSERT_TRUE(diagnostics.empty());
 }
 

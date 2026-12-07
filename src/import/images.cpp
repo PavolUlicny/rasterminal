@@ -8,6 +8,7 @@
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <array>
@@ -210,9 +211,9 @@ namespace importer
             // symlink lands somewhere else than the link's parent. Hard links keep their own
             // paths and so become separate images, decoded twice to the same pixels.
             std::error_code ec;
-            const std::filesystem::path path = std::filesystem::u8path(resolved);
+            const std::filesystem::path path = platform::utf8_path(resolved);
             const std::filesystem::path canonical = std::filesystem::weakly_canonical(path, ec);
-            key = ec ? path.lexically_normal().u8string() : canonical.u8string();
+            key = ec ? platform::path_utf8(path.lexically_normal()) : platform::path_utf8(canonical);
         }
         const auto found = ctx.image_files.find(key);
         if (found != ctx.image_files.end())

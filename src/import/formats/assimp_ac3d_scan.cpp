@@ -1,6 +1,7 @@
 #include "src/import/formats/assimp_ac3d_scan.h"
 
 #include "src/import/numbers.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <cctype>
@@ -45,7 +46,7 @@ namespace importer::assimp
     std::vector<Ac3dObject> ac3d_objects(const std::string &path)
     {
         std::vector<Ac3dObject> objects;
-        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        std::ifstream in(platform::utf8_path(path), std::ios::binary);
         std::string line;
         while (next_line(in, line))
         {

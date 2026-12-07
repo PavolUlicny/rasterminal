@@ -2,6 +2,7 @@
 #include "tests/image_fixtures.h"
 #include "src/import/images.h"
 #include "src/import/import.h"
+#include "src/platform/path.h"
 
 #include <array>
 #include <cstddef>
@@ -22,7 +23,7 @@ namespace
         std::filesystem::path root;
 
         explicit TempDir(const std::string &test_name)
-            : root(std::filesystem::temp_directory_path() / std::filesystem::u8path("rasterminal_images_" + test_name))
+            : root(std::filesystem::temp_directory_path() / platform::utf8_path("rasterminal_images_" + test_name))
         {
             std::error_code ec;
             std::filesystem::remove_all(root, ec);
@@ -41,7 +42,7 @@ namespace
 
         void write(const std::string &name, const void *data, size_t n) const
         {
-            const std::filesystem::path full = root / std::filesystem::u8path(name);
+            const std::filesystem::path full = root / platform::utf8_path(name);
             std::error_code ec;
             std::filesystem::create_directories(full.parent_path(), ec);
             ASSERT_TRUE(!ec);
@@ -53,7 +54,7 @@ namespace
 
         [[nodiscard]] std::string path(const std::string &name) const
         {
-            return (root / std::filesystem::u8path(name)).u8string();
+            return platform::path_utf8(root / platform::utf8_path(name));
         }
     };
 
@@ -177,7 +178,7 @@ TEST(images, spellings_through_a_symlink_follow_the_file_system)
     dir.write("other/target/keep", GARBAGE, sizeof GARBAGE);
     std::error_code ec;
     std::filesystem::create_directory_symlink(
-        std::filesystem::u8path(dir.path("other/target")), std::filesystem::u8path(dir.path("link")), ec
+        platform::utf8_path(dir.path("other/target")), platform::utf8_path(dir.path("link")), ec
     );
     if (ec)
     {
@@ -190,7 +191,7 @@ TEST(images, spellings_through_a_symlink_follow_the_file_system)
     const uint32_t first = importer::add_image_file(ctx, scene, "image.png");
     const uint32_t second = importer::add_image_file(ctx, scene, "link/../image.png");
     const bool one_file = std::filesystem::equivalent(
-        std::filesystem::u8path(dir.path("image.png")), std::filesystem::u8path(dir.path("link/../image.png")), ec
+        platform::utf8_path(dir.path("image.png")), platform::utf8_path(dir.path("link/../image.png")), ec
     );
     ASSERT_TRUE(!ec);
     ASSERT_EQ(first == second, one_file);

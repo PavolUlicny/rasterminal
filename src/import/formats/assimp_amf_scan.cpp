@@ -1,6 +1,7 @@
 #include "src/import/formats/assimp_amf_scan.h"
 
 #include "src/import/formats/assimp_scan.h"
+#include "src/platform/path.h"
 
 #include <filesystem>
 #include <fstream>
@@ -16,7 +17,7 @@ namespace importer::assimp
 {
     std::optional<std::string> amf_declared_unit(const std::string &path)
     {
-        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        std::ifstream in(platform::utf8_path(path), std::ios::binary);
         pugi::xml_document element;
         if (!in || !read_document_element(in, "amf", element))
         {

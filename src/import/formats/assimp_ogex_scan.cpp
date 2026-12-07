@@ -1,4 +1,5 @@
 #include "src/import/formats/assimp_ogex_scan.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -118,7 +119,7 @@ namespace importer::assimp
     std::map<std::string, std::vector<std::string>> ogex_declared_metrics(const std::string &path)
     {
         std::map<std::string, std::vector<std::string>> metrics;
-        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        std::ifstream in(platform::utf8_path(path), std::ios::binary);
         if (!in)
         {
             return metrics;
@@ -169,7 +170,7 @@ namespace importer::assimp
     std::map<std::string, OgexCamera> ogex_cameras(const std::string &path)
     {
         std::map<std::string, OgexCamera> out;
-        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        std::ifstream in(platform::utf8_path(path), std::ios::binary);
         if (!in)
         {
             return out;

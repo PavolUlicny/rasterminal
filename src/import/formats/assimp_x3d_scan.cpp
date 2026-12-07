@@ -1,6 +1,7 @@
 #include "src/import/formats/assimp_x3d_scan.h"
 
 #include "src/import/formats/assimp_scan.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <array>
@@ -91,7 +92,7 @@ namespace importer::assimp
     X3dLights x3d_light_fields(const std::string &path)
     {
         X3dLights out;
-        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        std::ifstream in(platform::utf8_path(path), std::ios::binary);
         if (!in)
         {
             return out;
@@ -142,7 +143,7 @@ namespace importer::assimp
 
     std::optional<std::vector<std::array<double, 2>>> x3d_texture_centers(const std::string &path)
     {
-        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        std::ifstream in(platform::utf8_path(path), std::ios::binary);
         if (!in)
         {
             return std::nullopt;
@@ -210,7 +211,7 @@ namespace importer::assimp
     X3dGeometries x3d_geometries(const std::string &path)
     {
         X3dGeometries out;
-        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        std::ifstream in(platform::utf8_path(path), std::ios::binary);
         if (!in)
         {
             return out;

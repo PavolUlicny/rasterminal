@@ -2,6 +2,7 @@
 
 #include "src/import/diagnostics.h"
 #include "src/platform/file.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -139,14 +140,14 @@ namespace importer
         bool is_regular_file(const std::string &path)
         {
             std::error_code ec;
-            const bool found = std::filesystem::is_regular_file(std::filesystem::u8path(path), ec);
+            const bool found = std::filesystem::is_regular_file(platform::utf8_path(path), ec);
             return !ec && found;
         }
 
         bool is_directory(const std::string &path)
         {
             std::error_code ec;
-            const bool found = std::filesystem::is_directory(std::filesystem::u8path(path), ec);
+            const bool found = std::filesystem::is_directory(platform::utf8_path(path), ec);
             return !ec && found;
         }
 
@@ -316,11 +317,11 @@ namespace importer
         {
             std::map<std::string, std::vector<std::string>> entries;
             std::error_code ec;
-            std::filesystem::directory_iterator it(std::filesystem::u8path(directory.empty() ? "." : directory), ec);
+            std::filesystem::directory_iterator it(platform::utf8_path(directory.empty() ? "." : directory), ec);
             const std::filesystem::directory_iterator end;
             while (!ec && it != end)
             {
-                const std::string entry = it->path().filename().u8string();
+                const std::string entry = platform::path_utf8(it->path().filename());
                 entries[lower_ascii(entry)].push_back(entry);
                 it.increment(ec);
             }

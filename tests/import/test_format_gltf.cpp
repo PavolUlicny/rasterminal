@@ -11,6 +11,7 @@
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <cmath>
@@ -105,7 +106,7 @@ namespace
     {
       public:
         GltfFile(const std::string &name, const std::vector<uint8_t> &bytes)
-            : path_((std::filesystem::temp_directory_path() / ("rasterminal_format_gltf_" + name)).u8string())
+            : path_(platform::path_utf8(std::filesystem::temp_directory_path() / ("rasterminal_format_gltf_" + name)))
         {
             std::FILE *out = std::fopen(path_.c_str(), "wb");
             ASSERT_TRUE(out != nullptr);
@@ -141,13 +142,13 @@ namespace
         {
             std::error_code ec;
             std::filesystem::create_directories(path_.parent_path(), ec);
-            std::FILE *out = std::fopen(path_.u8string().c_str(), "wb");
+            std::FILE *out = std::fopen(platform::path_utf8(path_).c_str(), "wb");
             ASSERT_TRUE(out != nullptr);
             const size_t written = std::fwrite(bytes.data(), 1, bytes.size(), out);
             const int closed = std::fclose(out);
             if (written != bytes.size() || closed != 0)
             {
-                std::remove(path_.u8string().c_str());
+                std::remove(platform::path_utf8(path_).c_str());
                 ASSERT_FAIL("short write while building an external file fixture");
             }
         }
@@ -1796,7 +1797,7 @@ TEST(gltf_scene, images_from_every_source)
     ASSERT_TRUE(registered.images[1].bytes == data_png);
     ASSERT_TRUE(registered.images[2].uri == "tex/my%20image.png");
     ASSERT_TRUE(registered.images[2].bytes.empty());
-    ASSERT_TRUE(std::filesystem::u8path(registered.images[2].path).lexically_normal() == external.lexically_normal());
+    ASSERT_TRUE(platform::utf8_path(registered.images[2].path).lexically_normal() == external.lexically_normal());
     ASSERT_TRUE(registered.images[2].mime_type == "image/png");
     ASSERT_TRUE(registered.images[3].uri == "tex/missing%20image.png");
     ASSERT_TRUE(registered.images[3].bytes.empty());

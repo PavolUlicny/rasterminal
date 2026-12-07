@@ -15,6 +15,7 @@
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
+#include "src/platform/path.h"
 
 #include "miniz.h"
 
@@ -58,7 +59,7 @@ namespace
     {
       public:
         TempModel(const std::string &name, const std::string &contents)
-            : path_((std::filesystem::temp_directory_path() / name).u8string())
+            : path_(platform::path_utf8(std::filesystem::temp_directory_path() / name))
         {
             std::FILE *out = std::fopen(path_.c_str(), "wb");
             ASSERT_TRUE(out != nullptr);

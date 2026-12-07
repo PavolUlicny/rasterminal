@@ -8,6 +8,7 @@
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <cmath>
@@ -63,7 +64,7 @@ namespace
     {
       public:
         FbxFile(const std::string &name, const std::string &text)
-            : path_((std::filesystem::temp_directory_path() / ("rasterminal_format_fbx_" + name)).u8string())
+            : path_(platform::path_utf8(std::filesystem::temp_directory_path() / ("rasterminal_format_fbx_" + name)))
         {
             std::FILE *out = std::fopen(path_.c_str(), "wb");
             ASSERT_TRUE(out != nullptr);
@@ -189,7 +190,7 @@ namespace
     {
       public:
         TempFile(const std::string &relative, const unsigned char *bytes, size_t size)
-            : path_((std::filesystem::temp_directory_path() / relative).u8string())
+            : path_(platform::path_utf8(std::filesystem::temp_directory_path() / relative))
         {
             const std::filesystem::path full(path_);
             std::filesystem::create_directories(full.parent_path());

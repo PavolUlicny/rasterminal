@@ -7,6 +7,7 @@
 #include "src/scene/image.h"
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -756,7 +757,7 @@ TEST(obj_scene, mtllib_resolves_through_fallbacks)
 
     // A case-insensitive file system (Windows, default macOS) finds the name as written, so
     // only a case-sensitive one takes the fallback that adds the note.
-    if (std::filesystem::exists(std::filesystem::u8path(tmp_path("obj_scene_resolve.mtl"))))
+    if (std::filesystem::exists(platform::utf8_path(tmp_path("obj_scene_resolve.mtl"))))
     {
         return;
     }

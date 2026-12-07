@@ -1,5 +1,6 @@
 #include "tests/test.h"
 #include "src/import/formats/gltf_document.h"
+#include "src/platform/path.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -70,7 +71,7 @@ namespace
     {
       public:
         explicit TempDir(const std::string &test)
-            : root_((std::filesystem::temp_directory_path() / ("rasterminal_gltf_document_" + test)).u8string())
+            : root_(platform::path_utf8(std::filesystem::temp_directory_path() / ("rasterminal_gltf_document_" + test)))
         {
             std::error_code ec;
             std::filesystem::remove_all(root_, ec);
@@ -89,7 +90,7 @@ namespace
 
         void write(const std::string &name, const void *data, size_t size)
         {
-            const std::filesystem::path full = std::filesystem::u8path(root_) / std::filesystem::u8path(name);
+            const std::filesystem::path full = platform::utf8_path(root_) / platform::utf8_path(name);
             std::error_code ec;
             std::filesystem::create_directories(full.parent_path(), ec);
             std::ofstream out(full, std::ios::binary);
@@ -105,7 +106,7 @@ namespace
 
         [[nodiscard]] std::string path(const std::string &name) const
         {
-            return (std::filesystem::u8path(root_) / std::filesystem::u8path(name)).u8string();
+            return platform::path_utf8(platform::utf8_path(root_) / platform::utf8_path(name));
         }
 
       private:

@@ -1,6 +1,7 @@
 #include "src/import/formats/assimp_scan.h"
 
 #include "src/import/numbers.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <array>
@@ -51,6 +52,10 @@ namespace importer::assimp
         // closing ']') defeats a match counter that restarts on a mismatch.
         bool skip_through(std::istream &in, std::string_view terminator)
         {
+            if (terminator.empty())
+            {
+                return true;
+            }
             std::string recent;
             char c = 0;
             while (in.get(c))
@@ -189,13 +194,13 @@ namespace importer::assimp
     uintmax_t file_bytes(const std::string &path)
     {
         std::error_code ec;
-        const auto size = std::filesystem::file_size(std::filesystem::u8path(path), ec);
+        const auto size = std::filesystem::file_size(platform::utf8_path(path), ec);
         return ec ? 0 : size;
     }
 
     std::string zip_entry_where(const std::string &path, const std::function<bool(std::string_view)> &wanted)
     {
-        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        std::ifstream in(platform::utf8_path(path), std::ios::binary);
         const uintmax_t size = file_bytes(path);
         if (!in || size < 22)
         {

@@ -1,6 +1,7 @@
 #include "src/import/formats/assimp_prechecks.h"
 
 #include "src/import/formats/assimp_scan.h"
+#include "src/platform/path.h"
 
 #include <algorithm>
 #include <array>
@@ -27,7 +28,7 @@ namespace importer::assimp
         // whose declared height data exceeds the file before that multiplication can wrap.
         bool terragen_grid_fits_file(const std::string &path)
         {
-            std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+            std::ifstream in(platform::utf8_path(path), std::ios::binary);
             if (!in)
             {
                 // Leave an unreadable file to Assimp's own open error.
@@ -155,7 +156,7 @@ namespace importer::assimp
                 }
                 base = path.substr(0, dot_pos);
             }
-            std::ifstream in(std::filesystem::u8path(base + "_d.3d"), std::ios::binary);
+            std::ifstream in(platform::utf8_path(base + "_d.3d"), std::ios::binary);
             if (!in)
             {
                 return true;
@@ -191,7 +192,7 @@ namespace importer::assimp
         // Bound OFF's unchecked allocations by the minimum bytes each declared item needs.
         bool off_declared_counts_fit_file(const std::string &path)
         {
-            std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+            std::ifstream in(platform::utf8_path(path), std::ios::binary);
             if (!in)
             {
                 return true;
@@ -460,7 +461,7 @@ namespace importer::assimp
         // would see no tags in such a file.
         bool amf_is_wide(const std::string &path)
         {
-            std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+            std::ifstream in(platform::utf8_path(path), std::ios::binary);
             std::string head(4, '\0');
             if (!in.read(head.data(), static_cast<std::streamsize>(head.size())))
             {
@@ -479,7 +480,7 @@ namespace importer::assimp
         // AMF multiplies texture dimensions in 32 bits and infers a missing depth by division.
         bool amf_declared_textures_fit_file(const std::string &path)
         {
-            std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+            std::ifstream in(platform::utf8_path(path), std::ios::binary);
             if (!in)
             {
                 return true;
@@ -601,7 +602,7 @@ namespace importer::assimp
         // Bound MD5's unchecked vector resizes by the minimum line length for each item.
         bool md5_declared_counts_fit_file(const std::string &path)
         {
-            std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+            std::ifstream in(platform::utf8_path(path), std::ios::binary);
             if (!in)
             {
                 return true;
@@ -638,7 +639,7 @@ namespace importer::assimp
         // NFF tessellation and AC3D subdivision grow by 4^N with no useful upstream bound.
         bool ac_subdivision_within_bounds(const std::string &path)
         {
-            std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+            std::ifstream in(platform::utf8_path(path), std::ios::binary);
             if (!in)
             {
                 return true;
@@ -660,7 +661,7 @@ namespace importer::assimp
 
         bool nff_tessellation_within_bounds(const std::string &path)
         {
-            std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+            std::ifstream in(platform::utf8_path(path), std::ios::binary);
             if (!in)
             {
                 return true;

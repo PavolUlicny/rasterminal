@@ -3,6 +3,7 @@
 #include "src/import/formats/gltf_accessors.h"
 #include "src/import/formats/gltf_document.h"
 #include "src/import/formats/gltf_meshopt.h"
+#include "src/platform/path.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -63,7 +64,9 @@ namespace
     {
       public:
         GltfFixture(const std::string &file_name, const std::vector<uint8_t> &file)
-            : path_((std::filesystem::temp_directory_path() / ("rasterminal_gltf_meshopt_" + file_name)).u8string())
+            : path_(platform::path_utf8(
+                  std::filesystem::temp_directory_path() / ("rasterminal_gltf_meshopt_" + file_name)
+              ))
         {
             std::FILE *out = std::fopen(path_.c_str(), "wb");
             ASSERT_TRUE(out != nullptr);

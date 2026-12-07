@@ -1,6 +1,7 @@
 #include "tests/test.h"
 #include "src/import/formats/gltf_accessors.h"
 #include "src/import/formats/gltf_document.h"
+#include "src/platform/path.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -80,9 +81,9 @@ namespace
     {
       public:
         GltfFixture(const std::string &name, const std::string &json, const std::vector<uint8_t> &bin)
-            : path_(
-                  (std::filesystem::temp_directory_path() / ("rasterminal_gltf_accessors_" + name + ".glb")).u8string()
-              )
+            : path_(platform::path_utf8(
+                  std::filesystem::temp_directory_path() / ("rasterminal_gltf_accessors_" + name + ".glb")
+              ))
         {
             const std::vector<uint8_t> file = make_glb(json, bin);
             std::FILE *out = std::fopen(path_.c_str(), "wb");
