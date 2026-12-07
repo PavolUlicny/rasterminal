@@ -155,18 +155,17 @@ namespace frame::detail
         }
     }
 
-    dmat4
-    model_matrix(const scene::Scene &scene, const std::vector<dmat4> &world, uint32_t node, uint32_t instance) noexcept
+    dmat4 model_matrix(
+        const prep::PreparedScene &scene, const std::vector<dmat4> &world, uint32_t node, uint32_t instance
+    ) noexcept
     {
-        const scene::Node &n = scene.nodes[node];
+        const scene::Node &n = scene.metadata.nodes[node];
         dmat4 m = world[node];
         if (instance != scene::NONE)
         {
             const scene::Trs &trs = n.instances[instance];
             m = m * from_trs(trs.translation, normalize(trs.rotation), trs.scale);
         }
-        // Preparation may leave the scene's meshes empty; a mesh without an entry has its origin
-        // at zero.
         if (n.mesh < scene.meshes.size())
         {
             const dvec3 t = transform_point(m, scene.meshes[n.mesh].origin);
@@ -199,7 +198,7 @@ namespace frame::detail
             const size_t count = many ? node.instances.size() : 1;
             for (size_t j = 0; j < count; ++j)
             {
-                const dmat4 model = model_matrix(meta, world, index, many ? static_cast<uint32_t>(j) : scene::NONE);
+                const dmat4 model = model_matrix(scene, world, index, many ? static_cast<uint32_t>(j) : scene::NONE);
                 for (const prep::PreparedPrimitive &primitive : scene.meshes[node.mesh].primitives)
                 {
                     if (primitive.positions.empty())

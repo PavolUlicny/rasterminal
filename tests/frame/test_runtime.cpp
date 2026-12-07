@@ -770,8 +770,7 @@ TEST(frame, world_bounds_follow_the_up_axis)
 TEST(frame, the_mesh_origin_offsets_its_instances)
 {
     prep::PreparedScene s = scene_with_meshes(1);
-    s.metadata.meshes.emplace_back();
-    s.metadata.meshes[0].origin = { 0.5, 0.0, 0.0 };
+    s.meshes[0].origin = { 0.5, 0.0, 0.0 };
     add_node(s, mesh_node(0, { 1.0, 0.0, 0.0 }));
     const frame::FrameDesc desc = frame_of(s, input_at({ 0.0, 0.0, 0.0 }));
     assert_vec3_near(instance_translation(desc, 0), { 1.5f, 0.0f, 0.0f }, 0.0f);

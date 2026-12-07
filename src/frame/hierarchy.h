@@ -104,8 +104,9 @@ namespace frame::detail
 
     // The transform from a primitive's stored positions to world space: the node's world
     // transform, the instance (NONE for none) and the mesh origin.
-    [[nodiscard]] dmat4
-    model_matrix(const scene::Scene &scene, const std::vector<dmat4> &world, uint32_t node, uint32_t instance) noexcept;
+    [[nodiscard]] dmat4 model_matrix(
+        const prep::PreparedScene &scene, const std::vector<dmat4> &world, uint32_t node, uint32_t instance
+    ) noexcept;
 
     // Whether a node draws its mesh once per Node::instances entry; otherwise it draws once, with
     // instance NONE. A skinned node draws once: its instances do not apply (scene.h, Skin).

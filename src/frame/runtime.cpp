@@ -391,7 +391,7 @@ namespace frame
             for (size_t j = 0; j < count; ++j)
             {
                 const dmat4 model =
-                    detail::model_matrix(meta, m_world, index, many ? static_cast<uint32_t>(j) : scene::NONE);
+                    detail::model_matrix(*m_scene, m_world, index, many ? static_cast<uint32_t>(j) : scene::NONE);
                 Placement placement;
                 for (size_t r = 0; r < 3; ++r)
                 {
