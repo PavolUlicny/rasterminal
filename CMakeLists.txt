@@ -65,6 +65,46 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
   endif()
 endif()
 
+# rasterminal_embed(<target> NAME <name> NAMESPACE <ns> ITEMS <symbol>|<file>|<u8 or u32> ...)
+#
+# Adds a generated source to <target> that defines each file as `const std::uint8_t` or
+# `const std::uint32_t <symbol>[]` in <ns> (cmake/embed.cmake); the generated header is
+# <target>_<name>.h on the target's include path. Files may be outputs of custom commands.
+function(rasterminal_embed target)
+  cmake_parse_arguments(PARSE_ARGV 1 E "" "NAME;NAMESPACE" "ITEMS")
+  set(out_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}")
+  set(files "")
+  foreach(item IN LISTS E_ITEMS)
+    string(REPLACE "|" ";" parts "${item}")
+    list(GET parts 1 file)
+    list(APPEND files "${file}")
+  endforeach()
+  set(cpp "${out_dir}/${target}_${E_NAME}.cpp")
+  set(h "${out_dir}/${target}_${E_NAME}.h")
+  # One item per line in a file: a list passed through -D on the command line loses its
+  # separators.
+  list(JOIN E_ITEMS "\n" items_text)
+  file(GENERATE OUTPUT "${out_dir}/${E_NAME}_items.txt" CONTENT "${items_text}\n")
+  add_custom_command(
+    OUTPUT "${cpp}" "${h}"
+    COMMAND "${CMAKE_COMMAND}" "-DOUT_CPP=${cpp}" "-DOUT_H=${h}" "-DNAMESPACE=${E_NAMESPACE}"
+            "-DITEMS_FILE=${out_dir}/${E_NAME}_items.txt" -P "${PROJECT_SOURCE_DIR}/cmake/embed.cmake"
+    DEPENDS ${files} "${out_dir}/${E_NAME}_items.txt" "${PROJECT_SOURCE_DIR}/cmake/embed.cmake"
+    COMMENT "Embedding ${E_NAME} for ${target}"
+    VERBATIM)
+  # One target owns the generation, so the consumer and rasterminal_generated never run the
+  # commands twice. rasterminal_generated builds every generated source without compiling
+  # anything, for tools that read the compilation database (clang-tidy in CI).
+  add_custom_target(${target}_${E_NAME} DEPENDS "${cpp}" "${h}")
+  add_dependencies(${target} ${target}_${E_NAME})
+  if(NOT TARGET rasterminal_generated)
+    add_custom_target(rasterminal_generated)
+  endif()
+  add_dependencies(rasterminal_generated ${target}_${E_NAME})
+  target_sources(${target} PRIVATE "${cpp}")
+  target_include_directories(${target} PUBLIC "${out_dir}")
+endfunction()
+
 # The GPU backend (Vulkan) needs slangc at build time and exists only on 64-bit targets.
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
   option(RASTERMINAL_GPU "Build the Vulkan GPU backend (needs slangc)" ON)

@@ -56,7 +56,6 @@ function(rasterminal_embed_shaders target)
   endif()
   set(out_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}")
   set(items "")
-  set(spvs "")
   math(EXPR last "${n} - 1")
   foreach(i RANGE 0 ${last} 4)
     math(EXPR i1 "${i} + 1")
@@ -78,30 +77,6 @@ function(rasterminal_embed_shaders target)
       COMMENT "slangc ${file}:${entry}"
       VERBATIM)
     list(APPEND items "${symbol}|${spv}|u32")
-    list(APPEND spvs "${spv}")
   endforeach()
-  set(cpp "${out_dir}/${target}_shaders.cpp")
-  set(h "${out_dir}/${target}_shaders.h")
-  # One item per line in a file: a list passed through -D on the command line loses its
-  # separators.
-  list(JOIN items "\n" items_text)
-  file(GENERATE OUTPUT "${out_dir}/items.txt" CONTENT "${items_text}\n")
-  add_custom_command(
-    OUTPUT "${cpp}" "${h}"
-    COMMAND "${CMAKE_COMMAND}" "-DOUT_CPP=${cpp}" "-DOUT_H=${h}" "-DNAMESPACE=${E_NAMESPACE}"
-            "-DITEMS_FILE=${out_dir}/items.txt" -P "${PROJECT_SOURCE_DIR}/cmake/embed.cmake"
-    DEPENDS ${spvs} "${out_dir}/items.txt" "${PROJECT_SOURCE_DIR}/cmake/embed.cmake"
-    COMMENT "Embedding SPIR-V for ${target}"
-    VERBATIM)
-  # One target owns the generation, so the consumer and rasterminal_generated never run the
-  # commands twice. rasterminal_generated builds every generated source without compiling
-  # anything, for tools that read the compilation database (clang-tidy in CI).
-  add_custom_target(${target}_shaders DEPENDS "${cpp}" "${h}")
-  add_dependencies(${target} ${target}_shaders)
-  if(NOT TARGET rasterminal_generated)
-    add_custom_target(rasterminal_generated)
-  endif()
-  add_dependencies(rasterminal_generated ${target}_shaders)
-  target_sources(${target} PRIVATE "${cpp}")
-  target_include_directories(${target} PUBLIC "${out_dir}")
+  rasterminal_embed(${target} NAME shaders NAMESPACE ${E_NAMESPACE} ITEMS ${items})
 endfunction()
