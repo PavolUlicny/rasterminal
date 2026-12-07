@@ -421,6 +421,68 @@ function(rasterminal_enable_ipo target)
   endif()
 endfunction()
 
+# CPU ISA levels (PLAN 5.10). The CPU backend's hot sources compile once per level into
+# render::cpu::<level>, every copy at the baseline flags; a level raises the ISA only inside its
+# namespace (src/render/cpu/isa_begin.h), and src/render/cpu/isa.cpp picks a level at run time.
+# Developer builds (-march=native, RASTERMINAL_PORTABLE off) compile one variant, native, at the
+# global flags: the compiler already targets this machine, so dispatch has nothing to choose and
+# more variants would only add compile time. Shipped builds compile every level of the target.
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles(
+  "#if !(defined(__x86_64__) || defined(_M_X64)) || defined(_M_ARM64EC)\n#error\n#endif\nint main() { return 0; }"
+  RASTERMINAL_TARGET_X86_64)
+check_cxx_source_compiles(
+  "#if !(defined(__aarch64__) || defined(_M_ARM64))\n#error\n#endif\nint main() { return 0; }"
+  RASTERMINAL_TARGET_ARM64)
+if(NOT RASTERMINAL_PORTABLE)
+  set(RASTERMINAL_CPU_LEVELS native)
+elseif(RASTERMINAL_TARGET_X86_64)
+  set(RASTERMINAL_CPU_LEVELS baseline avx2)
+elseif(RASTERMINAL_TARGET_ARM64)
+  set(RASTERMINAL_CPU_LEVELS neon)
+else()
+  set(RASTERMINAL_CPU_LEVELS baseline)
+endif()
+# Levels whose code runs only after dispatch checked the CPU.
+set(RASTERMINAL_CPU_RAISED_LEVELS avx2)
+
+# Per-ISA objects take the release options without fast math and with contraction off. Within a
+# level, the 8-wide and the scalar evaluation of a shared formula must give identical bits, and
+# reassociation, reciprocal rewrites or fused multiply-adds would be applied to the scalar code and
+# the vector code differently. -fno-math-errno changes no result and keeps sqrt inline. They throw
+# nothing, and without exceptions they carry no personality or terminate helpers, so every weak
+# symbol in them is their own code (tools/check_isa_objects.py). -Wno-psabi: 256-bit vector
+# arguments change the calling convention without AVX, but those functions are called only from
+# the same object.
+set(RASTERMINAL_ISA_OPTS ${RASTERMINAL_RELEASE_OPTS})
+list(REMOVE_ITEM RASTERMINAL_ISA_OPTS -ffast-math /fp:fast)
+list(APPEND RASTERMINAL_ISA_OPTS
+  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off;-fno-math-errno;-fno-exceptions;-Wno-psabi>
+  $<$<CXX_COMPILER_ID:MSVC>:/fp:precise>)
+
+# rasterminal_cpu_isa(<target> SOURCES <file>...)
+#
+# Compiles the sources once per level in RASTERMINAL_CPU_LEVELS into an object library
+# <target>_isa_<level>, adds its objects to <target>, and defines RASTERMINAL_CPU_LEVEL_<LEVEL> for
+# <target>. Each copy sees RASTERMINAL_ISA=<level> (its namespace) and RASTERMINAL_ISA_<LEVEL>.
+# The objects stay out of LTO so the leak check reads machine code; dispatch reaches them through
+# function pointers, which LTO could not inline anyway.
+function(rasterminal_cpu_isa target)
+  cmake_parse_arguments(PARSE_ARGV 1 I "" "" "SOURCES")
+  foreach(level IN LISTS RASTERMINAL_CPU_LEVELS)
+    string(TOUPPER "${level}" upper)
+    set(lib ${target}_isa_${level})
+    add_library(${lib} OBJECT ${I_SOURCES})
+    target_include_directories(${lib} PRIVATE ${PROJECT_SOURCE_DIR})
+    target_compile_definitions(${lib} PRIVATE RASTERMINAL_ISA=${level} RASTERMINAL_ISA_${upper})
+    target_compile_options(${lib} PRIVATE ${RASTERMINAL_ISA_OPTS})
+    target_link_libraries(${lib} PRIVATE rasterminal_warnings)
+    rasterminal_disable_ipo(${lib})
+    target_sources(${target} PRIVATE $<TARGET_OBJECTS:${lib}>)
+    target_compile_definitions(${target} PRIVATE RASTERMINAL_CPU_LEVEL_${upper})
+  endforeach()
+endfunction()
+
 # meshoptimizer serves import (glTF meshopt decoding) and prep (vertex cache order), so it is one
 # library both link rather than a source of either module.
 add_library(rasterminal_meshoptimizer STATIC vendor/meshoptimizer/meshoptimizer_impl.cpp)
@@ -548,7 +610,7 @@ rasterminal_module(frame
     src/frame/hierarchy.cpp
     src/frame/runtime.cpp
   USES prep scene platform math)
-set(RASTERMINAL_RENDER_SOURCES "")
+set(RASTERMINAL_RENDER_SOURCES src/render/cpu/isa.cpp)
 set(RASTERMINAL_RENDER_LIBS "")
 if(RASTERMINAL_GPU)
   list(APPEND RASTERMINAL_RENDER_SOURCES
@@ -569,6 +631,11 @@ rasterminal_module(render
   SOURCES ${RASTERMINAL_RENDER_SOURCES}
   USES frame prep scene platform math
   LIBS ${RASTERMINAL_RENDER_LIBS})
+rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp)
+# The shared shading math compiles as Slang too (PLAN 5.12); its C++ half is in kernels_isa.cpp.
+if(RASTERMINAL_GPU)
+  rasterminal_check_shaders(rasterminal_render SHADERS shared_math_check.slang evaluate compute)
+endif()
 rasterminal_module(terminal
   SOURCES
     src/terminal/color.cpp
@@ -716,6 +783,9 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/frame/test_deform.cpp
     tests/frame/test_runtime.cpp
     tests/render/test_interfaces.cpp
+    tests/render/cpu/test_isa.cpp
+    tests/render/cpu/test_shared_math.cpp
+    tests/render/cpu/test_simd.cpp
     tests/viewer/test_actions.cpp
     tests/viewer/test_options.cpp
     tests/viewer/test_command_line.cpp
@@ -731,6 +801,11 @@ if(RASTERMINAL_BUILD_TESTS)
     rasterminal_test_opts)
   target_link_options(rasterminal_tests PRIVATE ${RASTERMINAL_EXE_LINK_OPTS})
   rasterminal_enable_ipo(rasterminal_tests)
+  rasterminal_cpu_isa(rasterminal_tests SOURCES tests/render/cpu/simd_checks_isa.cpp)
+  # Their references and comparisons need IEEE results, NaN and signed zeros included. MSVC gets
+  # the same through a pragma in each file.
+  set_property(SOURCE tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp APPEND PROPERTY
+    COMPILE_OPTIONS $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
   if(RASTERMINAL_GPU)
     target_sources(rasterminal_tests PRIVATE
       tests/render/gpu_test.cpp
@@ -748,6 +823,39 @@ if(RASTERMINAL_BUILD_TESTS)
   add_test(NAME rasterminal_tests
            COMMAND rasterminal_tests
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+  # The per-ISA objects of both binaries must hold no raised code that baseline code could reach
+  # and no static initializers (tools/check_isa_objects.py). Optimized builds only: unoptimized ones
+  # keep std:: helpers out of line in every object. The check reads ELF objects with binutils or
+  # LLVM tools; MSVC raises no code outside intrinsics, and macOS builds have no raised level.
+  find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT WIN32 AND NOT APPLE)
+    set(isa_manifest "")
+    foreach(level IN LISTS RASTERMINAL_CPU_LEVELS)
+      set(kind baseline)
+      if(level IN_LIST RASTERMINAL_CPU_RAISED_LEVELS)
+        set(kind raised)
+      endif()
+      foreach(isa_target rasterminal_render rasterminal_tests)
+        string(APPEND isa_manifest
+          "${level} ${kind} $<JOIN:$<TARGET_OBJECTS:${isa_target}_isa_${level}>,\n${level} ${kind} >\n")
+      endforeach()
+    endforeach()
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/cpu_isa_objects_$<CONFIG>.txt" CONTENT "${isa_manifest}")
+    set(isa_tools --nm "${CMAKE_NM}" --objdump "${CMAKE_OBJDUMP}")
+    add_test(NAME cpu_isa_objects_self_test
+             COMMAND Python3::Interpreter tools/check_isa_objects.py --self-test --cxx "${CMAKE_CXX_COMPILER}"
+                     ${isa_tools}
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set(isa_check COMMAND Python3::Interpreter tools/check_isa_objects.py ${isa_tools}
+                  "${CMAKE_BINARY_DIR}/cpu_isa_objects_$<CONFIG>.txt"
+                  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    if(CMAKE_CONFIGURATION_TYPES)
+      add_test(NAME cpu_isa_objects ${isa_check} CONFIGURATIONS Release RelWithDebInfo MinSizeRel)
+    elseif(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
+      add_test(NAME cpu_isa_objects ${isa_check})
+    endif()
+  endif()
 
   # $<CONFIG> makes the check target work with single-config and multi-config generators.
   add_custom_target(check

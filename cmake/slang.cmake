@@ -38,6 +38,21 @@ set(RASTERMINAL_SLANGC_FLAGS
   -target spirv -profile spirv_1_5 -warnings-disable 41012 -warnings-as-errors all
   -I "${PROJECT_SOURCE_DIR}/src/render/shaders")
 
+# rasterminal_slangc(<source> <entry> <stage> <spv>): the command that compiles one entry point.
+function(rasterminal_slangc src entry stage spv)
+  get_filename_component(dir "${spv}" DIRECTORY)
+  get_filename_component(file "${src}" NAME)
+  add_custom_command(
+    OUTPUT "${spv}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
+    COMMAND "${RASTERMINAL_SLANGC}" "${src}" ${RASTERMINAL_SLANGC_FLAGS}
+            -entry ${entry} -stage ${stage} -o "${spv}" -depfile "${spv}.d"
+    DEPENDS "${src}"
+    DEPFILE "${spv}.d"
+    COMMENT "slangc ${file}:${entry}"
+    VERBATIM)
+endfunction()
+
 # rasterminal_embed_shaders(<target> NAMESPACE <ns> [DIR <dir>] SHADERS <symbol> <file> <entry> <stage> ...)
 #
 # Compiles each entry point to SPIR-V and adds a generated source to <target> that defines
@@ -65,18 +80,40 @@ function(rasterminal_embed_shaders target)
     list(GET E_SHADERS ${i1} file)
     list(GET E_SHADERS ${i2} entry)
     list(GET E_SHADERS ${i3} stage)
-    set(src "${PROJECT_SOURCE_DIR}/${E_DIR}/${file}")
     set(spv "${out_dir}/spv/${symbol}.spv")
-    add_custom_command(
-      OUTPUT "${spv}"
-      COMMAND "${CMAKE_COMMAND}" -E make_directory "${out_dir}/spv"
-      COMMAND "${RASTERMINAL_SLANGC}" "${src}" ${RASTERMINAL_SLANGC_FLAGS}
-              -entry ${entry} -stage ${stage} -o "${spv}" -depfile "${spv}.d"
-      DEPENDS "${src}"
-      DEPFILE "${spv}.d"
-      COMMENT "slangc ${file}:${entry}"
-      VERBATIM)
+    rasterminal_slangc("${PROJECT_SOURCE_DIR}/${E_DIR}/${file}" ${entry} ${stage} "${spv}")
     list(APPEND items "${symbol}|${spv}|u32")
   endforeach()
   rasterminal_embed(${target} NAME shaders NAMESPACE ${E_NAMESPACE} ITEMS ${items})
+endfunction()
+
+# rasterminal_check_shaders(<target> [DIR <dir>] SHADERS <file> <entry> <stage> ...)
+#
+# Compiles each entry point as rasterminal_embed_shaders does and keeps the SPIR-V out of the
+# binary: <target> depends on it, so a file slangc rejects fails the build.
+function(rasterminal_check_shaders target)
+  cmake_parse_arguments(PARSE_ARGV 1 C "" "DIR" "SHADERS")
+  if(NOT C_DIR)
+    set(C_DIR src/render/shaders)
+  endif()
+  list(LENGTH C_SHADERS n)
+  math(EXPR rem "${n} % 3")
+  if(n EQUAL 0 OR NOT rem EQUAL 0)
+    message(FATAL_ERROR "rasterminal_check_shaders: SHADERS takes groups of file, entry, stage")
+  endif()
+  set(spvs "")
+  math(EXPR last "${n} - 1")
+  foreach(i RANGE 0 ${last} 3)
+    math(EXPR i1 "${i} + 1")
+    math(EXPR i2 "${i} + 2")
+    list(GET C_SHADERS ${i} file)
+    list(GET C_SHADERS ${i1} entry)
+    list(GET C_SHADERS ${i2} stage)
+    get_filename_component(name "${file}" NAME_WE)
+    set(spv "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}/check/${name}_${entry}.spv")
+    rasterminal_slangc("${PROJECT_SOURCE_DIR}/${C_DIR}/${file}" ${entry} ${stage} "${spv}")
+    list(APPEND spvs "${spv}")
+  endforeach()
+  add_custom_target(${target}_shader_check DEPENDS ${spvs})
+  add_dependencies(${target} ${target}_shader_check)
 endfunction()
