@@ -385,6 +385,7 @@ endfunction()
 
 rasterminal_module(math)
 rasterminal_module(platform
+  SOURCES src/platform/thread_pool.cpp
   USES math
   LIBS rasterminal_threads ${RASTERMINAL_SHM_LIB})
 rasterminal_module(scene
@@ -521,6 +522,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/platform/test_file.cpp
     tests/terminal/test_input_reader.cpp
     tests/platform/test_scoped_threads.cpp
+    tests/platform/test_thread_pool.cpp
     tests/platform/test_expected.cpp
     tests/platform/test_progress.cpp
     tests/platform/test_float_mode.cpp

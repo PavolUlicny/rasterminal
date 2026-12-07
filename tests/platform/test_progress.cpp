@@ -1,7 +1,8 @@
 #include "tests/test.h"
 #include "src/platform/progress.h"
-#include "src/platform/scoped_threads.h"
+#include "src/platform/thread_pool.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 
@@ -22,21 +23,17 @@ TEST(progress, workers_advancing_together_lose_no_counts)
 {
     platform::Progress progress;
     progress.begin("normals", 40000);
-    {
-        platform::ScopedThreads threads(4);
-        for (int t = 0; t < 4; ++t)
+    platform::ThreadPool pool(4);
+    pool.parallel_for(
+        4, 1,
+        [&progress](size_t, size_t, size_t)
         {
-            threads.launch(
-                [&progress]
-                {
-                    for (int i = 0; i < 10000; ++i)
-                    {
-                        progress.advance();
-                    }
-                }
-            );
+            for (int i = 0; i < 10000; ++i)
+            {
+                progress.advance();
+            }
         }
-    }
+    );
     ASSERT_EQ(progress.snapshot().done, uint64_t{ 40000 });
 }
 
