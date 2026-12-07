@@ -3,6 +3,11 @@
 #include <cstdint>
 #include <cstdio>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 namespace platform
 {
     // Return the stream size at EOF, or -1 on failure.
@@ -31,6 +36,18 @@ namespace platform
         return offset <= static_cast<uint64_t>(INT64_MAX) && _fseeki64(f, static_cast<int64_t>(offset), SEEK_SET) == 0;
 #else
         return offset <= static_cast<uint64_t>(INT64_MAX) && fseeko(f, static_cast<off_t>(offset), SEEK_SET) == 0;
+#endif
+    }
+
+    // Stops Windows from turning "\n" into "\r\n" in the bytes written to `f`. Other systems
+    // have no text mode.
+    inline bool set_binary_mode(std::FILE *f)
+    {
+#ifdef _WIN32
+        return _setmode(_fileno(f), _O_BINARY) != -1;
+#else
+        (void)f;
+        return true;
 #endif
     }
 
