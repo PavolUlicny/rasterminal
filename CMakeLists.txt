@@ -917,6 +917,14 @@ if(RASTERMINAL_BUILD_TESTS)
     endif()
   endif()
 
+  # The runner's test checks its variant flags against the real binary's --help.
+  if(Python3_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.10)
+    add_test(NAME parity_runner
+             COMMAND Python3::Interpreter tests/parity/test_parity.py
+                     --compare $<TARGET_FILE:rasterminal_compare> --rasterminal $<TARGET_FILE:rasterminal>
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  endif()
+
   # $<CONFIG> makes the check target work with single-config and multi-config generators.
   add_custom_target(check
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -C $<CONFIG>

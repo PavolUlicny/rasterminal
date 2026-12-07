@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Tests of tools/parity.py against a stand-in renderer (fake_rasterminal.py).
+
+  test_parity.py --compare BIN [--rasterminal BIN] [unittest arguments]
+
+The comparisons use the real rasterminal_compare. The variant table is checked against the real
+binary's --help, and that case is skipped without --rasterminal.
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path.insert(0, str(REPO / "tools"))
+sys.path.insert(0, str(HERE))
+import fake_rasterminal  # noqa: E402
+import fetch_scenes  # noqa: E402
+import parity  # noqa: E402
+
+COMPARE = None
+RASTERMINAL = None
+
+# CIE76 distance from sRGB grey 128 to black: grey is linear 0.215861, so L* = 116 *
+# cbrt(0.215861) - 16 = 53.585 with a* = b* = 0, and black is L* = 0.
+GREY_TO_BLACK = 53.585
+
+
+class ParityRunnerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="parity-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.cache = self.tmp / "cache"
+        self.references = self.tmp / "reference"
+        self.out = self.tmp / "out"
+        self.fake = self.make_fake()
+
+    def make_fake(self):
+        """An executable that runs fake_rasterminal.py with this interpreter."""
+        script = HERE / "fake_rasterminal.py"
+        if os.name == "nt":
+            path = self.tmp / "fake.cmd"
+            path.write_text(f'@"{sys.executable}" "{script}" %*\n')
+        else:
+            path = self.tmp / "fake"
+            path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+            path.chmod(0o755)
+        return path
+
+    def place(self, *names):
+        """Empty files where sample scenes resolve; the fake renderer never reads them."""
+        _, scenes = fetch_scenes.read_manifest()
+        for scene in scenes:
+            if scene.name in names:
+                path = fetch_scenes.resolve(scene, self.cache)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
+    def run_parity(self, config, *extra):
+        log = self.tmp / "log.jsonl"
+        log.unlink(missing_ok=True)
+        config_path = self.tmp / "config.json"
+        config_path.write_text(json.dumps({"log": str(log), **config}))
+        env = dict(os.environ, FAKE_RASTERMINAL_CONFIG=str(config_path))
+        env.pop("RASTERMINAL_CPU_ISA", None)
+        proc = subprocess.run(
+            [sys.executable, str(REPO / "tools/parity.py"), "--rasterminal", str(self.fake), "--compare", str(COMPARE),
+             "--out", str(self.out), "--cache", str(self.cache), "--references", str(self.references),
+             "--size", "4x4", *extra],
+            env=env, capture_output=True, text=True)
+        report_path = self.out / "report.json"
+        report = json.loads(report_path.read_text()) if report_path.exists() else None
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return proc, report, calls
+
+    @staticmethod
+    def summary(report):
+        return [(r["scene"], r["variant"], r["pair"], r["result"]) for r in report["rows"]]
+
+    def test_gpu_difference_in_one_variant_fails_first(self):
+        self.place("DamagedHelmet")
+        rule = {"when": [["--backend", "gpu"], ["--style", "unlit"]], "pixels": [[5, [0, 0, 0, 255]]]}
+        proc, report, calls = self.run_parity({"rules": [rule]}, "--scene", "DamagedHelmet", "--variant",
+                                              "style-unlit", "--backends", "cpu,gpu:0")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(self.summary(report), [
+            ("DamagedHelmet", "style-unlit", "cpu/gpu0", "fail"),
+            ("DamagedHelmet", "", "cpu/gpu0", "pass"),
+            ("DamagedHelmet", "", "cpu/reference", "no reference"),
+            ("DamagedHelmet", "style-unlit", "cpu/reference", "no reference"),
+        ])
+        failed = report["rows"][0]
+        self.assertAlmostEqual(failed["mean"], GREY_TO_BLACK / 16, delta=0.001)
+        self.assertAlmostEqual(failed["max"], GREY_TO_BLACK, delta=0.01)
+        self.assertAlmostEqual(failed["p99"], GREY_TO_BLACK, delta=0.01)
+        self.assertEqual(failed["share"], 0.0625)
+        self.assertEqual(failed["diff"], "diff/DamagedHelmet.style-unlit.gpu0.png")
+        self.assertTrue((self.out / failed["diff"]).is_file())
+        table = [line for line in (self.out / "report.md").read_text().splitlines() if line.startswith("| Damaged")]
+        self.assertIn("| style-unlit | cpu/gpu0 |", table[0])
+        self.assertIn("| fail |", table[0])
+
+        model = str(fetch_scenes.resolve(next(s for s in fetch_scenes.read_manifest()[1]
+                                              if s.name == "DamagedHelmet"), self.cache))
+        output = str(self.out / "renders/DamagedHelmet.style-unlit.gpu0.png")
+        self.assertIn(["--no-config", "--output", output, "--size", "4x4", "--backend", "gpu", "--gpu", "0",
+                       "--no-fxaa", "--supersample", "1", "--style", "unlit", model], [c["args"] for c in calls])
+        self.assertEqual(len(calls), 4)
+
+    def test_failed_render_fails_its_rows_and_the_run_continues(self):
+        rule = {"model": "bump_dome", "exit": 1, "stderr": "fake: device lost"}
+        proc, report, calls = self.run_parity({"rules": [rule]}, "--scene", "bump_dome", "--scene", "points",
+                                              "--backends", "cpu,gpu:0")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(self.summary(report), [
+            ("bump_dome", "", "cpu/gpu0", "render failed"),
+            ("bump_dome", "", "cpu/reference", "render failed"),
+            ("points", "", "cpu/gpu0", "pass"),
+            ("points", "", "cpu/reference", "no reference"),
+        ])
+        self.assertIn("fake: device lost", report["rows"][0]["error"])
+        self.assertIn("fake: device lost", (self.out / "report.md").read_text())
+        self.assertEqual(sum(1 for c in calls if c["args"][-1].endswith("points.ply")), 2)
+
+    def test_scene_cameras_render_once_each(self):
+        self.place("Cameras")
+        proc, report, calls = self.run_parity({"cameras": 2}, "--scene", "Cameras", "--backends", "cpu")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        renders = [c["args"] for c in calls if "--output" in c["args"]]
+        self.assertEqual(len(renders), 2)
+        self.assertEqual([a[a.index("--camera") + 1] for a in renders], ["0", "1"])
+        self.assertTrue(any("--info" in c["args"] for c in calls))
+        self.assertEqual([r["scene"] for r in report["rows"]], ["Cameras.cam0", "Cameras.cam1"])
+        self.assertTrue((self.out / "renders/Cameras.cam1.cpu.png").is_file())
+
+    def test_update_references_replaces_only_failing_ones_unless_forced(self):
+        self.references.mkdir()
+        close = [fake_rasterminal.GREY] * 16
+        close[3] = (130, 128, 128, 255)
+        fake_rasterminal.write_png(self.references / "bump_dome.png", 4, 4, close)
+        fake_rasterminal.write_png(self.references / "points.png", 4, 4, [(0, 0, 0, 255)] * 16)
+        within = (self.references / "bump_dome.png").read_bytes()
+
+        args = ("--scene", "bump_dome", "--scene", "points", "--backends", "cpu", "--update-references")
+        proc, report, _ = self.run_parity({}, *args)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.split(), ["wrote", str(self.references / "points.png")])
+        self.assertEqual((self.references / "bump_dome.png").read_bytes(), within)
+        rendered = (self.out / "renders/points.cpu.png").read_bytes()
+        self.assertEqual((self.references / "points.png").read_bytes(), rendered)
+
+        proc, report, _ = self.run_parity({}, *args, "--force")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(proc.stdout.splitlines()), 2)
+        for name in ("bump_dome", "points"):
+            rendered = (self.out / f"renders/{name}.cpu.png").read_bytes()
+            self.assertEqual((self.references / f"{name}.png").read_bytes(), rendered)
+
+    def test_threads_check_requires_identical_images(self):
+        rule = {"when": [["-j", "3"]], "pixels": [[0, [129, 128, 128, 255]]]}
+        proc, report, calls = self.run_parity({"rules": [rule]}, "--scene", "bump_dome", "--backends", "cpu",
+                                              "--threads-check")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(self.summary(report), [
+            ("bump_dome", "", "cpu/cpu-j3", "fail"),
+            ("bump_dome", "", "cpu/reference", "no reference"),
+            ("bump_dome", "", "cpu/cpu-j1", "pass"),
+            ("bump_dome", "", "cpu/cpu-j16", "pass"),
+        ])
+        threads = [c["args"][c["args"].index("-j") + 1] for c in calls if "-j" in c["args"]]
+        self.assertEqual(sorted(threads), ["1", "16", "3"])
+
+    def test_baseline_check_renders_with_the_baseline_isa(self):
+        proc, report, calls = self.run_parity({}, "--scene", "points", "--backends", "cpu", "--baseline-check")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual([c["isa"] for c in calls], [None, "baseline"])
+        self.assertIn(("points", "", "cpu/cpu-baseline", "pass"), self.summary(report))
+
+    def test_missing_sample_scene_is_a_usage_error(self):
+        proc, _, calls = self.run_parity({}, "--scene", "DamagedHelmet")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("fetch_scenes.py", proc.stderr)
+        self.assertEqual(calls, [])
+
+
+def read_help():
+    """Option names from --help: plain options, the switches shown as --[no-]NAME, the short
+    forms, and each word option's values and default."""
+    text = subprocess.run([str(RASTERMINAL), "--help"], capture_output=True, text=True, check=True).stdout
+    plain, switches, shorts, words = set(), set(), set(), {}
+    current = None
+    for line in text.splitlines():
+        m = re.match(r"  (?:(-\w), |    )--(\[no-\])?([a-z0-9-]+)(.*)", line)
+        if m:
+            if m.group(1):
+                shorts.add(m.group(1))
+            (switches if m.group(2) else plain).add(m.group(3))
+            current = m.group(3)
+            words[current] = m.group(4)
+        elif current and line.startswith(" "):
+            words[current] += " " + line.strip()
+        else:
+            current = None
+    values = {}
+    for name, description in words.items():
+        listed = re.search(r"Values: ([^.]*)\.", description)
+        default = re.search(r"Default: ([^.]*)\.", description)
+        if listed:
+            values[name] = (listed.group(1).split(", "), default.group(1) if default else None)
+    return plain, switches, shorts, values
+
+
+class VariantTableTest(unittest.TestCase):
+    def setUp(self):
+        if RASTERMINAL is None:
+            self.skipTest("needs --rasterminal")
+        self.plain, self.switches, self.shorts, self.values = read_help()
+
+    def covered(self, *pairs):
+        """Whether one variant holds every flag sequence in `pairs`."""
+        return any(all(fake_rasterminal.contains(list(v.flags), list(p)) for p in pairs) for v in parity.VARIANTS)
+
+    def test_every_plan_item_has_a_variant(self):
+        # Each value of these options other than the default, which the base render shows. The
+        # Solid modes count only with the Solid style.
+        for option in ("style", "inspect", "tone-mapping", "background", "solid-lighting", "solid-color"):
+            words, default = self.values[option]
+            needs_solid = option.startswith("solid-")
+            for word in words:
+                if word == default and not needs_solid:
+                    continue
+                pairs = [("--" + option, word)] + ([("--style", "solid")] if needs_solid else [])
+                self.assertTrue(self.covered(*pairs), f"no variant for --{option} {word}")
+        for word in self.values["background"][0]:
+            self.assertTrue(self.covered(("--ground",), ("--background", word)), f"no ground variant on {word}")
+        for flags in (("--flat-shading",), ("--edges",), ("--no-cull",), ("--backface-highlight",),
+                      ("--no-textures",), ("--shadows",), ("--ao",), ("--transparent-background",),
+                      ("--supersample", "2"), ("--fxaa",)):
+            self.assertTrue(self.covered(flags), f"no variant with {' '.join(flags)}")
+        shadows = [v for v in parity.VARIANTS if "--shadows" in v.flags]
+        self.assertTrue(any("LightsPunctualLamp" in v.extra_scenes for v in shadows))
+
+    def test_variant_names_are_unique_kebab_case(self):
+        names = [v.name for v in parity.VARIANTS]
+        self.assertEqual(len(names), len(set(names)))
+        for name in names:
+            self.assertRegex(name, r"^[a-z0-9]+(-[a-z0-9]+)*$")
+
+    def test_every_flag_is_an_option(self):
+        backends = parity.parse_backends("cpu,gpu:1")
+        scene = fetch_scenes.Scene("s sample s.glb 0 up=+z,time=1.0,camera=scene parity")
+        commands = [parity.render_command("bin", "o.png", "4x4", b, parity.scene_flags(scene) + ["--camera", "0"],
+                                          list(v.flags), "m.glb", threads=3)
+                    for b in backends for v in parity.VARIANTS]
+        commands.append(["--no-config", "--info"])
+        for cmd in commands:
+            for arg in cmd:
+                if not arg.startswith("-"):
+                    continue
+                name = arg[2:]
+                known = (arg in self.shorts or name in self.plain or name in self.switches
+                         or (name.startswith("no-") and name[3:] in self.switches))
+                self.assertTrue(known, f"{arg} is not in rasterminal --help")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compare", type=Path, required=True)
+    parser.add_argument("--rasterminal", type=Path)
+    options, rest = parser.parse_known_args()
+    COMPARE = options.compare.resolve()
+    RASTERMINAL = options.rasterminal
+    unittest.main(argv=[sys.argv[0], *rest])

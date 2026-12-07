@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""Render the parity scenes and variants on each backend and compare the images (PLAN 9.3).
+
+  parity.py --rasterminal BIN --compare BIN --out DIR
+            [--set parity|ci] [--scene NAME ...] [--variant NAME ...]
+            [--backends cpu,gpu:0,gpu:1] [--size 320x240] [--cache DIR]
+            [--references DIR] [--update-references [--force]]
+            [--threads-check] [--baseline-check] [-j N]
+
+Scenes come from tests/scenes/manifest.txt and resolve as tools/fetch_scenes.py resolves them.
+The base render runs on every selected scene and each variant on the `variants` scenes plus the
+extra scenes its table entry names. The CPU image is compared with each GPU image under the
+parity limits and with its reference under the reference limits. Images go to DIR/renders,
+difference images to DIR/diff, and the results to DIR/report.md and DIR/report.json.
+Exit 0 when everything passed, 1 when a comparison or render failed, 2 on a usage or manifest
+error.
+"""
+
+import argparse
+import concurrent.futures
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fetch_scenes  # noqa: E402
+
+REPO = fetch_scenes.REPO
+RENDER_TIMEOUT = 120
+STDERR_TAIL_LINES = 20
+
+
+@dataclass(frozen=True)
+class Variant:
+    name: str
+    flags: tuple
+    extra_scenes: tuple = ()
+
+
+# Every variant of PLAN 9.4. Defaults that are settled in the options table (pbr, culling,
+# the gradient background, khronos-neutral) are the base render; Solid's modes are spelled out
+# so each one appears here, and AO runs both ways because its default is still to be measured.
+VARIANTS = (
+    Variant("style-solid", ("--style", "solid", "--solid-lighting", "studio", "--solid-color", "material")),
+    Variant("style-unlit", ("--style", "unlit")),
+    Variant("style-wireframe", ("--style", "wireframe")),
+    Variant("solid-matcap", ("--style", "solid", "--solid-lighting", "matcap")),
+    Variant("solid-neutral", ("--style", "solid", "--solid-color", "neutral")),
+    Variant("solid-random", ("--style", "solid", "--solid-color", "random")),
+    Variant("inspect-base-color", ("--inspect", "base-color")),
+    Variant("inspect-normals", ("--inspect", "normals")),
+    Variant("inspect-uv-checker", ("--inspect", "uv-checker")),
+    Variant("flat-shading", ("--flat-shading",)),
+    Variant("edges", ("--edges",)),
+    Variant("back-faces-kept", ("--no-cull",)),
+    Variant("back-faces-highlighted", ("--backface-highlight",)),
+    Variant("textures-off", ("--no-textures",)),
+    Variant("shadows", ("--shadows",), ("LightsPunctualLamp",)),
+    Variant("ground-color", ("--ground", "--background", "color")),
+    Variant("ground-gradient", ("--ground", "--background", "gradient")),
+    Variant("ground-environment", ("--ground", "--background", "environment")),
+    Variant("ao-on", ("--ao",)),
+    Variant("ao-off", ("--no-ao",)),
+    Variant("tone-mapping-agx", ("--tone-mapping", "agx")),
+    Variant("tone-mapping-aces", ("--tone-mapping", "aces")),
+    Variant("tone-mapping-none", ("--tone-mapping", "none")),
+    Variant("background-color", ("--background", "color")),
+    Variant("background-environment", ("--background", "environment")),
+    Variant("transparent-background", ("--transparent-background",)),
+    Variant("supersample-2", ("--supersample", "2")),
+    Variant("fxaa", ("--fxaa",)),
+)
+
+
+class UsageError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Backend:
+    tag: str  # in file names: cpu, gpu0, gpu1
+    flags: tuple
+
+
+def parse_backends(text):
+    backends = []
+    for item in text.split(","):
+        if item == "cpu":
+            backends.append(Backend("cpu", ("--backend", "cpu")))
+        elif re.fullmatch(r"gpu:\d+", item):
+            index = item.split(":")[1]
+            backends.append(Backend("gpu" + index, ("--backend", "gpu", "--gpu", index)))
+        else:
+            raise UsageError(f"--backends: '{item}' is neither cpu nor gpu:N")
+    tags = [b.tag for b in backends]
+    if "cpu" not in tags:
+        raise UsageError("--backends must include cpu: every comparison is against the CPU image")
+    if len(set(tags)) != len(tags):
+        raise UsageError("--backends names a backend twice")
+    return backends
+
+
+def parse_size(text):
+    m = re.fullmatch(r"(\d+)x(\d+)", text)
+    if not m or int(m.group(1)) == 0 or int(m.group(2)) == 0:
+        raise UsageError(f"--size: '{text}' is not WxH")
+    return text
+
+
+def scene_flags(scene):
+    """The flags a manifest scene's options add, except camera=scene, which adds one per render."""
+    flags = []
+    for key, value in scene.options.items():
+        if key == "up":
+            flags += ["--up", value]
+        elif key == "time":
+            flags += ["--animation-time", value]
+        elif key == "camera":
+            if value != "scene":
+                raise ValueError(f"{scene.name}: camera={value} is not supported")
+        else:
+            raise ValueError(f"{scene.name}: unknown option {key}")
+    return flags
+
+
+def render_command(rasterminal, out_path, size, backend, scene_args, variant_flags, model, threads=None):
+    # Variant flags come last so the FXAA and supersampling variants override the base.
+    cmd = [str(rasterminal), "--no-config", "--output", str(out_path), "--size", size, *backend.flags,
+           "--no-fxaa", "--supersample", "1", *scene_args, *variant_flags]
+    if threads is not None:
+        cmd += ["-j", str(threads)]
+    cmd.append(str(model))
+    return cmd
+
+
+def tail(text):
+    lines = text.strip().splitlines()
+    return "\n".join(lines[-STDERR_TAIL_LINES:])
+
+
+@dataclass
+class Render:
+    path: Path
+    cmd: list
+    env: dict = None
+    error: str = None  # set when the render failed
+
+
+def run_render(render):
+    render.path.unlink(missing_ok=True)
+    env = os.environ.copy()
+    env.update(render.env or {})
+    try:
+        proc = subprocess.run(render.cmd, env=env, capture_output=True, text=True, errors="replace",
+                              timeout=RENDER_TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        render.error = f"timed out after {RENDER_TIMEOUT} s\n{tail(stderr)}".strip()
+        return
+    except OSError as e:
+        render.error = f"cannot run: {e}"
+        return
+    if proc.returncode != 0:
+        render.error = f"exit {proc.returncode}\n{tail(proc.stderr)}".strip()
+    elif not render.path.is_file():
+        render.error = f"exit 0 but no image written\n{tail(proc.stderr)}".strip()
+
+
+@dataclass
+class Comparison:
+    scene: str  # with the camera as in file names, such as Cameras.cam1
+    variant: str
+    pair: str  # cpu/gpu0, cpu/reference, cpu/cpu-j3, cpu/cpu-baseline
+    a: Render
+    b: Render = None  # None for a reference comparison, which reads `reference`
+    reference: Path = None
+    limits: str = None  # parity, reference, or None to require identical images
+    diff: Path = None
+    stats: dict = field(default_factory=dict)
+    result: str = ""
+    error: str = ""
+
+    def run(self, compare):
+        if self.diff is not None:
+            self.diff.unlink(missing_ok=True)
+        for r in (self.a, self.b):
+            if r is not None and r.error:
+                self.result, self.error = "render failed", f"{r.path.name}: {r.error}"
+                return
+        other = self.b.path if self.b is not None else self.reference
+        if self.b is None and not other.is_file():
+            self.result = "no reference"
+            return
+        cmd = [str(compare), str(self.a.path), str(other), "--diff", str(self.diff)]
+        if self.limits:
+            cmd += ["--limits", self.limits]
+        proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        if proc.returncode == 2:
+            self.result, self.error = "compare failed", tail(proc.stderr)
+            return
+        try:
+            self.stats = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            self.result, self.error = "compare failed", f"unreadable output: {proc.stdout.strip()}"
+            return
+        if "error" in self.stats:
+            self.result, self.error = "fail", self.stats.pop("error")
+        elif self.limits:
+            self.result = "pass" if self.stats.get("pass") else "fail"
+        else:
+            self.result = "pass" if self.stats.get("identical") else "fail"
+
+    @property
+    def failed(self):
+        return self.result not in ("pass", "no reference", "replaced")
+
+
+def select_scenes(args, scenes):
+    if args.set == "parity":
+        chosen = [s for s in scenes if "parity" in s.sets or "variants" in s.sets]
+    else:
+        chosen = [s for s in scenes if args.set in s.sets]
+    if args.scene:
+        names = {s.name for s in chosen}
+        unknown = [n for n in args.scene if n not in names]
+        if unknown:
+            raise UsageError(f"not in the {args.set} set: {', '.join(unknown)}")
+        chosen = [s for s in chosen if s.name in args.scene]
+    return chosen
+
+
+def select_variants(args):
+    if not args.variant:
+        return list(VARIANTS)
+    names = {v.name for v in VARIANTS}
+    unknown = [n for n in args.variant if n not in names]
+    if unknown:
+        raise UsageError(f"unknown variant: {', '.join(unknown)}")
+    return [v for v in VARIANTS if v.name in args.variant]
+
+
+def camera_count(rasterminal, model):
+    """The scene's camera count from --info, or an error message."""
+    try:
+        proc = subprocess.run([str(rasterminal), "--no-config", "--info", str(model)], capture_output=True,
+                              text=True, errors="replace", timeout=RENDER_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return None, f"--info: {e}"
+    m = re.search(r"^Cameras: (\d+)", proc.stdout, re.M)
+    if proc.returncode != 0 or not m:
+        return None, f"--info exit {proc.returncode}, no camera count\n{tail(proc.stderr)}".strip()
+    return int(m.group(1)), None
+
+
+def plan(args, backends, scenes, variants, out):
+    """The renders to run and the comparisons to make of them."""
+    renders_dir, diff_dir = out / "renders", out / "diff"
+    cpu_backend = next(b for b in backends if b.tag == "cpu")
+    renders = []
+    comparisons = []
+
+    def add_render(name, backend, scene_args, variant_flags, model, threads=None, env=None):
+        path = renders_dir / f"{name}.png"
+        r = Render(path, render_command(args.rasterminal, path, args.size, backend, scene_args, variant_flags,
+                                        model, threads), env)
+        renders.append(r)
+        return r
+
+    def add_set(scene_key, variant, scene_args, model):
+        key = f"{scene_key}.{variant.name}" if variant else scene_key
+        variant_name = variant.name if variant else ""
+        variant_flags = list(variant.flags) if variant else []
+        cpu = add_render(f"{key}.cpu", cpu_backend, scene_args, variant_flags, model)
+        for backend in backends:
+            if backend is cpu_backend:
+                continue
+            r = add_render(f"{key}.{backend.tag}", backend, scene_args, variant_flags, model)
+            comparisons.append(Comparison(scene_key, variant_name, f"cpu/{backend.tag}", cpu, r, limits="parity",
+                                          diff=diff_dir / f"{key}.{backend.tag}.png"))
+        comparisons.append(Comparison(scene_key, variant_name, "cpu/reference", cpu,
+                                      reference=args.references / f"{key}.png", limits="reference",
+                                      diff=diff_dir / f"{key}.reference.png"))
+        if variant:
+            return
+        if args.threads_check:
+            for threads in (1, 3, 16):
+                r = add_render(f"{key}.cpu-j{threads}", cpu_backend, scene_args, variant_flags, model, threads)
+                comparisons.append(Comparison(scene_key, variant_name, f"cpu/cpu-j{threads}", cpu, r,
+                                              diff=diff_dir / f"{key}.j{threads}.png"))
+        if args.baseline_check:
+            r = add_render(f"{key}.cpu-baseline", cpu_backend, scene_args, variant_flags, model,
+                           env={"RASTERMINAL_CPU_ISA": "baseline"})
+            comparisons.append(Comparison(scene_key, variant_name, "cpu/cpu-baseline", cpu, r, limits="reference",
+                                          diff=diff_dir / f"{key}.baseline.png"))
+
+    for scene in scenes:
+        model = fetch_scenes.resolve(scene, args.cache)
+        base_args = scene_flags(scene)
+        cameras = [None]
+        if scene.options.get("camera") == "scene":
+            count, error = camera_count(args.rasterminal, model)
+            if error or count == 0:
+                failed = Render(renders_dir / f"{scene.name}.info", [], error=error or "the scene has no cameras")
+                comparisons.append(Comparison(scene.name, "", "cameras", failed))
+                continue
+            cameras = list(range(count))
+        scene_variants = [v for v in variants if "variants" in scene.sets or scene.name in v.extra_scenes]
+        for camera in cameras:
+            key = scene.name if camera is None else f"{scene.name}.cam{camera}"
+            scene_args = base_args + ([] if camera is None else ["--camera", str(camera)])
+            for variant in [None, *scene_variants]:
+                add_set(key, variant, scene_args, model)
+    return renders, comparisons
+
+
+def resolve_scenes(scenes, cache):
+    available, notes, missing = [], [], []
+    for scene in scenes:
+        path = fetch_scenes.resolve(scene, cache)
+        if path is not None and path.exists():
+            available.append(scene)
+        elif scene.source in ("bench", "local"):
+            notes.append(f"{scene.name}: {scene.source} scene not present, skipped")
+        else:
+            missing.append(scene.name)
+    if missing:
+        raise UsageError(f"missing {', '.join(missing)}; run tools/fetch_scenes.py first")
+    return available, notes
+
+
+def number(value):
+    return "" if value is None else f"{value:.4g}"
+
+
+def write_report(out, comparisons, notes, written):
+    ordered = [c for c in comparisons if c.failed] + [c for c in comparisons if not c.failed]
+    rows = []
+    for c in ordered:
+        rows.append({
+            "scene": c.scene, "variant": c.variant, "pair": c.pair,
+            "mean": c.stats.get("mean"), "p99": c.stats.get("p99"), "share": c.stats.get("share"),
+            "max": c.stats.get("max"), "result": c.result,
+            "diff": c.diff.relative_to(out).as_posix() if c.diff is not None and c.diff.is_file() else None,
+            "error": c.error or None,
+        })
+    failed = sum(1 for c in comparisons if c.failed)
+    (out / "report.json").write_text(json.dumps(
+        {"failed": failed, "rows": rows, "notes": notes, "written": [str(p) for p in written]}, indent=1) + "\n")
+
+    lines = ["# Parity report", "", f"{len(rows)} comparisons, {failed} failed.", ""]
+    lines += ["| scene | variant | pair | mean | p99 | share | max | result | diff |",
+              "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for r in rows:
+        cells = [r["scene"], r["variant"] or "base", r["pair"], number(r["mean"]), number(r["p99"]),
+                 number(r["share"]), number(r["max"]), r["result"], r["diff"] or ""]
+        lines.append("| " + " | ".join(cells) + " |")
+    errors = [r for r in rows if r["error"]]
+    if errors:
+        lines += ["", "## Errors"]
+        for r in errors:
+            lines += ["", f"{r['scene']} {r['variant'] or 'base'} {r['pair']}:", "", "```", r["error"], "```"]
+    if notes:
+        lines += ["", "## Notes", ""] + [f"- {n}" for n in notes]
+    if written:
+        lines += ["", "## References written", ""] + [f"- {p}" for p in written]
+    (out / "report.md").write_text("\n".join(lines) + "\n")
+
+
+def update_references(comparisons, references, force):
+    """Copies the CPU images whose reference is missing or fails, or every one with `force`."""
+    written = []
+    for c in comparisons:
+        if c.pair != "cpu/reference" or c.a.error:
+            continue
+        if force or c.result != "pass":
+            references.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(c.a.path, c.reference)
+            written.append(c.reference)
+            c.result = "replaced"
+    return written
+
+
+def parse_args(argv):
+    default_cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "rasterminal/glTF-Sample-Assets"
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--rasterminal", type=Path, required=True, help="the renderer binary")
+    p.add_argument("--compare", type=Path, required=True, help="the rasterminal_compare binary")
+    p.add_argument("--out", type=Path, required=True, help="directory for renders, diffs and the report")
+    p.add_argument("--set", choices=("parity", "ci"), default="parity",
+                   help="manifest set; parity also takes the variants scenes (default parity)")
+    p.add_argument("--scene", action="append", help="only this scene (repeatable)")
+    p.add_argument("--variant", action="append",
+                   help="only this variant (repeatable); base renders always run")
+    p.add_argument("--backends", default="cpu,gpu:0", help="cpu and gpu:N, comma-separated (default cpu,gpu:0)")
+    p.add_argument("--size", default="320x240", help="render size WxH (default 320x240)")
+    p.add_argument("--cache", type=Path, default=default_cache, help="glTF-Sample-Assets checkout")
+    p.add_argument("--references", type=Path, default=REPO / "tests/reference", help="reference images")
+    p.add_argument("--update-references", action="store_true",
+                   help="copy CPU images whose reference is missing or fails into --references")
+    p.add_argument("--force", action="store_true", help="with --update-references, copy every CPU image")
+    p.add_argument("--threads-check", action="store_true",
+                   help="also render the CPU base images with -j 1, 3 and 16 and require identical images")
+    p.add_argument("--baseline-check", action="store_true",
+                   help="also render the CPU base images with RASTERMINAL_CPU_ISA=baseline")
+    p.add_argument("-j", type=int, default=1, dest="jobs", help="renders run at once (default 1)")
+    args = p.parse_args(argv)
+    if args.force and not args.update_references:
+        p.error("--force needs --update-references")
+    if args.jobs < 1:
+        p.error("-j must be at least 1")
+    return args
+
+
+def main(argv=None):
+    try:
+        args = parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code else 0
+    try:
+        args.size = parse_size(args.size)
+        backends = parse_backends(args.backends)
+        _, manifest = fetch_scenes.read_manifest()
+        scenes, notes = resolve_scenes(select_scenes(args, manifest), args.cache)
+        variants = select_variants(args)
+        for scene in scenes:
+            scene_flags(scene)
+    except (UsageError, ValueError, OSError) as e:
+        print(f"parity.py: {e}", file=sys.stderr)
+        return 2
+    for note in notes:
+        print(note, file=sys.stderr)
+
+    out = args.out
+    (out / "renders").mkdir(parents=True, exist_ok=True)
+    (out / "diff").mkdir(parents=True, exist_ok=True)
+    renders, comparisons = plan(args, backends, scenes, variants, out)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        list(pool.map(run_render, renders))
+        list(pool.map(lambda c: c.run(args.compare), comparisons))
+
+    written = []
+    if args.update_references:
+        written = update_references(comparisons, args.references, args.force)
+        for path in written:
+            print(f"wrote {path}", flush=True)
+    write_report(out, comparisons, notes, written)
+    failed = [c for c in comparisons if c.failed]
+    print(f"{len(comparisons)} comparisons, {len(failed)} failed; report in {out / 'report.md'}", file=sys.stderr)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
