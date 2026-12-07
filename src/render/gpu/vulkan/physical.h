@@ -1,0 +1,30 @@
+#pragma once
+
+#include "src/render/gpu/vulkan/selection.h"
+#include "src/render/gpu/vulkan/vk.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace render::gpu::vulkan
+{
+    // A physical device as the backend sees it: what selection needs, and what device creation
+    // enables.
+    struct Physical
+    {
+        VkPhysicalDevice handle = VK_NULL_HANDLE;
+        Candidate candidate;
+        std::string driver;
+        uint32_t api_version = 0; // the device's version capped at the instance's
+        uint32_t queue_family = UINT32_MAX;
+        bool core13 = false; // dynamic rendering and synchronization2 are core
+        bool memory_budget = false;
+        bool portability_subset = false;
+        bool timestamps = false;
+        VkPhysicalDeviceLimits limits{};
+    };
+
+    // Every device in the system's order, each checked against the baseline (PLAN 0.2).
+    [[nodiscard]] std::vector<Physical> enumerate_devices(VkInstance instance, uint32_t instance_api);
+} // namespace render::gpu::vulkan

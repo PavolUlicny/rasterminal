@@ -1,0 +1,214 @@
+#include "src/render/gpu/vulkan/instance.h"
+
+#include "src/platform/expected.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace render::gpu::vulkan
+{
+    namespace
+    {
+        constexpr const char *VALIDATION_LAYER = "VK_LAYER_KHRONOS_validation";
+
+        // volkInitialize opens the loader library once per process; the handle stays open.
+        VkResult load_loader()
+        {
+            static std::once_flag once;
+            static VkResult result = VK_ERROR_INITIALIZATION_FAILED;
+            std::call_once(once, [] { result = volkInitialize(); });
+            return result;
+        }
+
+        std::vector<VkExtensionProperties> instance_extensions(const char *layer)
+        {
+            uint32_t count = 0;
+            if (vkEnumerateInstanceExtensionProperties(layer, &count, nullptr) != VK_SUCCESS)
+            {
+                return {};
+            }
+            std::vector<VkExtensionProperties> list(count);
+            if (vkEnumerateInstanceExtensionProperties(layer, &count, list.data()) != VK_SUCCESS)
+            {
+                return {};
+            }
+            list.resize(count);
+            return list;
+        }
+
+        bool has_extension(const std::vector<VkExtensionProperties> &list, const char *name)
+        {
+            return std::ranges::any_of(
+                list, [name](const VkExtensionProperties &e) { return std::strcmp(e.extensionName, name) == 0; }
+            );
+        }
+
+        bool has_validation_layer()
+        {
+            uint32_t count = 0;
+            if (vkEnumerateInstanceLayerProperties(&count, nullptr) != VK_SUCCESS)
+            {
+                return false;
+            }
+            std::vector<VkLayerProperties> layers(count);
+            if (vkEnumerateInstanceLayerProperties(&count, layers.data()) != VK_SUCCESS)
+            {
+                return false;
+            }
+            layers.resize(count);
+            return std::ranges::any_of(
+                layers, [](const VkLayerProperties &l) { return std::strcmp(l.layerName, VALIDATION_LAYER) == 0; }
+            );
+        }
+    } // namespace
+
+    Instance::~Instance()
+    {
+        if (m_messenger != VK_NULL_HANDLE)
+        {
+            vkDestroyDebugUtilsMessengerEXT(m_instance, m_messenger, nullptr);
+        }
+        if (m_instance != VK_NULL_HANDLE)
+        {
+            vkDestroyInstance(m_instance, nullptr);
+        }
+    }
+
+    VKAPI_ATTR VkBool32 VKAPI_CALL Instance::on_message(
+        VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+        VkDebugUtilsMessageTypeFlagsEXT /*types*/,
+        const VkDebugUtilsMessengerCallbackDataEXT *data,
+        void *user
+    )
+    {
+        auto *self = static_cast<Instance *>(user);
+        self->m_messages.fetch_add(1, std::memory_order_relaxed);
+        std::string text =
+            (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0 ? "vulkan error: " : "vulkan warning: ";
+        text += data->pMessage != nullptr ? data->pMessage : "(no message)";
+        if (self->m_sink)
+        {
+            self->m_sink(text);
+        }
+        else
+        {
+            std::fprintf(stderr, "%s\n", text.c_str());
+        }
+        return VK_FALSE;
+    }
+
+    platform::Expected<std::unique_ptr<Instance>, std::string> Instance::create(bool validation, MessageSink sink)
+    {
+        if (load_loader() != VK_SUCCESS)
+        {
+            return platform::Unexpected<std::string>{ "no Vulkan loader found" };
+        }
+        uint32_t loader_version = VK_API_VERSION_1_0;
+        if (vkEnumerateInstanceVersion != nullptr && vkEnumerateInstanceVersion(&loader_version) != VK_SUCCESS)
+        {
+            loader_version = VK_API_VERSION_1_0;
+        }
+        if (loader_version < VK_API_VERSION_1_2)
+        {
+            return platform::Unexpected<std::string>{ "the Vulkan loader is older than 1.2" };
+        }
+        if (validation && !has_validation_layer())
+        {
+            return platform::Unexpected<std::string>{ "the Khronos validation layer is not installed" };
+        }
+
+        const std::vector<VkExtensionProperties> available = instance_extensions(nullptr);
+        std::vector<const char *> extensions;
+        const bool debug_utils = has_extension(available, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        if (debug_utils)
+        {
+            extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        }
+        VkInstanceCreateFlags flags = 0;
+        if (has_extension(available, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME))
+        {
+            extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+            flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+        }
+        std::vector<const char *> layers;
+        const VkBool32 enabled = VK_TRUE;
+        const VkLayerSettingEXT sync_setting{
+            .pLayerName = VALIDATION_LAYER,
+            .pSettingName = "validate_sync",
+            .type = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
+            .valueCount = 1,
+            .pValues = &enabled,
+        };
+        VkLayerSettingsCreateInfoEXT settings{
+            .sType = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT,
+            .settingCount = 1,
+            .pSettings = &sync_setting,
+        };
+        const void *next = nullptr;
+        if (validation)
+        {
+            layers.push_back(VALIDATION_LAYER);
+            if (has_extension(instance_extensions(VALIDATION_LAYER), VK_EXT_LAYER_SETTINGS_EXTENSION_NAME))
+            {
+                extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+                next = &settings;
+            }
+        }
+
+        const VkApplicationInfo app{
+            .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+            .pApplicationName = "rasterminal",
+            .applicationVersion = 0,
+            .pEngineName = "rasterminal",
+            .engineVersion = 0,
+            .apiVersion = std::min(loader_version, VK_API_VERSION_1_3),
+        };
+        const VkInstanceCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+            .pNext = next,
+            .flags = flags,
+            .pApplicationInfo = &app,
+            .enabledLayerCount = static_cast<uint32_t>(layers.size()),
+            .ppEnabledLayerNames = layers.data(),
+            .enabledExtensionCount = static_cast<uint32_t>(extensions.size()),
+            .ppEnabledExtensionNames = extensions.data(),
+        };
+
+        std::unique_ptr<Instance> instance(new Instance());
+        instance->m_sink = std::move(sink);
+        instance->m_api_version = app.apiVersion;
+        const VkResult created = vkCreateInstance(&info, nullptr, &instance->m_instance);
+        if (created != VK_SUCCESS)
+        {
+            instance->m_instance = VK_NULL_HANDLE;
+            return platform::Unexpected<std::string>{ "vkCreateInstance failed (" + std::to_string(created) + ")" };
+        }
+        volkLoadInstanceOnly(instance->m_instance);
+
+        if (debug_utils)
+        {
+            const VkDebugUtilsMessengerCreateInfoEXT messenger{
+                .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+                .messageSeverity =
+                    VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+                .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT,
+                .pfnUserCallback = &Instance::on_message,
+                .pUserData = instance.get(),
+            };
+            if (vkCreateDebugUtilsMessengerEXT(instance->m_instance, &messenger, nullptr, &instance->m_messenger) !=
+                VK_SUCCESS)
+            {
+                instance->m_messenger = VK_NULL_HANDLE;
+            }
+        }
+        return instance;
+    }
+} // namespace render::gpu::vulkan

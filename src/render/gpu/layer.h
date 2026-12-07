@@ -62,15 +62,28 @@ namespace render::gpu
     {
         std::string name;
         DeviceType type = DeviceType::Other;
-        std::string driver;         // driver name and version as the driver reports them
-        bool timestamps = false;    // per-pass timing is available
-        uint64_t memory_budget = 0; // bytes, from VK_EXT_memory_budget or 80% of device-local memory
+        std::string driver;            // driver name and version as the driver reports them
+        bool timestamps = false;       // per-pass timing is available
+        uint64_t memory_budget = 0;    // bytes, from VK_EXT_memory_budget or 80% of device-local memory
+        uint32_t max_texture_size = 0; // largest width or height of a flat texture
+        uint32_t texture_slots = 0;    // capacity of the bindless texture table
+        uint32_t sampler_slots = 0;
     };
+
+    // Set 0 bindings: storage buffers take 0 to 31, storage images 32 to 47.
+    inline constexpr uint32_t STORAGE_BUFFER_BINDINGS = 32;
+    inline constexpr uint32_t FIRST_STORAGE_IMAGE_BINDING = STORAGE_BUFFER_BINDINGS;
+    inline constexpr uint32_t STORAGE_IMAGE_BINDINGS = 16;
+    // Every pipeline shares one push constant range of this size, the minimum Vulkan guarantees.
+    inline constexpr uint32_t MAX_PUSH_CONSTANT_BYTES = 128;
 
     struct DeviceRequest
     {
         std::string selector; // --gpu: index or name substring; empty for the first hardware device
         bool validation = false;
+        // Receives validation messages, from any thread; null writes them to stderr. Messages also
+        // arrive when the validation layer was enabled from the environment.
+        std::function<void(std::string_view)> on_message;
     };
 
     // Why no device was created: the missing baseline feature, a selector matching nothing, or no
@@ -82,14 +95,14 @@ namespace render::gpu
     };
 
     // The roles a buffer can take. Storage buffers are bound in set 0. A readback buffer is
-    // host-cached and persistently mapped, and takes no other role.
+    // host-cached and persistently mapped, and takes no other role. Every buffer and texture can
+    // be written from the host.
     struct BufferUsage
     {
         bool storage = false;
         bool index = false;
         bool indirect = false;
         bool transfer_src = false;
-        bool transfer_dst = false;
         bool readback = false;
     };
 
@@ -128,7 +141,6 @@ namespace render::gpu
         bool color_target = false;
         bool depth_target = false;
         bool transfer_src = false;
-        bool transfer_dst = false;
     };
 
     struct TextureDesc
@@ -224,9 +236,9 @@ namespace render::gpu
         bool depth_test = true;
         bool depth_write = true;
         std::vector<Format> color_formats;
-        Format depth_format = Format::D32Float;
-        bool premultiplied_over = false; // fixed-function blend for the overlay lines (PLAN 5.9)
-        float depth_bias_slope = 0.0f;   // shadow maps
+        std::optional<Format> depth_format = Format::D32Float; // none: the passes have no depth target
+        bool premultiplied_over = false;                       // fixed-function blend for the overlay lines (PLAN 5.9)
+        float depth_bias_slope = 0.0f;                         // shadow maps
         float depth_bias_constant = 0.0f;
         const char *name = "";
     };
@@ -349,6 +361,7 @@ namespace render::gpu
 
         [[nodiscard]] virtual const DeviceInfo &info() const = 0;
 
+        // Creation throws std::runtime_error when the driver refuses, as when memory runs out.
         [[nodiscard]] virtual BufferHandle create_buffer(const BufferDesc &desc) = 0;
         [[nodiscard]] virtual TextureHandle create_texture(const TextureDesc &desc) = 0;
         [[nodiscard]] virtual SamplerHandle create_sampler(const SamplerDesc &desc) = 0;
@@ -359,6 +372,7 @@ namespace render::gpu
 
         // Host data reaches device memory through the staging ring and is visible to every pass
         // of the next execute. A texture write fills one level of one layer (cube face) in full.
+        // Writes between two executes must not overlap.
         virtual void write_buffer(BufferHandle buffer, uint64_t offset, std::span<const std::byte> bytes) = 0;
         virtual void
         write_texture(TextureHandle texture, uint32_t level, uint32_t layer, std::span<const std::byte> texels) = 0;

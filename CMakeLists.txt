@@ -237,6 +237,22 @@ target_compile_definitions(rasterminal_c PRIVATE WEBP_USE_THREAD)
 set_property(SOURCE vendor/ufbx/ufbx.c APPEND PROPERTY COMPILE_DEFINITIONS
   UFBX_UBSAN UFBX_NO_FORMAT_OBJ UFBX_NO_SUBDIVISION UFBX_NO_SCENE_EVALUATION
   UFBX_NO_SKINNING_EVALUATION)
+# The GPU backend reaches Vulkan through volk, which opens the loader at run time, so a machine
+# without Vulkan still runs the CPU backend. Only src/render/gpu/vulkan/ includes these headers
+# (tools/check_layers.py).
+if(RASTERMINAL_GPU)
+  add_library(rasterminal_vulkan INTERFACE)
+  target_include_directories(rasterminal_vulkan SYSTEM INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/vulkan-headers/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/volk
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/vma)
+  target_compile_definitions(rasterminal_vulkan INTERFACE VK_NO_PROTOTYPES)
+  target_link_libraries(rasterminal_vulkan INTERFACE ${CMAKE_DL_LIBS})
+  target_sources(rasterminal_c PRIVATE vendor/volk/volk.c)
+  set_property(SOURCE vendor/volk/volk.c APPEND PROPERTY INCLUDE_DIRECTORIES
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/vulkan-headers/include)
+  set_property(SOURCE vendor/volk/volk.c APPEND PROPERTY COMPILE_DEFINITIONS VK_NO_PROTOTYPES)
+endif()
 # Signed BC4 and BC5 sign-extend through plain char, which is unsigned on ARM, PowerPC and
 # s390x Linux. MSVC's char is signed.
 set_property(SOURCE vendor/bcdec/bcdec_impl.c APPEND PROPERTY COMPILE_OPTIONS
@@ -454,7 +470,27 @@ rasterminal_module(import
   LIBS assimp::assimp rasterminal_vendor rasterminal_c)
 rasterminal_module(prep USES scene platform math)
 rasterminal_module(frame USES prep scene platform math)
-rasterminal_module(render USES frame prep scene platform math)
+set(RASTERMINAL_RENDER_SOURCES "")
+set(RASTERMINAL_RENDER_LIBS "")
+if(RASTERMINAL_GPU)
+  list(APPEND RASTERMINAL_RENDER_SOURCES
+    src/render/gpu/vulkan/vma.cpp
+    src/render/gpu/vulkan/instance.cpp
+    src/render/gpu/vulkan/selection.cpp
+    src/render/gpu/vulkan/physical.cpp
+    src/render/gpu/vulkan/barriers.cpp
+    src/render/gpu/vulkan/device.cpp
+    src/render/gpu/vulkan/passes.cpp
+    src/render/gpu/vulkan/pipelines.cpp)
+  list(APPEND RASTERMINAL_RENDER_LIBS rasterminal_vulkan rasterminal_c)
+  # VMA's implementation is vendored code: its warnings are not ours.
+  set_source_files_properties(src/render/gpu/vulkan/vma.cpp
+    PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
+endif()
+rasterminal_module(render
+  SOURCES ${RASTERMINAL_RENDER_SOURCES}
+  USES frame prep scene platform math
+  LIBS ${RASTERMINAL_RENDER_LIBS})
 rasterminal_module(terminal
   SOURCES
     src/terminal/color.cpp

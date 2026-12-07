@@ -42,3 +42,7 @@ Checks: >-
   -google-runtime-int,
   -modernize-use-designated-initializers,
   -modernize-use-integer-sign-comparison
+CheckOptions:
+  # The Vulkan headers reach the layer through volk (src/render/gpu/vulkan/vk.h), which must be
+  # included instead of them.
+  misc-include-cleaner.IgnoreHeaders: 'vulkan/.*'

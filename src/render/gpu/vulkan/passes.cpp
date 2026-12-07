@@ -1,0 +1,496 @@
+#include "src/render/gpu/vulkan/device.h"
+
+#include "src/render/gpu/layer.h"
+#include "src/render/gpu/vulkan/barriers.h"
+#include "src/render/gpu/vulkan/vk.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+namespace render::gpu::vulkan
+{
+    namespace
+    {
+        bool integer_format(Format format)
+        {
+            return format == Format::R32Uint || format == Format::RG32Uint;
+        }
+
+        VkAttachmentLoadOp load_op(LoadOp load)
+        {
+            switch (load)
+            {
+            case LoadOp::Load:
+                return VK_ATTACHMENT_LOAD_OP_LOAD;
+            case LoadOp::Clear:
+                return VK_ATTACHMENT_LOAD_OP_CLEAR;
+            case LoadOp::DontCare:
+                break;
+            }
+            return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        }
+
+        // Pass code knows what every argument record holds; these are the sizes Vulkan reads.
+        constexpr uint32_t INDEXED_RECORD_BYTES = 20;
+        constexpr uint32_t DRAW_RECORD_BYTES = 16;
+    } // namespace
+
+    // What a pass's record function calls. Arguments name resources by handle, which the device
+    // resolves here; validation catches an access the pass did not declare.
+    class Recorder final : public Commands
+    {
+      public:
+        Recorder(VulkanDevice &device, bool raster) : m_device(&device), m_raster(raster) {}
+
+        void bind(PipelineHandle pipeline) override
+        {
+            if (pipeline.index == 0 || pipeline.index >= m_device->m_pipelines.size())
+            {
+                throw std::invalid_argument("not a pipeline");
+            }
+            const auto &bound = m_device->m_pipelines[pipeline.index];
+            if ((bound.bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) != m_raster)
+            {
+                throw std::invalid_argument(
+                    "a raster pipeline needs a pass with targets, and a compute one a pass without"
+                );
+            }
+            m_device->m_vk.vkCmdBindPipeline(m_device->m_cmd, bound.bind_point, bound.pipeline);
+        }
+
+        void push_constants(std::span<const std::byte> bytes) override
+        {
+            if (bytes.size() > MAX_PUSH_CONSTANT_BYTES || bytes.size() % 4 != 0)
+            {
+                throw std::invalid_argument("push constants: at most 128 bytes, in whole words");
+            }
+            m_device->m_vk.vkCmdPushConstants(
+                m_device->m_cmd, m_device->m_layout, VK_SHADER_STAGE_ALL, 0, static_cast<uint32_t>(bytes.size()),
+                bytes.data()
+            );
+        }
+
+        void dispatch(uint32_t x, uint32_t y, uint32_t z) override
+        {
+            m_device->m_vk.vkCmdDispatch(m_device->m_cmd, x, y, z);
+        }
+
+        void bind_index_buffer(BufferHandle buffer, uint64_t offset) override
+        {
+            m_device->m_vk.vkCmdBindIndexBuffer(
+                m_device->m_cmd, m_device->buffer(buffer).buffer, offset, VK_INDEX_TYPE_UINT32
+            );
+        }
+
+        void draw_indexed_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) override
+        {
+            m_device->m_vk.vkCmdDrawIndexedIndirect(
+                m_device->m_cmd, m_device->buffer(arguments).buffer, offset, count, INDEXED_RECORD_BYTES
+            );
+        }
+
+        void draw_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) override
+        {
+            m_device->m_vk.vkCmdDrawIndirect(
+                m_device->m_cmd, m_device->buffer(arguments).buffer, offset, count, DRAW_RECORD_BYTES
+            );
+        }
+
+        void set_scissor(uint32_t x, uint32_t y, uint32_t width, uint32_t height) override
+        {
+            const VkRect2D rect{ { static_cast<int32_t>(x), static_cast<int32_t>(y) }, { width, height } };
+            m_device->m_vk.vkCmdSetScissor(m_device->m_cmd, 0, 1, &rect);
+        }
+
+        void fill_buffer(BufferHandle buffer, uint64_t offset, uint64_t size, uint32_t value) override
+        {
+            m_device->m_vk.vkCmdFillBuffer(m_device->m_cmd, m_device->buffer(buffer).buffer, offset, size, value);
+        }
+
+        void copy_buffer(
+            BufferHandle source, uint64_t source_offset, BufferHandle target, uint64_t target_offset, uint64_t size
+        ) override
+        {
+            const VkBufferCopy region{ source_offset, target_offset, size };
+            m_device->m_vk.vkCmdCopyBuffer(
+                m_device->m_cmd, m_device->buffer(source).buffer, m_device->buffer(target).buffer, 1, &region
+            );
+        }
+
+        void
+        copy_texture_to_buffer(TextureHandle texture, uint32_t level, BufferHandle buffer, uint64_t offset) override
+        {
+            const VulkanDevice::Texture &t = m_device->texture(texture);
+            const VkBufferImageCopy region{
+                .bufferOffset = offset,
+                .imageSubresource = { t.aspect, level, 0, 1 },
+                .imageExtent = { level_size(t.desc.width, level), level_size(t.desc.height, level), 1 },
+            };
+            m_device->m_vk.vkCmdCopyImageToBuffer(
+                m_device->m_cmd, t.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_device->buffer(buffer).buffer, 1,
+                &region
+            );
+        }
+
+      private:
+        VulkanDevice *m_device;
+        bool m_raster;
+    };
+
+    void VulkanDevice::barrier(std::span<const Access> accesses)
+    {
+        VkMemoryBarrier2 memory{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+        bool buffers = false;
+        m_image_barriers.clear();
+        for (const Access &access : accesses)
+        {
+            const SyncPoint point = sync_point(access.usage);
+            if (access.buffer.index != 0)
+            {
+                if (access.usage == Usage::HostRead)
+                {
+                    m_host_reads.push_back(access.buffer);
+                }
+                // Buffers share one global barrier: drivers gain nothing from buffer ranges.
+                const Barrier b = advance(buffer(access.buffer).state, point, false);
+                if (b.needed)
+                {
+                    buffers = true;
+                    memory.srcStageMask |= b.src_stages;
+                    memory.srcAccessMask |= b.src_access;
+                    memory.dstStageMask |= b.dst_stages;
+                    memory.dstAccessMask |= b.dst_access;
+                }
+                continue;
+            }
+            Texture &t = texture(access.texture);
+            const uint32_t end = std::min(access.level + std::max(access.level_count, 1U), t.desc.levels);
+            for (uint32_t level = access.level; level < end; level++)
+            {
+                const Barrier b = advance(t.levels[level], point, true);
+                if (!b.needed)
+                {
+                    continue;
+                }
+                m_image_barriers.push_back({
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                    .srcStageMask = b.src_stages,
+                    .srcAccessMask = b.src_access,
+                    .dstStageMask = b.dst_stages,
+                    .dstAccessMask = b.dst_access,
+                    .oldLayout = b.old_layout,
+                    .newLayout = b.new_layout,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = t.image,
+                    .subresourceRange = { t.aspect, level, 1, 0, t.layers },
+                });
+            }
+        }
+        if (!buffers && m_image_barriers.empty())
+        {
+            return;
+        }
+        const VkDependencyInfo dependency{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .memoryBarrierCount = buffers ? 1U : 0U,
+            .pMemoryBarriers = &memory,
+            .imageMemoryBarrierCount = static_cast<uint32_t>(m_image_barriers.size()),
+            .pImageMemoryBarriers = m_image_barriers.data(),
+        };
+        m_pipeline_barrier(m_cmd, &dependency);
+    }
+
+    // Copies the staged bytes into place. Every target is first ordered after its earlier use;
+    // sampled textures then rest in the layout their slots read.
+    void VulkanDevice::record_uploads()
+    {
+        if (m_uploads.empty())
+        {
+            return;
+        }
+        check_result(vmaFlushAllocation(m_allocator, m_staging_allocation, 0, m_staging_used), "vmaFlushAllocation");
+
+        std::vector<Access> targets;
+        targets.reserve(m_uploads.size());
+        for (const Upload &upload : m_uploads)
+        {
+            targets.push_back(
+                upload.buffer.index != 0
+                    ? Access{ .buffer = upload.buffer, .usage = Usage::TransferDst }
+                    : Access{ .texture = upload.texture, .usage = Usage::TransferDst, .level = upload.level }
+            );
+        }
+        // Writes between two executes never overlap (layer.h), so the copies need no order among
+        // themselves: one barrier per resource orders them all after its earlier use.
+        const auto key = [](const Access &a)
+        { return std::array<uint32_t, 3>{ a.buffer.index, a.texture.index, a.level }; };
+        std::ranges::sort(targets, {}, key);
+        const auto [first, last] = std::ranges::unique(targets, {}, key);
+        targets.erase(first, last);
+        barrier(targets);
+
+        for (const Upload &upload : m_uploads)
+        {
+            if (upload.buffer.index != 0)
+            {
+                const VkBufferCopy region{ upload.offset, upload.buffer_offset, upload.size };
+                m_vk.vkCmdCopyBuffer(m_cmd, m_staging, buffer(upload.buffer).buffer, 1, &region);
+                continue;
+            }
+            const Texture &t = texture(upload.texture);
+            const VkBufferImageCopy region{
+                .bufferOffset = upload.offset,
+                .imageSubresource = { t.aspect, upload.level, upload.layer, 1 },
+                .imageExtent = { level_size(t.desc.width, upload.level), level_size(t.desc.height, upload.level), 1 },
+            };
+            m_vk.vkCmdCopyBufferToImage(m_cmd, m_staging, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        }
+
+        std::erase_if(
+            targets, [this](const Access &a) { return a.texture.index == 0 || !texture(a.texture).desc.usage.sampled; }
+        );
+        for (Access &a : targets)
+        {
+            a.usage = Usage::Sampled;
+        }
+        barrier(targets);
+    }
+
+    void VulkanDevice::record_pass(const Pass &pass)
+    {
+        const bool raster = !pass.color_targets.empty() || pass.depth_target.has_value();
+        std::vector<Access> accesses = pass.accesses;
+        std::ranges::transform(
+            pass.color_targets, std::back_inserter(accesses), [](const ColorTarget &target)
+            { return Access{ .texture = target.texture, .usage = Usage::ColorTarget, .level = target.level }; }
+        );
+        if (pass.depth_target)
+        {
+            accesses.push_back({
+                .texture = pass.depth_target->texture,
+                .usage = pass.depth_target->read_only ? Usage::DepthReadOnly : Usage::DepthTarget,
+            });
+        }
+        barrier(accesses);
+
+        Recorder recorder(*this, raster);
+        if (!raster)
+        {
+            if (pass.record)
+            {
+                pass.record(recorder);
+            }
+            return;
+        }
+
+        std::vector<VkRenderingAttachmentInfo> colors;
+        colors.reserve(pass.color_targets.size());
+        VkExtent2D extent{};
+        for (const ColorTarget &target : pass.color_targets)
+        {
+            Texture &t = texture(target.texture);
+            VkClearValue clear{};
+            if (integer_format(t.desc.format))
+            {
+                std::ranges::copy(target.clear_uint, clear.color.uint32);
+            }
+            else
+            {
+                std::ranges::copy(target.clear, clear.color.float32);
+            }
+            colors.push_back({
+                .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                .imageView = single_view(t, target.level, 0),
+                .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .loadOp = load_op(target.load),
+                .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                .clearValue = clear,
+            });
+            extent = { level_size(t.desc.width, target.level), level_size(t.desc.height, target.level) };
+        }
+        VkRenderingAttachmentInfo depth{ .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        if (pass.depth_target)
+        {
+            const DepthTarget &target = *pass.depth_target;
+            Texture &t = texture(target.texture);
+            depth.imageView = single_view(t, 0, target.layer);
+            depth.imageLayout =
+                target.read_only ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            // A read-only target must keep its contents and must not count as a write.
+            depth.loadOp = target.read_only ? VK_ATTACHMENT_LOAD_OP_LOAD : load_op(target.load);
+            depth.storeOp = target.read_only ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
+            depth.clearValue.depthStencil.depth = target.clear;
+            extent = { t.desc.width, t.desc.height };
+        }
+
+        const VkRenderingInfo rendering{
+            .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+            .renderArea = { { 0, 0 }, extent },
+            .layerCount = 1,
+            .colorAttachmentCount = static_cast<uint32_t>(colors.size()),
+            .pColorAttachments = colors.data(),
+            .pDepthAttachment = pass.depth_target ? &depth : nullptr,
+        };
+        m_begin_rendering(m_cmd, &rendering);
+        // A negative height puts NDC +y at the top, as Metal does, so both backends share shaders
+        // and winding.
+        const VkViewport viewport{
+            .x = 0.0f,
+            .y = static_cast<float>(extent.height),
+            .width = static_cast<float>(extent.width),
+            .height = -static_cast<float>(extent.height),
+            .minDepth = 0.0f,
+            .maxDepth = 1.0f,
+        };
+        m_vk.vkCmdSetViewport(m_cmd, 0, 1, &viewport);
+        const VkRect2D scissor{ { 0, 0 }, extent };
+        m_vk.vkCmdSetScissor(m_cmd, 0, 1, &scissor);
+        if (pass.record)
+        {
+            pass.record(recorder);
+        }
+        m_end_rendering(m_cmd);
+    }
+
+    bool VulkanDevice::execute(std::span<const Pass> passes)
+    {
+        if (m_lost)
+        {
+            return false;
+        }
+        m_timings.clear();
+        m_host_reads.clear();
+        const bool timed = m_info.timestamps && !passes.empty();
+        if (timed && m_query_capacity < passes.size() * 2)
+        {
+            if (m_queries != VK_NULL_HANDLE)
+            {
+                m_vk.vkDestroyQueryPool(m_device, m_queries, nullptr);
+                m_queries = VK_NULL_HANDLE;
+                m_query_capacity = 0;
+            }
+            const auto capacity = static_cast<uint32_t>(passes.size() * 2);
+            const VkQueryPoolCreateInfo create_info{
+                .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                .queryType = VK_QUERY_TYPE_TIMESTAMP,
+                .queryCount = capacity,
+            };
+            check_result(m_vk.vkCreateQueryPool(m_device, &create_info, nullptr, &m_queries), "vkCreateQueryPool");
+            m_query_capacity = capacity;
+        }
+
+        const VkCommandBufferBeginInfo begin{
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        };
+        check_result(m_vk.vkBeginCommandBuffer(m_cmd, &begin), "vkBeginCommandBuffer");
+        try
+        {
+            if (timed)
+            {
+                m_vk.vkCmdResetQueryPool(m_cmd, m_queries, 0, static_cast<uint32_t>(passes.size() * 2));
+            }
+            record_uploads();
+            const std::array<VkDescriptorSet, 2> sets = { m_storage_set, m_bindless_set };
+            for (const VkPipelineBindPoint point : { VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_BIND_POINT_GRAPHICS })
+            {
+                m_vk.vkCmdBindDescriptorSets(m_cmd, point, m_layout, 0, 2, sets.data(), 0, nullptr);
+            }
+            for (size_t i = 0; i < passes.size(); i++)
+            {
+                if (timed)
+                {
+                    m_write_timestamp(
+                        m_cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, m_queries, static_cast<uint32_t>(i * 2)
+                    );
+                }
+                record_pass(passes[i]);
+                if (timed)
+                {
+                    m_write_timestamp(
+                        m_cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, m_queries, static_cast<uint32_t>((i * 2) + 1)
+                    );
+                }
+            }
+        }
+        catch (...)
+        {
+            // The resource states now describe commands that never run, so later barriers would
+            // be wrong. The device reports itself lost and the caller makes a new one.
+            m_vk.vkEndCommandBuffer(m_cmd);
+            m_vk.vkResetCommandBuffer(m_cmd, 0);
+            m_lost = true;
+            throw;
+        }
+        if (!submit_and_wait(timed ? passes.size() : 0))
+        {
+            return false;
+        }
+        for (size_t i = 0; i < m_timings.size(); i++)
+        {
+            m_timings[i].pass = passes[i].name;
+        }
+        return true;
+    }
+
+    bool VulkanDevice::submit_and_wait(size_t timed_passes)
+    {
+        check_result(m_vk.vkEndCommandBuffer(m_cmd), "vkEndCommandBuffer");
+        const VkSubmitInfo submit{
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1,
+            .pCommandBuffers = &m_cmd,
+        };
+        VkResult result = m_vk.vkQueueSubmit(m_queue, 1, &submit, m_fence);
+        if (result == VK_SUCCESS)
+        {
+            result = m_vk.vkWaitForFences(m_device, 1, &m_fence, VK_TRUE, UINT64_MAX);
+        }
+        m_uploads.clear();
+        m_staging_used = 0;
+        if (result == VK_ERROR_DEVICE_LOST)
+        {
+            m_lost = true;
+            return false;
+        }
+        check_result(result, "vkQueueSubmit");
+        check_result(m_vk.vkResetFences(m_device, 1, &m_fence), "vkResetFences");
+
+        for (const BufferHandle read : m_host_reads)
+        {
+            check_result(
+                vmaInvalidateAllocation(m_allocator, buffer(read).allocation, 0, VK_WHOLE_SIZE),
+                "vmaInvalidateAllocation"
+            );
+        }
+        if (timed_passes == 0)
+        {
+            return true;
+        }
+        std::vector<uint64_t> ticks(timed_passes * 2);
+        result = m_vk.vkGetQueryPoolResults(
+            m_device, m_queries, 0, static_cast<uint32_t>(ticks.size()), ticks.size() * sizeof(uint64_t), ticks.data(),
+            sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT
+        );
+        if (result == VK_ERROR_DEVICE_LOST)
+        {
+            m_lost = true;
+            return false;
+        }
+        check_result(result, "vkGetQueryPoolResults");
+        m_timings.resize(timed_passes);
+        for (size_t i = 0; i < timed_passes; i++)
+        {
+            const uint64_t elapsed = ticks[(i * 2) + 1] - ticks[i * 2];
+            m_timings[i].ms = static_cast<double>(elapsed) * static_cast<double>(m_timestamp_period) * 1e-6;
+        }
+        return true;
+    }
+} // namespace render::gpu::vulkan
