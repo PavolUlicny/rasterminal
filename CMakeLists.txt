@@ -863,6 +863,21 @@ if(RASTERMINAL_BUILD_TESTS)
         layer_solid layer_test.slang solid fragment)
   endif()
 
+  # The parity image comparison (PLAN 9.3), run by tools/parity.py. It builds with the tests so
+  # the parity runner's test finds it.
+  add_executable(rasterminal_compare EXCLUDE_FROM_ALL
+    tests/parity/compare_main.cpp
+    tests/parity/image_diff.cpp
+    ${RASTERMINAL_WINDOWS_MANIFEST})
+  target_link_libraries(rasterminal_compare PRIVATE
+    rasterminal_import
+    rasterminal_output
+    rasterminal_warnings
+    rasterminal_test_opts)
+  target_link_options(rasterminal_compare PRIVATE ${RASTERMINAL_EXE_LINK_OPTS})
+  rasterminal_enable_ipo(rasterminal_compare)
+  add_dependencies(rasterminal_tests rasterminal_compare)
+
   enable_testing()
   # A fixed working directory keeps relative test files independent of the build tree.
   add_test(NAME rasterminal_tests
