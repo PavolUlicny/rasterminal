@@ -206,7 +206,7 @@ namespace platform
         return output_restarted && released;
     }
 
-    // DSR ends the reply batch; Framebuffer adopts the alternate screen.
+    // DSR ends the reply batch; the session enters the alternate screen afterwards.
     inline TermGraphics query_term_graphics(
         detail::ReadQueryBytesFn read_bytes = detail::read_query_bytes,
         detail::WriteTerminalFn write_bytes = detail::write_terminal_bytes
