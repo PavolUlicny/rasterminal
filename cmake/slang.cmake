@@ -93,6 +93,15 @@ function(rasterminal_embed_shaders target)
     DEPENDS ${spvs} "${out_dir}/items.txt" "${PROJECT_SOURCE_DIR}/cmake/embed.cmake"
     COMMENT "Embedding SPIR-V for ${target}"
     VERBATIM)
+  # One target owns the generation, so the consumer and rasterminal_generated never run the
+  # commands twice. rasterminal_generated builds every generated source without compiling
+  # anything, for tools that read the compilation database (clang-tidy in CI).
+  add_custom_target(${target}_shaders DEPENDS "${cpp}" "${h}")
+  add_dependencies(${target} ${target}_shaders)
+  if(NOT TARGET rasterminal_generated)
+    add_custom_target(rasterminal_generated)
+  endif()
+  add_dependencies(rasterminal_generated ${target}_shaders)
   target_sources(${target} PRIVATE "${cpp}")
   target_include_directories(${target} PUBLIC "${out_dir}")
 endfunction()
