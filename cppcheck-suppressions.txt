@@ -38,6 +38,9 @@ unusedFunction:src/terminal/geometry.cpp
 unusedFunction:src/terminal/geometry.h
 unusedFunction:src/terminal/input.h
 unusedFunction:src/terminal/query.h
+unusedFunction:src/terminal/text.h
+unusedFunction:src/ui/help.cpp
+unusedFunction:src/ui/hud.cpp
 unusedFunction:src/viewer/actions.h
 unusedFunction:src/terminal/session.cpp
 unusedFunction:src/terminal/viewport.cpp

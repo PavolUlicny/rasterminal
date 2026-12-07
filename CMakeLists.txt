@@ -666,7 +666,11 @@ rasterminal_module(output
     src/output/sixel/sixel_presenter.cpp
   USES terminal platform math
   LIBS rasterminal_vendor rasterminal_c)
-rasterminal_module(ui USES terminal platform math)
+rasterminal_module(ui
+  SOURCES
+    src/ui/help.cpp
+    src/ui/hud.cpp
+  USES terminal platform math)
 rasterminal_module(input USES terminal platform math)
 rasterminal_module(viewer
   SOURCES
@@ -745,6 +749,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/terminal/test_session.cpp
     tests/terminal/test_text.cpp
     tests/terminal/test_viewport.cpp
+    tests/ui/test_help.cpp
     tests/output/test_blocks.cpp
     tests/output/test_kitty.cpp
     tests/output/test_kitty_encoder.cpp
