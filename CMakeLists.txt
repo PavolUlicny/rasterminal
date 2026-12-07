@@ -519,6 +519,7 @@ set(RASTERMINAL_EXE_LINK_OPTS
 # The app module is the executable.
 add_executable(rasterminal
   src/app/terminal/main.cpp
+  src/app/terminal/help.cpp
   ${RASTERMINAL_WINDOWS_MANIFEST})
 target_link_libraries(rasterminal PRIVATE
   rasterminal_viewer
@@ -617,6 +618,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/viewer/test_actions.cpp
     tests/viewer/test_options.cpp
     tests/viewer/test_command_line.cpp
+    src/app/terminal/help.cpp
     ${RASTERMINAL_WINDOWS_MANIFEST})
   target_link_libraries(rasterminal_tests PRIVATE
     rasterminal_viewer

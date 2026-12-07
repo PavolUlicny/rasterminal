@@ -1,4 +1,5 @@
 #include "tests/test.h"
+#include "src/app/terminal/help.h"
 #include "src/viewer/options.h"
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace
 {
@@ -26,6 +28,23 @@ namespace
         return std::ranges::all_of(
             text, [](char c) { return static_cast<unsigned char>(c) <= 0x7e && (c >= 0x20 || c == '\n'); }
         );
+    }
+
+    std::vector<std::string_view> lines_of(std::string_view text)
+    {
+        std::vector<std::string_view> lines;
+        size_t start = 0;
+        while (start < text.size())
+        {
+            size_t end = text.find('\n', start);
+            if (end == std::string_view::npos)
+            {
+                end = text.size();
+            }
+            lines.push_back(text.substr(start, end - start));
+            start = end + 1;
+        }
+        return lines;
     }
 } // namespace
 
@@ -162,4 +181,54 @@ TEST(viewer_options, sections_are_contiguous_and_in_order)
     }
     ASSERT_TRUE(table.front().section == viewer::OptionSection::Files);
     ASSERT_TRUE(table.back().section == viewer::OptionSection::Developer);
+}
+
+TEST(help, lists_every_option_by_section_within_80_columns)
+{
+    const std::string text = app::help_text();
+    ASSERT_TRUE(is_ascii(text));
+    for (const std::string_view line : lines_of(text))
+    {
+        if (line.size() > 80 || (!line.empty() && line.back() == ' '))
+        {
+            ASSERT_FAIL("line '" + std::string(line) + "'");
+        }
+    }
+    for (const viewer::OptionInfo &option : viewer::options())
+    {
+        std::string flag = option.kind == viewer::ValueKind::Switch ? "--[no-]" : "--";
+        flag += option.name;
+        if (text.find(flag + " ") == std::string::npos && text.find(flag + "\n") == std::string::npos)
+        {
+            ASSERT_FAIL("missing " + flag);
+        }
+    }
+    const std::array<std::string_view, 7> headings = { "\nFiles and modes:\n",
+                                                       "\nRendering backend and terminal output:\n",
+                                                       "\nLook:\n",
+                                                       "\nLighting:\n",
+                                                       "\nCamera:\n",
+                                                       "\nAnimation:\n",
+                                                       "\nDeveloper options:\n" };
+    size_t previous = 0;
+    for (const std::string_view heading : headings)
+    {
+        const size_t at = text.find(heading);
+        ASSERT_TRUE(at != std::string::npos && at > previous);
+        previous = at;
+    }
+    ASSERT_TRUE(text.find("\n  -j, --threads N ") != std::string::npos);
+    // Wrapping may break the line anywhere, so compare with the whitespace collapsed.
+    std::string flat;
+    for (const char c : text)
+    {
+        const bool space = c == ' ' || c == '\n';
+        if (!space || (!flat.empty() && flat.back() != ' '))
+        {
+            flat += space ? ' ' : c;
+        }
+    }
+    ASSERT_TRUE(
+        flat.find("How surfaces are drawn. Values: pbr, solid, unlit, wireframe. Default: pbr.") != std::string::npos
+    );
 }
