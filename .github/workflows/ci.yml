@@ -256,6 +256,9 @@ jobs:
         run: |
           set -euo pipefail
           ./build/rasterminal --version
+          ./build/rasterminal --help
+          ./build/rasterminal --formats
+          ./build/rasterminal --info tests/fixtures/spot_wide.gltf
           stage=rasterminal-ci-linux-x86_64
           mkdir "$stage"
           cp build/rasterminal LICENSE THIRD_PARTY_NOTICES README.md "$stage"/
