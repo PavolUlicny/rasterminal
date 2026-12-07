@@ -11,6 +11,7 @@ unusedFunction:src/import/resources.h
 unusedFunction:src/frame/frame_desc.h
 unusedFunction:src/frame/runtime.cpp
 unusedFunction:src/frame/runtime.h
+unusedFunction:src/import/environment.cpp
 unusedFunction:src/import/import.cpp
 unusedFunction:src/output/blocks/blocks.cpp
 unusedFunction:src/output/kitty/kitty_presenter.cpp
@@ -22,8 +23,11 @@ unusedFunction:src/platform/console.h
 unusedFunction:src/platform/control.h
 unusedFunction:src/platform/progress.h
 unusedFunction:src/platform/terminal_io.h
+unusedFunction:src/prep/brdf_table.cpp
+unusedFunction:src/prep/environment.cpp
 unusedFunction:src/prep/material.h
 unusedFunction:src/prep/materials.cpp
+unusedFunction:src/prep/spherical_harmonics.cpp
 unusedFunction:src/prep/textures.cpp
 unusedFunction:src/render/gpu/vulkan/device.cpp
 unusedFunction:src/render/gpu/vulkan/device.h
