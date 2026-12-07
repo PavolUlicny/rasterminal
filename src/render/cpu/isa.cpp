@@ -26,14 +26,13 @@ namespace render::cpu
 #if defined(_MSC_VER) && !defined(__clang__) && (defined(_M_X64) || defined(_M_IX86))
         struct Cpuid
         {
-            uint32_t eax, ebx, ecx, edx;
+            uint32_t eax, ebx, ecx;
         };
         Cpuid cpuid(uint32_t leaf) noexcept
         {
             std::array<int, 4> r{};
             __cpuidex(r.data(), static_cast<int>(leaf), 0);
-            return { static_cast<uint32_t>(r[0]), static_cast<uint32_t>(r[1]), static_cast<uint32_t>(r[2]),
-                     static_cast<uint32_t>(r[3]) };
+            return { static_cast<uint32_t>(r[0]), static_cast<uint32_t>(r[1]), static_cast<uint32_t>(r[2]) };
         }
         uint64_t xcr0() noexcept
         {
