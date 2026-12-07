@@ -16,6 +16,7 @@
 #include "src/import/formats/assimp_scan.h"
 #include "src/import/formats/assimp_x3d_scan.h"
 #include "src/import/numbers.h"
+#include "src/import/registry.h"
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/scene/attributes.h"
@@ -1258,5 +1259,40 @@ namespace importer
         out.scenes.push_back(std::move(root));
         out.default_scene = 0;
         return true;
+    }
+
+    std::vector<std::string> assimp_extensions()
+    {
+        const Assimp::Importer importer;
+        std::vector<std::string> out;
+        for (size_t i = 0; i < importer.GetImporterCount(); ++i)
+        {
+            const aiImporterDesc *description = importer.GetImporterInfo(i);
+            if (description == nullptr || description->mFileExtensions == nullptr)
+            {
+                continue;
+            }
+            // Space-separated, without dots; the Ogre importer lists the two-part "mesh.xml".
+            const std::string_view list = description->mFileExtensions;
+            size_t start = 0;
+            while (start < list.size())
+            {
+                const size_t end = std::min(list.find(' ', start), list.size());
+                if (end > start)
+                {
+                    std::string extension = ".";
+                    for (const char c : list.substr(start, end - start))
+                    {
+                        extension += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    }
+                    out.push_back(std::move(extension));
+                }
+                start = end + 1;
+            }
+        }
+        std::ranges::sort(out);
+        const auto [first, last] = std::ranges::unique(out);
+        out.erase(first, last);
+        return out;
     }
 } // namespace importer

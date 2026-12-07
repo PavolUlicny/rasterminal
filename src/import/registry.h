@@ -5,7 +5,9 @@
 
 #include <cstddef>
 #include <initializer_list>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace importer
 {
@@ -31,6 +33,10 @@ namespace importer
 
     // The formats this build reads.
     [[nodiscard]] HandlerTable builtin_handlers() noexcept;
+
+    // Every extension the vendored Assimp build registers, as its importers report them at run
+    // time: lowercase with the dot, sorted, each once. Native handlers claim some of them first.
+    [[nodiscard]] std::vector<std::string> assimp_extensions();
 
     // The handler with the longest extension that ends the file name of `path`, ignoring
     // ASCII case, else the table's fallback (which may be nullptr). `matched` receives that
