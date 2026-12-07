@@ -22,6 +22,8 @@ unusedFunction:src/terminal/sixel.h
 
 // The Windows shared-memory stub makes a framebuffer condition appear constant.
 unmatchedSuppression:src/terminal/framebuffer.cpp
+// The same stub makes the kitty presenter's shared-memory check appear constant.
+unmatchedSuppression:src/output/kitty/kitty_presenter.cpp
 
 // Header suppressions have no unmatched pair because headers are not primary inputs.
 

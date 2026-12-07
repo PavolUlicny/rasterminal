@@ -531,6 +531,7 @@ rasterminal_module(terminal
 rasterminal_module(output
   SOURCES
     src/output/blocks/blocks.cpp
+    src/output/kitty/kitty_presenter.cpp
     src/output/png/png.cpp
   USES terminal platform math
   LIBS rasterminal_vendor rasterminal_c)
@@ -612,6 +613,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/terminal/test_text.cpp
     tests/terminal/test_viewport.cpp
     tests/output/test_blocks.cpp
+    tests/output/test_kitty.cpp
     tests/output/test_png.cpp
     tests/import/test_byte_reader.cpp
     tests/import/test_resources.cpp
