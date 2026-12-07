@@ -6,7 +6,7 @@
 #include "src/platform/terminal_io.h"
 #include "src/terminal/graphics.h"
 #include "src/terminal/input.h"
-#include "src/terminal/kitty.h"
+#include "src/terminal/kitty_query.h"
 
 #include <algorithm>
 #include <chrono>

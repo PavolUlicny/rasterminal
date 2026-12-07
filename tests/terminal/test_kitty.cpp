@@ -1,4 +1,5 @@
 #include "src/terminal/kitty.h"
+#include "src/terminal/kitty_query.h"
 #include "tests/b64_test_util.h"
 #include "tests/test.h"
 

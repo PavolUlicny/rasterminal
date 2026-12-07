@@ -1,9 +1,9 @@
 #include "src/terminal/graphics.h"
 
-#include "src/terminal/input.h" // the shared grammar: detail::is_string_introducer / scan_to_csi_final /
-                                // parse_cell_size_body / parse_sixel_geometry_body /
-                                // parse_sixel_registers_body / MAX_CSI_PARAM_VALUE
-#include "src/terminal/kitty.h" // QUERY_ID, so the reply match cannot drift from the query
+#include "src/terminal/input.h"       // the shared grammar: detail::is_string_introducer / scan_to_csi_final /
+                                      // parse_cell_size_body / parse_sixel_geometry_body /
+                                      // parse_sixel_registers_body / MAX_CSI_PARAM_VALUE
+#include "src/terminal/kitty_query.h" // QUERY_ID, so the reply match cannot drift from the query
 
 #include <cstddef>
 #include <string>

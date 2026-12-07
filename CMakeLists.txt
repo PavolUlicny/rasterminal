@@ -521,6 +521,7 @@ rasterminal_module(terminal
     src/terminal/graphics.cpp
     src/terminal/geometry.cpp
     src/terminal/kitty.cpp
+    src/terminal/kitty_query.cpp
     src/terminal/session.cpp
     src/terminal/sixel.cpp
     src/terminal/sixel_palette.cpp
