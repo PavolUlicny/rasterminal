@@ -1,0 +1,67 @@
+# Fixed scene set (bench/renderer/PLAN.md 9.4, 9.5), read by tools/fetch_scenes.py.
+#
+# sample-assets names the glTF-Sample-Assets commit every `sample` path is relative to (under
+# Models/). `fixture` paths are under tests/fixtures, `bench` paths under bench/ (not tracked),
+# and `local` paths under $RASTERMINAL_LOCAL_MODELS. The hash covers the named file only; the
+# commit pins the files it references.
+#
+# options: comma-separated key=value, or `-`. camera=scene renders each scene camera instead of
+# the fitted view; time is the animation time in seconds; up overrides the up axis.
+# sets: parity (CPU and GPU compared, references kept), variants (the variant list runs on it),
+# perf (performance set), ci (fetched and run in CI).
+#
+# name, source, path, sha256, options, sets
+sample-assets 2bac6f8c57bf471df0d2a1e8a8ec023c7801dddf
+MetalRoughSpheresNoTextures  sample   MetalRoughSpheresNoTextures/glTF-Binary/MetalRoughSpheresNoTextures.glb  5e677f260ec0f366967a6e9545de2f3dab2a160e307b9bcb9d050cd2028f63f8  -             parity,ci
+MetalRoughSpheres            sample   MetalRoughSpheres/glTF-Binary/MetalRoughSpheres.glb                      450c05557b0823a10835e32c05caf77a7b175eba94516555c1c9bb084f563f01  -             parity
+CompareBaseColor             sample   CompareBaseColor/glTF-Binary/CompareBaseColor.glb                        1fd21e793652874eaa20e9c3723c508c4f1039bf8d84c09e4d0998b97691f77b  -             parity,ci
+CompareMetallic              sample   CompareMetallic/glTF-Binary/CompareMetallic.glb                          5b57f1358c886fa33736c07adad0a76e693a6cf1d7f1bae4b70533b5de119b78  -             parity,ci
+CompareRoughness             sample   CompareRoughness/glTF-Binary/CompareRoughness.glb                        6b47b85d117f2e1951546e9a46bffa6cb91c8436441a1ec913feaac0f646f5b3  -             parity,ci
+CompareNormal                sample   CompareNormal/glTF-Binary/CompareNormal.glb                              076ab65c1ed62ad3097766c0dc74e41783e5f44a0711f9b2755bde892ec5075f  -             parity,ci
+CompareAmbientOcclusion      sample   CompareAmbientOcclusion/glTF-Binary/CompareAmbientOcclusion.glb          abdbb1427ccfa0bb12308d0e796a4d82640d8a4898e0ab8599cd379ef255df45  -             parity,ci
+CompareAlphaCoverage         sample   CompareAlphaCoverage/glTF-Binary/CompareAlphaCoverage.glb                c61a2aa562b4dae987c246202d1a1d20a36a8cc92d38e10c2dc89adc403b0e6c  -             parity,ci
+DamagedHelmet                sample   DamagedHelmet/glTF-Binary/DamagedHelmet.glb                              a1e3b04de97b11de564ce6e53b95f02954a297f0008183ac63a4f5974f6b32d8  -             parity,variants,ci
+BoomBox                      sample   BoomBox/glTF-Binary/BoomBox.glb                                          f8b918445ebdd006768232205a62f5182d2208ca57f84c6ccc084943c0bc8f15  -             parity
+NormalTangentMirrorTest      sample   NormalTangentMirrorTest/glTF-Binary/NormalTangentMirrorTest.glb          31ce5f3c873fc55531a17ccacf001e3d1d482a508695aa826fa79cc196e0ce78  -             parity,ci
+NormalTangentTest            sample   NormalTangentTest/glTF-Binary/NormalTangentTest.glb                      5ac0932355ae1ea05a7485eeddcc3f1fbe56c678e00b519075feced80e9e9d6a  -             parity,ci
+AlphaBlendModeTest           sample   AlphaBlendModeTest/glTF-Binary/AlphaBlendModeTest.glb                    37c3577d143071b42dd46e9d942b157837eb25c6340112171d7faecaa987b14e  -             parity,ci
+TwoSidedPlane                sample   TwoSidedPlane/glTF/TwoSidedPlane.gltf                                    0aafbfd9713131f7e477739a98e643f16a61248aa06ed7212db34516c7309d12  -             parity,ci
+TextureTransformTest         sample   TextureTransformTest/glTF/TextureTransformTest.gltf                      c22c8c6c96c0ea4bcbb9b47ea245a093c5ef59acc5fd425effa4c00da4cdf164  -             parity,ci
+TextureSettingsTest          sample   TextureSettingsTest/glTF-Binary/TextureSettingsTest.glb                  44013a0602cbbdcaf703905ed47cc6b6fb49f067d7de0e1a0a568a5bbfa9d769  -             parity,ci
+TextureCoordinateTest        sample   TextureCoordinateTest/glTF-Binary/TextureCoordinateTest.glb              fe75a63a0423c9a682bf46c3045b6328ae9c55abefc9a50adf3ec1d6dc6ea3b9  -             parity,ci
+MultiUVTest                  sample   MultiUVTest/glTF-Binary/MultiUVTest.glb                                  f5352cced402b595ab7f1e4971852fbf33cef8d22351e45caafb072e31d5008a  -             parity,ci
+VertexColorTest              sample   VertexColorTest/glTF-Binary/VertexColorTest.glb                          58006bdcff8084339da0f6e24400160890638c16dbcb83c362ccaf150e8c6e10  -             parity,ci
+SpecGlossVsMetalRough        sample   SpecGlossVsMetalRough/glTF-Binary/SpecGlossVsMetalRough.glb              0152bf46e1239e3f0e5ab63651b219d9b78c4d1f3d21b25a53f918da2f3d21a6  -             parity,ci
+UnlitTest                    sample   UnlitTest/glTF-Binary/UnlitTest.glb                                      e07b68c6fd9fbf73d372c610a681b89d6b013bdd1a506e46a411df82210a2481  -             parity,ci
+EmissiveStrengthTest         sample   EmissiveStrengthTest/glTF-Binary/EmissiveStrengthTest.glb                074898ec4c3636230faffe0cacac7403c3f6135db61f943da28ffaa88ca2a39f  -             parity,ci
+IORTestGrid                  sample   IORTestGrid/glTF-Binary/IORTestGrid.glb                                  863cf24d0e48892ec830a7c712e4eb8bf5c0fd6cc2ae2f34d213b216f0bd6c12  -             parity,ci
+OrientationTest              sample   OrientationTest/glTF-Binary/OrientationTest.glb                          a91cf448f37de06ab61bc615e123692dd29ac185e6c69e1fdbf1cf53e41045b2  -             parity,ci
+NegativeScaleTest            sample   NegativeScaleTest/glTF-Binary/NegativeScaleTest.glb                      ea8c41fd0630f03adcf7a5c06bf86d7b850fa510b6f07cc51eb1fccc205a50f2  -             parity,ci
+SimpleInstancing             sample   SimpleInstancing/glTF-Binary/SimpleInstancing.glb                        1c9425627481346a8c226118f7000db7cd7f80198e9f54331f8b664d16726f3f  -             parity,ci
+NodePerformanceTest          sample   NodePerformanceTest/glTF-Binary/NodePerformanceTest.glb                  81eec3b14b8ed25068448ffdc824528d03f1e844b20e017f5c3aab3f076b1fb8  -             parity,perf
+MeshPrimitiveModes           sample   MeshPrimitiveModes/glTF/MeshPrimitiveModes.gltf                          2a8b3209c25e2fca5105539136a05f42d170767f0eb16148cd3825758e5ee977  -             parity,ci
+Cameras                      sample   Cameras/glTF/Cameras.gltf                                                5ca6b0ebf70411edd8a11427adeff23b1a2211ea7145f0964a95ac6573df9abc  camera=scene  parity,ci
+LightsPunctualLamp           sample   LightsPunctualLamp/glTF-Binary/LightsPunctualLamp.glb                    b9a95cd0e17dea5284117e54807b49b746960038457a31a0011b9344acc11104  -             parity,ci
+DirectionalLight             sample   DirectionalLight/glTF-Binary/DirectionalLight.glb                        82e50feb151203f431a3b43985e9f4b2a54131b61a7a8677954922630d90f3de  -             parity,ci
+PointLightIntensityTest      sample   PointLightIntensityTest/glTF-Binary/PointLightIntensityTest.glb          025ea8e44840a88ded75fe0665f693a14558d345c2955b054aec4edbaa23a341  -             parity,ci
+EnvironmentTest              sample   EnvironmentTest/glTF/EnvironmentTest.gltf                                c38d83e48ce1714e0dc9683ffbd8928da6bf2f11a7adeea50be5702bf055bfdb  -             parity,ci
+MaterialsVariantsShoe        sample   MaterialsVariantsShoe/glTF-Binary/MaterialsVariantsShoe.glb              e1d7cb190382111e5a5b37b51e9a7f007f7eb2ab1b6185e0188e8d0a0d1265a7  -             parity,ci
+Fox                          sample   Fox/glTF-Binary/Fox.glb                                                  d97044e701822bac5a62696459b27d7b375aada5de8574ed4362edbba94771f7  time=1.0      parity,perf,ci
+RecursiveSkeletons           sample   RecursiveSkeletons/glTF-Binary/RecursiveSkeletons.glb                    15fb11ee4d3b31735efe7dc776a31e8fa67568ea148a3315442970303675b641  -             parity,ci
+MorphPrimitivesTest          sample   MorphPrimitivesTest/glTF-Binary/MorphPrimitivesTest.glb                  2a5ed6470aca41edc813ef5b7eecf2af53264d8e0ab9e6f32156d54245ca18cf  -             parity,ci
+AnimatedMorphCube            sample   AnimatedMorphCube/glTF-Binary/AnimatedMorphCube.glb                      214ee56160a50dbf22543a1d66dbf860986e87f0efac3d89feac1359d0e6aeab  time=0.5      parity,ci
+Sponza                       sample   Sponza/glTF/Sponza.gltf                                                  646c10cbc8fab990ca29f363e90e2d65155f3a3569506852eb1434a9465b9501  -             variants,perf
+FlightHelmet                 sample   FlightHelmet/glTF/FlightHelmet.gltf                                      c9c16c8b85749f62f38ec6069700e5388c6894d8e566f51a35cc270255402cd3  -             perf
+ABeautifulGame               sample   ABeautifulGame/glTF-Binary/ABeautifulGame.glb                            bd7133b4b322aae97c589b8839dae8155ad2546acb35ae32a127e722a959d007  -             perf
+MorphStressTest              sample   MorphStressTest/glTF-Binary/MorphStressTest.glb                          005f1d9dd938c553a506d6bf3d21830fc3f2ec3a199d9332e9a625baf7342bef  -             perf
+bump_dome                    fixture  bump_dome.obj                                                            895ab334fc7f8eaf1137f537dcd4846580e2c86da6d4799857caf60d3782492a  -             parity,ci
+z_up                         fixture  z_up.stl                                                                 f31a5f99b0b4d3cf412566bed8ed1dbfdbdeedfc9d93d728981efbffd0a8e0c2  up=+z         parity,ci
+points                       fixture  points.ply                                                               bf6f60e6864916bcb40e0ef5ec1f7b315e69dcd063cfe3fc7f19b6e36dc9c100  -             parity,ci
+blend_stack                  fixture  blend_stack.gltf                                                         3e4b10eee8cd5df4f0163f28d60b110ae02e6e28340b11955b7450b2e80ef622  -             parity,perf,ci
+ibl                          fixture  ibl.gltf                                                                 27c580a0219c1b7aa38a1c6d1b0d36b4b67de2ddff12dfd4691c6de8fc442354  -             parity,ci
+spot_wide                    fixture  spot_wide.gltf                                                           369114563483a3a0a9362ee8a1fb626bad69485ed9ba69b2da7abdf81b7cc0f4  -             parity,ci
+sphere_10m                   bench    sphere_10m.glb                                                           26f5ddd281c24efbad5d29992d95cb525be6c2108705b88373d6df6e640ef384  -             perf
+xyzrgb_dragon                local    obj/xyzrgb_dragon.obj                                                    5d7106b58f2ac0d017758480fe607c5b6bf7d6201d930d2dd1ba7022c4d281c0  -             perf
+stanford_bunny               local    stl/Stanford_Bunny.stl                                                   e1ff1293a49eb066de3c02cde6ccd260835e9da8544d43b1411f83f2d55c2eba  -             perf
+jungle_ruins                 local    JungleRuins_Main.glb                                                     e1a218e905093d814f63146c68ff64eb43d291cfc6632df9d3e6410d4e1f7bfa  -             perf
+city_1k                      local    glb/city_1k.glb                                                          b199b320455d179cbe0148179b9e3925657cda0dafd95ccd496afa2e831ab083  -             perf
