@@ -1,0 +1,139 @@
+#include "src/output/png/png.h"
+
+#include "src/platform/file.h"
+#include "src/platform/path.h"
+#include "src/platform/shared_memory.h"
+#include "src/render/image.h"
+
+#include "miniz.h"
+
+#include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <ios>
+#include <memory>
+#include <string>
+#include <system_error>
+#include <vector>
+
+namespace output
+{
+    std::vector<uint8_t> encode_png(const render::Image &image)
+    {
+        if (image.width == 0 || image.height == 0 || image.width > INT_MAX / 4u || image.height > INT_MAX)
+        {
+            return {};
+        }
+        const size_t channels = image.has_alpha ? 4u : 3u;
+        const size_t row_bytes = static_cast<size_t>(image.width) * channels;
+        // miniz's writer reads tightly packed rows, so anything else is repacked first.
+        const uint8_t *rows = image.pixels;
+        std::vector<uint8_t> packed;
+        if (!image.has_alpha || image.stride != row_bytes)
+        {
+            packed.resize(row_bytes * image.height);
+            for (uint32_t y = 0; y < image.height; y++)
+            {
+                const uint8_t *src = image.row(y);
+                uint8_t *dst = packed.data() + (static_cast<size_t>(y) * row_bytes);
+                if (image.has_alpha)
+                {
+                    std::memcpy(dst, src, row_bytes);
+                    continue;
+                }
+                for (uint32_t x = 0; x < image.width; x++)
+                {
+                    dst[0] = src[0];
+                    dst[1] = src[1];
+                    dst[2] = src[2];
+                    dst += 3;
+                    src += 4;
+                }
+            }
+            rows = packed.data();
+        }
+        size_t size = 0;
+        const std::unique_ptr<void, decltype(&mz_free)> png(
+            tdefl_write_image_to_png_file_in_memory_ex(
+                rows, static_cast<int>(image.width), static_cast<int>(image.height), static_cast<int>(channels), &size,
+                static_cast<mz_uint>(MZ_DEFAULT_LEVEL), MZ_FALSE
+            ),
+            &mz_free
+        );
+        if (!png)
+        {
+            return {};
+        }
+        std::vector<uint8_t> out(size);
+        std::memcpy(out.data(), png.get(), size);
+        return out;
+    }
+
+    bool write_png(const render::Image &image, const std::string &path, std::string &error)
+    {
+        try
+        {
+            const std::vector<uint8_t> png = encode_png(image);
+            if (png.empty())
+            {
+                error = image.width == 0 || image.height == 0 ? "cannot write an empty image"
+                                                              : "cannot encode the PNG: out of memory";
+                return false;
+            }
+            if (path == "-")
+            {
+                // set_binary_mode cannot fail off Windows, which cppcheck's scan of every
+                // configuration reads as a constant condition.
+                // cppcheck-suppress knownConditionTrueFalse
+                if (!platform::set_binary_mode(stdout) ||
+                    std::fwrite(png.data(), 1, png.size(), stdout) != png.size() || std::fflush(stdout) != 0)
+                {
+                    error = "cannot write the PNG to standard output";
+                    return false;
+                }
+                return true;
+            }
+
+            const std::filesystem::path target = platform::utf8_path(path);
+            std::filesystem::path temp = target;
+            temp += "." + std::to_string(platform::process_id()) + ".tmp";
+            std::error_code ignored;
+            {
+                std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+                if (!file)
+                {
+                    error = "cannot create " + platform::path_utf8(temp);
+                    return false;
+                }
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): byte view for ostream::write
+                file.write(reinterpret_cast<const char *>(png.data()), static_cast<std::streamsize>(png.size()));
+                file.close();
+                if (file.fail())
+                {
+                    std::filesystem::remove(temp, ignored);
+                    error = "cannot write " + platform::path_utf8(temp);
+                    return false;
+                }
+            }
+            std::error_code ec;
+            std::filesystem::rename(temp, target, ec);
+            if (ec)
+            {
+                std::filesystem::remove(temp, ignored);
+                error = "cannot write " + path + ": " + ec.message();
+                return false;
+            }
+            return true;
+        }
+        catch (const std::exception &e)
+        {
+            error = std::string("cannot write ") + path + ": " + e.what();
+            return false;
+        }
+    }
+} // namespace output
