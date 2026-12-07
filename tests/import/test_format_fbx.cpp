@@ -3916,3 +3916,49 @@ TEST(fbx_scene, skin_without_bones_binds_nothing)
         }
     }
 }
+
+TEST(fbx_scene, unauthored_ambient_stays_zero)
+{
+    const std::string objects = R"FBX(	Geometry: 1, "Geometry::Triangle", "Mesh" {
+		Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }
+		PolygonVertexIndex: *3 { a: 0,1,-3 }
+		LayerElementMaterial: 0 {
+			Version: 101
+			MappingInformationType: "AllSame"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *1 { a: 0 }
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementMaterial"
+				TypedIndex: 0
+			}
+		}
+	}
+	Model: 2, "Model::Triangle", "Mesh" {
+		Version: 232
+	}
+	Material: 3, "Material::mat", "" {
+		Version: 102
+		ShadingModel: "phong"
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A",0.5,0.5,0.5
+			P: "SpecularColor", "Color", "", "A",0.8,0.8,0.8
+			P: "SpecularFactor", "Number", "", "A",0.5
+			P: "ShininessExponent", "Number", "", "A",30
+		}
+	}
+)FBX";
+    const scene::Scene model =
+        import_fbx_ok("unauthored_ambient", objects, "\tC: \"OO\",1,2\n\tC: \"OO\",2,0\n\tC: \"OO\",3,2\n");
+    ASSERT_EQ(model.materials.size(), size_t{ 1 });
+    ASSERT_TRUE(model.materials[0].phong.has_value());
+    const scene::Phong &phong = *model.materials[0].phong;
+    // The old bake substituted the diffuse color for a zero ambient; the scene keeps the zero.
+    ASSERT_EQ(phong.ambient.x, 0.0f);
+    ASSERT_EQ(phong.ambient.y, 0.0f);
+    ASSERT_EQ(phong.ambient.z, 0.0f);
+    ASSERT_NEAR(phong.specular.x, 0.4f, 1e-6f);
+    ASSERT_NEAR(phong.shininess, 30.0f, 1e-6f);
+}
