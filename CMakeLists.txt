@@ -672,7 +672,11 @@ rasterminal_module(ui
     src/ui/hud.cpp
     src/ui/terminal_cells.cpp
   USES terminal platform math)
-rasterminal_module(input USES terminal platform math)
+rasterminal_module(input
+  SOURCES
+    src/input/bindings.cpp
+    src/input/mapper.cpp
+  USES terminal platform math)
 rasterminal_module(viewer
   SOURCES
     src/viewer/options.cpp
@@ -817,6 +821,8 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/viewer/test_formats.cpp
     tests/viewer/test_info.cpp
     tests/viewer/test_hud_content.cpp
+    tests/input/test_bindings.cpp
+    tests/input/test_mapper.cpp
     src/app/terminal/help.cpp
     ${RASTERMINAL_WINDOWS_MANIFEST})
   target_link_libraries(rasterminal_tests PRIVATE
