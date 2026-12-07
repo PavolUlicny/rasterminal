@@ -1263,6 +1263,12 @@ namespace
         return *ref.transform;
     }
 
+    const scene::Phong &phong_of(const scene::Material &material)
+    {
+        ASSERT_TRUE(material.phong.has_value());
+        return *material.phong;
+    }
+
     const scene::Sampler *sampler_of(const scene::Scene &scene, const scene::TextureRef &ref)
     {
         ASSERT_TRUE(ref.texture < scene.textures.size());
@@ -1291,9 +1297,8 @@ TEST(obj_scene, faces_without_usemtl_have_no_material)
     ASSERT_EQ(primitives.size(), size_t{ 2 });
     ASSERT_EQ(primitives[0].material, scene::NONE);
     ASSERT_EQ(primitives[1].material, uint32_t{ 0 });
-    ASSERT_TRUE(later_scene.materials[0].phong.has_value());
-    ASSERT_NEAR(later_scene.materials[0].phong->diffuse.x, 1.0f, 1e-6f);
-    ASSERT_NEAR(later_scene.materials[0].phong->diffuse.z, 0.0f, 1e-6f);
+    ASSERT_NEAR(phong_of(later_scene.materials[0]).diffuse.x, 1.0f, 1e-6f);
+    ASSERT_NEAR(phong_of(later_scene.materials[0]).diffuse.z, 0.0f, 1e-6f);
 }
 
 // A failed import hands back an empty scene, not what the loader built before the failure.
@@ -1404,8 +1409,7 @@ TEST(obj_scene, emissive_factor_is_as_authored)
     ASSERT_NEAR(none_material.phong->ambient.z, 0.0f, 0.0f);
 }
 
-// Discrepancy: the old loader clamped a negative Ke channel to zero, since emission cannot be
-// negative. The scene keeps the channel as authored, so a consumer has to clamp it.
+// The scene keeps a negative Ke channel as authored; clamping emission is the consumer's job.
 TEST(obj_scene, negative_emissive_channels_are_kept_as_authored)
 {
     const MtlModel model("obj_scene_ke_negative", "newmtl M\nKe 0.5 -1.0 -0.2\n");
@@ -1543,10 +1547,10 @@ TEST(obj_scene, clamp_is_per_map)
     );
     const scene::Scene split_scene = import_scene_or_fail(split.obj.path);
     ASSERT_EQ(split_scene.images.size(), size_t{ 1 });
-    const scene::Sampler *clamped = sampler_of(split_scene, split_scene.materials[0].phong->diffuse_texture);
+    const scene::Sampler *clamped = sampler_of(split_scene, phong_of(split_scene.materials[0]).diffuse_texture);
     ASSERT_TRUE(clamped != nullptr);
     ASSERT_EQ(clamped->wrap_s, scene::Wrap::ClampToEdge);
-    const scene::Sampler *tiled = sampler_of(split_scene, split_scene.materials[1].phong->diffuse_texture);
+    const scene::Sampler *tiled = sampler_of(split_scene, phong_of(split_scene.materials[1]).diffuse_texture);
     ASSERT_TRUE(tiled == nullptr || (tiled->wrap_s == scene::Wrap::Repeat && tiled->wrap_t == scene::Wrap::Repeat));
 
     const MtlModel both(
@@ -1559,7 +1563,7 @@ TEST(obj_scene, clamp_is_per_map)
     ASSERT_EQ(both_scene.images.size(), size_t{ 1 });
     for (const scene::Material &material : both_scene.materials)
     {
-        const scene::Sampler *sampler = sampler_of(both_scene, material.phong->diffuse_texture);
+        const scene::Sampler *sampler = sampler_of(both_scene, phong_of(material).diffuse_texture);
         ASSERT_TRUE(sampler != nullptr);
         ASSERT_EQ(sampler->wrap_s, scene::Wrap::ClampToEdge);
         ASSERT_EQ(sampler->wrap_t, scene::Wrap::ClampToEdge);
@@ -1581,8 +1585,8 @@ TEST(obj_scene, images_decode_on_several_threads)
     ASSERT_TRUE(result.ok);
     const scene::Scene &scene = result.scene;
     ASSERT_EQ(scene.images.size(), size_t{ 2 });
-    const scene::Image &a = image_of(scene, scene.materials[0].phong->diffuse_texture);
-    const scene::Image &b = image_of(scene, scene.materials[1].phong->diffuse_texture);
+    const scene::Image &a = image_of(scene, phong_of(scene.materials[0]).diffuse_texture);
+    const scene::Image &b = image_of(scene, phong_of(scene.materials[1]).diffuse_texture);
     ASSERT_EQ(a.levels.size(), size_t{ 1 });
     ASSERT_EQ(b.levels.size(), size_t{ 1 });
     ASSERT_EQ(a.levels[0].pixels[0], uint8_t{ 255 });

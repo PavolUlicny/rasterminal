@@ -3953,9 +3953,10 @@ TEST(fbx_scene, unauthored_ambient_stays_zero)
     const scene::Scene model =
         import_fbx_ok("unauthored_ambient", objects, "\tC: \"OO\",1,2\n\tC: \"OO\",2,0\n\tC: \"OO\",3,2\n");
     ASSERT_EQ(model.materials.size(), size_t{ 1 });
-    ASSERT_TRUE(model.materials[0].phong.has_value());
-    const scene::Phong &phong = *model.materials[0].phong;
-    // The old bake substituted the diffuse color for a zero ambient; the scene keeps the zero.
+    const std::optional<scene::Phong> &maybe_phong = model.materials[0].phong;
+    ASSERT_TRUE(maybe_phong.has_value());
+    const scene::Phong &phong = *maybe_phong;
+    // An unauthored ambient stays zero; substituting the diffuse color is the consumer's choice.
     ASSERT_EQ(phong.ambient.x, 0.0f);
     ASSERT_EQ(phong.ambient.y, 0.0f);
     ASSERT_EQ(phong.ambient.z, 0.0f);

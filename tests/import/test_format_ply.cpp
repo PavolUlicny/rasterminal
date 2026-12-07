@@ -1407,8 +1407,9 @@ TEST(ply_scene, header_variants_load)
     {
         crlf += c == '\n' ? std::string("\r\n") : std::string(1, c);
     }
-    for (const std::string &text : { long_header + "format ascii 1.0\n" + elements,
-                                     "ply\nsomething unknown\nformat ascii 1.0\n" + elements, crlf })
+    const std::vector<std::string> texts = { long_header + "format ascii 1.0\n" + elements,
+                                             "ply\nsomething unknown\nformat ascii 1.0\n" + elements, crlf };
+    for (const std::string &text : texts)
     {
         const TmpFile file(tmp_path("ply_scene_header_variant.ply"), text);
         const importer::ImportResult result = import_scene_or_fail(file.path);
@@ -1519,20 +1520,22 @@ TEST(ply_scene, out_of_range_index_rejects_with_face_data)
     const std::string head = "ply\nformat ascii 1.0\nelement vertex 3\n"
                              "property float x\nproperty float y\nproperty float z\n";
     const std::string rows = "0 0 0\n1 0 0\n0 1 0\n";
-    for (const std::string &text :
-         { head +
-               "element face 1\nproperty list uchar int vertex_indices\n"
-               "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n" +
-               rows + "3 0 1 99 255 0 0\n",
-           head + "element face 2\nproperty list uchar int vertex_indices\nend_header\n" + rows + "3 0 1 2\n3 0 1 99\n",
-           head +
-               "element face 2\nproperty list uchar int vertex_indices\n"
-               "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n" +
-               rows + "3 0 1 2 255 0 0\n3 0 1 99 0 255 0\n",
-           head +
-               "element face 1\nproperty list uchar int vertex_indices\nproperty list uchar float texcoord\n"
-               "end_header\n" +
-               rows + "3 0 1 99  6 0 0 1 0 0 1\n" })
+    const std::vector<std::string> texts = {
+        head +
+            "element face 1\nproperty list uchar int vertex_indices\n"
+            "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n" +
+            rows + "3 0 1 99 255 0 0\n",
+        head + "element face 2\nproperty list uchar int vertex_indices\nend_header\n" + rows + "3 0 1 2\n3 0 1 99\n",
+        head +
+            "element face 2\nproperty list uchar int vertex_indices\n"
+            "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n" +
+            rows + "3 0 1 2 255 0 0\n3 0 1 99 0 255 0\n",
+        head +
+            "element face 1\nproperty list uchar int vertex_indices\nproperty list uchar float texcoord\n"
+            "end_header\n" +
+            rows + "3 0 1 99  6 0 0 1 0 0 1\n",
+    };
+    for (const std::string &text : texts)
     {
         const TmpFile file(tmp_path("ply_scene_bad_index.ply"), text);
         assert_import_rejects(file.path);
@@ -1817,10 +1820,8 @@ TEST(ply_scene, missing_texture_file_is_not_fatal)
                 .substr(std::string("ply\nformat ascii 1.0\n").size())
     );
     const importer::ImportResult result = import_scene_or_fail(model.path);
-    for (const scene::Image &image : result.scene.images)
-    {
-        ASSERT_TRUE(image.levels.empty());
-    }
+    ASSERT_EQ(result.scene.images.size(), size_t{ 1 });
+    ASSERT_TRUE(result.scene.images[0].levels.empty());
 }
 
 TEST(ply_scene, uvs_without_texture_file_make_no_material)

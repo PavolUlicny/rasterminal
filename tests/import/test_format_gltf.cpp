@@ -4316,8 +4316,7 @@ TEST(gltf_scene, emissive_values_outside_the_schema_range)
     const scene::Scene scene = import_json_ok("emissive_outside_schema_range", json);
     ASSERT_EQ(scene.materials.size(), size_t{ 4 });
 
-    // The old loader clamped negatives to zero and infinities to 1e6; the scene keeps the
-    // authored values.
+    // The scene keeps values outside the schema range, infinities included; consumers clamp.
     ASSERT_NEAR(scene.materials[0].emissive_strength, -2.0f, 1e-6f);
     ASSERT_NEAR(scene.materials[1].emissive.x, 0.5f, 1e-6f);
     ASSERT_NEAR(scene.materials[1].emissive.y, -1.0f, 1e-6f);
@@ -4494,8 +4493,7 @@ TEST(gltf_scene, attribute_component_counts_follow_the_semantic)
 
 TEST(gltf_scene, file_without_scenes)
 {
-    // The old loader rejected a file with nothing to draw; the importer loads it as an empty
-    // scene.
+    // A file with nothing to draw is valid glTF and loads as an empty scene.
     const importer::ImportResult result = import_json("no_scenes", R"({"asset":{"version":"2.0"}})");
     ASSERT_TRUE(result.ok);
     ASSERT_TRUE(result.scene.scenes.empty());
@@ -4780,7 +4778,7 @@ namespace
             ASSERT_FAIL("import failed: " + result.error);
         }
         const scene::Image &image = result.scene.images[result.scene.textures[0].image];
-        return image.levels.empty() ? nullptr : &image.levels[0];
+        return image.levels.empty() ? nullptr : image.levels.data();
     }
 
     int channel(const scene::ImageLevel &level, uint32_t x, uint32_t y, uint32_t c)
@@ -4835,13 +4833,15 @@ TEST(gltf_scene, basisu_textures)
     );
     const std::string sources[] = { "rasterminal_basisu/grid%206.ktx2",
                                     "data:image/ktx2;base64," + base64_encode(grid.bytes) };
+    const std::string basisu_prefix = R"({"asset":{"version":"2.0"},"extensionsUsed":["KHR_texture_basisu"],)"
+                                      R"("textures":)" +
+                                      basisu_only + R"(,"images":[{"uri":")";
     for (const std::string &uri : sources)
     {
-        const importer::ImportResult result = import_json(
-            "basisu_uri", R"({"asset":{"version":"2.0"},"extensionsUsed":["KHR_texture_basisu"],)"
-                          R"("textures":)" +
-                              basisu_only + R"(,"images":[{"uri":")" + uri + R"("}]})"
-        );
+        std::string json = basisu_prefix;
+        json += uri;
+        json += R"("}]})";
+        const importer::ImportResult result = import_json("basisu_uri", json);
         level = texture_level(result);
         ASSERT_TRUE(level != nullptr);
         ASSERT_EQ(level->width, uint32_t{ 6 });
@@ -4916,13 +4916,15 @@ TEST(gltf_scene, webp_textures)
     const ExternalFile external(std::filesystem::temp_directory_path() / "rasterminal_webp" / "rect.webp", rect.bytes);
     const std::string sources[] = { "rasterminal_webp/rect.webp",
                                     "data:image/webp;base64," + base64_encode(rect.bytes) };
+    const std::string webp_prefix = R"({"asset":{"version":"2.0"},"extensionsUsed":["EXT_texture_webp"],)"
+                                    R"("textures":)" +
+                                    webp_only + R"(,"images":[{"uri":")";
     for (const std::string &uri : sources)
     {
-        const importer::ImportResult result = import_json(
-            "webp_uri", R"({"asset":{"version":"2.0"},"extensionsUsed":["EXT_texture_webp"],)"
-                        R"("textures":)" +
-                            webp_only + R"(,"images":[{"uri":")" + uri + R"("}]})"
-        );
+        std::string json = webp_prefix;
+        json += uri;
+        json += R"("}]})";
+        const importer::ImportResult result = import_json("webp_uri", json);
         level = texture_level(result);
         ASSERT_TRUE(level != nullptr);
         ASSERT_EQ(level->width, uint32_t{ 6 });
@@ -5013,7 +5015,7 @@ TEST(gltf_scene, texture_set_missing_from_the_primitive_still_loads)
     {
         ASSERT_FAIL("import failed: " + result.error);
     }
-    // The old loader rewrote the binding to set 0; the scene keeps the authored set.
+    // The scene keeps the authored set even though the primitive lacks it; the renderer resolves it.
     ASSERT_EQ(result.scene.materials[0].base_color_texture.uv_set, uint32_t{ 1 });
     ASSERT_EQ(result.scene.meshes[0].primitives[0].vertices.uvs.size(), size_t{ 1 });
 }
@@ -5032,8 +5034,7 @@ TEST(gltf_scene, texture_scale_and_strength_defaults)
     ASSERT_EQ(scene.materials[1].occlusion_texture.texture, uint32_t{ 0 });
     ASSERT_NEAR(scene.materials[1].occlusion_texture.scale, 1.0f, 1e-6f);
     ASSERT_EQ(scene.materials[2].occlusion_texture.texture, scene::NONE);
-    // The old loader clamped a strength above the schema's 1.0; the scene keeps the authored
-    // value.
+    // A strength above the schema's 1.0 is kept as authored; consumers clamp.
     ASSERT_NEAR(scene.materials[3].occlusion_texture.scale, 2.0f, 1e-6f);
 }
 
@@ -5140,8 +5141,7 @@ TEST(gltf_scene, strip_and_fan_expansion)
     spec.indices = { 0, 1, 2, 2, 3 };
     check_indices(import_primitive("strip_stitched", spec), scene::Topology::Triangles, { 0, 1, 2, 2, 1, 2, 2, 2, 3 });
 
-    // The old loader rejected these files for having nothing to draw; the importer drops the
-    // primitive with a note and loads the rest.
+    // A strip too short for one triangle drops its primitive with a note; the file still loads.
     PrimitiveSpec two_corners;
     two_corners.mode = 5;
     two_corners.vertices = 2;
@@ -5201,7 +5201,7 @@ TEST(gltf_scene, primitives_keep_their_own_topology)
     ASSERT_EQ(primitives[2].vertices.positions.size(), size_t{ 4 });
     ASSERT_TRUE(primitives[2].indices == fan);
 
-    // The old loader dropped points; the scene keeps them.
+    // Points stay points beside the triangle primitives.
     ASSERT_EQ(primitives[3].topology, scene::Topology::Points);
     ASSERT_EQ(primitives[3].vertices.positions.size(), size_t{ 5 });
 }

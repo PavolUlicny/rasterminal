@@ -5128,7 +5128,7 @@ TEST(assimp_scene, missing_second_uv_set_is_kept)
     const scene::Scene scene = import_scene_ok("rast_assimp_uv1_fallback", kUv1FallbackCollada, ".dae");
     const scene::Phong phong = only_material(scene).phong.value_or(scene::Phong{});
     ASSERT_TRUE(phong.diffuse_texture.valid());
-    // The old bake fell back to set 0; the scene keeps the authored set for the renderer to resolve.
+    // The scene keeps the authored set even though the mesh lacks it; the renderer resolves it.
     ASSERT_EQ(phong.diffuse_texture.uv_set, uint32_t{ 1 });
 }
 
