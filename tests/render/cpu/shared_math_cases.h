@@ -1,9 +1,10 @@
 #pragma once
 
 // The shared-math test cases (PLAN 5.12), in one place for both halves of the test: the CPU half
-// (test_shared_math.cpp) and the GPU half (src/render/shaders/shared_math_check.slang) evaluate
-// every function on the same inputs and compare it with the same double reference within the
-// same bounds. Include it in a source compiled without fast math (CMakeLists.txt).
+// (test_shared_math.cpp) and the GPU half (test_gpu_shared_math.cpp, through
+// src/render/shaders/shared_math_check.slang) evaluate every function on the same inputs and
+// compare it with the same double reference, each within its own bounds. Include it in a source
+// compiled without fast math (CMakeLists.txt).
 
 #include "src/render/cpu/kernels.h"
 
@@ -49,6 +50,9 @@ namespace shared_math_cases
         double rel_bound = 0.0;
         // Inputs every run includes ahead of the random ones.
         std::span<const Color> edges;
+        // The same form for the GPU half, where the Slang built-ins replace the polynomials.
+        double gpu_abs_bound = 0.0;
+        double gpu_rel_bound = 0.0;
     };
 
     constexpr float INF = std::numeric_limits<float>::infinity();
@@ -143,16 +147,39 @@ namespace shared_math_cases
         { 100.0f, -3.0f, 0.0f },
     } };
 
-    // exp2's and log2's bounds are the polynomials' (shared_math_body.h). pow's follows from them
-    // for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a factor
-    // of about 1 + ln(2) |y log2 x| e. The others are absolute, as their results lie in [0, 1]:
-    // the largest error seen on x86-64, rounded up. AgX's is the largest, because the terms of its
-    // contrast polynomial reach about 40 near 1 and cancel to a result below 1.
+    // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
+    // them for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a
+    // factor of about 1 + ln(2) |y log2 x| e. The others are absolute, as their results lie in
+    // [0, 1]: the largest error seen on x86-64, rounded up. AgX's is the largest, because the
+    // terms of its contrast polynomial reach about 40 near 1 and cancel to a result below 1.
+    // GPU bounds: the largest errors lavapipe, RADV and NVIDIA showed, rounded up by about half,
+    // except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2], 3 ulp
+    // elsewhere).
     inline const std::array<Case, 9> &cases()
     {
         static const std::array<Case, 9> all = { {
-            { SharedFn::SrgbEncode, "srgb_encode", 1, 1, { 0.0, 1.0, false }, {}, 2e-7, 0.0, SRGB_ENCODE_EDGES },
-            { SharedFn::SrgbDecode, "srgb_decode", 1, 1, { 0.0, 1.0, false }, {}, 3e-7, 0.0, SRGB_DECODE_EDGES },
+            { SharedFn::SrgbEncode,
+              "srgb_encode",
+              1,
+              1,
+              { 0.0, 1.0, false },
+              {},
+              2e-7,
+              0.0,
+              SRGB_ENCODE_EDGES,
+              3e-7,
+              0.0 },
+            { SharedFn::SrgbDecode,
+              "srgb_decode",
+              1,
+              1,
+              { 0.0, 1.0, false },
+              {},
+              3e-7,
+              0.0,
+              SRGB_DECODE_EDGES,
+              6e-7,
+              0.0 },
             { SharedFn::TonemapKhronosNeutral,
               "tonemap_khronos_neutral",
               3,
@@ -161,13 +188,25 @@ namespace shared_math_cases
               {},
               2e-7,
               0.0,
-              TONEMAP_EDGES },
-            { SharedFn::TonemapAgx, "tonemap_agx", 3, 3, { 1e-6, 1e3, true }, {}, 3e-5, 0.0, TONEMAP_EDGES },
-            { SharedFn::TonemapAces, "tonemap_aces", 3, 3, { 1e-6, 1e3, true }, {}, 5e-7, 0.0, TONEMAP_EDGES },
-            { SharedFn::TonemapNone, "tonemap_none", 3, 3, { 0.0, 2.0, false }, {}, 0.0, 0.0, TONEMAP_EDGES },
-            { SharedFn::Exp2, "exp2", 1, 1, { -150.0, 128.0, false }, {}, 1.5e-45, 1.1e-7, EXP2_EDGES },
-            { SharedFn::Log2, "log2", 1, 1, { 1e-45, 3e38, true }, {}, 7.1e-8, 7.1e-8, LOG2_EDGES },
-            { SharedFn::Pow, "pow", 2, 1, { 1e-4, 1e2, true }, { -1.5, 1.5, false }, 0.0, 2e-6, POW_EDGES },
+              TONEMAP_EDGES,
+              2e-7,
+              0.0 },
+            { SharedFn::TonemapAgx, "tonemap_agx", 3, 3, { 1e-6, 1e3, true }, {}, 3e-5, 0.0, TONEMAP_EDGES, 4e-5, 0.0 },
+            { SharedFn::TonemapAces,
+              "tonemap_aces",
+              3,
+              3,
+              { 1e-6, 1e3, true },
+              {},
+              5e-7,
+              0.0,
+              TONEMAP_EDGES,
+              6e-7,
+              0.0 },
+            { SharedFn::TonemapNone, "tonemap_none", 3, 3, { 0.0, 2.0, false }, {}, 0.0, 0.0, TONEMAP_EDGES, 0.0, 0.0 },
+            { SharedFn::Exp2, "exp2", 1, 1, { -150.0, 128.0, false }, {}, 1.5e-45, 1.1e-7, EXP2_EDGES, 1.5e-45, 4e-7 },
+            { SharedFn::Log2, "log2", 1, 1, { 1e-45, 3e38, true }, {}, 7.1e-8, 7.1e-8, LOG2_EDGES, 4.8e-7, 3.6e-7 },
+            { SharedFn::Pow, "pow", 2, 1, { 1e-4, 1e2, true }, { -1.5, 1.5, false }, 0.0, 2e-6, POW_EDGES, 0.0, 3e-6 },
         } };
         return all;
     }
@@ -342,7 +381,7 @@ namespace shared_math_cases
         return {};
     }
 
-    inline bool within(const Case &c, float got, double want)
+    inline bool within(double abs_bound, double rel_bound, float got, double want)
     {
         if (std::isnan(want))
         {
@@ -353,6 +392,11 @@ namespace shared_math_cases
         {
             return got == rounded;
         }
-        return std::abs(static_cast<double>(got) - want) <= c.abs_bound + (c.rel_bound * std::abs(want));
+        return std::abs(static_cast<double>(got) - want) <= abs_bound + (rel_bound * std::abs(want));
+    }
+
+    inline bool within(const Case &c, float got, double want)
+    {
+        return within(c.abs_bound, c.rel_bound, got, want);
     }
 } // namespace shared_math_cases
