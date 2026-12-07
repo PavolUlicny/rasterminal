@@ -65,8 +65,22 @@ namespace prep
     // filter is continuous across seams; at a corner the missing fourth texel repeats a neighbor.
     [[nodiscard]] vec3 sample_cube(const FloatCube &cube, size_t level, const vec3 &d);
 
-    // Trilinear between the two levels around `lod`, clamped to the chain.
-    [[nodiscard]] vec3 sample_cube_lod(const FloatCube &cube, float lod, const vec3 &d);
+    // A cube's levels from some first level on, each face with a one-texel border holding what
+    // sample_cube reads past its edges, so a bilinear read needs no edge test. A face of level k is
+    // level_size(k) + 2 texels square, row-major, with the cube's texel (x, y) at (x + 1, y + 1).
+    struct BorderedCube
+    {
+        std::vector<std::vector<vec3>> levels; // empty below the first level
+        uint32_t size = 0;                     // of level 0, without the border
+
+        [[nodiscard]] uint32_t level_size(size_t level) const { return std::max<uint32_t>(1, size >> level); }
+    };
+
+    [[nodiscard]] BorderedCube add_borders(const FloatCube &cube, size_t first, platform::ThreadPool *pool);
+
+    // Trilinear: sample_cube's bilinear read at `level`, lerped toward level + 1 by `fraction` when
+    // it is above 0.
+    [[nodiscard]] vec3 sample_bordered(const BorderedCube &cube, size_t level, float fraction, const vec3 &d);
 
     // Area-weighted box resampling: a destination texel averages the source texels it covers,
     // weighted by overlap. Upsampling replicates.

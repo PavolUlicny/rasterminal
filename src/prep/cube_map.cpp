@@ -43,6 +43,26 @@ namespace prep
             return texels[texel_index(size, c.face, nx, ny)];
         }
 
+        // sample_cube's bilinear read of one bordered level.
+        vec3 bilinear_bordered(const std::vector<vec3> &texels, uint32_t size, const CubeCoord &c)
+        {
+            const size_t stride = size_t{ size } + 2;
+            const float x = (c.s * static_cast<float>(size)) - 0.5f;
+            const float y = (c.t * static_cast<float>(size)) - 0.5f;
+            const float x_floor = std::floor(x);
+            const float y_floor = std::floor(y);
+            const float fx = x - x_floor;
+            const float fy = y - y_floor;
+            // s and t in [0, 1] keep the floors in [-1, size - 1]; the clamp keeps reads in the face.
+            const int64_t last = int64_t{ size } - 1;
+            const auto x0 = static_cast<size_t>(std::clamp<int64_t>(static_cast<int64_t>(x_floor), -1, last) + 1);
+            const auto y0 = static_cast<size_t>(std::clamp<int64_t>(static_cast<int64_t>(y_floor), -1, last) + 1);
+            const size_t at = (((size_t{ c.face } * stride) + y0) * stride) + x0;
+            const vec3 top = lerp(texels[at], texels[at + 1], fx);
+            const vec3 bottom = lerp(texels[at + stride], texels[at + stride + 1], fx);
+            return lerp(top, bottom, fy);
+        }
+
         struct Taps
         {
             std::vector<uint32_t> first;
@@ -195,19 +215,52 @@ namespace prep
         return lerp(top, bottom, fy);
     }
 
-    vec3 sample_cube_lod(const FloatCube &cube, float lod, const vec3 &d)
+    BorderedCube add_borders(const FloatCube &cube, size_t first, platform::ThreadPool *pool)
     {
-        const auto last = static_cast<float>(cube.levels.size() - 1);
-        const float clamped = std::clamp(lod, 0.0f, last);
-        const float base = std::floor(clamped);
-        const float fraction = clamped - base;
-        const auto level = static_cast<size_t>(base);
-        const vec3 fine = sample_cube(cube, level, d);
+        BorderedCube out;
+        out.size = cube.size;
+        out.levels.resize(cube.levels.size());
+        for (size_t level = first; level < cube.levels.size(); ++level)
+        {
+            const uint32_t size = cube.level_size(level);
+            const uint32_t stride = size + 2;
+            const std::vector<vec3> &source = cube.levels[level];
+            std::vector<vec3> &texels = out.levels[level];
+            texels.resize(size_t{ stride } * stride * 6);
+            const auto rows = [&](size_t begin, size_t end, size_t /*slot*/)
+            {
+                for (size_t row = begin; row < end; ++row)
+                {
+                    const auto face = static_cast<uint32_t>(row / stride);
+                    const int64_t y = static_cast<int64_t>(row % stride) - 1;
+                    for (uint32_t x = 0; x < stride; ++x)
+                    {
+                        texels[(row * stride) + x] = fetch(source, size, face, int64_t{ x } - 1, y);
+                    }
+                }
+            };
+            const size_t count = size_t{ stride } * 6;
+            if (pool == nullptr)
+            {
+                rows(0, count, 0);
+            }
+            else
+            {
+                pool->parallel_for(count, std::max<size_t>(1, ROW_GRAIN_TEXELS / stride), rows);
+            }
+        }
+        return out;
+    }
+
+    vec3 sample_bordered(const BorderedCube &cube, size_t level, float fraction, const vec3 &d)
+    {
+        const CubeCoord c = cube_coord(d);
+        const vec3 fine = bilinear_bordered(cube.levels[level], cube.level_size(level), c);
         if (fraction <= 0.0f)
         {
             return fine;
         }
-        return lerp(fine, sample_cube(cube, level + 1, d), fraction);
+        return lerp(fine, bilinear_bordered(cube.levels[level + 1], cube.level_size(level + 1), c), fraction);
     }
 
     void box_resample(

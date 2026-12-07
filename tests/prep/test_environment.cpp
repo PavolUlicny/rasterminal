@@ -189,6 +189,17 @@ namespace
         return values[values.size() / 2];
     }
 
+    // Trilinear between the two levels around `lod`, clamped to the chain, from sample_cube's
+    // bilinear reads.
+    vec3 trilinear(const prep::FloatCube &cube, float lod, const vec3 &d)
+    {
+        const float clamped = std::clamp(lod, 0.0f, static_cast<float>(cube.levels.size() - 1));
+        const float base = std::floor(clamped);
+        const auto level = static_cast<size_t>(base);
+        const vec3 fine = prep::sample_cube(cube, level, d);
+        return clamped > base ? lerp(fine, prep::sample_cube(cube, level + 1, d), clamped - base) : fine;
+    }
+
     // The source cube prepare_environment builds from an RGBA32F equirectangular image.
     prep::FloatCube source_cube(const scene::Image &image, platform::ThreadPool &pool)
     {
@@ -256,7 +267,7 @@ namespace
                         {
                             const vec3 l =
                                 (tangent * s.direction.x) + (bitangent * s.direction.y) + (n * s.direction.z);
-                            sum += prep::sample_cube_lod(source, s.lod, l) * s.weight;
+                            sum += trilinear(source, s.lod, l) * s.weight;
                             weight += s.weight;
                         }
                         out[(row * size) + x] = sum / weight;
@@ -459,6 +470,51 @@ TEST(environment, bilinear_reads_cross_face_edges_and_corners)
         const vec3 got = prep::sample_cube(cube, 0, d);
         ASSERT_NEAR(got.x, f(d), 3e-3);
         ASSERT_NEAR(got.x, prep::sample_equirect(source, prep::equirect_uv(d)).x, 3e-3);
+    }
+}
+
+// Odd face sizes down the chain (59, 29, 14, 7, 3, 1) and directions on every edge and corner
+// put taps on all four sides of the border.
+TEST(environment, bordered_reads_match_seam_reads)
+{
+    const prep::Equirect source = equirect(
+        236, 118, [](const vec3 &d, uint32_t, uint32_t) { return vec3{ 1.0f + (d.x * d.y), 2.0f + d.z, 0.5f + d.y }; }
+    );
+    prep::FloatCube cube = prep::equirect_to_cube(source, 59, nullptr);
+    prep::build_cube_mips(cube);
+    const prep::BorderedCube bordered = prep::add_borders(cube, 0, nullptr);
+    std::vector<vec3> directions;
+    for (const float a : { -1.0f, 0.0f, 1.0f })
+    {
+        for (const float b : { -1.0f, 0.0f, 1.0f })
+        {
+            for (const float c : { -1.0f, 0.0f, 1.0f })
+            {
+                if (a != 0.0f || b != 0.0f || c != 0.0f)
+                {
+                    directions.push_back(normalize(vec3{ a, b, c }));
+                }
+            }
+        }
+    }
+    constexpr uint32_t SPIRAL = 2000;
+    for (uint32_t i = 0; i < SPIRAL; ++i)
+    {
+        const float y = 1.0f - ((2.0f * (static_cast<float>(i) + 0.5f)) / static_cast<float>(SPIRAL));
+        const float r = std::sqrt(1.0f - (y * y));
+        const float phi = 2.39996323f * static_cast<float>(i);
+        directions.emplace_back(r * std::cos(phi), y, r * std::sin(phi));
+    }
+    const auto last = static_cast<float>(cube.levels.size() - 1);
+    for (const float lod : { 0.0f, 0.3f, 1.0f, 2.5f, 3.75f, last - 0.5f, last })
+    {
+        const float base = std::floor(lod);
+        for (const vec3 &d : directions)
+        {
+            const vec3 want = trilinear(cube, lod, d);
+            const vec3 got = prep::sample_bordered(bordered, static_cast<size_t>(base), lod - base, d);
+            assert_near(got, want, 1e-5f);
+        }
     }
 }
 

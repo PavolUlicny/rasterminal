@@ -197,17 +197,20 @@ namespace prep
         {
             vec3 direction;      // around +z, the normal
             float weight = 0.0f; // N.L
-            float lod = 0.0f;
+            // The lod, clamped to the source chain, as the level read and the fraction to the next.
+            uint32_t level = 0;
+            float fraction = 0.0f;
         };
 
         // With N = V = R every texel of a level sees the same samples in its own frame. Each
         // reads the source at the level whose texels match the sample's solid angle (Krivanek and
         // Colbert 2008, "Real-time Shading with Filtered Importance Sampling").
-        std::vector<PrefilterSample> prefilter_samples(float roughness, uint32_t source_size)
+        std::vector<PrefilterSample> prefilter_samples(float roughness, const FloatCube &source)
         {
             const float alpha = roughness * roughness;
             const float source_texel = 4.0f * std::numbers::pi_v<float> /
-                                       (6.0f * static_cast<float>(source_size) * static_cast<float>(source_size));
+                                       (6.0f * static_cast<float>(source.size) * static_cast<float>(source.size));
+            const auto last = static_cast<float>(source.levels.size() - 1);
             std::vector<PrefilterSample> samples;
             for (uint32_t i = 0; i < PREFILTER_SAMPLES; ++i)
             {
@@ -220,8 +223,9 @@ namespace prep
                 // pdf(L) = D(h) (N.H) / (4 V.H), and V.H = N.H here.
                 const float pdf = ggx_distribution(h.z, alpha) / 4.0f;
                 const float sample_angle = 1.0f / (static_cast<float>(PREFILTER_SAMPLES) * pdf);
-                const float lod = (0.5f * std::log2(sample_angle / source_texel)) + 1.0f;
-                samples.push_back(PrefilterSample{ normalize(l), l.z, lod });
+                const float lod = std::clamp((0.5f * std::log2(sample_angle / source_texel)) + 1.0f, 0.0f, last);
+                const float base = std::floor(lod);
+                samples.push_back(PrefilterSample{ normalize(l), l.z, static_cast<uint32_t>(base), lod - base });
             }
             return samples;
         }
@@ -262,6 +266,20 @@ namespace prep
             FloatCube &out
         )
         {
+            // Level 0 is a mirror and takes no samples; GGX at alpha 0 has no finite pdf.
+            std::vector<std::vector<PrefilterSample>> level_samples(SPECULAR_LEVELS);
+            size_t first_read = source.levels.size() - 1;
+            for (uint32_t k = 1; k < SPECULAR_LEVELS; ++k)
+            {
+                level_samples[k] =
+                    prefilter_samples(static_cast<float>(k) / static_cast<float>(SPECULAR_LEVELS - 1), source);
+                for (const PrefilterSample &s : level_samples[k])
+                {
+                    first_read = std::min<size_t>(first_read, s.level);
+                }
+            }
+            const BorderedCube bordered = add_borders(source, first_read, pool);
+
             out.size = SPECULAR_SIZE;
             out.levels.assign(SPECULAR_LEVELS, {});
             for (uint32_t k = 0; k < SPECULAR_LEVELS; ++k)
@@ -269,12 +287,7 @@ namespace prep
                 const uint32_t size = out.level_size(k);
                 std::vector<vec3> &texels = out.levels[k];
                 texels.resize(size_t{ size } * size * 6);
-                // Level 0 is a mirror and takes no samples; GGX at alpha 0 has no finite pdf.
-                const std::vector<PrefilterSample> samples =
-                    k == 0 ? std::vector<PrefilterSample>{}
-                           : prefilter_samples(
-                                 static_cast<float>(k) / static_cast<float>(SPECULAR_LEVELS - 1), source.size
-                             );
+                const std::vector<PrefilterSample> &samples = level_samples[k];
                 for_cube_rows(
                     pool, size, stopped,
                     [&](uint32_t face, uint32_t y)
@@ -298,7 +311,7 @@ namespace prep
                             {
                                 const vec3 l =
                                     (tangent * s.direction.x) + (bitangent * s.direction.y) + (n * s.direction.z);
-                                sum += sample_cube_lod(source, s.lod, l) * s.weight;
+                                sum += sample_bordered(bordered, s.level, s.fraction, l) * s.weight;
                                 weight += s.weight;
                             }
                             result = sum / weight;
