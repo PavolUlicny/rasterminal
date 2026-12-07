@@ -1617,3 +1617,54 @@ TEST(obj_scene, seam_split_vertices_keep_their_color)
     }
     ASSERT_EQ(at_origin, size_t{ 2 });
 }
+
+// A file whose faces are all `s off` states smoothing, every group 0, which is not the same as a
+// file with no `s` at all; a `# s 1` comment states nothing.
+TEST(obj_scene, smoothing_directives_reach_every_face)
+{
+    const auto groups_of = [](const char *name, const std::string &contents)
+    {
+        TmpFile obj(tmp_path(name), contents);
+        const scene::Scene scene = import_scene_or_fail(obj.path);
+        ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
+        std::vector<uint32_t> groups;
+        for (const scene::Primitive &primitive : scene.meshes[0].primitives)
+        {
+            ASSERT_EQ(primitive.faces.smoothing_kind, scene::SmoothingKind::Ids);
+            groups.insert(
+                groups.end(), primitive.faces.smoothing_groups.begin(), primitive.faces.smoothing_groups.end()
+            );
+        }
+        return groups;
+    };
+    const std::string fold = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 -1 0.2\n";
+
+    const std::vector<uint32_t> split = groups_of("obj_scene_sg_split.obj", fold + "s 1\nf 1 2 3\ns 2\nf 2 1 4\n");
+    ASSERT_EQ(split.size(), size_t{ 2 });
+    ASSERT_EQ(split[0], uint32_t{ 1 });
+    ASSERT_EQ(split[1], uint32_t{ 2 });
+
+    const std::vector<uint32_t> off = groups_of("obj_scene_sg_off.obj", fold + "s off\nf 1 2 3\nf 2 1 4\n");
+    ASSERT_EQ(off.size(), size_t{ 2 });
+    ASSERT_EQ(off[0], uint32_t{ 0 });
+    ASSERT_EQ(off[1], uint32_t{ 0 });
+
+    ASSERT_TRUE(groups_of("obj_scene_sg_comment.obj", "# s 1\n" + fold + "f 1 2 3\nf 2 1 4\n").empty());
+
+    const std::vector<uint32_t> across =
+        groups_of("obj_scene_sg_shapes.obj", fold + "s 1\ng shapeA\nf 1 2 3\ng shapeB\nf 2 1 4\n");
+    ASSERT_EQ(across.size(), size_t{ 2 });
+    ASSERT_EQ(across[0], uint32_t{ 1 });
+    ASSERT_EQ(across[1], uint32_t{ 1 });
+}
+
+TEST(obj_scene, mtl_materials_are_single_sided)
+{
+    TmpFile mtl(tmp_path("obj_scene_sided.mtl"), "newmtl m\nKd 1 1 1\n");
+    TmpFile obj(
+        tmp_path("obj_scene_sided.obj"), "mtllib obj_scene_sided.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl m\nf 1 2 3\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    ASSERT_EQ(scene.materials.size(), size_t{ 1 });
+    ASSERT_FALSE(scene.materials[0].double_sided);
+}
