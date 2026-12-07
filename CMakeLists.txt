@@ -129,9 +129,10 @@ foreach(lib cgltf stb meshoptimizer/src draco/src
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/${lib})
 endforeach()
 
-# Suppress warnings for the vendored basisu implementation as a unit.
+# Suppress warnings for the vendored basisu and tinyexr implementations as a unit.
 set_source_files_properties(
   vendor/basisu/basisu_impl.cpp
+  vendor/tinyexr/tinyexr_impl.cpp
   PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
 
 # Keeps a vendored target out of LTO. The per-configuration properties are cleared too,
@@ -578,6 +579,7 @@ rasterminal_module(import
     src/import/environment.cpp
     vendor/draco/draco_impl.cpp
     vendor/basisu/basisu_impl.cpp
+    vendor/tinyexr/tinyexr_impl.cpp
   USES scene platform math
   LIBS assimp::assimp rasterminal_vendor rasterminal_c rasterminal_meshoptimizer)
 rasterminal_module(prep
@@ -596,11 +598,6 @@ rasterminal_module(prep
 # The default environment (PLAN 8.2), read by src/import/environment.cpp.
 rasterminal_embed(rasterminal_import NAME assets NAMESPACE assets
   ITEMS "default_environment_hdr|${PROJECT_SOURCE_DIR}/assets/studio_kontrast_04_1k.hdr|u8")
-# tinyexr's implementation lives in src/import/decode/exr.cpp. ZIP-compressed files inflate through
-# the vendored miniz; tinyexr's own threads and OpenMP stay off, since the importer already decodes
-# images in parallel.
-set_property(SOURCE src/import/decode/exr.cpp APPEND PROPERTY COMPILE_DEFINITIONS
-  TINYEXR_USE_MINIZ=1 TINYEXR_USE_THREAD=0 TINYEXR_USE_OPENMP=0)
 # Only src/prep/mikktspace.cpp includes the MikkTSpace port.
 target_include_directories(rasterminal_prep SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/mikktspace)
 rasterminal_module(frame

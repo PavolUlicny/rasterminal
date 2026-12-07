@@ -369,7 +369,9 @@ git ls-remote https://github.com/blender/blender "refs/tags/${TAG}"
 ### tinyexr
 
 Only the single-header library and the two headers it includes are vendored; the C library under
-`src/` is not. It decodes ZIP-compressed images through the vendored miniz (`TINYEXR_USE_MINIZ`).
+`src/` is not. `tinyexr_impl.cpp` is project-owned: it sets the configuration (ZIP through the
+vendored miniz with `TINYEXR_USE_MINIZ`, no threads or OpenMP) and builds the implementation,
+and CMake applies `-w` to it.
 
 ```bash
 TAG=v3.4.0

@@ -13,8 +13,6 @@
 #include <utility>
 #include <vector>
 
-// CMakeLists.txt sets tinyexr's configuration for this file.
-#define TINYEXR_IMPLEMENTATION
 #include <tinyexr.h>
 
 namespace importer
