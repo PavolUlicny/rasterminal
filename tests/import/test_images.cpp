@@ -3,6 +3,7 @@
 #include "src/import/images.h"
 #include "src/import/import.h"
 #include "src/platform/path.h"
+#include "src/platform/thread_pool.h"
 
 #include <array>
 #include <cstddef>
@@ -243,7 +244,7 @@ TEST(images, used_images_decode_and_unused_ones_do_not)
     scene.textures.push_back(texture_using(0));
 
     importer::Diagnostics diagnostics;
-    importer::decode_images(scene, 1, diagnostics);
+    importer::decode_images(scene, nullptr, diagnostics);
 
     ASSERT_EQ(scene.images[0].levels.size(), size_t{ 1 });
     ASSERT_EQ(scene.images[0].levels[0].width, uint32_t{ 2 });
@@ -267,7 +268,7 @@ TEST(images, images_the_loader_decoded_stay_as_they_are)
     scene.textures.push_back(texture_using(0, 1));
 
     importer::Diagnostics diagnostics;
-    importer::decode_images(scene, 1, diagnostics);
+    importer::decode_images(scene, nullptr, diagnostics);
 
     ASSERT_EQ(scene.images[0].levels.size(), size_t{ 1 });
     ASSERT_TRUE(scene.images[0].levels[0].pixels == std::vector<uint8_t>({ 10, 20, 30, 255 }));
@@ -288,7 +289,7 @@ TEST(images, fallback_is_used_only_when_needed)
     scene.textures.push_back(texture_using(2, 3));
 
     importer::Diagnostics diagnostics;
-    importer::decode_images(scene, 1, diagnostics);
+    importer::decode_images(scene, nullptr, diagnostics);
 
     ASSERT_TRUE(scene.images[0].levels.empty());
     ASSERT_FALSE(scene.images[1].levels.empty());
@@ -306,7 +307,7 @@ TEST(images, fallback_without_preferred_image_is_decoded)
     scene.textures.push_back(texture_using(scene::NONE, 0));
 
     importer::Diagnostics diagnostics;
-    importer::decode_images(scene, 1, diagnostics);
+    importer::decode_images(scene, nullptr, diagnostics);
 
     ASSERT_EQ(scene.images[0].levels.size(), size_t{ 1 });
     ASSERT_TRUE(scene.images[0].bytes.empty());
@@ -327,7 +328,7 @@ TEST(images, file_images_are_read_and_decoded)
     scene.textures.push_back(texture_using(absent));
 
     importer::Diagnostics diagnostics;
-    importer::decode_images(scene, 1, diagnostics);
+    importer::decode_images(scene, nullptr, diagnostics);
 
     ASSERT_EQ(scene.images[0].levels.size(), size_t{ 1 });
     ASSERT_TRUE(scene.images[1].levels.empty());
@@ -344,7 +345,7 @@ TEST(images, image_based_light_images_are_decoded)
     scene.image_based_lights.push_back(std::move(light));
 
     importer::Diagnostics diagnostics;
-    importer::decode_images(scene, 1, diagnostics);
+    importer::decode_images(scene, nullptr, diagnostics);
 
     ASSERT_EQ(scene.images[0].levels.size(), size_t{ 1 });
     ASSERT_TRUE(scene.images[0].bytes.empty());
@@ -357,8 +358,9 @@ TEST(images, notes_do_not_depend_on_the_thread_count)
     scene::Scene many = threading_scene();
     importer::Diagnostics single_diagnostics;
     importer::Diagnostics many_diagnostics;
-    importer::decode_images(single, 1, single_diagnostics);
-    importer::decode_images(many, 8, many_diagnostics);
+    importer::decode_images(single, nullptr, single_diagnostics);
+    platform::ThreadPool pool(8);
+    importer::decode_images(many, &pool, many_diagnostics);
 
     ASSERT_TRUE(single_diagnostics.messages() == many_diagnostics.messages());
     ASSERT_EQ(single_diagnostics.messages().size(), size_t{ 10 });

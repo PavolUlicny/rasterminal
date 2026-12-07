@@ -4,7 +4,7 @@
 #include "src/import/decode/image_decode.h"
 #include "src/import/diagnostics.h"
 #include "src/import/resources.h"
-#include "src/platform/scoped_threads.h"
+#include "src/platform/thread_pool.h"
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <exception>
 #include <new>
 #include <cstddef>
@@ -108,39 +107,26 @@ namespace importer
             }
         }
 
-        void
-        run_items(scene::Scene &scene, const std::vector<uint32_t> &items, int threads, std::vector<Outcome> &outcomes)
+        void run_items(
+            scene::Scene &scene,
+            const std::vector<uint32_t> &items,
+            platform::ThreadPool *pool,
+            std::vector<Outcome> &outcomes
+        )
         {
-            if (items.empty())
+            const auto run = [&](size_t begin, size_t end, size_t /*slot*/)
             {
-                return;
-            }
-            const int usable = (threads <= 1 || items.size() < 2)
-                                   ? 1
-                                   : static_cast<int>(std::min(static_cast<size_t>(threads), items.size()));
-            if (usable <= 1)
-            {
-                for (size_t i = 0; i < items.size(); i++)
-                {
-                    run_item(scene, items[i], outcomes[i]);
-                }
-                return;
-            }
-            std::atomic<size_t> next{ 0 };
-            const auto worker = [&]()
-            {
-                for (size_t i = next.fetch_add(1, std::memory_order_relaxed); i < items.size();
-                     i = next.fetch_add(1, std::memory_order_relaxed))
+                for (size_t i = begin; i < end; i++)
                 {
                     run_item(scene, items[i], outcomes[i]);
                 }
             };
-            platform::ScopedThreads pool(static_cast<size_t>(usable - 1));
-            for (int t = 0; t < usable - 1; t++)
+            if (pool == nullptr)
             {
-                pool.launch(worker);
+                run(0, items.size(), 0);
+                return;
             }
-            worker();
+            pool->parallel_for(items.size(), 1, run);
         }
 
         std::string describe(const scene::Image &image, uint32_t index)
@@ -250,7 +236,7 @@ namespace importer
         return index;
     }
 
-    void decode_images(scene::Scene &scene, int threads, Diagnostics &diagnostics)
+    void decode_images(scene::Scene &scene, platform::ThreadPool *pool, Diagnostics &diagnostics)
     {
         std::vector<uint8_t> wanted(scene.images.size(), 0);
         // An image whose levels are already filled came decoded from the loader (Assimp's raw
@@ -288,7 +274,7 @@ namespace importer
         std::vector<uint32_t> items;
         collect(wanted, items);
         std::vector<Outcome> outcomes(items.size());
-        run_items(scene, items, threads, outcomes);
+        run_items(scene, items, pool, outcomes);
         report(scene, items, outcomes, diagnostics);
 
         std::vector<uint8_t> attempted(scene.images.size(), 0);
@@ -317,7 +303,7 @@ namespace importer
 
         collect(wanted, items);
         std::vector<Outcome> fallback_outcomes(items.size());
-        run_items(scene, items, threads, fallback_outcomes);
+        run_items(scene, items, pool, fallback_outcomes);
         report(scene, items, fallback_outcomes, diagnostics);
 
         for (scene::Image &image : scene.images)

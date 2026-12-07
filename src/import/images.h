@@ -28,7 +28,7 @@ namespace importer
     [[nodiscard]] uint32_t
     add_image_bytes(scene::Scene &scene, std::vector<uint8_t> bytes, std::string uri, std::string mime_type);
 
-    // Decodes every image a texture or an image-based light uses, on up to `threads` threads.
+    // Decodes every image a texture or an image-based light uses, on `pool` when it is not null.
     // An image used only as a fallback is decoded only when a texture's preferred image fails,
     // or from the start when that texture has none. Images nothing uses stay undecoded, and
     // images whose levels the loader filled stay as they are. Every image's bytes are released
@@ -36,7 +36,7 @@ namespace importer
     // first pass decodes the preferred images, the light images and the fallbacks of textures
     // without a preferred image; the second the fallbacks of failed preferred images not
     // decoded in the first.
-    void decode_images(scene::Scene &scene, int threads, Diagnostics &diagnostics);
+    void decode_images(scene::Scene &scene, platform::ThreadPool *pool, Diagnostics &diagnostics);
 
     // Restores each replaced factor whose texture has no decoded image. Runs after
     // decode_images.

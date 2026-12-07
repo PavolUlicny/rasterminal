@@ -10,6 +10,11 @@
 #include <utility>
 #include <vector>
 
+namespace platform
+{
+    class ThreadPool;
+} // namespace platform
+
 namespace scene
 {
     struct Material;
@@ -29,7 +34,7 @@ namespace importer
 
     struct ImportOptions
     {
-        int threads = 1; // image decoding and OBJ parsing; values below 1 mean 1
+        platform::ThreadPool *pool = nullptr; // image decoding and OBJ parsing; null runs on the caller
     };
 
     // What a format loader receives. Loaders find files through `resources`, report problems

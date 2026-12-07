@@ -3,6 +3,7 @@
 
 #include "src/import/formats/obj_reader.h"
 #include "src/import/formats/obj_text.h"
+#include "src/platform/thread_pool.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -16,11 +17,13 @@ namespace obj = importer::obj;
 
 namespace
 {
-    obj::Document parse_ok(const std::string &text, int chunks = 1)
+    // One piece per pool slot, so `pieces` sets how the text is split.
+    obj::Document parse_ok(const std::string &text, size_t pieces = 1)
     {
+        platform::ThreadPool pool(pieces);
         obj::Document document;
         std::string error;
-        if (!obj::parse_obj(text, chunks, document, error))
+        if (!obj::parse_obj(text, &pool, document, error))
         {
             ASSERT_FAIL("parse_obj failed: " + error);
         }
@@ -31,7 +34,7 @@ namespace
     {
         obj::Document document;
         std::string error;
-        ASSERT_FALSE(obj::parse_obj(text, 1, document, error));
+        ASSERT_FALSE(obj::parse_obj(text, nullptr, document, error));
         if (error.find(message) == std::string::npos)
         {
             ASSERT_FAIL("'" + text + "' failed with '" + error + "', expected '" + message + "'");
@@ -325,11 +328,12 @@ TEST(obj_reader, smoothing_and_skipped_statements)
 
 namespace
 {
-    void assert_streams_as_parsed(const std::string &text, const char *name, size_t block, int threads)
+    void assert_streams_as_parsed(const std::string &text, const char *name, size_t block, size_t threads)
     {
         TmpFile file(tmp_path(name), "\xEF\xBB\xBF" + text);
+        platform::ThreadPool pool(threads);
         obj::ReadOptions options;
-        options.threads = threads;
+        options.pool = &pool;
         options.block_bytes = block;
         obj::Document streamed;
         std::string error;
@@ -374,8 +378,9 @@ TEST(obj_reader, error_lines_count_across_pieces)
     obj::Document document;
     std::string serial;
     std::string pieces;
-    ASSERT_FALSE(obj::parse_obj(bad, 1, document, serial));
-    ASSERT_FALSE(obj::parse_obj(bad, 8, document, pieces));
+    platform::ThreadPool pool(8);
+    ASSERT_FALSE(obj::parse_obj(bad, nullptr, document, serial));
+    ASSERT_FALSE(obj::parse_obj(bad, &pool, document, pieces));
     ASSERT_TRUE(serial == pieces);
     ASSERT_TRUE(serial == "OBJ line " + std::to_string(lines + 1) + ": v takes 3, 4 or 6 numbers, not 2");
 

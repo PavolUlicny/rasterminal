@@ -1,5 +1,6 @@
 #include "tests/test.h"
 #include "src/import/import.h"
+#include "src/platform/thread_pool.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -17,7 +18,7 @@ namespace
     {
         std::string path;
         std::string extension;
-        int threads = 0;
+        const platform::ThreadPool *pool = nullptr;
         std::string directory;
     };
 
@@ -51,7 +52,7 @@ namespace
     {
         seen.path = ctx.path;
         seen.extension = ctx.extension;
-        seen.threads = ctx.options.threads;
+        seen.pool = ctx.options.pool;
         seen.directory = ctx.resources.directory();
         return true;
     }
@@ -262,23 +263,16 @@ TEST(import, loader_format_name_is_kept)
 TEST(import, context_carries_path_extension_options_and_directory)
 {
     const importer::HandlerTable table{ RECORDING_TABLE, std::size(RECORDING_TABLE) };
+    platform::ThreadPool pool(2);
     importer::ImportOptions options;
-    options.threads = 8;
+    options.pool = &pool;
 
     seen = Seen{};
     ASSERT_TRUE(importer::import_scene("some/dir/Model.GLB", options, table).ok);
     ASSERT_TRUE(seen.path == "some/dir/Model.GLB");
     ASSERT_TRUE(seen.extension == ".glb");
-    ASSERT_EQ(seen.threads, 8);
+    ASSERT_TRUE(seen.pool == &pool);
     ASSERT_TRUE(seen.directory == "some/dir/");
-
-    for (const int threads : { 0, -3 })
-    {
-        options.threads = threads;
-        seen = Seen{};
-        ASSERT_TRUE(importer::import_scene("some/dir/Model.GLB", options, table).ok);
-        ASSERT_EQ(seen.threads, 1);
-    }
 }
 
 TEST(import, failure_keeps_the_loaders_reason_and_notes)

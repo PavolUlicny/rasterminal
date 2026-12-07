@@ -17,6 +17,7 @@
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "src/platform/path.h"
+#include "src/platform/thread_pool.h"
 
 #include <algorithm>
 #include <cmath>
@@ -5059,8 +5060,9 @@ TEST(gltf_scene, embedded_textures_decode_on_several_threads)
         R"(},{"buffer":0,"byteOffset":)" + std::to_string(garbage) + R"(,"byteLength":4}],)" +
         R"("buffers":[{"byteLength":)" + std::to_string(bin.size()) + "}]}";
     const GltfFile file("textures_on_threads.glb", make_glb(json, bin));
+    platform::ThreadPool pool(4);
     importer::ImportOptions options;
-    options.threads = 4;
+    options.pool = &pool;
     const importer::ImportResult result =
         importer::import_scene(file.path(), options, importer::HandlerTable{ GLTF_TABLE, std::size(GLTF_TABLE) });
     if (!result.ok)

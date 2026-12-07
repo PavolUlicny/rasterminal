@@ -8,6 +8,7 @@
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
 #include "src/platform/path.h"
+#include "src/platform/thread_pool.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -1579,8 +1580,9 @@ TEST(obj_scene, images_decode_on_several_threads)
         "obj_scene_parallel", "newmtl A\nmap_Kd obj_scene_par_a.bmp\nnewmtl B\nmap_Kd obj_scene_par_b.bmp\n",
         "usemtl A\nf 1 2 3\nusemtl B\nf 3 2 1\n"
     );
+    platform::ThreadPool pool(4);
     importer::ImportOptions options;
-    options.threads = 4;
+    options.pool = &pool;
     const importer::ImportResult result = importer::import_scene(model.obj.path, options);
     ASSERT_TRUE(result.ok);
     const scene::Scene &scene = result.scene;

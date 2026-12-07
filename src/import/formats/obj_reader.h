@@ -10,6 +10,11 @@
 #include <utility>
 #include <vector>
 
+namespace platform
+{
+    class ThreadPool;
+} // namespace platform
+
 // Reads the polygonal statements of a Wavefront OBJ file (FILE FORMATS 4.2, appendix B1) into
 // flat arrays, without interpreting them for a scene.
 namespace importer::obj
@@ -116,14 +121,14 @@ namespace importer::obj
 
     struct ReadOptions
     {
-        int threads = 1;
-        // Bytes read per pass, split among the threads; 0 picks a size from the thread count.
+        platform::ThreadPool *pool = nullptr; // null reads on the caller
+        // Bytes read per pass, split among the pool's slots; 0 picks a size from their count.
         size_t block_bytes = 0;
     };
 
     // False with `error` set when the file cannot be read or breaks the format's rules.
     [[nodiscard]] bool read_obj(const std::string &path, const ReadOptions &options, Document &out, std::string &error);
 
-    // The same for text already in memory, split into up to `chunks` pieces read in parallel.
-    [[nodiscard]] bool parse_obj(std::string_view text, int chunks, Document &out, std::string &error);
+    // The same for text already in memory, split into a piece per pool slot.
+    [[nodiscard]] bool parse_obj(std::string_view text, platform::ThreadPool *pool, Document &out, std::string &error);
 } // namespace importer::obj

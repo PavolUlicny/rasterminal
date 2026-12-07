@@ -2,17 +2,15 @@
 
 #include "src/import/formats/obj_text.h"
 #include "src/import/numbers.h"
-#include "src/platform/scoped_threads.h"
+#include "src/platform/thread_pool.h"
 #include "src/platform/path.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <ios>
 #include <string>
 #include <system_error>
@@ -520,50 +518,27 @@ namespace importer::obj
             Chunk &chunk_;
         };
 
-        // Runs task(0) to task(count - 1), each on a thread of its own but the first, which
-        // runs on the caller's. The lowest-numbered task's exception reaches the caller once
-        // all have finished, as one escaping a thread would end the process.
-        template <typename Task> void run(size_t count, const Task &task)
+        // Runs task(0) to task(count - 1) on `pool`, or in order when it is null.
+        template <typename Task> void run(platform::ThreadPool *pool, size_t count, const Task &task)
         {
-            if (count == 0)
+            if (pool == nullptr)
             {
-                return;
-            }
-            std::vector<std::exception_ptr> failures(count);
-            const auto guarded = [&](size_t i)
-            {
-                try
+                for (size_t i = 0; i < count; i++)
                 {
                     task(i);
                 }
-                catch (...)
-                {
-                    failures[i] = std::current_exception();
-                }
-            };
-            {
-                platform::ScopedThreads threads(count - 1);
-                for (size_t i = 1; i < count; i++)
-                {
-                    threads.launch(std::cref(guarded), i);
-                }
-                guarded(0);
+                return;
             }
-            for (const std::exception_ptr &failure : failures)
-            {
-                if (failure)
-                {
-                    std::rethrow_exception(failure);
-                }
-            }
+            pool->parallel_for(count, 1, [&task](size_t i, size_t /*end*/, size_t /*slot*/) { task(i); });
         }
 
-        // Copies `count` entries on up to `threads` threads, each taking at least 256 KiB.
-        template <typename T> void parallel_copy(const T *from, size_t count, T *to, size_t threads)
+        // Copies `count` entries in ranges of at least 256 KiB, one per pool slot at most.
+        template <typename T> void parallel_copy(const T *from, size_t count, T *to, platform::ThreadPool *pool)
         {
             constexpr size_t kMinRange = (size_t{ 1 } << 18U) / sizeof(T);
-            const size_t ranges = std::max<size_t>(1, std::min(threads, count / kMinRange));
-            run(ranges,
+            const size_t slots = pool == nullptr ? 1 : pool->concurrency();
+            const size_t ranges = std::max<size_t>(1, std::min(slots, count / kMinRange));
+            run(pool, ranges,
                 [&](size_t i)
                 {
                     const size_t begin = count / ranges * i;
@@ -575,8 +550,8 @@ namespace importer::obj
         // Sizes `list` to `size` entries and leaves the new ones unwritten. Growth past the
         // capacity at least doubles it, as sizing to each block would reallocate on every block,
         // up to max_size(), which a size that fits must not be refused for. The old entries move
-        // on `threads` threads.
-        template <typename T> void fit(Array<T> &list, size_t size, size_t threads)
+        // on `pool`.
+        template <typename T> void fit(Array<T> &list, size_t size, platform::ThreadPool *pool)
         {
             if (size > list.capacity())
             {
@@ -584,7 +559,7 @@ namespace importer::obj
                 const size_t doubled = list.capacity() <= list.max_size() / 2 ? list.capacity() * 2 : list.max_size();
                 bigger.reserve(std::max(size, doubled));
                 bigger.resize(list.size());
-                parallel_copy(list.data(), list.size(), bigger.data(), threads);
+                parallel_copy(list.data(), list.size(), bigger.data(), pool);
                 list.swap(bigger);
             }
             list.resize(size);
@@ -615,16 +590,15 @@ namespace importer::obj
         class Reader
         {
           public:
-            explicit Reader(Document &out) : out_(out) {}
+            Reader(Document &out, platform::ThreadPool *pool) : out_(out), pool_(pool) {}
 
             // Reads `text`, which ends at a statement boundary, in up to `pieces` chunks.
-            bool block(std::string_view text, int pieces, std::string &error)
+            bool block(std::string_view text, size_t pieces, std::string &error)
             {
                 std::vector<size_t> cuts{ 0 };
                 // Below this a piece is not worth a thread.
                 constexpr size_t kMinPiece = size_t{ 1 } << 18U;
-                const size_t wanted =
-                    std::max<size_t>(1, std::min(static_cast<size_t>(std::max(pieces, 1)), text.size() / kMinPiece));
+                const size_t wanted = std::max<size_t>(1, std::min(pieces, text.size() / kMinPiece));
                 for (size_t i = 1; i < wanted; i++)
                 {
                     const size_t target = std::max(cuts.back(), text.size() / wanted * i);
@@ -638,9 +612,9 @@ namespace importer::obj
                 cuts.push_back(text.size());
 
                 std::vector<Chunk> chunks(cuts.size() - 1);
-                run(chunks.size(),
+                run(pool_, chunks.size(),
                     [&](size_t i) { ChunkParser(chunks[i]).parse(text.substr(cuts[i], cuts[i + 1] - cuts[i])); });
-                return merge(chunks, static_cast<size_t>(std::max(pieces, 1)), error);
+                return merge(chunks, error);
             }
 
             bool finish(std::string &error)
@@ -680,8 +654,8 @@ namespace importer::obj
 
           private:
             // Places a block's chunks in file order, then sizes the arrays once for all of them
-            // and writes each chunk's entries on a thread of its own.
-            bool merge(std::vector<Chunk> &chunks, size_t threads, std::string &error)
+            // and writes each chunk's entries in parallel.
+            bool merge(std::vector<Chunk> &chunks, std::string &error)
             {
                 const size_t first_position = out_.positions.size() / 3;
                 Placement next;
@@ -722,21 +696,21 @@ namespace importer::obj
                     colored = colored || !chunk.colored.empty();
                 }
 
-                fit(out_.positions, next.positions * 3, threads);
-                fit(out_.texcoords, next.texcoords * 2, threads);
-                fit(out_.normals, next.normals * 3, threads);
-                fit(out_.corners, next.corners, threads);
-                fit(out_.elements, next.elements, threads);
+                fit(out_.positions, next.positions * 3, pool_);
+                fit(out_.texcoords, next.texcoords * 2, pool_);
+                fit(out_.normals, next.normals * 3, pool_);
+                fit(out_.corners, next.corners, pool_);
+                fit(out_.elements, next.elements, pool_);
                 if (colored)
                 {
                     // Vertices before the first color are white.
                     const size_t white = out_.colored.size();
-                    fit(out_.colors, next.positions * 3, threads);
-                    fit(out_.colored, next.positions, threads);
+                    fit(out_.colors, next.positions * 3, pool_);
+                    fit(out_.colored, next.positions, pool_);
                     std::fill(out_.colors.data() + (white * 3), out_.colors.data() + (first_position * 3), 1.0f);
                     std::fill(out_.colored.data() + white, out_.colored.data() + first_position, uint8_t{ 0 });
                 }
-                run(chunks.size(),
+                run(pool_, chunks.size(),
                     [&](size_t i)
                     {
                         write(chunks[i], placements[i], colored);
@@ -869,6 +843,7 @@ namespace importer::obj
             // The caller's document for the length of the read; the reader is never copied or stored.
             // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
             Document &out_;
+            platform::ThreadPool *pool_;
             GlobalState current_;
             std::unordered_map<std::string, uint32_t> objects_;
             std::unordered_map<std::string, uint32_t> groups_;
@@ -876,6 +851,11 @@ namespace importer::obj
             std::unordered_map<ElementState, uint32_t, StateHash<ElementState>> states_;
             uint64_t line_ = 1;
         };
+
+        size_t pieces(const platform::ThreadPool *pool)
+        {
+            return pool == nullptr ? 1 : pool->concurrency();
+        }
 
         // The position just past the last statement boundary in `text`, or npos.
         size_t last_boundary(std::string_view text, bool complete)
@@ -898,15 +878,15 @@ namespace importer::obj
     } // namespace
 
     // cppcheck-suppress unusedFunction -- tests read it.
-    bool parse_obj(std::string_view text, int chunks, Document &out, std::string &error)
+    bool parse_obj(std::string_view text, platform::ThreadPool *pool, Document &out, std::string &error)
     {
         out = Document{};
         if (!strip_byte_order_mark(text, "OBJ", error))
         {
             return false;
         }
-        Reader reader(out);
-        return reader.block(text, chunks, error) && reader.finish(error);
+        Reader reader(out, pool);
+        return reader.block(text, pieces(pool), error) && reader.finish(error);
     }
 
     bool read_obj(const std::string &path, const ReadOptions &options, Document &out, std::string &error)
@@ -918,13 +898,12 @@ namespace importer::obj
             error = "cannot read " + path;
             return false;
         }
-        const int threads = std::max(options.threads, 1);
+        const size_t threads = pieces(options.pool);
         // 8 MiB a thread, up to 1 GiB, which also keeps the product from wrapping on 32-bit.
         constexpr size_t kPerThread = size_t{ 8 } << 20U;
         constexpr size_t kMaxBlock = size_t{ 1 } << 30U;
-        size_t block = options.block_bytes != 0
-                           ? options.block_bytes
-                           : std::min(static_cast<size_t>(threads), kMaxBlock / kPerThread) * kPerThread;
+        size_t block =
+            options.block_bytes != 0 ? options.block_bytes : std::min(threads, kMaxBlock / kPerThread) * kPerThread;
         // A file smaller than a block is read whole by one read one byte longer than it, which
         // also finds its end, so the buffer stays the size of the file.
         std::error_code ec;
@@ -933,7 +912,7 @@ namespace importer::obj
         {
             block = static_cast<size_t>(size) + 1;
         }
-        Reader reader(out);
+        Reader reader(out, options.pool);
         std::string buffer;
         size_t skip = 0;
         bool first = true;

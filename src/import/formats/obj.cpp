@@ -1127,7 +1127,7 @@ namespace importer
     {
         obj::Document document;
         obj::ReadOptions options;
-        options.threads = ctx.options.threads;
+        options.pool = ctx.options.pool;
         std::string error;
         if (!obj::read_obj(ctx.path, options, document, error))
         {

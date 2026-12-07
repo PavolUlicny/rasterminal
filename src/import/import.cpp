@@ -6,7 +6,6 @@
 #include "src/scene/scene.h"
 #include "src/scene/validate.h"
 
-#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <optional>
@@ -34,7 +33,6 @@ namespace importer
             ctx->path = path;
             ctx->extension = std::string(matched);
             ctx->options = options;
-            ctx->options.threads = std::max(ctx->options.threads, 1);
             ctx->resources = Resources(path);
 
             scene::Scene scene;
@@ -48,7 +46,7 @@ namespace importer
                 return result;
             }
 
-            decode_images(scene, ctx->options.threads, ctx->diagnostics);
+            decode_images(scene, ctx->options.pool, ctx->diagnostics);
             restore_replaced_factors(scene, ctx->replaced_factors);
 
             const std::string problem = scene::validate(scene);

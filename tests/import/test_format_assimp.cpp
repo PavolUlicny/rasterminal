@@ -2157,7 +2157,7 @@ TEST(assimp_scene, amf_raw_embedded_texture)
 
     // The loader filled the levels, so decoding must leave them as they are.
     importer::Diagnostics diagnostics;
-    importer::decode_images(scene, 1, diagnostics);
+    importer::decode_images(scene, nullptr, diagnostics);
     ASSERT_EQ(scene.images[0].source_channels, scene::SourceChannels::RGB);
     ASSERT_EQ(scene.images[0].levels.size(), size_t{ 1 });
     ASSERT_EQ(scene.images[0].levels[0].pixels[1], uint8_t{ 128 });
