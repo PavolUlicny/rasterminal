@@ -290,11 +290,14 @@ target_compile_options(rasterminal_warnings INTERFACE
 # overrides the RelWithDebInfo and MinSizeRel defaults.
 # Release builds retain the compiler's hardening defaults. Any exception requires a repeatable
 # end-to-end benchmark and a documented security tradeoff.
+# RTTI stays on: under -fno-rtti Clang gives each catch of a standard type its own hidden
+# type_info, which libc++ on Apple arm64 compares by address, so exceptions libc++ throws itself
+# (bad_alloc, length_error) miss `catch (const std::exception &)`.
 set(RASTERMINAL_RELEASE_OPTS
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:
     -O3;-funroll-loops;-ffast-math;-fno-finite-math-only;
     -ffunction-sections;-fdata-sections;
-    -fno-rtti;-fomit-frame-pointer;-fstrict-aliasing;
+    -fomit-frame-pointer;-fstrict-aliasing;
     -fmerge-all-constants;-fvisibility=hidden;-fvisibility-inlines-hidden;
     -fno-asynchronous-unwind-tables;-pipe>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>>:
@@ -488,8 +491,8 @@ rasterminal_enable_ipo(rasterminal)
 
 # Test binary
 if(RASTERMINAL_BUILD_TESTS)
-  # The test framework needs RTTI, so test sources take their own options; the modules they
-  # link keep the release options.
+  # Test sources add stack protection and fortified libc calls; the modules they link keep the
+  # release options.
   set(RASTERMINAL_TEST_OPTS
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:
       -O3;-funroll-loops;-ffast-math;-fno-finite-math-only;
