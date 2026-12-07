@@ -532,6 +532,7 @@ rasterminal_module(output
     src/output/png/png.cpp
     src/output/sixel/sixel.cpp
     src/output/sixel/sixel_palette.cpp
+    src/output/sixel/sixel_presenter.cpp
   USES terminal platform math
   LIBS rasterminal_vendor rasterminal_c)
 rasterminal_module(ui USES terminal platform math)
@@ -611,6 +612,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/output/test_kitty.cpp
     tests/output/test_kitty_encoder.cpp
     tests/output/test_png.cpp
+    tests/output/test_sixel.cpp
     tests/output/test_sixel_encoder.cpp
     tests/output/test_sixel_palette.cpp
     tests/import/test_byte_reader.cpp
