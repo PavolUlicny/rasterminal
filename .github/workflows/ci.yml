@@ -376,7 +376,7 @@ jobs:
           | xargs -0 npx --yes markdownlint-cli@0.50.0
 
   source-checks:
-    name: layer and shared-math checks
+    name: source checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -388,6 +388,9 @@ jobs:
         run: |
           python3 tools/check_shared_math.py --self-test
           python3 tools/check_shared_math.py
+
+      - name: Fixtures match their generator
+        run: python3 tests/fixtures/make_fixtures.py --check
 
   clang-format:
     name: clang-format

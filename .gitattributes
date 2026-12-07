@@ -12,3 +12,6 @@ vendor/draco/draco_impl.cpp diff merge
 vendor/meshoptimizer/meshoptimizer_impl.cpp diff merge
 # The refresh recipe strips this generated header by hand, so its diffs carry meaning.
 vendor/draco/src/draco/draco_features.h diff merge
+
+# The fixtures must match their generator byte for byte, so checkouts keep their line endings.
+tests/fixtures/** -text

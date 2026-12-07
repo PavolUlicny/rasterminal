@@ -535,6 +535,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_images.cpp
     tests/import/test_image_decode.cpp
     tests/import/test_dds.cpp
+    tests/import/test_fixtures.cpp
     tests/import/test_format_stl.cpp
     tests/import/test_ply_reader.cpp
     tests/import/test_format_ply.cpp
