@@ -594,13 +594,6 @@ namespace prep
                 return phong.diffuse_texture;
             }
 
-            static float phong_roughness(float exponent)
-            {
-                // The Beckmann width matching Blinn-Phong, used as the GGX alpha.
-                const float alpha = std::sqrt(2.0f / (exponent + 2.0f));
-                return std::sqrt(alpha);
-            }
-
             // Normal, occlusion, emission and the lightmap layer, which only lit materials read.
             void lighting_slots(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
             {
@@ -828,6 +821,13 @@ namespace prep
             std::map<std::pair<uint32_t, Channel>, Coverage> m_coverage;
         };
     } // namespace
+
+    float phong_roughness(float exponent)
+    {
+        // The Beckmann width matching Blinn-Phong, used as the GGX alpha.
+        const float alpha = std::sqrt(2.0f / (exponent + 2.0f));
+        return std::sqrt(alpha);
+    }
 
     MaterialResult prepare_materials(const scene::Scene &scene, platform::ThreadPool *pool)
     {

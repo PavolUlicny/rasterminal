@@ -70,6 +70,10 @@ namespace prep
         std::vector<std::string> notes;     // load notes, in material order, one per kind
     };
 
+    // Roughness for a Phong exponent of 0 or more (PLAN 6.2). Shininess maps go through it per
+    // texel, so a map and a constant exponent agree.
+    [[nodiscard]] float phong_roughness(float exponent);
+
     // `scene` must have passed scene::validate. The pool runs the alpha scans of large images;
     // null runs everything on the caller. The result does not depend on the pool's size.
     [[nodiscard]] MaterialResult prepare_materials(const scene::Scene &scene, platform::ThreadPool *pool);
