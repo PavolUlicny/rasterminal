@@ -1,0 +1,196 @@
+#pragma once
+
+// Everything both backends need from a loaded file, built once per load by preparation
+// (PLAN 6) and uploaded with render::Backend::upload. Backend-neutral: no GPU layout, no SIMD
+// layout. The frame module reads the scene metadata every frame to produce a frame::FrameDesc.
+
+#include "src/math/linalg.h"
+#include "src/prep/material.h"
+#include "src/scene/scene.h"
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace prep
+{
+    struct Bounds
+    {
+        vec3 min = { 0.0f, 0.0f, 0.0f };
+        vec3 max = { 0.0f, 0.0f, 0.0f };
+        vec3 center = { 0.0f, 0.0f, 0.0f }; // of the bounding sphere
+        float radius = 0.0f;
+    };
+
+    // World space is double: a CAD or GIS model far from the origin keeps its precision until
+    // the frame module makes it camera-relative.
+    struct WorldBounds
+    {
+        scene::dvec3 min;
+        scene::dvec3 max;
+        scene::dvec3 center; // of the bounding sphere
+        double radius = 0.0;
+    };
+
+    // Vertex color set 0 as unorm16 per channel: half the memory of float and exact enough for
+    // 8-bit sources.
+    struct Color16
+    {
+        uint16_t r = 0;
+        uint16_t g = 0;
+        uint16_t b = 0;
+        uint16_t a = 0;
+    };
+
+    // Primitives at most this many triangles (or points, or segments). The transparent node
+    // stores the primitive index in 30 bits beside a 2-bit blend mode (PLAN 5.5).
+    inline constexpr uint32_t MAX_PRIMITIVE_ELEMENTS = 1u << 30;
+
+    // Separate arrays per stream. Positions are relative to the source scene::Mesh::origin, as
+    // the scene stores them.
+    struct PreparedPrimitive
+    {
+        scene::Topology topology = scene::Topology::Triangles;
+        std::vector<vec3> positions;
+        std::vector<vec3> normals; // generated where the file had none (PLAN 6.1)
+        // Filled when any material the primitive can use, through variants too, samples a
+        // normal map; w is the handedness sign, bitangent = w * cross(normal, xyz).
+        std::vector<vec4> tangents;
+        // The UV sets the primitive's reachable materials read, at the indices their
+        // TextureSlot::uv_set names. An index no material reads holds an empty array.
+        std::vector<std::vector<vec2>> uvs;
+        std::vector<Color16> colors;   // color set 0, face colors folded in; empty when none
+        std::vector<uint32_t> indices; // triangle or segment lists; empty for points
+        // Per triangle, bit i set when the edge from corner i to corner (i + 1) % 3 is an edge
+        // of the source polygon rather than a diagonal added by triangulation.
+        std::vector<uint8_t> edge_masks;
+        std::vector<uint32_t> edges; // unique real edges as vertex index pairs, for the wireframe style
+        Bounds bounds;
+        uint32_t material = 0; // index into PreparedScene::materials; 0 is the default material
+        // Material per scene variant index, NONE where the variant does not remap this primitive.
+        std::vector<uint32_t> variant_materials;
+
+        // Kept for the frame module, which deforms on the CPU: morph targets and joint sets as
+        // the scene stores them, remapped to this primitive's vertices.
+        std::vector<scene::MorphTarget> targets;
+        std::vector<scene::JointSet> joints;
+
+        // The scene primitive this one came from. A source above MAX_PRIMITIVE_ELEMENTS becomes
+        // several consecutive prepared primitives with the same source.
+        uint32_t source_primitive = 0;
+    };
+
+    // Same index as scene::Scene::meshes, so nodes keep addressing meshes by their scene index.
+    struct PreparedMesh
+    {
+        std::vector<PreparedPrimitive> primitives;
+    };
+
+    enum class TexelFormat : uint8_t
+    {
+        RGBA8,
+        RGBA16,
+        RGBA16F,
+        RGBA32F,
+    };
+
+    struct MipLevel
+    {
+        uint32_t width = 0;
+        uint32_t height = 0;
+        size_t offset = 0; // bytes into PreparedImage::texels, layer 0; layers follow each other
+    };
+
+    // A decoded image with its full mip chain (PLAN 6.3), level 0 first. Cube maps have six
+    // layers per level, +X -X +Y -Y +Z -Z.
+    struct PreparedImage
+    {
+        TexelFormat format = TexelFormat::RGBA8;
+        uint32_t layers = 1;
+        std::vector<MipLevel> levels;
+        std::vector<uint8_t> texels;
+        // How materials sample it. RGBA8 can be both, read through two views of one image;
+        // 16-bit images sampled as sRGB were decoded to linear RGBA16F by preparation.
+        bool srgb = false;
+        bool linear = false;
+    };
+
+    enum class Filter : uint8_t
+    {
+        Nearest,
+        Linear,
+    };
+
+    enum class Wrap : uint8_t
+    {
+        Repeat,
+        MirroredRepeat,
+        ClampToEdge,
+    };
+
+    struct Sampler
+    {
+        Filter mag = Filter::Linear;
+        Filter min = Filter::Linear;
+        Filter mip = Filter::Linear;
+        Wrap wrap_u = Wrap::Repeat;
+        Wrap wrap_v = Wrap::Repeat;
+        float anisotropy = 8.0f; // 1 turns it off; 8 on both backends (PLAN 5.13)
+    };
+
+    // An image read through a sampler, as glTF textures are. Several textures may share an
+    // image, which is decoded and uploaded once.
+    struct Texture
+    {
+        uint32_t image = 0;
+        uint32_t sampler = 0;
+    };
+
+    // A prepared environment (PLAN 6.4): the default one, a user's file, or a file's
+    // EXT_lights_image_based.
+    struct Environment
+    {
+        // GGX-prefiltered cube, RGBA16F, six levels for roughness level / 5. Level 0 is the
+        // unfiltered cube.
+        PreparedImage specular;
+        // Equirectangular radiance for the background, RGBA16F. Empty for an
+        // EXT_lights_image_based environment, which draws the background from specular level 0.
+        PreparedImage background;
+        std::array<vec3, 9> irradiance = {}; // order-2 SH of the radiance, linear
+        // The derived shadow light (PLAN 5.6.1): direction toward the light, its color, and the
+        // SH of the irradiance with that light removed.
+        vec3 light_direction = { 0.0f, 1.0f, 0.0f };
+        vec3 light_color = { 0.0f, 0.0f, 0.0f };
+        std::array<vec3, 9> ambient = {};
+        // EXT_lights_image_based carries its own rotation and intensity; 1 and identity for files.
+        scene::dquat rotation;
+        float intensity = 1.0f;
+    };
+
+    struct PreparedScene
+    {
+        std::vector<PreparedMesh> meshes;
+        std::vector<Material> materials;   // [0] is the default material (DECISIONS 2.6)
+        std::vector<uint32_t> layer_table; // parameter blocks, see Material::layer_offset
+        std::vector<PreparedImage> images;
+        std::vector<Sampler> samplers;
+        std::vector<Texture> textures;
+        // [0] is the environment chosen with --environment (the built-in default unless
+        // `none`, in which case it is all zero); the file's EXT_lights_image_based follow in
+        // scene order.
+        std::vector<Environment> environments;
+        // The split-sum lookup table, 128 by 128, RG as RGBA16F. Computed once per process and
+        // shared by every scene.
+        std::shared_ptr<const PreparedImage> brdf_table;
+
+        // The imported scene with its meshes, images and textures moved into the arrays above
+        // (left empty here): nodes, skins, animations, cameras, lights, LOD groups and variants
+        // as the file states them.
+        scene::Scene metadata;
+        WorldBounds bounds; // of every drawn primitive at the rest pose of the default scene
+
+        std::vector<std::string> notes; // load notes for the HUD and --info
+    };
+} // namespace prep
