@@ -567,6 +567,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/math/test_fastmath.cpp
     tests/math/test_linalg.cpp
     tests/prep/test_material.cpp
+    tests/viewer/test_actions.cpp
     ${RASTERMINAL_WINDOWS_MANIFEST})
   target_link_libraries(rasterminal_tests PRIVATE
     rasterminal_viewer
