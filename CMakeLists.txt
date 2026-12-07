@@ -476,8 +476,14 @@ rasterminal_module(import
   USES scene platform math
   LIBS assimp::assimp rasterminal_vendor rasterminal_c rasterminal_meshoptimizer)
 rasterminal_module(prep
-  SOURCES src/prep/materials.cpp
-  USES scene platform math)
+  SOURCES
+    src/prep/materials.cpp
+    src/prep/geometry.cpp
+    src/prep/mikktspace.cpp
+  USES scene platform math
+  LIBS rasterminal_meshoptimizer)
+# Only src/prep/mikktspace.cpp includes the MikkTSpace port.
+target_include_directories(rasterminal_prep SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/mikktspace)
 rasterminal_module(frame
   SOURCES
     src/frame/hierarchy.cpp
@@ -628,6 +634,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/math/test_camera.cpp
     tests/prep/test_material.cpp
     tests/prep/test_materials.cpp
+    tests/prep/test_geometry.cpp
     tests/frame/test_runtime.cpp
     tests/render/test_interfaces.cpp
     tests/viewer/test_actions.cpp

@@ -59,7 +59,8 @@ namespace prep
         // normal map; w is the handedness sign, bitangent = w * cross(normal, xyz).
         std::vector<vec4> tangents;
         // The UV sets the primitive's reachable materials read, at the indices their
-        // TextureSlot::uv_set names. An index no material reads holds an empty array.
+        // TextureSlot::uv_set names. An index no material reads, or one naming a set the
+        // primitive lacks, holds an empty array.
         std::vector<std::vector<vec2>> uvs;
         std::vector<Color16> colors;   // color set 0, face colors folded in; empty when none
         std::vector<uint32_t> indices; // triangle or segment lists; empty for points
@@ -73,7 +74,8 @@ namespace prep
         std::vector<uint32_t> variant_materials;
 
         // Kept for the frame module, which deforms on the CPU: morph targets and joint sets as
-        // the scene stores them, remapped to this primitive's vertices.
+        // the scene stores them, remapped to this primitive's vertices. Morph UV deltas are
+        // indexed like `uvs`, and color deltas keep set 0 only, in the file's color space.
         std::vector<scene::MorphTarget> targets;
         std::vector<scene::JointSet> joints;
 
@@ -86,6 +88,8 @@ namespace prep
     struct PreparedMesh
     {
         std::vector<PreparedPrimitive> primitives;
+        scene::dvec3 origin;              // scene::Mesh::origin; primitive positions are relative to it
+        std::vector<float> morph_weights; // scene::Mesh::morph_weights, the default target weights
     };
 
     enum class TexelFormat : uint8_t
