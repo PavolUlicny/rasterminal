@@ -1,0 +1,606 @@
+#include "src/frame/runtime.h"
+
+#include "src/frame/frame_desc.h"
+#include "src/frame/frame_input.h"
+#include "src/frame/hierarchy.h"
+#include "src/frame/look.h"
+#include "src/math/bounds.h"
+#include "src/math/dlinalg.h"
+#include "src/math/linalg.h"
+#include "src/math/projection.h"
+#include "src/prep/material.h"
+#include "src/prep/prepared_scene.h"
+#include "src/scene/scene.h"
+#include "src/scene/types.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <numbers>
+#include <span>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+namespace frame
+{
+    namespace
+    {
+        constexpr double INF = std::numeric_limits<double>::infinity();
+
+        struct UnitScale
+        {
+            std::string_view format; // scene::SourceInfo::format
+            float scale;
+        };
+
+        // Relative light intensities into the renderer's units, per source format. Every factor
+        // stays 1 until task 4.2a calibrates them against one Blender scene exported to each
+        // format (DECISIONS 1, Light unit calibration). Photometric formats such as glTF need no
+        // row.
+        constexpr std::array UNIT_SCALES = {
+            UnitScale{ "FBX", 1.0f },
+            UnitScale{ "Assimp", 1.0f },
+        };
+
+        float unit_scale(const scene::Light &light, std::string_view format)
+        {
+            if (light.unit == scene::LightUnit::Photometric)
+            {
+                return 1.0f;
+            }
+            const std::span<const UnitScale> rows(UNIT_SCALES);
+            const auto row = std::ranges::find_if(rows, [&](const UnitScale &r) { return r.format == format; });
+            return row != rows.end() ? row->scale : 1.0f;
+        }
+
+        prep::WorldBounds world_bounds_of(const dbox &box)
+        {
+            prep::WorldBounds bounds;
+            if (box.empty)
+            {
+                return bounds;
+            }
+            bounds.min = box.min;
+            bounds.max = box.max;
+            bounds.center = box.center();
+            bounds.radius = box.radius();
+            return bounds;
+        }
+
+        dvec3 translation(const dmat4 &m) noexcept
+        {
+            return { m.m[12], m.m[13], m.m[14] };
+        }
+
+        double determinant3(const dmat4 &m) noexcept
+        {
+            const std::array<double, 16> &a = m.m;
+            return (a[0] * ((a[5] * a[10]) - (a[9] * a[6]))) - (a[4] * ((a[1] * a[10]) - (a[9] * a[2]))) +
+                   (a[8] * ((a[1] * a[6]) - (a[5] * a[2])));
+        }
+
+        uint32_t material_of(const prep::PreparedPrimitive &primitive, uint32_t variant) noexcept
+        {
+            if (variant < primitive.variant_materials.size() && primitive.variant_materials[variant] != scene::NONE)
+            {
+                return primitive.variant_materials[variant];
+            }
+            return primitive.material;
+        }
+
+        DrawClass draw_class_of(scene::Topology topology, const prep::Material *material) noexcept
+        {
+            if (topology == scene::Topology::Points)
+            {
+                return DrawClass::Points;
+            }
+            if (topology == scene::Topology::Lines)
+            {
+                return DrawClass::Lines;
+            }
+            if (material == nullptr)
+            {
+                return DrawClass::Opaque;
+            }
+            switch (material->alpha_class)
+            {
+            case prep::AlphaClass::Mask:
+                return DrawClass::Mask;
+            case prep::AlphaClass::Blend:
+                return DrawClass::Blend;
+            case prep::AlphaClass::Opaque:
+                break;
+            }
+            return DrawClass::Opaque;
+        }
+
+        // Matches the draw order, then generation order: the order is total, so std::sort is
+        // deterministic without the buffer std::stable_sort allocates.
+        template <class Item> auto sort_key(const Item &item)
+        {
+            return std::tie(item.draw_class, item.mesh, item.primitive, item.material, item.flip, item.sequence);
+        }
+
+        template <class Item> bool same_draw(const Item &a, const Item &b) noexcept
+        {
+            return a.draw_class == b.draw_class && a.mesh == b.mesh && a.primitive == b.primitive &&
+                   a.material == b.material && a.flip == b.flip;
+        }
+
+        mat4 rotation_matrix(const std::array<dvec3, 3> &axes) noexcept
+        {
+            mat4 m;
+            for (size_t c = 0; c < 3; ++c)
+            {
+                m.m[c][0] = static_cast<float>(axes[c].x);
+                m.m[c][1] = static_cast<float>(axes[c].y);
+                m.m[c][2] = static_cast<float>(axes[c].z);
+            }
+            m.m[3][3] = 1.0f;
+            return m;
+        }
+
+        mat4 transposed(const mat4 &a) noexcept
+        {
+            mat4 m;
+            for (size_t c = 0; c < 4; ++c)
+            {
+                for (size_t r = 0; r < 4; ++r)
+                {
+                    m.m[c][r] = a.m[r][c];
+                }
+            }
+            return m;
+        }
+
+        double viewport_aspect(const FrameInput &input) noexcept
+        {
+            if (input.output_width == 0 || input.output_height == 0)
+            {
+                return 1.0;
+            }
+            return static_cast<double>(input.output_width) / static_cast<double>(input.output_height);
+        }
+    } // namespace
+
+    Runtime::Runtime(const prep::PreparedScene &scene) : m_scene(&scene) {}
+
+    void Runtime::start()
+    {
+        const scene::Scene &meta = m_scene->metadata;
+        m_hierarchy = detail::build_hierarchy(meta);
+        m_camera_nodes.assign(meta.cameras.size(), scene::NONE);
+        for (size_t i = 0; i < meta.nodes.size(); ++i)
+        {
+            const uint32_t camera = meta.nodes[i].camera;
+            if (camera < m_camera_nodes.size() && m_camera_nodes[camera] == scene::NONE)
+            {
+                m_camera_nodes[camera] = static_cast<uint32_t>(i);
+            }
+        }
+        const size_t groups = m_hierarchy.groups.size();
+        m_group_centers.resize(groups);
+        m_group_radii.resize(groups);
+        m_group_origins.resize(groups);
+        m_levels.assign(groups, scene::NONE);
+        if (std::ranges::any_of(meta.lights, [](const scene::Light &l) { return l.type == scene::LightType::Area; }))
+        {
+            m_notes.emplace_back("area lights are drawn as spot lights with a 90 degree cone");
+        }
+    }
+
+    // World transforms, the scene bounds and the LOD groups' spheres: everything that moves
+    // with a node, here only with the up axis until animation arrives.
+    void Runtime::place_scene(scene::Axis up)
+    {
+        detail::compute_worlds(m_hierarchy, detail::up_rotation(up), m_world);
+        dbox box;
+        detail::add_drawn_bounds(*m_scene, m_hierarchy, m_world, m_hierarchy.roots, m_stack, box);
+        m_bounds = world_bounds_of(box);
+
+        for (size_t g = 0; g < m_hierarchy.groups.size(); ++g)
+        {
+            const uint32_t owner = m_hierarchy.groups[g].owner;
+            const std::vector<uint32_t> &levels = m_hierarchy.groups[g].lod->levels;
+            m_group_origins[g] = translation(m_world[owner]);
+            dbox group;
+            if (!levels.empty())
+            {
+                detail::add_drawn_bounds(*m_scene, m_hierarchy, m_world, std::span(levels).first(1), m_stack, group);
+            }
+            m_group_centers[g] = group.empty ? m_group_origins[g] : group.center();
+            m_group_radii[g] = group.radius();
+        }
+    }
+
+    Runtime::Eye Runtime::eye_for(const FrameInput &input) const
+    {
+        Eye eye;
+        const scene::Scene &meta = m_scene->metadata;
+        const uint32_t index = input.scene_camera;
+        if (index < meta.cameras.size() && m_camera_nodes[index] != scene::NONE)
+        {
+            // The node's scale moves and turns the camera but does not scale it (scene.h,
+            // Camera), so the axes are orthonormalized: back from +Z, up from +Y.
+            const scene::Camera &camera = meta.cameras[index];
+            const dmat4 &world = m_world[m_camera_nodes[index]];
+            dvec3 back = normalize(dvec3{ world.m[8], world.m[9], world.m[10] });
+            const dvec3 y{ world.m[4], world.m[5], world.m[6] };
+            dvec3 up = normalize(y - (back * dot(y, back)));
+            if (dot(back, back) == 0.0 || dot(up, up) == 0.0)
+            {
+                back = { 0.0, 0.0, 1.0 };
+                up = { 0.0, 1.0, 0.0 };
+            }
+            eye.position = translation(world);
+            eye.axes = { cross(up, back), up, back };
+            eye.projection = camera.projection;
+            eye.yfov = camera.yfov;
+            eye.ymag = camera.ymag;
+            // glTF allows a zero znear, which a reverse-Z perspective cannot use.
+            const bool usable =
+                std::isfinite(camera.znear) &&
+                (camera.projection == scene::Projection::Orthographic ? camera.znear >= 0.0 : camera.znear > 0.0);
+            eye.znear = usable ? camera.znear : input.camera.znear;
+            eye.zfar = std::isfinite(camera.zfar) && camera.zfar > eye.znear ? camera.zfar : INF;
+        }
+        else
+        {
+            const dquat q = normalize(input.camera.orientation);
+            eye.position = input.camera.position;
+            eye.axes = { rotate(q, { 1.0, 0.0, 0.0 }), rotate(q, { 0.0, 1.0, 0.0 }), rotate(q, { 0.0, 0.0, 1.0 }) };
+            eye.projection = input.camera.projection;
+            eye.yfov = input.camera.yfov;
+            eye.ymag = input.camera.ymag;
+            eye.znear = input.camera.znear;
+            eye.zfar = INF;
+        }
+
+        // An orthographic view without a far plane keeps the whole scene, in front of the eye
+        // and behind it, since the eye's position along the view axis changes nothing else.
+        if (eye.projection == scene::Projection::Orthographic && !std::isfinite(eye.zfar))
+        {
+            double extent = length(eye.position - m_bounds.center) + m_bounds.radius;
+            extent = extent > 0.0 ? extent : 1.0;
+            if (index < meta.cameras.size() && m_camera_nodes[index] != scene::NONE)
+            {
+                eye.zfar = eye.znear + (2.0 * extent);
+            }
+            else
+            {
+                eye.znear = -extent;
+                eye.zfar = extent;
+            }
+        }
+        return eye;
+    }
+
+    void Runtime::fill_view(const FrameInput &input, const Eye &eye, View &view)
+    {
+        const auto aspect = static_cast<float>(viewport_aspect(input));
+        const auto znear = static_cast<float>(eye.znear);
+        view.view = transposed(rotation_matrix(eye.axes));
+        view.inverse_view = rotation_matrix(eye.axes);
+        if (eye.projection == scene::Projection::Orthographic)
+        {
+            view.projection =
+                orthographic_reverse_z(static_cast<float>(eye.ymag), aspect, znear, static_cast<float>(eye.zfar));
+        }
+        else if (!std::isfinite(eye.zfar))
+        {
+            view.projection = perspective_reverse_z(static_cast<float>(eye.yfov), aspect, znear);
+        }
+        else
+        {
+            view.projection =
+                perspective_reverse_z(static_cast<float>(eye.yfov), aspect, znear, static_cast<float>(eye.zfar));
+        }
+        view.inverse_projection = inverse(view.projection).value_or(mat4::identity());
+        view.eye = eye.position;
+        view.projection_kind = eye.projection;
+        view.znear = znear;
+        view.supersample = std::max(input.supersample, 1u);
+        view.output_width = input.output_width;
+        view.output_height = input.output_height;
+        view.render_width = input.output_width * view.supersample;
+        view.render_height = input.output_height * view.supersample;
+    }
+
+    // scene.h, LodMetric: distance from the eye to the owner's world origin, or the fraction of
+    // the viewport the group's bounding sphere covers. The sphere is measured as if it sat on
+    // the view axis at its distance, so turning the camera never switches a level.
+    bool Runtime::select_levels(const Eye &eye, double aspect)
+    {
+        bool changed = false;
+        for (size_t g = 0; g < m_hierarchy.groups.size(); ++g)
+        {
+            const scene::LodGroup &lod = *m_hierarchy.groups[g].lod;
+            const bool by_distance = lod.metric == scene::LodMetric::Distance;
+            double value = 0.0;
+            if (by_distance)
+            {
+                value = length(m_group_origins[g] - eye.position);
+            }
+            else
+            {
+                const double r = m_group_radii[g];
+                const double d = length(m_group_centers[g] - eye.position);
+                // Areas in the image plane at distance 1 for perspective, in world units for
+                // orthographic. The perspective silhouette's radius there is tan(asin(r / d)),
+                // and the viewport's half height tan(yfov / 2).
+                double covered = std::numbers::pi * r * r;
+                double viewport = 4.0 * aspect * eye.ymag * eye.ymag;
+                if (eye.projection == scene::Projection::Perspective)
+                {
+                    const double h = std::tan(eye.yfov * 0.5);
+                    covered = d > r ? std::numbers::pi * (r * r) / ((d * d) - (r * r)) : 0.0;
+                    viewport = d > r ? 4.0 * aspect * h * h : 0.0;
+                }
+                // The eye inside the sphere, or an empty viewport, counts as full coverage.
+                value = viewport > 0.0 ? std::min(1.0, covered / viewport) : 1.0;
+            }
+            const auto past = [&](double threshold) { return by_distance ? value > threshold : value < threshold; };
+
+            uint32_t level = scene::NONE;
+            // Validation rejects an infinite cull, so finite means stated.
+            if (!lod.levels.empty() && !(std::isfinite(lod.cull) && past(lod.cull)))
+            {
+                level = 0;
+                while (level < lod.thresholds.size() && level + 1 < lod.levels.size() && past(lod.thresholds[level]))
+                {
+                    ++level;
+                }
+            }
+            changed = changed || level != m_levels[g];
+            m_levels[g] = level;
+        }
+        return changed;
+    }
+
+    void Runtime::build_draws(uint32_t variant)
+    {
+        const scene::Scene &meta = m_scene->metadata;
+        const std::vector<prep::Material> &materials = m_scene->materials;
+        m_items.clear();
+        m_item_placements.clear();
+        m_lights.clear();
+
+        const auto level_of = [this](uint32_t group) { return m_levels[group]; };
+        const auto add = [&](uint32_t index)
+        {
+            const scene::Node &node = meta.nodes[index];
+            const dmat4 &world = m_world[index];
+            if (node.light < meta.lights.size())
+            {
+                m_lights.push_back({ node.light, translation(world),
+                                     normalize(transform_direction(world, { 0.0, 0.0, -1.0 })) });
+            }
+            if (node.mesh >= m_scene->meshes.size())
+            {
+                return;
+            }
+            // TODO(2.10b): skinned primitives draw at the rest pose through the node's world
+            // transform; deform them through their joints into FrameDesc::deformed instead.
+            const bool many = detail::instanced(node);
+            const size_t count = many ? node.instances.size() : 1;
+            const std::vector<prep::PreparedPrimitive> &primitives = m_scene->meshes[node.mesh].primitives;
+            for (size_t j = 0; j < count; ++j)
+            {
+                const dmat4 model =
+                    detail::model_matrix(meta, m_world, index, many ? static_cast<uint32_t>(j) : scene::NONE);
+                Placement placement;
+                for (size_t r = 0; r < 3; ++r)
+                {
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        placement.linear[(r * 3) + c] = static_cast<float>(model.m[(c * 4) + r]);
+                    }
+                }
+                placement.translation = translation(model);
+                const bool flip = determinant3(model) < 0.0;
+                for (size_t p = 0; p < primitives.size(); ++p)
+                {
+                    const prep::PreparedPrimitive &primitive = primitives[p];
+                    if (primitive.positions.empty())
+                    {
+                        continue;
+                    }
+                    const uint32_t material = material_of(primitive, variant);
+                    const prep::Material *record = material < materials.size() ? &materials[material] : nullptr;
+                    Item item;
+                    item.draw_class = draw_class_of(primitive.topology, record);
+                    item.flip = flip;
+                    item.mesh = node.mesh;
+                    item.primitive = static_cast<uint32_t>(p);
+                    item.material = material;
+                    item.node = index;
+                    item.sequence = static_cast<uint32_t>(m_items.size());
+                    m_items.push_back(item);
+                    m_item_placements.push_back(placement);
+                }
+            }
+        };
+        detail::walk(meta, m_hierarchy, m_hierarchy.roots, m_stack, level_of, add);
+
+        std::ranges::sort(m_items, [](const Item &a, const Item &b) { return sort_key(a) < sort_key(b); });
+        m_draws.clear();
+        m_placements.resize(m_items.size());
+        m_instance_nodes.resize(m_items.size());
+        for (size_t i = 0; i < m_items.size(); ++i)
+        {
+            const Item &item = m_items[i];
+            if (i == 0 || !same_draw(m_items[i - 1], item))
+            {
+                Draw draw;
+                draw.mesh = item.mesh;
+                draw.primitive = item.primitive;
+                draw.material = item.material;
+                draw.first_instance = static_cast<uint32_t>(i);
+                draw.draw_class = item.draw_class;
+                draw.flip_winding = item.flip;
+                m_draws.push_back(draw);
+            }
+            m_draws.back().instance_count++;
+            m_placements[i] = m_item_placements[item.sequence];
+            m_instance_nodes[i] = item.node;
+        }
+    }
+
+    void Runtime::fill_draws(const FrameInput &input, const dvec3 &eye, FrameDesc &out) const
+    {
+        const Look &look = input.look;
+        out.draws.assign(m_draws.begin(), m_draws.end());
+        for (Draw &draw : out.draws)
+        {
+            const bool surface = draw.draw_class != DrawClass::Points && draw.draw_class != DrawClass::Lines;
+            const bool single_sided =
+                draw.material < m_scene->materials.size() && !m_scene->materials[draw.material].double_sided;
+            draw.cull_back = surface && single_sided && look.back_faces == BackFaces::Culled;
+            draw.point_shape = look.point_shape;
+            draw.size = draw.draw_class == DrawClass::Points  ? look.point_size
+                        : draw.draw_class == DrawClass::Lines ? look.line_width
+                                                              : 1.0f;
+        }
+
+        // The subtraction in double is the camera-relative rendering of DECISIONS 2.5: a scene
+        // far from the origin keeps float precision near the eye.
+        out.instances.resize(m_placements.size());
+        for (size_t i = 0; i < m_placements.size(); ++i)
+        {
+            const Placement &p = m_placements[i];
+            const std::array<float, 3> t = { static_cast<float>(p.translation.x - eye.x),
+                                             static_cast<float>(p.translation.y - eye.y),
+                                             static_cast<float>(p.translation.z - eye.z) };
+            for (size_t r = 0; r < 3; ++r)
+            {
+                out.instances[i].rows[r] = { p.linear[r * 3], p.linear[(r * 3) + 1], p.linear[(r * 3) + 2], t[r] };
+            }
+        }
+        out.instance_nodes.assign(m_instance_nodes.begin(), m_instance_nodes.end());
+    }
+
+    void Runtime::fill_lights(const FrameInput &input, const Eye &eye, FrameDesc &out) const
+    {
+        const scene::Scene &meta = m_scene->metadata;
+        out.lights.clear();
+        if (input.scene_lights)
+        {
+            for (const LightNode &node : m_lights)
+            {
+                const scene::Light &source = meta.lights[node.light];
+                Light light;
+                light.radiance = source.color * (source.intensity * unit_scale(source, meta.source.format));
+                light.position = to_vec3(node.position - eye.position);
+                light.direction = to_vec3(node.direction);
+                light.range = source.range;
+                light.decay = source.decay;
+                light.has_attenuation = source.attenuation.has_value();
+                light.attenuation = source.attenuation.value_or(vec3{ 1.0f, 0.0f, 0.0f });
+                switch (source.type)
+                {
+                case scene::LightType::Directional:
+                    light.type = LightType::Directional;
+                    break;
+                case scene::LightType::Point:
+                    light.type = LightType::Point;
+                    break;
+                case scene::LightType::Spot:
+                    light.type = LightType::Spot;
+                    light.inner_cone = source.inner_cone;
+                    light.outer_cone = source.outer_cone;
+                    break;
+                case scene::LightType::Area:
+                    // PLAN 5.4.4: until area lights land, a point at the center lighting only its
+                    // front hemisphere.
+                    light.type = LightType::Spot;
+                    light.inner_cone = 0.0f;
+                    light.outer_cone = std::numbers::pi_v<float> * 0.5f;
+                    break;
+                case scene::LightType::Ambient:
+                    light.type = LightType::Ambient;
+                    break;
+                }
+                out.lights.push_back(light);
+            }
+        }
+        if (input.headlight)
+        {
+            Light headlight;
+            headlight.type = LightType::Directional;
+            headlight.direction = to_vec3(-eye.axes[2]);
+            headlight.range = std::numeric_limits<float>::infinity();
+            out.lights.push_back(headlight);
+        }
+    }
+
+    void Runtime::update(const FrameInput &input, FrameDesc &out)
+    {
+        const bool fresh = !m_started;
+        if (fresh)
+        {
+            start();
+        }
+        const FrameInput &previous = m_previous;
+        const bool up_changed = fresh || input.up != previous.up;
+        const bool variant_changed = fresh || input.variant != previous.variant;
+        if (up_changed)
+        {
+            place_scene(input.up);
+        }
+
+        const Eye eye = eye_for(input);
+        fill_view(input, eye, out.view);
+        const bool levels_changed = select_levels(eye, viewport_aspect(input));
+        if (up_changed || variant_changed || levels_changed)
+        {
+            build_draws(input.variant);
+        }
+        fill_draws(input, eye.position, out);
+        out.deformed.clear();
+        fill_lights(input, eye, out);
+        out.derived_light = false;
+        out.shadow_maps.clear();
+        out.shadow_anchor = m_bounds.center;
+        out.eye_from_anchor = to_vec3(eye.position - m_bounds.center);
+        out.look = input.look;
+
+        // The file's own environment rotation first, then --environment-rotation about +Y,
+        // which is up after --up. A file's environments (every index after 0) belong to the
+        // scene and turn with it under --up; environment 0 is the viewer's and does not.
+        const std::vector<prep::Environment> &environments = m_scene->environments;
+        const uint32_t chosen = input.look.environment;
+        const dmat4 own = chosen < environments.size() ? to_dmat4(normalize(environments[chosen].rotation)) : dmat4{};
+        const dmat4 up = chosen > 0 ? detail::up_rotation(input.up) : dmat4{};
+        const dquat turn = from_axis_angle({ 0.0, 1.0, 0.0 }, static_cast<double>(input.look.environment_rotation));
+        out.environment_rotation = to_mat4(to_dmat4(turn) * up * own);
+
+        Dirty &dirty = out.dirty;
+        dirty.geometry = fresh || levels_changed;
+        dirty.transforms = up_changed;
+        dirty.materials = variant_changed;
+        dirty.lights = up_changed || levels_changed || input.scene_lights != previous.scene_lights ||
+                       input.headlight != previous.headlight;
+        dirty.environment = fresh || (up_changed && chosen > 0) ||
+                            input.look.environment != previous.look.environment ||
+                            input.look.environment_rotation != previous.look.environment_rotation;
+        dirty.up_axis = up_changed;
+
+        m_previous = input;
+        m_started = true;
+    }
+
+    prep::WorldBounds world_bounds(const prep::PreparedScene &scene, scene::Axis up)
+    {
+        const detail::Hierarchy hierarchy = detail::build_hierarchy(scene.metadata);
+        std::vector<dmat4> world;
+        detail::compute_worlds(hierarchy, detail::up_rotation(up), world);
+        std::vector<uint32_t> stack;
+        dbox box;
+        detail::add_drawn_bounds(scene, hierarchy, world, hierarchy.roots, stack, box);
+        return world_bounds_of(box);
+    }
+} // namespace frame

@@ -1,0 +1,126 @@
+#pragma once
+
+// The node hierarchy as the runtime walks it: world transforms in double and the nodes drawn
+// from the default scene's roots through visibility and LOD groups. Internal to src/frame.
+
+#include "src/math/bounds.h"
+#include "src/math/dlinalg.h"
+#include "src/prep/prepared_scene.h"
+#include "src/scene/scene.h"
+#include "src/scene/types.h"
+
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace frame::detail
+{
+    struct Group
+    {
+        uint32_t owner = scene::NONE;
+        const scene::LodGroup *lod = nullptr; // the owner's, in the scene
+        bool owner_is_level = false;          // the owner's mesh and children belong to the group
+    };
+
+    // What does not change while the scene is loaded.
+    struct Hierarchy
+    {
+        std::vector<dmat4> local;
+        // The node whose world transform a node's local one applies to: the parent, or for a LOD
+        // level without one, the parent of the first group's owner.
+        std::vector<uint32_t> world_parent;
+        std::vector<uint32_t> order;    // every node, each after its world parent
+        std::vector<uint8_t> is_level;  // a level of some group other than its owner
+        std::vector<uint32_t> group_of; // index into `groups` for an owner, else NONE
+        std::vector<Group> groups;
+        std::vector<uint32_t> roots; // the default scene's roots that are not levels
+    };
+
+    [[nodiscard]] Hierarchy build_hierarchy(const scene::Scene &scene);
+
+    // The rotation that turns the file's up axis to +Y; Unknown is +Y.
+    [[nodiscard]] dmat4 up_rotation(scene::Axis up) noexcept;
+
+    // World transforms of every node, `up` applied at the root.
+    void compute_worlds(const Hierarchy &hierarchy, const dmat4 &up, std::vector<dmat4> &world);
+
+    // Calls visit(node) for each node drawn from `starts`, depth first: a hidden node hides its
+    // subtree, children that are LOD levels are left to their group, and each group draws the
+    // level select(group) returns (an index into LodGroup::levels, or NONE for none). `stack` is
+    // scratch space, kept to reuse its capacity.
+    template <class Select, class Visit>
+    void walk(
+        const scene::Scene &scene,
+        const Hierarchy &hierarchy,
+        std::span<const uint32_t> starts,
+        std::vector<uint32_t> &stack,
+        const Select &select,
+        const Visit &visit
+    )
+    {
+        stack.clear();
+        for (size_t i = starts.size(); i-- > 0;)
+        {
+            stack.push_back(starts[i]);
+        }
+        while (!stack.empty())
+        {
+            const uint32_t index = stack.back();
+            stack.pop_back();
+            const scene::Node &node = scene.nodes[index];
+            if (!node.visible)
+            {
+                continue;
+            }
+            bool own = true;
+            const uint32_t group = hierarchy.group_of[index];
+            if (group != scene::NONE)
+            {
+                const std::vector<uint32_t> &levels = hierarchy.groups[group].lod->levels;
+                const uint32_t level = select(group);
+                const uint32_t chosen = level < levels.size() ? levels[level] : scene::NONE;
+                // Pushed first, so the level is drawn after the owner's own subtree.
+                if (chosen != scene::NONE && chosen != index)
+                {
+                    stack.push_back(chosen);
+                }
+                own = !hierarchy.groups[group].owner_is_level || chosen == index;
+            }
+            if (!own)
+            {
+                continue;
+            }
+            visit(index);
+            for (size_t i = node.children.size(); i-- > 0;)
+            {
+                const uint32_t child = node.children[i];
+                if (hierarchy.is_level[child] == 0)
+                {
+                    stack.push_back(child);
+                }
+            }
+        }
+    }
+
+    // The transform from a primitive's stored positions to world space: the node's world
+    // transform, the instance (NONE for none) and the mesh origin.
+    [[nodiscard]] dmat4
+    model_matrix(const scene::Scene &scene, const std::vector<dmat4> &world, uint32_t node, uint32_t instance) noexcept;
+
+    // Whether a node draws its mesh once per Node::instances entry; otherwise it draws once, with
+    // instance NONE. A skinned node draws once: its instances do not apply (scene.h, Skin).
+    [[nodiscard]] inline bool instanced(const scene::Node &node) noexcept
+    {
+        return node.skin == scene::NONE && !node.instances.empty();
+    }
+
+    // Adds the world boxes of every primitive drawn from `starts`, with every group at level 0.
+    void add_drawn_bounds(
+        const prep::PreparedScene &scene,
+        const Hierarchy &hierarchy,
+        const std::vector<dmat4> &world,
+        std::span<const uint32_t> starts,
+        std::vector<uint32_t> &stack,
+        dbox &box
+    );
+} // namespace frame::detail

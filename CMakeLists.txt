@@ -471,7 +471,11 @@ rasterminal_module(import
 rasterminal_module(prep
   SOURCES src/prep/materials.cpp
   USES scene platform math)
-rasterminal_module(frame USES prep scene platform math)
+rasterminal_module(frame
+  SOURCES
+    src/frame/hierarchy.cpp
+    src/frame/runtime.cpp
+  USES prep scene platform math)
 set(RASTERMINAL_RENDER_SOURCES "")
 set(RASTERMINAL_RENDER_LIBS "")
 if(RASTERMINAL_GPU)
@@ -617,6 +621,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/math/test_camera.cpp
     tests/prep/test_material.cpp
     tests/prep/test_materials.cpp
+    tests/frame/test_runtime.cpp
     tests/render/test_interfaces.cpp
     tests/viewer/test_actions.cpp
     tests/viewer/test_options.cpp
