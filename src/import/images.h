@@ -9,6 +9,11 @@
 #include <string_view>
 #include <vector>
 
+namespace platform
+{
+    class Progress;
+} // namespace platform
+
 namespace importer
 {
     // Registers an image file the model names and returns its index. `authored` is a file
@@ -36,7 +41,16 @@ namespace importer
     // first pass decodes the preferred images, the light images and the fallbacks of textures
     // without a preferred image; the second the fallbacks of failed preferred images not
     // decoded in the first.
-    void decode_images(scene::Scene &scene, platform::ThreadPool *pool, Diagnostics &diagnostics);
+    //
+    // `progress`, when not null, gets one unit per image under "decoding images", once per pass.
+    // After it is cancelled no further image starts, the fallback pass is skipped, and the
+    // images not reached stay undecoded without notes.
+    void decode_images(
+        scene::Scene &scene,
+        platform::ThreadPool *pool,
+        Diagnostics &diagnostics,
+        platform::Progress *progress = nullptr
+    );
 
     // Restores each replaced factor whose texture has no decoded image. Runs after
     // decode_images.

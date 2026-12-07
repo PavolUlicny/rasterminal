@@ -4,6 +4,7 @@
 #include "src/import/decode/image_decode.h"
 #include "src/import/diagnostics.h"
 #include "src/import/resources.h"
+#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
@@ -111,14 +112,33 @@ namespace importer
             scene::Scene &scene,
             const std::vector<uint32_t> &items,
             platform::ThreadPool *pool,
-            std::vector<Outcome> &outcomes
+            std::vector<Outcome> &outcomes,
+            platform::Progress *progress
         )
         {
+            // An empty pass would report a total of 0, which means unknown. A cancelled import
+            // starts no pass.
+            if (items.empty() || (progress != nullptr && progress->cancelled()))
+            {
+                return;
+            }
+            if (progress != nullptr)
+            {
+                progress->begin("decoding images", items.size());
+            }
             const auto run = [&](size_t begin, size_t end, size_t /*slot*/)
             {
                 for (size_t i = begin; i < end; i++)
                 {
+                    if (progress != nullptr && progress->cancelled())
+                    {
+                        return;
+                    }
                     run_item(scene, items[i], outcomes[i]);
+                    if (progress != nullptr)
+                    {
+                        progress->advance();
+                    }
                 }
             };
             if (pool == nullptr)
@@ -236,7 +256,9 @@ namespace importer
         return index;
     }
 
-    void decode_images(scene::Scene &scene, platform::ThreadPool *pool, Diagnostics &diagnostics)
+    void decode_images(
+        scene::Scene &scene, platform::ThreadPool *pool, Diagnostics &diagnostics, platform::Progress *progress
+    )
     {
         std::vector<uint8_t> wanted(scene.images.size(), 0);
         // An image whose levels are already filled came decoded from the loader (Assimp's raw
@@ -274,7 +296,7 @@ namespace importer
         std::vector<uint32_t> items;
         collect(wanted, items);
         std::vector<Outcome> outcomes(items.size());
-        run_items(scene, items, pool, outcomes);
+        run_items(scene, items, pool, outcomes, progress);
         report(scene, items, outcomes, diagnostics);
 
         std::vector<uint8_t> attempted(scene.images.size(), 0);
@@ -303,7 +325,7 @@ namespace importer
 
         collect(wanted, items);
         std::vector<Outcome> fallback_outcomes(items.size());
-        run_items(scene, items, pool, fallback_outcomes);
+        run_items(scene, items, pool, fallback_outcomes, progress);
         report(scene, items, fallback_outcomes, diagnostics);
 
         for (scene::Image &image : scene.images)

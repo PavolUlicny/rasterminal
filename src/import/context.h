@@ -12,6 +12,7 @@
 
 namespace platform
 {
+    class Progress;
     class ThreadPool;
 } // namespace platform
 
@@ -35,6 +36,10 @@ namespace importer
     struct ImportOptions
     {
         platform::ThreadPool *pool = nullptr; // image decoding and OBJ parsing; null runs on the caller
+        // Reports the stages "reading" (no size) and "decoding images" (one unit per image).
+        // Cancelling it fails the import at the next check: after reading, or between images.
+        // Null reports nothing.
+        platform::Progress *progress = nullptr;
     };
 
     // What a format loader receives. Loaders find files through `resources`, report problems

@@ -1,10 +1,16 @@
 #include "tests/test.h"
+#include "src/import/images.h"
 #include "src/import/import.h"
+#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
+#include "src/scene/image.h"
+#include "src/scene/scene.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <iterator>
 #include <new>
 #include <stdexcept>
@@ -91,6 +97,19 @@ namespace
         throw std::runtime_error("boom");
     }
 
+    // The stage the loader ran under; the loader then cancels, as switching files mid-load does.
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): a LoadFn cannot capture
+    std::string stage_while_reading;
+
+    bool load_cancelling(importer::ImportContext &ctx, scene::Scene &out)
+    {
+        stage_while_reading = ctx.options.progress->snapshot().stage;
+        ctx.options.progress->cancel();
+        out.textures.push_back(scene::Texture{});
+        out.textures.back().image = importer::add_image_bytes(out, { 1, 2, 3 }, "", "image/png");
+        return true;
+    }
+
     bool load_invalid_scene(importer::ImportContext & /*unused*/, scene::Scene &out)
     {
         out.default_scene = 5;
@@ -119,6 +138,10 @@ namespace
 
     const importer::FormatHandler ROOT_TABLE[] = {
         { "Root", { ".root" }, load_root },
+    };
+
+    const importer::FormatHandler CANCELLING_TABLE[] = {
+        { "Cancelling", { ".cancel" }, load_cancelling },
     };
 
     const importer::FormatHandler CUSTOM_TABLE[] = {
@@ -378,4 +401,51 @@ TEST(import, print_diagnostics_format)
     }
     expected += "note: 2 more notes not shown\n";
     ASSERT_TRUE(printed(many) == expected);
+}
+
+// ibl.gltf embeds its cube faces as PNG data, so every image goes through the decode loop.
+TEST(import, progress_counts_each_decoded_image)
+{
+    platform::Progress progress;
+    importer::ImportOptions options;
+    options.progress = &progress;
+    const importer::ImportResult result = importer::import_scene("tests/fixtures/ibl.gltf", options);
+    ASSERT_TRUE(result.ok);
+    const auto decoded =
+        std::ranges::count_if(result.scene.images, [](const scene::Image &image) { return !image.levels.empty(); });
+    ASSERT_EQ(decoded, std::ptrdiff_t{ 24 });
+    const platform::Progress::Snapshot snapshot = progress.snapshot();
+    ASSERT_TRUE(std::strcmp(snapshot.stage, "decoding images") == 0);
+    ASSERT_EQ(snapshot.done, uint64_t{ 24 });
+    ASSERT_EQ(snapshot.total, uint64_t{ 24 });
+}
+
+TEST(import, cancelled_before_reading_fails)
+{
+    platform::Progress progress;
+    progress.cancel();
+    importer::ImportOptions options;
+    options.progress = &progress;
+    const importer::ImportResult result = importer::import_scene("tests/fixtures/ibl.gltf", options);
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error == "cancelled");
+    ASSERT_TRUE(result.scene.images.empty());
+    ASSERT_TRUE(std::strcmp(progress.snapshot().stage, "reading") == 0);
+}
+
+// The loader's image would fail to decode with a note; cancelling while reading skips decoding.
+TEST(import, cancelled_while_reading_decodes_nothing)
+{
+    platform::Progress progress;
+    importer::ImportOptions options;
+    options.progress = &progress;
+    stage_while_reading.clear();
+    const importer::ImportResult result = importer::import_scene(
+        "model.cancel", options, importer::HandlerTable{ CANCELLING_TABLE, std::size(CANCELLING_TABLE) }
+    );
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error == "cancelled");
+    ASSERT_TRUE(stage_while_reading == "reading");
+    ASSERT_TRUE(std::strcmp(progress.snapshot().stage, "reading") == 0);
+    ASSERT_TRUE(result.diagnostics.messages().empty());
 }

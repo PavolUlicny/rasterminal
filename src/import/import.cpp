@@ -3,6 +3,7 @@
 #include "src/import/context.h"
 #include "src/import/images.h"
 #include "src/import/registry.h"
+#include "src/platform/progress.h"
 #include "src/scene/scene.h"
 #include "src/scene/validate.h"
 
@@ -35,6 +36,18 @@ namespace importer
             ctx->options = options;
             ctx->resources = Resources(path);
 
+            platform::Progress *progress = ctx->options.progress;
+            const auto stopped = [&] { return progress != nullptr && progress->cancelled(); };
+            if (progress != nullptr)
+            {
+                progress->begin("reading", 0);
+            }
+            if (stopped())
+            {
+                result.error = "cancelled";
+                return result;
+            }
+
             scene::Scene scene;
             // Each failure builds its message before taking the notes: building can throw, and
             // the handler below must still find them in the context.
@@ -46,7 +59,13 @@ namespace importer
                 return result;
             }
 
-            decode_images(scene, ctx->options.pool, ctx->diagnostics);
+            decode_images(scene, ctx->options.pool, ctx->diagnostics, progress);
+            if (stopped())
+            {
+                result.error = "cancelled";
+                result.diagnostics = std::move(ctx->diagnostics);
+                return result;
+            }
             restore_replaced_factors(scene, ctx->replaced_factors);
 
             const std::string problem = scene::validate(scene);
