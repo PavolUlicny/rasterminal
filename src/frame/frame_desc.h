@@ -1,0 +1,164 @@
+#pragma once
+
+// The per-frame description (PLAN 4.5): the only thing a backend reads each frame besides the
+// scene it was given with upload. The frame module owns it and updates it in place, so arrays
+// keep their capacity from frame to frame.
+//
+// Camera-relative: every position here is relative to the eye, in float, except the eye itself
+// and the shadow anchor, which are world-space doubles (PLAN 4.6).
+
+#include "src/frame/look.h"
+#include "src/math/linalg.h"
+#include "src/scene/scene.h"
+#include "src/scene/types.h"
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+namespace frame
+{
+    struct View
+    {
+        mat4 view;       // world rotation into camera space; no translation, the eye is the origin
+        mat4 projection; // reverse-Z, infinite far plane unless the scene camera has one
+        mat4 inverse_view;
+        mat4 inverse_projection;
+        scene::dvec3 eye; // world space
+        scene::Projection projection_kind = scene::Projection::Perspective;
+        float znear = 0.01f;
+        uint32_t render_width = 0; // output size times supersample
+        uint32_t render_height = 0;
+        uint32_t output_width = 0;
+        uint32_t output_height = 0;
+        uint32_t supersample = 1;
+    };
+
+    // A row-major 3x4 affine transform in three rows of four floats, 48 bytes (PLAN 5.1): Slang
+    // pads a float3x4 to 64 bytes in a structured buffer.
+    struct InstanceTransform
+    {
+        std::array<vec4, 3> rows;
+    };
+
+    enum class DrawClass : uint8_t
+    {
+        Opaque,
+        Mask,
+        Blend,
+        Points,
+        Lines,
+    };
+
+    // One primitive drawn over a range of instances. Frame splits ranges so every instance of a
+    // draw has the same determinant sign, since front-face winding is pipeline state.
+    struct Draw
+    {
+        uint32_t mesh = 0;           // prep::PreparedScene::meshes
+        uint32_t primitive = 0;      // within the mesh
+        uint32_t material = 0;       // after variants
+        uint32_t first_instance = 0; // FrameDesc::instances
+        uint32_t instance_count = 0;
+        // FrameDesc::deformed entry whose streams replace the primitive's positions, normals
+        // and tangents, or NONE.
+        uint32_t deformed = scene::NONE;
+        DrawClass draw_class = DrawClass::Opaque;
+        bool cull_back = false;    // a single-sided material with back faces culled
+        bool flip_winding = false; // the instances' transforms have a negative determinant
+        PointShape point_shape = PointShape::Circle;
+        float size = 1.0f; // points and lines, in output pixels
+    };
+
+    // Positions, normals and tangents of a skinned or morphed primitive for one draw. They are in
+    // a space frame chooses; the draw's instance transform takes them to camera space as it does
+    // for any other draw.
+    struct Deformed
+    {
+        std::vector<vec3> positions;
+        std::vector<vec3> normals;
+        std::vector<vec4> tangents; // empty when the primitive has none
+        bool changed = true;        // false: same as last frame, nothing to upload
+    };
+
+    enum class LightType : uint8_t
+    {
+        Directional,
+        Point,
+        Spot, // area lights arrive as spots with a 90 degree outer cone (PLAN 5.4.4)
+        Ambient,
+    };
+
+    // Attenuation is applied as stated: `attenuation` (constant, linear, quadratic) when the
+    // file gave it, else `decay` with `range`'s smooth window.
+    struct Light
+    {
+        LightType type = LightType::Point;
+        vec3 radiance = { 1.0f, 1.0f, 1.0f };   // color times intensity, in renderer units
+        vec3 position = { 0.0f, 0.0f, 0.0f };   // camera-relative
+        vec3 direction = { 0.0f, 0.0f, -1.0f }; // the way the light travels
+        float range = 0.0f;                     // infinity when unbounded
+        scene::LightDecay decay = scene::LightDecay::Quadratic;
+        bool has_attenuation = false;
+        vec3 attenuation = { 1.0f, 0.0f, 0.0f };
+        float inner_cone = 0.0f; // radians from the axis
+        float outer_cone = 0.0f;
+        uint32_t shadow_map = scene::NONE; // FrameDesc::shadow_maps
+    };
+
+    enum class ShadowMapKind : uint8_t
+    {
+        Orthographic, // directional lights, 2048 square
+        Perspective,  // spots with an outer cone up to 60 degrees, 1024 square
+        Cube,         // point lights and wider spots, 512 per face
+    };
+
+    // Matrices take anchor-relative positions (PLAN 5.6.2). A receiver's anchor-relative
+    // position is its camera-relative position plus FrameDesc::eye_from_anchor.
+    struct ShadowMap
+    {
+        ShadowMapKind kind = ShadowMapKind::Orthographic;
+        uint32_t size = 0;
+        std::array<mat4, 6> view_projection; // one, or six cube faces in +X -X +Y -Y +Z -Z order
+        uint32_t light = scene::NONE;        // FrameDesc::lights; NONE for the derived environment light
+    };
+
+    // What changed since the previous frame. The view and the per-frame instance matrices change
+    // with every camera move and are not tracked.
+    struct Dirty
+    {
+        bool geometry = false;   // primitives or deformed streams, including a new scene
+        bool transforms = false; // a node's world transform
+        bool materials = false;  // a draw's material
+        bool lights = false;
+        bool environment = false; // which environment, or its rotation
+        bool up_axis = false;
+
+        [[nodiscard]] bool shadows_invalid() const noexcept
+        {
+            return geometry || transforms || lights || environment || up_axis;
+        }
+    };
+
+    struct FrameDesc
+    {
+        View view;
+        std::vector<Draw> draws;
+        std::vector<InstanceTransform> instances; // camera-relative, in draw order
+        std::vector<uint32_t> instance_nodes;     // scene node per instance, for Backend::id_at
+        std::vector<Deformed> deformed;
+
+        std::vector<Light> lights; // the file's lights in use, then the headlight when on
+        // The derived environment light casts shadows (PLAN 5.6.1): the file has no shadow
+        // casting light in use and shadows are on.
+        bool derived_light = false;
+        std::vector<ShadowMap> shadow_maps;
+        scene::dvec3 shadow_anchor;                  // the scene bounds' center
+        vec3 eye_from_anchor = { 0.0f, 0.0f, 0.0f }; // eye - shadow_anchor
+
+        Look look;
+        // Environment to world rotation: --environment-rotation around up, after the
+        // environment's own rotation.
+        mat4 environment_rotation = mat4::identity();
+        Dirty dirty;
+    };
+} // namespace frame
