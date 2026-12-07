@@ -242,7 +242,7 @@ namespace
             {
                 const float pdf = prep::ggx_distribution(h.z, alpha) / 4.0f;
                 const float solid_angle = 1.0f / (static_cast<float>(count) * pdf);
-                samples.push_back(Sample{ normalize(l), l.z, (0.5f * std::log2(solid_angle / source_texel)) + 1.0f });
+                samples.push_back(Sample{ normalize(l), l.z, 0.5f * std::log2(solid_angle / source_texel) });
             }
         }
         const uint32_t size = prep::SPECULAR_SIZE >> level;
@@ -959,6 +959,35 @@ TEST(default_environment, decodes_and_prepares)
     ASSERT_EQ(env.background.levels[0].width, 1024u);
     ASSERT_TRUE(luminance(prep::irradiance_at(env.irradiance, { 0.0f, 1.0f, 0.0f })) > 0.0f);
     ASSERT_TRUE(env.light_color.x >= 0.0f && env.light_color.y >= 0.0f && env.light_color.z >= 0.0f);
+}
+
+// The prefilter is deterministic, so these bounds are the measured errors of levels 1 to 5 with
+// about 20% headroom: a speedup that adds noise or blur fails here. Levels 1 and 2 keep 64
+// samples for time, which leaves them near 4% RMS.
+TEST(default_environment, prefilter_stays_near_a_1024_sample_reference)
+{
+#ifdef NDEBUG
+    constexpr std::array<LevelError, prep::SPECULAR_LEVELS - 1> BOUNDS = { {
+        { .rms = 0.050, .max = 0.25 },
+        { .rms = 0.041, .max = 0.17 },
+        { .rms = 0.021, .max = 0.078 },
+        { .rms = 0.012, .max = 0.038 },
+        { .rms = 0.0077, .max = 0.033 },
+    } };
+    const std::vector<LevelError> errors = default_environment_errors();
+    for (size_t i = 0; i < errors.size(); ++i)
+    {
+        if (errors[i].rms > BOUNDS[i].rms || errors[i].max > BOUNDS[i].max)
+        {
+            ASSERT_FAIL(
+                "level " + std::to_string(i + 1) + ": RMS " + std::to_string(errors[i].rms) + ", max " +
+                std::to_string(errors[i].max)
+            );
+        }
+    }
+#else
+    SKIP("the references take about 130 million filtered reads; builds with NDEBUG run it");
+#endif
 }
 
 // Decode plus prepare of the default environment at 16 threads and at 1, where PLAN 0.2 allows

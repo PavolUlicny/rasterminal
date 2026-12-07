@@ -30,11 +30,13 @@ namespace prep
         using platform::Unexpected;
 
         constexpr uint32_t MAX_SOURCE_FACE = 512;
-        constexpr uint32_t PREFILTER_SAMPLES = 64;
+        // GGX samples per texel for specular levels 1 to 5. Level 1 holds most of the texels and
+        // sets the time; the rougher levels are small and noisy, so they take more samples.
+        constexpr std::array<uint32_t, SPECULAR_LEVELS - 1> PREFILTER_SAMPLES = { 64, 64, 128, 256, 512 };
         constexpr float HALF_MAX = 65504.0f;
         constexpr size_t RGBA16F_BYTES = 8;
-        // Cube texels per pool range; each one takes PREFILTER_SAMPLES trilinear reads.
-        constexpr size_t PREFILTER_GRAIN_TEXELS = 256;
+        // Source reads per pool range.
+        constexpr size_t PREFILTER_GRAIN_READS = 16384;
         constexpr size_t ENCODE_GRAIN_TEXELS = 16384;
         constexpr size_t CONVERT_GRAIN_TEXELS = 16384;
         constexpr const char *CANCELLED = "cancelled";
@@ -228,17 +230,19 @@ namespace prep
 
         // With N = V = R every texel of a level sees the same samples in its own frame. Each
         // reads the source at the level whose texels match the sample's solid angle (Krivanek and
-        // Colbert 2008, "Real-time Shading with Filtered Importance Sampling").
-        std::vector<PrefilterSample> prefilter_samples(float roughness, const FloatCube &source)
+        // Colbert 2008, "Real-time Shading with Filtered Importance Sampling"), without the paper's
+        // +1 level bias: it over-blurs here (level 1 against a 1024-sample reference: 10.8% RMS
+        // luminance error with the bias on both sides, 4.2% without).
+        std::vector<PrefilterSample> prefilter_samples(float roughness, uint32_t count, const FloatCube &source)
         {
             const float alpha = roughness * roughness;
             const float source_texel = 4.0f * std::numbers::pi_v<float> /
                                        (6.0f * static_cast<float>(source.size) * static_cast<float>(source.size));
             const auto last = static_cast<float>(source.levels.size() - 1);
             std::vector<PrefilterSample> samples;
-            for (uint32_t i = 0; i < PREFILTER_SAMPLES; ++i)
+            for (uint32_t i = 0; i < count; ++i)
             {
-                const vec3 h = sample_ggx(hammersley(i, PREFILTER_SAMPLES), alpha);
+                const vec3 h = sample_ggx(hammersley(i, count), alpha);
                 const vec3 l = (h * (2.0f * h.z)) - vec3{ 0.0f, 0.0f, 1.0f };
                 if (l.z <= 0.0f)
                 {
@@ -246,8 +250,8 @@ namespace prep
                 }
                 // pdf(L) = D(h) (N.H) / (4 V.H), and V.H = N.H here.
                 const float pdf = ggx_distribution(h.z, alpha) / 4.0f;
-                const float sample_angle = 1.0f / (static_cast<float>(PREFILTER_SAMPLES) * pdf);
-                const float lod = std::clamp((0.5f * std::log2(sample_angle / source_texel)) + 1.0f, 0.0f, last);
+                const float sample_angle = 1.0f / (static_cast<float>(count) * pdf);
+                const float lod = std::clamp(0.5f * std::log2(sample_angle / source_texel), 0.0f, last);
                 const float base = std::floor(lod);
                 samples.push_back(PrefilterSample{ normalize(l), l.z, static_cast<uint32_t>(base), lod - base });
             }
@@ -255,7 +259,9 @@ namespace prep
         }
 
         template <class Stopped>
-        void for_cube_rows(platform::ThreadPool *pool, uint32_t size, const Stopped &stopped, const auto &row)
+        void for_cube_rows(
+            platform::ThreadPool *pool, uint32_t size, size_t reads_per_texel, const Stopped &stopped, const auto &row
+        )
         {
             const size_t count = size_t{ size } * 6;
             const auto body = [&](size_t begin, size_t end, size_t /*slot*/)
@@ -275,7 +281,7 @@ namespace prep
             }
             else
             {
-                pool->parallel_for(count, std::max<size_t>(1, PREFILTER_GRAIN_TEXELS / size), body);
+                pool->parallel_for(count, std::max<size_t>(1, PREFILTER_GRAIN_READS / (size * reads_per_texel)), body);
             }
         }
 
@@ -295,8 +301,9 @@ namespace prep
             size_t first_read = source.levels.size() - 1;
             for (uint32_t k = 1; k < SPECULAR_LEVELS; ++k)
             {
-                level_samples[k] =
-                    prefilter_samples(static_cast<float>(k) / static_cast<float>(SPECULAR_LEVELS - 1), source);
+                level_samples[k] = prefilter_samples(
+                    static_cast<float>(k) / static_cast<float>(SPECULAR_LEVELS - 1), PREFILTER_SAMPLES[k - 1], source
+                );
                 for (const PrefilterSample &s : level_samples[k])
                 {
                     first_read = std::min<size_t>(first_read, s.level);
@@ -313,7 +320,7 @@ namespace prep
                 texels.resize(size_t{ size } * size * 6);
                 const std::vector<PrefilterSample> &samples = level_samples[k];
                 for_cube_rows(
-                    pool, size, stopped,
+                    pool, size, std::max<size_t>(1, samples.size()), stopped,
                     [&](uint32_t face, uint32_t y)
                     {
                         for (uint32_t x = 0; x < size; ++x)
