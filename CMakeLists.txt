@@ -380,6 +380,14 @@ function(rasterminal_enable_ipo target)
   endif()
 endfunction()
 
+# meshoptimizer serves import (glTF meshopt decoding) and prep (vertex cache order), so it is one
+# library both link rather than a source of either module.
+add_library(rasterminal_meshoptimizer STATIC vendor/meshoptimizer/meshoptimizer_impl.cpp)
+target_include_directories(rasterminal_meshoptimizer SYSTEM PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/vendor/meshoptimizer/src)
+target_link_libraries(rasterminal_meshoptimizer PRIVATE rasterminal_warnings rasterminal_release_opts)
+rasterminal_enable_ipo(rasterminal_meshoptimizer)
+
 # Modules, one per directory under src/. Each is a library that links only the modules it may
 # use, so a wrong dependency fails to link; tools/check_layers.py checks includes against the same
 # USES lists, since header-only use links nothing. A module without sources yet is an interface
@@ -463,11 +471,10 @@ rasterminal_module(import
     src/import/decode/webp.cpp
     src/import/decode/image_decode.cpp
     src/import/decode/dds.cpp
-    vendor/meshoptimizer/meshoptimizer_impl.cpp
     vendor/draco/draco_impl.cpp
     vendor/basisu/basisu_impl.cpp
   USES scene platform math
-  LIBS assimp::assimp rasterminal_vendor rasterminal_c)
+  LIBS assimp::assimp rasterminal_vendor rasterminal_c rasterminal_meshoptimizer)
 rasterminal_module(prep
   SOURCES src/prep/materials.cpp
   USES scene platform math)
