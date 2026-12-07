@@ -513,6 +513,7 @@ rasterminal_module(import
     src/import/decode/image_decode.cpp
     src/import/decode/dds.cpp
     src/import/decode/exr.cpp
+    src/import/environment.cpp
     vendor/draco/draco_impl.cpp
     vendor/basisu/basisu_impl.cpp
   USES scene platform math
@@ -526,6 +527,9 @@ rasterminal_module(prep
     src/prep/textures.cpp
   USES scene platform math
   LIBS rasterminal_meshoptimizer)
+# The default environment (PLAN 8.2), read by src/import/environment.cpp.
+rasterminal_embed(rasterminal_import NAME assets NAMESPACE assets
+  ITEMS "default_environment_hdr|${PROJECT_SOURCE_DIR}/assets/studio_kontrast_04_1k.hdr|u8")
 # tinyexr's implementation lives in src/import/decode/exr.cpp. ZIP-compressed files inflate through
 # the vendored miniz; tinyexr's own threads and OpenMP stay off, since the importer already decodes
 # images in parallel.

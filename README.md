@@ -351,6 +351,7 @@ All third-party libraries are included under [`vendor/`](vendor/). See the [vend
 | [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | v3.3.0 | MIT | GPU memory allocation |
 | [volk](https://github.com/zeux/volk) | vulkan-sdk-1.4.363.0 | MIT | Loads Vulkan at run time, so the binary runs without a Vulkan loader |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | vulkan-sdk-1.4.363.0 | Apache-2.0 OR MIT | Vulkan API declarations for the GPU backend |
+| [Studio Kontrast 04](https://polyhaven.com/a/studio_kontrast_04), Poly Haven HDRI | 1k `.hdr` | CC0-1.0 | Default environment light, embedded from `assets/studio_kontrast_04_1k.hdr` |
 
 ## License
 

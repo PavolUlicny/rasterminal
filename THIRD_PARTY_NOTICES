@@ -1,6 +1,6 @@
 <!-- markdownlint-disable -->
-rasterminal uses the following third-party libraries. Their license notices are
-reproduced below as required by the terms of each license.
+rasterminal uses the following third-party libraries and assets. Their license
+notices are reproduced below as required by the terms of each license.
 
 ================================================================================
 stb_image (https://github.com/nothings/stb)
@@ -1108,3 +1108,14 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+Studio Kontrast 04 (https://polyhaven.com/a/studio_kontrast_04)
+================================================================================
+
+assets/studio_kontrast_04_1k.hdr is the 1024 by 512 Radiance HDR of "Studio
+Kontrast 04" by Grzegorz Wronkowski, from Poly Haven
+(https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/studio_kontrast_04_1k.hdr),
+embedded unchanged as the default environment. It is published under CC0 1.0
+Universal (https://creativecommons.org/publicdomain/zero/1.0/), which waives
+copyright and related rights; no notice is required.
