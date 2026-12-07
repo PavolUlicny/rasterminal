@@ -179,6 +179,29 @@ jobs:
           echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
           echo "RASTERMINAL_REQUIRE_GPU=1" >> "$GITHUB_ENV"
 
+      # The loader ignores VK_DRIVER_FILES in an elevated process, and runner jobs are elevated,
+      # so lavapipe goes into the registry as an installed driver would. vulkaninfo comes without
+      # its loader, so the check uses the runner's loader, the one the tests load.
+      - name: Install lavapipe (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/vulkan"
+          mkdir -p "$d" && cd "$d"
+          rt=VulkanRT-X64-1.4.363.0-Components
+          curl -sSfL -o rt.zip "https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/$rt.zip"
+          curl -sSfL -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.2.8/mesa3d-26.2.8-release-msvc.7z
+          sha256sum -c <<'EOF'
+          a25a927aa8b9f0371048f1861cf88ac3b9bc9b1fb332c42d897c8ab32695769a  rt.zip
+          e4d6da116961fc5ab94c0b94ec3717a2f1c6fb93571d39f7544a20bb56c13c53  mesa.7z
+          EOF
+          7z e -y rt.zip "$rt/x64/vulkaninfo.exe" > /dev/null
+          7z e -y mesa.7z x64/vulkan_lvp.dll x64/lvp_icd.x86_64.json > /dev/null
+          reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' //v "$(cygpath -w "$d/lvp_icd.x86_64.json")" //t REG_DWORD //d 0 //f
+          ./vulkaninfo.exe --summary
+          echo "RASTERMINAL_REQUIRE_GPU=1" >> "$GITHUB_ENV"
+
       - name: Configure
         run: >
           cmake -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
