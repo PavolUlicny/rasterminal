@@ -145,7 +145,9 @@ TEST(kitty, single_chunk_roundtrip)
     const int h = 2;
     const auto rgb = test_rgb(w, h);
     std::string out;
-    kitty::append_transmit_direct(out, rgb.data(), rgb.size(), w, h, 80, 23, /*deflated=*/false);
+    kitty::append_transmit_direct(
+        out, rgb.data(), rgb.size(), kitty::PixelFormat::Rgb, w, h, 80, 23, /*deflated=*/false
+    );
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 1u);
     ASSERT_TRUE(has_key(apcs[0], "c=80"));
@@ -170,7 +172,7 @@ TEST(kitty, deflated_transmit_roundtrip)
     std::vector<unsigned char> z(z_len);
     ASSERT_EQ(mz_compress2(z.data(), &z_len, rgb.data(), src_len, 1), MZ_OK);
     std::string out;
-    kitty::append_transmit_direct(out, z.data(), z_len, w, h, 10, 10, /*deflated=*/true);
+    kitty::append_transmit_direct(out, z.data(), z_len, kitty::PixelFormat::Rgb, w, h, 10, 10, /*deflated=*/true);
     const auto apcs = split_apcs(out);
     ASSERT_TRUE(has_key(apcs[0], "o=z"));
     const auto payload = decode_direct(apcs, w, h);
@@ -190,7 +192,9 @@ TEST(kitty, exact_chunk_boundary_is_one_chunk)
     const int h = 32;
     const auto rgb = test_rgb(w, h);
     std::string out;
-    kitty::append_transmit_direct(out, rgb.data(), rgb.size(), w, h, 10, 10, /*deflated=*/false);
+    kitty::append_transmit_direct(
+        out, rgb.data(), rgb.size(), kitty::PixelFormat::Rgb, w, h, 10, 10, /*deflated=*/false
+    );
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 1u);
     ASSERT_EQ(apcs[0].payload.size(), 4096u);
@@ -205,7 +209,9 @@ TEST(kitty, just_past_boundary_is_two_chunks)
     const int h = 32;
     const auto rgb = test_rgb(w, h);
     std::string out;
-    kitty::append_transmit_direct(out, rgb.data(), rgb.size(), w, h, 10, 10, /*deflated=*/false);
+    kitty::append_transmit_direct(
+        out, rgb.data(), rgb.size(), kitty::PixelFormat::Rgb, w, h, 10, 10, /*deflated=*/false
+    );
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 2u);
     ASSERT_EQ(apcs[0].payload.size(), 4096u);
@@ -219,7 +225,9 @@ TEST(kitty, many_chunk_roundtrip)
     const int h = 60; // 18000 bytes -> 24000 chars -> 6 chunks
     const auto rgb = test_rgb(w, h);
     std::string out;
-    kitty::append_transmit_direct(out, rgb.data(), rgb.size(), w, h, 120, 40, /*deflated=*/false);
+    kitty::append_transmit_direct(
+        out, rgb.data(), rgb.size(), kitty::PixelFormat::Rgb, w, h, 120, 40, /*deflated=*/false
+    );
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 6u);
     const auto decoded = decode_direct(apcs, w, h);
@@ -229,7 +237,7 @@ TEST(kitty, many_chunk_roundtrip)
 TEST(kitty, shm_transmit_names_the_object)
 {
     std::string out;
-    kitty::append_transmit_shm(out, "/rasterminal-123-0", 640, 480, 80, 23);
+    kitty::append_transmit_shm(out, "/rasterminal-123-0", kitty::PixelFormat::Rgb, 640, 480, 80, 23);
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 1u);
     ASSERT_TRUE(has_key(apcs[0], "a=T"));
@@ -245,6 +253,21 @@ TEST(kitty, shm_transmit_names_the_object)
     ASSERT_FALSE(has_key(apcs[0], "m=1")); // never chunked: the payload is only a name
     const auto decoded = b64_decode(apcs[0].payload);
     ASSERT_TRUE(std::string(decoded.begin(), decoded.end()) == "/rasterminal-123-0");
+}
+
+TEST(kitty, rgba_payloads_declare_32_bits)
+{
+    std::string direct;
+    const std::vector<unsigned char> rgba(16, 7);
+    kitty::append_transmit_direct(direct, rgba.data(), rgba.size(), kitty::PixelFormat::Rgba, 2, 2, 1, 1, false);
+    const auto apcs = split_apcs(direct);
+    ASSERT_TRUE(has_key(apcs[0], "f=32"));
+    ASSERT_FALSE(has_key(apcs[0], "f=24"));
+    ASSERT_TRUE(b64_decode(apcs[0].payload) == rgba);
+
+    std::string shm;
+    kitty::append_transmit_shm(shm, "/rasterminal-123-1", kitty::PixelFormat::Rgba, 2, 2, 1, 1);
+    ASSERT_TRUE(has_key(split_apcs(shm)[0], "f=32"));
 }
 
 TEST(kitty, delete_frees_terminal_side_data)

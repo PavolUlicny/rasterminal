@@ -558,7 +558,7 @@ bool Framebuffer::transmit_shm()
         platform::shm_frame_remove(name);
         return false;
     }
-    kitty::append_transmit_shm(m_buf, name, m_width, m_height, m_gfx.cols, m_gfx.rows);
+    kitty::append_transmit_shm(m_buf, name, kitty::PixelFormat::Rgb, m_width, m_height, m_gfx.cols, m_gfx.rows);
     return true;
 }
 
@@ -710,10 +710,14 @@ void Framebuffer::transmit_direct()
     const size_t z_len = deflate_frame(rgb_len);
     if (z_len != 0)
     {
-        kitty::append_transmit_direct(m_buf, m_z.get(), z_len, m_width, m_height, m_gfx.cols, m_gfx.rows, true);
+        kitty::append_transmit_direct(
+            m_buf, m_z.get(), z_len, kitty::PixelFormat::Rgb, m_width, m_height, m_gfx.cols, m_gfx.rows, true
+        );
         return;
     }
-    kitty::append_transmit_direct(m_buf, m_rgb.get(), rgb_len, m_width, m_height, m_gfx.cols, m_gfx.rows, false);
+    kitty::append_transmit_direct(
+        m_buf, m_rgb.get(), rgb_len, kitty::PixelFormat::Rgb, m_width, m_height, m_gfx.cols, m_gfx.rows, false
+    );
 }
 
 void Framebuffer::present_kitty()

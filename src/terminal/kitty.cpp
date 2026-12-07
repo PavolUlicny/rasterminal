@@ -19,7 +19,9 @@ namespace
     }
 
     // Suppress frame replies and keep full-height placements from advancing the cursor.
-    void append_transmit_keys(std::string &out, char medium, int width, int height, int cols, int rows)
+    void append_transmit_keys(
+        std::string &out, char medium, kitty::PixelFormat format, int width, int height, int cols, int rows
+    )
     {
         out += "q=2,i=";
         append_uint(out, kitty::IMAGE_ID);
@@ -27,7 +29,7 @@ namespace
         append_uint(out, kitty::PLACEMENT_ID);
         out += ",a=T,t=";
         out += medium;
-        out += ",f=24,s=";
+        out += format == kitty::PixelFormat::Rgba ? ",f=32,s=" : ",f=24,s=";
         append_uint(out, static_cast<unsigned int>(width));
         out += ",v=";
         append_uint(out, static_cast<unsigned int>(height));
@@ -53,6 +55,7 @@ namespace kitty
         std::string &out,
         const unsigned char *data,
         size_t data_len,
+        PixelFormat format,
         int width,
         int height,
         int cols,
@@ -76,7 +79,7 @@ namespace kitty
             out += "\033_G";
             if (c == 0)
             {
-                append_transmit_keys(out, 'd', width, height, cols, rows);
+                append_transmit_keys(out, 'd', format, width, height, cols, rows);
                 if (deflated)
                 {
                     out += ",o=z";
@@ -96,10 +99,12 @@ namespace kitty
         }
     }
 
-    void append_transmit_shm(std::string &out, const char *shm_name, int width, int height, int cols, int rows)
+    void append_transmit_shm(
+        std::string &out, const char *shm_name, PixelFormat format, int width, int height, int cols, int rows
+    )
     {
         out += "\033_G";
-        append_transmit_keys(out, 's', width, height, cols, rows);
+        append_transmit_keys(out, 's', format, width, height, cols, rows);
         out += ';';
         append_base64_str(out, shm_name);
         out += "\033\\";
