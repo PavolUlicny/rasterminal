@@ -517,7 +517,6 @@ rasterminal_module(render
 rasterminal_module(terminal
   SOURCES
     src/terminal/color.cpp
-    src/terminal/framebuffer.cpp
     src/terminal/graphics.cpp
     src/terminal/geometry.cpp
     src/terminal/kitty.cpp
@@ -602,7 +601,6 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/platform/test_progress.cpp
     tests/platform/test_float_mode.cpp
     tests/terminal/test_color.cpp
-    tests/terminal/test_framebuffer.cpp
     tests/terminal/test_graphics.cpp
     tests/terminal/test_geometry.cpp
     tests/terminal/test_input.cpp

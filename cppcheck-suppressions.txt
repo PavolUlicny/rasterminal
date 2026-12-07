@@ -2,7 +2,6 @@
 *:vendor/*
 
 // Tests exercise these header utilities.
-unusedFunction:src/terminal/framebuffer.h
 unusedFunction:src/math/linalg.h
 // The import test reads Resources::directory() to check what import_scene gives a loader.
 unusedFunction:src/import/resources.h
@@ -12,7 +11,6 @@ unusedFunction:src/import/import.cpp
 unusedFunction:src/platform/control.h
 unusedFunction:src/platform/terminal_io.h
 unusedFunction:src/terminal/color.cpp
-unusedFunction:src/terminal/framebuffer.cpp
 unusedFunction:src/terminal/geometry.cpp
 unusedFunction:src/terminal/geometry.h
 unusedFunction:src/terminal/graphics.cpp
@@ -20,9 +18,7 @@ unusedFunction:src/terminal/input.h
 unusedFunction:src/terminal/kitty.cpp
 unusedFunction:src/terminal/sixel.h
 
-// The Windows shared-memory stub makes a framebuffer condition appear constant.
-unmatchedSuppression:src/terminal/framebuffer.cpp
-// The same stub makes the kitty presenter's shared-memory check appear constant.
+// The Windows shared-memory stub makes the kitty presenter's shared-memory check appear constant.
 unmatchedSuppression:src/output/kitty/kitty_presenter.cpp
 
 // Header suppressions have no unmatched pair because headers are not primary inputs.

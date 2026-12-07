@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <string>
 
-// Terminal RGB, output depth and xterm-256 quantization, kept independent of Framebuffer.
+// Terminal RGB, output depth and xterm-256 quantization.
 
 struct Color
 {
@@ -68,7 +68,7 @@ constexpr Color quant256_palette_entry(int j) noexcept
     return { v, v, v };
 }
 
-// Shared HUD colors keep framebuffer escapes and HUD styling in sync.
+// The HUD bar's colors.
 inline constexpr Color HUD_BAR_BG = { 18, 18, 18 };
 inline constexpr Color HUD_BAR_FG = { 220, 220, 220 };
 
