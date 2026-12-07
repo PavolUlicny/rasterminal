@@ -2,8 +2,7 @@
 
 // The terminal session (PLAN 4.3, 7.2): the only owner of terminal state. Everything that
 // changes how the terminal behaves goes through here, so one place restores it on exit, on
-// suspend and after a crash signal. Task 2.3a builds it from the parts of today's Framebuffer
-// that are not image encoding.
+// suspend and after a crash signal.
 
 #include "src/terminal/cells.h"
 
@@ -40,14 +39,24 @@ namespace terminal
     enum class WriteResult : uint8_t
     {
         Written,
+        // A suspend or interrupt request arrived while the output was stopped (Ctrl+S). The
+        // frame was cut short; the next write ends it first, and the caller repaints after
+        // handling the request.
+        Interrupted,
         Closed, // the terminal hung up; the program exits
     };
 
     class Session
     {
       public:
-        // Queries the terminal on the controlling tty. Changes nothing visible yet.
+        // Queries the terminal on the controlling tty and installs the handlers that restore it
+        // on a fatal signal, SIGTERM or SIGHUP (POSIX) or a console control event (Windows).
+        // Changes nothing visible yet. Throws std::runtime_error without a controlling tty.
         Session();
+        // The same on given descriptors, without the handlers, for tests on a pseudo-terminal.
+        // The session sets O_NONBLOCK on out_fd's file description until it is destroyed.
+        // Windows consoles belong to the process: there the descriptors select only the output.
+        Session(int in_fd, int out_fd);
         // Restores every mode the session changed, in reverse order.
         ~Session();
 
@@ -60,19 +69,23 @@ namespace terminal
         [[nodiscard]] Size size() const;
 
         // Alternate screen, raw mode, hidden cursor, mouse reporting, and the kitty keyboard
-        // flags pushed after the alternate screen is entered (kitty keeps one stack per screen).
+        // flags pushed after the alternate screen is entered (kitty keyboard keeps one stack per
+        // screen). A second call does nothing. Throws std::runtime_error when raw mode fails.
         void enter(bool mouse);
+        // Undoes what enter() and set_title() sent, in reverse order. Safe without enter().
         void leave();
 
         // Writes one frame's bytes inside a synchronized update when the terminal has one.
-        // Retries short writes and waits out a stopped output (Ctrl+S); never returns early.
+        // Retries short writes and waits out a stopped output (Ctrl+S) until it restarts or a
+        // control request arrives.
         WriteResult write(std::string_view bytes);
 
         // Ctrl+Z: leave, raise SIGTSTP, and enter again on SIGCONT. The caller then calls
         // forget() on its presenter, since the terminal lost the image.
         void suspend();
 
-        // The file name in the window title; the previous title comes back on leave().
+        // The file name in the window title; the previous title comes back on leave(). Control
+        // characters are dropped. Before enter() it waits for enter().
         void set_title(std::string_view title);
 
       private:

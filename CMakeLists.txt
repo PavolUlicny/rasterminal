@@ -517,6 +517,7 @@ rasterminal_module(terminal
     src/terminal/graphics.cpp
     src/terminal/geometry.cpp
     src/terminal/kitty.cpp
+    src/terminal/session.cpp
     src/terminal/sixel.cpp
     src/terminal/sixel_palette.cpp
   USES platform math
@@ -593,6 +594,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/terminal/test_geometry.cpp
     tests/terminal/test_input.cpp
     tests/terminal/test_kitty.cpp
+    tests/terminal/test_session.cpp
     tests/terminal/test_sixel.cpp
     tests/terminal/test_sixel_palette.cpp
     tests/terminal/test_text.cpp

@@ -1,0 +1,710 @@
+#include "tests/test.h"
+#include "src/terminal/session.h"
+
+// The session runs on a pseudo-terminal pair here; Windows consoles have no equivalent.
+#ifndef _WIN32
+#include "tests/platform/test_termios_util.h"
+#include "tests/platform/test_util.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+
+using platform_test::ScopedFd;
+using platform_test::termios_equal;
+
+namespace
+{
+    constexpr auto NOT_FOUND = std::string::npos;
+
+    struct Pty
+    {
+        ScopedFd master{ -1 };
+        ScopedFd slave{ -1 };
+        std::string path;
+
+        Pty()
+        {
+            master.fd = posix_openpt(O_RDWR | O_NOCTTY);
+            ASSERT_TRUE(master.fd >= 0);
+            ASSERT_EQ(grantpt(master.fd), 0);
+            ASSERT_EQ(unlockpt(master.fd), 0);
+            const char *name = ptsname(master.fd); // NOLINT(concurrency-mt-unsafe): no other thread opens PTYs
+            ASSERT_TRUE(name != nullptr);
+            path = name;
+            slave.fd = open(name, O_RDWR | O_NOCTTY);
+            ASSERT_TRUE(slave.fd >= 0);
+            winsize size = {};
+            size.ws_row = 24;
+            size.ws_col = 80;
+            size.ws_xpixel = 800;
+            size.ws_ypixel = 480;
+            ASSERT_EQ(ioctl(slave.fd, TIOCSWINSZ, &size), 0);
+        }
+    };
+
+    // Through the master, which reports the slave's settings on Linux and macOS, so the check
+    // still works after the slave side is revoked.
+    termios mode_of(int master)
+    {
+        termios mode = {};
+        ASSERT_EQ(tcgetattr(master, &mode), 0);
+        return mode;
+    }
+
+    // Collects everything the session writes and answers the startup query once, when its DSR
+    // sentinel arrives, the way a terminal would.
+    class Responder
+    {
+      public:
+        Responder(int master, std::string reply, bool answer = true)
+            : m_master(master), m_reply(std::move(reply)), m_answer(answer), m_thread([this] { run(); })
+        {
+        }
+
+        ~Responder() { stop(); }
+
+        Responder(const Responder &) = delete;
+        Responder &operator=(const Responder &) = delete;
+        Responder(Responder &&) = delete;
+        Responder &operator=(Responder &&) = delete;
+
+        void stop()
+        {
+            m_stop = true;
+            if (m_thread.joinable())
+            {
+                m_thread.join();
+            }
+        }
+
+        [[nodiscard]] std::string output() const
+        {
+            const std::scoped_lock lock(m_mutex);
+            return m_output;
+        }
+
+        template <typename Ready> std::string wait_for(Ready ready) const
+        {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (std::chrono::steady_clock::now() < deadline)
+            {
+                std::string out = output();
+                if (ready(out))
+                {
+                    return out;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            ASSERT_FAIL("timed out waiting for terminal output");
+        }
+
+        std::string wait_for_text(const std::string &text, size_t from = 0) const
+        {
+            return wait_for([&text, from](const std::string &out) { return out.find(text, from) != NOT_FOUND; });
+        }
+
+        std::string wait_for_size(size_t size) const
+        {
+            return wait_for([size](const std::string &out) { return out.size() >= size; });
+        }
+
+      private:
+        void run()
+        {
+            std::vector<char> buffer(1 << 16);
+            while (!m_stop)
+            {
+                pollfd input = { m_master, POLLIN, 0 };
+                if (poll(&input, 1, 10) <= 0 || (static_cast<unsigned>(input.revents) & POLLIN) == 0)
+                {
+                    // Linux reports POLLHUP while no slave is open; wait for one instead of spinning.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    continue;
+                }
+                const ssize_t got = read(m_master, buffer.data(), buffer.size());
+                if (got <= 0)
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    continue;
+                }
+                const std::scoped_lock lock(m_mutex);
+                m_output.append(buffer.data(), static_cast<size_t>(got));
+                if (m_answer && !m_answered && m_output.find("\033[5n") != NOT_FOUND)
+                {
+                    m_answered = true;
+                    size_t sent = 0;
+                    while (sent < m_reply.size())
+                    {
+                        const ssize_t written = write(m_master, m_reply.data() + sent, m_reply.size() - sent);
+                        if (written <= 0 && errno != EINTR)
+                        {
+                            break;
+                        }
+                        sent += written > 0 ? static_cast<size_t>(written) : 0;
+                    }
+                }
+            }
+        }
+
+        int m_master;
+        std::string m_reply;
+        bool m_answer;
+        bool m_answered = false;
+        std::atomic_bool m_stop = false;
+        mutable std::mutex m_mutex;
+        std::string m_output;
+        std::thread m_thread;
+    };
+
+    constexpr char DA1_WITHOUT_SIXEL[] = "\033[?62;22c";
+    constexpr char DSR_OK[] = "\033[0n";
+
+    // A terminal with everything: kitty graphics, cell size 10x20, synchronized output, pixel
+    // mouse, kitty keyboard flags before DA1, sixel in DA1 and both XTSMGRAPHICS items.
+    std::string full_reply()
+    {
+        return std::string("\033_Gi=31;OK\033\\") + "\033[6;20;10t" + "\033[?2026;2$y" + "\033[?1016;1$y" + "\033[?1u" +
+               "\033[?62;4;22c" + "\033[?2;0;1000;600S" + "\033[?1;0;256S" + DSR_OK;
+    }
+
+    std::string plain_reply(const std::string &before_da1 = "")
+    {
+        return before_da1 + DA1_WITHOUT_SIXEL + DSR_OK;
+    }
+
+    // Splits terminal output into escape sequences and drops plain text.
+    std::vector<std::string> escapes(const std::string &bytes)
+    {
+        std::vector<std::string> found;
+        size_t i = 0;
+        while (i < bytes.size())
+        {
+            if (bytes[i] != '\033' || i + 1 >= bytes.size())
+            {
+                i++;
+                continue;
+            }
+            size_t end = i + 2;
+            const char kind = bytes[i + 1];
+            if (kind == '[')
+            {
+                while (end < bytes.size() && (bytes[end] < 0x40 || bytes[end] > 0x7E))
+                {
+                    end++;
+                }
+                end++;
+            }
+            else if (kind == ']' || kind == '_' || kind == 'P')
+            {
+                const size_t terminator = bytes.find("\033\\", i + 2);
+                end = terminator == NOT_FOUND ? bytes.size() : terminator + 2;
+            }
+            end = std::min(end, bytes.size());
+            found.push_back(bytes.substr(i, end - i));
+            i = end;
+        }
+        return found;
+    }
+
+    // The escape that undoes a mode change, or nothing for an escape with no state to undo.
+    std::string undo_of(const std::string &escape)
+    {
+        if (escape.starts_with("\033[?") && (escape.back() == 'h' || escape.back() == 'l'))
+        {
+            return escape.substr(0, escape.size() - 1) + (escape.back() == 'h' ? "l" : "h");
+        }
+        if (escape.starts_with("\033[>") && escape.back() == 'u')
+        {
+            return "\033[<u";
+        }
+        if (escape == "\033[22;0t")
+        {
+            return "\033[23;0t";
+        }
+        return {};
+    }
+
+    size_t index_of(const std::vector<std::string> &list, const std::string &item)
+    {
+        const auto found = std::ranges::find(list, item);
+        return found == list.end() ? NOT_FOUND : static_cast<size_t>(found - list.begin());
+    }
+
+    size_t count_of(const std::string &text, const std::string &needle)
+    {
+        size_t count = 0;
+        for (size_t at = text.find(needle); at != NOT_FOUND; at = text.find(needle, at + 1))
+        {
+            count++;
+        }
+        return count;
+    }
+
+    // Writes a frame and returns everything since `from` up to it, which proves no earlier call
+    // left bytes still in flight.
+    std::string until_marker(terminal::Session &session, const Responder &responder, size_t from, const char *marker)
+    {
+        ASSERT_EQ(session.write(marker), terminal::WriteResult::Written);
+        const std::string out = responder.wait_for_text(marker, from);
+        const size_t at = out.find(marker, from);
+        // A synchronized frame begins just before the marker.
+        const size_t sync = out.rfind("\033[?2026h", at);
+        const size_t end = sync != NOT_FOUND && sync >= from ? sync : at;
+        return out.substr(from, end - from);
+    }
+
+    struct ScopedChild
+    {
+        pid_t pid;
+        explicit ScopedChild(pid_t child) : pid(child) {}
+        ~ScopedChild()
+        {
+            if (pid > 0)
+            {
+                kill(pid, SIGKILL);
+                int status = 0;
+                while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                {
+                }
+            }
+        }
+        ScopedChild(const ScopedChild &) = delete;
+        ScopedChild &operator=(const ScopedChild &) = delete;
+        ScopedChild(ScopedChild &&) = delete;
+        ScopedChild &operator=(ScopedChild &&) = delete;
+    };
+
+    pid_t fork_child()
+    {
+        // The child exits with _exit, which never flushes stdio buffers it shares with the parent.
+        ASSERT_EQ(std::fflush(stdout), 0);
+        ASSERT_EQ(std::fflush(stderr), 0);
+        const pid_t pid = fork();
+        ASSERT_TRUE(pid >= 0);
+        return pid;
+    }
+
+    int wait_status(ScopedChild &child, int options)
+    {
+        int status = 0;
+        pid_t waited = 0;
+        while ((waited = waitpid(child.pid, &status, options)) < 0 && errno == EINTR)
+        {
+        }
+        ASSERT_EQ(waited, child.pid);
+        if (!WIFSTOPPED(status))
+        {
+            child.pid = -1;
+        }
+        return status;
+    }
+
+    char read_signal(int fd)
+    {
+        pollfd input = { fd, POLLIN, 0 };
+        ASSERT_EQ(poll(&input, 1, 10000), 1);
+        char byte = 0;
+        ASSERT_EQ(read(fd, &byte, 1), static_cast<ssize_t>(1));
+        return byte;
+    }
+
+    void send_signal(int fd, char byte)
+    {
+        if (write(fd, &byte, 1) != 1)
+        {
+            _exit(110);
+        }
+    }
+} // namespace
+
+TEST(session, query_reports_every_capability_and_changes_nothing)
+{
+    Pty pty;
+    const termios before = mode_of(pty.master.fd);
+    Responder responder(pty.master.fd, full_reply());
+    const terminal::Session session(pty.slave.fd, pty.slave.fd);
+    const terminal::Capabilities &caps = session.capabilities();
+    ASSERT_TRUE(caps.kitty_graphics);
+    ASSERT_FALSE(caps.kitty_shared_memory);
+    ASSERT_TRUE(caps.sixel);
+    ASSERT_EQ(caps.sixel_registers, 256U);
+    ASSERT_EQ(caps.sixel_max_width, 1000U);
+    ASSERT_EQ(caps.sixel_max_height, 600U);
+    ASSERT_TRUE(caps.synchronized_output);
+    ASSERT_TRUE(caps.kitty_keyboard);
+    ASSERT_TRUE(caps.pixel_mouse);
+    ASSERT_EQ(caps.cell.width, 10U);
+    ASSERT_EQ(caps.cell.height, 20U);
+
+    // Load errors still print to the normal screen, so the query must not leave it.
+    const std::string query = responder.output();
+    ASSERT_TRUE(query.find("\033[?1049h") == NOT_FOUND);
+    ASSERT_TRUE(query.find("\033[?2026$p") != NOT_FOUND);
+    ASSERT_TRUE(query.find("\033[?1016$p") != NOT_FOUND);
+    const size_t flags = query.find("\033[?u");
+    const size_t da1 = query.find("\033[c");
+    ASSERT_TRUE(flags != NOT_FOUND && da1 != NOT_FOUND && flags < da1);
+    ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
+
+    const terminal::Size size = session.size();
+    ASSERT_EQ(size.cols, 80U);
+    ASSERT_EQ(size.rows, 24U);
+    ASSERT_EQ(size.cell.width, 10U);
+    ASSERT_EQ(size.cell.height, 20U);
+}
+
+TEST(session, kitty_keyboard_needs_the_flags_reply_before_da1)
+{
+    for (const bool flags_first : { true, false })
+    {
+        Pty pty;
+        const std::string reply = flags_first ? std::string("\033[?1u") + DA1_WITHOUT_SIXEL + DSR_OK
+                                              : std::string(DA1_WITHOUT_SIXEL) + "\033[?1u" + DSR_OK;
+        Responder responder(pty.master.fd, reply);
+        const terminal::Session session(pty.slave.fd, pty.slave.fd);
+        ASSERT_EQ(session.capabilities().kitty_keyboard, flags_first);
+    }
+}
+
+TEST(session, pixel_mouse_needs_a_set_or_reset_mode_report)
+{
+    for (const int value : { 1, 2, 0 })
+    {
+        Pty pty;
+        Responder responder(pty.master.fd, plain_reply("\033[?1016;" + std::to_string(value) + "$y"));
+        const terminal::Session session(pty.slave.fd, pty.slave.fd);
+        ASSERT_EQ(session.capabilities().pixel_mouse, value != 0);
+        ASSERT_FALSE(session.capabilities().synchronized_output);
+    }
+}
+
+TEST(session, query_without_a_reply_gives_up_after_the_timeout)
+{
+    Pty pty;
+    const termios before = mode_of(pty.master.fd);
+    Responder responder(pty.master.fd, "", false);
+    const auto start = std::chrono::steady_clock::now();
+    const terminal::Session session(pty.slave.fd, pty.slave.fd);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    ASSERT_TRUE(elapsed >= std::chrono::milliseconds(900));
+    ASSERT_TRUE(elapsed < std::chrono::seconds(5));
+    const terminal::Capabilities &caps = session.capabilities();
+    ASSERT_FALSE(
+        caps.kitty_graphics || caps.sixel || caps.synchronized_output || caps.kitty_keyboard || caps.pixel_mouse
+    );
+    ASSERT_EQ(caps.cell.width, 0U);
+    ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
+    // Without a cell reply the window's pixel size divides into cells.
+    ASSERT_EQ(session.size().cell.width, 10U);
+    ASSERT_EQ(session.size().cell.height, 20U);
+}
+
+TEST(session, leave_undoes_every_escape_of_enter_in_reverse_order)
+{
+    Pty pty;
+    const termios before = mode_of(pty.master.fd);
+    Responder responder(pty.master.fd, full_reply());
+    terminal::Session session(pty.slave.fd, pty.slave.fd);
+    session.leave();
+    size_t from = responder.output().size();
+    ASSERT_TRUE(until_marker(session, responder, from, "nothing").empty());
+
+    from = responder.output().size();
+    session.enter(true);
+    session.enter(true);
+    const std::string entered = until_marker(session, responder, from, "entered");
+    ASSERT_FALSE(termios_equal(before, mode_of(pty.master.fd)));
+
+    from = responder.output().size();
+    session.leave();
+    session.leave();
+    const std::string left = until_marker(session, responder, from, "left");
+    ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
+
+    const std::vector<std::string> applied = escapes(entered);
+    const std::vector<std::string> undone = escapes(left);
+    ASSERT_EQ(index_of(applied, "\033[?1049h"), static_cast<size_t>(0));
+    // Kitty keyboard flags live on the alternate screen's own stack.
+    ASSERT_TRUE(index_of(applied, "\033[>31u") > index_of(applied, "\033[?1049h"));
+    ASSERT_TRUE(index_of(undone, "\033[<u") < index_of(undone, "\033[?1049l"));
+    ASSERT_TRUE(index_of(applied, "\033[?1016h") != NOT_FOUND);
+
+    ASSERT_TRUE(undone.size() >= applied.size());
+    const size_t resets = undone.size() - applied.size();
+    for (size_t i = 0; i < resets; i++)
+    {
+        // Only resets for a frame cut short may come before the undo escapes.
+        const std::string &reset = undone[i];
+        ASSERT_TRUE(reset == "\033\\" || reset == "\033[?2026l" || reset == "\033[?7h" || reset == "\033[0m");
+    }
+    for (size_t i = 0; i < applied.size(); i++)
+    {
+        const std::string undo = undo_of(applied[i]);
+        ASSERT_FALSE(undo.empty());
+        ASSERT_TRUE(undone[undone.size() - 1 - i] == undo);
+    }
+}
+
+TEST(session, mouse_modes_follow_the_request_and_the_reply)
+{
+    {
+        Pty pty;
+        Responder responder(pty.master.fd, full_reply());
+        terminal::Session session(pty.slave.fd, pty.slave.fd);
+        const size_t from = responder.output().size();
+        session.enter(false);
+        const std::string entered = until_marker(session, responder, from, "entered");
+        for (const char *mode : { "\033[?1000h", "\033[?1002h", "\033[?1003h", "\033[?1006h", "\033[?1016h" })
+        {
+            ASSERT_TRUE(entered.find(mode) == NOT_FOUND);
+        }
+    }
+    {
+        Pty pty;
+        Responder responder(pty.master.fd, plain_reply("\033[?1016;0$y"));
+        terminal::Session session(pty.slave.fd, pty.slave.fd);
+        const size_t from = responder.output().size();
+        session.enter(true);
+        const std::string entered = until_marker(session, responder, from, "entered");
+        ASSERT_TRUE(entered.find("\033[?1002h") != NOT_FOUND);
+        ASSERT_TRUE(entered.find("\033[?1006h") != NOT_FOUND);
+        ASSERT_TRUE(entered.find("\033[?1016h") == NOT_FOUND);
+        // No kitty keyboard reply, so no flags to push.
+        ASSERT_TRUE(entered.find("\033[>") == NOT_FOUND);
+    }
+}
+
+TEST(session, title_is_saved_once_set_twice_and_restored_on_leave)
+{
+    Pty pty;
+    Responder responder(pty.master.fd, full_reply());
+    terminal::Session session(pty.slave.fd, pty.slave.fd);
+    size_t from = responder.output().size();
+    session.set_title("first");
+    ASSERT_TRUE(until_marker(session, responder, from, "waiting").empty());
+
+    from = responder.output().size();
+    session.enter(false);
+    // Control characters could end the OSC early and inject escapes.
+    session.set_title("second\033]0;evil\a\xc2\x9c");
+    const std::string entered = until_marker(session, responder, from, "entered");
+    from = responder.output().size();
+    session.leave();
+    const std::string left = until_marker(session, responder, from, "left");
+
+    ASSERT_EQ(count_of(entered, "\033[22;0t"), static_cast<size_t>(1));
+    ASSERT_EQ(count_of(entered, "\033]2;"), static_cast<size_t>(2));
+    ASSERT_TRUE(entered.find("\033]2;first\033\\") < entered.find("\033]2;second]0;evil\033\\"));
+    ASSERT_TRUE(entered.find('\a') == NOT_FOUND);
+    ASSERT_TRUE(entered.find("\xc2\x9c") == NOT_FOUND);
+    ASSERT_EQ(count_of(left, "\033[23;0t"), static_cast<size_t>(1));
+    ASSERT_TRUE(left.find("\033[23;0t") < left.find("\033[?1049l"));
+}
+
+TEST(session, write_wraps_frames_in_synchronized_output_only_when_supported)
+{
+    for (const bool synchronized : { true, false })
+    {
+        Pty pty;
+        Responder responder(pty.master.fd, plain_reply(synchronized ? "\033[?2026;2$y" : ""));
+        terminal::Session session(pty.slave.fd, pty.slave.fd);
+        ASSERT_EQ(session.capabilities().synchronized_output, synchronized);
+        const size_t from = responder.output().size();
+        ASSERT_EQ(session.write(""), terminal::WriteResult::Written);
+        ASSERT_EQ(session.write("frame"), terminal::WriteResult::Written);
+        const std::string expected = synchronized ? "\033[?2026hframe\033[?2026l" : "frame";
+        const std::string out = responder.wait_for_size(from + expected.size());
+        ASSERT_TRUE(out.substr(from) == expected);
+    }
+}
+
+TEST(session, write_delivers_every_byte_through_short_writes)
+{
+    Pty pty;
+    Responder responder(pty.master.fd, plain_reply());
+    terminal::Session session(pty.slave.fd, pty.slave.fd);
+    // Far beyond a PTY buffer, so the kernel takes it in many partial writes.
+    std::string frame(size_t{ 4 } << 20U, '\0');
+    for (size_t i = 0; i < frame.size(); i++)
+    {
+        frame[i] = static_cast<char>('a' + (i % 26));
+    }
+    const size_t from = responder.output().size();
+    ASSERT_EQ(session.write(frame), terminal::WriteResult::Written);
+    const std::string out = responder.wait_for_size(from + frame.size());
+    ASSERT_TRUE(out.size() == from + frame.size());
+    ASSERT_TRUE(out.compare(from, frame.size(), frame) == 0);
+}
+
+TEST(session, write_reports_a_hung_up_terminal_as_closed)
+{
+    Pty pty;
+    Responder responder(pty.master.fd, plain_reply());
+    terminal::Session session(pty.slave.fd, pty.slave.fd);
+    responder.stop();
+    close(pty.master.fd);
+    pty.master.fd = -1;
+    ASSERT_EQ(session.write("frame"), terminal::WriteResult::Closed);
+    ASSERT_EQ(session.write("frame"), terminal::WriteResult::Closed);
+}
+
+TEST(session, write_waits_out_a_ctrl_s_stop)
+{
+#ifdef __linux__
+    Pty pty;
+    Responder responder(pty.master.fd, plain_reply());
+    terminal::Session session(pty.slave.fd, pty.slave.fd);
+    const char stop = '\x13';
+    ASSERT_EQ(write(pty.master.fd, &stop, 1), static_cast<ssize_t>(1));
+    // A stopped Linux PTY reports no room for output.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    pollfd output = { pty.slave.fd, POLLOUT, 0 };
+    while (poll(&output, 1, 0) != 0 && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(poll(&output, 1, 0), 0);
+
+    const size_t from = responder.output().size();
+    std::atomic_int result{ -1 };
+    std::thread writer([&session, &result] { result = static_cast<int>(session.write("frame")); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const int while_stopped = result.load();
+    const std::string before_start = responder.output();
+    const char start = '\x11';
+    const bool restarted = write(pty.master.fd, &start, 1) == 1;
+    writer.join();
+    ASSERT_TRUE(restarted);
+    ASSERT_EQ(while_stopped, -1);
+    ASSERT_TRUE(before_start.find("frame", from) == NOT_FOUND);
+    ASSERT_EQ(result.load(), static_cast<int>(terminal::WriteResult::Written));
+    responder.wait_for_text("frame", from);
+#else
+    SKIP("macOS queues writes while Ctrl+S holds the output, so there is no refused write to wait out");
+#endif
+}
+
+TEST(session, sigterm_restores_the_terminal_before_the_process_dies)
+{
+    Pty pty;
+    const termios before = mode_of(pty.master.fd);
+    int ready[2] = { -1, -1 };
+    ASSERT_EQ(pipe(ready), 0);
+    ScopedFd ready_read(ready[0]);
+    ScopedFd ready_write(ready[1]);
+    const pid_t pid = fork_child();
+    if (pid == 0)
+    {
+        alarm(10);
+        // The default constructor needs a controlling terminal: make the PTY this session's.
+        if (std::signal(SIGTERM, SIG_DFL) == SIG_ERR || setsid() < 0)
+        {
+            _exit(100);
+        }
+        const int tty = open(pty.path.c_str(), O_RDWR);
+        if (tty < 0 || ioctl(tty, TIOCSCTTY, 0) != 0)
+        {
+            _exit(101);
+        }
+        try
+        {
+            terminal::Session session;
+            session.enter(true);
+            send_signal(ready_write.fd, 'r');
+            for (;;)
+            {
+                pause();
+            }
+        }
+        catch (...)
+        {
+            _exit(102);
+        }
+    }
+    ScopedChild child(pid);
+    close(ready_write.fd);
+    ready_write.fd = -1;
+    Responder responder(pty.master.fd, full_reply());
+    ASSERT_EQ(read_signal(ready_read.fd), 'r');
+    const size_t entered = responder.wait_for_text("\033[?1002h").find("\033[?1002h");
+    ASSERT_EQ(kill(pid, SIGTERM), 0);
+    const int status = wait_status(child, 0);
+    ASSERT_TRUE(WIFSIGNALED(status));
+    ASSERT_EQ(WTERMSIG(status), SIGTERM);
+    const std::string out = responder.wait_for_text("\033[?1049l", entered);
+    ASSERT_TRUE(out.find("\033[?1002l", entered) < out.find("\033[?1049l", entered));
+    ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
+}
+
+TEST(session, suspend_restores_the_terminal_while_stopped_and_enters_again)
+{
+    Pty pty;
+    const termios before = mode_of(pty.master.fd);
+    int ready[2] = { -1, -1 };
+    ASSERT_EQ(pipe(ready), 0);
+    ScopedFd ready_read(ready[0]);
+    ScopedFd ready_write(ready[1]);
+    const pid_t pid = fork_child();
+    if (pid == 0)
+    {
+        alarm(10);
+        // A process group of its own whose parent is in this session, so SIGTSTP stops it.
+        if (setpgid(0, 0) != 0 || std::signal(SIGTSTP, SIG_DFL) == SIG_ERR)
+        {
+            _exit(100);
+        }
+        try
+        {
+            terminal::Session session(pty.slave.fd, pty.slave.fd);
+            session.enter(true);
+            send_signal(ready_write.fd, 'r');
+            session.suspend();
+            send_signal(ready_write.fd, 'c');
+            session.leave();
+        }
+        catch (...)
+        {
+            _exit(102);
+        }
+        _exit(0);
+    }
+    ScopedChild child(pid);
+    close(ready_write.fd);
+    ready_write.fd = -1;
+    Responder responder(pty.master.fd, full_reply());
+    ASSERT_EQ(read_signal(ready_read.fd), 'r');
+    const int stopped = wait_status(child, WUNTRACED);
+    ASSERT_TRUE(WIFSTOPPED(stopped));
+    std::string out = responder.wait_for_text("\033[?1049l");
+    ASSERT_TRUE(out.find("\033[<u") < out.find("\033[?1049l"));
+    ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
+
+    const size_t resumed = out.find("\033[?1049l") + 1;
+    ASSERT_EQ(kill(pid, SIGCONT), 0);
+    ASSERT_EQ(read_signal(ready_read.fd), 'c');
+    const int status = wait_status(child, 0);
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_EQ(WEXITSTATUS(status), 0);
+    out = responder.wait_for_text("\033[?1049l", resumed);
+    const size_t again = out.find("\033[?1049h", resumed);
+    ASSERT_TRUE(again != NOT_FOUND);
+    ASSERT_TRUE(out.find("\033[>31u", resumed) > again);
+    ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
+}
+#endif
