@@ -35,6 +35,7 @@ namespace prep
         constexpr size_t RGBA16F_BYTES = 8;
         // Cube texels per pool range; each one takes PREFILTER_SAMPLES trilinear reads.
         constexpr size_t PREFILTER_GRAIN_TEXELS = 256;
+        constexpr size_t ENCODE_GRAIN_TEXELS = 16384;
         constexpr const char *CANCELLED = "cancelled";
 
         const std::array<float, 256> &srgb8_table()
@@ -152,7 +153,26 @@ namespace prep
             std::memcpy(out, half.data(), sizeof(half));
         }
 
-        PreparedImage encode_cube(const FloatCube &cube)
+        void store_texels(const std::vector<vec3> &texels, uint8_t *out, platform::ThreadPool *pool)
+        {
+            const auto body = [&](size_t begin, size_t end, size_t /*slot*/)
+            {
+                for (size_t i = begin; i < end; ++i)
+                {
+                    store_rgba16f(texels[i], out + (i * RGBA16F_BYTES));
+                }
+            };
+            if (pool == nullptr)
+            {
+                body(0, texels.size(), 0);
+            }
+            else
+            {
+                pool->parallel_for(texels.size(), ENCODE_GRAIN_TEXELS, body);
+            }
+        }
+
+        PreparedImage encode_cube(const FloatCube &cube, platform::ThreadPool *pool)
         {
             PreparedImage image;
             image.format = TexelFormat::RGBA16F;
@@ -168,12 +188,7 @@ namespace prep
             image.texels.resize(offset);
             for (size_t k = 0; k < cube.levels.size(); ++k)
             {
-                uint8_t *out = image.texels.data() + image.levels[k].offset;
-                for (const vec3 &c : cube.levels[k])
-                {
-                    store_rgba16f(c, out);
-                    out += RGBA16F_BYTES;
-                }
+                store_texels(cube.levels[k], image.texels.data() + image.levels[k].offset, pool);
             }
             return image;
         }
@@ -302,7 +317,7 @@ namespace prep
             return true;
         }
 
-        PreparedImage encode_background(const Equirect &source)
+        PreparedImage encode_background(const Equirect &source, platform::ThreadPool *pool)
         {
             const uint32_t width = std::min(source.width, BACKGROUND_MAX_WIDTH);
             const uint32_t height = width / 2;
@@ -319,10 +334,7 @@ namespace prep
             image.linear = true;
             image.levels.push_back(MipLevel{ width, height, 0 });
             image.texels.resize(texels->size() * RGBA16F_BYTES);
-            for (size_t i = 0; i < texels->size(); ++i)
-            {
-                store_rgba16f((*texels)[i], image.texels.data() + (i * RGBA16F_BYTES));
-            }
+            store_texels(*texels, image.texels.data(), pool);
             return image;
         }
 
@@ -456,14 +468,14 @@ namespace prep
         {
             return Unexpected{ std::string(CANCELLED) };
         }
-        env.specular = encode_cube(specular);
+        env.specular = encode_cube(specular, pool);
 
         set_irradiance(env, project_radiance(*source));
         if (progress != nullptr)
         {
             progress->advance();
         }
-        env.background = encode_background(*source);
+        env.background = encode_background(*source, pool);
         if (progress != nullptr)
         {
             progress->advance();
@@ -527,7 +539,7 @@ namespace prep
         }
         if (shipped)
         {
-            env.specular = encode_cube(cube);
+            env.specular = encode_cube(cube, pool);
         }
         else
         {
@@ -540,7 +552,7 @@ namespace prep
             build_cube_mips(cube);
             FloatCube specular;
             prefilter(cube, pool, nullptr, [] { return false; }, specular);
-            env.specular = encode_cube(specular);
+            env.specular = encode_cube(specular, pool);
         }
 
         // The extension stores irradiance SH ("spherical harmonic coefficients for irradiance");
