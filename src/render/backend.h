@@ -1,0 +1,151 @@
+#pragma once
+
+// The renderer behind one interface (PLAN 4.3). Two implementations, built in lockstep: the CPU
+// backend in src/render/cpu and the GPU backend in src/render/gpu. Both implement PLAN 5 exactly,
+// except where PLAN 5.13 allows them to differ.
+
+#include "src/frame/frame_desc.h"
+#include "src/platform/expected.h"
+#include "src/platform/progress.h"
+#include "src/prep/prepared_scene.h"
+#include "src/render/image.h"
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace platform
+{
+    class ThreadPool;
+}
+
+namespace render
+{
+    enum class BackendKind : uint8_t
+    {
+        Cpu,
+        Gpu,
+    };
+
+    // The opaque surface under an output pixel in the last rendered frame. Transparent surfaces
+    // are not in the visibility buffer, so a hit names what lies behind glass.
+    struct Hit
+    {
+        uint32_t draw = 0;      // frame::FrameDesc::draws
+        uint32_t instance = 0;  // frame::FrameDesc::instances
+        uint32_t primitive = 0; // triangle, point or segment within the draw's primitive
+        uint32_t node = 0;      // scene node
+        uint32_t material = 0;  // prep::PreparedScene::materials
+    };
+
+    struct Limits
+    {
+        uint32_t max_dimension = 0; // largest render width or height
+        // Bytes the render targets may use, and what they take per render pixel with the current
+        // look. The app picks the largest supersample factor that fits both (PLAN 5.9).
+        uint64_t target_budget = 0;
+        uint32_t target_bytes_per_pixel = 0;
+    };
+
+    struct Info
+    {
+        BackendKind kind = BackendKind::Cpu;
+        std::string device;   // GPU name, or the CPU ISA level in use ("avx2", "neon", "baseline")
+        uint32_t threads = 0; // CPU workers; 0 on the GPU backend
+    };
+
+    struct PassTime
+    {
+        const char *pass = ""; // static name
+        double ms = 0.0;
+    };
+
+    // Stage times of the last frame, for the bench and the stats. GPU pass times come from
+    // timestamps and are empty when the device has none.
+    struct FrameStats
+    {
+        double render_ms = 0.0;
+        double readback_ms = 0.0; // 0 on the CPU backend
+        std::vector<PassTime> passes;
+    };
+
+    // The GPU device stopped working (VK_ERROR_DEVICE_LOST). The app reloads the scene into a new
+    // device, or into the CPU backend after a second loss (PLAN 5.11.1).
+    class DeviceLost : public std::runtime_error
+    {
+      public:
+        using std::runtime_error::runtime_error;
+    };
+
+    class Backend
+    {
+      public:
+        virtual ~Backend() = default;
+
+        Backend(const Backend &) = delete;
+        Backend &operator=(const Backend &) = delete;
+        Backend(Backend &&) = delete;
+        Backend &operator=(Backend &&) = delete;
+
+        // Replaces the scene. The CPU backend renders from `scene` in place, so the caller keeps
+        // it alive and unchanged until the next upload or the backend's destruction; the GPU
+        // backend copies what it needs before returning. Throws DeviceLost.
+        virtual void upload(const prep::PreparedScene &scene, platform::Progress &progress) = 0;
+
+        // Draws one frame at frame.view's render size, which is within limits(). Throws
+        // DeviceLost.
+        virtual const Image &render(const frame::FrameDesc &frame) = 0;
+
+        // About the last rendered frame, in output pixels. depth_at is the distance from the eye
+        // along the view ray in world units, infinity where nothing was hit.
+        [[nodiscard]] virtual std::optional<Hit> id_at(uint32_t x, uint32_t y) const = 0;
+        [[nodiscard]] virtual float depth_at(uint32_t x, uint32_t y) const = 0;
+
+        [[nodiscard]] virtual Limits limits() const = 0;
+        [[nodiscard]] virtual Info info() const = 0;
+        [[nodiscard]] virtual const FrameStats &stats() const = 0;
+
+      protected:
+        Backend() = default;
+    };
+
+    enum class CpuIsa : uint8_t
+    {
+        Best,     // the best level the CPU supports
+        Baseline, // forced, for tests (RASTERMINAL_CPU_ISA=baseline)
+    };
+
+    struct CpuOptions
+    {
+        CpuIsa isa = CpuIsa::Best;
+    };
+
+    [[nodiscard]] std::unique_ptr<Backend> create_cpu_backend(platform::ThreadPool &pool, const CpuOptions &options);
+
+    struct GpuOptions
+    {
+        // --gpu: a device index, or a substring of its name. Empty picks the first hardware
+        // device; CPU-type devices (lavapipe) are used only when named.
+        std::string device;
+        bool validation = false; // --gpu-validation
+        // The launch look, whose pipelines are created with the device; other variants are
+        // created on first use (PLAN 5.11.1).
+        frame::Look look;
+    };
+
+    // Why the GPU backend is not available: shown in the HUD when --backend auto falls back to
+    // the CPU, printed as an error with --backend gpu.
+    struct FallbackReason
+    {
+        std::string message;
+        std::vector<std::string> devices; // every device found, in the --gpu index order
+    };
+
+    // Safe to call on the device job's thread while the load job runs (PLAN 4.2). Fails without
+    // RASTERMINAL_GPU in the build, with the build option named in the reason.
+    [[nodiscard]] platform::Expected<std::unique_ptr<Backend>, FallbackReason>
+    create_gpu_backend(const GpuOptions &options);
+} // namespace render

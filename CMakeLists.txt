@@ -523,8 +523,6 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/platform/test_scoped_threads.cpp
     tests/platform/test_expected.cpp
     tests/platform/test_progress.cpp
-    tests/platform/test_expected.cpp
-    tests/platform/test_progress.cpp
     tests/platform/test_float_mode.cpp
     tests/terminal/test_framebuffer.cpp
     tests/terminal/test_graphics.cpp
@@ -567,6 +565,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/math/test_fastmath.cpp
     tests/math/test_linalg.cpp
     tests/prep/test_material.cpp
+    tests/render/test_interfaces.cpp
     tests/viewer/test_actions.cpp
     ${RASTERMINAL_WINDOWS_MANIFEST})
   target_link_libraries(rasterminal_tests PRIVATE
