@@ -202,9 +202,9 @@ Uv uv_of(Primitive primitive, Corners c, Slot slot)
     const uint first = set < primitive.uv_set_count ? uv_sets[primitive.first_uv_set + set] : NONE;
     if (first != NONE)
     {
-        const float2 t0 = asfloat(uvs.Load2((first + c.vertex.x) * 8));
-        const float2 t1 = asfloat(uvs.Load2((first + c.vertex.y) * 8));
-        const float2 t2 = asfloat(uvs.Load2((first + c.vertex.z) * 8));
+        const float2 t0 = asfloat(uvs.Load2((first + c.vertex.x - primitive.first_vertex) * 8));
+        const float2 t1 = asfloat(uvs.Load2((first + c.vertex.y - primitive.first_vertex) * 8));
+        const float2 t2 = asfloat(uvs.Load2((first + c.vertex.z - primitive.first_vertex) * 8));
         out.uv = (t0 * c.b.x) + (t1 * c.b.y) + (t2 * c.b.z);
         out.ddx = (t0 * c.dbdx.x) + (t1 * c.dbdx.y) + (t2 * c.dbdx.z);
         out.ddy = (t0 * c.dbdy.x) + (t1 * c.dbdy.y) + (t2 * c.dbdy.z);
@@ -321,9 +321,9 @@ void shade(uint3 id: SV_DispatchThreadID)
     float4 base_color = m.base_color * sample_slot(primitive, c, m.base_color_texture);
     if (primitive.first_color != NONE)
     {
-        base_color *= (color_of(primitive.first_color + vertex.x) * c.b.x) +
-                      (color_of(primitive.first_color + vertex.y) * c.b.y) +
-                      (color_of(primitive.first_color + vertex.z) * c.b.z);
+        base_color *= (color_of(primitive.first_color + local.x) * c.b.x) +
+                      (color_of(primitive.first_color + local.y) * c.b.y) +
+                      (color_of(primitive.first_color + local.z) * c.b.z);
     }
     float metallic = m.metallic_roughness.x;
     if (m.metallic_texture.info.x != NONE)
