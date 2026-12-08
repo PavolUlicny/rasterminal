@@ -11,15 +11,21 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
 namespace shared_math_cases
 {
+    using render::cpu::SHARED_INPUTS;
     using render::cpu::SharedFn;
+    // One element's arguments in render::cpu::SharedArrays' channel order.
+    using Input = std::array<float, SHARED_INPUTS>;
     using Color = std::array<float, 3>;
     using DColor = std::array<double, 3>;
 
@@ -37,19 +43,18 @@ namespace shared_math_cases
     {
         SharedFn fn = SharedFn::TonemapNone;
         std::string_view name;
-        // Channels read and written; the tone mappers read and write three, pow reads x from
-        // channel 0 and y from channel 1, the rest use channel 0.
+        // Channels read and written (render::cpu::SharedArrays).
         int inputs = 1;
         int outputs = 1;
-        // Every input channel but pow's exponent, then pow's exponent.
+        // Channel k draws from domains[k], or every channel from `domain` when domains is empty.
         Domain domain;
-        Domain exponent;
+        std::span<const Domain> domains;
         // A result passes when |got - want| <= abs_bound + rel_bound |want|. A NaN reference needs
         // a NaN result, and a reference beyond the float range needs the infinity it rounds to.
         double abs_bound = 0.0;
         double rel_bound = 0.0;
         // Inputs every run includes ahead of the random ones.
-        std::span<const Color> edges;
+        std::span<const Input> edges;
         // The same form for the GPU half, where the Slang built-ins replace the polynomials.
         double gpu_abs_bound = 0.0;
         double gpu_rel_bound = 0.0;
@@ -63,7 +68,7 @@ namespace shared_math_cases
 
     // The knees (0.0031308 encoded and 0.04045 decoded) and the ends of [0, 1], with values just
     // either side of the knees.
-    constexpr std::array<Color, 11> SRGB_ENCODE_EDGES = { {
+    constexpr std::array<Input, 11> SRGB_ENCODE_EDGES = { {
         { 0.0f, 0.0f, 0.0f },
         { -0.0f, 0.0f, 0.0f },
         { DENORM_MIN, 0.0f, 0.0f },
@@ -76,7 +81,7 @@ namespace shared_math_cases
         { 1.0f, 0.0f, 0.0f },
         { 2.0f, 0.0f, 0.0f },
     } };
-    constexpr std::array<Color, 9> SRGB_DECODE_EDGES = { {
+    constexpr std::array<Input, 9> SRGB_DECODE_EDGES = { {
         { 0.0f, 0.0f, 0.0f },
         { -0.0f, 0.0f, 0.0f },
         { DENORM_MIN, 0.0f, 0.0f },
@@ -89,7 +94,7 @@ namespace shared_math_cases
     } };
     // Black, white, grays at the Neutral compression start and AgX's clamp ends, saturated
     // colors, Neutral's 0.08 offset knee, and the half-float maximum.
-    constexpr std::array<Color, 14> TONEMAP_EDGES = { {
+    constexpr std::array<Input, 14> TONEMAP_EDGES = { {
         { 0.0f, 0.0f, 0.0f },
         { 1.0f, 1.0f, 1.0f },
         { 0.18f, 0.18f, 0.18f },
@@ -107,7 +112,7 @@ namespace shared_math_cases
     } };
     // Where 2^x leaves the normal range, turns subnormal, rounds to 0 and overflows; infinities
     // and NaN.
-    constexpr std::array<Color, 19> EXP2_EDGES = { {
+    constexpr std::array<Input, 19> EXP2_EDGES = { {
         { 0.0f, 0.0f, 0.0f },    { -0.0f, 0.0f, 0.0f },      { 1.0f, 0.0f, 0.0f },    { -1.0f, 0.0f, 0.0f },
         { 0.5f, 0.0f, 0.0f },    { -0.5f, 0.0f, 0.0f },      { -126.0f, 0.0f, 0.0f }, { -127.0f, 0.0f, 0.0f },
         { -149.0f, 0.0f, 0.0f }, { -149.5f, 0.0f, 0.0f },    { -150.5f, 0.0f, 0.0f }, { -200.0f, 0.0f, 0.0f },
@@ -116,7 +121,7 @@ namespace shared_math_cases
     } };
     // Zeros, subnormals, the reduction's sqrt(1/2) boundary, values near 1, the ends of the float
     // range, and inputs outside the domain.
-    constexpr std::array<Color, 16> LOG2_EDGES = { {
+    constexpr std::array<Input, 16> LOG2_EDGES = { {
         { 0.0f, 0.0f, 0.0f },
         { -0.0f, 0.0f, 0.0f },
         { DENORM_MIN, 0.0f, 0.0f },
@@ -135,7 +140,7 @@ namespace shared_math_cases
         { NAN_F, 0.0f, 0.0f },
     } };
     // The exponents the shared files use, zero bases, and exact powers of two.
-    constexpr std::array<Color, 9> POW_EDGES = { {
+    constexpr std::array<Input, 9> POW_EDGES = { {
         { 0.0f, 2.2f, 0.0f },
         { 0.0f, 2.4f, 0.0f },
         { 0.5f, 1.0f / 2.4f, 0.0f },
@@ -147,17 +152,204 @@ namespace shared_math_cases
         { 100.0f, -3.0f, 0.0f },
     } };
 
+    // Shading inputs. Dots in [0, 1] with n_dot_v from 1e-4, alpha from alpha_of(0) = 9e-4,
+    // roughness from 0 (the clamp), ior in [1, 3].
+    constexpr std::array<Input, 3> IOR_EDGES = { { { 1.0f }, { 1.5f }, { 3.0f } } };
+    constexpr std::array<Domain, 2> GGX_DOMAINS = { { { 0.0, 1.0, false }, { 9e-4, 1.0, false } } };
+    // The peak at the smallest alpha, where n_dot_h^2 (alpha^2 - 1) + 1 cancels to alpha^2.
+    constexpr std::array<Input, 7> GGX_EDGES = { {
+        { 0.0f, 9e-4f },
+        { 1.0f, 9e-4f },
+        { 0.99999994f, 9e-4f },
+        { 0.5f, 9e-4f },
+        { 1.0f, 1.0f },
+        { 0.0f, 1.0f },
+        { 0.3f, 0.2f },
+    } };
+    constexpr std::array<Domain, 3> SMITH_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 1e-4, 1.0, false },
+        { 9e-4, 1.0, false },
+    } };
+    // Both dots 0 has a zero denominator, which callers never pass but the select covers.
+    constexpr std::array<Input, 6> SMITH_EDGES = { {
+        { 0.0f, 0.0f, 0.5f },
+        { 0.0f, 1e-4f, 9e-4f },
+        { 1.0f, 1.0f, 9e-4f },
+        { 1.0f, 1e-4f, 1.0f },
+        { 1.0f, 1.0f, 1.0f },
+        { 0.5f, 0.5f, 9e-4f },
+    } };
+    constexpr std::array<Input, 6> FRESNEL_EDGES = { {
+        { 0.04f, 0.04f, 0.04f, 0.0f },
+        { 0.04f, 0.04f, 0.04f, 1.0f },
+        { 1.0f, 1.0f, 1.0f, 0.0f },
+        { 0.0f, 0.0f, 0.0f, 0.5f },
+        { 0.0f, 0.5f, 1.0f, 0.99999994f },
+        { 0.0f, 0.5f, 1.0f, 1e-7f },
+    } };
+    constexpr std::array<Input, 7> ALPHA_EDGES = { {
+        { 0.0f },
+        { 0.0299f },
+        { 0.03f },
+        { 0.0301f },
+        { 0.5f },
+        { 0.99999994f },
+        { 1.0f },
+    } };
+    // base color, metallic, roughness, ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h.
+    constexpr std::array<Domain, 10> BRDF_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 1.0, 3.0, false },
+        { 0.0, 1.0, false },
+        { 1e-4, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+    } };
+    // No light, the mirror peak, grazing view, the smallest lobe just off its peak, and ior 1.
+    constexpr std::array<Input, 6> BRDF_EDGES = { {
+        { 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.5f, 0.0f, 1e-4f, 0.0f, 0.0f },
+        { 0.5f, 0.5f, 0.5f, 0.0f, 0.0f, 1.5f, 1.0f, 1.0f, 1.0f, 1.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.5f, 1.0f, 1.0f, 1.0f, 1.0f },
+        { 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 3.0f, 1e-3f, 1e-4f, 0.5f, 0.0f },
+        { 0.9f, 0.6f, 0.3f, 1.0f, 0.03f, 1.5f, 0.7f, 0.7f, 0.99999994f, 0.7f },
+        { 0.2f, 0.4f, 0.8f, 0.5f, 0.5f, 1.0f, 0.5f, 0.5f, 0.9f, 0.7f },
+    } };
+    // base color, metallic, ior, BRDF table scale and bias, prefiltered radiance, irradiance.
+    // prep's table has scale in [0.019, 1], bias in [0, 0.98] and their sum Ess in [0.31, 1].
+    // The box keeps Ess in [0.3, 1], where every term is positive: above 1, Ems and the diffuse
+    // weight turn negative and cancel the rest, which no table entry does. The edges add the
+    // table's corners. Radiance reaches the half-float maximum, irradiance pi times it.
+    constexpr std::array<Domain, 13> IBL_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 1.0, 3.0, false },
+        { 0.3, 0.7, false },
+        { 0.0, 0.3, false },
+        { 1e-3, 65504.0, true },
+        { 1e-3, 65504.0, true },
+        { 1e-3, 65504.0, true },
+        { 1e-3, 205786.0, true },
+        { 1e-3, 205786.0, true },
+        { 1e-3, 205786.0, true },
+    } };
+    // A white metal and a white dielectric in a uniform environment of radiance 1, the table's
+    // corners, Ess = 1 (no multiple scattering), and zero radiance.
+    constexpr float PI_F = std::numbers::pi_v<float>;
+    constexpr std::array<Input, 6> IBL_EDGES = { {
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F, PI_F },
+        { 1.0f, 1.0f, 1.0f, 0.0f, 1.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F, PI_F },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.5f, 0.0194f, 0.294f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f },
+        { 0.5f, 0.2f, 0.1f, 0.5f, 3.0f, 1.0f, 0.0f, 65504.0f, 65504.0f, 65504.0f, 205786.0f, 205786.0f, 205786.0f },
+        { 0.5f, 0.2f, 0.1f, 0.5f, 1.0f, 0.5f, 0.5f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f },
+        { 0.0f, 0.0f, 0.0f, 0.0f, 1.5f, 0.5f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
+    } };
+    // An sh_irradiance input: c0 and c2 (the Y10 term) on every channel, the normal (0, 0, nz).
+    constexpr Input sh_edge(float c0, float c2, float nz)
+    {
+        Input v{};
+        for (size_t k = 0; k < 3; ++k)
+        {
+            v[k] = c0;
+            v[6 + k] = c2;
+        }
+        v[29] = nz;
+        return v;
+    }
+    // sh_irradiance is linear in the coefficients, so its error at unit scale, where they are
+    // drawn, bounds its error at every scale. The normal's components are drawn independently:
+    // the polynomial is compared as written and needs no unit vector for that. The edges are
+    // constant radiance, a Y10 term along the normal, the same below zero (clamped), and zero.
+    constexpr std::array<Input, 4> SH_EDGES = {
+        sh_edge(1.0f, 0.0f, 1.0f),
+        sh_edge(1.0f, 1.0f, 1.0f),
+        sh_edge(0.0f, -1.0f, 1.0f),
+        sh_edge(0.0f, 0.0f, 0.0f),
+    };
+    // Distances from 1e-4 to 1e6; range 0 is an unbounded light.
+    constexpr std::array<Domain, 2> RANGE_DOMAINS = { { { 1e-4, 1e6, true }, { 1e-4, 1e6, true } } };
+    constexpr std::array<Input, 9> RANGE_EDGES = { {
+        { 0.0f, 0.0f },
+        { 1e6f, 0.0f },
+        { 0.0f, 10.0f },
+        { 5.0f, 10.0f },
+        { 9.999999f, 10.0f },
+        { 10.0f, 10.0f },
+        { 20.0f, 10.0f },
+        { 1e6f, 1e-4f },
+        { 1e6f, 1e6f },
+    } };
+    // The decay kind as a float, truncated by the caller: 0 to 3 equally often.
+    constexpr std::array<Domain, 2> DECAY_DOMAINS = { { { 1e-4, 1e6, true }, { 0.0, 3.999, false } } };
+    constexpr std::array<Input, 12> DECAY_EDGES = { {
+        { 0.0f, 0.0f },
+        { 0.0f, 1.0f },
+        { 0.0f, 2.0f },
+        { 0.0f, 3.0f },
+        { 1e-4f, 3.0f },
+        { 1.0f, 1.0f },
+        { 1.0f, 2.0f },
+        { 1.0f, 3.0f },
+        { 0.5f, 2.0f },
+        { 1e6f, 1.0f },
+        { 1e6f, 2.0f },
+        { 1e6f, 3.0f },
+    } };
+    constexpr std::array<Domain, 4> ATTENUATION_DOMAINS = { {
+        { 1e-4, 1e6, true },
+        { 0.0, 2.0, false },
+        { 0.0, 2.0, false },
+        { 0.0, 2.0, false },
+    } };
+    // A zero denominator, constant only, a typical triple far away, and quadratic only near.
+    constexpr std::array<Input, 4> ATTENUATION_EDGES = { {
+        { 0.0f, 0.0f, 0.0f, 0.0f },
+        { 1.0f, 1.0f, 0.0f, 0.0f },
+        { 1e6f, 1.0f, 0.09f, 0.032f },
+        { 1e-4f, 0.0f, 0.0f, 1.0f },
+    } };
+    // cos_angle, cos_outer, cos_inner. Half the random cones have the inner cosine below the
+    // outer one, which spot_cone treats as a step.
+    constexpr std::array<Domain, 3> SPOT_DOMAINS = { {
+        { -1.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+    } };
+    // Inside, outside, both edges, between, equal cones either side of and at the edge, and
+    // swapped cones.
+    constexpr std::array<Input, 9> SPOT_EDGES = { {
+        { 1.0f, 0.7f, 0.9f },
+        { 0.5f, 0.7f, 0.9f },
+        { 0.7f, 0.7f, 0.9f },
+        { 0.9f, 0.7f, 0.9f },
+        { 0.8f, 0.7f, 0.9f },
+        { 0.71f, 0.7f, 0.7f },
+        { 0.7f, 0.7f, 0.7f },
+        { 0.69f, 0.7f, 0.7f },
+        { 0.8f, 0.9f, 0.7f },
+    } };
+    constexpr std::array<Domain, 2> POW_DOMAINS = { { { 1e-4, 1e2, true }, { -1.5, 1.5, false } } };
+
     // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
     // them for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a
-    // factor of about 1 + ln(2) |y log2 x| e. The others are absolute, as their results lie in
-    // [0, 1]: the largest error seen on x86-64, rounded up. AgX's is the largest, because the
+    // factor of about 1 + ln(2) |y log2 x| e. The others are the largest error seen on x86-64,
+    // rounded up: absolute for results in [0, 1] and for sh_irradiance (see SH_EDGES), relative
+    // for results that span orders of magnitude. AgX's is the largest absolute one, because the
     // terms of its contrast polynomial reach about 40 near 1 and cancel to a result below 1.
+    // brdf_direct's is the largest relative one: near v_dot_h = 0 the diffuse weight 1 - fd
+    // cancels to about (1 - F0) 5 v_dot_h.
     // GPU bounds: the largest errors lavapipe, RADV and NVIDIA showed, rounded up by about half,
     // except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2], 3 ulp
     // elsewhere).
-    inline const std::array<Case, 9> &cases()
+    inline const std::array<Case, 21> &cases()
     {
-        static const std::array<Case, 9> all = { {
+        static const std::array<Case, 21> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -206,7 +398,59 @@ namespace shared_math_cases
             { SharedFn::TonemapNone, "tonemap_none", 3, 3, { 0.0, 2.0, false }, {}, 0.0, 0.0, TONEMAP_EDGES, 0.0, 0.0 },
             { SharedFn::Exp2, "exp2", 1, 1, { -150.0, 128.0, false }, {}, 1.5e-45, 1.1e-7, EXP2_EDGES, 1.5e-45, 4e-7 },
             { SharedFn::Log2, "log2", 1, 1, { 1e-45, 3e38, true }, {}, 7.1e-8, 7.1e-8, LOG2_EDGES, 4.8e-7, 3.6e-7 },
-            { SharedFn::Pow, "pow", 2, 1, { 1e-4, 1e2, true }, { -1.5, 1.5, false }, 0.0, 2e-6, POW_EDGES, 0.0, 3e-6 },
+            { SharedFn::Pow, "pow", 2, 1, {}, POW_DOMAINS, 0.0, 2e-6, POW_EDGES, 0.0, 3e-6 },
+            { SharedFn::F0FromIor, "f0_from_ior", 1, 1, { 1.0, 3.0, false }, {}, 3e-8, 0.0, IOR_EDGES, 8e-8, 0.0 },
+            { SharedFn::GgxDistribution, "ggx_distribution", 2, 1, {}, GGX_DOMAINS, 0.0, 4e-7, GGX_EDGES, 0.0, 6e-7 },
+            { SharedFn::SmithVisibility,
+              "smith_visibility",
+              3,
+              1,
+              {},
+              SMITH_DOMAINS,
+              0.0,
+              2e-7,
+              SMITH_EDGES,
+              0.0,
+              3e-7 },
+            { SharedFn::FresnelSchlick,
+              "fresnel_schlick",
+              4,
+              3,
+              { 0.0, 1.0, false },
+              {},
+              3e-7,
+              0.0,
+              FRESNEL_EDGES,
+              3.5e-7,
+              0.0 },
+            { SharedFn::AlphaOf, "alpha_of", 1, 1, { 0.0, 1.0, false }, {}, 0.0, 8e-8, ALPHA_EDGES, 0.0, 9e-8 },
+            { SharedFn::BrdfDirect, "brdf_direct", 10, 3, {}, BRDF_DOMAINS, 0.0, 6e-5, BRDF_EDGES, 0.0, 7.5e-5 },
+            { SharedFn::IblRadiance, "ibl_radiance", 13, 3, {}, IBL_DOMAINS, 0.0, 6e-7, IBL_EDGES, 0.0, 7e-7 },
+            { SharedFn::ShIrradiance,
+              "sh_irradiance",
+              30,
+              3,
+              { -1.0, 1.0, false },
+              {},
+              6e-7,
+              0.0,
+              SH_EDGES,
+              8e-7,
+              0.0 },
+            { SharedFn::RangeWindow, "range_window", 2, 1, {}, RANGE_DOMAINS, 2e-7, 0.0, RANGE_EDGES, 5.5e-7, 0.0 },
+            { SharedFn::DecayFalloff, "decay_falloff", 2, 1, {}, DECAY_DOMAINS, 0.0, 2e-7, DECAY_EDGES, 0.0, 2e-7 },
+            { SharedFn::AttenuationFalloff,
+              "attenuation_falloff",
+              4,
+              1,
+              {},
+              ATTENUATION_DOMAINS,
+              0.0,
+              2e-7,
+              ATTENUATION_EDGES,
+              0.0,
+              2.5e-7 },
+            { SharedFn::SpotCone, "spot_cone", 3, 1, {}, SPOT_DOMAINS, 1.5e-7, 0.0, SPOT_EDGES, 2e-7, 0.0 },
         } };
         return all;
     }
@@ -237,17 +481,16 @@ namespace shared_math_cases
     }
 
     // The edges, then RANDOM_INPUTS random inputs.
-    inline std::vector<Color> inputs(const Case &c)
+    inline std::vector<Input> inputs(const Case &c)
     {
-        std::vector<Color> all(c.edges.begin(), c.edges.end());
+        std::vector<Input> all(c.edges.begin(), c.edges.end());
         Rng rng;
         for (size_t i = 0; i < RANDOM_INPUTS; ++i)
         {
-            Color v{};
-            for (int ch = 0; ch < c.inputs; ++ch)
+            Input v{};
+            for (size_t ch = 0; ch < static_cast<size_t>(c.inputs); ++ch)
             {
-                const bool is_exponent = c.fn == SharedFn::Pow && ch == 1;
-                v[static_cast<size_t>(ch)] = sample(is_exponent ? c.exponent : c.domain, rng);
+                v[ch] = sample(c.domains.empty() ? c.domain : c.domains[ch], rng);
             }
             all.push_back(v);
         }
@@ -352,11 +595,140 @@ namespace shared_math_cases
                     c);
             return { clamp01(c[0]), clamp01(c[1]), clamp01(c[2]) };
         }
+
+        // Shading, from the formulas of task 3.2s and the sources the shared files name, with
+        // the clamps written as the callers' contract states them.
+        constexpr double PI = std::numbers::pi;
+
+        inline double f0_from_ior(double ior)
+        {
+            const double r = (ior - 1.0) / (ior + 1.0);
+            return r * r;
+        }
+        inline double alpha_of(double roughness)
+        {
+            const double r = std::max(roughness, 0.03);
+            return r * r;
+        }
+        inline double ggx_distribution(double n_dot_h, double alpha)
+        {
+            const double a2 = alpha * alpha;
+            const double f = (n_dot_h * n_dot_h * (a2 - 1.0)) + 1.0;
+            return a2 / (PI * f * f);
+        }
+        inline double smith_visibility(double n_dot_l, double n_dot_v, double alpha)
+        {
+            const double a2 = alpha * alpha;
+            const double sum = (n_dot_l * std::sqrt((n_dot_v * n_dot_v * (1.0 - a2)) + a2)) +
+                               (n_dot_v * std::sqrt((n_dot_l * n_dot_l * (1.0 - a2)) + a2));
+            return sum == 0.0 ? 0.0 : 0.5 / sum;
+        }
+        inline double fresnel_schlick(double f0, double v_dot_h)
+        {
+            return f0 + ((1.0 - f0) * std::pow(1.0 - v_dot_h, 5.0));
+        }
+        inline DColor brdf_direct(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const double metallic = x[3];
+            const double alpha = alpha_of(x[4]);
+            const double f0d = f0_from_ior(x[5]);
+            const double n_dot_l = x[6];
+            const double s = ggx_distribution(x[8], alpha) * smith_visibility(n_dot_l, x[7], alpha);
+            const double fd = fresnel_schlick(f0d, x[9]);
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                const double f = fresnel_schlick(f0d + ((x[c] - f0d) * metallic), x[9]);
+                out[c] = (((1.0 - metallic) * (1.0 - fd) * x[c] / PI) + (f * s)) * n_dot_l;
+            }
+            return out;
+        }
+        inline double fss_ess(double f0, double scale, double bias)
+        {
+            return (f0 * scale) + bias;
+        }
+        inline double fms_ems(double f0, double scale, double bias)
+        {
+            const double ems = 1.0 - (scale + bias);
+            const double f_avg = f0 + ((1.0 - f0) / 21.0);
+            return fss_ess(f0, scale, bias) * f_avg * ems / (1.0 - (ems * f_avg));
+        }
+        inline DColor ibl_radiance(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const double metallic = x[3];
+            const double f0d = f0_from_ior(x[4]);
+            const double scale = x[5];
+            const double bias = x[6];
+            const double kd = (1.0 - metallic) * (1.0 - fss_ess(f0d, scale, bias) - fms_ems(f0d, scale, bias));
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                const double f = f0d + ((x[c] - f0d) * metallic);
+                const double e = x[10 + c] / PI;
+                out[c] = (fss_ess(f, scale, bias) * x[7 + c]) + (fms_ems(f, scale, bias) * e) + (x[c] * kd * e);
+            }
+            return out;
+        }
+        // prep::sh_basis's constants times prep::COSINE_LOBE's bands, clamped at 0.
+        inline DColor sh_irradiance(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const double nx = x[27];
+            const double ny = x[28];
+            const double nz = x[29];
+            const std::array<double, 9> weights = {
+                PI * 0.282095,
+                2.0 * PI / 3.0 * 0.488603 * ny,
+                2.0 * PI / 3.0 * 0.488603 * nz,
+                2.0 * PI / 3.0 * 0.488603 * nx,
+                PI / 4.0 * 1.092548 * nx * ny,
+                PI / 4.0 * 1.092548 * ny * nz,
+                PI / 4.0 * 0.315392 * ((3.0 * nz * nz) - 1.0),
+                PI / 4.0 * 1.092548 * nx * nz,
+                PI / 4.0 * 0.546274 * ((nx * nx) - (ny * ny)),
+            };
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                for (size_t k = 0; k < weights.size(); ++k)
+                {
+                    out[c] += x[(k * 3) + c] * weights[k];
+                }
+                out[c] = std::max(out[c], 0.0);
+            }
+            return out;
+        }
+        inline double range_window(double distance, double range)
+        {
+            return range <= 0.0 ? 1.0 : clamp01(1.0 - std::pow(distance / range, 4.0));
+        }
+        inline double decay_falloff(double distance, int decay)
+        {
+            const double d = std::max(distance, 1e-4);
+            return decay >= 1 && decay <= 3 ? 1.0 / std::pow(d, decay) : 1.0;
+        }
+        inline double attenuation_falloff(double distance, double c, double l, double q)
+        {
+            return 1.0 / std::max(c + (l * distance) + (q * distance * distance), 1e-4);
+        }
+        inline double spot_cone(double cos_angle, double cos_outer, double cos_inner)
+        {
+            if (cos_inner <= cos_outer)
+            {
+                return cos_angle > cos_outer ? 1.0 : 0.0;
+            }
+            const double t = clamp01((cos_angle - cos_outer) / (cos_inner - cos_outer));
+            return t * t * (3.0 - (2.0 * t));
+        }
     } // namespace reference
 
-    inline DColor evaluate_reference(SharedFn fn, const Color &in)
+    inline DColor evaluate_reference(SharedFn fn, const Input &in)
     {
-        const DColor d = { static_cast<double>(in[0]), static_cast<double>(in[1]), static_cast<double>(in[2]) };
+        std::array<double, SHARED_INPUTS> x{};
+        for (size_t k = 0; k < x.size(); ++k)
+        {
+            x[k] = static_cast<double>(in[k]);
+        }
+        const DColor d = { x[0], x[1], x[2] };
         switch (fn)
         {
         case SharedFn::SrgbEncode:
@@ -377,6 +749,31 @@ namespace shared_math_cases
             return { std::log2(d[0]), 0.0, 0.0 };
         case SharedFn::Pow:
             return { std::pow(d[0], d[1]), 0.0, 0.0 };
+        case SharedFn::F0FromIor:
+            return { reference::f0_from_ior(x[0]), 0.0, 0.0 };
+        case SharedFn::GgxDistribution:
+            return { reference::ggx_distribution(x[0], x[1]), 0.0, 0.0 };
+        case SharedFn::SmithVisibility:
+            return { reference::smith_visibility(x[0], x[1], x[2]), 0.0, 0.0 };
+        case SharedFn::FresnelSchlick:
+            return { reference::fresnel_schlick(x[0], x[3]), reference::fresnel_schlick(x[1], x[3]),
+                     reference::fresnel_schlick(x[2], x[3]) };
+        case SharedFn::AlphaOf:
+            return { reference::alpha_of(x[0]), 0.0, 0.0 };
+        case SharedFn::BrdfDirect:
+            return reference::brdf_direct(x);
+        case SharedFn::IblRadiance:
+            return reference::ibl_radiance(x);
+        case SharedFn::ShIrradiance:
+            return reference::sh_irradiance(x);
+        case SharedFn::RangeWindow:
+            return { reference::range_window(x[0], x[1]), 0.0, 0.0 };
+        case SharedFn::DecayFalloff:
+            return { reference::decay_falloff(x[0], static_cast<int>(in[1])), 0.0, 0.0 };
+        case SharedFn::AttenuationFalloff:
+            return { reference::attenuation_falloff(x[0], x[1], x[2], x[3]), 0.0, 0.0 };
+        case SharedFn::SpotCone:
+            return { reference::spot_cone(x[0], x[1], x[2]), 0.0, 0.0 };
         }
         return {};
     }
@@ -398,5 +795,21 @@ namespace shared_math_cases
     inline bool within(const Case &c, float got, double want)
     {
         return within(c.abs_bound, c.rel_bound, got, want);
+    }
+
+    // A failure message: the first `inputs` channels of `in`, then the result channel compared.
+    inline std::string describe(const Input &in, int inputs, size_t channel, float got, double want)
+    {
+        std::string text = "input (";
+        std::array<char, 64> number{};
+        for (size_t k = 0; k < static_cast<size_t>(inputs); ++k)
+        {
+            std::snprintf(number.data(), number.size(), k == 0 ? "%.9g" : ", %.9g", static_cast<double>(in[k]));
+            text += number.data();
+        }
+        std::snprintf(
+            number.data(), number.size(), ") channel %zu: got %.9g, want %.12g", channel, static_cast<double>(got), want
+        );
+        return text + number.data();
     }
 } // namespace shared_math_cases

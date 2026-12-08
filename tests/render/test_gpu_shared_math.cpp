@@ -1,3 +1,4 @@
+#include "src/render/cpu/kernels.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
 #include "tests/test.h"
@@ -8,7 +9,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -27,14 +27,14 @@ using render::gpu::ComputePipelineDesc;
 using render::gpu::Pass;
 using render::gpu::PipelineHandle;
 using render::gpu::Usage;
-using shared_math_cases::Color;
+using shared_math_cases::Input;
 
 namespace
 {
     // Vulkan leaves NaN and infinity results undefined without shaderSignedZeroInfNanPreserve and
     // lets float32 subnormals flush to zero, so the GPU half checks finite, normal or zero inputs
     // whose results are finite, and takes zero for a subnormal result. The CPU half covers the rest.
-    bool checked_on_gpu(const shared_math_cases::Case &c, const Color &in, const shared_math_cases::DColor &want)
+    bool checked_on_gpu(const shared_math_cases::Case &c, const Input &in, const shared_math_cases::DColor &want)
     {
         for (int ch = 0; ch < c.inputs; ++ch)
         {
@@ -62,17 +62,6 @@ namespace
         }
         return shared_math_cases::within(c.gpu_abs_bound, c.gpu_rel_bound, got, want);
     }
-
-    std::string describe(const Color &in, size_t channel, float got, double want)
-    {
-        std::array<char, 200> text{};
-        std::snprintf(
-            text.data(), text.size(), "input (%.9g, %.9g, %.9g) channel %zu: got %.9g, want %.12g",
-            static_cast<double>(in[0]), static_cast<double>(in[1]), static_cast<double>(in[2]), channel,
-            static_cast<double>(got), want
-        );
-        return text.data();
-    }
 } // namespace
 
 TEST(gpu_shared_math, every_function_is_within_its_bound_of_the_double_reference)
@@ -85,16 +74,17 @@ TEST(gpu_shared_math, every_function_is_within_its_bound_of_the_double_reference
     });
     for (const shared_math_cases::Case &c : shared_math_cases::cases())
     {
-        const std::vector<Color> in = shared_math_cases::inputs(c);
+        const std::vector<Input> in = shared_math_cases::inputs(c);
         const auto count = static_cast<uint32_t>(in.size());
-        std::vector<float> packed(size_t{ count } * 4);
+        std::vector<float> packed(size_t{ count } * render::cpu::SHARED_INPUTS);
         for (size_t i = 0; i < in.size(); ++i)
         {
-            std::memcpy(packed.data() + (i * 4), in[i].data(), sizeof(Color));
+            std::memcpy(packed.data() + (i * render::cpu::SHARED_INPUTS), in[i].data(), sizeof(Input));
         }
-        const uint64_t bytes = packed.size() * sizeof(float);
+        const uint64_t input_bytes = packed.size() * sizeof(float);
+        const uint64_t bytes = uint64_t{ count } * 4 * sizeof(float);
         const BufferHandle inputs =
-            gpu->create_buffer({ .size = bytes, .usage = { .storage = true }, .name = "inputs" });
+            gpu->create_buffer({ .size = input_bytes, .usage = { .storage = true }, .name = "inputs" });
         const BufferHandle outputs =
             gpu->create_buffer({ .size = bytes, .usage = { .storage = true, .transfer_src = true }, .name = "outputs" }
             );
@@ -123,7 +113,7 @@ TEST(gpu_shared_math, every_function_is_within_its_bound_of_the_double_reference
             Pass{ .name = "host read", .accesses = { { .buffer = readback, .usage = Usage::HostRead } } },
         };
         ASSERT_TRUE(gpu->execute(passes));
-        std::vector<float> out(packed.size());
+        std::vector<float> out(size_t{ count } * 4);
         std::memcpy(out.data(), gpu->mapped(readback).data(), bytes);
 
         for (size_t i = 0; i < in.size(); ++i)
@@ -138,7 +128,9 @@ TEST(gpu_shared_math, every_function_is_within_its_bound_of_the_double_reference
                 const float got = out[(i * 4) + ch];
                 if (!within_on_gpu(c, got, want[ch]))
                 {
-                    ASSERT_FAIL(std::string(c.name) + ": " + describe(in[i], ch, got, want[ch]));
+                    ASSERT_FAIL(
+                        std::string(c.name) + ": " + shared_math_cases::describe(in[i], c.inputs, ch, got, want[ch])
+                    );
                 }
             }
         }

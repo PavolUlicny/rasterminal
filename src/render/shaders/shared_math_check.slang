@@ -1,8 +1,9 @@
 // Compiles every shared shading-math file as Slang (PLAN 5.12): the build runs slangc on this
 // entry point and keeps nothing. It also evaluates one shared function per dispatch, chosen by
 // push.function in the order of render::cpu::SharedFn, so the GPU half of the shared-math test
-// can run the cases of tests/render/cpu/shared_math_cases.h through it. Functions of one value
-// read and write x; pow reads its exponent from y.
+// can run the cases of tests/render/cpu/shared_math_cases.h through it. Arguments and results use
+// render::cpu::SharedArrays' channel layout, interleaved: element i's channel k is
+// inputs[i * INPUTS + k] and outputs[i].x to .z.
 
 typealias real = float;
 typealias real2 = float2;
@@ -17,6 +18,10 @@ typealias sreal = float;
 #include "shared/srgb.slang"
 #include "shared/tonemap.slang"
 #include "shared/background.slang"
+#include "shared/brdf.slang"
+#include "shared/ibl.slang"
+#include "shared/sh.slang"
+#include "shared/lights.slang"
 
 struct Push
 {
@@ -25,50 +30,111 @@ struct Push
 };
 
 [[vk::push_constant]] ConstantBuffer<Push> push;
-[[vk::binding(0, 0)]] StructuredBuffer<float4> inputs;
+[[vk::binding(0, 0)]] StructuredBuffer<float> inputs;
 [[vk::binding(1, 0)]] RWStructuredBuffer<float4> outputs;
+
+// render::cpu::SHARED_INPUTS.
+static const uint INPUTS = 30;
+
+float arg(uint i, uint k)
+{
+    return inputs[(i * INPUTS) + k];
+}
+
+float3 arg3(uint i, uint k)
+{
+    return float3(arg(i, k), arg(i, k + 1), arg(i, k + 2));
+}
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void evaluate(uint3 id: SV_DispatchThreadID)
 {
-    if (id.x >= push.count)
+    const uint i = id.x;
+    if (i >= push.count)
     {
         return;
     }
-    float3 c = inputs[id.x].xyz;
     float3 r = float3(0.0, 0.0, 0.0);
     switch (push.function)
     {
     case 0:
-        r.x = srgb_encode(c.x);
+        r.x = srgb_encode(arg(i, 0));
         break;
     case 1:
-        r.x = srgb_decode(c.x);
+        r.x = srgb_decode(arg(i, 0));
         break;
     case 2:
-        r = tonemap_khronos_neutral(c);
+        r = tonemap_khronos_neutral(arg3(i, 0));
         break;
     case 3:
-        r = tonemap_agx(c);
+        r = tonemap_agx(arg3(i, 0));
         break;
     case 4:
-        r = tonemap_aces(c);
+        r = tonemap_aces(arg3(i, 0));
         break;
     case 5:
-        r = tonemap_none(c);
+        r = tonemap_none(arg3(i, 0));
         break;
     case 6:
-        r.x = exp2(c.x);
+        r.x = exp2(arg(i, 0));
         break;
     case 7:
-        r.x = log2(c.x);
+        r.x = log2(arg(i, 0));
         break;
     case 8:
-        r.x = pow(c.x, c.y);
+        r.x = pow(arg(i, 0), arg(i, 1));
+        break;
+    case 9:
+        r.x = f0_from_ior(arg(i, 0));
+        break;
+    case 10:
+        r.x = ggx_distribution(arg(i, 0), arg(i, 1));
+        break;
+    case 11:
+        r.x = smith_visibility(arg(i, 0), arg(i, 1), arg(i, 2));
+        break;
+    case 12:
+        r = fresnel_schlick(arg3(i, 0), arg(i, 3));
+        break;
+    case 13:
+        r.x = alpha_of(arg(i, 0));
+        break;
+    case 14:
+        r = brdf_direct(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8), arg(i, 9));
+        break;
+    case 15:
+        r = ibl_radiance(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg3(i, 7), arg3(i, 10));
+        break;
+    case 16:
+    {
+        Sh9 sh;
+        sh.c0 = arg3(i, 0);
+        sh.c1 = arg3(i, 3);
+        sh.c2 = arg3(i, 6);
+        sh.c3 = arg3(i, 9);
+        sh.c4 = arg3(i, 12);
+        sh.c5 = arg3(i, 15);
+        sh.c6 = arg3(i, 18);
+        sh.c7 = arg3(i, 21);
+        sh.c8 = arg3(i, 24);
+        r = sh_irradiance(sh, arg3(i, 27));
+        break;
+    }
+    case 17:
+        r.x = range_window(arg(i, 0), arg(i, 1));
+        break;
+    case 18:
+        r.x = decay_falloff(arg(i, 0), uint(arg(i, 1)));
+        break;
+    case 19:
+        r.x = attenuation_falloff(arg(i, 0), arg3(i, 1));
+        break;
+    case 20:
+        r.x = spot_cone(arg(i, 0), arg(i, 1), arg(i, 2));
         break;
     default:
         break;
     }
-    outputs[id.x] = float4(r, 0.0);
+    outputs[i] = float4(r, 0.0);
 }

@@ -31,166 +31,257 @@ namespace render::cpu::RASTERMINAL_ISA
 
         alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 
-        template <class F> void scalar1(const SharedArrays &a, F f) noexcept
+        void put(const SharedArrays &a, size_t i, float r) noexcept
         {
-            for (size_t i = 0; i < a.count; ++i)
-            {
-                a.out[0][i] = f(a.in[0][i]);
-            }
+            a.out[0][i] = r;
+        }
+        void put(const SharedArrays &a, size_t i, const scalar::real3 &r) noexcept
+        {
+            a.out[0][i] = r.x;
+            a.out[1][i] = r.y;
+            a.out[2][i] = r.z;
+        }
+        void put(const SharedArrays &a, size_t i, const simd::f32x8 &r) noexcept
+        {
+            simd::storeu(a.out[0] + i, r);
+        }
+        void put(const SharedArrays &a, size_t i, const wide::real3 &r) noexcept
+        {
+            simd::storeu(a.out[0] + i, r.x);
+            simd::storeu(a.out[1] + i, r.y);
+            simd::storeu(a.out[2] + i, r.z);
+        }
+        void put_masked(const SharedArrays &a, size_t i, const simd::m32x8 &live, const simd::f32x8 &r) noexcept
+        {
+            simd::store_masked(a.out[0] + i, live, r);
+        }
+        void put_masked(const SharedArrays &a, size_t i, const simd::m32x8 &live, const wide::real3 &r) noexcept
+        {
+            simd::store_masked(a.out[0] + i, live, r.x);
+            simd::store_masked(a.out[1] + i, live, r.y);
+            simd::store_masked(a.out[2] + i, live, r.z);
         }
 
-        template <class F> void scalar2(const SharedArrays &a, F f) noexcept
+        // `f` takes the first N channels of one element (scalar) or of eight (wide).
+        template <size_t N, class F> void scalar_n(const SharedArrays &a, F f) noexcept
         {
             for (size_t i = 0; i < a.count; ++i)
             {
-                a.out[0][i] = f(a.in[0][i], a.in[1][i]);
-            }
-        }
-
-        template <class F> void scalar3(const SharedArrays &a, F f) noexcept
-        {
-            for (size_t i = 0; i < a.count; ++i)
-            {
-                const scalar::real3 r = f(scalar::real3(a.in[0][i], a.in[1][i], a.in[2][i]));
-                a.out[0][i] = r.x;
-                a.out[1][i] = r.y;
-                a.out[2][i] = r.z;
+                float x[N]{};
+                for (size_t c = 0; c < N; ++c)
+                {
+                    x[c] = a.in[c][i];
+                }
+                put(a, i, f(x));
             }
         }
 
         // Full groups of eight, then the rest from zero-padded copies through a masked store, so
         // nothing past `count` is read or written.
-        template <class F> void wide1(const SharedArrays &a, F f) noexcept
+        template <size_t N, class F> void wide_n(const SharedArrays &a, F f) noexcept
         {
+            simd::f32x8 x[N];
             const size_t full = a.count / 8 * 8;
             for (size_t i = 0; i < full; i += 8)
             {
-                simd::storeu(a.out[0] + i, f(simd::loadu(a.in[0] + i)));
+                for (size_t c = 0; c < N; ++c)
+                {
+                    x[c] = simd::loadu(a.in[c] + i);
+                }
+                put(a, i, f(x));
             }
             if (full == a.count)
             {
                 return;
             }
             const size_t rest = a.count - full;
-            float x[8]{};
-            std::memcpy(x, a.in[0] + full, rest * sizeof(float));
+            for (size_t c = 0; c < N; ++c)
+            {
+                float padded[8]{};
+                std::memcpy(padded, a.in[c] + full, rest * sizeof(float));
+                x[c] = simd::loadu(padded);
+            }
             const simd::m32x8 live = simd::load(lane_index) < simd::i32x8(rest);
-            simd::store_masked(a.out[0] + full, live, f(simd::loadu(x)));
+            put_masked(a, full, live, f(x));
         }
 
-        template <class F> void wide2(const SharedArrays &a, F f) noexcept
+        template <class V, class R> V vec3_at(const R *x, size_t c) noexcept
         {
-            const size_t full = a.count / 8 * 8;
-            for (size_t i = 0; i < full; i += 8)
-            {
-                simd::storeu(a.out[0] + i, f(simd::loadu(a.in[0] + i), simd::loadu(a.in[1] + i)));
-            }
-            if (full == a.count)
-            {
-                return;
-            }
-            const size_t rest = a.count - full;
-            float x[2][8]{};
-            for (size_t c = 0; c < 2; ++c)
-            {
-                std::memcpy(x[c], a.in[c] + full, rest * sizeof(float));
-            }
-            const simd::m32x8 live = simd::load(lane_index) < simd::i32x8(rest);
-            simd::store_masked(a.out[0] + full, live, f(simd::loadu(x[0]), simd::loadu(x[1])));
+            return V(x[c], x[c + 1], x[c + 2]);
         }
 
-        template <class F> void wide3(const SharedArrays &a, F f) noexcept
+        template <class Sh, class V, class R> Sh sh9_at(const R *x) noexcept
         {
-            const size_t full = a.count / 8 * 8;
-            for (size_t i = 0; i < full; i += 8)
-            {
-                const wide::real3 r =
-                    f(wide::real3(simd::loadu(a.in[0] + i), simd::loadu(a.in[1] + i), simd::loadu(a.in[2] + i)));
-                simd::storeu(a.out[0] + i, r.x);
-                simd::storeu(a.out[1] + i, r.y);
-                simd::storeu(a.out[2] + i, r.z);
-            }
-            if (full == a.count)
-            {
-                return;
-            }
-            const size_t rest = a.count - full;
-            float x[3][8]{};
-            for (size_t c = 0; c < 3; ++c)
-            {
-                std::memcpy(x[c], a.in[c] + full, rest * sizeof(float));
-            }
-            const wide::real3 r = f(wide::real3(simd::loadu(x[0]), simd::loadu(x[1]), simd::loadu(x[2])));
-            const simd::m32x8 live = simd::load(lane_index) < simd::i32x8(rest);
-            simd::store_masked(a.out[0] + full, live, r.x);
-            simd::store_masked(a.out[1] + full, live, r.y);
-            simd::store_masked(a.out[2] + full, live, r.z);
+            return { vec3_at<V>(x, 0),  vec3_at<V>(x, 3),  vec3_at<V>(x, 6),  vec3_at<V>(x, 9), vec3_at<V>(x, 12),
+                     vec3_at<V>(x, 15), vec3_at<V>(x, 18), vec3_at<V>(x, 21), vec3_at<V>(x, 24) };
         }
 
         void RASTERMINAL_KERNEL_CALL shared_scalar(SharedFn fn, const SharedArrays &a) noexcept
         {
+            using scalar::real3;
+            using X = const float *;
             switch (fn)
             {
             case SharedFn::SrgbEncode:
-                scalar1(a, [](float x) { return scalar::srgb_encode(x); });
+                scalar_n<1>(a, [](X x) { return scalar::srgb_encode(x[0]); });
                 break;
             case SharedFn::SrgbDecode:
-                scalar1(a, [](float x) { return scalar::srgb_decode(x); });
+                scalar_n<1>(a, [](X x) { return scalar::srgb_decode(x[0]); });
                 break;
             case SharedFn::TonemapKhronosNeutral:
-                scalar3(a, [](const scalar::real3 &c) { return scalar::tonemap_khronos_neutral(c); });
+                scalar_n<3>(a, [](X x) { return scalar::tonemap_khronos_neutral(vec3_at<real3>(x, 0)); });
                 break;
             case SharedFn::TonemapAgx:
-                scalar3(a, [](const scalar::real3 &c) { return scalar::tonemap_agx(c); });
+                scalar_n<3>(a, [](X x) { return scalar::tonemap_agx(vec3_at<real3>(x, 0)); });
                 break;
             case SharedFn::TonemapAces:
-                scalar3(a, [](const scalar::real3 &c) { return scalar::tonemap_aces(c); });
+                scalar_n<3>(a, [](X x) { return scalar::tonemap_aces(vec3_at<real3>(x, 0)); });
                 break;
             case SharedFn::TonemapNone:
-                scalar3(a, [](const scalar::real3 &c) { return scalar::tonemap_none(c); });
+                scalar_n<3>(a, [](X x) { return scalar::tonemap_none(vec3_at<real3>(x, 0)); });
                 break;
             case SharedFn::Exp2:
-                scalar1(a, [](float x) { return scalar::exp2(x); });
+                scalar_n<1>(a, [](X x) { return scalar::exp2(x[0]); });
                 break;
             case SharedFn::Log2:
-                scalar1(a, [](float x) { return scalar::log2(x); });
+                scalar_n<1>(a, [](X x) { return scalar::log2(x[0]); });
                 break;
             case SharedFn::Pow:
-                scalar2(a, [](float x, float y) { return scalar::pow(x, y); });
+                scalar_n<2>(a, [](X x) { return scalar::pow(x[0], x[1]); });
+                break;
+            case SharedFn::F0FromIor:
+                scalar_n<1>(a, [](X x) { return scalar::f0_from_ior(x[0]); });
+                break;
+            case SharedFn::GgxDistribution:
+                scalar_n<2>(a, [](X x) { return scalar::ggx_distribution(x[0], x[1]); });
+                break;
+            case SharedFn::SmithVisibility:
+                scalar_n<3>(a, [](X x) { return scalar::smith_visibility(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::FresnelSchlick:
+                scalar_n<4>(a, [](X x) { return scalar::fresnel_schlick(vec3_at<real3>(x, 0), x[3]); });
+                break;
+            case SharedFn::AlphaOf:
+                scalar_n<1>(a, [](X x) { return scalar::alpha_of(x[0]); });
+                break;
+            case SharedFn::BrdfDirect:
+                scalar_n<10>(
+                    a, [](X x)
+                    { return scalar::brdf_direct(vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], x[9]); }
+                );
+                break;
+            case SharedFn::IblRadiance:
+                scalar_n<13>(
+                    a,
+                    [](X x)
+                    {
+                        return scalar::ibl_radiance(
+                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], vec3_at<real3>(x, 7), vec3_at<real3>(x, 10)
+                        );
+                    }
+                );
+                break;
+            case SharedFn::ShIrradiance:
+                scalar_n<30>(
+                    a, [](X x) { return scalar::sh_irradiance(sh9_at<scalar::Sh9, real3>(x), vec3_at<real3>(x, 27)); }
+                );
+                break;
+            case SharedFn::RangeWindow:
+                scalar_n<2>(a, [](X x) { return scalar::range_window(x[0], x[1]); });
+                break;
+            case SharedFn::DecayFalloff:
+                scalar_n<2>(a, [](X x) { return scalar::decay_falloff(x[0], static_cast<scalar::uvec>(x[1])); });
+                break;
+            case SharedFn::AttenuationFalloff:
+                scalar_n<4>(a, [](X x) { return scalar::attenuation_falloff(x[0], vec3_at<real3>(x, 1)); });
+                break;
+            case SharedFn::SpotCone:
+                scalar_n<3>(a, [](X x) { return scalar::spot_cone(x[0], x[1], x[2]); });
                 break;
             }
         }
 
         void RASTERMINAL_KERNEL_CALL shared_wide(SharedFn fn, const SharedArrays &a) noexcept
         {
+            using wide::real3;
+            using X = const simd::f32x8 *;
             switch (fn)
             {
             case SharedFn::SrgbEncode:
-                wide1(a, [](const wide::real &x) { return wide::srgb_encode(x); });
+                wide_n<1>(a, [](X x) { return wide::srgb_encode(x[0]); });
                 break;
             case SharedFn::SrgbDecode:
-                wide1(a, [](const wide::real &x) { return wide::srgb_decode(x); });
+                wide_n<1>(a, [](X x) { return wide::srgb_decode(x[0]); });
                 break;
             case SharedFn::TonemapKhronosNeutral:
-                wide3(a, [](const wide::real3 &c) { return wide::tonemap_khronos_neutral(c); });
+                wide_n<3>(a, [](X x) { return wide::tonemap_khronos_neutral(vec3_at<real3>(x, 0)); });
                 break;
             case SharedFn::TonemapAgx:
-                wide3(a, [](const wide::real3 &c) { return wide::tonemap_agx(c); });
+                wide_n<3>(a, [](X x) { return wide::tonemap_agx(vec3_at<real3>(x, 0)); });
                 break;
             case SharedFn::TonemapAces:
-                wide3(a, [](const wide::real3 &c) { return wide::tonemap_aces(c); });
+                wide_n<3>(a, [](X x) { return wide::tonemap_aces(vec3_at<real3>(x, 0)); });
                 break;
             case SharedFn::TonemapNone:
-                wide3(a, [](const wide::real3 &c) { return wide::tonemap_none(c); });
+                wide_n<3>(a, [](X x) { return wide::tonemap_none(vec3_at<real3>(x, 0)); });
                 break;
             case SharedFn::Exp2:
-                wide1(a, [](const wide::real &x) { return wide::exp2(x); });
+                wide_n<1>(a, [](X x) { return wide::exp2(x[0]); });
                 break;
             case SharedFn::Log2:
-                wide1(a, [](const wide::real &x) { return wide::log2(x); });
+                wide_n<1>(a, [](X x) { return wide::log2(x[0]); });
                 break;
             case SharedFn::Pow:
-                wide2(a, [](const wide::real &x, const wide::real &y) { return wide::pow(x, y); });
+                wide_n<2>(a, [](X x) { return wide::pow(x[0], x[1]); });
+                break;
+            case SharedFn::F0FromIor:
+                wide_n<1>(a, [](X x) { return wide::f0_from_ior(x[0]); });
+                break;
+            case SharedFn::GgxDistribution:
+                wide_n<2>(a, [](X x) { return wide::ggx_distribution(x[0], x[1]); });
+                break;
+            case SharedFn::SmithVisibility:
+                wide_n<3>(a, [](X x) { return wide::smith_visibility(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::FresnelSchlick:
+                wide_n<4>(a, [](X x) { return wide::fresnel_schlick(vec3_at<real3>(x, 0), x[3]); });
+                break;
+            case SharedFn::AlphaOf:
+                wide_n<1>(a, [](X x) { return wide::alpha_of(x[0]); });
+                break;
+            case SharedFn::BrdfDirect:
+                wide_n<10>(
+                    a, [](X x)
+                    { return wide::brdf_direct(vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], x[9]); }
+                );
+                break;
+            case SharedFn::IblRadiance:
+                wide_n<13>(
+                    a,
+                    [](X x)
+                    {
+                        return wide::ibl_radiance(
+                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], vec3_at<real3>(x, 7), vec3_at<real3>(x, 10)
+                        );
+                    }
+                );
+                break;
+            case SharedFn::ShIrradiance:
+                wide_n<30>(
+                    a, [](X x) { return wide::sh_irradiance(sh9_at<wide::Sh9, real3>(x), vec3_at<real3>(x, 27)); }
+                );
+                break;
+            case SharedFn::RangeWindow:
+                wide_n<2>(a, [](X x) { return wide::range_window(x[0], x[1]); });
+                break;
+            case SharedFn::DecayFalloff:
+                wide_n<2>(a, [](X x) { return wide::decay_falloff(x[0], simd::as_u32(simd::trunc_to_i32(x[1]))); });
+                break;
+            case SharedFn::AttenuationFalloff:
+                wide_n<4>(a, [](X x) { return wide::attenuation_falloff(x[0], vec3_at<real3>(x, 1)); });
+                break;
+            case SharedFn::SpotCone:
+                wide_n<3>(a, [](X x) { return wide::spot_cone(x[0], x[1], x[2]); });
                 break;
             }
         }

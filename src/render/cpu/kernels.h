@@ -27,13 +27,30 @@ namespace render::cpu
         Exp2,
         Log2,
         Pow,
+        F0FromIor,
+        GgxDistribution,
+        SmithVisibility,
+        FresnelSchlick,
+        AlphaOf,
+        BrdfDirect,
+        IblRadiance,
+        ShIrradiance,
+        RangeWindow,
+        DecayFalloff,
+        AttenuationFalloff,
+        SpotCone,
     };
 
-    // Structure of arrays, `count` elements per channel. Functions of one value read and write
-    // channel 0; pow reads its base from channel 0 and its exponent from channel 1.
+    // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.
+    inline constexpr size_t SHARED_INPUTS = 30;
+
+    // Structure of arrays, `count` elements per channel. A function reads its parameters in
+    // order from channel 0 on, a vector as one channel per component and an Sh9 as its nine
+    // vectors, and writes its result to channel 0, or channels 0 to 2 for a vector. An unsigned
+    // parameter arrives as a float holding the integer.
     struct SharedArrays
     {
-        std::array<const float *, 3> in{};
+        std::array<const float *, SHARED_INPUTS> in{};
         std::array<float *, 3> out{};
         size_t count = 0;
     };
