@@ -10,9 +10,14 @@
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
+#include "src/render/cpu/front_end.h"
+#include "src/render/cpu/isa.h"
+#include "src/render/cpu/kernels.h"
+#include "src/render/cpu/raster.h"
 #include "src/render/image.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
+#include "tests/render/cpu/reference_front_end.h"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +27,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1137,5 +1143,539 @@ TEST(cpu_visibility, gpu_agreement)
         {
             ASSERT_FAIL(std::to_string(differing) + " of " + std::to_string(samples) + " sampled ids differ");
         }
+    }
+}
+
+// The front end against the scalar one it replaced (tests/render/cpu/reference_front_end.h):
+// the tile raster of every level this CPU runs must draw identical depth and ids from both.
+namespace
+{
+    struct FrontCase
+    {
+        std::string name;
+        std::shared_ptr<const prep::PreparedScene> scene;
+        frame::FrameDesc frame;
+    };
+
+    struct Visibility
+    {
+        std::vector<float> depth;
+        std::vector<uint32_t> instance;
+        std::vector<uint32_t> primitive;
+        size_t entries = 0; // bin entries over all tiles
+        size_t compact = 0; // of which compact records
+
+        [[nodiscard]] bool same_as(const Visibility &o) const
+        {
+            return instance == o.instance && primitive == o.primitive && depth.size() == o.depth.size() &&
+                   std::ranges::equal(
+                       depth, o.depth, {}, [](float d) { return std::bit_cast<uint32_t>(d); },
+                       [](float d) { return std::bit_cast<uint32_t>(d); }
+                   );
+        }
+    };
+
+    Visibility draw_bins(
+        const std::vector<render::cpu::BinChunk> &chunks,
+        uint32_t tiles_x,
+        uint32_t tiles_y,
+        const render::cpu::Kernels &kernels
+    )
+    {
+        const size_t tiles = size_t{ tiles_x } * tiles_y;
+        Visibility v;
+        v.depth.resize(tiles * render::cpu::TILE_PIXELS);
+        v.instance.resize(tiles * render::cpu::TILE_PIXELS);
+        v.primitive.resize(tiles * render::cpu::TILE_PIXELS);
+        for (size_t t = 0; t < tiles; ++t)
+        {
+            const size_t offset = t * render::cpu::TILE_PIXELS;
+            kernels.raster_tile({ .chunks = chunks.data(),
+                                  .chunk_count = chunks.size(),
+                                  .tile = static_cast<uint32_t>(t),
+                                  .x = static_cast<uint32_t>(t % tiles_x) * render::cpu::TILE_SIZE,
+                                  .y = static_cast<uint32_t>(t / tiles_x) * render::cpu::TILE_SIZE,
+                                  .depth = v.depth.data() + offset,
+                                  .instance = v.instance.data() + offset,
+                                  .primitive = v.primitive.data() + offset });
+        }
+        for (const render::cpu::BinChunk &chunk : chunks)
+        {
+            v.entries += chunk.tile_start[tiles];
+            for (uint32_t e = 0; e < chunk.tile_start[tiles]; ++e)
+            {
+                v.compact += (chunk.entries[e] & render::cpu::COMPACT_ENTRY) != 0 ? 1U : 0U;
+            }
+        }
+        return v;
+    }
+
+    Visibility front_end(const FrontCase &c, const render::cpu::Kernels &kernels, platform::ThreadPool &pool)
+    {
+        render::cpu::FrontEnd front;
+        const frame::View &view = c.frame.view;
+        front.run(c.frame, c.scene.get(), view.output_width, view.output_height, kernels, pool);
+        return draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels);
+    }
+
+    Visibility reference(const FrontCase &c, const render::cpu::Kernels &kernels, platform::ThreadPool &pool)
+    {
+        render::cpu::reference::FrontEnd front;
+        const frame::View &view = c.frame.view;
+        front.run(c.frame, c.scene.get(), view.output_width, view.output_height, pool);
+        return draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels);
+    }
+
+    std::vector<const render::cpu::Kernels *> runnable_kernels()
+    {
+        std::vector<const render::cpu::Kernels *> out;
+        for (const render::cpu::Kernels *k : render::cpu::compiled_kernels())
+        {
+            if (render::cpu::level_runs(k->level))
+            {
+                out.push_back(k);
+            }
+        }
+        return out;
+    }
+
+    std::shared_ptr<const prep::PreparedScene> shared(prep::PreparedScene scene)
+    {
+        return std::make_shared<const prep::PreparedScene>(std::move(scene));
+    }
+
+    frame::FrameDesc one_draw(frame::FrameDesc f, const DrawSpec &spec)
+    {
+        add_draw(f, spec);
+        return f;
+    }
+
+    // A unit sphere of `rings` by `segments` quads, two triangles each, counterclockwise from
+    // outside.
+    prep::PreparedPrimitive sphere(uint32_t rings, uint32_t segments)
+    {
+        prep::PreparedPrimitive p;
+        for (uint32_t i = 0; i <= rings; ++i)
+        {
+            const double theta = std::numbers::pi * i / rings;
+            for (uint32_t j = 0; j <= segments; ++j)
+            {
+                const double phi = 2.0 * std::numbers::pi * j / segments;
+                p.positions.emplace_back(
+                    static_cast<float>(std::sin(theta) * std::cos(phi)), static_cast<float>(std::cos(theta)),
+                    static_cast<float>(-std::sin(theta) * std::sin(phi))
+                );
+            }
+        }
+        const uint32_t row = segments + 1;
+        for (uint32_t i = 0; i < rings; ++i)
+        {
+            for (uint32_t j = 0; j < segments; ++j)
+            {
+                const uint32_t a = (i * row) + j;
+                p.indices.insert(p.indices.end(), { a, a + row, a + row + 1, a, a + row + 1, a + 1 });
+            }
+        }
+        return p;
+    }
+
+    // About 260k triangles.
+    constexpr uint32_t SPHERE_RINGS = 256;
+    constexpr uint32_t SPHERE_SEGMENTS = 512;
+
+    using Turn = std::array<std::array<float, 3>, 3>;
+
+    // A turn by `pitch` about x after `yaw` about y, as rows.
+    Turn turn(float yaw, float pitch)
+    {
+        const float cy = std::cos(yaw);
+        const float sy = std::sin(yaw);
+        const float cp = std::cos(pitch);
+        const float sp = std::sin(pitch);
+        return { std::array<float, 3>{ cy, 0.0f, sy }, std::array<float, 3>{ sp * sy, cp, -sp * cy },
+                 std::array<float, 3>{ -cp * sy, sp, cp * cy } };
+    }
+
+    // An instance turned by `own` that lands at `ahead` in camera space once `view` applies.
+    frame::InstanceTransform turned_instance(const Turn &view, const Turn &own, const vec3 &ahead)
+    {
+        frame::InstanceTransform t;
+        for (size_t r = 0; r < 3; ++r)
+        {
+            const float at = (view[0][r] * ahead.x) + (view[1][r] * ahead.y) + (view[2][r] * ahead.z);
+            t.rows.at(r) = vec4{ own.at(r)[0], own.at(r)[1], own.at(r)[2], at };
+        }
+        return t;
+    }
+
+    // The fixtures of the cpu_visibility tests above, and dense meshes: most of their triangles
+    // cover no pixel center or one, two copies tie in depth, and the near plane cuts one.
+    std::vector<FrontCase> front_cases()
+    {
+        std::vector<FrontCase> cases;
+        const auto add =
+            [&cases](std::string name, const std::shared_ptr<const prep::PreparedScene> &scene, frame::FrameDesc f)
+        { cases.push_back({ std::move(name), scene, std::move(f) }); };
+        const frame::InstanceTransform here = place({});
+
+        const auto one = shared(scene_of({ facing(3.0f) }));
+        add("one triangle", one, one_draw(frame_of(64, 48), { .material = 3, .instances = { here }, .nodes = { 7 } }));
+        for (const std::array<uint32_t, 2> size :
+             { std::array<uint32_t, 2>{ 37, 23 }, std::array<uint32_t, 2>{ 211, 163 },
+               std::array<uint32_t, 2>{ 59, 101 } })
+        {
+            add("resize", one, one_draw(frame_of(size[0], size[1]), { .instances = { here }, .nodes = { 0 } }));
+        }
+
+        prep::PreparedScene quad;
+        quad.meshes.push_back(mesh_of({ primitive_of(
+            { vec3{ -50.0f, -50.0f, -5.0f }, vec3{ 50.0f, -50.0f, -5.0f }, vec3{ 50.0f, 50.0f, -5.0f },
+              vec3{ -50.0f, 50.0f, -5.0f } },
+            { 0, 1, 2, 0, 2, 3 }
+        ) }));
+        const auto quad_scene = shared(std::move(quad));
+        for (const bool orthographic : { false, true })
+        {
+            add("depth", quad_scene,
+                one_draw(frame_of(40, 30, orthographic), { .instances = { here }, .nodes = { 0 } }));
+        }
+
+        const Triangle near = facing(2.0f);
+        const Triangle far = facing(4.0f, 3.0f);
+        std::vector<vec3> stacked(far.begin(), far.end());
+        stacked.insert(stacked.end(), near.begin(), near.end());
+        prep::PreparedScene nearest;
+        nearest.meshes.push_back(mesh_of({ primitive_of(stacked, { 0, 1, 2, 3, 4, 5 }),
+                                           primitive_of(stacked, { 3, 4, 5, 0, 1, 2 }) }));
+        const auto nearest_scene = shared(std::move(nearest));
+        for (const uint32_t p : { 0U, 1U })
+        {
+            add("nearest wins", nearest_scene,
+                one_draw(frame_of(32, 32), { .primitive = p, .instances = { here }, .nodes = { 0 } }));
+        }
+
+        const Triangle front = facing(3.0f);
+        const Triangle back = { front[0], front[2], front[1] };
+        const auto sides = shared(scene_of({ back, front }));
+        for (const bool cull : { true, false })
+        {
+            add("culling", sides,
+                one_draw(frame_of(32, 32), { .instances = { here }, .nodes = { 0 }, .cull_back = cull }));
+        }
+        for (const uint32_t p : { 0U, 1U })
+        {
+            add("mirrored instance", sides,
+                one_draw(
+                    frame_of(32, 32), { .primitive = p,
+                                        .instances = { place({}, -1.0f) },
+                                        .nodes = { 0 },
+                                        .cull_back = true,
+                                        .flip_winding = true }
+                ));
+        }
+
+        const Triangle small = facing(4.0f, 0.6f);
+        prep::PreparedScene instanced;
+        instanced.meshes.push_back(mesh_of({ primitive_of({ small.begin(), small.end() }, { 0, 1, 2 }) }));
+        instanced.meshes.push_back(mesh_of({ primitive_of({ small.begin(), small.end() }, { 0, 1, 2 }) }));
+        frame::FrameDesc instancing = frame_of(96, 32);
+        add_draw(instancing, { .mesh = 1, .instances = { place({ 0.0f, 100.0f, 0.0f }) }, .nodes = { 11 } });
+        add_draw(
+            instancing, { .instances = { place({ -2.5f, 0.0f, 0.0f }), here, place({ 2.5f, 0.0f, 0.0f }) },
+                          .nodes = { 20, 21, 22 } }
+        );
+        add("instancing", shared(std::move(instanced)), instancing);
+
+        prep::PreparedScene many;
+        many.meshes.push_back(mesh_of({ primitive_of(
+            { vec3{ -0.5f, -0.5f, 0.0f }, vec3{ 0.5f, -0.5f, 0.0f }, vec3{ 0.0f, 0.5f, 0.0f } }, { 0, 1, 2 }
+        ) }));
+        many.meshes.push_back(mesh_of(
+            { primitive_of(
+                  { vec3{ -0.5f, -0.5f, 0.0f }, vec3{ 0.5f, -0.5f, 0.0f }, vec3{ 0.0f, 0.5f, 0.0f } }, { 0, 1, 2 }
+              ),
+              primitive_of(
+                  { vec3{ -1.0f, -0.5f, 0.0f }, vec3{ 0.0f, -0.5f, 0.0f }, vec3{ 1.0f, -0.5f, 0.0f },
+                    vec3{ -1.0f, 0.5f, 0.0f }, vec3{ 0.0f, 0.5f, 0.0f }, vec3{ 1.0f, 0.5f, 0.0f } },
+                  { 0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4 }
+              ) }
+        ));
+        frame::FrameDesc many_frame = frame_of(96, 48);
+        add_draw(many_frame, { .mesh = 0, .instances = { place({ -2.0f, 0.0f, -5.0f }) }, .nodes = { 1 } });
+        add_draw(
+            many_frame, { .mesh = 1, .primitive = 0, .instances = { place({ 0.0f, 1.0f, -5.0f }) }, .nodes = { 2 } }
+        );
+        add_draw(
+            many_frame, { .mesh = 1, .primitive = 1, .instances = { place({ 1.5f, -1.0f, -5.0f }) }, .nodes = { 3 } }
+        );
+        add("many primitives", shared(std::move(many)), many_frame);
+
+        // The top-left fixtures, every primitive in one frame so shared edges meet.
+        const vec3 a = pixel_point(8.5f, 8.5f);
+        const vec3 b = pixel_point(40.5f, 8.5f);
+        const vec3 c = pixel_point(40.5f, 40.5f);
+        const vec3 d = pixel_point(8.5f, 40.5f);
+        const auto edge = shared(scene_of({ { a, c, b }, { a, d, c } }));
+        frame::FrameDesc edge_frame = pixel_frame();
+        for (const uint32_t p : { 0U, 1U })
+        {
+            add_draw(edge_frame, { .primitive = p, .instances = { here }, .nodes = { 0 } });
+        }
+        add("top-left shared edge", edge, edge_frame);
+        const vec3 hub = pixel_point(24.5f, 24.5f);
+        const std::array<vec3, 8> ring = { pixel_point(16.5f, 16.5f), pixel_point(24.5f, 16.5f),
+                                           pixel_point(32.5f, 16.5f), pixel_point(32.5f, 24.5f),
+                                           pixel_point(32.5f, 32.5f), pixel_point(24.5f, 32.5f),
+                                           pixel_point(16.5f, 32.5f), pixel_point(16.5f, 24.5f) };
+        std::vector<Triangle> fan;
+        fan.reserve(ring.size());
+        for (size_t i = 0; i < ring.size(); ++i)
+        {
+            fan.push_back({ hub, ring.at(i), ring.at((i + 1) % ring.size()) });
+        }
+        const auto fan_scene = shared(scene_of(fan));
+        frame::FrameDesc fan_frame = pixel_frame();
+        for (uint32_t p = 0; p < fan.size(); ++p)
+        {
+            add_draw(fan_frame, { .primitive = p, .instances = { here }, .nodes = { 0 } });
+        }
+        add("top-left shared vertex", fan_scene, fan_frame);
+
+        const auto borders =
+            shared(scene_of({ facing(3.0f, 1.6f),
+                              { pixel_point(9.2f, 9.7f), pixel_point(14.8f, 10.1f), pixel_point(11.3f, 14.6f) },
+                              { pixel_point(29.3f, 30.1f), pixel_point(35.7f, 30.4f), pixel_point(31.2f, 35.9f) } }));
+        add("tile borders", borders, one_draw(frame_of(301, 197), { .instances = { here }, .nodes = { 0 } }));
+        for (const uint32_t p : { 1U, 2U })
+        {
+            add("block borders", borders,
+                one_draw(pixel_frame(), { .primitive = p, .instances = { here }, .nodes = { 0 } }));
+        }
+
+        const std::array<vec3, 4> floor = { vec3{ -20.0f, -1.0f, 5.0f }, vec3{ 20.0f, -1.0f, 5.0f },
+                                            vec3{ 20.0f, -1.0f, -50.0f }, vec3{ -20.0f, -1.0f, -50.0f } };
+        prep::PreparedScene clipped;
+        clipped.meshes.push_back(mesh_of(
+            { primitive_of({ floor.begin(), floor.end() }, { 0, 1, 2, 0, 2, 3 }),
+              primitive_of(
+                  { vec3{ 0.0f, 0.5f, -0.001f }, vec3{ 1.0f, 1.0f, -3.0f }, vec3{ -1.0f, 1.0f, -3.0f } }, { 0, 1, 2 }
+              ),
+              primitive_of(
+                  { vec3{ -1.0f, -1.0f, 3.0f }, vec3{ 1.0f, -1.0f, 3.0f }, vec3{ 0.0f, 1.0f, 3.0f } }, { 0, 1, 2 }
+              ) }
+        ));
+        const auto clipped_scene = shared(std::move(clipped));
+        for (const uint32_t p : { 0U, 1U, 2U })
+        {
+            add("near clipping", clipped_scene,
+                one_draw(frame_of(64, 48), { .primitive = p, .instances = { here }, .nodes = { 0 } }));
+        }
+
+        const auto degenerate = shared(scene_of({
+            { pixel_point(4.5f, 4.5f), pixel_point(20.5f, 12.5f), pixel_point(36.5f, 20.5f) },
+            { pixel_point(10.0f, 30.0f), pixel_point(10.001f, 30.0f), pixel_point(20.0f, 40.0f) },
+            { pixel_point(40.6f, 40.6f), pixel_point(40.9f, 40.6f), pixel_point(40.7f, 40.9f) },
+        }));
+        frame::FrameDesc degenerate_frame = pixel_frame();
+        for (uint32_t p = 0; p < 3; ++p)
+        {
+            add_draw(degenerate_frame, { .primitive = p, .instances = { here }, .nodes = { 0 } });
+        }
+        add("degenerate and tiny", degenerate, degenerate_frame);
+
+        const auto huge = shared(scene_of({ facing(3.0f, 1e5f) }));
+        for (const bool orthographic : { false, true })
+        {
+            add("guard band", huge,
+                one_draw(frame_of(71, 51, orthographic), { .instances = { here }, .nodes = { 0 } }));
+        }
+
+        const Triangle tri = facing(3.0f, 1.2f);
+        const Triangle other = { vec3{ -1.5f, 1.2f, -3.0f }, vec3{ -1.5f, -1.5f, -3.0f }, vec3{ 1.5f, 0.0f, -3.0f } };
+        std::vector<vec3> coplanar(tri.begin(), tri.end());
+        coplanar.insert(coplanar.end(), other.begin(), other.end());
+        prep::PreparedScene equal;
+        equal.meshes.push_back(mesh_of({ primitive_of(coplanar, { 0, 1, 2 }),
+                                         primitive_of(coplanar, { 3, 4, 5, 0, 1, 2 }),
+                                         primitive_of(coplanar, { 0, 1, 2, 3, 4, 5 }) }));
+        const auto equal_scene = shared(std::move(equal));
+        frame::FrameDesc equal_frame = frame_of(80, 72);
+        add_draw(equal_frame, { .primitive = 0, .instances = { here }, .nodes = { 0 } });
+        add_draw(equal_frame, { .primitive = 0, .instances = { here, here }, .nodes = { 1, 2 } });
+        add("equal depth", equal_scene, equal_frame);
+        for (const uint32_t p : { 1U, 2U })
+        {
+            add("equal depth", equal_scene,
+                one_draw(frame_of(80, 72), { .primitive = p, .instances = { here }, .nodes = { 0 } }));
+        }
+
+        prep::PreparedScene land;
+        land.meshes.push_back(mesh_of({ terrain(TERRAIN_CELLS) }));
+        const auto land_scene = shared(std::move(land));
+        add("terrain", land_scene, terrain_frame(301, 197));
+        add("sub-pixel terrain", land_scene, terrain_frame(96, 64));
+
+        prep::PreparedScene ball;
+        ball.meshes.push_back(mesh_of({ sphere(SPHERE_RINGS, SPHERE_SEGMENTS) }));
+        const auto ball_scene = shared(std::move(ball));
+        // Two copies that tie everywhere, the second culled, and a third through the near plane.
+        const frame::InstanceTransform ahead = place({ 0.3f, -0.2f, -3.0f });
+        for (const std::array<uint32_t, 2> size :
+             { std::array<uint32_t, 2>{ 160, 120 }, std::array<uint32_t, 2>{ 640, 360 } })
+        {
+            frame::FrameDesc f = frame_of(size[0], size[1]);
+            add_draw(f, { .instances = { ahead }, .nodes = { 0 } });
+            add_draw(f, { .instances = { ahead }, .nodes = { 1 }, .cull_back = true });
+            add_draw(f, { .instances = { place({ -0.4f, 0.1f, -0.5f }) }, .nodes = { 2 } });
+            add("dense sphere", ball_scene, std::move(f));
+        }
+        // The same under a turned view and turned instances: angles with no short binary form make
+        // every entry of the clip matrix products count.
+        const Turn view = turn(0.7f, 0.3f);
+        for (const bool orthographic : { false, true })
+        {
+            frame::FrameDesc f = frame_of(320, 200, orthographic);
+            for (size_t column = 0; column < 3; ++column)
+            {
+                for (size_t r = 0; r < 3; ++r)
+                {
+                    f.view.view.m[column][r] = view.at(r).at(column);
+                }
+            }
+            f.view.inverse_view = inverse(f.view.view).value_or(mat4::identity());
+            add_draw(
+                f,
+                { .instances = { turned_instance(view, turn(-0.45f, 1.1f), { 0.2f, -0.1f, -3.0f }) }, .nodes = { 0 } }
+            );
+            add_draw(
+                f, { .instances = { turned_instance(view, turn(2.3f, -0.8f), { -0.1f, 0.15f, -2.9f }) },
+                     .nodes = { 1 },
+                     .cull_back = true }
+            );
+            add_draw(
+                f, { .instances = { turned_instance(view, turn(0.9f, 0.2f), { 0.5f, 0.0f, -0.6f }) }, .nodes = { 2 } }
+            );
+            add("turned sphere", ball_scene, std::move(f));
+        }
+        return cases;
+    }
+} // namespace
+
+TEST(cpu_front_end, matches_reference)
+{
+    platform::ThreadPool pool(16);
+    const std::vector<const render::cpu::Kernels *> levels = runnable_kernels();
+    ASSERT_TRUE(!levels.empty());
+    for (const FrontCase &c : front_cases())
+    {
+        for (const render::cpu::Kernels *kernels : levels)
+        {
+            const Visibility expected = reference(c, *kernels, pool);
+            const Visibility actual = front_end(c, *kernels, pool);
+            if (!actual.same_as(expected))
+            {
+                ASSERT_FAIL(c.name + " differs at level " + std::string(render::cpu::level_name(kernels->level)));
+            }
+        }
+    }
+}
+
+// Two copies of a mesh whose triangles are mostly far below a pixel: compact records carry most
+// of the coverage and every covered center ties, which the first copy must win.
+TEST(cpu_front_end, compact_records)
+{
+    platform::ThreadPool pool(8);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ sphere(SPHERE_RINGS, SPHERE_SEGMENTS) }));
+    const auto shared_scene = shared(std::move(scene));
+    for (const bool orthographic : { false, true })
+    {
+        frame::FrameDesc f = frame_of(48, 40, orthographic);
+        for (const uint32_t node : { 0U, 1U })
+        {
+            add_draw(f, { .instances = { place({ 0.0f, 0.0f, -2.2f }) }, .nodes = { node } });
+        }
+        const FrontCase c{ .name = "sub-pixel sphere", .scene = shared_scene, .frame = f };
+        for (const render::cpu::Kernels *kernels : runnable_kernels())
+        {
+            const Visibility actual = front_end(c, *kernels, pool);
+            ASSERT_TRUE(actual.same_as(reference(c, *kernels, pool)));
+            ASSERT_TRUE(actual.compact * 2 > actual.entries);
+            size_t covered = 0;
+            for (const uint32_t instance : actual.instance)
+            {
+                ASSERT_TRUE(instance != 1U);
+                covered += instance == 0U ? 1U : 0U;
+            }
+            ASSERT_TRUE(covered > 200);
+        }
+    }
+}
+
+// Groups of eight of each kind, so whole 8-wide batches and mixed ones reject: back faces of a
+// culled draw, triangles behind the eye, off the frame inside and beyond the guard band, collinear
+// ones, ones whose vertices snap together, and ones between pixel centers.
+TEST(cpu_front_end, rejects)
+{
+    std::vector<Triangle> rejected;
+    for (int i = 0; i < 8; ++i)
+    {
+        const float s = static_cast<float>(i) * 0.01f;
+        rejected.push_back({ pixel_point(20.0f + s, 10.0f), pixel_point(30.0f, 20.0f), pixel_point(10.0f, 20.0f) });
+        rejected.push_back({ vec3{ -1.0f + s, -1.0f, 3.0f }, vec3{ 1.0f, -1.0f, 3.0f }, vec3{ 0.0f, 1.0f, 3.0f + s } });
+        rejected.push_back({ pixel_point(-40.0f - s, 10.0f), pixel_point(-20.0f, 10.0f), pixel_point(-30.0f, 20.0f) });
+        rejected.push_back({ pixel_point(-1e6f - s, 10.0f), pixel_point(-2e6f, 10.0f), pixel_point(-1.5e6f, 20.0f) });
+        rejected.push_back({ pixel_point(4.5f, 4.5f + s), pixel_point(20.5f, 12.5f + s), pixel_point(36.5f, 20.5f + s) }
+        );
+        rejected.push_back({ pixel_point(10.0f, 30.0f), pixel_point(10.001f, 30.0f), pixel_point(20.0f + s, 40.0f) });
+        rejected.push_back({ pixel_point(40.6f, 40.6f), pixel_point(40.9f, 40.6f), pixel_point(40.7f + s, 40.9f) });
+    }
+    std::vector<vec3> positions;
+    std::vector<uint32_t> indices;
+    for (const Triangle &t : rejected)
+    {
+        for (const vec3 &p : t)
+        {
+            indices.push_back(static_cast<uint32_t>(positions.size()));
+            positions.push_back(p);
+        }
+    }
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ primitive_of(positions, indices) }));
+    frame::FrameDesc f = pixel_frame();
+    add_draw(f, { .instances = { place({}) }, .nodes = { 0 }, .cull_back = true });
+    platform::ThreadPool pool(4);
+    for (const render::cpu::Kernels *kernels : runnable_kernels())
+    {
+        render::cpu::FrontEnd front;
+        front.run(f, &scene, PIXEL_FRAME, PIXEL_FRAME, *kernels, pool);
+        const size_t tiles = size_t{ front.tiles_x() } * front.tiles_y();
+        ASSERT_TRUE(!front.chunks().empty());
+        for (const render::cpu::BinChunk &chunk : front.chunks())
+        {
+            ASSERT_EQ(chunk.tile_start[tiles], 0u);
+        }
+    }
+}
+
+TEST(cpu_front_end, threads_identical)
+{
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ sphere(SPHERE_RINGS, SPHERE_SEGMENTS) }));
+    frame::FrameDesc f = frame_of(320, 200);
+    add_draw(f, { .instances = { place({ 0.3f, -0.2f, -3.0f }) }, .nodes = { 0 } });
+    add_draw(f, { .instances = { place({ -0.4f, 0.1f, -0.5f }) }, .nodes = { 1 }, .cull_back = true });
+    const FrontCase c{ .name = "sphere", .scene = shared(std::move(scene)), .frame = f };
+    for (const render::cpu::Kernels *kernels : runnable_kernels())
+    {
+        std::vector<Visibility> runs;
+        for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
+        {
+            platform::ThreadPool pool(threads);
+            runs.push_back(front_end(c, *kernels, pool));
+        }
+        ASSERT_TRUE(runs[0].same_as(runs[1]));
+        ASSERT_TRUE(runs[0].same_as(runs[2]));
+        ASSERT_TRUE(runs[0].compact > 0);
     }
 }

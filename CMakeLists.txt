@@ -665,8 +665,13 @@ rasterminal_module(render
   SOURCES ${RASTERMINAL_RENDER_SOURCES}
   USES frame prep scene platform math
   LIBS ${RASTERMINAL_RENDER_LIBS})
-rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp src/render/cpu/raster_isa.cpp
-  src/render/cpu/shade_isa.cpp)
+rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp src/render/cpu/front_end_isa.cpp
+  src/render/cpu/raster_isa.cpp src/render/cpu/shade_isa.cpp)
+# The front end's clip matrices feed the snapped vertices, which must not depend on the build's
+# math flags. Outside LTO, since GCC's would inline the file's functions into fast-math callers and
+# contract them there. MSVC gets the flags through a pragma in the file.
+set_property(SOURCE src/render/cpu/front_end.cpp APPEND PROPERTY COMPILE_OPTIONS
+  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off;-fno-lto>)
 # The shared shading math compiles as Slang too (PLAN 5.12); its C++ half is in kernels_isa.cpp.
 if(RASTERMINAL_GPU)
   rasterminal_check_shaders(rasterminal_render SHADERS shared_math_check.slang evaluate compute)
@@ -867,6 +872,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/test_backends.cpp
     tests/render/test_cpu_shading.cpp
     tests/render/test_cpu_visibility.cpp
+    tests/render/cpu/reference_front_end.cpp
     tests/render/cpu/test_isa.cpp
     tests/render/cpu/test_shared_math.cpp
     tests/render/cpu/test_simd.cpp
@@ -906,6 +912,9 @@ if(RASTERMINAL_BUILD_TESTS)
   set_property(SOURCE tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp
     tests/render/test_backends.cpp tests/render/test_cpu_shading.cpp APPEND PROPERTY
     COMPILE_OPTIONS $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
+  # The reference front end must compute what front_end.cpp does, so it compiles as that file does.
+  set_property(SOURCE tests/render/cpu/reference_front_end.cpp APPEND PROPERTY COMPILE_OPTIONS
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off;-fno-lto>)
   if(RASTERMINAL_GPU)
     target_sources(rasterminal_tests PRIVATE
       tests/render/gpu_test.cpp

@@ -1,0 +1,642 @@
+// The front end's per-vertex and per-triangle passes (PLAN 5.10), compiled once per CPU level like
+// kernels_isa.cpp, whose table exports them.
+//
+// These objects compile without fast math and without contraction (CMakeLists.txt), so every level
+// and the scalar paths here compute the same bits: the vertices snap to the same points on every
+// level, and a compact record's depth equals what raster_isa.cpp computes for the triangle.
+
+#include "src/math/linalg.h"
+#include "src/render/cpu/isa.h"
+#include "src/render/cpu/kernels.h"
+#include "src/render/cpu/raster.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <numeric>
+#include <utility>
+
+#include "src/render/cpu/isa_begin.h"
+
+namespace render::cpu::RASTERMINAL_ISA
+{
+#include "src/render/cpu/simd/simd.h"
+
+#include "src/render/cpu/front_end_isa.h"
+
+    namespace
+    {
+        // A clamp that holds snapped coordinates below 2^23 whatever the clip arithmetic rounds
+        // to. Inside the guard band (front_end.cpp) they stay within (16384 + 8192) * 256 anyway.
+        constexpr float SNAP_LIMIT_PIXELS = 32767.0f;
+        // The x plane holds OUTSIDE | outcode for a vertex outside the near plane or the guard
+        // band. Snapped coordinates are above -2^23, so any x below OUTSIDE_BELOW is the marker.
+        constexpr int32_t OUTSIDE = std::numeric_limits<int32_t>::min();
+        constexpr int32_t OUTSIDE_BELOW = -16777216; // -2^24
+        // A triangle whose vertex coordinate differences are all below this has a doubled area
+        // within int32: two products below 2^30 each.
+        constexpr int32_t SMALL_EXTENT = 32768; // 2^15
+
+        // Outcode bits of the clip planes.
+        constexpr uint32_t CLIP_NEAR = 1U << 0U; // reverse-Z: z <= w
+        constexpr uint32_t CLIP_RIGHT = 1U << 1U;
+        constexpr uint32_t CLIP_LEFT = 1U << 2U;
+        constexpr uint32_t CLIP_TOP = 1U << 3U;
+        constexpr uint32_t CLIP_BOTTOM = 1U << 4U;
+        constexpr uint32_t CLIP_ALL = (1U << 5U) - 1U;
+        constexpr std::array<uint32_t, 5> PLANES = { CLIP_NEAR, CLIP_RIGHT, CLIP_LEFT, CLIP_TOP, CLIP_BOTTOM };
+        // Sutherland-Hodgman against five planes adds at most one vertex per plane.
+        constexpr size_t MAX_CLIPPED = 3 + 5;
+        static_assert(MAX_CLIPPED - 2 == MAX_FAN);
+
+        alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        // Triangles per 8-wide reject pass of setup_triangles.
+        constexpr size_t SETUP_BLOCK = 512;
+        // How setup_triangles emits a kept triangle: bit 0 a compact record, bit 1 clipping.
+        constexpr uint8_t KIND_COMPACT = 1;
+        constexpr uint8_t KIND_CLIP = 2;
+
+        struct Clip
+        {
+            float x = 0.0f;
+            float y = 0.0f;
+            float z = 0.0f;
+            float w = 0.0f;
+        };
+
+        // The scalar twin of the 8-wide transform in transform_vertices.
+        Clip to_clip(const std::array<float, 16> &m, const vec3 &p) noexcept
+        {
+            return { ((m[0] * p.x) + (m[4] * p.y)) + (m[8] * p.z) + m[12],
+                     ((m[1] * p.x) + (m[5] * p.y)) + (m[9] * p.z) + m[13],
+                     ((m[2] * p.x) + (m[6] * p.y)) + (m[10] * p.z) + m[14],
+                     ((m[3] * p.x) + (m[7] * p.y)) + (m[11] * p.z) + m[15] };
+        }
+
+        // Positive inside the plane.
+        float distance(uint32_t plane, const Clip &v, const FrontFrame &f) noexcept
+        {
+            switch (plane)
+            {
+            case CLIP_NEAR:
+                return v.w - v.z;
+            case CLIP_RIGHT:
+                return (f.guard_x * v.w) - v.x;
+            case CLIP_LEFT:
+                return (f.guard_x * v.w) + v.x;
+            case CLIP_TOP:
+                return (f.guard_y * v.w) - v.y;
+            default:
+                return (f.guard_y * v.w) + v.y;
+            }
+        }
+
+        uint32_t outcode(const Clip &v, const FrontFrame &f) noexcept
+        {
+            return std::accumulate(
+                PLANES.begin(), PLANES.end(), 0U,
+                [&v, &f](uint32_t code, uint32_t plane) { return code | (distance(plane, v, f) < 0.0f ? plane : 0U); }
+            );
+        }
+
+        // From the inside vertex toward the outside one, so two triangles sharing the edge get
+        // the same point.
+        Clip crossing(const Clip &inside, float d_inside, const Clip &outside, float d_outside) noexcept
+        {
+            const float t = d_inside / (d_inside - d_outside);
+            return { inside.x + ((outside.x - inside.x) * t), inside.y + ((outside.y - inside.y) * t),
+                     inside.z + ((outside.z - inside.z) * t), inside.w + ((outside.w - inside.w) * t) };
+        }
+
+        // Pixels to 1/256 pixel, rounding half away from zero. A NaN clamps to the upper limit, as
+        // in the 8-wide snap.
+        int32_t snap(float pixels) noexcept
+        {
+            float v = pixels < SNAP_LIMIT_PIXELS ? pixels : SNAP_LIMIT_PIXELS;
+            v = v > -SNAP_LIMIT_PIXELS ? v : -SNAP_LIMIT_PIXELS;
+            v *= static_cast<float>(SUBPIXEL_ONE);
+            const auto whole = static_cast<int32_t>(v);
+            // Exact: |v| < 2^23, so v and its integer part share an exponent range.
+            const float rest = v - static_cast<float>(whole);
+            return whole + (rest >= 0.5f ? 1 : 0) - (rest <= -0.5f ? 1 : 0);
+        }
+
+        simd::i32x8 snap(const simd::f32x8 &pixels) noexcept
+        {
+            const simd::f32x8 v =
+                simd::max(simd::min(pixels, SNAP_LIMIT_PIXELS), -SNAP_LIMIT_PIXELS) * static_cast<float>(SUBPIXEL_ONE);
+            const simd::i32x8 whole = simd::trunc_to_i32(v);
+            const simd::f32x8 rest = v - simd::to_f32(whole);
+            return whole + simd::select(rest >= 0.5f, simd::i32x8(1), simd::i32x8(0)) -
+                   simd::select(rest <= -0.5f, simd::i32x8(1), simd::i32x8(0));
+        }
+
+        // One vertex in render pixels (+y down) snapped to 1/256 pixel, and its reverse-Z depth.
+        struct Snapped
+        {
+            int32_t x = 0;
+            int32_t y = 0;
+            float depth = 0.0f;
+        };
+
+        Snapped project(const Clip &v, const FrontFrame &f) noexcept
+        {
+            const float inv_w = 1.0f / v.w;
+            // NDC has +y up and row 0 at the top.
+            return { snap(((v.x * inv_w * 0.5f) + 0.5f) * static_cast<float>(f.width)),
+                     snap((0.5f - (v.y * inv_w * 0.5f)) * static_cast<float>(f.height)), v.z * inv_w };
+        }
+
+        // Division by SUBPIXEL_ONE rounding toward negative infinity.
+        template <class T> T floor_div(T value) noexcept
+        {
+            return value >= 0 ? value / SUBPIXEL_ONE : -((-value + SUBPIXEL_ONE - 1) / SUBPIXEL_ONE);
+        }
+
+        // The first pixel whose center is at or right of `snapped`, and the last at or left of it.
+        int32_t first_center(int32_t snapped) noexcept
+        {
+            return floor_div(snapped - SUBPIXEL_HALF + SUBPIXEL_ONE - 1);
+        }
+        int32_t last_center(int32_t snapped) noexcept
+        {
+            return floor_div(snapped - SUBPIXEL_HALF);
+        }
+        // The same on 8 lanes: arithmetic shifts are floor divisions by 256.
+        simd::i32x8 first_center(const simd::i32x8 &snapped) noexcept
+        {
+            return (snapped + simd::i32x8(SUBPIXEL_ONE - 1 - SUBPIXEL_HALF)) >> 8;
+        }
+        simd::i32x8 last_center(const simd::i32x8 &snapped) noexcept
+        {
+            return (snapped - simd::i32x8(SUBPIXEL_HALF)) >> 8;
+        }
+        static_assert(SUBPIXEL_ONE == 256);
+
+        // One triangle in render pixels, oriented so that its edge functions are positive inside.
+        struct Oriented
+        {
+            std::array<int32_t, 3> x{};
+            std::array<int32_t, 3> y{};
+            std::array<float, 3> depth{};
+            int64_t area = 0; // twice the area in (1/256 pixel)^2, positive
+        };
+
+        // Twice the signed area in y-down pixels: negative when counterclockwise in y-up NDC, the
+        // front face. Products of two coordinate differences below 2^24 need 64 bits.
+        int64_t signed_area(const std::array<int32_t, 3> &x, const std::array<int32_t, 3> &y) noexcept
+        {
+            return (int64_t{ x[1] - x[0] } * (y[2] - y[0])) - (int64_t{ y[1] - y[0] } * (x[2] - x[0]));
+        }
+
+        // Swaps vertices 1 and 2 of a clockwise triangle; vertex 0 stays the depth origin.
+        Oriented orient(Oriented t) noexcept
+        {
+            if (t.area < 0)
+            {
+                std::swap(t.x[1], t.x[2]);
+                std::swap(t.y[1], t.y[2]);
+                std::swap(t.depth[1], t.depth[2]);
+                t.area = -t.area;
+            }
+            return t;
+        }
+
+        // The depth plane through the snapped vertices, solved in double, and the vertices
+        // relative to vertex 0 in pixels.
+        struct Plane
+        {
+            float depth = 0.0f;
+            float dx = 0.0f;
+            float dy = 0.0f;
+            double x1 = 0.0;
+            double y1 = 0.0;
+            double x2 = 0.0;
+            double y2 = 0.0;
+        };
+
+        Plane plane_of(const Oriented &t) noexcept
+        {
+            const double one = 1.0 / SUBPIXEL_ONE;
+            Plane p;
+            p.x1 = (t.x[1] - t.x[0]) * one;
+            p.y1 = (t.y[1] - t.y[0]) * one;
+            p.x2 = (t.x[2] - t.x[0]) * one;
+            p.y2 = (t.y[2] - t.y[0]) * one;
+            const double d1 = static_cast<double>(t.depth[1]) - static_cast<double>(t.depth[0]);
+            const double d2 = static_cast<double>(t.depth[2]) - static_cast<double>(t.depth[0]);
+            const double area_pixels = static_cast<double>(t.area) * one * one;
+            p.depth = t.depth[0];
+            p.dx = static_cast<float>(((d1 * p.y2) - (d2 * p.y1)) / area_pixels);
+            p.dy = static_cast<float>(((d2 * p.x1) - (d1 * p.x2)) / area_pixels);
+            return p;
+        }
+
+        // The pixel center's offset from the depth origin along one axis, in pixels, as
+        // raster_isa.cpp computes it. Both terms stay below 2^24, so the float is exact.
+        float from_origin(int32_t pixel, int32_t origin) noexcept
+        {
+            return static_cast<float>((pixel * SUBPIXEL_ONE) + SUBPIXEL_HALF - origin) *
+                   (1.0f / static_cast<float>(SUBPIXEL_ONE));
+        }
+
+        class Emitter
+        {
+          public:
+            Emitter(const FrontFrame &frame, const SetupJob &job, SetupBins &bins) noexcept
+                : m_frame(&frame), m_job(&job), m_bins(&bins)
+            {
+            }
+
+            // Culls, bounds and sets up one triangle inside the near plane and the guard band.
+            void place(uint32_t primitive, const std::array<Snapped, 3> &v) const noexcept
+            {
+                Oriented t;
+                for (size_t i = 0; i < 3; ++i)
+                {
+                    t.x.at(i) = v.at(i).x;
+                    t.y.at(i) = v.at(i).y;
+                    t.depth.at(i) = v.at(i).depth;
+                }
+                t.area = signed_area(t.x, t.y);
+                if (t.area == 0)
+                {
+                    return;
+                }
+                const bool front = (t.area < 0) != m_job->flip_winding;
+                if (m_job->cull_back && !front)
+                {
+                    return;
+                }
+                t = orient(t);
+
+                const auto [min_x, max_x] = std::minmax({ t.x[0], t.x[1], t.x[2] });
+                const auto [min_y, max_y] = std::minmax({ t.y[0], t.y[1], t.y[2] });
+                const int32_t left = std::max(first_center(min_x), 0);
+                const int32_t right = std::min(last_center(max_x), static_cast<int32_t>(m_frame->width) - 1);
+                const int32_t top = std::max(first_center(min_y), 0);
+                const int32_t bottom = std::min(last_center(max_y), static_cast<int32_t>(m_frame->height) - 1);
+                if (left > right || top > bottom)
+                {
+                    return;
+                }
+
+                TriangleSetup s;
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    const size_t from = k;
+                    const size_t to = (k + 1) % 3;
+                    const int32_t dx = t.x.at(to) - t.x.at(from);
+                    const int32_t dy = t.y.at(to) - t.y.at(from);
+                    // E(p) = dx * (p.y - from.y) - dy * (p.x - from.x), positive inside. Top edges
+                    // run right along a row and left edges run up; pixel centers exactly on any
+                    // other edge are outside, which the -1 makes so.
+                    const bool top_left = dy < 0 || (dy == 0 && dx > 0);
+                    const int64_t edge_a = -int64_t{ dy };
+                    const int64_t edge_b = dx;
+                    const int64_t at_origin = -(edge_a * t.x.at(from)) - (edge_b * t.y.at(from));
+                    const int64_t at_first_center =
+                        at_origin + ((edge_a + edge_b) * SUBPIXEL_HALF) - (top_left ? 0 : 1);
+                    s.edge_a.at(k) = static_cast<int32_t>(edge_a);
+                    s.edge_b.at(k) = static_cast<int32_t>(edge_b);
+                    // Pixel steps are multiples of 256 in the edge function, so floor division
+                    // keeps its sign at every pixel center.
+                    s.edge_c.at(k) = floor_div(at_first_center);
+                }
+
+                const Plane p = plane_of(t);
+                s.depth = p.depth;
+                s.depth_dx = p.dx;
+                s.depth_dy = p.dy;
+                const auto plane = [&s](double px, double py)
+                {
+                    return static_cast<double>(s.depth) + (static_cast<double>(s.depth_dx) * px) +
+                           (static_cast<double>(s.depth_dy) * py);
+                };
+                const double highest = std::max({ plane(0.0, 0.0), plane(p.x1, p.y1), plane(p.x2, p.y2) });
+                // The raster evaluates the plane at pixel centers in three float operations, and
+                // at block corners up to a block past the vertices: 2^-20 of the largest term
+                // bounds both roundings with room to spare.
+                const double one = 1.0 / SUBPIXEL_ONE;
+                const double span_x = ((max_x - min_x) * one) + BLOCK_SIZE;
+                const double span_y = ((max_y - min_y) * one) + BLOCK_SIZE;
+                const double largest = std::abs(static_cast<double>(s.depth)) +
+                                       (std::abs(static_cast<double>(s.depth_dx)) * span_x) +
+                                       (std::abs(static_cast<double>(s.depth_dy)) * span_y);
+                const double error = std::ldexp(largest, -20);
+                s.depth_error = static_cast<float>(error);
+                s.depth_max = static_cast<float>(highest + error);
+                s.origin_x = t.x[0];
+                s.origin_y = t.y[0];
+                s.instance = m_job->instance;
+                s.primitive = primitive;
+                s.min_x = static_cast<uint32_t>(left);
+                s.max_x = static_cast<uint32_t>(right);
+                s.min_y = static_cast<uint32_t>(top);
+                s.max_y = static_cast<uint32_t>(bottom);
+
+                for (uint32_t ty = s.min_y / TILE_SIZE; ty <= s.max_y / TILE_SIZE; ++ty)
+                {
+                    for (uint32_t tx = s.min_x / TILE_SIZE; tx <= s.max_x / TILE_SIZE; ++tx)
+                    {
+                        ++m_bins->tile_counts[(size_t{ ty } * m_frame->tiles_x) + tx + 1];
+                    }
+                }
+                const size_t index = m_bins->triangle_count++;
+                m_bins->triangles[index] = s;
+                m_bins->order[index + m_bins->compact_count] = static_cast<uint32_t>(index);
+            }
+
+            // A front-facing or unculled triangle of nonzero area whose bounds hold the one pixel
+            // center (px, py), which it covers.
+            void compact(uint32_t primitive, const std::array<Snapped, 3> &v, int32_t px, int32_t py) const noexcept
+            {
+                Oriented t;
+                for (size_t i = 0; i < 3; ++i)
+                {
+                    t.x.at(i) = v.at(i).x;
+                    t.y.at(i) = v.at(i).y;
+                    t.depth.at(i) = v.at(i).depth;
+                }
+                t.area = signed_area(t.x, t.y);
+                const Plane p = orient_plane(t);
+                CompactRecord c;
+                c.x = static_cast<uint16_t>(px);
+                c.y = static_cast<uint16_t>(py);
+                // The three float operations of raster_isa.cpp's 8-wide depth, in its order.
+                c.depth = (p.depth + (p.dx * from_origin(px, v[0].x))) + (p.dy * from_origin(py, v[0].y));
+                c.instance = m_job->instance;
+                c.primitive = primitive;
+                const size_t tile = (size_t{ static_cast<uint32_t>(py) / TILE_SIZE } * m_frame->tiles_x) +
+                                    (static_cast<uint32_t>(px) / TILE_SIZE);
+                ++m_bins->tile_counts[tile + 1];
+                const size_t index = m_bins->compact_count++;
+                m_bins->compact[index] = c;
+                m_bins->order[index + m_bins->triangle_count] = static_cast<uint32_t>(index) | COMPACT_ENTRY;
+            }
+
+            // Clips against the near plane and the guard band in clip space, then places each
+            // triangle of the clipped polygon's fan.
+            void clip(uint32_t primitive) const noexcept
+            {
+                const uint32_t *index = m_job->indices + (size_t{ primitive } * 3);
+                std::array<Clip, MAX_CLIPPED> polygon = { to_clip(m_job->clip_from_local, m_job->positions[index[0]]),
+                                                          to_clip(m_job->clip_from_local, m_job->positions[index[1]]),
+                                                          to_clip(m_job->clip_from_local, m_job->positions[index[2]]) };
+                const uint32_t crossed =
+                    outcode(polygon[0], *m_frame) | outcode(polygon[1], *m_frame) | outcode(polygon[2], *m_frame);
+                std::array<Clip, MAX_CLIPPED> clipped{};
+                size_t count = 3;
+                for (const uint32_t plane : PLANES)
+                {
+                    if ((crossed & plane) == 0)
+                    {
+                        continue;
+                    }
+                    size_t out = 0;
+                    for (size_t i = 0; i < count; ++i)
+                    {
+                        const Clip &p = polygon.at(i);
+                        const Clip &q = polygon.at((i + 1) % count);
+                        const float dp = distance(plane, p, *m_frame);
+                        const float dq = distance(plane, q, *m_frame);
+                        if (dp >= 0.0f)
+                        {
+                            clipped.at(out++) = p;
+                        }
+                        if ((dp >= 0.0f) != (dq >= 0.0f))
+                        {
+                            clipped.at(out++) = dp >= 0.0f ? crossing(p, dp, q, dq) : crossing(q, dq, p, dp);
+                        }
+                    }
+                    std::swap(polygon, clipped);
+                    count = out;
+                    if (count < 3)
+                    {
+                        return;
+                    }
+                }
+                const Snapped first = project(polygon[0], *m_frame);
+                for (size_t i = 1; i + 1 < count; ++i)
+                {
+                    place(primitive, { first, project(polygon.at(i), *m_frame), project(polygon.at(i + 1), *m_frame) });
+                }
+            }
+
+          private:
+            static Plane orient_plane(const Oriented &t) noexcept { return plane_of(orient(t)); }
+
+            const FrontFrame *m_frame;
+            const SetupJob *m_job;
+            SetupBins *m_bins;
+        };
+    } // namespace
+
+    void RASTERMINAL_KERNEL_CALL transform_vertices(const FrontFrame &frame, const VertexJob &job) noexcept
+    {
+        const std::array<float, 16> &m = job.clip_from_local;
+        const simd::f32x8 width(static_cast<float>(frame.width));
+        const simd::f32x8 height(static_cast<float>(frame.height));
+        const simd::f32x8 guard_x(frame.guard_x);
+        const simd::f32x8 guard_y(frame.guard_y);
+        for (size_t first = 0; first < job.count; first += 8)
+        {
+            const size_t lanes = std::min<size_t>(8, job.count - first);
+            alignas(32) std::array<float, 8> px{};
+            alignas(32) std::array<float, 8> py{};
+            alignas(32) std::array<float, 8> pz{};
+            for (size_t l = 0; l < 8; ++l)
+            {
+                // Lanes past the end repeat the last vertex.
+                const vec3 &p = job.positions[first + std::min(l, lanes - 1)];
+                px[l] = p.x;
+                py[l] = p.y;
+                pz[l] = p.z;
+            }
+            const simd::f32x8 x = simd::load(px.data());
+            const simd::f32x8 y = simd::load(py.data());
+            const simd::f32x8 z = simd::load(pz.data());
+            // The order of to_clip, which the clipping path uses.
+            const simd::f32x8 cx =
+                ((simd::f32x8(m[0]) * x) + (simd::f32x8(m[4]) * y)) + (simd::f32x8(m[8]) * z) + m[12];
+            const simd::f32x8 cy =
+                ((simd::f32x8(m[1]) * x) + (simd::f32x8(m[5]) * y)) + (simd::f32x8(m[9]) * z) + m[13];
+            const simd::f32x8 cz =
+                ((simd::f32x8(m[2]) * x) + (simd::f32x8(m[6]) * y)) + (simd::f32x8(m[10]) * z) + m[14];
+            const simd::f32x8 cw =
+                ((simd::f32x8(m[3]) * x) + (simd::f32x8(m[7]) * y)) + (simd::f32x8(m[11]) * z) + m[15];
+
+            // The outcode of outcode() above.
+            const simd::i32x8 code = simd::select(cw - cz < 0.0f, simd::i32x8(CLIP_NEAR), simd::i32x8(0)) |
+                                     simd::select((guard_x * cw) - cx < 0.0f, simd::i32x8(CLIP_RIGHT), simd::i32x8(0)) |
+                                     simd::select((guard_x * cw) + cx < 0.0f, simd::i32x8(CLIP_LEFT), simd::i32x8(0)) |
+                                     simd::select((guard_y * cw) - cy < 0.0f, simd::i32x8(CLIP_TOP), simd::i32x8(0)) |
+                                     simd::select((guard_y * cw) + cy < 0.0f, simd::i32x8(CLIP_BOTTOM), simd::i32x8(0));
+            // The projection of project() above.
+            const simd::f32x8 inv_w = simd::f32x8(1.0f) / cw;
+            const simd::i32x8 sx = snap(((cx * inv_w * 0.5f) + 0.5f) * width);
+            const simd::i32x8 sy = snap((0.5f - (cy * inv_w * 0.5f)) * height);
+            const simd::f32x8 depth = cz * inv_w;
+            const simd::i32x8 marked = simd::select(code != 0, code | OUTSIDE, sx);
+
+            if (lanes == 8)
+            {
+                simd::storeu(job.x + first, marked);
+                simd::storeu(job.y + first, sy);
+                simd::storeu(job.depth + first, depth);
+                continue;
+            }
+            alignas(32) std::array<int32_t, 8> ox{};
+            alignas(32) std::array<int32_t, 8> oy{};
+            alignas(32) std::array<float, 8> od{};
+            simd::store(ox.data(), marked);
+            simd::store(oy.data(), sy);
+            simd::store(od.data(), depth);
+            std::copy_n(ox.begin(), lanes, job.x + first);
+            std::copy_n(oy.begin(), lanes, job.y + first);
+            std::copy_n(od.begin(), lanes, job.depth + first);
+        }
+    }
+
+    size_t RASTERMINAL_KERNEL_CALL
+    setup_triangles(const FrontFrame &frame, const SetupJob &job, SetupBins &bins) noexcept
+    {
+        const Emitter emit(frame, job, bins);
+        const simd::i32x8 lanes = simd::load(lane_index);
+        const simd::i32x8 last_x(static_cast<int32_t>(frame.width) - 1);
+        const simd::i32x8 last_y(static_cast<int32_t>(frame.height) - 1);
+        const simd::m32x8 flip = simd::i32x8(job.flip_winding ? 1 : 0) != 0;
+        const simd::m32x8 cull = simd::i32x8(job.cull_back ? 1 : 0) != 0;
+        // The 8-wide pass rejects a block's triangles without branching on its results and
+        // queues the rest in order, which the scalar pass then emits. Room for one batch past the
+        // block: every batch writes all its lanes and advances past the kept ones.
+        std::array<uint32_t, SETUP_BLOCK + 8> queue{};
+        std::array<uint8_t, SETUP_BLOCK + 8> kind{};
+        for (size_t block = job.first; block < job.end; block += SETUP_BLOCK)
+        {
+            const size_t block_end = std::min(job.end, block + SETUP_BLOCK);
+            size_t queued = 0;
+            for (size_t first = block; first < block_end; first += 8)
+            {
+                const size_t count = std::min<size_t>(8, block_end - first);
+                // Lanes past the end repeat the last triangle and are dropped below.
+                alignas(32) std::array<std::array<int32_t, 8>, 3> gx{};
+                alignas(32) std::array<std::array<int32_t, 8>, 3> gy{};
+                for (size_t l = 0; l < 8; ++l)
+                {
+                    const uint32_t *index = job.indices + ((first + std::min(l, count - 1)) * 3);
+                    for (size_t k = 0; k < 3; ++k)
+                    {
+                        gx[k][l] = job.x[index[k]];
+                        gy[k][l] = job.y[index[k]];
+                    }
+                }
+                std::array<simd::i32x8, 3> vx;
+                std::array<simd::i32x8, 3> vy;
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    vx[k] = simd::load(gx[k].data());
+                    vy[k] = simd::load(gy[k].data());
+                }
+
+                const simd::m32x8 valid = lanes < simd::i32x8(static_cast<int32_t>(count));
+                const simd::m32x8 out0 = vx[0] < OUTSIDE_BELOW;
+                const simd::m32x8 out1 = vx[1] < OUTSIDE_BELOW;
+                const simd::m32x8 out2 = vx[2] < OUTSIDE_BELOW;
+                const simd::m32x8 any_out = out0 | out1 | out2;
+                // All three outside one plane.
+                const simd::m32x8 beyond = out0 & out1 & out2 & ((vx[0] & vx[1] & vx[2] & CLIP_ALL) != 0);
+
+                const simd::i32x8 first_x = first_center(simd::min(simd::min(vx[0], vx[1]), vx[2]));
+                const simd::i32x8 last_x_center = last_center(simd::max(simd::max(vx[0], vx[1]), vx[2]));
+                const simd::i32x8 first_y = first_center(simd::min(simd::min(vy[0], vy[1]), vy[2]));
+                const simd::i32x8 last_y_center = last_center(simd::max(simd::max(vy[0], vy[1]), vy[2]));
+                const simd::m32x8 empty = (simd::max(first_x, 0) > simd::min(last_x_center, last_x)) |
+                                          (simd::max(first_y, 0) > simd::min(last_y_center, last_y));
+
+                const simd::i32x8 x1 = vx[1] - vx[0];
+                const simd::i32x8 y1 = vy[1] - vy[0];
+                const simd::i32x8 x2 = vx[2] - vx[0];
+                const simd::i32x8 y2 = vy[2] - vy[0];
+                const simd::i32x8 extent =
+                    simd::max(simd::max(simd::abs(x1), simd::abs(y1)), simd::max(simd::abs(x2), simd::abs(y2)));
+                const simd::m32x8 small = extent < SMALL_EXTENT;
+                // Exact in small lanes only; place() decides the others in 64 bits.
+                const simd::i32x8 area = (x1 * y2) - (y1 * x2);
+                const simd::m32x8 negative = area < 0;
+                const simd::m32x8 culled = cull & ~(negative ^ flip);
+                const simd::m32x8 rejected = beyond | (~any_out & (empty | (small & ((area == 0) | culled))));
+
+                // One pixel center in the unclamped bounds, then whether the triangle covers it:
+                // the edge functions of place() at that center, oriented as place() orients them.
+                const simd::m32x8 single = ~any_out & small & (first_x == last_x_center) & (first_y == last_y_center);
+                const simd::i32x8 cx = (first_x << 8) + SUBPIXEL_HALF;
+                const simd::i32x8 cy = (first_y << 8) + SUBPIXEL_HALF;
+                const std::array<simd::i32x8, 3> ox = { vx[0], simd::select(negative, vx[2], vx[1]),
+                                                        simd::select(negative, vx[1], vx[2]) };
+                const std::array<simd::i32x8, 3> oy = { vy[0], simd::select(negative, vy[2], vy[1]),
+                                                        simd::select(negative, vy[1], vy[2]) };
+                simd::m32x8 covered = single;
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    const size_t to = (k + 1) % 3;
+                    const simd::i32x8 dx = ox[to] - ox[k];
+                    const simd::i32x8 dy = oy[to] - oy[k];
+                    const simd::m32x8 top_left = (dy < 0) | ((dy == 0) & (dx > 0));
+                    // Within int32 in single lanes: every difference is below 2 pixels.
+                    const simd::i32x8 edge = (dx * (cy - oy[k])) - (dy * (cx - ox[k])) -
+                                             simd::select(top_left, simd::i32x8(0), simd::i32x8(1));
+                    covered = covered & (edge >= 0);
+                }
+
+                const uint32_t live = simd::bitmask(valid & ~rejected & ~(single & ~covered));
+                const uint32_t clip_lanes = simd::bitmask(any_out);
+                const uint32_t compact_lanes = simd::bitmask(single);
+                for (uint32_t l = 0; l < 8; ++l)
+                {
+                    queue[queued] = static_cast<uint32_t>(first + l);
+                    kind[queued] = static_cast<uint8_t>(((compact_lanes >> l) & 1U) | (((clip_lanes >> l) & 1U) << 1U));
+                    queued += (live >> l) & 1U;
+                }
+            }
+
+            for (size_t q = 0; q < queued; ++q)
+            {
+                const uint32_t primitive = queue[q];
+                if (bins.triangle_capacity - bins.triangle_count < MAX_FAN ||
+                    bins.compact_capacity == bins.compact_count)
+                {
+                    return primitive;
+                }
+                if (kind[q] == KIND_CLIP)
+                {
+                    emit.clip(primitive);
+                    continue;
+                }
+                const uint32_t *index = job.indices + (size_t{ primitive } * 3);
+                std::array<Snapped, 3> v;
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    v[k] = { job.x[index[k]], job.y[index[k]], job.depth[index[k]] };
+                }
+                if (kind[q] == KIND_COMPACT)
+                {
+                    emit.compact(
+                        primitive, v, first_center(std::min({ v[0].x, v[1].x, v[2].x })),
+                        first_center(std::min({ v[0].y, v[1].y, v[2].y }))
+                    );
+                }
+                else
+                {
+                    emit.place(primitive, v);
+                }
+            }
+        }
+        return job.end;
+    }
+} // namespace render::cpu::RASTERMINAL_ISA
+
+#include "src/render/cpu/isa_end.h"

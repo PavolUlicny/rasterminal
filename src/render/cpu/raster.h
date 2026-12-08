@@ -51,12 +51,27 @@ namespace render::cpu
         uint32_t max_y = 0;
     };
 
-    // One front-end chunk's triangles in submission order and their bins: tile t holds
-    // entries[tile_start[t]] up to entries[tile_start[t + 1]], indices into `triangles` in
-    // ascending order.
+    // A triangle whose snapped bounds hold one pixel center, which it covers. The raster writes
+    // that pixel alone, with the depth it would compute there from the triangle's TriangleSetup.
+    struct CompactRecord
+    {
+        uint16_t x = 0; // render pixel
+        uint16_t y = 0;
+        float depth = 0.0f;
+        uint32_t instance = 0;  // id x
+        uint32_t primitive = 0; // id y
+    };
+
+    // A bin entry with this bit set indexes `compact` with the other bits; one without indexes
+    // `triangles`.
+    inline constexpr uint32_t COMPACT_ENTRY = 1U << 31U;
+
+    // One front-end chunk's records and their bins: tile t holds entries[tile_start[t]] up to
+    // entries[tile_start[t + 1]], in the submission order of the triangles they came from.
     struct BinChunk
     {
         const TriangleSetup *triangles = nullptr;
+        const CompactRecord *compact = nullptr;
         const uint32_t *tile_start = nullptr;
         const uint32_t *entries = nullptr;
     };

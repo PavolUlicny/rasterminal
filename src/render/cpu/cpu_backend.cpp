@@ -124,7 +124,7 @@ namespace render
                 }
                 const Background background = background_of(frame, source, intensity);
 
-                m_front_end.run(frame, m_scene, width, height, m_pool);
+                m_front_end.run(frame, m_scene, width, height, m_kernels, m_pool);
                 cpu::ShadeFrame shade = m_tables.build(frame, m_scene, m_shade, background);
                 shade.pixels = m_pixels.data();
                 shade.stride = stride;

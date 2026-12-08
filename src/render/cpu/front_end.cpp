@@ -4,20 +4,25 @@
 #include "src/math/linalg.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/prepared_scene.h"
+#include "src/render/cpu/kernels.h"
 #include "src/render/cpu/raster.h"
 #include "src/scene/scene.h"
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <limits>
-#include <numeric>
 #include <stdexcept>
-#include <utility>
 #include <vector>
+
+// The clip matrices must come out bit for bit the same in every build, since the kernels snap from
+// them (CMakeLists.txt compiles this file without fast math or contraction for GCC and Clang).
+#ifdef _MSC_VER
+#pragma float_control(precise, on)
+#pragma fp_contract(off)
+#endif
 
 namespace render::cpu
 {
@@ -26,92 +31,86 @@ namespace render::cpu
         // Pixels a triangle may reach past each side of the frame before clipping trims it. With
         // the 16384 render limit, snapped coordinates stay within (16384 + 8192) * 256 < 2^23.
         constexpr float GUARD_PIXELS = 8192.0f;
-        // A clamp that holds snapped coordinates below 2^23 whatever the clip arithmetic rounds to.
-        constexpr float SNAP_LIMIT_PIXELS = 32767.0f;
         constexpr size_t VERTEX_GRAIN = 16384;
         // Chunks hold at least this many triangles, and a frame has at most MAX_CHUNKS of them.
         // Both are constants of the scene, never of the thread count, so the bins are too.
         constexpr size_t MIN_CHUNK_TRIANGLES = 4096;
         constexpr size_t MAX_CHUNKS = 256;
-        // Sutherland-Hodgman against five planes adds at most one vertex per plane.
-        constexpr size_t MAX_CLIPPED = 3 + 5;
+        // Room a chunk starts with; it doubles when the setup kernel runs out.
+        constexpr size_t FIRST_ROOM = 1024;
 
-        // Outcode bits of the clip planes.
-        constexpr uint32_t CLIP_NEAR = 1U << 0U; // reverse-Z: z <= w
-        constexpr uint32_t CLIP_RIGHT = 1U << 1U;
-        constexpr uint32_t CLIP_LEFT = 1U << 2U;
-        constexpr uint32_t CLIP_TOP = 1U << 3U;
-        constexpr uint32_t CLIP_BOTTOM = 1U << 4U;
-        constexpr std::array<uint32_t, 5> PLANES = { CLIP_NEAR, CLIP_RIGHT, CLIP_LEFT, CLIP_TOP, CLIP_BOTTOM };
+        using Matrix = std::array<float, 16>;
 
-        // Positive inside the plane.
-        float distance(uint32_t plane, const vec4 &v, float guard_x, float guard_y)
+        // mat4's product in its summation order. Spelled out here so that it compiles with this
+        // file's flags, not as an inline copy the linker may take from a fast-math object.
+        Matrix product(const Matrix &a, const Matrix &b)
         {
-            switch (plane)
+            Matrix result{};
+            for (size_t c = 0; c < 4; ++c)
             {
-            case CLIP_NEAR:
-                return v.w - v.z;
-            case CLIP_RIGHT:
-                return (guard_x * v.w) - v.x;
-            case CLIP_LEFT:
-                return (guard_x * v.w) + v.x;
-            case CLIP_TOP:
-                return (guard_y * v.w) - v.y;
-            default:
-                return (guard_y * v.w) + v.y;
+                for (size_t r = 0; r < 4; ++r)
+                {
+                    for (size_t k = 0; k < 4; ++k)
+                    {
+                        result.at((c * 4) + r) += a.at((k * 4) + r) * b.at((c * 4) + k);
+                    }
+                }
             }
+            return result;
         }
 
-        uint32_t outcode(const vec4 &v, float guard_x, float guard_y)
+        Matrix elements(const mat4 &m)
         {
-            return std::accumulate(
-                PLANES.begin(), PLANES.end(), 0U, [&](uint32_t code, uint32_t plane)
-                { return code | (distance(plane, v, guard_x, guard_y) < 0.0f ? plane : 0U); }
-            );
+            Matrix result{};
+            for (size_t c = 0; c < 4; ++c)
+            {
+                for (size_t r = 0; r < 4; ++r)
+                {
+                    result.at((c * 4) + r) = m.m[c][r];
+                }
+            }
+            return result;
         }
 
-        // From the inside vertex toward the outside one, so two triangles sharing the edge get
-        // the same point.
-        vec4 crossing(const vec4 &inside, float d_inside, const vec4 &outside, float d_outside)
+        Matrix from_rows(const frame::InstanceTransform &t)
         {
-            const float t = d_inside / (d_inside - d_outside);
-            return inside + ((outside - inside) * t);
-        }
-
-        mat4 from_rows(const frame::InstanceTransform &t)
-        {
-            mat4 m = mat4::identity();
+            Matrix m = elements(mat4::identity());
             for (size_t r = 0; r < 3; ++r)
             {
                 const vec4 &row = t.rows.at(r);
-                m.m[0][r] = row.x;
-                m.m[1][r] = row.y;
-                m.m[2][r] = row.z;
-                m.m[3][r] = row.w;
+                m.at(r) = row.x;
+                m.at(4 + r) = row.y;
+                m.at(8 + r) = row.z;
+                m.at(12 + r) = row.w;
             }
             return m;
         }
 
-        int32_t snap(float pixels)
-        {
-            const float clamped = std::clamp(pixels, -SNAP_LIMIT_PIXELS, SNAP_LIMIT_PIXELS);
-            return static_cast<int32_t>(std::lround(clamped * static_cast<float>(SUBPIXEL_ONE)));
-        }
+        // Records of a chunk at most, so that a bin entry can tag the compact ones.
+        constexpr size_t MAX_RECORDS = COMPACT_ENTRY;
 
-        // Division by SUBPIXEL_ONE rounding toward negative infinity.
-        template <class T> T floor_div(T value)
+        // Doubles each array of `chunk` with less room left than the setup kernel needs and points
+        // `bins` at the storage.
+        template <class Chunk> void make_room(Chunk &chunk, SetupBins &bins)
         {
-            return value >= 0 ? value / SUBPIXEL_ONE : -((-value + SUBPIXEL_ONE - 1) / SUBPIXEL_ONE);
-        }
-
-        // The first pixel whose center is at or right of `snapped`, and the last at or left of it.
-        int32_t first_center(int32_t snapped)
-        {
-            return floor_div(snapped - SUBPIXEL_HALF + SUBPIXEL_ONE - 1);
-        }
-        int32_t last_center(int32_t snapped)
-        {
-            return floor_div(snapped - SUBPIXEL_HALF);
+            if (chunk.triangles.size() - bins.triangle_count < MAX_FAN)
+            {
+                chunk.triangles.resize(std::max(FIRST_ROOM, chunk.triangles.size() * 2));
+            }
+            if (chunk.compact.size() == bins.compact_count)
+            {
+                chunk.compact.resize(std::max(FIRST_ROOM, chunk.compact.size() * 2));
+            }
+            if (chunk.triangles.size() + chunk.compact.size() > MAX_RECORDS)
+            {
+                throw std::length_error("a front-end chunk has more records than its bin entries index");
+            }
+            chunk.order.resize(chunk.triangles.size() + chunk.compact.size());
+            bins.triangles = chunk.triangles.data();
+            bins.compact = chunk.compact.data();
+            bins.order = chunk.order.data();
+            bins.triangle_capacity = chunk.triangles.size();
+            bins.compact_capacity = chunk.compact.size();
         }
     } // namespace
 
@@ -120,12 +119,13 @@ namespace render::cpu
         const prep::PreparedScene *scene,
         uint32_t width,
         uint32_t height,
+        const Kernels &kernels,
         platform::ThreadPool &pool
     )
     {
-        m_width = width;
-        m_height = height;
-        m_tiles_x = (width + TILE_SIZE - 1) / TILE_SIZE;
+        m_frame.width = width;
+        m_frame.height = height;
+        m_frame.tiles_x = (width + TILE_SIZE - 1) / TILE_SIZE;
         m_tiles_y = (height + TILE_SIZE - 1) / TILE_SIZE;
         m_bins.clear();
         collect(frame, scene);
@@ -133,9 +133,9 @@ namespace render::cpu
         {
             return;
         }
-        m_guard_x = 1.0f + ((2.0f * GUARD_PIXELS) / static_cast<float>(width));
-        m_guard_y = 1.0f + ((2.0f * GUARD_PIXELS) / static_cast<float>(height));
-        transform(pool);
+        m_frame.guard_x = 1.0f + ((2.0f * GUARD_PIXELS) / static_cast<float>(width));
+        m_frame.guard_y = 1.0f + ((2.0f * GUARD_PIXELS) / static_cast<float>(height));
+        transform(kernels, pool);
 
         const size_t per_chunk = std::max(MIN_CHUNK_TRIANGLES, (m_triangles + MAX_CHUNKS - 1) / MAX_CHUNKS);
         const size_t count = (m_triangles + per_chunk - 1) / per_chunk;
@@ -145,11 +145,11 @@ namespace render::cpu
         }
         pool.parallel_for(
             count, 1,
-            [this, per_chunk](size_t first, size_t end, size_t /*slot*/)
+            [this, &kernels, per_chunk](size_t first, size_t end, size_t /*slot*/)
             {
                 for (size_t c = first; c < end; ++c)
                 {
-                    bin(m_chunks[c], c * per_chunk, std::min(m_triangles, (c + 1) * per_chunk));
+                    bin(kernels, m_chunks[c], c * per_chunk, std::min(m_triangles, (c + 1) * per_chunk));
                 }
             }
         );
@@ -157,7 +157,8 @@ namespace render::cpu
         for (size_t c = 0; c < count; ++c)
         {
             const Chunk &chunk = m_chunks[c];
-            m_bins.push_back({ chunk.triangles.data(), chunk.tile_start.data(), chunk.entries.data() });
+            m_bins.push_back({ chunk.triangles.data(), chunk.compact.data(), chunk.tile_start.data(),
+                               chunk.entries.data() });
         }
     }
 
@@ -166,7 +167,7 @@ namespace render::cpu
         m_jobs.clear();
         m_vertices = 0;
         m_triangles = 0;
-        const mat4 clip_from_camera = frame.view.projection * frame.view.view;
+        const Matrix clip_from_camera = product(elements(frame.view.projection), elements(frame.view.view));
         for (const frame::Draw &draw : frame.draws)
         {
             // TODO(4.2a, 4.3a, 5.4a): masked and blended triangles, points and lines.
@@ -200,7 +201,7 @@ namespace render::cpu
             {
                 const uint32_t instance = draw.first_instance + i;
                 m_jobs.push_back({ .primitive = &primitive,
-                                   .clip_from_local = clip_from_camera * from_rows(frame.instances[instance]),
+                                   .clip_from_local = product(clip_from_camera, from_rows(frame.instances[instance])),
                                    .instance = instance,
                                    .cull_back = draw.cull_back,
                                    .flip_winding = draw.flip_winding,
@@ -212,247 +213,102 @@ namespace render::cpu
         }
     }
 
-    void FrontEnd::transform(platform::ThreadPool &pool)
+    void FrontEnd::transform(const Kernels &kernels, platform::ThreadPool &pool)
     {
-        m_clip.resize(m_vertices);
+        m_x.resize(m_vertices);
+        m_y.resize(m_vertices);
+        m_depth.resize(m_vertices);
         pool.parallel_for(
             m_vertices, VERTEX_GRAIN,
-            [this](size_t first, size_t end, size_t /*slot*/)
+            [this, &kernels](size_t first, size_t end, size_t /*slot*/)
             {
-                auto job = std::ranges::upper_bound(m_jobs, first, {}, &Job::first_vertex);
-                job = std::prev(job);
-                for (size_t v = first; v < end; ++v)
+                auto job = std::prev(std::ranges::upper_bound(m_jobs, first, {}, &Job::first_vertex));
+                for (size_t v = first; v < end;)
                 {
-                    while (v >= job->first_vertex + job->primitive->positions.size())
-                    {
-                        ++job;
-                    }
-                    const vec3 &p = job->primitive->positions[v - job->first_vertex];
-                    m_clip[v] = job->clip_from_local * vec4{ p.x, p.y, p.z, 1.0f };
+                    const size_t job_end = job->first_vertex + job->primitive->positions.size();
+                    const size_t stop = std::min(end, job_end);
+                    const size_t local = v - job->first_vertex;
+                    kernels.transform_vertices(
+                        m_frame, { .positions = job->primitive->positions.data() + local,
+                                   .count = stop - v,
+                                   .clip_from_local = job->clip_from_local,
+                                   .x = m_x.data() + v,
+                                   .y = m_y.data() + v,
+                                   .depth = m_depth.data() + v }
+                    );
+                    v = stop;
+                    ++job;
                 }
             }
         );
     }
 
-    void FrontEnd::bin(Chunk &chunk, size_t first, size_t end) const
+    void FrontEnd::bin(const Kernels &kernels, Chunk &chunk, size_t first, size_t end) const
     {
-        chunk.triangles.clear();
+        const size_t tiles = size_t{ m_frame.tiles_x } * m_tiles_y;
+        chunk.tile_start.assign(tiles + 1, 0);
+        SetupBins bins{ .tile_counts = chunk.tile_start.data() };
+        make_room(chunk, bins);
+
         auto job = std::prev(std::ranges::upper_bound(m_jobs, first, {}, &Job::first_triangle));
-        for (size_t g = first; g < end; ++g)
+        for (size_t g = first; g < end;)
         {
-            while (g >= job->first_triangle + (job->primitive->indices.size() / 3))
+            const size_t job_end = std::min(end, job->first_triangle + (job->primitive->indices.size() / 3));
+            SetupJob setup{ .positions = job->primitive->positions.data(),
+                            .indices = job->primitive->indices.data(),
+                            .clip_from_local = job->clip_from_local,
+                            .x = m_x.data() + job->first_vertex,
+                            .y = m_y.data() + job->first_vertex,
+                            .depth = m_depth.data() + job->first_vertex,
+                            .first = g - job->first_triangle,
+                            .end = job_end - job->first_triangle,
+                            .instance = job->instance,
+                            .cull_back = job->cull_back,
+                            .flip_winding = job->flip_winding };
+            for (;;)
             {
-                ++job;
+                setup.first = kernels.setup_triangles(m_frame, setup, bins);
+                if (setup.first == setup.end)
+                {
+                    break;
+                }
+                make_room(chunk, bins);
             }
-            const size_t t = g - job->first_triangle;
-            const uint32_t *index = job->primitive->indices.data() + (t * 3);
-            const vec4 *clip = m_clip.data() + job->first_vertex;
-            setup(*job, static_cast<uint32_t>(t), clip[index[0]], clip[index[1]], clip[index[2]], chunk);
+            g = job_end;
+            ++job;
         }
 
-        const size_t tiles = size_t{ m_tiles_x } * m_tiles_y;
-        chunk.tile_start.assign(tiles + 1, 0);
         size_t total = 0;
-        for (const TriangleSetup &s : chunk.triangles)
+        for (size_t t = 0; t < tiles; ++t)
         {
-            for (uint32_t ty = s.min_y / TILE_SIZE; ty <= s.max_y / TILE_SIZE; ++ty)
-            {
-                for (uint32_t tx = s.min_x / TILE_SIZE; tx <= s.max_x / TILE_SIZE; ++tx)
-                {
-                    ++chunk.tile_start[(size_t{ ty } * m_tiles_x) + tx + 1];
-                }
-            }
-            total += size_t{ (s.max_x / TILE_SIZE) - (s.min_x / TILE_SIZE) + 1 } *
-                     ((s.max_y / TILE_SIZE) - (s.min_y / TILE_SIZE) + 1);
+            total += chunk.tile_start[t + 1];
+            chunk.tile_start[t + 1] += chunk.tile_start[t];
         }
         if (total > std::numeric_limits<uint32_t>::max())
         {
             throw std::length_error("a front-end chunk has more bin entries than 32 bits index");
         }
-        for (size_t t = 0; t < tiles; ++t)
-        {
-            chunk.tile_start[t + 1] += chunk.tile_start[t];
-        }
         chunk.cursor.assign(chunk.tile_start.begin(), chunk.tile_start.end() - 1);
         chunk.entries.resize(total);
-        for (size_t i = 0; i < chunk.triangles.size(); ++i)
+        const size_t records = bins.triangle_count + bins.compact_count;
+        for (size_t r = 0; r < records; ++r)
         {
-            const TriangleSetup &s = chunk.triangles[i];
+            const uint32_t entry = chunk.order[r];
+            if ((entry & COMPACT_ENTRY) != 0)
+            {
+                const CompactRecord &c = chunk.compact[entry & ~COMPACT_ENTRY];
+                const size_t tile = (size_t{ c.y / TILE_SIZE } * m_frame.tiles_x) + (c.x / TILE_SIZE);
+                chunk.entries[chunk.cursor[tile]++] = entry;
+                continue;
+            }
+            const TriangleSetup &s = chunk.triangles[entry];
             for (uint32_t ty = s.min_y / TILE_SIZE; ty <= s.max_y / TILE_SIZE; ++ty)
             {
                 for (uint32_t tx = s.min_x / TILE_SIZE; tx <= s.max_x / TILE_SIZE; ++tx)
                 {
-                    chunk.entries[chunk.cursor[(size_t{ ty } * m_tiles_x) + tx]++] = static_cast<uint32_t>(i);
+                    chunk.entries[chunk.cursor[(size_t{ ty } * m_frame.tiles_x) + tx]++] = entry;
                 }
             }
         }
-    }
-
-    // Clips against the near plane and the guard band in clip space, then places each triangle of
-    // the clipped polygon's fan.
-    void
-    FrontEnd::setup(const Job &job, uint32_t primitive, const vec4 &a, const vec4 &b, const vec4 &c, Chunk &chunk) const
-    {
-        const uint32_t ca = outcode(a, m_guard_x, m_guard_y);
-        const uint32_t cb = outcode(b, m_guard_x, m_guard_y);
-        const uint32_t cc = outcode(c, m_guard_x, m_guard_y);
-        if ((ca & cb & cc) != 0)
-        {
-            return;
-        }
-        const uint32_t crossed = ca | cb | cc;
-        if (crossed == 0)
-        {
-            place(job, primitive, a, b, c, chunk);
-            return;
-        }
-        std::array<vec4, MAX_CLIPPED> polygon = { a, b, c };
-        std::array<vec4, MAX_CLIPPED> clipped{};
-        size_t count = 3;
-        for (const uint32_t plane : PLANES)
-        {
-            if ((crossed & plane) == 0)
-            {
-                continue;
-            }
-            size_t out = 0;
-            for (size_t i = 0; i < count; ++i)
-            {
-                const vec4 &p = polygon.at(i);
-                const vec4 &q = polygon.at((i + 1) % count);
-                const float dp = distance(plane, p, m_guard_x, m_guard_y);
-                const float dq = distance(plane, q, m_guard_x, m_guard_y);
-                if (dp >= 0.0f)
-                {
-                    clipped.at(out++) = p;
-                }
-                if ((dp >= 0.0f) != (dq >= 0.0f))
-                {
-                    clipped.at(out++) = dp >= 0.0f ? crossing(p, dp, q, dq) : crossing(q, dq, p, dp);
-                }
-            }
-            std::swap(polygon, clipped);
-            count = out;
-            if (count < 3)
-            {
-                return;
-            }
-        }
-        for (size_t i = 1; i + 1 < count; ++i)
-        {
-            place(job, primitive, polygon[0], polygon.at(i), polygon.at(i + 1), chunk);
-        }
-    }
-
-    // Projects, snaps, culls and sets up one triangle inside the near plane and the guard band.
-    void
-    FrontEnd::place(const Job &job, uint32_t primitive, const vec4 &a, const vec4 &b, const vec4 &c, Chunk &chunk) const
-    {
-        const auto width = static_cast<float>(m_width);
-        const auto height = static_cast<float>(m_height);
-        std::array<int32_t, 3> x{};
-        std::array<int32_t, 3> y{};
-        std::array<float, 3> depth{};
-        const std::array<const vec4 *, 3> corners = { &a, &b, &c };
-        for (size_t i = 0; i < 3; ++i)
-        {
-            const vec4 &v = *corners.at(i);
-            const float inv_w = 1.0f / v.w;
-            // NDC has +y up and row 0 at the top.
-            x.at(i) = snap(((v.x * inv_w * 0.5f) + 0.5f) * width);
-            y.at(i) = snap((0.5f - (v.y * inv_w * 0.5f)) * height);
-            depth.at(i) = v.z * inv_w;
-        }
-        // Twice the signed area in y-down pixels: negative when counterclockwise in y-up NDC, the
-        // front face. Products of two coordinate differences below 2^24 need 64 bits.
-        int64_t area = (int64_t{ x[1] - x[0] } * (y[2] - y[0])) - (int64_t{ y[1] - y[0] } * (x[2] - x[0]));
-        if (area == 0)
-        {
-            return;
-        }
-        const bool front = (area < 0) != job.flip_winding;
-        if (job.cull_back && !front)
-        {
-            return;
-        }
-        if (area < 0)
-        {
-            std::swap(x[1], x[2]);
-            std::swap(y[1], y[2]);
-            std::swap(depth[1], depth[2]);
-            area = -area;
-        }
-
-        const auto [min_x, max_x] = std::minmax({ x[0], x[1], x[2] });
-        const auto [min_y, max_y] = std::minmax({ y[0], y[1], y[2] });
-        const int32_t left = std::max(first_center(min_x), 0);
-        const int32_t right = std::min(last_center(max_x), static_cast<int32_t>(m_width) - 1);
-        const int32_t top = std::max(first_center(min_y), 0);
-        const int32_t bottom = std::min(last_center(max_y), static_cast<int32_t>(m_height) - 1);
-        if (left > right || top > bottom)
-        {
-            return;
-        }
-
-        TriangleSetup s;
-        for (size_t k = 0; k < 3; ++k)
-        {
-            const size_t from = k;
-            const size_t to = (k + 1) % 3;
-            const int32_t dx = x.at(to) - x.at(from);
-            const int32_t dy = y.at(to) - y.at(from);
-            // E(p) = dx * (p.y - from.y) - dy * (p.x - from.x), positive inside. Top edges run
-            // right along a row and left edges run up; pixel centers exactly on any other edge
-            // are outside, which the -1 makes so.
-            const bool top_left = dy < 0 || (dy == 0 && dx > 0);
-            const int64_t edge_a = -int64_t{ dy };
-            const int64_t edge_b = dx;
-            const int64_t at_origin = -(edge_a * x.at(from)) - (edge_b * y.at(from));
-            const int64_t at_first_center = at_origin + ((edge_a + edge_b) * SUBPIXEL_HALF) - (top_left ? 0 : 1);
-            s.edge_a.at(k) = static_cast<int32_t>(edge_a);
-            s.edge_b.at(k) = static_cast<int32_t>(edge_b);
-            // Pixel steps are multiples of 256 in the edge function, so floor division keeps its
-            // sign at every pixel center.
-            s.edge_c.at(k) = floor_div(at_first_center);
-        }
-
-        // The depth plane through the snapped vertices, solved in double.
-        const double one = 1.0 / SUBPIXEL_ONE;
-        const double x1 = (x[1] - x[0]) * one;
-        const double y1 = (y[1] - y[0]) * one;
-        const double x2 = (x[2] - x[0]) * one;
-        const double y2 = (y[2] - y[0]) * one;
-        const double d1 = static_cast<double>(depth[1]) - static_cast<double>(depth[0]);
-        const double d2 = static_cast<double>(depth[2]) - static_cast<double>(depth[0]);
-        const double area_pixels = static_cast<double>(area) * one * one;
-        s.depth = depth[0];
-        s.depth_dx = static_cast<float>(((d1 * y2) - (d2 * y1)) / area_pixels);
-        s.depth_dy = static_cast<float>(((d2 * x1) - (d1 * x2)) / area_pixels);
-        const auto plane = [&s](double px, double py)
-        {
-            return static_cast<double>(s.depth) + (static_cast<double>(s.depth_dx) * px) +
-                   (static_cast<double>(s.depth_dy) * py);
-        };
-        const double highest = std::max({ plane(0.0, 0.0), plane(x1, y1), plane(x2, y2) });
-        // The raster evaluates the plane at pixel centers in three float operations, and at block
-        // corners up to a block past the vertices: 2^-20 of the largest term bounds both
-        // roundings with room to spare.
-        const double span_x = ((max_x - min_x) * one) + BLOCK_SIZE;
-        const double span_y = ((max_y - min_y) * one) + BLOCK_SIZE;
-        const double largest = std::abs(static_cast<double>(s.depth)) +
-                               (std::abs(static_cast<double>(s.depth_dx)) * span_x) +
-                               (std::abs(static_cast<double>(s.depth_dy)) * span_y);
-        const double error = std::ldexp(largest, -20);
-        s.depth_error = static_cast<float>(error);
-        s.depth_max = static_cast<float>(highest + error);
-        s.origin_x = x[0];
-        s.origin_y = y[0];
-        s.instance = job.instance;
-        s.primitive = primitive;
-        s.min_x = static_cast<uint32_t>(left);
-        s.max_x = static_cast<uint32_t>(right);
-        s.min_y = static_cast<uint32_t>(top);
-        s.max_y = static_cast<uint32_t>(bottom);
-        chunk.triangles.push_back(s);
     }
 } // namespace render::cpu

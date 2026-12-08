@@ -157,6 +157,19 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
             }
         }
+
+        // A compact write only raises a pixel's depth, so the block floors stay at or below every
+        // stored depth and need no update.
+        void raster_compact(const TileJob &job, const CompactRecord &c) noexcept
+        {
+            const size_t offset = (size_t{ c.y - job.y } * TILE_SIZE) + (c.x - job.x);
+            if (c.depth > job.depth[offset])
+            {
+                job.depth[offset] = c.depth;
+                job.instance[offset] = c.instance;
+                job.primitive[offset] = c.primitive;
+            }
+        }
     } // namespace
 
     void RASTERMINAL_KERNEL_CALL raster_tile(const TileJob &job) noexcept
@@ -179,7 +192,15 @@ namespace render::cpu::RASTERMINAL_ISA
             const BinChunk &chunk = job.chunks[c];
             for (uint32_t e = chunk.tile_start[job.tile]; e < chunk.tile_start[job.tile + 1]; ++e)
             {
-                raster_triangle(job, chunk.triangles[chunk.entries[e]], floors);
+                const uint32_t entry = chunk.entries[e];
+                if ((entry & COMPACT_ENTRY) != 0)
+                {
+                    raster_compact(job, chunk.compact[entry & ~COMPACT_ENTRY]);
+                }
+                else
+                {
+                    raster_triangle(job, chunk.triangles[entry], floors);
+                }
             }
         }
     }

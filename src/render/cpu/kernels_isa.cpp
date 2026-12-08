@@ -16,6 +16,7 @@ namespace render::cpu::RASTERMINAL_ISA
 
 #include "src/render/cpu/shared_math.h"
 
+#include "src/render/cpu/front_end_isa.h"
 #include "src/render/cpu/raster_isa.h"
 #include "src/render/cpu/shade_isa.h"
 
@@ -291,8 +292,9 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    constinit const Kernels kernels{ this_level,  &shared_scalar,  &shared_wide,      &raster_tile,
-                                     &shade_tile, &composite_tile, &environment_probe };
+    constinit const Kernels kernels{ this_level,          &shared_scalar,   &shared_wide,
+                                     &transform_vertices, &setup_triangles, &raster_tile,
+                                     &shade_tile,         &composite_tile,  &environment_probe };
 } // namespace render::cpu::RASTERMINAL_ISA
 
 #include "src/render/cpu/isa_end.h"

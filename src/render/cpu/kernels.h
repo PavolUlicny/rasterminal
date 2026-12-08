@@ -3,6 +3,7 @@
 // The table of kernels each CPU ISA level exports (PLAN 5.10). Every entry is compiled for its
 // level, so code reaches it only through the table select_kernels (isa.h) chose.
 
+#include "src/math/linalg.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/raster.h"
 #include "src/render/cpu/shading.h"
@@ -55,6 +56,67 @@ namespace render::cpu
         size_t count = 0;
     };
 
+    // What the front end's kernels know of the frame.
+    struct FrontFrame
+    {
+        uint32_t width = 0; // render pixels
+        uint32_t height = 0;
+        uint32_t tiles_x = 0;
+        // The guard band in clip space: |x| <= guard_x * w and |y| <= guard_y * w.
+        float guard_x = 1.0f;
+        float guard_y = 1.0f;
+    };
+
+    // Vertices [0, count) of one draw instance for transform_vertices.
+    struct VertexJob
+    {
+        const vec3 *positions = nullptr;
+        size_t count = 0;
+        // Column-major: column c, row r at 4 c + r.
+        std::array<float, 16> clip_from_local{};
+        // Per vertex, written in a form only setup_triangles reads.
+        int32_t *x = nullptr;
+        int32_t *y = nullptr;
+        float *depth = nullptr;
+    };
+
+    // Triangles [first, end) of one draw instance's primitive for setup_triangles.
+    struct SetupJob
+    {
+        const vec3 *positions = nullptr;
+        const uint32_t *indices = nullptr;
+        std::array<float, 16> clip_from_local{};
+        // The instance's vertices as transform_vertices left them.
+        const int32_t *x = nullptr;
+        const int32_t *y = nullptr;
+        const float *depth = nullptr;
+        size_t first = 0;
+        size_t end = 0;
+        uint32_t instance = 0;
+        bool cull_back = false;
+        bool flip_winding = false;
+    };
+
+    // One front-end chunk's records so far, in storage the caller owns and grows between calls.
+    // `order` lists every record once as its bin entry, in submission order, and has room for
+    // both capacities together.
+    struct SetupBins
+    {
+        TriangleSetup *triangles = nullptr;
+        CompactRecord *compact = nullptr;
+        uint32_t *order = nullptr;
+        uint32_t *tile_counts = nullptr; // the entries of tile t at t + 1
+        size_t triangle_capacity = 0;
+        size_t compact_capacity = 0;
+        size_t triangle_count = 0;
+        size_t compact_count = 0;
+    };
+
+    // A triangle clipped against the near plane and the guard band becomes a fan of at most this
+    // many triangles, so setup_triangles goes on only while `triangles` has room for MAX_FAN and
+    // `compact` for one.
+    inline constexpr size_t MAX_FAN = 6;
+
     struct Kernels
     {
         Level level = Level::Baseline;
@@ -62,7 +124,20 @@ namespace render::cpu
         // compilation of the shared math, or eight at a time through the 8-wide one.
         void(RASTERMINAL_KERNEL_CALL *shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
         void(RASTERMINAL_KERNEL_CALL *shared_wide)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
-        // Clears the job's tile targets, then draws its binned triangles into them in submission
+        // Transforms the job's vertices to clip space, then projects and snaps those inside the
+        // near plane and the guard band.
+        void(RASTERMINAL_KERNEL_CALL *transform_vertices)(const FrontFrame &frame, const VertexJob &job) noexcept =
+            nullptr;
+        // Sets up the job's triangles 8 at a time in submission order and appends what reaches a
+        // pixel center to `bins`: a CompactRecord for a triangle whose bounds hold one center, a
+        // TriangleSetup for every other one or for each piece of a clipped one. Back faces where
+        // cull_back, triangles outside the frustum, of zero area after snapping or with no pixel
+        // center in their bounds add nothing. Returns the first triangle it did not set up, which
+        // is before `end` only when `bins` ran out of room (MAX_FAN).
+        size_t(RASTERMINAL_KERNEL_CALL *setup_triangles)(
+            const FrontFrame &frame, const SetupJob &job, SetupBins &bins
+        ) noexcept = nullptr;
+        // Clears the job's tile targets, then draws its binned records into them in submission
         // order.
         void(RASTERMINAL_KERNEL_CALL *raster_tile)(const TileJob &job) noexcept = nullptr;
         // Shades the tile's covered pixels from the visibility targets raster_tile left in `job`
