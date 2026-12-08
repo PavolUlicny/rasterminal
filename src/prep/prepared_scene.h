@@ -34,8 +34,8 @@ namespace prep
         double radius = 0.0;
     };
 
-    // Vertex color set 0 as unorm16 per channel: half the memory of float and exact enough for
-    // 8-bit sources.
+    // Vertex color set 0 as unorm16 per channel, linear (preparation decodes sRGB sources): half
+    // the memory of float and exact enough for 8-bit sources.
     struct Color16
     {
         uint16_t r = 0;
