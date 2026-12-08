@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -57,6 +58,28 @@ namespace
             ASSERT_EQ(ioctl(slave.fd, TIOCSWINSZ, &size), 0);
         }
     };
+
+    void set_window(int fd, unsigned short cols, unsigned short rows, unsigned short cell_w, unsigned short cell_h)
+    {
+        winsize size = {};
+        size.ws_col = cols;
+        size.ws_row = rows;
+        size.ws_xpixel = static_cast<unsigned short>(cols * cell_w);
+        size.ws_ypixel = static_cast<unsigned short>(rows * cell_h);
+        ASSERT_EQ(ioctl(fd, TIOCSWINSZ, &size), 0);
+    }
+
+    void expect_cell(const terminal::Session &session, uint32_t width, uint32_t height)
+    {
+        const terminal::Size size = session.size();
+        if (size.cell.width != width || size.cell.height != height)
+        {
+            ASSERT_FAIL(
+                "cell " + std::to_string(size.cell.width) + "x" + std::to_string(size.cell.height) + ", expected " +
+                std::to_string(width) + "x" + std::to_string(height)
+            );
+        }
+    }
 
     // Through the master, which reports the slave's settings on Linux and macOS, so the check
     // still works after the slave side is revoked.
@@ -413,6 +436,61 @@ TEST(session, query_without_a_reply_gives_up_after_the_timeout)
     // Without a cell reply the window's pixel size divides into cells.
     ASSERT_EQ(session.size().cell.width, 10U);
     ASSERT_EQ(session.size().cell.height, 20U);
+}
+
+// The window's pixels can include padding, so a reply beats them until they change, as a font
+// zoom changes them; a reply that comes after the change wins again.
+TEST(session, a_cell_size_reply_holds_until_the_window_pixels_per_cell_change)
+{
+    Pty pty;
+    set_window(pty.slave.fd, 80, 24, 11, 21);
+    Responder responder(pty.master.fd, full_reply());
+    terminal::Session session(pty.slave.fd, pty.slave.fd);
+    expect_cell(session, 10, 20);
+    // A new grid at the same pixels per cell keeps the reply.
+    set_window(pty.slave.fd, 70, 20, 11, 21);
+    expect_cell(session, 10, 20);
+    ASSERT_EQ(session.size().cols, 70U);
+    ASSERT_EQ(session.size().pixel_width, 770U);
+    ASSERT_EQ(session.size().pixel_height, 420U);
+
+    set_window(pty.slave.fd, 60, 18, 13, 25);
+    expect_cell(session, 13, 25);
+    session.set_cell_size({ 12, 24 });
+    expect_cell(session, 12, 24);
+    set_window(pty.slave.fd, 50, 15, 13, 25);
+    expect_cell(session, 12, 24);
+}
+
+// Without window pixels nothing contradicts the last reply.
+TEST(session, without_window_pixels_the_last_reply_stays)
+{
+    Pty pty;
+    set_window(pty.slave.fd, 80, 24, 0, 0);
+    Responder responder(pty.master.fd, full_reply());
+    terminal::Session session(pty.slave.fd, pty.slave.fd);
+    expect_cell(session, 10, 20);
+    set_window(pty.slave.fd, 60, 18, 0, 0);
+    expect_cell(session, 10, 20);
+    ASSERT_EQ(session.size().pixel_width, 0U);
+    session.set_cell_size({ 12, 24 });
+    expect_cell(session, 12, 24);
+}
+
+TEST(session, request_cell_size_sends_the_startup_request)
+{
+    Pty pty;
+    Responder responder(pty.master.fd, plain_reply());
+    terminal::Session session(pty.slave.fd, pty.slave.fd);
+    expect_cell(session, 10, 20);
+    size_t from = responder.output().size();
+    session.enter(false);
+    until_marker(session, responder, from, "entered");
+    from = responder.output().size();
+    ASSERT_EQ(session.request_cell_size(), terminal::WriteResult::Written);
+    ASSERT_TRUE(until_marker(session, responder, from, "asked") == "\033[16t");
+    session.set_cell_size({ 12, 24 });
+    expect_cell(session, 12, 24);
 }
 
 TEST(session, leave_undoes_every_escape_of_enter_in_reverse_order)

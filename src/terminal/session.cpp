@@ -3,6 +3,7 @@
 #include "src/platform/console.h"
 #include "src/platform/control.h"
 #include "src/platform/terminal_io.h"
+#include "src/terminal/cells.h"
 #include "src/terminal/input_reader.h"
 #include "src/terminal/query.h"
 
@@ -73,6 +74,28 @@ namespace terminal
         uint32_t positive(int value)
         {
             return value > 0 ? static_cast<uint32_t>(value) : 0;
+        }
+
+        bool known(CellMetrics cell)
+        {
+            return cell.width > 0 && cell.height > 0;
+        }
+
+        bool same(CellMetrics a, CellMetrics b)
+        {
+            return a.width == b.width && a.height == b.height;
+        }
+
+        // The window's pixels per cell, zero when it reports no pixel size.
+        CellMetrics window_cell(const platform::TerminalSize &measured)
+        {
+            if (measured.cols <= 0 || measured.rows <= 0)
+            {
+                return {};
+            }
+            const CellMetrics cell = { positive(measured.pixel_width / measured.cols),
+                                       positive(measured.pixel_height / measured.rows) };
+            return known(cell) ? cell : CellMetrics{};
         }
 
         // Closes an owned descriptor after every member that still uses it.
@@ -181,6 +204,7 @@ namespace terminal
             if (graphics.cell_w > 0 && graphics.cell_h > 0)
             {
                 caps.cell = { positive(graphics.cell_w), positive(graphics.cell_h) };
+                set_cell_size(caps.cell);
             }
             // ST ends a truncated kitty APC or sixel DCS and its ESC aborts a partial CSI. CAN
             // would do it too, but Ghostty 1.3.1 prints CAN in the ground state.
@@ -198,14 +222,23 @@ namespace terminal
             Size result;
             result.cols = positive(measured.cols);
             result.rows = positive(measured.rows);
-            // The exact reply first; window pixels can include padding.
-            result.cell = caps.cell;
-            if ((result.cell.width == 0 || result.cell.height == 0) && measured.pixel_width > 0)
-            {
-                result.cell = { positive(measured.pixel_width / measured.cols),
-                                positive(measured.pixel_height / measured.rows) };
-            }
+            result.pixel_width = positive(measured.pixel_width);
+            result.pixel_height = positive(measured.pixel_height);
+            // A reply is exact where window pixels can include padding, so it holds while the
+            // window's pixels per cell stay as they were when it came. A font zoom changes those
+            // before a new reply can arrive, and a terminal may never answer the request, so from
+            // then the window's pixels per cell stand in. Without window pixels the last reply is
+            // all there is.
+            const CellMetrics window = window_cell(measured);
+            const bool reply_holds = known(answered) && (!known(window) || same(window, answered_window));
+            result.cell = reply_holds ? answered : window;
             return result;
+        }
+
+        void set_cell_size(CellMetrics cell)
+        {
+            answered = cell;
+            answered_window = window_cell(platform::terminal_size(terminal.fds.out));
         }
 
         void apply(std::string &bytes, const Change &change)
@@ -415,6 +448,8 @@ namespace terminal
         platform::ConsoleTitle console_title;
         std::optional<platform::QuickEditGuard> quick_edit;
         Capabilities caps;
+        CellMetrics answered;        // the latest cell-size reply
+        CellMetrics answered_window; // the window's pixels per cell when it came
         std::string frame_reset;
         std::optional<std::string> title;
         // Undo escapes for what was sent since enter(), oldest first.
@@ -444,6 +479,16 @@ namespace terminal
     Size Session::size() const
     {
         return m_state->size();
+    }
+
+    WriteResult Session::request_cell_size()
+    {
+        return m_state->send(platform::detail::QUERY_CELL_SIZE);
+    }
+
+    void Session::set_cell_size(CellMetrics cell)
+    {
+        m_state->set_cell_size(cell);
     }
 
     InputReader Session::input_reader() const noexcept

@@ -34,7 +34,10 @@ namespace terminal
     {
         uint32_t cols = 0;
         uint32_t rows = 0;
-        CellMetrics cell;
+        CellMetrics cell; // to draw with; Session::size() says where it comes from
+        // The text area as the window reports it, zero when it does not.
+        uint32_t pixel_width = 0;
+        uint32_t pixel_height = 0;
     };
 
     enum class WriteResult : uint8_t
@@ -67,7 +70,14 @@ namespace terminal
         Session &operator=(Session &&) = delete;
 
         [[nodiscard]] const Capabilities &capabilities() const noexcept;
+        // The grid and window measured now, and the cell size: the terminal's latest reply while
+        // the window's pixels per cell are what they were when it came, else those pixels per cell.
         [[nodiscard]] Size size() const;
+
+        // Asks for the cell size in pixels again, as the startup query does. The reply arrives
+        // through the input reader as a CellSize event, which the caller passes to set_cell_size.
+        WriteResult request_cell_size();
+        void set_cell_size(CellMetrics cell);
 
         // A reader of the session's input, told whether mouse reports will carry pixels.
         [[nodiscard]] InputReader input_reader() const noexcept;
