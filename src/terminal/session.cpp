@@ -351,8 +351,15 @@ namespace terminal
             {
                 quick_edit.emplace();
             }
+            // Armed before raw mode goes on, so a termination signal from here on restores the
+            // mode, with what a stalled leave still owes the terminal.
+            restore.arm(console, console_title, terminal.fds.out, unsent);
             if (!platform::resume_raw_mode(console))
             {
+                if (unsent.empty())
+                {
+                    restore.disarm();
+                }
                 quick_edit.reset();
                 throw std::runtime_error("cannot set the terminal's input mode");
             }
