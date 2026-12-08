@@ -976,6 +976,21 @@ if(RASTERMINAL_BUILD_TESTS)
     elseif(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
       add_test(NAME cpu_isa_objects ${isa_check})
     endif()
+    # The SIMD operations at the x86-64 baseline level must stay in vector registers
+    # (tools/check_simd_codegen.py).
+    if(RASTERMINAL_TARGET_X86_64 AND "baseline" IN_LIST RASTERMINAL_CPU_LEVELS)
+      add_test(NAME cpu_simd_codegen_self_test
+               COMMAND Python3::Interpreter tools/check_simd_codegen.py --self-test
+               WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+      set(simd_check COMMAND Python3::Interpreter tools/check_simd_codegen.py --objdump "${CMAKE_OBJDUMP}"
+                     "${CMAKE_BINARY_DIR}/cpu_isa_objects_$<CONFIG>.txt"
+                     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+      if(CMAKE_CONFIGURATION_TYPES)
+        add_test(NAME cpu_simd_codegen ${simd_check} CONFIGURATIONS Release RelWithDebInfo MinSizeRel)
+      elseif(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
+        add_test(NAME cpu_simd_codegen ${simd_check})
+      endif()
+    endif()
   endif()
 
   # The runner's test checks its variant flags against the real binary's --help.

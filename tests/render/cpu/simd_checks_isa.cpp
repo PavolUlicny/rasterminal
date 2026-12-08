@@ -270,6 +270,81 @@ namespace render::cpu::RASTERMINAL_ISA
             simd::store(lanes, wide::length(wide::real3(3.0f, 4.0f, 12.0f)));
             *shared_wide = lanes[0];
         }
+
+#ifdef __GNUC__
+        // Probes for tools/check_simd_codegen.py, which reads them from the baseline object of an
+        // x86-64 build. They apply the operations of the vector-extension types alone and in the
+        // mask shapes of the kernels. Nothing calls them; `used` keeps them in the object.
+        namespace codegen
+        {
+            [[gnu::used, gnu::noinline]] void compares_f32(const uint32_t *a, const uint32_t *b, uint32_t *out) noexcept
+            {
+                simd::storeu(out, from_mask(lf(a) == lf(b)));
+                simd::storeu(out + 8, from_mask(lf(a) != lf(b)));
+                simd::storeu(out + 16, from_mask(lf(a) < lf(b)));
+                simd::storeu(out + 24, from_mask(lf(a) <= lf(b)));
+                simd::storeu(out + 32, from_mask(lf(a) > lf(b)));
+                simd::storeu(out + 40, from_mask(lf(a) >= lf(b)));
+            }
+
+            [[gnu::used, gnu::noinline]] void compares_i32(const uint32_t *a, const uint32_t *b, uint32_t *out) noexcept
+            {
+                simd::storeu(out, from_mask(li(a) == li(b)));
+                simd::storeu(out + 8, from_mask(li(a) != li(b)));
+                simd::storeu(out + 16, from_mask(li(a) < li(b)));
+                simd::storeu(out + 24, from_mask(li(a) <= li(b)));
+                simd::storeu(out + 32, from_mask(li(a) > li(b)));
+                simd::storeu(out + 40, from_mask(li(a) >= li(b)));
+            }
+
+            [[gnu::used, gnu::noinline]] void compares_u32(const uint32_t *a, const uint32_t *b, uint32_t *out) noexcept
+            {
+                simd::storeu(out, from_mask(lu(a) == lu(b)));
+                simd::storeu(out + 8, from_mask(lu(a) != lu(b)));
+                simd::storeu(out + 16, from_mask(lu(a) < lu(b)));
+                simd::storeu(out + 24, from_mask(lu(a) <= lu(b)));
+                simd::storeu(out + 32, from_mask(lu(a) > lu(b)));
+                simd::storeu(out + 40, from_mask(lu(a) >= lu(b)));
+            }
+
+            [[gnu::used, gnu::noinline]] void arithmetic(const uint32_t *a, const uint32_t *b, uint32_t *out) noexcept
+            {
+                using simd::as_u32;
+                simd::storeu(out, as_u32(simd::min(lf(a), lf(b))));
+                simd::storeu(out + 8, as_u32(simd::max(lf(a), lf(b))));
+                simd::storeu(out + 16, as_u32(simd::floor(lf(a))));
+                simd::storeu(out + 24, as_u32(simd::sqrt(lf(a)) + simd::abs(lf(b))));
+                simd::storeu(out + 32, as_u32(simd::trunc_to_i32(lf(a)) + simd::round_to_i32(lf(b))));
+                simd::storeu(out + 40, as_u32(simd::to_f32(li(a)) / lf(b)));
+                simd::storeu(out + 48, as_u32(simd::min(li(a), li(b)) * simd::max(li(a), li(b))));
+                simd::storeu(out + 56, as_u32(simd::abs(li(a)) + (li(b) >> 7) + (li(a) << 3)));
+                simd::storeu(out + 64, simd::min(lu(a), lu(b)) * simd::max(lu(a), lu(b)));
+                simd::storeu(out + 72, (lu(a) >> 16) ^ (lu(b) << 5));
+            }
+
+            // Compares combined and selected on, as the raster's coverage test and the shading's
+            // material merge do.
+            [[gnu::used, gnu::noinline]] void masks(const uint32_t *a, const uint32_t *b, uint32_t *out) noexcept
+            {
+                const m32x8 covered = ((li(a) | li(b)) >= 0) & (li(b) <= 7);
+                const m32x8 pass = covered & (lf(b) > lf(a));
+                if (simd::any(pass))
+                {
+                    simd::storeu(out, simd::as_u32(simd::select(pass, lf(b), lf(a))));
+                    simd::storeu(out + 8, simd::select(pass, u32x8(5u), lu(b)));
+                }
+                const m32x8 chosen = ((lf(a) < 0.5f) ^ (lu(b) != u32x8(9u))) | ~(li(a) == li(b));
+                simd::storeu(out + 16, simd::as_u32(simd::select(chosen, lf(a) * 2.0f, lf(b))));
+            }
+
+            [[gnu::used, gnu::noinline]] void reductions(const uint32_t *a, const uint32_t *b, uint32_t *out) noexcept
+            {
+                out[0] = simd::bitmask(lm(a) & (lf(b) < 1.0f));
+                out[1] = simd::any(lm(a)) ? 1u : 0u;
+                out[2] = simd::all(lm(b)) ? 1u : 0u;
+            }
+        } // namespace codegen
+#endif
     } // namespace
 
     constinit const checks::SimdOps simd_ops{
