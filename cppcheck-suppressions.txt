@@ -35,7 +35,8 @@ unusedFunction:src/terminal/viewport.cpp
 unusedFunction:src/viewer/options.cpp
 
 // The build generates the embedded shader header, so cppcheck cannot find it.
-missingInclude:src/render/gpu/gpu_backend.cpp
+missingInclude:src/render/gpu/post.cpp
+missingInclude:src/render/gpu/shading.cpp
 missingInclude:src/render/gpu/visibility.cpp
 
 // MikkTSpace calls these through the function pointers in its interface struct.

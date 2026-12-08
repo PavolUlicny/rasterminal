@@ -1,0 +1,145 @@
+// The post pass of PLAN 5.9, one thread per render pixel: tone map the exposed radiance, composite
+// it over the background, and encode it as packed RGBA8 (R in the low byte) into an R32 storage
+// image the backend copies to the readback buffer. Packing here rather than storing to an RGBA8
+// image keeps the rounding the shared encode_unorm8 one, which the CPU backend uses too; the
+// hardware's float to unorm conversion may round either way.
+// TODO(4.7a): the supersample downsample and FXAA follow the composite.
+// TODO(4.6a): dithering before the 8-bit encode.
+
+typealias real = float;
+typealias real2 = float2;
+typealias real3 = float3;
+typealias real4 = float4;
+typealias mask = bool;
+typealias ivec = int;
+typealias uvec = uint;
+typealias sint = int;
+typealias sreal = float;
+
+#include "shared/srgb.slang"
+#include "shared/tonemap.slang"
+#include "shared/background.slang"
+
+// Match render::BackgroundMode, frame::ToneMapper and render::EnvironmentSource.
+static const uint MODE_COLOR = 0;
+static const uint MODE_GRADIENT = 1;
+static const uint MODE_ENVIRONMENT = 2;
+static const uint MODE_TRANSPARENT = 3;
+static const uint TONE_KHRONOS_NEUTRAL = 0;
+static const uint TONE_AGX = 1;
+static const uint TONE_ACES = 2;
+static const uint SOURCE_EQUIRECT = 1;
+static const uint SOURCE_CUBE = 2;
+
+// The layout of PostPush in src/render/gpu/post.cpp.
+struct Push
+{
+    float4 top; // sRGB
+    float4 bottom;
+    float4 ray_origin; // render::Background's ray through pixel center (px, py)
+    float4 ray_x;
+    float4 ray_y;
+    uint width;
+    uint height;
+    uint mode;
+    uint tone_mapper;
+    uint source;  // of the environment sampled for empty pixels; none when nothing is
+    uint texture; // bindless slot of the environment's background, or of its specular cube
+    uint sampler;
+    float scale;    // render::Background::scale, for the environment's own samples
+    float exposure; // 2^EV, for the radiance target
+};
+
+[[vk::push_constant]] ConstantBuffer<Push> push;
+// gpu::PIXEL_BINDING and gpu::RADIANCE_BINDING.
+[[vk::binding(32, 0)]] [format("r32ui")] RWTexture2D<uint> pixels;
+[[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
+// Flat and cube textures share the bindless table (see shade.slang).
+[[vk::binding(0, 1)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] TextureCube<float4> cubes[];
+[[vk::binding(1, 1)]] SamplerState samplers[];
+
+float3 tonemap(float3 c)
+{
+    switch (push.tone_mapper)
+    {
+    case TONE_KHRONOS_NEUTRAL:
+        return tonemap_khronos_neutral(c);
+    case TONE_AGX:
+        return tonemap_agx(c);
+    case TONE_ACES:
+        return tonemap_aces(c);
+    default:
+        return tonemap_none(c);
+    }
+}
+
+uint pack(float3 display, float alpha)
+{
+    const uint r = uint(encode_unorm8(display.x));
+    const uint g = uint(encode_unorm8(display.y));
+    const uint b = uint(encode_unorm8(display.z));
+    const uint a = uint(floor((saturate(alpha) * 255.0) + 0.5));
+    return r | (g << 8) | (b << 16) | (a << 24);
+}
+
+// The environment's radiance along the pixel's ray, as the background shows it.
+float3 environment(uint2 pixel)
+{
+    const float2 center = float2(pixel) + 0.5;
+    const float3 ray = push.ray_origin.xyz + (push.ray_x.xyz * center.x) + (push.ray_y.xyz * center.y);
+    if (push.source == SOURCE_CUBE)
+    {
+        return cubes[push.texture].SampleLevel(samplers[push.sampler], ray, 0.0).xyz;
+    }
+    if (push.source == SOURCE_EQUIRECT)
+    {
+        // prep::equirect_uv: +Y on the top row, +X at the horizontal center.
+        const float3 d = normalize(ray);
+        const float pi = 3.14159265358979;
+        const float2 uv = float2(0.5 + (atan2(d.z, d.x) * (0.5 / pi)), acos(clamp(d.y, -1.0, 1.0)) / pi);
+        return textures[push.texture].SampleLevel(samplers[push.sampler], uv, 0.0).xyz;
+    }
+    return float3(0.0, 0.0, 0.0);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void post(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= push.width || id.y >= push.height)
+    {
+        return;
+    }
+    // While only opaque geometry exists, T is 1 on empty pixels and 0 on covered ones, so it is
+    // held as one channel.
+    const float4 lt = radiance[id.xy];
+    float3 exposed = lt.xyz * push.exposure;
+    float transmittance = lt.w;
+    if (push.mode == MODE_TRANSPARENT)
+    {
+        // Premultiplied display color and coverage; the output stores straight alpha.
+        const float3 premultiplied = tonemap(exposed);
+        const float alpha = max(1.0 - transmittance, max(premultiplied.x, max(premultiplied.y, premultiplied.z)));
+        const float3 straight = alpha < (1.0 / 255.0) ? float3(0.0, 0.0, 0.0) : premultiplied / alpha;
+        pixels[id.xy] = pack(straight, alpha);
+        return;
+    }
+    float3 background = float3(0.0, 0.0, 0.0);
+    if (push.mode == MODE_COLOR)
+    {
+        background = background_color(push.top.xyz);
+    }
+    else if (push.mode == MODE_GRADIENT)
+    {
+        background = background_gradient(push.top.xyz, push.bottom.xyz, float(id.y), float(push.height));
+    }
+    else if (transmittance > 0.5)
+    {
+        // The environment is the background: an empty pixel shows its radiance, opaque.
+        exposed = environment(id.xy) * push.scale;
+        transmittance = 0.0;
+    }
+    const float3 t = float3(transmittance, transmittance, transmittance);
+    pixels[id.xy] = pack(display_color(tonemap(exposed), t, background), 1.0);
+}

@@ -661,11 +661,11 @@ TEST(backends, limits_and_info)
     const render::Limits before = gpu->limits();
     ASSERT_TRUE(before.max_dimension >= 4096);
     ASSERT_TRUE(before.target_budget > 0);
-    ASSERT_EQ(before.target_bytes_per_pixel, 20u);
+    ASSERT_EQ(before.target_bytes_per_pixel, 28u);
     // The budget shrinks by exactly what the targets of a frame take.
     (void)gpu->render(frame_of(512, 256, look_of(frame::Background::Color)));
     const render::Limits after = gpu->limits();
-    ASSERT_EQ(before.target_budget - after.target_budget, uint64_t{ 512 } * 256 * 20);
+    ASSERT_EQ(before.target_budget - after.target_budget, uint64_t{ 512 } * 256 * 28);
     ASSERT_FALSE(gpu->id_at(1, 1).has_value());
     ASSERT_TRUE(std::isinf(gpu->depth_at(1, 1)));
     ASSERT_TRUE(gpu->stats().render_ms > 0.0);

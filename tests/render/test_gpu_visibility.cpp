@@ -28,8 +28,11 @@ namespace
 {
     constexpr float YFOV = 1.0f;
     constexpr float ZNEAR = 0.01f;
-    // Linear 0.5 through the sRGB encode: the stand-in color of covered pixels.
+    // Linear 0.5 through the sRGB encode: the color of covered pixels, whose materials only emit
+    // 0.5 and are drawn without a tone mapper, no lights and no environment.
     constexpr std::array<uint8_t, 4> STAND_IN = { 188, 188, 188, 255 };
+    // The draws here name materials up to this index.
+    constexpr size_t MATERIALS = 6;
     // A pixel center this close to an edge, in pixels, may go either way.
     constexpr double EDGE_MARGIN = 0.01;
 
@@ -54,6 +57,17 @@ namespace
             SKIP(reason);
         }
         return std::move(*made);
+    }
+
+    // A scene whose materials all show as STAND_IN.
+    prep::PreparedScene emissive_scene()
+    {
+        prep::PreparedScene scene;
+        prep::Material emissive;
+        emissive.base_color = { 0.0f, 0.0f, 0.0f, 1.0f };
+        emissive.emissive = { 0.5f, 0.5f, 0.5f };
+        scene.materials.assign(MATERIALS, emissive);
+        return scene;
     }
 
     prep::PreparedPrimitive primitive_of(std::vector<vec3> positions, std::vector<uint32_t> indices)
@@ -94,6 +108,7 @@ namespace
     {
         frame::FrameDesc f;
         f.look.background = frame::Background::Color;
+        f.look.tone_mapper = frame::ToneMapper::None;
         f.look.background_colors = { vec3{ 0.2f, 0.4f, 0.8f }, vec3{ 0.0f, 0.0f, 0.0f } };
         frame::View &v = f.view;
         const float aspect = static_cast<float>(width) / static_cast<float>(height);
@@ -257,7 +272,7 @@ TEST(gpu_visibility, one_triangle)
     constexpr uint32_t width = 64;
     constexpr uint32_t height = 48;
     const Triangle tri = facing(3.0f);
-    prep::PreparedScene scene;
+    prep::PreparedScene scene = emissive_scene();
     scene.meshes.push_back(mesh_of({ primitive_of({ tri.begin(), tri.end() }, { 0, 1, 2 }) }));
     upload(*gpu, scene);
     const Pixel background = background_pixel(*gpu, width, height);
@@ -285,7 +300,7 @@ TEST(gpu_visibility, depth)
     constexpr float distance = 5.0f;
     // A quad well past the view at z = -distance.
     constexpr float half = 50.0f;
-    prep::PreparedScene scene;
+    prep::PreparedScene scene = emissive_scene();
     scene.meshes.push_back(mesh_of({ primitive_of(
         { vec3{ -half, -half, -distance }, vec3{ half, -half, -distance }, vec3{ half, half, -distance },
           vec3{ -half, half, -distance } },
@@ -327,7 +342,7 @@ TEST(gpu_visibility, nearest_wins)
     const Triangle far = facing(4.0f, 3.0f);
     std::vector<vec3> positions(far.begin(), far.end());
     positions.insert(positions.end(), near.begin(), near.end());
-    prep::PreparedScene scene;
+    prep::PreparedScene scene = emissive_scene();
     scene.meshes.push_back(mesh_of({ primitive_of(positions, { 0, 1, 2, 3, 4, 5 }),
                                      primitive_of(positions, { 3, 4, 5, 0, 1, 2 }) }));
     upload(*gpu, scene);
@@ -350,7 +365,7 @@ TEST(gpu_visibility, culling)
     constexpr uint32_t height = 32;
     const Triangle front = facing(3.0f);
     const Triangle back = { front[0], front[2], front[1] };
-    prep::PreparedScene scene;
+    prep::PreparedScene scene = emissive_scene();
     scene.meshes.push_back(mesh_of({ primitive_of({ back.begin(), back.end() }, { 0, 1, 2 }) }));
     upload(*gpu, scene);
     const Pixel background = background_pixel(*gpu, width, height);
@@ -373,7 +388,7 @@ TEST(gpu_visibility, mirrored_instance)
     // both turn around on screen, and flip_winding turns them back.
     const Triangle front = facing(3.0f);
     const Triangle back = { front[0], front[2], front[1] };
-    prep::PreparedScene scene;
+    prep::PreparedScene scene = emissive_scene();
     scene.meshes.push_back(mesh_of({ primitive_of({ front.begin(), front.end() }, { 0, 1, 2 }),
                                      primitive_of({ back.begin(), back.end() }, { 0, 1, 2 }) }));
     upload(*gpu, scene);
@@ -398,7 +413,7 @@ TEST(gpu_visibility, instancing)
     constexpr uint32_t width = 96;
     constexpr uint32_t height = 32;
     const Triangle tri = facing(4.0f, 0.6f);
-    prep::PreparedScene scene;
+    prep::PreparedScene scene = emissive_scene();
     scene.meshes.push_back(mesh_of({ primitive_of({ tri.begin(), tri.end() }, { 0, 1, 2 }) }));
     scene.meshes.push_back(mesh_of({ primitive_of({ tri.begin(), tri.end() }, { 0, 1, 2 }) }));
     upload(*gpu, scene);
@@ -433,7 +448,7 @@ TEST(gpu_visibility, many_primitives)
     // Positions are relative to their mesh's origin, and the instance transform already
     // includes it: placing the origin again would move the triangles off screen.
     const scene::dvec3 far_origin = { 1000.0, -500.0, 250.0 };
-    prep::PreparedScene scene;
+    prep::PreparedScene scene = emissive_scene();
     scene.meshes.push_back(mesh_of(
         { primitive_of(
             { vec3{ -0.5f, -0.5f, 0.0f }, vec3{ 0.5f, -0.5f, 0.0f }, vec3{ 0.0f, 0.5f, 0.0f } }, { 0, 1, 2 }
@@ -485,7 +500,7 @@ TEST(gpu_visibility, empty_frame)
     constexpr uint32_t width = 24;
     constexpr uint32_t height = 16;
     const Triangle tri = facing(2.0f, 4.0f);
-    prep::PreparedScene scene;
+    prep::PreparedScene scene = emissive_scene();
     scene.meshes.push_back(mesh_of({ primitive_of({ tri.begin(), tri.end() }, { 0, 1, 2 }) }));
     // Empty before any scene, and after a frame that covered pixels.
     for (const bool covered_before : { false, true })
@@ -517,7 +532,7 @@ TEST(gpu_visibility, resize)
 {
     const std::unique_ptr<render::Backend> gpu = gpu_backend();
     const Triangle tri = facing(3.0f);
-    prep::PreparedScene scene;
+    prep::PreparedScene scene = emissive_scene();
     scene.meshes.push_back(mesh_of({ primitive_of({ tri.begin(), tri.end() }, { 0, 1, 2 }) }));
     upload(*gpu, scene);
     // Odd sizes, so a frame smaller than the targets is no simple fraction of them.
@@ -543,7 +558,7 @@ TEST(gpu_visibility, resize)
 TEST(gpu_visibility, image_does_not_depend_on_earlier_sizes)
 {
     const Triangle tri = facing(3.0f, 1.3f);
-    prep::PreparedScene scene;
+    prep::PreparedScene scene = emissive_scene();
     scene.meshes.push_back(mesh_of({ primitive_of({ tri.begin(), tri.end() }, { 0, 1, 2 }) }));
     frame::FrameDesc small = frame_of(37, 23);
     add_draw(small, { .instances = { place({}) }, .nodes = { 0 } });

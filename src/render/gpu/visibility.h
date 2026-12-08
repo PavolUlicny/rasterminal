@@ -54,6 +54,8 @@ namespace render::gpu
         void clear_frame();
 
         [[nodiscard]] TextureHandle id_target() const { return m_ids; }
+        // The prepared frame's instance transforms, which shading reads too.
+        [[nodiscard]] BufferHandle instance_buffer() const { return m_instances; }
 
         // Each call executes on the device: one texel of each target is copied to the host.
         [[nodiscard]] std::optional<Hit> id_at(uint32_t x, uint32_t y) const;

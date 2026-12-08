@@ -10,7 +10,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -22,14 +21,33 @@ namespace render::gpu
         constexpr uint64_t MEBIBYTE = uint64_t{ 1 } << 20U;
         // Well under the staging ring's 16 MiB, so the ring never grows for geometry.
         constexpr uint64_t CHUNK_BYTES = 4 * MEBIBYTE;
-        // visibility.slang addresses a position as vertex * 12 in 32 bits.
+        // The shaders address a stream element as its index times its size, in 32 bits.
         constexpr uint64_t POSITION_BYTES = 12;
+        constexpr uint64_t COLOR_BYTES = 8;
+        constexpr uint64_t UV_BYTES = 8;
+        constexpr uint64_t INDEX_BYTES = 4;
         static_assert(sizeof(vec3) == POSITION_BYTES);
-        constexpr uint64_t MAX_VERTICES = std::numeric_limits<uint32_t>::max() / POSITION_BYTES;
+        static_assert(sizeof(prep::Color16) == COLOR_BYTES);
+        static_assert(sizeof(vec2) == UV_BYTES);
+        static_assert(sizeof(PrimitiveRecord) == 32);
+        constexpr uint64_t ADDRESSABLE = std::numeric_limits<uint32_t>::max();
 
         bool drawn(const prep::PreparedPrimitive &primitive)
         {
             return primitive.topology == scene::Topology::Triangles && !primitive.indices.empty();
+        }
+
+        // Streams are empty or have one element per vertex. Normals may be empty in scenes built
+        // by hand; shading then uses the geometric normal.
+        void check_streams(const prep::PreparedPrimitive &primitive)
+        {
+            const size_t n = primitive.positions.size();
+            const auto fits = [n](size_t size) { return size == 0 || size == n; };
+            if (!fits(primitive.normals.size()) || !fits(primitive.colors.size()) ||
+                !std::ranges::all_of(primitive.uvs, [&](const std::vector<vec2> &set) { return fits(set.size()); }))
+            {
+                throw std::invalid_argument("a primitive's vertex streams differ in length");
+            }
         }
 
         // Writes in chunks the staging ring holds and reports each mebibyte to `progress`.
@@ -46,10 +64,23 @@ namespace render::gpu
                     m_device->write_buffer(buffer, offset, bytes.first(n));
                     offset += n;
                     bytes = bytes.subspan(n);
-                    m_written += n;
-                    const uint64_t done = m_written / MEBIBYTE;
-                    m_progress->advance(done - m_reported);
-                    m_reported = done;
+                    count(n);
+                }
+            }
+
+            void zero(BufferHandle buffer, uint64_t offset, uint64_t size)
+            {
+                if (m_zeros.size() < std::min(size, CHUNK_BYTES))
+                {
+                    m_zeros.resize(static_cast<size_t>(std::min(size, CHUNK_BYTES)));
+                }
+                while (size > 0)
+                {
+                    const auto n = static_cast<size_t>(std::min(size, CHUNK_BYTES));
+                    m_device->write_buffer(buffer, offset, std::span<const std::byte>(m_zeros).first(n));
+                    offset += n;
+                    size -= n;
+                    count(n);
                 }
             }
 
@@ -57,23 +88,61 @@ namespace render::gpu
             void finish(uint64_t units) { m_progress->advance(units - m_reported); }
 
           private:
+            void count(uint64_t n)
+            {
+                m_written += n;
+                const uint64_t done = m_written / MEBIBYTE;
+                m_progress->advance(done - m_reported);
+                m_reported = done;
+            }
+
             Device *m_device;
             platform::Progress *m_progress;
+            std::vector<std::byte> m_zeros;
             uint64_t m_written = 0;
             uint64_t m_reported = 0;
         };
 
-        uint64_t geometry_bytes(const prep::PreparedScene &scene)
+        // Element totals of every stream, and the bytes they take.
+        struct Totals
         {
-            const auto add_primitive = [](uint64_t sum, const prep::PreparedPrimitive &primitive)
+            uint64_t vertices = 0;
+            uint64_t indices = 0;
+            uint64_t colors = 0;
+            uint64_t uvs = 0;
+            uint64_t uv_sets = 0;
+            uint64_t records = 0;
+
+            [[nodiscard]] uint64_t bytes() const
             {
-                return drawn(primitive)
-                           ? sum + (primitive.positions.size() * POSITION_BYTES) + (primitive.indices.size() * 4)
-                           : sum;
-            };
-            const auto add_mesh = [&](uint64_t sum, const prep::PreparedMesh &mesh)
-            { return std::accumulate(mesh.primitives.begin(), mesh.primitives.end(), sum, add_primitive); };
-            return std::accumulate(scene.meshes.begin(), scene.meshes.end(), uint64_t{ 0 }, add_mesh);
+                return (vertices * POSITION_BYTES * 2) + (indices * INDEX_BYTES) + (colors * COLOR_BYTES) +
+                       (uvs * UV_BYTES) + (uv_sets * 4) + (records * sizeof(PrimitiveRecord));
+            }
+        };
+
+        Totals totals_of(const prep::PreparedScene &scene)
+        {
+            Totals t;
+            for (const prep::PreparedMesh &mesh : scene.meshes)
+            {
+                t.records += mesh.primitives.size();
+                for (const prep::PreparedPrimitive &primitive : mesh.primitives)
+                {
+                    if (!drawn(primitive))
+                    {
+                        continue;
+                    }
+                    t.vertices += primitive.positions.size();
+                    t.indices += primitive.indices.size();
+                    t.colors += primitive.colors.size();
+                    t.uv_sets += primitive.uvs.size();
+                    for (const std::vector<vec2> &set : primitive.uvs)
+                    {
+                        t.uvs += set.size();
+                    }
+                }
+            }
+            return t;
         }
     } // namespace
 
@@ -82,17 +151,23 @@ namespace render::gpu
         release();
     }
 
+    uint64_t SceneGeometry::bytes_needed(const prep::PreparedScene &scene)
+    {
+        return totals_of(scene).bytes();
+    }
+
     uint64_t SceneGeometry::progress_units(const prep::PreparedScene &scene)
     {
-        return (geometry_bytes(scene) + MEBIBYTE - 1) / MEBIBYTE;
+        return (bytes_needed(scene) + MEBIBYTE - 1) / MEBIBYTE;
     }
 
     void SceneGeometry::release()
     {
-        m_device->destroy(m_positions);
-        m_device->destroy(m_indices);
-        m_positions = {};
-        m_indices = {};
+        for (BufferHandle *buffer : { &m_positions, &m_normals, &m_colors, &m_uvs, &m_indices, &m_records, &m_uv_sets })
+        {
+            m_device->destroy(*buffer);
+            *buffer = {};
+        }
         m_bytes = 0;
     }
 
@@ -101,38 +176,66 @@ namespace render::gpu
         release();
         m_mesh_first.clear();
         m_ranges.clear();
-        uint64_t vertex_total = 0;
-        uint64_t index_total = 0;
+        std::vector<PrimitiveRecord> primitive_records;
+        std::vector<uint32_t> first_uvs;
+        Totals placed_total;
         for (const prep::PreparedMesh &mesh : scene.meshes)
         {
             m_mesh_first.push_back(static_cast<uint32_t>(m_ranges.size()));
             for (const prep::PreparedPrimitive &primitive : mesh.primitives)
             {
                 PrimitiveRange placed;
+                PrimitiveRecord record{ .first_color = NONE };
                 if (drawn(primitive))
                 {
-                    placed.first_vertex = static_cast<uint32_t>(vertex_total);
-                    placed.first_index = static_cast<uint32_t>(index_total);
+                    check_streams(primitive);
+                    placed.first_vertex = static_cast<uint32_t>(placed_total.vertices);
+                    placed.first_index = static_cast<uint32_t>(placed_total.indices);
                     placed.index_count = static_cast<uint32_t>(primitive.indices.size());
-                    vertex_total += primitive.positions.size();
-                    index_total += primitive.indices.size();
-                    // Indirect draws take the vertex offset as int32 and the first index as uint32.
-                    if (vertex_total > MAX_VERTICES || index_total > std::numeric_limits<uint32_t>::max())
+                    record.first_vertex = placed.first_vertex;
+                    record.first_index = placed.first_index;
+                    if (!primitive.colors.empty())
+                    {
+                        record.first_color = static_cast<uint32_t>(placed_total.colors);
+                    }
+                    record.first_uv_set = static_cast<uint32_t>(first_uvs.size());
+                    record.uv_set_count = static_cast<uint32_t>(primitive.uvs.size());
+                    for (const std::vector<vec2> &set : primitive.uvs)
+                    {
+                        first_uvs.push_back(set.empty() ? NONE : static_cast<uint32_t>(placed_total.uvs));
+                        placed_total.uvs += set.size();
+                    }
+                    placed_total.vertices += primitive.positions.size();
+                    placed_total.indices += primitive.indices.size();
+                    placed_total.colors += primitive.colors.size();
+                    // Indirect draws take the vertex offset as int32 and the first index as uint32,
+                    // and the shaders address every stream in 32 bits.
+                    if (placed_total.vertices * POSITION_BYTES > ADDRESSABLE ||
+                        placed_total.indices * INDEX_BYTES > ADDRESSABLE ||
+                        placed_total.colors * COLOR_BYTES > ADDRESSABLE || placed_total.uvs * UV_BYTES > ADDRESSABLE)
                     {
                         throw std::runtime_error("the scene has more triangle geometry than the GPU backend addresses");
                     }
                 }
                 m_ranges.push_back(placed);
+                primitive_records.push_back(record);
             }
         }
+        placed_total.uv_sets = first_uvs.size();
+        placed_total.records = primitive_records.size();
 
-        m_positions = m_device->create_buffer(
-            { .size = vertex_total * POSITION_BYTES, .usage = { .storage = true }, .name = "scene positions" }
-        );
-        m_indices = m_device->create_buffer(
-            { .size = index_total * 4, .usage = { .storage = true, .index = true }, .name = "scene indices" }
-        );
-        m_bytes = (vertex_total * POSITION_BYTES) + (index_total * 4);
+        const auto storage = [&](uint64_t size, const char *name, bool index = false) {
+            return m_device->create_buffer({ .size = size, .usage = { .storage = true, .index = index }, .name = name }
+            );
+        };
+        m_positions = storage(placed_total.vertices * POSITION_BYTES, "scene positions");
+        m_normals = storage(placed_total.vertices * POSITION_BYTES, "scene normals");
+        m_colors = storage(placed_total.colors * COLOR_BYTES, "scene colors");
+        m_uvs = storage(placed_total.uvs * UV_BYTES, "scene uvs");
+        m_indices = storage(placed_total.indices * INDEX_BYTES, "scene indices", true);
+        m_records = storage(primitive_records.size() * sizeof(PrimitiveRecord), "scene primitives");
+        m_uv_sets = storage(first_uvs.size() * 4, "scene uv sets");
+        m_bytes = placed_total.bytes();
 
         Writer writer(*m_device, progress);
         size_t next = 0;
@@ -140,24 +243,52 @@ namespace render::gpu
         {
             for (const prep::PreparedPrimitive &primitive : mesh.primitives)
             {
-                const PrimitiveRange &placed = m_ranges[next++];
+                const PrimitiveRecord &record = primitive_records[next++];
                 if (!drawn(primitive))
                 {
                     continue;
                 }
+                const uint64_t vertex_offset = uint64_t{ record.first_vertex } * POSITION_BYTES;
+                writer.write(m_positions, vertex_offset, std::as_bytes(std::span(primitive.positions)));
+                if (primitive.normals.empty())
+                {
+                    writer.zero(m_normals, vertex_offset, primitive.positions.size() * POSITION_BYTES);
+                }
+                else
+                {
+                    writer.write(m_normals, vertex_offset, std::as_bytes(std::span(primitive.normals)));
+                }
+                if (record.first_color != NONE)
+                {
+                    writer.write(
+                        m_colors, uint64_t{ record.first_color } * COLOR_BYTES,
+                        std::as_bytes(std::span(primitive.colors))
+                    );
+                }
+                for (uint32_t set = 0; set < record.uv_set_count; ++set)
+                {
+                    const uint32_t first = first_uvs[record.first_uv_set + set];
+                    if (first != NONE)
+                    {
+                        writer.write(m_uvs, uint64_t{ first } * UV_BYTES, std::as_bytes(std::span(primitive.uvs[set])));
+                    }
+                }
                 writer.write(
-                    m_positions, uint64_t{ placed.first_vertex } * POSITION_BYTES,
-                    std::as_bytes(std::span(primitive.positions))
-                );
-                writer.write(
-                    m_indices, uint64_t{ placed.first_index } * 4, std::as_bytes(std::span(primitive.indices))
+                    m_indices, uint64_t{ record.first_index } * INDEX_BYTES, std::as_bytes(std::span(primitive.indices))
                 );
             }
         }
+        writer.write(m_records, 0, std::as_bytes(std::span(primitive_records)));
+        writer.write(m_uv_sets, 0, std::as_bytes(std::span(first_uvs)));
         writer.finish((m_bytes + MEBIBYTE - 1) / MEBIBYTE);
     }
 
     const PrimitiveRange &SceneGeometry::range(uint32_t mesh, uint32_t primitive) const
+    {
+        return m_ranges[record_index(mesh, primitive)];
+    }
+
+    uint32_t SceneGeometry::record_index(uint32_t mesh, uint32_t primitive) const
     {
         if (mesh >= m_mesh_first.size())
         {
@@ -169,6 +300,6 @@ namespace render::gpu
         {
             throw std::out_of_range("a draw names a primitive the uploaded scene does not have");
         }
-        return m_ranges[m_mesh_first[mesh] + primitive];
+        return m_mesh_first[mesh] + primitive;
     }
 } // namespace render::gpu

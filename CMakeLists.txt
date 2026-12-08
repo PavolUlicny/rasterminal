@@ -641,7 +641,11 @@ if(RASTERMINAL_GPU)
     src/render/gpu/vulkan/device.cpp
     src/render/gpu/vulkan/passes.cpp
     src/render/gpu/vulkan/pipelines.cpp
+    src/render/gpu/environments.cpp
+    src/render/gpu/post.cpp
     src/render/gpu/scene_geometry.cpp
+    src/render/gpu/scene_materials.cpp
+    src/render/gpu/shading.cpp
     src/render/gpu/visibility.cpp)
   list(APPEND RASTERMINAL_RENDER_LIBS rasterminal_vulkan rasterminal_c)
   # VMA's implementation is vendored code: its warnings are not ours.
@@ -658,10 +662,14 @@ rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp sr
 # The shared shading math compiles as Slang too (PLAN 5.12); its C++ half is in kernels_isa.cpp.
 if(RASTERMINAL_GPU)
   rasterminal_check_shaders(rasterminal_render SHADERS shared_math_check.slang evaluate compute)
+  # The bindless table is one array of sampled images holding flat and cube textures, so shaders
+  # declare it once per texture kind at the same binding, which Vulkan allows for one descriptor
+  # type and slangc warns about (39001).
+  list(APPEND RASTERMINAL_SLANGC_FLAGS -warnings-disable 39001)
   rasterminal_embed_shaders(rasterminal_render NAMESPACE shaders
     SHADERS
-      background_equirect background.slang background_equirect compute
-      background_cube background.slang background_cube compute
+      shade shade.slang shade compute
+      post post.slang post compute
       visibility_vertex visibility.slang visibility_vertex vertex
       visibility_fragment visibility.slang visibility_fragment fragment
       visibility_probe visibility.slang visibility_probe compute)
