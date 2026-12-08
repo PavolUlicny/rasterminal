@@ -114,7 +114,14 @@ while True:
     else:
         os.write(report, b"exit %d\n" % os.WEXITSTATUS(status))
     break
+# A shell outlives its job, and macOS revokes the terminal of a session whose leader exits.
+commands.read()
 """
+
+
+# BSD keeps one stop flag for tcflow and Ctrl+S, and the flush that drops an abandoned frame
+# clears it, so on macOS a stalled cleanup restarts output another program stopped.
+FLUSH_KEEPS_OUTPUT_STOPPED = sys.platform != "darwin"
 
 
 def set_size(fd, cols, rows, cell_w=10, cell_h=20):
@@ -150,7 +157,7 @@ class Terminal:
         termios.tcsetattr(self.slave, termios.TCSANOW, modes)
         # Writes to the slave from outside the session.
         self.probe = os.open(os.ttyname(self.slave), os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
-        self.initial_modes = termios.tcgetattr(self.slave)
+        self.initial_modes = self.modes()
         self.initial_flags = fcntl.fcntl(self.slave, fcntl.F_GETFL)
         self.reply = reply
         self.output = bytearray()
@@ -231,8 +238,11 @@ class Terminal:
 
     def modes(self):
         """The terminal modes now, through the master, which reports the slave's: macOS revokes
-        the slave descriptors when the session leader exits."""
-        return termios.tcgetattr(self.master)
+        the slave descriptors when the session leader exits. Without PENDIN, which BSD sets
+        whenever ICANON turns on and clears at the next read."""
+        modes = termios.tcgetattr(self.master)
+        modes[3] &= ~termios.PENDIN
+        return modes
 
     def raw(self):
         """Whether the viewer has the pty in its raw mode."""
@@ -270,6 +280,15 @@ class Terminal:
         time.sleep(0.05)
         return marker not in self.since(mark)
 
+    def release_output(self):
+        """Lets the output run again before the session ends: macOS holds the exit of a session
+        leader until its terminal output drains."""
+        self.reading.set()
+        try:
+            termios.tcflow(self.slave, termios.TCOON)
+        except termios.error:
+            pass  # revoked with the session
+
     def close_terminal(self):
         self.stop = True
         self.reader.join()
@@ -297,6 +316,7 @@ class Viewer(Terminal):
         os.close(report_w)
         os.close(command_r)
         self.pid = int(self.next_report().split()[1])
+        self.ended = False
 
     def next_report(self):
         ready, _, _ = select.select([self.report], [], [], TIMEOUT)
@@ -315,7 +335,7 @@ class Viewer(Terminal):
     def finish(self):
         """The job's end as the shell reported it ("exit N" or "signal N")."""
         result = self.next_report()
-        self.shell.wait(timeout=TIMEOUT)
+        self.ended = True
         return result
 
     def error_text(self):
@@ -323,11 +343,14 @@ class Viewer(Terminal):
         return self.stderr.read().decode(errors="replace")
 
     def close(self):
+        self.release_output()
         if self.shell.poll() is None:
-            try:
-                os.kill(self.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            # The shell has reaped an ended job, whose pid may be reused.
+            if not self.ended:
+                try:
+                    os.kill(self.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             self.shell.kill()
             self.shell.wait()
         self.close_terminal()
@@ -384,6 +407,7 @@ class Shell(Terminal):
         return int(os.read(self.pids[0], 64).split()[0])
 
     def close(self):
+        self.release_output()
         if self.process.poll() is None:
             os.killpg(self.process.pid, signal.SIGKILL)
             self.process.wait()
@@ -908,7 +932,8 @@ class InteractiveTest(unittest.TestCase):
         os.killpg(viewer.pid, signal.SIGTSTP)
         self.assertEqual(viewer.next_report(), "stopped")
         self.assert_restored(viewer)
-        self.assertTrue(viewer.output_paused(mark))
+        if FLUSH_KEEPS_OUTPUT_STOPPED:
+            self.assertTrue(viewer.output_paused(mark))
         termios.tcflow(viewer.slave, termios.TCOON)
         viewer.command("fg")
         viewer.wait_for(lambda out: LEAVE + ENTER in out, mark)
@@ -956,7 +981,8 @@ class InteractiveTest(unittest.TestCase):
         os.killpg(viewer.pid, signal.SIGTSTP)
         self.assertEqual(viewer.next_report(), "stopped")
         self.assert_restored(viewer)
-        self.assertTrue(viewer.output_paused(mark))
+        if FLUSH_KEEPS_OUTPUT_STOPPED:
+            self.assertTrue(viewer.output_paused(mark))
         termios.tcflow(viewer.slave, termios.TCOON)
         viewer.command("term")
         self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
