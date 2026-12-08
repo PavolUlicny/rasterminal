@@ -981,6 +981,10 @@ if(RASTERMINAL_BUILD_TESTS)
     add_test(NAME headless
              COMMAND Python3::Interpreter tests/app/test_headless.py --rasterminal $<TARGET_FILE:rasterminal>
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    # The camera launch flags each reach the first frame.
+    add_test(NAME launch_flags
+             COMMAND Python3::Interpreter tests/app/test_launch_flags.py --rasterminal $<TARGET_FILE:rasterminal>
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     # The interactive loop on a pseudo-terminal; POSIX only, since it drives a pty.
     if(NOT WIN32)
       add_test(NAME interactive

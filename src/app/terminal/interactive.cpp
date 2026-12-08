@@ -10,6 +10,7 @@
 #include "src/frame/runtime.h"
 #include "src/input/bindings.h"
 #include "src/input/mapper.h"
+#include "src/math/dlinalg.h"
 #include "src/output/blocks/blocks.h"
 #include "src/output/kitty/kitty.h"
 #include "src/output/kitty/kitty_presenter.h"
@@ -23,6 +24,8 @@
 #include "src/platform/thread_pool.h"
 #include "src/render/backend.h"
 #include "src/render/image.h"
+#include "src/scene/scene.h"
+#include "src/scene/types.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/color.h"
 #include "src/terminal/input.h"
@@ -275,7 +278,7 @@ namespace app
             // The first update, before the alternate screen, so its load notes reach stderr.
             [[nodiscard]] const frame::Runtime &prepare()
             {
-                m_runtime.update(m_state.frame_input(), m_desc);
+                update();
                 return m_runtime;
             }
 
@@ -390,7 +393,18 @@ namespace app
                 }
                 // make_bindings registers the actions in table order.
                 const auto action = static_cast<viewer::Action>(result->action);
-                const viewer::Changes changes = m_state.apply(action, now);
+                viewer::Pointer pointer;
+                const viewer::Payload payload = viewer::info(action).payload;
+                if (payload == viewer::Payload::Drag || payload == viewer::Payload::Wheel)
+                {
+                    const std::optional<viewer::Pointer> converted = to_pointer(*result);
+                    if (!converted)
+                    {
+                        return true;
+                    }
+                    pointer = *converted;
+                }
+                const viewer::Changes changes = m_state.apply(action, now, pointer);
                 apply(changes);
                 return !changes.quit;
             }
@@ -411,8 +425,44 @@ namespace app
                 }
             }
 
+            // A mouse result in viewport fractions. Reports land in cells or, with pixel mouse
+            // reports, in pixels from the text area's top left, 1-based; a report stands for
+            // the middle of its cell or pixel. Nothing when the image is empty, or the reports
+            // are in pixels and the terminal gave no cell size to place them with.
+            [[nodiscard]] std::optional<viewer::Pointer> to_pointer(const input::Result &result) const
+            {
+                const terminal::CellMetrics cell = m_size.cell;
+                if (m_render.height == 0 || (result.pixels && (cell.width == 0 || cell.height == 0)))
+                {
+                    return std::nullopt;
+                }
+                // Image pixels per cell: blocks draw two per cell vertically.
+                const bool blocks = m_graphics == Graphics::Blocks;
+                const double cell_w = blocks ? 1.0 : static_cast<double>(cell.width);
+                const double cell_h = blocks ? 2.0 : static_cast<double>(cell.height);
+                // Image pixels from report units; the product comes first, so a motion of whole
+                // cells gives the same value in either unit.
+                const auto along_x = [&](double units)
+                { return result.pixels ? units * cell_w / static_cast<double>(cell.width) : units * cell_w; };
+                const auto along_y = [&](double units)
+                { return result.pixels ? units * cell_h / static_cast<double>(cell.height) : units * cell_h; };
+                // Sixel may cap the image and centers it in whole cells, so its center can sit up
+                // to half a cell off the viewport's center this measures from.
+                const double center_x = (m_viewport.col + (m_viewport.cols / 2.0)) * cell_w;
+                const double center_y = (m_viewport.row + (m_viewport.rows / 2.0)) * cell_h;
+                const auto height = static_cast<double>(m_render.height);
+                viewer::Pointer pointer;
+                pointer.dx = along_x(result.dx) / height;
+                pointer.dy = along_y(result.dy) / height;
+                pointer.x = (along_x(result.x - 0.5) - center_x) / height;
+                pointer.y = (along_y(result.y - 0.5) - center_y) / height;
+                pointer.steps = result.steps;
+                return pointer;
+            }
+
             void suspend()
             {
+                m_state.pause_clock();
                 m_session.suspend();
                 m_need.clear = true;
                 m_need.repaint = true;
@@ -495,6 +545,7 @@ namespace app
 
             void render(Clock::time_point now)
             {
+                m_state.start_frame(now);
                 if (m_render.width == 0)
                 {
                     m_image = nullptr;
@@ -502,8 +553,27 @@ namespace app
                 }
                 m_fps.frame(now);
                 m_pacer.started(now);
-                m_runtime.update(m_state.frame_input(), m_desc);
+                update();
                 m_image = &m_loaded.backend->render(m_desc);
+            }
+
+            // The frame description for the state's input; a scene camera's pose goes back to
+            // the state, which a camera action starts a free orbit from.
+            void update()
+            {
+                m_runtime.update(m_state.frame_input(), m_desc);
+                if (m_state.frame_input().scene_camera != scene::NONE)
+                {
+                    const frame::View &view = m_desc.view;
+                    // inverse_view's columns are the camera's axes in world space.
+                    const auto axis = [&view](size_t column)
+                    {
+                        const auto at = [&](size_t row)
+                        { return static_cast<double>(view.inverse_view.m[column][row]); };
+                        return dvec3{ at(0), at(1), at(2) };
+                    };
+                    m_state.set_scene_pose({ .eye = view.eye, .back = axis(2), .up = axis(1) });
+                }
             }
 
             void draw_hud()
@@ -649,7 +719,7 @@ namespace app
             // TODO(4.7): supersample in the terminal once the backends take a factor above 1.
             launched->input.supersample = 1;
 
-            viewer::State state(settings, launched->input);
+            viewer::State state(settings, launched->input, launched->camera, loaded.scene.metadata.cameras);
             Loop loop(settings, loaded, pool, *session, *graphics, *presenter, bindings, state);
             loop.layout();
             std::string error;

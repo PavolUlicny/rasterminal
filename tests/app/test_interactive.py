@@ -41,6 +41,8 @@ DSR = b"\x1b[5n"
 PLAIN_REPLY = b"\x1b[?2026;2$y\x1b[?62;22c\x1b[0n"
 # Kitty graphics and a 10x20-pixel cell, then the same.
 KITTY_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t" + PLAIN_REPLY
+# Kitty graphics with SGR pixel mouse reports (mode 1016).
+KITTY_PIXEL_MOUSE_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[?1016;2$y" + PLAIN_REPLY
 # Sixel in DA1 with xterm's geometry and register replies, and a 10x20-pixel cell.
 SIXEL_REPLY = b"\x1b[6;20;10t\x1b[?2026;2$y\x1b[?62;4;22c\x1b[?2;0;1000;600S\x1b[?1;0;256S\x1b[0n"
 
@@ -389,6 +391,79 @@ class InteractiveTest(unittest.TestCase):
         self.assertEqual(viewer.finish(), f"signal {int(signal.SIGINT)}")
         viewer.wait_for(lambda out: ALT_LEAVE in out)
         self.assertEqual(termios.tcgetattr(viewer.slave), viewer.initial_modes)
+
+    # A camera key renders a frame with a new image, then the viewer is idle again.
+    def test_arrow_renders_once(self):
+        viewer = self.start("--graphics", "blocks")
+        viewer.wait_frame(image_frame)
+        time.sleep(0.3)
+        mark = viewer.size()
+        viewer.send(b"\x1b[C")
+        viewer.wait_frame(image_frame, mark)
+        time.sleep(0.3)
+        mark = viewer.size()
+        time.sleep(1.0)
+        self.assertEqual(viewer.since(mark), b"")
+        self.quit(viewer)
+
+    def test_mouse(self):
+        viewer = self.start("--graphics", "blocks")
+        viewer.wait_frame(image_frame)
+        time.sleep(0.3)
+        mark = viewer.size()
+        # SGR left press, two drag steps and the release.
+        viewer.send(b"\x1b[<0;40;12M\x1b[<32;44;12M")
+        viewer.wait_frame(image_frame, mark)
+        viewer.send(b"\x1b[<32;48;14M\x1b[<0;48;14m")
+        time.sleep(0.5)
+        mark = viewer.size()
+        # One wheel step, one frame.
+        viewer.send(b"\x1b[<64;40;12M")
+        viewer.wait_frame(image_frame, mark)
+        time.sleep(0.5)
+        self.assertEqual(len([f for f in viewer.frames(mark) if image_frame(f)]), 1)
+        self.quit(viewer)
+
+    def drag_image(self, reply, press, drag):
+        """The first kitty frame, the last one after a left drag from `press` to `drag` (x, y in
+        report units), and whether the viewer turned on pixel reports."""
+        viewer = self.start("--graphics", "kitty", reply=reply)
+        first = viewer.wait_frame(kitty_frame)
+        time.sleep(0.3)
+        mark = viewer.size()
+        viewer.send(b"\x1b[<0;%d;%dM\x1b[<32;%d;%dM\x1b[<0;%d;%dm" % (*press, *drag, *drag))
+        viewer.wait_frame(kitty_frame, mark)
+        time.sleep(0.5)
+        last = [f for f in viewer.frames(mark) if kitty_frame(f)][-1]
+        pixel_reports = b"\x1b[?1016h" in viewer.since(0)
+        self.quit(viewer)
+        return first, last, pixel_reports
+
+    # Five cells of 10 pixels, reported in cells and then in pixels, turn the camera alike.
+    def test_pixel_and_cell_drags_turn_alike(self):
+        first, cells, cell_reports_in_pixels = self.drag_image(KITTY_REPLY, (40, 12), (45, 12))
+        _, pixels, pixel_reports = self.drag_image(KITTY_PIXEL_MOUSE_REPLY, (395, 230), (445, 230))
+        self.assertFalse(cell_reports_in_pixels)
+        self.assertTrue(pixel_reports)
+        self.assertNotEqual(cells, first)
+        self.assertEqual(pixels, cells)
+
+    # Spin is continuous: --max-fps paces it, and O stops the writes.
+    def test_spin(self):
+        viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30")
+        viewer.wait_frame(image_frame)
+        time.sleep(1.0)
+        mark = viewer.size()
+        time.sleep(2.0)
+        count = len([f for f in viewer.frames(mark) if image_frame(f)])
+        self.assertGreaterEqual(count, 48)
+        self.assertLessEqual(count, 62)
+        viewer.send(b"o")
+        time.sleep(0.3)
+        mark = viewer.size()
+        time.sleep(1.0)
+        self.assertEqual(viewer.since(mark), b"")
+        self.quit(viewer)
 
 
 def main():
