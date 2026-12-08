@@ -33,8 +33,10 @@ HOT = [
 
 MIN_PACKED = 4
 # Integer kernels such as the triangle setup compare through AVX-512 mask registers on the native
-# level, which leaves them few single-precision instructions.
-PACKED = re.compile(r"\bv(\w+ps|p\w+)\b.*%ymm")
+# level, which leaves them few single-precision instructions. Moves, broadcasts and zeroing do not
+# count: a scalar kernel still clears and copies its arrays through ymm registers.
+PACKED = re.compile(r"\bv(?!mov|pbroadcast)(\w+ps|p\w+)\b.*%ymm")
+ZEROING = re.compile(r"\bv(p?xor\w*)\s+(%ymm\d+),\2,\2\b")
 FUNC = re.compile(r"^[0-9a-f]+ <(.+)>:$")
 
 
@@ -48,7 +50,7 @@ def functions(binary):
         if m:
             current = m.group(1)
             bodies[current] = 0
-        elif current is not None and PACKED.search(line):
+        elif current is not None and PACKED.search(line) and not ZEROING.search(line):
             bodies[current] += 1
     return bodies
 
