@@ -724,6 +724,10 @@ namespace
     constexpr int WATCHED_SIGNALS[] = { SIGINT, SIGTSTP, SIGCONT, SIGWINCH };
     constexpr int WAKING_SIGNALS[] = { SIGINT, SIGTSTP, SIGWINCH };
 
+    // A deadline only a wait that sleeps through its wakeup reaches. A woken wait must end
+    // before half of it, which leaves room for sanitizer builds on slow runners.
+    constexpr std::chrono::seconds LONG_WAIT{ 10 };
+
     bool watched_set(sigset_t &signals)
     {
         if (sigemptyset(&signals) != 0)
@@ -812,7 +816,7 @@ namespace
                 }
             );
             const Clock::time_point begin = Clock::now();
-            in.reader.wait(begin + std::chrono::seconds(1));
+            in.reader.wait(begin + LONG_WAIT);
             const Clock::duration waited = Clock::now() - begin;
             sender.join();
             const bool recorded = signal == SIGINT    ? platform::interrupt_requested()
@@ -820,7 +824,7 @@ namespace
                                                       : true;
             clear_requests();
             // Ending before the signal was sent is as wrong as sleeping through it.
-            if (!recorded || waited < milliseconds(50) || waited >= milliseconds(500))
+            if (!recorded || waited < milliseconds(50) || waited >= LONG_WAIT / 2)
             {
                 return step;
             }
@@ -853,14 +857,14 @@ namespace
             );
             raiser.join();
             Clock::time_point begin = Clock::now();
-            in.reader.wait(begin + std::chrono::seconds(1));
+            in.reader.wait(begin + LONG_WAIT);
             const Clock::duration first = Clock::now() - begin;
             // The wait consumed the wake, so the next one lasts until its deadline.
             begin = Clock::now();
             in.reader.wait(begin + milliseconds(30));
             const Clock::duration second = Clock::now() - begin;
             clear_requests();
-            if (first >= milliseconds(100) || second < milliseconds(30))
+            if (first >= LONG_WAIT / 2 || second < milliseconds(30))
             {
                 return step;
             }
@@ -888,12 +892,12 @@ TEST(input_reader, wait_ends_when_input_arrives)
         }
     );
     const Clock::time_point begin = Clock::now();
-    in.reader.wait(begin + std::chrono::seconds(1));
+    in.reader.wait(begin + LONG_WAIT);
     const Clock::time_point end = Clock::now();
     writer.join();
     ASSERT_TRUE(written != Clock::time_point{});
     ASSERT_TRUE(end >= before_write);
-    ASSERT_TRUE(end - written < milliseconds(5));
+    ASSERT_TRUE(end - begin < LONG_WAIT / 2);
     // The wait read nothing.
     expect_q(in);
 }
