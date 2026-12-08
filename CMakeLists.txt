@@ -706,6 +706,7 @@ rasterminal_module(viewer
     src/viewer/formats.cpp
     src/viewer/info.cpp
     src/viewer/hud_content.cpp
+    src/viewer/launch.cpp
   USES ui terminal frame prep import scene platform math)
 
 # GCC LTO loses Draco's per-file suppression during link-time recompilation. Keep the
@@ -844,6 +845,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/viewer/test_formats.cpp
     tests/viewer/test_info.cpp
     tests/viewer/test_hud_content.cpp
+    tests/viewer/test_launch.cpp
     tests/input/test_bindings.cpp
     tests/input/test_mapper.cpp
     tests/parity/image_diff.cpp

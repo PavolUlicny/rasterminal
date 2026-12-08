@@ -1,0 +1,299 @@
+#include "src/viewer/launch.h"
+
+#include "src/frame/frame_input.h"
+#include "src/frame/look.h"
+#include "src/math/camera.h"
+#include "src/math/dlinalg.h"
+#include "src/math/linalg.h"
+#include "src/platform/expected.h"
+#include "src/prep/prepared_scene.h"
+#include "src/prep/texture_mips.h"
+#include "src/scene/scene.h"
+#include "src/scene/types.h"
+#include "src/viewer/settings.h"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <numbers>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+
+namespace viewer
+{
+    namespace
+    {
+        double radians(double degrees)
+        {
+            return degrees * (std::numbers::pi / 180.0);
+        }
+
+        StandardView standard_view(View view)
+        {
+            switch (view)
+            {
+            case View::Front:
+                return StandardView::Front;
+            case View::Back:
+                return StandardView::Back;
+            case View::Left:
+                return StandardView::Left;
+            case View::Right:
+                return StandardView::Right;
+            case View::Top:
+                return StandardView::Top;
+            case View::Bottom:
+                return StandardView::Bottom;
+            case View::Iso:
+                return StandardView::Iso;
+            }
+            return StandardView::Front;
+        }
+
+        bool finite(const dvec3 &v)
+        {
+            return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+        }
+
+        // The index `ref` names among `count` items: an index below count, or the first item
+        // whose name matches exactly. The error names the option and lists the items.
+        template <class NameOf>
+        platform::Expected<uint32_t, std::string>
+        resolve(const ItemRef &ref, size_t count, NameOf name_of, std::string_view option, std::string_view kind)
+        {
+            if (const auto *index = std::get_if<uint32_t>(&ref))
+            {
+                if (*index < count)
+                {
+                    return *index;
+                }
+            }
+            else
+            {
+                const auto &wanted = std::get<std::string>(ref);
+                for (size_t i = 0; i < count; ++i)
+                {
+                    if (name_of(i) == wanted)
+                    {
+                        return static_cast<uint32_t>(i);
+                    }
+                }
+            }
+            std::string error(option);
+            error += ": the file has no ";
+            error += kind;
+            if (const auto *index = std::get_if<uint32_t>(&ref))
+            {
+                error += " with index " + std::to_string(*index);
+            }
+            else
+            {
+                error += " named '" + std::get<std::string>(ref) + "'";
+            }
+            if (count == 0)
+            {
+                return platform::Unexpected{ error + ", and it has none" };
+            }
+            error += "; it has";
+            for (size_t i = 0; i < count; ++i)
+            {
+                error += i == 0 ? " " : ", ";
+                error += "#" + std::to_string(i) + " '" + std::string(name_of(i)) + "'";
+            }
+            return platform::Unexpected{ std::move(error) };
+        }
+
+        vec3 encoded(Rgb color)
+        {
+            return { static_cast<float>(color.r) / 255.0f, static_cast<float>(color.g) / 255.0f,
+                     static_cast<float>(color.b) / 255.0f };
+        }
+
+        vec3 linear(Rgb color)
+        {
+            const vec3 e = encoded(color);
+            return { prep::srgb_to_linear(e.x), prep::srgb_to_linear(e.y), prep::srgb_to_linear(e.z) };
+        }
+
+        frame::BackFaces back_faces(const Settings &settings)
+        {
+            // PLAN 7.3: highlighting draws back faces whatever --cull says.
+            if (settings.backface_highlight)
+            {
+                return frame::BackFaces::Highlighted;
+            }
+            return settings.cull ? frame::BackFaces::Culled : frame::BackFaces::Shown;
+        }
+    } // namespace
+
+    platform::Expected<LaunchCamera, std::string>
+    launch_camera(const Settings &settings, const scene::Scene &scene, const prep::WorldBounds &bounds, double aspect)
+    {
+        LaunchCamera out;
+        // An empty scene, or one point, has no size to frame; a unit sphere stands in.
+        const bool sized = std::isfinite(bounds.radius) && bounds.radius > 0.0 && finite(bounds.center);
+        out.scene_radius = sized ? bounds.radius : 1.0;
+        const dvec3 center = sized ? bounds.center : dvec3{};
+        out.projection = settings.projection;
+        out.yfov = radians(settings.fov);
+        out.first_person = settings.first_person;
+
+        if (settings.camera)
+        {
+            const auto index = resolve(
+                *settings.camera, scene.cameras.size(),
+                [&](size_t i) -> std::string_view { return scene.cameras[i].name; }, "--camera", "camera"
+            );
+            if (!index)
+            {
+                return platform::Unexpected{ index.error() };
+            }
+            out.scene_camera = *index;
+        }
+
+        Orbit &o = out.orbit;
+        o.pivot = center;
+        o.distance = frame_distance(out.scene_radius, out.yfov, aspect);
+        out.ymag = frame_ymag(out.scene_radius, aspect);
+        set_view(o, standard_view(settings.view));
+        orbit(o, radians(settings.yaw), radians(settings.pitch));
+        o.distance /= settings.zoom;
+        out.ymag /= settings.zoom;
+
+        if (settings.camera_position)
+        {
+            const dvec3 target = settings.camera_target.value_or(o.pivot);
+            const dvec3 up = settings.camera_up.value_or(dvec3{ 0.0, 1.0, 0.0 });
+            o = exact_camera(*settings.camera_position, target, up);
+            out.scene_camera = scene::NONE;
+        }
+        return out;
+    }
+
+    frame::FreeCamera free_camera(const LaunchCamera &camera)
+    {
+        const Pose p = pose(camera.orbit);
+        frame::FreeCamera out;
+        out.position = p.position;
+        out.orientation = p.orientation;
+        out.projection = camera.projection;
+        out.yfov = camera.yfov;
+        out.ymag = camera.ymag;
+        out.znear = camera.first_person ? first_person_near(camera.scene_radius)
+                                        : orbit_near(camera.orbit.distance, camera.scene_radius);
+        return out;
+    }
+
+    frame::Look launch_look(const Settings &settings)
+    {
+        frame::Look out;
+        out.style = settings.style;
+        out.solid_lighting = settings.solid_lighting;
+        out.solid_color = settings.solid_color;
+        out.inspect = settings.inspect;
+        out.back_faces = back_faces(settings);
+        out.flat_shading = settings.flat_shading;
+        out.edges = settings.edges;
+        out.textures = settings.textures;
+        out.shadows = settings.shadows;
+        out.ground = settings.ground;
+        out.ao = settings.ao.value_or(PROVISIONAL_AO);
+        out.edge_color = linear(settings.edge_color.value_or(PROVISIONAL_EDGE_COLOR));
+        out.point_size = static_cast<float>(settings.point_size);
+        out.line_width = static_cast<float>(settings.line_width);
+        out.point_shape = settings.point_shape;
+
+        out.environment = 0; // the --environment one (prep::PrepareOptions)
+        out.environment_intensity = static_cast<float>(settings.environment_intensity);
+        out.environment_rotation = static_cast<float>(radians(settings.environment_rotation));
+
+        out.background = settings.background;
+        if (settings.background_color)
+        {
+            // One color serves both ends of a gradient; a solid background takes the first.
+            const BackgroundColor &chosen = *settings.background_color;
+            out.background_colors = { encoded(chosen.top), encoded(chosen.bottom.value_or(chosen.top)) };
+        }
+        else if (settings.background == frame::Background::Color)
+        {
+            out.background_colors = { encoded(PROVISIONAL_BACKGROUND_COLOR), encoded(PROVISIONAL_BACKGROUND_COLOR) };
+        }
+        else
+        {
+            out.background_colors = { encoded(PROVISIONAL_BACKGROUND_GRADIENT[0]),
+                                      encoded(PROVISIONAL_BACKGROUND_GRADIENT[1]) };
+        }
+        out.exposure = static_cast<float>(settings.exposure);
+        out.tone_mapper = settings.tone_mapping;
+        out.fxaa = settings.fxaa.value_or(PROVISIONAL_FXAA);
+        out.dither = false;
+        out.transparent_background = settings.transparent_background;
+        return out;
+    }
+
+    platform::Expected<frame::FrameInput, std::string> launch_input(
+        const Settings &settings,
+        const scene::Scene &scene,
+        const LaunchCamera &camera,
+        const frame::Look &frame_look,
+        uint32_t width,
+        uint32_t height
+    )
+    {
+        frame::FrameInput input;
+        input.scene_camera = camera.scene_camera;
+        input.camera = free_camera(camera);
+        input.up = settings.up;
+
+        const AnimationChoice &animation = settings.animation;
+        switch (animation.select)
+        {
+        case AnimationSelect::First:
+            input.animation = scene.animations.empty() ? scene::NONE : 0;
+            break;
+        case AnimationSelect::All:
+            input.animation = scene.animations.empty() ? scene::NONE : frame::ALL_ANIMATIONS;
+            break;
+        case AnimationSelect::None:
+            input.animation = scene::NONE;
+            break;
+        case AnimationSelect::One:
+        {
+            const auto index = resolve(
+                animation.item, scene.animations.size(),
+                [&](size_t i) -> std::string_view { return scene.animations[i].name; }, "--animation", "animation"
+            );
+            if (!index)
+            {
+                return platform::Unexpected{ index.error() };
+            }
+            input.animation = *index;
+            break;
+        }
+        }
+        input.time = settings.animation_time;
+
+        if (settings.variant)
+        {
+            const auto index = resolve(
+                *settings.variant, scene.variants.size(),
+                [&](size_t i) -> std::string_view { return scene.variants[i]; }, "--variant", "variant"
+            );
+            if (!index)
+            {
+                return platform::Unexpected{ index.error() };
+            }
+            input.variant = *index;
+        }
+
+        input.scene_lights = settings.scene_lights;
+        input.headlight = settings.headlight;
+        input.look = frame_look;
+        input.output_width = width;
+        input.output_height = height;
+        input.supersample = 1;
+        return input;
+    }
+} // namespace viewer
