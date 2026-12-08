@@ -147,6 +147,14 @@ TEST(viewer_state, starts_from_the_hud_options)
     ASSERT_FALSE(state.help_open());
 }
 
+TEST(viewer_state, the_help_hint_needs_input)
+{
+    ASSERT_TRUE(launched().hud(std::nullopt).help_hint);
+    viewer::Settings settings;
+    settings.input = false;
+    ASSERT_FALSE(launched(settings).hud(std::nullopt).help_hint);
+}
+
 // Hiding the HUD changes the image area, so the image renders again at the new size.
 TEST(viewer_state, toggle_hud_changes_the_viewport)
 {

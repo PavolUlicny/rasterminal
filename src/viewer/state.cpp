@@ -159,7 +159,7 @@ namespace viewer
         : m_input(input), m_camera(camera), m_launch(camera), m_scene_cameras(std::move(scene_cameras)),
           m_spin(settings.spin),
           m_spin_rate((settings.spin_direction == SpinDirection::Left ? 1.0 : -1.0) * settings.spin_speed * DEGREE),
-          m_hud(settings.hud), m_fps(settings.show_fps)
+          m_hud(settings.hud), m_fps(settings.show_fps), m_input_enabled(settings.input)
     {
         commit_camera();
     }
@@ -499,6 +499,7 @@ namespace viewer
         {
             state.fps = fps;
         }
+        state.help_hint = m_input_enabled;
         return state;
     }
 } // namespace viewer

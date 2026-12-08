@@ -149,6 +149,7 @@ namespace viewer
         bool m_hud;
         bool m_fps;
         bool m_help = false;
+        bool m_input_enabled;              // --input: the keys, `?` among them, act
         std::deque<HudMessage> m_messages; // the front one is shown
         Clock::time_point m_message_end;
     };

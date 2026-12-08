@@ -83,6 +83,14 @@ TEST(viewer_hud_content, default_state_shows_the_style_and_the_help_hint)
     expect_field(find(state, "? help"), "?", 39, 0, ui::Role::Dim, ui::Column::Right);
 }
 
+// With --no-input `?` does nothing, so the bar does not offer it.
+TEST(viewer_hud_content, the_help_hint_follows_its_flag)
+{
+    viewer::HudState state;
+    state.help_hint = false;
+    expect_texts(state, { "PBR" });
+}
+
 TEST(viewer_hud_content, every_field_in_bar_order)
 {
     viewer::HudState state;

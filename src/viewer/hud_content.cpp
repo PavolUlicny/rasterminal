@@ -235,7 +235,10 @@ namespace viewer
             }
         }
 
-        fields.push_back({ "? help", "?", HELP_PRIORITY, 0, ui::Role::Dim, ui::Column::Right });
+        if (state.help_hint)
+        {
+            fields.push_back({ "? help", "?", HELP_PRIORITY, 0, ui::Role::Dim, ui::Column::Right });
+        }
         if (state.fps)
         {
             const std::string rate = frame_rate(*state.fps);

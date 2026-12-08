@@ -50,6 +50,7 @@ namespace viewer
         bool headlight = false;
         bool orthographic = false;
         std::optional<double> fps; // set while the fps field is shown
+        bool help_hint = true;     // off with --no-input, where `?` does nothing
     };
 
     // In bar order. Text from the file and messages are sanitized; numbers do not follow the
