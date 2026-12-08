@@ -192,7 +192,9 @@ class HeadlessTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         err = proc.stderr.decode(errors="replace")
         self.assertIn("rasterminal: no GPU backend: ", err)
-        self.assertIn("no Vulkan devices found", err)
+        # The Windows loader can still find a software driver the environment does not hide; it
+        # is never picked, so the reason is the same and the list names it.
+        self.assertTrue("no Vulkan devices found" in err or "Vulkan devices, by --gpu index:" in err, err)
         self.assertFalse(path.exists())
 
     # Auto never picks a CPU-type device, so lavapipe alone lists it without using it.
