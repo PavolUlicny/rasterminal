@@ -796,6 +796,13 @@ namespace platform
 #endif
     }
 
+    // Whether Ctrl+Z can suspend the process to its shell. A Windows console has no job control.
+#ifdef _WIN32
+    inline constexpr bool JOB_CONTROL = false;
+#else
+    inline constexpr bool JOB_CONTROL = true;
+#endif
+
     // Stops the process as Ctrl+Z would, whether or not the job-control handlers are installed,
     // and returns once it runs in the foreground of tty_fd again. Call after releasing terminal
     // state. False when tty_fd is not the controlling terminal, which leaves nothing to wait for.
