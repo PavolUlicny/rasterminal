@@ -19,6 +19,10 @@ import sys
 
 # (demangled name regex, why it must vectorize)
 HOT = [
+    (r"^render::cpu::(avx2|native)::transform_vertices\(",
+     "the front end transforms, projects and snaps eight vertices at a time"),
+    (r"^render::cpu::(avx2|native)::setup_triangles\(",
+     "the front end rejects and classifies eight triangles at a time"),
     (r"^render::cpu::(avx2|native)::raster_tile\(",
      "the tile raster tests and writes eight pixels at a time"),
     (r"^render::cpu::(avx2|native)::shade_tile\(",
