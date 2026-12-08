@@ -609,6 +609,7 @@ rasterminal_module(prep
     src/prep/spherical_harmonics.cpp
     src/prep/environment.cpp
     src/prep/brdf_table.cpp
+    src/prep/prepare.cpp
   USES scene platform math
   LIBS rasterminal_meshoptimizer)
 # The default environment (PLAN 8.2), read by src/import/environment.cpp.
@@ -812,6 +813,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/prep/test_geometry.cpp
     tests/prep/test_textures.cpp
     tests/prep/test_environment.cpp
+    tests/prep/test_prepare.cpp
     tests/frame/test_animation.cpp
     tests/frame/test_deform.cpp
     tests/frame/test_runtime.cpp

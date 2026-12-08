@@ -24,12 +24,9 @@ unusedFunction:src/platform/console.h
 unusedFunction:src/platform/control.h
 unusedFunction:src/platform/progress.h
 unusedFunction:src/platform/terminal_io.h
-unusedFunction:src/prep/brdf_table.cpp
-unusedFunction:src/prep/environment.cpp
 unusedFunction:src/prep/material.h
-unusedFunction:src/prep/materials.cpp
 unusedFunction:src/prep/spherical_harmonics.cpp
-unusedFunction:src/prep/textures.cpp
+unusedFunction:src/prep/prepare.cpp
 unusedFunction:src/render/gpu/vulkan/device.cpp
 unusedFunction:src/render/gpu/vulkan/device.h
 unusedFunction:src/render/gpu/vulkan/passes.cpp
