@@ -57,9 +57,15 @@ pid = os.fork()
 if pid == 0:
     os.setpgid(0, 0)
     os.tcsetpgrp(0, os.getpgrp())
-    signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+    # A foreground job gets default dispositions, even when this test runs as a background job
+    # that inherited SIGINT and SIGQUIT ignored.
+    for number in (signal.SIGTTOU, signal.SIGINT, signal.SIGQUIT):
+        signal.signal(number, signal.SIG_DFL)
     os.execv(sys.argv[3], sys.argv[3:])
-os.setpgid(pid, pid)
+try:
+    os.setpgid(pid, pid)
+except PermissionError:
+    pass  # the child already set its group and called exec
 os.tcsetpgrp(0, pid)
 os.write(report, b"pid %d\n" % pid)
 while True:
@@ -224,7 +230,8 @@ class InteractiveTest(unittest.TestCase):
         viewer.send(b"q")
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
         self.assertEqual(termios.tcgetattr(viewer.slave), viewer.initial_modes)
-        self.assertTrue(viewer.since(0).rstrip().endswith(ALT_LEAVE) or ALT_LEAVE in viewer.since(0))
+        # The job can end before the reader thread has drained the pty.
+        viewer.wait_for(lambda out: ALT_LEAVE in out)
 
     def test_session(self):
         viewer = self.start("--graphics", "blocks")
@@ -313,7 +320,7 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_frame(image_frame)
         viewer.send(b"\x1a")
         self.assertEqual(viewer.next_report(), "stopped")
-        self.assertIn(ALT_LEAVE, viewer.since(0))
+        viewer.wait_for(lambda out: ALT_LEAVE in out)
         self.assertEqual(termios.tcgetattr(viewer.slave), viewer.initial_modes)
         mark = viewer.size()
         viewer.commands.write("fg\n")
@@ -380,7 +387,7 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_frame(image_frame)
         viewer.send(b"\x03")
         self.assertEqual(viewer.finish(), f"signal {int(signal.SIGINT)}")
-        self.assertIn(ALT_LEAVE, viewer.since(0))
+        viewer.wait_for(lambda out: ALT_LEAVE in out)
         self.assertEqual(termios.tcgetattr(viewer.slave), viewer.initial_modes)
 
 
