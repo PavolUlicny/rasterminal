@@ -564,6 +564,53 @@ TEST(simd, every_operation_matches_its_scalar_definition)
     }
 }
 
+TEST(simd, mask_reductions_read_every_lanes_sign_bit)
+{
+    // The integer inputs never fill a group of eight with one sign, so the operation table leaves
+    // all() true and any() false untested. These groups hold eight lanes of one sign, or one lane
+    // of the other sign at each position, and lanes that are not whole masks.
+    constexpr int32_t min = std::numeric_limits<int32_t>::min();
+    constexpr int32_t max = std::numeric_limits<int32_t>::max();
+    const std::array<int32_t, 8> negative = { -1, min, -2, min + 1, -0x55555556, -100, -(1 << 30), -65536 };
+    const std::array<int32_t, 8> non_negative = { 0, 1, max, 1 << 30, 0x55555555, 100, 0x7f800000, 65535 };
+    std::vector<uint32_t> a;
+    const auto add = [&a](const std::array<int32_t, 8> &group)
+    {
+        for (const int32_t v : group)
+        {
+            a.push_back(std::bit_cast<uint32_t>(v));
+        }
+    };
+    add(negative);
+    add(non_negative);
+    for (size_t lane = 0; lane < 8; ++lane)
+    {
+        std::array<int32_t, 8> one_negative = non_negative;
+        one_negative.at(lane) = negative.at(lane);
+        add(one_negative);
+        std::array<int32_t, 8> one_non_negative = negative;
+        one_non_negative.at(lane) = non_negative.at(lane);
+        add(one_non_negative);
+    }
+    std::vector<uint32_t> out(a.size());
+    for (const LevelOps &level : runnable_levels())
+    {
+        for (const SimdOp op : { SimdOp::BitmaskM, SimdOp::AnyM, SimdOp::AllM })
+        {
+            level.ops->apply(op, a.data(), a.data(), a.data(), out.data(), a.size(), 0);
+            for (size_t g = 0; g < a.size(); g += 8)
+            {
+                std::array<Expect, 8> want{};
+                reference_group(op, a.data() + g, want);
+                for (size_t lane = 0; lane < 8; ++lane)
+                {
+                    ASSERT_EQ(out[g + lane], want.at(lane).bits);
+                }
+            }
+        }
+    }
+}
+
 TEST(simd, gather_reads_the_indexed_elements_up_to_the_array_ends)
 {
     // Exactly sized heap arrays, so a read past either end shows under a sanitizer.
