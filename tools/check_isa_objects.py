@@ -16,6 +16,10 @@ Fails on:
   argument too, cannot match a baseline name, so it passes.
 - a static initializer (.init_array, .ctors, .CRT$XCU or similar entries) in any per-ISA object:
   it runs at program start, before dispatch.
+- a reference from any per-ISA object to a C++ function or object defined elsewhere, other than
+  the standard library, operator new and delete, and its own level's namespace. 32-bit MSVC
+  compiles these objects with __vectorcall as the default convention, so a call into code built
+  with __cdecl fails to link there, and only there. C library functions are unmangled and pass.
 
 The objects are compiled without LTO (CMakeLists.txt, rasterminal_cpu_isa), so they hold machine
 code that nm and objdump read directly.
@@ -50,6 +54,28 @@ def weak_symbols(nm, obj):
     return out
 
 
+def undefined_symbols(nm, obj):
+    """(mangled, demangled) for every undefined symbol, in symbol table order."""
+    raw = run([nm, "--undefined-only", "-p", obj]).splitlines()
+    demangled = run([nm, "--undefined-only", "-p", "-C", obj]).splitlines()
+    out = []
+    for line, pretty in zip(raw, demangled):
+        name = line.split()[-1]
+        out.append((name, pretty.split(None, 1)[-1].strip()))
+    return out
+
+
+ALLOWED_OUTSIDE = ("std::", "operator new", "operator delete", "__gnu_cxx::", "typeinfo for std::",
+                   "vtable for std::")
+
+
+def outside_reference(level, mangled, demangled):
+    """True for a C++ name defined outside the level that these objects must not use."""
+    if not mangled.startswith("_Z"):
+        return False
+    return not demangled.startswith(ALLOWED_OUTSIDE) and not in_level(level, mangled, demangled)
+
+
 def in_level(level, mangled, demangled):
     # Older demanglers give up on some C++20 names (constrained template parameters), so the
     # mangled spelling of the namespace counts too.
@@ -62,6 +88,9 @@ def check_object(nm, objdump, level, kind, obj):
         m = SECTION.match(line)
         if m and INIT_SECTIONS.match(m.group(1)):
             errors.append(f"{obj}: static initializer section {m.group(1)} in the {level} level")
+    for mangled, demangled in undefined_symbols(nm, obj):
+        if outside_reference(level, mangled, demangled):
+            errors.append(f"{obj}: reference to {demangled}, defined outside the {level} level")
     if kind == "raised":
         for mangled, demangled in weak_symbols(nm, obj):
             if not in_level(level, mangled, demangled):
@@ -101,6 +130,19 @@ namespace render::cpu::avx2
 }
 int compute() { return 4; }
 """
+CALL = """
+#include <cstring>
+#include <vector>
+namespace prep
+{
+    float outside(float x);
+}
+namespace render::cpu::avx2
+{
+    float entry(float x, void *a, const void *b) { std::memcpy(a, b, 4); return prep::outside(x); }
+    int size(const std::vector<int> &v) { return static_cast<int>(v.size()); }
+}
+"""
 CLEAN = """
 namespace render::cpu::avx2
 {
@@ -114,7 +156,7 @@ def self_test(cxx, nm, objdump):
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
         objs = {}
-        for name, src in (("leak", LEAK), ("init", INIT), ("clean", CLEAN)):
+        for name, src in (("leak", LEAK), ("init", INIT), ("call", CALL), ("clean", CLEAN)):
             cpp = Path(tmp) / f"{name}.cpp"
             cpp.write_text(src)
             obj = Path(tmp) / f"{name}.o"
@@ -129,6 +171,11 @@ def self_test(cxx, nm, objdump):
             failures.append("missed the static initializer")
         if check_object(nm, objdump, "avx2", "baseline", objs["leak"]):
             failures.append("checked weak symbols of a baseline object")
+        call = check_object(nm, objdump, "avx2", "baseline", objs["call"])
+        if not any("prep::outside" in e for e in call):
+            failures.append("missed the call to prep::outside")
+        if any("memcpy" in e or "std::" in e for e in call):
+            failures.append("flagged a C library or standard library reference: " + "; ".join(call))
         clean = check_object(nm, objdump, "avx2", "raised", objs["clean"])
         if clean:
             failures.append("rejected a clean object: " + "; ".join(clean))
