@@ -662,7 +662,10 @@ namespace platform
 #endif
     }
 
-    // New threads inherit this blocked mask until the guard restores it.
+    // Threads created while the guard lives block every signal but the faults they raise
+    // themselves. The kernel hands a process signal to any thread that does not block it, and
+    // the handlers here and the suspend handoff count on the main thread taking them. The set
+    // does not depend on the installed handlers, since threads start before those go in.
     class WorkerSignalMask
     {
       public:
@@ -670,9 +673,12 @@ namespace platform
         {
 #ifndef _WIN32
             sigset_t signals = {};
-            m_valid = detail::termination_signal_set(signals, detail::termination_handler_mask) &&
-                      (!detail::job_control_installed || detail::add_job_control_signals(signals)) &&
-                      pthread_sigmask(SIG_BLOCK, &signals, &m_previous) == 0;
+            m_valid = sigfillset(&signals) == 0;
+            for (const int fault : { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP })
+            {
+                m_valid = m_valid && sigdelset(&signals, fault) == 0;
+            }
+            m_valid = m_valid && pthread_sigmask(SIG_BLOCK, &signals, &m_previous) == 0;
 #endif
         }
         ~WorkerSignalMask() noexcept

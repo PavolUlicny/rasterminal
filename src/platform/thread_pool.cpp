@@ -1,5 +1,7 @@
 #include "src/platform/thread_pool.h"
 
+#include "src/platform/control.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
@@ -13,6 +15,7 @@ namespace platform
     {
         const size_t workers = std::max<size_t>(concurrency, 1) - 1;
         m_workers.reserve(workers);
+        const WorkerSignalMask mask;
         try
         {
             for (size_t i = 0; i < workers; i++)
