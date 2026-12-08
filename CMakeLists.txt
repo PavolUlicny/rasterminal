@@ -858,6 +858,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/frame/test_runtime.cpp
     tests/render/test_interfaces.cpp
     tests/render/test_backends.cpp
+    tests/render/test_cpu_shading.cpp
     tests/render/test_cpu_visibility.cpp
     tests/render/cpu/test_isa.cpp
     tests/render/cpu/test_shared_math.cpp
@@ -896,7 +897,7 @@ if(RASTERMINAL_BUILD_TESTS)
   # Their references and comparisons need IEEE results, NaN and signed zeros included. MSVC gets
   # the same through a pragma in each file.
   set_property(SOURCE tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp
-    tests/render/test_backends.cpp APPEND PROPERTY
+    tests/render/test_backends.cpp tests/render/test_cpu_shading.cpp APPEND PROPERTY
     COMPILE_OPTIONS $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
   if(RASTERMINAL_GPU)
     target_sources(rasterminal_tests PRIVATE

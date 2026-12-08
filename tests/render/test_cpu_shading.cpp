@@ -1,0 +1,1627 @@
+#include "tests/test.h"
+
+#include "src/frame/frame_desc.h"
+#include "src/frame/look.h"
+#include "src/math/linalg.h"
+#include "src/math/projection.h"
+#include "src/platform/expected.h"
+#include "src/platform/progress.h"
+#include "src/platform/thread_pool.h"
+#include "src/prep/environment.h"
+#include "src/prep/material.h"
+#include "src/prep/prepared_scene.h"
+#include "src/prep/texture_mips.h"
+#include "src/render/backend.h"
+#include "src/render/cpu/isa.h"
+#include "src/render/cpu/kernels.h"
+#include "src/render/cpu/shade_inputs.h"
+#include "src/render/cpu/shading.h"
+#include "src/render/image.h"
+#include "src/scene/image.h"
+#include "src/scene/scene.h"
+#include "tests/parity/image_diff.h"
+#include "tests/render/cpu/shared_math_cases.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <numbers>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+// The host references are double and need IEEE results (CMakeLists.txt).
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma float_control(precise, on)
+#pragma fp_contract(off)
+#endif
+
+namespace
+{
+    namespace ref = shared_math_cases::reference;
+    using DVec = std::array<double, 3>;
+    using Pixel = std::array<uint8_t, 4>;
+
+    constexpr double PI = std::numbers::pi;
+    constexpr float YFOV = 1.0f;
+    constexpr float ZNEAR = 0.01f;
+
+    DVec operator+(const DVec &a, const DVec &b)
+    {
+        return { a[0] + b[0], a[1] + b[1], a[2] + b[2] };
+    }
+    DVec operator-(const DVec &a, const DVec &b)
+    {
+        return { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+    }
+    DVec operator*(const DVec &a, double s)
+    {
+        return { a[0] * s, a[1] * s, a[2] * s };
+    }
+    double dot3(const DVec &a, const DVec &b)
+    {
+        return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
+    }
+    DVec cross3(const DVec &a, const DVec &b)
+    {
+        return { (a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0]) };
+    }
+    DVec unit3(const DVec &v)
+    {
+        return v * (1.0 / std::sqrt(dot3(v, v)));
+    }
+    double dbl(float f)
+    {
+        return static_cast<double>(f);
+    }
+    DVec wide(const vec3 &v)
+    {
+        return { dbl(v.x), dbl(v.y), dbl(v.z) };
+    }
+    double clamp01(double x)
+    {
+        return std::clamp(x, 0.0, 1.0);
+    }
+
+    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool, render::CpuIsa isa = render::CpuIsa::Best)
+    {
+        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
+            render::create_cpu_backend(pool, render::CpuOptions{ .isa = isa });
+        if (!made)
+        {
+            ASSERT_FAIL(made.error());
+        }
+        return std::move(*made);
+    }
+
+    void upload(render::Backend &backend, const prep::PreparedScene &scene)
+    {
+        platform::Progress progress;
+        backend.upload(scene, progress);
+        const platform::Progress::Snapshot s = progress.snapshot();
+        ASSERT_EQ(s.done, s.total);
+    }
+
+    Pixel pixel(const render::Image &image, uint32_t x, uint32_t y)
+    {
+        const uint8_t *p = image.row(y) + (size_t{ x } * 4);
+        return { p[0], p[1], p[2], p[3] };
+    }
+
+    // Rows packed tightly, whatever the image's stride.
+    std::vector<uint8_t> bytes_of(const render::Image &image)
+    {
+        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
+        for (uint32_t y = 0; y < image.height; ++y)
+        {
+            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
+        }
+        return out;
+    }
+
+    // The 8-bit code of a linear display value (shared/background.slang encode_unorm8).
+    int code_of(double display)
+    {
+        return static_cast<int>(std::floor((ref::srgb_encode(clamp01(display)) * 255.0) + 0.5));
+    }
+
+    // Each channel within `tolerance` codes of the display value `want`, with an opaque alpha.
+    void expect_display(const Pixel &got, const DVec &want, int tolerance, const std::string &where)
+    {
+        for (size_t c = 0; c < 3; ++c)
+        {
+            const int expected = code_of(want.at(c));
+            if (std::abs(static_cast<int>(got.at(c)) - expected) > tolerance)
+            {
+                ASSERT_FAIL(
+                    where + " channel " + std::to_string(c) + ": " + std::to_string(got.at(c)) +
+                    " != " + std::to_string(expected)
+                );
+            }
+        }
+        ASSERT_EQ(got[3], uint8_t{ 255 });
+    }
+
+    // Turns +X toward -Z by `radians` about +Y; column-major.
+    mat4 rotation_y(float radians)
+    {
+        mat4 m = mat4::identity();
+        m.m[0][0] = std::cos(radians);
+        m.m[0][2] = -std::sin(radians);
+        m.m[2][0] = std::sin(radians);
+        m.m[2][2] = std::cos(radians);
+        return m;
+    }
+
+    // The eye at the origin looking down -Z, a black background, no tone mapping, no lights and
+    // no environment.
+    frame::FrameDesc frame_of(uint32_t width, uint32_t height, bool orthographic = false, float ymag = 1.0f)
+    {
+        frame::FrameDesc f;
+        f.look.background = frame::Background::Color;
+        f.look.background_colors = { vec3{ 0.0f, 0.0f, 0.0f }, vec3{ 0.0f, 0.0f, 0.0f } };
+        f.look.tone_mapper = frame::ToneMapper::None;
+        f.look.environment = 99;
+        frame::View &v = f.view;
+        const float aspect = static_cast<float>(width) / static_cast<float>(height);
+        v.projection = orthographic ? orthographic_reverse_z(ymag, aspect, ZNEAR, 100.0f)
+                                    : perspective_reverse_z(YFOV, aspect, ZNEAR);
+        v.projection_kind = orthographic ? scene::Projection::Orthographic : scene::Projection::Perspective;
+        const std::optional<mat4> inverse_projection = inverse(v.projection);
+        ASSERT_TRUE(inverse_projection.has_value());
+        v.inverse_projection = *inverse_projection;
+        v.view = mat4::identity();
+        v.inverse_view = mat4::identity();
+        v.znear = ZNEAR;
+        v.render_width = width;
+        v.render_height = height;
+        v.output_width = width;
+        v.output_height = height;
+        return f;
+    }
+
+    frame::InstanceTransform rows_of(const std::array<std::array<float, 4>, 3> &rows)
+    {
+        frame::InstanceTransform t;
+        for (size_t r = 0; r < 3; ++r)
+        {
+            t.rows.at(r) = { rows.at(r)[0], rows.at(r)[1], rows.at(r)[2], rows.at(r)[3] };
+        }
+        return t;
+    }
+
+    frame::InstanceTransform identity()
+    {
+        return rows_of({ { { 1.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f, 0.0f } } });
+    }
+
+    void add_draw(
+        frame::FrameDesc &f,
+        uint32_t mesh,
+        uint32_t material,
+        const frame::InstanceTransform &instance,
+        bool flip_winding = false
+    )
+    {
+        frame::Draw draw;
+        draw.mesh = mesh;
+        draw.primitive = 0;
+        draw.material = material;
+        draw.first_instance = static_cast<uint32_t>(f.instances.size());
+        draw.instance_count = 1;
+        draw.flip_winding = flip_winding;
+        f.draws.push_back(draw);
+        f.instances.push_back(instance);
+        f.instance_nodes.push_back(static_cast<uint32_t>(f.instance_nodes.size()));
+    }
+
+    prep::PreparedMesh mesh_of(prep::PreparedPrimitive primitive)
+    {
+        prep::PreparedMesh mesh;
+        mesh.primitives.push_back(std::move(primitive));
+        return mesh;
+    }
+
+    // A square at depth z facing +Z, x and y in [-half, half], u along x and v along y from
+    // `uv0` with `uv_scale` per unit.
+    prep::PreparedPrimitive quad(float z, float half, vec2 uv0 = {}, float uv_scale = 0.0f)
+    {
+        prep::PreparedPrimitive p;
+        p.positions = { { -half, -half, z }, { half, -half, z }, { half, half, z }, { -half, half, z } };
+        p.normals.assign(4, vec3{ 0.0f, 0.0f, 1.0f });
+        p.uvs.emplace_back();
+        for (const vec3 &q : p.positions)
+        {
+            const vec2 uv = { uv0.x + ((q.x + half) * uv_scale), uv0.y + ((q.y + half) * uv_scale) };
+            p.uvs[0].push_back(uv);
+        }
+        p.indices = { 0, 1, 2, 0, 2, 3 };
+        return p;
+    }
+
+    // A unit sphere at the origin with outward normals, counterclockwise from outside.
+    prep::PreparedPrimitive sphere(uint32_t rings, uint32_t segments)
+    {
+        prep::PreparedPrimitive p;
+        p.uvs.emplace_back();
+        for (uint32_t r = 0; r <= rings; ++r)
+        {
+            const double theta = PI * r / rings;
+            for (uint32_t s = 0; s <= segments; ++s)
+            {
+                const double phi = 2.0 * PI * s / segments;
+                const vec3 n = { static_cast<float>(std::sin(theta) * std::cos(phi)),
+                                 static_cast<float>(std::cos(theta)),
+                                 static_cast<float>(-std::sin(theta) * std::sin(phi)) };
+                p.positions.push_back(n);
+                p.normals.push_back(n);
+                const vec2 uv = { static_cast<float>(s) / static_cast<float>(segments),
+                                  1.0f - (static_cast<float>(r) / static_cast<float>(rings)) };
+                p.uvs[0].push_back(uv);
+            }
+        }
+        const uint32_t row = segments + 1;
+        for (uint32_t r = 0; r < rings; ++r)
+        {
+            for (uint32_t s = 0; s < segments; ++s)
+            {
+                const uint32_t a = (r * row) + s;
+                const uint32_t b = a + row;
+                p.indices.insert(p.indices.end(), { a, b, b + 1, a, b + 1, a + 1 });
+            }
+        }
+        return p;
+    }
+
+    prep::Material material(vec3 base, float metallic, float roughness)
+    {
+        prep::Material m;
+        m.base_color = { base.x, base.y, base.z, 1.0f };
+        m.metallic = metallic;
+        m.roughness = roughness;
+        return m;
+    }
+
+    prep::Material glow(vec3 emissive)
+    {
+        prep::Material m = material({ 0.0f, 0.0f, 0.0f }, 0.0f, 1.0f);
+        m.emissive = emissive;
+        return m;
+    }
+
+    frame::Light directional(vec3 travel, float radiance)
+    {
+        frame::Light l;
+        l.type = frame::LightType::Directional;
+        l.direction = travel;
+        l.radiance = { radiance, radiance, radiance };
+        l.range = std::numeric_limits<float>::infinity();
+        return l;
+    }
+
+    frame::Light ambient(float radiance)
+    {
+        frame::Light l;
+        l.type = frame::LightType::Ambient;
+        l.radiance = { radiance, radiance, radiance };
+        return l;
+    }
+
+    // The camera-space direction through render pixel center (x, y) of a perspective frame_of.
+    DVec ray_of(uint32_t width, uint32_t height, double x, double y)
+    {
+        const double t = std::tan(static_cast<double>(YFOV) * 0.5);
+        const double aspect = static_cast<double>(width) / height;
+        return { ((2.0 * (x + 0.5) / width) - 1.0) * t * aspect, (1.0 - (2.0 * (y + 0.5) / height)) * t, -1.0 };
+    }
+
+    // brdf_direct at a point with the kernel's clamps, times the light's radiance.
+    DVec direct(const prep::Material &m, const DVec &n, const DVec &v, const DVec &l, double radiance)
+    {
+        const DVec h = unit3(l + v);
+        std::array<double, render::cpu::SHARED_INPUTS> x{};
+        x = { dbl(m.base_color.x), dbl(m.base_color.y), dbl(m.base_color.z), dbl(m.metallic),
+              dbl(m.roughness),    dbl(m.ior),          clamp01(dot3(n, l)), std::clamp(dot3(n, v), 1e-4, 1.0),
+              clamp01(dot3(n, h)), clamp01(dot3(v, h)) };
+        return ref::brdf_direct(x) * radiance;
+    }
+
+    // An image of `levels` RGBA8 levels, each from `texel(level, x, y)`, with mips halving from
+    // `size`. Materials may read it as sRGB color and as linear data.
+    template <class F> prep::PreparedImage rgba8_image(uint32_t size, uint32_t levels, F texel)
+    {
+        prep::PreparedImage image;
+        image.format = prep::TexelFormat::RGBA8;
+        image.srgb = true;
+        image.linear = true;
+        for (uint32_t k = 0; k < levels; ++k)
+        {
+            const uint32_t s = std::max<uint32_t>(1, size >> k);
+            image.levels.push_back({ s, s, image.texels.size() });
+            for (uint32_t y = 0; y < s; ++y)
+            {
+                for (uint32_t x = 0; x < s; ++x)
+                {
+                    const Pixel p = texel(k, x, y);
+                    image.texels.insert(image.texels.end(), p.begin(), p.end());
+                }
+            }
+        }
+        return image;
+    }
+
+    // A scene whose environment 0 is prepared from a `width` by `height / 2` equirectangular
+    // image of `radiance(direction)`.
+    template <class F> prep::Environment prepared_environment(uint32_t width, F radiance)
+    {
+        const uint32_t height = width / 2;
+        scene::Image image;
+        image.format = scene::PixelFormat::RGBA32F;
+        scene::ImageLevel level;
+        level.width = width;
+        level.height = height;
+        level.pixels.resize(size_t{ width } * height * 16);
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                const double theta = PI * (y + 0.5) / height;
+                const double phi = 2.0 * PI * (((x + 0.5) / width) - 0.5);
+                const DVec d = { std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi) };
+                const DVec c = radiance(d);
+                const std::array<float, 4> texel = { static_cast<float>(c[0]), static_cast<float>(c[1]),
+                                                     static_cast<float>(c[2]), 1.0f };
+                std::memcpy(level.pixels.data() + (((size_t{ y } * width) + x) * 16), texel.data(), 16);
+            }
+        }
+        image.levels.push_back(std::move(level));
+        platform::ThreadPool pool(4);
+        platform::Expected<prep::Environment, std::string> env = prep::prepare_environment(image, &pool, nullptr);
+        if (!env)
+        {
+            ASSERT_FAIL("prepare_environment failed: " + env.error());
+        }
+        return std::move(*env);
+    }
+
+    DVec sky(const DVec &d)
+    {
+        return { 0.6 + (0.4 * d[0]), 0.5 + (0.3 * d[1]), 0.55 + (0.35 * d[2]) };
+    }
+
+    // The sky environment, prepared once for the tests that share it.
+    const prep::Environment &sky_environment()
+    {
+        static const prep::Environment env = prepared_environment(64, sky);
+        return env;
+    }
+
+    // The split-sum table that preparation gives every scene with environments.
+    const std::shared_ptr<const prep::PreparedImage> &prepared_brdf()
+    {
+        static const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(nullptr);
+        return table;
+    }
+
+    // A scene of shaded spheres and a plane in the sky environment, with every core texture, for
+    // the determinism and agreement tests.
+    prep::PreparedScene busy_scene()
+    {
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of(sphere(24, 48)));
+        scene.meshes.push_back(mesh_of(quad(0.0f, 1.0f, { 0.0f, 0.0f }, 4.0f)));
+        scene.images.push_back(rgba8_image(
+            64, 7,
+            [](uint32_t k, uint32_t x, uint32_t y)
+            {
+                const uint32_t cell = std::max<uint32_t>(1, 8U >> k);
+                const auto c = static_cast<uint8_t>(((((x / cell) + (y / cell)) % 2) * 200) + 30);
+                return Pixel{ c, static_cast<uint8_t>(255 - c), static_cast<uint8_t>(x * 3), 255 };
+            }
+        ));
+        scene.samplers.push_back({});
+        scene.textures.push_back({ 0, 0 });
+        prep::Material textured = material({ 0.9f, 0.8f, 0.7f }, 0.3f, 0.6f);
+        textured.base_color_texture.texture = 0;
+        textured.metallic_texture.texture = 0;
+        textured.metallic_texture.channel = static_cast<uint32_t>(prep::Channel::B);
+        textured.roughness_texture.texture = 0;
+        textured.roughness_texture.channel = static_cast<uint32_t>(prep::Channel::G);
+        textured.emissive_texture.texture = 0;
+        textured.emissive_texture.transform = { 2.0f, 0.0f, 0.1f, 0.0f, 2.0f, 0.3f };
+        textured.emissive = { 0.05f, 0.02f, 0.0f };
+        scene.materials = { material({ 1.0f, 1.0f, 1.0f }, 0.0f, 1.0f), textured,
+                            material({ 0.95f, 0.6f, 0.3f }, 1.0f, 0.25f) };
+        scene.environments.push_back(sky_environment());
+        scene.brdf_table = prepared_brdf();
+        return scene;
+    }
+
+    frame::FrameDesc busy_frame(uint32_t width, uint32_t height)
+    {
+        frame::FrameDesc f = frame_of(width, height);
+        f.look.background = frame::Background::Environment;
+        f.look.environment = 0;
+        f.look.tone_mapper = frame::ToneMapper::KhronosNeutral;
+        f.environment_rotation = rotation_y(0.7f);
+        add_draw(
+            f, 0, 1,
+            rows_of({ { { 1.0f, 0.0f, 0.0f, -1.1f }, { 0.0f, 1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f, -4.0f } } })
+        );
+        add_draw(
+            f, 0, 2,
+            rows_of({ { { 0.8f, 0.0f, 0.0f, 1.1f }, { 0.0f, 0.8f, 0.0f, 0.2f }, { 0.0f, 0.0f, 0.8f, -3.5f } } })
+        );
+        add_draw(
+            f, 1, 1,
+            rows_of({ { { 3.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 3.0f, -1.2f }, { 0.0f, -3.0f, 0.0f, -4.0f } } })
+        );
+        frame::Light point;
+        point.type = frame::LightType::Point;
+        point.position = { 0.5f, 1.5f, -2.5f };
+        point.radiance = { 6.0f, 5.0f, 4.0f };
+        point.range = 8.0f;
+        f.lights.push_back(point);
+        frame::Light spot = point;
+        spot.type = frame::LightType::Spot;
+        spot.position = { -1.0f, 1.0f, -2.0f };
+        spot.direction = { 0.0f, -0.6f, -0.8f };
+        spot.inner_cone = 0.3f;
+        spot.outer_cone = 0.6f;
+        f.lights.push_back(spot);
+        f.lights.push_back(directional({ -0.3f, -0.8f, -0.5f }, 1.5f));
+        return f;
+    }
+} // namespace
+
+// Perspective-correct interpolation: UVs through a gradient emissive texture whose value is the
+// coordinate itself, vertex colors under an ambient light, and vertex normals under a directional
+// light, against barycentrics from the exact ray and triangle intersection.
+TEST(cpu_shading, reconstruction)
+{
+    constexpr uint32_t width = 96;
+    constexpr uint32_t height = 72;
+    const std::array<DVec, 3> corner = { DVec{ -1.5, -1.0, -3.0 }, DVec{ 1.5, -1.2, -5.0 }, DVec{ 0.2, 1.4, -4.0 } };
+    const std::array<vec2, 3> uv = { vec2{ 0.1f, 0.1f }, vec2{ 0.9f, 0.2f }, vec2{ 0.4f, 0.9f } };
+    const std::array<DVec, 3> normal = { DVec{ 0.0, 0.0, 1.0 }, unit3({ 0.5, 0.0, 1.0 }), unit3({ -0.3, 0.6, 1.0 }) };
+
+    prep::PreparedPrimitive tri;
+    tri.uvs.emplace_back();
+    for (size_t k = 0; k < 3; ++k)
+    {
+        const vec3 position = { static_cast<float>(corner.at(k)[0]), static_cast<float>(corner.at(k)[1]),
+                                static_cast<float>(corner.at(k)[2]) };
+        const vec3 n = { static_cast<float>(normal.at(k)[0]), static_cast<float>(normal.at(k)[1]),
+                         static_cast<float>(normal.at(k)[2]) };
+        tri.positions.push_back(position);
+        tri.normals.push_back(n);
+        tri.uvs[0].push_back(uv.at(k));
+        prep::Color16 color{ 0, 0, 0, 65535 };
+        (k == 0 ? color.r : (k == 1 ? color.g : color.b)) = 65535;
+        tri.colors.push_back(color);
+    }
+    tri.indices = { 0, 1, 2 };
+
+    // Texel (x, y) holds its center, so bilinear reads return the coordinate exactly.
+    constexpr uint32_t size = 64;
+    prep::PreparedImage gradient;
+    gradient.format = prep::TexelFormat::RGBA32F;
+    gradient.linear = true;
+    gradient.levels.push_back({ size, size, 0 });
+    for (uint32_t y = 0; y < size; ++y)
+    {
+        for (uint32_t x = 0; x < size; ++x)
+        {
+            const std::array<float, 4> texel = { (static_cast<float>(x) + 0.5f) / size,
+                                                 (static_cast<float>(y) + 0.5f) / size, 0.0f, 1.0f };
+            gradient.texels.resize(gradient.texels.size() + sizeof(texel));
+            std::memcpy(gradient.texels.data() + gradient.texels.size() - sizeof(texel), texel.data(), sizeof(texel));
+        }
+    }
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(tri));
+    scene.images.push_back(gradient);
+    prep::Sampler sampler;
+    sampler.wrap_u = prep::Wrap::ClampToEdge;
+    sampler.wrap_v = prep::Wrap::ClampToEdge;
+    scene.samplers.push_back(sampler);
+    scene.textures.push_back({ 0, 0 });
+    prep::Material coordinates = glow({ 1.0f, 1.0f, 1.0f });
+    coordinates.emissive_texture.texture = 0;
+    const prep::Material colored = material({ 1.0f, 1.0f, 1.0f }, 0.0f, 1.0f);
+    const prep::Material lit = material({ 0.6f, 0.6f, 0.6f }, 0.0f, 0.6f);
+    scene.materials = { coordinates, colored, lit };
+
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    const vec3 travel = { 0.2f, -0.3f, -1.0f };
+    const DVec to_light = unit3(wide(travel) * -1.0);
+    for (uint32_t m = 0; m < 3; ++m)
+    {
+        frame::FrameDesc f = frame_of(width, height);
+        add_draw(f, 0, m, identity());
+        f.lights.push_back(m == 1 ? ambient(1.0f) : directional(travel, 2.0f));
+        if (m == 0)
+        {
+            f.lights.clear();
+        }
+        const render::Image &image = cpu->render(f);
+        const DVec face = cross3(corner[1] - corner[0], corner[2] - corner[0]);
+        size_t checked = 0;
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                const DVec dir = ray_of(width, height, x, y);
+                const DVec p = dir * (dot3(face, corner[0]) / dot3(face, dir));
+                std::array<double, 3> b{};
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    b.at(k) =
+                        dot3(face, cross3(corner.at((k + 1) % 3) - p, corner.at((k + 2) % 3) - p)) / dot3(face, face);
+                }
+                if (*std::ranges::min_element(b) < 0.02)
+                {
+                    continue;
+                }
+                DVec want{};
+                if (m == 0)
+                {
+                    double u = 0.0;
+                    double v = 0.0;
+                    for (size_t k = 0; k < 3; ++k)
+                    {
+                        u += b.at(k) * static_cast<double>(uv.at(k).x);
+                        v += b.at(k) * static_cast<double>(uv.at(k).y);
+                    }
+                    want = { u, 1.0 - v, 0.0 };
+                }
+                else if (m == 1)
+                {
+                    want = { b[0], b[1], b[2] };
+                }
+                else
+                {
+                    // Vertex color 0 tints the base color.
+                    prep::Material tinted = lit;
+                    tinted.base_color = { lit.base_color.x * static_cast<float>(b[0]),
+                                          lit.base_color.y * static_cast<float>(b[1]),
+                                          lit.base_color.z * static_cast<float>(b[2]), 1.0f };
+                    const DVec n = unit3((normal[0] * b[0]) + (normal[1] * b[1]) + (normal[2] * b[2]));
+                    want = direct(tinted, n, unit3(p * -1.0), to_light, 2.0);
+                }
+                expect_display(
+                    pixel(image, x, y), want, 1,
+                    "material " + std::to_string(m) + " at " + std::to_string(x) + "," + std::to_string(y)
+                );
+                ++checked;
+            }
+        }
+        ASSERT_TRUE(checked > 500);
+    }
+}
+
+// A plane facing a directional light at a known angle, against brdf_direct times the radiance.
+TEST(cpu_shading, directional_light)
+{
+    constexpr uint32_t width = 64;
+    constexpr uint32_t height = 48;
+    constexpr double depth = 3.0;
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(quad(-static_cast<float>(depth), 10.0f)));
+    for (const float metallic : { 0.0f, 1.0f })
+    {
+        for (const float roughness : { 0.5f, 1.0f })
+        {
+            scene.materials.push_back(material({ 0.8f, 0.6f, 0.4f }, metallic, roughness));
+        }
+    }
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    const vec3 travel = { 0.3f, -0.4f, -1.0f };
+    const DVec to_light = unit3(wide(travel) * -1.0);
+    for (uint32_t m = 0; m < scene.materials.size(); ++m)
+    {
+        frame::FrameDesc f = frame_of(width, height);
+        f.look.exposure = -1.0f;
+        add_draw(f, 0, m, identity());
+        f.lights.push_back(directional(travel, 1.5f));
+        const render::Image &image = cpu->render(f);
+        for (uint32_t y = 0; y < height; y += 3)
+        {
+            for (uint32_t x = 0; x < width; x += 3)
+            {
+                const DVec p = ray_of(width, height, x, y) * depth;
+                const DVec want = direct(scene.materials[m], { 0.0, 0.0, 1.0 }, unit3(p * -1.0), to_light, 1.5) * 0.5;
+                expect_display(
+                    pixel(image, x, y), want, 1,
+                    "material " + std::to_string(m) + " at " + std::to_string(x) + "," + std::to_string(y)
+                );
+            }
+        }
+    }
+}
+
+// Point lights with a range and each falloff, and a spot whose cone edges cross the plane.
+TEST(cpu_shading, point_and_spot)
+{
+    constexpr uint32_t width = 64;
+    constexpr uint32_t height = 48;
+    constexpr double depth = 3.0;
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(quad(-static_cast<float>(depth), 10.0f)));
+    scene.materials.push_back(material({ 0.7f, 0.7f, 0.7f }, 0.0f, 0.8f));
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+
+    std::vector<frame::Light> lights;
+    frame::Light ranged;
+    ranged.position = { 0.3f, 0.2f, -2.0f };
+    ranged.radiance = { 1.5f, 1.5f, 1.5f };
+    ranged.range = 2.0f;
+    lights.push_back(ranged);
+    frame::Light linear = ranged;
+    linear.decay = scene::LightDecay::Linear;
+    linear.range = std::numeric_limits<float>::infinity();
+    lights.push_back(linear);
+    frame::Light cubic = linear;
+    cubic.decay = scene::LightDecay::Cubic;
+    lights.push_back(cubic);
+    frame::Light attenuated = linear;
+    attenuated.has_attenuation = true;
+    attenuated.attenuation = { 1.0f, 0.2f, 0.5f };
+    lights.push_back(attenuated);
+    frame::Light spot = linear;
+    spot.type = frame::LightType::Spot;
+    spot.decay = scene::LightDecay::Quadratic;
+    spot.position = { 0.0f, 0.0f, -1.0f };
+    spot.direction = { 0.1f, 0.0f, -1.0f };
+    spot.inner_cone = 0.25f;
+    spot.outer_cone = 0.4f;
+    spot.radiance = { 3.0f, 3.0f, 3.0f };
+    lights.push_back(spot);
+
+    for (size_t i = 0; i < lights.size(); ++i)
+    {
+        const frame::Light &light = lights[i];
+        frame::FrameDesc f = frame_of(width, height);
+        add_draw(f, 0, 0, identity());
+        f.lights.push_back(light);
+        const render::Image &image = cpu->render(f);
+        const DVec travel = unit3(wide(light.direction));
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                const DVec p = ray_of(width, height, x, y) * depth;
+                const DVec to_light = wide(light.position) - p;
+                const double distance = std::sqrt(dot3(to_light, to_light));
+                const DVec l = to_light * (1.0 / distance);
+                double falloff = light.has_attenuation ? ref::attenuation_falloff(
+                                                             distance, dbl(light.attenuation.x),
+                                                             dbl(light.attenuation.y), dbl(light.attenuation.z)
+                                                         )
+                                                       : ref::decay_falloff(distance, static_cast<int>(light.decay));
+                falloff *=
+                    ref::range_window(distance, std::isfinite(light.range) ? static_cast<double>(light.range) : 0.0);
+                if (light.type == frame::LightType::Spot)
+                {
+                    falloff *= ref::spot_cone(
+                        dot3(travel, l * -1.0), std::cos(static_cast<double>(light.outer_cone)),
+                        std::cos(static_cast<double>(light.inner_cone))
+                    );
+                }
+                const DVec want =
+                    direct(scene.materials[0], { 0.0, 0.0, 1.0 }, unit3(p * -1.0), l, dbl(light.radiance.x)) * falloff;
+                expect_display(
+                    pixel(image, x, y), want, 1,
+                    "light " + std::to_string(i) + " at " + std::to_string(x) + "," + std::to_string(y)
+                );
+            }
+        }
+    }
+}
+
+// A sphere under a uniform environment of radiance 1: metals and white dielectrics reflect all
+// of it (the white furnace, within 3%), and a gray dielectric matches ibl_radiance on the BRDF
+// table's values.
+TEST(cpu_shading, uniform_environment)
+{
+    constexpr uint32_t width = 64;
+    constexpr uint32_t height = 64;
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(sphere(48, 96)));
+    scene.materials = { material({ 1.0f, 1.0f, 1.0f }, 1.0f, 0.5f), material({ 1.0f, 1.0f, 1.0f }, 0.0f, 1.0f),
+                        material({ 1.0f, 1.0f, 1.0f }, 1.0f, 0.1f), material({ 0.5f, 0.5f, 0.5f }, 0.0f, 1.0f) };
+    scene.environments.push_back(prepared_environment(32, [](const DVec &) { return DVec{ 1.0, 1.0, 1.0 }; }));
+    const std::shared_ptr<const prep::PreparedImage> &table = prepared_brdf();
+    scene.brdf_table = table;
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+
+    // The table's (scale, bias) at (n_dot_v, roughness), bilinear through texel centers.
+    const uint32_t n = table->levels[0].width;
+    const auto lut = [&](double n_dot_v, double roughness, size_t channel)
+    {
+        const auto at = [&](int64_t x, int64_t y)
+        {
+            x = std::clamp<int64_t>(x, 0, n - 1);
+            y = std::clamp<int64_t>(y, 0, n - 1);
+            uint16_t half = 0;
+            std::memcpy(
+                &half,
+                table->texels.data() + (((static_cast<size_t>(y) * n) + static_cast<size_t>(x)) * 8) + (channel * 2), 2
+            );
+            return static_cast<double>(prep::half_to_float(half));
+        };
+        const double fx = (n_dot_v * n) - 0.5;
+        const double fy = (roughness * n) - 0.5;
+        const auto x0 = static_cast<int64_t>(std::floor(fx));
+        const auto y0 = static_cast<int64_t>(std::floor(fy));
+        const double ax = fx - std::floor(fx);
+        const double ay = fy - std::floor(fy);
+        const double top = at(x0, y0) + ((at(x0 + 1, y0) - at(x0, y0)) * ax);
+        const double bottom = at(x0, y0 + 1) + ((at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * ax);
+        return top + ((bottom - top) * ay);
+    };
+
+    constexpr double depth = 3.0;
+    for (uint32_t m = 0; m < scene.materials.size(); ++m)
+    {
+        frame::FrameDesc f = frame_of(width, height);
+        f.look.environment = 0;
+        f.look.exposure = -1.0f;
+        add_draw(
+            f, 0, m,
+            rows_of({ { { 1.0f, 0.0f, 0.0f, 0.0f },
+                        { 0.0f, 1.0f, 0.0f, 0.0f },
+                        { 0.0f, 0.0f, 1.0f, -static_cast<float>(depth) } } })
+        );
+        const render::Image &image = cpu->render(f);
+        const prep::Material &mat = scene.materials[m];
+        size_t checked = 0;
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                // The ray's hit on the analytic sphere, kept away from the silhouette.
+                const DVec dir = unit3(ray_of(width, height, x, y));
+                const DVec center = { 0.0, 0.0, -depth };
+                const double along = dot3(dir, center);
+                const double miss = dot3(center, center) - (along * along);
+                if (miss > 0.8)
+                {
+                    continue;
+                }
+                const DVec p = dir * (along - std::sqrt(1.0 - miss));
+                const DVec normal = unit3(p - center);
+                const double n_dot_v = std::clamp(dot3(normal, dir * -1.0), 1e-4, 1.0);
+                const double got = ref::srgb_decode(pixel(image, x, y)[0] / 255.0) * 2.0;
+                double want = 1.0;
+                double tolerance = 0.03;
+                if (mat.base_color.x < 1.0f)
+                {
+                    std::array<double, render::cpu::SHARED_INPUTS> in{};
+                    const double rough = std::max(static_cast<double>(mat.roughness), 0.03);
+                    in = { 0.5,
+                           0.5,
+                           0.5,
+                           dbl(mat.metallic),
+                           rough,
+                           dbl(mat.ior),
+                           n_dot_v,
+                           lut(n_dot_v, rough, 0),
+                           lut(n_dot_v, rough, 1),
+                           1.0,
+                           1.0,
+                           1.0,
+                           PI,
+                           PI,
+                           PI };
+                    want = ref::ibl_radiance(in)[0];
+                    tolerance = 0.02;
+                }
+                if (std::abs(got - want) > (tolerance * want) + 0.006)
+                {
+                    ASSERT_FAIL(
+                        "material " + std::to_string(m) + " at " + std::to_string(x) + "," + std::to_string(y) + ": " +
+                        std::to_string(got) + " != " + std::to_string(want)
+                    );
+                }
+                ++checked;
+            }
+        }
+        ASSERT_TRUE(checked > 400);
+    }
+}
+
+// Turning the environment by 90 degrees draws what turning the world, camera included, the other
+// way does.
+TEST(cpu_shading, environment_rotation)
+{
+    constexpr uint32_t width = 96;
+    constexpr uint32_t height = 64;
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(sphere(48, 96)));
+    scene.materials = { material({ 0.9f, 0.9f, 0.9f }, 1.0f, 0.3f), material({ 0.6f, 0.4f, 0.3f }, 0.0f, 0.7f) };
+    scene.environments.push_back(sky_environment());
+    scene.brdf_table = prepared_brdf();
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+
+    const auto quarter = static_cast<float>(PI / 2.0);
+    const mat4 turn = rotation_y(quarter);
+    const mat4 back = rotation_y(-quarter);
+    const auto place = [](const mat4 &r, const vec3 &t)
+    {
+        const vec3 moved = { (r.m[0][0] * t.x) + (r.m[1][0] * t.y) + (r.m[2][0] * t.z),
+                             (r.m[0][1] * t.x) + (r.m[1][1] * t.y) + (r.m[2][1] * t.z),
+                             (r.m[0][2] * t.x) + (r.m[1][2] * t.y) + (r.m[2][2] * t.z) };
+        return rows_of({ { { r.m[0][0], r.m[1][0], r.m[2][0], moved.x },
+                           { r.m[0][1], r.m[1][1], r.m[2][1], moved.y },
+                           { r.m[0][2], r.m[1][2], r.m[2][2], moved.z } } });
+    };
+    std::array<std::vector<uint8_t>, 2> images;
+    for (size_t k = 0; k < 2; ++k)
+    {
+        frame::FrameDesc f = frame_of(width, height);
+        f.look.background = frame::Background::Environment;
+        f.look.environment = 0;
+        const mat4 world = k == 0 ? mat4::identity() : back;
+        if (k == 0)
+        {
+            f.environment_rotation = turn;
+        }
+        else
+        {
+            f.view.view = turn;
+            f.view.inverse_view = back;
+        }
+        add_draw(f, 0, 0, place(world, { -1.1f, 0.0f, -4.0f }));
+        add_draw(f, 0, 1, place(world, { 1.1f, 0.0f, -4.0f }));
+        f.lights.push_back(directional({ 0.0f, -1.0f, 0.0f }, 1.0f));
+        if (k == 1)
+        {
+            const vec3 d = f.lights[0].direction;
+            f.lights[0].direction = { (back.m[0][0] * d.x) + (back.m[1][0] * d.y) + (back.m[2][0] * d.z),
+                                      (back.m[0][1] * d.x) + (back.m[1][1] * d.y) + (back.m[2][1] * d.z),
+                                      (back.m[0][2] * d.x) + (back.m[1][2] * d.y) + (back.m[2][2] * d.z) };
+        }
+        images.at(k) = bytes_of(cpu->render(f));
+    }
+    const parity::DiffStats stats =
+        parity::compare({ width, height, images[0].data() }, { width, height, images[1].data() }, nullptr);
+    ASSERT_TRUE(parity::within(stats, parity::PARITY_LIMITS));
+    ASSERT_TRUE(stats.p99 < 1.0);
+}
+
+// A checker with a distinct color per cell, drawn where level 2 is exact (four level-0 texels
+// per pixel on both axes) and a quarter texel off its centers, against Vulkan's filtering of
+// level 2 computed here.
+TEST(cpu_shading, textures)
+{
+    constexpr uint32_t size = 256;
+    constexpr uint32_t frame_size = 128;
+    // Level k has cells of 16 >> k texels; past level 4 the cells average away.
+    const auto cell_color = [](uint32_t cx, uint32_t cy)
+    {
+        return Pixel{ static_cast<uint8_t>(cx * 16), static_cast<uint8_t>(cy * 16),
+                      static_cast<uint8_t>(((cx + cy) % 2) * 255), 255 };
+    };
+    prep::PreparedImage checker = rgba8_image(
+        size, 9,
+        [&](uint32_t k, uint32_t x, uint32_t y)
+        {
+            const uint32_t cell = 16U >> std::min<uint32_t>(k, 4);
+            return k <= 4 ? cell_color(x / cell, y / cell) : Pixel{ 128, 128, 128, 255 };
+        }
+    );
+    prep::PreparedScene scene;
+    // Pixel x has u = u0 + (x + 0.5) / 64: level 2's texel x + 0.25 on the default u0.
+    constexpr float u0 = -0.5f + (0.25f / 64.0f);
+    constexpr float v0 = -0.5f + (0.25f / 64.0f);
+    scene.meshes.push_back(mesh_of(quad(-5.0f, 64.0f, { u0, v0 }, 1.0f / 64.0f)));
+    scene.images.push_back(checker);
+    for (const prep::Filter filter : { prep::Filter::Nearest, prep::Filter::Linear })
+    {
+        for (const prep::Wrap wrap : { prep::Wrap::Repeat, prep::Wrap::ClampToEdge })
+        {
+            prep::Sampler s;
+            s.mag = s.min = s.mip = filter;
+            s.wrap_u = s.wrap_v = wrap;
+            s.anisotropy = filter == prep::Filter::Nearest ? 1.0f : 8.0f;
+            scene.samplers.push_back(s);
+            scene.textures.push_back({ 0, static_cast<uint32_t>(scene.samplers.size() - 1) });
+            prep::Material m = material({ 1.0f, 1.0f, 1.0f }, 0.0f, 1.0f);
+            m.base_color_texture.texture = static_cast<uint32_t>(scene.textures.size() - 1);
+            scene.materials.push_back(m);
+        }
+    }
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+
+    constexpr int64_t level_size = size >> 2;
+    const auto texel = [&](int64_t i, int64_t j, prep::Wrap wrap)
+    {
+        const auto wrapped = [&](int64_t c)
+        {
+            return wrap == prep::Wrap::Repeat ? ((c % level_size) + level_size) % level_size
+                                              : std::clamp<int64_t>(c, 0, level_size - 1);
+        };
+        const Pixel p = cell_color(static_cast<uint32_t>(wrapped(i) / 4), static_cast<uint32_t>(wrapped(j) / 4));
+        return DVec{ ref::srgb_decode(p[0] / 255.0), ref::srgb_decode(p[1] / 255.0), ref::srgb_decode(p[2] / 255.0) };
+    };
+    for (uint32_t m = 0; m < scene.materials.size(); ++m)
+    {
+        const prep::Sampler &s = scene.samplers[m];
+        frame::FrameDesc f = frame_of(frame_size, frame_size, true, 64.0f);
+        add_draw(f, 0, m, identity());
+        f.lights.push_back(ambient(1.0f));
+        const render::Image &image = cpu->render(f);
+        for (uint32_t y = 0; y < frame_size; ++y)
+        {
+            for (uint32_t x = 0; x < frame_size; ++x)
+            {
+                const double s_coord = static_cast<double>(u0) + ((x + 0.5) / 64.0);
+                const double t_coord = 1.0 - (static_cast<double>(v0) + ((frame_size - (y + 0.5)) / 64.0));
+                DVec want{};
+                if (s.mag == prep::Filter::Nearest)
+                {
+                    want = texel(
+                        static_cast<int64_t>(std::floor(s_coord * level_size)),
+                        static_cast<int64_t>(std::floor(t_coord * level_size)), s.wrap_u
+                    );
+                }
+                else
+                {
+                    const double fu = (s_coord * level_size) - 0.5;
+                    const double fv = (t_coord * level_size) - 0.5;
+                    const auto i = static_cast<int64_t>(std::floor(fu));
+                    const auto j = static_cast<int64_t>(std::floor(fv));
+                    const double a = fu - std::floor(fu);
+                    const double b = fv - std::floor(fv);
+                    want = (texel(i, j, s.wrap_u) * ((1.0 - a) * (1.0 - b))) +
+                           (texel(i + 1, j, s.wrap_u) * (a * (1.0 - b))) +
+                           (texel(i, j + 1, s.wrap_u) * ((1.0 - a) * b)) + (texel(i + 1, j + 1, s.wrap_u) * (a * b));
+                }
+                expect_display(
+                    pixel(image, x, y), want, 1,
+                    "material " + std::to_string(m) + " at " + std::to_string(x) + "," + std::to_string(y)
+                );
+            }
+        }
+    }
+}
+
+// An instance with a non-uniform scale and a mirrored one shade as the same geometry transformed
+// beforehand: the cofactor carries the normals and the winding needs no second flip.
+TEST(cpu_shading, normal_matrix)
+{
+    constexpr uint32_t width = 96;
+    constexpr uint32_t height = 72;
+    const std::array<std::array<float, 4>, 3> stretched = {
+        { { 1.6f, 0.3f, 0.0f, 0.2f }, { 0.0f, 0.6f, 0.2f, 0.1f }, { 0.4f, 0.0f, 1.0f, -4.0f } }
+    };
+    const std::array<std::array<float, 4>, 3> mirrored = {
+        { { -1.0f, 0.0f, 0.0f, -0.3f }, { 0.0f, 0.9f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.1f, -3.5f } }
+    };
+    const prep::PreparedPrimitive base = sphere(32, 64);
+    const auto transformed = [&](const std::array<std::array<float, 4>, 3> &m)
+    {
+        prep::PreparedPrimitive p = base;
+        const auto apply = [&](const vec3 &v, float w)
+        {
+            return vec3{ (m[0][0] * v.x) + (m[0][1] * v.y) + (m[0][2] * v.z) + (m[0][3] * w),
+                         (m[1][0] * v.x) + (m[1][1] * v.y) + (m[1][2] * v.z) + (m[1][3] * w),
+                         (m[2][0] * v.x) + (m[2][1] * v.y) + (m[2][2] * v.z) + (m[2][3] * w) };
+        };
+        const vec3 a = { m[0][0], m[1][0], m[2][0] };
+        const vec3 b = { m[0][1], m[1][1], m[2][1] };
+        const vec3 c = { m[0][2], m[1][2], m[2][2] };
+        const vec3 ca = cross(b, c);
+        const vec3 cb = cross(c, a);
+        const vec3 cc = cross(a, b);
+        const float det = dot(a, ca);
+        for (size_t i = 0; i < p.positions.size(); ++i)
+        {
+            p.positions[i] = apply(p.positions[i], 1.0f);
+            const vec3 n = base.normals[i];
+            // The inverse transpose, with the determinant's sign so normals stay outward.
+            const vec3 t = ((ca * n.x) + (cb * n.y) + (cc * n.z)) * (det < 0.0f ? -1.0f : 1.0f);
+            p.normals[i] = t * (1.0f / std::sqrt(dot(t, t)));
+        }
+        if (det < 0.0f)
+        {
+            for (size_t i = 0; i < p.indices.size(); i += 3)
+            {
+                std::swap(p.indices[i + 1], p.indices[i + 2]);
+            }
+        }
+        return p;
+    };
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(base));
+    scene.meshes.push_back(mesh_of(transformed(stretched)));
+    scene.meshes.push_back(mesh_of(transformed(mirrored)));
+    scene.materials = { material({ 0.8f, 0.5f, 0.3f }, 0.0f, 0.4f) };
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    const auto lit = [](frame::FrameDesc &f)
+    {
+        f.lights.push_back(directional({ 0.4f, -0.6f, -0.7f }, 2.0f));
+        frame::Light point;
+        point.position = { -2.0f, 1.0f, -1.0f };
+        point.radiance = { 8.0f, 8.0f, 8.0f };
+        point.range = std::numeric_limits<float>::infinity();
+        f.lights.push_back(point);
+    };
+    for (size_t k = 0; k < 2; ++k)
+    {
+        frame::FrameDesc instanced = frame_of(width, height);
+        add_draw(instanced, 0, 0, rows_of(k == 0 ? stretched : mirrored), k == 1);
+        lit(instanced);
+        frame::FrameDesc baked = frame_of(width, height);
+        add_draw(baked, static_cast<uint32_t>(k + 1), 0, identity());
+        lit(baked);
+        const std::vector<uint8_t> a = bytes_of(cpu->render(instanced));
+        const std::vector<uint8_t> b = bytes_of(cpu->render(baked));
+        const parity::DiffStats stats =
+            parity::compare({ width, height, a.data() }, { width, height, b.data() }, nullptr);
+        if (!parity::within(stats, parity::PARITY_LIMITS))
+        {
+            ASSERT_FAIL(
+                "case " + std::to_string(k) + ": mean " + std::to_string(stats.mean) + ", p99 " +
+                std::to_string(stats.p99) + ", share " + std::to_string(stats.share)
+            );
+        }
+    }
+}
+
+// Every tone mapper at exposures -2 and +2 on an emissive plane over each background, against
+// the shared formulas and the background's definitions in double.
+TEST(cpu_shading, post)
+{
+    constexpr uint32_t width = 40;
+    constexpr uint32_t height = 24;
+    prep::PreparedScene scene;
+    // Covers the left half of the view at depth 3.
+    prep::PreparedPrimitive left = quad(-3.0f, 2.0f);
+    for (vec3 &p : left.positions)
+    {
+        p.x -= 2.0f;
+    }
+    scene.meshes.push_back(mesh_of(left));
+    const vec3 emission = { 0.3f, 1.2f, 3.5f };
+    scene.materials = { glow(emission) };
+    scene.environments.push_back(sky_environment());
+    scene.brdf_table = prepared_brdf();
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    render::cpu::ConvertedEnvironment converted = render::cpu::convert_environment(scene.environments[0]);
+    const render::cpu::ShadeEnvironment &env = converted.view;
+
+    const auto tonemap = [](frame::ToneMapper mapper, const DVec &c)
+    {
+        switch (mapper)
+        {
+        case frame::ToneMapper::KhronosNeutral:
+            return ref::khronos_neutral(c);
+        case frame::ToneMapper::Agx:
+            return ref::agx(c);
+        case frame::ToneMapper::Aces:
+            return ref::aces(c);
+        case frame::ToneMapper::None:
+            break;
+        }
+        return DVec{ clamp01(c[0]), clamp01(c[1]), clamp01(c[2]) };
+    };
+    // prep::sample_equirect in double over the converted texels.
+    const auto sky_at = [&](const DVec &d)
+    {
+        const DVec n = unit3(d);
+        const double u = 0.5 + (std::atan2(n[2], n[0]) / (2.0 * PI));
+        const double v = std::acos(std::clamp(n[1], -1.0, 1.0)) / PI;
+        const double fx = (u * env.equirect_width) - 0.5;
+        const double fy = (v * env.equirect_height) - 0.5;
+        const auto x0 = static_cast<int64_t>(std::floor(fx));
+        const auto y0 = static_cast<int64_t>(std::floor(fy));
+        const double ax = fx - std::floor(fx);
+        const double ay = fy - std::floor(fy);
+        const auto at = [&](int64_t x, int64_t y)
+        {
+            x = ((x % env.equirect_width) + env.equirect_width) % env.equirect_width;
+            y = std::clamp<int64_t>(y, 0, env.equirect_height - 1);
+            const float *t = env.equirect + (((y * env.equirect_width) + x) * 3);
+            return DVec{ dbl(t[0]), dbl(t[1]), dbl(t[2]) };
+        };
+        const DVec top = (at(x0, y0) * (1.0 - ax)) + (at(x0 + 1, y0) * ax);
+        const DVec bottom = (at(x0, y0 + 1) * (1.0 - ax)) + (at(x0 + 1, y0 + 1) * ax);
+        return (top * (1.0 - ay)) + (bottom * ay);
+    };
+
+    const vec3 top = { 0.2f, 0.4f, 0.8f };
+    const vec3 bottom = { 0.9f, 0.55f, 0.05f };
+    for (const frame::ToneMapper mapper : { frame::ToneMapper::KhronosNeutral, frame::ToneMapper::Agx,
+                                            frame::ToneMapper::Aces, frame::ToneMapper::None })
+    {
+        for (const float exposure : { -2.0f, 2.0f })
+        {
+            for (const frame::Background background :
+                 { frame::Background::Color, frame::Background::Gradient, frame::Background::Environment })
+            {
+                for (const bool transparent : { false, true })
+                {
+                    if (transparent && background != frame::Background::Color)
+                    {
+                        continue;
+                    }
+                    frame::FrameDesc f = frame_of(width, height);
+                    f.look.tone_mapper = mapper;
+                    f.look.exposure = exposure;
+                    f.look.background = background;
+                    f.look.background_colors = { top, bottom };
+                    f.look.transparent_background = transparent;
+                    // The environment lights the plane too, so only its background frames use it,
+                    // and they check only the background.
+                    const bool sky_frame = background == frame::Background::Environment;
+                    f.look.environment = sky_frame ? 0 : 99;
+                    f.look.environment_intensity = 1.5f;
+                    add_draw(f, 0, 0, identity());
+                    const render::Image &image = cpu->render(f);
+                    ASSERT_EQ(image.has_alpha, transparent);
+                    const double scale = std::exp2(static_cast<double>(exposure));
+                    const DVec covered = tonemap(mapper, wide(emission) * scale);
+                    for (uint32_t y = 0; y < height; ++y)
+                    {
+                        for (uint32_t x = 0; x < width; ++x)
+                        {
+                            const Pixel got = pixel(image, x, y);
+                            const std::string where = "mapper " + std::to_string(static_cast<int>(mapper)) + " ev " +
+                                                      std::to_string(exposure) + " background " +
+                                                      std::to_string(static_cast<int>(background)) + " at " +
+                                                      std::to_string(x) + "," + std::to_string(y);
+                            // The plane's right edge sits at pixel column 20 exactly.
+                            if (x == width / 2 || x + 1 == width / 2)
+                            {
+                                continue;
+                            }
+                            if (x < width / 2)
+                            {
+                                if (!sky_frame)
+                                {
+                                    expect_display(got, covered, 1, where);
+                                }
+                                continue;
+                            }
+                            if (transparent)
+                            {
+                                ASSERT_TRUE(got == (Pixel{ 0, 0, 0, 0 }));
+                                continue;
+                            }
+                            DVec want{};
+                            switch (background)
+                            {
+                            case frame::Background::Color:
+                                want = { ref::srgb_decode(dbl(top.x)), ref::srgb_decode(dbl(top.y)),
+                                         ref::srgb_decode(dbl(top.z)) };
+                                break;
+                            case frame::Background::Gradient:
+                            {
+                                const double t = (y + 0.5) / height;
+                                const DVec mixed = wide(top) + ((wide(bottom) - wide(top)) * t);
+                                want = { ref::srgb_decode(mixed[0]), ref::srgb_decode(mixed[1]),
+                                         ref::srgb_decode(mixed[2]) };
+                                break;
+                            }
+                            case frame::Background::Environment:
+                                want = tonemap(mapper, sky_at(ray_of(width, height, x, y)) * (scale * 1.5));
+                                break;
+                            }
+                            expect_display(got, want, 1, where);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The same frame twice, and after a larger one: nothing carries over between frames.
+TEST(cpu_shading, determinism)
+{
+    const prep::PreparedScene scene = busy_scene();
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    const std::vector<uint8_t> first = bytes_of(cpu->render(busy_frame(160, 96)));
+    ASSERT_TRUE(bytes_of(cpu->render(busy_frame(160, 96))) == first);
+    static_cast<void>(cpu->render(busy_frame(301, 203)));
+    ASSERT_TRUE(bytes_of(cpu->render(busy_frame(160, 96))) == first);
+}
+
+// Tiles go to threads in any split, and the baseline level differs from the best one only in
+// the last bits of the shared math.
+TEST(cpu_shading, threads_and_levels)
+{
+    const prep::PreparedScene scene = busy_scene();
+    const frame::FrameDesc f = busy_frame(211, 137);
+    std::vector<uint8_t> reference;
+    for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
+    {
+        platform::ThreadPool pool(threads);
+        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+        upload(*cpu, scene);
+        const std::vector<uint8_t> image = bytes_of(cpu->render(f));
+        if (reference.empty())
+        {
+            reference = image;
+        }
+        ASSERT_TRUE(image == reference);
+    }
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
+    upload(*baseline, scene);
+    const std::vector<uint8_t> low = bytes_of(baseline->render(f));
+    int worst = 0;
+    for (size_t i = 0; i < low.size(); ++i)
+    {
+        worst = std::max(worst, std::abs(static_cast<int>(low[i]) - static_cast<int>(reference[i])));
+    }
+    ASSERT_TRUE(worst <= 1);
+}
+
+// A pixel's color depends only on its own triangle: adding a triangle with another material next
+// to it, inside the same runs of eight pixels, changes none of its pixels.
+TEST(cpu_shading, neighbors_do_not_matter)
+{
+    constexpr uint32_t width = 64;
+    constexpr uint32_t height = 48;
+    prep::PreparedScene scene;
+    prep::PreparedPrimitive halves;
+    halves.positions = { { -3.0f, -3.0f, -3.0f }, { 0.0f, -3.0f, -3.0f }, { 0.0f, 3.0f, -3.0f },
+                         { -3.0f, 3.0f, -3.0f },  { 3.0f, -3.0f, -3.0f }, { 3.0f, 3.0f, -3.0f } };
+    halves.normals.assign(halves.positions.size(), vec3{ 0.0f, 0.0f, 1.0f });
+    halves.indices = { 0, 1, 2, 0, 2, 3 };
+    prep::PreparedPrimitive right = halves;
+    right.indices = { 1, 4, 5, 1, 5, 2 };
+    scene.meshes.push_back(mesh_of(halves));
+    scene.meshes.push_back(mesh_of(right));
+    scene.materials = { material({ 0.7f, 0.3f, 0.2f }, 0.0f, 0.5f), material({ 0.2f, 0.9f, 0.9f }, 1.0f, 0.2f) };
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    frame::FrameDesc alone = frame_of(width, height);
+    add_draw(alone, 0, 0, identity());
+    alone.lights.push_back(directional({ 0.2f, -0.3f, -1.0f }, 2.0f));
+    frame::FrameDesc both = alone;
+    add_draw(both, 1, 1, identity());
+    const std::vector<uint8_t> a = bytes_of(cpu->render(alone));
+    const std::vector<uint8_t> b = bytes_of(cpu->render(both));
+    for (uint32_t y = 0; y < height; ++y)
+    {
+        for (uint32_t x = 0; x + 1 < width / 2; ++x)
+        {
+            const size_t at = ((size_t{ y } * width) + x) * 4;
+            ASSERT_TRUE(std::equal(
+                a.begin() + static_cast<ptrdiff_t>(at), a.begin() + static_cast<ptrdiff_t>(at + 4),
+                b.begin() + static_cast<ptrdiff_t>(at)
+            ));
+        }
+    }
+}
+
+// The background's equirect mapping in the kernels, polynomial atan2 included, against double
+// atan2 over directions of every octant, the axes and the poles. The bound is the one
+// environment_sample.h states.
+TEST(cpu_shading, equirect_mapping_accuracy)
+{
+    constexpr double bound = 2e-7;
+    const render::cpu::Kernels &kernels = **render::cpu::select_kernels(render::CpuIsa::Best);
+    std::vector<float> xs;
+    std::vector<float> ys;
+    std::vector<float> zs;
+    const auto add = [&](double x, double y, double z)
+    {
+        xs.push_back(static_cast<float>(x));
+        ys.push_back(static_cast<float>(y));
+        zs.push_back(static_cast<float>(z));
+    };
+    for (const DVec &d : { DVec{ 1, 0, 0 }, DVec{ -1, 0, 0 }, DVec{ 0, 1, 0 }, DVec{ 0, -1, 0 }, DVec{ 0, 0, 1 },
+                           DVec{ 0, 0, -1 }, DVec{ 1, 1, 1 }, DVec{ -1, 1e-30, 0 }, DVec{ 1e-30, -1, 1e-30 } })
+    {
+        add(d[0], d[1], d[2]);
+    }
+    uint64_t state = 12345;
+    const auto next = [&state]()
+    {
+        state = (state * 6364136223846793005ULL) + 1442695040888963407ULL;
+        return static_cast<double>(state >> 11U) / 9007199254740992.0;
+    };
+    for (size_t i = 0; i < 200000; ++i)
+    {
+        const double y = (2.0 * next()) - 1.0;
+        const double phi = 2.0 * PI * next();
+        const double r = std::sqrt(1.0 - (y * y));
+        add(r * std::cos(phi), y, r * std::sin(phi));
+    }
+    std::vector<float> u(xs.size());
+    std::vector<float> v(xs.size());
+    render::cpu::SharedArrays arrays;
+    arrays.in[0] = xs.data();
+    arrays.in[1] = ys.data();
+    arrays.in[2] = zs.data();
+    arrays.out[0] = u.data();
+    arrays.out[1] = v.data();
+    arrays.count = xs.size();
+    kernels.environment_probe(render::cpu::ShadeEnvironment{}, render::cpu::EnvironmentProbe::EquirectUv, arrays);
+    double worst = 0.0;
+    for (size_t i = 0; i < xs.size(); ++i)
+    {
+        const double x = dbl(xs[i]);
+        const double y = dbl(ys[i]);
+        const double z = dbl(zs[i]);
+        const double want_u = 0.5 + (std::atan2(z, x) / (2.0 * PI));
+        const double want_v = std::atan2(std::sqrt((x * x) + (z * z)), y) / PI;
+        const double du = std::abs(dbl(u[i]) - want_u);
+        // u = 0 and u = 1 are the same column.
+        worst = std::max({ worst, std::min(du, 1.0 - du), std::abs(dbl(v[i]) - want_v) });
+    }
+    if (worst > bound)
+    {
+        ASSERT_FAIL("worst error " + std::to_string(worst));
+    }
+}
+
+// Faces of six distinct constant colors, sampled just either side of every edge and at every
+// corner at levels 0 and 5: the reads agree across each edge, and the three faces of a corner
+// agree there, as seamless cube sampling requires.
+TEST(cpu_shading, cube_seams)
+{
+    prep::Environment source;
+    source.specular.format = prep::TexelFormat::RGBA16F;
+    source.specular.layers = 6;
+    const std::array<vec3, 6> faces = { vec3{ 1.0f, 0.0f, 0.0f }, vec3{ 0.0f, 1.0f, 0.0f }, vec3{ 0.0f, 0.0f, 1.0f },
+                                        vec3{ 1.0f, 1.0f, 0.0f }, vec3{ 0.0f, 1.0f, 1.0f }, vec3{ 1.0f, 0.0f, 1.0f } };
+    for (uint32_t k = 0; k < 6; ++k)
+    {
+        const uint32_t s = 32U >> k;
+        source.specular.levels.push_back({ s, s, source.specular.texels.size() });
+        for (uint32_t face = 0; face < 6; ++face)
+        {
+            for (uint32_t i = 0; i < s * s; ++i)
+            {
+                const vec3 &c = faces.at(face);
+                const std::array<uint16_t, 4> half = { prep::float_to_half(c.x), prep::float_to_half(c.y),
+                                                       prep::float_to_half(c.z), prep::float_to_half(1.0f) };
+                source.specular.texels.resize(source.specular.texels.size() + sizeof(half));
+                std::memcpy(
+                    source.specular.texels.data() + source.specular.texels.size() - sizeof(half), half.data(),
+                    sizeof(half)
+                );
+            }
+        }
+    }
+    render::cpu::ConvertedEnvironment env = render::cpu::convert_environment(source);
+    ASSERT_EQ(env.view.cube_levels, 6);
+    const render::cpu::Kernels &kernels = **render::cpu::select_kernels(render::CpuIsa::Best);
+    const auto sample = [&](const std::vector<DVec> &directions, float level)
+    {
+        std::vector<float> x;
+        std::vector<float> y;
+        std::vector<float> z;
+        for (const DVec &d : directions)
+        {
+            x.push_back(static_cast<float>(d[0]));
+            y.push_back(static_cast<float>(d[1]));
+            z.push_back(static_cast<float>(d[2]));
+        }
+        std::vector<float> levels(directions.size(), level);
+        std::array<std::vector<float>, 3> out;
+        for (std::vector<float> &o : out)
+        {
+            o.resize(directions.size());
+        }
+        render::cpu::SharedArrays arrays;
+        arrays.in = { x.data(), y.data(), z.data(), levels.data() };
+        arrays.out = { out[0].data(), out[1].data(), out[2].data() };
+        arrays.count = directions.size();
+        kernels.environment_probe(env.view, render::cpu::EnvironmentProbe::Cube, arrays);
+        std::vector<DVec> colors;
+        colors.reserve(directions.size());
+        for (size_t i = 0; i < directions.size(); ++i)
+        {
+            colors.push_back({ dbl(out[0][i]), dbl(out[1][i]), dbl(out[2][i]) });
+        }
+        return colors;
+    };
+    constexpr double eps = 1e-6;
+    for (const float level : { 0.0f, 5.0f })
+    {
+        // Edges: two axes at +-1, the third swept; each point read from both sides.
+        for (size_t a = 0; a < 3; ++a)
+        {
+            const size_t b = (a + 1) % 3;
+            const size_t c = (a + 2) % 3;
+            for (const double sa : { -1.0, 1.0 })
+            {
+                for (const double sb : { -1.0, 1.0 })
+                {
+                    std::vector<DVec> one;
+                    std::vector<DVec> other;
+                    for (int i = -8; i <= 8; ++i)
+                    {
+                        DVec d{};
+                        d.at(a) = sa;
+                        d.at(b) = sb;
+                        d.at(c) = i / 9.0;
+                        DVec p = d;
+                        p.at(b) *= 1.0 - eps;
+                        DVec q = d;
+                        q.at(a) *= 1.0 - eps;
+                        one.push_back(p);
+                        other.push_back(q);
+                    }
+                    const std::vector<DVec> x = sample(one, level);
+                    const std::vector<DVec> y = sample(other, level);
+                    for (size_t i = 0; i < x.size(); ++i)
+                    {
+                        for (size_t ch = 0; ch < 3; ++ch)
+                        {
+                            ASSERT_NEAR(x[i].at(ch), y[i].at(ch), 1e-3);
+                        }
+                    }
+                }
+            }
+        }
+        // Corners: the three faces' reads at the corner direction agree.
+        for (const double sx : { -1.0, 1.0 })
+        {
+            for (const double sy : { -1.0, 1.0 })
+            {
+                for (const double sz : { -1.0, 1.0 })
+                {
+                    const std::vector<DVec> reads = sample(
+                        { { sx, sy * (1.0 - eps), sz * (1.0 - eps) },
+                          { sx * (1.0 - eps), sy, sz * (1.0 - eps) },
+                          { sx * (1.0 - eps), sy * (1.0 - eps), sz } },
+                        level
+                    );
+                    for (size_t ch = 0; ch < 3; ++ch)
+                    {
+                        ASSERT_NEAR(reads[0].at(ch), reads[1].at(ch), 1e-3);
+                        ASSERT_NEAR(reads[0].at(ch), reads[2].at(ch), 1e-3);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(cpu_shading, upload_checks_textures_and_budget)
+{
+    platform::ThreadPool pool(2);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    const uint64_t before = cpu->limits().target_budget;
+    prep::PreparedScene scene = busy_scene();
+    upload(*cpu, scene);
+    ASSERT_TRUE(cpu->limits().target_budget < before);
+    scene.materials[1].emissive_texture.texture = 5;
+    platform::Progress progress;
+    bool threw = false;
+    try
+    {
+        cpu->upload(scene, progress);
+    }
+    catch (const std::out_of_range &)
+    {
+        threw = true;
+    }
+    ASSERT_TRUE(threw);
+}
+
+// Preparation gives every scene with environments a BRDF table, so a shaded frame lit by one
+// without it is malformed input, which the GPU backend rejects the same way.
+TEST(cpu_shading, image_light_needs_brdf_table)
+{
+    platform::ThreadPool pool(2);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    prep::PreparedScene scene = busy_scene();
+    scene.brdf_table = nullptr;
+    upload(*cpu, scene);
+    frame::FrameDesc f = busy_frame(32, 24);
+    bool threw = false;
+    try
+    {
+        static_cast<void>(cpu->render(f));
+    }
+    catch (const std::invalid_argument &)
+    {
+        threw = true;
+    }
+    ASSERT_TRUE(threw);
+    f.draws.clear();
+    f.instances.clear();
+    f.instance_nodes.clear();
+    ASSERT_EQ(cpu->render(f).width, uint32_t{ 32 });
+}
+
+// Agreement with the GPU backend within the parity limits, once the GPU shades (task 3.2a-2).
+TEST(cpu_shading, gpu_agreement)
+{
+    render::GpuOptions options;
+    const char *selector = std::getenv("RASTERMINAL_GPU_DEVICE"); // NOLINT(concurrency-mt-unsafe)
+    options.device = selector != nullptr ? selector : "0";
+    platform::Expected<std::unique_ptr<render::Backend>, render::FallbackReason> made =
+        render::create_gpu_backend(options);
+    if (!made)
+    {
+        const char *require = std::getenv("RASTERMINAL_REQUIRE_GPU"); // NOLINT(concurrency-mt-unsafe)
+        const std::string reason = "no GPU backend: " + made.error().message;
+        if (require != nullptr && std::string_view(require) == "1")
+        {
+            ASSERT_FAIL(reason);
+        }
+        SKIP(reason);
+    }
+    const std::unique_ptr<render::Backend> gpu = std::move(*made);
+    prep::PreparedScene scene = busy_scene();
+    // Anisotropic filtering is implementation-defined (PLAN 5.13): on the plane's grazing footprint
+    // the GPU drivers disagree with each other by more than the limits.
+    scene.samplers[0].anisotropy = 1.0f;
+    platform::ThreadPool pool(8);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    upload(*gpu, scene);
+    constexpr uint32_t width = 320;
+    constexpr uint32_t height = 240;
+    const frame::FrameDesc f = busy_frame(width, height);
+    const std::vector<uint8_t> on_cpu = bytes_of(cpu->render(f));
+    const std::vector<uint8_t> on_gpu = bytes_of(gpu->render(f));
+    // The GPU backend draws covered pixels in the flat stand-in color (linear 0.5) until task
+    // 3.2a-2 makes it shade.
+    size_t covered = 0;
+    size_t flat = 0;
+    for (uint32_t y = 0; y < height; ++y)
+    {
+        for (uint32_t x = 0; x < width; ++x)
+        {
+            const size_t at = ((size_t{ y } * width) + x) * 4;
+            if (cpu->id_at(x, y).has_value())
+            {
+                ++covered;
+                flat += on_gpu[at] == 188 && on_gpu[at + 1] == 188 && on_gpu[at + 2] == 188 ? size_t{ 1 } : size_t{ 0 };
+            }
+        }
+    }
+    // Edge pixels the two rasters split differently are not stand-in on the GPU.
+    if (flat * 10 > covered * 9)
+    {
+        SKIP("the GPU backend draws the stand-in color until task 3.2a-2");
+    }
+    const parity::DiffStats stats =
+        parity::compare({ width, height, on_cpu.data() }, { width, height, on_gpu.data() }, nullptr);
+    if (!parity::within(stats, parity::PARITY_LIMITS))
+    {
+        ASSERT_FAIL(
+            "mean " + std::to_string(stats.mean) + ", p99 " + std::to_string(stats.p99) + ", share " +
+            std::to_string(stats.share)
+        );
+    }
+}
