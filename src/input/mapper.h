@@ -49,7 +49,7 @@ namespace input
         // The terminal reports key releases (the kitty keyboard protocol), so held actions get
         // start and stop instead of steps.
         bool key_releases = false;
-        // --no-input: only the `quit` action's binding and Ctrl+C produce anything.
+        // --no-input: only the `quit` action's binding, Ctrl+C and Ctrl+Z produce anything.
         bool no_input = false;
     };
 

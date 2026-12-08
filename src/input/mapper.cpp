@@ -76,9 +76,15 @@ namespace input
 
     std::optional<Result> Mapper::feed_key(const terminal::KeyEvent &event)
     {
+        // Without the kitty keyboard flags the terminal sends these as signals, which --no-input
+        // does not stop; as keys they act the same.
         if (terminal::is_interrupt(event))
         {
             return typed_result(Result::Type::Quit);
+        }
+        if (terminal::is_suspend(event))
+        {
+            return typed_result(Result::Type::Suspend);
         }
         if (m_options.no_input)
         {
@@ -88,10 +94,6 @@ namespace input
                 return action_result(*id, Phase::Fire);
             }
             return std::nullopt;
-        }
-        if (terminal::is_suspend(event))
-        {
-            return typed_result(Result::Type::Suspend);
         }
 
         // Held keys pair by key code, whatever the layer is now, and swallow their repeats so a

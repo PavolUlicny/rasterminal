@@ -241,13 +241,27 @@ TEST(input_mapper, no_input_keeps_quit_only)
     expect_fires(f, "f", "");
     expect_fires(f, "?", "");
     expect_fires(f, "\x12", "");
-    ASSERT_FALSE(f.feed("\x1a"));
     expect_type(f.feed("\x03"), Result::Type::Quit);
     f.mapper.set_first_person(true);
     ASSERT_FALSE(f.feed("\033[119;1;119u"));
     ASSERT_FALSE(f.mapper.feed(mouse(MouseKind::Wheel, MouseButton::WheelUp, 1, 1), T0));
     ASSERT_FALSE(f.mapper.feed(mouse(MouseKind::Press, MouseButton::Left, 1, 1), T0));
     ASSERT_FALSE(f.mapper.feed(mouse(MouseKind::Press, MouseButton::Left, 1, 1), T0));
+}
+
+// Under the kitty keyboard flags Ctrl+C and Ctrl+Z arrive as keys instead of signals, and
+// --no-input must not swallow them.
+TEST(input_mapper, no_input_keeps_interrupt_and_suspend)
+{
+    for (const bool key_releases : { false, true })
+    {
+        Fixture f({ .key_releases = key_releases, .no_input = true });
+        expect_type(f.feed("\x03"), Result::Type::Quit);
+        expect_type(f.feed("\033[99;5u"), Result::Type::Quit);
+        expect_type(f.feed("\x1a"), Result::Type::Suspend);
+        expect_type(f.feed("\033[122;5u"), Result::Type::Suspend);
+        ASSERT_FALSE(f.feed("\033[122;5:3u"));
+    }
 }
 
 TEST(input_mapper, held_keys_start_and_stop_with_releases)
