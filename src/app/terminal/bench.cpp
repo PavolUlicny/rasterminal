@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <iterator>
 #include <memory>
 #include <numbers>
 #include <numeric>
@@ -161,6 +162,7 @@ namespace app
             std::optional<viewer::BenchGraphics> graphics;
             StartupTimes startup;
             std::vector<Stage> stages;
+            std::vector<Stage> passes; // FrameStats::passes, in the order the backend first reports them
             std::vector<double> bytes;
         };
 
@@ -200,6 +202,18 @@ namespace app
                     line += std::string(10 - std::min<size_t>(number.size(), 9), ' ') + number;
                 }
                 out += line + "\n";
+            }
+            if (!report.passes.empty())
+            {
+                out += "  pass         median (ms)\n";
+                for (const Stage &pass : report.passes)
+                {
+                    std::string line = "  " + std::string(pass.name);
+                    line.resize(11, ' ');
+                    const std::string number = fixed(summarize(pass.samples).median, 3);
+                    line += std::string(10 - std::min<size_t>(number.size(), 9), ' ') + number;
+                    out += line + "\n";
+                }
             }
             if (report.graphics)
             {
@@ -245,6 +259,17 @@ namespace app
                 field(name + "_p95_ms", fixed(s.p95, 4));
                 field(name + "_max_ms", fixed(s.max, 4));
             }
+            std::string passes = "[";
+            for (const Stage &pass : report.passes)
+            {
+                if (passes.size() > 1)
+                {
+                    passes += ',';
+                }
+                passes +=
+                    "{\"name\":" + json_string(pass.name) + ",\"ms\":" + fixed(summarize(pass.samples).median, 4) + "}";
+            }
+            field("passes", passes + "]");
             if (report.graphics)
             {
                 field("bytes", fixed(summarize(report.bytes).median, 0));
@@ -252,6 +277,22 @@ namespace app
             out += "}\n";
             std::fputs(out.c_str(), stdout);
             std::fflush(stdout);
+        }
+
+        void add_pass_samples(std::vector<Stage> &passes, const render::FrameStats &frame_stats)
+        {
+            for (const render::PassTime &pass : frame_stats.passes)
+            {
+                auto found = std::ranges::find_if(
+                    passes, [&pass](const Stage &stage) { return std::string_view(stage.name) == pass.pass; }
+                );
+                if (found == passes.end())
+                {
+                    passes.push_back({ .name = pass.pass, .samples = {} });
+                    found = std::prev(passes.end());
+                }
+                found->samples.push_back(pass.ms);
+            }
         }
 
         int fail(const std::string &message)
@@ -426,6 +467,7 @@ namespace app
                 report.stages[0].samples.push_back(update_ms);
                 report.stages[1].samples.push_back(render_time(frame_stats, render_wall));
                 report.stages[2].samples.push_back(frame_stats.readback_ms);
+                add_pass_samples(report.passes, frame_stats);
                 if (encoder.presenter)
                 {
                     const output::EncodeStats &encode_stats = encoder.presenter->stats();

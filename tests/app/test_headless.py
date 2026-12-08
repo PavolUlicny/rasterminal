@@ -10,6 +10,7 @@ RASTERMINAL_REQUIRE_GPU=1.
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -269,6 +270,12 @@ class HeadlessTest(unittest.TestCase):
         self.assertGreaterEqual(report["threads"], 1)
         self.assertTrue(report["device"])
         self.assertIn("render", text)
+        # Performance reports read the CPU breakdown by these names.
+        self.assertEqual([p["name"] for p in report["passes"]], ["front end", "raster", "shading", "composite"])
+        for p in report["passes"]:
+            self.assertIsInstance(p["ms"], (int, float), p["name"])
+            self.assertTrue(math.isfinite(p["ms"]) and p["ms"] >= 0, p)
+        self.assertIn("composite", text)
 
         for graphics in ("kitty", "sixel", "blocks"):
             report, _ = self.bench("--bench-graphics", graphics)
