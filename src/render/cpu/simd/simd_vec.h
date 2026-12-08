@@ -45,10 +45,13 @@ namespace simd
         }
 
         // GCC compares 256-bit vectors lane by lane in scalar code on a target without them, so
-        // the SSE2 and NEON levels compare the 128-bit halves, which stay in vector registers.
+        // on the SSE2 and NEON levels it compares the 128-bit halves, which stay in vector
+        // registers. Clang splits the 8-wide compare into halves itself, but given the halves it
+        // merges them into one compare again, holds that 8-lane mask in 16-bit lanes, and
+        // narrows and widens it around every use.
         template <class E, class V, class Compare> vi compare(V a, V b, Compare compare) noexcept
         {
-#if defined(RASTERMINAL_SIMD_SSE2) || defined(RASTERMINAL_SIMD_NEON)
+#if (defined(RASTERMINAL_SIMD_SSE2) || defined(RASTERMINAL_SIMD_NEON)) && !defined(__clang__)
             // GCC ignores vector_size on an alias of a dependent type, but not on a member.
             struct Halves
             {
