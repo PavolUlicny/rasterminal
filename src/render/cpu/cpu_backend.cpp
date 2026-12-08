@@ -55,7 +55,7 @@ namespace render
             }
         }
 
-        // Level 0 of an environment's background source in float, which the kernels sample.
+        // Level 0 of an environment's background source in float, sampled per pixel for the kernels.
         struct FloatEnvironment
         {
             bool ready = false;
@@ -113,17 +113,27 @@ namespace render
                     intensity = env.intensity;
                 }
                 job.background = background_of(frame, source, intensity);
-                if (job.background.mode == BackgroundMode::Environment && source != EnvironmentSource::None)
-                {
-                    const FloatEnvironment &env = environment(chosen);
-                    job.equirect = &env.equirect;
-                    job.cube = &env.cube;
-                }
+                const bool sampled = job.background.mode == BackgroundMode::Environment;
+                const FloatEnvironment *env =
+                    sampled && source != EnvironmentSource::None ? &environment(chosen) : nullptr;
 
                 const size_t grain = std::max<size_t>(1, GRAIN_PIXELS / std::max<size_t>(1, job.width));
+                m_radiance.resize(m_pool.concurrency());
                 m_pool.parallel_for(
-                    job.height, grain, [this, &job](size_t first, size_t end, size_t /*slot*/)
-                    { m_kernels.background_rows(job, static_cast<uint32_t>(first), static_cast<uint32_t>(end)); }
+                    job.height, grain,
+                    [this, &job, sampled, env](size_t first, size_t end, size_t slot)
+                    {
+                        const vec3 *radiance = nullptr;
+                        if (sampled)
+                        {
+                            std::vector<vec3> &rows = m_radiance[slot];
+                            sample_rows(job.background, env, job.width, first, end, rows);
+                            radiance = rows.data();
+                        }
+                        m_kernels.background_rows(
+                            job, static_cast<uint32_t>(first), static_cast<uint32_t>(end), radiance
+                        );
+                    }
                 );
 
                 m_image.width = job.width;
@@ -165,6 +175,37 @@ namespace render
             [[nodiscard]] const FrameStats &stats() const override { return m_stats; }
 
           private:
+            // The exposed environment radiance of rows [first, end) through each pixel center;
+            // zero without an environment.
+            static void sample_rows(
+                const Background &bg,
+                const FloatEnvironment *env,
+                uint32_t width,
+                size_t first,
+                size_t end,
+                std::vector<vec3> &out
+            )
+            {
+                out.resize((end - first) * width);
+                for (size_t y = first; y < end; ++y)
+                {
+                    const vec3 row_origin = bg.ray_origin + (bg.ray_y * (static_cast<float>(y) + 0.5f));
+                    vec3 *row = out.data() + ((y - first) * width);
+                    for (uint32_t x = 0; x < width; ++x)
+                    {
+                        const vec3 d = row_origin + (bg.ray_x * (static_cast<float>(x) + 0.5f));
+                        vec3 radiance = { 0.0f, 0.0f, 0.0f };
+                        if (env != nullptr)
+                        {
+                            radiance = bg.source == EnvironmentSource::Equirect
+                                           ? prep::sample_equirect(env->equirect, prep::equirect_uv(normalize(d)))
+                                           : prep::sample_cube(env->cube, 0, d);
+                        }
+                        row[x] = radiance * bg.scale;
+                    }
+                }
+            }
+
             // Converted on first use and kept until the next upload.
             const FloatEnvironment &environment(uint32_t index)
             {
@@ -201,6 +242,7 @@ namespace render
             const prep::PreparedScene *m_scene = nullptr;
             std::vector<FloatEnvironment> m_environments; // per scene environment
             std::vector<uint8_t> m_pixels;
+            std::vector<std::vector<vec3>> m_radiance; // per pool slot, the rows its range samples
             Image m_image;
             FrameStats m_stats;
         };

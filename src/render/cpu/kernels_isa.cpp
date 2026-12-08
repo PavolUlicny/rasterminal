@@ -2,7 +2,6 @@
 
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
-#include "src/prep/cube_map.h"
 #include "src/render/background.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
@@ -217,16 +216,13 @@ namespace render::cpu::RASTERMINAL_ISA
             return { c.x, c.y, c.z };
         }
 
-        // The environment background of one row, eight pixels at a time: radiance per pixel from
-        // `radiance` (a unit-free ray to linear radiance), then the tone mapper `map` and the
-        // display encoding over all eight. Lanes past the row's end are computed on zero radiance
-        // and not stored.
-        template <class Radiance, class Map>
-        void environment_row(const BackgroundJob &job, uint32_t y, Radiance radiance, Map map) noexcept
+        // The environment background of one row, eight pixels at a time: the row's exposed
+        // radiance through the tone mapper `map` and the display encoding. Lanes past the row's
+        // end are computed on zero radiance and not stored.
+        template <class Map>
+        void environment_row(const BackgroundJob &job, uint32_t y, const vec3 *radiance, Map map) noexcept
         {
-            const Background &bg = job.background;
             uint8_t *row = job.pixels + (size_t{ y } * job.stride);
-            const vec3 row_origin = bg.ray_origin + (bg.ray_y * (static_cast<float>(y) + 0.5f));
             alignas(32) std::array<std::array<float, 8>, 3> channels{};
             alignas(32) std::array<std::array<float, 8>, 3> codes{};
             for (uint32_t x0 = 0; x0 < job.width; x0 += 8)
@@ -234,12 +230,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 const uint32_t count = std::min<uint32_t>(8, job.width - x0);
                 for (uint32_t i = 0; i < 8; ++i)
                 {
-                    vec3 l = { 0.0f, 0.0f, 0.0f };
-                    if (i < count)
-                    {
-                        const float px = static_cast<float>(x0 + i) + 0.5f;
-                        l = radiance(row_origin + (bg.ray_x * px)) * bg.scale;
-                    }
+                    const vec3 l = i < count ? radiance[x0 + i] : vec3{ 0.0f, 0.0f, 0.0f };
                     channels[0][i] = l.x;
                     channels[1][i] = l.y;
                     channels[2][i] = l.z;
@@ -263,11 +254,11 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        template <class Radiance>
-        void environment_rows(const BackgroundJob &job, uint32_t first, uint32_t end, Radiance radiance) noexcept
+        void environment_rows(const BackgroundJob &job, uint32_t first, uint32_t end, const vec3 *rows) noexcept
         {
             for (uint32_t y = first; y < end; ++y)
             {
+                const vec3 *radiance = rows + (size_t{ y - first } * job.width);
                 switch (job.background.tone_mapper)
                 {
                 case frame::ToneMapper::KhronosNeutral:
@@ -288,7 +279,8 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        void RASTERMINAL_KERNEL_CALL background_rows(const BackgroundJob &job, uint32_t first, uint32_t end) noexcept
+        void RASTERMINAL_KERNEL_CALL
+        background_rows(const BackgroundJob &job, uint32_t first, uint32_t end, const vec3 *radiance) noexcept
         {
             const Background &bg = job.background;
             switch (bg.mode)
@@ -323,23 +315,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 break;
             case BackgroundMode::Environment:
-                switch (bg.source)
-                {
-                case EnvironmentSource::Equirect:
-                    environment_rows(
-                        job, first, end, [&job](const vec3 &d)
-                        { return prep::sample_equirect(*job.equirect, prep::equirect_uv(normalize(d))); }
-                    );
-                    break;
-                case EnvironmentSource::Cube:
-                    environment_rows(
-                        job, first, end, [&job](const vec3 &d) { return prep::sample_cube(*job.cube, 0, d); }
-                    );
-                    break;
-                case EnvironmentSource::None:
-                    environment_rows(job, first, end, [](const vec3 & /*d*/) { return vec3{ 0.0f, 0.0f, 0.0f }; });
-                    break;
-                }
+                environment_rows(job, first, end, radiance);
                 break;
             }
         }

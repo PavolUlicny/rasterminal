@@ -3,7 +3,7 @@
 // The table of kernels each CPU ISA level exports (PLAN 5.10). Every entry is compiled for its
 // level, so code reaches it only through the table select_kernels (isa.h) chose.
 
-#include "src/prep/cube_map.h"
+#include "src/math/linalg.h"
 #include "src/render/background.h"
 #include "src/render/cpu/isa.h"
 
@@ -46,9 +46,6 @@ namespace render::cpu
         uint32_t height = 0;
         uint8_t *pixels = nullptr; // RGBA8 rows, sRGB-encoded, straight alpha
         size_t stride = 0;
-        // Level 0 of the environment background.source names, in float.
-        const prep::Equirect *equirect = nullptr;
-        const prep::FloatCube *cube = nullptr;
     };
 
     struct Kernels
@@ -59,9 +56,12 @@ namespace render::cpu
         void(RASTERMINAL_KERNEL_CALL *shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
         void(RASTERMINAL_KERNEL_CALL *shared_wide)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
         // Writes rows [first, end) of the job's image. Each pixel depends only on its position, so
-        // the image does not depend on how rows are split between threads.
+        // the image does not depend on how rows are split between threads. `radiance` holds the
+        // exposed environment radiance of those rows at the job's width, row-major, and is read
+        // only for the environment background. The caller samples it: 32-bit MSVC compiles these
+        // objects with __vectorcall as the default, so they call no function defined elsewhere.
         void(RASTERMINAL_KERNEL_CALL *background_rows)(
-            const BackgroundJob &job, uint32_t first, uint32_t end
+            const BackgroundJob &job, uint32_t first, uint32_t end, const vec3 *radiance
         ) noexcept = nullptr;
     };
 
