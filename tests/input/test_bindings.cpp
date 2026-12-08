@@ -450,7 +450,8 @@ TEST(input_bindings, config_errors_name_the_file_and_line)
     expect_text(error_of(line("no-such-action", "x", 3)), "config:3: unknown action \"no-such-action\"");
     expect_text(error_of(line("frame", "ab", 9)), "config:9: \"ab\": not a key name or a single character");
     expect_text(
-        error_of(line("frame", "ctrl+c", 2)), "config:2: \"ctrl+c\": ctrl+c and ctrl+z always quit and suspend"
+        error_of(line("frame", "ctrl+c", 2)),
+        "config:2: \"ctrl+c\": ctrl+c and ctrl+z are reserved for quitting and suspending"
     );
     expect_text(error_of(line("drag-orbit", "x", 1)), "config:1: drag-orbit is a mouse action and takes no key");
     expect_text(error_of(line("set-pivot", "none", 1)), "config:1: set-pivot is a mouse action and takes no key");

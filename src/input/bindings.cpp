@@ -253,7 +253,7 @@ namespace input
         }
         if (key.ctrl && !key.shift && (key.code == 'c' || key.code == 'z'))
         {
-            return Unexpected{ quoted(spec) + ": ctrl+c and ctrl+z always quit and suspend" };
+            return Unexpected{ quoted(spec) + ": ctrl+c and ctrl+z are reserved for quitting and suspending" };
         }
         return std::optional<Key>{ key };
     }
