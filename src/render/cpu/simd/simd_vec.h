@@ -43,6 +43,29 @@ namespace simd
         {
             return __builtin_bit_cast(vi, v);
         }
+
+        // GCC compares 256-bit vectors lane by lane in scalar code on a target without them, so
+        // the SSE2 and NEON levels compare the 128-bit halves, which stay in vector registers.
+        template <class E, class V, class Compare> vi compare(V a, V b, Compare compare) noexcept
+        {
+#if defined(RASTERMINAL_SIMD_SSE2) || defined(RASTERMINAL_SIMD_NEON)
+            // GCC ignores vector_size on an alias of a dependent type, but not on a member.
+            struct Halves
+            {
+                E __attribute__((vector_size(16))) lo, hi;
+            };
+            using HalfMask = int32_t __attribute__((vector_size(16)));
+            struct MaskHalves
+            {
+                HalfMask lo, hi;
+            };
+            const auto x = __builtin_bit_cast(Halves, a);
+            const auto y = __builtin_bit_cast(Halves, b);
+            return __builtin_bit_cast(vi, MaskHalves{ compare(x.lo, y.lo), compare(x.hi, y.hi) });
+#else
+            return compare(a, b);
+#endif
+        }
     } // namespace detail
 
     struct m32x8
@@ -234,27 +257,27 @@ namespace simd
 
     inline m32x8 operator==(const f32x8 &a, const f32x8 &b) noexcept
     {
-        return m32x8{ a.v == b.v };
+        return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x == y; }) };
     }
     inline m32x8 operator!=(const f32x8 &a, const f32x8 &b) noexcept
     {
-        return m32x8{ a.v != b.v };
+        return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x != y; }) };
     }
     inline m32x8 operator<(const f32x8 &a, const f32x8 &b) noexcept
     {
-        return m32x8{ a.v < b.v };
+        return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x < y; }) };
     }
     inline m32x8 operator<=(const f32x8 &a, const f32x8 &b) noexcept
     {
-        return m32x8{ a.v <= b.v };
+        return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x <= y; }) };
     }
     inline m32x8 operator>(const f32x8 &a, const f32x8 &b) noexcept
     {
-        return m32x8{ a.v > b.v };
+        return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x > y; }) };
     }
     inline m32x8 operator>=(const f32x8 &a, const f32x8 &b) noexcept
     {
-        return m32x8{ a.v >= b.v };
+        return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x >= y; }) };
     }
 
     inline f32x8 select(const m32x8 &m, const f32x8 &a, const f32x8 &b) noexcept
@@ -363,27 +386,27 @@ namespace simd
 
     inline m32x8 operator==(const i32x8 &a, const i32x8 &b) noexcept
     {
-        return m32x8{ a.v == b.v };
+        return m32x8{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x == y; }) };
     }
     inline m32x8 operator!=(const i32x8 &a, const i32x8 &b) noexcept
     {
-        return m32x8{ a.v != b.v };
+        return m32x8{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x != y; }) };
     }
     inline m32x8 operator<(const i32x8 &a, const i32x8 &b) noexcept
     {
-        return m32x8{ a.v < b.v };
+        return m32x8{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x < y; }) };
     }
     inline m32x8 operator<=(const i32x8 &a, const i32x8 &b) noexcept
     {
-        return m32x8{ a.v <= b.v };
+        return m32x8{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x <= y; }) };
     }
     inline m32x8 operator>(const i32x8 &a, const i32x8 &b) noexcept
     {
-        return m32x8{ a.v > b.v };
+        return m32x8{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x > y; }) };
     }
     inline m32x8 operator>=(const i32x8 &a, const i32x8 &b) noexcept
     {
-        return m32x8{ a.v >= b.v };
+        return m32x8{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x >= y; }) };
     }
 
     inline i32x8 select(const m32x8 &m, const i32x8 &a, const i32x8 &b) noexcept
@@ -446,27 +469,27 @@ namespace simd
 
     inline m32x8 operator==(const u32x8 &a, const u32x8 &b) noexcept
     {
-        return m32x8{ a.v == b.v };
+        return m32x8{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x == y; }) };
     }
     inline m32x8 operator!=(const u32x8 &a, const u32x8 &b) noexcept
     {
-        return m32x8{ a.v != b.v };
+        return m32x8{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x != y; }) };
     }
     inline m32x8 operator<(const u32x8 &a, const u32x8 &b) noexcept
     {
-        return m32x8{ a.v < b.v };
+        return m32x8{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x < y; }) };
     }
     inline m32x8 operator<=(const u32x8 &a, const u32x8 &b) noexcept
     {
-        return m32x8{ a.v <= b.v };
+        return m32x8{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x <= y; }) };
     }
     inline m32x8 operator>(const u32x8 &a, const u32x8 &b) noexcept
     {
-        return m32x8{ a.v > b.v };
+        return m32x8{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x > y; }) };
     }
     inline m32x8 operator>=(const u32x8 &a, const u32x8 &b) noexcept
     {
-        return m32x8{ a.v >= b.v };
+        return m32x8{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x >= y; }) };
     }
 
     inline u32x8 select(const m32x8 &m, const u32x8 &a, const u32x8 &b) noexcept
