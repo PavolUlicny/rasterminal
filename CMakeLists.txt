@@ -714,10 +714,18 @@ rasterminal_module(viewer
 set(RASTERMINAL_EXE_LINK_OPTS
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>>:-Wno-maybe-uninitialized>)
 
-# The app module is the executable.
+# The app module is the executable. The tests compile the sources other than main again.
+set(RASTERMINAL_APP_SOURCES
+  src/app/terminal/help.cpp
+  src/app/terminal/progress_line.cpp
+  src/app/terminal/supersample.cpp
+  src/app/terminal/startup.cpp
+  src/app/terminal/launch.cpp
+  src/app/terminal/headless.cpp
+  src/app/terminal/bench.cpp)
 add_executable(rasterminal
   src/app/terminal/main.cpp
-  src/app/terminal/help.cpp
+  ${RASTERMINAL_APP_SOURCES}
   ${RASTERMINAL_WINDOWS_MANIFEST})
 target_link_libraries(rasterminal PRIVATE
   rasterminal_viewer
@@ -846,11 +854,14 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/viewer/test_info.cpp
     tests/viewer/test_hud_content.cpp
     tests/viewer/test_launch.cpp
+    tests/app/test_progress_line.cpp
+    tests/app/test_supersample.cpp
+    tests/app/test_bench.cpp
     tests/input/test_bindings.cpp
     tests/input/test_mapper.cpp
     tests/parity/image_diff.cpp
     tests/parity/test_image_diff.cpp
-    src/app/terminal/help.cpp
+    ${RASTERMINAL_APP_SOURCES}
     ${RASTERMINAL_WINDOWS_MANIFEST})
   target_link_libraries(rasterminal_tests PRIVATE
     rasterminal_viewer

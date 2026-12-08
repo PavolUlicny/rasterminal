@@ -1,3 +1,5 @@
+#include "src/app/terminal/bench.h"
+#include "src/app/terminal/headless.h"
 #include "src/app/terminal/help.h"
 #include "src/version.h"
 #include "src/viewer/command_line.h"
@@ -5,7 +7,9 @@
 #include "src/viewer/formats.h"
 #include "src/viewer/info.h"
 
+#include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -22,8 +26,8 @@ namespace
     }
 } // namespace
 
-// The viewer is being rewritten. Until the app module lands, the binary parses its options and
-// config, answers --help, --version, --formats and --info, and refuses everything else.
+// The viewer is being rewritten. Until the interactive loop lands, the binary answers --help,
+// --version, --formats, --info, --output and --bench, and refuses everything else.
 int main(int argc, char *argv[])
 {
     const std::vector<std::string_view> args(argv + 1, argv + argc);
@@ -65,6 +69,33 @@ int main(int argc, char *argv[])
     if (line->info)
     {
         return viewer::print_info(line->files, *settings, stdout, stderr);
+    }
+    if (settings->output)
+    {
+        if (const std::optional<std::string> error = app::unsupported_output(*settings->output))
+        {
+            return usage_error(*error);
+        }
+    }
+    if (settings->bench && line->files.size() > 1)
+    {
+        return usage_error("--bench takes one file, but " + std::to_string(line->files.size()) + " were given");
+    }
+    try
+    {
+        if (const std::optional<std::string> &path = settings->output)
+        {
+            return app::render_output(*settings, *path, line->files.front());
+        }
+        if (const std::optional<uint32_t> frames = settings->bench)
+        {
+            return app::run_bench(*settings, *frames, line->files.front());
+        }
+    }
+    catch (const std::exception &e)
+    {
+        std::fprintf(stderr, "rasterminal: %s\n", e.what());
+        return 1;
     }
     std::fputs("rasterminal: not implemented\n", stderr);
     return 1;

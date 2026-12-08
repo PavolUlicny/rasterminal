@@ -1,0 +1,38 @@
+#pragma once
+
+#include "src/app/terminal/startup.h"
+#include "src/frame/frame_input.h"
+#include "src/frame/look.h"
+#include "src/platform/expected.h"
+#include "src/viewer/launch.h"
+#include "src/viewer/settings.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <span>
+#include <string>
+
+namespace app
+{
+    struct Launch
+    {
+        viewer::LaunchCamera camera;
+        frame::FrameInput input; // supersample fitted to the backend
+    };
+
+    // Between startup and the first frame: prints the fallback line and the load notes to `err`,
+    // then builds the launch camera and frame input for a width x height output and fits the
+    // supersample factor to the backend, printing its note when the factor is reduced. Errors are
+    // the message to print after "rasterminal: ".
+    [[nodiscard]] platform::Expected<Launch, std::string> launch(
+        const viewer::Settings &settings,
+        const Loaded &loaded,
+        const frame::Look &first_look,
+        uint32_t width,
+        uint32_t height,
+        std::FILE *err
+    );
+
+    // "note: <message>" per line, as the import notes print.
+    void print_notes(std::span<const std::string> notes, std::FILE *err);
+} // namespace app
