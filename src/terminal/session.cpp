@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace terminal
 {
@@ -357,7 +358,10 @@ namespace terminal
             }
             entered = true;
             mouse = with_mouse;
-            std::string bytes;
+            // The modes a stalled leave could not undo are undone first, so each stack the
+            // terminal keeps (kitty keyboard flags, titles) holds one entry of ours at most.
+            std::string bytes = std::move(unsent);
+            unsent.clear();
             apply(bytes, ALTERNATE_SCREEN);
             if (caps.kitty_keyboard)
             {
@@ -386,6 +390,7 @@ namespace terminal
         {
             if (!entered)
             {
+                send_unsent();
                 return;
             }
             console_title.restore();
@@ -402,14 +407,41 @@ namespace terminal
                     span = { bytes.data(), bytes.size() };
                     platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 1000);
                 }
+                // Output that another program stopped (tcflow) takes nothing; the rest goes later.
+                unsent.assign(span.data, span.size);
             }
             platform::disable_raw_mode(&console);
-            restore.disarm();
+            if (unsent.empty())
+            {
+                restore.disarm();
+            }
+            else
+            {
+                // A termination signal while the terminal still waits for these sends them then.
+                restore.arm(console, console_title, terminal.fds.out, unsent);
+            }
             quick_edit.reset();
             entered = false;
             undo_count = 0;
             title_pushed = false;
             frame_cut = false;
+        }
+
+        // The rest of a stalled leave, outside the session, as the exit's last chance.
+        void send_unsent()
+        {
+            if (unsent.empty() || closed)
+            {
+                return;
+            }
+            platform::restart_terminal_output_for_cleanup(terminal.fds.out);
+            platform::OutputSpan span = { unsent.data(), unsent.size() };
+            platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 1000);
+            unsent.assign(span.data, span.size);
+            if (unsent.empty())
+            {
+                restore.disarm();
+            }
         }
 
         void suspend()
@@ -459,6 +491,7 @@ namespace terminal
         bool mouse = false;
         bool title_pushed = false;
         bool frame_cut = false; // a write stopped partway; the next one sends frame_reset first
+        std::string unsent;     // the end of leave bytes a stalled terminal did not take
         bool closed = false;
     };
 
