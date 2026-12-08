@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""The headless modes through the real binary: --output, --bench and their errors.
+
+  test_headless.py --rasterminal BIN [unittest arguments]
+
+GPU cases use the Vulkan driver the environment selects (VK_DRIVER_FILES) and the device that
+RASTERMINAL_GPU_DEVICE names (index 0 when unset). Without a device they skip, unless
+RASTERMINAL_REQUIRE_GPU=1.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+FIXTURE = REPO / "tests/fixtures/spot_wide.gltf"
+LAVAPIPE = Path("/usr/share/vulkan/icd.d/lvp_icd.json")
+TIMEOUT = 300
+
+RASTERMINAL = None
+
+
+def read_png(path):
+    """(width, height, channels, rows): 8-bit RGB or RGBA, rows unfiltered."""
+    data = Path(path).read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
+    pos = 8
+    idat = b""
+    width = height = channels = None
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            width, height, depth, color = struct.unpack(">IIBB", body[:10])
+            assert depth == 8, f"bit depth {depth}"
+            channels = {2: 3, 6: 4}[color]
+        elif kind == b"IDAT":
+            idat += body
+    raw = zlib.decompress(idat)
+    stride = width * channels
+    rows = []
+    previous = bytearray(stride)
+    for y in range(height):
+        start = y * (stride + 1)
+        kind = raw[start]
+        line = bytearray(raw[start + 1:start + 1 + stride])
+        for x in range(stride):
+            left = line[x - channels] if x >= channels else 0
+            up = previous[x]
+            corner = previous[x - channels] if x >= channels else 0
+            if kind == 1:
+                line[x] = (line[x] + left) & 0xFF
+            elif kind == 2:
+                line[x] = (line[x] + up) & 0xFF
+            elif kind == 3:
+                line[x] = (line[x] + (left + up) // 2) & 0xFF
+            elif kind == 4:
+                p = left + up - corner
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - corner)
+                pred = left if pa <= pb and pa <= pc else (up if pb <= pc else corner)
+                line[x] = (line[x] + pred) & 0xFF
+        rows.append(bytes(line))
+        previous = line
+    return width, height, channels, rows
+
+
+def gpu_device():
+    return os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
+
+
+def gpu_required():
+    return os.environ.get("RASTERMINAL_REQUIRE_GPU") == "1"
+
+
+class HeadlessTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="headless-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def run_binary(self, *args, env=None, stdin=subprocess.DEVNULL):
+        merged = dict(os.environ)
+        merged.pop("RASTERMINAL_CPU_ISA", None)
+        merged.update(env or {})
+        return subprocess.run([str(RASTERMINAL), "--no-config", *map(str, args)], env=merged, stdin=stdin,
+                              capture_output=True, timeout=TIMEOUT)
+
+    def output(self, name, *args, env=None):
+        """Renders FIXTURE to a PNG in the temporary directory; returns (process, path)."""
+        path = self.tmp / name
+        proc = self.run_binary("--output", path, *args, FIXTURE, env=env)
+        return proc, path
+
+    def assert_ok(self, proc):
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors="replace"))
+
+    def test_cpu_png(self):
+        proc, path = self.output("cpu.png", "--backend", "cpu", "--size", "64x48")
+        self.assert_ok(proc)
+        self.assertEqual(proc.stdout, b"")
+        width, height, channels, rows = read_png(path)
+        self.assertEqual((width, height, channels), (64, 48, 3))
+        # Background only until the shading lands: a vertical gradient, light at the top.
+        for row in rows:
+            self.assertEqual(row, row[:3] * width)
+        self.assertGreater(sum(rows[0][:3]), sum(rows[-1][:3]))
+
+    def test_default_size(self):
+        proc, path = self.output("default.png", "--backend", "cpu")
+        self.assert_ok(proc)
+        self.assertEqual(read_png(path)[:3], (1920, 1080, 3))
+
+    def test_transparent_background(self):
+        proc, path = self.output("alpha.png", "--backend", "cpu", "--size", "16x8", "--transparent-background")
+        self.assert_ok(proc)
+        width, height, channels, rows = read_png(path)
+        self.assertEqual(channels, 4)
+        self.assertTrue(all(row[x] == 0 for row in rows for x in range(3, len(row), 4)))
+
+    # The CPU backend's image does not depend on the thread count (PLAN 5.10). The environment
+    # background is the case whose rows the pool splits.
+    def test_thread_count_does_not_change_the_image(self):
+        common = ["--backend", "cpu", "--size", "320x200", "--background", "environment"]
+        one, one_path = self.output("j1.png", "-j", "1", *common)
+        many, many_path = self.output("j16.png", "-j", "16", *common)
+        self.assert_ok(one)
+        self.assert_ok(many)
+        self.assertEqual(one_path.read_bytes(), many_path.read_bytes())
+
+    # --output never reads the terminal: with stdin a pipe nobody writes, a read would block.
+    def test_output_leaves_stdin_alone(self):
+        path = self.tmp / "stdin.png"
+        proc = subprocess.Popen([str(RASTERMINAL), "--no-config", "--backend", "cpu", "--size", "8x8", "--output",
+                                 str(path), str(FIXTURE)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        try:
+            proc.wait(timeout=60)
+        finally:
+            proc.kill()
+            proc.stdin.close()
+            stdout = proc.stdout.read()
+            proc.stdout.close()
+            proc.stderr.close()
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(stdout, b"")
+        self.assertTrue(path.exists())
+
+    def test_progress_line_absent_when_stderr_is_not_a_terminal(self):
+        proc, _ = self.output("quiet.png", "--backend", "cpu", "--size", "8x8")
+        self.assert_ok(proc)
+        self.assertNotIn(b"\r", proc.stderr)
+
+    def gpu_run(self, name, *args):
+        proc, path = self.output(name, "--backend", "gpu", "--gpu", gpu_device(), *args)
+        if proc.returncode != 0 and b"no GPU backend" in proc.stderr:
+            reason = proc.stderr.decode(errors="replace").strip()
+            if gpu_required():
+                self.fail(reason)
+            self.skipTest(reason)
+        return proc, path
+
+    # The gradient is byte-identical on both backends (task 3.1a), so the images must match.
+    def test_gpu_png_matches_cpu(self):
+        gpu, gpu_path = self.gpu_run("gpu.png", "--size", "64x48")
+        self.assert_ok(gpu)
+        self.assertNotIn(b"VUID", gpu.stderr)
+        cpu, cpu_path = self.output("cpu.png", "--backend", "cpu", "--size", "64x48")
+        self.assert_ok(cpu)
+        self.assertEqual(read_png(gpu_path), read_png(cpu_path))
+
+    def test_gpu_backend_without_a_device_fails_with_the_reason(self):
+        proc, path = self.output("none.png", "--backend", "gpu", "--size", "8x8",
+                                 env={"VK_DRIVER_FILES": str(self.tmp / "missing_icd.json")})
+        self.assertEqual(proc.returncode, 1)
+        err = proc.stderr.decode(errors="replace")
+        self.assertIn("rasterminal: no GPU backend: ", err)
+        self.assertIn("no Vulkan devices found", err)
+        self.assertFalse(path.exists())
+
+    # Auto never picks a CPU-type device, so lavapipe alone lists it without using it.
+    @unittest.skipUnless(LAVAPIPE.exists(), "lavapipe is not installed")
+    def test_gpu_backend_lists_the_devices_it_found(self):
+        proc, _ = self.output("lvp.png", "--backend", "gpu", "--size", "8x8", env={"VK_DRIVER_FILES": str(LAVAPIPE)})
+        err = proc.stderr.decode(errors="replace")
+        if "this build has no GPU backend" in err:
+            self.skipTest("built without RASTERMINAL_GPU")
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertIn("Vulkan devices, by --gpu index:\n  0: llvmpipe", err)
+
+    def test_auto_backend_falls_back_to_the_cpu(self):
+        proc, path = self.output("auto.png", "--backend", "auto", "--size", "64x48",
+                                 env={"VK_DRIVER_FILES": str(self.tmp / "missing_icd.json")})
+        self.assert_ok(proc)
+        err = proc.stderr.decode(errors="replace")
+        self.assertEqual(err.count("rasterminal: using the CPU backend: "), 1, err)
+        cpu, cpu_path = self.output("cpu.png", "--backend", "cpu", "--size", "64x48")
+        self.assert_ok(cpu)
+        self.assertEqual(path.read_bytes(), cpu_path.read_bytes())
+
+    def bench(self, *args):
+        proc = self.run_binary("--backend", "cpu", "--bench", "5", "--bench-warmup", "1", "--bench-size", "64x48",
+                               "--bench-json", *args, FIXTURE)
+        self.assert_ok(proc)
+        return json.loads(proc.stdout), proc.stderr.decode(errors="replace")
+
+    # bench/renderer/perf.py reads render_ms, render_p95_ms, load_ms, and with a presenter
+    # encode_ms and bytes; without one, encode_ms must be absent so it compares render times.
+    def test_bench_json(self):
+        report, text = self.bench()
+        for key in ("render_ms", "render_p95_ms", "render_max_ms", "readback_ms", "update_ms", "load_ms",
+                    "device_ms", "startup_ms", "upload_ms"):
+            self.assertIsInstance(report[key], (int, float), key)
+        self.assertNotIn("encode_ms", report)
+        self.assertNotIn("bytes", report)
+        self.assertEqual(report["backend"], "cpu")
+        self.assertEqual((report["width"], report["height"], report["frames"]), (64, 48, 5))
+        self.assertGreaterEqual(report["threads"], 1)
+        self.assertTrue(report["device"])
+        self.assertIn("render", text)
+
+        for graphics in ("kitty", "sixel", "blocks"):
+            report, _ = self.bench("--bench-graphics", graphics)
+            self.assertEqual(report["graphics"], graphics)
+            for key in ("encode_ms", "encode_p95_ms", "write_ms", "write_max_ms", "bytes"):
+                self.assertIsInstance(report[key], (int, float), f"{graphics} {key}")
+            # Blocks repaint only changed cells, and a background-only image never changes after
+            # the warmup frame.
+            if graphics != "blocks":
+                self.assertGreater(report["bytes"], 0)
+
+    def test_rejected_outputs(self):
+        for value, feature in (("-", "standard output"), (str(self.tmp / "f{frame}.png"), "{frame}")):
+            proc = self.run_binary("--output", value, FIXTURE)
+            self.assertEqual(proc.returncode, 2, value)
+            self.assertIn(feature, proc.stderr.decode(errors="replace"))
+            self.assertEqual(proc.stdout, b"")
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_errors_after_loading(self):
+        proc, _ = self.output("camera.png", "--backend", "cpu", "--camera", "nope")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("--camera: the file has no camera named 'nope'", proc.stderr.decode(errors="replace"))
+
+        # The load fails while the device job may still run; the binary waits for it and exits.
+        proc = self.run_binary("--backend", "auto", "--output", self.tmp / "x.png", self.tmp / "missing.gltf")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("missing.gltf", proc.stderr.decode(errors="replace"))
+
+    def test_supersample_note(self):
+        proc, _ = self.output("ss.png", "--backend", "cpu", "--size", "8x8", "--supersample", "2")
+        self.assert_ok(proc)
+        self.assertIn("--supersample 2 reduced to 1", proc.stderr.decode(errors="replace"))
+
+
+def main():
+    global RASTERMINAL
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--rasterminal", required=True, type=Path)
+    args, rest = parser.parse_known_args()
+    RASTERMINAL = args.rasterminal.resolve()
+    unittest.main(argv=[sys.argv[0], *rest])
+
+
+if __name__ == "__main__":
+    main()

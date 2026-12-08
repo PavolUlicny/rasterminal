@@ -956,7 +956,12 @@ if(RASTERMINAL_BUILD_TESTS)
              COMMAND Python3::Interpreter tests/parity/test_parity.py
                      --compare $<TARGET_FILE:rasterminal_compare> --rasterminal $<TARGET_FILE:rasterminal>
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    # The headless modes end to end, through the real binary.
+    add_test(NAME headless
+             COMMAND Python3::Interpreter tests/app/test_headless.py --rasterminal $<TARGET_FILE:rasterminal>
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   endif()
+  add_dependencies(rasterminal_tests rasterminal)
 
   # $<CONFIG> makes the check target work with single-config and multi-config generators.
   add_custom_target(check
