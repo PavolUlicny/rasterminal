@@ -2,6 +2,7 @@
 
 #include "src/import/formats/assimp_scan.h"
 #include "src/platform/path.h"
+#include "src/platform/stack_thread.h"
 
 #include <algorithm>
 #include <array>
@@ -12,12 +13,21 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <ios>
 #include <iosfwd>
 #include <istream>
 #include <limits>
+#include <map>
+#include <optional>
+#include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
+
+#include "pugixml.hpp"
 
 namespace importer::assimp
 {
@@ -455,9 +465,19 @@ namespace importer::assimp
             return plane <= size && (!saw_depth || depth == 0 || (depth <= u32_max && depth <= size / plane));
         }
 
-        // Whether pugixml, which Assimp's AMF reader uses, would read the file as UTF-16 or
-        // UTF-32: a byte order mark, or '<' as a wide character. The checks below read bytes and
-        // would see no tags in such a file.
+        // Whether pugixml, which Assimp's XML readers use, would read a document that starts
+        // with `head` as UTF-16 or UTF-32: a byte order mark, or '<' as a wide character.
+        bool is_wide_xml(std::string_view head)
+        {
+            // pugixml's UTF-16 and UTF-32 cases; UTF-32 LE starts like UTF-16 LE.
+            constexpr std::array<std::string_view, 6> kWide = {
+                std::string_view("\xFE\xFF", 2), std::string_view("\xFF\xFE", 2),     std::string_view("\0<", 2),
+                std::string_view("<\0", 2),      std::string_view("\0\0\xFE\xFF", 4), std::string_view("\0\0\0<", 4),
+            };
+            return std::ranges::any_of(kWide, [&](std::string_view prefix) { return head.starts_with(prefix); });
+        }
+
+        // The AMF checks below read bytes and would see no tags in a wide file.
         bool amf_is_wide(const std::string &path)
         {
             std::ifstream in(platform::utf8_path(path), std::ios::binary);
@@ -466,12 +486,7 @@ namespace importer::assimp
             {
                 return false;
             }
-            // pugixml's UTF-16 and UTF-32 cases; UTF-32 LE starts like UTF-16 LE.
-            constexpr std::array<std::string_view, 6> kWide = {
-                std::string_view("\xFE\xFF", 2), std::string_view("\xFF\xFE", 2),     std::string_view("\0<", 2),
-                std::string_view("<\0", 2),      std::string_view("\0\0\xFE\xFF", 4), std::string_view("\0\0\0<", 4),
-            };
-            return std::ranges::any_of(kWide, [&](std::string_view prefix) { return head.starts_with(prefix); });
+            return is_wide_xml(head);
         }
 
         // AMF multiplies texture dimensions in 32 bits and infers a missing depth by division.
@@ -677,6 +692,438 @@ namespace importer::assimp
             }
             return in.eof();
         }
+
+        // Assimp's Collada loader builds its node tree by recursion: a level for the visual scene,
+        // each <node> nested in it and each node an <instance_node> brings in, and references can
+        // form a cycle. A level took 1.2 KiB of stack in GCC Release builds, 32-bit and 64-bit,
+        // and 2.9 KiB in a GCC Debug build with ASan; at COLLADA_LEVEL_BYTES a level, which
+        // leaves room for other compilers, the deepest tree accepted fills half the load stack.
+        constexpr size_t MAX_COLLADA_DEPTH = 2048;
+        constexpr size_t COLLADA_LEVEL_BYTES = 4096;
+        static_assert(MAX_COLLADA_DEPTH * COLLADA_LEVEL_BYTES * 2 <= platform::LOAD_STACK_BYTES);
+
+        // One tag of a Collada document as the hierarchy walk sees it.
+        struct ColladaTag
+        {
+            std::string_view name;
+            bool closing = false;
+            bool empty = false;
+        };
+
+        bool is_scene_node(const ColladaTag &tag)
+        {
+            return tag.name == "node" || tag.name == "visual_scene";
+        }
+
+        // next_xml_tag reads through the stream a character at a time, which on markup-heavy
+        // Collada takes as long as Assimp's own parse. This skips text in bulk and reads plain
+        // tags from the stream buffer, and leaves comments, CDATA, processing instructions and
+        // declarations to next_xml_tag.
+        int next_collada_tag(std::istream &in, std::string &tag)
+        {
+            if (!in.ignore(std::numeric_limits<std::streamsize>::max(), '<'))
+            {
+                return 0;
+            }
+            const int first = in.peek();
+            if (first == '!' || first == '?')
+            {
+                in.unget();
+                return next_xml_tag(in, tag);
+            }
+            // The stream buffer's own reads skip the per-call setup of the stream's.
+            std::streambuf &buffer = *in.rdbuf();
+            tag = "<";
+            char quote = 0;
+            for (;;)
+            {
+                const int next = buffer.sbumpc();
+                if (next == std::char_traits<char>::eof())
+                {
+                    in.setstate(std::ios::eofbit);
+                    return -1;
+                }
+                const auto c = static_cast<char>(next);
+                tag.push_back(c);
+                if (quote != 0)
+                {
+                    quote = c == quote ? 0 : quote;
+                }
+                else if (c == '"' || c == '\'')
+                {
+                    quote = c;
+                }
+                else if (c == '>')
+                {
+                    return 1;
+                }
+            }
+        }
+
+        // Calls `visit` with each tag after the <COLLADA> document element and the scene nodes
+        // open around it, innermost last, until the document element closes. False when the
+        // document is not Collada or its markup is malformed, which Assimp reports itself.
+        bool walk_collada(
+            std::istream &in, const std::function<void(const std::string &, const ColladaTag &, size_t)> &visit
+        )
+        {
+            std::string tag;
+            if (next_collada_tag(in, tag) != 1 || !opens_element(tag, "COLLADA") || tag[tag.size() - 2] == '/')
+            {
+                return false;
+            }
+            std::vector<bool> open; // each open element: whether it is a scene node
+            size_t open_nodes = 0;
+            for (;;)
+            {
+                const int result = next_collada_tag(in, tag);
+                ColladaTag parsed;
+                if (result <= 0 || !xml_tag(tag, parsed.name, parsed.closing, parsed.empty))
+                {
+                    return false;
+                }
+                if (parsed.closing)
+                {
+                    if (open.empty())
+                    {
+                        return true;
+                    }
+                    if (open.back())
+                    {
+                        open_nodes--;
+                    }
+                    open.pop_back();
+                    continue;
+                }
+                visit(tag, parsed, open_nodes);
+                if (!parsed.empty)
+                {
+                    const bool scene_node = is_scene_node(parsed);
+                    open.push_back(scene_node);
+                    if (scene_node)
+                    {
+                        open_nodes++;
+                    }
+                }
+            }
+        }
+
+        // The key an <instance_node> inside a scene node names, which Assimp resolves to the
+        // node or visual scene with that id, else to one with that name.
+        std::optional<std::string> instance_key(const std::string &tag, const ColladaTag &parsed, size_t open_nodes)
+        {
+            if (parsed.name != "instance_node" || open_nodes == 0)
+            {
+                return std::nullopt;
+            }
+            std::optional<std::string> url = xml_attribute(tag, "url");
+            if (!url || !url->starts_with('#'))
+            {
+                return std::nullopt;
+            }
+            return url->substr(1);
+        }
+
+        struct ColladaDepth
+        {
+            size_t levels = 0;
+            bool cycle = false;
+        };
+
+        // The longest chain of recursion levels from any scene node: each scene node is a level
+        // with edges to its children and to a vertex per key it references, which has edges to
+        // every node the key may resolve to. Assimp leaves a missing id or name empty and names a
+        // visual scene without one "Scene", and a key reaching several nodes counts each.
+        ColladaDepth collada_reference_depth(std::istream &in, const std::set<std::string> &referenced)
+        {
+            std::map<std::string, uint32_t, std::less<>> keys;
+            for (const std::string &key : referenced)
+            {
+                keys.emplace(key, static_cast<uint32_t>(keys.size()));
+            }
+            std::vector<std::pair<uint32_t, uint32_t>> children;   // parent node, child node
+            std::vector<std::pair<uint32_t, uint32_t>> references; // node, key
+            std::vector<std::pair<uint32_t, uint32_t>> resolves;   // key, node
+            std::vector<uint32_t> open;                            // the open scene nodes' vertices
+            uint32_t nodes = 0;
+            const bool read = walk_collada(
+                in,
+                [&](const std::string &tag, const ColladaTag &parsed, size_t open_nodes)
+                {
+                    // Drops the scene nodes that closed since the previous tag.
+                    open.resize(open_nodes);
+                    if (const std::optional<std::string> key = instance_key(tag, parsed, open_nodes))
+                    {
+                        references.emplace_back(open.back(), keys.at(*key));
+                    }
+                    if (!is_scene_node(parsed))
+                    {
+                        return;
+                    }
+                    const uint32_t vertex = nodes++;
+                    if (!open.empty())
+                    {
+                        children.emplace_back(open.back(), vertex);
+                    }
+                    const std::string fallback = parsed.name == "visual_scene" ? "Scene" : "";
+                    for (const std::string &key :
+                         { xml_attribute(tag, "id").value_or(""), xml_attribute(tag, "name").value_or(fallback) })
+                    {
+                        if (const auto found = keys.find(key); found != keys.end())
+                        {
+                            resolves.emplace_back(found->second, vertex);
+                        }
+                    }
+                    if (!parsed.empty)
+                    {
+                        open.push_back(vertex);
+                    }
+                }
+            );
+            if (!read)
+            {
+                return {};
+            }
+
+            // Key k is vertex nodes + k; adjacency in compressed rows.
+            const size_t vertices = size_t{ nodes } + keys.size();
+            std::vector<uint32_t> first(vertices + 1, 0);
+            std::vector<std::pair<uint32_t, uint32_t>> edges = std::move(children);
+            for (const auto &[node, key] : references)
+            {
+                edges.emplace_back(node, nodes + key);
+            }
+            for (const auto &[key, node] : resolves)
+            {
+                edges.emplace_back(nodes + key, node);
+            }
+            for (const auto &edge : edges)
+            {
+                first[edge.first + 1]++;
+            }
+            for (size_t v = 0; v < vertices; ++v)
+            {
+                first[v + 1] += first[v];
+            }
+            std::vector<uint32_t> targets(edges.size());
+            std::vector<uint32_t> fill(first.begin(), first.end() - 1);
+            for (const auto &edge : edges)
+            {
+                targets[fill[edge.first]++] = edge.second;
+            }
+
+            // Depth-first, without recursion: a vertex reached again while it is on the stack
+            // closes a cycle.
+            enum class State : uint8_t
+            {
+                New,
+                Open,
+                Done,
+            };
+            std::vector<State> state(vertices, State::New);
+            std::vector<size_t> depth(vertices, 0);
+            std::vector<std::pair<uint32_t, uint32_t>> stack; // vertex, next edge
+            ColladaDepth out;
+            for (uint32_t root = 0; root < vertices; ++root)
+            {
+                if (state[root] != State::New)
+                {
+                    continue;
+                }
+                state[root] = State::Open;
+                stack.emplace_back(root, first[root]);
+                while (!stack.empty())
+                {
+                    auto &[vertex, edge] = stack.back();
+                    if (edge < first[vertex + 1])
+                    {
+                        const uint32_t next = targets[edge++];
+                        if (state[next] == State::Open)
+                        {
+                            return { .levels = 0, .cycle = true };
+                        }
+                        if (state[next] == State::New)
+                        {
+                            state[next] = State::Open;
+                            stack.emplace_back(next, first[next]);
+                        }
+                        continue;
+                    }
+                    size_t below = 0;
+                    for (uint32_t e = first[vertex]; e < first[vertex + 1]; ++e)
+                    {
+                        below = std::max(below, depth[targets[e]]);
+                    }
+                    depth[vertex] = below + (vertex < nodes ? 1 : 0);
+                    out.levels = std::max(out.levels, depth[vertex]);
+                    state[vertex] = State::Done;
+                    stack.pop_back();
+                }
+            }
+            return out;
+        }
+
+        // The deepest recursion Assimp's Collada hierarchy would take for the document in `in`,
+        // which must be seekable; zero levels when it is not Collada.
+        ColladaDepth collada_depth(std::istream &in)
+        {
+            std::set<std::string> referenced;
+            size_t nesting = 0;
+            const bool read = walk_collada(
+                in,
+                [&](const std::string &tag, const ColladaTag &parsed, size_t open_nodes)
+                {
+                    if (std::optional<std::string> key = instance_key(tag, parsed, open_nodes))
+                    {
+                        referenced.insert(std::move(*key));
+                    }
+                    nesting = std::max(nesting, open_nodes + (is_scene_node(parsed) ? 1 : 0));
+                }
+            );
+            if (!read || referenced.empty())
+            {
+                return { .levels = read ? nesting : 0, .cycle = false };
+            }
+            in.clear();
+            in.seekg(0);
+            return collada_reference_depth(in, referenced);
+        }
+
+        std::string collada_depth_error(const ColladaDepth &depth, const std::string &path)
+        {
+            if (depth.cycle)
+            {
+                return "Collada nodes in '" + path + "' instance each other in a cycle";
+            }
+            if (depth.levels > MAX_COLLADA_DEPTH)
+            {
+                return "Collada node hierarchy in '" + path + "' is " + std::to_string(depth.levels) +
+                       " levels deep, past the supported maximum of " + std::to_string(MAX_COLLADA_DEPTH);
+            }
+            return {};
+        }
+
+        // The walk reads bytes, so a document pugixml would read as UTF-16 or UTF-32 is rewritten
+        // as UTF-8 first; pugixml parses and writes without recursion.
+        void make_utf8(std::string &document)
+        {
+            if (!is_wide_xml(document))
+            {
+                return;
+            }
+            pugi::xml_document parsed;
+            if (!parsed.load_buffer(document.data(), document.size()))
+            {
+                document.clear();
+                return;
+            }
+            std::ostringstream out;
+            parsed.save(out, "", pugi::format_raw, pugi::encoding_utf8);
+            document = std::move(out).str();
+        }
+
+        std::string collada_file_error(const std::string &path)
+        {
+            std::ifstream in(platform::utf8_path(path), std::ios::binary);
+            std::string head(4, '\0');
+            in.read(head.data(), static_cast<std::streamsize>(head.size()));
+            head.resize(static_cast<size_t>(in.gcount()));
+            in.clear();
+            in.seekg(0);
+            if (!is_wide_xml(head))
+            {
+                return collada_depth_error(collada_depth(in), path);
+            }
+            std::ostringstream bytes;
+            bytes << in.rdbuf();
+            std::string text = std::move(bytes).str();
+            make_utf8(text);
+            std::istringstream document(std::move(text));
+            return collada_depth_error(collada_depth(document), path);
+        }
+
+        // A zip entry name as Assimp's archive reader keys it: '/' separators, no leading '.' or
+        // '/', and "dir/../" folded. nullopt where Assimp's folding throws, which fails the import.
+        std::optional<std::string> archive_key(std::string name)
+        {
+            std::ranges::replace(name, '\\', '/');
+            name.erase(0, std::min(name.find_first_not_of("./"), name.size()));
+            for (size_t at = name.find("/../"); at != std::string::npos; at = name.find("/../"))
+            {
+                const size_t previous = name.rfind('/', at - 1);
+                if (previous == std::string::npos)
+                {
+                    return std::nullopt;
+                }
+                name.erase(previous, at + 3 - previous);
+            }
+            return name;
+        }
+
+        // The Collada document of a .zae archive as Assimp picks it: the entry its manifest's
+        // first <dae_root> names, trimmed and without "file://", else the first .dae entry by
+        // key. Empty when there is none to read, and nullopt for a manifest that names none,
+        // where Assimp reads through a null pointer.
+        std::optional<std::string> collada_archive_document(const std::string &path)
+        {
+            std::map<std::string, std::string> entries; // key to the first entry name with it
+            (void)zip_entry_where(
+                path,
+                [&entries](std::string_view name)
+                {
+                    if (const std::optional<std::string> key = archive_key(std::string(name)))
+                    {
+                        entries.emplace(*key, name);
+                    }
+                    return false;
+                }
+            );
+            const auto entry = [&](const std::optional<std::string> &key)
+            {
+                const auto found = key ? entries.find(*key) : entries.end();
+                return found != entries.end() ? zip_entry(path, found->second) : std::string();
+            };
+            if (!entries.contains("manifest.xml"))
+            {
+                const auto first = std::ranges::find_if(
+                    entries, [](const auto &named) { return lower_extension(named.first) == ".dae"; }
+                );
+                return first != entries.end() ? zip_entry(path, first->second) : std::string();
+            }
+            const std::string manifest = entry("manifest.xml");
+            pugi::xml_document document;
+            if (!document.load_buffer(manifest.data(), manifest.size()))
+            {
+                return std::string();
+            }
+            const pugi::xml_node root = document.find_node([](const pugi::xml_node &node)
+                                                           { return std::string_view(node.name()) == "dae_root"; });
+            if (!root)
+            {
+                return std::nullopt;
+            }
+            std::string name = root.text().as_string();
+            const size_t begin = name.find_first_not_of(" \t\r\n");
+            name.erase(0, begin == std::string::npos ? name.size() : begin);
+            name.erase(name.find_last_not_of(" \t\r\n") + 1);
+            if (name.starts_with("file://"))
+            {
+                name.erase(0, 7);
+            }
+            return entry(archive_key(name));
+        }
+
+        std::string collada_archive_error(const std::string &path)
+        {
+            std::optional<std::string> document = collada_archive_document(path);
+            if (!document)
+            {
+                return "the manifest in '" + path + "' names no <dae_root> document";
+            }
+            make_utf8(*document);
+            std::istringstream in(std::move(*document));
+            return collada_depth_error(collada_depth(in), path);
+        }
     } // namespace
 
     std::string precheck(std::string_view extension, const std::string &path)
@@ -723,6 +1170,15 @@ namespace importer::assimp
         if ((extension == ".3d" || extension == ".uc") && !unreal_triangle_indices_in_bounds(path))
         {
             return "triangle vertex index in '" + path + "' exceeds the vertex count";
+        }
+        if (extension == ".zae")
+        {
+            return collada_archive_error(path);
+        }
+        // Assimp reads Collada from .xml too, which the check recognizes by its document element.
+        if (extension == ".dae" || extension == ".xml")
+        {
+            return collada_file_error(path);
         }
         return {};
     }

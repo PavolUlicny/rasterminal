@@ -2,6 +2,7 @@
 
 #include "src/import/formats/assimp_prechecks.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -466,4 +467,153 @@ TEST(assimp_prechecks, ac_overlong_line_does_not_hide_subdivision)
         "AC3Db\ndata \"" + std::string(size_t{ 70 } * 1024, 'x') + "\"\nsubdiv 7\nOBJECT world\nkids 0\n";
     TmpFile file(tmp_path("rast_precheck_subdiv_long.ac"), contents);
     expect_reason(".ac", file.path, "subdivision level in '" + file.path + "' exceeds the supported maximum of 6");
+}
+
+namespace
+{
+    // The deepest Collada node tree the precheck accepts, counting the visual scene as a level.
+    constexpr size_t COLLADA_MAX_DEPTH = 2048;
+
+    // A Collada document whose visual scene holds `scene`, with `library` as its <library_nodes>.
+    std::string collada_document(const std::string &scene, const std::string &library = "")
+    {
+        std::string out = "<?xml version=\"1.0\"?>\n<COLLADA version=\"1.4.1\">\n<!-- <node> in a comment -->\n";
+        if (!library.empty())
+        {
+            out += "<library_nodes>" + library + "</library_nodes>\n";
+        }
+        out += "<library_visual_scenes><visual_scene id=\"s\">" + scene + "</visual_scene></library_visual_scenes>\n";
+        out += "<scene><instance_visual_scene url=\"#s\"/></scene>\n</COLLADA>\n";
+        return out;
+    }
+
+    // `count` nested nodes, the innermost holding `inner`.
+    std::string node_chain(size_t count, const std::string &inner = "")
+    {
+        std::string out;
+        for (size_t i = 0; i < count; i++)
+        {
+            out += "<node id=\"c" + std::to_string(i) + "\">";
+        }
+        out += inner;
+        for (size_t i = 0; i < count; i++)
+        {
+            out += "</node>";
+        }
+        return out;
+    }
+
+    std::string too_deep(const std::string &path, size_t levels)
+    {
+        return "Collada node hierarchy in '" + path + "' is " + std::to_string(levels) +
+               " levels deep, past the supported maximum of " + std::to_string(COLLADA_MAX_DEPTH);
+    }
+} // namespace
+
+TEST(assimp_prechecks, collada_nesting_depth)
+{
+    TmpFile at_limit(tmp_path("rast_precheck_collada_limit.dae"), collada_document(node_chain(COLLADA_MAX_DEPTH - 1)));
+    expect_accepted(".dae", at_limit.path);
+    TmpFile past(tmp_path("rast_precheck_collada_past.dae"), collada_document(node_chain(COLLADA_MAX_DEPTH)));
+    expect_reason(".dae", past.path, too_deep(past.path, COLLADA_MAX_DEPTH + 1));
+    // A self-closing node is a level of its own; other elements are none.
+    TmpFile wide(
+        tmp_path("rast_precheck_collada_wide.dae"),
+        collada_document(node_chain(COLLADA_MAX_DEPTH - 2, "<node id=\"leaf\"/><extra><technique/></extra>"))
+    );
+    expect_accepted(".dae", wide.path);
+}
+
+// Each library node instances the next, so the tree Assimp builds is deep though no element is.
+TEST(assimp_prechecks, collada_instance_chain_depth)
+{
+    const auto library = [](size_t count)
+    {
+        std::string out;
+        for (size_t i = 0; i < count; i++)
+        {
+            out += "<node id=\"l" + std::to_string(i) + "\">";
+            if (i + 1 < count)
+            {
+                out += "<instance_node url=\"#l" + std::to_string(i + 1) + "\"/>";
+            }
+            out += "</node>";
+        }
+        return out;
+    };
+    const std::string scene = R"(<node id="root"><instance_node url="#l0"/></node>)";
+    // The visual scene and its node, then each library node.
+    TmpFile within(
+        tmp_path("rast_precheck_collada_chain.dae"), collada_document(scene, library(COLLADA_MAX_DEPTH - 2))
+    );
+    expect_accepted(".dae", within.path);
+    TmpFile past(tmp_path("rast_precheck_collada_chain_past.dae"), collada_document(scene, library(COLLADA_MAX_DEPTH)));
+    expect_reason(".dae", past.path, too_deep(past.path, COLLADA_MAX_DEPTH + 2));
+}
+
+TEST(assimp_prechecks, collada_instance_by_name_counts)
+{
+    // Assimp falls back to a node's name when no node has the url's id.
+    const std::string library = R"(<node id="deep" name="named">)" + node_chain(COLLADA_MAX_DEPTH) + "</node>";
+    TmpFile file(
+        tmp_path("rast_precheck_collada_named.dae"),
+        collada_document(R"(<node id="root"><instance_node url="#named"/></node>)", library)
+    );
+    expect_reason(".dae", file.path, too_deep(file.path, COLLADA_MAX_DEPTH + 3));
+}
+
+TEST(assimp_prechecks, collada_instance_cycle)
+{
+    const std::string cycle = "Collada nodes in '%' instance each other in a cycle";
+    const auto expected = [&](const std::string &path)
+    {
+        std::string out = cycle;
+        out.replace(out.find('%'), 1, path);
+        return out;
+    };
+    TmpFile self(
+        tmp_path("rast_precheck_collada_self.dae"), collada_document(
+                                                        R"(<node id="root"><instance_node url="#loop"/></node>)",
+                                                        R"(<node id="loop"><instance_node url="#loop"/></node>)"
+                                                    )
+    );
+    expect_reason(".dae", self.path, expected(self.path));
+    // A node that instances its own ancestor, the visual scene.
+    TmpFile ancestor(
+        tmp_path("rast_precheck_collada_ancestor.dae"),
+        collada_document(R"(<node id="a"><node id="b"><instance_node url="#s"/></node></node>)")
+    );
+    expect_reason(".dae", ancestor.path, expected(ancestor.path));
+    // A reference to nothing is no level, and a url that is not a fragment is not followed.
+    TmpFile dangling(
+        tmp_path("rast_precheck_collada_dangling.dae"),
+        collada_document(R"(<node id="a"><instance_node url="#nowhere"/><instance_node url="a"/></node>)")
+    );
+    expect_accepted(".dae", dangling.path);
+}
+
+// Assimp reads Collada from .xml as well, while other XML formats nest as they like.
+TEST(assimp_prechecks, collada_depth_in_xml)
+{
+    TmpFile collada(tmp_path("rast_precheck_collada_deep.xml"), collada_document(node_chain(COLLADA_MAX_DEPTH)));
+    expect_reason(".xml", collada.path, too_deep(collada.path, COLLADA_MAX_DEPTH + 1));
+    TmpFile other(
+        tmp_path("rast_precheck_other_deep.xml"),
+        "<?xml version=\"1.0\"?><scene>" + node_chain(COLLADA_MAX_DEPTH) + "</scene>"
+    );
+    expect_accepted(".xml", other.path);
+}
+
+// pugixml, which Assimp reads Collada with, takes UTF-16 too; the check must see its tags.
+TEST(assimp_prechecks, collada_depth_in_utf16)
+{
+    const std::string narrow = collada_document(node_chain(COLLADA_MAX_DEPTH));
+    std::string wide = "\xFF\xFE";
+    for (const char c : narrow)
+    {
+        wide += c;
+        wide += '\0';
+    }
+    TmpFile file(tmp_path("rast_precheck_collada_utf16.dae"), wide);
+    expect_reason(".dae", file.path, too_deep(file.path, COLLADA_MAX_DEPTH + 1));
 }

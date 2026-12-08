@@ -50,8 +50,8 @@ namespace
 {
     const importer::FormatHandler ASSIMP_TABLE[] = {
         { "Assimp test",
-          { ".dae", ".off", ".ac", ".acc", ".ac3d", ".x", ".amf", ".nff", ".enff", ".ogex", ".3mf", ".xml", ".x3d",
-            ".ifc" },
+          { ".dae", ".zae", ".off", ".ac", ".acc", ".ac3d", ".x", ".amf", ".nff", ".enff", ".ogex", ".3mf", ".xml",
+            ".x3d", ".ifc" },
           importer::load_assimp },
     };
 
@@ -1783,6 +1783,55 @@ TEST(assimp_scene, precheck_reason_is_the_error)
     ASSERT_FALSE(result.ok);
     const std::string expected = "declared vertex or face count in '" + file.path() + "' exceeds the file size";
     ASSERT_TRUE(result.error == expected);
+}
+
+// A .zae archive is checked for the document Assimp would read from it, and only that one.
+TEST(assimp_scene, collada_archive_depth)
+{
+    std::string deep = R"(<?xml version="1.0"?><COLLADA version="1.4.1"><library_visual_scenes><visual_scene id="s">)";
+    for (size_t i = 0; i < 2048; i++)
+    {
+        deep += "<node>";
+    }
+    for (size_t i = 0; i < 2048; i++)
+    {
+        deep += "</node>";
+    }
+    deep += "</visual_scene></library_visual_scenes></COLLADA>";
+    const std::string model = collada_model("1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1");
+    const auto import_archive = [](const char *name, const std::vector<std::pair<std::string, std::string>> &entries)
+    {
+        const TempModel file(name, zip_archive(entries, true));
+        importer::ImportResult result = import_path(file.path());
+        return std::pair{ file.path(), std::move(result) };
+    };
+    const auto too_deep = [](const std::string &path)
+    { return "Collada node hierarchy in '" + path + "' is 2049 levels deep, past the supported maximum of 2048"; };
+
+    // Assimp reads the manifest's document, its name trimmed and simplified as the archive keys it.
+    const auto [named, named_result] = import_archive(
+        "rasterminal_assimp_deep_manifest.zae",
+        { { "manifest.xml", "<dae_root> file://./x/sub/../deep.dae </dae_root>" },
+          { "model.dae", model },
+          { "x/sub/deep.dae", model },
+          { "x/deep.dae", deep } }
+    );
+    ASSERT_FALSE(named_result.ok);
+    ASSERT_TRUE(named_result.error == too_deep(named));
+    // Without a manifest it reads the first .dae entry by name, whatever the case of its extension.
+    const auto [first, first_result] =
+        import_archive("rasterminal_assimp_deep_first.zae", { { "b.dae", model }, { "a.DAE", deep } });
+    ASSERT_FALSE(first_result.ok);
+    ASSERT_TRUE(first_result.error == too_deep(first));
+    const auto [later, later_result] =
+        import_archive("rasterminal_assimp_deep_later.zae", { { "c.dae", deep }, { "b.dae", model } });
+    ASSERT_TRUE(later_result.ok);
+    // Assimp dereferences a null node for a manifest without <dae_root>.
+    const auto [rootless, rootless_result] = import_archive(
+        "rasterminal_assimp_rootless.zae", { { "manifest.xml", "<manifest/>" }, { "model.dae", model } }
+    );
+    ASSERT_FALSE(rootless_result.ok);
+    ASSERT_TRUE(rootless_result.error == "the manifest in '" + rootless + "' names no <dae_root> document");
 }
 
 TEST(assimp_scene, unsupported_extension)
