@@ -6,8 +6,8 @@
 Release builds link with LTO, so object files hold compiler IR rather than machine code; the check
 disassembles the linked binary instead. Each entry in HOT names a demangled function by regular
 expression. Every function matching it must contain at least MIN_PACKED packed single-precision
-AVX instructions on ymm registers, and every entry must match at least one function, so a renamed
-or fully inlined kernel fails the check instead of passing it silently. Mark listed kernels
+or integer AVX instructions on ymm registers, and every entry must match at least one function, so
+a renamed or fully inlined kernel fails the check instead of passing it silently. Mark listed kernels
 noinline so they keep a symbol. Kernels a level's table exports keep one anyway. Developer builds
 (-march=native) compile the native level instead of avx2, and are checked the same way.
 """
@@ -32,7 +32,9 @@ HOT = [
 ]
 
 MIN_PACKED = 4
-PACKED = re.compile(r"\bv\w+ps\b.*%ymm")
+# Integer kernels such as the triangle setup compare through AVX-512 mask registers on the native
+# level, which leaves them few single-precision instructions.
+PACKED = re.compile(r"\bv(\w+ps|p\w+)\b.*%ymm")
 FUNC = re.compile(r"^[0-9a-f]+ <(.+)>:$")
 
 
