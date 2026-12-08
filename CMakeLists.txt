@@ -1,4 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
+# Floating-point std::to_chars needs macOS 13.3. Without a target AppleClang builds for the SDK's
+# own version, so the binary would not start on any older macOS.
+if(NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET AND NOT DEFINED ENV{MACOSX_DEPLOYMENT_TARGET})
+  set(CMAKE_OSX_DEPLOYMENT_TARGET 13.3 CACHE STRING "Minimum macOS version")
+endif()
 project(rasterminal CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
