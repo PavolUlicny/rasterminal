@@ -172,8 +172,9 @@ class HeadlessTest(unittest.TestCase):
             self.skipTest(reason)
         return proc, path
 
-    # The backgrounds are byte-identical on both backends (task 3.1a); geometry may differ only in
-    # the coverage of pixels on triangle edges (PLAN 5.13), a few pixels of this image.
+    # The backgrounds are byte-identical on both backends (task 3.1a). Shaded pixels may differ by
+    # one code from float rounding, and coverage of pixels on triangle edges may differ (PLAN
+    # 5.13), a few pixels of this image.
     def test_gpu_png_matches_cpu(self):
         gpu, gpu_path = self.gpu_run("gpu.png", "--size", "64x48")
         self.assert_ok(gpu)
@@ -182,8 +183,8 @@ class HeadlessTest(unittest.TestCase):
         self.assert_ok(cpu)
         gpu_png, cpu_png = read_png(gpu_path), read_png(cpu_path)
         self.assertEqual(gpu_png[:3], cpu_png[:3])
-        differing = sum(1 for g, c in zip(gpu_png[3], cpu_png[3])
-                        for x in range(0, len(g), 3) if g[x:x + 3] != c[x:x + 3])
+        differing = sum(1 for g, c in zip(gpu_png[3], cpu_png[3]) for x in range(0, len(g), 3)
+                        if max(abs(a - b) for a, b in zip(g[x:x + 3], c[x:x + 3])) > 1)
         self.assertLessEqual(differing, 16)
 
     def test_gpu_backend_without_a_device_fails_with_the_reason(self):
