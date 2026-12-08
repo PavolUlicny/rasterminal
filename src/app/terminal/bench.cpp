@@ -34,7 +34,6 @@
 #include <exception>
 #include <memory>
 #include <numbers>
-#include <numeric>
 #include <optional>
 #include <ratio>
 #include <span>
@@ -129,18 +128,27 @@ namespace app
             return encoder;
         }
 
-        // GPU timestamps when the backend has them, else the wall time of the render call.
+        // The GPU backend's pass that copies the image to the host, named in its pass times.
+        constexpr std::string_view READBACK_PASS = "readback";
+
+        // GPU timestamps when the backend has them: the passes before the readback. Else the wall
+        // time of the render call.
         double render_time(const render::FrameStats &frame_stats, double wall)
         {
             if (frame_stats.passes.empty())
             {
                 return wall;
             }
-            const double total = std::accumulate(
-                frame_stats.passes.begin(), frame_stats.passes.end(), 0.0,
-                [](double sum, const render::PassTime &pass) { return sum + pass.ms; }
-            );
-            return total - frame_stats.readback_ms;
+            double total = 0.0;
+            for (const render::PassTime &pass : frame_stats.passes)
+            {
+                if (pass.pass == READBACK_PASS)
+                {
+                    break;
+                }
+                total += pass.ms;
+            }
+            return total;
         }
 
         struct Stage

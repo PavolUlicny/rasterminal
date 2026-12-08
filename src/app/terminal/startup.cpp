@@ -208,8 +208,6 @@ namespace app
                 }
             );
         }
-        // Started second so the device job's thread is already running when the load takes the
-        // pool's workers.
         std::future<LoadResult> load_job =
             std::async(std::launch::async, [&] { return load(settings, file, pool, progress); });
 
