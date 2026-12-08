@@ -156,6 +156,15 @@ namespace simd
 #elif defined(RASTERMINAL_SIMD_SSE2)
         const auto h = __builtin_bit_cast(detail::f128x2, m.v);
         return static_cast<uint32_t>(_mm_movemask_ps(h.lo)) | (static_cast<uint32_t>(_mm_movemask_ps(h.hi)) << 4u);
+#elif defined(RASTERMINAL_SIMD_NEON)
+        // Each lane's sign bit shifts down to bit 0, then up to its lane's place, and an add
+        // across the lanes gathers the eight bits.
+        const auto h = __builtin_bit_cast(detail::i128x2, m.v);
+        const int32x4_t low = { 0, 1, 2, 3 };
+        const int32x4_t high = { 4, 5, 6, 7 };
+        const uint32x4_t lo = vshlq_u32(vshrq_n_u32(vreinterpretq_u32_s32(h.lo), 31), low);
+        const uint32x4_t hi = vshlq_u32(vshrq_n_u32(vreinterpretq_u32_s32(h.hi), 31), high);
+        return vaddvq_u32(vorrq_u32(lo, hi));
 #else
         uint32_t bits = 0;
         for (int i = 0; i < 8; ++i)
@@ -165,15 +174,27 @@ namespace simd
         return bits;
 #endif
     }
+    // A lane's sign bit is set when the lane is negative, so NEON reduces to the smallest or the
+    // largest lane.
     // cppcheck-suppress unusedFunction -- tests call it until the CPU kernels do.
     inline bool any(const m32x8 &m) noexcept
     {
+#ifdef RASTERMINAL_SIMD_NEON
+        const auto h = __builtin_bit_cast(detail::i128x2, m.v);
+        return vminvq_s32(vminq_s32(h.lo, h.hi)) < 0;
+#else
         return bitmask(m) != 0;
+#endif
     }
     // cppcheck-suppress unusedFunction -- tests call it until the CPU kernels do.
     inline bool all(const m32x8 &m) noexcept
     {
+#ifdef RASTERMINAL_SIMD_NEON
+        const auto h = __builtin_bit_cast(detail::i128x2, m.v);
+        return vmaxvq_s32(vmaxq_s32(h.lo, h.hi)) < 0;
+#else
         return bitmask(m) == 0xffu;
+#endif
     }
 
     // Bit casts and conversions.
