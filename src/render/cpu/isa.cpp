@@ -126,7 +126,6 @@ namespace render::cpu
         return tables;
     }
 
-    // cppcheck-suppress unusedFunction -- tests call it until the CPU backend does.
     platform::Expected<const Kernels *, std::string> select_kernels(CpuIsa requested)
     {
         bool lowest = requested == CpuIsa::Baseline;
@@ -156,7 +155,6 @@ namespace render::cpu
         return tables.front();
     }
 
-    // cppcheck-suppress unusedFunction -- tests call it until the CPU backend does.
     std::string_view level_name(Level level) noexcept
     {
         switch (level)

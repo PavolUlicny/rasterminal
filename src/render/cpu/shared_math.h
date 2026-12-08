@@ -76,8 +76,9 @@ namespace scalar
 
 #include "src/render/cpu/shared_math_body.h" // IWYU pragma: export
 
-#include "src/render/shaders/shared/srgb.slang"    // IWYU pragma: export
-#include "src/render/shaders/shared/tonemap.slang" // IWYU pragma: export
+#include "src/render/shaders/shared/srgb.slang"       // IWYU pragma: export
+#include "src/render/shaders/shared/tonemap.slang"    // IWYU pragma: export
+#include "src/render/shaders/shared/background.slang" // IWYU pragma: export
 } // namespace scalar
 
 namespace wide
@@ -116,7 +117,8 @@ namespace wide
     // NOLINTBEGIN(readability-duplicate-include)
 #include "src/render/cpu/shared_math_body.h" // IWYU pragma: export
 
-#include "src/render/shaders/shared/srgb.slang"    // IWYU pragma: export
-#include "src/render/shaders/shared/tonemap.slang" // IWYU pragma: export
+#include "src/render/shaders/shared/srgb.slang"       // IWYU pragma: export
+#include "src/render/shaders/shared/tonemap.slang"    // IWYU pragma: export
+#include "src/render/shaders/shared/background.slang" // IWYU pragma: export
     // NOLINTEND(readability-duplicate-include)
 } // namespace wide

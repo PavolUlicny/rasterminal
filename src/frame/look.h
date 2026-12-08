@@ -69,7 +69,7 @@ namespace frame
     };
 
     // Colors here are linear display values in [0, 1], converted from the sRGB option values
-    // when parsed. Pixel sizes are output pixels (PLAN 5.1).
+    // when parsed, except background_colors. Pixel sizes are output pixels (PLAN 5.1).
     struct Look
     {
         Style style = Style::Pbr;
@@ -93,8 +93,10 @@ namespace frame
         float environment_rotation = 0.0f; // radians around the up axis
 
         Background background = Background::Gradient;
-        std::array<vec3, 2> background_colors = {}; // color: [0]; gradient: top, bottom
-        float exposure = 0.0f;                      // EV
+        // Color: [0]; gradient: top, bottom. sRGB-encoded in [0, 1] as the user wrote them, since
+        // the gradient mixes them in sRGB (PLAN 5.9).
+        std::array<vec3, 2> background_colors = {};
+        float exposure = 0.0f; // EV
         ToneMapper tone_mapper = ToneMapper::KhronosNeutral;
         bool fxaa = false;
         bool dither = false; // set by the app for kitty shared memory and PNG output only

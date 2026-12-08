@@ -16,6 +16,7 @@ typealias sreal = float;
 
 #include "shared/srgb.slang"
 #include "shared/tonemap.slang"
+#include "shared/background.slang"
 
 struct Push
 {

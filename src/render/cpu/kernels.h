@@ -3,6 +3,8 @@
 // The table of kernels each CPU ISA level exports (PLAN 5.10). Every entry is compiled for its
 // level, so code reaches it only through the table select_kernels (isa.h) chose.
 
+#include "src/prep/cube_map.h"
+#include "src/render/background.h"
 #include "src/render/cpu/isa.h"
 
 #include <array>
@@ -36,6 +38,19 @@ namespace render::cpu
         size_t count = 0;
     };
 
+    // One frame's background (PLAN 5.9 with no geometry) at the render size.
+    struct BackgroundJob
+    {
+        Background background;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        uint8_t *pixels = nullptr; // RGBA8 rows, sRGB-encoded, straight alpha
+        size_t stride = 0;
+        // Level 0 of the environment background.source names, in float.
+        const prep::Equirect *equirect = nullptr;
+        const prep::FloatCube *cube = nullptr;
+    };
+
     struct Kernels
     {
         Level level = Level::Baseline;
@@ -43,6 +58,11 @@ namespace render::cpu
         // compilation of the shared math, or eight at a time through the 8-wide one.
         void(RASTERMINAL_KERNEL_CALL *shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
         void(RASTERMINAL_KERNEL_CALL *shared_wide)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
+        // Writes rows [first, end) of the job's image. Each pixel depends only on its position, so
+        // the image does not depend on how rows are split between threads.
+        void(RASTERMINAL_KERNEL_CALL *background_rows)(
+            const BackgroundJob &job, uint32_t first, uint32_t end
+        ) noexcept = nullptr;
     };
 
     // One table per level, defined by that level's kernels_isa.cpp; only the compiled levels exist.

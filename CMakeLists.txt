@@ -624,7 +624,10 @@ rasterminal_module(frame
     src/frame/hierarchy.cpp
     src/frame/runtime.cpp
   USES prep scene platform math)
-set(RASTERMINAL_RENDER_SOURCES src/render/cpu/isa.cpp)
+set(RASTERMINAL_RENDER_SOURCES
+  src/render/background.cpp
+  src/render/cpu/isa.cpp
+  src/render/cpu/cpu_backend.cpp)
 set(RASTERMINAL_RENDER_LIBS "")
 if(RASTERMINAL_GPU)
   list(APPEND RASTERMINAL_RENDER_SOURCES

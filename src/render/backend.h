@@ -123,7 +123,10 @@ namespace render
         CpuIsa isa = CpuIsa::Best;
     };
 
-    [[nodiscard]] std::unique_ptr<Backend> create_cpu_backend(platform::ThreadPool &pool, const CpuOptions &options);
+    // Fails when RASTERMINAL_CPU_ISA holds anything but `baseline`, naming the value; it never
+    // falls back to another level.
+    [[nodiscard]] platform::Expected<std::unique_ptr<Backend>, std::string>
+    create_cpu_backend(platform::ThreadPool &pool, const CpuOptions &options);
 
     struct GpuOptions
     {

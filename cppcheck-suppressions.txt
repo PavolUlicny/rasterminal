@@ -27,6 +27,7 @@ unusedFunction:src/platform/terminal_io.h
 unusedFunction:src/prep/material.h
 unusedFunction:src/prep/spherical_harmonics.cpp
 unusedFunction:src/prep/prepare.cpp
+unusedFunction:src/render/cpu/cpu_backend.cpp
 unusedFunction:src/render/gpu/vulkan/device.cpp
 unusedFunction:src/render/gpu/vulkan/device.h
 unusedFunction:src/render/gpu/vulkan/passes.cpp
