@@ -1,0 +1,676 @@
+#include "tests/test.h"
+
+#include "src/frame/frame_desc.h"
+#include "src/frame/look.h"
+#include "src/math/linalg.h"
+#include "src/math/projection.h"
+#include "src/platform/expected.h"
+#include "src/platform/memory.h"
+#include "src/platform/progress.h"
+#include "src/platform/thread_pool.h"
+#include "src/prep/cube_map.h"
+#include "src/prep/prepared_scene.h"
+#include "src/prep/texture_mips.h"
+#include "src/render/backend.h"
+#include "src/render/cpu/isa.h"
+#include "src/render/cpu/kernels.h"
+#include "src/render/image.h"
+#include "tests/parity/image_diff.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <numbers>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+// The expected pixels repeat the backend's float arithmetic and need IEEE results (CMakeLists.txt).
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma float_control(precise, on)
+#pragma fp_contract(off)
+#endif
+
+namespace
+{
+    using render::cpu::SharedFn;
+
+    constexpr float YFOV = 1.0f;
+    constexpr const char *ISA_VAR = "RASTERMINAL_CPU_ISA";
+
+    // The test binary is single-threaded here, so environment mutation is safe.
+    void set_env(const char *name, const char *value)
+    {
+#ifdef _WIN32
+        _putenv_s(name, value);
+#else
+        setenv(name, value, 1); // NOLINT(concurrency-mt-unsafe)
+#endif
+    }
+
+    void unset_env(const char *name)
+    {
+#ifdef _WIN32
+        _putenv_s(name, "");
+#else
+        unsetenv(name); // NOLINT(concurrency-mt-unsafe)
+#endif
+    }
+
+    // Restores the variable even after a failed assertion.
+    class ScopedEnv
+    {
+      public:
+        explicit ScopedEnv(const char *name) : m_name(name)
+        {
+            const char *v = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+            m_was_set = v != nullptr;
+            m_saved = m_was_set ? v : "";
+        }
+        ~ScopedEnv()
+        {
+            if (m_was_set)
+            {
+                set_env(m_name, m_saved.c_str());
+            }
+            else
+            {
+                unset_env(m_name);
+            }
+        }
+        ScopedEnv(const ScopedEnv &) = delete;
+        ScopedEnv &operator=(const ScopedEnv &) = delete;
+        ScopedEnv(ScopedEnv &&) = delete;
+        ScopedEnv &operator=(ScopedEnv &&) = delete;
+
+      private:
+        const char *m_name;
+        std::string m_saved;
+        bool m_was_set = false;
+    };
+
+    // Turns +X toward -Z by `radians` about +Y; column-major.
+    mat4 rotation_y(float radians)
+    {
+        mat4 m = mat4::identity();
+        m.m[0][0] = std::cos(radians);
+        m.m[0][2] = -std::sin(radians);
+        m.m[2][0] = std::sin(radians);
+        m.m[2][2] = std::cos(radians);
+        return m;
+    }
+
+    vec3 rotate(const mat4 &m, const vec3 &v)
+    {
+        return { (m.m[0][0] * v.x) + (m.m[1][0] * v.y) + (m.m[2][0] * v.z),
+                 (m.m[0][1] * v.x) + (m.m[1][1] * v.y) + (m.m[2][1] * v.z),
+                 (m.m[0][2] * v.x) + (m.m[1][2] * v.y) + (m.m[2][2] * v.z) };
+    }
+
+    vec3 rotate_back(const mat4 &m, const vec3 &v)
+    {
+        return { (m.m[0][0] * v.x) + (m.m[0][1] * v.y) + (m.m[0][2] * v.z),
+                 (m.m[1][0] * v.x) + (m.m[1][1] * v.y) + (m.m[1][2] * v.z),
+                 (m.m[2][0] * v.x) + (m.m[2][1] * v.y) + (m.m[2][2] * v.z) };
+    }
+
+    // A perspective camera turned by `yaw`, with the environment turned by `turn`.
+    frame::FrameDesc
+    frame_of(uint32_t width, uint32_t height, const frame::Look &look, float yaw = 0.0f, float turn = 0.0f)
+    {
+        frame::FrameDesc f;
+        f.look = look;
+        frame::View &v = f.view;
+        v.projection = perspective_reverse_z(YFOV, static_cast<float>(width) / static_cast<float>(height), 0.01f);
+        const std::optional<mat4> inverse_projection = inverse(v.projection);
+        ASSERT_TRUE(inverse_projection.has_value());
+        v.inverse_projection = *inverse_projection;
+        v.inverse_view = rotation_y(yaw);
+        v.view = rotation_y(-yaw);
+        v.render_width = width;
+        v.render_height = height;
+        v.output_width = width;
+        v.output_height = height;
+        f.environment_rotation = rotation_y(turn);
+        return f;
+    }
+
+    frame::Look look_of(frame::Background background)
+    {
+        frame::Look look;
+        look.background = background;
+        look.background_colors = { vec3{ 0.2f, 0.4f, 0.8f }, vec3{ 0.9f, 0.55f, 0.05f } };
+        return look;
+    }
+
+    // A smooth radiance over directions, so bilinear reads of it differ little between backends.
+    vec3 sky(const vec3 &d)
+    {
+        return { 1.2f + d.x, 0.8f + (0.6f * d.y), 0.9f + (0.7f * d.z) };
+    }
+
+    void put_half(std::vector<uint8_t> &texels, size_t texel, const vec3 &c)
+    {
+        const std::array<uint16_t, 4> half = { prep::float_to_half(c.x), prep::float_to_half(c.y),
+                                               prep::float_to_half(c.z), prep::float_to_half(1.0f) };
+        std::memcpy(texels.data() + (texel * 8), half.data(), sizeof(half));
+    }
+
+    vec3 get_half(const std::vector<uint8_t> &texels, size_t texel)
+    {
+        std::array<uint16_t, 4> half{};
+        std::memcpy(half.data(), texels.data() + (texel * 8), sizeof(half));
+        return { prep::half_to_float(half[0]), prep::half_to_float(half[1]), prep::half_to_float(half[2]) };
+    }
+
+    // The equirect texel center's direction, the inverse of prep::equirect_uv.
+    vec3 equirect_direction(uint32_t width, uint32_t height, uint32_t x, uint32_t y)
+    {
+        constexpr float pi = std::numbers::pi_v<float>;
+        const float theta = pi * (static_cast<float>(y) + 0.5f) / static_cast<float>(height);
+        const float phi = 2.0f * pi * (((static_cast<float>(x) + 0.5f) / static_cast<float>(width)) - 0.5f);
+        return { std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi) };
+    }
+
+    prep::Environment equirect_environment(float intensity)
+    {
+        constexpr uint32_t width = 64;
+        constexpr uint32_t height = 32;
+        prep::Environment env;
+        env.intensity = intensity;
+        env.background.format = prep::TexelFormat::RGBA16F;
+        env.background.linear = true;
+        env.background.levels.push_back({ width, height, 0 });
+        env.background.texels.resize(size_t{ width } * height * 8);
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                put_half(
+                    env.background.texels, (size_t{ y } * width) + x, sky(equirect_direction(width, height, x, y))
+                );
+            }
+        }
+        return env;
+    }
+
+    // An EXT_lights_image_based environment: specular level 0 only, no background.
+    prep::Environment cube_environment(float intensity)
+    {
+        constexpr uint32_t size = 16;
+        prep::Environment env;
+        env.intensity = intensity;
+        env.specular.format = prep::TexelFormat::RGBA16F;
+        env.specular.layers = 6;
+        env.specular.linear = true;
+        env.specular.levels.push_back({ size, size, 0 });
+        env.specular.texels.resize(size_t{ size } * size * 6 * 8);
+        for (uint32_t face = 0; face < 6; ++face)
+        {
+            for (uint32_t y = 0; y < size; ++y)
+            {
+                for (uint32_t x = 0; x < size; ++x)
+                {
+                    put_half(
+                        env.specular.texels, (((size_t{ face } * size) + y) * size) + x,
+                        sky(prep::cube_texel_direction(size, face, x, y))
+                    );
+                }
+            }
+        }
+        return env;
+    }
+
+    prep::PreparedScene environments_scene()
+    {
+        prep::PreparedScene scene;
+        scene.environments.push_back(equirect_environment(0.5f));
+        scene.environments.push_back(cube_environment(2.0f));
+        return scene;
+    }
+
+    // Rows packed tightly, whatever the image's stride.
+    std::vector<uint8_t> bytes_of(const render::Image &image)
+    {
+        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
+        for (uint32_t y = 0; y < image.height; ++y)
+        {
+            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
+        }
+        return out;
+    }
+
+    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool)
+    {
+        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
+            render::create_cpu_backend(pool, render::CpuOptions{});
+        if (!made)
+        {
+            ASSERT_FAIL(made.error());
+        }
+        return std::move(*made);
+    }
+
+    // The GPU backend on RASTERMINAL_GPU_DEVICE (device 0 by default), or a skip as for the
+    // other GPU tests (tests/render/gpu_test.h).
+    std::unique_ptr<render::Backend> gpu_backend()
+    {
+        render::GpuOptions options;
+        const char *selector = std::getenv("RASTERMINAL_GPU_DEVICE"); // NOLINT(concurrency-mt-unsafe)
+        options.device = selector != nullptr ? selector : "0";
+        platform::Expected<std::unique_ptr<render::Backend>, render::FallbackReason> made =
+            render::create_gpu_backend(options);
+        if (!made)
+        {
+            const char *require = std::getenv("RASTERMINAL_REQUIRE_GPU"); // NOLINT(concurrency-mt-unsafe)
+            const std::string reason = "no GPU backend: " + made.error().message;
+            if (require != nullptr && std::string_view(require) == "1")
+            {
+                ASSERT_FAIL(reason);
+            }
+            SKIP(reason);
+        }
+        return std::move(*made);
+    }
+
+    void upload(render::Backend &backend, const prep::PreparedScene &scene)
+    {
+        platform::Progress progress;
+        backend.upload(scene, progress);
+        const platform::Progress::Snapshot s = progress.snapshot();
+        ASSERT_TRUE(std::string_view(s.stage) == "upload");
+        ASSERT_EQ(s.done, uint64_t{ 1 });
+        ASSERT_EQ(s.total, uint64_t{ 1 });
+    }
+
+    // The shared math of the level the CPU backend runs.
+    class SharedMath
+    {
+      public:
+        SharedMath() : m_kernels(*render::cpu::select_kernels(render::CpuIsa::Best)) {}
+
+        [[nodiscard]] float one(SharedFn fn, float x) const
+        {
+            float out = 0.0f;
+            render::cpu::SharedArrays a;
+            a.in[0] = &x;
+            a.out[0] = &out;
+            a.count = 1;
+            m_kernels->shared_scalar(fn, a);
+            return out;
+        }
+
+        [[nodiscard]] vec3 three(SharedFn fn, const vec3 &c) const
+        {
+            vec3 out;
+            render::cpu::SharedArrays a;
+            a.in = { &c.x, &c.y, &c.z };
+            a.out = { &out.x, &out.y, &out.z };
+            a.count = 1;
+            m_kernels->shared_scalar(fn, a);
+            return out;
+        }
+
+        // encode_unorm8 of shared/background.slang.
+        [[nodiscard]] uint8_t code(float display) const
+        {
+            const float saturated = std::min(std::max(display, 0.0f), 1.0f);
+            return static_cast<uint8_t>(std::floor((one(SharedFn::SrgbEncode, saturated) * 255.0f) + 0.5f));
+        }
+
+        [[nodiscard]] std::array<uint8_t, 4> opaque(const vec3 &display) const
+        {
+            return { code(display.x), code(display.y), code(display.z), 255 };
+        }
+
+        [[nodiscard]] vec3 decode(const vec3 &srgb) const
+        {
+            return { one(SharedFn::SrgbDecode, srgb.x), one(SharedFn::SrgbDecode, srgb.y),
+                     one(SharedFn::SrgbDecode, srgb.z) };
+        }
+
+      private:
+        const render::cpu::Kernels *m_kernels;
+    };
+
+    std::array<uint8_t, 4> pixel(const render::Image &image, uint32_t x, uint32_t y)
+    {
+        const uint8_t *p = image.row(y) + (size_t{ x } * 4);
+        return { p[0], p[1], p[2], p[3] };
+    }
+
+    SharedFn shared_tonemap(frame::ToneMapper mapper)
+    {
+        switch (mapper)
+        {
+        case frame::ToneMapper::KhronosNeutral:
+            return SharedFn::TonemapKhronosNeutral;
+        case frame::ToneMapper::Agx:
+            return SharedFn::TonemapAgx;
+        case frame::ToneMapper::Aces:
+            return SharedFn::TonemapAces;
+        case frame::ToneMapper::None:
+            break;
+        }
+        return SharedFn::TonemapNone;
+    }
+
+    // Every background the two backends must agree on, with whether the bytes must be identical.
+    struct Case
+    {
+        const char *name;
+        frame::Look look;
+        bool exact;
+    };
+
+    std::vector<Case> cases()
+    {
+        std::vector<Case> out;
+        out.push_back({ "color", look_of(frame::Background::Color), true });
+        out.push_back({ "gradient", look_of(frame::Background::Gradient), true });
+        frame::Look transparent = look_of(frame::Background::Environment);
+        transparent.transparent_background = true;
+        out.push_back({ "transparent", transparent, true });
+        frame::Look missing = look_of(frame::Background::Environment);
+        missing.environment = 7;
+        out.push_back({ "missing environment", missing, true });
+        for (const frame::ToneMapper mapper : { frame::ToneMapper::KhronosNeutral, frame::ToneMapper::Agx,
+                                                frame::ToneMapper::Aces, frame::ToneMapper::None })
+        {
+            for (const uint32_t environment : { 0u, 1u })
+            {
+                frame::Look look = look_of(frame::Background::Environment);
+                look.environment = environment;
+                look.tone_mapper = mapper;
+                look.exposure = 0.5f;
+                look.environment_intensity = 1.5f;
+                out.push_back({ environment == 0 ? "equirect" : "cube", look, false });
+            }
+        }
+        return out;
+    }
+} // namespace
+
+TEST(backends, cpu_background_modes)
+{
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> backend = cpu_backend(pool);
+    const prep::PreparedScene scene = environments_scene();
+    upload(*backend, scene);
+    const SharedMath shared;
+    constexpr uint32_t width = 37;
+    constexpr uint32_t height = 23;
+
+    const frame::Look color = look_of(frame::Background::Color);
+    const render::Image &solid = backend->render(frame_of(width, height, color));
+    ASSERT_EQ(solid.width, width);
+    ASSERT_EQ(solid.height, height);
+    ASSERT_FALSE(solid.has_alpha);
+    const std::array<uint8_t, 4> expected_solid = shared.opaque(shared.decode(color.background_colors[0]));
+    for (uint32_t y = 0; y < height; ++y)
+    {
+        for (uint32_t x = 0; x < width; ++x)
+        {
+            ASSERT_TRUE(pixel(solid, x, y) == expected_solid);
+        }
+    }
+
+    // Mixed in sRGB at each row's center, then decoded: the shared gradient's arithmetic.
+    const frame::Look gradient = look_of(frame::Background::Gradient);
+    const render::Image &ramp = backend->render(frame_of(width, height, gradient));
+    const vec3 &top = gradient.background_colors[0];
+    const vec3 &bottom = gradient.background_colors[1];
+    for (uint32_t y = 0; y < height; ++y)
+    {
+        const float t = (static_cast<float>(y) + 0.5f) / static_cast<float>(height);
+        const vec3 mixed = { top.x + ((bottom.x - top.x) * t), top.y + ((bottom.y - top.y) * t),
+                             top.z + ((bottom.z - top.z) * t) };
+        const std::array<uint8_t, 4> expected = shared.opaque(shared.decode(mixed));
+        for (uint32_t x = 0; x < width; ++x)
+        {
+            ASSERT_TRUE(pixel(ramp, x, y) == expected);
+        }
+    }
+    ASSERT_FALSE(pixel(ramp, 0, 0) == pixel(ramp, 0, height - 1));
+
+    frame::Look transparent = look_of(frame::Background::Environment);
+    transparent.transparent_background = true;
+    const render::Image &clear = backend->render(frame_of(width, height, transparent));
+    ASSERT_TRUE(clear.has_alpha);
+    for (uint32_t y = 0; y < height; ++y)
+    {
+        for (uint32_t x = 0; x < width; ++x)
+        {
+            ASSERT_TRUE((pixel(clear, x, y) == std::array<uint8_t, 4>{ 0, 0, 0, 0 }));
+        }
+    }
+
+    // The environment against a direct sample of the same texels along a ray derived here from
+    // the camera, both rotations and the pixel center. Both intensities and the exposure scale
+    // the radiance. One step of difference allows for the backend's own ray arithmetic.
+    const float yaw = 0.4f;
+    const float turn = -1.1f;
+    for (const uint32_t index : { 0u, 1u })
+    {
+        const prep::Environment &env = scene.environments[index];
+        prep::Equirect equirect;
+        prep::FloatCube cube;
+        if (index == 0)
+        {
+            equirect.width = env.background.levels[0].width;
+            equirect.height = env.background.levels[0].height;
+            for (size_t i = 0; i < size_t{ equirect.width } * equirect.height; ++i)
+            {
+                equirect.texels.push_back(get_half(env.background.texels, i));
+            }
+        }
+        else
+        {
+            cube.size = env.specular.levels[0].width;
+            cube.levels.emplace_back();
+            for (size_t i = 0; i < size_t{ cube.size } * cube.size * 6; ++i)
+            {
+                cube.levels[0].push_back(get_half(env.specular.texels, i));
+            }
+        }
+        for (const frame::ToneMapper mapper : { frame::ToneMapper::KhronosNeutral, frame::ToneMapper::None })
+        {
+            frame::Look look = look_of(frame::Background::Environment);
+            look.environment = index;
+            look.tone_mapper = mapper;
+            look.exposure = 1.0f;
+            look.environment_intensity = 1.5f;
+            const frame::FrameDesc frame = frame_of(width, height, look, yaw, turn);
+            const render::Image &image = backend->render(frame);
+            ASSERT_FALSE(image.has_alpha);
+            const float scale = 2.0f * 1.5f * env.intensity;
+            const float f = 1.0f / std::tan(YFOV * 0.5f);
+            const float aspect = static_cast<float>(width) / static_cast<float>(height);
+            for (uint32_t y = 0; y < height; y += 3)
+            {
+                for (uint32_t x = 0; x < width; x += 4)
+                {
+                    const float nx = ((2.0f * (static_cast<float>(x) + 0.5f)) / static_cast<float>(width)) - 1.0f;
+                    const float ny = 1.0f - ((2.0f * (static_cast<float>(y) + 0.5f)) / static_cast<float>(height));
+                    const vec3 camera = { nx * aspect / f, ny / f, -1.0f };
+                    const vec3 d =
+                        normalize(rotate_back(frame.environment_rotation, rotate(frame.view.inverse_view, camera)));
+                    const vec3 radiance = index == 0 ? prep::sample_equirect(equirect, prep::equirect_uv(d))
+                                                     : prep::sample_cube(cube, 0, d);
+                    const vec3 mapped = shared.three(shared_tonemap(mapper), radiance * scale);
+                    const std::array<uint8_t, 4> expected = shared.opaque(mapped);
+                    const std::array<uint8_t, 4> got = pixel(image, x, y);
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        ASSERT_NEAR(got[c], expected[c], 1);
+                    }
+                    ASSERT_EQ(got[3], uint8_t{ 255 });
+                }
+            }
+        }
+    }
+
+    // Without a scene, or with an index past the scene's environments, the radiance is zero.
+    frame::Look missing = look_of(frame::Background::Environment);
+    missing.environment = 9;
+    missing.tone_mapper = frame::ToneMapper::None;
+    const render::Image &black = backend->render(frame_of(width, height, missing));
+    ASSERT_TRUE((pixel(black, 5, 5) == std::array<uint8_t, 4>{ 0, 0, 0, 255 }));
+
+    frame::FrameDesc supersampled = frame_of(width, height, color);
+    supersampled.view.supersample = 2;
+    bool rejected = false;
+    try
+    {
+        (void)backend->render(supersampled);
+    }
+    catch (const std::invalid_argument &)
+    {
+        rejected = true;
+    }
+    ASSERT_TRUE(rejected);
+}
+
+TEST(backends, cpu_threads_identical)
+{
+    const prep::PreparedScene scene = environments_scene();
+    std::vector<std::vector<std::vector<uint8_t>>> runs;
+    for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
+    {
+        platform::ThreadPool pool(threads);
+        const std::unique_ptr<render::Backend> backend = cpu_backend(pool);
+        upload(*backend, scene);
+        std::vector<std::vector<uint8_t>> images;
+        for (const Case &c : cases())
+        {
+            // Tall enough that 16 workers each take several ranges.
+            images.push_back(bytes_of(backend->render(frame_of(301, 197, c.look, 0.3f, 0.2f))));
+        }
+        runs.push_back(std::move(images));
+    }
+    ASSERT_TRUE(runs[0] == runs[1]);
+    ASSERT_TRUE(runs[0] == runs[2]);
+}
+
+TEST(backends, gpu_matches_cpu)
+{
+    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    platform::ThreadPool pool(8);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    const prep::PreparedScene scene = environments_scene();
+    upload(*gpu, scene);
+    upload(*cpu, scene);
+    // Odd sizes leave partial 8 by 8 groups on the GPU and partial 8-pixel runs on the CPU; the
+    // height gives the gradient many distinct rows.
+    constexpr uint32_t width = 203;
+    constexpr uint32_t height = 517;
+    for (const Case &c : cases())
+    {
+        const frame::FrameDesc frame = frame_of(width, height, c.look, 0.7f, 2.0f);
+        const std::vector<uint8_t> on_cpu = bytes_of(cpu->render(frame));
+        const render::Image &gpu_image = gpu->render(frame);
+        ASSERT_EQ(gpu_image.width, width);
+        ASSERT_EQ(gpu_image.height, height);
+        ASSERT_EQ(gpu_image.has_alpha, c.look.transparent_background);
+        const std::vector<uint8_t> on_gpu = bytes_of(gpu_image);
+        if (c.exact)
+        {
+            if (on_cpu != on_gpu)
+            {
+                ASSERT_FAIL(std::string(c.name) + ": GPU bytes differ from the CPU's");
+            }
+            continue;
+        }
+        const parity::DiffStats stats =
+            parity::compare({ width, height, on_cpu.data() }, { width, height, on_gpu.data() }, nullptr);
+        if (!parity::within(stats, parity::PARITY_LIMITS))
+        {
+            ASSERT_FAIL(
+                std::string(c.name) + ": mean " + std::to_string(stats.mean) + ", p99 " + std::to_string(stats.p99) +
+                ", share " + std::to_string(stats.share)
+            );
+        }
+    }
+}
+
+TEST(backends, gpu_grows_its_targets)
+{
+    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    const frame::Look gradient = look_of(frame::Background::Gradient);
+    for (const std::array<uint32_t, 2> size : { std::array<uint32_t, 2>{ 16, 9 }, std::array<uint32_t, 2>{ 300, 211 },
+                                                std::array<uint32_t, 2>{ 16, 9 }, std::array<uint32_t, 2>{ 40, 300 } })
+    {
+        const frame::FrameDesc frame = frame_of(size[0], size[1], gradient);
+        const std::vector<uint8_t> expected = bytes_of(cpu->render(frame));
+        const render::Image &image = gpu->render(frame);
+        ASSERT_EQ(image.width, size[0]);
+        ASSERT_EQ(image.height, size[1]);
+        ASSERT_TRUE(image.stride >= size_t{ size[0] } * 4);
+        ASSERT_TRUE(bytes_of(image) == expected);
+    }
+}
+
+TEST(backends, cpu_isa_env_rejected)
+{
+    const ScopedEnv restore(ISA_VAR);
+    set_env(ISA_VAR, "bogus");
+    platform::ThreadPool pool(1);
+    const platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
+        render::create_cpu_backend(pool, render::CpuOptions{});
+    ASSERT_FALSE(made.has_value());
+    ASSERT_TRUE(made.error().find("RASTERMINAL_CPU_ISA=bogus") != std::string::npos);
+}
+
+TEST(backends, limits_and_info)
+{
+    platform::ThreadPool pool(3);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    const render::Limits cpu_limits = cpu->limits();
+    ASSERT_EQ(cpu_limits.max_dimension, 16384u);
+    const uint64_t memory = platform::physical_memory();
+    ASSERT_TRUE(memory > 0);
+    ASSERT_EQ(cpu_limits.target_budget, memory / 2);
+    ASSERT_EQ(cpu_limits.target_bytes_per_pixel, 4u);
+    const render::Info cpu_info = cpu->info();
+    ASSERT_TRUE(cpu_info.kind == render::BackendKind::Cpu);
+    const render::cpu::Kernels *kernels = *render::cpu::select_kernels(render::CpuIsa::Best);
+    ASSERT_TRUE(cpu_info.device == render::cpu::level_name(kernels->level));
+    ASSERT_EQ(cpu_info.threads, 3u);
+    (void)cpu->render(frame_of(8, 8, look_of(frame::Background::Color)));
+    ASSERT_FALSE(cpu->id_at(1, 1).has_value());
+    ASSERT_TRUE(std::isinf(cpu->depth_at(1, 1)));
+    ASSERT_TRUE(cpu->stats().render_ms >= 0.0);
+    ASSERT_EQ(cpu->stats().readback_ms, 0.0);
+
+    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const render::Info gpu_info = gpu->info();
+    ASSERT_TRUE(gpu_info.kind == render::BackendKind::Gpu);
+    ASSERT_FALSE(gpu_info.device.empty());
+    ASSERT_EQ(gpu_info.threads, 0u);
+    const render::Limits before = gpu->limits();
+    ASSERT_TRUE(before.max_dimension >= 4096);
+    ASSERT_TRUE(before.target_budget > 0);
+    ASSERT_EQ(before.target_bytes_per_pixel, 8u);
+    // The budget shrinks by exactly what the targets of a frame take.
+    (void)gpu->render(frame_of(512, 256, look_of(frame::Background::Color)));
+    const render::Limits after = gpu->limits();
+    ASSERT_EQ(before.target_budget - after.target_budget, uint64_t{ 512 } * 256 * 8);
+    ASSERT_FALSE(gpu->id_at(1, 1).has_value());
+    ASSERT_TRUE(std::isinf(gpu->depth_at(1, 1)));
+    ASSERT_TRUE(gpu->stats().render_ms > 0.0);
+    for (const render::PassTime &t : gpu->stats().passes)
+    {
+        ASSERT_TRUE(t.ms >= 0.0);
+    }
+}
