@@ -160,6 +160,27 @@ inline double view_height_world(const Orbit &o, bool orthographic, double yfov, 
     return orthographic ? 2.0 * ymag : 2.0 * o.distance * std::tan(yfov / 2.0);
 }
 
+// The point under the cursor on the plane through the pivot facing the camera. `x` and `y` are
+// the cursor's offset from the viewport center in fractions of the viewport height, screen y
+// down; `view_height_world` is as pan() takes it.
+inline dvec3 pivot_plane_point(const Orbit &o, double x, double y, double view_height_world) noexcept
+{
+    const dquat q = camera_orientation(o.yaw, o.pitch, o.roll);
+    const dvec3 right = rotate(q, { 1.0, 0.0, 0.0 });
+    const dvec3 up = rotate(q, { 0.0, 1.0, 0.0 });
+    return o.pivot + (right * (x * view_height_world)) - (up * (y * view_height_world));
+}
+
+// How far an orthographic eye sits behind the pivot: the orbit distance, or more when the sphere
+// of `center` and `radius` would reach past the near plane of orbit_near. Moving the eye along
+// the view axis changes nothing else in an orthographic image.
+inline double orthographic_eye_distance(const Orbit &o, const dvec3 &center, double radius) noexcept
+{
+    // Twice the farthest the sphere reaches from the pivot leaves that much clear in front of
+    // the eye, where orbit_near takes a thousandth.
+    return std::max(o.distance, 2.0 * (length(o.pivot - center) + radius));
+}
+
 // The orbit around `target` that puts the eye at `position` with screen up as close to `up` as
 // the view direction allows. Looking straight up or down, yaw is 0 and roll carries the turn. Roll
 // is 0 when `up` is parallel to the view direction. When position equals target the camera keeps

@@ -323,6 +323,37 @@ TEST(camera, near_planes)
     ASSERT_NEAR(first_person_near(100.0), 0.01, 1e-17);
 }
 
+// The point projects to the cursor's place in NDC, which spans 2 per viewport height.
+TEST(camera, pivot_plane_point_lies_under_the_cursor)
+{
+    const double yfov = 0.8;
+    const Orbit o = sample_orbit();
+    const Pose p = pose(o);
+    const double h = view_height_world(o, false, yfov, 0.0);
+    const dvec3 point = pivot_plane_point(o, 0.3, -0.2, h);
+    ASSERT_NEAR(dot(point - o.pivot, forward(p)), 0.0, 1e-13);
+    const vec3 ndc = project(p, perspective_reverse_z(static_cast<float>(yfov), 1.0f, 0.01f), point);
+    ASSERT_NEAR(ndc.x, 0.6f, 1e-5f);
+    ASSERT_NEAR(ndc.y, 0.4f, 1e-5f);
+    assert_vec_near(pivot_plane_point(o, 0.0, 0.0, h), o.pivot, 1e-15);
+}
+
+// Every point of the sphere lies farther along the view axis than the near plane.
+TEST(camera, orthographic_eye_clears_the_sphere)
+{
+    const dvec3 center{ 1, -1, 2 };
+    const double radius = 3.0;
+    Orbit o = sample_orbit();
+    o.pivot = center + dvec3{ 0.5, 0.0, 0.0 };
+    o.distance = 0.01;
+    const double d = orthographic_eye_distance(o, center, radius);
+    const double nearest = d - (length(o.pivot - center) + radius);
+    ASSERT_TRUE(nearest > orbit_near(d, radius));
+    // A distance already clear of the sphere stays.
+    o.distance = 100.0;
+    ASSERT_NEAR(orthographic_eye_distance(o, center, radius), 100.0, 1e-12);
+}
+
 TEST(camera, first_person_round_trip)
 {
     Orbit o = sample_orbit();
