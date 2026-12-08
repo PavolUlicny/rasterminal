@@ -956,10 +956,10 @@ if(RASTERMINAL_BUILD_TESTS)
 
   # The per-ISA objects of both binaries must hold no raised code that baseline code could reach
   # and no static initializers (tools/check_isa_objects.py). Optimized builds only: unoptimized ones
-  # keep std:: helpers out of line in every object. The check reads ELF objects with binutils or
-  # LLVM tools; MSVC raises no code outside intrinsics, and macOS builds have no raised level.
+  # keep std:: helpers out of line in every object. The check reads ELF and Mach-O objects with
+  # binutils or LLVM tools; MSVC raises no code outside intrinsics.
   find_package(Python3 COMPONENTS Interpreter)
-  if(Python3_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT WIN32 AND NOT APPLE)
+  if(Python3_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT WIN32)
     set(isa_manifest "")
     foreach(level IN LISTS RASTERMINAL_CPU_LEVELS)
       set(kind baseline)

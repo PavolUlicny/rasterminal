@@ -9,12 +9,13 @@ ISA is raised in its namespace (avx2) or `baseline`. CMake writes it as
 cpu_isa_objects_<config>.txt in the build directory and runs the check in optimized builds.
 
 Fails on:
-- a weak symbol defined in a raised object outside its level's namespace. On ELF, inline functions
-  and template instantiations are weak symbols in COMDAT groups, and the linker keeps one copy of
-  each name for the whole program; a copy compiled for AVX2 that a baseline caller shares would
+- a weak symbol defined in a raised object outside its level's namespace. Inline functions and
+  template instantiations are weak symbols (in COMDAT groups on ELF, weak definitions on Mach-O),
+  and the linker keeps one copy of each name for the whole program; a copy compiled for AVX2 that a baseline caller shares would
   crash a CPU without AVX2. A name that mentions the level's namespace anywhere, in a template
   argument too, cannot match a baseline name, so it passes.
-- a static initializer (.init_array, .ctors, .CRT$XCU or similar entries) in any per-ISA object:
+- a static initializer (.init_array, .ctors, __mod_init_func, __init_offsets, .CRT$XCU or similar
+  entries) in any per-ISA object:
   it runs at program start, before dispatch.
 - a reference from any per-ISA object to a C++ function or object defined elsewhere, other than
   the standard library, operator new and delete, and its own level's namespace. 32-bit MSVC
@@ -22,7 +23,7 @@ Fails on:
   with __cdecl fails to link there, and only there. C library functions are unmangled and pass.
 
 The objects are compiled without LTO (CMakeLists.txt, rasterminal_cpu_isa), so they hold machine
-code that nm and objdump read directly.
+code that nm and objdump read directly, as ELF or as Mach-O.
 """
 
 import argparse
@@ -33,24 +34,41 @@ import tempfile
 from pathlib import Path
 
 WEAK = set("WwVvu")
-INIT_SECTIONS = re.compile(r"^(\.init_array|\.preinit_array|\.ctors|\.CRT\$XC)")
+INIT_SECTIONS = re.compile(r"^(\.init_array|\.preinit_array|\.ctors|__mod_init_func|__init_offsets|\.CRT\$XC)")
 SECTION = re.compile(r"^\s*\d+\s+(\S+)")
+MACHO_MAGIC = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe")
 
 
 def run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
 
 
+def is_macho(obj):
+    with open(obj, "rb") as f:
+        return f.read(4) in MACHO_MAGIC
+
+
+def mangled_name(macho, name):
+    # Mach-O puts an underscore in front of every symbol name.
+    return name[1:] if macho and name.startswith("_") else name
+
+
 def weak_symbols(nm, obj):
     """(mangled, demangled) for every defined weak symbol, in symbol table order."""
     raw = run([nm, "--defined-only", "-p", obj]).splitlines()
     demangled = run([nm, "--defined-only", "-p", "-C", obj]).splitlines()
+    macho = is_macho(obj)
+    # nm marks no Mach-O symbol weak in its type letter; the darwin format lists the attribute.
+    darwin = run([nm, "--defined-only", "-p", "-m", obj]).splitlines() if macho else raw
     out = []
-    for line, pretty in zip(raw, demangled):
+    for line, pretty, attributes in zip(raw, demangled, darwin):
         parts = line.split(None, 2)
         pretty_parts = pretty.split(None, 2)
-        if len(parts) == 3 and parts[1] in WEAK:
-            out.append((parts[2], pretty_parts[2] if len(pretty_parts) == 3 else parts[2]))
+        if len(parts) != 3:
+            continue
+        weak = "weak" in attributes.split()[:-1] if macho else parts[1] in WEAK
+        if weak:
+            out.append((mangled_name(macho, parts[2]), pretty_parts[2] if len(pretty_parts) == 3 else parts[2]))
     return out
 
 
@@ -58,10 +76,11 @@ def undefined_symbols(nm, obj):
     """(mangled, demangled) for every undefined symbol, in symbol table order."""
     raw = run([nm, "--undefined-only", "-p", obj]).splitlines()
     demangled = run([nm, "--undefined-only", "-p", "-C", obj]).splitlines()
+    macho = is_macho(obj)
     out = []
     for line, pretty in zip(raw, demangled):
         name = line.split()[-1]
-        out.append((name, pretty.split(None, 1)[-1].strip()))
+        out.append((mangled_name(macho, name), pretty.split(None, 1)[-1].strip()))
     return out
 
 
