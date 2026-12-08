@@ -164,7 +164,6 @@ namespace frame
     };
 
     // The world bounds of every primitive drawn at the rest pose of the default scene, every LOD
-    // group at level 0, after rotating `up` to +Y. The app calls it once after preparation to
-    // fill PreparedScene::bounds.
+    // group at level 0, after rotating `up` to +Y. The app frames the launch camera with them.
     [[nodiscard]] prep::WorldBounds world_bounds(const prep::PreparedScene &scene, scene::Axis up);
 } // namespace frame
