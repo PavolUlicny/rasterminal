@@ -377,7 +377,10 @@ namespace render::gpu::vulkan
         m_timings.clear();
         m_host_reads.clear();
         const bool timed = m_info.timestamps && !passes.empty();
-        if (timed && m_query_capacity < passes.size() * 2)
+        // One timestamp after the uploads and one after each pass. A pass's time runs from the
+        // previous pass's end, so the passes partition the frame and their times add up to it.
+        const size_t queries = passes.size() + 1;
+        if (timed && m_query_capacity < queries)
         {
             if (m_queries != VK_NULL_HANDLE)
             {
@@ -385,7 +388,7 @@ namespace render::gpu::vulkan
                 m_queries = VK_NULL_HANDLE;
                 m_query_capacity = 0;
             }
-            const auto capacity = static_cast<uint32_t>(passes.size() * 2);
+            const auto capacity = static_cast<uint32_t>(queries);
             const VkQueryPoolCreateInfo create_info{
                 .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
                 .queryType = VK_QUERY_TYPE_TIMESTAMP,
@@ -404,9 +407,13 @@ namespace render::gpu::vulkan
         {
             if (timed)
             {
-                m_vk.vkCmdResetQueryPool(m_cmd, m_queries, 0, static_cast<uint32_t>(passes.size() * 2));
+                m_vk.vkCmdResetQueryPool(m_cmd, m_queries, 0, static_cast<uint32_t>(queries));
             }
             record_uploads();
+            if (timed)
+            {
+                m_write_timestamp(m_cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, m_queries, 0);
+            }
             const std::array<VkDescriptorSet, 2> sets = { m_storage_set, m_bindless_set };
             for (const VkPipelineBindPoint point : { VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_BIND_POINT_GRAPHICS })
             {
@@ -414,17 +421,11 @@ namespace render::gpu::vulkan
             }
             for (size_t i = 0; i < passes.size(); i++)
             {
-                if (timed)
-                {
-                    m_write_timestamp(
-                        m_cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, m_queries, static_cast<uint32_t>(i * 2)
-                    );
-                }
                 record_pass(passes[i]);
                 if (timed)
                 {
                     m_write_timestamp(
-                        m_cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, m_queries, static_cast<uint32_t>((i * 2) + 1)
+                        m_cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, m_queries, static_cast<uint32_t>(i + 1)
                     );
                 }
             }
@@ -483,7 +484,7 @@ namespace render::gpu::vulkan
         {
             return true;
         }
-        std::vector<uint64_t> ticks(timed_passes * 2);
+        std::vector<uint64_t> ticks(timed_passes + 1);
         result = m_vk.vkGetQueryPoolResults(
             m_device, m_queries, 0, static_cast<uint32_t>(ticks.size()), ticks.size() * sizeof(uint64_t), ticks.data(),
             sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT
@@ -497,7 +498,7 @@ namespace render::gpu::vulkan
         m_timings.resize(timed_passes);
         for (size_t i = 0; i < timed_passes; i++)
         {
-            const uint64_t elapsed = ticks[(i * 2) + 1] - ticks[i * 2];
+            const uint64_t elapsed = ticks[i + 1] - ticks[i];
             m_timings[i].ms = static_cast<double>(elapsed) * static_cast<double>(m_timestamp_period) * 1e-6;
         }
         return true;

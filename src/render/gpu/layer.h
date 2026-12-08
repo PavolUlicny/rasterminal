@@ -396,7 +396,8 @@ namespace render::gpu
         // A readback buffer's contents after the last execute, invalidated for host reads.
         [[nodiscard]] virtual std::span<const std::byte> mapped(BufferHandle readback) const = 0;
 
-        // Per-pass GPU times of the last execute; empty without timestamp support.
+        // Per-pass GPU times of the last execute, each from the end of the previous pass, so they
+        // add up to the frame; empty without timestamp support.
         [[nodiscard]] virtual std::span<const PassTiming> timings() const = 0;
 
       protected:
