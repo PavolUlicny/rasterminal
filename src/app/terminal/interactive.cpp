@@ -255,25 +255,18 @@ namespace app
                   m_mapper(
                       bindings, { .key_releases = session.capabilities().kitty_keyboard, .no_input = !settings.input }
                   ),
-                  m_graphics(graphics), m_presenter(presenter), m_cells(color_mode(settings, session.capabilities())),
-                  m_state(state), m_runtime(loaded.scene, &pool), m_pacer(settings.max_fps),
-                  m_help(help_entries(bindings))
+                  m_graphics(graphics),
+                  // Pixel mouse reports reach the pointer conversion only with input on.
+                  m_cell_size_used(
+                      graphics != Graphics::Blocks || (session.capabilities().pixel_mouse && settings.input)
+                  ),
+                  m_presenter(presenter), m_cells(color_mode(settings, session.capabilities())), m_state(state),
+                  m_runtime(loaded.scene, &pool), m_pacer(settings.max_fps), m_help(help_entries(bindings))
             {
             }
 
             // The size and layout the first frame renders at.
-            void layout()
-            {
-                m_size = m_session.size();
-                const uint32_t hud_rows = m_state.hud_visible() ? 1 : 0;
-                m_viewport = terminal::image_viewport(m_size, hud_rows, m_graphics == Graphics::Sixel);
-                m_render = m_presenter.render_size(m_viewport, m_size.cell);
-                if (m_render.width == 0 || m_render.height == 0)
-                {
-                    m_render = {};
-                }
-                m_state.set_output_size(m_render.width, m_render.height);
-            }
+            void layout() { layout(m_session.size()); }
 
             // The first update, before the alternate screen, so its load notes reach stderr.
             [[nodiscard]] const frame::Runtime &prepare()
@@ -298,9 +291,9 @@ namespace app
                     {
                         suspend();
                     }
-                    if (size_changed())
+                    if (!follow_size())
                     {
-                        relayout();
+                        return 0;
                     }
                     if (m_state.expire_messages(now))
                     {
@@ -357,6 +350,11 @@ namespace app
                 if (event.type == terminal::InputEvent::Type::Closed)
                 {
                     return false;
+                }
+                if (event.type == terminal::InputEvent::Type::CellSize)
+                {
+                    m_session.set_cell_size({ static_cast<uint32_t>(event.x), static_cast<uint32_t>(event.y) });
+                    return true;
                 }
                 if (m_state.help_open() && event.type == terminal::InputEvent::Type::Key &&
                     event.key.key == terminal::keys::ESC && event.key.kind != terminal::KeyKind::Release)
@@ -460,16 +458,45 @@ namespace app
                 m_need.repaint = true;
             }
 
-            [[nodiscard]] bool size_changed() const
+            void layout(const terminal::Size &size)
+            {
+                m_size = size;
+                const uint32_t hud_rows = m_state.hud_visible() ? 1 : 0;
+                m_viewport = terminal::image_viewport(m_size, hud_rows, m_graphics == Graphics::Sixel);
+                m_render = m_presenter.render_size(m_viewport, m_size.cell);
+                if (m_render.width == 0 || m_render.height == 0)
+                {
+                    m_render = {};
+                }
+                m_state.set_output_size(m_render.width, m_render.height);
+            }
+
+            // Lays out again when the size changed. A new grid or window pixel size can be a font
+            // zoom, which makes the cell size the terminal last reported stale, so it is asked
+            // again; the reply changes the size once more, without asking. False when the
+            // terminal hung up.
+            bool follow_size()
             {
                 const terminal::Size size = m_session.size();
-                return size.cols != m_size.cols || size.rows != m_size.rows || size.cell.width != m_size.cell.width ||
-                       size.cell.height != m_size.cell.height;
+                const bool window = size.cols != m_size.cols || size.rows != m_size.rows ||
+                                    size.pixel_width != m_size.pixel_width || size.pixel_height != m_size.pixel_height;
+                if (!window && size.cell.width == m_size.cell.width && size.cell.height == m_size.cell.height)
+                {
+                    return true;
+                }
+                if (window && m_cell_size_used && !written(m_session.request_cell_size()))
+                {
+                    return false;
+                }
+                layout(size);
+                m_need.clear = true;
+                m_need.render = true;
+                return true;
             }
 
             void relayout()
             {
-                layout();
+                layout(m_size);
                 m_need.clear = true;
                 m_need.render = true;
             }
@@ -578,13 +605,12 @@ namespace app
                 m_cells.draw(ui::layout_hud(fields, m_size.cols), 0, m_size.rows - 1, m_out);
             }
 
-            bool write()
+            bool write() { return m_out.empty() || written(m_session.write(m_out)); }
+
+            // False when the terminal hung up.
+            bool written(terminal::WriteResult result)
             {
-                if (m_out.empty())
-                {
-                    return true;
-                }
-                switch (m_session.write(m_out))
+                switch (result)
                 {
                 case terminal::WriteResult::Written:
                     return true;
@@ -626,6 +652,7 @@ namespace app
             terminal::InputReader m_reader;
             input::Mapper m_mapper;
             Graphics m_graphics;
+            bool m_cell_size_used; // the presenter or the pointer conversion reads the cell size
             output::Presenter &m_presenter;
             ui::TerminalCells m_cells;
             viewer::State &m_state;
