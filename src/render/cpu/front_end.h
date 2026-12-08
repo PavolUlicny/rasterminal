@@ -1,9 +1,10 @@
 #pragma once
 
 // The CPU backend's front end (PLAN 5.10): transforms the frame's opaque triangles, clips them,
-// snaps and sets them up, and bins them into TILE_SIZE tiles for the tile raster. Two passes over
-// the frame: every vertex once into frame-wide planes, then the triangles 8 at a time in chunks of
-// submission order, through the level's kernels (front_end_isa.cpp).
+// snaps and sets them up, and bins them into TILE_SIZE tiles for the tile raster. Chunks of
+// triangles in submission order run in parallel; each transforms the vertices of a block of its
+// triangles into per-thread scratch and sets the block up 8 triangles at a time while the scratch
+// is in cache, through the level's kernels (front_end_isa.cpp).
 
 #include "src/frame/frame_desc.h"
 #include "src/prep/prepared_scene.h"
@@ -44,15 +45,15 @@ namespace render::cpu
         [[nodiscard]] const std::vector<BinChunk> &chunks() const { return m_bins; }
 
       private:
-        // One instance of one draw.
+        // The instances of one draw, each the primitive's triangles in turn.
         struct Job
         {
-            const prep::PreparedPrimitive *primitive = nullptr;
-            std::array<float, 16> clip_from_local{}; // column-major
-            uint32_t instance = 0;
+            const prep::PreparedPrimitive *primitive = nullptr; // null when the draw bins nothing
+            uint32_t first_instance = 0;
+            uint32_t instance_count = 0;
+            size_t triangles = 0; // per instance
             bool cull_back = false;
             bool flip_winding = false;
-            size_t first_vertex = 0;   // into the vertex planes
             size_t first_triangle = 0; // in submission order over the whole frame
         };
 
@@ -67,18 +68,26 @@ namespace render::cpu
             std::vector<uint32_t> entries;
         };
 
-        void collect(const frame::FrameDesc &frame, const prep::PreparedScene *scene);
-        void transform(const Kernels &kernels, platform::ThreadPool &pool);
-        void bin(const Kernels &kernels, Chunk &chunk, size_t first, size_t end) const;
+        // Where a pool slot's blocks keep their vertices, as Kernels::transform_triangles writes
+        // them.
+        struct Scratch
+        {
+            std::vector<int32_t> x;
+            std::vector<int32_t> y;
+            std::vector<float> depth;
+        };
+
+        // The draw's job, or one with no primitive when it bins nothing; throws as run does.
+        static Job job_of(const frame::FrameDesc &frame, const prep::PreparedScene *scene, const frame::Draw &draw);
+        void collect(const frame::FrameDesc &frame, const prep::PreparedScene *scene, platform::ThreadPool &pool);
+        void bin(const Kernels &kernels, Chunk &chunk, Scratch &scratch, size_t first, size_t end) const;
 
         std::vector<Job> m_jobs;
-        size_t m_vertices = 0;
+        const frame::InstanceTransform *m_instances = nullptr;
         size_t m_triangles = 0;
-        // Per job and vertex, as Kernels::transform_vertices writes them.
-        std::vector<int32_t> m_x;
-        std::vector<int32_t> m_y;
-        std::vector<float> m_depth;
+        std::array<float, 16> m_clip_from_camera{}; // column-major
         std::vector<Chunk> m_chunks;
+        std::vector<Scratch> m_scratch; // per pool slot
         std::vector<BinChunk> m_bins;
         FrontFrame m_frame;
         uint32_t m_tiles_y = 0;

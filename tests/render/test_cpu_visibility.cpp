@@ -28,7 +28,9 @@
 #include <cstdlib>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1678,4 +1680,255 @@ TEST(cpu_front_end, threads_identical)
         ASSERT_TRUE(runs[0].same_as(runs[2]));
         ASSERT_TRUE(runs[0].compact > 0);
     }
+}
+
+namespace
+{
+    // `p` with vertex v renumbered to to[v], its streams moved along.
+    prep::PreparedPrimitive renumbered(const prep::PreparedPrimitive &p, const std::vector<uint32_t> &to)
+    {
+        prep::PreparedPrimitive out = p;
+        for (size_t v = 0; v < to.size(); ++v)
+        {
+            out.positions[to[v]] = p.positions[v];
+            if (!p.normals.empty())
+            {
+                out.normals[to[v]] = p.normals[v];
+            }
+        }
+        for (uint32_t &index : out.indices)
+        {
+            index = to[index];
+        }
+        return out;
+    }
+
+    // Vertex v of `p` at (v * 7919) % n: neighbors in a triangle land far apart.
+    prep::PreparedPrimitive scattered(const prep::PreparedPrimitive &p)
+    {
+        const size_t n = p.positions.size();
+        std::vector<uint32_t> to(n);
+        for (size_t v = 0; v < n; ++v)
+        {
+            to[v] = static_cast<uint32_t>((v * 7919) % n);
+        }
+        return renumbered(p, to);
+    }
+
+    prep::PreparedPrimitive lit_sphere()
+    {
+        prep::PreparedPrimitive p = sphere(SPHERE_RINGS, SPHERE_SEGMENTS);
+        p.normals = p.positions;
+        return p;
+    }
+
+    frame::FrameDesc lit_frame(uint32_t width, uint32_t height)
+    {
+        frame::FrameDesc f = frame_of(width, height);
+        frame::Light light;
+        light.type = frame::LightType::Directional;
+        light.direction = normalize(vec3{ -0.4f, -0.7f, -0.6f });
+        light.radiance = { 2.0f, 2.0f, 2.0f };
+        f.lights.push_back(light);
+        return f;
+    }
+
+    // A gray dielectric that the frames' light shades by the interpolated normals.
+    void upload_lit(render::Backend &backend, prep::PreparedScene &scene)
+    {
+        prep::Material gray;
+        gray.base_color = { 0.6f, 0.6f, 0.6f, 1.0f };
+        gray.roughness = 0.6f;
+        scene.materials.assign(1, gray);
+        upload(backend, scene);
+    }
+} // namespace
+
+// Triangles whose vertex numbers spread wider than the front end keeps transformed between
+// blocks (RING_VERTICES): a sphere with scattered vertex numbers, where every block of triangles
+// spans them all, and one whose rows of triangles run out of order, jumping forward past the
+// kept vertices and back below them.
+TEST(cpu_front_end, wide_vertex_windows)
+{
+    const prep::PreparedPrimitive ball = sphere(SPHERE_RINGS, SPHERE_SEGMENTS);
+    const size_t row = size_t{ SPHERE_SEGMENTS } * 6; // indices per row of quads
+    const size_t jump = (render::cpu::RING_VERTICES / (SPHERE_SEGMENTS + 1)) + 2;
+    std::vector<std::array<size_t, 2>> rows = {
+        { 0, jump }, { 2 * jump, 3 * jump }, { jump, 2 * jump }, { 3 * jump, SPHERE_RINGS }
+    };
+    prep::PreparedPrimitive jumping = ball;
+    jumping.indices.clear();
+    for (const std::array<size_t, 2> &range : rows)
+    {
+        jumping.indices.insert(
+            jumping.indices.end(), ball.indices.begin() + static_cast<ptrdiff_t>(range[0] * row),
+            ball.indices.begin() + static_cast<ptrdiff_t>(range[1] * row)
+        );
+    }
+    ASSERT_EQ(jumping.indices.size(), ball.indices.size());
+
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ scattered(ball), std::move(jumping) }));
+    const auto shared_scene = shared(std::move(scene));
+    platform::ThreadPool pool(8);
+    for (const uint32_t p : { 0U, 1U })
+    {
+        frame::FrameDesc f = frame_of(320, 200);
+        add_draw(f, { .primitive = p, .instances = { place({ 0.3f, -0.2f, -3.0f }) }, .nodes = { 0 } });
+        add_draw(f, { .primitive = p, .instances = { place({ -0.4f, 0.1f, -0.5f }) }, .nodes = { 1 } });
+        const FrontCase c{ .name = "wide windows", .scene = shared_scene, .frame = f };
+        for (const render::cpu::Kernels *kernels : runnable_kernels())
+        {
+            const Visibility actual = front_end(c, *kernels, pool);
+            ASSERT_TRUE(actual.same_as(reference(c, *kernels, pool)));
+            ASSERT_TRUE(actual.compact > 0);
+        }
+    }
+}
+
+// The transform kernel bounds a block's indices in float lanes when the primitive has at most 2^24
+// vertices and in integer lanes otherwise. It reads only the vertices the triangles name, so a
+// small primitive that claims more vertices takes the integer path, which must leave the same
+// vertices and ring after every block.
+TEST(cpu_front_end, wide_primitive_index_bounds)
+{
+    const prep::PreparedPrimitive p = sphere(60, 120);
+    mat4 local = mat4::identity();
+    local.m[3][2] = -3.0f;
+    const mat4 clip = perspective_reverse_z(YFOV, 1.6f, ZNEAR) * local;
+    const render::cpu::FrontFrame frame{
+        .width = 320, .height = 200, .tiles_x = 10, .guard_x = 52.2f, .guard_y = 82.9f
+    };
+    for (const render::cpu::Kernels *kernels : runnable_kernels())
+    {
+        std::array<render::cpu::SetupJob, 2> jobs;
+        std::array<std::vector<int32_t>, 2> xs;
+        std::array<std::vector<int32_t>, 2> ys;
+        std::array<std::vector<float>, 2> depths;
+        for (size_t j = 0; j < 2; ++j)
+        {
+            xs.at(j).assign(render::cpu::RING_VERTICES, 0);
+            ys.at(j).assign(render::cpu::RING_VERTICES, 0);
+            depths.at(j).assign(render::cpu::RING_VERTICES, 0.0f);
+            render::cpu::SetupJob &job = jobs.at(j);
+            job.positions = p.positions.data();
+            job.vertex_count = j == 0 ? p.positions.size() : (size_t{ 1 } << 24) + 1;
+            job.indices = p.indices.data();
+            for (size_t c = 0; c < 4; ++c)
+            {
+                for (size_t r = 0; r < 4; ++r)
+                {
+                    job.clip_from_local.at((c * 4) + r) = clip.m[c][r];
+                }
+            }
+            job.x = xs.at(j).data();
+            job.y = ys.at(j).data();
+            job.depth = depths.at(j).data();
+        }
+        const size_t triangles = p.indices.size() / 3;
+        // Blocks of 1000 triangles leave a tail of 3000 mod 64 corners to the scalar bounds.
+        for (size_t first = 0; first < triangles; first += 1000)
+        {
+            for (render::cpu::SetupJob &job : jobs)
+            {
+                job.first = first;
+                job.end = std::min(triangles, first + 1000);
+                kernels->transform_triangles(frame, job);
+            }
+            ASSERT_EQ(jobs[0].ring_first, jobs[1].ring_first);
+            ASSERT_EQ(jobs[0].ring_last, jobs[1].ring_last);
+            ASSERT_EQ(jobs[0].per_corner, jobs[1].per_corner);
+            ASSERT_TRUE(xs[0] == xs[1]);
+            ASSERT_TRUE(ys[0] == ys[1]);
+            ASSERT_TRUE(depths[0] == depths[1]);
+        }
+        ASSERT_EQ(jobs[0].ring_last + 1, p.positions.size());
+    }
+}
+
+// Prep numbers vertices in first-use order (src/prep/geometry.cpp); any other numbering of the
+// same triangles must give the same bytes, on the CPU and on a GPU when there is one.
+TEST(cpu_front_end, fetch_order_keeps_the_image)
+{
+    const prep::PreparedPrimitive ball = lit_sphere();
+    std::vector<prep::PreparedScene> scenes(2);
+    scenes[0].meshes.push_back(mesh_of({ ball }));
+    scenes[1].meshes.push_back(mesh_of({ scattered(ball) }));
+    frame::FrameDesc f = lit_frame(320, 200);
+    add_draw(f, { .instances = { place({ 0.3f, -0.2f, -3.0f }) }, .nodes = { 0 } });
+    add_draw(f, { .instances = { place({ -0.4f, 0.1f, -0.5f }) }, .nodes = { 1 }, .cull_back = true });
+
+    platform::ThreadPool pool(8);
+    std::vector<Targets> cpu;
+    for (prep::PreparedScene &scene : scenes)
+    {
+        const std::unique_ptr<render::Backend> backend = cpu_backend(pool);
+        upload_lit(*backend, scene);
+        cpu.push_back(targets_of(*backend, f));
+    }
+    ASSERT_TRUE(cpu[0] == cpu[1]);
+
+    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    std::vector<Pixels> images;
+    for (prep::PreparedScene &scene : scenes)
+    {
+        upload_lit(*gpu, scene);
+        images.push_back(pixels_of(gpu->render(f)));
+    }
+    ASSERT_TRUE(images[0].rgba == images[1].rgba);
+}
+
+// Thousands of instances, as many one-instance draws and one draw of many: the per-instance work
+// of the front end and of the shading tables runs on the pool.
+TEST(cpu_visibility, many_instances_threads_identical)
+{
+    prep::PreparedPrimitive small = sphere(4, 8);
+    small.normals = small.positions;
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ small }));
+    frame::FrameDesc f = lit_frame(320, 200);
+    constexpr uint32_t columns = 80;
+    constexpr uint32_t rows = 50;
+    std::vector<frame::InstanceTransform> shared_draw;
+    for (uint32_t i = 0; i < columns * rows; ++i)
+    {
+        const uint32_t row = i / columns;
+        const float x = (static_cast<float>(i % columns) - (columns / 2.0f)) * 0.1f;
+        const float y = (static_cast<float>(row) - (rows / 2.0f)) * 0.1f;
+        frame::InstanceTransform t = place({ x, y, -6.0f - (0.01f * static_cast<float>(i % 7)) });
+        for (vec4 &r : t.rows)
+        {
+            r.x *= 0.06f;
+            r.y *= 0.06f;
+            r.z *= 0.06f;
+        }
+        if (i % 2 == 0)
+        {
+            add_draw(f, { .instances = { t }, .nodes = { i } });
+        }
+        else
+        {
+            shared_draw.push_back(t);
+        }
+    }
+    std::vector<uint32_t> nodes(shared_draw.size());
+    std::iota(nodes.begin(), nodes.end(), 0U);
+    add_draw(f, { .instances = shared_draw, .nodes = nodes, .cull_back = true });
+
+    std::vector<Targets> runs;
+    for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
+    {
+        platform::ThreadPool pool(threads);
+        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+        upload_lit(*cpu, scene);
+        runs.push_back(targets_of(*cpu, f));
+    }
+    ASSERT_TRUE(runs[0] == runs[1]);
+    ASSERT_TRUE(runs[0] == runs[2]);
+    std::set<uint32_t> seen;
+    for (size_t i = 0; i < runs[0].ids.size(); i += 2)
+    {
+        seen.insert(runs[0].ids[i]);
+    }
+    ASSERT_TRUE(seen.size() > (columns * rows) / 2);
 }

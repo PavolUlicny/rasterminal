@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -150,10 +151,12 @@ namespace render::cpu::RASTERMINAL_ISA
                      snap((0.5f - (v.y * inv_w * 0.5f)) * static_cast<float>(f.height)), v.z * inv_w };
         }
 
-        // Division by SUBPIXEL_ONE rounding toward negative infinity.
+        // Division by SUBPIXEL_ONE rounding toward negative infinity: C++20 shifts signed values
+        // arithmetically.
+        static_assert(SUBPIXEL_ONE == 256);
         template <class T> T floor_div(T value) noexcept
         {
-            return value >= 0 ? value / SUBPIXEL_ONE : -((-value + SUBPIXEL_ONE - 1) / SUBPIXEL_ONE);
+            return value >> 8; // NOLINT(hicpp-signed-bitwise)
         }
 
         // The first pixel whose center is at or right of `snapped`, and the last at or left of it.
@@ -174,7 +177,6 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             return (snapped - simd::i32x8(SUBPIXEL_HALF)) >> 8;
         }
-        static_assert(SUBPIXEL_ONE == 256);
 
         // One triangle in render pixels, oriented so that its edge functions are positive inside.
         struct Oriented
@@ -326,7 +328,8 @@ namespace render::cpu::RASTERMINAL_ISA
                 const double largest = std::abs(static_cast<double>(s.depth)) +
                                        (std::abs(static_cast<double>(s.depth_dx)) * span_x) +
                                        (std::abs(static_cast<double>(s.depth_dy)) * span_y);
-                const double error = std::ldexp(largest, -20);
+                // Exact scaling, as std::ldexp(largest, -20) without a library call.
+                const double error = largest * 0x1p-20;
                 s.depth_error = static_cast<float>(error);
                 s.depth_max = static_cast<float>(highest + error);
                 s.origin_x = t.x[0];
@@ -338,11 +341,32 @@ namespace render::cpu::RASTERMINAL_ISA
                 s.min_y = static_cast<uint32_t>(top);
                 s.max_y = static_cast<uint32_t>(bottom);
 
-                for (uint32_t ty = s.min_y / TILE_SIZE; ty <= s.max_y / TILE_SIZE; ++ty)
+                const uint32_t first_tx = s.min_x / TILE_SIZE;
+                const uint32_t first_ty = s.min_y / TILE_SIZE;
+                const uint32_t last_tx = s.max_x / TILE_SIZE;
+                const uint32_t last_ty = s.max_y / TILE_SIZE;
+                uint32_t *counts = m_bins->tile_counts + 1;
+                if (last_tx - first_tx <= 1 && last_ty - first_ty <= 1)
                 {
-                    for (uint32_t tx = s.min_x / TILE_SIZE; tx <= s.max_x / TILE_SIZE; ++tx)
+                    // Whether a small triangle crosses a tile edge is close to random, so up to
+                    // four tiles are counted without branching: the ones it misses add zero.
+                    const uint32_t wide = last_tx - first_tx;
+                    const uint32_t tall = last_ty - first_ty;
+                    uint32_t *top_row = counts + (size_t{ first_ty } * m_frame->tiles_x);
+                    uint32_t *bottom_row = counts + (size_t{ last_ty } * m_frame->tiles_x);
+                    ++top_row[first_tx];
+                    top_row[last_tx] += wide;
+                    bottom_row[first_tx] += tall;
+                    bottom_row[last_tx] += wide & tall;
+                }
+                else
+                {
+                    for (uint32_t ty = first_ty; ty <= last_ty; ++ty)
                     {
-                        ++m_bins->tile_counts[(size_t{ ty } * m_frame->tiles_x) + tx + 1];
+                        for (uint32_t tx = first_tx; tx <= last_tx; ++tx)
+                        {
+                            ++counts[(size_t{ ty } * m_frame->tiles_x) + tx];
+                        }
                     }
                 }
                 const size_t index = m_bins->triangle_count++;
@@ -433,71 +457,189 @@ namespace render::cpu::RASTERMINAL_ISA
             const SetupJob *m_job;
             SetupBins *m_bins;
         };
+
+        // Transforms `count` vertices to clip space, then projects and snaps those inside the near
+        // plane and the guard band into the job's x, y and depth from entry `to` on: positions
+        // from index `from` on, or, with `gather`, positions[gather[i]] for i from `from` on.
+        void transform(
+            const FrontFrame &frame, const SetupJob &job, size_t from, const uint32_t *gather, size_t to, size_t count
+        ) noexcept
+        {
+            const std::array<float, 16> &m = job.clip_from_local;
+            const simd::f32x8 width(static_cast<float>(frame.width));
+            const simd::f32x8 height(static_cast<float>(frame.height));
+            const simd::f32x8 guard_x(frame.guard_x);
+            const simd::f32x8 guard_y(frame.guard_y);
+            for (size_t first = 0; first < count; first += 8)
+            {
+                const size_t lanes = std::min<size_t>(8, count - first);
+                alignas(32) std::array<float, 8> px{};
+                alignas(32) std::array<float, 8> py{};
+                alignas(32) std::array<float, 8> pz{};
+                for (size_t l = 0; l < 8; ++l)
+                {
+                    // Lanes past the end repeat the last vertex.
+                    const size_t i = from + first + std::min(l, lanes - 1);
+                    const vec3 &p = job.positions[gather != nullptr ? gather[i] : i];
+                    px[l] = p.x;
+                    py[l] = p.y;
+                    pz[l] = p.z;
+                }
+                const simd::f32x8 x = simd::load(px.data());
+                const simd::f32x8 y = simd::load(py.data());
+                const simd::f32x8 z = simd::load(pz.data());
+                // The order of to_clip, which the clipping path uses.
+                const simd::f32x8 cx =
+                    ((simd::f32x8(m[0]) * x) + (simd::f32x8(m[4]) * y)) + (simd::f32x8(m[8]) * z) + m[12];
+                const simd::f32x8 cy =
+                    ((simd::f32x8(m[1]) * x) + (simd::f32x8(m[5]) * y)) + (simd::f32x8(m[9]) * z) + m[13];
+                const simd::f32x8 cz =
+                    ((simd::f32x8(m[2]) * x) + (simd::f32x8(m[6]) * y)) + (simd::f32x8(m[10]) * z) + m[14];
+                const simd::f32x8 cw =
+                    ((simd::f32x8(m[3]) * x) + (simd::f32x8(m[7]) * y)) + (simd::f32x8(m[11]) * z) + m[15];
+
+                // The outcode of outcode() above.
+                const simd::i32x8 code =
+                    simd::select(cw - cz < 0.0f, simd::i32x8(CLIP_NEAR), simd::i32x8(0)) |
+                    simd::select((guard_x * cw) - cx < 0.0f, simd::i32x8(CLIP_RIGHT), simd::i32x8(0)) |
+                    simd::select((guard_x * cw) + cx < 0.0f, simd::i32x8(CLIP_LEFT), simd::i32x8(0)) |
+                    simd::select((guard_y * cw) - cy < 0.0f, simd::i32x8(CLIP_TOP), simd::i32x8(0)) |
+                    simd::select((guard_y * cw) + cy < 0.0f, simd::i32x8(CLIP_BOTTOM), simd::i32x8(0));
+                // The projection of project() above.
+                const simd::f32x8 inv_w = simd::f32x8(1.0f) / cw;
+                const simd::i32x8 sx = snap(((cx * inv_w * 0.5f) + 0.5f) * width);
+                const simd::i32x8 sy = snap((0.5f - (cy * inv_w * 0.5f)) * height);
+                const simd::f32x8 depth = cz * inv_w;
+                const simd::i32x8 marked = simd::select(code != 0, code | OUTSIDE, sx);
+
+                const size_t at = to + first;
+                if (lanes == 8)
+                {
+                    simd::storeu(job.x + at, marked);
+                    simd::storeu(job.y + at, sy);
+                    simd::storeu(job.depth + at, depth);
+                    continue;
+                }
+                alignas(32) std::array<int32_t, 8> ox{};
+                alignas(32) std::array<int32_t, 8> oy{};
+                alignas(32) std::array<float, 8> od{};
+                simd::store(ox.data(), marked);
+                simd::store(oy.data(), sy);
+                simd::store(od.data(), depth);
+                std::copy_n(ox.begin(), lanes, job.x + at);
+                std::copy_n(oy.begin(), lanes, job.y + at);
+                std::copy_n(od.begin(), lanes, job.depth + at);
+            }
+        }
+
+        // Vertex counts up to which float lanes hold every index exactly.
+        constexpr size_t EXACT_FLOAT_INDICES = size_t{ 1 } << 24U;
+
+        // Folds the bounds of `count` indices into `lowest` and `highest`, 64 at a time. No 8-lane
+        // value lives from one iteration to the next, since the SSE2 level keeps those in memory.
+        // `load` reads 8 indices as lanes of `Element`.
+        template <class Element, class Load>
+        void
+        fold_bounds(const uint32_t *corners, size_t count, size_t &lowest, size_t &highest, const Load &load) noexcept
+        {
+            size_t c = 0;
+            for (; c + 64 <= count; c += 64)
+            {
+                auto low = load(corners + c);
+                auto high = low;
+                for (size_t k = 8; k < 64; k += 8)
+                {
+                    const auto index = load(corners + c + k);
+                    low = simd::min(low, index);
+                    high = simd::max(high, index);
+                }
+                alignas(32) std::array<Element, 8> lows{};
+                alignas(32) std::array<Element, 8> highs{};
+                simd::store(lows.data(), low);
+                simd::store(highs.data(), high);
+                lowest = std::min(lowest, static_cast<size_t>(*std::ranges::min_element(lows)));
+                highest = std::max(highest, static_cast<size_t>(*std::ranges::max_element(highs)));
+            }
+            for (; c < count; ++c)
+            {
+                lowest = std::min<size_t>(lowest, corners[c]);
+                highest = std::max<size_t>(highest, corners[c]);
+            }
+        }
+
+        // Where setup_triangles finds corner k of triangle t in the job's x, y and depth.
+        size_t vertex_of(const SetupJob &job, size_t t, size_t k) noexcept
+        {
+            return job.per_corner ? ((t - job.corner_base) * 3) + k : job.indices[(t * 3) + k] & (RING_VERTICES - 1);
+        }
     } // namespace
 
-    void RASTERMINAL_KERNEL_CALL transform_vertices(const FrontFrame &frame, const VertexJob &job) noexcept
+    void RASTERMINAL_KERNEL_CALL transform_triangles(const FrontFrame &frame, SetupJob &job) noexcept
     {
-        const std::array<float, 16> &m = job.clip_from_local;
-        const simd::f32x8 width(static_cast<float>(frame.width));
-        const simd::f32x8 height(static_cast<float>(frame.height));
-        const simd::f32x8 guard_x(frame.guard_x);
-        const simd::f32x8 guard_y(frame.guard_y);
-        for (size_t first = 0; first < job.count; first += 8)
+        const uint32_t *corners = job.indices + (job.first * 3);
+        const size_t count = (job.end - job.first) * 3;
+        size_t lowest = std::numeric_limits<size_t>::max();
+        size_t highest = 0;
+        if (job.vertex_count <= EXACT_FLOAT_INDICES)
         {
-            const size_t lanes = std::min<size_t>(8, job.count - first);
-            alignas(32) std::array<float, 8> px{};
-            alignas(32) std::array<float, 8> py{};
-            alignas(32) std::array<float, 8> pz{};
-            for (size_t l = 0; l < 8; ++l)
-            {
-                // Lanes past the end repeat the last vertex.
-                const vec3 &p = job.positions[first + std::min(l, lanes - 1)];
-                px[l] = p.x;
-                py[l] = p.y;
-                pz[l] = p.z;
-            }
-            const simd::f32x8 x = simd::load(px.data());
-            const simd::f32x8 y = simd::load(py.data());
-            const simd::f32x8 z = simd::load(pz.data());
-            // The order of to_clip, which the clipping path uses.
-            const simd::f32x8 cx =
-                ((simd::f32x8(m[0]) * x) + (simd::f32x8(m[4]) * y)) + (simd::f32x8(m[8]) * z) + m[12];
-            const simd::f32x8 cy =
-                ((simd::f32x8(m[1]) * x) + (simd::f32x8(m[5]) * y)) + (simd::f32x8(m[9]) * z) + m[13];
-            const simd::f32x8 cz =
-                ((simd::f32x8(m[2]) * x) + (simd::f32x8(m[6]) * y)) + (simd::f32x8(m[10]) * z) + m[14];
-            const simd::f32x8 cw =
-                ((simd::f32x8(m[3]) * x) + (simd::f32x8(m[7]) * y)) + (simd::f32x8(m[11]) * z) + m[15];
+            // Float lanes have a minimum and maximum on every level; SSE2 has no 32-bit integer one.
+            fold_bounds<float>(
+                corners, count, lowest, highest,
+                [](const uint32_t *at) { return simd::to_f32(simd::as_i32(simd::loadu(at))); }
+            );
+        }
+        else
+        {
+            fold_bounds<uint32_t>(corners, count, lowest, highest, [](const uint32_t *at) { return simd::loadu(at); });
+        }
 
-            // The outcode of outcode() above.
-            const simd::i32x8 code = simd::select(cw - cz < 0.0f, simd::i32x8(CLIP_NEAR), simd::i32x8(0)) |
-                                     simd::select((guard_x * cw) - cx < 0.0f, simd::i32x8(CLIP_RIGHT), simd::i32x8(0)) |
-                                     simd::select((guard_x * cw) + cx < 0.0f, simd::i32x8(CLIP_LEFT), simd::i32x8(0)) |
-                                     simd::select((guard_y * cw) - cy < 0.0f, simd::i32x8(CLIP_TOP), simd::i32x8(0)) |
-                                     simd::select((guard_y * cw) + cy < 0.0f, simd::i32x8(CLIP_BOTTOM), simd::i32x8(0));
-            // The projection of project() above.
-            const simd::f32x8 inv_w = simd::f32x8(1.0f) / cw;
-            const simd::i32x8 sx = snap(((cx * inv_w * 0.5f) + 0.5f) * width);
-            const simd::i32x8 sy = snap((0.5f - (cy * inv_w * 0.5f)) * height);
-            const simd::f32x8 depth = cz * inv_w;
-            const simd::i32x8 marked = simd::select(code != 0, code | OUTSIDE, sx);
-
-            if (lanes == 8)
+        // Up to two runs of vertices into the ring, split where it wraps, or the corners.
+        struct Run
+        {
+            size_t from = 0; // index into positions, or into corners with `gather`
+            size_t to = 0;   // entry of x, y and depth
+            size_t count = 0;
+        };
+        std::array<Run, 2> runs{};
+        size_t run_count = 1;
+        job.corner_base = job.first;
+        job.per_corner = highest - lowest >= RING_VERTICES;
+        if (job.per_corner)
+        {
+            runs[0] = { .from = 0, .to = 0, .count = count };
+            job.ring_first = 1;
+            job.ring_last = 0;
+        }
+        else
+        {
+            // Fetch order (prep) numbers vertices by first use, so a block mostly reuses the
+            // latest vertices of the one before it and adds the ones after them.
+            size_t from = lowest;
+            if (job.ring_first <= lowest && lowest <= job.ring_last + 1)
             {
-                simd::storeu(job.x + first, marked);
-                simd::storeu(job.y + first, sy);
-                simd::storeu(job.depth + first, depth);
-                continue;
+                from = job.ring_last + 1;
+                job.ring_last = std::max(job.ring_last, highest);
+                if (job.ring_last >= RING_VERTICES)
+                {
+                    job.ring_first = std::max(job.ring_first, job.ring_last + 1 - RING_VERTICES);
+                }
             }
-            alignas(32) std::array<int32_t, 8> ox{};
-            alignas(32) std::array<int32_t, 8> oy{};
-            alignas(32) std::array<float, 8> od{};
-            simd::store(ox.data(), marked);
-            simd::store(oy.data(), sy);
-            simd::store(od.data(), depth);
-            std::copy_n(ox.begin(), lanes, job.x + first);
-            std::copy_n(oy.begin(), lanes, job.y + first);
-            std::copy_n(od.begin(), lanes, job.depth + first);
+            else
+            {
+                job.ring_first = lowest;
+                job.ring_last = highest;
+            }
+            const size_t total = from <= highest ? highest + 1 - from : 0;
+            const size_t slot = from & (RING_VERTICES - 1);
+            const size_t before_wrap = std::min(total, RING_VERTICES - slot);
+            runs[0] = { .from = from, .to = slot, .count = before_wrap };
+            runs[1] = { .from = from + before_wrap, .to = 0, .count = total - before_wrap };
+            run_count = 2;
+        }
+        const uint32_t *gather = job.per_corner ? corners : nullptr;
+        for (size_t r = 0; r < run_count; ++r)
+        {
+            transform(frame, job, runs.at(r).from, gather, runs.at(r).to, runs.at(r).count);
         }
     }
 
@@ -510,11 +652,10 @@ namespace render::cpu::RASTERMINAL_ISA
         const simd::i32x8 last_y(static_cast<int32_t>(frame.height) - 1);
         const simd::m32x8 flip = simd::i32x8(job.flip_winding ? 1 : 0) != 0;
         const simd::m32x8 cull = simd::i32x8(job.cull_back ? 1 : 0) != 0;
-        // The 8-wide pass rejects a block's triangles without branching on its results and
-        // queues the rest in order, which the scalar pass then emits. Room for one batch past the
-        // block: every batch writes all its lanes and advances past the kept ones.
-        std::array<uint32_t, SETUP_BLOCK + 8> queue{};
-        std::array<uint8_t, SETUP_BLOCK + 8> kind{};
+        // The 8-wide pass rejects a block's triangles and queues the rest in order, which the
+        // scalar pass then emits.
+        std::array<uint32_t, SETUP_BLOCK> queue{};
+        std::array<uint8_t, SETUP_BLOCK> kind{};
         for (size_t block = job.first; block < job.end; block += SETUP_BLOCK)
         {
             const size_t block_end = std::min(job.end, block + SETUP_BLOCK);
@@ -527,11 +668,12 @@ namespace render::cpu::RASTERMINAL_ISA
                 alignas(32) std::array<std::array<int32_t, 8>, 3> gy{};
                 for (size_t l = 0; l < 8; ++l)
                 {
-                    const uint32_t *index = job.indices + ((first + std::min(l, count - 1)) * 3);
+                    const size_t t = first + std::min(l, count - 1);
                     for (size_t k = 0; k < 3; ++k)
                     {
-                        gx[k][l] = job.x[index[k]];
-                        gy[k][l] = job.y[index[k]];
+                        const size_t v = vertex_of(job, t, k);
+                        gx[k][l] = job.x[v];
+                        gy[k][l] = job.y[v];
                     }
                 }
                 std::array<simd::i32x8, 3> vx;
@@ -595,11 +737,13 @@ namespace render::cpu::RASTERMINAL_ISA
                 const uint32_t live = simd::bitmask(valid & ~rejected & ~(single & ~covered));
                 const uint32_t clip_lanes = simd::bitmask(any_out);
                 const uint32_t compact_lanes = simd::bitmask(single);
-                for (uint32_t l = 0; l < 8; ++l)
+                // Most dense-mesh batches keep no lane.
+                for (uint32_t rest = live; rest != 0; rest &= rest - 1)
                 {
+                    const auto l = static_cast<uint32_t>(std::countr_zero(rest));
                     queue[queued] = static_cast<uint32_t>(first + l);
                     kind[queued] = static_cast<uint8_t>(((compact_lanes >> l) & 1U) | (((clip_lanes >> l) & 1U) << 1U));
-                    queued += (live >> l) & 1U;
+                    ++queued;
                 }
             }
 
@@ -616,11 +760,11 @@ namespace render::cpu::RASTERMINAL_ISA
                     emit.clip(primitive);
                     continue;
                 }
-                const uint32_t *index = job.indices + (size_t{ primitive } * 3);
                 std::array<Snapped, 3> v;
                 for (size_t k = 0; k < 3; ++k)
                 {
-                    v[k] = { job.x[index[k]], job.y[index[k]], job.depth[index[k]] };
+                    const size_t at = vertex_of(job, primitive, k);
+                    v[k] = { job.x[at], job.y[at], job.depth[at] };
                 }
                 if (kind[q] == KIND_COMPACT)
                 {

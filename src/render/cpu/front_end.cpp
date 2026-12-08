@@ -31,7 +31,10 @@ namespace render::cpu
         // Pixels a triangle may reach past each side of the frame before clipping trims it. With
         // the 16384 render limit, snapped coordinates stay within (16384 + 8192) * 256 < 2^23.
         constexpr float GUARD_PIXELS = 8192.0f;
-        constexpr size_t VERTEX_GRAIN = 16384;
+        // Triangles per transform and setup block: their vertices stay in a core's cache between
+        // the two kernels.
+        constexpr size_t BLOCK_TRIANGLES = 4096;
+        static_assert(BLOCK_TRIANGLES * 3 <= RING_VERTICES, "a block's corners must fit the ring");
         // Chunks hold at least this many triangles, and a frame has at most MAX_CHUNKS of them.
         // Both are constants of the scene, never of the thread count, so the bins are too.
         constexpr size_t MIN_CHUNK_TRIANGLES = 4096;
@@ -86,6 +89,9 @@ namespace render::cpu
             return m;
         }
 
+        // Draws per range of the collect pass, whose work is a few lookups each.
+        constexpr size_t DRAW_GRAIN = 256;
+
         // Records of a chunk at most, so that a bin entry can tag the compact ones.
         constexpr size_t MAX_RECORDS = COMPACT_ENTRY;
 
@@ -128,14 +134,20 @@ namespace render::cpu
         m_frame.tiles_x = (width + TILE_SIZE - 1) / TILE_SIZE;
         m_tiles_y = (height + TILE_SIZE - 1) / TILE_SIZE;
         m_bins.clear();
-        collect(frame, scene);
+        collect(frame, scene, pool);
         if (m_triangles == 0 || width == 0 || height == 0)
         {
             return;
         }
         m_frame.guard_x = 1.0f + ((2.0f * GUARD_PIXELS) / static_cast<float>(width));
         m_frame.guard_y = 1.0f + ((2.0f * GUARD_PIXELS) / static_cast<float>(height));
-        transform(kernels, pool);
+        m_scratch.resize(pool.concurrency());
+        for (Scratch &scratch : m_scratch)
+        {
+            scratch.x.resize(RING_VERTICES);
+            scratch.y.resize(RING_VERTICES);
+            scratch.depth.resize(RING_VERTICES);
+        }
 
         const size_t per_chunk = std::max(MIN_CHUNK_TRIANGLES, (m_triangles + MAX_CHUNKS - 1) / MAX_CHUNKS);
         const size_t count = (m_triangles + per_chunk - 1) / per_chunk;
@@ -145,11 +157,12 @@ namespace render::cpu
         }
         pool.parallel_for(
             count, 1,
-            [this, &kernels, per_chunk](size_t first, size_t end, size_t /*slot*/)
+            [this, &kernels, per_chunk](size_t first, size_t end, size_t slot)
             {
                 for (size_t c = first; c < end; ++c)
                 {
-                    bin(kernels, m_chunks[c], c * per_chunk, std::min(m_triangles, (c + 1) * per_chunk));
+                    bin(kernels, m_chunks[c], m_scratch[slot], c * per_chunk,
+                        std::min(m_triangles, (c + 1) * per_chunk));
                 }
             }
         );
@@ -162,88 +175,75 @@ namespace render::cpu
         }
     }
 
-    void FrontEnd::collect(const frame::FrameDesc &frame, const prep::PreparedScene *scene)
+    FrontEnd::Job
+    FrontEnd::job_of(const frame::FrameDesc &frame, const prep::PreparedScene *scene, const frame::Draw &draw)
     {
-        m_jobs.clear();
-        m_vertices = 0;
-        m_triangles = 0;
-        const Matrix clip_from_camera = product(elements(frame.view.projection), elements(frame.view.view));
-        for (const frame::Draw &draw : frame.draws)
+        // TODO(4.2a, 4.3a, 5.4a): masked and blended triangles, points and lines.
+        // TODO(6.1a): deformed draws read their FrameDesc::deformed streams; they draw the rest
+        // pose until then.
+        if (draw.draw_class != frame::DrawClass::Opaque || draw.instance_count == 0)
         {
-            // TODO(4.2a, 4.3a, 5.4a): masked and blended triangles, points and lines.
-            // TODO(6.1a): deformed draws read their FrameDesc::deformed streams; they draw the rest
-            // pose until then.
-            if (draw.draw_class != frame::DrawClass::Opaque || draw.instance_count == 0)
-            {
-                continue;
-            }
-            if (draw.first_instance > frame.instances.size() ||
-                draw.instance_count > frame.instances.size() - draw.first_instance)
-            {
-                throw std::invalid_argument("a draw's instances run past FrameDesc::instances");
-            }
-            if (scene == nullptr || draw.mesh >= scene->meshes.size())
-            {
-                throw std::out_of_range("a draw names a mesh the uploaded scene does not have");
-            }
-            const prep::PreparedMesh &mesh = scene->meshes[draw.mesh];
-            if (draw.primitive >= mesh.primitives.size())
-            {
-                throw std::out_of_range("a draw names a primitive the uploaded scene does not have");
-            }
-            const prep::PreparedPrimitive &primitive = mesh.primitives[draw.primitive];
-            const size_t triangles = primitive.indices.size() / 3;
-            if (primitive.topology != scene::Topology::Triangles || triangles == 0 || primitive.positions.empty())
-            {
-                continue;
-            }
-            for (uint32_t i = 0; i < draw.instance_count; ++i)
-            {
-                const uint32_t instance = draw.first_instance + i;
-                m_jobs.push_back({ .primitive = &primitive,
-                                   .clip_from_local = product(clip_from_camera, from_rows(frame.instances[instance])),
-                                   .instance = instance,
-                                   .cull_back = draw.cull_back,
-                                   .flip_winding = draw.flip_winding,
-                                   .first_vertex = m_vertices,
-                                   .first_triangle = m_triangles });
-                m_vertices += primitive.positions.size();
-                m_triangles += triangles;
-            }
+            return {};
         }
+        if (draw.first_instance > frame.instances.size() ||
+            draw.instance_count > frame.instances.size() - draw.first_instance)
+        {
+            throw std::invalid_argument("a draw's instances run past FrameDesc::instances");
+        }
+        if (scene == nullptr || draw.mesh >= scene->meshes.size())
+        {
+            throw std::out_of_range("a draw names a mesh the uploaded scene does not have");
+        }
+        const prep::PreparedMesh &mesh = scene->meshes[draw.mesh];
+        if (draw.primitive >= mesh.primitives.size())
+        {
+            throw std::out_of_range("a draw names a primitive the uploaded scene does not have");
+        }
+        const prep::PreparedPrimitive &primitive = mesh.primitives[draw.primitive];
+        const size_t triangles = primitive.indices.size() / 3;
+        if (primitive.topology != scene::Topology::Triangles || triangles == 0 || primitive.positions.empty())
+        {
+            return {};
+        }
+        return { .primitive = &primitive,
+                 .first_instance = draw.first_instance,
+                 .instance_count = draw.instance_count,
+                 .triangles = triangles,
+                 .cull_back = draw.cull_back,
+                 .flip_winding = draw.flip_winding };
     }
 
-    void FrontEnd::transform(const Kernels &kernels, platform::ThreadPool &pool)
+    void FrontEnd::collect(const frame::FrameDesc &frame, const prep::PreparedScene *scene, platform::ThreadPool &pool)
     {
-        m_x.resize(m_vertices);
-        m_y.resize(m_vertices);
-        m_depth.resize(m_vertices);
+        m_clip_from_camera = product(elements(frame.view.projection), elements(frame.view.view));
+        m_instances = frame.instances.data();
+        m_jobs.resize(frame.draws.size());
         pool.parallel_for(
-            m_vertices, VERTEX_GRAIN,
-            [this, &kernels](size_t first, size_t end, size_t /*slot*/)
+            frame.draws.size(), DRAW_GRAIN,
+            [this, &frame, scene](size_t first, size_t end, size_t /*slot*/)
             {
-                auto job = std::prev(std::ranges::upper_bound(m_jobs, first, {}, &Job::first_vertex));
-                for (size_t v = first; v < end;)
+                for (size_t d = first; d < end; ++d)
                 {
-                    const size_t job_end = job->first_vertex + job->primitive->positions.size();
-                    const size_t stop = std::min(end, job_end);
-                    const size_t local = v - job->first_vertex;
-                    kernels.transform_vertices(
-                        m_frame, { .positions = job->primitive->positions.data() + local,
-                                   .count = stop - v,
-                                   .clip_from_local = job->clip_from_local,
-                                   .x = m_x.data() + v,
-                                   .y = m_y.data() + v,
-                                   .depth = m_depth.data() + v }
-                    );
-                    v = stop;
-                    ++job;
+                    m_jobs[d] = job_of(frame, scene, frame.draws[d]);
                 }
             }
         );
+        size_t kept = 0;
+        m_triangles = 0;
+        for (const Job &job : m_jobs)
+        {
+            if (job.primitive != nullptr)
+            {
+                m_jobs[kept] = job;
+                m_jobs[kept].first_triangle = m_triangles;
+                m_triangles += job.triangles * job.instance_count;
+                ++kept;
+            }
+        }
+        m_jobs.resize(kept);
     }
 
-    void FrontEnd::bin(const Kernels &kernels, Chunk &chunk, size_t first, size_t end) const
+    void FrontEnd::bin(const Kernels &kernels, Chunk &chunk, Scratch &scratch, size_t first, size_t end) const
     {
         const size_t tiles = size_t{ m_frame.tiles_x } * m_tiles_y;
         chunk.tile_start.assign(tiles + 1, 0);
@@ -253,29 +253,41 @@ namespace render::cpu
         auto job = std::prev(std::ranges::upper_bound(m_jobs, first, {}, &Job::first_triangle));
         for (size_t g = first; g < end;)
         {
-            const size_t job_end = std::min(end, job->first_triangle + (job->primitive->indices.size() / 3));
+            const size_t copy = (g - job->first_triangle) / job->triangles;
+            const size_t copy_first = job->first_triangle + (copy * job->triangles);
+            const size_t copy_end = std::min(end, copy_first + job->triangles);
+            const uint32_t instance = job->first_instance + static_cast<uint32_t>(copy);
             SetupJob setup{ .positions = job->primitive->positions.data(),
+                            .vertex_count = job->primitive->positions.size(),
                             .indices = job->primitive->indices.data(),
-                            .clip_from_local = job->clip_from_local,
-                            .x = m_x.data() + job->first_vertex,
-                            .y = m_y.data() + job->first_vertex,
-                            .depth = m_depth.data() + job->first_vertex,
-                            .first = g - job->first_triangle,
-                            .end = job_end - job->first_triangle,
-                            .instance = job->instance,
+                            .clip_from_local = product(m_clip_from_camera, from_rows(m_instances[instance])),
+                            .instance = instance,
                             .cull_back = job->cull_back,
-                            .flip_winding = job->flip_winding };
-            for (;;)
+                            .flip_winding = job->flip_winding,
+                            .x = scratch.x.data(),
+                            .y = scratch.y.data(),
+                            .depth = scratch.depth.data() };
+            const size_t local_end = copy_end - copy_first;
+            for (size_t block = g - copy_first; block < local_end; block += BLOCK_TRIANGLES)
             {
-                setup.first = kernels.setup_triangles(m_frame, setup, bins);
-                if (setup.first == setup.end)
+                setup.first = block;
+                setup.end = std::min(local_end, block + BLOCK_TRIANGLES);
+                kernels.transform_triangles(m_frame, setup);
+                for (;;)
                 {
-                    break;
+                    setup.first = kernels.setup_triangles(m_frame, setup, bins);
+                    if (setup.first == setup.end)
+                    {
+                        break;
+                    }
+                    make_room(chunk, bins);
                 }
-                make_room(chunk, bins);
             }
-            g = job_end;
-            ++job;
+            g = copy_end;
+            if (copy + 1 == job->instance_count)
+            {
+                ++job;
+            }
         }
 
         size_t total = 0;
@@ -289,7 +301,8 @@ namespace render::cpu
             throw std::length_error("a front-end chunk has more bin entries than 32 bits index");
         }
         chunk.cursor.assign(chunk.tile_start.begin(), chunk.tile_start.end() - 1);
-        chunk.entries.resize(total);
+        // One spare entry past the bins takes the writes of tiles a triangle misses.
+        chunk.entries.resize(total + 1);
         const size_t records = bins.triangle_count + bins.compact_count;
         for (size_t r = 0; r < records; ++r)
         {
@@ -302,9 +315,33 @@ namespace render::cpu
                 continue;
             }
             const TriangleSetup &s = chunk.triangles[entry];
-            for (uint32_t ty = s.min_y / TILE_SIZE; ty <= s.max_y / TILE_SIZE; ++ty)
+            const uint32_t first_tx = s.min_x / TILE_SIZE;
+            const uint32_t first_ty = s.min_y / TILE_SIZE;
+            const uint32_t last_tx = s.max_x / TILE_SIZE;
+            const uint32_t last_ty = s.max_y / TILE_SIZE;
+            if (last_tx - first_tx <= 1 && last_ty - first_ty <= 1)
             {
-                for (uint32_t tx = s.min_x / TILE_SIZE; tx <= s.max_x / TILE_SIZE; ++tx)
+                // As the setup kernel counts them: tiles the triangle misses write the spare
+                // entry instead.
+                const uint32_t wide = last_tx - first_tx;
+                const uint32_t tall = last_ty - first_ty;
+                const size_t top_row = size_t{ first_ty } * m_frame.tiles_x;
+                const size_t bottom_row = size_t{ last_ty } * m_frame.tiles_x;
+                const auto add = [&chunk, spare = total, entry](size_t tile, uint32_t reached)
+                {
+                    uint32_t &cursor = chunk.cursor[tile];
+                    chunk.entries[reached != 0 ? cursor : spare] = entry;
+                    cursor += reached;
+                };
+                add(top_row + first_tx, 1);
+                add(top_row + last_tx, wide);
+                add(bottom_row + first_tx, tall);
+                add(bottom_row + last_tx, wide & tall);
+                continue;
+            }
+            for (uint32_t ty = first_ty; ty <= last_ty; ++ty)
+            {
+                for (uint32_t tx = first_tx; tx <= last_tx; ++tx)
                 {
                     chunk.entries[chunk.cursor[(size_t{ ty } * m_frame.tiles_x) + tx]++] = entry;
                 }

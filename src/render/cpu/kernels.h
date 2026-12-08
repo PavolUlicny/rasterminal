@@ -67,34 +67,35 @@ namespace render::cpu
         float guard_y = 1.0f;
     };
 
-    // Vertices [0, count) of one draw instance for transform_vertices.
-    struct VertexJob
-    {
-        const vec3 *positions = nullptr;
-        size_t count = 0;
-        // Column-major: column c, row r at 4 c + r.
-        std::array<float, 16> clip_from_local{};
-        // Per vertex, written in a form only setup_triangles reads.
-        int32_t *x = nullptr;
-        int32_t *y = nullptr;
-        float *depth = nullptr;
-    };
+    // Vertices transform_triangles keeps for the blocks of one job, a power of two.
+    inline constexpr size_t RING_VERTICES = 16384;
 
-    // Triangles [first, end) of one draw instance's primitive for setup_triangles.
+    // Triangles [first, end) of one draw instance's primitive for transform_triangles, then
+    // setup_triangles.
     struct SetupJob
     {
         const vec3 *positions = nullptr;
+        size_t vertex_count = 0; // entries of positions, above every index
         const uint32_t *indices = nullptr;
+        // Column-major: column c, row r at 4 c + r.
         std::array<float, 16> clip_from_local{};
-        // The instance's vertices as transform_vertices left them.
-        const int32_t *x = nullptr;
-        const int32_t *y = nullptr;
-        const float *depth = nullptr;
         size_t first = 0;
         size_t end = 0;
         uint32_t instance = 0;
         bool cull_back = false;
         bool flip_winding = false;
+        // RING_VERTICES entries each, which transform_triangles fills in a form only
+        // setup_triangles reads. Vertex v is at v % RING_VERTICES while ring_first <= v <=
+        // ring_last, which carries over from one block to the next of the same job. A block whose
+        // indices span RING_VERTICES or more has its corners transformed one by one instead,
+        // corner k of triangle t at 3 (t - corner_base) + k, which empties the ring.
+        int32_t *x = nullptr;
+        int32_t *y = nullptr;
+        float *depth = nullptr;
+        size_t ring_first = 1; // empty while above ring_last
+        size_t ring_last = 0;
+        size_t corner_base = 0;
+        bool per_corner = false;
     };
 
     // One front-end chunk's records so far, in storage the caller owns and grows between calls.
@@ -124,10 +125,12 @@ namespace render::cpu
         // compilation of the shared math, or eight at a time through the 8-wide one.
         void(RASTERMINAL_KERNEL_CALL *shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
         void(RASTERMINAL_KERNEL_CALL *shared_wide)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
-        // Transforms the job's vertices to clip space, then projects and snaps those inside the
-        // near plane and the guard band.
-        void(RASTERMINAL_KERNEL_CALL *transform_vertices)(const FrontFrame &frame, const VertexJob &job) noexcept =
-            nullptr;
+        // Transforms the vertices the job's triangles use to clip space, then projects and snaps
+        // those inside the near plane and the guard band: the indices from the lowest to the
+        // highest the triangles name that the ring does not hold yet, or, when they span the
+        // ring, every corner on its own. Updates the job's ring, corner_base and per_corner.
+        // The job holds at most RING_VERTICES / 3 triangles.
+        void(RASTERMINAL_KERNEL_CALL *transform_triangles)(const FrontFrame &frame, SetupJob &job) noexcept = nullptr;
         // Sets up the job's triangles 8 at a time in submission order and appends what reaches a
         // pixel center to `bins`: a CompactRecord for a triangle whose bounds hold one center, a
         // TriangleSetup for every other one or for each piece of a clipped one. Back faces where
