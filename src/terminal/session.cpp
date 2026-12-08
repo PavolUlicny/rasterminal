@@ -402,12 +402,15 @@ namespace terminal
                 if (platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 50) == platform::OutputStatus::Stalled)
                 {
                     // A stalled consumer still holds an abandoned frame. Drop it and send every
-                    // reset again, bounded so a dead terminal cannot hang the exit.
+                    // reset again, bounded so a dead terminal cannot hang the exit. On macOS the
+                    // flush also restarts output another program stopped with tcflow, since BSD
+                    // keeps one stop flag for that and for Ctrl+S.
                     platform::discard_terminal_output(terminal.fds.out);
                     span = { bytes.data(), bytes.size() };
                     platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 1000);
                 }
-                // Output that another program stopped (tcflow) takes nothing; the rest goes later.
+                // Output that another program stopped (tcflow) takes nothing on Linux; the rest
+                // goes later.
                 unsent.assign(span.data, span.size);
             }
             platform::disable_raw_mode(&console);
