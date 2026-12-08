@@ -1,5 +1,6 @@
 #include "src/terminal/color.h"
 
+#include "src/platform/control.h"
 #include "src/terminal/cielab.h"
 
 #include <algorithm>
@@ -84,6 +85,7 @@ namespace
         std::vector<std::thread> workers;
         if (!serial)
         {
+            const platform::WorkerSignalMask mask;
             try
             {
                 // Allocation failure must use the serial path because the caller is noexcept.
