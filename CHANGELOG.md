@@ -44,6 +44,7 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- On Windows, text that rasterminal prints to the console, such as model and mesh names with accents or Japanese characters, shows correctly. It was garbled unless the console already used UTF-8.
 - Concave polygons in OBJ and PLY files no longer cover area outside the polygon, also in large faces and in faces whose holes join the outline through zero-width bridges, as Maya writes them. PLY polygons were split into fans, and OBJ polygons were wrong in some concave cases.
 - OBJ and MTL lines that end in a backslash continue on the next line, as the format defines. A face or texture statement split this way used to fail to load or name the wrong file.
 - AC3D models load upright. They were turned as if they were Z-up, and an object with both a position and a rotation turned about its parent's origin instead of its own.
