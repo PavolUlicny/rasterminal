@@ -273,8 +273,9 @@ namespace render::cpu::RASTERMINAL_ISA
 
 #ifdef __GNUC__
         // Probes for tools/check_simd_codegen.py, which reads them from the baseline object of an
-        // x86-64 build. They apply the operations of the vector-extension types alone and in the
-        // mask shapes of the kernels. Nothing calls them; `used` keeps them in the object.
+        // x86-64 build and the neon object of an arm64 build. They apply the operations of the
+        // vector-extension types alone and in the mask shapes of the kernels. Nothing calls them;
+        // `used` keeps them in the object.
         namespace codegen
         {
             [[gnu::used, gnu::noinline]] void compares_f32(const uint32_t *a, const uint32_t *b, uint32_t *out) noexcept
