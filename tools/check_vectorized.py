@@ -8,9 +8,8 @@ disassembles the linked binary instead. Each entry in HOT names a demangled func
 expression. Every function matching it must contain at least MIN_PACKED packed single-precision
 AVX instructions on ymm registers, and every entry must match at least one function, so a renamed
 or fully inlined kernel fails the check instead of passing it silently. Mark listed kernels
-noinline so they keep a symbol.
-
-The list is empty until the CPU backend's kernels exist.
+noinline so they keep a symbol. Kernels a level's table exports keep one anyway. Developer builds
+(-march=native) compile the native level instead of avx2, and are checked the same way.
 """
 
 import re
@@ -19,7 +18,12 @@ import subprocess
 import sys
 
 # (demangled name regex, why it must vectorize)
-HOT = []
+HOT = [
+    (r"^render::cpu::(avx2|native)::raster_tile\(",
+     "the tile raster tests and writes eight pixels at a time"),
+    (r"^render::cpu::(avx2|native)::\(anonymous namespace\)::composite_tile\(",
+     "the composite tone-maps and encodes eight background pixels at a time"),
+]
 
 MIN_PACKED = 4
 PACKED = re.compile(r"\bv\w+ps\b.*%ymm")

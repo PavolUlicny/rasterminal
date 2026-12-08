@@ -9,16 +9,21 @@
 #include "src/prep/texture_mips.h"
 #include "src/render/backend.h"
 #include "src/render/background.h"
+#include "src/render/cpu/front_end.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
+#include "src/render/cpu/raster.h"
 #include "src/render/image.h"
+#include "src/scene/scene.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -33,13 +38,11 @@ namespace render
     namespace
     {
         constexpr uint32_t MAX_DIMENSION = 16384;
-        // What the targets hold per render pixel: the RGBA8 image. Task 3.2 adds the visibility,
-        // depth and HDR targets.
-        constexpr uint32_t TARGET_BYTES_PER_PIXEL = 4;
+        // What the targets hold per render pixel: the RGBA8 image, float depth and the two
+        // 32-bit halves of the id.
+        constexpr uint32_t TARGET_BYTES_PER_PIXEL = 16;
         // The budget when the OS does not report the physical memory.
         constexpr uint64_t FALLBACK_MEMORY = uint64_t{ 8 } << 30U;
-        // Pixels per pool range when rows render in parallel.
-        constexpr size_t GRAIN_PIXELS = 16384;
 
         using Clock = std::chrono::steady_clock;
 
@@ -95,6 +98,10 @@ namespace render
                 {
                     throw std::invalid_argument("render size above the CPU backend's limit");
                 }
+                if (frame.instance_nodes.size() != frame.instances.size())
+                {
+                    throw std::invalid_argument("FrameDesc::instance_nodes needs one node per instance");
+                }
 
                 cpu::BackgroundJob job;
                 job.width = view.output_width;
@@ -102,6 +109,9 @@ namespace render
                 job.stride = size_t{ job.width } * 4;
                 m_pixels.resize(job.stride * job.height);
                 job.pixels = m_pixels.data();
+                // A frame that throws leaves nothing for id_at and depth_at.
+                m_width = 0;
+                m_height = 0;
 
                 const uint32_t chosen = frame.look.environment;
                 EnvironmentSource source = EnvironmentSource::None;
@@ -117,42 +127,117 @@ namespace render
                 const FloatEnvironment *env =
                     sampled && source != EnvironmentSource::None ? &environment(chosen) : nullptr;
 
-                const size_t grain = std::max<size_t>(1, GRAIN_PIXELS / std::max<size_t>(1, job.width));
+                m_front_end.run(frame, m_scene, job.width, job.height, m_pool);
+                const Clock::time_point binned = Clock::now();
+                const std::vector<cpu::BinChunk> &chunks = m_front_end.chunks();
+                const uint32_t tiles_x = m_front_end.tiles_x();
+                const size_t tiles = size_t{ tiles_x } * m_front_end.tiles_y();
+                m_depth.resize(tiles * cpu::TILE_PIXELS);
+                m_instance.resize(tiles * cpu::TILE_PIXELS);
+                m_primitive.resize(tiles * cpu::TILE_PIXELS);
                 m_radiance.resize(m_pool.concurrency());
                 m_pool.parallel_for(
-                    job.height, grain,
-                    [this, &job, sampled, env](size_t first, size_t end, size_t slot)
+                    tiles, 1,
+                    [this, &job, &chunks, tiles_x, sampled, env](size_t first, size_t end, size_t slot)
                     {
-                        const vec3 *radiance = nullptr;
-                        if (sampled)
+                        for (size_t t = first; t < end; ++t)
                         {
-                            std::vector<vec3> &rows = m_radiance[slot];
-                            sample_rows(job.background, env, job.width, first, end, rows);
-                            radiance = rows.data();
+                            const size_t offset = t * cpu::TILE_PIXELS;
+                            const cpu::TileJob tile{ .chunks = chunks.data(),
+                                                     .chunk_count = chunks.size(),
+                                                     .tile = static_cast<uint32_t>(t),
+                                                     .x = static_cast<uint32_t>(t % tiles_x) * cpu::TILE_SIZE,
+                                                     .y = static_cast<uint32_t>(t / tiles_x) * cpu::TILE_SIZE,
+                                                     .depth = m_depth.data() + offset,
+                                                     .instance = m_instance.data() + offset,
+                                                     .primitive = m_primitive.data() + offset };
+                            m_kernels.raster_tile(tile);
+                            const vec3 *radiance = nullptr;
+                            if (sampled)
+                            {
+                                std::vector<vec3> &samples = m_radiance[slot];
+                                sample_tile(job, env, tile.x, tile.y, tile.instance, samples);
+                                radiance = samples.data();
+                            }
+                            m_kernels.composite_tile(job, tile.x, tile.y, tile.instance, radiance);
                         }
-                        m_kernels.background_rows(
-                            job, static_cast<uint32_t>(first), static_cast<uint32_t>(end), radiance
-                        );
                     }
                 );
 
+                keep_for_queries(frame, tiles_x);
                 m_image.width = job.width;
                 m_image.height = job.height;
                 m_image.stride = job.stride;
                 m_image.pixels = m_pixels.data();
                 m_image.has_alpha = job.background.mode == BackgroundMode::Transparent;
-                m_stats.render_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+                const Clock::time_point done = Clock::now();
+                m_stats.render_ms = std::chrono::duration<double, std::milli>(done - start).count();
+                m_stats.passes.clear();
+                m_stats.passes.push_back({ .pass = "front end",
+                                           .ms = std::chrono::duration<double, std::milli>(binned - start).count() });
+                m_stats.passes.push_back({ .pass = "back end",
+                                           .ms = std::chrono::duration<double, std::milli>(done - binned).count() });
                 return m_image;
             }
 
-            [[nodiscard]] std::optional<Hit> id_at(uint32_t /*x*/, uint32_t /*y*/) const override
+            [[nodiscard]] std::optional<Hit> id_at(uint32_t x, uint32_t y) const override
             {
-                return std::nullopt;
+                const std::optional<size_t> at = target_index(x, y);
+                if (!at || m_instance[*at] == cpu::NO_GEOMETRY || m_instance[*at] >= m_instance_nodes.size())
+                {
+                    return std::nullopt;
+                }
+                const uint32_t instance = m_instance[*at];
+                // Draws list their instances in order, so the draw is the last one starting at or before it.
+                const auto after = std::ranges::upper_bound(m_draws, instance, {}, &DrawRecord::first_instance);
+                if (after == m_draws.begin())
+                {
+                    return std::nullopt;
+                }
+                const auto draw = std::prev(after);
+                if (instance - draw->first_instance >= draw->instance_count)
+                {
+                    return std::nullopt;
+                }
+                return Hit{ .draw = static_cast<uint32_t>(draw - m_draws.begin()),
+                            .instance = instance,
+                            .primitive = m_primitive[*at],
+                            .node = m_instance_nodes[instance],
+                            .material = draw->material };
             }
 
-            [[nodiscard]] float depth_at(uint32_t /*x*/, uint32_t /*y*/) const override
+            [[nodiscard]] float depth_at(uint32_t x, uint32_t y) const override
             {
-                return std::numeric_limits<float>::infinity();
+                constexpr float none = std::numeric_limits<float>::infinity();
+                const std::optional<size_t> at = target_index(x, y);
+                if (!at || m_instance[*at] == cpu::NO_GEOMETRY || !(m_depth[*at] > 0.0f))
+                {
+                    return none;
+                }
+                // The pixel center in NDC, +y up with row 0 at the top.
+                const std::array<double, 4> ndc = {
+                    ((2.0 * (x + 0.5)) / m_width) - 1.0,
+                    1.0 - ((2.0 * (y + 0.5)) / m_height),
+                    static_cast<double>(m_depth[*at]),
+                    1.0,
+                };
+                std::array<double, 4> eye{};
+                for (size_t r = 0; r < 4; ++r)
+                {
+                    for (size_t c = 0; c < 4; ++c)
+                    {
+                        eye.at(r) += static_cast<double>(m_inverse_projection.m[c][r]) * ndc.at(c);
+                    }
+                }
+                if (eye[3] == 0.0)
+                {
+                    return none;
+                }
+                const double ex = eye[0] / eye[3];
+                const double ey = eye[1] / eye[3];
+                const double ez = eye[2] / eye[3];
+                // Orthographic rays start on the eye plane and run down -Z; perspective ones at the eye.
+                return static_cast<float>(m_orthographic ? -ez : std::sqrt((ex * ex) + (ey * ey) + (ez * ez)));
             }
 
             // Half the physical memory: the scene, the presenter and the rest of the system keep
@@ -175,33 +260,77 @@ namespace render
             [[nodiscard]] const FrameStats &stats() const override { return m_stats; }
 
           private:
-            // The exposed environment radiance of rows [first, end) through each pixel center;
-            // zero without an environment.
-            static void sample_rows(
-                const Background &bg,
+            // What id_at needs of a draw in the last frame.
+            struct DrawRecord
+            {
+                uint32_t first_instance = 0;
+                uint32_t instance_count = 0;
+                uint32_t material = 0;
+            };
+
+            void keep_for_queries(const frame::FrameDesc &frame, uint32_t tiles_x)
+            {
+                const frame::View &view = frame.view;
+                m_tiles_x = tiles_x;
+                m_width = view.output_width;
+                m_height = view.output_height;
+                m_inverse_projection = view.inverse_projection;
+                m_orthographic = view.projection_kind == scene::Projection::Orthographic;
+                m_instance_nodes.assign(frame.instance_nodes.begin(), frame.instance_nodes.end());
+                m_draws.resize(frame.draws.size());
+                std::ranges::transform(
+                    frame.draws, m_draws.begin(), [](const frame::Draw &draw)
+                    { return DrawRecord{ draw.first_instance, draw.instance_count, draw.material }; }
+                );
+            }
+
+            // Where the targets hold render pixel (x, y): tile by tile, each tile row-major.
+            [[nodiscard]] std::optional<size_t> target_index(uint32_t x, uint32_t y) const
+            {
+                if (x >= m_width || y >= m_height)
+                {
+                    return std::nullopt;
+                }
+                const size_t tile = (size_t{ y / cpu::TILE_SIZE } * m_tiles_x) + (x / cpu::TILE_SIZE);
+                return (tile * cpu::TILE_PIXELS) + (size_t{ y % cpu::TILE_SIZE } * cpu::TILE_SIZE) +
+                       (x % cpu::TILE_SIZE);
+            }
+
+            // The exposed environment radiance through the centers of the tile's uncovered pixels,
+            // row-major with a stride of TILE_SIZE; zero without an environment.
+            static void sample_tile(
+                const cpu::BackgroundJob &job,
                 const FloatEnvironment *env,
-                uint32_t width,
-                size_t first,
-                size_t end,
+                uint32_t x0,
+                uint32_t y0,
+                const uint32_t *instance,
                 std::vector<vec3> &out
             )
             {
-                out.resize((end - first) * width);
-                for (size_t y = first; y < end; ++y)
+                const Background &bg = job.background;
+                out.assign(cpu::TILE_PIXELS, vec3{ 0.0f, 0.0f, 0.0f });
+                if (env == nullptr)
+                {
+                    return;
+                }
+                const uint32_t end_x = std::min(x0 + cpu::TILE_SIZE, job.width);
+                const uint32_t end_y = std::min(y0 + cpu::TILE_SIZE, job.height);
+                for (uint32_t y = y0; y < end_y; ++y)
                 {
                     const vec3 row_origin = bg.ray_origin + (bg.ray_y * (static_cast<float>(y) + 0.5f));
-                    vec3 *row = out.data() + ((y - first) * width);
-                    for (uint32_t x = 0; x < width; ++x)
+                    for (uint32_t x = x0; x < end_x; ++x)
                     {
-                        const vec3 d = row_origin + (bg.ray_x * (static_cast<float>(x) + 0.5f));
-                        vec3 radiance = { 0.0f, 0.0f, 0.0f };
-                        if (env != nullptr)
+                        const size_t i = (size_t{ y - y0 } * cpu::TILE_SIZE) + (x - x0);
+                        if (instance[i] != cpu::NO_GEOMETRY)
                         {
-                            radiance = bg.source == EnvironmentSource::Equirect
-                                           ? prep::sample_equirect(env->equirect, prep::equirect_uv(normalize(d)))
-                                           : prep::sample_cube(env->cube, 0, d);
+                            continue;
                         }
-                        row[x] = radiance * bg.scale;
+                        const vec3 d = row_origin + (bg.ray_x * (static_cast<float>(x) + 0.5f));
+                        const vec3 radiance =
+                            bg.source == EnvironmentSource::Equirect
+                                ? prep::sample_equirect(env->equirect, prep::equirect_uv(normalize(d)))
+                                : prep::sample_cube(env->cube, 0, d);
+                        out[i] = radiance * bg.scale;
                     }
                 }
             }
@@ -241,10 +370,24 @@ namespace render
             const cpu::Kernels &m_kernels;
             const prep::PreparedScene *m_scene = nullptr;
             std::vector<FloatEnvironment> m_environments; // per scene environment
+            cpu::FrontEnd m_front_end;
+            // The visibility targets, tile-major (target_index).
+            std::vector<float> m_depth;
+            std::vector<uint32_t> m_instance;
+            std::vector<uint32_t> m_primitive;
             std::vector<uint8_t> m_pixels;
-            std::vector<std::vector<vec3>> m_radiance; // per pool slot, the rows its range samples
+            std::vector<std::vector<vec3>> m_radiance; // per pool slot, the tile it samples
             Image m_image;
             FrameStats m_stats;
+
+            // The last frame, for id_at and depth_at.
+            uint32_t m_width = 0;
+            uint32_t m_height = 0;
+            uint32_t m_tiles_x = 0;
+            mat4 m_inverse_projection;
+            bool m_orthographic = false;
+            std::vector<DrawRecord> m_draws;
+            std::vector<uint32_t> m_instance_nodes;
         };
     } // namespace
 

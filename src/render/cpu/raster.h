@@ -1,0 +1,77 @@
+#pragma once
+
+// What the CPU front end hands the tile raster (PLAN 5.3 and 5.10): set-up triangles binned into
+// TILE_SIZE tiles, and the tile-major visibility targets they are drawn into.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace render::cpu
+{
+    inline constexpr uint32_t TILE_SIZE = 32;
+    inline constexpr uint32_t TILE_PIXELS = TILE_SIZE * TILE_SIZE;
+    inline constexpr uint32_t BLOCK_SIZE = 8;
+    inline constexpr uint32_t TILE_BLOCKS = (TILE_SIZE / BLOCK_SIZE) * (TILE_SIZE / BLOCK_SIZE);
+    // Vertices snap to 1/256 pixel (PLAN 5.1): one pixel, and its center's offset from its corner.
+    inline constexpr int32_t SUBPIXEL_ONE = 256;
+    inline constexpr int32_t SUBPIXEL_HALF = SUBPIXEL_ONE / 2;
+    // Id x of a pixel no geometry covers.
+    inline constexpr uint32_t NO_GEOMETRY = 0xFFFFFFFFU;
+
+    // One triangle after clipping, snapping and setup, oriented so that its edge functions are
+    // positive inside.
+    struct TriangleSetup
+    {
+        // Edge k covers render pixel (x, y) when edge_c[k] + edge_a[k] * x + edge_b[k] * y >= 0.
+        // That is the edge function at the pixel center in 1/256 pixel units, floor-divided by 256,
+        // with the top-left rule folded into edge_c. Snapped coordinates stay within 2^23, so
+        // |edge_a| and |edge_b| stay below 2^24.
+        std::array<int32_t, 3> edge_a{};
+        std::array<int32_t, 3> edge_b{};
+        std::array<int64_t, 3> edge_c{};
+        // Reverse-Z depth z/w at pixel (x, y): depth + depth_dx * dx + depth_dy * dy, with dx the
+        // pixel center's distance from (origin_x, origin_y) in pixels.
+        float depth = 0.0f;
+        float depth_dx = 0.0f;
+        float depth_dy = 0.0f;
+        // Above every depth the raster computes from the coefficients over the triangle, and
+        // what the raster adds to a block's corner depths to bound its pixels: both cover float
+        // rounding.
+        float depth_max = 0.0f;
+        float depth_error = 0.0f;
+        int32_t origin_x = 0; // vertex 0 in 1/256 pixel
+        int32_t origin_y = 0;
+        uint32_t instance = 0;  // draw-instance index, id x
+        uint32_t primitive = 0; // triangle within the draw's primitive, id y
+        // Pixels whose centers the triangle's bounds contain, inclusive, within the frame.
+        uint32_t min_x = 0;
+        uint32_t min_y = 0;
+        uint32_t max_x = 0;
+        uint32_t max_y = 0;
+    };
+
+    // One front-end chunk's triangles in submission order and their bins: tile t holds
+    // entries[tile_start[t]] up to entries[tile_start[t + 1]], indices into `triangles` in
+    // ascending order.
+    struct BinChunk
+    {
+        const TriangleSetup *triangles = nullptr;
+        const uint32_t *tile_start = nullptr;
+        const uint32_t *entries = nullptr;
+    };
+
+    // One tile of the visibility raster. The targets are the tile's TILE_PIXELS pixels, row-major
+    // with a stride of TILE_SIZE, and the raster clears them first.
+    struct TileJob
+    {
+        const BinChunk *chunks = nullptr; // in submission order
+        size_t chunk_count = 0;
+        uint32_t tile = 0;
+        uint32_t x = 0; // render pixel of the tile's top-left corner
+        uint32_t y = 0;
+        float *depth = nullptr;
+        uint32_t *instance = nullptr;
+        uint32_t *primitive = nullptr;
+    };
+} // namespace render::cpu

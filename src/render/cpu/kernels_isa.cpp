@@ -5,6 +5,7 @@
 #include "src/render/background.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
+#include "src/render/cpu/raster.h"
 
 #include <algorithm>
 #include <array>
@@ -16,6 +17,8 @@ namespace render::cpu::RASTERMINAL_ISA
 #include "src/render/cpu/simd/simd.h"
 
 #include "src/render/cpu/shared_math.h"
+
+#include "src/render/cpu/raster_isa.h"
 
     namespace
     {
@@ -288,10 +291,14 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        // Every pixel of a row the same color.
-        void fill_row(uint8_t *row, uint32_t width, const std::array<uint8_t, 4> &texel) noexcept
+        // The display color of covered pixels, linear.
+        // TODO(3.2b-2): covered pixels show their shaded radiance instead.
+        constexpr float STAND_IN = 0.5f;
+
+        // Pixels [first, end) of a row the same color.
+        void fill_span(uint8_t *row, uint32_t first, uint32_t end, const std::array<uint8_t, 4> &texel) noexcept
         {
-            for (uint32_t x = 0; x < width; ++x)
+            for (uint32_t x = first; x < end; ++x)
             {
                 std::memcpy(row + (size_t{ x } * 4), texel.data(), texel.size());
             }
@@ -309,21 +316,23 @@ namespace render::cpu::RASTERMINAL_ISA
             return { c.x, c.y, c.z };
         }
 
-        // The environment background of one row, eight pixels at a time: the row's exposed
-        // radiance through the tone mapper `map` and the display encoding. Lanes past the row's
-        // end are computed on zero radiance and not stored.
+        // The environment background of pixels [first, end) of row y, eight pixels at a time: the
+        // exposed radiance through the tone mapper `map` and the display encoding. `radiance`
+        // starts at pixel `first`. Lanes past `end` are computed on zero radiance and not stored.
         template <class Map>
-        void environment_row(const BackgroundJob &job, uint32_t y, const vec3 *radiance, Map map) noexcept
+        void environment_span(
+            const BackgroundJob &job, uint32_t y, uint32_t first, uint32_t end, const vec3 *radiance, Map map
+        ) noexcept
         {
             uint8_t *row = job.pixels + (size_t{ y } * job.stride);
             alignas(32) std::array<std::array<float, 8>, 3> channels{};
             alignas(32) std::array<std::array<float, 8>, 3> codes{};
-            for (uint32_t x0 = 0; x0 < job.width; x0 += 8)
+            for (uint32_t x0 = first; x0 < end; x0 += 8)
             {
-                const uint32_t count = std::min<uint32_t>(8, job.width - x0);
+                const uint32_t count = std::min<uint32_t>(8, end - x0);
                 for (uint32_t i = 0; i < 8; ++i)
                 {
-                    const vec3 l = i < count ? radiance[x0 + i] : vec3{ 0.0f, 0.0f, 0.0f };
+                    const vec3 l = i < count ? radiance[x0 - first + i] : vec3{ 0.0f, 0.0f, 0.0f };
                     channels[0][i] = l.x;
                     channels[1][i] = l.y;
                     channels[2][i] = l.z;
@@ -347,74 +356,113 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        void environment_rows(const BackgroundJob &job, uint32_t first, uint32_t end, const vec3 *rows) noexcept
+        // The texel of a solid color background.
+        std::array<uint8_t, 4> color_texel(const Background &bg) noexcept
         {
-            for (uint32_t y = first; y < end; ++y)
-            {
-                const vec3 *radiance = rows + (size_t{ y - first } * job.width);
-                switch (job.background.tone_mapper)
-                {
-                case frame::ToneMapper::KhronosNeutral:
-                    environment_row(
-                        job, y, radiance, [](const wide::real3 &c) { return wide::tonemap_khronos_neutral(c); }
-                    );
-                    break;
-                case frame::ToneMapper::Agx:
-                    environment_row(job, y, radiance, [](const wide::real3 &c) { return wide::tonemap_agx(c); });
-                    break;
-                case frame::ToneMapper::Aces:
-                    environment_row(job, y, radiance, [](const wide::real3 &c) { return wide::tonemap_aces(c); });
-                    break;
-                case frame::ToneMapper::None:
-                    environment_row(job, y, radiance, [](const wide::real3 &c) { return wide::tonemap_none(c); });
-                    break;
-                }
-            }
+            const scalar::real3 none(0.0f);
+            return opaque_texel(
+                scalar::display_color(none, scalar::real3(1.0f), scalar::background_color(srgb_of(bg.top)))
+            );
         }
 
-        void RASTERMINAL_KERNEL_CALL
-        background_rows(const BackgroundJob &job, uint32_t first, uint32_t end, const vec3 *radiance) noexcept
+        // The background of pixels [first, end) of row y. `radiance` starts at pixel `first`;
+        // `solid` is color_texel() of a solid color background.
+        void background_span(
+            const BackgroundJob &job,
+            uint32_t y,
+            uint32_t first,
+            uint32_t end,
+            const vec3 *radiance,
+            const std::array<uint8_t, 4> &solid
+        ) noexcept
         {
             const Background &bg = job.background;
+            uint8_t *row = job.pixels + (size_t{ y } * job.stride);
             switch (bg.mode)
             {
             case BackgroundMode::Transparent:
-                for (uint32_t y = first; y < end; ++y)
-                {
-                    std::memset(job.pixels + (size_t{ y } * job.stride), 0, size_t{ job.width } * 4);
-                }
+                std::memset(row + (size_t{ first } * 4), 0, size_t{ end - first } * 4);
                 break;
             case BackgroundMode::Color:
+                fill_span(row, first, end, solid);
+                break;
+            case BackgroundMode::Gradient:
             {
                 const scalar::real3 none(0.0f);
-                const scalar::real3 display =
-                    scalar::display_color(none, scalar::real3(1.0f), scalar::background_color(srgb_of(bg.top)));
-                const std::array<uint8_t, 4> texel = opaque_texel(display);
-                for (uint32_t y = first; y < end; ++y)
+                const scalar::real3 color = scalar::background_gradient(
+                    srgb_of(bg.top), srgb_of(bg.bottom), static_cast<float>(y), static_cast<float>(job.height)
+                );
+                const scalar::real3 display = scalar::display_color(none, scalar::real3(1.0f), color);
+                fill_span(row, first, end, opaque_texel(display));
+                break;
+            }
+            case BackgroundMode::Environment:
+                switch (bg.tone_mapper)
                 {
-                    fill_row(job.pixels + (size_t{ y } * job.stride), job.width, texel);
+                case frame::ToneMapper::KhronosNeutral:
+                    environment_span(
+                        job, y, first, end, radiance,
+                        [](const wide::real3 &c) { return wide::tonemap_khronos_neutral(c); }
+                    );
+                    break;
+                case frame::ToneMapper::Agx:
+                    environment_span(
+                        job, y, first, end, radiance, [](const wide::real3 &c) { return wide::tonemap_agx(c); }
+                    );
+                    break;
+                case frame::ToneMapper::Aces:
+                    environment_span(
+                        job, y, first, end, radiance, [](const wide::real3 &c) { return wide::tonemap_aces(c); }
+                    );
+                    break;
+                case frame::ToneMapper::None:
+                    environment_span(
+                        job, y, first, end, radiance, [](const wide::real3 &c) { return wide::tonemap_none(c); }
+                    );
+                    break;
                 }
                 break;
             }
-            case BackgroundMode::Gradient:
-                for (uint32_t y = first; y < end; ++y)
+        }
+
+        void RASTERMINAL_KERNEL_CALL composite_tile(
+            const BackgroundJob &job, uint32_t x, uint32_t y, const uint32_t *instance, const vec3 *radiance
+        ) noexcept
+        {
+            const scalar::real3 none(0.0f);
+            const std::array<uint8_t, 4> stand_in =
+                opaque_texel(scalar::display_color(scalar::real3(STAND_IN), none, none));
+            const std::array<uint8_t, 4> solid =
+                job.background.mode == BackgroundMode::Color ? color_texel(job.background) : stand_in;
+            const uint32_t end_x = std::min(x + TILE_SIZE, job.width);
+            const uint32_t end_y = std::min(y + TILE_SIZE, job.height);
+            const uint32_t count = end_x - x;
+            for (uint32_t row = y; row < end_y; ++row)
+            {
+                const size_t offset = size_t{ row - y } * TILE_SIZE;
+                const uint32_t *ids = instance + offset;
+                bool background = false;
+                for (uint32_t i = 0; i < count; ++i)
                 {
-                    const scalar::real3 none(0.0f);
-                    const scalar::real3 color = scalar::background_gradient(
-                        srgb_of(bg.top), srgb_of(bg.bottom), static_cast<float>(y), static_cast<float>(job.height)
-                    );
-                    const scalar::real3 display = scalar::display_color(none, scalar::real3(1.0f), color);
-                    fill_row(job.pixels + (size_t{ y } * job.stride), job.width, opaque_texel(display));
+                    background = background || ids[i] == NO_GEOMETRY;
                 }
-                break;
-            case BackgroundMode::Environment:
-                environment_rows(job, first, end, radiance);
-                break;
+                if (background)
+                {
+                    background_span(job, row, x, end_x, radiance != nullptr ? radiance + offset : nullptr, solid);
+                }
+                uint8_t *pixels = job.pixels + (size_t{ row } * job.stride) + (size_t{ x } * 4);
+                for (uint32_t i = 0; i < count; ++i)
+                {
+                    if (ids[i] != NO_GEOMETRY)
+                    {
+                        std::memcpy(pixels + (size_t{ i } * 4), stand_in.data(), stand_in.size());
+                    }
+                }
             }
         }
     } // namespace
 
-    constinit const Kernels kernels{ this_level, &shared_scalar, &shared_wide, &background_rows };
+    constinit const Kernels kernels{ this_level, &shared_scalar, &shared_wide, &raster_tile, &composite_tile };
 } // namespace render::cpu::RASTERMINAL_ISA
 
 #include "src/render/cpu/isa_end.h"

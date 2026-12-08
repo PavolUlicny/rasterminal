@@ -6,6 +6,7 @@
 #include "src/math/linalg.h"
 #include "src/render/background.h"
 #include "src/render/cpu/isa.h"
+#include "src/render/cpu/raster.h"
 
 #include <array>
 #include <cstddef>
@@ -55,7 +56,7 @@ namespace render::cpu
         size_t count = 0;
     };
 
-    // One frame's background (PLAN 5.9 with no geometry) at the render size.
+    // One frame's background (PLAN 5.9) at the render size, and where it shows.
     struct BackgroundJob
     {
         Background background;
@@ -72,13 +73,18 @@ namespace render::cpu
         // compilation of the shared math, or eight at a time through the 8-wide one.
         void(RASTERMINAL_KERNEL_CALL *shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
         void(RASTERMINAL_KERNEL_CALL *shared_wide)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
-        // Writes rows [first, end) of the job's image. Each pixel depends only on its position, so
-        // the image does not depend on how rows are split between threads. `radiance` holds the
-        // exposed environment radiance of those rows at the job's width, row-major, and is read
-        // only for the environment background. The caller samples it: 32-bit MSVC compiles these
-        // objects with __vectorcall as the default, so they call no function defined elsewhere.
-        void(RASTERMINAL_KERNEL_CALL *background_rows)(
-            const BackgroundJob &job, uint32_t first, uint32_t end, const vec3 *radiance
+        // Clears the job's tile targets, then draws its binned triangles into them in submission
+        // order.
+        void(RASTERMINAL_KERNEL_CALL *raster_tile)(const TileJob &job) noexcept = nullptr;
+        // Writes the image pixels of the tile at render pixel (x, y): the background where
+        // `instance` (the tile's id x target) is NO_GEOMETRY, the stand-in color elsewhere. Each
+        // pixel depends only on its position and id, so the image does not depend on how tiles
+        // are split between threads. `radiance` holds the exposed environment radiance of the
+        // tile's uncovered pixels with a stride of TILE_SIZE, and is read only for the environment
+        // background. The caller samples it: 32-bit MSVC compiles these objects with
+        // __vectorcall as the default, so they call no function defined elsewhere.
+        void(RASTERMINAL_KERNEL_CALL *composite_tile)(
+            const BackgroundJob &job, uint32_t x, uint32_t y, const uint32_t *instance, const vec3 *radiance
         ) noexcept = nullptr;
     };
 
