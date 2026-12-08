@@ -10,6 +10,8 @@
 #include "src/prep/prepared_scene.h"
 #include "src/render/background.h"
 #include "src/render/gpu/layer.h"
+#include "src/render/gpu/scene_geometry.h"
+#include "src/render/gpu/visibility.h"
 #include "src/render/image.h"
 
 #include "rasterminal_render_shaders.h"
@@ -21,7 +23,6 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
-#include <limits>
 #include <optional>
 #include <ratio>
 #include <span>
@@ -58,12 +59,15 @@ namespace render
         static_assert(sizeof(BackgroundPush) == (5 * 16) + (8 * 4));
         static_assert(sizeof(BackgroundPush) <= gpu::MAX_PUSH_CONSTANT_BYTES);
 
-        // The packed pixel image and its readback copy, four bytes each per render pixel.
-        constexpr uint32_t TARGET_BYTES_PER_PIXEL = 8;
+        // Per render pixel: the packed pixel image and its readback copy, four bytes each, D32
+        // depth and RG32 ids.
+        constexpr uint32_t TARGET_BYTES_PER_PIXEL = 20;
         constexpr uint32_t GROUP_SIZE = 8; // the shader's numthreads per axis
         constexpr uint32_t PIXEL_BINDING = gpu::FIRST_STORAGE_IMAGE_BINDING;
         constexpr uint32_t EQUIRECT_SAMPLER = 0;
         constexpr uint32_t CUBE_SAMPLER = 1;
+        // Environment i takes texture slot FIRST_ENVIRONMENT_SLOT + i.
+        constexpr uint32_t FIRST_ENVIRONMENT_SLOT = gpu::DEPTH_SLOT + 1;
         constexpr const char *BACKGROUND_PASS = "background";
         constexpr const char *READBACK_PASS = "readback";
 
@@ -90,7 +94,8 @@ namespace render
         class GpuBackend final : public Backend
         {
           public:
-            explicit GpuBackend(std::unique_ptr<gpu::Device> device) : m_device(std::move(device))
+            explicit GpuBackend(std::unique_ptr<gpu::Device> device)
+                : m_device(std::move(device)), m_geometry(*m_device), m_visibility(*m_device)
             {
                 const gpu::ComputePipelineDesc equirect{ .shader = shader(shaders::background_equirect),
                                                          .push_constant_bytes = sizeof(BackgroundPush),
@@ -120,10 +125,12 @@ namespace render
             GpuBackend(GpuBackend &&) = delete;
             GpuBackend &operator=(GpuBackend &&) = delete;
 
-            // Only the environments' background sources so far: task 3.2a lays out the rest.
+            // Triangle positions and indices, and the environments' background sources.
             void upload(const prep::PreparedScene &scene, platform::Progress &progress) override
             {
-                progress.begin("upload", 1);
+                // One unit per mebibyte of geometry, and one for the environments.
+                progress.begin("upload", gpu::SceneGeometry::progress_units(scene) + 1);
+                m_geometry.upload(scene, progress);
                 for (const EnvironmentTexture &env : m_environments)
                 {
                     if (env.texture.index != 0)
@@ -149,7 +156,9 @@ namespace render
                     }
                     if (env.texture.index != 0)
                     {
-                        m_device->set_texture_slot(static_cast<uint32_t>(i), env.texture, gpu::View::Default);
+                        m_device->set_texture_slot(
+                            FIRST_ENVIRONMENT_SLOT + static_cast<uint32_t>(i), env.texture, gpu::View::Default
+                        );
                     }
                     m_environments.push_back(env);
                 }
@@ -175,9 +184,12 @@ namespace render
                 {
                     m_image = Image{};
                     m_stats = FrameStats{};
+                    m_visibility.clear_frame();
                     return m_image;
                 }
                 grow_targets(width, height);
+                m_visibility.grow(width, height);
+                m_visibility.prepare(frame, m_geometry);
 
                 const uint32_t chosen = frame.look.environment;
                 const EnvironmentTexture env =
@@ -197,11 +209,14 @@ namespace render
                 push.mode = static_cast<uint32_t>(background.mode);
                 push.tone_mapper = static_cast<uint32_t>(background.tone_mapper);
                 push.source = sampling ? static_cast<uint32_t>(env.source) : 0;
-                push.texture = chosen;
+                push.texture = FIRST_ENVIRONMENT_SLOT + chosen;
                 push.sampler = cube ? CUBE_SAMPLER : EQUIRECT_SAMPLER;
                 push.scale = background.scale;
 
-                std::vector<gpu::Access> accesses = { { .texture = m_pixels, .usage = gpu::Usage::StorageWrite } };
+                std::vector<gpu::Access> accesses = {
+                    { .texture = m_pixels, .usage = gpu::Usage::StorageWrite },
+                    { .texture = m_visibility.id_target(), .usage = gpu::Usage::StorageRead },
+                };
                 if (sampling)
                 {
                     accesses.push_back({ .texture = env.texture, .usage = gpu::Usage::Sampled });
@@ -209,7 +224,8 @@ namespace render
                 const gpu::PipelineHandle pipeline = cube ? m_cube_pipeline : m_equirect_pipeline;
                 const gpu::TextureHandle pixels = m_pixels;
                 const gpu::BufferHandle readback = m_readback;
-                const std::array<gpu::Pass, 3> passes = {
+                const std::array<gpu::Pass, 4> passes = {
+                    m_visibility.raster(),
                     gpu::Pass{ .name = BACKGROUND_PASS,
                                .accesses = std::move(accesses),
                                .record =
@@ -256,20 +272,17 @@ namespace render
                 return m_image;
             }
 
-            [[nodiscard]] std::optional<Hit> id_at(uint32_t /*x*/, uint32_t /*y*/) const override
+            [[nodiscard]] std::optional<Hit> id_at(uint32_t x, uint32_t y) const override
             {
-                return std::nullopt;
+                return m_visibility.id_at(x, y);
             }
 
-            [[nodiscard]] float depth_at(uint32_t /*x*/, uint32_t /*y*/) const override
-            {
-                return std::numeric_limits<float>::infinity();
-            }
+            [[nodiscard]] float depth_at(uint32_t x, uint32_t y) const override { return m_visibility.depth_at(x, y); }
 
             [[nodiscard]] Limits limits() const override
             {
                 const gpu::DeviceInfo &device = m_device->info();
-                const uint64_t used = target_bytes() + m_environment_bytes;
+                const uint64_t used = target_bytes() + m_environment_bytes + m_geometry.bytes();
                 return { .max_dimension = device.max_texture_size,
                          .target_budget = device.memory_budget > used ? device.memory_budget - used : 0,
                          .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL };
@@ -342,6 +355,8 @@ namespace render
             }
 
             std::unique_ptr<gpu::Device> m_device;
+            gpu::SceneGeometry m_geometry;
+            gpu::Visibility m_visibility;
             gpu::PipelineHandle m_equirect_pipeline;
             gpu::PipelineHandle m_cube_pipeline;
             std::vector<EnvironmentTexture> m_environments; // per scene environment, slot = index

@@ -639,7 +639,9 @@ if(RASTERMINAL_GPU)
     src/render/gpu/vulkan/barriers.cpp
     src/render/gpu/vulkan/device.cpp
     src/render/gpu/vulkan/passes.cpp
-    src/render/gpu/vulkan/pipelines.cpp)
+    src/render/gpu/vulkan/pipelines.cpp
+    src/render/gpu/scene_geometry.cpp
+    src/render/gpu/visibility.cpp)
   list(APPEND RASTERMINAL_RENDER_LIBS rasterminal_vulkan rasterminal_c)
   # VMA's implementation is vendored code: its warnings are not ours.
   set_source_files_properties(src/render/gpu/vulkan/vma.cpp
@@ -658,7 +660,10 @@ if(RASTERMINAL_GPU)
   rasterminal_embed_shaders(rasterminal_render NAMESPACE shaders
     SHADERS
       background_equirect background.slang background_equirect compute
-      background_cube background.slang background_cube compute)
+      background_cube background.slang background_cube compute
+      visibility_vertex visibility.slang visibility_vertex vertex
+      visibility_fragment visibility.slang visibility_fragment fragment
+      visibility_probe visibility.slang visibility_probe compute)
 endif()
 rasterminal_module(terminal
   SOURCES

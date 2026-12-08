@@ -1,5 +1,6 @@
-// The background of PLAN 5.9 with no geometry, one thread per render pixel, written as packed
-// RGBA8 (R in the low byte) into an R32 storage image the backend copies to the readback buffer.
+// The background of PLAN 5.9 composited with the visibility buffer's coverage, one thread per
+// render pixel, written as packed RGBA8 (R in the low byte) into an R32 storage image the backend
+// copies to the readback buffer.
 // Packing here rather than storing to an RGBA8 image keeps the rounding the shared
 // encode_unorm8 one, which the CPU backend uses too; the hardware's float to unorm conversion
 // may round either way.
@@ -29,6 +30,11 @@ static const uint TONE_KHRONOS_NEUTRAL = 0;
 static const uint TONE_AGX = 1;
 static const uint TONE_ACES = 2;
 static const uint SOURCE_NONE = 0;
+// gpu::NO_GEOMETRY
+static const uint NO_GEOMETRY = 0xFFFFFFFF;
+// The display color of covered pixels, linear.
+// TODO(3.2a-2): covered pixels show their shaded radiance instead.
+static const float3 STAND_IN = float3(0.5, 0.5, 0.5);
 
 // The layout of BackgroundPush in src/render/gpu/gpu_backend.cpp.
 struct Push
@@ -51,6 +57,8 @@ struct Push
 [[vk::push_constant]] ConstantBuffer<Push> push;
 // gpu::FIRST_STORAGE_IMAGE_BINDING
 [[vk::binding(32, 0)]] [format("r32ui")] RWTexture2D<uint> pixels;
+// gpu::ID_BINDING: the visibility buffer's ids.
+[[vk::binding(33, 0)]] [format("rg32ui")] RWTexture2D<uint2> ids;
 [[vk::binding(1, 1)]] SamplerState samplers[];
 
 float3 tonemap(float3 c)
@@ -107,11 +115,22 @@ bool outside(uint2 pixel)
     return pixel.x >= push.width || pixel.y >= push.height;
 }
 
+// Writes the stand-in color where geometry covers the pixel.
+bool covered(uint2 pixel)
+{
+    if (ids[pixel].x == NO_GEOMETRY)
+    {
+        return false;
+    }
+    pixels[pixel] = pack(display_color(STAND_IN, float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 0.0)), 255);
+    return true;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void background_equirect(uint3 id: SV_DispatchThreadID, [[vk::binding(0, 1)]] uniform Texture2D<float4> textures[])
 {
-    if (outside(id.xy))
+    if (outside(id.xy) || covered(id.xy))
     {
         return;
     }
@@ -132,7 +151,7 @@ void background_equirect(uint3 id: SV_DispatchThreadID, [[vk::binding(0, 1)]] un
 [numthreads(8, 8, 1)]
 void background_cube(uint3 id: SV_DispatchThreadID, [[vk::binding(0, 1)]] uniform TextureCube<float4> textures[])
 {
-    if (outside(id.xy))
+    if (outside(id.xy) || covered(id.xy))
     {
         return;
     }
