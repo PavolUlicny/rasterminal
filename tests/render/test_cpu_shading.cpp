@@ -1594,27 +1594,6 @@ TEST(cpu_shading, gpu_agreement)
     const frame::FrameDesc f = busy_frame(width, height);
     const std::vector<uint8_t> on_cpu = bytes_of(cpu->render(f));
     const std::vector<uint8_t> on_gpu = bytes_of(gpu->render(f));
-    // The GPU backend draws covered pixels in the flat stand-in color (linear 0.5) until task
-    // 3.2a-2 makes it shade.
-    size_t covered = 0;
-    size_t flat = 0;
-    for (uint32_t y = 0; y < height; ++y)
-    {
-        for (uint32_t x = 0; x < width; ++x)
-        {
-            const size_t at = ((size_t{ y } * width) + x) * 4;
-            if (cpu->id_at(x, y).has_value())
-            {
-                ++covered;
-                flat += on_gpu[at] == 188 && on_gpu[at + 1] == 188 && on_gpu[at + 2] == 188 ? size_t{ 1 } : size_t{ 0 };
-            }
-        }
-    }
-    // Edge pixels the two rasters split differently are not stand-in on the GPU.
-    if (flat * 10 > covered * 9)
-    {
-        SKIP("the GPU backend draws the stand-in color until task 3.2a-2");
-    }
     const parity::DiffStats stats =
         parity::compare({ width, height, on_cpu.data() }, { width, height, on_gpu.data() }, nullptr);
     if (!parity::within(stats, parity::PARITY_LIMITS))
