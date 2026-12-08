@@ -794,8 +794,8 @@ namespace platform
             {
                 // A zero return is also an empty title, which restores as empty.
                 std::wstring previous(MAX_TITLE, L'\0');
-                const DWORD length = GetConsoleTitleW(previous.data(), static_cast<DWORD>(previous.size()));
-                previous.resize(std::min<size_t>(length, MAX_TITLE - 1));
+                const DWORD copied = GetConsoleTitleW(previous.data(), static_cast<DWORD>(previous.size()));
+                previous.resize(std::min<size_t>(copied, MAX_TITLE - 1));
                 m_previous = std::move(previous);
                 m_saved = true;
             }
@@ -1056,9 +1056,9 @@ namespace platform
             slot.output_mode = console.m_output_mode;
             slot.output_cp = console.m_output_cp;
             slot.restore_title = title.m_saved;
-            const size_t length = std::min(title.m_previous.size(), ConsoleTitle::MAX_TITLE - 1);
-            std::wmemcpy(slot.title, title.m_previous.c_str(), length);
-            slot.title[length] = L'\0';
+            const size_t kept = std::min(title.m_previous.size(), ConsoleTitle::MAX_TITLE - 1);
+            std::wmemcpy(slot.title, title.m_previous.c_str(), kept);
+            slot.title[kept] = L'\0';
 #else
             slot.out_fd = out_fd;
             slot.tty_fd = console.m_fd;
