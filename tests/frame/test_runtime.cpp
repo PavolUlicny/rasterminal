@@ -384,7 +384,6 @@ namespace
         out.meshes = std::move(geometry.meshes);
         out.metadata = std::move(result.scene);
         out.metadata.meshes.clear();
-        out.bounds = frame::world_bounds(out, scene::Axis::PosY);
         return out;
     }
 
@@ -395,7 +394,7 @@ namespace
     {
         frame::Runtime runtime(s, pool);
         frame::FrameDesc out;
-        const prep::WorldBounds &rest = s.bounds;
+        const prep::WorldBounds rest = frame::world_bounds(s, scene::Axis::PosY);
         const double reach = (10.0 * rest.radius) + 1.0;
         std::vector<uint32_t> selections(s.metadata.animations.size() + 1, frame::ALL_ANIMATIONS);
         for (size_t a = 0; a < s.metadata.animations.size(); ++a)
@@ -1336,7 +1335,7 @@ TEST(frame, fox_fixture_plays_every_animation)
     ASSERT_EQ(s.metadata.animations.size(), size_t{ 3 });
     platform::ThreadPool pool(4);
     const double moved = play_through(s, &pool);
-    ASSERT_TRUE(moved > 0.01 * s.bounds.radius);
+    ASSERT_TRUE(moved > 0.01 * frame::world_bounds(s, scene::Axis::PosY).radius);
 }
 
 TEST(frame, morph_stress_test_fixture_plays_every_animation)
@@ -1349,5 +1348,5 @@ TEST(frame, morph_stress_test_fixture_plays_every_animation)
     const prep::PreparedScene s = load_prepared(path);
     platform::ThreadPool pool(4);
     const double moved = play_through(s, &pool);
-    ASSERT_TRUE(moved > 0.01 * s.bounds.radius);
+    ASSERT_TRUE(moved > 0.01 * frame::world_bounds(s, scene::Axis::PosY).radius);
 }

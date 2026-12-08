@@ -34,9 +34,6 @@ namespace prep
     // decode fails the whole call, since the environments after [0] are addressed by their
     // index in the scene.
     //
-    // `bounds` is left empty: the world bounds need the node hierarchy, which frame owns, so the
-    // caller fills them with frame::world_bounds.
-    //
     // The pool runs every stage, and null runs everything on the caller; the result does not
     // depend on it. `progress` may be null; it sees the stages "materials", "geometry",
     // "textures", "environment", "image-based lights" and "brdf table", and once it is

@@ -194,7 +194,6 @@ namespace prep
         // (left empty here): nodes, skins, animations, cameras, lights, LOD groups and variants
         // as the file states them.
         scene::Scene metadata;
-        WorldBounds bounds; // of every drawn primitive at the rest pose of the default scene
 
         std::vector<std::string> notes; // load notes for the HUD and --info
     };
