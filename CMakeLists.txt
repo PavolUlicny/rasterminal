@@ -532,7 +532,7 @@ endfunction()
 
 rasterminal_module(math)
 rasterminal_module(platform
-  SOURCES src/platform/thread_pool.cpp src/platform/config_path.cpp
+  SOURCES src/platform/thread_pool.cpp src/platform/config_path.cpp src/platform/memory.cpp
   USES math
   LIBS rasterminal_threads ${RASTERMINAL_SHM_LIB} ${RASTERMINAL_FOLDER_LIBS})
 rasterminal_module(scene
