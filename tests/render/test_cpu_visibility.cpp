@@ -7,6 +7,7 @@
 #include "src/platform/expected.h"
 #include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
+#include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
 #include "src/render/image.h"
@@ -33,7 +34,9 @@ namespace
 {
     constexpr float YFOV = 1.0f;
     constexpr float ZNEAR = 0.01f;
-    // Linear 0.5 through the sRGB encode: the stand-in color of covered pixels.
+    // Linear 0.5 through the sRGB encode: the color of covered pixels, whose materials (upload)
+    // emit 0.5 and reflect nothing, under the frames' identity tone mapper. The GPU's stand-in
+    // for covered pixels has the same color.
     constexpr std::array<uint8_t, 4> STAND_IN = { 188, 188, 188, 255 };
     // A pixel center this close to an edge, in pixels, may go either way.
     constexpr double EDGE_MARGIN = 0.01;
@@ -103,8 +106,18 @@ namespace
         return scene;
     }
 
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
+    // Gives a scene without materials enough of them for the draws' material numbers, each a black
+    // dielectric emitting linear 0.5: without lights or an environment, every covered pixel's
+    // radiance is its emission.
+    void upload(render::Backend &backend, prep::PreparedScene &scene)
     {
+        if (scene.materials.empty())
+        {
+            prep::Material glow;
+            glow.base_color = { 0.0f, 0.0f, 0.0f, 1.0f };
+            glow.emissive = { 0.5f, 0.5f, 0.5f };
+            scene.materials.assign(8, glow);
+        }
         platform::Progress progress;
         backend.upload(scene, progress);
         const platform::Progress::Snapshot s = progress.snapshot();
@@ -123,6 +136,7 @@ namespace
     {
         frame::FrameDesc f;
         f.look.background = frame::Background::Color;
+        f.look.tone_mapper = frame::ToneMapper::None;
         f.look.background_colors = { vec3{ 0.2f, 0.4f, 0.8f }, vec3{ 0.0f, 0.0f, 0.0f } };
         frame::View &v = f.view;
         v.projection = projection;
@@ -447,7 +461,7 @@ TEST(cpu_visibility, one_triangle)
     constexpr uint32_t width = 64;
     constexpr uint32_t height = 48;
     const Triangle tri = facing(3.0f);
-    const prep::PreparedScene scene = scene_of({ tri });
+    prep::PreparedScene scene = scene_of({ tri });
     upload(*cpu, scene);
     const Pixel background = background_pixel(*cpu, width, height);
 
@@ -543,7 +557,7 @@ TEST(cpu_visibility, culling)
     constexpr uint32_t height = 32;
     const Triangle front = facing(3.0f);
     const Triangle back = { front[0], front[2], front[1] };
-    const prep::PreparedScene scene = scene_of({ back });
+    prep::PreparedScene scene = scene_of({ back });
     upload(*cpu, scene);
     const Pixel background = background_pixel(*cpu, width, height);
     for (const bool cull : { true, false })
@@ -566,7 +580,7 @@ TEST(cpu_visibility, mirrored_instance)
     // both turn around on screen, and flip_winding turns them back.
     const Triangle front = facing(3.0f);
     const Triangle back = { front[0], front[2], front[1] };
-    const prep::PreparedScene scene = scene_of({ front, back });
+    prep::PreparedScene scene = scene_of({ front, back });
     upload(*cpu, scene);
     for (uint32_t p = 0; p < 2; ++p)
     {
@@ -678,7 +692,7 @@ TEST(cpu_visibility, empty_frame)
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     constexpr uint32_t width = 24;
     constexpr uint32_t height = 16;
-    const prep::PreparedScene scene = scene_of({ facing(2.0f, 4.0f) });
+    prep::PreparedScene scene = scene_of({ facing(2.0f, 4.0f) });
     // Empty before any scene, and after a frame that covered pixels.
     for (const bool covered_before : { false, true })
     {
@@ -710,7 +724,7 @@ TEST(cpu_visibility, resize)
     platform::ThreadPool pool(4);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     const Triangle tri = facing(3.0f);
-    const prep::PreparedScene scene = scene_of({ tri });
+    prep::PreparedScene scene = scene_of({ tri });
     upload(*cpu, scene);
     // Odd sizes, so a frame smaller than the targets is no simple fraction of them.
     for (const std::array<uint32_t, 2> size : { std::array<uint32_t, 2>{ 37, 23 }, std::array<uint32_t, 2>{ 211, 163 },
@@ -732,7 +746,7 @@ TEST(cpu_visibility, resize)
 
 TEST(cpu_visibility, image_does_not_depend_on_earlier_sizes)
 {
-    const prep::PreparedScene scene = scene_of({ facing(3.0f, 1.3f) });
+    prep::PreparedScene scene = scene_of({ facing(3.0f, 1.3f) });
     frame::FrameDesc small = frame_of(37, 23);
     add_draw(small, { .instances = { place({}) }, .nodes = { 0 } });
     frame::FrameDesc large = frame_of(211, 163);
@@ -762,7 +776,7 @@ TEST(cpu_visibility, top_left_shared_edge)
     const vec3 b = pixel_point(40.5f, 8.5f);
     const vec3 c = pixel_point(40.5f, 40.5f);
     const vec3 d = pixel_point(8.5f, 40.5f);
-    const prep::PreparedScene scene = scene_of({ { a, c, b }, { a, d, c } });
+    prep::PreparedScene scene = scene_of({ { a, c, b }, { a, d, c } });
     upload(*cpu, scene);
     expect_square(coverage_counts(*cpu, 2), 8, 40);
 }
@@ -783,7 +797,7 @@ TEST(cpu_visibility, top_left_shared_vertex)
     {
         fan.push_back({ center, ring.at(i), ring.at((i + 1) % ring.size()) });
     }
-    const prep::PreparedScene scene = scene_of(fan);
+    prep::PreparedScene scene = scene_of(fan);
     upload(*cpu, scene);
     expect_square(coverage_counts(*cpu, static_cast<uint32_t>(fan.size())), 16, 32);
 }
@@ -797,7 +811,7 @@ TEST(cpu_visibility, tile_and_block_borders)
     // Inside the block of pixels 8 to 15 on both axes, and across the tile corner at (32, 32).
     const Triangle in_block = { pixel_point(9.2f, 9.7f), pixel_point(14.8f, 10.1f), pixel_point(11.3f, 14.6f) };
     const Triangle on_corner = { pixel_point(29.3f, 30.1f), pixel_point(35.7f, 30.4f), pixel_point(31.2f, 35.9f) };
-    const prep::PreparedScene scene = scene_of({ large, in_block, on_corner });
+    prep::PreparedScene scene = scene_of({ large, in_block, on_corner });
     upload(*cpu, scene);
 
     constexpr uint32_t width = 301;
@@ -898,7 +912,7 @@ TEST(cpu_visibility, degenerate_and_tiny)
 {
     platform::ThreadPool pool(4);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-    const prep::PreparedScene scene = scene_of({
+    prep::PreparedScene scene = scene_of({
         { pixel_point(4.5f, 4.5f), pixel_point(20.5f, 12.5f), pixel_point(36.5f, 20.5f) },
         { pixel_point(10.0f, 30.0f), pixel_point(10.001f, 30.0f), pixel_point(20.0f, 40.0f) },
         { pixel_point(40.6f, 40.6f), pixel_point(40.9f, 40.6f), pixel_point(40.7f, 40.9f) },
@@ -929,7 +943,7 @@ TEST(cpu_visibility, guard_band)
     // Odd, so the center pixel's ray points straight ahead.
     constexpr uint32_t width = 71;
     constexpr uint32_t height = 51;
-    const prep::PreparedScene scene = scene_of({ facing(3.0f, 1e5f) });
+    prep::PreparedScene scene = scene_of({ facing(3.0f, 1e5f) });
     upload(*cpu, scene);
     for (const bool orthographic : { false, true })
     {

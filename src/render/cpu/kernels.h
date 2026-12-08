@@ -3,10 +3,9 @@
 // The table of kernels each CPU ISA level exports (PLAN 5.10). Every entry is compiled for its
 // level, so code reaches it only through the table select_kernels (isa.h) chose.
 
-#include "src/math/linalg.h"
-#include "src/render/background.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/raster.h"
+#include "src/render/cpu/shading.h"
 
 #include <array>
 #include <cstddef>
@@ -56,16 +55,6 @@ namespace render::cpu
         size_t count = 0;
     };
 
-    // One frame's background (PLAN 5.9) at the render size, and where it shows.
-    struct BackgroundJob
-    {
-        Background background;
-        uint32_t width = 0;
-        uint32_t height = 0;
-        uint8_t *pixels = nullptr; // RGBA8 rows, sRGB-encoded, straight alpha
-        size_t stride = 0;
-    };
-
     struct Kernels
     {
         Level level = Level::Baseline;
@@ -76,15 +65,26 @@ namespace render::cpu
         // Clears the job's tile targets, then draws its binned triangles into them in submission
         // order.
         void(RASTERMINAL_KERNEL_CALL *raster_tile)(const TileJob &job) noexcept = nullptr;
-        // Writes the image pixels of the tile at render pixel (x, y): the background where
-        // `instance` (the tile's id x target) is NO_GEOMETRY, the stand-in color elsewhere. Each
-        // pixel depends only on its position and id, so the image does not depend on how tiles
-        // are split between threads. `radiance` holds the exposed environment radiance of the
-        // tile's uncovered pixels with a stride of TILE_SIZE, and is read only for the environment
-        // background. The caller samples it: 32-bit MSVC compiles these objects with
-        // __vectorcall as the default, so they call no function defined elsewhere.
+        // Shades the tile's covered pixels from the visibility targets raster_tile left in `job`
+        // and writes the HDR radiance L, clamped to [0, 65504], and the transmittance T (0
+        // covered, 1 empty) of every pixel of the tile to `radiance`. Each pixel depends only on
+        // its own id, so the image does not depend on how tiles are split between threads.
+        // 32-bit MSVC compiles these objects with __vectorcall as the default, so the kernels
+        // call no function defined elsewhere: `frame` holds everything they read, prepared
+        // outside them (shade_inputs.h).
+        void(RASTERMINAL_KERNEL_CALL *shade_tile)(
+            const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
+        ) noexcept = nullptr;
+        // Writes the tile's image pixels from `radiance`: the exposure, the tone mapper and the
+        // background (the environment's radiance through empty pixels), then the display
+        // encoding.
         void(RASTERMINAL_KERNEL_CALL *composite_tile)(
-            const BackgroundJob &job, uint32_t x, uint32_t y, const uint32_t *instance, const vec3 *radiance
+            const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
+        ) noexcept = nullptr;
+        // Evaluates the environment lookups the kernels use on `arrays` (EnvironmentProbe), for
+        // the tests.
+        void(RASTERMINAL_KERNEL_CALL *environment_probe)(
+            const ShadeEnvironment &environment, EnvironmentProbe probe, const SharedArrays &arrays
         ) noexcept = nullptr;
     };
 

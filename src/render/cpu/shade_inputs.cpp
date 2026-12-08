@@ -1,0 +1,533 @@
+#include "src/render/cpu/shade_inputs.h"
+
+#include "src/frame/frame_desc.h"
+#include "src/frame/look.h"
+#include "src/math/linalg.h"
+#include "src/platform/progress.h"
+#include "src/platform/thread_pool.h"
+#include "src/prep/cube_map.h"
+#include "src/prep/environment.h"
+#include "src/prep/material.h"
+#include "src/prep/prepared_scene.h"
+#include "src/prep/texture_mips.h"
+#include "src/render/background.h"
+#include "src/render/cpu/shading.h"
+#include "src/scene/scene.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <numeric>
+#include <stdexcept>
+#include <vector>
+
+namespace render::cpu
+{
+    namespace
+    {
+        constexpr size_t RGB = 3;
+
+        uint32_t texel_bytes(prep::TexelFormat format)
+        {
+            switch (format)
+            {
+            case prep::TexelFormat::RGBA8:
+                return 4;
+            case prep::TexelFormat::RGBA16:
+            case prep::TexelFormat::RGBA16F:
+                return 8;
+            case prep::TexelFormat::RGBA32F:
+                break;
+            }
+            return 16;
+        }
+
+        void require_float(const prep::PreparedImage &image)
+        {
+            if (image.format != prep::TexelFormat::RGBA16F && image.format != prep::TexelFormat::RGBA32F)
+            {
+                throw std::invalid_argument("an environment image is neither RGBA16F nor RGBA32F");
+            }
+        }
+
+        // `count` texels from byte `offset` on, as linear RGB without alpha.
+        std::vector<vec3> decode_rgb(const prep::PreparedImage &image, size_t offset, size_t count)
+        {
+            std::vector<vec3> out(count);
+            const uint8_t *texels = image.texels.data() + offset;
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (image.format == prep::TexelFormat::RGBA16F)
+                {
+                    std::array<uint16_t, 3> half{};
+                    std::memcpy(half.data(), texels + (i * 8), sizeof(half));
+                    out[i] = { prep::half_to_float(half[0]), prep::half_to_float(half[1]),
+                               prep::half_to_float(half[2]) };
+                }
+                else
+                {
+                    std::memcpy(&out[i], texels + (i * 16), sizeof(vec3));
+                }
+            }
+            return out;
+        }
+
+        size_t cube_levels(const prep::Environment &environment)
+        {
+            return std::min<size_t>(environment.specular.levels.size(), MAX_TEXTURE_LEVELS);
+        }
+
+        // Sets each face corner of a bordered level to the mean of the three texels meeting there:
+        // the face's corner texel and the two neighbor faces' corner texels, which add_borders put
+        // in the border next to it. Every face then holds the same value at the cube corner, and
+        // bilinear reads are continuous across it, as the Vulkan specification's "Cube Map Edge
+        // Handling" asks.
+        void average_corners(std::vector<vec3> &texels, uint32_t size)
+        {
+            const size_t stride = size_t{ size } + 2;
+            const size_t last = stride - 1;
+            for (size_t face = 0; face < 6; ++face)
+            {
+                vec3 *f = texels.data() + (face * stride * stride);
+                for (const size_t y : { size_t{ 0 }, last })
+                {
+                    for (const size_t x : { size_t{ 0 }, last })
+                    {
+                        const size_t inner_x = x == 0 ? 1 : last - 1;
+                        const size_t inner_y = y == 0 ? 1 : last - 1;
+                        const vec3 sum =
+                            f[(inner_y * stride) + inner_x] + f[(inner_y * stride) + x] + f[(y * stride) + inner_x];
+                        f[(y * stride) + x] = sum * (1.0f / 3.0f);
+                    }
+                }
+            }
+        }
+
+        void append_rgb(std::vector<float> &out, const std::vector<vec3> &texels)
+        {
+            for (const vec3 &t : texels)
+            {
+                out.push_back(t.x);
+                out.push_back(t.y);
+                out.push_back(t.z);
+            }
+        }
+
+        std::array<float, 256> srgb_decoding()
+        {
+            std::array<float, 256> table{};
+            for (size_t i = 0; i < table.size(); ++i)
+            {
+                const double c = static_cast<double>(i) / 255.0;
+                table.at(i) = static_cast<float>(c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4));
+            }
+            return table;
+        }
+
+        const prep::TextureSlot &core_slot(const prep::Material &material, CoreSlot slot)
+        {
+            switch (slot)
+            {
+            case CoreSlot::BaseColor:
+                return material.base_color_texture;
+            case CoreSlot::Metallic:
+                return material.metallic_texture;
+            case CoreSlot::Roughness:
+                return material.roughness_texture;
+            case CoreSlot::Emissive:
+                break;
+            }
+            return material.emissive_texture;
+        }
+
+        constexpr std::array<CoreSlot, CORE_SLOTS> CORE = { CoreSlot::BaseColor, CoreSlot::Metallic,
+                                                            CoreSlot::Roughness, CoreSlot::Emissive };
+
+        void copy3(float out[3], const vec3 &v)
+        {
+            out[0] = v.x;
+            out[1] = v.y;
+            out[2] = v.z;
+        }
+
+        vec3 unit(const vec3 &v)
+        {
+            const float n = std::sqrt(dot(v, v));
+            return n > 0.0f ? v * (1.0f / n) : v;
+        }
+    } // namespace
+
+    uint64_t converted_environment_bytes(const prep::Environment &environment)
+    {
+        uint64_t floats = 0;
+        if (!environment.specular.levels.empty())
+        {
+            require_float(environment.specular);
+            for (size_t k = 0; k < cube_levels(environment); ++k)
+            {
+                const uint64_t stride = uint64_t{ environment.specular.levels[k].width } + 2;
+                floats += stride * stride * 6 * RGB;
+            }
+        }
+        if (!environment.background.levels.empty())
+        {
+            require_float(environment.background);
+            const prep::MipLevel &level = environment.background.levels[0];
+            floats += uint64_t{ level.width } * level.height * RGB;
+        }
+        return floats * sizeof(float);
+    }
+
+    ConvertedEnvironment convert_environment(const prep::Environment &environment)
+    {
+        ConvertedEnvironment out;
+        ShadeEnvironment &view = out.view;
+        const prep::PreparedImage &specular = environment.specular;
+        if (!specular.levels.empty())
+        {
+            require_float(specular);
+            prep::FloatCube cube;
+            cube.size = specular.levels[0].width;
+            for (size_t k = 0; k < cube_levels(environment); ++k)
+            {
+                const prep::MipLevel &level = specular.levels[k];
+                cube.levels.push_back(decode_rgb(specular, level.offset, size_t{ level.width } * level.width * 6));
+            }
+            prep::BorderedCube bordered = prep::add_borders(cube, 0, nullptr);
+            for (size_t k = 0; k < bordered.levels.size(); ++k)
+            {
+                const uint32_t size = specular.levels[k].width;
+                average_corners(bordered.levels[k], size);
+                view.cube_size[k] = static_cast<int32_t>(size);
+                view.cube_first[k] = static_cast<int32_t>(out.cube.size() / RGB);
+                append_rgb(out.cube, bordered.levels[k]);
+            }
+            view.cube_levels = static_cast<int32_t>(bordered.levels.size());
+        }
+        const prep::PreparedImage &background = environment.background;
+        if (!background.levels.empty())
+        {
+            require_float(background);
+            const prep::MipLevel &level = background.levels[0];
+            append_rgb(out.equirect, decode_rgb(background, level.offset, size_t{ level.width } * level.height));
+            view.equirect_width = static_cast<int32_t>(level.width);
+            view.equirect_height = static_cast<int32_t>(level.height);
+        }
+        for (size_t i = 0; i < environment.irradiance.size(); ++i)
+        {
+            copy3(view.sh[i], environment.irradiance.at(i));
+        }
+        view.cube = out.cube.empty() ? nullptr : out.cube.data();
+        view.equirect = out.equirect.empty() ? nullptr : out.equirect.data();
+        return out;
+    }
+
+    void ShadeScene::upload(
+        const prep::PreparedScene &scene, uint64_t budget, platform::ThreadPool &pool, platform::Progress &progress
+    )
+    {
+        // Check every index and size the work before allocating any of it.
+        std::vector<bool> used(scene.images.size(), false);
+        for (const prep::Material &material : scene.materials)
+        {
+            for (const CoreSlot slot : CORE)
+            {
+                const prep::TextureSlot &s = core_slot(material, slot);
+                if (!s.present())
+                {
+                    continue;
+                }
+                if (s.texture >= scene.textures.size())
+                {
+                    throw std::out_of_range("a material names a texture the scene does not have");
+                }
+                if (s.channel > static_cast<uint32_t>(prep::Channel::Luminance))
+                {
+                    throw std::out_of_range("a material slot names a channel that does not exist");
+                }
+                const prep::Texture &texture = scene.textures[s.texture];
+                if (texture.image >= scene.images.size() || texture.sampler >= scene.samplers.size())
+                {
+                    throw std::out_of_range("a texture names an image or sampler the scene does not have");
+                }
+                used[texture.image] = true;
+            }
+        }
+        uint64_t total = 0;
+        std::vector<uint32_t> images;
+        for (uint32_t i = 0; i < used.size(); ++i)
+        {
+            if (!used[i])
+            {
+                continue;
+            }
+            const prep::PreparedImage &image = scene.images[i];
+            if (image.levels.size() > MAX_TEXTURE_LEVELS || image.texels.size() % 4 != 0 ||
+                image.texels.size() / 4 > uint64_t{ std::numeric_limits<int32_t>::max() })
+            {
+                throw std::runtime_error("a texture is too large for the CPU backend");
+            }
+            images.push_back(i);
+            total += image.texels.size();
+        }
+        total = std::accumulate(
+            scene.environments.begin(), scene.environments.end(), total,
+            [](uint64_t sum, const prep::Environment &env) { return sum + converted_environment_bytes(env); }
+        );
+        const std::shared_ptr<const prep::PreparedImage> &brdf = scene.brdf_table;
+        const bool has_table = brdf != nullptr && !brdf->levels.empty();
+        const uint32_t table_size = has_table ? brdf->levels[0].width : 0;
+        total += uint64_t{ table_size } * table_size * 2 * sizeof(float);
+        if (total > budget)
+        {
+            throw std::runtime_error("the scene's textures and environments do not fit the CPU backend's memory budget"
+            );
+        }
+
+        m_images.assign(scene.images.size(), {});
+        m_environments.clear();
+        m_environments.resize(scene.environments.size());
+        m_brdf.assign(size_t{ table_size } * table_size * 2, 0.0f);
+        m_brdf_size = static_cast<int32_t>(table_size);
+        m_srgb = srgb_decoding();
+        // Both backends report the upload as one unit of progress.
+        progress.begin("upload", 1);
+        const size_t jobs = images.size() + scene.environments.size() + (has_table ? 1 : 0);
+        pool.parallel_for(
+            jobs, 1,
+            [&](size_t first, size_t end, size_t /*slot*/)
+            {
+                for (size_t job = first; job < end; ++job)
+                {
+                    if (job < images.size())
+                    {
+                        const prep::PreparedImage &image = scene.images[images[job]];
+                        std::vector<int32_t> &words = m_images[images[job]];
+                        words.resize(image.texels.size() / 4);
+                        std::memcpy(words.data(), image.texels.data(), image.texels.size());
+                    }
+                    else if (job < images.size() + scene.environments.size())
+                    {
+                        const size_t e = job - images.size();
+                        m_environments[e] = convert_environment(scene.environments[e]);
+                    }
+                    else
+                    {
+                        const std::vector<vec3> table =
+                            decode_rgb(*brdf, brdf->levels[0].offset, size_t{ table_size } * table_size);
+                        for (size_t i = 0; i < table.size(); ++i)
+                        {
+                            m_brdf[(i * 2) + 0] = table[i].x;
+                            m_brdf[(i * 2) + 1] = table[i].y;
+                        }
+                    }
+                }
+            }
+        );
+
+        m_textures.assign(scene.textures.size(), {});
+        for (size_t i = 0; i < scene.textures.size(); ++i)
+        {
+            const prep::Texture &texture = scene.textures[i];
+            if (texture.image >= scene.images.size() || m_images[texture.image].empty())
+            {
+                continue;
+            }
+            const prep::PreparedImage &image = scene.images[texture.image];
+            const prep::Sampler &sampler = scene.samplers[texture.sampler];
+            ShadeTexture &out = m_textures[i];
+            out.words = m_images[texture.image].data();
+            out.format = image.format;
+            out.mag = sampler.mag;
+            out.min = sampler.min;
+            out.mip = sampler.mip;
+            out.wrap_u = sampler.wrap_u;
+            out.wrap_v = sampler.wrap_v;
+            out.anisotropy = std::max(sampler.anisotropy, 1.0f);
+            out.level_count = static_cast<int32_t>(image.levels.size());
+            const uint32_t per_texel = texel_bytes(image.format);
+            for (size_t k = 0; k < image.levels.size(); ++k)
+            {
+                const prep::MipLevel &level = image.levels[k];
+                out.width[k] = static_cast<int32_t>(level.width);
+                out.height[k] = static_cast<int32_t>(level.height);
+                out.first_texel[k] = static_cast<int32_t>(level.offset / per_texel);
+            }
+        }
+
+        m_materials.assign(scene.materials.size(), {});
+        for (size_t i = 0; i < scene.materials.size(); ++i)
+        {
+            const prep::Material &material = scene.materials[i];
+            ShadeMaterial &out = m_materials[i];
+            copy3(out.base_color, { material.base_color.x, material.base_color.y, material.base_color.z });
+            out.metallic = material.metallic;
+            out.roughness = material.roughness;
+            out.ior = material.ior;
+            copy3(out.emissive, material.emissive);
+            for (const CoreSlot slot : CORE)
+            {
+                const prep::TextureSlot &s = core_slot(material, slot);
+                ShadeSlot &shade = out.slots[static_cast<size_t>(slot)];
+                if (s.present())
+                {
+                    shade.texture = &m_textures[s.texture];
+                }
+                std::ranges::copy(s.transform, shade.transform);
+                shade.channel = static_cast<prep::Channel>(s.channel);
+            }
+            const prep::TextureSlot &metallic = material.metallic_texture;
+            const prep::TextureSlot &roughness = material.roughness_texture;
+            out.packed_metallic_roughness = metallic.present() && metallic.texture == roughness.texture &&
+                                            metallic.uv_set == roughness.uv_set &&
+                                            metallic.transform == roughness.transform;
+        }
+        m_bytes = total;
+        progress.advance();
+    }
+
+    const ShadeEnvironment *ShadeScene::environment(uint32_t index) const
+    {
+        return index < m_environments.size() ? &m_environments[index].view : nullptr;
+    }
+
+    ShadeFrame ShadeFrameTables::build(
+        const frame::FrameDesc &frame,
+        const prep::PreparedScene *scene,
+        const ShadeScene &shade,
+        const Background &background
+    )
+    {
+        const frame::View &view = frame.view;
+        const frame::Look &look = frame.look;
+        ShadeFrame out;
+        bool shades = false;
+        m_instances.assign(frame.instances.size(), {});
+        const mat4 clip_from_camera = view.projection * view.view;
+        for (const frame::Draw &draw : frame.draws)
+        {
+            // The front end's selection of drawn triangles, whose checks have passed by now.
+            if (draw.draw_class != frame::DrawClass::Opaque || draw.instance_count == 0 || scene == nullptr)
+            {
+                continue;
+            }
+            const prep::PreparedPrimitive &primitive = scene->meshes[draw.mesh].primitives[draw.primitive];
+            if (primitive.topology != scene::Topology::Triangles || primitive.indices.size() < 3 ||
+                primitive.positions.empty())
+            {
+                continue;
+            }
+            if (draw.material >= shade.materials().size())
+            {
+                throw std::out_of_range("a draw names a material the uploaded scene does not have");
+            }
+            shades = true;
+            const prep::Material &material = scene->materials[draw.material];
+            for (uint32_t i = 0; i < draw.instance_count; ++i)
+            {
+                const frame::InstanceTransform &transform = frame.instances[draw.first_instance + i];
+                ShadeInstance &s = m_instances[draw.first_instance + i];
+                s.positions = primitive.positions.data();
+                s.normals = primitive.normals.size() == primitive.positions.size() ? primitive.normals.data() : nullptr;
+                s.colors = primitive.colors.size() == primitive.positions.size() ? primitive.colors.data() : nullptr;
+                s.indices = primitive.indices.data();
+                s.material = &shade.materials()[draw.material];
+                for (const CoreSlot slot : CORE)
+                {
+                    const prep::TextureSlot &t = core_slot(material, slot);
+                    const bool streamed = t.present() && t.uv_set < primitive.uvs.size() &&
+                                          primitive.uvs[t.uv_set].size() == primitive.positions.size();
+                    s.uvs[static_cast<size_t>(slot)] = streamed ? primitive.uvs[t.uv_set].data() : nullptr;
+                }
+                mat4 local = mat4::identity();
+                for (size_t r = 0; r < 3; ++r)
+                {
+                    const vec4 &row = transform.rows.at(r);
+                    s.rows[r][0] = local.m[0][r] = row.x;
+                    s.rows[r][1] = local.m[1][r] = row.y;
+                    s.rows[r][2] = local.m[2][r] = row.z;
+                    s.rows[r][3] = local.m[3][r] = row.w;
+                }
+                // The cofactor rows are the cross products of the matrix's columns.
+                const vec3 a = { s.rows[0][0], s.rows[1][0], s.rows[2][0] };
+                const vec3 b = { s.rows[0][1], s.rows[1][1], s.rows[2][1] };
+                const vec3 c = { s.rows[0][2], s.rows[1][2], s.rows[2][2] };
+                const std::array<vec3, 3> cofactor = { cross(b, c), cross(c, a), cross(a, b) };
+                for (size_t r = 0; r < 3; ++r)
+                {
+                    const auto component = [r](const vec3 &v) { return r == 0 ? v.x : (r == 1 ? v.y : v.z); };
+                    s.normal_rows[r][0] = component(cofactor[0]);
+                    s.normal_rows[r][1] = component(cofactor[1]);
+                    s.normal_rows[r][2] = component(cofactor[2]);
+                }
+                const mat4 clip = clip_from_camera * local;
+                for (size_t r = 0; r < 4; ++r)
+                {
+                    for (size_t k = 0; k < 4; ++k)
+                    {
+                        s.clip_rows[r][k] = clip.m[k][r];
+                    }
+                }
+            }
+        }
+        out.instances = m_instances.data();
+
+        m_lights.clear();
+        for (const frame::Light &light : frame.lights)
+        {
+            ShadeLight s;
+            s.type = light.type;
+            copy3(s.radiance, light.radiance);
+            copy3(s.position, light.position);
+            copy3(s.direction, unit(light.direction));
+            s.range = std::isfinite(light.range) && light.range > 0.0f ? light.range : 0.0f;
+            s.decay = static_cast<uint32_t>(light.decay);
+            s.has_attenuation = light.has_attenuation;
+            copy3(s.attenuation, light.attenuation);
+            s.cos_inner = std::cos(light.inner_cone);
+            s.cos_outer = std::cos(light.outer_cone);
+            m_lights.push_back(s);
+        }
+        out.lights = m_lights.data();
+        out.light_count = m_lights.size();
+
+        if (scene != nullptr && look.environment < scene->environments.size())
+        {
+            out.environment = shade.environment(look.environment);
+            out.environment_intensity = look.environment_intensity * scene->environments[look.environment].intensity;
+        }
+        const bool specular = out.environment != nullptr && out.environment->cube_levels > 0;
+        if (shades && specular && shade.brdf_size() == 0)
+        {
+            throw std::invalid_argument("the scene has image-based light but no BRDF table");
+        }
+        out.image_light = specular && shade.brdf_size() > 0;
+        for (size_t r = 0; r < 3; ++r)
+        {
+            for (size_t c = 0; c < 3; ++c)
+            {
+                out.environment_rows[r][c] = frame.environment_rotation.m[r][c];
+            }
+        }
+        out.brdf_table = shade.brdf_table();
+        out.brdf_size = shade.brdf_size();
+        out.srgb_table = shade.srgb_table();
+        out.orthographic = view.projection_kind == scene::Projection::Orthographic;
+        copy3(
+            out.toward_eye, unit({ view.inverse_view.m[2][0], view.inverse_view.m[2][1], view.inverse_view.m[2][2] })
+        );
+        out.width = view.output_width;
+        out.height = view.output_height;
+        out.ndc_x = out.width != 0 ? 2.0f / static_cast<float>(out.width) : 0.0f;
+        out.ndc_y = out.height != 0 ? 2.0f / static_cast<float>(out.height) : 0.0f;
+        out.stand_in = look.style != frame::Style::Pbr || look.inspect != frame::Inspect::None;
+        out.background = background;
+        out.exposure = static_cast<float>(std::exp2(static_cast<double>(look.exposure)));
+        return out;
+    }
+} // namespace render::cpu

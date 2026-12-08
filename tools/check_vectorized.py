@@ -21,8 +21,10 @@ import sys
 HOT = [
     (r"^render::cpu::(avx2|native)::raster_tile\(",
      "the tile raster tests and writes eight pixels at a time"),
-    (r"^render::cpu::(avx2|native)::\(anonymous namespace\)::composite_tile\(",
-     "the composite tone-maps and encodes eight background pixels at a time"),
+    (r"^render::cpu::(avx2|native)::shade_tile\(",
+     "shading reconstructs, samples and lights eight pixels at a time"),
+    (r"^render::cpu::(avx2|native)::composite_tile\(",
+     "the composite tone-maps and encodes eight pixels at a time"),
 ]
 
 MIN_PACKED = 4

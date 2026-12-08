@@ -629,6 +629,7 @@ set(RASTERMINAL_RENDER_SOURCES
   src/render/cpu/isa.cpp
   src/render/cpu/cpu_backend.cpp
   src/render/cpu/front_end.cpp
+  src/render/cpu/shade_inputs.cpp
   src/render/gpu/gpu_backend.cpp)
 set(RASTERMINAL_RENDER_LIBS "")
 if(RASTERMINAL_GPU)
@@ -658,7 +659,8 @@ rasterminal_module(render
   SOURCES ${RASTERMINAL_RENDER_SOURCES}
   USES frame prep scene platform math
   LIBS ${RASTERMINAL_RENDER_LIBS})
-rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp src/render/cpu/raster_isa.cpp)
+rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp src/render/cpu/raster_isa.cpp
+  src/render/cpu/shade_isa.cpp)
 # The shared shading math compiles as Slang too (PLAN 5.12); its C++ half is in kernels_isa.cpp.
 if(RASTERMINAL_GPU)
   rasterminal_check_shaders(rasterminal_render SHADERS shared_math_check.slang evaluate compute)

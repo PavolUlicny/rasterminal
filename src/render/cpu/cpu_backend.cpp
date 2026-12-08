@@ -4,15 +4,15 @@
 #include "src/platform/memory.h"
 #include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
-#include "src/prep/cube_map.h"
 #include "src/prep/prepared_scene.h"
-#include "src/prep/texture_mips.h"
 #include "src/render/backend.h"
 #include "src/render/background.h"
 #include "src/render/cpu/front_end.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/raster.h"
+#include "src/render/cpu/shade_inputs.h"
+#include "src/render/cpu/shading.h"
 #include "src/render/image.h"
 #include "src/scene/scene.h"
 
@@ -22,7 +22,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -46,24 +45,25 @@ namespace render
 
         using Clock = std::chrono::steady_clock;
 
-        // `count` RGBA16F texels from byte `offset` on, as linear RGB without alpha.
-        void decode_half(const prep::PreparedImage &image, size_t offset, size_t count, std::vector<vec3> &out)
+        // Half the physical memory: the scene, the presenter and the rest of the system keep
+        // the other half.
+        uint64_t memory_budget()
         {
-            out.resize(count);
-            for (size_t i = 0; i < count; ++i)
-            {
-                std::array<uint16_t, 3> half{};
-                std::memcpy(half.data(), image.texels.data() + offset + (i * 8), sizeof(half));
-                out[i] = { prep::half_to_float(half[0]), prep::half_to_float(half[1]), prep::half_to_float(half[2]) };
-            }
+            const uint64_t memory = platform::physical_memory();
+            return (memory != 0 ? memory : FALLBACK_MEMORY) / 2;
         }
 
-        // Level 0 of an environment's background source in float, sampled per pixel for the kernels.
-        struct FloatEnvironment
+        double ms_between(Clock::time_point from, Clock::time_point to)
         {
-            bool ready = false;
-            prep::Equirect equirect;
-            prep::FloatCube cube;
+            return std::chrono::duration<double, std::milli>(to - from).count();
+        }
+
+        // What one pool slot keeps between the passes of its tiles, a cache line apart from the
+        // next slot.
+        struct alignas(64) SlotScratch
+        {
+            std::vector<float> radiance; // four planes of TILE_PIXELS: r, g, b, t
+            std::array<double, 3> ms{};  // raster, shading and composite of this frame
         };
 
         class CpuBackend final : public Backend
@@ -79,11 +79,9 @@ namespace render
 
             void upload(const prep::PreparedScene &scene, platform::Progress &progress) override
             {
-                progress.begin("upload", 1);
+                m_scene = nullptr;
+                m_shade.upload(scene, memory_budget(), m_pool, progress);
                 m_scene = &scene;
-                m_environments.clear();
-                m_environments.resize(scene.environments.size());
-                progress.advance();
             }
 
             const Image &render(const frame::FrameDesc &frame) override
@@ -103,31 +101,28 @@ namespace render
                     throw std::invalid_argument("FrameDesc::instance_nodes needs one node per instance");
                 }
 
-                cpu::BackgroundJob job;
-                job.width = view.output_width;
-                job.height = view.output_height;
-                job.stride = size_t{ job.width } * 4;
-                m_pixels.resize(job.stride * job.height);
-                job.pixels = m_pixels.data();
+                const uint32_t width = view.output_width;
+                const uint32_t height = view.output_height;
+                const size_t stride = size_t{ width } * 4;
+                m_pixels.resize(stride * height);
                 // A frame that throws leaves nothing for id_at and depth_at.
                 m_width = 0;
                 m_height = 0;
 
-                const uint32_t chosen = frame.look.environment;
                 EnvironmentSource source = EnvironmentSource::None;
                 float intensity = 1.0f;
-                if (m_scene != nullptr && chosen < m_scene->environments.size())
+                if (m_scene != nullptr && frame.look.environment < m_scene->environments.size())
                 {
-                    const prep::Environment &env = m_scene->environments[chosen];
+                    const prep::Environment &env = m_scene->environments[frame.look.environment];
                     source = environment_source(env);
                     intensity = env.intensity;
                 }
-                job.background = background_of(frame, source, intensity);
-                const bool sampled = job.background.mode == BackgroundMode::Environment;
-                const FloatEnvironment *env =
-                    sampled && source != EnvironmentSource::None ? &environment(chosen) : nullptr;
+                const Background background = background_of(frame, source, intensity);
 
-                m_front_end.run(frame, m_scene, job.width, job.height, m_pool);
+                m_front_end.run(frame, m_scene, width, height, m_pool);
+                cpu::ShadeFrame shade = m_tables.build(frame, m_scene, m_shade, background);
+                shade.pixels = m_pixels.data();
+                shade.stride = stride;
                 const Clock::time_point binned = Clock::now();
                 const std::vector<cpu::BinChunk> &chunks = m_front_end.chunks();
                 const uint32_t tiles_x = m_front_end.tiles_x();
@@ -135,11 +130,24 @@ namespace render
                 m_depth.resize(tiles * cpu::TILE_PIXELS);
                 m_instance.resize(tiles * cpu::TILE_PIXELS);
                 m_primitive.resize(tiles * cpu::TILE_PIXELS);
-                m_radiance.resize(m_pool.concurrency());
+                m_slots.resize(m_pool.concurrency());
+                for (SlotScratch &slot : m_slots)
+                {
+                    slot.radiance.resize(size_t{ 4 } * cpu::TILE_PIXELS);
+                    slot.ms = {};
+                }
+                // Each tile runs its passes back to back on one thread, so its radiance stays in
+                // that thread's cache between them.
                 m_pool.parallel_for(
                     tiles, 1,
-                    [this, &job, &chunks, tiles_x, sampled, env](size_t first, size_t end, size_t slot)
+                    [this, &shade, &chunks, tiles_x](size_t first, size_t end, size_t slot)
                     {
+                        SlotScratch &scratch = m_slots[slot];
+                        float *planes = scratch.radiance.data();
+                        const cpu::TileRadiance radiance{ .r = planes,
+                                                          .g = planes + cpu::TILE_PIXELS,
+                                                          .b = planes + (size_t{ 2 } * cpu::TILE_PIXELS),
+                                                          .t = planes + (size_t{ 3 } * cpu::TILE_PIXELS) };
                         for (size_t t = first; t < end; ++t)
                         {
                             const size_t offset = t * cpu::TILE_PIXELS;
@@ -151,32 +159,28 @@ namespace render
                                                      .depth = m_depth.data() + offset,
                                                      .instance = m_instance.data() + offset,
                                                      .primitive = m_primitive.data() + offset };
+                            const Clock::time_point begin = Clock::now();
                             m_kernels.raster_tile(tile);
-                            const vec3 *radiance = nullptr;
-                            if (sampled)
-                            {
-                                std::vector<vec3> &samples = m_radiance[slot];
-                                sample_tile(job, env, tile.x, tile.y, tile.instance, samples);
-                                radiance = samples.data();
-                            }
-                            m_kernels.composite_tile(job, tile.x, tile.y, tile.instance, radiance);
+                            const Clock::time_point rastered = Clock::now();
+                            m_kernels.shade_tile(shade, tile, radiance);
+                            const Clock::time_point shaded = Clock::now();
+                            m_kernels.composite_tile(shade, tile, radiance);
+                            const Clock::time_point composited = Clock::now();
+                            scratch.ms[0] += ms_between(begin, rastered);
+                            scratch.ms[1] += ms_between(rastered, shaded);
+                            scratch.ms[2] += ms_between(shaded, composited);
                         }
                     }
                 );
 
                 keep_for_queries(frame, tiles_x);
-                m_image.width = job.width;
-                m_image.height = job.height;
-                m_image.stride = job.stride;
+                m_image.width = width;
+                m_image.height = height;
+                m_image.stride = stride;
                 m_image.pixels = m_pixels.data();
-                m_image.has_alpha = job.background.mode == BackgroundMode::Transparent;
+                m_image.has_alpha = background.mode == BackgroundMode::Transparent;
                 const Clock::time_point done = Clock::now();
-                m_stats.render_ms = std::chrono::duration<double, std::milli>(done - start).count();
-                m_stats.passes.clear();
-                m_stats.passes.push_back({ .pass = "front end",
-                                           .ms = std::chrono::duration<double, std::milli>(binned - start).count() });
-                m_stats.passes.push_back({ .pass = "back end",
-                                           .ms = std::chrono::duration<double, std::milli>(done - binned).count() });
+                record_stats(start, binned, done);
                 return m_image;
             }
 
@@ -240,13 +244,14 @@ namespace render
                 return static_cast<float>(m_orthographic ? -ez : std::sqrt((ex * ex) + (ey * ey) + (ez * ez)));
             }
 
-            // Half the physical memory: the scene, the presenter and the rest of the system keep
-            // the other half.
+            // The memory budget less what the uploaded scene's converted textures and
+            // environments take.
             [[nodiscard]] Limits limits() const override
             {
-                const uint64_t memory = platform::physical_memory();
+                const uint64_t budget = memory_budget();
+                const uint64_t used = std::min(budget, m_shade.bytes());
                 return { .max_dimension = MAX_DIMENSION,
-                         .target_budget = (memory != 0 ? memory : FALLBACK_MEMORY) / 2,
+                         .target_budget = budget - used,
                          .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL };
             }
 
@@ -296,87 +301,42 @@ namespace render
                        (x % cpu::TILE_SIZE);
             }
 
-            // The exposed environment radiance through the centers of the tile's uncovered pixels,
-            // row-major with a stride of TILE_SIZE; zero without an environment.
-            static void sample_tile(
-                const cpu::BackgroundJob &job,
-                const FloatEnvironment *env,
-                uint32_t x0,
-                uint32_t y0,
-                const uint32_t *instance,
-                std::vector<vec3> &out
-            )
+            // The front end's wall time, then the back end's split between raster, shading and
+            // composite in proportion to the thread time each took, so the passes add up to the
+            // frame.
+            void record_stats(Clock::time_point start, Clock::time_point binned, Clock::time_point done)
             {
-                const Background &bg = job.background;
-                out.assign(cpu::TILE_PIXELS, vec3{ 0.0f, 0.0f, 0.0f });
-                if (env == nullptr)
+                std::array<double, 3> sums{};
+                for (const SlotScratch &slot : m_slots)
                 {
-                    return;
-                }
-                const uint32_t end_x = std::min(x0 + cpu::TILE_SIZE, job.width);
-                const uint32_t end_y = std::min(y0 + cpu::TILE_SIZE, job.height);
-                for (uint32_t y = y0; y < end_y; ++y)
-                {
-                    const vec3 row_origin = bg.ray_origin + (bg.ray_y * (static_cast<float>(y) + 0.5f));
-                    for (uint32_t x = x0; x < end_x; ++x)
+                    for (size_t p = 0; p < sums.size(); ++p)
                     {
-                        const size_t i = (size_t{ y - y0 } * cpu::TILE_SIZE) + (x - x0);
-                        if (instance[i] != cpu::NO_GEOMETRY)
-                        {
-                            continue;
-                        }
-                        const vec3 d = row_origin + (bg.ray_x * (static_cast<float>(x) + 0.5f));
-                        const vec3 radiance =
-                            bg.source == EnvironmentSource::Equirect
-                                ? prep::sample_equirect(env->equirect, prep::equirect_uv(normalize(d)))
-                                : prep::sample_cube(env->cube, 0, d);
-                        out[i] = radiance * bg.scale;
+                        sums.at(p) += slot.ms.at(p);
                     }
                 }
-            }
-
-            // Converted on first use and kept until the next upload.
-            const FloatEnvironment &environment(uint32_t index)
-            {
-                FloatEnvironment &env = m_environments[index];
-                if (env.ready)
-                {
-                    return env;
-                }
-                const prep::Environment &source = m_scene->environments[index];
-                if (!source.background.levels.empty())
-                {
-                    const prep::MipLevel &level = source.background.levels[0];
-                    env.equirect.width = level.width;
-                    env.equirect.height = level.height;
-                    decode_half(
-                        source.background, level.offset, size_t{ level.width } * level.height, env.equirect.texels
-                    );
-                }
-                else
-                {
-                    const prep::MipLevel &level = source.specular.levels[0];
-                    env.cube.size = level.width;
-                    env.cube.levels.resize(1);
-                    decode_half(
-                        source.specular, level.offset, size_t{ level.width } * level.width * 6, env.cube.levels[0]
-                    );
-                }
-                env.ready = true;
-                return env;
+                const double total = sums[0] + sums[1] + sums[2];
+                const double back_end = ms_between(binned, done);
+                const double share = total > 0.0 ? back_end / total : 0.0;
+                m_stats.render_ms = ms_between(start, done);
+                m_stats.passes.clear();
+                m_stats.passes.push_back({ .pass = "front end", .ms = ms_between(start, binned) });
+                m_stats.passes.push_back({ .pass = "raster", .ms = sums[0] * share });
+                m_stats.passes.push_back({ .pass = "shading", .ms = sums[1] * share });
+                m_stats.passes.push_back({ .pass = "composite", .ms = sums[2] * share });
             }
 
             platform::ThreadPool &m_pool;
             const cpu::Kernels &m_kernels;
             const prep::PreparedScene *m_scene = nullptr;
-            std::vector<FloatEnvironment> m_environments; // per scene environment
+            cpu::ShadeScene m_shade;
+            cpu::ShadeFrameTables m_tables;
             cpu::FrontEnd m_front_end;
             // The visibility targets, tile-major (target_index).
             std::vector<float> m_depth;
             std::vector<uint32_t> m_instance;
             std::vector<uint32_t> m_primitive;
             std::vector<uint8_t> m_pixels;
-            std::vector<std::vector<vec3>> m_radiance; // per pool slot, the tile it samples
+            std::vector<SlotScratch> m_slots; // per pool slot
             Image m_image;
             FrameStats m_stats;
 
