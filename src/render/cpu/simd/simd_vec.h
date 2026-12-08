@@ -176,7 +176,6 @@ namespace simd
     }
     // A lane's sign bit is set when the lane is negative, so NEON reduces to the smallest or the
     // largest lane.
-    // cppcheck-suppress unusedFunction -- tests call it until the CPU kernels do.
     inline bool any(const m32x8 &m) noexcept
     {
 #ifdef RASTERMINAL_SIMD_NEON
@@ -186,7 +185,6 @@ namespace simd
         return bitmask(m) != 0;
 #endif
     }
-    // cppcheck-suppress unusedFunction -- tests call it until the CPU kernels do.
     inline bool all(const m32x8 &m) noexcept
     {
 #ifdef RASTERMINAL_SIMD_NEON
@@ -215,7 +213,6 @@ namespace simd
     {
         return i32x8(detail::to_vi(a.v));
     }
-    // cppcheck-suppress unusedFunction -- tests call it until the CPU kernels do.
     inline u32x8 as_u32(const f32x8 &a) noexcept
     {
         return u32x8(__builtin_bit_cast(vu, a.v));
