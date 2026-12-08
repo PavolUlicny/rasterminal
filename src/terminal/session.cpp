@@ -450,7 +450,9 @@ namespace terminal
             const bool with_mouse = mouse;
             leave();
             platform::stop_for_job_control(terminal.fds.in);
-            if (was_entered)
+            // A termination request that ended the stop ends the program, which leaves the
+            // terminal to the shell instead of taking it back, from the background perhaps.
+            if (was_entered && !platform::interrupt_requested())
             {
                 enter(with_mouse);
             }
