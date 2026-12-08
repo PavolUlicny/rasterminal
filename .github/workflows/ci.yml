@@ -268,6 +268,26 @@ jobs:
           tar tzf "$stage.tar.gz"
           test "$(tar tzf "$stage.tar.gz" | grep -c '[^/]$')" -eq 4
 
+  # The Linux release build of release.yml, on every push, so a tag is never the first to run it.
+  release-linux:
+    name: release / linux manylinux_2_28
+    runs-on: ubuntu-latest
+    container: quay.io/pypa/manylinux_2_28_x86_64:2026.12.08-1
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/slangc
+
+      - name: Build and check the system requirements
+        run: tools/build_release_linux.sh
+
+      - name: Smoke test
+        run: tools/smoke_release.sh build/rasterminal
+
   # Run 32-bit binaries on 64-bit hosts through multilib or WOW64.
   cross32:
     name: 32-bit / ${{ matrix.name }}

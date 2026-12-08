@@ -22,6 +22,7 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- Linux release binaries run on glibc 2.28 and newer, as on RHEL 8, Debian 10 and Ubuntu 20.04. They needed the glibc of the machine that built them, a recent Ubuntu.
 - OBJ files load faster, because rasterminal now reads them with its own parser on every thread. An 850 MB OBJ file loads in 2.9 seconds instead of 8.1 on a 16-thread laptop.
 - Formats read through Assimp load about 1.6 times faster. rasterminal now computes their missing normals itself, so `--smooth-angle 180` is fully smooth instead of capped at Assimp's 175 degrees.
 - In every format, a texture missing from its stored path is also looked for by file name in the model's directory, and both lookups ignore letter case. A note names the file used.

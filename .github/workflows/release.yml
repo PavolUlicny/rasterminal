@@ -42,8 +42,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            artifact: rasterminal-${{ github.ref_name }}-linux-x86_64
           - os: macos-latest
             artifact: rasterminal-${{ github.ref_name }}-macos-arm64
           - os: windows-latest
@@ -56,12 +54,6 @@ jobs:
 
       # Use build/ on every platform so verification and packaging share one artifact path.
       # The test target is EXCLUDE_FROM_ALL and is not part of release archives.
-      - name: Build (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DRASTERMINAL_STATIC_LIBSTDCXX=ON
-          cmake --build build -j"$(nproc)"
-
       - name: Build (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -75,36 +67,9 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
           cmake --build build --config Release -j
 
-      - name: Verify static link (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          ldd build/rasterminal
-          ! ldd build/rasterminal | grep -E 'libstdc\+\+|libgcc_s'
-
-      - name: Smoke test (Linux/macOS)
-        if: runner.os != 'Windows'
-        run: |
-          set -euo pipefail
-          ./build/rasterminal --version
-          ./build/rasterminal --help
-          # Exercise the renderer headlessly, not only argument parsing.
-          cat > cube.obj <<'EOF'
-          v -1 -1 -1
-          v  1 -1 -1
-          v  1  1 -1
-          v -1  1 -1
-          v -1 -1  1
-          v  1 -1  1
-          v  1  1  1
-          v -1  1  1
-          f 1 2 3 4
-          f 5 6 7 8
-          f 1 5 8 4
-          f 2 6 7 3
-          f 4 3 7 8
-          f 1 2 6 5
-          EOF
-          ./build/rasterminal --bench 5 --bench-warmup 1 cube.obj
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        run: tools/smoke_release.sh build/rasterminal
 
       - name: Smoke test (Windows)
         if: runner.os == 'Windows'
@@ -116,8 +81,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       # Vendor licenses require THIRD_PARTY_NOTICES beside the executable.
-      - name: Package (Linux/macOS)
-        if: runner.os != 'Windows'
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
         run: |
           set -euo pipefail
           stage="${{ matrix.artifact }}"
@@ -144,10 +109,50 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The image's glibc 2.28 is the oldest the binary runs on (RHEL 8, Debian 10, Ubuntu 20.04);
+  # ci.yml builds in the same image on every push, so a tag cannot be the first to find a break.
+  build-linux:
+    name: Build (linux manylinux_2_28)
+    runs-on: ubuntu-latest
+    needs: check
+    timeout-minutes: 45
+    container: quay.io/pypa/manylinux_2_28_x86_64:2026.12.08-1
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARTIFACT: rasterminal-${{ github.ref_name }}-linux-x86_64
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/slangc
+
+      - name: Build and check the system requirements
+        run: tools/build_release_linux.sh
+
+      - name: Smoke test
+        run: tools/smoke_release.sh build/rasterminal
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir "$ARTIFACT"
+          cp build/rasterminal LICENSE THIRD_PARTY_NOTICES README.md "$ARTIFACT"/
+          tar czf "$ARTIFACT.tar.gz" "$ARTIFACT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: ${{ env.ARTIFACT }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
     name: Publish release
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, build-linux]
     timeout-minutes: 10
     permissions:
       contents: write

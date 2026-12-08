@@ -77,7 +77,7 @@ Each [release](https://github.com/PavolUlicny/rasterminal/releases) includes por
 | macOS | arm64 | `.tar.gz` |
 | Windows | x86_64 | `.zip` |
 
-Linux binaries statically link libstdc++ and libgcc. Windows binaries statically link the C runtime.
+Linux binaries statically link libstdc++ and libgcc and need glibc 2.28 or newer, as on RHEL 8, Debian 10 and Ubuntu 20.04. Windows binaries statically link the C runtime.
 
 ### Linux and macOS
 
@@ -120,7 +120,7 @@ Each preset has matching configure, build and test commands.
 | `reldbg` | Optimized build with debug symbols |
 | `clang` | Release build with Clang |
 
-Linux builds still link glibc dynamically, including with `dist`. Build release artifacts on the oldest Linux distribution you support.
+Linux builds still link glibc dynamically, including with `dist`, so a binary needs a glibc at least as new as the one it was built against. `tools/build_release_linux.sh` builds the release binary and checks that it needs nothing newer than glibc 2.28; run it in the `manylinux_2_28` image, as the release workflow does.
 
 ### Manual configuration
 
