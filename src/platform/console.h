@@ -12,6 +12,10 @@
 #include <string_view>
 
 #ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+
+#include <cstdint>
 #include <cwchar>
 #include <string>
 #endif
@@ -428,90 +432,127 @@ namespace platform
 #ifdef _WIN32
     namespace detail
     {
-        inline BOOL WINAPI version_output_control_handler(DWORD event) noexcept
+        // The code page Utf8ConsoleOutput replaced, or 0. Lock-free, so a handler may take it.
+        // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): read by the handler
+        inline std::atomic<UINT> replaced_output_cp = {};
+        static_assert(std::atomic<UINT>::is_always_lock_free);
+
+        inline BOOL WINAPI restore_output_cp_on_event(DWORD event) noexcept
         {
-            return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT;
+            // With the app's interrupt hook installed, Ctrl+C ends the program normally and the
+            // guard restores on the way out.
+            if ((event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) && console_input_thread.load() != nullptr)
+            {
+                return FALSE;
+            }
+            const UINT code_page = replaced_output_cp.exchange(0);
+            if (code_page != 0)
+            {
+                SetConsoleOutputCP(code_page);
+            }
+            // The next handler, or the default one, still ends the process.
+            return FALSE;
         }
 
-        inline bool write_utf8_console(HANDLE output, const char *text, size_t byte_count)
+        inline bool is_console(FILE *stream) noexcept
         {
-            if (byte_count == 0)
-            {
-                return true;
-            }
-            if (byte_count > static_cast<size_t>(INT_MAX))
-            {
-                return false;
-            }
-            const int input_count = static_cast<int>(byte_count);
-            const int wide_count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, input_count, nullptr, 0);
-            if (wide_count <= 0)
-            {
-                return false;
-            }
-            std::wstring wide(static_cast<size_t>(wide_count), L'\0');
-            if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, input_count, wide.data(), wide_count) !=
-                wide_count)
-            {
-                return false;
-            }
-
-            std::wstring console_text;
-            console_text.reserve(wide.size() + static_cast<size_t>(std::count(wide.begin(), wide.end(), L'\n')));
-            for (const wchar_t c : wide)
-            {
-                if (c == L'\n' && (console_text.empty() || console_text.back() != L'\r'))
-                {
-                    console_text.push_back(L'\r');
-                }
-                console_text.push_back(c);
-            }
-
+            const intptr_t handle = _get_osfhandle(_fileno(stream));
             DWORD mode = 0;
-            if (GetConsoleMode(output, &mode) == 0)
-            {
-                return false;
-            }
-            const bool change_mode = (mode & ENABLE_PROCESSED_OUTPUT) == 0;
-            if (change_mode && SetConsoleCtrlHandler(version_output_control_handler, TRUE) == 0)
-            {
-                return false;
-            }
-            if (change_mode && SetConsoleMode(output, mode | ENABLE_PROCESSED_OUTPUT) == 0)
-            {
-                SetConsoleCtrlHandler(version_output_control_handler, FALSE);
-                return false;
-            }
-
-            DWORD written = 0;
-            const bool write_ok =
-                WriteConsoleW(
-                    output, console_text.data(), static_cast<DWORD>(console_text.size()), &written, nullptr
-                ) != 0;
-            if (change_mode)
-            {
-                SetConsoleMode(output, mode);
-                SetConsoleCtrlHandler(version_output_control_handler, FALSE);
-            }
-            return write_ok;
+            return handle != -1 && GetConsoleMode(reinterpret_cast<HANDLE>(handle), &mode) != 0;
         }
     } // namespace detail
 #endif
 
-    // Write Unicode through the Windows console API; keep UTF-8 for files and pipes.
-    inline void write_utf8_stdout(const char *text)
+    // Shows what the program writes to the console in UTF-8, the encoding of every message and
+    // report, while it lives. The console's own code page garbles anything outside ASCII, so it
+    // becomes UTF-8, and comes back at exit and when a console event ends the process, since the
+    // console is shared with the shell. The CRT re-encodes text-mode console writes byte by byte
+    // in its own locale, whatever the code page, so the console streams are binary meanwhile: the
+    // bytes reach the console as written, and the console starts a new line on a lone \n itself.
+    // An unbuffered console stream can split a character across writes, which conhost joins
+    // again (Wine's console does not). Nothing happens on POSIX or for streams that are not a
+    // console.
+    class Utf8ConsoleOutput
     {
+      public:
 #ifdef _WIN32
-        std::fflush(stdout);
-        const intptr_t raw_output = _get_osfhandle(_fileno(stdout));
-        if (raw_output != -1 &&
-            detail::write_utf8_console(reinterpret_cast<HANDLE>(raw_output), text, std::strlen(text)))
+        explicit Utf8ConsoleOutput(FILE *out = stdout, FILE *err = stderr) noexcept
         {
-            return;
+            bool any_console = false;
+            for (size_t i = 0; i < std::size(m_streams); ++i)
+            {
+                FILE *stream = i == 0 ? out : err;
+                if (stream == nullptr || !detail::is_console(stream))
+                {
+                    continue;
+                }
+                any_console = true;
+                std::fflush(stream);
+                const int previous = _setmode(_fileno(stream), _O_BINARY);
+                if (previous != -1)
+                {
+                    m_streams[i] = stream;
+                    m_modes[i] = previous;
+                }
+            }
+            const UINT previous = any_console ? GetConsoleOutputCP() : 0;
+            if (previous == 0 || previous == CP_UTF8)
+            {
+                return;
+            }
+            detail::replaced_output_cp.store(previous);
+            if (SetConsoleCtrlHandler(detail::restore_output_cp_on_event, TRUE) == 0)
+            {
+                detail::replaced_output_cp.store(0);
+                return;
+            }
+            if (SetConsoleOutputCP(CP_UTF8) == 0)
+            {
+                SetConsoleCtrlHandler(detail::restore_output_cp_on_event, FALSE);
+                detail::replaced_output_cp.store(0);
+                return;
+            }
+            m_previous_cp = previous;
         }
+
+        ~Utf8ConsoleOutput() noexcept
+        {
+            for (size_t i = 0; i < std::size(m_streams); ++i)
+            {
+                if (m_streams[i] != nullptr)
+                {
+                    std::fflush(m_streams[i]);
+                    _setmode(_fileno(m_streams[i]), m_modes[i]);
+                }
+            }
+            if (m_previous_cp == 0)
+            {
+                return;
+            }
+            SetConsoleCtrlHandler(detail::restore_output_cp_on_event, FALSE);
+            // A handler that already ran restored it.
+            if (detail::replaced_output_cp.exchange(0) != 0)
+            {
+                SetConsoleOutputCP(m_previous_cp);
+            }
+        }
+#else
+        Utf8ConsoleOutput() noexcept = default;
+        ~Utf8ConsoleOutput() noexcept = default;
 #endif
-        std::fputs(text, stdout);
-    }
+
+        Utf8ConsoleOutput(const Utf8ConsoleOutput &) = delete;
+        Utf8ConsoleOutput &operator=(const Utf8ConsoleOutput &) = delete;
+        Utf8ConsoleOutput(Utf8ConsoleOutput &&) = delete;
+        Utf8ConsoleOutput &operator=(Utf8ConsoleOutput &&) = delete;
+
+#ifdef _WIN32
+      private:
+        FILE *m_streams[2] = {};
+        int m_modes[2] = {};
+        UINT m_previous_cp = 0;
+#endif
+    };
 
     inline bool init_console_output()
     {

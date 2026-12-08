@@ -17,6 +17,10 @@
 #include "src/terminal/query.h"
 #include <atomic>
 #include <cstdint>
+#include <cwchar>
+#include <fcntl.h>
+#include <io.h>
+#include <iterator>
 #include <thread>
 #include <vector>
 // control.h removes the Windows near and far macros.
@@ -1335,6 +1339,119 @@ TEST(platform, console_cleanup_handles_control_events)
     ScopedWindowsHandle process_handle(process.hProcess);
     ScopedWindowsHandle thread_handle(process.hThread);
     ASSERT_TRUE(wait_for_clean_exit(process, 15000));
+}
+
+namespace
+{
+    // A text-mode stream of its own on a duplicate of `handle`, as stdout is on a console.
+    FILE *open_stream(HANDLE handle)
+    {
+        HANDLE duplicate = INVALID_HANDLE_VALUE;
+        if (DuplicateHandle(
+                GetCurrentProcess(), handle, GetCurrentProcess(), &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS
+            ) == 0)
+        {
+            return nullptr;
+        }
+        const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(duplicate), _O_TEXT);
+        if (fd < 0)
+        {
+            CloseHandle(duplicate);
+            return nullptr;
+        }
+        FILE *stream = _fdopen(fd, "w");
+        if (stream == nullptr)
+        {
+            _close(fd);
+        }
+        return stream;
+    }
+} // namespace
+
+TEST(platform, utf8_console_output_switches_and_restores_the_code_page)
+{
+    ScopedWindowsConsole console;
+    ASSERT_TRUE(console.valid);
+    ASSERT_TRUE(SetConsoleOutputCP(437) != 0);
+    FILE *stream = open_stream(console.output);
+    ASSERT_TRUE(stream != nullptr);
+    {
+        const platform::Utf8ConsoleOutput utf8_output(stream, nullptr);
+        ASSERT_EQ(GetConsoleOutputCP(), static_cast<UINT>(CP_UTF8));
+    }
+    ASSERT_EQ(GetConsoleOutputCP(), static_cast<UINT>(437));
+    // Text mode again: the old mode comes back with the code page.
+    ASSERT_EQ(_setmode(_fileno(stream), _O_TEXT), _O_TEXT);
+    std::fclose(stream);
+}
+
+// What the CRT writes for a narrow stream on the console, which is what every message goes
+// through, read back from the screen buffer. The CRT's text mode alone garbles it.
+TEST(platform, utf8_console_output_shows_utf8_written_through_the_crt)
+{
+    ScopedWindowsConsole console;
+    ASSERT_TRUE(console.valid);
+    ASSERT_TRUE(SetConsoleOutputCP(437) != 0);
+    FILE *stream = open_stream(console.output);
+    ASSERT_TRUE(stream != nullptr);
+
+    CONSOLE_SCREEN_BUFFER_INFO before = {};
+    ASSERT_TRUE(GetConsoleScreenBufferInfo(console.output, &before) != 0);
+    // Narrow characters only: a wide one takes two cells.
+    const wchar_t expected[] = L"M\u00e9sh_\u03a9\u03bb";
+    {
+        const platform::Utf8ConsoleOutput utf8_output(stream, nullptr);
+        ASSERT_TRUE(std::fputs("M\xc3\xa9sh_\xce\xa9\xce\xbb", stream) >= 0);
+        ASSERT_EQ(std::fflush(stream), 0);
+    }
+    std::fclose(stream);
+
+    wchar_t shown[std::size(expected) - 1] = {};
+    DWORD read = 0;
+    ASSERT_TRUE(
+        ReadConsoleOutputCharacterW(
+            console.output, shown, static_cast<DWORD>(std::size(shown)), before.dwCursorPosition, &read
+        ) != 0
+    );
+    ASSERT_EQ(read, static_cast<DWORD>(std::size(shown)));
+    ASSERT_TRUE(std::wmemcmp(shown, expected, std::size(shown)) == 0);
+}
+
+// A console event that ends the process restores the code page; the guard then leaves alone
+// whatever the console holds.
+TEST(platform, utf8_console_output_restores_on_a_close_event_once)
+{
+    ScopedWindowsConsole console;
+    ASSERT_TRUE(console.valid);
+    ASSERT_TRUE(SetConsoleOutputCP(437) != 0);
+    FILE *stream = open_stream(console.output);
+    ASSERT_TRUE(stream != nullptr);
+    {
+        const platform::Utf8ConsoleOutput utf8_output(stream, nullptr);
+        ASSERT_EQ(GetConsoleOutputCP(), static_cast<UINT>(CP_UTF8));
+        ASSERT_FALSE(platform::detail::restore_output_cp_on_event(CTRL_CLOSE_EVENT) != 0);
+        ASSERT_EQ(GetConsoleOutputCP(), static_cast<UINT>(437));
+        ASSERT_TRUE(SetConsoleOutputCP(850) != 0);
+    }
+    ASSERT_EQ(GetConsoleOutputCP(), static_cast<UINT>(850));
+    std::fclose(stream);
+}
+
+TEST(platform, utf8_console_output_leaves_pipes_and_the_console_alone)
+{
+    ScopedWindowsConsole console;
+    ASSERT_TRUE(console.valid);
+    ASSERT_TRUE(SetConsoleOutputCP(437) != 0);
+    ScopedWindowsPipes pipes;
+    ASSERT_TRUE(pipes.valid);
+    FILE *stream = open_stream(pipes.output_write);
+    ASSERT_TRUE(stream != nullptr);
+    {
+        const platform::Utf8ConsoleOutput utf8_output(stream, nullptr);
+        ASSERT_EQ(GetConsoleOutputCP(), static_cast<UINT>(437));
+        ASSERT_EQ(_setmode(_fileno(stream), _O_TEXT), _O_TEXT);
+    }
+    std::fclose(stream);
 }
 #endif
 
