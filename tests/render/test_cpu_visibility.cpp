@@ -12,7 +12,6 @@
 #include "src/render/image.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
-#include "tests/parity/image_diff.h"
 
 #include <algorithm>
 #include <array>
@@ -1069,6 +1068,7 @@ TEST(cpu_visibility, gpu_agreement)
 
     prep::PreparedScene scene = scene_of({ facing(3.0f), facing(2.0f, 0.4f) });
     scene.meshes.push_back(mesh_of({ terrain(TERRAIN_CELLS) }));
+    scene.materials.resize(8); // the GPU shades every covered pixel with its draw's material
     upload(*gpu, scene);
     upload(*cpu, scene);
 
@@ -1093,19 +1093,35 @@ TEST(cpu_visibility, gpu_agreement)
     }
     frames.push_back(std::move(dense));
 
+    // The ids on a grid of pixel centers: equal except where a triangle edge passes a center,
+    // whose coverage may differ (PLAN 5.13). GPU id_at reads back one pixel per call, so a grid
+    // keeps the test fast.
+    constexpr uint32_t step = 7;
     for (const frame::FrameDesc &f : frames)
     {
-        const Pixels on_cpu = pixels_of(cpu->render(f));
-        const Pixels on_gpu = pixels_of(gpu->render(f));
-        const parity::DiffStats stats =
-            parity::compare({ width, height, on_cpu.rgba.data() }, { width, height, on_gpu.rgba.data() }, nullptr);
-        if (!parity::within(stats, parity::PARITY_LIMITS))
+        static_cast<void>(cpu->render(f));
+        static_cast<void>(gpu->render(f));
+        size_t samples = 0;
+        size_t covered = 0;
+        size_t differing = 0;
+        for (uint32_t y = step / 2; y < height; y += step)
         {
-            ASSERT_FAIL(
-                "mean " + std::to_string(stats.mean) + ", p99 " + std::to_string(stats.p99) + ", share " +
-                std::to_string(stats.share)
-            );
+            for (uint32_t x = step / 2; x < width; x += step)
+            {
+                const std::optional<render::Hit> on_cpu = cpu->id_at(x, y);
+                const std::optional<render::Hit> on_gpu = gpu->id_at(x, y);
+                ++samples;
+                covered += on_cpu ? 1U : 0U;
+                const bool same =
+                    on_cpu.has_value() == on_gpu.has_value() &&
+                    (!on_cpu || (on_cpu->instance == on_gpu->instance && on_cpu->primitive == on_gpu->primitive));
+                differing += same ? 0U : 1U;
+            }
         }
-        ASSERT_TRUE(cpu->id_at(width / 2, height / 2).has_value());
+        ASSERT_TRUE(covered > samples / 10);
+        if (differing * 100 > samples)
+        {
+            ASSERT_FAIL(std::to_string(differing) + " of " + std::to_string(samples) + " sampled ids differ");
+        }
     }
 }
