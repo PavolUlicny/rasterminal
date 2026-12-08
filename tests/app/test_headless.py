@@ -108,10 +108,12 @@ class HeadlessTest(unittest.TestCase):
         self.assertEqual(proc.stdout, b"")
         width, height, channels, rows = read_png(path)
         self.assertEqual((width, height, channels), (64, 48, 3))
-        # Background only until the shading lands: a vertical gradient, light at the top.
+        # The fixture covers a band across the middle and leaves the left and right columns to the
+        # background: a vertical gradient, light at the top.
         for row in rows:
-            self.assertEqual(row, row[:3] * width)
+            self.assertEqual(row[:3], row[-3:])
         self.assertGreater(sum(rows[0][:3]), sum(rows[-1][:3]))
+        self.assertTrue(any(row != row[:3] * width for row in rows), "no geometry drawn")
 
     def test_default_size(self):
         proc, path = self.output("default.png", "--backend", "cpu")
@@ -123,7 +125,10 @@ class HeadlessTest(unittest.TestCase):
         self.assert_ok(proc)
         width, height, channels, rows = read_png(path)
         self.assertEqual(channels, 4)
-        self.assertTrue(all(row[x] == 0 for row in rows for x in range(3, len(row), 4)))
+        alphas = [row[x] for row in rows for x in range(3, len(row), 4)]
+        self.assertEqual(alphas[0], 0)
+        self.assertEqual(alphas[-1], 0)
+        self.assertIn(255, alphas)
 
     # The CPU backend's image does not depend on the thread count (PLAN 5.10). The environment
     # background is the case whose rows the pool splits.
@@ -167,14 +172,19 @@ class HeadlessTest(unittest.TestCase):
             self.skipTest(reason)
         return proc, path
 
-    # The gradient is byte-identical on both backends (task 3.1a), so the images must match.
+    # The backgrounds are byte-identical on both backends (task 3.1a); geometry may differ only in
+    # the coverage of pixels on triangle edges (PLAN 5.13), a few pixels of this image.
     def test_gpu_png_matches_cpu(self):
         gpu, gpu_path = self.gpu_run("gpu.png", "--size", "64x48")
         self.assert_ok(gpu)
         self.assertNotIn(b"VUID", gpu.stderr)
         cpu, cpu_path = self.output("cpu.png", "--backend", "cpu", "--size", "64x48")
         self.assert_ok(cpu)
-        self.assertEqual(read_png(gpu_path), read_png(cpu_path))
+        gpu_png, cpu_png = read_png(gpu_path), read_png(cpu_path)
+        self.assertEqual(gpu_png[:3], cpu_png[:3])
+        differing = sum(1 for g, c in zip(gpu_png[3], cpu_png[3])
+                        for x in range(0, len(g), 3) if g[x:x + 3] != c[x:x + 3])
+        self.assertLessEqual(differing, 16)
 
     def test_gpu_backend_without_a_device_fails_with_the_reason(self):
         proc, path = self.output("none.png", "--backend", "gpu", "--size", "8x8",
