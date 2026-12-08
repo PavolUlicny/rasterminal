@@ -14,9 +14,11 @@ namespace render::gpu::vulkan
 {
     using MessageSink = std::function<void(std::string_view)>;
 
-    // The Vulkan instance and, when VK_EXT_debug_utils is available, a messenger that passes
-    // validation warnings and errors to the sink (stderr without one). The messenger also catches
-    // a validation layer enabled from the environment, as the gate does.
+    // The process's Vulkan instance for one validation setting, shared by every device, and, when
+    // VK_EXT_debug_utils is available, this device's messenger that passes validation warnings and
+    // errors to the sink (stderr without one). The messenger also catches a validation layer
+    // enabled from the environment, as the gate does. Messengers see every message of the shared
+    // instance, so devices alive at the same time hear each other's.
     class Instance
     {
       public:

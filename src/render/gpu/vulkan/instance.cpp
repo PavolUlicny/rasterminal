@@ -3,12 +3,14 @@
 #include "src/platform/expected.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -76,10 +78,6 @@ namespace render::gpu::vulkan
         {
             vkDestroyDebugUtilsMessengerEXT(m_instance, m_messenger, nullptr);
         }
-        if (m_instance != VK_NULL_HANDLE)
-        {
-            vkDestroyInstance(m_instance, nullptr);
-        }
     }
 
     VKAPI_ATTR VkBool32 VKAPI_CALL Instance::on_message(
@@ -105,95 +103,142 @@ namespace render::gpu::vulkan
         return VK_FALSE;
     }
 
+    namespace
+    {
+        struct SharedInstance
+        {
+            VkInstance handle = VK_NULL_HANDLE;
+            uint32_t api_version = 0;
+            bool debug_utils = false;
+        };
+
+        platform::Expected<SharedInstance, std::string> create_shared(bool validation)
+        {
+            if (load_loader() != VK_SUCCESS)
+            {
+                return platform::Unexpected<std::string>{ "no Vulkan loader found" };
+            }
+            uint32_t loader_version = VK_API_VERSION_1_0;
+            if (vkEnumerateInstanceVersion != nullptr && vkEnumerateInstanceVersion(&loader_version) != VK_SUCCESS)
+            {
+                loader_version = VK_API_VERSION_1_0;
+            }
+            if (loader_version < VK_API_VERSION_1_2)
+            {
+                return platform::Unexpected<std::string>{ "the Vulkan loader is older than 1.2" };
+            }
+            if (validation && !has_validation_layer())
+            {
+                return platform::Unexpected<std::string>{ "the Khronos validation layer is not installed" };
+            }
+
+            const std::vector<VkExtensionProperties> available = instance_extensions(nullptr);
+            std::vector<const char *> extensions;
+            const bool debug_utils = has_extension(available, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+            if (debug_utils)
+            {
+                extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+            }
+            VkInstanceCreateFlags flags = 0;
+            if (has_extension(available, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME))
+            {
+                extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+                flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+            }
+            std::vector<const char *> layers;
+            const VkBool32 enabled = VK_TRUE;
+            const VkLayerSettingEXT sync_setting{
+                .pLayerName = VALIDATION_LAYER,
+                .pSettingName = "validate_sync",
+                .type = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
+                .valueCount = 1,
+                .pValues = &enabled,
+            };
+            VkLayerSettingsCreateInfoEXT settings{
+                .sType = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT,
+                .settingCount = 1,
+                .pSettings = &sync_setting,
+            };
+            const void *next = nullptr;
+            if (validation)
+            {
+                layers.push_back(VALIDATION_LAYER);
+                if (has_extension(instance_extensions(VALIDATION_LAYER), VK_EXT_LAYER_SETTINGS_EXTENSION_NAME))
+                {
+                    extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+                    next = &settings;
+                }
+            }
+
+            const VkApplicationInfo app{
+                .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+                .pApplicationName = "rasterminal",
+                .applicationVersion = 0,
+                .pEngineName = "rasterminal",
+                .engineVersion = 0,
+                .apiVersion = std::min(loader_version, VK_API_VERSION_1_3),
+            };
+            const VkInstanceCreateInfo info{
+                .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+                .pNext = next,
+                .flags = flags,
+                .pApplicationInfo = &app,
+                .enabledLayerCount = static_cast<uint32_t>(layers.size()),
+                .ppEnabledLayerNames = layers.data(),
+                .enabledExtensionCount = static_cast<uint32_t>(extensions.size()),
+                .ppEnabledExtensionNames = extensions.data(),
+            };
+
+            SharedInstance shared;
+            shared.api_version = app.apiVersion;
+            shared.debug_utils = debug_utils;
+            const VkResult created = vkCreateInstance(&info, nullptr, &shared.handle);
+            if (created != VK_SUCCESS)
+            {
+                return platform::Unexpected<std::string>{ "vkCreateInstance failed (" + std::to_string(created) + ")" };
+            }
+            return shared;
+        }
+
+        // One instance per validation setting for the whole process, created on first use and
+        // never destroyed: NVIDIA's driver (580) refuses vkCreateInstance after a couple dozen
+        // creations in one process, destroyed or not, and destroying at exit runs into the
+        // validation layer's own teardown. Devices come and go on top of it.
+        platform::Expected<SharedInstance, std::string> shared_instance(bool validation)
+        {
+            static std::mutex mutex;
+            static std::array<std::optional<SharedInstance>, 2> instances;
+            const std::scoped_lock lock(mutex);
+            std::optional<SharedInstance> &slot = instances.at(validation ? 1 : 0);
+            if (!slot)
+            {
+                auto created = create_shared(validation);
+                if (!created)
+                {
+                    return created;
+                }
+                slot = *created;
+            }
+            return *slot;
+        }
+    } // namespace
+
     platform::Expected<std::unique_ptr<Instance>, std::string> Instance::create(bool validation, MessageSink sink)
     {
-        if (load_loader() != VK_SUCCESS)
+        const auto shared = shared_instance(validation);
+        if (!shared)
         {
-            return platform::Unexpected<std::string>{ "no Vulkan loader found" };
+            return platform::Unexpected<std::string>{ shared.error() };
         }
-        uint32_t loader_version = VK_API_VERSION_1_0;
-        if (vkEnumerateInstanceVersion != nullptr && vkEnumerateInstanceVersion(&loader_version) != VK_SUCCESS)
-        {
-            loader_version = VK_API_VERSION_1_0;
-        }
-        if (loader_version < VK_API_VERSION_1_2)
-        {
-            return platform::Unexpected<std::string>{ "the Vulkan loader is older than 1.2" };
-        }
-        if (validation && !has_validation_layer())
-        {
-            return platform::Unexpected<std::string>{ "the Khronos validation layer is not installed" };
-        }
-
-        const std::vector<VkExtensionProperties> available = instance_extensions(nullptr);
-        std::vector<const char *> extensions;
-        const bool debug_utils = has_extension(available, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-        if (debug_utils)
-        {
-            extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-        }
-        VkInstanceCreateFlags flags = 0;
-        if (has_extension(available, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME))
-        {
-            extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
-            flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-        }
-        std::vector<const char *> layers;
-        const VkBool32 enabled = VK_TRUE;
-        const VkLayerSettingEXT sync_setting{
-            .pLayerName = VALIDATION_LAYER,
-            .pSettingName = "validate_sync",
-            .type = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
-            .valueCount = 1,
-            .pValues = &enabled,
-        };
-        VkLayerSettingsCreateInfoEXT settings{
-            .sType = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT,
-            .settingCount = 1,
-            .pSettings = &sync_setting,
-        };
-        const void *next = nullptr;
-        if (validation)
-        {
-            layers.push_back(VALIDATION_LAYER);
-            if (has_extension(instance_extensions(VALIDATION_LAYER), VK_EXT_LAYER_SETTINGS_EXTENSION_NAME))
-            {
-                extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
-                next = &settings;
-            }
-        }
-
-        const VkApplicationInfo app{
-            .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-            .pApplicationName = "rasterminal",
-            .applicationVersion = 0,
-            .pEngineName = "rasterminal",
-            .engineVersion = 0,
-            .apiVersion = std::min(loader_version, VK_API_VERSION_1_3),
-        };
-        const VkInstanceCreateInfo info{
-            .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-            .pNext = next,
-            .flags = flags,
-            .pApplicationInfo = &app,
-            .enabledLayerCount = static_cast<uint32_t>(layers.size()),
-            .ppEnabledLayerNames = layers.data(),
-            .enabledExtensionCount = static_cast<uint32_t>(extensions.size()),
-            .ppEnabledExtensionNames = extensions.data(),
-        };
-
         std::unique_ptr<Instance> instance(new Instance());
         instance->m_sink = std::move(sink);
-        instance->m_api_version = app.apiVersion;
-        const VkResult created = vkCreateInstance(&info, nullptr, &instance->m_instance);
-        if (created != VK_SUCCESS)
-        {
-            instance->m_instance = VK_NULL_HANDLE;
-            return platform::Unexpected<std::string>{ "vkCreateInstance failed (" + std::to_string(created) + ")" };
-        }
-        volkLoadInstanceOnly(instance->m_instance);
+        instance->m_instance = shared->handle;
+        instance->m_api_version = shared->api_version;
+        // volk keeps one set of instance-level pointers, and the other validation setting's
+        // instance may have loaded them last.
+        volkLoadInstanceOnly(shared->handle);
 
-        if (debug_utils)
+        if (shared->debug_utils)
         {
             const VkDebugUtilsMessengerCreateInfoEXT messenger{
                 .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
