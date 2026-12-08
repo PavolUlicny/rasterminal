@@ -1,5 +1,6 @@
 #include "src/viewer/command_line.h"
 
+#include "src/import/numbers.h"
 #include "src/math/dlinalg.h"
 #include "src/platform/expected.h"
 #include "src/scene/scene.h"
@@ -10,6 +11,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -68,7 +70,7 @@ namespace viewer
         }
 
         // The whole of `text` or nothing: trailing characters make it invalid.
-        template <class T> std::errc parse_all(std::string_view text, T &out)
+        template <std::integral T> std::errc parse_all(std::string_view text, T &out)
         {
             const char *first = text.data();
             const char *last = first + text.size();
@@ -78,6 +80,73 @@ namespace viewer
                 return std::errc::invalid_argument;
             }
             return error;
+        }
+
+        bool equals_ignoring_case(std::string_view text, std::string_view lower)
+        {
+            return std::ranges::equal(
+                text, lower,
+                [](char a, char b) { return (a >= 'A' && a <= 'Z' ? static_cast<char>(a - 'A' + 'a') : a) == b; }
+            );
+        }
+
+        // "inf", "infinity", "nan" or "nan(" letters, digits and '_' ")", in any case.
+        std::optional<double> non_finite_word(std::string_view word)
+        {
+            if (equals_ignoring_case(word, "inf") || equals_ignoring_case(word, "infinity"))
+            {
+                return std::numeric_limits<double>::infinity();
+            }
+            if (word.size() >= 3 && equals_ignoring_case(word.substr(0, 3), "nan"))
+            {
+                const std::string_view rest = word.substr(3);
+                const bool payload = rest.size() >= 2 && rest.front() == '(' && rest.back() == ')' &&
+                                     std::ranges::all_of(
+                                         rest.substr(1, rest.size() - 2),
+                                         [](char c) {
+                                             return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                                                    (c >= 'A' && c <= 'Z') || c == '_';
+                                         }
+                                     );
+                if (rest.empty() || payload)
+                {
+                    return std::numeric_limits<double>::quiet_NaN();
+                }
+            }
+            return std::nullopt;
+        }
+
+        // Floating-point std::from_chars needs macOS 26, so doubles go through the importer's
+        // locale-independent parser, held to from_chars's general grammar: no '+', whitespace or
+        // hexadecimal, and a nonzero value that rounds to zero is out of range.
+        std::errc parse_all(std::string_view text, double &out)
+        {
+            if (const std::optional<double> word = non_finite_word(text.starts_with('-') ? text.substr(1) : text))
+            {
+                out = *word;
+                return {};
+            }
+            if (text.starts_with('+'))
+            {
+                return std::errc::invalid_argument;
+            }
+            double value = 0.0;
+            switch (importer::parse_decimal(text, value))
+            {
+            case importer::Parsed::NotANumber:
+                return std::errc::invalid_argument;
+            case importer::Parsed::TooLarge:
+                return std::errc::result_out_of_range;
+            case importer::Parsed::Number:
+                break;
+            }
+            const std::string_view significand = text.substr(0, text.find_first_of("eE"));
+            if (value == 0.0 && significand.find_first_of("123456789") != std::string_view::npos)
+            {
+                return std::errc::result_out_of_range;
+            }
+            out = value;
+            return {};
         }
 
         template <class T> std::errc parse_hex_all(std::string_view text, T &out)
