@@ -31,6 +31,7 @@
 #include <numeric>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1742,6 +1743,19 @@ namespace
         scene.materials.assign(1, gray);
         upload(backend, scene);
     }
+
+    template <class Error> bool throws(render::Backend &backend, const frame::FrameDesc &f)
+    {
+        try
+        {
+            static_cast<void>(backend.render(f));
+        }
+        catch (const Error &)
+        {
+            return true;
+        }
+        return false;
+    }
 } // namespace
 
 // Triangles whose vertex numbers spread wider than the front end keeps transformed between
@@ -1931,4 +1945,41 @@ TEST(cpu_visibility, many_instances_threads_identical)
         seen.insert(runs[0].ids[i]);
     }
     ASSERT_TRUE(seen.size() > (columns * rows) / 2);
+}
+
+// The shade tables build beside the front end, which reports the draws that name what the frame or
+// scene lacks. Whatever the thread count, such a frame throws the front end's error ahead of the
+// tables' own, and the next frame renders.
+TEST(cpu_visibility, bad_draws_throw_at_any_thread_count)
+{
+    prep::PreparedScene scene = scene_of({ facing(3.0f) });
+    frame::FrameDesc good = frame_of(32, 24);
+    add_draw(good, { .instances = { place({}) }, .nodes = { 0 } });
+    frame::FrameDesc bad_mesh = good;
+    bad_mesh.draws[0].mesh = 4;
+    frame::FrameDesc bad_primitive = good;
+    bad_primitive.draws[0].primitive = 2;
+    frame::FrameDesc bad_instances = good;
+    bad_instances.draws[0].instance_count = 5;
+    frame::FrameDesc bad_material = good;
+    bad_material.draws[0].material = 8;
+    // The material error belongs to the tables, the instance error to the front end.
+    frame::FrameDesc both = bad_material;
+    add_draw(both, { .instances = { place({}) }, .nodes = { 1 } });
+    both.draws[1].instance_count = 2;
+
+    for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
+    {
+        platform::ThreadPool pool(threads);
+        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+        upload(*cpu, scene);
+        ASSERT_TRUE(throws<std::out_of_range>(*cpu, bad_mesh));
+        ASSERT_TRUE(throws<std::out_of_range>(*cpu, bad_primitive));
+        ASSERT_TRUE(throws<std::invalid_argument>(*cpu, bad_instances));
+        ASSERT_TRUE(throws<std::out_of_range>(*cpu, bad_material));
+        ASSERT_TRUE(throws<std::invalid_argument>(*cpu, both));
+        ASSERT_FALSE(cpu->id_at(16, 12).has_value());
+        static_cast<void>(cpu->render(good));
+        ASSERT_TRUE(cpu->id_at(16, 12).has_value());
+    }
 }

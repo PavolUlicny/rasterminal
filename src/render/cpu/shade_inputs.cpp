@@ -155,6 +155,95 @@ namespace render::cpu
             out[2] = v.z;
         }
 
+        // Rows per range of the per-instance tables and draws per range of their checks, a few
+        // microseconds of work each.
+        constexpr size_t INSTANCE_GRAIN = 64;
+        constexpr size_t DRAW_GRAIN = 256;
+
+        // Whether the front end draws `draw`'s triangles. The front end runs at the same time and
+        // reports draws naming instances, meshes or primitives that do not exist; this skips them.
+        bool shades_with(
+            const frame::Draw &draw,
+            const frame::FrameDesc &frame,
+            const prep::PreparedScene *scene,
+            const ShadeScene &shade
+        )
+        {
+            if (draw.draw_class != frame::DrawClass::Opaque || draw.instance_count == 0 || scene == nullptr ||
+                draw.first_instance > frame.instances.size() ||
+                draw.instance_count > frame.instances.size() - draw.first_instance ||
+                draw.mesh >= scene->meshes.size() || draw.primitive >= scene->meshes[draw.mesh].primitives.size())
+            {
+                return false;
+            }
+            const prep::PreparedPrimitive &primitive = scene->meshes[draw.mesh].primitives[draw.primitive];
+            if (primitive.topology != scene::Topology::Triangles || primitive.indices.size() < 3 ||
+                primitive.positions.empty())
+            {
+                return false;
+            }
+            if (draw.material >= shade.materials().size())
+            {
+                throw std::out_of_range("a draw names a material the uploaded scene does not have");
+            }
+            return true;
+        }
+
+        ShadeInstance shade_instance(
+            const prep::PreparedScene &scene,
+            const ShadeScene &shade,
+            const frame::Draw &draw,
+            const frame::InstanceTransform &transform,
+            const mat4 &clip_from_camera
+        )
+        {
+            const prep::PreparedPrimitive &primitive = scene.meshes[draw.mesh].primitives[draw.primitive];
+            const prep::Material &material = scene.materials[draw.material];
+            ShadeInstance s;
+            s.positions = primitive.positions.data();
+            s.normals = primitive.normals.size() == primitive.positions.size() ? primitive.normals.data() : nullptr;
+            s.colors = primitive.colors.size() == primitive.positions.size() ? primitive.colors.data() : nullptr;
+            s.indices = primitive.indices.data();
+            s.material = &shade.materials()[draw.material];
+            for (const CoreSlot slot : CORE)
+            {
+                const prep::TextureSlot &t = core_slot(material, slot);
+                const bool streamed = t.present() && t.uv_set < primitive.uvs.size() &&
+                                      primitive.uvs[t.uv_set].size() == primitive.positions.size();
+                s.uvs[static_cast<size_t>(slot)] = streamed ? primitive.uvs[t.uv_set].data() : nullptr;
+            }
+            mat4 local = mat4::identity();
+            for (size_t r = 0; r < 3; ++r)
+            {
+                const vec4 &row = transform.rows.at(r);
+                s.rows[r][0] = local.m[0][r] = row.x;
+                s.rows[r][1] = local.m[1][r] = row.y;
+                s.rows[r][2] = local.m[2][r] = row.z;
+                s.rows[r][3] = local.m[3][r] = row.w;
+            }
+            // The cofactor rows are the cross products of the matrix's columns.
+            const vec3 a = { s.rows[0][0], s.rows[1][0], s.rows[2][0] };
+            const vec3 b = { s.rows[0][1], s.rows[1][1], s.rows[2][1] };
+            const vec3 c = { s.rows[0][2], s.rows[1][2], s.rows[2][2] };
+            const std::array<vec3, 3> cofactor = { cross(b, c), cross(c, a), cross(a, b) };
+            for (size_t r = 0; r < 3; ++r)
+            {
+                const auto component = [r](const vec3 &v) { return r == 0 ? v.x : (r == 1 ? v.y : v.z); };
+                s.normal_rows[r][0] = component(cofactor[0]);
+                s.normal_rows[r][1] = component(cofactor[1]);
+                s.normal_rows[r][2] = component(cofactor[2]);
+            }
+            const mat4 clip = clip_from_camera * local;
+            for (size_t r = 0; r < 4; ++r)
+            {
+                for (size_t k = 0; k < 4; ++k)
+                {
+                    s.clip_rows[r][k] = clip.m[k][r];
+                }
+            }
+            return s;
+        }
+
         vec3 unit(const vec3 &v)
         {
             const float n = std::sqrt(dot(v, v));
@@ -400,81 +489,54 @@ namespace render::cpu
         const frame::FrameDesc &frame,
         const prep::PreparedScene *scene,
         const ShadeScene &shade,
-        const Background &background
+        const Background &background,
+        platform::ThreadPool &pool
     )
     {
         const frame::View &view = frame.view;
         const frame::Look &look = frame.look;
         ShadeFrame out;
+        m_draw_shades.resize(frame.draws.size());
+        pool.parallel_for(
+            frame.draws.size(), DRAW_GRAIN,
+            [&](size_t first, size_t end, size_t /*slot*/)
+            {
+                for (size_t d = first; d < end; ++d)
+                {
+                    m_draw_shades[d] = shades_with(frame.draws[d], frame, scene, shade) ? 1 : 0;
+                }
+            }
+        );
         bool shades = false;
-        m_instances.assign(frame.instances.size(), {});
-        const mat4 clip_from_camera = view.projection * view.view;
-        for (const frame::Draw &draw : frame.draws)
+        // The draw each instance shades with; a later draw of the same instance wins.
+        m_draw_of.assign(frame.instances.size(), NO_DRAW);
+        for (size_t d = 0; d < frame.draws.size(); ++d)
         {
-            // The front end's selection of drawn triangles, whose checks have passed by now.
-            if (draw.draw_class != frame::DrawClass::Opaque || draw.instance_count == 0 || scene == nullptr)
+            if (m_draw_shades[d] != 0)
             {
-                continue;
-            }
-            const prep::PreparedPrimitive &primitive = scene->meshes[draw.mesh].primitives[draw.primitive];
-            if (primitive.topology != scene::Topology::Triangles || primitive.indices.size() < 3 ||
-                primitive.positions.empty())
-            {
-                continue;
-            }
-            if (draw.material >= shade.materials().size())
-            {
-                throw std::out_of_range("a draw names a material the uploaded scene does not have");
-            }
-            shades = true;
-            const prep::Material &material = scene->materials[draw.material];
-            for (uint32_t i = 0; i < draw.instance_count; ++i)
-            {
-                const frame::InstanceTransform &transform = frame.instances[draw.first_instance + i];
-                ShadeInstance &s = m_instances[draw.first_instance + i];
-                s.positions = primitive.positions.data();
-                s.normals = primitive.normals.size() == primitive.positions.size() ? primitive.normals.data() : nullptr;
-                s.colors = primitive.colors.size() == primitive.positions.size() ? primitive.colors.data() : nullptr;
-                s.indices = primitive.indices.data();
-                s.material = &shade.materials()[draw.material];
-                for (const CoreSlot slot : CORE)
-                {
-                    const prep::TextureSlot &t = core_slot(material, slot);
-                    const bool streamed = t.present() && t.uv_set < primitive.uvs.size() &&
-                                          primitive.uvs[t.uv_set].size() == primitive.positions.size();
-                    s.uvs[static_cast<size_t>(slot)] = streamed ? primitive.uvs[t.uv_set].data() : nullptr;
-                }
-                mat4 local = mat4::identity();
-                for (size_t r = 0; r < 3; ++r)
-                {
-                    const vec4 &row = transform.rows.at(r);
-                    s.rows[r][0] = local.m[0][r] = row.x;
-                    s.rows[r][1] = local.m[1][r] = row.y;
-                    s.rows[r][2] = local.m[2][r] = row.z;
-                    s.rows[r][3] = local.m[3][r] = row.w;
-                }
-                // The cofactor rows are the cross products of the matrix's columns.
-                const vec3 a = { s.rows[0][0], s.rows[1][0], s.rows[2][0] };
-                const vec3 b = { s.rows[0][1], s.rows[1][1], s.rows[2][1] };
-                const vec3 c = { s.rows[0][2], s.rows[1][2], s.rows[2][2] };
-                const std::array<vec3, 3> cofactor = { cross(b, c), cross(c, a), cross(a, b) };
-                for (size_t r = 0; r < 3; ++r)
-                {
-                    const auto component = [r](const vec3 &v) { return r == 0 ? v.x : (r == 1 ? v.y : v.z); };
-                    s.normal_rows[r][0] = component(cofactor[0]);
-                    s.normal_rows[r][1] = component(cofactor[1]);
-                    s.normal_rows[r][2] = component(cofactor[2]);
-                }
-                const mat4 clip = clip_from_camera * local;
-                for (size_t r = 0; r < 4; ++r)
-                {
-                    for (size_t k = 0; k < 4; ++k)
-                    {
-                        s.clip_rows[r][k] = clip.m[k][r];
-                    }
-                }
+                shades = true;
+                const frame::Draw &draw = frame.draws[d];
+                const auto first = m_draw_of.begin() + static_cast<ptrdiff_t>(draw.first_instance);
+                std::fill(first, first + static_cast<ptrdiff_t>(draw.instance_count), static_cast<uint32_t>(d));
             }
         }
+
+        m_instances.resize(frame.instances.size());
+        const mat4 clip_from_camera = view.projection * view.view;
+        pool.parallel_for(
+            m_instances.size(), INSTANCE_GRAIN,
+            [&](size_t first, size_t end, size_t /*slot*/)
+            {
+                for (size_t i = first; i < end; ++i)
+                {
+                    m_instances[i] = m_draw_of[i] == NO_DRAW ? ShadeInstance{}
+                                                             : shade_instance(
+                                                                   *scene, shade, frame.draws[m_draw_of[i]],
+                                                                   frame.instances[i], clip_from_camera
+                                                               );
+                }
+            }
+        );
         out.instances = m_instances.data();
 
         m_lights.clear();

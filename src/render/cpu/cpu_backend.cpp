@@ -124,8 +124,23 @@ namespace render
                 }
                 const Background background = background_of(frame, source, intensity);
 
-                m_front_end.run(frame, m_scene, width, height, m_kernels, m_pool);
-                cpu::ShadeFrame shade = m_tables.build(frame, m_scene, m_shade, background);
+                // The tables do not read the bins, so they build beside the front end, which hides
+                // the waits of both for the pool's workers. Its errors still come first.
+                cpu::ShadeFrame shade;
+                m_pool.parallel_for(
+                    2, 1,
+                    [&](size_t first, size_t /*end*/, size_t /*slot*/)
+                    {
+                        if (first == 0)
+                        {
+                            m_front_end.run(frame, m_scene, width, height, m_kernels, m_pool);
+                        }
+                        else
+                        {
+                            shade = m_tables.build(frame, m_scene, m_shade, background, m_pool);
+                        }
+                    }
+                );
                 shade.pixels = m_pixels.data();
                 shade.stride = stride;
                 const Clock::time_point binned = Clock::now();

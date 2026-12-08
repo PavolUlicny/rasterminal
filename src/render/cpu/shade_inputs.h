@@ -84,17 +84,23 @@ namespace render::cpu
     class ShadeFrameTables
     {
       public:
-        // The shading inputs of `frame` over `shade`, the conversion of `scene`. Throws
-        // std::out_of_range for an opaque draw naming a material the scene does not have; the
-        // front end has checked everything else about the draws.
+        // The shading inputs of `frame` over `shade`, the conversion of `scene`, with the
+        // per-draw and per-instance work on `pool`. Throws std::out_of_range for a draw the front
+        // end bins that names a material the scene does not have; it skips the draws the front
+        // end rejects, so that both can run at once.
         [[nodiscard]] ShadeFrame build(
             const frame::FrameDesc &frame,
             const prep::PreparedScene *scene,
             const ShadeScene &shade,
-            const Background &background
+            const Background &background,
+            platform::ThreadPool &pool
         );
 
       private:
+        static constexpr uint32_t NO_DRAW = 0xFFFFFFFFU;
+
+        std::vector<uint8_t> m_draw_shades; // per draw, whether its instances shade with it
+        std::vector<uint32_t> m_draw_of;    // per instance, the draw it shades with or NO_DRAW
         std::vector<ShadeInstance> m_instances;
         std::vector<ShadeLight> m_lights;
     };
