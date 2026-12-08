@@ -25,6 +25,10 @@ MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64)
     asset=windows-x86_64
     sha=0e826d17396e734f6cf0e12f47f991e76ea69c8a88aaef74b8a04a0010240db5
     ;;
+MINGW*-aarch64 | MSYS*-aarch64 | CYGWIN*-aarch64)
+    asset=windows-aarch64
+    sha=10e00712cdd29f35b32c82717b1f3bbfe4a3327ff74a9e92d48bf0874935ff8c
+    ;;
 *)
     echo "install_slangc.sh: no pinned slangc build for $(uname -s) $(uname -m)" >&2
     exit 1
