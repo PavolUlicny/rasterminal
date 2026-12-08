@@ -1,6 +1,7 @@
 #include "src/app/terminal/bench.h"
 #include "src/app/terminal/headless.h"
 #include "src/app/terminal/help.h"
+#include "src/app/terminal/interactive.h"
 #include "src/version.h"
 #include "src/viewer/command_line.h"
 #include "src/viewer/config.h"
@@ -26,8 +27,6 @@ namespace
     }
 } // namespace
 
-// The viewer is being rewritten. Until the interactive loop lands, the binary answers --help,
-// --version, --formats, --info, --output and --bench, and refuses everything else.
 int main(int argc, char *argv[])
 {
     const std::vector<std::string_view> args(argv + 1, argv + argc);
@@ -66,6 +65,12 @@ int main(int argc, char *argv[])
     {
         return usage_error(*error);
     }
+    // A bad binding in the config fails every mode, as a bad option value does.
+    const auto bindings = app::make_bindings(*config);
+    if (!bindings)
+    {
+        return usage_error(bindings.error());
+    }
     if (line->info)
     {
         return viewer::print_info(line->files, *settings, stdout, stderr);
@@ -91,12 +96,12 @@ int main(int argc, char *argv[])
         {
             return app::run_bench(*settings, *frames, line->files.front());
         }
+        // TODO(6.3): cycle through every file given, and the supported files in a directory.
+        return app::run_interactive(*settings, line->files.front(), *bindings);
     }
     catch (const std::exception &e)
     {
         std::fprintf(stderr, "rasterminal: %s\n", e.what());
         return 1;
     }
-    std::fputs("rasterminal: not implemented\n", stderr);
-    return 1;
 }

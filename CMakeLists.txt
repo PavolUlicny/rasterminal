@@ -734,7 +734,8 @@ set(RASTERMINAL_APP_SOURCES
   src/app/terminal/headless.cpp
   src/app/terminal/bench.cpp
   src/app/terminal/fps_counter.cpp
-  src/app/terminal/pacing.cpp)
+  src/app/terminal/pacing.cpp
+  src/app/terminal/interactive.cpp)
 add_executable(rasterminal
   src/app/terminal/main.cpp
   ${RASTERMINAL_APP_SOURCES}
@@ -977,6 +978,12 @@ if(RASTERMINAL_BUILD_TESTS)
     add_test(NAME headless
              COMMAND Python3::Interpreter tests/app/test_headless.py --rasterminal $<TARGET_FILE:rasterminal>
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    # The interactive loop on a pseudo-terminal; POSIX only, since it drives a pty.
+    if(NOT WIN32)
+      add_test(NAME interactive
+               COMMAND Python3::Interpreter tests/app/test_interactive.py --rasterminal $<TARGET_FILE:rasterminal>
+               WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    endif()
   endif()
   add_dependencies(rasterminal_tests rasterminal)
 

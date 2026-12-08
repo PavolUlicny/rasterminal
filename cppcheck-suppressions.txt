@@ -27,11 +27,6 @@ unusedFunction:src/terminal/geometry.cpp
 unusedFunction:src/terminal/query.h
 unusedFunction:src/terminal/text.h
 unusedFunction:src/ui/help.cpp
-unusedFunction:src/ui/hud.cpp
-unusedFunction:src/ui/terminal_cells.cpp
-unusedFunction:src/viewer/hud_content.cpp
-unusedFunction:src/terminal/session.cpp
-unusedFunction:src/terminal/viewport.cpp
 unusedFunction:src/viewer/options.cpp
 
 // The build generates the embedded shader header, so cppcheck cannot find it.
