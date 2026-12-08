@@ -307,6 +307,11 @@ namespace render::gpu
         std::vector<Access> accesses;
         std::vector<ColorTarget> color_targets;
         std::optional<DepthTarget> depth_target;
+        // The area drawn, from the targets' top-left corner, which sets the render area, the
+        // viewport and the scissor. 0 by 0 is the whole target. Targets that outgrow the frame
+        // keep their size, and drawing into the corner keeps NDC mapped to the frame's pixels.
+        uint32_t width = 0;
+        uint32_t height = 0;
         std::function<void(Commands &)> record;
     };
 

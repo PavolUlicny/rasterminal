@@ -11,6 +11,7 @@
 #include <iterator>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace render::gpu::vulkan
@@ -328,6 +329,14 @@ namespace render::gpu::vulkan
             depth.storeOp = target.read_only ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
             depth.clearValue.depthStencil.depth = target.clear;
             extent = { t.desc.width, t.desc.height };
+        }
+        if (pass.width != 0 || pass.height != 0)
+        {
+            if (pass.width == 0 || pass.height == 0 || pass.width > extent.width || pass.height > extent.height)
+            {
+                throw std::invalid_argument(std::string("pass ") + pass.name + ": area outside its targets");
+            }
+            extent = { pass.width, pass.height };
         }
 
         const VkRenderingInfo rendering{

@@ -537,3 +537,26 @@ TEST(gpu_visibility, resize)
         ASSERT_NEAR(gpu->depth_at(size[0] / 2, size[1] / 2), 3.0, 3e-4);
     }
 }
+
+// Targets keep their largest size, so a frame drawn after a larger one goes into their corner.
+// Its pixels must not depend on that history.
+TEST(gpu_visibility, image_does_not_depend_on_earlier_sizes)
+{
+    const Triangle tri = facing(3.0f, 1.3f);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ primitive_of({ tri.begin(), tri.end() }, { 0, 1, 2 }) }));
+    frame::FrameDesc small = frame_of(37, 23);
+    add_draw(small, { .instances = { place({}) }, .nodes = { 0 } });
+    frame::FrameDesc large = frame_of(211, 163);
+    add_draw(large, { .instances = { place({}) }, .nodes = { 0 } });
+
+    const std::unique_ptr<render::Backend> fresh = gpu_backend();
+    upload(*fresh, scene);
+    const Pixels first = pixels_of(fresh->render(small));
+
+    const std::unique_ptr<render::Backend> grown = gpu_backend();
+    upload(*grown, scene);
+    static_cast<void>(grown->render(large));
+    const Pixels after = pixels_of(grown->render(small));
+    ASSERT_TRUE(first.rgba == after.rgba);
+}

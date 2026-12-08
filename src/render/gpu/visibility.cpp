@@ -59,19 +59,6 @@ namespace render::gpu
             return (cull_back ? 2U : 0U) + (clockwise ? 1U : 0U);
         }
 
-        // Moves the frame's render area to the top-left corner of targets of `capacity` size: the
-        // layer's viewport covers the whole target. Identity when the sizes match.
-        mat4 corner_of(uint32_t width, uint32_t height, uint32_t capacity_width, uint32_t capacity_height)
-        {
-            const float sx = static_cast<float>(width) / static_cast<float>(capacity_width);
-            const float sy = static_cast<float>(height) / static_cast<float>(capacity_height);
-            mat4 m = mat4::identity();
-            m.m[0][0] = sx;
-            m.m[1][1] = sy;
-            m.m[3][0] = sx - 1.0f;
-            m.m[3][1] = 1.0f - sy;
-            return m;
-        }
     } // namespace
 
     Visibility::Visibility(Device &device) : m_device(&device)
@@ -190,8 +177,7 @@ namespace render::gpu
         m_height = view.render_height;
         m_inverse_projection = view.inverse_projection;
         m_orthographic = view.projection_kind == scene::Projection::Orthographic;
-        m_raster_push = { view.view,
-                          corner_of(m_width, m_height, m_capacity_width, m_capacity_height) * view.projection };
+        m_raster_push = { view.view, view.projection };
         if (frame.instance_nodes.size() != frame.instances.size())
         {
             throw std::invalid_argument("FrameDesc::instance_nodes needs one node per instance");
@@ -264,6 +250,8 @@ namespace render::gpu
                                  .load = LoadOp::Clear,
                                  .clear_uint = { NO_GEOMETRY, NO_GEOMETRY, NO_GEOMETRY, NO_GEOMETRY } } },
             .depth_target = DepthTarget{ .texture = m_depth, .load = LoadOp::Clear, .clear = 0.0f },
+            .width = m_width,
+            .height = m_height,
         };
         if (m_command_list.empty())
         {
@@ -274,9 +262,8 @@ namespace render::gpu
                           { .buffer = m_indices, .usage = Usage::Index },
                           { .buffer = m_commands, .usage = Usage::Indirect } };
         pass.record = [pipelines = m_pipelines, groups = m_groups, push = m_raster_push, indices = m_indices,
-                       commands = m_commands, width = m_width, height = m_height](Commands &c)
+                       commands = m_commands](Commands &c)
         {
-            c.set_scissor(0, 0, width, height);
             c.bind_index_buffer(indices, 0);
             for (size_t key = 0; key < pipelines.size(); ++key)
             {
