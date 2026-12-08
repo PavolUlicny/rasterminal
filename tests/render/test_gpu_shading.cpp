@@ -84,17 +84,8 @@ namespace
         return { static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2]) };
     }
 
-    // One backend for every test here: the NVIDIA 580 driver fails the 27th vkCreateInstance in a
-    // process, even after the earlier instances were destroyed, and the other GPU tests in this
-    // binary create one each. It is never destroyed, since the validation layer may already be torn
-    // down when static destructors run.
-    render::Backend &gpu_backend()
+    std::unique_ptr<render::Backend> gpu_backend()
     {
-        static render::Backend *shared = nullptr;
-        if (shared != nullptr)
-        {
-            return *shared;
-        }
         render::GpuOptions options;
         const char *selector = std::getenv("RASTERMINAL_GPU_DEVICE"); // NOLINT(concurrency-mt-unsafe)
         options.device = selector != nullptr ? selector : "0";
@@ -110,8 +101,7 @@ namespace
             }
             SKIP(reason);
         }
-        shared = made->release();
-        return *shared;
+        return std::move(*made);
     }
 
     void upload(render::Backend &backend, const prep::PreparedScene &scene)
@@ -655,7 +645,8 @@ namespace
 // interpolated normal. The triangle leans away from the eye, so affine interpolation would fail.
 TEST(gpu_shading, reconstruction)
 {
-    render::Backend &gpu = gpu_backend();
+    const std::unique_ptr<render::Backend> owned = gpu_backend();
+    render::Backend &gpu = *owned;
     constexpr uint32_t width = 96;
     constexpr uint32_t height = 80;
     Geometry tri;
@@ -725,7 +716,8 @@ TEST(gpu_shading, reconstruction)
 // the view vector of its own ray.
 TEST(gpu_shading, directional_light)
 {
-    render::Backend &gpu = gpu_backend();
+    const std::unique_ptr<render::Backend> owned = gpu_backend();
+    render::Backend &gpu = *owned;
     constexpr uint32_t width = 64;
     constexpr uint32_t height = 48;
     const D3 base_color = { 0.8, 0.6, 0.4 };
@@ -769,7 +761,8 @@ TEST(gpu_shading, directional_light)
 // spot whose cone edge crosses the image (PLAN 5.4.4).
 TEST(gpu_shading, point_and_spot)
 {
-    render::Backend &gpu = gpu_backend();
+    const std::unique_ptr<render::Backend> owned = gpu_backend();
+    render::Backend &gpu = *owned;
     constexpr uint32_t width = 64;
     constexpr uint32_t height = 48;
     const D3 base_color = { 0.9, 0.9, 0.9 };
@@ -859,7 +852,8 @@ TEST(gpu_shading, point_and_spot)
 // compensation keeps near the environment for every roughness, metal or white dielectric.
 TEST(gpu_shading, environment)
 {
-    render::Backend &gpu = gpu_backend();
+    const std::unique_ptr<render::Backend> owned = gpu_backend();
+    render::Backend &gpu = *owned;
     platform::ThreadPool pool(8);
     constexpr uint32_t size = 128;
     constexpr double radiance = 0.5;
@@ -964,7 +958,8 @@ TEST(gpu_shading, environment)
 // reflections and the background agree.
 TEST(gpu_shading, environment_rotation)
 {
-    render::Backend &gpu = gpu_backend();
+    const std::unique_ptr<render::Backend> owned = gpu_backend();
+    render::Backend &gpu = *owned;
     platform::ThreadPool pool(8);
     constexpr uint32_t size = 96;
     prep::PreparedScene scene;
@@ -1025,7 +1020,8 @@ TEST(gpu_shading, environment_rotation)
 // the wrap modes do. An ambient light of 1 makes the radiance the base color.
 TEST(gpu_shading, textures)
 {
-    render::Backend &gpu = gpu_backend();
+    const std::unique_ptr<render::Backend> owned = gpu_backend();
+    render::Backend &gpu = *owned;
     constexpr uint32_t size = 32;
     constexpr uint32_t level2 = 16; // texels across level 2
     // Level k is a checker of 2-texel cells in black and colors[k]; level 2 is white.
@@ -1147,7 +1143,8 @@ TEST(gpu_shading, textures)
 // transpose, and the mirrored copy's winding reversed.
 TEST(gpu_shading, normal_matrix)
 {
-    render::Backend &gpu = gpu_backend();
+    const std::unique_ptr<render::Backend> owned = gpu_backend();
+    render::Backend &gpu = *owned;
     constexpr uint32_t size = 96;
     const Geometry ball = sphere({ 0.0, 0.0, 0.0 }, 1.0, 24, 48);
     const std::array<Rows, 2> transforms = {
@@ -1209,7 +1206,8 @@ TEST(gpu_shading, normal_matrix)
 // on the left half, nothing on the right half, against host values.
 TEST(gpu_shading, post)
 {
-    render::Backend &gpu = gpu_backend();
+    const std::unique_ptr<render::Backend> owned = gpu_backend();
+    render::Backend &gpu = *owned;
     constexpr uint32_t width = 32;
     constexpr uint32_t height = 24;
     // Values a half float holds exactly, so the radiance target adds no rounding.
@@ -1325,7 +1323,8 @@ TEST(gpu_shading, determinism)
         f.lights = { directional(unit({ 0.2, -1.0, -0.3 }), { 1.0, 0.9, 0.8 }) };
         return f;
     };
-    render::Backend &gpu = gpu_backend();
+    const std::unique_ptr<render::Backend> owned = gpu_backend();
+    render::Backend &gpu = *owned;
     upload(gpu, scene);
     const frame::FrameDesc small = frame_at(61, 45);
     const Pixels first = pixels_of(gpu.render(small));
