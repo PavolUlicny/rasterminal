@@ -147,6 +147,13 @@ jobs:
               build_type: Debug,
               portable: OFF,
             }
+          # No release ships for Windows on arm64, but the MSVC NEON code has no other coverage.
+          - {
+              os: windows-11-arm,
+              label: msvc,
+              build_type: Release,
+              portable: ON,
+            }
           # Windows release artifacts link the static CRT so the executable needs no VC++
           # redistributable. Nothing else configures that runtime, and release.yml runs only
           # after a tag is pushed, where a link failure cannot be fixed without retagging.
@@ -183,7 +190,7 @@ jobs:
       # so lavapipe goes into the registry as an installed driver would. vulkaninfo comes without
       # its loader, so the check uses the runner's loader, the one the tests load.
       - name: Install lavapipe (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.arch == 'X64'
         shell: bash
         run: |
           set -euo pipefail
