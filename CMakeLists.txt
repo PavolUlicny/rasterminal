@@ -871,7 +871,8 @@ if(RASTERMINAL_BUILD_TESTS)
       tests/render/gpu_test.cpp
       tests/render/test_gpu_selection.cpp
       tests/render/test_gpu_layer.cpp
-      tests/render/test_gpu_shared_math.cpp)
+      tests/render/test_gpu_shared_math.cpp
+      tests/render/test_gpu_visibility.cpp)
     set_property(SOURCE tests/render/test_gpu_shared_math.cpp APPEND PROPERTY
       COMPILE_OPTIONS $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
     rasterminal_embed_shaders(rasterminal_tests NAMESPACE test_shaders DIR tests/render/shaders
