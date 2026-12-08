@@ -20,12 +20,41 @@ import unittest
 import zlib
 from pathlib import Path
 
+try:
+    import resource
+except ImportError:  # Windows, where a thread's default stack is 1 MiB and no limit applies
+    resource = None
+
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "tests/fixtures/spot_wide.gltf"
 LAVAPIPE = Path("/usr/share/vulkan/icd.d/lvp_icd.json")
 TIMEOUT = 300
 
 RASTERMINAL = None
+
+# The deepest Collada node tree the import accepts (MAX_COLLADA_DEPTH in
+# src/import/formats/assimp_prechecks.cpp), counting the visual scene as a level.
+COLLADA_MAX_DEPTH = 2048
+
+
+def collada_chain(levels, library=""):
+    """A triangle at the bottom of a node tree `levels` deep, the visual scene included."""
+    nodes = levels - 1
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+<library_geometries><geometry id="tri"><mesh>
+<source id="p"><float_array id="pa" count="9">0 0 0 1 0 0 0 1 0</float_array>
+<technique_common><accessor source="#pa" count="3" stride="3"><param name="X" type="float"/>
+<param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>
+<vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+<triangles count="1"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+</mesh></geometry></library_geometries>
+<library_nodes>{library}</library_nodes>
+<library_visual_scenes><visual_scene id="s">{"<node>" * nodes}<instance_geometry url="#tri"/>{"</node>" * nodes}
+</visual_scene></library_visual_scenes>
+<scene><instance_visual_scene url="#s"/></scene>
+</COLLADA>
+"""
 
 
 def read_png(path):
@@ -266,6 +295,44 @@ class HeadlessTest(unittest.TestCase):
         proc = self.run_binary("--backend", "auto", "--output", self.tmp / "x.png", self.tmp / "missing.gltf")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("missing.gltf", proc.stderr.decode(errors="replace"))
+
+    def render_with_small_stack(self, name, model):
+        """Renders `model` with the stack limit at 512 KiB, a macOS thread's default stack, which
+        on Linux also sizes the main thread and every thread started without a size."""
+        path = self.tmp / name
+        path.write_text(model)
+
+        def limit():
+            _, hard = resource.getrlimit(resource.RLIMIT_STACK)
+            soft = 512 * 1024 if hard == resource.RLIM_INFINITY else min(512 * 1024, hard)
+            resource.setrlimit(resource.RLIMIT_STACK, (soft, hard))
+
+        env = dict(os.environ)
+        env.pop("RASTERMINAL_CPU_ISA", None)
+        return subprocess.run([str(RASTERMINAL), "--no-config", "--backend", "cpu", "--size", "8x8", "--output",
+                               str(self.tmp / "deep.png"), str(path)], env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=TIMEOUT, preexec_fn=limit if resource else None)
+
+    # Assimp builds the Collada node tree by recursion, which a tree this deep takes past 1 MiB of
+    # stack: the import runs on a thread whose stack is sized for it.
+    def test_deep_collada_within_the_limit(self):
+        proc = self.render_with_small_stack("deep.dae", collada_chain(COLLADA_MAX_DEPTH))
+        self.assert_ok(proc)
+        self.assertTrue((self.tmp / "deep.png").exists())
+
+    def test_deep_collada_past_the_limit(self):
+        proc = self.render_with_small_stack("deeper.dae", collada_chain(COLLADA_MAX_DEPTH + 1))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(f"is {COLLADA_MAX_DEPTH + 1} levels deep, past the supported maximum of {COLLADA_MAX_DEPTH}",
+                      proc.stderr.decode(errors="replace"))
+        self.assertFalse((self.tmp / "deep.png").exists())
+
+    def test_collada_instance_cycle(self):
+        library = '<node id="loop"><instance_node url="#loop"/></node>'
+        proc = self.render_with_small_stack("cycle.dae", collada_chain(2, library).replace(
+            '<instance_geometry url="#tri"/>', '<instance_geometry url="#tri"/><instance_node url="#loop"/>'))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("instance each other in a cycle", proc.stderr.decode(errors="replace"))
 
     def test_supersample_note(self):
         proc, _ = self.output("ss.png", "--backend", "cpu", "--size", "8x8", "--supersample", "2")

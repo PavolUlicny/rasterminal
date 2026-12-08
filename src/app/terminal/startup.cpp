@@ -10,6 +10,7 @@
 #include "src/import/resources.h"
 #include "src/platform/expected.h"
 #include "src/platform/progress.h"
+#include "src/platform/stack_thread.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/prepare.h"
 #include "src/prep/prepared_scene.h"
@@ -208,11 +209,13 @@ namespace app
                 }
             );
         }
-        std::future<LoadResult> load_job =
-            std::async(std::launch::async, [&] { return load(settings, file, pool, progress); });
+        // The signal handlers go in after this returns, so the load thread needs no signal mask.
+        platform::StackJob<LoadResult> load_job(
+            platform::LOAD_STACK_BYTES, [&] { return load(settings, file, pool, progress); }
+        );
 
         // Both futures are waited for before any return, so a device job outlives no failure.
-        wait(load_job, progress, line);
+        wait(load_job.result(), progress, line);
         std::optional<DeviceResult> device;
         if (device_job.valid())
         {
@@ -223,7 +226,7 @@ namespace app
         LoadResult loaded;
         try
         {
-            loaded = load_job.get();
+            loaded = load_job.result().get();
             if (device_job.valid())
             {
                 device = device_job.get();
