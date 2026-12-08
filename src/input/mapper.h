@@ -50,6 +50,7 @@ namespace input
         // start and stop instead of steps.
         bool key_releases = false;
         // --no-input: only the `quit` action's binding, Ctrl+C and Ctrl+Z produce anything.
+        // Without job control (platform::JOB_CONTROL) Ctrl+Z produces nothing in either mode.
         bool no_input = false;
     };
 

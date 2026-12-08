@@ -1,6 +1,7 @@
 #include "src/input/mapper.h"
 
 #include "src/input/bindings.h"
+#include "src/platform/control.h"
 #include "src/terminal/input.h"
 
 #include <algorithm>
@@ -84,7 +85,14 @@ namespace input
         }
         if (terminal::is_suspend(event))
         {
-            return typed_result(Result::Type::Suspend);
+            if constexpr (platform::JOB_CONTROL)
+            {
+                return typed_result(Result::Type::Suspend);
+            }
+            else
+            {
+                return std::nullopt;
+            }
         }
         if (m_options.no_input)
         {

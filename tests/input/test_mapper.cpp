@@ -102,6 +102,16 @@ namespace
         ASSERT_TRUE(result.has_value());
         ASSERT_EQ(result->type, type);
     }
+
+    // A Windows console has no job control, so Ctrl+Z suspends only on POSIX and is nothing there.
+    void expect_suspend(Fixture &f, std::string_view bytes)
+    {
+#ifdef _WIN32
+        ASSERT_FALSE(f.feed(bytes));
+#else
+        expect_type(f.feed(bytes), Result::Type::Suspend);
+#endif
+    }
 } // namespace
 
 TEST(input_mapper, matches_text_on_any_layout)
@@ -202,8 +212,8 @@ TEST(input_mapper, interrupt_and_suspend_whatever_the_bindings)
     expect_type(f.feed("\x03"), Result::Type::Quit);
     expect_type(f.feed("\033[99;5u"), Result::Type::Quit);
     expect_type(f.feed("\033[1089::99;5u"), Result::Type::Quit);
-    expect_type(f.feed("\x1a"), Result::Type::Suspend);
-    expect_type(f.feed("\033[122;5u"), Result::Type::Suspend);
+    expect_suspend(f, "\x1a");
+    expect_suspend(f, "\033[122;5u");
     // Their releases are nothing.
     ASSERT_FALSE(f.feed("\033[99;5:3u"));
     expect_fires(f, "q", "");
@@ -258,8 +268,8 @@ TEST(input_mapper, no_input_keeps_interrupt_and_suspend)
         Fixture f({ .key_releases = key_releases, .no_input = true });
         expect_type(f.feed("\x03"), Result::Type::Quit);
         expect_type(f.feed("\033[99;5u"), Result::Type::Quit);
-        expect_type(f.feed("\x1a"), Result::Type::Suspend);
-        expect_type(f.feed("\033[122;5u"), Result::Type::Suspend);
+        expect_suspend(f, "\x1a");
+        expect_suspend(f, "\033[122;5u");
         ASSERT_FALSE(f.feed("\033[122;5:3u"));
     }
 }
