@@ -104,7 +104,7 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         r = brdf_direct(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8), arg(i, 9));
         break;
     case 15:
-        r = ibl_radiance(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg3(i, 7), arg3(i, 10));
+        r = ibl_radiance(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8), arg3(i, 9), arg3(i, 12));
         break;
     case 16:
     {

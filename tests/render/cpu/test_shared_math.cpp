@@ -250,9 +250,15 @@ TEST(shared_math, ibl_radiance_of_a_white_surface_in_a_uniform_environment_is_on
         std::memcpy(texel.data(), table->texels.data() + (t * 8), sizeof(texel));
         const float scale = prep::half_to_float(texel[0]);
         const float bias = prep::half_to_float(texel[1]);
+        const auto size = static_cast<float>(prep::BRDF_TABLE_SIZE);
+        const size_t column = t % prep::BRDF_TABLE_SIZE;
+        const size_t row = t / prep::BRDF_TABLE_SIZE;
+        const float n_dot_v = (static_cast<float>(column) + 0.5f) / size;
+        const float roughness = (static_cast<float>(row) + 0.5f) / size;
         for (const float metallic : { 0.0f, 1.0f })
         {
-            in.push_back({ 1.0f, 1.0f, 1.0f, metallic, 1.5f, scale, bias, 1.0f, 1.0f, 1.0f, pi, pi, pi });
+            in.push_back({ 1.0f, 1.0f, 1.0f, metallic, roughness, 1.5f, n_dot_v, scale, bias, 1.0f, 1.0f, 1.0f, pi, pi,
+                           pi });
         }
     }
     for (const Kernels *k : runnable_levels())
@@ -268,7 +274,7 @@ TEST(shared_math, ibl_radiance_of_a_white_surface_in_a_uniform_environment_is_on
                     {
                         ASSERT_FAIL(
                             std::string(render::cpu::level_name(k->level)) + ": " +
-                            shared_math_cases::describe(in[i], 13, 0, channel[i], 1.0)
+                            shared_math_cases::describe(in[i], 15, 0, channel[i], 1.0)
                         );
                     }
                 }

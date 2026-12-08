@@ -29,13 +29,14 @@ inline real attenuation_falloff(real distance, real3 attenuation)
     return 1.0f / max(denominator, 1e-4f);
 }
 
-// smoothstep(cos_outer, cos_inner, cos_angle), written out so that equal cones, where smoothstep
-// would divide by zero, become a step: 1 strictly inside the outer cone.
+// The squared linear ramp of KHR_lights_punctual's recommendation and the Khronos glTF Sample
+// Viewer, t^2 with t = saturate((cos_angle - cos_outer) / (cos_inner - cos_outer)). Equal cones,
+// where the ramp would divide by zero, become a step: 1 strictly inside the outer cone.
 inline real spot_cone(real cos_angle, real cos_outer, real cos_inner)
 {
     const real width = cos_inner - cos_outer;
     const mask ramped = width > 0.0f;
     const real t = saturate((cos_angle - cos_outer) / select(ramped, width, 1.0f));
-    const real ramp = t * t * (3.0f - (2.0f * t));
+    const real ramp = t * t;
     return select(ramped, ramp, select(cos_angle > cos_outer, 1.0f, 0.0f));
 }

@@ -171,12 +171,13 @@ namespace render::cpu::RASTERMINAL_ISA
                 );
                 break;
             case SharedFn::IblRadiance:
-                scalar_n<13>(
+                scalar_n<15>(
                     a,
                     [](X x)
                     {
                         return scalar::ibl_radiance(
-                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], vec3_at<real3>(x, 7), vec3_at<real3>(x, 10)
+                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], vec3_at<real3>(x, 9),
+                            vec3_at<real3>(x, 12)
                         );
                     }
                 );
@@ -256,12 +257,13 @@ namespace render::cpu::RASTERMINAL_ISA
                 );
                 break;
             case SharedFn::IblRadiance:
-                wide_n<13>(
+                wide_n<15>(
                     a,
                     [](X x)
                     {
                         return wide::ibl_radiance(
-                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], vec3_at<real3>(x, 7), vec3_at<real3>(x, 10)
+                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], vec3_at<real3>(x, 9),
+                            vec3_at<real3>(x, 12)
                         );
                     }
                 );

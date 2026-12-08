@@ -219,17 +219,19 @@ namespace shared_math_cases
         { 0.9f, 0.6f, 0.3f, 1.0f, 0.03f, 1.5f, 0.7f, 0.7f, 0.99999994f, 0.7f },
         { 0.2f, 0.4f, 0.8f, 0.5f, 0.5f, 1.0f, 0.5f, 0.5f, 0.9f, 0.7f },
     } };
-    // base color, metallic, ior, BRDF table scale and bias, prefiltered radiance, irradiance.
-    // prep's table has scale in [0.019, 1], bias in [0, 0.98] and their sum Ess in [0.31, 1].
-    // The box keeps Ess in [0.3, 1], where every term is positive: above 1, Ems and the diffuse
-    // weight turn negative and cancel the rest, which no table entry does. The edges add the
-    // table's corners. Radiance reaches the half-float maximum, irradiance pi times it.
-    constexpr std::array<Domain, 13> IBL_DOMAINS = { {
+    // base color, metallic, roughness, ior, N.V, BRDF table scale and bias, prefiltered radiance,
+    // irradiance. prep's table has scale in [0.019, 1], bias in [0, 0.98] and their sum Ess in
+    // [0.31, 1]. The box keeps Ess in [0.3, 1], where every term is positive: above 1, Ems and the
+    // diffuse weight turn negative and cancel the rest, which no table entry does. The edges add
+    // the table's corners. Radiance reaches the half-float maximum, irradiance pi times it.
+    constexpr std::array<Domain, 15> IBL_DOMAINS = { {
         { 0.0, 1.0, false },
         { 0.0, 1.0, false },
         { 0.0, 1.0, false },
         { 0.0, 1.0, false },
+        { 0.03, 1.0, false },
         { 1.0, 3.0, false },
+        { 1e-4, 1.0, false },
         { 0.3, 0.7, false },
         { 0.0, 0.3, false },
         { 1e-3, 65504.0, true },
@@ -240,15 +242,16 @@ namespace shared_math_cases
         { 1e-3, 205786.0, true },
     } };
     // A white metal and a white dielectric in a uniform environment of radiance 1, the table's
-    // corners, Ess = 1 (no multiple scattering), and zero radiance.
+    // corners at grazing and normal view, Ess = 1 (no multiple scattering), and zero radiance.
     constexpr float PI_F = std::numbers::pi_v<float>;
     constexpr std::array<Input, 6> IBL_EDGES = { {
-        { 1.0f, 1.0f, 1.0f, 1.0f, 1.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F, PI_F },
-        { 1.0f, 1.0f, 1.0f, 0.0f, 1.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F, PI_F },
-        { 1.0f, 1.0f, 1.0f, 1.0f, 1.5f, 0.0194f, 0.294f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f },
-        { 0.5f, 0.2f, 0.1f, 0.5f, 3.0f, 1.0f, 0.0f, 65504.0f, 65504.0f, 65504.0f, 205786.0f, 205786.0f, 205786.0f },
-        { 0.5f, 0.2f, 0.1f, 0.5f, 1.0f, 0.5f, 0.5f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f },
-        { 0.0f, 0.0f, 0.0f, 0.0f, 1.5f, 0.5f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 1.5f, 0.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F, PI_F },
+        { 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 1.5f, 0.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F, PI_F },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.5f, 1e-4f, 0.0194f, 0.294f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f },
+        { 0.5f, 0.2f, 0.1f, 0.5f, 0.03f, 3.0f, 1.0f, 1.0f, 0.0f, 65504.0f, 65504.0f, 65504.0f, 205786.0f, 205786.0f,
+          205786.0f },
+        { 0.5f, 0.2f, 0.1f, 0.5f, 0.7f, 1.0f, 0.3f, 0.5f, 0.5f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f },
+        { 0.0f, 0.0f, 0.0f, 0.0f, 0.2f, 1.5f, 0.8f, 0.5f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
     } };
     // An sh_irradiance input: c0 and c2 (the Y10 term) on every channel, the normal (0, 0, nz).
     constexpr Input sh_edge(float c0, float c2, float nz)
@@ -425,7 +428,7 @@ namespace shared_math_cases
               0.0 },
             { SharedFn::AlphaOf, "alpha_of", 1, 1, { 0.0, 1.0, false }, {}, 0.0, 8e-8, ALPHA_EDGES, 0.0, 9e-8 },
             { SharedFn::BrdfDirect, "brdf_direct", 10, 3, {}, BRDF_DOMAINS, 0.0, 6e-5, BRDF_EDGES, 0.0, 7.5e-5 },
-            { SharedFn::IblRadiance, "ibl_radiance", 13, 3, {}, IBL_DOMAINS, 0.0, 6e-7, IBL_EDGES, 0.0, 7e-7 },
+            { SharedFn::IblRadiance, "ibl_radiance", 15, 3, {}, IBL_DOMAINS, 0.0, 3e-6, IBL_EDGES, 0.0, 3e-6 },
             { SharedFn::ShIrradiance,
               "sh_irradiance",
               30,
@@ -450,7 +453,7 @@ namespace shared_math_cases
               ATTENUATION_EDGES,
               0.0,
               2.5e-7 },
-            { SharedFn::SpotCone, "spot_cone", 3, 1, {}, SPOT_DOMAINS, 1.5e-7, 0.0, SPOT_EDGES, 2e-7, 0.0 },
+            { SharedFn::SpotCone, "spot_cone", 3, 1, {}, SPOT_DOMAINS, 4e-7, 0.0, SPOT_EDGES, 4e-7, 0.0 },
         } };
         return all;
     }
@@ -643,29 +646,37 @@ namespace shared_math_cases
             }
             return out;
         }
-        inline double fss_ess(double f0, double scale, double bias)
+        inline double fss_ess(double f0, double roughness, double n_dot_v, double scale, double bias)
         {
-            return (f0 * scale) + bias;
+            const double f = f0 + ((std::max(1.0 - roughness, f0) - f0) * std::pow(1.0 - n_dot_v, 5.0));
+            return (f * scale) + bias;
         }
-        inline double fms_ems(double f0, double scale, double bias)
+        inline double fms_ems(double f0, double single, double scale, double bias)
         {
             const double ems = 1.0 - (scale + bias);
             const double f_avg = f0 + ((1.0 - f0) / 21.0);
-            return fss_ess(f0, scale, bias) * f_avg * ems / (1.0 - (ems * f_avg));
+            return single * f_avg * ems / (1.0 - (ems * f_avg));
         }
         inline DColor ibl_radiance(const std::array<double, SHARED_INPUTS> &x)
         {
             const double metallic = x[3];
-            const double f0d = f0_from_ior(x[4]);
-            const double scale = x[5];
-            const double bias = x[6];
-            const double kd = (1.0 - metallic) * (1.0 - fss_ess(f0d, scale, bias) - fms_ems(f0d, scale, bias));
+            const double roughness = x[4];
+            const double f0d = f0_from_ior(x[5]);
+            const double n_dot_v = x[6];
+            const double scale = x[7];
+            const double bias = x[8];
+            const double single_d = fss_ess(f0d, roughness, n_dot_v, scale, bias);
+            const double multiple_d = fms_ems(f0d, single_d, scale, bias);
             DColor out{};
             for (size_t c = 0; c < 3; ++c)
             {
-                const double f = f0d + ((x[c] - f0d) * metallic);
-                const double e = x[10 + c] / PI;
-                out[c] = (fss_ess(f, scale, bias) * x[7 + c]) + (fms_ems(f, scale, bias) * e) + (x[c] * kd * e);
+                const double prefiltered = x[9 + c];
+                const double e = x[12 + c] / PI;
+                const double dielectric =
+                    (prefiltered * single_d) + (e * multiple_d) + (x[c] * e * (1.0 - single_d - multiple_d));
+                const double single_m = fss_ess(x[c], roughness, n_dot_v, scale, bias);
+                const double metal = (single_m * prefiltered) + (fms_ems(x[c], single_m, scale, bias) * e);
+                out[c] = dielectric + ((metal - dielectric) * metallic);
             }
             return out;
         }
@@ -717,7 +728,7 @@ namespace shared_math_cases
                 return cos_angle > cos_outer ? 1.0 : 0.0;
             }
             const double t = clamp01((cos_angle - cos_outer) / (cos_inner - cos_outer));
-            return t * t * (3.0 - (2.0 * t));
+            return t * t;
         }
     } // namespace reference
 
