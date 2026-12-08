@@ -51,4 +51,14 @@ namespace platform
 #endif
     }
 
+    // The path that discards whatever is written to it.
+    constexpr const char *null_device_path() noexcept
+    {
+#ifdef _WIN32
+        return "NUL";
+#else
+        return "/dev/null";
+#endif
+    }
+
 } // namespace platform
