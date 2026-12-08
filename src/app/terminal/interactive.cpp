@@ -454,6 +454,9 @@ namespace app
             {
                 m_state.pause_clock();
                 m_session.suspend();
+                // The terminal dropped its queued input with the mode changes, so a sequence the
+                // reader holds the start of has lost its end; the next byte must not extend it.
+                m_reader = m_session.input_reader();
                 m_need.clear = true;
                 m_need.repaint = true;
             }
