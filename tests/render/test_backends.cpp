@@ -12,6 +12,7 @@
 #include "src/prep/prepared_scene.h"
 #include "src/prep/texture_mips.h"
 #include "src/render/backend.h"
+#include "src/render/cpu/cpu_backend.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/image.h"
@@ -632,6 +633,18 @@ TEST(backends, cpu_isa_env_rejected)
     ASSERT_TRUE(made.error().find("RASTERMINAL_CPU_ISA=bogus") != std::string::npos);
 }
 
+// Half the physical memory, but no more than a 32-bit process can hold beside its code and stacks.
+TEST(backends, cpu_memory_budget)
+{
+    constexpr uint64_t gib = uint64_t{ 1 } << 30U;
+    ASSERT_EQ(render::cpu::memory_budget(16 * gib, 8), 8 * gib);
+    ASSERT_EQ(render::cpu::memory_budget(16 * gib, 4), gib);
+    ASSERT_EQ(render::cpu::memory_budget(gib, 4), gib / 2);
+    // Unreported memory counts as 8 GiB.
+    ASSERT_EQ(render::cpu::memory_budget(0, 8), 4 * gib);
+    ASSERT_EQ(render::cpu::memory_budget(0, 4), gib);
+}
+
 TEST(backends, limits_and_info)
 {
     platform::ThreadPool pool(3);
@@ -640,7 +653,7 @@ TEST(backends, limits_and_info)
     ASSERT_EQ(cpu_limits.max_dimension, 16384u);
     const uint64_t memory = platform::physical_memory();
     ASSERT_TRUE(memory > 0);
-    ASSERT_EQ(cpu_limits.target_budget, memory / 2);
+    ASSERT_EQ(cpu_limits.target_budget, render::cpu::memory_budget(memory));
     ASSERT_EQ(cpu_limits.target_bytes_per_pixel, 16u);
     const render::Info cpu_info = cpu->info();
     ASSERT_TRUE(cpu_info.kind == render::BackendKind::Cpu);

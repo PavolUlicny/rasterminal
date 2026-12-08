@@ -1,3 +1,5 @@
+#include "src/render/cpu/cpu_backend.h"
+
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
 #include "src/platform/expected.h"
@@ -42,16 +44,12 @@ namespace render
         constexpr uint32_t TARGET_BYTES_PER_PIXEL = 16;
         // The budget when the OS does not report the physical memory.
         constexpr uint64_t FALLBACK_MEMORY = uint64_t{ 8 } << 30U;
+        // A 32-bit process has 2 to 4 GiB of address space, which the binary, its libraries, the
+        // thread stacks and the scene share and fragment, so half of a larger machine's memory
+        // passes the fit check and then fails to allocate.
+        constexpr uint64_t ADDRESS_SPACE_BUDGET_32 = uint64_t{ 1 } << 30U;
 
         using Clock = std::chrono::steady_clock;
-
-        // Half the physical memory: the scene, the presenter and the rest of the system keep
-        // the other half.
-        uint64_t memory_budget()
-        {
-            const uint64_t memory = platform::physical_memory();
-            return (memory != 0 ? memory : FALLBACK_MEMORY) / 2;
-        }
 
         double ms_between(Clock::time_point from, Clock::time_point to)
         {
@@ -87,7 +85,7 @@ namespace render
             void upload(const prep::PreparedScene &scene, platform::Progress &progress) override
             {
                 m_scene = nullptr;
-                m_shade.upload(scene, memory_budget(), m_pool, progress);
+                m_shade.upload(scene, cpu::memory_budget(platform::physical_memory()), m_pool, progress);
                 m_scene = &scene;
             }
 
@@ -255,7 +253,7 @@ namespace render
             // environments take.
             [[nodiscard]] Limits limits() const override
             {
-                const uint64_t budget = memory_budget();
+                const uint64_t budget = cpu::memory_budget(platform::physical_memory());
                 const uint64_t used = std::min(budget, m_shade.bytes());
                 return { .max_dimension = MAX_DIMENSION,
                          .target_budget = budget - used,
@@ -357,6 +355,14 @@ namespace render
             std::vector<uint32_t> m_instance_nodes;
         };
     } // namespace
+
+    // Half the physical memory: the scene, the presenter and the rest of the system keep the
+    // other half.
+    uint64_t cpu::memory_budget(uint64_t physical_memory, size_t pointer_bytes) noexcept
+    {
+        const uint64_t half = (physical_memory != 0 ? physical_memory : FALLBACK_MEMORY) / 2;
+        return pointer_bytes <= 4 ? std::min(half, ADDRESS_SPACE_BUDGET_32) : half;
+    }
 
     platform::Expected<std::unique_ptr<Backend>, std::string>
     create_cpu_backend(platform::ThreadPool &pool, const CpuOptions &options)
