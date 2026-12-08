@@ -81,7 +81,7 @@ namespace platform
         inline int read_query_fd(int fd, char *out, int cap, int timeout_ms)
         {
             struct pollfd pfd = { fd, POLLIN, 0 };
-            const int pr = poll(&pfd, 1, std::min(timeout_ms, 50));
+            const int pr = platform::poll_descriptors(&pfd, 1, std::min(timeout_ms, 50));
             if (pr < 0 && errno == EINTR)
             {
                 // The query loop records control requests before retrying. A

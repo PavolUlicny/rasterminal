@@ -54,7 +54,7 @@ namespace terminal
             for (;;)
             {
                 pollfd pfd = { fd, POLLIN, 0 };
-                const int ready = ::poll(&pfd, 1, 0);
+                const int ready = platform::poll_descriptors(&pfd, 1, 0);
                 if (ready < 0 && errno == EINTR)
                 {
                     continue;
