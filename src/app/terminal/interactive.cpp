@@ -232,7 +232,10 @@ namespace app
             }
             const std::string interface_section(section_name(viewer::Section::Interface));
             entries.push_back({ interface_section, "Ctrl+C", "Quit" });
-            entries.push_back({ interface_section, "Ctrl+Z", "Suspend to the shell" });
+            if constexpr (platform::JOB_CONTROL)
+            {
+                entries.push_back({ interface_section, "Ctrl+Z", "Suspend to the shell" });
+            }
             return entries;
         }
 
