@@ -11,6 +11,7 @@ RASTERMINAL_REQUIRE_GPU=1.
 import argparse
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -190,7 +191,8 @@ class HeadlessTest(unittest.TestCase):
     def test_progress_line_absent_when_stderr_is_not_a_terminal(self):
         proc, _ = self.output("quiet.png", "--backend", "cpu", "--size", "8x8")
         self.assert_ok(proc)
-        self.assertNotIn(b"\r", proc.stderr)
+        # The Windows CRT writes every line end as CR LF; a progress line is a CR alone.
+        self.assertIsNone(re.search(rb"\r(?!\n)", proc.stderr))
 
     def gpu_run(self, name, *args):
         proc, path = self.output(name, "--backend", "gpu", "--gpu", gpu_device(), *args)

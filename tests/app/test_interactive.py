@@ -304,7 +304,8 @@ class Viewer(Terminal):
         super().__init__(reply, cols, rows, cell, **modes)
         report_r, report_w = os.pipe()
         command_r, command_w = os.pipe()
-        self.report = os.fdopen(report_r)
+        self.report = report_r
+        self.reports = b""  # read from the pipe, not yet returned as a line
         self.commands = os.fdopen(command_w, "w")
         self.stderr = tempfile.TemporaryFile()
         env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
@@ -327,10 +328,19 @@ class Viewer(Terminal):
                                  f"stderr: {self.error_text()[-600:]!r}") from None
 
     def next_report(self):
-        ready, _, _ = select.select([self.report], [], [], TIMEOUT)
-        if not ready:
-            raise AssertionError("the job shell reported nothing")
-        return self.report.readline().strip()
+        """The next line the job shell wrote. Lines that arrived together stay buffered here,
+        where select on the pipe cannot see them, so it waits only when none is."""
+        while b"\n" not in self.reports:
+            ready, _, _ = select.select([self.report], [], [], TIMEOUT)
+            if not ready:
+                raise AssertionError("the job shell reported nothing")
+            chunk = os.read(self.report, 4096)
+            if not chunk:
+                line, self.reports = self.reports, b""
+                return line.decode().strip()
+            self.reports += chunk
+        line, _, self.reports = self.reports.partition(b"\n")
+        return line.decode().strip()
 
     def command(self, line):
         """Continues the stopped job as `line` says (see JOB_SHELL), once SIGCONT is sent."""
@@ -362,7 +372,8 @@ class Viewer(Terminal):
             self.shell.kill()
             self.shell.wait()
         self.close_terminal()
-        for f in (self.report, self.commands, self.stderr):
+        os.close(self.report)
+        for f in (self.commands, self.stderr):
             f.close()
 
 
