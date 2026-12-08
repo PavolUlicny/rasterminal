@@ -864,7 +864,7 @@ TEST(platform, console_state_guard_restores_exact_windows_state)
         DWORD changed_output_mode = 0;
         ASSERT_TRUE(GetConsoleMode(console.input, &changed_input_mode) != 0);
         ASSERT_TRUE(GetConsoleMode(console.output, &changed_output_mode) != 0);
-        const DWORD expected_input_mode = ((baseline_input_mode | ENABLE_PROCESSED_INPUT) &
+        const DWORD expected_input_mode = ((baseline_input_mode | ENABLE_PROCESSED_INPUT | ENABLE_WINDOW_INPUT) &
                                            ~static_cast<DWORD>(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT)) |
                                           ENABLE_VIRTUAL_TERMINAL_INPUT;
         ASSERT_EQ(changed_input_mode, expected_input_mode);

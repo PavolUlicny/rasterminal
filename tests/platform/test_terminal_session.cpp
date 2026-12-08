@@ -276,6 +276,37 @@ TEST(platform, finish_termination_preserves_caller_signal_mask)
     ASSERT_EQ(WEXITSTATUS(status), 0);
 }
 
+TEST(platform, finish_termination_restores_the_resize_action)
+{
+    flush_test_output_before_fork();
+    const pid_t child = fork();
+    ASSERT_TRUE(child >= 0);
+    if (child == 0)
+    {
+        struct sigaction current = {};
+        if (std::signal(SIGWINCH, SIG_DFL) == SIG_ERR || !platform::install_resize_handler() ||
+            sigaction(SIGWINCH, nullptr, &current) != 0 || current.sa_handler != platform::detail::resize_handler)
+        {
+            _exit(120);
+        }
+        if (platform::finish_termination(17) != 17 || sigaction(SIGWINCH, nullptr, &current) != 0 ||
+            current.sa_handler != SIG_DFL)
+        {
+            _exit(121);
+        }
+        _exit(0);
+    }
+
+    int status = 0;
+    pid_t waited = 0;
+    while ((waited = waitpid(child, &status, 0)) < 0 && errno == EINTR)
+    {
+    }
+    ASSERT_EQ(waited, child);
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_EQ(WEXITSTATUS(status), 0);
+}
+
 TEST(platform, finish_termination_consumes_pending_suspend_during_clean_exit)
 {
     flush_test_output_before_fork();

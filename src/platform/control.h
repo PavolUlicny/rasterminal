@@ -1,10 +1,11 @@
 #pragma once
 
+#include <atomic>
 #include <csignal>
 #include <cstdint>
 
 #ifdef _WIN32
-#include <atomic>
+#include <iterator>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -16,6 +17,8 @@
 #undef near
 #undef far
 #else
+#include <cerrno>
+#include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
 #endif
@@ -188,7 +191,96 @@ namespace platform
             console_input_wake_handlers.fetch_sub(1);
             return TRUE;
         }
+
+        // Records that _kbhit does not count (focus, menu, resize, key releases, modifier
+        // presses) keep the console handle signaled until _getch skips them on its way to the
+        // next key, so until then every wait would return at once. The front records go when none
+        // carries a character and _kbhit, which also counts extended keys, finds no key after the
+        // peek; records only join at the back. Wine's _kbhit misses the last record, so the
+        // character check alone keeps a lone key there.
+        inline void discard_uncounted_console_input(HANDLE input) noexcept
+        {
+            INPUT_RECORD records[64];
+            DWORD peeked = 0;
+            if (PeekConsoleInputW(input, records, static_cast<DWORD>(std::size(records)), &peeked) == 0 || peeked == 0)
+            {
+                return;
+            }
+            for (DWORD i = 0; i < peeked; i++)
+            {
+                const KEY_EVENT_RECORD &key = records[i].Event.KeyEvent;
+                if (records[i].EventType == KEY_EVENT && key.bKeyDown != 0 && key.uChar.UnicodeChar != 0)
+                {
+                    return;
+                }
+            }
+            DWORD taken = 0;
+            if (_kbhit() == 0)
+            {
+                ReadConsoleInputW(input, records, peeked, &taken);
+            }
+        }
 #else
+        // The signal handlers write a byte here so that a wait in poll() ends wherever the
+        // handler runs. A process-directed signal can run on any thread that leaves it unblocked,
+        // which a signal mask on the waiting thread does not cover. Both ends are nonblocking and
+        // stay open for the life of the process.
+        // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): written by signal handlers
+        inline std::atomic_int wake_read_fd{ -1 };
+        inline std::atomic_int wake_write_fd{ -1 };
+        // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
+        static_assert(std::atomic_int::is_always_lock_free);
+
+        inline bool open_wake_pipe() noexcept
+        {
+            if (wake_write_fd.load() >= 0)
+            {
+                return true;
+            }
+            int fds[2] = { -1, -1 };
+            if (pipe(fds) != 0)
+            {
+                return false;
+            }
+            for (const int fd : fds)
+            {
+                const int flags = fcntl(fd, F_GETFL);
+                if (flags < 0 || fcntl(fd, F_SETFL, static_cast<int>(static_cast<unsigned>(flags) | O_NONBLOCK)) != 0 ||
+                    fcntl(fd, F_SETFD, FD_CLOEXEC) != 0)
+                {
+                    close(fds[0]);
+                    close(fds[1]);
+                    return false;
+                }
+            }
+            wake_read_fd.store(fds[0]);
+            wake_write_fd.store(fds[1]);
+            return true;
+        }
+
+        // Async-signal-safe. A full pipe already wakes the wait, so a failed write loses nothing.
+        inline void notify_wait() noexcept
+        {
+            const int fd = wake_write_fd.load();
+            if (fd < 0)
+            {
+                return;
+            }
+            const int saved_errno = errno;
+            const char byte = 0;
+            [[maybe_unused]] const ssize_t written = write(fd, &byte, 1);
+            errno = saved_errno;
+        }
+
+        inline void drain_wake_pipe() noexcept
+        {
+            const int fd = wake_read_fd.load();
+            char bytes[64];
+            while (fd >= 0 && read(fd, bytes, sizeof bytes) > 0)
+            {
+            }
+        }
+
         struct TerminationSignal
         {
             int number;
@@ -224,6 +316,7 @@ namespace platform
         inline void job_control_handler(int signal) noexcept
         {
             suspend_flag = signal == SIGTSTP ? 1 : 0;
+            notify_wait();
         }
 
         inline bool set_suspend_handler(void (*handler)(int)) noexcept
@@ -319,7 +412,7 @@ namespace platform
             {
                 return true;
             }
-            if (sigaction(SIGCONT, nullptr, &previous_continue_action) != 0)
+            if (!open_wake_pipe() || sigaction(SIGCONT, nullptr, &previous_continue_action) != 0)
             {
                 return false;
             }
@@ -414,6 +507,27 @@ namespace platform
             {
                 interrupt_flag = signal;
             }
+            notify_wait();
+        }
+
+        // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): owned by interactive startup and teardown
+        inline bool resize_installed = false;
+        inline struct sigaction previous_resize_action = {};
+        // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
+
+        // The caller reads the new size itself; the byte only ends its wait.
+        inline void resize_handler(int /*signal*/) noexcept
+        {
+            notify_wait();
+        }
+
+        inline void restore_resize_handler() noexcept
+        {
+            if (resize_installed)
+            {
+                sigaction(SIGWINCH, &previous_resize_action, nullptr);
+                resize_installed = false;
+            }
         }
 #endif
     } // namespace detail
@@ -447,6 +561,10 @@ namespace platform
 #else
         detail::interrupt_flag = 0;
         detail::termination_handler_mask = 0;
+        if (!detail::open_wake_pipe())
+        {
+            return false;
+        }
         struct sigaction action = {};
         action.sa_handler = detail::signal_handler;
         if (!detail::termination_signal_set(action.sa_mask))
@@ -480,6 +598,67 @@ namespace platform
         return true;
 #else
         return detail::install_job_control_handlers();
+#endif
+    }
+
+    // A terminal resize ends wait_for_input. finish_termination puts the previous action back.
+    // Windows reports a resize as console input instead.
+    inline bool install_resize_handler() noexcept
+    {
+#ifdef _WIN32
+        return true;
+#else
+        if (detail::resize_installed)
+        {
+            return true;
+        }
+        if (!detail::open_wake_pipe() || sigaction(SIGWINCH, nullptr, &detail::previous_resize_action) != 0)
+        {
+            return false;
+        }
+        struct sigaction action = {};
+        action.sa_handler = detail::resize_handler;
+        // A resize is no reason for a read or write elsewhere to fail with EINTR.
+        action.sa_flags = SA_RESTART;
+        if (sigemptyset(&action.sa_mask) != 0 || sigaction(SIGWINCH, &action, nullptr) != 0)
+        {
+            return false;
+        }
+        detail::resize_installed = true;
+        return true;
+#endif
+    }
+
+    // Blocks until fd has input or hangs up, a handler installed here runs, or timeout_ms passes
+    // (negative: no limit). Windows waits on the console input instead of fd; its resize records
+    // and Ctrl+C's wake record (while the raw mode arms it) end the wait. Reads no input. False
+    // only on a timeout. A return can come before anything the caller watches has changed, so
+    // the caller checks its input and requests after every return.
+    inline bool wait_for_input([[maybe_unused]] int fd, int timeout_ms) noexcept
+    {
+#ifdef _WIN32
+        const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+        // Ctrl+C's wake record is missing when the console refused the write.
+        if (interrupt_requested() || _kbhit() != 0)
+        {
+            return true;
+        }
+        const DWORD timeout = timeout_ms < 0 ? INFINITE : static_cast<DWORD>(timeout_ms);
+        const DWORD result = WaitForSingleObject(input, timeout);
+        if (result == WAIT_TIMEOUT)
+        {
+            return false;
+        }
+        detail::discard_uncounted_console_input(input);
+        return true;
+#else
+        pollfd fds[2] = { { fd, POLLIN, 0 }, { detail::wake_read_fd.load(), POLLIN, 0 } };
+        // A handler's byte stays in the pipe until the drain after this poll, and the caller
+        // checks its requests after the return, so a signal at any point before the poll ends it.
+        // poll() skips a negative descriptor.
+        const int ready = ::poll(fds, 2, timeout_ms);
+        detail::drain_wake_pipe();
+        return ready != 0;
 #endif
     }
 
@@ -595,6 +774,7 @@ namespace platform
         // Shells read it as a signed or unsigned 32-bit value, so the wrap to int is intended.
         return interrupt_requested() ? static_cast<int>(STATUS_CONTROL_C_EXIT) : status;
 #else
+        detail::restore_resize_handler();
         const uint32_t handler_mask = detail::termination_handler_mask;
         if (handler_mask == 0 && !detail::job_control_installed)
         {
