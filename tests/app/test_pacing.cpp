@@ -40,9 +40,11 @@ namespace
 
 TEST(pacing, max_fps_caps_continuous_frames)
 {
-    // Real sleeps: a loaded machine oversleeps, so the bound below the target is loose.
+    // Real sleeps: the cap is the bound this checks. A loaded machine oversleeps (a macOS CI
+    // runner managed 10 of 30), so below it only a stalled loop fails. The interval itself has
+    // its own test below.
     const int frames = paced_frames(30, std::chrono::seconds(1));
-    if (frames < 24 || frames > 31)
+    if (frames < 2 || frames > 31)
     {
         ASSERT_FAIL("expected about 30 frames in a second, got " + std::to_string(frames));
     }
