@@ -1,14 +1,16 @@
 #include "src/terminal/input_reader.h"
 
+#include "src/platform/control.h"
 #include "src/terminal/input.h"
 
+#include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cstddef>
 #include <cstring>
+#include <optional>
 
-#ifdef _WIN32
-#include "src/platform/control.h"
-#else
+#ifndef _WIN32
 #include <cerrno>
 #include <sys/poll.h>
 #include <sys/types.h>
@@ -120,6 +122,46 @@ namespace terminal
     void InputReader::end_input_pass() noexcept
     {
         m_pending.refills = 0;
+    }
+
+    void InputReader::wait(std::optional<std::chrono::steady_clock::time_point> deadline) const
+    {
+        using Clock = std::chrono::steady_clock;
+        const detail::Pending &p = m_pending;
+        if (p.closed)
+        {
+            return;
+        }
+        if (p.len > 0)
+        {
+            // poll() gives up on a stalled skip when a rate window closes, and times out any
+            // other prefix once it is older than the partial timeout. Both act only when the age
+            // exceeds the limit, hence the extra tick.
+            const Clock::time_point due = p.skipping
+                                              ? p.meter.window + std::chrono::milliseconds(detail::RATE_WINDOW_MS)
+                                              : p.last_growth + std::chrono::milliseconds(detail::PARTIAL_TIMEOUT_MS);
+            const Clock::time_point after = due + Clock::duration(1);
+            deadline = deadline ? std::min(*deadline, after) : after;
+        }
+        for (;;)
+        {
+            int timeout_ms = -1;
+            if (deadline)
+            {
+                const Clock::time_point now = Clock::now();
+                if (now >= *deadline)
+                {
+                    return;
+                }
+                // Rounded up, so a timeout never returns before the deadline and the caller spins.
+                const auto ms = std::chrono::ceil<std::chrono::milliseconds>(*deadline - now).count();
+                timeout_ms = static_cast<int>(std::min<decltype(ms)>(ms, INT_MAX));
+            }
+            if (platform::wait_for_input(m_fd, timeout_ms))
+            {
+                return;
+            }
+        }
     }
 
     InputEvent InputReader::poll()

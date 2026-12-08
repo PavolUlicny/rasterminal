@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
 
 namespace terminal
 {
@@ -81,7 +82,7 @@ namespace terminal
     } // namespace detail
 
     // Reassembles split events from the terminal's input and discards stale or unterminated
-    // sequences. Never blocks.
+    // sequences. Only wait() blocks.
     class InputReader
     {
       public:
@@ -96,6 +97,12 @@ namespace terminal
 
         // Releases the read budget when a caller stops draining before Type::None.
         void end_input_pass() noexcept;
+
+        // Blocks until input arrives, the input hangs up, a signal or console event ends
+        // platform::wait_for_input, or `deadline` passes (none: no limit). Buffered bytes that
+        // poll() will time out bring the deadline forward to that time. Reads nothing; poll()
+        // takes what arrived. May return early, so callers check everything after each return.
+        void wait(std::optional<std::chrono::steady_clock::time_point> deadline) const;
 
         // Tests age the buffered bytes through this instead of sleeping.
         [[nodiscard]] detail::Pending &pending() noexcept { return m_pending; }

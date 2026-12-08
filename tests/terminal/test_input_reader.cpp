@@ -1,14 +1,26 @@
 #include "tests/test.h"
+#include "src/platform/control.h"
 #include "src/terminal/input_reader.h"
 #include "src/terminal/input.h"
 
+#include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdint>
+#include <cstdio>
+#include <optional>
 #include <string>
 #include <thread>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
 #include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -676,5 +688,376 @@ TEST(input_reader, never_blocks_on_an_incomplete_sequence)
     const auto ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     ASSERT_TRUE(ms < (CALLS * terminal::detail::PARTIAL_TIMEOUT_MS) / 10);
+}
+
+namespace
+{
+    using Clock = std::chrono::steady_clock;
+    using std::chrono::milliseconds;
+
+    // Waits with no deadline. A watchdog writes a byte after two seconds, so a wait that misses
+    // its cap fails the caller's bound instead of hanging the suite.
+    Clock::duration unbounded_wait(Feed &in)
+    {
+        std::atomic_bool done = false;
+        std::thread watchdog(
+            [&in, &done]
+            {
+                for (int i = 0; i < 200 && !done; i++)
+                {
+                    std::this_thread::sleep_for(milliseconds(10));
+                }
+                if (!done)
+                {
+                    (void)in.push("x");
+                }
+            }
+        );
+        const Clock::time_point begin = Clock::now();
+        in.reader.wait(std::nullopt);
+        const Clock::duration waited = Clock::now() - begin;
+        done = true;
+        watchdog.join();
+        return waited;
+    }
+
+    constexpr int WATCHED_SIGNALS[] = { SIGINT, SIGTSTP, SIGCONT, SIGWINCH };
+    constexpr int WAKING_SIGNALS[] = { SIGINT, SIGTSTP, SIGWINCH };
+
+    bool watched_set(sigset_t &signals)
+    {
+        if (sigemptyset(&signals) != 0)
+        {
+            return false;
+        }
+        for (const int signal : WATCHED_SIGNALS)
+        {
+            if (sigaddset(&signals, signal) != 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void clear_requests()
+    {
+        platform::detail::interrupt_flag = 0;
+        platform::detail::suspend_flag = 0;
+    }
+
+    // Runs `body` in a child with the interactive loop's handlers installed, so they never reach
+    // this process. The child's exit status is the result: 0 passes, any other names a step.
+    int with_loop_handlers(int (*body)())
+    {
+        // Buffered output would be written twice.
+        std::fflush(stdout);
+        std::fflush(stderr);
+        const pid_t child = fork();
+        if (child < 0)
+        {
+            return 200;
+        }
+        if (child == 0)
+        {
+            sigset_t watched = {};
+            for (const int signal : WATCHED_SIGNALS)
+            {
+                if (std::signal(signal, SIG_DFL) == SIG_ERR)
+                {
+                    _exit(100);
+                }
+            }
+            if (!watched_set(watched) || pthread_sigmask(SIG_UNBLOCK, &watched, nullptr) != 0 ||
+                !platform::install_interrupt_handler() || !platform::install_job_control_handler() ||
+                !platform::install_resize_handler())
+            {
+                _exit(101);
+            }
+            // Without the handler SIGTSTP would stop the child.
+            if (!platform::detail::job_control_installed)
+            {
+                _exit(102);
+            }
+            _exit(body());
+        }
+        int status = 0;
+        pid_t waited = 0;
+        while ((waited = waitpid(child, &status, 0)) < 0 && errno == EINTR)
+        {
+        }
+        if (waited != child)
+        {
+            return 201;
+        }
+        return WIFEXITED(status) ? WEXITSTATUS(status) : 202;
+    }
+
+    // Each signal comes from another thread while this one waits.
+    int signals_end_the_wait()
+    {
+        Feed in;
+        if (!in.ok)
+        {
+            return 1;
+        }
+        int step = 10;
+        for (const int signal : WAKING_SIGNALS)
+        {
+            std::thread sender(
+                [signal]
+                {
+                    std::this_thread::sleep_for(milliseconds(50));
+                    kill(getpid(), signal);
+                }
+            );
+            const Clock::time_point begin = Clock::now();
+            in.reader.wait(begin + std::chrono::seconds(1));
+            const Clock::duration waited = Clock::now() - begin;
+            sender.join();
+            const bool recorded = signal == SIGINT    ? platform::interrupt_requested()
+                                  : signal == SIGTSTP ? platform::suspend_requested()
+                                                      : true;
+            clear_requests();
+            // Ending before the signal was sent is as wrong as sleeping through it.
+            if (!recorded || waited < milliseconds(50) || waited >= milliseconds(500))
+            {
+                return step;
+            }
+            step++;
+        }
+        return 0;
+    }
+
+    // The handler runs on another thread while this one blocks the signal, before the wait
+    // starts: the loop has already checked its requests and must not sleep through this one.
+    int a_signal_before_the_wait_ends_it()
+    {
+        Feed in;
+        sigset_t watched = {};
+        if (!in.ok || !watched_set(watched) || pthread_sigmask(SIG_BLOCK, &watched, nullptr) != 0)
+        {
+            return 1;
+        }
+        int step = 10;
+        for (const int signal : WAKING_SIGNALS)
+        {
+            std::thread raiser(
+                [signal, &watched]
+                {
+                    if (pthread_sigmask(SIG_UNBLOCK, &watched, nullptr) == 0)
+                    {
+                        std::raise(signal);
+                    }
+                }
+            );
+            raiser.join();
+            Clock::time_point begin = Clock::now();
+            in.reader.wait(begin + std::chrono::seconds(1));
+            const Clock::duration first = Clock::now() - begin;
+            // The wait consumed the wake, so the next one lasts until its deadline.
+            begin = Clock::now();
+            in.reader.wait(begin + milliseconds(30));
+            const Clock::duration second = Clock::now() - begin;
+            clear_requests();
+            if (first >= milliseconds(100) || second < milliseconds(30))
+            {
+                return step;
+            }
+            step++;
+        }
+        return 0;
+    }
+} // namespace
+
+TEST(input_reader, wait_ends_when_input_arrives)
+{
+    Feed in;
+    ASSERT_TRUE(in.ok);
+    Clock::time_point before_write;
+    Clock::time_point written;
+    std::thread writer(
+        [&]
+        {
+            std::this_thread::sleep_for(milliseconds(100));
+            before_write = Clock::now();
+            if (in.push("q"))
+            {
+                written = Clock::now();
+            }
+        }
+    );
+    const Clock::time_point begin = Clock::now();
+    in.reader.wait(begin + std::chrono::seconds(1));
+    const Clock::time_point end = Clock::now();
+    writer.join();
+    ASSERT_TRUE(written != Clock::time_point{});
+    ASSERT_TRUE(end >= before_write);
+    ASSERT_TRUE(end - written < milliseconds(5));
+    // The wait read nothing.
+    expect_q(in);
+}
+
+TEST(input_reader, wait_returns_at_its_deadline_and_not_before)
+{
+    Feed in;
+    ASSERT_TRUE(in.ok);
+    const Clock::time_point deadline = Clock::now() + milliseconds(30);
+    in.reader.wait(deadline);
+    ASSERT_TRUE(Clock::now() >= deadline);
+    ASSERT_EQ(next_type(in), Type::None);
+}
+
+TEST(input_reader, interrupt_suspend_and_resize_end_the_wait)
+{
+    ASSERT_EQ(with_loop_handlers(signals_end_the_wait), 0);
+}
+
+TEST(input_reader, a_signal_before_the_wait_ends_it_at_once)
+{
+    ASSERT_EQ(with_loop_handlers(a_signal_before_the_wait_ends_it), 0);
+}
+
+TEST(input_reader, a_lone_escape_caps_an_unbounded_wait_at_the_partial_timeout)
+{
+    Feed in;
+    ASSERT_TRUE(in.ok);
+    ASSERT_TRUE(in.push("\033"));
+    ASSERT_EQ(next_type(in), Type::None);
+    const Clock::time_point read_at = in.reader.pending().last_growth;
+    const Clock::duration waited = unbounded_wait(in);
+    ASSERT_TRUE(Clock::now() - read_at > milliseconds(terminal::detail::PARTIAL_TIMEOUT_MS));
+    ASSERT_TRUE(waited < std::chrono::seconds(1));
+    const terminal::InputEvent ev = in.reader.poll();
+    ASSERT_EQ(ev.type, Type::Key);
+    ASSERT_EQ(ev.key.key, terminal::keys::ESC);
+}
+
+TEST(input_reader, a_stalled_skip_caps_an_unbounded_wait_at_its_rate_window)
+{
+    // Unbounded, the wait would hold the skip until the next key arrives and is swallowed by it.
+    Feed in;
+    ASSERT_TRUE(in.ok);
+    ASSERT_TRUE(in.push("\033]52;c;" + std::string(static_cast<size_t>(terminal::detail::MAX_PENDING), 'q')));
+    ASSERT_EQ(next_type(in), Type::None);
+    ASSERT_TRUE(in.reader.pending().skipping);
+    in.reader.pending().meter.window = Clock::now() - milliseconds(terminal::detail::RATE_WINDOW_MS + 1);
+    in.reader.pending().meter.credit = 0;
+    ASSERT_TRUE(unbounded_wait(in) < std::chrono::seconds(1));
+    ASSERT_EQ(next_type(in), Type::None);
+    ASSERT_TRUE(!in.reader.pending().skipping);
+}
+#else
+namespace
+{
+    // The process console as standard input, made for the test when the process has none.
+    struct ScopedConsoleInput
+    {
+        HANDLE saved = GetStdHandle(STD_INPUT_HANDLE);
+        HANDLE input = INVALID_HANDLE_VALUE;
+        bool allocated = false;
+
+        ScopedConsoleInput()
+        {
+            input = open();
+            if (input == INVALID_HANDLE_VALUE && AllocConsole() != 0)
+            {
+                allocated = true;
+                input = open();
+            }
+            if (input != INVALID_HANDLE_VALUE && SetStdHandle(STD_INPUT_HANDLE, input) == 0)
+            {
+                CloseHandle(input);
+                input = INVALID_HANDLE_VALUE;
+            }
+        }
+        ~ScopedConsoleInput()
+        {
+            SetStdHandle(STD_INPUT_HANDLE, saved);
+            if (input != INVALID_HANDLE_VALUE)
+            {
+                CloseHandle(input);
+            }
+            if (allocated)
+            {
+                FreeConsole();
+            }
+        }
+        ScopedConsoleInput(const ScopedConsoleInput &) = delete;
+        ScopedConsoleInput &operator=(const ScopedConsoleInput &) = delete;
+        ScopedConsoleInput(ScopedConsoleInput &&) = delete;
+        ScopedConsoleInput &operator=(ScopedConsoleInput &&) = delete;
+
+        bool queue(const INPUT_RECORD &record) const
+        {
+            DWORD written = 0;
+            return WriteConsoleInputW(input, &record, 1, &written) != 0 && written == 1;
+        }
+
+      private:
+        static HANDLE open()
+        {
+            return CreateFileW(
+                L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0,
+                nullptr
+            );
+        }
+    };
+} // namespace
+
+TEST(input_reader, windows_wait_ends_on_a_console_key_and_on_its_timeout)
+{
+    using Clock = std::chrono::steady_clock;
+    using std::chrono::milliseconds;
+    const ScopedConsoleInput console;
+    if (console.input == INVALID_HANDLE_VALUE)
+    {
+        SKIP("no console");
+    }
+    ASSERT_TRUE(FlushConsoleInputBuffer(console.input) != 0);
+    terminal::InputReader reader(0, false);
+
+    // Wine under `script` turns the end of the suite's standard input into a NUL keystroke, key
+    // records that _kbhit does not count, queued when the console is first read. They may end
+    // one wait early; the next must run to its deadline.
+    Clock::time_point begin = Clock::now();
+    reader.wait(begin + milliseconds(50));
+    if (Clock::now() < begin + milliseconds(50))
+    {
+        begin = Clock::now();
+        reader.wait(begin + milliseconds(50));
+    }
+    ASSERT_TRUE(Clock::now() >= begin + milliseconds(50));
+
+    // A focus record alone wakes the wait once and is dropped, so the next wait runs to its
+    // deadline instead of returning at once forever.
+    INPUT_RECORD focus = {};
+    focus.EventType = FOCUS_EVENT;
+    focus.Event.FocusEvent.bSetFocus = TRUE;
+    ASSERT_TRUE(console.queue(focus));
+    begin = Clock::now();
+    reader.wait(begin + std::chrono::seconds(5));
+    ASSERT_TRUE(Clock::now() - begin < std::chrono::seconds(1));
+    begin = Clock::now();
+    reader.wait(begin + milliseconds(50));
+    ASSERT_TRUE(Clock::now() >= begin + milliseconds(50));
+
+    // A press and its release, as a keyboard sends them.
+    INPUT_RECORD key = {};
+    key.EventType = KEY_EVENT;
+    key.Event.KeyEvent.bKeyDown = TRUE;
+    key.Event.KeyEvent.wRepeatCount = 1;
+    key.Event.KeyEvent.wVirtualKeyCode = static_cast<WORD>('Q');
+    key.Event.KeyEvent.uChar.UnicodeChar = L'q';
+    ASSERT_TRUE(console.queue(key));
+    key.Event.KeyEvent.bKeyDown = FALSE;
+    ASSERT_TRUE(console.queue(key));
+    begin = Clock::now();
+    reader.wait(begin + std::chrono::seconds(5));
+    ASSERT_TRUE(Clock::now() - begin < std::chrono::seconds(1));
+    // The wait read nothing.
+    const terminal::InputEvent ev = reader.poll();
+    ASSERT_EQ(ev.type, terminal::InputEvent::Type::Key);
+    ASSERT_EQ(ev.key.key, static_cast<uint32_t>('q'));
 }
 #endif
