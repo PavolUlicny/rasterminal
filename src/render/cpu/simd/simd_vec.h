@@ -69,6 +69,27 @@ namespace simd
             return compare(a, b);
 #endif
         }
+
+        // Clang turns a mask operation on two compares into one operation on an 8-lane boolean
+        // vector, which it holds in 16-bit lanes on the SSE2 and NEON levels, so it narrows both
+        // masks and widens the result again. Hiding one operand from the optimizer keeps the
+        // masks in 32-bit lanes.
+        inline vi opaque(vi v) noexcept
+        {
+#if defined(__clang__) && (defined(RASTERMINAL_SIMD_SSE2) || defined(RASTERMINAL_SIMD_NEON))
+            auto h = __builtin_bit_cast(i128x2, v);
+#ifdef RASTERMINAL_SIMD_SSE2
+            // NOLINTNEXTLINE(hicpp-no-assembler) empty, it emits no instruction
+            asm("" : "+x"(h.lo), "+x"(h.hi));
+#else
+            // NOLINTNEXTLINE(hicpp-no-assembler) empty, it emits no instruction
+            asm("" : "+w"(h.lo), "+w"(h.hi));
+#endif
+            return __builtin_bit_cast(vi, h);
+#else
+            return v;
+#endif
+        }
     } // namespace detail
 
     struct m32x8
@@ -112,15 +133,15 @@ namespace simd
 
     inline m32x8 operator&(const m32x8 &a, const m32x8 &b) noexcept
     {
-        return m32x8{ a.v & b.v };
+        return m32x8{ a.v & detail::opaque(b.v) };
     }
     inline m32x8 operator|(const m32x8 &a, const m32x8 &b) noexcept
     {
-        return m32x8{ a.v | b.v };
+        return m32x8{ a.v | detail::opaque(b.v) };
     }
     inline m32x8 operator^(const m32x8 &a, const m32x8 &b) noexcept
     {
-        return m32x8{ a.v ^ b.v };
+        return m32x8{ a.v ^ detail::opaque(b.v) };
     }
     inline m32x8 operator~(const m32x8 &a) noexcept
     {
