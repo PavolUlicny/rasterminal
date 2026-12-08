@@ -1,12 +1,15 @@
 #pragma once
 
-// The viewer state that actions change (PLAN 7.1): HUD and help visibility, transient messages,
-// and the frame input the next frame is drawn from. Knows no keys, escape codes or pixels; the
-// app maps input to actions and draws what this state says.
+// The viewer state that actions change (PLAN 7.1): the camera, HUD and help visibility,
+// transient messages, and the frame input the next frame is drawn from. Knows no keys, escape
+// codes or pixels; the app maps input to actions and draws what this state says.
 
 #include "src/frame/frame_input.h"
+#include "src/math/dlinalg.h"
+#include "src/scene/scene.h"
 #include "src/viewer/actions.h"
 #include "src/viewer/hud_content.h"
+#include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
 #include <chrono>
@@ -14,6 +17,7 @@
 #include <deque>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace viewer
 {
@@ -40,6 +44,26 @@ namespace viewer
         }
     };
 
+    // Mouse input in fractions of the image viewport's height, so one unit is the same distance
+    // on both axes, with +y down. The app converts from cells or pixels.
+    struct Pointer
+    {
+        double dx = 0.0; // drag motion
+        double dy = 0.0;
+        double x = 0.0; // the cursor, relative to the viewport center
+        double y = 0.0;
+        int32_t steps = 0; // wheel steps, positive up and right
+    };
+
+    // Where the active scene camera is in the frame on screen, which the frame module evaluates
+    // (it follows its node and any animation). World space.
+    struct ScenePose
+    {
+        dvec3 eye;
+        dvec3 back; // the camera's +Z
+        dvec3 up;   // the camera's +Y
+    };
+
     // The task in PLAN 10 that wires an action, or empty when it works now.
     [[nodiscard]] std::string_view pending_task(Action action) noexcept;
 
@@ -48,12 +72,31 @@ namespace viewer
       public:
         using Clock = std::chrono::steady_clock;
 
-        // `input` is the launch frame input (viewer::launch_input).
-        State(const Settings &settings, const frame::FrameInput &input);
+        // `input` is the launch frame input (viewer::launch_input) for `camera`, whose camera
+        // this state replaces with its own. `scene_cameras` are the scene's, by index.
+        State(
+            const Settings &settings,
+            const frame::FrameInput &input,
+            const LaunchCamera &camera,
+            std::vector<scene::Camera> scene_cameras
+        );
 
-        // One press of an action's binding. While the help screen is open only `help` and `quit`
-        // act. An action that is not wired yet shows a message naming it.
-        Changes apply(Action action, Clock::time_point now);
+        // One press of an action's binding, with the mouse input of drag and wheel actions. While
+        // the help screen is open only `help` and `quit` act. An action that is not wired yet
+        // shows a message naming it. With a scene camera active, a camera action other than
+        // `reset` first switches to a free orbit at that camera's pose.
+        Changes apply(Action action, Clock::time_point now, const Pointer &pointer = {});
+
+        // Called once at the start of each frame: turns the spin by the time since the previous
+        // frame started.
+        void start_frame(Clock::time_point now);
+        // The time until the next frame start does not turn the spin; the app calls this when it
+        // suspends.
+        void pause_clock() noexcept { m_spin_from.reset(); }
+
+        // The active scene camera's pose in the frame just drawn, which the app passes after
+        // each update while one is active.
+        void set_scene_pose(const ScenePose &pose) noexcept { m_scene_pose = pose; }
 
         // Esc closes the help screen; it has no action of its own, since it closes nothing else.
         Changes close_help();
@@ -73,7 +116,7 @@ namespace viewer
 
         // Whether frames follow each other without input: a playing animation or a spinning
         // camera, paced by --max-fps.
-        [[nodiscard]] bool continuous() const noexcept { return m_continuous; }
+        [[nodiscard]] bool continuous() const noexcept { return m_spin; }
 
         // The output size in pixels for the next frame.
         void set_output_size(uint32_t width, uint32_t height) noexcept;
@@ -83,12 +126,29 @@ namespace viewer
         [[nodiscard]] HudState hud(std::optional<double> fps) const;
 
       private:
+        // The camera actions' effect on m_camera, after leaving any scene camera.
+        void move_camera(Action action, const Pointer &pointer);
+        void leave_scene_camera();
+        // Puts m_camera into the frame input; true when the frame changes.
+        bool commit_camera();
+        [[nodiscard]] double aspect() const noexcept;
+
         frame::FrameInput m_input;
+        // The camera now, in the launch camera's terms; `reset` copies m_launch over it.
+        LaunchCamera m_camera;
+        LaunchCamera m_launch;
+        std::vector<scene::Camera> m_scene_cameras;
+        std::optional<ScenePose> m_scene_pose;
+
+        // TODO(6.1): continuous while an animation plays, too.
+        bool m_spin;
+        double m_spin_rate; // radians per second; positive turns the near side left
+        // The previous frame's start while spinning; unset when the next frame starts the count.
+        std::optional<Clock::time_point> m_spin_from;
+
         bool m_hud;
         bool m_fps;
         bool m_help = false;
-        // TODO(3.6): set while spinning; TODO(6.1): set while an animation plays.
-        bool m_continuous = false;
         std::deque<HudMessage> m_messages; // the front one is shown
         Clock::time_point m_message_end;
     };

@@ -29,8 +29,8 @@ namespace viewer
     // TODO(5.2): measure the edge and wireframe color.
     inline constexpr Rgb PROVISIONAL_EDGE_COLOR = { 0xff, 0xff, 0xff };
 
-    // The camera a run starts with. `orbit` is always set: with a scene camera it is the
-    // auto-framed orbit a camera input would switch to.
+    // The camera a run starts with. `orbit` is always set; while a scene camera is active it is
+    // not shown.
     struct LaunchCamera
     {
         uint32_t scene_camera = scene::NONE; // index into the scene's cameras, or NONE
@@ -39,7 +39,9 @@ namespace viewer
         double yfov = 0.0; // radians
         double ymag = 1.0; // orthographic half height
         bool first_person = false;
-        double scene_radius = 1.0; // for the near plane (PLAN 5.1)
+        // The sphere the launch frames, for the near plane (PLAN 5.1) and framing again later.
+        dvec3 scene_center;
+        double scene_radius = 1.0;
     };
 
     // OPTIONS.md order: --camera (auto frames the sphere of `bounds`, which are the world bounds

@@ -1,13 +1,22 @@
 #include "tests/test.h"
 #include "src/frame/frame_input.h"
+#include "src/math/camera.h"
+#include "src/math/dlinalg.h"
+#include "src/scene/scene.h"
+#include "src/scene/types.h"
 #include "src/viewer/actions.h"
 #include "src/viewer/hud_content.h"
+#include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 #include "src/viewer/state.h"
 
+#include <array>
 #include <chrono>
+#include <cmath>
+#include <numbers>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -15,7 +24,7 @@ namespace
 
     viewer::State launched(const viewer::Settings &settings = {})
     {
-        return { settings, frame::FrameInput{} };
+        return { settings, frame::FrameInput{}, viewer::LaunchCamera{}, {} };
     }
 
     std::string message_text(const viewer::State &state)
@@ -30,6 +39,100 @@ namespace
         {
             ASSERT_FAIL("got '" + actual + "', expected '" + expected + "'");
         }
+    }
+
+    constexpr double DEGREE = std::numbers::pi / 180.0;
+
+    // A unit sphere at the origin seen from above and to the right, not framed.
+    viewer::LaunchCamera framed_camera()
+    {
+        viewer::LaunchCamera camera;
+        camera.yfov = 40.0 * DEGREE;
+        camera.ymag = 1.5;
+        camera.scene_radius = 1.0;
+        camera.orbit.distance = 4.0;
+        camera.orbit.yaw = 0.3;
+        camera.orbit.pitch = -0.3;
+        return camera;
+    }
+
+    // A 16:9 viewport.
+    viewer::State camera_state(const viewer::LaunchCamera &camera, const viewer::Settings &settings = {})
+    {
+        viewer::State state(settings, frame::FrameInput{}, camera, {});
+        state.set_output_size(160, 90);
+        return state;
+    }
+
+    const frame::FreeCamera &camera_of(const viewer::State &state)
+    {
+        return state.frame_input().camera;
+    }
+
+    dvec3 forward(const frame::FreeCamera &camera)
+    {
+        return rotate(camera.orientation, { 0.0, 0.0, -1.0 });
+    }
+
+    dvec3 up(const frame::FreeCamera &camera)
+    {
+        return rotate(camera.orientation, { 0.0, 1.0, 0.0 });
+    }
+
+    struct Screen
+    {
+        double x = 0.0;
+        double y = 0.0;
+    };
+
+    // Where `point` lands relative to the viewport center, in viewport heights with +y down.
+    Screen project(const frame::FreeCamera &camera, const dvec3 &point)
+    {
+        const dvec3 v = rotate(conjugate(camera.orientation), point - camera.position);
+        if (camera.projection == scene::Projection::Orthographic)
+        {
+            return { v.x / (2.0 * camera.ymag), -v.y / (2.0 * camera.ymag) };
+        }
+        const double scale = 2.0 * std::tan(camera.yfov / 2.0) * -v.z;
+        return { v.x / scale, -v.y / scale };
+    }
+
+    Screen project(const viewer::State &state, const dvec3 &point)
+    {
+        return project(camera_of(state), point);
+    }
+
+    void assert_screen_near(const Screen &a, const Screen &b, double eps)
+    {
+        ASSERT_NEAR(a.x, b.x, eps);
+        ASSERT_NEAR(a.y, b.y, eps);
+    }
+
+    void assert_vec_near(const dvec3 &a, const dvec3 &b, double eps)
+    {
+        ASSERT_NEAR(a.x, b.x, eps);
+        ASSERT_NEAR(a.y, b.y, eps);
+        ASSERT_NEAR(a.z, b.z, eps);
+    }
+
+    // The angle that turns `from` into `to` about +Y, both projected onto the ground plane.
+    double yaw_between(const dvec3 &from, const dvec3 &to)
+    {
+        return std::remainder(std::atan2(to.x, to.z) - std::atan2(from.x, from.z), 2.0 * std::numbers::pi);
+    }
+
+    // The point halfway from the pivot to the eye: on the scene's near side.
+    dvec3 near_side(const viewer::State &state, const dvec3 &pivot)
+    {
+        return (pivot + camera_of(state).position) * 0.5;
+    }
+
+    bool identical(const frame::FreeCamera &a, const frame::FreeCamera &b)
+    {
+        return a.position.x == b.position.x && a.position.y == b.position.y && a.position.z == b.position.z &&
+               a.orientation.x == b.orientation.x && a.orientation.y == b.orientation.y &&
+               a.orientation.z == b.orientation.z && a.orientation.w == b.orientation.w &&
+               a.projection == b.projection && a.yfov == b.yfov && a.ymag == b.ymag && a.znear == b.znear;
     }
 } // namespace
 
@@ -98,23 +201,32 @@ TEST(viewer_state, help_blocks_other_actions_but_quit)
 TEST(viewer_state, unavailable_actions_name_themselves)
 {
     viewer::State state = launched();
-    const viewer::Changes changes = state.apply(viewer::Action::OrbitLeft, Clock::now());
+    const viewer::Changes changes = state.apply(viewer::Action::ToggleShadows, Clock::now());
     ASSERT_TRUE(changes.hud);
     ASSERT_FALSE(changes.render);
-    expect_text(message_text(state), std::string("orbit-left is not available yet"));
+    expect_text(message_text(state), std::string("toggle-shadows is not available yet"));
     const std::optional<viewer::HudMessage> message = state.hud(std::nullopt).message;
     ASSERT_TRUE(message.has_value());
     ASSERT_EQ(message->kind, viewer::MessageKind::Info);
 }
 
 // Every action is either wired here or has the task that wires it, so none does nothing silently.
+// The camera starts away from every standard view and framing, and the drag and wheel actions
+// get motion, so each camera action has something to change; reset follows an orbit.
 TEST(viewer_state, every_action_is_wired_or_pending)
 {
+    viewer::LaunchCamera camera = framed_camera();
+    camera.orbit.pivot = { 0.5, 0.0, 0.0 };
     for (const viewer::ActionInfo &info : viewer::ACTIONS)
     {
-        viewer::State state = launched();
-        const viewer::Changes changes = state.apply(info.action, Clock::now());
-        const bool wired = changes.quit || changes.help || changes.render || state.fps_shown();
+        viewer::State state(viewer::Settings{}, frame::FrameInput{}, camera, {});
+        if (info.action == viewer::Action::Reset)
+        {
+            state.apply(viewer::Action::OrbitLeft, Clock::now());
+        }
+        const viewer::Pointer pointer{ .dx = 0.1, .dy = 0.1, .x = 0.2, .y = 0.1, .steps = 1 };
+        const viewer::Changes changes = state.apply(info.action, Clock::now(), pointer);
+        const bool wired = changes.quit || changes.help || changes.render || state.fps_shown() || state.continuous();
         const bool pending = !viewer::pending_task(info.action).empty();
         if (wired == pending)
         {
@@ -125,7 +237,7 @@ TEST(viewer_state, every_action_is_wired_or_pending)
             expect_text(message_text(state), std::string(info.name) + " is not available yet");
         }
     }
-    expect_text(std::string(viewer::pending_task(viewer::Action::OrbitLeft)), std::string("3.6"));
+    expect_text(std::string(viewer::pending_task(viewer::Action::ToggleShadows)), std::string("4.4"));
     expect_text(std::string(viewer::pending_task(viewer::Action::NextFile)), std::string("6.3"));
 }
 
@@ -172,8 +284,9 @@ TEST(viewer_state, fills_the_frame_input)
     frame::FrameInput input;
     input.headlight = true;
     input.look.edges = true;
-    input.camera.projection = scene::Projection::Orthographic;
-    viewer::State state(viewer::Settings{}, input);
+    viewer::LaunchCamera camera;
+    camera.projection = scene::Projection::Orthographic;
+    viewer::State state(viewer::Settings{}, input, camera, {});
     state.set_output_size(320, 180);
     ASSERT_EQ(state.frame_input().output_width, 320U);
     ASSERT_EQ(state.frame_input().output_height, 180U);
@@ -183,4 +296,486 @@ TEST(viewer_state, fills_the_frame_input)
     ASSERT_TRUE(hud.look.edges);
     ASSERT_TRUE(hud.orthographic);
     ASSERT_FALSE(state.continuous());
+}
+
+// Arrows turn the scene the way the arrow points, 15 degrees a press.
+TEST(viewer_state, arrows_orbit_like_a_drag)
+{
+    const dvec3 pivot{};
+    viewer::State state = camera_state(framed_camera());
+    const auto turned = [&](viewer::Action action, bool horizontal, double sign)
+    {
+        const frame::FreeCamera before = camera_of(state);
+        const dvec3 side_point = near_side(state, pivot);
+        const Screen side_before = project(state, side_point);
+        ASSERT_TRUE(state.apply(action, Clock::now()).render);
+        const Screen after = project(state, side_point);
+        if (horizontal)
+        {
+            ASSERT_TRUE((after.x - side_before.x) * sign > 0.0);
+            ASSERT_NEAR(std::fabs(yaw_between(forward(before), forward(camera_of(state)))), 15.0 * DEGREE, 1e-12);
+        }
+        else
+        {
+            ASSERT_TRUE((after.y - side_before.y) * sign > 0.0);
+            const double pitch_change = std::asin(-forward(camera_of(state)).y) - std::asin(-forward(before).y);
+            ASSERT_NEAR(std::fabs(pitch_change), 15.0 * DEGREE, 1e-12);
+        }
+        // The pivot stays in the middle.
+        assert_screen_near(project(state, pivot), {}, 1e-12);
+    };
+    turned(viewer::Action::OrbitRight, true, 1.0);
+    turned(viewer::Action::OrbitLeft, true, -1.0);
+    turned(viewer::Action::OrbitDown, false, 1.0);
+    turned(viewer::Action::OrbitUp, false, -1.0);
+}
+
+// An arrow held into the pitch clamp stops at straight up, still a valid view, and then
+// renders nothing.
+TEST(viewer_state, pitch_stops_at_the_clamp)
+{
+    viewer::State state = camera_state(framed_camera());
+    for (int i = 0; i < 12; ++i)
+    {
+        state.apply(viewer::Action::OrbitUp, Clock::now());
+    }
+    const frame::FreeCamera &camera = camera_of(state);
+    assert_vec_near(forward(camera), { 0.0, 1.0, 0.0 }, 1e-12);
+    ASSERT_NEAR(dot(forward(camera), up(camera)), 0.0, 1e-12);
+    ASSERT_NEAR(length(up(camera)), 1.0, 1e-12);
+    ASSERT_TRUE(
+        std::isfinite(camera.position.x) && std::isfinite(camera.position.y) && std::isfinite(camera.position.z)
+    );
+    assert_screen_near(project(state, {}), {}, 1e-12);
+    ASSERT_FALSE(state.apply(viewer::Action::OrbitUp, Clock::now()).render);
+    for (int i = 0; i < 12; ++i)
+    {
+        state.apply(viewer::Action::OrbitDown, Clock::now());
+    }
+    assert_vec_near(forward(camera_of(state)), { 0.0, -1.0, 0.0 }, 1e-12);
+}
+
+// Shift+arrows move the scene a tenth of the viewport height the arrow's way, in both
+// projections.
+TEST(viewer_state, shift_arrows_pan)
+{
+    for (const scene::Projection projection : { scene::Projection::Perspective, scene::Projection::Orthographic })
+    {
+        viewer::LaunchCamera camera = framed_camera();
+        camera.projection = projection;
+        viewer::State state = camera_state(camera);
+        state.apply(viewer::Action::PanRight, Clock::now());
+        assert_screen_near(project(state, {}), { 0.1, 0.0 }, 1e-12);
+        state.apply(viewer::Action::PanUp, Clock::now());
+        assert_screen_near(project(state, {}), { 0.1, -0.1 }, 1e-12);
+        state.apply(viewer::Action::PanLeft, Clock::now());
+        state.apply(viewer::Action::PanDown, Clock::now());
+        assert_screen_near(project(state, {}), {}, 1e-12);
+    }
+}
+
+// + and - scale the scene about the pivot by 1.25; the near plane follows the distance.
+TEST(viewer_state, keys_zoom_at_the_pivot)
+{
+    for (const scene::Projection projection : { scene::Projection::Perspective, scene::Projection::Orthographic })
+    {
+        viewer::LaunchCamera camera = framed_camera();
+        camera.projection = projection;
+        viewer::State state = camera_state(camera);
+        // A point in the plane through the pivot facing the camera.
+        const frame::FreeCamera &start = camera_of(state);
+        const dvec3 side = rotate(start.orientation, { 0.2, 0.1, 0.0 });
+        const Screen before = project(state, side);
+        state.apply(viewer::Action::ZoomIn, Clock::now());
+        const Screen after = project(state, side);
+        ASSERT_NEAR(after.x, before.x * 1.25, 1e-12);
+        ASSERT_NEAR(after.y, before.y * 1.25, 1e-12);
+        assert_screen_near(project(state, {}), {}, 1e-12);
+        if (projection == scene::Projection::Perspective)
+        {
+            ASSERT_NEAR(camera_of(state).znear, orbit_near(length(camera_of(state).position), 1.0), 1e-15);
+        }
+        state.apply(viewer::Action::ZoomOut, Clock::now());
+        assert_screen_near(project(state, side), before, 1e-12);
+    }
+}
+
+// Left drags turn half a circle over the viewport height and follow the cursor.
+TEST(viewer_state, drags_orbit_with_the_cursor)
+{
+    viewer::State state = camera_state(framed_camera());
+    const frame::FreeCamera before = camera_of(state);
+    const Screen side_before = project(state, near_side(state, {}));
+    state.apply(viewer::Action::DragOrbit, Clock::now(), { .dx = 0.25 });
+    ASSERT_TRUE(project(state, (before.position * 0.5)).x > side_before.x);
+    state.apply(viewer::Action::DragOrbit, Clock::now(), { .dx = 0.75 });
+    ASSERT_NEAR(std::fabs(yaw_between(forward(before), forward(camera_of(state)))), std::numbers::pi, 1e-12);
+
+    viewer::State tipped = camera_state(framed_camera());
+    const frame::FreeCamera level = camera_of(tipped);
+    const Screen side_level = project(tipped, near_side(tipped, {}));
+    tipped.apply(viewer::Action::DragOrbit, Clock::now(), { .dy = 0.25 });
+    ASSERT_TRUE(project(tipped, (level.position * 0.5)).y > side_level.y);
+    // A quarter of the height tips 45 degrees.
+    ASSERT_NEAR(std::asin(-forward(camera_of(tipped)).y) - std::asin(-forward(level).y), 45.0 * DEGREE, 1e-12);
+}
+
+// A pan drag keeps the point under the cursor at the pivot's depth exactly under the cursor.
+TEST(viewer_state, pan_drags_hold_the_point_under_the_cursor)
+{
+    for (const scene::Projection projection : { scene::Projection::Perspective, scene::Projection::Orthographic })
+    {
+        viewer::LaunchCamera camera = framed_camera();
+        camera.projection = projection;
+        viewer::State state = camera_state(camera);
+        const frame::FreeCamera &start = camera_of(state);
+        const double height = projection == scene::Projection::Orthographic
+                                  ? 2.0 * start.ymag
+                                  : 2.0 * length(start.position) * std::tan(start.yfov / 2.0);
+        const dvec3 grabbed = rotate(start.orientation, dvec3{ 0.2, 0.1, 0.0 } * height);
+        assert_screen_near(project(state, grabbed), { 0.2, -0.1 }, 1e-12);
+        state.apply(viewer::Action::DragPan, Clock::now(), { .dx = 0.05, .dy = 0.03 });
+        assert_screen_near(project(state, grabbed), { 0.25, -0.07 }, 1e-12);
+    }
+}
+
+// The wheel zooms 1.1 a step about the point under the cursor on the pivot's plane; past the
+// image (the HUD row) it takes the nearest point of the image.
+TEST(viewer_state, wheel_zooms_toward_the_cursor)
+{
+    for (const scene::Projection projection : { scene::Projection::Perspective, scene::Projection::Orthographic })
+    {
+        viewer::LaunchCamera camera = framed_camera();
+        camera.projection = projection;
+        viewer::State state = camera_state(camera);
+        const frame::FreeCamera start = camera_of(state);
+        const double height = projection == scene::Projection::Orthographic
+                                  ? 2.0 * start.ymag
+                                  : 2.0 * length(start.position) * std::tan(start.yfov / 2.0);
+        const dvec3 under = rotate(start.orientation, dvec3{ 0.3, -0.2, 0.0 } * height);
+        const dvec3 other = rotate(start.orientation, dvec3{ -0.1, 0.1, 0.0 } * height);
+        ASSERT_TRUE(state.apply(viewer::Action::WheelZoom, Clock::now(), { .x = 0.3, .y = 0.2, .steps = 2 }).render);
+        assert_screen_near(project(state, under), { 0.3, 0.2 }, 1e-12);
+        const Screen moved = project(state, other);
+        ASSERT_NEAR(moved.x, 0.3 + ((-0.1 - 0.3) * 1.21), 1e-12);
+        ASSERT_NEAR(moved.y, 0.2 + ((-0.1 - 0.2) * 1.21), 1e-12);
+
+        viewer::State hud = camera_state(camera);
+        const dvec3 bottom = rotate(start.orientation, dvec3{ 0.0, -0.5, 0.0 } * height);
+        hud.apply(viewer::Action::WheelZoom, Clock::now(), { .x = 0.0, .y = 0.53, .steps = -1 });
+        assert_screen_near(project(hud, bottom), { 0.0, 0.5 }, 1e-12);
+    }
+}
+
+// The horizontal wheel turns about the up axis as a left drag to the right does, 5 degrees a step.
+TEST(viewer_state, horizontal_wheel_turns)
+{
+    viewer::State state = camera_state(framed_camera());
+    const frame::FreeCamera before = camera_of(state);
+    const Screen side_before = project(state, near_side(state, {}));
+    state.apply(viewer::Action::WheelTurn, Clock::now(), { .steps = 1 });
+    ASSERT_TRUE(project(state, before.position * 0.5).x > side_before.x);
+    ASSERT_NEAR(std::fabs(yaw_between(forward(before), forward(camera_of(state)))), 5.0 * DEGREE, 1e-12);
+}
+
+// 1, 3 and 7 look from the front, right and top, 9 from the other side; the pivot and the
+// distance stay.
+TEST(viewer_state, standard_views)
+{
+    viewer::LaunchCamera camera = framed_camera();
+    camera.orbit.pivot = { 0.2, 0.1, 0.0 };
+    viewer::State state = camera_state(camera);
+    const double distance = length(camera_of(state).position - camera.orbit.pivot);
+    const auto view = [&](viewer::Action action, const dvec3 &look)
+    {
+        state.apply(action, Clock::now());
+        assert_vec_near(forward(camera_of(state)), look, 1e-12);
+        assert_screen_near(project(state, camera.orbit.pivot), {}, 1e-12);
+        ASSERT_NEAR(length(camera_of(state).position - camera.orbit.pivot), distance, 1e-12);
+    };
+    view(viewer::Action::ViewFront, { 0.0, 0.0, -1.0 });
+    // Nothing changed, so nothing renders.
+    ASSERT_FALSE(state.apply(viewer::Action::ViewFront, Clock::now()).render);
+    view(viewer::Action::ViewOpposite, { 0.0, 0.0, 1.0 });
+    view(viewer::Action::ViewRight, { -1.0, 0.0, 0.0 });
+    view(viewer::Action::ViewOpposite, { 1.0, 0.0, 0.0 });
+    view(viewer::Action::ViewTop, { 0.0, -1.0, 0.0 });
+    view(viewer::Action::ViewOpposite, { 0.0, 1.0, 0.0 });
+}
+
+// 5 keeps the pivot's apparent size both ways, and the HUD tag follows.
+TEST(viewer_state, projection_toggle_keeps_the_size_at_the_pivot)
+{
+    viewer::State state = camera_state(framed_camera());
+    const dvec3 side = rotate(camera_of(state).orientation, { 0.3, 0.2, 0.0 });
+    const Screen before = project(state, side);
+    ASSERT_FALSE(state.hud(std::nullopt).orthographic);
+    state.apply(viewer::Action::ToggleProjection, Clock::now());
+    ASSERT_TRUE(camera_of(state).projection == scene::Projection::Orthographic);
+    ASSERT_TRUE(state.hud(std::nullopt).orthographic);
+    assert_screen_near(project(state, side), before, 1e-12);
+    state.apply(viewer::Action::ZoomIn, Clock::now());
+    const Screen zoomed = project(state, side);
+    state.apply(viewer::Action::ToggleProjection, Clock::now());
+    ASSERT_TRUE(camera_of(state).projection == scene::Projection::Perspective);
+    ASSERT_FALSE(state.hud(std::nullopt).orthographic);
+    assert_screen_near(project(state, side), zoomed, 1e-12);
+}
+
+// The orthographic eye backs off until the scene's sphere lies past the near plane, however far
+// in the view zooms.
+TEST(viewer_state, orthographic_near_plane_keeps_the_scene)
+{
+    viewer::LaunchCamera camera = framed_camera();
+    camera.projection = scene::Projection::Orthographic;
+    camera.orbit.distance = 0.5;
+    viewer::State state = camera_state(camera);
+    for (int i = 0; i < 20; ++i)
+    {
+        state.apply(viewer::Action::ZoomIn, Clock::now());
+    }
+    const frame::FreeCamera &c = camera_of(state);
+    const double depth_of_center = dot(dvec3{} - c.position, forward(c));
+    ASSERT_TRUE(depth_of_center - 1.0 > c.znear);
+}
+
+// F frames the bounding sphere at the current aspect, keeping the orientation.
+TEST(viewer_state, frame_fits_the_sphere)
+{
+    for (const scene::Projection projection : { scene::Projection::Perspective, scene::Projection::Orthographic })
+    {
+        viewer::LaunchCamera camera = framed_camera();
+        camera.projection = projection;
+        camera.scene_center = { 1.0, 2.0, 3.0 };
+        camera.scene_radius = 2.0;
+        viewer::State state = camera_state(camera);
+        const dvec3 look = forward(camera_of(state));
+        state.apply(viewer::Action::Frame, Clock::now());
+        assert_vec_near(forward(camera_of(state)), look, 1e-12);
+        assert_screen_near(project(state, camera.scene_center), {}, 1e-12);
+        // The sphere's silhouette touches the top and bottom of the 16:9 viewport.
+        const frame::FreeCamera &c = camera_of(state);
+        double widest = 0.0;
+        double tallest = 0.0;
+        for (int i = 0; i < 64; ++i)
+        {
+            const double a = i * (2.0 * std::numbers::pi / 64.0);
+            const dvec3 rim = rotate(c.orientation, { std::cos(a), std::sin(a), 0.0 });
+            // Perspective sees the sphere's outline nearer the eye than the center's plane.
+            dvec3 point = camera.scene_center + (rim * camera.scene_radius);
+            if (projection == scene::Projection::Perspective)
+            {
+                const double d = length(c.position - camera.scene_center);
+                const double r = camera.scene_radius;
+                point = camera.scene_center + (rim * (r * std::sqrt(1.0 - ((r * r) / (d * d))))) -
+                        (forward(c) * ((r * r) / d));
+            }
+            const Screen s = project(c, point);
+            widest = std::max(widest, std::fabs(s.x));
+            tallest = std::max(tallest, std::fabs(s.y));
+        }
+        ASSERT_NEAR(tallest, 0.5, 1e-3);
+        ASSERT_TRUE(widest <= 16.0 / 18.0);
+    }
+}
+
+// R restores the launch camera exactly, after the projection, pivot and view all changed.
+TEST(viewer_state, reset_restores_the_launch_camera)
+{
+    viewer::State state = camera_state(framed_camera());
+    const frame::FreeCamera launch = camera_of(state);
+    state.apply(viewer::Action::ToggleProjection, Clock::now());
+    state.apply(viewer::Action::DragPan, Clock::now(), { .dx = 0.1, .dy = 0.2 });
+    state.apply(viewer::Action::WheelZoom, Clock::now(), { .x = 0.1, .steps = 3 });
+    state.apply(viewer::Action::ViewTop, Clock::now());
+    state.apply(viewer::Action::Frame, Clock::now());
+    ASSERT_TRUE(state.apply(viewer::Action::Reset, Clock::now()).render);
+    ASSERT_TRUE(identical(camera_of(state), launch));
+    ASSERT_FALSE(state.apply(viewer::Action::Reset, Clock::now()).render);
+}
+
+namespace
+{
+    using namespace std::chrono_literals;
+
+    viewer::Settings spinning(viewer::SpinDirection direction = viewer::SpinDirection::Left)
+    {
+        viewer::Settings settings;
+        settings.spin = true;
+        settings.spin_speed = 45.0;
+        settings.spin_direction = direction;
+        return settings;
+    }
+
+    double turned_since(const frame::FreeCamera &before, const viewer::State &state)
+    {
+        return yaw_between(forward(before), forward(camera_of(state)));
+    }
+} // namespace
+
+// One second at 45 degrees a second turns 45 degrees; left moves the near side left.
+TEST(viewer_state, spin_turns_by_frame_time)
+{
+    for (const viewer::SpinDirection direction : { viewer::SpinDirection::Left, viewer::SpinDirection::Right })
+    {
+        viewer::State state = camera_state(framed_camera(), spinning(direction));
+        ASSERT_TRUE(state.continuous());
+        const frame::FreeCamera before = camera_of(state);
+        const Screen side_before = project(state, near_side(state, {}));
+        const Clock::time_point start{};
+        state.start_frame(start);
+        state.start_frame(start + 1s);
+        ASSERT_NEAR(std::fabs(turned_since(before, state)), 45.0 * DEGREE, 1e-12);
+        const double moved = project(state, before.position * 0.5).x - side_before.x;
+        ASSERT_TRUE(direction == viewer::SpinDirection::Left ? moved < 0.0 : moved > 0.0);
+    }
+}
+
+// Time with help open, suspended, or with spin off adds no angle.
+TEST(viewer_state, spin_skips_paused_time)
+{
+    viewer::State state = camera_state(framed_camera(), spinning());
+    const frame::FreeCamera before = camera_of(state);
+    Clock::time_point t{};
+    state.start_frame(t);
+    state.apply(viewer::Action::Help, t);
+    state.start_frame(t += 5s);
+    state.apply(viewer::Action::Help, t);
+    state.start_frame(t += 5s);
+    state.pause_clock();
+    state.start_frame(t += 5s);
+    state.apply(viewer::Action::ToggleSpin, t);
+    ASSERT_FALSE(state.continuous());
+    state.start_frame(t += 5s);
+    state.apply(viewer::Action::ToggleSpin, t);
+    state.start_frame(t += 5s);
+    ASSERT_NEAR(turned_since(before, state), 0.0, 1e-12);
+    // Camera input keeps the spin going.
+    state.apply(viewer::Action::PanRight, t);
+    state.start_frame(t += 1s);
+    ASSERT_NEAR(turned_since(before, state), 45.0 * DEGREE, 1e-12);
+    ASSERT_TRUE(state.continuous());
+}
+
+// An hour of 30 fps frames keeps the angle the clock says.
+TEST(viewer_state, spin_stays_accurate)
+{
+    viewer::State state = camera_state(framed_camera(), spinning());
+    const frame::FreeCamera before = camera_of(state);
+    Clock::time_point t{};
+    const auto frame_time = std::chrono::duration_cast<Clock::duration>(1s) / 30;
+    for (int i = 0; i <= (30 * 3600) + 7; ++i)
+    {
+        state.start_frame(t);
+        t += frame_time;
+    }
+    const double seconds = std::chrono::duration<double>((t - frame_time) - Clock::time_point{}).count();
+    const double expected = std::remainder(seconds * 45.0 * DEGREE, 2.0 * std::numbers::pi);
+    ASSERT_NEAR(std::remainder(turned_since(before, state) - expected, 2.0 * std::numbers::pi), 0.0, 1e-9);
+}
+
+namespace
+{
+    // A scene camera looking at the unit sphere from off its center line, rolled a little.
+    viewer::ScenePose scene_pose()
+    {
+        const dvec3 eye{ 3.0, 1.5, 4.0 };
+        const dvec3 back = normalize(eye - dvec3{ 0.3, -0.2, 0.1 });
+        const dvec3 screen_up = normalize(cross(back, cross(dvec3{ 0.1, 1.0, 0.0 }, back)));
+        return { eye, back, screen_up };
+    }
+
+    scene::Camera scene_camera(scene::Projection projection)
+    {
+        scene::Camera camera;
+        camera.name = "Overview";
+        camera.projection = projection;
+        camera.yfov = 0.6;
+        camera.ymag = 1.7;
+        return camera;
+    }
+
+    viewer::State scene_camera_state(scene::Projection projection)
+    {
+        viewer::LaunchCamera camera = framed_camera();
+        camera.scene_camera = 0;
+        viewer::State state(viewer::Settings{}, frame::FrameInput{}, camera, { scene_camera(projection) });
+        state.set_output_size(160, 90);
+        state.set_scene_pose(scene_pose());
+        return state;
+    }
+} // namespace
+
+// The first camera action starts a free orbit at the scene camera's pose, so the image does not
+// jump, and the HUD drops the camera's name; R brings the scene camera back.
+TEST(viewer_state, camera_input_leaves_a_scene_camera_in_place)
+{
+    for (const scene::Projection projection : { scene::Projection::Perspective, scene::Projection::Orthographic })
+    {
+        viewer::State state = scene_camera_state(projection);
+        ASSERT_EQ(state.frame_input().scene_camera, 0U);
+        expect_text(state.hud(std::nullopt).scene_camera.value_or("(none)"), std::string("Overview"));
+        ASSERT_TRUE(state.apply(viewer::Action::DragPan, Clock::now(), {}).render);
+        ASSERT_EQ(state.frame_input().scene_camera, scene::NONE);
+        ASSERT_FALSE(state.hud(std::nullopt).scene_camera.has_value());
+
+        const viewer::ScenePose pose = scene_pose();
+        const frame::FreeCamera &c = camera_of(state);
+        ASSERT_TRUE(c.projection == projection);
+        assert_vec_near(forward(c), -pose.back, 1e-9);
+        assert_vec_near(up(c), pose.up, 1e-9);
+        if (projection == scene::Projection::Perspective)
+        {
+            assert_vec_near(c.position, pose.eye, 1e-9 * length(pose.eye));
+            ASSERT_NEAR(c.yfov, 0.6, 1e-15);
+        }
+        else
+        {
+            // The orthographic eye may back off along the view axis, which shows the same image.
+            const dvec3 offset = c.position - pose.eye;
+            assert_vec_near(offset - (pose.back * dot(offset, pose.back)), {}, 1e-9 * length(pose.eye));
+            ASSERT_NEAR(c.ymag, 1.7, 1e-15);
+        }
+        // The pivot is where the view axis passes the sphere's center.
+        const double depth = dot(-pose.eye, -pose.back);
+        const dvec3 pivot = pose.eye - (pose.back * depth);
+        assert_screen_near(project(state, pivot), {}, 1e-9);
+
+        ASSERT_TRUE(state.apply(viewer::Action::Reset, Clock::now()).render);
+        ASSERT_EQ(state.frame_input().scene_camera, 0U);
+    }
+}
+
+// The action applies after the switch, as it would to a free orbit at the scene camera's pose.
+TEST(viewer_state, camera_input_then_applies_to_the_free_orbit)
+{
+    viewer::State state = scene_camera_state(scene::Projection::Perspective);
+    state.apply(viewer::Action::OrbitRight, Clock::now());
+
+    const viewer::ScenePose pose = scene_pose();
+    viewer::LaunchCamera free_orbit = framed_camera();
+    const double depth = dot(-pose.eye, -pose.back);
+    free_orbit.orbit = exact_camera(pose.eye, pose.eye - (pose.back * depth), pose.up);
+    free_orbit.yfov = 0.6;
+    viewer::State expected = camera_state(free_orbit);
+    expected.apply(viewer::Action::OrbitRight, Clock::now());
+    assert_vec_near(camera_of(state).position, camera_of(expected).position, 1e-9 * length(pose.eye));
+    assert_vec_near(forward(camera_of(state)), forward(camera_of(expected)), 1e-9);
+    assert_vec_near(up(camera_of(state)), up(camera_of(expected)), 1e-9);
+}
+
+// With the sphere's center behind the eye, the pivot goes the sphere's radius ahead.
+TEST(viewer_state, scene_camera_facing_away_pivots_at_the_radius)
+{
+    viewer::LaunchCamera camera = framed_camera();
+    camera.scene_camera = 0;
+    camera.scene_radius = 2.0;
+    viewer::State state(
+        viewer::Settings{}, frame::FrameInput{}, camera, { scene_camera(scene::Projection::Perspective) }
+    );
+    state.set_output_size(160, 90);
+    state.set_scene_pose({ { 0.0, 0.0, 5.0 }, { 0.0, 0.0, -1.0 }, { 0.0, 1.0, 0.0 } });
+    state.apply(viewer::Action::ZoomIn, Clock::now());
+    // Zooming in by 1.25 toward a pivot 2 ahead moves the eye 0.4.
+    assert_vec_near(camera_of(state).position, { 0.0, 0.0, 5.4 }, 1e-12);
 }

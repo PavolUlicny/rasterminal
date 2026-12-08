@@ -135,7 +135,8 @@ namespace viewer
         // An empty scene, or one point, has no size to frame; a unit sphere stands in.
         const bool sized = std::isfinite(bounds.radius) && bounds.radius > 0.0 && finite(bounds.center);
         out.scene_radius = sized ? bounds.radius : 1.0;
-        const dvec3 center = sized ? bounds.center : dvec3{};
+        out.scene_center = sized ? bounds.center : dvec3{};
+        const dvec3 &center = out.scene_center;
         out.projection = settings.projection;
         out.yfov = radians(settings.fov);
         out.first_person = settings.first_person;

@@ -1,20 +1,27 @@
 #include "src/viewer/state.h"
 
 #include "src/frame/frame_input.h"
+#include "src/math/camera.h"
+#include "src/math/dlinalg.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "src/viewer/actions.h"
 #include "src/viewer/hud_content.h"
+#include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace viewer
 {
@@ -28,29 +35,6 @@ namespace viewer
 
         // Every action the viewer cannot do yet, with the PLAN 10 task that wires it.
         constexpr std::array PENDING = {
-            // TODO(3.6): camera controls and spin.
-            Pending{ Action::OrbitLeft, "3.6" },
-            Pending{ Action::OrbitRight, "3.6" },
-            Pending{ Action::OrbitUp, "3.6" },
-            Pending{ Action::OrbitDown, "3.6" },
-            Pending{ Action::PanLeft, "3.6" },
-            Pending{ Action::PanRight, "3.6" },
-            Pending{ Action::PanUp, "3.6" },
-            Pending{ Action::PanDown, "3.6" },
-            Pending{ Action::ZoomIn, "3.6" },
-            Pending{ Action::ZoomOut, "3.6" },
-            Pending{ Action::DragOrbit, "3.6" },
-            Pending{ Action::DragPan, "3.6" },
-            Pending{ Action::WheelZoom, "3.6" },
-            Pending{ Action::WheelTurn, "3.6" },
-            Pending{ Action::Frame, "3.6" },
-            Pending{ Action::Reset, "3.6" },
-            Pending{ Action::ViewFront, "3.6" },
-            Pending{ Action::ViewRight, "3.6" },
-            Pending{ Action::ViewTop, "3.6" },
-            Pending{ Action::ViewOpposite, "3.6" },
-            Pending{ Action::ToggleProjection, "3.6" },
-            Pending{ Action::ToggleSpin, "3.6" },
             // TODO(4.4): shadows, the ground catcher and the headlight.
             Pending{ Action::ToggleShadows, "4.4" },
             Pending{ Action::ToggleGround, "4.4" },
@@ -99,6 +83,63 @@ namespace viewer
             Pending{ Action::Reload, "6.3" },
             Pending{ Action::Screenshot, "6.3" },
         };
+        constexpr double PI = std::numbers::pi;
+        constexpr double DEGREE = PI / 180.0;
+        constexpr double ARROW_TURN = 15.0 * DEGREE;
+        constexpr double WHEEL_TURN = 5.0 * DEGREE;
+        // A drag across the viewport's height turns half a circle.
+        constexpr double DRAG_TURN = PI;
+        // Shift+arrows pan as a drag of this fraction of the viewport height.
+        constexpr double ARROW_PAN = 0.1;
+        constexpr double KEY_ZOOM = 1.25;
+        constexpr double WHEEL_ZOOM = 1.1;
+
+        bool is_camera_action(Action action)
+        {
+            switch (action)
+            {
+            case Action::OrbitLeft:
+            case Action::OrbitRight:
+            case Action::OrbitUp:
+            case Action::OrbitDown:
+            case Action::PanLeft:
+            case Action::PanRight:
+            case Action::PanUp:
+            case Action::PanDown:
+            case Action::ZoomIn:
+            case Action::ZoomOut:
+            case Action::DragOrbit:
+            case Action::DragPan:
+            case Action::WheelZoom:
+            case Action::WheelTurn:
+            case Action::Frame:
+            case Action::Reset:
+            case Action::ViewFront:
+            case Action::ViewRight:
+            case Action::ViewTop:
+            case Action::ViewOpposite:
+            case Action::ToggleProjection:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        // Turns the scene so its near side moves `right` and `down` on screen, in radians, as a
+        // drag that way would. The camera goes the other way around the pivot.
+        void turn(Orbit &o, double right, double down)
+        {
+            orbit(o, -right, -down);
+        }
+
+        bool same_camera(const frame::FreeCamera &a, const frame::FreeCamera &b)
+        {
+            const auto same = [](const dvec3 &u, const dvec3 &v) { return u.x == v.x && u.y == v.y && u.z == v.z; };
+            const dquat &p = a.orientation;
+            const dquat &q = b.orientation;
+            return same(a.position, b.position) && p.x == q.x && p.y == q.y && p.z == q.z && p.w == q.w &&
+                   a.projection == b.projection && a.yfov == b.yfov && a.ymag == b.ymag && a.znear == b.znear;
+        }
     } // namespace
 
     std::string_view pending_task(Action action) noexcept
@@ -109,12 +150,21 @@ namespace viewer
         return entry == table.end() ? std::string_view{} : entry->task;
     }
 
-    State::State(const Settings &settings, const frame::FrameInput &input)
-        : m_input(input), m_hud(settings.hud), m_fps(settings.show_fps)
+    State::State(
+        const Settings &settings,
+        const frame::FrameInput &input,
+        const LaunchCamera &camera,
+        std::vector<scene::Camera> scene_cameras
+    )
+        : m_input(input), m_camera(camera), m_launch(camera), m_scene_cameras(std::move(scene_cameras)),
+          m_spin(settings.spin),
+          m_spin_rate((settings.spin_direction == SpinDirection::Left ? 1.0 : -1.0) * settings.spin_speed * DEGREE),
+          m_hud(settings.hud), m_fps(settings.show_fps)
     {
+        commit_camera();
     }
 
-    Changes State::apply(Action action, Clock::time_point now)
+    Changes State::apply(Action action, Clock::time_point now, const Pointer &pointer)
     {
         Changes changes;
         if (action == Action::Quit)
@@ -125,6 +175,7 @@ namespace viewer
         if (action == Action::Help)
         {
             m_help = !m_help;
+            m_spin_from.reset();
             changes.help = true;
             return changes;
         }
@@ -143,8 +194,27 @@ namespace viewer
             m_fps = !m_fps;
             changes.hud = true;
             return changes;
+        case Action::ToggleSpin:
+            // The loop renders while continuous() holds, so turning it on needs no render here.
+            m_spin = !m_spin;
+            m_spin_from.reset();
+            return changes;
         default:
             break;
+        }
+        if (is_camera_action(action))
+        {
+            if (action == Action::Reset)
+            {
+                m_camera = m_launch;
+            }
+            else
+            {
+                leave_scene_camera();
+                move_camera(action, pointer);
+            }
+            changes.render = commit_camera();
+            return changes;
         }
         if (!pending_task(action).empty())
         {
@@ -160,9 +230,212 @@ namespace viewer
         if (m_help)
         {
             m_help = false;
+            m_spin_from.reset();
             changes.help = true;
         }
         return changes;
+    }
+
+    void State::start_frame(Clock::time_point now)
+    {
+        if (!m_spin || m_help)
+        {
+            m_spin_from.reset();
+            return;
+        }
+        if (m_spin_from && now > *m_spin_from)
+        {
+            const double seconds = std::chrono::duration<double>(now - *m_spin_from).count();
+            leave_scene_camera();
+            Orbit &o = m_camera.orbit;
+            spin(o, m_spin_rate * seconds);
+            // Hours of spin would otherwise grow the yaw until the step loses precision.
+            o.yaw = std::remainder(o.yaw, 2.0 * PI);
+            commit_camera();
+        }
+        m_spin_from = now;
+    }
+
+    void State::leave_scene_camera()
+    {
+        const uint32_t index = m_camera.scene_camera;
+        if (index == scene::NONE)
+        {
+            return;
+        }
+        m_camera.scene_camera = scene::NONE;
+        if (!m_scene_pose || index >= m_scene_cameras.size())
+        {
+            return;
+        }
+        const scene::Camera &camera = m_scene_cameras[index];
+        const dvec3 back = normalize(m_scene_pose->back);
+        const dvec3 &eye = m_scene_pose->eye;
+        // The pivot goes where the view axis passes the scene's center, so orbiting keeps the
+        // scene in view.
+        double depth = dot(m_camera.scene_center - eye, -back);
+        if (!(depth > 0.0))
+        {
+            depth = m_camera.scene_radius;
+        }
+        m_camera.orbit = exact_camera(eye, eye - (back * depth), m_scene_pose->up);
+        m_camera.projection = camera.projection;
+        if (camera.projection == scene::Projection::Orthographic)
+        {
+            m_camera.ymag = camera.ymag;
+        }
+        else
+        {
+            m_camera.yfov = camera.yfov;
+        }
+    }
+
+    void State::move_camera(Action action, const Pointer &pointer)
+    {
+        Orbit &o = m_camera.orbit;
+        const bool orthographic = m_camera.projection == scene::Projection::Orthographic;
+        const double height = view_height_world(o, orthographic, m_camera.yfov, m_camera.ymag);
+        const auto zoom_at_pivot = [&](double factor)
+        {
+            if (orthographic)
+            {
+                m_camera.ymag /= factor;
+            }
+            else
+            {
+                o.distance /= factor;
+            }
+        };
+        switch (action)
+        {
+        case Action::OrbitLeft:
+            turn(o, -ARROW_TURN, 0.0);
+            break;
+        case Action::OrbitRight:
+            turn(o, ARROW_TURN, 0.0);
+            break;
+        case Action::OrbitUp:
+            turn(o, 0.0, -ARROW_TURN);
+            break;
+        case Action::OrbitDown:
+            turn(o, 0.0, ARROW_TURN);
+            break;
+        case Action::PanLeft:
+            pan(o, -ARROW_PAN, 0.0, height);
+            break;
+        case Action::PanRight:
+            pan(o, ARROW_PAN, 0.0, height);
+            break;
+        case Action::PanUp:
+            pan(o, 0.0, -ARROW_PAN, height);
+            break;
+        case Action::PanDown:
+            pan(o, 0.0, ARROW_PAN, height);
+            break;
+        case Action::ZoomIn:
+            zoom_at_pivot(KEY_ZOOM);
+            break;
+        case Action::ZoomOut:
+            zoom_at_pivot(1.0 / KEY_ZOOM);
+            break;
+        case Action::DragOrbit:
+            turn(o, pointer.dx * DRAG_TURN, pointer.dy * DRAG_TURN);
+            break;
+        case Action::DragPan:
+            pan(o, pointer.dx, pointer.dy, height);
+            break;
+        case Action::WheelZoom:
+        {
+            // Over the HUD row or past the image's edge, the nearest point of the image.
+            const double half_width = aspect() / 2.0;
+            const double x = std::clamp(pointer.x, -half_width, half_width);
+            const double y = std::clamp(pointer.y, -0.5, 0.5);
+            const dvec3 point = pivot_plane_point(o, x, y, height);
+            const double factor = std::pow(WHEEL_ZOOM, pointer.steps);
+            if (orthographic)
+            {
+                o.pivot = point + ((o.pivot - point) / factor);
+                m_camera.ymag /= factor;
+            }
+            else
+            {
+                zoom_toward(o, point, factor);
+            }
+            break;
+        }
+        case Action::WheelTurn:
+            turn(o, pointer.steps * WHEEL_TURN, 0.0);
+            break;
+        case Action::Frame:
+            o.pivot = m_camera.scene_center;
+            if (orthographic)
+            {
+                m_camera.ymag = frame_ymag(m_camera.scene_radius, aspect());
+            }
+            else
+            {
+                o.distance = frame_distance(m_camera.scene_radius, m_camera.yfov, aspect());
+            }
+            break;
+        case Action::ViewFront:
+            set_view(o, StandardView::Front);
+            break;
+        case Action::ViewRight:
+            set_view(o, StandardView::Right);
+            break;
+        case Action::ViewTop:
+            set_view(o, StandardView::Top);
+            break;
+        case Action::ViewOpposite:
+            opposite_view(o);
+            break;
+        case Action::ToggleProjection:
+        {
+            // The pivot keeps its apparent size.
+            const double half_height = std::tan(m_camera.yfov / 2.0);
+            if (orthographic)
+            {
+                o.distance = m_camera.ymag / half_height;
+                m_camera.projection = scene::Projection::Perspective;
+            }
+            else
+            {
+                m_camera.ymag = o.distance * half_height;
+                m_camera.projection = scene::Projection::Orthographic;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        o.yaw = std::remainder(o.yaw, 2.0 * PI);
+    }
+
+    bool State::commit_camera()
+    {
+        frame::FreeCamera camera = free_camera(m_camera);
+        if (m_camera.projection == scene::Projection::Orthographic && !m_camera.first_person)
+        {
+            // Zooming changes ymag alone, so the eye backs off on its own to keep the scene in
+            // front of the near plane.
+            Orbit eye = m_camera.orbit;
+            eye.distance = orthographic_eye_distance(eye, m_camera.scene_center, m_camera.scene_radius);
+            camera.position = pose(eye).position;
+            camera.znear = orbit_near(eye.distance, m_camera.scene_radius);
+        }
+        const bool changed = m_input.scene_camera != m_camera.scene_camera || !same_camera(m_input.camera, camera);
+        m_input.scene_camera = m_camera.scene_camera;
+        m_input.camera = camera;
+        return changed;
+    }
+
+    double State::aspect() const noexcept
+    {
+        if (m_input.output_width == 0 || m_input.output_height == 0)
+        {
+            return 1.0;
+        }
+        return static_cast<double>(m_input.output_width) / static_cast<double>(m_input.output_height);
     }
 
     void State::queue_message(HudMessage message, Clock::time_point now)
@@ -216,6 +489,10 @@ namespace viewer
         }
         state.look = m_input.look;
         state.headlight = m_input.headlight;
+        if (m_input.scene_camera < m_scene_cameras.size())
+        {
+            state.scene_camera = m_scene_cameras[m_input.scene_camera].name;
+        }
         state.orthographic =
             m_input.scene_camera == scene::NONE && m_input.camera.projection == scene::Projection::Orthographic;
         if (m_fps)
