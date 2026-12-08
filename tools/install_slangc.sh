@@ -21,6 +21,10 @@ Darwin-arm64)
     asset=macos-aarch64
     sha=1d5370a07be409b94685ea4bd84b7bd191313a6b1fae8795f451009bc0dc3fd7
     ;;
+Darwin-x86_64)
+    asset=macos-x86_64
+    sha=4288c32f577d2444b211f6d40f490bfe73276c48ffc5bb8ce90e4ff29b209d2b
+    ;;
 MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64)
     asset=windows-x86_64
     sha=0e826d17396e734f6cf0e12f47f991e76ea69c8a88aaef74b8a04a0010240db5
