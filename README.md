@@ -74,7 +74,7 @@ Each [release](https://github.com/PavolUlicny/rasterminal/releases) includes por
 | Platform | Architecture | Archive |
 | --- | --- | --- |
 | Linux | x86_64 | `.tar.gz` |
-| macOS | arm64 | `.tar.gz` |
+| macOS 13.3 or newer | arm64 | `.tar.gz` |
 | Windows | x86_64 | `.zip` |
 
 Linux binaries statically link libstdc++ and libgcc and need glibc 2.28 or newer, as on RHEL 8, Debian 10 and Ubuntu 20.04. Windows binaries statically link the C runtime.
