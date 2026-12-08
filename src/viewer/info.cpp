@@ -4,6 +4,7 @@
 #include "src/import/diagnostics.h"
 #include "src/import/import.h"
 #include "src/import/resources.h"
+#include "src/platform/stack_thread.h"
 #include "src/platform/thread_pool.h"
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
@@ -16,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <future>
 #include <span>
 #include <string>
 #include <string_view>
@@ -376,7 +378,10 @@ namespace viewer
         bool printed = false;
         for (const std::string &path : files)
         {
-            const importer::ImportResult result = importer::import_scene(path, options);
+            platform::StackJob<importer::ImportResult> job(
+                platform::LOAD_STACK_BYTES, [&] { return importer::import_scene(path, options); }
+            );
+            const importer::ImportResult result = job.result().get();
             if (!result.ok)
             {
                 std::fflush(out);
