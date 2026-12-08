@@ -20,7 +20,13 @@ namespace
         int frames = 0;
         for (;;)
         {
-            std::this_thread::sleep_until(pacer.next_start());
+            // libc++ sleeps for the start minus now unchecked, so min() would overflow into a
+            // sleep of centuries.
+            const Clock::time_point start = pacer.next_start();
+            if (start > Clock::now())
+            {
+                std::this_thread::sleep_until(start);
+            }
             const Clock::time_point now = Clock::now();
             if (now >= end)
             {
