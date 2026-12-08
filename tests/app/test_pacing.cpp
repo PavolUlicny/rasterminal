@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -19,7 +20,7 @@ namespace
         int frames = 0;
         for (;;)
         {
-            app::wait_until(pacer.next_start(), [] { return false; });
+            std::this_thread::sleep_until(pacer.next_start());
             const Clock::time_point now = Clock::now();
             if (now >= end)
             {
@@ -57,25 +58,4 @@ TEST(pacing, interval_follows_the_previous_start)
     app::FramePacer uncapped(std::nullopt);
     uncapped.started(start);
     ASSERT_TRUE(uncapped.next_start() == Clock::time_point::min());
-}
-
-// Input arriving during a wait ends it at the next check instead of at the deadline.
-TEST(pacing, wait_wakes_early)
-{
-    int checks = 0;
-    const Clock::time_point begin = Clock::now();
-    const bool woken = app::wait_until(begin + std::chrono::seconds(5), [&checks] { return ++checks == 3; });
-    ASSERT_TRUE(woken);
-    ASSERT_EQ(checks, 3);
-    ASSERT_TRUE(Clock::now() - begin < std::chrono::seconds(2));
-}
-
-TEST(pacing, wait_returns_at_the_deadline)
-{
-    int checks = 0;
-    const Clock::time_point begin = Clock::now();
-    ASSERT_FALSE(app::wait_until(begin, [&checks] { return ++checks > 100; }));
-    ASSERT_EQ(checks, 1);
-    ASSERT_FALSE(app::wait_until(begin + std::chrono::milliseconds(30), [] { return false; }));
-    ASSERT_TRUE(Clock::now() >= begin + std::chrono::milliseconds(30));
 }

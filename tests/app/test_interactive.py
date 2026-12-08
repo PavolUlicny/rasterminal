@@ -91,6 +91,14 @@ def set_size(fd, cols, rows, cell_w=10, cell_h=20):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * cell_w, rows * cell_h))
 
 
+def voluntary_switches(pid):
+    """How often the main thread of `pid` has blocked, from /proc/<pid>/status."""
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith("voluntary_ctxt_switches:"):
+            return int(line.split()[1])
+    raise AssertionError("no voluntary_ctxt_switches line")
+
+
 def cpu_seconds(pid):
     """User plus system time of `pid` from /proc/<pid>/stat."""
     fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
@@ -106,6 +114,8 @@ class Viewer:
         self.initial_modes = termios.tcgetattr(self.slave)
         self.reply = reply
         self.output = bytearray()
+        # (output length after a read, monotonic time of that read)
+        self.arrivals = []
         self.lock = threading.Lock()
         self.answered = False
         self.stop = False
@@ -137,6 +147,7 @@ class Viewer:
                 return
             with self.lock:
                 self.output += data
+                self.arrivals.append((len(self.output), time.monotonic()))
                 answer = not self.answered and DSR in self.output
                 self.answered = self.answered or answer
             if answer:
@@ -151,6 +162,11 @@ class Viewer:
     def size(self):
         with self.lock:
             return len(self.output)
+
+    def arrived(self, mark):
+        """When the first byte after `mark` arrived."""
+        with self.lock:
+            return next(t for end, t in self.arrivals if end > mark)
 
     def since(self, mark):
         with self.lock:
@@ -303,6 +319,33 @@ class InteractiveTest(unittest.TestCase):
             used = cpu_seconds(viewer.pid) - before
             self.assertLess(used, 0.04, f"{used:.3f} s of CPU in 2 s idle")
         self.assertEqual(viewer.since(mark), b"")
+        self.quit(viewer)
+
+    # The idle loop blocks until something happens instead of waking to look.
+    def test_idle_wakeups(self):
+        if not Path("/proc/self/status").exists():
+            self.skipTest("no /proc")
+        viewer = self.start("--graphics", "blocks")
+        viewer.wait_frame(image_frame)
+        time.sleep(0.5)
+        before = voluntary_switches(viewer.pid)
+        time.sleep(2.0)
+        switches = voluntary_switches(viewer.pid) - before
+        self.assertLess(switches, 10, f"{switches} wakeups in 2 s idle")
+        self.quit(viewer)
+
+    # A key that renders a frame reaches the terminal without waiting out a polling interval.
+    def test_key_latency(self):
+        viewer = self.start("--graphics", "blocks", cols=40, rows=12)
+        viewer.wait_frame(image_frame)
+        for _ in range(3):
+            time.sleep(0.3)
+            mark = viewer.size()
+            sent = time.monotonic()
+            viewer.send(b"h")
+            viewer.wait_frame(image_frame, mark)
+            latency = viewer.arrived(mark) - sent
+            self.assertLess(latency, 0.05, f"{latency * 1000:.1f} ms from the key to the first byte")
         self.quit(viewer)
 
     def test_resize(self):

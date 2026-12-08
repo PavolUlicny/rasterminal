@@ -335,17 +335,9 @@ namespace app
                 bool hud = false;
             };
 
-            // Applies queued and waiting input; false on quit.
+            // Applies waiting input; false on quit.
             bool take_input(Clock::time_point now)
             {
-                const bool running = std::ranges::all_of(
-                    m_events, [&](const terminal::InputEvent &event) { return handle(event, now); }
-                );
-                m_events.clear();
-                if (!running)
-                {
-                    return false;
-                }
                 for (;;)
                 {
                     const terminal::InputEvent event = m_reader.poll();
@@ -626,23 +618,8 @@ namespace app
                 return next;
             }
 
-            // Input that arrives while waiting is queued for the next pass, not dropped.
-            void wait(std::optional<Clock::time_point> until)
-            {
-                wait_until(
-                    until,
-                    [this]
-                    {
-                        const terminal::InputEvent event = m_reader.poll();
-                        if (event.type != terminal::InputEvent::Type::None)
-                        {
-                            m_events.push_back(event);
-                            return true;
-                        }
-                        return platform::control_requested() || size_changed();
-                    }
-                );
-            }
+            // Input, a resize and control requests end the wait; the next pass reads what changed.
+            void wait(std::optional<Clock::time_point> until) const { m_reader.wait(until); }
 
             Loaded &m_loaded;
             terminal::Session &m_session;
@@ -664,7 +641,6 @@ namespace app
             // The last rendered image, valid until the next render; null before the first.
             const render::Image *m_image = nullptr;
             bool m_image_shown = false; // kitty only: an image may be on screen
-            std::vector<terminal::InputEvent> m_events;
             std::string m_out;
             Need m_need;
         };
@@ -803,9 +779,12 @@ namespace app
             // Installed before the session, which installs its own restore handlers for SIGTERM
             // and SIGHUP over these and puts these back when it is destroyed.
             const platform::InterruptHandlerGuard interrupts;
-            // Windows has no job control, which cppcheck's multi-config scan reports as constant.
+            // Windows has no job control or resize signal, which cppcheck's multi-config scan
+            // reports as constant.
             // cppcheck-suppress knownConditionTrueFalse
-            if (!platform::install_interrupt_handler() || !platform::install_job_control_handler())
+            if (!platform::install_interrupt_handler() || !platform::install_job_control_handler() ||
+                // cppcheck-suppress knownConditionTrueFalse
+                !platform::install_resize_handler())
             {
                 return fail("cannot install the signal handlers");
             }

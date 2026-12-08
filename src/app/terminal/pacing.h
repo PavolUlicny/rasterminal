@@ -2,7 +2,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <functional>
 #include <optional>
 
 namespace app
@@ -28,13 +27,4 @@ namespace app
         Clock::duration m_interval{};
         std::optional<Clock::time_point> m_previous;
     };
-
-    // How long the loop sleeps at a time while it waits, checking `wake` between sleeps. The
-    // terminal module offers no blocking wait on its input and the platform no resize
-    // notification, so the loop looks for input, size changes and control requests this often.
-    inline constexpr std::chrono::milliseconds WAKE_CHECK{ 10 };
-
-    // Sleeps until `deadline` (none: until woken), returning early, true, once `wake` returns
-    // true. `wake` runs before the first sleep and after each.
-    bool wait_until(std::optional<Clock::time_point> deadline, const std::function<bool()> &wake);
 } // namespace app
