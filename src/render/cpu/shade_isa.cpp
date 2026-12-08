@@ -543,12 +543,31 @@ namespace render::cpu::RASTERMINAL_ISA
             return radiance;
         }
 
-        // A display color to its 8-bit sRGB code per lane.
-        void encode(const real3 &display, int32_t (&codes)[3][8]) noexcept
+        // wide::encode_unorm8 by ShadeFrame::encode_table. NaN clamps to ENCODE_FLOOR and takes
+        // code 0, as saturate gives it 0.
+        i32x8 encode_unorm8(const int32_t *table, const f32x8 &display) noexcept
         {
-            simd::store(codes[0], simd::trunc_to_i32(wide::encode_unorm8(display.x)));
-            simd::store(codes[1], simd::trunc_to_i32(wide::encode_unorm8(display.y)));
-            simd::store(codes[2], simd::trunc_to_i32(wide::encode_unorm8(display.z)));
+            const f32x8 clamped = simd::min(simd::max(display, f32x8(ENCODE_FLOOR)), f32x8(1.0f));
+            const i32x8 offset = simd::as_i32(clamped) - std::bit_cast<int32_t>(ENCODE_FLOOR);
+            const i32x8 entry = simd::gather(table, offset >> 16);
+            const i32x8 code = entry >> 17;
+            return simd::select((offset & 0xffff) >= (entry & 0x1ffff), code + 1, code);
+        }
+
+        // A display color and alpha codes to RGBA8 pixels, one word each in memory order.
+        i32x8 encode(const int32_t *table, const real3 &display, const i32x8 &alpha) noexcept
+        {
+            const i32x8 r = encode_unorm8(table, display.x);
+            const i32x8 g = encode_unorm8(table, display.y);
+            const i32x8 b = encode_unorm8(table, display.z);
+            if constexpr (std::endian::native == std::endian::little)
+            {
+                return r | (g << 8) | (b << 16) | (alpha << 24);
+            }
+            else
+            {
+                return (r << 24) | (g << 16) | (b << 8) | alpha;
+            }
         }
 
         real3 tone_map(frame::ToneMapper mapper, const real3 &c) noexcept
@@ -616,8 +635,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
         const uint32_t end_x = tile.x + TILE_SIZE < f.width ? tile.x + TILE_SIZE : f.width;
         const uint32_t end_y = tile.y + TILE_SIZE < f.height ? tile.y + TILE_SIZE : f.height;
-        alignas(32) int32_t codes[3][8];
-        alignas(32) int32_t alpha_codes[8];
+        alignas(32) int32_t pixels[8];
         for (uint32_t y = tile.y; y < end_y; ++y)
         {
             real3 back = solid;
@@ -671,36 +689,67 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     mapped = wide::select(covered, real3(STAND_IN), mapped);
                 }
-                const uint32_t count = end_x - x0 < 8 ? end_x - x0 : 8;
-                uint8_t *out = row + (size_t{ x0 } * 4);
                 if (transparent)
                 {
                     // Premultiplied P and alpha = max(1 - mean(T), max(P)), stored straight.
                     const f32x8 alpha = simd::max(1.0f - t, simd::max(mapped.x, simd::max(mapped.y, mapped.z)));
                     const m32x8 visible = alpha >= (1.0f / 255.0f);
                     const f32x8 divisor = simd::select(visible, alpha, f32x8(1.0f));
-                    encode(wide::select(visible, mapped / divisor, none), codes);
+                    const i32x8 alpha_codes = simd::trunc_to_i32(
+                        simd::select(visible, wide::floor((wide::saturate(alpha) * 255.0f) + 0.5f), f32x8(0.0f))
+                    );
                     simd::store(
-                        alpha_codes, simd::trunc_to_i32(simd::select(
-                                         visible, wide::floor((wide::saturate(alpha) * 255.0f) + 0.5f), f32x8(0.0f)
-                                     ))
+                        pixels, encode(f.encode_table, wide::select(visible, mapped / divisor, none), alpha_codes)
                     );
                 }
                 else
                 {
                     // TODO(4.6): look.dither dithers the display color before encoding.
                     // TODO(5.2): edges and the overlay draw over the composite.
-                    encode(wide::display_color(mapped, real3(t), back), codes);
-                    simd::store(alpha_codes, i32x8(255));
+                    simd::store(
+                        pixels, encode(f.encode_table, wide::display_color(mapped, real3(t), back), i32x8(255))
+                    );
                 }
-                for (uint32_t i = 0; i < count; ++i)
+                // A constant size for full runs keeps the copy a vector move.
+                uint8_t *out = row + (size_t{ x0 } * 4);
+                if (end_x - x0 >= 8)
                 {
-                    out[(i * 4) + 0] = static_cast<uint8_t>(codes[0][i]);
-                    out[(i * 4) + 1] = static_cast<uint8_t>(codes[1][i]);
-                    out[(i * 4) + 2] = static_cast<uint8_t>(codes[2][i]);
-                    out[(i * 4) + 3] = static_cast<uint8_t>(alpha_codes[i]);
+                    std::memcpy(out, pixels, sizeof pixels);
+                }
+                else
+                {
+                    std::memcpy(out, pixels, size_t{ end_x - x0 } * sizeof(int32_t));
                 }
             }
+        }
+    }
+
+    // Each bucket's code at its start and, where the code at its end differs, the first offset
+    // with the higher code by bisection, which needs the encode not to decrease within a bucket.
+    // tests/render/test_cpu_shading.cpp checks the floats around every code boundary.
+    void RASTERMINAL_KERNEL_CALL fill_encode_table(int32_t *table) noexcept
+    {
+        constexpr auto floor_bits = std::bit_cast<int32_t>(ENCODE_FLOOR);
+        constexpr int32_t bucket = 0x10000;
+        const auto code_at = [](int32_t bits)
+        { return static_cast<int32_t>(scalar::encode_unorm8(std::bit_cast<float>(bits))); };
+        for (size_t b = 0; b < ENCODE_BUCKETS; ++b)
+        {
+            const int32_t first = floor_bits + (static_cast<int32_t>(b) * bucket);
+            const int32_t code = code_at(first);
+            int32_t next = bucket;
+            if (b + 1 < ENCODE_BUCKETS && code_at(first + bucket - 1) != code)
+            {
+                int32_t below = first;
+                int32_t above = first + bucket - 1;
+                while (above - below > 1)
+                {
+                    const int32_t middle = below + ((above - below) / 2);
+                    (code_at(middle) != code ? above : below) = middle;
+                }
+                next = above - first;
+            }
+            table[b] = static_cast<int32_t>((static_cast<uint32_t>(code) << 17U) | static_cast<uint32_t>(next));
         }
     }
 

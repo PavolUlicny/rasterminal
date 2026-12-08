@@ -8,5 +8,6 @@ void RASTERMINAL_KERNEL_CALL
 shade_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept;
 void RASTERMINAL_KERNEL_CALL
 composite_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept;
+void RASTERMINAL_KERNEL_CALL fill_encode_table(int32_t *table) noexcept;
 void RASTERMINAL_KERNEL_CALL
 environment_probe(const ShadeEnvironment &env, EnvironmentProbe probe, const SharedArrays &arrays) noexcept;

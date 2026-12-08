@@ -159,6 +159,8 @@ namespace render::cpu
         void(RASTERMINAL_KERNEL_CALL *composite_tile)(
             const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
         ) noexcept = nullptr;
+        // Fills the ENCODE_BUCKETS entries of ShadeFrame::encode_table for this level.
+        void(RASTERMINAL_KERNEL_CALL *fill_encode_table)(int32_t *table) noexcept = nullptr;
         // Evaluates the environment lookups the kernels use on `arrays` (EnvironmentProbe), for
         // the tests.
         void(RASTERMINAL_KERNEL_CALL *environment_probe)(

@@ -37,6 +37,16 @@ namespace render::cpu
         int32_t first_texel[MAX_TEXTURE_LEVELS] = {}; // where each level starts, in texels
     };
 
+    // The composite's 8-bit sRGB encode as a lookup (Kernels::fill_encode_table) that gives the
+    // code of the level's encode_unorm8 for every float. A display value clamps to
+    // [ENCODE_FLOOR, 1], below which every code is 0, and its bits less ENCODE_FLOOR's pick a
+    // bucket by their upper bits (13 binades of 128 buckets) and an offset by the low 16. Entry
+    // b holds the code at the bucket's start shifted left by 17 and, below that, the offset of the
+    // first value one code higher, or 2^16 when the bucket has none: buckets are narrow enough to
+    // hold at most one boundary. The last bucket holds 1 alone.
+    inline constexpr float ENCODE_FLOOR = 0x1p-13f;
+    inline constexpr size_t ENCODE_BUCKETS = (13 * 128) + 1;
+
     // The core material slots in the order ShadeInstance::uvs lists their streams.
     enum class CoreSlot : uint8_t
     {
@@ -150,6 +160,7 @@ namespace render::cpu
         uint32_t height = 0;
         uint8_t *pixels = nullptr; // RGBA8 rows, sRGB-encoded, straight alpha
         size_t stride = 0;
+        const int32_t *encode_table = nullptr; // ENCODE_BUCKETS entries
     };
 
     // A tile's HDR radiance and transmittance between shading and composite (PLAN 5.9), float32

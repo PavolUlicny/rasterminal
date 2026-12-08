@@ -74,7 +74,10 @@ namespace render
         class CpuBackend final : public Backend
         {
           public:
-            CpuBackend(platform::ThreadPool &pool, const cpu::Kernels &kernels) : m_pool(pool), m_kernels(kernels) {}
+            CpuBackend(platform::ThreadPool &pool, const cpu::Kernels &kernels) : m_pool(pool), m_kernels(kernels)
+            {
+                m_kernels.fill_encode_table(m_encode_table.data());
+            }
             ~CpuBackend() override = default;
 
             CpuBackend(const CpuBackend &) = delete;
@@ -143,6 +146,7 @@ namespace render
                 );
                 shade.pixels = m_pixels.data();
                 shade.stride = stride;
+                shade.encode_table = m_encode_table.data();
                 const Clock::time_point binned = Clock::now();
                 const std::vector<cpu::BinChunk> &chunks = m_front_end.chunks();
                 const uint32_t tiles_x = m_front_end.tiles_x();
@@ -356,6 +360,7 @@ namespace render
             std::vector<uint32_t> m_instance;
             std::vector<uint32_t> m_primitive;
             std::vector<uint8_t> m_pixels;
+            std::array<int32_t, cpu::ENCODE_BUCKETS> m_encode_table{};
             std::vector<SlotScratch> m_slots; // per pool slot
             Image m_image;
             FrameStats m_stats;
