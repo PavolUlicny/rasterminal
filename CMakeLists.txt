@@ -732,7 +732,9 @@ set(RASTERMINAL_APP_SOURCES
   src/app/terminal/startup.cpp
   src/app/terminal/launch.cpp
   src/app/terminal/headless.cpp
-  src/app/terminal/bench.cpp)
+  src/app/terminal/bench.cpp
+  src/app/terminal/fps_counter.cpp
+  src/app/terminal/pacing.cpp)
 add_executable(rasterminal
   src/app/terminal/main.cpp
   ${RASTERMINAL_APP_SOURCES}
@@ -869,6 +871,8 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/app/test_progress_line.cpp
     tests/app/test_supersample.cpp
     tests/app/test_bench.cpp
+    tests/app/test_fps_counter.cpp
+    tests/app/test_pacing.cpp
     tests/input/test_bindings.cpp
     tests/input/test_mapper.cpp
     tests/parity/image_diff.cpp
