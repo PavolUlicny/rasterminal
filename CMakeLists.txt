@@ -844,6 +844,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/frame/test_runtime.cpp
     tests/render/test_interfaces.cpp
     tests/render/test_backends.cpp
+    tests/render/test_cpu_visibility.cpp
     tests/render/cpu/test_isa.cpp
     tests/render/cpu/test_shared_math.cpp
     tests/render/cpu/test_simd.cpp
