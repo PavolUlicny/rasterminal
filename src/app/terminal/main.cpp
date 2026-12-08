@@ -2,6 +2,7 @@
 #include "src/app/terminal/headless.h"
 #include "src/app/terminal/help.h"
 #include "src/app/terminal/interactive.h"
+#include "src/platform/console.h"
 #include "src/version.h"
 #include "src/viewer/command_line.h"
 #include "src/viewer/config.h"
@@ -29,6 +30,8 @@ namespace
 
 int main(int argc, char *argv[])
 {
+    // Only Windows consoles need it.
+    [[maybe_unused]] const platform::Utf8ConsoleOutput utf8_output;
     const std::vector<std::string_view> args(argv + 1, argv + argc);
     const auto line = viewer::read_command_line(args);
     if (!line)
