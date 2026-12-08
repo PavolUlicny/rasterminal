@@ -17,10 +17,9 @@ namespace platform
     // commit as the stack reaches them.
     inline constexpr size_t LOAD_STACK_BYTES = size_t{ sizeof(void *) >= 8 ? 64U : 16U } << 20U;
 
-    // A thread running `body` on a stack of `stack_bytes`, joined on destruction. It starts with
-    // the creating thread's signal mask, as std::thread does, so one created while the signal
-    // handlers are installed needs a WorkerSignalMask around it. Throws std::system_error when
-    // the thread cannot start.
+    // A thread running `body` on a stack of `stack_bytes`, joined on destruction. It blocks the
+    // signals a WorkerSignalMask blocks, since it may outlive the installing of the handlers.
+    // Throws std::system_error when the thread cannot start.
     class StackThread
     {
       public:

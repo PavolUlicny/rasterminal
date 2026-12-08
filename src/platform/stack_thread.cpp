@@ -1,5 +1,7 @@
 #include "src/platform/stack_thread.h"
 
+#include "src/platform/control.h"
+
 #include <cerrno>
 #include <cstddef>
 #include <functional>
@@ -76,6 +78,7 @@ namespace platform
             error = pthread_attr_setstacksize(&attributes, stack_bytes);
             if (error == 0)
             {
+                const WorkerSignalMask mask;
                 error = pthread_create(&m_thread, &attributes, run, owned.get());
             }
             pthread_attr_destroy(&attributes);
