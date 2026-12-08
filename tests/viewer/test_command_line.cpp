@@ -6,6 +6,7 @@
 #include "src/viewer/options.h"
 #include "src/viewer/settings.h"
 
+#include <clocale>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -288,6 +289,74 @@ TEST(viewer_command_line, numbers)
     expect_error({ "--yaw" }, "--yaw: needs a value");
 }
 
+// The grammar of std::from_chars in its general format, which the parser held before and must
+// keep: no '+', whitespace or hexadecimal, infinity and NaN as words, and a nonzero value that
+// rounds to zero is out of range.
+TEST(viewer_command_line, number_grammar)
+{
+    const auto exposure = [](std::string_view text) { return settings_of({ "--exposure", text }).exposure; };
+    ASSERT_EQ(exposure("1."), 1.0);
+    ASSERT_EQ(exposure(".5"), 0.5);
+    ASSERT_EQ(exposure("-.5"), -0.5);
+    ASSERT_EQ(exposure("00012"), 12.0);
+    ASSERT_EQ(exposure("1E+2"), 100.0);
+    ASSERT_EQ(exposure("0.1"), 0.1);
+    ASSERT_EQ(exposure("0e999999"), 0.0);
+    // Past the exact fast path: 23 is above the largest exact power of ten, and the digits
+    // exceed a 64-bit significand. Both must still round once from the text.
+    ASSERT_EQ(exposure("1e23"), 1e23);
+    ASSERT_EQ(exposure("123456789012345678901234567890"), 123456789012345678901234567890.0);
+    ASSERT_EQ(exposure("1.7976931348623157e308"), 1.7976931348623157e308);
+    ASSERT_TRUE(exposure("4.9e-324") > 0.0);
+
+    for (const std::string_view bad :
+         { "+1", "+inf", "0x10", "0x1p3", "-0x1",  "1 ",    "\t1",    "1\n",  ".",        "-",    "--1", "-+1", "e5",
+           "1e", "1e+",  "1e-",  "._5",   "1_000", "1.5.2", "infity", "nan(", "nan(a-b)", "nan)", "1d",  "1f" })
+    {
+        expect_error({ "--exposure", bad }, "--exposure: '" + std::string(bad) + "' is not a number");
+    }
+    for (const std::string_view non_finite :
+         { "INF", "-inf", "Infinity", "-INFINITY", "NaN", "-nan", "nan()", "NAN(abc_123)" })
+    {
+        expect_error(
+            { "--exposure", non_finite }, "--exposure: '" + std::string(non_finite) + "' is not a finite number"
+        );
+    }
+    for (const std::string_view huge : { "-1e999", "1e99999999999", "2e-324", "1e-400", "-1e-400", "0.0001e-320" })
+    {
+        expect_error({ "--exposure", huge }, "--exposure: '" + std::string(huge) + "' is out of range");
+    }
+}
+
+// A comma-decimal locale must not change how options parse. Hosts without such a locale
+// installed skip the check. The tests run on one thread, so setlocale races nothing.
+TEST(viewer_command_line, numbers_ignore_the_process_locale)
+{
+    const char *current = std::setlocale(LC_NUMERIC, nullptr); // NOLINT(concurrency-mt-unsafe)
+    const std::string saved = current != nullptr ? current : "C";
+    bool switched = false;
+    for (const char *name : { "de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "de-DE" })
+    {
+        if (std::setlocale(LC_NUMERIC, name) != nullptr) // NOLINT(concurrency-mt-unsafe)
+        {
+            switched = true;
+            break;
+        }
+    }
+    // The long one takes the C library's parser rather than the exact fast path.
+    const auto point = parse({ "--exposure", "1.5" });
+    const auto long_point = parse({ "--exposure", "1.00000000000000000000000001" });
+    const auto comma = parse({ "--exposure", "1,5" });
+    std::setlocale(LC_NUMERIC, saved.c_str()); // NOLINT(concurrency-mt-unsafe)
+    if (!switched)
+    {
+        return;
+    }
+    ASSERT_TRUE(point && point->exposure == 1.5);
+    ASSERT_TRUE(long_point && long_point->exposure == 1.0);
+    ASSERT_TRUE(!comma);
+}
+
 TEST(viewer_command_line, words)
 {
     const auto s = settings_of({ "--style",
@@ -454,7 +523,8 @@ TEST(viewer_command_line, vectors)
 {
     const auto position = held(settings_of({ "--camera-position", "-1.5,0,1e3" }).camera_position);
     ASSERT_TRUE(position.x == -1.5 && position.y == 0.0 && position.z == 1000.0);
-    for (const std::string_view bad : { "1,2", "1,2,3,4", "1,2,inf", "1,2,nan", "1,,3", "a,b,c", "1;2;3" })
+    for (const std::string_view bad : { "1,2", "1,2,3,4", "1,2,inf", "1,2,nan", "1,,3", "a,b,c", "1;2;3", "1,2,+3",
+                                        "1,2,0x1", "1,2,1e-400", "1, 2,3" })
     {
         expect_error(
             { "--camera-target", bad },
