@@ -28,10 +28,10 @@ unusedFunction:src/prep/material.h
 unusedFunction:src/prep/spherical_harmonics.cpp
 unusedFunction:src/prep/prepare.cpp
 unusedFunction:src/render/cpu/cpu_backend.cpp
+unusedFunction:src/render/gpu/gpu_backend.cpp
 unusedFunction:src/render/gpu/vulkan/device.cpp
 unusedFunction:src/render/gpu/vulkan/device.h
 unusedFunction:src/render/gpu/vulkan/passes.cpp
-unusedFunction:src/render/gpu/vulkan/pipelines.cpp
 unusedFunction:src/terminal/geometry.cpp
 unusedFunction:src/terminal/geometry.h
 unusedFunction:src/terminal/input.h
@@ -45,6 +45,9 @@ unusedFunction:src/viewer/hud_content.cpp
 unusedFunction:src/terminal/session.cpp
 unusedFunction:src/terminal/viewport.cpp
 unusedFunction:src/viewer/options.cpp
+
+// The build generates the embedded shader header, so cppcheck cannot find it.
+missingInclude:src/render/gpu/gpu_backend.cpp
 
 // MikkTSpace calls these through the function pointers in its interface struct.
 unusedFunction:src/prep/mikktspace.cpp

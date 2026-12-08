@@ -627,7 +627,8 @@ rasterminal_module(frame
 set(RASTERMINAL_RENDER_SOURCES
   src/render/background.cpp
   src/render/cpu/isa.cpp
-  src/render/cpu/cpu_backend.cpp)
+  src/render/cpu/cpu_backend.cpp
+  src/render/gpu/gpu_backend.cpp)
 set(RASTERMINAL_RENDER_LIBS "")
 if(RASTERMINAL_GPU)
   list(APPEND RASTERMINAL_RENDER_SOURCES
@@ -643,6 +644,8 @@ if(RASTERMINAL_GPU)
   # VMA's implementation is vendored code: its warnings are not ours.
   set_source_files_properties(src/render/gpu/vulkan/vma.cpp
     PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
+  # Without it, create_gpu_backend reports that the build has no GPU backend.
+  set_property(SOURCE src/render/gpu/gpu_backend.cpp APPEND PROPERTY COMPILE_DEFINITIONS RASTERMINAL_GPU)
 endif()
 rasterminal_module(render
   SOURCES ${RASTERMINAL_RENDER_SOURCES}
@@ -652,6 +655,10 @@ rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp)
 # The shared shading math compiles as Slang too (PLAN 5.12); its C++ half is in kernels_isa.cpp.
 if(RASTERMINAL_GPU)
   rasterminal_check_shaders(rasterminal_render SHADERS shared_math_check.slang evaluate compute)
+  rasterminal_embed_shaders(rasterminal_render NAMESPACE shaders
+    SHADERS
+      background_equirect background.slang background_equirect compute
+      background_cube background.slang background_cube compute)
 endif()
 rasterminal_module(terminal
   SOURCES
