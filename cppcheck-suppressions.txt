@@ -11,6 +11,8 @@ unusedFunction:src/import/resources.h
 unusedFunction:src/frame/frame_desc.h
 unusedFunction:src/frame/runtime.h
 unusedFunction:src/math/camera.h
+unusedFunction:src/output/sixel/sixel_presenter.cpp
+unusedFunction:src/terminal/geometry.h
 unusedFunction:src/input/mapper.h
 unusedFunction:src/output/kitty/kitty_presenter.cpp
 unusedFunction:src/output/sixel/sixel_palette.h
@@ -41,6 +43,10 @@ unusedFunction:src/prep/mikktspace.cpp
 
 // The Windows shared-memory stub makes the kitty presenter's shared-memory check appear constant.
 unmatchedSuppression:src/output/kitty/kitty_presenter.cpp
+// Whether cppcheck reports these depends on the order it reads the files in, which differs
+// between checkouts.
+unmatchedSuppression:src/output/sixel/sixel_presenter.cpp
+unmatchedSuppression:src/terminal/geometry.h
 
 // Header suppressions have no unmatched pair because headers are not primary inputs.
 
