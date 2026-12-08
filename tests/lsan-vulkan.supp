@@ -1,0 +1,5 @@
+# LeakSanitizer suppressions for runs with the Vulkan validation layer.
+# The renderer keeps one VkInstance per validation setting for the whole process and never
+# destroys it (src/render/gpu/vulkan/instance.cpp says why), so the layer's per-instance state is
+# still allocated at exit.
+leak:libVkLayer_khronos_validation.so
