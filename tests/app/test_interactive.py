@@ -36,6 +36,9 @@ ALT_ENTER = b"\x1b[?1049h"
 ALT_LEAVE = b"\x1b[?1049l"
 UPPER_HALF = "▀".encode()
 DSR = b"\x1b[5n"
+CELL_SIZE_QUERY = b"\x1b[16t"
+KITTY_KEYS_PUSH = b"\x1b[>31u"
+KITTY_KEYS_POP = b"\x1b[<u"
 
 # Synchronized output on, so each frame arrives between SYNC_BEGIN and SYNC_END.
 PLAIN_REPLY = b"\x1b[?2026;2$y\x1b[?62;22c\x1b[0n"
@@ -45,12 +48,33 @@ KITTY_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t" + PLAIN_REPLY
 KITTY_PIXEL_MOUSE_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[?1016;2$y" + PLAIN_REPLY
 # Sixel in DA1 with xterm's geometry and register replies, and a 10x20-pixel cell.
 SIXEL_REPLY = b"\x1b[6;20;10t\x1b[?2026;2$y\x1b[?62;4;22c\x1b[?2;0;1000;600S\x1b[?1;0;256S\x1b[0n"
+# The kitty keyboard flags reply before DA1, so the viewer pushes its flags and keys arrive as CSI u.
+KITTY_KEYS_REPLY = b"\x1b[?0u" + PLAIN_REPLY
+
+
+
+def leave_bytes(kitty_keys=False):
+    """What the viewer sends to leave the terminal with synchronized output and the file name in
+    the title: the resets for a frame cut short, then every mode it set undone in reverse."""
+    return (b"\x1b\\\x1b[?2026l\x1b[?7h\x1b[0m\x1b[23;0t\x1b[?1002l\x1b[?1006l\x1b[?25h"
+            + (KITTY_KEYS_POP if kitty_keys else b"") + ALT_LEAVE)
+
+
+def enter_bytes(kitty_keys=False):
+    return (ALT_ENTER + (KITTY_KEYS_PUSH if kitty_keys else b"")
+            + b"\x1b[?25l\x1b[?1006h\x1b[?1002h\x1b[22;0t\x1b]2;spot_wide.gltf\x1b\\")
+
+
+LEAVE = leave_bytes()
+ENTER = enter_bytes()
 
 # The session leader of the pty. It starts the command in its own foreground process group and
 # reports on a pipe: "pid N", "stopped" when the job stops, "exit N" or "signal N" at the end. A
-# line "fg" on its command pipe continues a stopped job in the foreground.
+# stopped job waits for a line on its command pipe: "fg" continues it in the foreground, "bg" in
+# the background, and "term" sends SIGTERM and then SIGCONT in the background, as a shell's kill
+# does.
 JOB_SHELL = r"""
-import fcntl, os, signal, sys, termios
+import fcntl, os, resource, signal, sys, termios
 report, commands = int(sys.argv[1]), os.fdopen(int(sys.argv[2]))
 os.setsid()
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -63,6 +87,8 @@ if pid == 0:
     # that inherited SIGINT and SIGQUIT ignored.
     for number in (signal.SIGTTOU, signal.SIGINT, signal.SIGQUIT):
         signal.signal(number, signal.SIG_DFL)
+    # SIGQUIT would leave a core file in the repository.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.execv(sys.argv[3], sys.argv[3:])
 try:
     os.setpgid(pid, pid)
@@ -75,9 +101,13 @@ while True:
     if os.WIFSTOPPED(status):
         os.tcsetpgrp(0, os.getpgrp())
         os.write(report, b"stopped\n")
-        if commands.readline().strip() == "fg":
+        command = commands.readline().strip()
+        if command == "fg":
             os.tcsetpgrp(0, pid)
-            os.killpg(pid, signal.SIGCONT)
+        elif command == "term":
+            os.killpg(pid, signal.SIGTERM)
+        os.killpg(pid, signal.SIGCONT)
+        os.write(report, b"continued\n")
         continue
     if os.WIFSIGNALED(status):
         os.write(report, b"signal %d\n" % os.WTERMSIG(status))
@@ -105,40 +135,41 @@ def cpu_seconds(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
 
-class Viewer:
-    """rasterminal on a pty, with the output collected on a thread."""
+class Terminal:
+    """A pty whose output a thread collects, answering the viewer's startup query once with
+    `reply` (None leaves it to the test). `local_flags` are added to the pty's c_lflag and
+    `input_flags` to its c_iflag. The reader stops reading once `pause_at` has arrived, as a
+    terminal that stopped reading would."""
 
-    def __init__(self, *args, reply=PLAIN_REPLY, cols=80, rows=24, cell=(10, 20)):
+    def __init__(self, reply, cols, rows, cell, local_flags=0, input_flags=0, pause_at=None):
         self.master, self.slave = os.openpty()
         set_size(self.slave, cols, rows, *cell)
-        self.slave_name = os.ttyname(self.slave)
+        modes = termios.tcgetattr(self.slave)
+        modes[0] |= input_flags
+        modes[3] |= local_flags
+        termios.tcsetattr(self.slave, termios.TCSANOW, modes)
+        # Writes to the slave from outside the session.
+        self.probe = os.open(os.ttyname(self.slave), os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
         self.initial_modes = termios.tcgetattr(self.slave)
+        self.initial_flags = fcntl.fcntl(self.slave, fcntl.F_GETFL)
         self.reply = reply
         self.output = bytearray()
         # (output length after a read, monotonic time of that read)
         self.arrivals = []
         self.lock = threading.Lock()
-        self.answered = False
+        self.answered = reply is None
         self.stop = False
-        report_r, report_w = os.pipe()
-        command_r, command_w = os.pipe()
-        self.report = os.fdopen(report_r)
-        self.commands = os.fdopen(command_w, "w")
-        self.stderr = tempfile.TemporaryFile()
-        env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
-        env.pop("RASTERMINAL_CPU_ISA", None)
-        command = [str(RASTERMINAL), "--no-config", *map(str, args), str(FIXTURE)]
-        self.shell = subprocess.Popen([sys.executable, "-c", JOB_SHELL, str(report_w), str(command_r), *command],
-                                      stdin=self.slave, stdout=self.slave, stderr=self.stderr, env=env,
-                                      pass_fds=(report_w, command_r))
-        os.close(report_w)
-        os.close(command_r)
+        # Cleared, the reader leaves the output in the pty.
+        self.reading = threading.Event()
+        self.reading.set()
+        self.pause_at = pause_at
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
-        self.pid = int(self.next_report().split()[1])
 
     def _read(self):
         while not self.stop:
+            if not self.reading.wait(0.05):
+                continue
             ready, _, _ = select.select([self.master], [], [], 0.05)
             if not ready:
                 continue
@@ -151,23 +182,11 @@ class Viewer:
                 self.arrivals.append((len(self.output), time.monotonic()))
                 answer = not self.answered and DSR in self.output
                 self.answered = self.answered or answer
+                if self.pause_at is not None and self.pause_at in self.output:
+                    self.pause_at = None
+                    self.reading.clear()
             if answer:
                 os.write(self.master, self.reply)
-
-    def modes(self):
-        """The terminal modes now. macOS revokes the descriptors of a session's terminal when its
-        leader exits, so this opens the device again."""
-        fd = os.open(self.slave_name, os.O_RDWR | os.O_NOCTTY)
-        try:
-            return termios.tcgetattr(fd)
-        finally:
-            os.close(fd)
-
-    def next_report(self):
-        ready, _, _ = select.select([self.report], [], [], TIMEOUT)
-        if not ready:
-            raise AssertionError("the job shell reported nothing")
-        return self.report.readline().strip()
 
     def size(self):
         with self.lock:
@@ -210,6 +229,89 @@ class Viewer:
     def send(self, data):
         os.write(self.master, data)
 
+    def modes(self):
+        """The terminal modes now, through the master, which reports the slave's: macOS revokes
+        the slave descriptors when the session leader exits."""
+        return termios.tcgetattr(self.master)
+
+    def raw(self):
+        """Whether the viewer has the pty in its raw mode."""
+        return self.modes()[3] & (termios.ECHO | termios.ICANON) == 0
+
+    def pause_output(self):
+        """Stops the output as another program would with tcflow, then fills what macOS still
+        queues while stopped (Linux refuses the writes at once)."""
+        termios.tcflow(self.slave, termios.TCOOFF)
+        padding = b"x" * 4096
+        end = time.monotonic() + 2
+        while time.monotonic() < end:
+            try:
+                os.write(self.probe, padding)
+            except BlockingIOError:
+                return
+        raise AssertionError("the stopped output kept taking bytes")
+
+    def drained(self, mark):
+        """The output from `mark` once the reader has everything written before this call: a
+        marker written to the pty now arrives after all of it."""
+        marker = b"RASTERMINAL_DRAINED_%d" % self.size()
+        os.write(self.probe, marker)
+        out = self.wait_for(lambda out: marker in out, mark)
+        return out[:out.index(marker)]
+
+    def output_paused(self, mark):
+        """Whether the output is still stopped: a write from outside is refused or never shows."""
+        marker = b"OUTPUT_MUST_STAY_PAUSED"
+        try:
+            os.write(self.probe, marker)
+        except BlockingIOError:
+            return True
+        # Shows within this time only if the output runs, so a slow machine errs toward passing.
+        time.sleep(0.05)
+        return marker not in self.since(mark)
+
+    def close_terminal(self):
+        self.stop = True
+        self.reader.join()
+        os.close(self.probe)
+        os.close(self.master)
+        os.close(self.slave)
+
+
+class Viewer(Terminal):
+    """rasterminal on a pty under the job shell."""
+
+    def __init__(self, *args, reply=PLAIN_REPLY, cols=80, rows=24, cell=(10, 20), **modes):
+        super().__init__(reply, cols, rows, cell, **modes)
+        report_r, report_w = os.pipe()
+        command_r, command_w = os.pipe()
+        self.report = os.fdopen(report_r)
+        self.commands = os.fdopen(command_w, "w")
+        self.stderr = tempfile.TemporaryFile()
+        env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
+        env.pop("RASTERMINAL_CPU_ISA", None)
+        command = [str(RASTERMINAL), "--no-config", *map(str, args), str(FIXTURE)]
+        self.shell = subprocess.Popen([sys.executable, "-c", JOB_SHELL, str(report_w), str(command_r), *command],
+                                      stdin=self.slave, stdout=self.slave, stderr=self.stderr, env=env,
+                                      pass_fds=(report_w, command_r))
+        os.close(report_w)
+        os.close(command_r)
+        self.pid = int(self.next_report().split()[1])
+
+    def next_report(self):
+        ready, _, _ = select.select([self.report], [], [], TIMEOUT)
+        if not ready:
+            raise AssertionError("the job shell reported nothing")
+        return self.report.readline().strip()
+
+    def command(self, line):
+        """Continues the stopped job as `line` says (see JOB_SHELL), once SIGCONT is sent."""
+        self.commands.write(line + "\n")
+        self.commands.flush()
+        report = self.next_report()
+        if report != "continued":
+            raise AssertionError(f"the job shell reported {report!r} for {line!r}")
+
     def finish(self):
         """The job's end as the shell reported it ("exit N" or "signal N")."""
         result = self.next_report()
@@ -228,12 +330,65 @@ class Viewer:
                 pass
             self.shell.kill()
             self.shell.wait()
-        self.stop = True
-        self.reader.join()
+        self.close_terminal()
         for f in (self.report, self.commands, self.stderr):
             f.close()
-        os.close(self.master)
-        os.close(self.slave)
+
+
+# An interactive shell as the session leader of the pty, with the pipe for the job's pid on fd 3
+# (sh redirects single digits only). bash started as sh reads no startup files, so the prompt and
+# the modes are its own.
+SHELL_LEADER = r"""
+import fcntl, os, sys, termios
+os.setsid()
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+os.dup2(int(sys.argv[2]), 3)
+os.execv(sys.argv[1], ["sh", "-i"])
+"""
+PROMPT = b"RASTERMINAL_SHELL_READY>"
+
+
+class Shell(Terminal):
+    """A real interactive shell on a pty, which the test types into."""
+
+    def __init__(self, path, reply):
+        super().__init__(reply, 80, 24, (10, 20))
+        self.pids = os.pipe()
+        env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor", PS1=PROMPT.decode())
+        env.pop("ENV", None)
+        env.pop("RASTERMINAL_CPU_ISA", None)
+        self.process = subprocess.Popen([sys.executable, "-c", SHELL_LEADER, path, str(self.pids[1])],
+                                        stdin=self.slave, stdout=self.slave, stderr=self.slave, env=env,
+                                        pass_fds=(self.pids[1],))
+        os.close(self.pids[1])
+
+    def shell_modes(self):
+        """The pty's modes while the shell waits in `read`, where line editing leaves them alone."""
+        mark = self.size()
+        self.send(b"printf '%s%s\\n' RASTERMINAL_ TERMIOS_READY; read -r gate\n")
+        self.wait_for(lambda out: b"RASTERMINAL_TERMIOS_READY" in out, mark)
+        modes = self.modes()
+        mark = self.size()
+        self.send(b"\n")
+        self.wait_for(lambda out: PROMPT in out, mark)
+        return modes
+
+    def launch(self, *args):
+        """Starts the viewer as a job that reports its pid on a pipe before exec; the pid."""
+        quoted = " ".join("'" + str(a).replace("'", "'\\''") + "'" for a in
+                          [RASTERMINAL, "--no-config", "--backend", "cpu", *args, FIXTURE])
+        self.send(f"sh -c 'printf \"%s\\n\" \"$$\" >&3; exec \"$@\"' rasterminal {quoted}\n".encode())
+        ready, _, _ = select.select([self.pids[0]], [], [], TIMEOUT)
+        if not ready:
+            raise AssertionError("the job reported no pid")
+        return int(os.read(self.pids[0], 64).split()[0])
+
+    def close(self):
+        if self.process.poll() is None:
+            os.killpg(self.process.pid, signal.SIGKILL)
+            self.process.wait()
+        self.close_terminal()
+        os.close(self.pids[0])
 
 
 def gpu_required():
@@ -253,6 +408,11 @@ class InteractiveTest(unittest.TestCase):
         viewer = Viewer("--backend", "cpu", *args, **kwargs)
         self.addCleanup(viewer.close)
         return viewer
+
+    def assert_restored(self, viewer):
+        """The modes and the file status flags of the pty as they were before the viewer."""
+        self.assertEqual(viewer.modes(), viewer.initial_modes)
+        self.assertEqual(fcntl.fcntl(viewer.slave, fcntl.F_GETFL), viewer.initial_flags)
 
     def quit(self, viewer):
         viewer.send(b"q")
@@ -368,6 +528,59 @@ class InteractiveTest(unittest.TestCase):
         self.assertIn(b"\x1b[29;1H", frame)
         self.assertIn(b"\x1b[30;1H", frame)
         self.assertIn(b"? help", frame)
+        # Blocks draw no pixels, so nothing asks for the cell size.
+        self.assertNotIn(CELL_SIZE_QUERY, viewer.since(mark))
+        self.quit(viewer)
+
+    def resize_and_answer(self, viewer, cols, rows, window_cell, answer):
+        """Resizes the pty and answers the cell-size request that follows with `answer`
+        (width, height), or leaves it unanswered for None. Returns the mark before the resize."""
+        mark = viewer.size()
+        set_size(viewer.slave, cols, rows, *window_cell)
+        viewer.wait_for(lambda out: CELL_SIZE_QUERY in out, mark)
+        if answer:
+            viewer.send(b"\x1b[6;%d;%dt" % (answer[1], answer[0]))
+        return mark
+
+    # A font zoom: the terminal answers the request after SIGWINCH, and the next frame uses the
+    # answer, over the window's pixels per cell (which can include padding) and without them.
+    def test_cell_size_after_resize(self):
+        for window_cell in ((12, 24), (0, 0)):
+            with self.subTest(window_cell=window_cell):
+                viewer = self.start(reply=KITTY_REPLY, cell=(10, 20) if window_cell[0] else (0, 0))
+                viewer.wait_frame(kitty_frame)
+                mark = self.resize_and_answer(viewer, 60, 20, window_cell, (11, 22))
+                # 60 columns and 19 rows of 11x22-pixel cells.
+                viewer.wait_frame(lambda f: kitty_frame(f) and b"s=660,v=418" in f, mark)
+                self.quit(viewer)
+
+    def test_sixel_cell_size_after_resize(self):
+        viewer = self.start(reply=SIXEL_REPLY)
+        viewer.wait_frame(lambda f: b"\x1bP" in f)
+        mark = self.resize_and_answer(viewer, 60, 20, (12, 24), (11, 22))
+        # 660 pixels across; sixel leaves the last row free and cuts the height to whole bands.
+        viewer.wait_frame(lambda f: b'"1;1;660;414' in f, mark)
+        self.quit(viewer)
+
+    # A terminal that does not answer: input and frames keep flowing, and the cell size follows the
+    # window's pixels per cell instead of the stale answer from startup.
+    def test_silent_terminal_after_resize(self):
+        viewer = self.start(reply=KITTY_REPLY)
+        viewer.wait_frame(kitty_frame)
+        mark = self.resize_and_answer(viewer, 64, 20, (12, 24), None)
+        viewer.wait_frame(lambda f: kitty_frame(f) and b"s=768,v=456" in f, mark)
+        mark = viewer.size()
+        viewer.send(b"h")
+        # The image takes the HUD's row.
+        viewer.wait_frame(lambda f: kitty_frame(f) and b"s=768,v=480" in f, mark)
+        self.quit(viewer)
+
+    # Without window pixels the startup answer is all the viewer knows, so it stays.
+    def test_silent_terminal_without_window_pixels(self):
+        viewer = self.start(reply=KITTY_REPLY, cell=(0, 0))
+        viewer.wait_frame(kitty_frame)
+        mark = self.resize_and_answer(viewer, 60, 20, (0, 0), None)
+        viewer.wait_frame(lambda f: kitty_frame(f) and b"s=600,v=380" in f, mark)
         self.quit(viewer)
 
     def test_suspend_and_resume(self):
@@ -375,12 +588,12 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_frame(image_frame)
         viewer.send(b"\x1a")
         self.assertEqual(viewer.next_report(), "stopped")
-        viewer.wait_for(lambda out: ALT_LEAVE in out)
-        self.assertEqual(viewer.modes(), viewer.initial_modes)
+        viewer.wait_for(lambda out: LEAVE in out)
+        self.assert_restored(viewer)
         mark = viewer.size()
-        viewer.commands.write("fg\n")
-        viewer.commands.flush()
-        viewer.wait_for(lambda out: ALT_ENTER in out, mark)
+        viewer.command("fg")
+        viewer.wait_for(lambda out: ENTER in out, mark)
+        self.assertTrue(viewer.raw())
         # The terminal lost the image, so the whole image comes again, not only changed cells.
         frame = viewer.wait_frame(image_frame, mark)
         self.assertIn(b"\x1b[1;1H", frame)
@@ -428,7 +641,10 @@ class InteractiveTest(unittest.TestCase):
 
     def test_no_input(self):
         viewer = self.start("--graphics", "blocks", "--no-input")
-        viewer.wait_frame(image_frame)
+        frame = viewer.wait_frame(image_frame)
+        # ? does nothing here, so the bar does not offer it.
+        self.assertIn(b"\x1b[24;1H", frame)
+        self.assertNotIn(b"? help", frame)
         mark = viewer.size()
         viewer.send(b"h")
         time.sleep(0.5)
@@ -443,6 +659,43 @@ class InteractiveTest(unittest.TestCase):
         viewer.send(b"\x03")
         self.assertEqual(viewer.finish(), f"signal {int(signal.SIGINT)}")
         viewer.wait_for(lambda out: ALT_LEAVE in out)
+        self.assertEqual(viewer.modes(), viewer.initial_modes)
+
+    # Under the kitty keyboard flags Ctrl+Z and Ctrl+C arrive as keys instead of signals; both
+    # work with and without the flags and --no-input. The flags come off for the shell while the
+    # viewer is stopped and go back on when it resumes.
+    def test_suspend_everywhere(self):
+        for kitty_keys in (False, True):
+            for no_input in (False, True):
+                for ctrl_c in (False, True):
+                    with self.subTest(kitty_keys=kitty_keys, no_input=no_input, ctrl_c=ctrl_c):
+                        self.suspend_and_end(kitty_keys, no_input, ctrl_c)
+
+    def suspend_and_end(self, kitty_keys, no_input, ctrl_c):
+        flags = ["--no-input"] if no_input else []
+        viewer = self.start("--graphics", "blocks", *flags, reply=KITTY_KEYS_REPLY if kitty_keys else PLAIN_REPLY)
+        viewer.wait_frame(image_frame)
+        self.assertEqual(KITTY_KEYS_PUSH in viewer.since(0), kitty_keys)
+        mark = viewer.size()
+        viewer.send(b"\x1b[122;5u" if kitty_keys else b"\x1a")
+        self.assertEqual(viewer.next_report(), "stopped")
+        left = viewer.wait_for(lambda out: ALT_LEAVE in out, mark)
+        self.assertEqual(KITTY_KEYS_POP in left, kitty_keys)
+        self.assertEqual(viewer.modes(), viewer.initial_modes)
+        mark = viewer.size()
+        viewer.command("fg")
+        viewer.wait_frame(image_frame, mark)
+        self.assertEqual(KITTY_KEYS_PUSH in viewer.since(mark), kitty_keys)
+        if not ctrl_c:
+            viewer.send(b"\x1b[113;1;113u" if kitty_keys else b"q")
+            self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
+        elif kitty_keys:
+            viewer.send(b"\x1b[99;5u")
+            self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
+        else:
+            viewer.send(b"\x03")
+            self.assertEqual(viewer.finish(), f"signal {int(signal.SIGINT)}")
+        viewer.wait_for(lambda out: ALT_LEAVE in out, mark)
         self.assertEqual(viewer.modes(), viewer.initial_modes)
 
     # A camera key renders a frame with a new image, then the viewer is idle again.
@@ -518,6 +771,262 @@ class InteractiveTest(unittest.TestCase):
         time.sleep(1.0)
         self.assertEqual(viewer.since(mark), b"")
         self.quit(viewer)
+
+    # Job control around the whole viewer: the cases below stop, continue and end it in the ways a
+    # shell and a terminal can. TOSTOP in the pty stops a background job that writes or changes
+    # the modes, so a stray write shows as a stop report instead of the expected end.
+
+    # Ctrl+Z while the startup query waits for its reply: the viewer stops on the normal screen and
+    # queries again after fg, since late replies would belong to neither query.
+    def test_suspend_during_the_startup_query(self):
+        viewer = self.start(reply=None)
+        viewer.wait_for(lambda out: DSR in out)
+        os.killpg(viewer.pid, signal.SIGTSTP)
+        self.assertEqual(viewer.next_report(), "stopped")
+        self.assert_restored(viewer)
+        mark = viewer.size()
+        viewer.command("fg")
+        viewer.wait_for(lambda out: DSR in out, mark)
+        viewer.send(PLAIN_REPLY)
+        viewer.wait_frame(image_frame, mark)
+        self.assertNotIn(ALT_ENTER, viewer.since(0)[:mark])
+        self.quit(viewer)
+
+    # Ctrl+Z and fg under a real interactive shell, which takes the terminal back in between and
+    # must find its own modes. Under the kitty keyboard flags Ctrl+Z is a key, and the flags come
+    # off for the shell.
+    def test_ctrl_z_and_fg_under_a_shell(self):
+        for path in ("/bin/sh", "/bin/bash"):
+            for kitty_keys in (False, True):
+                with self.subTest(shell=path, kitty_keys=kitty_keys):
+                    self.ctrl_z_under_shell(path, kitty_keys)
+
+    def ctrl_z_under_shell(self, path, kitty_keys):
+        shell = Shell(path, KITTY_KEYS_REPLY if kitty_keys else PLAIN_REPLY)
+        self.addCleanup(shell.close)
+        shell.wait_for(lambda out: PROMPT in out)
+        baseline = shell.shell_modes()
+        mark = shell.size()
+        job = shell.launch("--graphics", "blocks", "--no-input")
+        shell.wait_frame(image_frame, mark)
+        mark = shell.size()
+        shell.send(b"\x1b[122;5u" if kitty_keys else b"\x1a")
+        shell.wait_for(lambda out: PROMPT in out, mark)
+        self.assertIn(leave_bytes(kitty_keys), shell.since(mark))
+        self.assertEqual(shell.shell_modes(), baseline)
+        mark = shell.size()
+        shell.send(b"fg\n")
+        shell.wait_frame(image_frame, mark)
+        self.assertIn(enter_bytes(kitty_keys), shell.since(mark))
+        mark = shell.size()
+        shell.send(b"\x1b[113;1;113u" if kitty_keys else b"q")
+        shell.wait_for(lambda out: PROMPT in out, mark)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(job, 0)
+        mark = shell.size()
+        shell.send(b"printf 'JOB_RESULT=%s\\n' \"$?\"\n")
+        shell.wait_for(lambda out: b"JOB_RESULT=0\r\n" in out, mark)
+        shell.send(b"exit\n")
+        self.assertEqual(shell.process.wait(timeout=TIMEOUT), 0)
+
+    # Ctrl+Z again and again while frames stream and a drag is half sent: each stop restores the
+    # terminal and each fg draws a whole frame.
+    def test_suspend_repeats_during_spin_and_drag(self):
+        viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30")
+        viewer.wait_frame(image_frame)
+        for _ in range(3):
+            mark = viewer.size()
+            viewer.send(b"\x1b[<0;10;10M\x1b[<32;11;11M")
+            viewer.wait_frame(image_frame, mark)
+            viewer.send(b"\x1b[<32;")
+            mark = viewer.size()
+            os.killpg(viewer.pid, signal.SIGTSTP)
+            self.assertEqual(viewer.next_report(), "stopped")
+            viewer.wait_for(lambda out: LEAVE in out, mark)
+            self.assert_restored(viewer)
+            mark = viewer.size()
+            viewer.command("fg")
+            viewer.wait_for(lambda out: ENTER in out, mark)
+            viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
+
+    # A job continued in the background stays off the terminal, and stops again on SIGTSTP.
+    def test_background_continuation_leaves_the_terminal_alone(self):
+        viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30", local_flags=termios.TOSTOP)
+        viewer.wait_frame(image_frame)
+        os.killpg(viewer.pid, signal.SIGTSTP)
+        self.assertEqual(viewer.next_report(), "stopped")
+        viewer.wait_for(lambda out: LEAVE in out)
+        mark = viewer.size()
+        viewer.command("bg")
+        # A slow machine shows less of the background run here, which errs toward passing.
+        time.sleep(0.3)
+        self.assertEqual(viewer.drained(mark), b"")
+        self.assert_restored(viewer)
+        os.killpg(viewer.pid, signal.SIGTSTP)
+        self.assertEqual(viewer.next_report(), "stopped")
+        mark = viewer.size()
+        self.assertEqual(viewer.drained(mark), b"")
+        self.assert_restored(viewer)
+        viewer.command("fg")
+        viewer.wait_for(lambda out: ENTER in out, mark)
+        viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
+
+    # Ctrl+Z while a frame waits for a terminal that stopped reading: the stop still comes, and
+    # the cleanup ends the synchronized update the frame began.
+    def test_suspend_closes_a_frame_cut_short(self):
+        viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30", cols=512, rows=256)
+        viewer.wait_frame(image_frame)
+        viewer.reading.clear()
+        # The next frame fills the pty and blocks; a slow machine may stop between frames
+        # instead, which errs toward passing.
+        time.sleep(0.2)
+        mark = viewer.size()
+        for _ in range(8):
+            os.killpg(viewer.pid, signal.SIGTSTP)
+            time.sleep(0.001)
+        viewer.reading.set()
+        self.assertEqual(viewer.next_report(), "stopped")
+        out = viewer.wait_for(lambda out: LEAVE in out, mark)
+        self.assertNotIn(SYNC_BEGIN, out[out.index(LEAVE):])
+        self.assert_restored(viewer)
+        mark = viewer.size()
+        viewer.command("fg")
+        viewer.wait_for(lambda out: ENTER in out, mark)
+        viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
+
+    # Ctrl+Z while another program holds the output stopped (tcflow): the stop still comes with
+    # the modes restored, and the output stays stopped, since only that program may restart it.
+    # The cleanup the terminal never got comes before the viewer enters again.
+    def test_suspend_with_output_paused(self):
+        viewer = self.start("--graphics", "blocks", input_flags=termios.IXON)
+        viewer.wait_frame(image_frame)
+        mark = viewer.size()
+        viewer.pause_output()
+        os.killpg(viewer.pid, signal.SIGTSTP)
+        self.assertEqual(viewer.next_report(), "stopped")
+        self.assert_restored(viewer)
+        self.assertTrue(viewer.output_paused(mark))
+        termios.tcflow(viewer.slave, termios.TCOON)
+        viewer.command("fg")
+        viewer.wait_for(lambda out: LEAVE + ENTER in out, mark)
+        viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
+
+    # SIGTERM while stopped, sent with SIGCONT in the background as a shell's kill does: the
+    # viewer dies of it without taking the terminal back.
+    def test_terminate_while_stopped(self):
+        viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30", local_flags=termios.TOSTOP)
+        viewer.wait_frame(image_frame)
+        os.killpg(viewer.pid, signal.SIGTSTP)
+        self.assertEqual(viewer.next_report(), "stopped")
+        viewer.wait_for(lambda out: LEAVE in out)
+        mark = viewer.size()
+        viewer.command("term")
+        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
+        self.assert_restored(viewer)
+        self.assertEqual(viewer.drained(mark), b"")
+
+    # SIGINT for a stopped viewer acts once it continues, in the foreground or the background: it
+    # ends the viewer, which does not take the terminal back first.
+    def test_interrupt_while_stopped(self):
+        for line in ("fg", "bg"):
+            with self.subTest(continued=line):
+                viewer = self.start("--graphics", "blocks", local_flags=termios.TOSTOP)
+                viewer.wait_frame(image_frame)
+                os.killpg(viewer.pid, signal.SIGTSTP)
+                self.assertEqual(viewer.next_report(), "stopped")
+                viewer.wait_for(lambda out: LEAVE in out)
+                mark = viewer.size()
+                os.killpg(viewer.pid, signal.SIGINT)
+                viewer.command(line)
+                self.assertEqual(viewer.finish(), f"signal {int(signal.SIGINT)}")
+                self.assert_restored(viewer)
+                self.assertEqual(viewer.drained(mark), b"")
+
+    # The same after the output was stopped by another program during the suspend: the cleanup
+    # could not reach the terminal then, so the dying viewer sends it once the output runs again.
+    def test_terminate_while_stopped_after_a_stalled_cleanup(self):
+        viewer = self.start("--graphics", "blocks", input_flags=termios.IXON, local_flags=termios.TOSTOP)
+        viewer.wait_frame(image_frame)
+        mark = viewer.size()
+        viewer.pause_output()
+        os.killpg(viewer.pid, signal.SIGTSTP)
+        self.assertEqual(viewer.next_report(), "stopped")
+        self.assert_restored(viewer)
+        self.assertTrue(viewer.output_paused(mark))
+        termios.tcflow(viewer.slave, termios.TCOON)
+        viewer.command("term")
+        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
+        self.assert_restored(viewer)
+        out = viewer.wait_for(lambda out: LEAVE in out, mark)
+        self.assertNotIn(ALT_ENTER, out)
+
+    # SIGTERM for a viewer stopped in its startup query: it dies without ever entering the terminal.
+    def test_terminate_while_stopped_in_the_startup_query(self):
+        viewer = self.start(reply=None, input_flags=termios.IXON, local_flags=termios.TOSTOP)
+        viewer.wait_for(lambda out: DSR in out)
+        mark = viewer.size()
+        viewer.pause_output()
+        os.killpg(viewer.pid, signal.SIGTSTP)
+        self.assertEqual(viewer.next_report(), "stopped")
+        self.assert_restored(viewer)
+        self.assertTrue(viewer.output_paused(mark))
+        termios.tcflow(viewer.slave, termios.TCOON)
+        viewer.command("term")
+        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
+        self.assert_restored(viewer)
+        self.assertNotIn(ALT_ENTER, viewer.drained(0))
+
+    # fg while another program holds the output stopped: the viewer waits to enter the terminal,
+    # and SIGTERM still ends it with the modes restored.
+    def test_terminate_during_a_paused_continuation(self):
+        viewer = self.start("--graphics", "blocks", input_flags=termios.IXON)
+        viewer.wait_frame(image_frame)
+        os.killpg(viewer.pid, signal.SIGTSTP)
+        self.assertEqual(viewer.next_report(), "stopped")
+        viewer.wait_for(lambda out: LEAVE in out)
+        viewer.pause_output()
+        viewer.command("fg")
+        end = time.monotonic() + TIMEOUT
+        while not viewer.raw():
+            self.assertLess(time.monotonic(), end, "the viewer never took the terminal back")
+            time.sleep(0.02)
+        os.kill(viewer.pid, signal.SIGTERM)
+        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
+        self.assert_restored(viewer)
+        termios.tcflow(viewer.slave, termios.TCOON)
+
+    # Termination signals restore the terminal before the viewer dies of them, and the cleanup
+    # is the last thing it writes. Q and SIGINT are test_session's and test_ctrl_c's.
+    def test_termination_signals_restore_the_terminal(self):
+        for number in (signal.SIGTERM, signal.SIGQUIT, signal.SIGHUP):
+            with self.subTest(signal=number):
+                viewer = self.start("--graphics", "blocks")
+                viewer.wait_frame(image_frame)
+                mark = viewer.size()
+                os.kill(viewer.pid, number)
+                self.assertEqual(viewer.finish(), f"signal {int(number)}")
+                self.assert_restored(viewer)
+                viewer.wait_for(lambda out: out.endswith(LEAVE), mark)
+
+    # SIGTERM while a frame waits for a terminal that stopped reading: the cleanup still arrives
+    # once the terminal reads again, after a stall longer than a suspend would wait.
+    def test_termination_with_stalled_output(self):
+        viewer = self.start("--graphics", "blocks", cols=512, rows=256, pause_at=ENTER)
+        viewer.wait_for(lambda out: ENTER in out)
+        # The first frame fills the pty and blocks; a slow machine may not reach it yet, which
+        # errs toward passing.
+        time.sleep(0.2)
+        mark = viewer.size()
+        os.kill(viewer.pid, signal.SIGTERM)
+        time.sleep(0.5)
+        viewer.reading.set()
+        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
+        self.assert_restored(viewer)
+        viewer.wait_for(lambda out: out.endswith(LEAVE), mark)
 
 
 def main():
