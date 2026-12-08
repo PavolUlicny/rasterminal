@@ -74,6 +74,19 @@ namespace simd::detail
     {
         return static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(m)));
     }
+    // Eight-lane mask reductions over the low and the high half.
+    inline uint32_t bitmask8(hi lo, hi high) noexcept
+    {
+        return movemask(lo) | (movemask(high) << 4);
+    }
+    inline bool any8(hi lo, hi high) noexcept
+    {
+        return movemask(or_i(lo, high)) != 0;
+    }
+    inline bool all8(hi lo, hi high) noexcept
+    {
+        return movemask(and_i(lo, high)) == 0xfu;
+    }
     // a where the mask is set, else b.
     inline hi blend_i(hi m, hi a, hi b) noexcept
     {

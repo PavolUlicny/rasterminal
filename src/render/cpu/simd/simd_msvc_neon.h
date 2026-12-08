@@ -70,11 +70,25 @@ namespace simd::detail
     {
         return vmvnq_s32(a);
     }
-    inline uint32_t movemask(hi m) noexcept
+    // Eight-lane mask reductions over the low and the high half. For the bitmask, each lane's sign
+    // bit shifts down to bit 0, then up to its lane's place, and an add across the lanes gathers
+    // the bits. The places load from memory because MSVC's NEON types take no lane initializers.
+    inline uint32_t bitmask8(hi lo, hi high) noexcept
     {
-        const uint32x4_t s = vshrq_n_u32(vreinterpretq_u32_s32(m), 31);
-        return vgetq_lane_u32(s, 0) | (vgetq_lane_u32(s, 1) << 1) | (vgetq_lane_u32(s, 2) << 2) |
-               (vgetq_lane_u32(s, 3) << 3);
+        static constexpr int32_t place[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        const uint32x4_t l = vshlq_u32(vshrq_n_u32(vreinterpretq_u32_s32(lo), 31), vld1q_s32(place));
+        const uint32x4_t h = vshlq_u32(vshrq_n_u32(vreinterpretq_u32_s32(high), 31), vld1q_s32(place + 4));
+        return vaddvq_u32(vorrq_u32(l, h));
+    }
+    // A lane's sign bit is set when the lane is negative, so the smallest or the largest lane
+    // answers.
+    inline bool any8(hi lo, hi high) noexcept
+    {
+        return vminvq_s32(vminq_s32(lo, high)) < 0;
+    }
+    inline bool all8(hi lo, hi high) noexcept
+    {
+        return vmaxvq_s32(vmaxq_s32(lo, high)) < 0;
     }
     // a where the mask is set, else b.
     inline hi blend_i(hi m, hi a, hi b) noexcept

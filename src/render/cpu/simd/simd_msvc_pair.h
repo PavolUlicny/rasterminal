@@ -198,15 +198,15 @@ namespace simd
     }
     inline uint32_t bitmask(const m32x8 &a) noexcept
     {
-        return detail::movemask(detail::il(a)) | (detail::movemask(detail::ih(a)) << 4);
+        return detail::bitmask8(detail::il(a), detail::ih(a));
     }
     inline bool any(const m32x8 &a) noexcept
     {
-        return bitmask(a) != 0;
+        return detail::any8(detail::il(a), detail::ih(a));
     }
     inline bool all(const m32x8 &a) noexcept
     {
-        return bitmask(a) == 0xffu;
+        return detail::all8(detail::il(a), detail::ih(a));
     }
 
     // Bit casts and conversions.
