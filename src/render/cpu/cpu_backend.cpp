@@ -59,12 +59,19 @@ namespace render
         }
 
         // What one pool slot keeps between the passes of its tiles, a cache line apart from the
-        // next slot.
+        // next slot. MSVC warns that the alignment pads the struct, which is its purpose.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
         struct alignas(64) SlotScratch
         {
             std::vector<float> radiance; // four planes of TILE_PIXELS: r, g, b, t
             std::array<double, 3> ms{};  // raster, shading and composite of this frame
         };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
         class CpuBackend final : public Backend
         {
