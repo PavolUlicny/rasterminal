@@ -111,6 +111,7 @@ class Viewer:
     def __init__(self, *args, reply=PLAIN_REPLY, cols=80, rows=24, cell=(10, 20)):
         self.master, self.slave = os.openpty()
         set_size(self.slave, cols, rows, *cell)
+        self.slave_name = os.ttyname(self.slave)
         self.initial_modes = termios.tcgetattr(self.slave)
         self.reply = reply
         self.output = bytearray()
@@ -152,6 +153,15 @@ class Viewer:
                 self.answered = self.answered or answer
             if answer:
                 os.write(self.master, self.reply)
+
+    def modes(self):
+        """The terminal modes now. macOS revokes the descriptors of a session's terminal when its
+        leader exits, so this opens the device again."""
+        fd = os.open(self.slave_name, os.O_RDWR | os.O_NOCTTY)
+        try:
+            return termios.tcgetattr(fd)
+        finally:
+            os.close(fd)
 
     def next_report(self):
         ready, _, _ = select.select([self.report], [], [], TIMEOUT)
@@ -247,7 +257,7 @@ class InteractiveTest(unittest.TestCase):
     def quit(self, viewer):
         viewer.send(b"q")
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
-        self.assertEqual(termios.tcgetattr(viewer.slave), viewer.initial_modes)
+        self.assertEqual(viewer.modes(), viewer.initial_modes)
         # The job can end before the reader thread has drained the pty.
         viewer.wait_for(lambda out: ALT_LEAVE in out)
 
@@ -303,7 +313,7 @@ class InteractiveTest(unittest.TestCase):
         viewer = self.start("--graphics", "kitty", cell=(0, 0))
         self.assertEqual(viewer.finish(), "exit 1")
         self.assertIn("--graphics kitty: the terminal does not report its cell size in pixels", viewer.error_text())
-        self.assertEqual(termios.tcgetattr(viewer.slave), viewer.initial_modes)
+        self.assertEqual(viewer.modes(), viewer.initial_modes)
 
     # On-demand rendering: once drawn, an idle viewer neither renders nor writes.
     def test_idle(self):
@@ -366,7 +376,7 @@ class InteractiveTest(unittest.TestCase):
         viewer.send(b"\x1a")
         self.assertEqual(viewer.next_report(), "stopped")
         viewer.wait_for(lambda out: ALT_LEAVE in out)
-        self.assertEqual(termios.tcgetattr(viewer.slave), viewer.initial_modes)
+        self.assertEqual(viewer.modes(), viewer.initial_modes)
         mark = viewer.size()
         viewer.commands.write("fg\n")
         viewer.commands.flush()
@@ -433,7 +443,7 @@ class InteractiveTest(unittest.TestCase):
         viewer.send(b"\x03")
         self.assertEqual(viewer.finish(), f"signal {int(signal.SIGINT)}")
         viewer.wait_for(lambda out: ALT_LEAVE in out)
-        self.assertEqual(termios.tcgetattr(viewer.slave), viewer.initial_modes)
+        self.assertEqual(viewer.modes(), viewer.initial_modes)
 
     # A camera key renders a frame with a new image, then the viewer is idle again.
     def test_arrow_renders_once(self):
