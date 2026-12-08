@@ -101,8 +101,8 @@ namespace viewer
     {
         None,
         Held,  // press and release: first-person movement moves while held
-        Drag,  // deltas in output pixels
-        Wheel, // signed steps and the cursor position in output pixels
+        Drag,  // motion in fractions of the viewport height (viewer::Pointer)
+        Wheel, // signed steps and the cursor position, as viewer::Pointer gives them
         Point, // the cursor position and depth_at there
     };
 
