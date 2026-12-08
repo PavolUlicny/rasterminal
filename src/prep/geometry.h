@@ -2,7 +2,8 @@
 
 // Turns every scene::Mesh into a PreparedMesh (PLAN 6.1): generated normals, MikkTSpace
 // tangents, the UV sets materials read, color set 0, edge masks and lists, cache-ordered
-// indices, bounds, and morph targets and joint sets remapped to the output vertices.
+// indices over vertices in first-use order, bounds, and morph targets and joint sets remapped to
+// the output vertices.
 
 #include "src/math/linalg.h"
 #include "src/prep/materials.h"
@@ -33,7 +34,7 @@ namespace prep
     {
         double normals = 0.0;     // welding, face normals, smoothing
         double tangents = 0.0;    // MikkTSpace and the vertex split it causes
-        double cache_order = 0.0; // meshoptimizer and moving the edge masks with it
+        double cache_order = 0.0; // vertex cache and fetch order, and moving the edge masks with it
         double total = 0.0;
     };
 

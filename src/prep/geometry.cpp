@@ -842,6 +842,22 @@ namespace prep
             return source;
         }
 
+        // Renumbers the vertices in the order the corners first use them, so that triangles near
+        // each other in the cache order read vertices near each other in memory. Every vertex has
+        // a corner (split_corners drops the others), so the renumbering is a permutation.
+        void fetch_order(std::vector<uint32_t> &indices, std::vector<uint32_t> &first_corner)
+        {
+            std::vector<uint32_t> remap(first_corner.size());
+            meshopt_optimizeVertexFetchRemap(remap.data(), indices.data(), indices.size(), first_corner.size());
+            std::vector<uint32_t> moved(first_corner.size());
+            for (size_t v = 0; v < remap.size(); ++v)
+            {
+                moved[remap[v]] = first_corner[v];
+            }
+            first_corner = std::move(moved);
+            meshopt_remapIndexBuffer(indices.data(), indices.data(), indices.size(), remap.data());
+        }
+
         // Unique outline edges as vertex pairs in first-seen order. Two edges are the same when
         // their ends weld to the same points in either order, so a UV seam draws once; an edge
         // whose ends weld to one point has no length and is left out.
@@ -1301,6 +1317,7 @@ namespace prep
                     reordered[t] = masks[from[t]];
                 }
                 masks = std::move(reordered);
+                fetch_order(indices, first_corner);
                 result.times.cache_order = seconds_since(cache_start);
             }
 
@@ -1345,24 +1362,27 @@ namespace prep
                 const size_t last = std::min(elements, first + max_elements);
                 const std::span<const uint32_t> part_indices =
                     std::span(indices).subspan(first * per_element, (last - first) * per_element);
-                // The part's vertices keep their relative order, so sorted morph lists stay sorted.
-                std::vector<uint32_t> used(part_indices.begin(), part_indices.end());
-                std::ranges::sort(used);
-                const auto [unique_end, end] = std::ranges::unique(used);
-                used.erase(unique_end, end);
+                // The part numbers its vertices in first-use order, as fetch_order numbers a whole
+                // primitive.
                 std::vector<uint32_t> part_source;
                 std::vector<uint32_t> part_first;
-                for (size_t o = 0; o < used.size(); ++o)
-                {
-                    local_of[used[o]] = static_cast<uint32_t>(o);
-                    part_source.push_back(source[used[o]]);
-                    part_first.push_back(first_corner[used[o]]);
-                }
+                std::vector<uint32_t> used;
                 PreparedPrimitive out = common;
                 out.indices.reserve(part_indices.size());
                 for (const uint32_t i : part_indices)
                 {
+                    if (local_of[i] == NONE)
+                    {
+                        local_of[i] = static_cast<uint32_t>(used.size());
+                        used.push_back(i);
+                        part_source.push_back(source[i]);
+                        part_first.push_back(first_corner[i]);
+                    }
                     out.indices.push_back(local_of[i]);
+                }
+                for (const uint32_t i : used)
+                {
+                    local_of[i] = NONE;
                 }
                 finish(out, first, last, part_source, part_first);
             }

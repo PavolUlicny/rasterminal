@@ -14,6 +14,8 @@
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
+#include "meshoptimizer.h"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -637,6 +639,104 @@ TEST(prep_geometry, cache_order_keeps_masks_with_triangles)
         }
     }
     ASSERT_EQ(out.edges.size(), size_t{ 2 } * 2 * 24 * 25);
+}
+
+// Every per-vertex stream, morph shape, joint set and edge must move with its vertex, and the
+// triangles must keep the cache order and their corner order. The fixture's file normals and
+// tangents split nothing, so each output vertex is one source vertex, found by its position.
+TEST(prep_geometry, fetch_order_follows_first_use)
+{
+    scene::Scene s;
+    const uint32_t tex = add_texture(s);
+    scene::Material mapped;
+    mapped.normal_texture = ref(tex);
+    s.materials = { mapped };
+    constexpr uint32_t cells = 12;
+    scene::Primitive p = grid(cells);
+    p.material = 0;
+    const auto count = static_cast<uint32_t>(p.vertices.positions.size());
+    p.vertices.uvs.emplace_back();
+    p.vertices.colors.push_back({ "", scene::ColorSpace::Linear, false, {} });
+    scene::JointSet joints;
+    scene::MorphTarget dense;
+    dense.shapes.emplace_back();
+    scene::MorphTarget sparse;
+    sparse.shapes.emplace_back();
+    sparse.shapes[0].vertices = { 3, 50, 100 };
+    for (uint32_t v = 0; v < count; ++v)
+    {
+        const auto f = static_cast<float>(v);
+        p.vertices.normals.emplace_back(0.0f, std::sin(f), std::cos(f));
+        p.vertices.tangents.emplace_back(std::cos(f), 0.0f, -std::sin(f), v % 2 == 0 ? 1.0f : -1.0f);
+        p.vertices.uvs[0].values.emplace_back(f, 0.5f * f);
+        // Exact in 16-bit unorm: the prepared red channel is the vertex number.
+        p.vertices.colors[0].values.emplace_back(f / 65535.0f, 0.0f, 0.0f, 1.0f);
+        joints.joints.push_back({ static_cast<uint16_t>(v), 0, 0, 0 });
+        joints.weights.emplace_back(1.0f, 0.0f, 0.0f, 0.0f);
+        dense.shapes[0].positions.emplace_back(f, 0.0f, 0.0f);
+    }
+    for (const uint32_t v : sparse.shapes[0].vertices)
+    {
+        sparse.shapes[0].positions.emplace_back(1000.0f + static_cast<float>(v), 0.0f, 0.0f);
+    }
+    p.vertices.joints.push_back(joints);
+    p.targets = { dense, sparse };
+    s.meshes.push_back({});
+    s.meshes[0].primitives = { p };
+
+    std::vector<uint32_t> cache(p.indices.size());
+    meshopt_optimizeVertexCache(cache.data(), p.indices.data(), p.indices.size(), count);
+
+    for (const uint32_t limit : { prep::MAX_PRIMITIVE_ELEMENTS, 40U })
+    {
+        const prep::GeometryResult result = prepare(s, 60.0f, nullptr, limit);
+        size_t corner = 0;
+        for (const prep::PreparedPrimitive &out : result.meshes.at(0).primitives)
+        {
+            check_invariants(out);
+            uint32_t next = 0;
+            for (const uint32_t index : out.indices)
+            {
+                ASSERT_TRUE(index <= next);
+                next += index == next ? 1U : 0U;
+                ASSERT_TRUE(same_point(out.positions[index], p.vertices.positions[cache[corner]]));
+                ++corner;
+            }
+            ASSERT_EQ(next, static_cast<uint32_t>(out.positions.size()));
+
+            // Moved data keeps its bits.
+            const auto same = [](float a, float b) { return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b); };
+            const scene::MorphShape &d = out.targets.at(0).shapes.at(0);
+            for (size_t o = 0; o < out.positions.size(); ++o)
+            {
+                const uint32_t v = find_point(p.vertices.positions, out.positions[o]);
+                const auto f = static_cast<float>(v);
+                ASSERT_TRUE(same_bits(std::vector{ out.normals[o] }, std::vector{ p.vertices.normals[v] }));
+                ASSERT_TRUE(same_bits(std::vector{ out.tangents[o] }, std::vector{ p.vertices.tangents[v] }));
+                ASSERT_TRUE(same(out.uvs.at(0)[o].x, f));
+                ASSERT_EQ(out.colors[o].r, static_cast<uint16_t>(v));
+                ASSERT_EQ(out.joints.at(0).joints[o][0], static_cast<uint16_t>(v));
+                ASSERT_TRUE(same(d.positions[o].x, f));
+            }
+            const scene::MorphShape &sp = out.targets.at(1).shapes.at(0);
+            ASSERT_TRUE(std::ranges::is_sorted(sp.vertices));
+            for (size_t k = 0; k < sp.vertices.size(); ++k)
+            {
+                const uint32_t v = find_point(p.vertices.positions, out.positions[sp.vertices[k]]);
+                ASSERT_TRUE(same(sp.positions[k].x, 1000.0f + static_cast<float>(v)));
+            }
+            // Grid edges join neighbors along one axis.
+            for (size_t e = 0; e < out.edges.size(); e += 2)
+            {
+                const uint32_t a = find_point(p.vertices.positions, out.positions[out.edges[e]]);
+                const uint32_t b = find_point(p.vertices.positions, out.positions[out.edges[e + 1]]);
+                const auto column = [](uint32_t v) { return static_cast<int>(v % (cells + 1)); };
+                const auto row = [](uint32_t v) { return static_cast<int>(v / (cells + 1)); };
+                ASSERT_EQ(std::abs(column(a) - column(b)) + std::abs(row(a) - row(b)), 1);
+            }
+        }
+        ASSERT_EQ(corner, cache.size());
+    }
 }
 
 TEST(prep_geometry, points_and_lines_pass_through)
