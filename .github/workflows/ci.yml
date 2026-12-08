@@ -95,13 +95,14 @@ jobs:
               build_type: Release,
               portable: ON,
             }
+          # Portable, so the neon level and its object checks run as a distribution would build them.
           - {
               os: ubuntu-24.04-arm,
               label: gcc,
               cc: gcc,
               cxx: g++,
               build_type: Release,
-              portable: OFF,
+              portable: ON,
             }
           - {
               os: ubuntu-24.04-arm,
@@ -129,6 +130,13 @@ jobs:
               build_type: Debug,
               portable: OFF,
             }
+          # The SSE2 and AVX2 levels under AppleClang and libc++.
+          - {
+              os: macos-15-intel,
+              label: appleclang,
+              build_type: Release,
+              portable: ON,
+            }
           - {
               os: windows-latest,
               label: msvc,
@@ -146,6 +154,14 @@ jobs:
               label: msvc,
               build_type: Debug,
               portable: OFF,
+            }
+          # clang-cl defines _MSC_VER but compiles the vector-extension SIMD code.
+          - {
+              os: windows-latest,
+              label: clang-cl,
+              build_type: Release,
+              portable: ON,
+              toolset: ClangCL,
             }
           # No release ships for Windows on arm64, but the MSVC NEON code has no other coverage.
           - {
@@ -216,7 +232,8 @@ jobs:
           -DRASTERMINAL_STATIC_LIBSTDCXX=${{ matrix.static_libstdcxx || 'OFF' }}
           ${{ matrix.cc  && format('-DCMAKE_C_COMPILER={0}',   matrix.cc)  || '' }} ${{ matrix.cxx
           && format('-DCMAKE_CXX_COMPILER={0}', matrix.cxx) || '' }} ${{ matrix.msvc_runtime
-          && format('-DCMAKE_MSVC_RUNTIME_LIBRARY={0}', matrix.msvc_runtime) || '' }}
+          && format('-DCMAKE_MSVC_RUNTIME_LIBRARY={0}', matrix.msvc_runtime) || '' }} ${{ matrix.toolset
+          && format('-T {0}', matrix.toolset) || '' }}
 
       # The test target is EXCLUDE_FROM_ALL. Limit parallelism for smaller macOS runners.
       - name: Build
@@ -340,6 +357,63 @@ jobs:
           cmake -B build -A Win32
           cmake --build build --config Release -j --target rasterminal rasterminal_tests
           ctest --test-dir build -C Release --output-on-failure
+
+  # musl gives threads a 128 KiB stack by default, where glibc gives 8 MiB. The glibc slangc runs
+  # through gcompat.
+  musl:
+    name: linux musl (alpine)
+    runs-on: ubuntu-latest
+    container: alpine:3.22
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Install packages
+        shell: sh
+        run: >
+          apk add --no-cache bash build-base cmake ninja python3 git curl linux-headers
+          gcompat libstdc++ mesa-vulkan-swrast vulkan-loader vulkan-tools
+
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/slangc
+
+      - name: Use lavapipe
+        run: |
+          icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n1)
+          VK_DRIVER_FILES=$icd vulkaninfo --summary
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+          echo "RASTERMINAL_REQUIRE_GPU=1" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON
+          cmake --build build -j4 --target rasterminal rasterminal_tests
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  # The only other POSIX terminal and libc++ on a BSD besides macOS. slang ships no FreeBSD build,
+  # so the GPU backend is left out.
+  freebsd:
+    name: freebsd 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build and test
+        uses: vmactions/freebsd-vm@v1.6.0
+        with:
+          release: "15.1"
+          usesh: true
+          copyback: false
+          prepare: pkg install -y cmake ninja python3 git bash
+          run: |
+            set -e
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DRASTERMINAL_GPU=OFF
+            cmake --build build -j"$(sysctl -n hw.ncpu)" --target rasterminal rasterminal_tests
+            ctest --test-dir build --output-on-failure
 
   # Exercise commands documented for users and packagers.
   workflows:
