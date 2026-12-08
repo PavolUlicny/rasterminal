@@ -877,7 +877,7 @@ namespace platform
                 else if (written < 0 && errno == EAGAIN)
                 {
                     pollfd output = { fd, POLLOUT, 0 };
-                    poll(&output, 1, 50);
+                    poll_descriptors(&output, 1, 50);
                     waits++;
                 }
                 else if (written == 0 || errno != EINTR)

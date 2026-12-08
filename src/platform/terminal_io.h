@@ -111,7 +111,7 @@ namespace platform
             else if (written < 0 && errno == EAGAIN && cancel_on_control)
             {
                 pollfd output = { STDOUT_FILENO, POLLOUT, 0 };
-                const int ready = poll(&output, 1, 50);
+                const int ready = poll_descriptors(&output, 1, 50);
                 if ((ready < 0 && errno != EINTR) ||
                     (ready > 0 && (static_cast<unsigned>(output.revents) &
                                    static_cast<unsigned>(POLLERR | POLLHUP | POLLNVAL)) != 0))
@@ -188,7 +188,7 @@ namespace platform
                     pollfd output = { STDOUT_FILENO, POLLOUT, 0 };
                     const int timeout =
                         static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(remaining).count());
-                    const int ready = poll(&output, 1, timeout);
+                    const int ready = poll_descriptors(&output, 1, timeout);
                     if (ready == 0 || (ready < 0 && errno != EINTR) ||
                         (ready > 0 && (static_cast<unsigned>(output.revents) &
                                        static_cast<unsigned>(POLLERR | POLLHUP | POLLNVAL)) != 0))
@@ -487,7 +487,7 @@ namespace platform
                         timeout_ms = std::min(timeout_ms, budget_ms - static_cast<int>(elapsed));
                     }
                     pollfd output = { fd, POLLOUT, 0 };
-                    const int ready = poll(&output, 1, timeout_ms);
+                    const int ready = poll_descriptors(&output, 1, timeout_ms);
                     if ((ready < 0 && errno != EINTR) ||
                         (ready > 0 && (static_cast<unsigned>(output.revents) &
                                        static_cast<unsigned>(POLLERR | POLLHUP | POLLNVAL)) != 0))

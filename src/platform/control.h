@@ -21,10 +21,70 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/select.h>
+#endif
 #endif
 
 namespace platform
 {
+#ifndef _WIN32
+    // poll() for the terminal descriptors. macOS poll() answers POLLNVAL for /dev/tty, which the
+    // session opens, so Apple waits with select() and reports only POLLIN and POLLOUT; a hang-up
+    // shows as readiness and the next read or write sees it.
+    inline int poll_descriptors(pollfd *fds, nfds_t count, int timeout_ms) noexcept
+    {
+#ifdef __APPLE__
+        fd_set readable;
+        fd_set writable;
+        FD_ZERO(&readable);
+        FD_ZERO(&writable);
+        int top = -1;
+        for (nfds_t i = 0; i < count; ++i)
+        {
+            fds[i].revents = 0;
+            const int fd = fds[i].fd;
+            if (fd < 0)
+            {
+                continue;
+            }
+            if (fd >= FD_SETSIZE)
+            {
+                errno = EINVAL;
+                return -1;
+            }
+            if ((static_cast<unsigned>(fds[i].events) & static_cast<unsigned>(POLLIN)) != 0)
+            {
+                FD_SET(fd, &readable);
+            }
+            if ((static_cast<unsigned>(fds[i].events) & static_cast<unsigned>(POLLOUT)) != 0)
+            {
+                FD_SET(fd, &writable);
+            }
+            top = fd > top ? fd : top;
+        }
+        timeval timeout = { .tv_sec = timeout_ms / 1000, .tv_usec = (timeout_ms % 1000) * 1000 };
+        const int ready = select(top + 1, &readable, &writable, nullptr, timeout_ms < 0 ? nullptr : &timeout);
+        if (ready <= 0)
+        {
+            return ready;
+        }
+        int descriptors = 0;
+        for (nfds_t i = 0; i < count; ++i)
+        {
+            const int fd = fds[i].fd;
+            const bool in = fd >= 0 && FD_ISSET(fd, &readable);
+            const bool out = fd >= 0 && FD_ISSET(fd, &writable);
+            fds[i].revents = static_cast<short>((in ? POLLIN : 0) | (out ? POLLOUT : 0));
+            descriptors += fds[i].revents != 0 ? 1 : 0;
+        }
+        return descriptors;
+#else
+        return ::poll(fds, count, timeout_ms);
+#endif
+    }
+#endif
+
     namespace detail
     {
 #ifdef _WIN32
@@ -656,7 +716,7 @@ namespace platform
         // A handler's byte stays in the pipe until the drain after this poll, and the caller
         // checks its requests after the return, so a signal at any point before the poll ends it.
         // poll() skips a negative descriptor.
-        const int ready = ::poll(fds, 2, timeout_ms);
+        const int ready = poll_descriptors(fds, 2, timeout_ms);
         detail::drain_wake_pipe();
         return ready != 0;
 #endif
