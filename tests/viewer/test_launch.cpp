@@ -64,11 +64,13 @@ namespace
         return { static_cast<float>(c.r) / 255.0f, static_cast<float>(c.g) / 255.0f, static_cast<float>(c.b) / 255.0f };
     }
 
+    // Release builds use fast math, which may compute a division by 255 as a reciprocal multiply
+    // on one side only, so the comparison allows an ulp or two.
     void expect_vec(const vec3 &a, const vec3 &b)
     {
-        ASSERT_EQ(a.x, b.x);
-        ASSERT_EQ(a.y, b.y);
-        ASSERT_EQ(a.z, b.z);
+        ASSERT_NEAR(a.x, b.x, 1e-6f);
+        ASSERT_NEAR(a.y, b.y, 1e-6f);
+        ASSERT_NEAR(a.z, b.z, 1e-6f);
     }
 } // namespace
 
