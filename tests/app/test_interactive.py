@@ -318,6 +318,14 @@ class Viewer(Terminal):
         self.pid = int(self.next_report().split()[1])
         self.ended = False
 
+    def wait_for(self, predicate, mark=0, timeout=TIMEOUT):
+        try:
+            return super().wait_for(predicate, mark, timeout)
+        except AssertionError as error:
+            state = subprocess.run(["ps", "-o", "stat=,wchan=", "-p", str(self.pid)], capture_output=True, text=True)
+            raise AssertionError(f"{error}\nviewer state: {state.stdout.strip()!r}\n"
+                                 f"stderr: {self.error_text()[-600:]!r}") from None
+
     def next_report(self):
         ready, _, _ = select.select([self.report], [], [], TIMEOUT)
         if not ready:
