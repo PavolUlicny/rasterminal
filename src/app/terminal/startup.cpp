@@ -209,7 +209,6 @@ namespace app
                 }
             );
         }
-        // The signal handlers go in after this returns, so the load thread needs no signal mask.
         platform::StackJob<LoadResult> load_job(
             platform::LOAD_STACK_BYTES, [&] { return load(settings, file, pool, progress); }
         );
