@@ -501,6 +501,18 @@ endif()
 # Levels whose code runs only after dispatch checked the CPU.
 set(RASTERMINAL_CPU_RAISED_LEVELS avx2)
 
+# Alpine's GCC fortifies by default through fortify-headers, whose checked libc wrappers are
+# always_inline functions. Through them a memcpy of a SIMD vector keeps GCC from holding the vector
+# in registers, and an LTO link cannot inline them where libstdc++ calls them (vsnprintf in
+# std::to_string). The headers act only in optimized code.
+include(CMakePushCheckState)
+cmake_push_check_state(RESET)
+set(CMAKE_REQUIRED_FLAGS -O2)
+check_cxx_source_compiles(
+  "#include <cstring>\n#ifndef _FORTIFY_HEADERS_H\n#error\n#endif\nint main() { return 0; }"
+  RASTERMINAL_FORTIFY_HEADERS)
+cmake_pop_check_state()
+
 # Per-ISA objects take the release options without fast math and with contraction off. Within a
 # level, the 8-wide and the scalar evaluation of a shared formula must give identical bits, and
 # reassociation, reciprocal rewrites or fused multiply-adds would be applied to the scalar code and
@@ -516,6 +528,7 @@ set(RASTERMINAL_ISA_OPTS ${RASTERMINAL_RELEASE_OPTS})
 list(REMOVE_ITEM RASTERMINAL_ISA_OPTS -ffast-math /fp:fast)
 list(APPEND RASTERMINAL_ISA_OPTS
   $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-ffp-contract=off;-fno-math-errno;-fno-exceptions;-Wno-psabi>
+  $<$<BOOL:${RASTERMINAL_FORTIFY_HEADERS}>:-U_FORTIFY_SOURCE>
   $<$<BOOL:${RASTERMINAL_MSVC_STYLE}>:/fp:precise>
   ${RASTERMINAL_CLANG_CL_STRICT_FP}
   $<$<AND:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,$<EQUAL:${CMAKE_SIZEOF_VOID_P},4>>:/Gv>)
@@ -807,20 +820,16 @@ rasterminal_enable_ipo(rasterminal)
 
 # Test binary
 if(RASTERMINAL_BUILD_TESTS)
-  # musl's fortify headers (Alpine) make the checked libc wrappers always_inline, which an LTO link
-  # cannot inline where libstdc++ calls them (vsnprintf in std::to_string).
-  check_cxx_source_compiles(
-    "#include <cstdio>\n#if defined(__linux__) && !defined(__GLIBC__)\n#error\n#endif\nint main() { return 0; }"
-    RASTERMINAL_TEST_FORTIFY)
-  # Test sources add stack protection and fortified libc calls; the modules they link keep the
-  # release options.
+  # Test sources add stack protection and, outside fortify-headers, fortified libc calls; the
+  # modules they link keep the release options.
   set(RASTERMINAL_TEST_OPTS
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:
       -O3;-funroll-loops;-ffast-math;-fno-finite-math-only;
       -ffunction-sections;-fdata-sections;
       -fomit-frame-pointer;-fstrict-aliasing;
       -fstack-protector-strong;-pipe>
-    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>,$<BOOL:${RASTERMINAL_TEST_FORTIFY}>>:-D_FORTIFY_SOURCE=2>
+    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>,$<NOT:$<BOOL:${RASTERMINAL_FORTIFY_HEADERS}>>>:-D_FORTIFY_SOURCE=2>
+    $<$<BOOL:${RASTERMINAL_FORTIFY_HEADERS}>:-U_FORTIFY_SOURCE>
     # Keeps Clang's optimizer on IEEE subnormals, as in the release options.
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<AND:$<CXX_COMPILER_ID:Clang,AppleClang>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>>:-fdenormal-fp-math=ieee>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/O2;/fp:fast;/GS;/Gy>
