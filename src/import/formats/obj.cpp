@@ -1091,7 +1091,7 @@ namespace importer
                     scene::Primitive &primitive = pending.primitive;
                     if (!pending.polygons)
                     {
-                        primitive.polygon_sizes = {};
+                        std::vector<uint32_t>().swap(primitive.polygon_sizes);
                     }
                     if (!pending.colored)
                     {
