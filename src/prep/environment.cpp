@@ -516,7 +516,7 @@ namespace prep
         };
 
         FloatCube cube = equirect_to_cube(*source, std::min(MAX_SOURCE_FACE, source->width / 4), pool);
-        build_cube_mips(cube);
+        build_cube_mips(cube, pool);
         advance();
         Environment env;
         set_irradiance(env, project_radiance(*source));
@@ -600,7 +600,7 @@ namespace prep
                 std::to_string(SPECULAR_SIZE) + "; level 0 was resampled to " + std::to_string(SPECULAR_SIZE) +
                 " and prefiltered"
             );
-            build_cube_mips(cube);
+            build_cube_mips(cube, pool);
             FloatCube specular;
             prefilter(cube, pool, nullptr, [] { return false; }, specular);
             env.specular = encode_cube(specular, pool);

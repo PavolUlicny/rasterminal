@@ -31,22 +31,10 @@ namespace prep
             return (((size_t{ face } * size) + y) * size) + x;
         }
 
-        // A texel of one level, where x and y may be one past a face edge: the tap then reads
-        // the texel of the neighbor face that covers that texel center's direction.
         vec3 fetch(const std::vector<vec3> &texels, uint32_t size, uint32_t face, int64_t x, int64_t y)
         {
-            if (x >= 0 && y >= 0 && x < size && y < size)
-            {
-                return texels[texel_index(size, face, static_cast<uint32_t>(x), static_cast<uint32_t>(y))];
-            }
-            const float scale = 2.0f / static_cast<float>(size);
-            const float sc = ((static_cast<float>(x) + 0.5f) * scale) - 1.0f;
-            const float tc = ((static_cast<float>(y) + 0.5f) * scale) - 1.0f;
-            const CubeCoord c = cube_coord(cube_direction(face, sc, tc));
-            const auto last = static_cast<float>(size - 1);
-            const auto nx = static_cast<uint32_t>(std::clamp(std::floor(c.s * static_cast<float>(size)), 0.0f, last));
-            const auto ny = static_cast<uint32_t>(std::clamp(std::floor(c.t * static_cast<float>(size)), 0.0f, last));
-            return texels[texel_index(size, c.face, nx, ny)];
+            const FaceTexel t = edge_texel(size, face, x, y);
+            return texels[texel_index(size, t.face, t.x, t.y)];
         }
 
         // sample_cube's bilinear read of one bordered level.
@@ -195,6 +183,21 @@ namespace prep
         return lerp(top, bottom, fy);
     }
 
+    FaceTexel edge_texel(uint32_t size, uint32_t face, int64_t x, int64_t y)
+    {
+        if (x >= 0 && y >= 0 && x < size && y < size)
+        {
+            return { face, static_cast<uint32_t>(x), static_cast<uint32_t>(y) };
+        }
+        const float scale = 2.0f / static_cast<float>(size);
+        const float sc = ((static_cast<float>(x) + 0.5f) * scale) - 1.0f;
+        const float tc = ((static_cast<float>(y) + 0.5f) * scale) - 1.0f;
+        const CubeCoord c = cube_coord(cube_direction(face, sc, tc));
+        const auto last = static_cast<float>(size - 1);
+        return { c.face, static_cast<uint32_t>(std::clamp(std::floor(c.s * static_cast<float>(size)), 0.0f, last)),
+                 static_cast<uint32_t>(std::clamp(std::floor(c.t * static_cast<float>(size)), 0.0f, last)) };
+    }
+
     vec3 sample_cube(const FloatCube &cube, size_t level, const vec3 &d)
     {
         const uint32_t size = cube.level_size(level);
@@ -336,7 +339,7 @@ namespace prep
         return cube;
     }
 
-    void build_cube_mips(FloatCube &cube)
+    void build_cube_mips(FloatCube &cube, platform::ThreadPool *pool)
     {
         cube.levels.resize(1);
         for (size_t level = 1; cube.level_size(level - 1) > 1; ++level)
@@ -345,12 +348,23 @@ namespace prep
             const uint32_t to = cube.level_size(level);
             std::vector<vec3> texels(size_t{ to } * to * 6);
             const std::vector<vec3> &previous = cube.levels[level - 1];
-            for (uint32_t face = 0; face < 6; ++face)
+            const auto faces = [&](size_t begin, size_t end, size_t /*slot*/)
             {
-                box_resample(
-                    previous.data() + texel_index(from, face, 0, 0), from, from,
-                    texels.data() + texel_index(to, face, 0, 0), to, to
-                );
+                for (size_t face = begin; face < end; ++face)
+                {
+                    box_resample(
+                        previous.data() + texel_index(from, static_cast<uint32_t>(face), 0, 0), from, from,
+                        texels.data() + texel_index(to, static_cast<uint32_t>(face), 0, 0), to, to
+                    );
+                }
+            };
+            if (pool == nullptr)
+            {
+                faces(0, 6, 0);
+            }
+            else
+            {
+                pool->parallel_for(6, std::max<size_t>(1, ROW_GRAIN_TEXELS / (size_t{ from } * from)), faces);
             }
             cube.levels.push_back(std::move(texels));
         }

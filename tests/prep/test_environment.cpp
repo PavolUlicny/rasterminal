@@ -214,7 +214,7 @@ namespace
             source.texels[i] = { texel[0], texel[1], texel[2] };
         }
         prep::FloatCube cube = prep::equirect_to_cube(source, std::min(512U, source.width / 4), &pool);
-        prep::build_cube_mips(cube);
+        prep::build_cube_mips(cube, nullptr);
         return cube;
     }
 
@@ -481,7 +481,7 @@ TEST(environment, bordered_reads_match_seam_reads)
         236, 118, [](const vec3 &d, uint32_t, uint32_t) { return vec3{ 1.0f + (d.x * d.y), 2.0f + d.z, 0.5f + d.y }; }
     );
     prep::FloatCube cube = prep::equirect_to_cube(source, 59, nullptr);
-    prep::build_cube_mips(cube);
+    prep::build_cube_mips(cube, nullptr);
     const prep::BorderedCube bordered = prep::add_borders(cube, 0, nullptr);
     std::vector<vec3> directions;
     for (const float a : { -1.0f, 0.0f, 1.0f })

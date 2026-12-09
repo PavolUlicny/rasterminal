@@ -65,6 +65,18 @@ namespace prep
     // filter is continuous across seams; at a corner the missing fourth texel repeats a neighbor.
     [[nodiscard]] vec3 sample_cube(const FloatCube &cube, size_t level, const vec3 &d);
 
+    struct FaceTexel
+    {
+        uint32_t face = 0;
+        uint32_t x = 0;
+        uint32_t y = 0;
+    };
+
+    // The texel sample_cube reads for a tap at (x, y) of `face` in a level `size` texels square.
+    // x and y may be one past an edge; such a tap reads the neighbor face's texel that covers the
+    // direction through the tap's center.
+    [[nodiscard]] FaceTexel edge_texel(uint32_t size, uint32_t face, int64_t x, int64_t y);
+
     // A cube's levels from some first level on, each face with a one-texel border holding what
     // sample_cube reads past its edges, so a bilinear read needs no edge test. A face of level k is
     // level_size(k) + 2 texels square, row-major, with the cube's texel (x, y) at (x + 1, y + 1).
@@ -92,5 +104,6 @@ namespace prep
     [[nodiscard]] FloatCube equirect_to_cube(const Equirect &image, uint32_t size, platform::ThreadPool *pool);
 
     // Adds box-filtered levels below level 0 down to 1 by 1, each max(1, floor(previous / 2)).
-    void build_cube_mips(FloatCube &cube);
+    // The pool runs faces, and null runs them on the caller; the result does not depend on it.
+    void build_cube_mips(FloatCube &cube, platform::ThreadPool *pool);
 } // namespace prep
