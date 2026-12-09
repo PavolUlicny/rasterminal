@@ -927,7 +927,7 @@ namespace viewer
             s.gpu_validation = on;
             return {};
         case Option::MaxAnisotropy:
-            return read_integer(a, { .min = 1, .max = 16 }, s.max_anisotropy);
+            return read_integer(a, { .min = 1, .max = 8 }, s.max_anisotropy);
 
         // Commands and --config were turned away above.
         case Option::Info:

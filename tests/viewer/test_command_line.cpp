@@ -229,9 +229,9 @@ TEST(viewer_command_line, integers)
     expect_error({ "--bench-warmup", "-1" }, "--bench-warmup: '-1' is not 0 or more");
 
     ASSERT_EQ(settings_of({ "--max-anisotropy", "1" }).max_anisotropy, 1u);
-    ASSERT_EQ(settings_of({ "--max-anisotropy=16" }).max_anisotropy, 16u);
-    expect_error({ "--max-anisotropy", "0" }, "--max-anisotropy: '0' is not from 1 to 16");
-    expect_error({ "--max-anisotropy", "17" }, "--max-anisotropy: '17' is not from 1 to 16");
+    ASSERT_EQ(settings_of({ "--max-anisotropy=8" }).max_anisotropy, 8u);
+    expect_error({ "--max-anisotropy", "0" }, "--max-anisotropy: '0' is not from 1 to 8");
+    expect_error({ "--max-anisotropy", "9" }, "--max-anisotropy: '9' is not from 1 to 8");
     expect_error({ "--max-anisotropy", "x" }, "--max-anisotropy: 'x' is not a whole number");
 }
 
