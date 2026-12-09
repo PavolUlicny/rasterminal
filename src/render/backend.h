@@ -95,7 +95,8 @@ namespace render
         // Replaces the scene. The CPU backend renders from `scene` in place, texture images
         // included, so the caller keeps it alive and unchanged until the next upload or the
         // backend's destruction; the GPU backend copies what it needs before returning, and the
-        // caller may then drop what frame does not read (PLAN 4.2 step 4). Throws DeviceLost.
+        // caller may then drop what frame does not read (PLAN 4.2 step 4), after which no backend
+        // takes the scene again (std::logic_error). Throws DeviceLost.
         virtual void upload(const prep::PreparedScene &scene, platform::Progress &progress) = 0;
 
         // Draws one frame at frame.view's render size, which is within limits(). Throws

@@ -107,4 +107,5 @@ TEST(startup, drop_after_gpu_upload_keeps_what_frame_reads)
     ASSERT_TRUE(scene.brdf_table == nullptr);
     ASSERT_EQ(scene.metadata.nodes.size(), size_t{ 1 });
     ASSERT_EQ(scene.notes.size(), size_t{ 1 });
+    ASSERT_TRUE(scene.upload_data_dropped);
 }

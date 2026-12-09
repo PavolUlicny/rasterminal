@@ -520,6 +520,31 @@ TEST(backends, cpu_background_modes)
     ASSERT_TRUE(rejected);
 }
 
+// After a GPU upload the caller frees what the GPU copied, so uploading that scene again would
+// read freed texels and skip geometry.
+TEST(backends, refuse_a_scene_whose_upload_data_was_dropped)
+{
+    prep::PreparedScene scene;
+    scene.upload_data_dropped = true;
+    const auto rejects = [&scene](render::Backend &backend)
+    {
+        platform::Progress progress;
+        try
+        {
+            backend.upload(scene, progress);
+        }
+        catch (const std::logic_error &)
+        {
+            return true;
+        }
+        return false;
+    };
+    platform::ThreadPool pool(2);
+    ASSERT_TRUE(rejects(*cpu_backend(pool)));
+    const gpu_test::GpuBackend gpu;
+    ASSERT_TRUE(rejects(*gpu));
+}
+
 TEST(backends, cpu_threads_identical)
 {
     const prep::PreparedScene scene = environments_scene();

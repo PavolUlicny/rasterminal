@@ -202,6 +202,7 @@ namespace app
             environment.background.texels = {};
         }
         scene.brdf_table = nullptr;
+        scene.upload_data_dropped = true;
     }
 
     size_t thread_count(const viewer::Settings &settings)

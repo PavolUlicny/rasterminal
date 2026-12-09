@@ -46,7 +46,7 @@ namespace app
     // does not read. Primitives with morph targets or joint sets keep the positions, normals and
     // tangents frame deforms; every primitive keeps its vertex count, bounds, materials, joint
     // sets and morph targets. Materials, environments without their texels, notes and the
-    // metadata stay.
+    // metadata stay. No backend accepts the scene afterwards.
     void drop_uploaded(prep::PreparedScene &scene);
 
     // The pool size: -j, else the hardware threads.

@@ -87,6 +87,10 @@ namespace render
 
             void upload(const prep::PreparedScene &scene, platform::Progress &progress) override
             {
+                if (scene.upload_data_dropped)
+                {
+                    throw std::logic_error("the scene's upload data was already dropped");
+                }
                 m_scene = nullptr;
                 m_shade.upload(scene, cpu::memory_budget(platform::physical_memory()), m_pool, progress);
                 m_scene = &scene;

@@ -63,6 +63,10 @@ namespace render
             // Geometry, materials with their textures, and the environments.
             void upload(const prep::PreparedScene &scene, platform::Progress &progress) override
             {
+                if (scene.upload_data_dropped)
+                {
+                    throw std::logic_error("the scene's upload data was already dropped");
+                }
                 // TODO(7.1): drop the top mip of every texture until the scene fits (PLAN 5.11.1).
                 const uint64_t needed = gpu::SceneGeometry::bytes_needed(scene) +
                                         gpu::SceneMaterials::bytes_needed(scene) +
