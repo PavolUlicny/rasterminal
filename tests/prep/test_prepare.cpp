@@ -21,6 +21,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -165,6 +167,13 @@ namespace
         return image;
     }
 
+    // prepare_scene's environment from `image`, prepared when prepare_scene asks for it.
+    std::function<platform::Expected<prep::Environment, std::string>()>
+    environment_of(scene::Image image, platform::ThreadPool *pool, platform::Progress *progress = nullptr)
+    {
+        return [image = std::move(image), pool, progress] { return prep::prepare_environment(image, pool, progress); };
+    }
+
     prep::PreparedScene prepare_ok(scene::Scene s, const prep::PrepareOptions &options, platform::ThreadPool *pool)
     {
         platform::Expected<prep::PreparedScene, std::string> result =
@@ -264,7 +273,7 @@ TEST(prepare, moves_everything_into_place)
 {
     platform::ThreadPool pool(4);
     prep::PrepareOptions options;
-    options.environment = constant_equirect(64, { 0.5f, 0.25f, 1.0f });
+    options.environment = environment_of(constant_equirect(64, { 0.5f, 0.25f, 1.0f }), &pool);
     const prep::PreparedScene out = prepare_ok(fixture(4), options, &pool);
 
     ASSERT_EQ(out.meshes.size(), size_t{ 2 });
@@ -329,7 +338,7 @@ TEST(prepare, environment_choices)
     platform::ThreadPool pool(8);
 
     prep::PrepareOptions builtin;
-    builtin.environment = importer::default_environment();
+    builtin.environment = environment_of(importer::default_environment(), &pool);
     const prep::PreparedScene with_default = prepare_ok(scene::Scene{}, builtin, &pool);
     ASSERT_EQ(with_default.environments.size(), size_t{ 1 });
     const prep::Environment &studio = with_default.environments[0];
@@ -340,7 +349,7 @@ TEST(prepare, environment_choices)
 
     prep::PrepareOptions file;
     const vec3 radiance = { 0.5f, 0.25f, 2.0f };
-    file.environment = constant_equirect(64, radiance);
+    file.environment = environment_of(constant_equirect(64, radiance), &pool);
     const prep::PreparedScene with_file = prepare_ok(scene::Scene{}, file, &pool);
     const prep::Environment &flat = with_file.environments[0];
     ASSERT_EQ(flat.background.levels[0].width, 64u);
@@ -417,7 +426,7 @@ TEST(prepare, cancellation)
     std::atomic<bool> finished{ false };
     std::optional<platform::Expected<prep::PreparedScene, std::string>> result;
     prep::PrepareOptions options;
-    options.environment = constant_equirect(256, { 1.0f, 1.0f, 1.0f });
+    options.environment = environment_of(constant_equirect(256, { 1.0f, 1.0f, 1.0f }), nullptr, &progress);
     scene::Scene large = fixture(400);
     std::thread worker(
         [&]
@@ -441,13 +450,43 @@ TEST(prepare, cancellation)
 
 TEST(prepare, pool_size_keeps_the_result)
 {
+    const scene::Image image = constant_equirect(128, { 0.75f, 0.5f, 0.25f });
     prep::PrepareOptions options;
-    options.environment = constant_equirect(128, { 0.75f, 0.5f, 0.25f });
+    options.environment = environment_of(image, nullptr);
     const std::vector<uint8_t> serial = bytes_of(prepare_ok(fixture(48), options, nullptr));
     ASSERT_FALSE(serial.empty());
     for (const size_t threads : { size_t{ 1 }, size_t{ 8 } })
     {
         platform::ThreadPool pool(threads);
+        options.environment = environment_of(image, &pool);
+        ASSERT_TRUE(bytes_of(prepare_ok(fixture(48), options, &pool)) == serial);
+    }
+}
+
+// The caller may prepare the environment before prepare_scene, beside it on another thread
+// sharing the pool, or when prepare_scene asks; no byte depends on which, or on the pool size.
+TEST(prepare, environment_order_is_invisible)
+{
+    scene::Image image = constant_equirect(128, { 0.75f, 0.5f, 0.25f });
+    // A bright texel, so the light, SH and prefiltered levels are not uniform.
+    const std::array<float, 4> sun = { 400.0f, 300.0f, 200.0f, 1.0f };
+    std::memcpy(image.levels[0].pixels.data() + (((size_t{ 20 } * 128) + 37) * sizeof(sun)), sun.data(), sizeof(sun));
+    prep::PrepareOptions options;
+    options.environment = environment_of(image, nullptr);
+    const std::vector<uint8_t> serial = bytes_of(prepare_ok(fixture(48), options, nullptr));
+    for (const size_t threads : { size_t{ 1 }, size_t{ 16 } })
+    {
+        platform::ThreadPool pool(threads);
+        options.environment = environment_of(image, &pool);
+        ASSERT_TRUE(bytes_of(prepare_ok(fixture(48), options, &pool)) == serial);
+
+        platform::Expected<prep::Environment, std::string> before = prep::prepare_environment(image, &pool, nullptr);
+        options.environment = [&before] { return std::move(before); };
+        ASSERT_TRUE(bytes_of(prepare_ok(fixture(48), options, &pool)) == serial);
+
+        std::future<platform::Expected<prep::Environment, std::string>> beside =
+            std::async(std::launch::async, [&] { return prep::prepare_environment(image, &pool, nullptr); });
+        options.environment = [&beside] { return beside.get(); };
         ASSERT_TRUE(bytes_of(prepare_ok(fixture(48), options, &pool)) == serial);
     }
 }

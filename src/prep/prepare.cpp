@@ -68,7 +68,7 @@ namespace prep
     } // namespace
 
     platform::Expected<PreparedScene, std::string> prepare_scene(
-        scene::Scene &&scene, PrepareOptions options, platform::ThreadPool *pool, platform::Progress *progress
+        scene::Scene &&scene, const PrepareOptions &options, platform::ThreadPool *pool, platform::Progress *progress
     )
     {
         const auto stopped = [progress] { return progress != nullptr && progress->cancelled(); };
@@ -117,27 +117,8 @@ namespace prep
         }
 
         std::vector<std::string> environment_notes;
-        if (options.environment.has_value())
-        {
-            platform::Expected<Environment, std::string> chosen =
-                prepare_environment(std::move(*options.environment), pool, progress);
-            if (!chosen)
-            {
-                return Unexpected{ stopped() ? std::string(CANCELLED) : "environment: " + chosen.error() };
-            }
-            out.environments.push_back(std::move(*chosen));
-        }
-        else
-        {
-            begin("environment", 1);
-            out.environments.push_back(black_environment());
-            advance();
-        }
-        if (stopped())
-        {
-            return Unexpected{ std::string(CANCELLED) };
-        }
-
+        // [0] stays for the chosen environment, which comes last.
+        out.environments.resize(1);
         begin("image-based lights", scene.image_based_lights.size());
         for (const scene::ImageBasedLight &light : scene.image_based_lights)
         {
@@ -161,6 +142,26 @@ namespace prep
         begin("brdf table", 1);
         out.brdf_table = brdf_table(pool);
         advance();
+        if (stopped())
+        {
+            return Unexpected{ std::string(CANCELLED) };
+        }
+
+        if (options.environment)
+        {
+            platform::Expected<Environment, std::string> chosen = options.environment();
+            if (!chosen)
+            {
+                return Unexpected{ stopped() ? std::string(CANCELLED) : "environment: " + chosen.error() };
+            }
+            out.environments[0] = std::move(*chosen);
+        }
+        else
+        {
+            begin("environment", 1);
+            out.environments[0] = black_environment();
+            advance();
+        }
         if (stopped())
         {
             return Unexpected{ std::string(CANCELLED) };

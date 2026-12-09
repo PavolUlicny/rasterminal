@@ -12,6 +12,7 @@
 #include "src/platform/progress.h"
 #include "src/platform/stack_thread.h"
 #include "src/platform/thread_pool.h"
+#include "src/prep/environment.h"
 #include "src/prep/prepare.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
@@ -116,10 +117,14 @@ namespace app
                 return result;
             }
             prep::PrepareOptions prepare;
-            prepare.environment = std::move(*environment);
+            if (environment->has_value())
+            {
+                prepare.environment = [image = std::move(**environment), &pool, &progress]() mutable
+                { return prep::prepare_environment(std::move(image), &pool, &progress); };
+            }
             prepare.geometry.smooth_angle_degrees = static_cast<float>(settings.smooth_angle);
             prepare.max_anisotropy = settings.max_anisotropy;
-            result.scene = prep::prepare_scene(std::move(imported.scene), std::move(prepare), &pool, &progress);
+            result.scene = prep::prepare_scene(std::move(imported.scene), prepare, &pool, &progress);
             if (!result.scene)
             {
                 result.scene = platform::Unexpected{ file + ": " + result.scene.error() };
