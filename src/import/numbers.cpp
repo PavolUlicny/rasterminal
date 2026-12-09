@@ -284,8 +284,9 @@ namespace importer
         }
         // A plain decimal rewritten for the libc parser. FreeBSD's clamps a long exponent before it
         // applies the shift of the digits, so `0.<10^6 zeros>1e10000000` comes back as zero. The
-        // rewrite keeps the first 800 significant digits, more than correct rounding ever needs
-        // (767 for a double), marks a nonzero digit dropped after them with a trailing 1, and folds
+        // rewrite keeps the first 767 significant digits, all that correct rounding of a double
+        // needs, and marks a nonzero digit dropped after them with a trailing 1. That makes 768
+        // digits, as many as Windows' UCRT reads; it ignores any after them. The rewrite also folds
         // the point and the leading zeros into the exponent, which then stays within a few
         // thousand.
         struct Normalized
@@ -299,7 +300,7 @@ namespace importer
         // `text` has passed scan_decimal.
         Normalized normalize(std::string_view text)
         {
-            constexpr size_t kKeptDigits = 800;
+            constexpr size_t kKeptDigits = 767;
             constexpr int64_t kExponentCap = 1000000000000000; // past any text's digit count
             Normalized out;
             size_t i = 0;
