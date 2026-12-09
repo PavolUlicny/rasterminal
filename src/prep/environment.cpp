@@ -523,7 +523,7 @@ namespace prep
         advance();
         env.background = encode_background(*source, pool);
         advance();
-        source->texels = {};
+        std::vector<vec3>().swap(source->texels);
 
         FloatCube specular;
         if (stopped() || !prefilter(cube, pool, progress, stopped, specular))
