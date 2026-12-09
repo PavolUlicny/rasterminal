@@ -566,9 +566,7 @@ TEST(sixel_palette, same_frame_keeps_the_palette)
     const Frame f = shaded_frame(200, 150, 3);
     FittedPalette p(fixed(24));
     ASSERT_TRUE(update(p, f));
-    const unsigned gen = p.generation();
     ASSERT_FALSE(update(p, f));
-    ASSERT_EQ(p.generation(), gen);
 }
 
 TEST(sixel_palette, moved_colours_refit)
@@ -653,13 +651,10 @@ TEST(sixel_palette, new_pin_with_an_exact_entry_keeps_the_palette)
     }
     FittedPalette p(fixed(24));
     update(p, f);
-    const unsigned gen = p.generation();
     ASSERT_FALSE(update(p, f, { 0, 0, 0 }, Color{ 255, 255, 255 }));
-    ASSERT_EQ(p.generation(), gen);
 
     // A pin without an entry refits at once and becomes exact.
     ASSERT_TRUE(update(p, f, { 0, 0, 0 }, Color{ 220, 80, 80 }));
-    ASSERT_EQ(p.generation(), gen + 1u);
     ASSERT_TRUE(has_entry(p, { 220, 80, 80 }));
 }
 
@@ -676,7 +671,6 @@ TEST(sixel_palette, background_hovering_at_one_percent_refits_once)
 
     FittedPalette p(fixed(24));
     update(p, shaded_frame(w, h, 11), gray);
-    const unsigned gen = p.generation();
     int refits = 0;
     for (int frame = 0; frame < 20; frame++)
     {
@@ -691,7 +685,6 @@ TEST(sixel_palette, background_hovering_at_one_percent_refits_once)
         refits += update(p, g, gray) ? 1 : 0;
     }
     ASSERT_TRUE(refits <= 1);
-    ASSERT_TRUE(p.generation() <= gen + 1u);
 }
 
 TEST(sixel_palette, budget_and_entry_count_stay_separate)
@@ -874,16 +867,18 @@ TEST(sixel_palette, refits_leave_no_stale_table_cells_under_concurrency)
         }
     }
     FittedPalette threaded(fixed(24));
+    int threaded_refits = 0;
     for (std::size_t k = 0; k < frames.size(); k++)
     {
-        update(threaded, frames[k]);
+        threaded_refits += update(threaded, frames[k]) ? 1 : 0;
         const auto got = map_threads(threaded, frames[k], 7);
         FittedPalette fresh(fixed(24));
+        int fresh_refits = 0;
         for (std::size_t j = 0; j <= k; j++)
         {
-            update(fresh, frames[j]);
+            fresh_refits += update(fresh, frames[j]) ? 1 : 0;
         }
-        ASSERT_EQ(fresh.generation(), threaded.generation());
+        ASSERT_EQ(fresh_refits, threaded_refits);
         ASSERT_TRUE(got == map(fresh, frames[k]));
     }
 }

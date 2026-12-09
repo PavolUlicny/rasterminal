@@ -790,7 +790,6 @@ namespace sixel
             m_table[i].store(detail::EMPTY_ENTRY, std::memory_order_relaxed);
         }
         m_pinned_cells.clear();
-        m_generation++;
     }
 
     void FittedPalette::pin_table_cells()

@@ -187,8 +187,6 @@ namespace sixel
         // rule uses the error over the unpinned samples instead.
         // cppcheck-suppress unusedFunction -- tests read it.
         [[nodiscard]] double fit_error() const noexcept { return m_fit_error; }
-        // Fits installed so far, the first frame's included, even those identical to the last.
-        [[nodiscard]] unsigned generation() const noexcept { return m_generation; }
         // The installed colours, in register order, as the terminal shows them.
         // cppcheck-suppress unusedFunction -- tests read it.
         [[nodiscard]] const std::vector<Color> &entries() const noexcept { return m_entries; }
@@ -222,7 +220,6 @@ namespace sixel
         std::vector<int> m_ladder;
         int m_budget = 0;
         double m_fit_error = 0.0;
-        unsigned m_generation = 0;
 
         // Pixel indices the fit reads in frames of the recorded size. Hashing the positions costs
         // about four times as much as reading the pixels, so they are computed once per size.
