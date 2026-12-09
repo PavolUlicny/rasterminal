@@ -953,6 +953,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/app/test_bench.cpp
     tests/app/test_fps_counter.cpp
     tests/app/test_pacing.cpp
+    tests/app/test_startup.cpp
     tests/input/test_bindings.cpp
     tests/input/test_mapper.cpp
     tests/parity/image_diff.cpp

@@ -42,6 +42,13 @@ namespace app
         StartupTimes times;
     };
 
+    // PLAN 4.2 startup step 4 after a GPU upload: frees what the GPU backend copied and frame
+    // does not read. Primitives with morph targets or joint sets keep the positions, normals and
+    // tangents frame deforms; every primitive keeps its vertex count, bounds, materials, joint
+    // sets and morph targets. Materials, environments without their texels, notes and the
+    // metadata stay.
+    void drop_uploaded(prep::PreparedScene &scene);
+
     // The pool size: -j, else the hardware threads.
     [[nodiscard]] size_t thread_count(const viewer::Settings &settings);
 

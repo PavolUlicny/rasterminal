@@ -119,7 +119,7 @@ namespace app
             prepare.environment = std::move(*environment);
             prepare.geometry.smooth_angle_degrees = static_cast<float>(settings.smooth_angle);
             prepare.max_anisotropy = settings.max_anisotropy;
-            result.scene = prep::prepare_scene(std::move(imported.scene), prepare, &pool, &progress);
+            result.scene = prep::prepare_scene(std::move(imported.scene), std::move(prepare), &pool, &progress);
             if (!result.scene)
             {
                 result.scene = platform::Unexpected{ file + ": " + result.scene.error() };
@@ -172,6 +172,37 @@ namespace app
             }
         }
     } // namespace
+
+    void drop_uploaded(prep::PreparedScene &scene)
+    {
+        for (prep::PreparedMesh &mesh : scene.meshes)
+        {
+            for (prep::PreparedPrimitive &primitive : mesh.primitives)
+            {
+                if (primitive.targets.empty() && primitive.joints.empty())
+                {
+                    primitive.positions = {};
+                    primitive.normals = {};
+                    primitive.tangents = {};
+                }
+                primitive.uvs = {};
+                primitive.colors = {};
+                primitive.indices = {};
+                primitive.edge_masks = {};
+                primitive.edges = {};
+            }
+        }
+        scene.layer_table = {};
+        scene.images = {};
+        scene.samplers = {};
+        scene.textures = {};
+        for (prep::Environment &environment : scene.environments)
+        {
+            environment.specular.texels = {};
+            environment.background.texels = {};
+        }
+        scene.brdf_table = nullptr;
+    }
 
     size_t thread_count(const viewer::Settings &settings)
     {
@@ -280,6 +311,10 @@ namespace app
             return platform::Unexpected{ std::string("upload: ") + e.what() };
         }
         out->times.upload = ms_since(upload_start);
+        if (out->backend->info().kind == render::BackendKind::Gpu)
+        {
+            drop_uploaded(out->scene);
+        }
         return out;
     }
 } // namespace app
