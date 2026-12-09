@@ -48,7 +48,7 @@ namespace render::cpu::RASTERMINAL_ISA
             float result = lanes[0];
             for (size_t i = 1; i < lanes.size(); ++i)
             {
-                result = std::min(result, lanes.at(i));
+                result = std::min(result, lanes[i]);
             }
             return result;
         }
@@ -72,9 +72,8 @@ namespace render::cpu::RASTERMINAL_ISA
             std::array<int32_t, 3> start{};
             for (size_t k = 0; k < 3; ++k)
             {
-                const int64_t at =
-                    t.edge_c.at(k) + (int64_t{ t.edge_a.at(k) } * tile_x) + (int64_t{ t.edge_b.at(k) } * tile_y);
-                start.at(k) = static_cast<int32_t>(std::clamp(at, -bound, bound));
+                const int64_t at = t.edge_c[k] + (int64_t{ t.edge_a[k] } * tile_x) + (int64_t{ t.edge_b[k] } * tile_y);
+                start[k] = static_cast<int32_t>(std::clamp(at, -bound, bound));
             }
             const simd::i32x8 lanes = simd::load(lane_index);
             constexpr auto block = static_cast<int32_t>(BLOCK_SIZE);
@@ -89,10 +88,9 @@ namespace render::cpu::RASTERMINAL_ISA
                     bool outside = false;
                     for (size_t k = 0; k < 3; ++k)
                     {
-                        const int32_t a = t.edge_a.at(k);
-                        const int32_t b = t.edge_b.at(k);
-                        const int32_t most =
-                            start.at(k) + std::max(a * left, a * right) + std::max(b * top, b * bottom);
+                        const int32_t a = t.edge_a[k];
+                        const int32_t b = t.edge_b[k];
+                        const int32_t most = start[k] + std::max(a * left, a * right) + std::max(b * top, b * bottom);
                         outside = outside || most < 0;
                     }
                     if (outside)
@@ -104,7 +102,7 @@ namespace render::cpu::RASTERMINAL_ISA
                                                      plane_depth(t, tile_x + right, tile_y + top),
                                                      plane_depth(t, tile_x + left, tile_y + bottom),
                                                      plane_depth(t, tile_x + right, tile_y + bottom) });
-                    if (std::min(corners + t.depth_error, t.depth_max) <= floors.at(index))
+                    if (std::min(corners + t.depth_error, t.depth_max) <= floors[index])
                     {
                         continue;
                     }
@@ -120,7 +118,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     std::array<simd::i32x8, 3> edge_x{};
                     for (size_t k = 0; k < 3; ++k)
                     {
-                        edge_x.at(k) = simd::i32x8(start.at(k)) + (column * t.edge_a.at(k));
+                        edge_x[k] = simd::i32x8(start[k]) + (column * t.edge_a[k]);
                     }
                     bool wrote = false;
                     for (int32_t r = std::max(top, y0); r <= std::min(bottom, y1); ++r)
@@ -152,7 +150,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     }
                     if (wrote)
                     {
-                        floors.at(index) = block_floor(job.depth, static_cast<uint32_t>(bx), static_cast<uint32_t>(by));
+                        floors[index] = block_floor(job.depth, static_cast<uint32_t>(bx), static_cast<uint32_t>(by));
                     }
                 }
             }

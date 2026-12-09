@@ -259,9 +259,9 @@ namespace render::cpu::RASTERMINAL_ISA
                 Oriented t;
                 for (size_t i = 0; i < 3; ++i)
                 {
-                    t.x.at(i) = v.at(i).x;
-                    t.y.at(i) = v.at(i).y;
-                    t.depth.at(i) = v.at(i).depth;
+                    t.x[i] = v[i].x;
+                    t.y[i] = v[i].y;
+                    t.depth[i] = v[i].depth;
                 }
                 t.area = signed_area(t.x, t.y);
                 if (t.area == 0)
@@ -291,22 +291,22 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     const size_t from = k;
                     const size_t to = (k + 1) % 3;
-                    const int32_t dx = t.x.at(to) - t.x.at(from);
-                    const int32_t dy = t.y.at(to) - t.y.at(from);
+                    const int32_t dx = t.x[to] - t.x[from];
+                    const int32_t dy = t.y[to] - t.y[from];
                     // E(p) = dx * (p.y - from.y) - dy * (p.x - from.x), positive inside. Top edges
                     // run right along a row and left edges run up; pixel centers exactly on any
                     // other edge are outside, which the -1 makes so.
                     const bool top_left = dy < 0 || (dy == 0 && dx > 0);
                     const int64_t edge_a = -int64_t{ dy };
                     const int64_t edge_b = dx;
-                    const int64_t at_origin = -(edge_a * t.x.at(from)) - (edge_b * t.y.at(from));
+                    const int64_t at_origin = -(edge_a * t.x[from]) - (edge_b * t.y[from]);
                     const int64_t at_first_center =
                         at_origin + ((edge_a + edge_b) * SUBPIXEL_HALF) - (top_left ? 0 : 1);
-                    s.edge_a.at(k) = static_cast<int32_t>(edge_a);
-                    s.edge_b.at(k) = static_cast<int32_t>(edge_b);
+                    s.edge_a[k] = static_cast<int32_t>(edge_a);
+                    s.edge_b[k] = static_cast<int32_t>(edge_b);
                     // Pixel steps are multiples of 256 in the edge function, so floor division
                     // keeps its sign at every pixel center.
-                    s.edge_c.at(k) = floor_div(at_first_center);
+                    s.edge_c[k] = floor_div(at_first_center);
                 }
 
                 const Plane p = plane_of(t);
@@ -381,9 +381,9 @@ namespace render::cpu::RASTERMINAL_ISA
                 Oriented t;
                 for (size_t i = 0; i < 3; ++i)
                 {
-                    t.x.at(i) = v.at(i).x;
-                    t.y.at(i) = v.at(i).y;
-                    t.depth.at(i) = v.at(i).depth;
+                    t.x[i] = v[i].x;
+                    t.y[i] = v[i].y;
+                    t.depth[i] = v[i].depth;
                 }
                 t.area = signed_area(t.x, t.y);
                 const Plane p = orient_plane(t);
@@ -423,17 +423,17 @@ namespace render::cpu::RASTERMINAL_ISA
                     size_t out = 0;
                     for (size_t i = 0; i < count; ++i)
                     {
-                        const Clip &p = polygon.at(i);
-                        const Clip &q = polygon.at((i + 1) % count);
+                        const Clip &p = polygon[i];
+                        const Clip &q = polygon[(i + 1) % count];
                         const float dp = distance(plane, p, *m_frame);
                         const float dq = distance(plane, q, *m_frame);
                         if (dp >= 0.0f)
                         {
-                            clipped.at(out++) = p;
+                            clipped[out++] = p;
                         }
                         if ((dp >= 0.0f) != (dq >= 0.0f))
                         {
-                            clipped.at(out++) = dp >= 0.0f ? crossing(p, dp, q, dq) : crossing(q, dq, p, dp);
+                            clipped[out++] = dp >= 0.0f ? crossing(p, dp, q, dq) : crossing(q, dq, p, dp);
                         }
                     }
                     std::swap(polygon, clipped);
@@ -446,7 +446,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 const Snapped first = project(polygon[0], *m_frame);
                 for (size_t i = 1; i + 1 < count; ++i)
                 {
-                    place(primitive, { first, project(polygon.at(i), *m_frame), project(polygon.at(i + 1), *m_frame) });
+                    place(primitive, { first, project(polygon[i], *m_frame), project(polygon[i + 1], *m_frame) });
                 }
             }
 
@@ -639,7 +639,7 @@ namespace render::cpu::RASTERMINAL_ISA
         const uint32_t *gather = job.per_corner ? corners : nullptr;
         for (size_t r = 0; r < run_count; ++r)
         {
-            transform(frame, job, runs.at(r).from, gather, runs.at(r).to, runs.at(r).count);
+            transform(frame, job, runs[r].from, gather, runs[r].to, runs[r].count);
         }
     }
 
