@@ -12,7 +12,7 @@
 
 #ifndef _WIN32
 #include <cerrno>
-#include <poll.h>
+#include <poll.h> // IWYU pragma: keep, glibc declares poll in sys/poll.h, which musl warns about including
 #include <sys/types.h>
 #include <unistd.h>
 #endif

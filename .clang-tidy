@@ -45,4 +45,4 @@ Checks: >-
 CheckOptions:
   # The Vulkan headers reach the layer through volk (src/render/gpu/vulkan/vk.h), which must be
   # included instead of them.
-  misc-include-cleaner.IgnoreHeaders: 'vulkan/.*'
+  misc-include-cleaner.IgnoreHeaders: 'vulkan/.*;sys/poll\.h'
