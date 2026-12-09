@@ -109,6 +109,21 @@ TEST(numbers, decimal_grammar)
     ASSERT_TRUE(
         importer::parse_decimal("0." + std::string(999999, '0') + "1e10000000", value) == importer::Parsed::TooLarge
     );
+    ASSERT_TRUE(
+        importer::parse_double("0." + std::string(999999, '0') + "1e10000000", value) == importer::Parsed::TooLarge
+    );
+    // In range once the zeros are counted: some libc parsers clamp the exponent first and read 0.
+    ASSERT_TRUE(
+        importer::parse_decimal("0." + std::string(999999, '0') + "1e1000300", value) == importer::Parsed::Number
+    );
+    ASSERT_TRUE(value == 1e300);
+    // Exactly halfway between 1 and the next double rounds to even; any nonzero digit after it,
+    // however far, rounds up. The far digit lies past the 800 the parser keeps.
+    const std::string halfway = "1.00000000000000011102230246251565404236316680908203125";
+    ASSERT_TRUE(importer::parse_decimal(halfway, value) == importer::Parsed::Number);
+    ASSERT_TRUE(value == 1.0);
+    ASSERT_TRUE(importer::parse_decimal(halfway + std::string(2000, '0') + "1", value) == importer::Parsed::Number);
+    ASSERT_TRUE(value == std::nextafter(1.0, 2.0));
 
     float single = 0.0f;
     ASSERT_TRUE(importer::parse_decimal("3.4028235e38", single) == importer::Parsed::Number);

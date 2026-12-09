@@ -282,43 +282,143 @@ namespace importer
             value = static_cast<float>(wide);
             return true;
         }
+        // A plain decimal rewritten for the libc parser. FreeBSD's clamps a long exponent before it
+        // applies the shift of the digits, so `0.<10^6 zeros>1e10000000` comes back as zero. The
+        // rewrite keeps the first 800 significant digits, more than correct rounding ever needs
+        // (767 for a double), marks a nonzero digit dropped after them with a trailing 1, and folds
+        // the point and the leading zeros into the exponent, which then stays within a few
+        // thousand.
+        struct Normalized
+        {
+            std::string text; // sign, digits, 'e', exponent; no digits for a zero
+            bool zero = true;
+            bool negative = false;
+            int64_t magnitude = 0; // the value lies in [10^(magnitude - 1), 10^magnitude)
+        };
+
+        // `text` has passed scan_decimal.
+        Normalized normalize(std::string_view text)
+        {
+            constexpr size_t kKeptDigits = 800;
+            constexpr int64_t kExponentCap = 1000000000000000; // past any text's digit count
+            Normalized out;
+            size_t i = 0;
+            if (!text.empty() && (text[i] == '+' || text[i] == '-'))
+            {
+                out.negative = text[i] == '-';
+                out.text += text[i];
+                ++i;
+            }
+            int64_t point = 0; // where the point sits, counted from the first significant digit
+            size_t kept = 0;
+            bool fraction = false;
+            bool sticky = false;
+            for (; i < text.size() && (is_digit(text[i]) || text[i] == '.'); ++i)
+            {
+                const char c = text[i];
+                if (c == '.')
+                {
+                    fraction = true;
+                    continue;
+                }
+                if (out.zero && c == '0')
+                {
+                    point -= fraction ? 1 : 0;
+                    continue;
+                }
+                out.zero = false;
+                point += fraction ? 0 : 1;
+                if (kept < kKeptDigits)
+                {
+                    out.text += c;
+                    kept++;
+                }
+                else
+                {
+                    sticky = sticky || c != '0';
+                }
+            }
+            if (out.zero)
+            {
+                return out;
+            }
+            if (sticky)
+            {
+                out.text += '1';
+                kept++;
+            }
+            int64_t exponent = 0;
+            bool negative_exponent = false;
+            if (i < text.size())
+            {
+                ++i;
+                if (i < text.size() && (text[i] == '+' || text[i] == '-'))
+                {
+                    negative_exponent = text[i] == '-';
+                    ++i;
+                }
+                for (; i < text.size(); ++i)
+                {
+                    if (exponent < kExponentCap)
+                    {
+                        exponent = (exponent * 10) + (text[i] - '0');
+                    }
+                }
+            }
+            out.magnitude = point + (negative_exponent ? -exponent : exponent);
+            out.text += 'e';
+            out.text += std::to_string(out.magnitude - static_cast<int64_t>(kept));
+            return out;
+        }
+
+        // Beyond these magnitudes every value overflows or rounds to zero in a double and a float.
+        template <typename T, typename Parse> Parsed parse_plain(std::string_view text, T &value, Parse parse_with)
+        {
+            const Normalized normalized = normalize(text);
+            if (normalized.zero || normalized.magnitude < -330)
+            {
+                value = normalized.negative ? -T{ 0 } : T{ 0 };
+                return Parsed::Number;
+            }
+            if (normalized.magnitude > 310)
+            {
+                return Parsed::TooLarge;
+            }
+            return parse(normalized.text, value, parse_with);
+        }
+
+        template <typename T, typename Fast, typename Parse>
+        Parsed parse_scanned(std::string_view text, const Decimal &decimal, T &value, Fast fast, Parse parse_with)
+        {
+            return fast(decimal, value) ? Parsed::Number : parse_plain(text, value, parse_with);
+        }
     } // namespace
 
     Parsed parse_decimal(std::string_view text, double &value)
     {
         Decimal decimal;
-        if (!scan_decimal(text, decimal))
-        {
-            return Parsed::NotANumber;
-        }
-        if (fast_double(decimal, value))
-        {
-            return Parsed::Number;
-        }
-        return parse(std::string(text), value, to_double);
+        return scan_decimal(text, decimal) ? parse_scanned(text, decimal, value, fast_double, to_double)
+                                           : Parsed::NotANumber;
     }
 
     Parsed parse_decimal(std::string_view text, float &value)
     {
         Decimal decimal;
-        if (!scan_decimal(text, decimal))
-        {
-            return Parsed::NotANumber;
-        }
-        if (fast_float(decimal, value))
-        {
-            return Parsed::Number;
-        }
-        return parse(std::string(text), value, to_float);
+        return scan_decimal(text, decimal) ? parse_scanned(text, decimal, value, fast_float, to_float)
+                                           : Parsed::NotANumber;
     }
 
     Parsed parse_double(const std::string &text, double &value)
     {
-        return parse(text, value, to_double);
+        Decimal decimal;
+        return scan_decimal(text, decimal) ? parse_scanned(text, decimal, value, fast_double, to_double)
+                                           : parse(text, value, to_double);
     }
 
     Parsed parse_float(const std::string &text, float &value)
     {
-        return parse(text, value, to_float);
+        Decimal decimal;
+        return scan_decimal(text, decimal) ? parse_scanned(text, decimal, value, fast_float, to_float)
+                                           : parse(text, value, to_float);
     }
 } // namespace importer
