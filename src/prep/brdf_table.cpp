@@ -38,18 +38,19 @@ namespace prep
             return sum > 0.0f ? 0.5f / sum : 0.0f;
         }
 
+        // The GGX half vectors of one roughness, the same for every N.V.
+        using HalfVectors = std::array<vec3, BRDF_SAMPLES>;
+
         // The split-sum integral of the specular BRDF times N.L over GGX-sampled half vectors,
         // separated into the factors of F0 and of 1 (Karis 2013, "Real Shading in Unreal Engine 4").
         // Each sample weighs V(l) (V.H) (N.L) / (N.H), the BRDF over its pdf D (N.H) / (4 V.H).
-        std::array<float, 2> integrate(float n_dot_v, float roughness)
+        std::array<float, 2> integrate(float n_dot_v, float alpha, const HalfVectors &halves)
         {
-            const float alpha = roughness * roughness;
             const vec3 v = { std::sqrt(std::max(0.0f, 1.0f - (n_dot_v * n_dot_v))), 0.0f, n_dot_v };
             float scale = 0.0f;
             float bias = 0.0f;
-            for (uint32_t i = 0; i < BRDF_SAMPLES; ++i)
+            for (const vec3 &h : halves)
             {
-                const vec3 h = sample_ggx(hammersley(i, BRDF_SAMPLES), alpha);
                 const float v_dot_h = dot(v, h);
                 const vec3 l = (h * (2.0f * v_dot_h)) - v;
                 if (l.z <= 0.0f || v_dot_h <= 0.0f)
@@ -77,10 +78,16 @@ namespace prep
                 for (size_t y = begin; y < end; ++y)
                 {
                     const float roughness = (static_cast<float>(y) + 0.5f) / static_cast<float>(BRDF_TABLE_SIZE);
+                    const float alpha = roughness * roughness;
+                    HalfVectors halves;
+                    for (uint32_t i = 0; i < BRDF_SAMPLES; ++i)
+                    {
+                        halves.at(i) = sample_ggx(hammersley(i, BRDF_SAMPLES), alpha);
+                    }
                     for (size_t x = 0; x < BRDF_TABLE_SIZE; ++x)
                     {
                         const float n_dot_v = (static_cast<float>(x) + 0.5f) / static_cast<float>(BRDF_TABLE_SIZE);
-                        const std::array<float, 2> entry = integrate(n_dot_v, roughness);
+                        const std::array<float, 2> entry = integrate(n_dot_v, alpha, halves);
                         const std::array<uint16_t, 4> half = { float_to_half(entry[0]), float_to_half(entry[1]),
                                                                float_to_half(0.0f), float_to_half(1.0f) };
                         std::memcpy(texels + (((y * BRDF_TABLE_SIZE) + x) * 8), half.data(), sizeof(half));
