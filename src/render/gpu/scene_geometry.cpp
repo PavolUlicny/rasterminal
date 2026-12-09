@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -183,6 +184,16 @@ namespace render::gpu
         // Indirect draws take the vertex offset as int32 and the first index as uint32, and the
         // shaders address every stream in 32 bits. Each stream is bound whole.
         const uint64_t limit = std::min(ADDRESSABLE, m_device->info().max_buffer_bytes);
+        const auto check_limit = [limit](std::initializer_list<uint64_t> sizes)
+        {
+            if (std::ranges::any_of(sizes, [limit](uint64_t size) { return size > limit; }))
+            {
+                throw std::runtime_error(
+                    "the scene has more triangle geometry than the GPU binds in one buffer (" + std::to_string(limit) +
+                    " bytes)"
+                );
+            }
+        };
         for (const prep::PreparedMesh &mesh : scene.meshes)
         {
             m_mesh_first.push_back(static_cast<uint32_t>(m_ranges.size()));
@@ -212,14 +223,8 @@ namespace render::gpu
                     placed_total.vertices += primitive.positions.size();
                     placed_total.indices += primitive.indices.size();
                     placed_total.colors += primitive.colors.size();
-                    if (placed_total.vertices * POSITION_BYTES > limit || placed_total.indices * INDEX_BYTES > limit ||
-                        placed_total.colors * COLOR_BYTES > limit || placed_total.uvs * UV_BYTES > limit)
-                    {
-                        throw std::runtime_error(
-                            "the scene has more triangle geometry than the GPU binds in one buffer (" +
-                            std::to_string(limit) + " bytes)"
-                        );
-                    }
+                    check_limit({ placed_total.vertices * POSITION_BYTES, placed_total.indices * INDEX_BYTES,
+                                  placed_total.colors * COLOR_BYTES, placed_total.uvs * UV_BYTES });
                 }
                 m_ranges.push_back(placed);
                 primitive_records.push_back(record);
@@ -227,6 +232,7 @@ namespace render::gpu
         }
         placed_total.uv_sets = first_uvs.size();
         placed_total.records = primitive_records.size();
+        check_limit({ placed_total.records * sizeof(PrimitiveRecord), placed_total.uv_sets * 4 });
 
         const auto storage = [&](uint64_t size, const char *name, bool index = false) {
             return m_device->create_buffer({ .size = size, .usage = { .storage = true, .index = index }, .name = name }
