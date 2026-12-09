@@ -27,13 +27,45 @@ AppleClang and MSVC are supported. Third-party code is vendored under `vendor/`.
 
 ### Code organization
 
-`CMakeLists.txt` lists files explicitly. Add a `src/` file to `rasterminal`, and to
-`rasterminal_tests` if the tests link it; test files go only in `rasterminal_tests`.
-Vendored C files go in the `rasterminal_c` object library, which has its own flags and no LTO.
+Each directory under `src/` is a module, built as its own library by a `rasterminal_module()`
+call in `CMakeLists.txt`. A module links only the modules its `USES` list names, and
+`tools/check_layers.py` checks every project `#include` against the same lists, since a
+header-only dependency links nothing. CI runs it.
+
+| Module | Holds | Uses |
+| --- | --- | --- |
+| `math` | Vectors, matrices, projections, bounds, camera math | |
+| `platform` | The OS interfaces: threads, files, terminal I/O, memory, shared memory | `math` |
+| `scene` | The scene loaders fill, and its validation | `math` |
+| `import` | Format loaders and image decoders into a `scene::Scene`, environment images | `scene`, `platform`, `math` |
+| `prep` | The prepared scene the backends upload: geometry, materials, textures, environments | `scene`, `platform`, `math` |
+| `frame` | The scene runtime: hierarchy, animation, deformation, each frame's description | `prep`, `scene`, `platform`, `math` |
+| `render` | `render::Backend`, its CPU and GPU implementations and their shaders | `frame`, `prep`, `scene`, `platform`, `math` |
+| `terminal` | The terminal session, its queries, input parsing, colors | `platform`, `math` |
+| `output` | Presenters that turn an image into terminal graphics, and PNG files | `terminal`, `platform`, `math`, and `src/render/image.h` |
+| `ui` | HUD and help screen layout in cells | `terminal`, `platform`, `math` |
+| `input` | Key bindings, and input events mapped to actions | `terminal`, `platform`, `math` |
+| `viewer` | Options, the config file, viewer state, HUD content, launch settings | `ui`, `terminal`, `frame`, `prep`, `import`, `scene`, `platform`, `math` |
+| `app` | The executable, in `src/app/terminal/` | every module |
+
+Within `render`, the CPU backend in `src/render/cpu/` and the GPU backend in `src/render/gpu/`
+include nothing from each other, and only `src/render/gpu/vulkan/` sees the Vulkan API.
+
+`CMakeLists.txt` lists files explicitly: add a source to its module's `SOURCES` and a test to
+`rasterminal_tests`. Vendored C files go in the `rasterminal_c` library, built with C-only
+flags and without LTO. New work goes here:
+
+- A terminal graphics protocol: a presenter in `src/output/<protocol>/` that implements
+  `output::Presenter` and states its `Traits`, and an `output::Protocol` value that
+  `src/output/protocol.cpp` makes it for.
+- A backend: a `render::Backend` in its own directory under `src/render/`, with its create
+  function declared in `src/render/backend.h`.
+- A shading layer: a `prep::Layer` value with its parameter block and row in
+  `src/prep/material.h`, which lists the rest, and its hooks in both backends.
 
 Includes in `src/` and `tests/` are root-relative, such as
-`#include "src/render/renderer.h"` and `#include "tests/foo.h"`. Do not use `../` paths or
-bare neighboring filenames. Put test sources under `tests/<subsystem>/`; shared helpers
+`#include "src/render/backend.h"` and `#include "tests/foo.h"`. Do not use `../` paths or
+bare neighboring filenames. Put test sources under `tests/<module>/`; shared helpers
 and fixtures stay at `tests/` root.
 
 In `src/`, only `src/platform/` includes OS headers (`<windows.h>`, `<unistd.h>`,
@@ -46,12 +78,11 @@ as the Windows lock around libwebp in `src/import/decode/webp.cpp`.
 
 Headers use `.h`.
 
-Model loading has two halves. Loaders in `src/import/formats/` read a file into a
-`scene::Scene` (`src/scene/`), keeping what the format stores even when the viewer cannot
-draw it yet, and include nothing from `src/render/`. `src/render/mesh_bake.cpp` turns that
-scene into the renderer's `Mesh`. A new format adds a row to `src/import/registry.cpp`;
-extensions no row claims go to Assimp. Read binary data with `src/import/byte_reader.h`,
-which states each value's byte order, so loaders also work on big-endian hosts.
+Loaders in `src/import/formats/` read a file into a `scene::Scene`, keeping what the format
+stores even when the viewer cannot draw it yet. A new format adds a row to
+`src/import/registry.cpp`; extensions no row claims go to Assimp. Read binary data with
+`src/import/byte_reader.h`, which states each value's byte order, so loaders also work on
+big-endian hosts.
 
 Keep implementation details near the code and user-facing behavior in the README,
 man page and CLI help.
