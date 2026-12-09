@@ -59,6 +59,16 @@ namespace environment
         return { simd::gather(texels, first), simd::gather(texels, first + 1), simd::gather(texels, first + 2) };
     }
 
+    // Texels `index` and `index + 1` of a float RGB array: their six floats in three paired reads.
+    inline simd::Pair<wide::real3> rgb_pair_at(const float *texels, const i32x8 &index) noexcept
+    {
+        const i32x8 first = index * 3;
+        const simd::Pair<f32x8> rg = simd::gather_pair(texels, first);
+        const simd::Pair<f32x8> br = simd::gather_pair(texels, first + 2);
+        const simd::Pair<f32x8> gb = simd::gather_pair(texels, first + 4);
+        return { { rg.first, rg.second, br.first }, { br.second, gb.first, gb.second } };
+    }
+
     // prep::sample_equirect: bilinear, wrapping in u and clamping in v.
     inline wide::real3 sample_equirect(const ShadeEnvironment &env, const f32x8 &u, const f32x8 &v) noexcept
     {
@@ -136,8 +146,10 @@ namespace environment
         const i32x8 y0 = simd::trunc_to_i32(simd::min(simd::max(y_floor, -1.0f), last)) + 1;
         const i32x8 stride = size_i + 2;
         const i32x8 at = first + (((c.face * stride) + y0) * stride) + x0;
-        const wide::real3 top = wide::lerp(rgb_at(env.cube, at), rgb_at(env.cube, at + 1), fx);
-        const wide::real3 bottom = wide::lerp(rgb_at(env.cube, at + stride), rgb_at(env.cube, at + stride + 1), fx);
+        const simd::Pair<wide::real3> upper = rgb_pair_at(env.cube, at);
+        const simd::Pair<wide::real3> lower = rgb_pair_at(env.cube, at + stride);
+        const wide::real3 top = wide::lerp(upper.first, upper.second, fx);
+        const wide::real3 bottom = wide::lerp(lower.first, lower.second, fx);
         return wide::lerp(top, bottom, fy);
     }
 
@@ -179,14 +191,11 @@ namespace environment
         const i32x8 row = i32x8(size);
         const i32x8 y0 = simd::trunc_to_i32(simd::min(simd::max(y_floor, 0.0f), last)) * row;
         const i32x8 y1 = simd::trunc_to_i32(simd::min(simd::max(y_floor + 1.0f, 0.0f), last)) * row;
-        const auto pair = [table](const i32x8 &i, int32_t channel) { return simd::gather(table, (i * 2) + channel); };
-        const auto bilinear = [&](int32_t channel)
-        {
-            const f32x8 top = wide::lerp(pair(y0 + x0, channel), pair(y0 + x1, channel), fx);
-            const f32x8 bottom = wide::lerp(pair(y1 + x0, channel), pair(y1 + x1, channel), fx);
-            return wide::lerp(top, bottom, fy);
-        };
-        scale = bilinear(0);
-        bias = bilinear(1);
+        const simd::Pair<f32x8> t00 = simd::gather_pair(table, (y0 + x0) * 2);
+        const simd::Pair<f32x8> t10 = simd::gather_pair(table, (y0 + x1) * 2);
+        const simd::Pair<f32x8> t01 = simd::gather_pair(table, (y1 + x0) * 2);
+        const simd::Pair<f32x8> t11 = simd::gather_pair(table, (y1 + x1) * 2);
+        scale = wide::lerp(wide::lerp(t00.first, t10.first, fx), wide::lerp(t01.first, t11.first, fx), fy);
+        bias = wide::lerp(wide::lerp(t00.second, t10.second, fx), wide::lerp(t01.second, t11.second, fx), fy);
     }
 } // namespace environment
