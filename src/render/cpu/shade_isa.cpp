@@ -581,7 +581,20 @@ namespace render::cpu::RASTERMINAL_ISA
             switch (mapper)
             {
             case frame::ToneMapper::KhronosNeutral:
+            {
+                // The first steps of wide::tonemap_khronos_neutral, operation for operation: lanes
+                // whose peak stays below the compression start take the offset color, so a run
+                // where every lane does skips the compressed branch and its divisions.
+                const f32x8 x = simd::min(c.x, simd::min(c.y, c.z));
+                const f32x8 offset = simd::select(x < 0.08f, x - (6.25f * x * x), f32x8(0.04f));
+                const real3 shifted = c - offset;
+                const f32x8 peak = simd::max(shifted.x, simd::max(shifted.y, shifted.z));
+                if (simd::all(peak < wide::NEUTRAL_START_COMPRESSION))
+                {
+                    return shifted;
+                }
                 return wide::tonemap_khronos_neutral(c);
+            }
             case frame::ToneMapper::Agx:
                 return wide::tonemap_agx(c);
             case frame::ToneMapper::Aces:

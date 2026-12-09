@@ -1264,7 +1264,67 @@ TEST(cpu_shading, post)
     }
 }
 
-// The same frame twice, and after a larger one: nothing carries over between frames.
+namespace
+{
+    // clamp as the shared math writes it, which takes NaN to 0.
+    float shared_saturate(float x)
+    {
+        const float low = x > 0.0f ? x : 0.0f;
+        return low < 1.0f ? low : 1.0f;
+    }
+
+    // floor(srgb_encode(saturate(x)) * 255 + 0.5) through the level's scalar shared math.
+    std::vector<int> shared_codes(const render::cpu::Kernels &k, const std::vector<float> &display)
+    {
+        std::vector<float> clamped(display.size());
+        std::ranges::transform(display, clamped.begin(), shared_saturate);
+        std::vector<float> encoded(display.size());
+        render::cpu::SharedArrays arrays;
+        arrays.in[0] = clamped.data();
+        arrays.out[0] = encoded.data();
+        arrays.count = display.size();
+        k.shared_scalar(render::cpu::SharedFn::SrgbEncode, arrays);
+        std::vector<int> codes(display.size());
+        std::ranges::transform(
+            encoded, codes.begin(), [](float e) { return static_cast<int>(std::floor((e * 255.0f) + 0.5f)); }
+        );
+        return codes;
+    }
+
+    // The RGBA8 pixels, row-major, of one tile composited from covered pixels of radiance `rgb`
+    // (TILE_PIXELS values per channel) over a black background at exposure 1.
+    std::vector<uint8_t>
+    composite_of(const render::cpu::Kernels &k, frame::ToneMapper mapper, const std::array<std::vector<float>, 3> &rgb)
+    {
+        constexpr uint32_t size = render::cpu::TILE_SIZE;
+        constexpr size_t pixels = render::cpu::TILE_PIXELS;
+        std::vector<int32_t> table(render::cpu::ENCODE_BUCKETS);
+        k.fill_encode_table(table.data());
+        std::vector<float> planes(pixels * 4, 0.0f);
+        for (size_t c = 0; c < 3; ++c)
+        {
+            std::ranges::copy(rgb.at(c), planes.begin() + static_cast<ptrdiff_t>(c * pixels));
+        }
+        std::vector<uint32_t> instance(pixels, 0);
+        std::vector<uint8_t> image(pixels * 4);
+        render::cpu::ShadeFrame f;
+        f.background.mode = render::BackgroundMode::Color;
+        f.background.tone_mapper = mapper;
+        f.width = size;
+        f.height = size;
+        f.pixels = image.data();
+        f.stride = size_t{ size } * 4;
+        f.encode_table = table.data();
+        const render::cpu::TileJob tile{ .instance = instance.data() };
+        const render::cpu::TileRadiance radiance{ .r = planes.data(),
+                                                  .g = planes.data() + pixels,
+                                                  .b = planes.data() + (pixels * 2),
+                                                  .t = planes.data() + (pixels * 3) };
+        k.composite_tile(f, tile, radiance);
+        return image;
+    }
+} // namespace
+
 // The composite's table encode gives every pixel the code of the level's own shared encode,
 // floor(srgb_encode(saturate(x)) * 255 + 0.5): at each code boundary and the floats around it,
 // on an even sweep of [0, 1], and on inputs saturate clamps. Covered pixels without tone mapping
@@ -1272,12 +1332,6 @@ TEST(cpu_shading, post)
 TEST(cpu_shading, encode_table_matches_shared_encode)
 {
     using render::cpu::Kernels;
-    // clamp as the shared math writes it, which takes NaN to 0.
-    const auto saturate = [](float x)
-    {
-        const float low = x > 0.0f ? x : 0.0f;
-        return low < 1.0f ? low : 1.0f;
-    };
     const auto next_up = [](float x, int32_t steps) { return std::bit_cast<float>(std::bit_cast<int32_t>(x) + steps); };
 
     std::vector<float> values;
@@ -1300,23 +1354,6 @@ TEST(cpu_shading, encode_table_matches_shared_encode)
         {
             continue;
         }
-        const auto codes_of = [k, &saturate](const std::vector<float> &in)
-        {
-            std::vector<float> clamped(in.size());
-            std::ranges::transform(in, clamped.begin(), saturate);
-            std::vector<float> encoded(in.size());
-            render::cpu::SharedArrays arrays;
-            arrays.in[0] = clamped.data();
-            arrays.out[0] = encoded.data();
-            arrays.count = in.size();
-            k->shared_scalar(render::cpu::SharedFn::SrgbEncode, arrays);
-            std::vector<int> codes(in.size());
-            std::ranges::transform(
-                encoded, codes.begin(), [](float e) { return static_cast<int>(std::floor((e * 255.0f) + 0.5f)); }
-            );
-            return codes;
-        };
-
         // The lowest float of each code by bisection on the bit pattern, and two floats either side.
         std::vector<float> cases = values;
         for (int code = 1; code <= 255; ++code)
@@ -1326,45 +1363,32 @@ TEST(cpu_shading, encode_table_matches_shared_encode)
             while (above - below > 1)
             {
                 const int32_t middle = below + ((above - below) / 2);
-                (codes_of({ std::bit_cast<float>(middle) })[0] >= code ? above : below) = middle;
+                (shared_codes(*k, { std::bit_cast<float>(middle) })[0] >= code ? above : below) = middle;
             }
             for (int32_t step = -2; step <= 2; ++step)
             {
                 cases.push_back(std::bit_cast<float>(above + step));
             }
         }
-        const std::vector<int> want = codes_of(cases);
+        const std::vector<int> want = shared_codes(*k, cases);
 
-        std::vector<int32_t> table(render::cpu::ENCODE_BUCKETS);
-        k->fill_encode_table(table.data());
-        constexpr uint32_t size = render::cpu::TILE_SIZE;
         constexpr size_t pixels = render::cpu::TILE_PIXELS;
-        std::vector<float> planes(pixels * 4, 0.0f);
-        std::vector<uint32_t> instance(pixels, 0);
-        std::vector<uint8_t> image(pixels * 4);
-        render::cpu::ShadeFrame f;
-        f.background.mode = render::BackgroundMode::Color;
-        f.background.tone_mapper = frame::ToneMapper::None;
-        f.width = size;
-        f.height = size;
-        f.pixels = image.data();
-        f.stride = size_t{ size } * 4;
-        f.encode_table = table.data();
-        const render::cpu::TileJob tile{ .instance = instance.data() };
-        const render::cpu::TileRadiance radiance{ .r = planes.data(),
-                                                  .g = planes.data() + pixels,
-                                                  .b = planes.data() + (pixels * 2),
-                                                  .t = planes.data() + (pixels * 3) };
         for (size_t first = 0; first < cases.size(); first += pixels * 3)
         {
             const size_t count = std::min(pixels * 3, cases.size() - first);
-            std::fill(planes.begin(), planes.begin() + static_cast<ptrdiff_t>(pixels * 3), 0.0f);
-            std::copy_n(cases.begin() + static_cast<ptrdiff_t>(first), count, planes.begin());
-            k->composite_tile(f, tile, radiance);
+            std::array<std::vector<float>, 3> rgb;
+            for (size_t c = 0; c < 3; ++c)
+            {
+                rgb.at(c).assign(pixels, 0.0f);
+            }
             for (size_t i = 0; i < count; ++i)
             {
-                const size_t channel = i / pixels;
-                const int got = image[((i % pixels) * 4) + channel];
+                rgb.at(i / pixels)[i % pixels] = cases[first + i];
+            }
+            const std::vector<uint8_t> image = composite_of(*k, frame::ToneMapper::None, rgb);
+            for (size_t i = 0; i < count; ++i)
+            {
+                const int got = image[((i % pixels) * 4) + (i / pixels)];
                 if (got != want[first + i])
                 {
                     std::fprintf(
@@ -1379,6 +1403,87 @@ TEST(cpu_shading, encode_table_matches_shared_encode)
     }
 }
 
+// The composite's Khronos neutral tone mapping returns early for runs of eight pixels whose peaks
+// all stay below the compression start; each pixel still takes the shared formula's code. Runs
+// hold dark pixels only, bright ones only, a mix, peaks all just above the start, and peaks a few
+// floats either side of it.
+TEST(cpu_shading, composite_tone_maps_as_the_shared_formula)
+{
+    using render::cpu::Kernels;
+    constexpr size_t pixels = render::cpu::TILE_PIXELS;
+    std::array<std::vector<float>, 3> rgb;
+    for (size_t c = 0; c < 3; ++c)
+    {
+        rgb.at(c).resize(pixels);
+    }
+    uint32_t state = 12345;
+    const auto random = [&state](float low, float high)
+    {
+        state = (state * 1664525U) + 1013904223U;
+        return low + ((high - low) * static_cast<float>(state >> 8U) / 16777216.0f);
+    };
+    // The offset is 0.04 above x = 0.08, so a gray of 0.8 peaks at the 0.76 start.
+    const float start_gray = 0.8f;
+    for (size_t run = 0; run < pixels / 8; ++run)
+    {
+        for (size_t lane = 0; lane < 8; ++lane)
+        {
+            const size_t i = (run * 8) + lane;
+            for (size_t c = 0; c < 3; ++c)
+            {
+                switch (run % 5)
+                {
+                case 0:
+                    rgb.at(c)[i] = random(0.0f, 0.75f);
+                    break;
+                case 1:
+                    rgb.at(c)[i] = random(0.85f, 8.0f);
+                    break;
+                case 2:
+                    rgb.at(c)[i] = lane == 5 ? random(0.85f, 8.0f) : random(0.0f, 0.5f);
+                    break;
+                case 3:
+                    rgb.at(c)[i] = random(0.801f, 0.839f);
+                    break;
+                default:
+                    rgb.at(c)[i] = std::bit_cast<float>(
+                        std::bit_cast<int32_t>(start_gray) + static_cast<int32_t>(lane) - 4 + static_cast<int32_t>(c)
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
+    for (const Kernels *k : render::cpu::compiled_kernels())
+    {
+        if (!render::cpu::level_runs(k->level))
+        {
+            continue;
+        }
+        std::array<std::vector<float>, 3> mapped;
+        render::cpu::SharedArrays arrays;
+        for (size_t c = 0; c < 3; ++c)
+        {
+            mapped.at(c).resize(pixels);
+            arrays.in.at(c) = rgb.at(c).data();
+            arrays.out.at(c) = mapped.at(c).data();
+        }
+        arrays.count = pixels;
+        k->shared_scalar(render::cpu::SharedFn::TonemapKhronosNeutral, arrays);
+        const std::vector<uint8_t> image = composite_of(*k, frame::ToneMapper::KhronosNeutral, rgb);
+        for (size_t c = 0; c < 3; ++c)
+        {
+            const std::vector<int> want = shared_codes(*k, mapped.at(c));
+            for (size_t i = 0; i < pixels; ++i)
+            {
+                ASSERT_EQ(static_cast<int>(image[(i * 4) + c]), want[i]);
+            }
+        }
+    }
+}
+
+// The same frame twice, and after a larger one: nothing carries over between frames.
 TEST(cpu_shading, determinism)
 {
     const prep::PreparedScene scene = busy_scene();
