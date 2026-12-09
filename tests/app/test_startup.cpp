@@ -84,14 +84,15 @@ TEST(startup, drop_after_gpu_upload_keeps_what_frame_reads)
         // Frame deforms the positions, normals and tangents of primitives with targets or joints.
         const size_t deformed = i == 0 ? 0 : 3;
         ASSERT_EQ(p.vertex_count, size_t{ 3 });
-        ASSERT_EQ(p.positions.size(), deformed);
-        ASSERT_EQ(p.normals.size(), deformed);
-        ASSERT_EQ(p.tangents.size(), deformed);
-        ASSERT_TRUE(p.uvs.empty());
-        ASSERT_TRUE(p.colors.empty());
-        ASSERT_TRUE(p.indices.empty());
-        ASSERT_TRUE(p.edge_masks.empty());
-        ASSERT_TRUE(p.edges.empty());
+        // Capacity, not size: a cleared vector that keeps its buffer frees nothing.
+        ASSERT_EQ(p.positions.capacity(), deformed);
+        ASSERT_EQ(p.normals.capacity(), deformed);
+        ASSERT_EQ(p.tangents.capacity(), deformed);
+        ASSERT_EQ(p.uvs.capacity(), size_t{ 0 });
+        ASSERT_EQ(p.colors.capacity(), size_t{ 0 });
+        ASSERT_EQ(p.indices.capacity(), size_t{ 0 });
+        ASSERT_EQ(p.edge_masks.capacity(), size_t{ 0 });
+        ASSERT_EQ(p.edges.capacity(), size_t{ 0 });
         ASSERT_EQ(p.targets.size(), i % 2 == 1 ? size_t{ 1 } : size_t{ 0 });
         ASSERT_EQ(p.joints.size(), i >= 2 ? size_t{ 1 } : size_t{ 0 });
         ASSERT_NEAR(p.bounds.radius, 1.0, 0.0);
@@ -101,13 +102,13 @@ TEST(startup, drop_after_gpu_upload_keeps_what_frame_reads)
     }
     ASSERT_EQ(scene.meshes[0].morph_weights.size(), size_t{ 1 });
     ASSERT_EQ(scene.materials.size(), size_t{ 2 });
-    ASSERT_TRUE(scene.layer_table.empty());
-    ASSERT_TRUE(scene.images.empty());
-    ASSERT_TRUE(scene.samplers.empty());
-    ASSERT_TRUE(scene.textures.empty());
+    ASSERT_EQ(scene.layer_table.capacity(), size_t{ 0 });
+    ASSERT_EQ(scene.images.capacity(), size_t{ 0 });
+    ASSERT_EQ(scene.samplers.capacity(), size_t{ 0 });
+    ASSERT_EQ(scene.textures.capacity(), size_t{ 0 });
     ASSERT_EQ(scene.environments.size(), size_t{ 1 });
-    ASSERT_TRUE(scene.environments[0].specular.texels.empty());
-    ASSERT_TRUE(scene.environments[0].background.texels.empty());
+    ASSERT_EQ(scene.environments[0].specular.texels.capacity(), size_t{ 0 });
+    ASSERT_EQ(scene.environments[0].background.texels.capacity(), size_t{ 0 });
     // Which environment has a background, and its intensity, stay for frame and the background.
     ASSERT_EQ(scene.environments[0].background.levels.size(), size_t{ 1 });
     ASSERT_NEAR(scene.environments[0].intensity, 2.0, 0.0);
@@ -143,7 +144,7 @@ TEST(startup, drop_after_cpu_upload_keeps_what_the_cpu_backend_renders_from)
     ASSERT_EQ(scene.images[0].texels.size(), before.images[0].texels.size());
     ASSERT_EQ(scene.samplers.size(), size_t{ 1 });
     ASSERT_EQ(scene.textures.size(), size_t{ 1 });
-    ASSERT_TRUE(scene.environments[0].specular.texels.empty());
+    ASSERT_EQ(scene.environments[0].specular.texels.capacity(), size_t{ 0 });
     ASSERT_EQ(scene.environments[0].specular.levels.size(), size_t{ 1 });
     ASSERT_EQ(scene.environments[0].background.texels.size(), size_t{ 16 });
     ASSERT_TRUE(scene.brdf_table != nullptr);

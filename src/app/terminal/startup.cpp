@@ -171,13 +171,19 @@ namespace app
                 line.update(progress.snapshot(), Clock::now());
             }
         }
+
+        // Assigning {} to a vector keeps its buffer; a swap with an empty one frees it.
+        template <class T> void release(std::vector<T> &values)
+        {
+            std::vector<T>().swap(values);
+        }
     } // namespace
 
     void drop_uploaded(prep::PreparedScene &scene, render::BackendKind backend)
     {
         for (prep::Environment &environment : scene.environments)
         {
-            environment.specular.texels = {};
+            release(environment.specular.texels);
         }
         scene.upload_data_dropped = true;
         if (backend == render::BackendKind::Cpu)
@@ -190,24 +196,24 @@ namespace app
             {
                 if (primitive.targets.empty() && primitive.joints.empty())
                 {
-                    primitive.positions = {};
-                    primitive.normals = {};
-                    primitive.tangents = {};
+                    release(primitive.positions);
+                    release(primitive.normals);
+                    release(primitive.tangents);
                 }
-                primitive.uvs = {};
-                primitive.colors = {};
-                primitive.indices = {};
-                primitive.edge_masks = {};
-                primitive.edges = {};
+                release(primitive.uvs);
+                release(primitive.colors);
+                release(primitive.indices);
+                release(primitive.edge_masks);
+                release(primitive.edges);
             }
         }
-        scene.layer_table = {};
-        scene.images = {};
-        scene.samplers = {};
-        scene.textures = {};
+        release(scene.layer_table);
+        release(scene.images);
+        release(scene.samplers);
+        release(scene.textures);
         for (prep::Environment &environment : scene.environments)
         {
-            environment.background.texels = {};
+            release(environment.background.texels);
         }
         scene.brdf_table = nullptr;
     }
