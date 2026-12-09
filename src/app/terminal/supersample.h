@@ -9,9 +9,6 @@
 
 namespace app
 {
-    // TODO(3.2): raise to 4 when the backends supersample; until then they take only 1.
-    inline constexpr uint32_t BACKEND_MAX_SUPERSAMPLE = 1;
-
     struct SupersampleFit
     {
         uint32_t factor = 1;
@@ -26,7 +23,7 @@ namespace app
     fit_supersample(uint32_t requested, uint32_t width, uint32_t height, const render::Limits &limits);
 
     // The factor a run renders at for --supersample (unset: auto) and the output size, capped
-    // to what the backends render now, with the note to print when it is below the requested
+    // to the backend's largest factor, with the note to print when it is below the requested
     // one.
     struct SupersampleChoice
     {

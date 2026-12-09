@@ -63,7 +63,8 @@ TEST(supersample, error_at_factor_one)
     expect_contains(fit.error(), "budget");
 }
 
-// Until the backends supersample, every request above 1 renders at 1 and says so.
+// Limits default to a largest factor of 1, what both backends report until they supersample, so
+// every request above 1 renders at 1 and says so.
 TEST(supersample, choice_is_capped_to_what_the_backends_render)
 {
     auto choice = app::choose_supersample(std::nullopt, 1920, 1080, limits(16384, PLENTY, 4));
@@ -77,7 +78,7 @@ TEST(supersample, choice_is_capped_to_what_the_backends_render)
 
     choice = app::choose_supersample(3, 1920, 1080, limits(16384, PLENTY, 4));
     ASSERT_TRUE(choice.has_value());
-    ASSERT_EQ(choice->factor, app::BACKEND_MAX_SUPERSAMPLE);
+    ASSERT_EQ(choice->factor, 1u);
     ASSERT_TRUE(choice->note.has_value());
     expect_contains(*choice->note, "--supersample 3 reduced to 1");
 

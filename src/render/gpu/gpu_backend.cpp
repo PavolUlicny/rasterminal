@@ -42,6 +42,8 @@ namespace render
         // Per render pixel: the packed pixel image and its readback copy, four bytes each, D32
         // depth, RG32 ids and RGBA16F radiance.
         constexpr uint32_t TARGET_BYTES_PER_PIXEL = 28;
+        // TODO(4.7): raise to 4 when this backend supersamples.
+        constexpr uint32_t MAX_SUPERSAMPLE = 1;
         constexpr const char *READBACK_PASS = "readback";
 
         using Clock = std::chrono::steady_clock;
@@ -232,7 +234,8 @@ namespace render
                     target_bytes() + m_geometry.bytes() + m_materials.bytes() + m_environments.bytes();
                 return { .max_dimension = device.max_texture_size,
                          .target_budget = device.memory_budget > used ? device.memory_budget - used : 0,
-                         .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL };
+                         .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL,
+                         .max_supersample = MAX_SUPERSAMPLE };
             }
 
             [[nodiscard]] Info info() const override

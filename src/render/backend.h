@@ -50,6 +50,7 @@ namespace render
         // look. The app picks the largest supersample factor that fits both (PLAN 5.9).
         uint64_t target_budget = 0;
         uint32_t target_bytes_per_pixel = 0;
+        uint32_t max_supersample = 1; // the largest FrameDesc::view supersample factor
     };
 
     struct Info

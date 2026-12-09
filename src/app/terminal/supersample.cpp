@@ -13,7 +13,8 @@ namespace app
 {
     namespace
     {
-        // TODO(3.2): pick auto's factor per presenter once the backends supersample.
+        // TODO(4.7): pick auto's factor per presenter, and name the backend's largest factor in
+        // the note, once the backends supersample.
         constexpr uint32_t AUTO_SUPERSAMPLE = 1;
 
         constexpr uint64_t MIB = uint64_t{ 1 } << 20U;
@@ -83,7 +84,7 @@ namespace app
             return platform::Unexpected{ fit.error() };
         }
         SupersampleChoice choice;
-        choice.factor = std::min(fit->factor, BACKEND_MAX_SUPERSAMPLE);
+        choice.factor = std::min(fit->factor, limits.max_supersample);
         if (choice.factor < wanted)
         {
             const std::string why = choice.factor == fit->factor

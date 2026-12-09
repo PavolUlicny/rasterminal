@@ -36,6 +36,8 @@ namespace render
     namespace
     {
         constexpr uint32_t MAX_DIMENSION = 16384;
+        // TODO(4.7): raise to 4 when this backend supersamples.
+        constexpr uint32_t MAX_SUPERSAMPLE = 1;
         // What the targets hold per render pixel: the RGBA8 image. Depth and the id live per tile.
         constexpr uint32_t TARGET_BYTES_PER_PIXEL = 4;
         // The budget when the OS does not report the physical memory.
@@ -260,7 +262,8 @@ namespace render
                 const uint64_t used = std::min(budget, m_shade.bytes());
                 return { .max_dimension = MAX_DIMENSION,
                          .target_budget = budget - used,
-                         .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL };
+                         .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL,
+                         .max_supersample = MAX_SUPERSAMPLE };
             }
 
             [[nodiscard]] Info info() const override
