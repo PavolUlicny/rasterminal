@@ -12,7 +12,7 @@
 
 #ifndef _WIN32
 #include <cerrno>
-#include <sys/poll.h>
+#include <poll.h>
 #include <sys/types.h>
 #include <unistd.h>
 #endif
