@@ -139,7 +139,7 @@ namespace render::cpu
             if (std::string_view(forced) != "baseline")
             {
                 return platform::Unexpected{ "RASTERMINAL_CPU_ISA=" + std::string(forced) +
-                                             " is not a CPU level; the one accepted value is baseline" };
+                                             ": the only level it can force is baseline" };
             }
             lowest = true;
         }
