@@ -354,7 +354,7 @@ namespace render::cpu
                 view.cube_size[k] = static_cast<int32_t>(size);
                 view.cube_first[k] = static_cast<int32_t>(out.cube.size() / RGB);
                 append_rgb(out.cube, bordered.levels[k]);
-                bordered.levels[k] = {};
+                std::vector<vec3>().swap(bordered.levels[k]);
             }
             view.cube_levels = static_cast<int32_t>(bordered.levels.size());
         }
