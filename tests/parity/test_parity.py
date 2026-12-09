@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of tools/parity.py against a stand-in renderer (fake_rasterminal.py).
+"""Tests of tools/parity.py against a stand-in renderer (fake_rasterminal.py), and of the sample
+checkout in tools/fetch_scenes.py against a local repository.
 
   test_parity.py --compare BIN [--rasterminal BIN] [unittest arguments]
 
@@ -336,6 +337,41 @@ def read_help():
         if listed:
             values[name] = (listed.group(1).split(", "), default.group(1) if default else None)
     return plain, switches, shorts, values
+
+
+class FetchSamplesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fetch-scenes-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        source = self.tmp / "source"
+        for model in ("A", "B"):
+            path = source / "Models" / model / "glTF" / f"{model}.gltf"
+            path.parent.mkdir(parents=True)
+            path.write_text("{}")
+        git = ["git", "-C", str(source), "-c", "user.name=test", "-c", "user.email=test@example.com",
+               "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", "init", "--quiet", str(source)], check=True)
+        # The clone is blobless, as the real one is, which needs filters allowed on this side.
+        subprocess.run([*git, "config", "uploadpack.allowFilter", "true"], check=True)
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "--quiet", "-m", "models"], check=True)
+        self.commit = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                     check=True).stdout.strip()
+        self.url = source.as_uri()
+
+    def test_fetching_one_set_keeps_another(self):
+        cache = self.tmp / "cache"
+        a = fetch_scenes.Scene("A sample A/glTF/A.gltf 0 - parity")
+        b = fetch_scenes.Scene("B sample B/glTF/B.gltf 0 - perf")
+        saved = fetch_scenes.SAMPLE_URL
+        fetch_scenes.SAMPLE_URL = self.url
+        try:
+            fetch_scenes.fetch_samples(cache, self.commit, [b])
+            fetch_scenes.fetch_samples(cache, self.commit, [a])
+        finally:
+            fetch_scenes.SAMPLE_URL = saved
+        self.assertTrue(fetch_scenes.resolve(a, cache).is_file())
+        self.assertTrue(fetch_scenes.resolve(b, cache).is_file())
 
 
 class VariantTableTest(unittest.TestCase):

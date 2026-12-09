@@ -5,8 +5,9 @@
 
 Sample assets come from a sparse, blobless clone of glTF-Sample-Assets at the manifest's commit,
 kept in DIR (default $XDG_CACHE_HOME/rasterminal/glTF-Sample-Assets), so later runs fetch only
-models added since. Every selected file is checked against its SHA-256. `bench` and `local`
-scenes cannot be fetched; a missing one is skipped with a note, or fails the run with --strict.
+models added since, and fetching one set keeps the models of the sets fetched before. Every
+selected file is checked against its SHA-256. `bench` and `local` scenes cannot be fetched; a
+missing one is skipped with a note, or fails the run with --strict.
 Prints one `name<TAB>path` line per available scene on stdout.
 """
 
@@ -61,7 +62,7 @@ def git(cwd, *args):
 
 
 def fetch_samples(cache, commit, scenes):
-    """Checks out the variant directory of every sample scene at `commit`."""
+    """Checks out the variant directory of every sample scene at `commit`, adding to what is checked out."""
     dirs = sorted({"Models/" + str(Path(s.path).parent) for s in scenes})
     if not (cache / ".git").exists():
         cache.parent.mkdir(parents=True, exist_ok=True)
@@ -71,7 +72,7 @@ def fetch_samples(cache, commit, scenes):
                           text=True).stdout.strip()
     if head != commit:
         git(cache, "fetch", "--quiet", "--filter=blob:none", "origin", commit)
-    git(cache, "sparse-checkout", "set", *dirs)
+    git(cache, "sparse-checkout", "add", *dirs)
     git(cache, "checkout", "--quiet", "--detach", commit)
 
 
