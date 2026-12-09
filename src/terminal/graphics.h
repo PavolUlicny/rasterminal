@@ -1,16 +1,6 @@
 #pragma once
 
-// Pure terminal-graphics reply parsing. terminal_query.h owns query I/O.
-
-#include <cstdint>
-
-// Rendering backends available to present().
-enum class GraphicsBackend : std::uint8_t
-{
-    Blocks,
-    Kitty,
-    Sixel
-};
+// Pure terminal-graphics reply parsing. src/terminal/query.h owns query I/O.
 
 // Results of the startup query. Shared memory is verified with a real object.
 // Zero dimensions mean unreported.

@@ -14,6 +14,10 @@
 
 namespace terminal
 {
+    // Erases every cell, for a frame that draws the whole screen again. Changes no mode, so it
+    // goes in the bytes given to Session::write.
+    inline constexpr char CLEAR_SCREEN[] = "\033[2J";
+
     // What the startup query found. Zero sizes mean unreported.
     struct Capabilities
     {
