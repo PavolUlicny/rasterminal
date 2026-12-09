@@ -478,6 +478,7 @@ namespace render::cpu::RASTERMINAL_ISA
             uint32_t y,
             uint32_t covered,
             Lanes &lanes,
+            std::array<uint64_t, 8> &lane_keys,
             Triangle &cached,
             uint64_t &cached_key
         ) noexcept
@@ -491,13 +492,18 @@ namespace render::cpu::RASTERMINAL_ISA
                 const uint32_t instance = tile.instance[offset + from];
                 const uint32_t primitive = tile.primitive[offset + from];
                 const uint64_t key = (uint64_t{ instance } << 32U) | primitive;
+                materials[i] = f.instances[instance].material;
+                if (lane_keys[i] == key)
+                {
+                    continue;
+                }
                 if (key != cached_key)
                 {
                     setup(f.instances[instance], primitive, cached);
                     cached_key = key;
                 }
                 put(lanes, i, cached);
-                materials[i] = f.instances[instance].material;
+                lane_keys[i] = key;
             }
 
             const f32x8 px =
@@ -591,7 +597,11 @@ namespace render::cpu::RASTERMINAL_ISA
     shade_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
         const uint32_t end_y = tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y;
+        // The triangle each lane of `lanes` holds and the last one set up, by (instance,
+        // primitive) key; no pixel has the all-ones key.
         Lanes lanes{};
+        std::array<uint64_t, 8> lane_keys{};
+        lane_keys.fill(~uint64_t{ 0 });
         Triangle cached{};
         uint64_t cached_key = ~uint64_t{ 0 };
         for (uint32_t row = 0; row < end_y; ++row)
@@ -605,7 +615,8 @@ namespace render::cpu::RASTERMINAL_ISA
                 if (covered != 0 && !frame.stand_in)
                 {
                     l = shade_run(
-                        frame, tile, offset, tile.x + column, tile.y + row, covered, lanes, cached, cached_key
+                        frame, tile, offset, tile.x + column, tile.y + row, covered, lanes, lane_keys, cached,
+                        cached_key
                     );
                     // NaN becomes 0 before the clamp to the half range.
                     l = wide::select(hit, wide::min(wide::max(l, 0.0f), MAX_HALF), real3(0.0f));
