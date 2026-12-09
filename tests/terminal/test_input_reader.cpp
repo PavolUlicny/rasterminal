@@ -79,7 +79,11 @@ namespace
             {
                 read_fd = fds[0];
                 write_fd = fds[1];
-                ok = true;
+                // A push the pipe cannot hold fails instead of blocking the test, which reads only
+                // after it returns.
+                const int flags = fcntl(write_fd, F_GETFL);
+                ok = flags >= 0 &&
+                     fcntl(write_fd, F_SETFL, static_cast<int>(static_cast<unsigned>(flags) | O_NONBLOCK)) == 0;
             }
             return read_fd;
         }
@@ -480,11 +484,12 @@ TEST(input_reader, an_over_long_csi_does_not_resume_as_a_plain_arrow)
 
 TEST(input_reader, a_backlog_of_unbound_sequences_clears_at_the_rate_it_arrived)
 {
-    // Drain unbound backlogs in one pass.
+    // Drain unbound backlogs in one pass. The backlog spans several reads yet fits a 16 KiB pipe,
+    // FreeBSD's size.
     Feed in;
     ASSERT_TRUE(in.ok);
     std::string backlog;
-    while (backlog.size() < static_cast<size_t>(16) * 1024)
+    while (backlog.size() < static_cast<size_t>(4) * terminal::detail::MAX_PENDING)
     {
         backlog += "\033[200~"; // bracketed paste start, consumed and dropped
     }
