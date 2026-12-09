@@ -7,7 +7,7 @@
 // Suppress warnings from vendored code on GCC/Clang/MSVC; upstream code is not
 // audited against this project's strict -Werror flag set (refresh from upstream
 // instead of fixing warnings here).
-#ifdef __GNUC__
+#if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wconversion"
 #pragma GCC diagnostic ignored "-Wsign-conversion"
@@ -68,7 +68,7 @@
 #include "src/draco/metadata/metadata_decoder.cc"
 #include "src/draco/point_cloud/point_cloud.cc"
 
-#ifdef __GNUC__
+#if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
 #elif defined(_MSC_VER)
 #pragma warning(pop)
