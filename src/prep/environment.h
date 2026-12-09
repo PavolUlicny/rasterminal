@@ -29,10 +29,11 @@ namespace prep
 
     // An equirectangular (2:1) image to an Environment. RGBA8 and RGBA16 are sRGB, RGBA32F is
     // linear; alpha is ignored. A non-finite or negative texel is an error naming its position.
+    // Takes the image by value and frees it once converted to float, before the larger stages.
     // The pool runs rows, and null runs everything on the caller; the result does not depend on
     // it. `progress` may be null; a cancelled run returns the error "cancelled".
     [[nodiscard]] platform::Expected<Environment, std::string>
-    prepare_environment(const scene::Image &equirect, platform::ThreadPool *pool, platform::Progress *progress);
+    prepare_environment(scene::Image equirect, platform::ThreadPool *pool, platform::Progress *progress);
 
     // A file's EXT_lights_image_based, whose face images `scene` holds decoded. Six levels halving
     // from 256 are used as stored; anything else has level 0 resampled to 256 and prefiltered, with

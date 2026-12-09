@@ -24,7 +24,8 @@ namespace prep
     [[nodiscard]] uint8_t unorm8(float value);
 
     // Sets `levels` to the full chain from width by height down to 1 by 1, each level
-    // max(1, floor(previous / 2)) on each side, and sizes `texels` to hold it (one layer).
+    // max(1, floor(previous / 2)) on each side, and sizes `texels` to hold it (one layer) with
+    // the RGBA8 tail, zeroed.
     void lay_out_levels(PreparedImage &image, uint32_t width, uint32_t height);
 
     struct MipOptions
@@ -43,8 +44,10 @@ namespace prep
     // large levels; the bytes do not depend on it.
     void generate_mips(PreparedImage &image, const MipOptions &options, platform::ThreadPool *pool);
 
-    // Texels per range when rows run on the pool.
-    inline constexpr size_t ROW_CHUNK_TEXELS = 65536;
+    // Texels per range when rows run on the pool. Texture jobs run a few at a time
+    // (prepare_textures), so one image's rows must spread over the pool: against 65536 this took
+    // 45 ms off Sponza's startup.
+    inline constexpr size_t ROW_CHUNK_TEXELS = 16384;
 
     // Calls body(first_row, end_row) over [0, rows), on the pool when the rows hold enough texels
     // to be worth splitting.

@@ -11,11 +11,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <numeric>
 #include <string>
@@ -423,7 +425,7 @@ namespace prep
     } // namespace
 
     TextureResult prepare_textures(
-        const scene::Scene &scene,
+        scene::Scene &scene,
         const MaterialResult &materials,
         uint32_t max_anisotropy,
         platform::ThreadPool *pool,
@@ -503,33 +505,88 @@ namespace prep
             }
         }
 
+        // Jobs left to read each scene image; an image-based light's faces never reach zero.
+        std::vector<std::atomic<uint32_t>> readers(scene.images.size());
+        for (const ImageJob &job : jobs)
+        {
+            readers[job.image].fetch_add(1, std::memory_order_relaxed);
+        }
+        for (const scene::ImageBasedLight &light : scene.image_based_lights)
+        {
+            for (const std::array<uint32_t, 6> &faces : light.specular_images)
+            {
+                for (const uint32_t face : faces)
+                {
+                    if (face < readers.size())
+                    {
+                        readers[face].fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            }
+        }
+
         out.images.resize(jobs.size());
         if (progress != nullptr && !jobs.empty())
         {
             progress->begin("textures", jobs.size());
         }
-        const auto run = [&](size_t begin, size_t end, size_t /*slot*/)
+        const auto run = [&](size_t i)
         {
-            for (size_t i = begin; i < end; ++i)
+            if (stopped())
             {
-                if (stopped())
-                {
-                    return;
-                }
-                out.images[i] = prepare_image(scene, jobs[i], pool);
-                if (progress != nullptr)
-                {
-                    progress->advance();
-                }
+                return;
+            }
+            out.images[i] = prepare_image(scene, jobs[i], pool);
+            // acq_rel: the last reader frees the levels only after every other job finished
+            // reading them.
+            if (readers[jobs[i].image].fetch_sub(1, std::memory_order_acq_rel) == 1)
+            {
+                scene.images[jobs[i].image].levels = {};
+            }
+            if (progress != nullptr)
+            {
+                progress->advance();
             }
         };
-        if (pool == nullptr)
+        // A job holds its prepared chain and float planes until it ends, so jobs run in batches,
+        // largest first, whose source images add up to an eighth of all of them, or one job.
+        // Against every job at once this took FlightHelmet's peak from 720 to 360 MB and
+        // JungleRuins' from 13.0 to 9.4 GB, for 45 ms more startup on Sponza. A quarter left
+        // FlightHelmet at 404 MB; a sixteenth slowed Sponza and JungleRuins further.
+        std::vector<size_t> cost(jobs.size());
+        for (size_t i = 0; i < jobs.size(); ++i)
         {
-            run(0, jobs.size(), 0);
+            cost[i] = scene.images[jobs[i].image].levels.front().pixels.size();
         }
-        else
+        const size_t budget = std::accumulate(cost.begin(), cost.end(), size_t{ 0 }) / 8;
+        std::vector<size_t> order(jobs.size());
+        std::iota(order.begin(), order.end(), size_t{ 0 });
+        std::ranges::stable_sort(order, std::ranges::greater{}, [&](size_t i) { return cost[i]; });
+        for (size_t first = 0; first < order.size();)
         {
-            pool->parallel_for(jobs.size(), 1, run);
+            size_t last = first + 1;
+            size_t bytes = cost[order[first]];
+            while (last < order.size() && bytes + cost[order[last]] <= budget)
+            {
+                bytes += cost[order[last]];
+                ++last;
+            }
+            const auto batch = [&](size_t begin, size_t end, size_t /*slot*/)
+            {
+                for (size_t k = begin; k < end; ++k)
+                {
+                    run(order[first + k]);
+                }
+            };
+            if (pool == nullptr)
+            {
+                batch(0, last - first, 0);
+            }
+            else
+            {
+                pool->parallel_for(last - first, 1, batch);
+            }
+            first = last;
         }
         if (stopped())
         {

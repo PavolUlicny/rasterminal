@@ -1039,17 +1039,10 @@ TEST(default_environment, timing)
     {
         m = progress_marks(image, pool);
     }
-    const std::array<const char *, 11> stages = { "equirect conversion",
-                                                  "source cube and mips",
-                                                  "specular level 0",
-                                                  "specular level 1",
-                                                  "specular level 2",
-                                                  "specular level 3",
-                                                  "specular level 4",
-                                                  "specular level 5",
-                                                  "specular encode, SH and light",
-                                                  "background",
-                                                  "rest" };
+    const std::array<const char *, 11> stages = { "equirect conversion", "source cube and mips",    "SH and light",
+                                                  "background",          "specular level 0",        "specular level 1",
+                                                  "specular level 2",    "specular level 3",        "specular level 4",
+                                                  "specular level 5",    "specular encode and rest" };
     ASSERT_EQ(marks[0].size(), stages.size());
     std::printf("        pool 16 stage split, median of %zu:\n", RUNS);
     for (size_t i = 0; i < stages.size(); ++i)

@@ -488,48 +488,49 @@ namespace prep
     }
 
     platform::Expected<Environment, std::string>
-    prepare_environment(const scene::Image &equirect, platform::ThreadPool *pool, platform::Progress *progress)
+    prepare_environment(scene::Image equirect, platform::ThreadPool *pool, platform::Progress *progress)
     {
         const auto stopped = [progress] { return progress != nullptr && progress->cancelled(); };
         if (stopped())
         {
             return Unexpected{ std::string(CANCELLED) };
         }
-        platform::Expected<Equirect, std::string> source = to_equirect(equirect, pool);
+        // The image dies with the temporary, once converted.
+        platform::Expected<Equirect, std::string> source = to_equirect(std::exchange(equirect, {}), pool);
         if (!source)
         {
             return Unexpected{ std::move(source.error()) };
         }
-        // Stages: the source cube, each specular level, SH, background.
+        // Stages: the source cube, SH, background, each specular level. Everything that reads
+        // the equirect comes first, so it is freed before prefiltering allocates.
         if (progress != nullptr)
         {
             progress->begin("environment", SPECULAR_LEVELS + 3);
         }
+        const auto advance = [progress]
+        {
+            if (progress != nullptr)
+            {
+                progress->advance();
+            }
+        };
 
         FloatCube cube = equirect_to_cube(*source, std::min(MAX_SOURCE_FACE, source->width / 4), pool);
         build_cube_mips(cube);
-        if (progress != nullptr)
-        {
-            progress->advance();
-        }
+        advance();
         Environment env;
+        set_irradiance(env, project_radiance(*source));
+        advance();
+        env.background = encode_background(*source, pool);
+        advance();
+        source->texels = {};
+
         FloatCube specular;
         if (stopped() || !prefilter(cube, pool, progress, stopped, specular))
         {
             return Unexpected{ std::string(CANCELLED) };
         }
         env.specular = encode_cube(specular, pool);
-
-        set_irradiance(env, project_radiance(*source));
-        if (progress != nullptr)
-        {
-            progress->advance();
-        }
-        env.background = encode_background(*source, pool);
-        if (progress != nullptr)
-        {
-            progress->advance();
-        }
         if (stopped())
         {
             return Unexpected{ std::string(CANCELLED) };

@@ -11,7 +11,9 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <numeric>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -233,8 +235,8 @@ namespace prep
         struct Level
         {
             const MipLevel *shape = nullptr;
-            // Linear RGBA floats; empty for level 0, which is read from the stored texels.
-            const std::vector<float> *plane = nullptr;
+            // Linear RGBA floats; null for level 0, which is read from the stored texels.
+            const float *plane = nullptr;
         };
 
         // Filters `src` into `dst_plane`, the linear RGBA floats of `dst`, before any coverage scale.
@@ -244,7 +246,7 @@ namespace prep
             const MipLevel &dst,
             bool srgb,
             bool normal,
-            std::vector<float> &dst_plane,
+            std::span<float> dst_plane,
             platform::ThreadPool *pool
         )
         {
@@ -274,7 +276,7 @@ namespace prep
                             }
                             else
                             {
-                                in = src.plane->data() + (row * src_components);
+                                in = src.plane + (row * src_components);
                             }
                             const float w = v.weights[k];
                             if (k == 0)
@@ -344,7 +346,7 @@ namespace prep
 
         // Texels of a filtered level whose alpha, scaled and stored, passes the test.
         uint64_t count_scaled(
-            const std::vector<float> &plane,
+            std::span<const float> plane,
             const MipLevel &level,
             TexelFormat format,
             float cutoff,
@@ -373,7 +375,7 @@ namespace prep
             return std::accumulate(rows.begin(), rows.end(), uint64_t{ 0 });
         }
 
-        float smallest_positive_alpha(const std::vector<float> &plane)
+        float smallest_positive_alpha(std::span<const float> plane)
         {
             float smallest = std::numeric_limits<float>::infinity();
             for (size_t i = 3; i < plane.size(); i += 4)
@@ -397,7 +399,7 @@ namespace prep
         // The alpha scale that brings a level's coverage closest to `wanted` (Castano, "Computing
         // Alpha Mipmaps", 2010). Coverage grows with the scale, so bisection finds the step.
         float coverage_scale(
-            const std::vector<float> &plane,
+            std::span<const float> plane,
             const MipLevel &level,
             TexelFormat format,
             float cutoff,
@@ -550,32 +552,43 @@ namespace prep
             width = std::max(1u, width / 2);
             height = std::max(1u, height / 2);
         }
-        image.texels.resize(offset);
+        image.texels.assign(offset + (image.format == TexelFormat::RGBA8 ? RGBA8_TAIL_BYTES : 0), 0);
     }
 
     void generate_mips(PreparedImage &image, const MipOptions &options, platform::ThreadPool *pool)
     {
+        if (image.levels.size() < 2)
+        {
+            return;
+        }
         const bool srgb = options.srgb && image.format == TexelFormat::RGBA8;
         const bool normal = options.normal && image.format == TexelFormat::RGBA8;
         // Checked first: MSVC's /fp:fast lets NaN pass the comparison.
         const bool coverage = std::isfinite(options.coverage_cutoff) && options.coverage_cutoff > 0.0f;
         double wanted = 0.0;
-        if (coverage && image.levels.size() > 1)
+        if (coverage)
         {
             const MipLevel &top = image.levels.front();
             wanted = static_cast<double>(count_top(image, options.coverage_cutoff, pool)) /
                      (static_cast<double>(top.width) * static_cast<double>(top.height));
         }
         const size_t bytes = texel_size(image.format);
-        // Each level filters the previous one before its coverage scale, so scales do not compound.
-        std::vector<float> previous;
-        std::vector<float> current;
+        // Level i is filtered from level i - 1 before its coverage scale, so scales do not
+        // compound. Odd levels use the first `large` floats and even levels the rest; each fits
+        // since levels only shrink. Left uninitialized, since the filter writes every float, so
+        // the pages are first touched by the pool rather than by one thread.
+        const auto floats = [&](size_t i) { return size_t{ image.levels[i].width } * image.levels[i].height * 4; };
+        const size_t large = floats(1);
+        const size_t small = image.levels.size() > 2 ? floats(2) : 0;
+        // NOLINTNEXTLINE(modernize-make-unique,cppcoreguidelines-owning-memory)
+        const std::unique_ptr<float[]> storage(new float[large + small]);
+        const std::span<float> planes(storage.get(), large + small);
+        const float *previous = nullptr;
         for (size_t i = 1; i < image.levels.size(); ++i)
         {
             const MipLevel &dst = image.levels[i];
-            current.resize(size_t{ dst.width } * dst.height * 4);
-            const Level src{ &image.levels[i - 1], i == 1 ? nullptr : &previous };
-            filter(image, src, dst, srgb, normal, current, pool);
+            const std::span<float> current = planes.subspan(i % 2 == 1 ? 0 : large, floats(i));
+            filter(image, Level{ &image.levels[i - 1], previous }, dst, srgb, normal, current, pool);
             const float scale =
                 coverage ? coverage_scale(current, dst, image.format, options.coverage_cutoff, wanted, pool) : 1.0f;
             for_rows(
@@ -591,7 +604,7 @@ namespace prep
                     }
                 }
             );
-            previous.swap(current);
+            previous = current.data();
         }
     }
 } // namespace prep

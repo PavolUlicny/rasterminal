@@ -1055,6 +1055,7 @@ namespace prep
             const scene::VertexData &v = in.primitive->vertices;
             const size_t n = source.size();
             out.positions = gather(v.positions, source);
+            out.vertex_count = n;
             if (!in.corner_normals.empty())
             {
                 out.normals.resize(n);

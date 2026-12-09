@@ -1,14 +1,16 @@
 #pragma once
 
 // Everything both backends need from a loaded file, built once per load by preparation
-// (PLAN 6) and uploaded with render::Backend::upload. Backend-neutral: no GPU layout, no SIMD
-// layout. The frame module reads the scene metadata every frame to produce a frame::FrameDesc.
+// (PLAN 6) and uploaded with render::Backend::upload. Backend-neutral: no GPU layout and no SIMD
+// layout beyond the tail of an RGBA8 image. The frame module reads the scene metadata every
+// frame to produce a frame::FrameDesc.
 
 #include "src/math/linalg.h"
 #include "src/prep/material.h"
 #include "src/scene/scene.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -53,6 +55,10 @@ namespace prep
     struct PreparedPrimitive
     {
         scene::Topology topology = scene::Topology::Triangles;
+        // positions.size() as preparation made it. Frame reads this, not the positions, to tell a
+        // primitive with vertices, since after a GPU upload the app drops the positions of
+        // primitives frame does not deform (PLAN 4.2 step 4).
+        size_t vertex_count = 0;
         std::vector<vec3> positions;
         std::vector<vec3> normals; // generated where the file had none (PLAN 6.1)
         // Filled when any material the primitive can use, through variants too, samples a
@@ -100,6 +106,10 @@ namespace prep
         RGBA32F,
     };
 
+    // The zero bytes after the last level of an RGBA8 image. The CPU backend samples RGBA8
+    // images in place and reads texels in pairs, one word past the last texel at most.
+    inline constexpr size_t RGBA8_TAIL_BYTES = 4;
+
     struct MipLevel
     {
         uint32_t width = 0;
@@ -114,6 +124,8 @@ namespace prep
         TexelFormat format = TexelFormat::RGBA8;
         uint32_t layers = 1;
         std::vector<MipLevel> levels;
+        // The levels at their offsets, then RGBA8_TAIL_BYTES for RGBA8. The storage comes from
+        // operator new, so it is aligned for the 4-byte words the CPU backend reads.
         std::vector<uint8_t> texels;
         // How materials sample it. RGBA8 can be both, read through two views of one image;
         // 16-bit images sampled as sRGB were decoded to linear RGBA16F by preparation.

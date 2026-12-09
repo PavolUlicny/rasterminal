@@ -272,6 +272,7 @@ TEST(prepare, moves_everything_into_place)
     {
         ASSERT_EQ(mesh.primitives.size(), size_t{ 1 });
         ASSERT_FALSE(mesh.primitives[0].positions.empty());
+        ASSERT_EQ(mesh.primitives[0].vertex_count, mesh.primitives[0].positions.size());
         ASSERT_FALSE(mesh.primitives[0].normals.empty());
         ASSERT_FALSE(mesh.primitives[0].indices.empty());
     }

@@ -32,8 +32,12 @@ namespace prep
     // or `max_anisotropy` (at least 1) when that is lower; nearest samplers get 1. The pool runs
     // images and the rows of large ones, and null runs everything on the caller; the result does
     // not depend on it. `progress` may be null; a cancelled run returns an empty result.
+    //
+    // Each scene image's levels are freed once the last image that reads them is prepared, so
+    // the decoded and prepared forms of an image overlap only while it is in flight. The faces an
+    // image-based light reads stay, for prepare_image_based_light.
     [[nodiscard]] TextureResult prepare_textures(
-        const scene::Scene &scene,
+        scene::Scene &scene,
         const MaterialResult &materials,
         uint32_t max_anisotropy,
         platform::ThreadPool *pool,

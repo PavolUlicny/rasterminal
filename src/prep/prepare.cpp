@@ -68,7 +68,7 @@ namespace prep
     } // namespace
 
     platform::Expected<PreparedScene, std::string> prepare_scene(
-        scene::Scene &&scene, const PrepareOptions &options, platform::ThreadPool *pool, platform::Progress *progress
+        scene::Scene &&scene, PrepareOptions options, platform::ThreadPool *pool, platform::Progress *progress
     )
     {
         const auto stopped = [progress] { return progress != nullptr && progress->cancelled(); };
@@ -120,7 +120,7 @@ namespace prep
         if (options.environment.has_value())
         {
             platform::Expected<Environment, std::string> chosen =
-                prepare_environment(*options.environment, pool, progress);
+                prepare_environment(std::move(*options.environment), pool, progress);
             if (!chosen)
             {
                 return Unexpected{ stopped() ? std::string(CANCELLED) : "environment: " + chosen.error() };

@@ -91,8 +91,9 @@ namespace
         return use;
     }
 
+    // Takes the scene by value: preparation frees the images it reads.
     prep::TextureResult prepare(
-        const scene::Scene &s,
+        scene::Scene s,
         std::vector<prep::TextureUse> uses,
         platform::ThreadPool *pool = nullptr,
         platform::Progress *progress = nullptr
@@ -221,10 +222,11 @@ TEST(prep_textures, mip_chain_layout)
             ASSERT_EQ(image.levels[i].offset, offset);
             offset += size_t{ c.sizes[i][0] } * c.sizes[i][1] * 4;
         }
-        ASSERT_EQ(image.texels.size(), offset);
+        ASSERT_EQ(image.texels.size(), offset + prep::RGBA8_TAIL_BYTES);
     }
 
-    // Offsets count bytes, so a float image's levels are 16 bytes per texel apart.
+    // Offsets count bytes, so a float image's levels are 16 bytes per texel apart. Only RGBA8 has
+    // a tail.
     scene::Image wide;
     wide.format = scene::PixelFormat::RGBA32F;
     wide.source_channels = scene::SourceChannels::RGBA;
@@ -523,7 +525,8 @@ TEST(prep_textures, max_anisotropy_caps_linear_samplers)
     const std::array<std::pair<uint32_t, float>, 4> cases = { { { 1, 1.0f }, { 4, 4.0f }, { 8, 8.0f }, { 16, 8.0f } } };
     for (const auto &[cap, expected] : cases)
     {
-        const prep::TextureResult result = prep::prepare_textures(s, materials, cap, nullptr, nullptr);
+        scene::Scene copy = s;
+        const prep::TextureResult result = prep::prepare_textures(copy, materials, cap, nullptr, nullptr);
         const prep::Sampler &linear = result.samplers[result.textures[0].sampler];
         const prep::Sampler &nearest = result.samplers[result.textures[1].sampler];
         ASSERT_NEAR(linear.anisotropy, expected, 0.0);
@@ -624,11 +627,47 @@ TEST(prep_textures, progress_and_cancellation)
     ASSERT_TRUE(cancelled.textures.empty());
 }
 
+TEST(prep_textures, frees_each_image_after_its_last_reader)
+{
+    // Image 0 feeds two jobs, its own texels and a derived normal map, so freeing it after the
+    // first would leave the second reading nothing. Image 2 is also an image-based light's face,
+    // which the environment step reads after textures.
+    scene::Scene s = with_image(rgba8(
+        4, 4, [](uint32_t x, uint32_t y)
+        { return Texel{ static_cast<uint8_t>(x * 60), static_cast<uint8_t>(y * 60), 0, 255 }; }
+    ));
+    s.images.push_back(flat(2, 2, { 10, 20, 30, 255 }));
+    s.images.push_back(flat(1, 1, { 40, 50, 60, 255 }));
+    s.image_based_lights.emplace_back();
+    s.image_based_lights[0].specular_images.push_back({ 2, 2, 2, 2, 2, 2 });
+    const std::vector<prep::TextureUse> uses = { scene_use(0, true), bump_use(0, 1.0f), scene_use(1, false),
+                                                 scene_use(2, false) };
+    platform::ThreadPool pool(4);
+    for (platform::ThreadPool *p : { static_cast<platform::ThreadPool *>(nullptr), &pool })
+    {
+        scene::Scene shared = s;
+        prep::MaterialResult materials;
+        materials.textures = uses;
+        const prep::TextureResult result = prep::prepare_textures(shared, materials, 8, p, nullptr);
+        ASSERT_TRUE(shared.images[0].levels.empty());
+        ASSERT_TRUE(shared.images[1].levels.empty());
+        ASSERT_EQ(shared.images[2].levels.size(), size_t{ 1 });
+        ASSERT_TRUE(shared.images[2].levels[0].pixels == s.images[2].levels[0].pixels);
+        for (size_t i = 0; i < uses.size(); ++i)
+        {
+            const prep::TextureResult alone = prepare(s, { uses[i] });
+            ASSERT_TRUE(result.images[result.textures[i].image].texels == alone.images[0].texels);
+        }
+    }
+}
+
 TEST(prep_textures, obj_fixture)
 {
     // map_Bump on a BMP: one derived normal map.
-    const scene::Scene s = import_ok("tests/fixtures/bump_dome.obj");
+    scene::Scene s = import_ok("tests/fixtures/bump_dome.obj");
     const prep::MaterialResult materials = prep::prepare_materials(s, nullptr);
+    const scene::ImageLevel &top = s.images[materials.textures[0].image].levels[0];
+    const uint32_t longest = std::max(top.width, top.height);
     platform::ThreadPool pool(4);
     const prep::TextureResult result = prep::prepare_textures(s, materials, 8, &pool, nullptr);
     ASSERT_EQ(result.textures.size(), materials.textures.size());
@@ -637,8 +676,7 @@ TEST(prep_textures, obj_fixture)
     ASSERT_TRUE(image.format == prep::TexelFormat::RGBA8);
     ASSERT_TRUE(image.linear);
     ASSERT_FALSE(image.srgb);
-    const scene::ImageLevel &top = s.images[materials.textures[0].image].levels[0];
-    ASSERT_EQ(image.levels.size(), static_cast<size_t>(std::bit_width(std::max(top.width, top.height))));
+    ASSERT_EQ(image.levels.size(), static_cast<size_t>(std::bit_width(longest)));
     ASSERT_EQ(image.levels.back().width, 1u);
     ASSERT_EQ(image.levels.back().height, 1u);
 }
@@ -646,7 +684,7 @@ TEST(prep_textures, obj_fixture)
 TEST(prep_textures, gltf_fixtures)
 {
     // The fixture's only image lights the scene; no material samples a texture.
-    const scene::Scene ibl = import_ok("tests/fixtures/ibl.gltf");
+    scene::Scene ibl = import_ok("tests/fixtures/ibl.gltf");
     const prep::MaterialResult ibl_materials = prep::prepare_materials(ibl, nullptr);
     const prep::TextureResult none = prep::prepare_textures(ibl, ibl_materials, 8, nullptr, nullptr);
     ASSERT_TRUE(none.images.empty());
@@ -670,7 +708,7 @@ TEST(prep_textures, gltf_fixtures)
 "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-1,-1,0],"max":[1,1,0]},
 {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}]})";
     const TmpFile file(tmp_path("rasterminal_prep_textures.gltf"), json);
-    const scene::Scene s = import_ok(file.path);
+    scene::Scene s = import_ok(file.path);
     const prep::MaterialResult materials = prep::prepare_materials(s, nullptr);
     const prep::TextureResult result = prep::prepare_textures(s, materials, 8, nullptr, nullptr);
     ASSERT_EQ(result.images.size(), size_t{ 1 });
