@@ -532,6 +532,19 @@ namespace
 
 // Three levels: TRS, a matrix with scale, TRS. The leaf's origin lands at
 // Ry(90) * (2 * (0, 0, 3) + (0, 1, 0)) + (1, 0, 0) = (7, 1, 0).
+// Which primitives keep their position, normal and tangent streams after an upload: those
+// any node may draw morphed or skinned.
+TEST(frame, deformable_primitives_have_targets_or_joint_sets)
+{
+    prep::PreparedPrimitive p;
+    ASSERT_FALSE(frame::deformable(p));
+    p.targets.emplace_back();
+    ASSERT_TRUE(frame::deformable(p));
+    p.targets.clear();
+    p.joints.emplace_back();
+    ASSERT_TRUE(frame::deformable(p));
+}
+
 TEST(frame, world_transforms_compose_trs_and_matrix_nodes)
 {
     prep::PreparedScene s = scene_with_meshes(1);

@@ -24,6 +24,14 @@ namespace platform
 
 namespace frame
 {
+    // Whether a node may draw the primitive deformed, morphed by its targets or skinned through
+    // its joint sets. The runtime reads such a primitive's positions, normals and tangents every
+    // frame it deforms them, so a backend that copied them at upload must leave them.
+    [[nodiscard]] inline bool deformable(const prep::PreparedPrimitive &primitive) noexcept
+    {
+        return !primitive.targets.empty() || !primitive.joints.empty();
+    }
+
     class Runtime
     {
       public:

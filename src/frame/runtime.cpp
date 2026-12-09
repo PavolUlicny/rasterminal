@@ -249,8 +249,12 @@ namespace frame
             for (size_t p = 0; p < primitives.size(); ++p)
             {
                 const prep::PreparedPrimitive &primitive = primitives[p];
+                if (primitive.vertex_count == 0 || !deformable(primitive))
+                {
+                    continue;
+                }
                 const bool skin = detail::skinned(meta, node, primitive);
-                if (primitive.vertex_count == 0 || (!skin && primitive.targets.empty()))
+                if (!skin && primitive.targets.empty())
                 {
                     continue;
                 }
