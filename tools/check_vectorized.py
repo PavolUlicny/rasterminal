@@ -35,7 +35,7 @@ MIN_PACKED = 4
 # Integer kernels such as the triangle setup compare through AVX-512 mask registers on the native
 # level, which leaves them few single-precision instructions. Moves, broadcasts and zeroing do not
 # count: a scalar kernel still clears and copies its arrays through ymm registers.
-PACKED = re.compile(r"\bv(?!mov|pbroadcast)(\w+ps|p\w+)\b.*%ymm")
+PACKED = re.compile(r"\bv(?!p?(mask)?mov|pbroadcast)(\w+ps|p\w+)\b.*%ymm")
 ZEROING = re.compile(r"\bv(p?xor\w*)\s+(%ymm\d+),\2,\2\b")
 FUNC = re.compile(r"^[0-9a-f]+ <(.+)>:$")
 
