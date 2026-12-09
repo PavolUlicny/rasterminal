@@ -11,12 +11,9 @@
 #include "src/input/bindings.h"
 #include "src/input/mapper.h"
 #include "src/math/dlinalg.h"
-#include "src/output/blocks/blocks.h"
-#include "src/output/kitty/kitty.h"
-#include "src/output/kitty/kitty_presenter.h"
 #include "src/output/presenter.h"
+#include "src/output/protocol.h"
 #include "src/output/sixel/sixel.h"
-#include "src/output/sixel/sixel_presenter.h"
 #include "src/platform/control.h"
 #include "src/platform/expected.h"
 #include "src/platform/path.h"
@@ -60,15 +57,6 @@ namespace app
 {
     namespace
     {
-        constexpr char CLEAR_SCREEN[] = "\033[2J";
-
-        enum class Graphics : uint8_t
-        {
-            Blocks,
-            Kitty,
-            Sixel,
-        };
-
         input::ActionKind action_kind(viewer::Payload payload)
         {
             switch (payload)
@@ -123,63 +111,37 @@ namespace app
             return caps.truecolor ? ColorMode::TrueColor : ColorMode::Palette256;
         }
 
-        // --graphics auto takes the first protocol the terminal answered for, kitty before sixel.
-        // Both need the cell size in pixels to size the image.
-        platform::Expected<Graphics, std::string>
-        choose_graphics(viewer::Graphics option, const terminal::Capabilities &caps, terminal::CellMetrics cell)
+        output::Protocol
+        protocol(viewer::Graphics option, const terminal::Capabilities &caps, terminal::CellMetrics cell)
         {
-            const bool pixels = cell.width > 0 && cell.height > 0;
             switch (option)
             {
             case viewer::Graphics::Auto:
-                if (pixels && caps.kitty_graphics)
-                {
-                    return Graphics::Kitty;
-                }
-                if (pixels && caps.sixel)
-                {
-                    return Graphics::Sixel;
-                }
-                return Graphics::Blocks;
-            case viewer::Graphics::Blocks:
-                return Graphics::Blocks;
-            case viewer::Graphics::Kitty:
-            case viewer::Graphics::Sixel:
                 break;
+            case viewer::Graphics::Blocks:
+                return output::Protocol::Blocks;
+            case viewer::Graphics::Kitty:
+                return output::Protocol::Kitty;
+            case viewer::Graphics::Sixel:
+                return output::Protocol::Sixel;
             }
-            if (!pixels)
-            {
-                const std::string_view name = option == viewer::Graphics::Kitty ? "kitty" : "sixel";
-                return platform::Unexpected{ "--graphics " + std::string(name) +
-                                             ": the terminal does not report its cell size in pixels" };
-            }
-            return option == viewer::Graphics::Kitty ? Graphics::Kitty : Graphics::Sixel;
+            return output::auto_protocol(caps, cell);
         }
 
-        std::unique_ptr<output::Presenter> make_presenter(
-            Graphics graphics,
-            const viewer::Settings &settings,
-            const terminal::Capabilities &caps,
-            platform::ThreadPool &pool
-        )
+        output::PresenterOptions presenter_options(const viewer::Settings &settings, const terminal::Capabilities &caps)
         {
-            switch (graphics)
+            output::PresenterOptions options;
+            options.color = color_mode(settings, caps);
+            if (settings.sixel_colors)
             {
-            case Graphics::Kitty:
-                return output::make_kitty_presenter(caps, &pool);
-            case Graphics::Sixel:
-            {
-                sixel::ColorRange colors;
-                if (settings.sixel_colors)
-                {
-                    colors = { .min = settings.sixel_colors->min, .max = settings.sixel_colors->max };
-                }
-                return output::make_sixel_presenter(caps, &pool, colors);
+                options.sixel_colors = { .min = settings.sixel_colors->min, .max = settings.sixel_colors->max };
             }
-            case Graphics::Blocks:
-                break;
-            }
-            return output::make_blocks_presenter(color_mode(settings, caps), &pool);
+            return options;
+        }
+
+        terminal::CellRect image_viewport(const terminal::Size &size, bool hud, const output::Presenter &presenter)
+        {
+            return terminal::image_viewport(size, hud ? 1 : 0, presenter.traits().reserved_rows);
         }
 
         // The load warnings as one message: the first, and how many more there are.
@@ -249,7 +211,6 @@ namespace app
                 Loaded &loaded,
                 platform::ThreadPool &pool,
                 terminal::Session &session,
-                Graphics graphics,
                 output::Presenter &presenter,
                 const input::Bindings &bindings,
                 viewer::State &state
@@ -258,10 +219,9 @@ namespace app
                   m_mapper(
                       bindings, { .key_releases = session.capabilities().kitty_keyboard, .no_input = !settings.input }
                   ),
-                  m_graphics(graphics),
                   // Pixel mouse reports reach the pointer conversion only with input on.
                   m_cell_size_used(
-                      graphics != Graphics::Blocks || (session.capabilities().pixel_mouse && settings.input)
+                      presenter.traits().needs_cell_size || (session.capabilities().pixel_mouse && settings.input)
                   ),
                   m_presenter(presenter), m_cells(color_mode(settings, session.capabilities())), m_state(state),
                   m_runtime(loaded.scene, &pool), m_pacer(settings.max_fps), m_help(help_entries(bindings))
@@ -314,11 +274,11 @@ namespace app
                 }
             }
 
-            // Removes the kitty image, which outlives the alternate screen in some terminals.
+            // Removes an image that outlives the alternate screen in some terminals, as kitty's.
             void finish()
             {
                 m_out.clear();
-                remove_kitty_image();
+                m_presenter.withdraw(m_out);
                 write();
             }
 
@@ -429,10 +389,9 @@ namespace app
                 {
                     return std::nullopt;
                 }
-                // Image pixels per cell: blocks draw two per cell vertically.
-                const bool blocks = m_graphics == Graphics::Blocks;
-                const double cell_w = blocks ? 1.0 : static_cast<double>(cell.width);
-                const double cell_h = blocks ? 2.0 : static_cast<double>(cell.height);
+                const output::PixelSize per_cell = m_presenter.pixels_per_cell(cell);
+                const auto cell_w = static_cast<double>(per_cell.width);
+                const auto cell_h = static_cast<double>(per_cell.height);
                 // Image pixels from report units; the product comes first, so a motion of whole
                 // cells gives the same value in either unit.
                 const auto along_x = [&](double units)
@@ -467,8 +426,7 @@ namespace app
             void layout(const terminal::Size &size)
             {
                 m_size = size;
-                const uint32_t hud_rows = m_state.hud_visible() ? 1 : 0;
-                m_viewport = terminal::image_viewport(m_size, hud_rows, m_graphics == Graphics::Sixel);
+                m_viewport = image_viewport(m_size, m_state.hud_visible(), m_presenter);
                 m_render = m_presenter.render_size(m_viewport, m_size.cell);
                 if (m_render.width == 0 || m_render.height == 0)
                 {
@@ -514,7 +472,7 @@ namespace app
                 m_out.clear();
                 if (m_need.clear)
                 {
-                    m_out += CLEAR_SCREEN;
+                    m_out += terminal::CLEAR_SCREEN;
                     m_presenter.forget();
                 }
                 if (m_state.help_open())
@@ -523,8 +481,8 @@ namespace app
                     {
                         return true;
                     }
-                    // A kitty image sits above the text; it comes back with the next encode.
-                    remove_kitty_image();
+                    // An image above the text, as kitty's, comes back with the next encode.
+                    m_presenter.withdraw(m_out);
                     const ui::CellLayout help = ui::layout_help(m_help, m_size.cols, m_size.rows, 0);
                     m_cells.draw(help, 0, 0, m_out);
                     // A render asked for while the help is open happens when it closes.
@@ -541,12 +499,11 @@ namespace app
                     if (m_image)
                     {
                         m_presenter.encode(*m_image, m_viewport, m_size.cell, m_out);
-                        m_image_shown = true;
                     }
                     else
                     {
                         // The viewport is empty: the terminal has no rows left for the image.
-                        remove_kitty_image();
+                        m_presenter.withdraw(m_out);
                     }
                     m_need.hud = true;
                 }
@@ -556,16 +513,6 @@ namespace app
                 }
                 m_need = {};
                 return write();
-            }
-
-            void remove_kitty_image()
-            {
-                if (m_graphics == Graphics::Kitty && m_image_shown)
-                {
-                    m_out += kitty::FINISH_TRANSMISSION;
-                    m_out += kitty::DELETE_IMAGE;
-                    m_image_shown = false;
-                }
             }
 
             void render(Clock::time_point now)
@@ -657,7 +604,6 @@ namespace app
             terminal::Session &m_session;
             terminal::InputReader m_reader;
             input::Mapper m_mapper;
-            Graphics m_graphics;
             bool m_cell_size_used; // the presenter or the pointer conversion reads the cell size
             output::Presenter &m_presenter;
             ui::TerminalCells m_cells;
@@ -673,7 +619,6 @@ namespace app
             output::PixelSize m_render;
             // The last rendered image, valid until the next render; null before the first.
             const render::Image *m_image = nullptr;
-            bool m_image_shown = false; // kitty only: an image may be on screen
             std::string m_out;
             Need m_need;
         };
@@ -704,32 +649,36 @@ namespace app
                 return fail(e.what());
             }
             const terminal::Capabilities &caps = session->capabilities();
-            const auto graphics = choose_graphics(settings.graphics, caps, session->size().cell);
-            if (!graphics)
+            const terminal::Size size = session->size();
+            const output::Protocol chosen = protocol(settings.graphics, caps, size.cell);
+            const std::unique_ptr<output::Presenter> presenter =
+                output::make_presenter(chosen, caps, presenter_options(settings, caps), &pool);
+            const output::Traits traits = presenter->traits();
+            if (traits.needs_cell_size && (size.cell.width == 0 || size.cell.height == 0))
             {
-                return fail(graphics.error());
+                return fail(
+                    "--graphics " + std::string(output::protocol_name(chosen)) +
+                    ": the terminal does not report its cell size in pixels"
+                );
             }
-            const std::unique_ptr<output::Presenter> presenter = make_presenter(*graphics, settings, caps, pool);
 
             // The launch camera needs an aspect before the loop knows its first size.
-            const terminal::Size size = session->size();
-            const terminal::CellRect area =
-                terminal::image_viewport(size, settings.hud ? 1 : 0, *graphics == Graphics::Sixel);
-            const output::PixelSize pixels = presenter->render_size(area, size.cell);
+            const output::PixelSize pixels =
+                presenter->render_size(image_viewport(size, settings.hud, *presenter), size.cell);
             auto launched =
                 launch(settings, loaded, first_look, std::max(pixels.width, 1U), std::max(pixels.height, 1U), stderr);
             if (!launched)
             {
                 return fail(launched.error());
             }
-            // PLAN 5.9 dithers for kitty shared memory only.
-            // TODO(4.6): dither kitty direct transmission too if its measurement favors it.
-            launched->input.look.dither = *graphics == Graphics::Kitty && caps.kitty_shared_memory;
+            launched->input.look.dither = traits.dithers;
+            launched->input.look.transparent_background =
+                launched->input.look.transparent_background && traits.keeps_alpha;
             // TODO(4.7): supersample in the terminal once the backends take a factor above 1.
             launched->input.supersample = 1;
 
             viewer::State state(settings, launched->input, launched->camera, loaded.scene.metadata.cameras);
-            Loop loop(settings, loaded, pool, *session, *graphics, *presenter, bindings, state);
+            Loop loop(settings, loaded, pool, *session, *presenter, bindings, state);
             loop.layout();
             std::string error;
             try

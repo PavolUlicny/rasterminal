@@ -7,7 +7,7 @@
 
 namespace terminal
 {
-    // The cell rectangle the image occupies: the terminal minus the HUD rows at the bottom, and for
-    // sixel also the last row, since an image touching the bottom row scrolls the screen.
-    [[nodiscard]] CellRect image_viewport(const Size &size, uint32_t hud_rows, bool sixel);
+    // The cell rectangle the image occupies: the terminal less the HUD rows at the bottom, or
+    // the presenter's reserved rows there when it reserves more.
+    [[nodiscard]] CellRect image_viewport(const Size &size, uint32_t hud_rows, uint32_t reserved_rows);
 } // namespace terminal

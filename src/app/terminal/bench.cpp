@@ -6,11 +6,9 @@
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
-#include "src/output/blocks/blocks.h"
-#include "src/output/kitty/kitty_presenter.h"
 #include "src/output/presenter.h"
+#include "src/output/protocol.h"
 #include "src/output/sixel/sixel.h"
-#include "src/output/sixel/sixel_presenter.h"
 #include "src/platform/file.h"
 #include "src/platform/terminal_io.h"
 #include "src/platform/thread_pool.h"
@@ -51,8 +49,8 @@ namespace app
 
         // Animation time per bench frame while an animation plays.
         constexpr double FRAME_SECONDS = 1.0 / 30.0;
-        // The encode area is one pixel per cell (two rows per cell for blocks), so every
-        // presenter's render size is the bench size.
+        // One pixel per cell, so the encode area is the bench size over the presenter's pixels
+        // per cell, and its render size the bench size.
         constexpr terminal::CellMetrics BENCH_CELL = { 1, 1 };
 
         double ms_since(Clock::time_point since)
@@ -69,18 +67,23 @@ namespace app
             return error == std::errc{} ? std::string(buffer.data(), end) : std::string("0");
         }
 
-        std::string_view graphics_name(viewer::BenchGraphics graphics)
+        output::Protocol protocol(viewer::BenchGraphics graphics)
         {
             switch (graphics)
             {
             case viewer::BenchGraphics::Kitty:
-                return "kitty";
+                return output::Protocol::Kitty;
             case viewer::BenchGraphics::Sixel:
-                return "sixel";
+                return output::Protocol::Sixel;
             case viewer::BenchGraphics::Blocks:
-                return "blocks";
+                break;
             }
-            return "";
+            return output::Protocol::Blocks;
+        }
+
+        std::string_view graphics_name(viewer::BenchGraphics graphics)
+        {
+            return output::protocol_name(protocol(graphics));
         }
 
         // A presenter and the area it encodes the bench size into.
@@ -90,42 +93,30 @@ namespace app
             terminal::CellRect area;
         };
 
-        // Kitty sends by direct transmission: shared-memory objects would outlive the run with
-        // no terminal to delete them.
+        // A terminal that answers for every protocol. Kitty sends by direct transmission:
+        // shared-memory objects would outlive the run with no terminal to delete them.
         Encoder
         make_encoder(const viewer::Settings &settings, viewer::BenchGraphics graphics, platform::ThreadPool &pool)
         {
-            const viewer::PixelSize size = settings.bench_size;
-            Encoder encoder;
-            encoder.area = { .col = 0, .row = 0, .cols = size.width, .rows = size.height };
             terminal::Capabilities caps;
             caps.cell = BENCH_CELL;
-            switch (graphics)
+            caps.kitty_graphics = true;
+            caps.sixel = true;
+            caps.sixel_registers = sixel::MAX_REGISTERS;
+            output::PresenterOptions options;
+            options.color =
+                settings.color == viewer::ColorDepth::Palette256 ? ColorMode::Palette256 : ColorMode::TrueColor;
+            if (settings.sixel_colors)
             {
-            case viewer::BenchGraphics::Kitty:
-                caps.kitty_graphics = true;
-                encoder.presenter = output::make_kitty_presenter(caps, &pool);
-                break;
-            case viewer::BenchGraphics::Sixel:
-            {
-                caps.sixel = true;
-                caps.sixel_registers = sixel::MAX_REGISTERS;
-                sixel::ColorRange colors;
-                if (settings.sixel_colors)
-                {
-                    colors = { .min = settings.sixel_colors->min, .max = settings.sixel_colors->max };
-                }
-                encoder.presenter = output::make_sixel_presenter(caps, &pool, colors);
-                break;
+                options.sixel_colors = { .min = settings.sixel_colors->min, .max = settings.sixel_colors->max };
             }
-            case viewer::BenchGraphics::Blocks:
-                encoder.area.rows = size.height / 2;
-                encoder.presenter = output::make_blocks_presenter(
-                    settings.color == viewer::ColorDepth::Palette256 ? ColorMode::Palette256 : ColorMode::TrueColor,
-                    &pool
-                );
-                break;
-            }
+            Encoder encoder;
+            encoder.presenter = output::make_presenter(protocol(graphics), caps, options, &pool);
+            const output::PixelSize per_cell = encoder.presenter->pixels_per_cell(BENCH_CELL);
+            const viewer::PixelSize size = settings.bench_size;
+            encoder.area = {
+                .col = 0, .row = 0, .cols = size.width / per_cell.width, .rows = size.height / per_cell.height
+            };
             return encoder;
         }
 
@@ -364,11 +355,9 @@ namespace app
                 );
             }
             size = { rendered.width, rendered.height };
-            // Sixel and blocks have no alpha (PLAN 5.9).
-            if (*graphics != viewer::BenchGraphics::Kitty)
-            {
-                first_look.transparent_background = false;
-            }
+            const output::Traits traits = encoder.presenter->traits();
+            first_look.dither = traits.dithers;
+            first_look.transparent_background = first_look.transparent_background && traits.keeps_alpha;
         }
 
         const std::unique_ptr<std::FILE, int (*)(std::FILE *)> sink(

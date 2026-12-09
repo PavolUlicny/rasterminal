@@ -8,14 +8,13 @@
 
 namespace terminal
 {
-    CellRect image_viewport(const Size &size, uint32_t hud_rows, bool sixel)
+    CellRect image_viewport(const Size &size, uint32_t hud_rows, uint32_t reserved_rows)
     {
-        // With a HUD the last row is already reserved; sixel needs it even without one.
-        const uint32_t reserved = sixel ? std::max(hud_rows, 1U) : hud_rows;
-        if (size.cols == 0 || size.rows <= reserved)
+        const uint32_t bottom = std::max(hud_rows, reserved_rows);
+        if (size.cols == 0 || size.rows <= bottom)
         {
             return {};
         }
-        return { 0, 0, size.cols, size.rows - reserved };
+        return { 0, 0, size.cols, size.rows - bottom };
     }
 } // namespace terminal

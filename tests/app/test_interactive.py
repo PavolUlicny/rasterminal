@@ -513,6 +513,25 @@ class InteractiveTest(unittest.TestCase):
         self.assertNotIn("VUID", viewer.error_text())
         self.quit(viewer)
 
+    # Blocks and sixel composite over nothing, so --transparent-background leaves their image
+    # as it is without the flag; kitty receives the alpha.
+    def test_transparent_background_reaches_kitty_only(self):
+        def image(*args, reply=PLAIN_REPLY):
+            viewer = self.start(*args, reply=reply)
+            frame = viewer.wait_frame(lambda f: image_frame(f) or b"\x1bP" in f or kitty_frame(f))
+            self.quit(viewer)
+            if b"\x1bP" in frame:
+                return frame[frame.index(b"\x1bP"):frame.index(b"\x1b\\", frame.index(b"\x1bP"))]
+            # The HUD starts at the bottom row.
+            return frame[:frame.index(b"\x1b[24;1H")]
+
+        for graphics, reply in (("blocks", PLAIN_REPLY), ("sixel", SIXEL_REPLY)):
+            with self.subTest(graphics=graphics):
+                opaque = image("--graphics", graphics, reply=reply)
+                self.assertEqual(image("--graphics", graphics, "--transparent-background", reply=reply), opaque)
+        self.assertIn(b"f=24", image("--graphics", "kitty", reply=KITTY_REPLY))
+        self.assertIn(b"f=32", image("--graphics", "kitty", "--transparent-background", reply=KITTY_REPLY))
+
     def test_explicit_kitty_needs_the_cell_size(self):
         viewer = self.start("--graphics", "kitty", cell=(0, 0))
         self.assertEqual(viewer.finish(), "exit 1")
