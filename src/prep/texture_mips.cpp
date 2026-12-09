@@ -562,7 +562,7 @@ namespace prep
         return static_cast<uint8_t>(quantize(value, 255.0f));
     }
 
-    void lay_out_levels(PreparedImage &image, uint32_t width, uint32_t height)
+    void lay_out_levels(PreparedImage &image, uint32_t width, uint32_t height, std::vector<uint8_t> top)
     {
         image.layers = 1;
         image.levels.clear();
@@ -579,7 +579,14 @@ namespace prep
             width = std::max(1u, width / 2);
             height = std::max(1u, height / 2);
         }
-        image.texels.assign(offset + (image.format == TexelFormat::RGBA8 ? RGBA8_TAIL_BYTES : 0), 0);
+        const size_t total = offset + (image.format == TexelFormat::RGBA8 ? RGBA8_TAIL_BYTES : 0);
+        if (top.empty())
+        {
+            image.texels.assign(total, 0);
+            return;
+        }
+        image.texels = std::move(top);
+        image.texels.resize(total);
     }
 
     void generate_mips(PreparedImage &image, const MipOptions &options, platform::ThreadPool *pool)

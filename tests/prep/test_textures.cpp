@@ -702,6 +702,69 @@ TEST(prep_textures, frees_each_image_after_its_last_reader)
     }
 }
 
+TEST(prep_textures, last_reader_takes_level_0_unchanged)
+{
+    // The last job to read an image moves level 0 into its chain instead of copying it. Odd
+    // sizes put the RGBA8 tail and a short last row behind the moved bytes.
+    const uint32_t width = 37;
+    const uint32_t height = 23;
+    uint32_t state = 777;
+    const auto next = [&state]
+    {
+        state = (state * 1664525u) + 1013904223u;
+        return state;
+    };
+    struct Case
+    {
+        scene::PixelFormat source;
+        prep::TexelFormat prepared;
+        bool srgb;
+    };
+    for (const Case c : { Case{ scene::PixelFormat::RGBA8, prep::TexelFormat::RGBA8, true },
+                          Case{ scene::PixelFormat::RGBA16, prep::TexelFormat::RGBA16, false },
+                          Case{ scene::PixelFormat::RGBA32F, prep::TexelFormat::RGBA32F, false } })
+    {
+        scene::Image image;
+        image.format = c.source;
+        image.source_channels = scene::SourceChannels::RGBA;
+        image.levels.push_back({ width, height, {} });
+        std::vector<uint8_t> &pixels = image.levels[0].pixels;
+        const size_t texels = size_t{ width } * height;
+        if (c.source == scene::PixelFormat::RGBA32F)
+        {
+            for (size_t i = 0; i < texels * 4; ++i)
+            {
+                const float value = static_cast<float>(next() >> 8u) / 16777216.0f;
+                const auto *bytes = reinterpret_cast<const uint8_t *>(&value);
+                pixels.insert(pixels.end(), bytes, bytes + sizeof(value));
+            }
+        }
+        else
+        {
+            const size_t bytes = texels * (c.source == scene::PixelFormat::RGBA8 ? 4 : 8);
+            for (size_t i = 0; i < bytes; ++i)
+            {
+                pixels.push_back(static_cast<uint8_t>(next() >> 24u));
+            }
+        }
+
+        prep::PreparedImage expected;
+        expected.format = c.prepared;
+        expected.srgb = c.srgb;
+        prep::lay_out_levels(expected, width, height);
+        std::ranges::copy(pixels, expected.texels.begin());
+        prep::generate_mips(expected, prep::MipOptions{ .srgb = c.srgb }, nullptr);
+
+        scene::Scene s = with_image(std::move(image));
+        prep::MaterialResult materials;
+        materials.textures = { scene_use(0, c.srgb) };
+        const prep::TextureResult result = prep::prepare_textures(s, materials, 8, nullptr, nullptr);
+        ASSERT_EQ(result.images.size(), size_t{ 1 });
+        ASSERT_TRUE(result.images[0].format == c.prepared);
+        ASSERT_TRUE(result.images[0].texels == expected.texels);
+    }
+}
+
 TEST(prep_textures, obj_fixture)
 {
     // map_Bump on a BMP: one derived normal map.

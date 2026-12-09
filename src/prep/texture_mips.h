@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace prep
 {
@@ -29,8 +30,9 @@ namespace prep
 
     // Sets `levels` to the full chain from width by height down to 1 by 1, each level
     // max(1, floor(previous / 2)) on each side, and sizes `texels` to hold it (one layer) with
-    // the RGBA8 tail, zeroed.
-    void lay_out_levels(PreparedImage &image, uint32_t width, uint32_t height);
+    // the RGBA8 tail, zeroed. A non-empty `top` holds level 0's texels and becomes `texels`,
+    // extended past them with zeros, in place when its capacity allows.
+    void lay_out_levels(PreparedImage &image, uint32_t width, uint32_t height, std::vector<uint8_t> top = {});
 
     struct MipOptions
     {

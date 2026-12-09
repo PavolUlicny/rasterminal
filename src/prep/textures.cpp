@@ -198,7 +198,9 @@ namespace prep
             return std::accumulate(cutoffs.begin(), cutoffs.end(), 0.0f) / static_cast<float>(cutoffs.size());
         }
 
-        PreparedImage scene_image(const scene::Image &source, const ImageJob &job, platform::ThreadPool *pool)
+        // `last_reader`: no other job reads `source`, so level 0's bytes may move into the result.
+        PreparedImage
+        scene_image(scene::Image &source, const ImageJob &job, bool last_reader, platform::ThreadPool *pool)
         {
             PreparedImage out;
             out.linear = true;
@@ -218,18 +220,26 @@ namespace prep
                 out.format = TexelFormat::RGBA32F;
                 break;
             }
-            const scene::ImageLevel &top = source.levels.front();
-            lay_out_levels(out, top.width, top.height);
+            scene::ImageLevel &top = source.levels.front();
             const float cutoff = coverage_cutoff(job.cutoffs);
             if (cutoff <= 0.0f && complete_chain(source))
             {
+                lay_out_levels(out, top.width, top.height);
                 for (size_t i = 0; i < source.levels.size(); ++i)
                 {
                     copy_level(source.levels[i], out, out.levels[i], pool);
                 }
                 return out;
             }
-            copy_level(top, out, out.levels.front(), pool);
+            if (last_reader && out.format != TexelFormat::RGBA16F)
+            {
+                lay_out_levels(out, top.width, top.height, std::move(top.pixels));
+            }
+            else
+            {
+                lay_out_levels(out, top.width, top.height);
+                copy_level(top, out, out.levels.front(), pool);
+            }
             generate_mips(out, MipOptions{ .srgb = out.srgb, .coverage_cutoff = cutoff }, pool);
             return out;
         }
@@ -378,9 +388,10 @@ namespace prep
             return out;
         }
 
-        PreparedImage prepare_image(const scene::Scene &scene, const ImageJob &job, platform::ThreadPool *pool)
+        PreparedImage
+        prepare_image(scene::Scene &scene, const ImageJob &job, bool last_reader, platform::ThreadPool *pool)
         {
-            const scene::Image &source = scene.images[job.image];
+            scene::Image &source = scene.images[job.image];
             switch (job.source)
             {
             case TextureUse::Source::Scene:
@@ -390,7 +401,7 @@ namespace prep
             case TextureUse::Source::ShininessToRoughness:
                 return roughness_map(source, job, pool);
             }
-            return scene_image(source, job, pool);
+            return scene_image(source, job, last_reader, pool);
         }
 
         std::string describe(const scene::Image &image, uint32_t index)
@@ -536,7 +547,9 @@ namespace prep
             {
                 return;
             }
-            out.images[i] = prepare_image(scene, jobs[i], pool);
+            // Jobs release an image only after reading it, so at 1 no other job reads it.
+            const bool last_reader = readers[jobs[i].image].load(std::memory_order_acquire) == 1;
+            out.images[i] = prepare_image(scene, jobs[i], last_reader, pool);
             // acq_rel: the last reader frees the levels only after every other job finished
             // reading them.
             if (readers[jobs[i].image].fetch_sub(1, std::memory_order_acq_rel) == 1)
