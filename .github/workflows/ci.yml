@@ -446,7 +446,12 @@ jobs:
           usesh: true
           copyback: false
           prepare: pkg install -y cmake ninja python3 git bash
-          run: cmake -B /tmp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DRASTERMINAL_GPU=OFF
+          # The copied workspace belongs to the runner's user, not the VM's root, and a parity test
+          # runs tools/update_references.sh, which ends with git status. Steps start in the
+          # workspace.
+          run: |
+            git config --global --add safe.directory "$PWD"
+            cmake -B /tmp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DRASTERMINAL_GPU=OFF
 
       - name: Build
         shell: freebsd {0}
