@@ -653,9 +653,13 @@ namespace render::cpu::RASTERMINAL_ISA
         const simd::m32x8 flip = simd::i32x8(job.flip_winding ? 1 : 0) != 0;
         const simd::m32x8 cull = simd::i32x8(job.cull_back ? 1 : 0) != 0;
         // The 8-wide pass rejects a block's triangles and queues the rest in order, which the
-        // scalar pass then emits.
-        std::array<uint32_t, SETUP_BLOCK> queue{};
-        std::array<uint8_t, SETUP_BLOCK> kind{};
+        // scalar pass then emits. Scenes of many small instances call this once per instance, and
+        // clearing the queue there took a tenth of the time; every entry is written before it is
+        // read.
+        // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+        std::array<uint32_t, SETUP_BLOCK> queue;
+        std::array<uint8_t, SETUP_BLOCK> kind;
+        // NOLINTEND(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         for (size_t block = job.first; block < job.end; block += SETUP_BLOCK)
         {
             const size_t block_end = std::min(job.end, block + SETUP_BLOCK);
