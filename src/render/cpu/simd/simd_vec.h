@@ -222,9 +222,15 @@ namespace simd
         return u32x8(detail::to_vu(a.v));
     }
 
+    // GCC converts a 256-bit vector lane by lane in scalar code on NEON.
     inline f32x8 to_f32(const i32x8 &a) noexcept
     {
+#ifdef RASTERMINAL_SIMD_NEON
+        const auto h = __builtin_bit_cast(detail::i128x2, a.v);
+        return f32x8(__builtin_bit_cast(vf, detail::f128x2{ vcvtq_f32_s32(h.lo), vcvtq_f32_s32(h.hi) }));
+#else
         return f32x8(__builtin_convertvector(a.v, vf));
+#endif
     }
 
     // Rounds toward zero.
