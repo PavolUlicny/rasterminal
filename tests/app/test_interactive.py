@@ -13,6 +13,7 @@ import fcntl
 import os
 import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -839,9 +840,11 @@ class InteractiveTest(unittest.TestCase):
     # must find its own modes. Under the kitty keyboard flags Ctrl+Z is a key, and the flags come
     # off for the shell.
     def test_ctrl_z_and_fg_under_a_shell(self):
-        for path in ("/bin/sh", "/bin/bash"):
+        for path in ("/bin/sh", shutil.which("bash")):
             for kitty_keys in (False, True):
                 with self.subTest(shell=path, kitty_keys=kitty_keys):
+                    if path is None:
+                        self.skipTest("no bash on PATH")
                     self.ctrl_z_under_shell(path, kitty_keys)
 
     def ctrl_z_under_shell(self, path, kitty_keys):
@@ -942,7 +945,8 @@ class InteractiveTest(unittest.TestCase):
 
     # Ctrl+Z while another program holds the output stopped (tcflow): the stop still comes with
     # the modes restored, and the output stays stopped, since only that program may restart it.
-    # The cleanup the terminal never got comes before the viewer enters again.
+    # The cleanup the terminal never got comes before the viewer enters again. FreeBSD queues it
+    # while the output is stopped, so the probe's write can come between the two.
     def test_suspend_with_output_paused(self):
         viewer = self.start("--graphics", "blocks", input_flags=termios.IXON)
         viewer.wait_frame(image_frame)
@@ -955,7 +959,8 @@ class InteractiveTest(unittest.TestCase):
             self.assertTrue(viewer.output_paused(mark))
         termios.tcflow(viewer.slave, termios.TCOON)
         viewer.command("fg")
-        viewer.wait_for(lambda out: LEAVE + ENTER in out, mark)
+        out = viewer.wait_for(lambda out: ENTER in out, mark)
+        self.assertIn(LEAVE, out[:out.index(ENTER)])
         viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
 
