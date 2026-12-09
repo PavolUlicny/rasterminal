@@ -432,18 +432,24 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Build and test
+      # The VM stays up for the later steps, which run in it through the freebsd shell. The build
+      # tree lives outside the workspace, which is copied into the VM before each step.
+      - name: Start VM and configure
         uses: vmactions/freebsd-vm@v1.6.0
         with:
           release: "15.1"
           usesh: true
           copyback: false
           prepare: pkg install -y cmake ninja python3 git bash
-          run: |
-            set -e
-            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DRASTERMINAL_GPU=OFF
-            cmake --build build -j"$(sysctl -n hw.ncpu)" --target rasterminal rasterminal_tests
-            ctest --test-dir build --output-on-failure
+          run: cmake -B /tmp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DRASTERMINAL_GPU=OFF
+
+      - name: Build
+        shell: freebsd {0}
+        run: cmake --build /tmp/build -j"$(sysctl -n hw.ncpu)" --target rasterminal rasterminal_tests
+
+      - name: Test
+        shell: freebsd {0}
+        run: ctest --test-dir /tmp/build --output-on-failure
 
   # Exercise commands documented for users and packagers.
   workflows:
