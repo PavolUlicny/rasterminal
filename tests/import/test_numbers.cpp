@@ -118,12 +118,39 @@ TEST(numbers, decimal_grammar)
     );
     ASSERT_TRUE(value == 1e300);
     // Exactly halfway between 1 and the next double rounds to even; any nonzero digit after it,
-    // however far, rounds up. The far digit lies past the 800 the parser keeps.
+    // however far, rounds up. The far digit lies past the 768 the parser keeps.
     const std::string halfway = "1.00000000000000011102230246251565404236316680908203125";
     ASSERT_TRUE(importer::parse_decimal(halfway, value) == importer::Parsed::Number);
     ASSERT_TRUE(value == 1.0);
     ASSERT_TRUE(importer::parse_decimal(halfway + std::string(2000, '0') + "1", value) == importer::Parsed::Number);
     ASSERT_TRUE(value == std::nextafter(1.0, 2.0));
+    // The halfway point between 0x0010000000000001 and the next double has 768 significant
+    // digits, the most any halfway point has, so its last one is the last the parser keeps. It
+    // rounds to the even neighbor, and a nonzero digit after it, inside or past the 768, rounds up.
+    const std::string longest =
+        "2.2250738585072021241887014792022203290724052827943903781430313383743510731924419468675440"
+        "643256388185138218821850243806999994773301300564988410779192874134192929720097048195199306"
+        "799329096904278406473168204156592672863293363047467012331685298342215274451726083585965456"
+        "631928283524478778779989431077978383369915928859455521371418112845825114558431922307989750"
+        "439508685941245723089173894616936837232119137365897797772328669884035639025104444303545739"
+        "673370658398105542045669382465841374760715598117657387762674766591238719993190400631733470"
+        "900301279018817520344719025002806127777791679839109057858400646471594381051148915428277504"
+        "117468219413395246668250343130618158782937900420539237507208336669324158000275839111885418"
+        "8641513168478436313080237596295773983001708984375"
+        "e-308";
+    const double low = std::nextafter(std::numeric_limits<double>::min(), 1.0);
+    const double high = std::nextafter(low, 1.0);
+    ASSERT_TRUE(importer::parse_decimal(longest, value) == importer::Parsed::Number);
+    ASSERT_TRUE(value == high);
+    const std::string above = longest.substr(0, longest.size() - 5) + "1e-308";
+    ASSERT_TRUE(importer::parse_decimal(above, value) == importer::Parsed::Number);
+    ASSERT_TRUE(value == high);
+    const std::string far_above = longest.substr(0, longest.size() - 5) + std::string(1000, '0') + "1e-308";
+    ASSERT_TRUE(importer::parse_decimal(far_above, value) == importer::Parsed::Number);
+    ASSERT_TRUE(value == high);
+    const std::string below = longest.substr(0, longest.size() - 6) + "4" + std::string(1000, '9') + "e-308";
+    ASSERT_TRUE(importer::parse_decimal(below, value) == importer::Parsed::Number);
+    ASSERT_TRUE(value == low);
 
     float single = 0.0f;
     ASSERT_TRUE(importer::parse_decimal("3.4028235e38", single) == importer::Parsed::Number);

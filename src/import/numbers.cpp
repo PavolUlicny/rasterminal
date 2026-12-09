@@ -284,11 +284,9 @@ namespace importer
         }
         // A plain decimal rewritten for the libc parser. FreeBSD's clamps a long exponent before it
         // applies the shift of the digits, so `0.<10^6 zeros>1e10000000` comes back as zero. The
-        // rewrite keeps the first 767 significant digits, all that correct rounding of a double
-        // needs, and marks a nonzero digit dropped after them with a trailing 1. That makes 768
-        // digits, as many as Windows' UCRT reads; it ignores any after them. The rewrite also folds
-        // the point and the leading zeros into the exponent, which then stays within a few
-        // thousand.
+        // rewrite keeps the first 768 significant digits, as many as Windows' UCRT reads (it ignores
+        // any after them), and folds the point and the leading zeros into the exponent, which then
+        // stays within a few thousand.
         struct Normalized
         {
             std::string text; // sign, digits, 'e', exponent; no digits for a zero
@@ -300,7 +298,7 @@ namespace importer
         // `text` has passed scan_decimal.
         Normalized normalize(std::string_view text)
         {
-            constexpr size_t kKeptDigits = 767;
+            constexpr size_t kKeptDigits = 768;
             constexpr int64_t kExponentCap = 1000000000000000; // past any text's digit count
             Normalized out;
             size_t i = 0;
@@ -343,10 +341,13 @@ namespace importer
             {
                 return out;
             }
-            if (sticky)
+            // A nonzero digit past the kept ones puts the value above them. A halfway point between
+            // two doubles has at most 768 significant digits, the 768th a 5 or, for a shorter one, a
+            // 0, so raising a last kept 0 or 5 by one keeps the value on its side of every halfway
+            // point without adding a digit.
+            if (sticky && (out.text.back() == '0' || out.text.back() == '5'))
             {
-                out.text += '1';
-                kept++;
+                out.text.back() = static_cast<char>(out.text.back() + 1);
             }
             int64_t exponent = 0;
             bool negative_exponent = false;
