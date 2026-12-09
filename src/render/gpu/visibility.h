@@ -8,6 +8,7 @@
 #include "src/render/backend.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_geometry.h"
+#include "src/render/queries.h"
 
 #include <array>
 #include <cstdint>
@@ -87,14 +88,6 @@ namespace render::gpu
             uint32_t count = 0;
         };
 
-        // What id_at needs of a draw in the last frame.
-        struct DrawRecord
-        {
-            uint32_t first_instance = 0;
-            uint32_t instance_count = 0;
-            uint32_t material = 0;
-        };
-
         [[nodiscard]] std::optional<Texel> probe(uint32_t x, uint32_t y) const;
         void
         reserve_buffer(BufferHandle &buffer, uint64_t &capacity, uint64_t size, BufferUsage usage, const char *name);
@@ -120,12 +113,7 @@ namespace render::gpu
         BufferHandle m_indices;
         std::array<Group, 4> m_groups{};
         std::array<mat4, 2> m_raster_push{}; // view, then projection
-        uint32_t m_width = 0;
-        uint32_t m_height = 0;
-        mat4 m_inverse_projection;
-        bool m_orthographic = false;
-        std::vector<DrawRecord> m_draws;
-        std::vector<uint32_t> m_instance_nodes;
+        FrameQueries m_queries;              // the render size, and what id_at and depth_at need
         std::array<std::vector<Command>, 4> m_buckets;
         std::vector<Command> m_command_list;
     };

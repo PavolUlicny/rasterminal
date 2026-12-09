@@ -687,6 +687,7 @@ rasterminal_module(frame
   USES prep scene platform math)
 set(RASTERMINAL_RENDER_SOURCES
   src/render/background.cpp
+  src/render/queries.cpp
   src/render/cpu/isa.cpp
   src/render/cpu/cpu_backend.cpp
   src/render/cpu/front_end.cpp
@@ -935,6 +936,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/test_backends.cpp
     tests/render/test_cpu_shading.cpp
     tests/render/test_cpu_visibility.cpp
+    tests/render/test_queries.cpp
     tests/render/cpu/reference_front_end.cpp
     tests/render/cpu/test_isa.cpp
     tests/render/cpu/test_shared_math.cpp

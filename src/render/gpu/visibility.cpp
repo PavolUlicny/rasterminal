@@ -5,17 +5,14 @@
 #include "src/render/backend.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_geometry.h"
-#include "src/scene/scene.h"
 
 #include "rasterminal_render_shaders.h"
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <iterator>
 #include <limits>
 #include <optional>
 #include <span>
@@ -164,39 +161,30 @@ namespace render::gpu
 
     void Visibility::clear_frame()
     {
-        m_width = 0;
-        m_height = 0;
-        m_draws.clear();
-        m_instance_nodes.clear();
+        m_queries.clear();
     }
 
     void Visibility::prepare(const frame::FrameDesc &frame, const SceneGeometry &geometry)
     {
         const frame::View &view = frame.view;
-        m_width = view.render_width;
-        m_height = view.render_height;
-        m_inverse_projection = view.inverse_projection;
-        m_orthographic = view.projection_kind == scene::Projection::Orthographic;
         m_raster_push = { view.view, view.projection };
         if (frame.instance_nodes.size() != frame.instances.size())
         {
             throw std::invalid_argument("FrameDesc::instance_nodes needs one node per instance");
         }
-        m_instance_nodes.assign(frame.instance_nodes.begin(), frame.instance_nodes.end());
+        m_queries.keep(frame, view.render_width, view.render_height);
 
         const std::span<const frame::InstanceTransform> instances(frame.instances);
         reserve_buffer(m_instances, m_instance_capacity, instances.size_bytes(), { .storage = true }, "instances");
         m_device->write_buffer(m_instances, 0, std::as_bytes(instances));
         m_device->bind_storage_buffer(INSTANCES_BINDING, m_instances);
 
-        m_draws.clear();
         for (std::vector<Command> &bucket : m_buckets)
         {
             bucket.clear();
         }
         for (const frame::Draw &draw : frame.draws)
         {
-            m_draws.push_back({ draw.first_instance, draw.instance_count, draw.material });
             // TODO(4.2a, 4.3a, 5.4a): masked and blended triangles, points and lines.
             // TODO(6.1a): deformed draws read their FrameDesc::deformed streams; they draw the rest
             // pose until then.
@@ -250,8 +238,8 @@ namespace render::gpu
                                  .load = LoadOp::Clear,
                                  .clear_uint = { NO_GEOMETRY, NO_GEOMETRY, NO_GEOMETRY, NO_GEOMETRY } } },
             .depth_target = DepthTarget{ .texture = m_depth, .load = LoadOp::Clear, .clear = 0.0f },
-            .width = m_width,
-            .height = m_height,
+            .width = m_queries.width(),
+            .height = m_queries.height(),
         };
         if (m_command_list.empty())
         {
@@ -288,7 +276,7 @@ namespace render::gpu
 
     std::optional<Visibility::Texel> Visibility::probe(uint32_t x, uint32_t y) const
     {
-        if (x >= m_width || y >= m_height)
+        if (x >= m_queries.width() || y >= m_queries.height())
         {
             return std::nullopt;
         }
@@ -324,60 +312,20 @@ namespace render::gpu
     std::optional<Hit> Visibility::id_at(uint32_t x, uint32_t y) const
     {
         const std::optional<Texel> texel = probe(x, y);
-        if (!texel || texel->id_x == NO_GEOMETRY || texel->id_x >= m_instance_nodes.size())
+        if (!texel)
         {
             return std::nullopt;
         }
-        const uint32_t instance = texel->id_x;
-        // Draws list their instances in order, so the draw is the last one starting at or before it.
-        const auto after = std::ranges::upper_bound(m_draws, instance, {}, &DrawRecord::first_instance);
-        if (after == m_draws.begin())
-        {
-            return std::nullopt;
-        }
-        const auto draw = std::prev(after);
-        if (instance - draw->first_instance >= draw->instance_count)
-        {
-            return std::nullopt;
-        }
-        return Hit{ .draw = static_cast<uint32_t>(draw - m_draws.begin()),
-                    .instance = instance,
-                    .primitive = texel->id_y,
-                    .node = m_instance_nodes[instance],
-                    .material = draw->material };
+        return m_queries.hit(texel->id_x, texel->id_y);
     }
 
     float Visibility::depth_at(uint32_t x, uint32_t y) const
     {
-        constexpr float none = std::numeric_limits<float>::infinity();
         const std::optional<Texel> texel = probe(x, y);
-        if (!texel || texel->id_x == NO_GEOMETRY || !(texel->stored > 0.0f))
+        if (!texel || texel->id_x == NO_GEOMETRY)
         {
-            return none;
+            return std::numeric_limits<float>::infinity();
         }
-        // The pixel center in NDC, +y up with row 0 at the top.
-        const std::array<double, 4> ndc = {
-            ((2.0 * (x + 0.5)) / m_width) - 1.0,
-            1.0 - ((2.0 * (y + 0.5)) / m_height),
-            static_cast<double>(texel->stored),
-            1.0,
-        };
-        std::array<double, 4> eye{};
-        for (size_t r = 0; r < 4; ++r)
-        {
-            for (size_t c = 0; c < 4; ++c)
-            {
-                eye.at(r) += static_cast<double>(m_inverse_projection.m[c][r]) * ndc.at(c);
-            }
-        }
-        if (eye[3] == 0.0)
-        {
-            return none;
-        }
-        const double ex = eye[0] / eye[3];
-        const double ey = eye[1] / eye[3];
-        const double ez = eye[2] / eye[3];
-        // Orthographic rays start on the eye plane and run down -Z; perspective ones at the eye.
-        return static_cast<float>(m_orthographic ? -ez : std::sqrt((ex * ex) + (ey * ey) + (ez * ez)));
+        return m_queries.distance(x, y, texel->stored);
     }
 } // namespace render::gpu

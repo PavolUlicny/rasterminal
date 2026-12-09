@@ -1,7 +1,6 @@
 #include "src/render/cpu/cpu_backend.h"
 
 #include "src/frame/frame_desc.h"
-#include "src/math/linalg.h"
 #include "src/platform/expected.h"
 #include "src/platform/memory.h"
 #include "src/platform/progress.h"
@@ -16,15 +15,13 @@
 #include "src/render/cpu/shade_inputs.h"
 #include "src/render/cpu/shading.h"
 #include "src/render/image.h"
-#include "src/scene/scene.h"
+#include "src/render/queries.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -151,8 +148,7 @@ namespace render
                 m_pixels.resize(stride * height);
                 // A frame that throws from here on leaves nothing for id_at and depth_at; one rejected
                 // above keeps the last frame queryable, as on the GPU backend.
-                m_width = 0;
-                m_height = 0;
+                m_queries.clear();
                 m_query_tile = NO_TILE;
 
                 EnvironmentSource source = EnvironmentSource::None;
@@ -224,7 +220,8 @@ namespace render
                     }
                 );
 
-                keep_for_queries(frame, tiles_x);
+                m_tiles_x = tiles_x;
+                m_queries.keep(frame, width, height);
                 m_image.width = width;
                 m_image.height = height;
                 m_image.stride = stride;
@@ -238,62 +235,21 @@ namespace render
             [[nodiscard]] std::optional<Hit> id_at(uint32_t x, uint32_t y) const override
             {
                 const std::optional<size_t> at = target_index(x, y);
-                if (!at || m_query.instance.at(*at) == cpu::NO_GEOMETRY ||
-                    m_query.instance.at(*at) >= m_instance_nodes.size())
+                if (!at)
                 {
                     return std::nullopt;
                 }
-                const uint32_t instance = m_query.instance.at(*at);
-                // Draws list their instances in order, so the draw is the last one starting at or before it.
-                const auto after = std::ranges::upper_bound(m_draws, instance, {}, &DrawRecord::first_instance);
-                if (after == m_draws.begin())
-                {
-                    return std::nullopt;
-                }
-                const auto draw = std::prev(after);
-                if (instance - draw->first_instance >= draw->instance_count)
-                {
-                    return std::nullopt;
-                }
-                return Hit{ .draw = static_cast<uint32_t>(draw - m_draws.begin()),
-                            .instance = instance,
-                            .primitive = m_query.primitive.at(*at),
-                            .node = m_instance_nodes[instance],
-                            .material = draw->material };
+                return m_queries.hit(m_query.instance.at(*at), m_query.primitive.at(*at));
             }
 
             [[nodiscard]] float depth_at(uint32_t x, uint32_t y) const override
             {
-                constexpr float none = std::numeric_limits<float>::infinity();
                 const std::optional<size_t> at = target_index(x, y);
-                if (!at || m_query.instance.at(*at) == cpu::NO_GEOMETRY || !(m_query.depth.at(*at) > 0.0f))
+                if (!at || m_query.instance.at(*at) == cpu::NO_GEOMETRY)
                 {
-                    return none;
+                    return std::numeric_limits<float>::infinity();
                 }
-                // The pixel center in NDC, +y up with row 0 at the top.
-                const std::array<double, 4> ndc = {
-                    ((2.0 * (x + 0.5)) / m_width) - 1.0,
-                    1.0 - ((2.0 * (y + 0.5)) / m_height),
-                    static_cast<double>(m_query.depth.at(*at)),
-                    1.0,
-                };
-                std::array<double, 4> eye{};
-                for (size_t r = 0; r < 4; ++r)
-                {
-                    for (size_t c = 0; c < 4; ++c)
-                    {
-                        eye.at(r) += static_cast<double>(m_inverse_projection.m[c][r]) * ndc.at(c);
-                    }
-                }
-                if (eye[3] == 0.0)
-                {
-                    return none;
-                }
-                const double ex = eye[0] / eye[3];
-                const double ey = eye[1] / eye[3];
-                const double ez = eye[2] / eye[3];
-                // Orthographic rays start on the eye plane and run down -Z; perspective ones at the eye.
-                return static_cast<float>(m_orthographic ? -ez : std::sqrt((ex * ex) + (ey * ey) + (ez * ez)));
+                return m_queries.distance(x, y, m_query.depth.at(*at));
             }
 
             // The memory budget less what the uploaded scene's converted textures and
@@ -317,36 +273,12 @@ namespace render
             [[nodiscard]] const FrameStats &stats() const override { return m_stats; }
 
           private:
-            // What id_at needs of a draw in the last frame.
-            struct DrawRecord
-            {
-                uint32_t first_instance = 0;
-                uint32_t instance_count = 0;
-                uint32_t material = 0;
-            };
-
-            void keep_for_queries(const frame::FrameDesc &frame, uint32_t tiles_x)
-            {
-                const frame::View &view = frame.view;
-                m_tiles_x = tiles_x;
-                m_width = view.output_width;
-                m_height = view.output_height;
-                m_inverse_projection = view.inverse_projection;
-                m_orthographic = view.projection_kind == scene::Projection::Orthographic;
-                m_instance_nodes.assign(frame.instance_nodes.begin(), frame.instance_nodes.end());
-                m_draws.resize(frame.draws.size());
-                std::ranges::transform(
-                    frame.draws, m_draws.begin(), [](const frame::Draw &draw)
-                    { return DrawRecord{ draw.first_instance, draw.instance_count, draw.material }; }
-                );
-            }
-
             // Where m_query holds render pixel (x, y) of the last frame, after drawing the tile it
             // lies in again from the front end's bins. The raster is deterministic, so the targets
             // are the ones the frame shaded.
             [[nodiscard]] std::optional<size_t> target_index(uint32_t x, uint32_t y) const
             {
-                if (x >= m_width || y >= m_height)
+                if (x >= m_queries.width() || y >= m_queries.height())
                 {
                     return std::nullopt;
                 }
@@ -396,13 +328,8 @@ namespace render
             FrameStats m_stats;
 
             // The last frame, for id_at and depth_at.
-            uint32_t m_width = 0;
-            uint32_t m_height = 0;
+            FrameQueries m_queries;
             uint32_t m_tiles_x = 0;
-            mat4 m_inverse_projection;
-            bool m_orthographic = false;
-            std::vector<DrawRecord> m_draws;
-            std::vector<uint32_t> m_instance_nodes;
             // The tile the queries last read, drawn on demand: a full-frame copy of the targets
             // would cost 12 bytes per pixel to answer the occasional query. Queries run between
             // frames on the thread that renders.
