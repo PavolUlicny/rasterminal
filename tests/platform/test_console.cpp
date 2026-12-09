@@ -1417,6 +1417,40 @@ TEST(platform, utf8_console_output_shows_utf8_written_through_the_crt)
     ASSERT_TRUE(std::wmemcmp(shown, expected, std::size(shown)) == 0);
 }
 
+// Another program may leave processed output off, where a lone \n draws a glyph instead of
+// starting a line. The guard turns it on while it lives and restores the mode exactly.
+TEST(platform, utf8_console_output_starts_lines_with_processed_output_left_off)
+{
+    ScopedWindowsConsole console;
+    ASSERT_TRUE(console.valid);
+    // A buffer of its own, so the second line cannot scroll away at the bottom.
+    ScopedWindowsHandle screen(CreateConsoleScreenBuffer(
+        GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CONSOLE_TEXTMODE_BUFFER, nullptr
+    ));
+    ASSERT_TRUE(screen.value != INVALID_HANDLE_VALUE);
+    DWORD original = 0;
+    ASSERT_TRUE(GetConsoleMode(screen.value, &original) != 0);
+    const DWORD baseline = original & ~static_cast<DWORD>(ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    ASSERT_TRUE(SetConsoleMode(screen.value, baseline) != 0);
+    ASSERT_TRUE(SetConsoleCursorPosition(screen.value, { 0, 0 }) != 0);
+    FILE *stream = open_stream(screen.value);
+    ASSERT_TRUE(stream != nullptr);
+    {
+        const platform::Utf8ConsoleOutput utf8_output(stream, nullptr);
+        ASSERT_TRUE(std::fputs("first\nsecond", stream) >= 0);
+        ASSERT_EQ(std::fflush(stream), 0);
+    }
+    std::fclose(stream);
+
+    wchar_t row[6] = {};
+    DWORD read = 0;
+    ASSERT_TRUE(ReadConsoleOutputCharacterW(screen.value, row, 6, { 0, 1 }, &read) != 0);
+    ASSERT_TRUE(std::wstring(row, read) == L"second");
+    DWORD after = 0;
+    ASSERT_TRUE(GetConsoleMode(screen.value, &after) != 0);
+    ASSERT_EQ(after, baseline);
+}
+
 // A console event that ends the process restores the code page; the guard then leaves alone
 // whatever the console holds.
 TEST(platform, utf8_console_output_restores_on_a_close_event_once)

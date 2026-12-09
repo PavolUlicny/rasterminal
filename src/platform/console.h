@@ -469,6 +469,8 @@ namespace platform
     // console is shared with the shell. The CRT re-encodes text-mode console writes byte by byte
     // in its own locale, whatever the code page, so the console streams are binary meanwhile: the
     // bytes reach the console as written, and the console starts a new line on a lone \n itself.
+    // It does that only with processed output, which another program may have left off, so that
+    // goes on meanwhile too; a console event that ends the process leaves it on.
     // An unbuffered console stream can split a character across writes, which conhost joins
     // again (Wine's console does not). Nothing happens on POSIX or for streams that are not a
     // console.
@@ -488,6 +490,14 @@ namespace platform
                 }
                 any_console = true;
                 std::fflush(stream);
+                const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stream)));
+                DWORD mode = 0;
+                if (GetConsoleMode(handle, &mode) != 0 && (mode & ENABLE_PROCESSED_OUTPUT) == 0 &&
+                    SetConsoleMode(handle, mode | ENABLE_PROCESSED_OUTPUT) != 0)
+                {
+                    m_mode_handles[i] = handle;
+                    m_saved_modes[i] = mode;
+                }
                 const int previous = _setmode(_fileno(stream), _O_BINARY);
                 if (previous != -1)
                 {
@@ -525,6 +535,14 @@ namespace platform
                     _setmode(_fileno(m_streams[i]), m_modes[i]);
                 }
             }
+            // Backwards: when both streams share a console, the first one saved its mode.
+            for (size_t i = std::size(m_mode_handles); i-- > 0;)
+            {
+                if (m_mode_handles[i] != nullptr)
+                {
+                    SetConsoleMode(m_mode_handles[i], m_saved_modes[i]);
+                }
+            }
             if (m_previous_cp == 0)
             {
                 return;
@@ -550,6 +568,8 @@ namespace platform
       private:
         FILE *m_streams[2] = {};
         int m_modes[2] = {};
+        HANDLE m_mode_handles[2] = {};
+        DWORD m_saved_modes[2] = {};
         UINT m_previous_cp = 0;
 #endif
     };
