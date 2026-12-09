@@ -20,6 +20,10 @@
 #include <cstdint>
 #include <cstring>
 
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
+#include <intrin.h>
+#endif
+
 #include "src/render/cpu/isa_begin.h"
 
 namespace render::cpu::RASTERMINAL_ISA
@@ -90,6 +94,10 @@ namespace render::cpu::RASTERMINAL_ISA
             __builtin_prefetch(p);
 #elif defined(_M_X64) || defined(_M_IX86)
             _mm_prefetch(static_cast<const char *>(p), _MM_HINT_T0);
+#elif defined(_M_ARM64)
+            __prefetch(p);
+#else
+            static_cast<void>(p);
 #endif
         }
 
