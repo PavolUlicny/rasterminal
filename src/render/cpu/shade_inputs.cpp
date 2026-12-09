@@ -362,7 +362,7 @@ namespace render::cpu
                 throw std::runtime_error("a texture is too large for the CPU backend");
             }
             images.push_back(i);
-            total += image.texels.size();
+            total += image.texels.size() + sizeof(int32_t);
         }
         total = std::accumulate(
             scene.environments.begin(), scene.environments.end(), total,
@@ -397,7 +397,7 @@ namespace render::cpu
                     {
                         const prep::PreparedImage &image = scene.images[images[job]];
                         std::vector<int32_t> &words = m_images[images[job]];
-                        words.resize(image.texels.size() / 4);
+                        words.resize((image.texels.size() / 4) + 1);
                         std::memcpy(words.data(), image.texels.data(), image.texels.size());
                     }
                     else if (job < images.size() + scene.environments.size())

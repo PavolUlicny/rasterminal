@@ -584,4 +584,36 @@ namespace simd
         }
         return loadu(lanes);
     }
+
+    template <class V> struct Pair
+    {
+        V first, second;
+    };
+
+    inline Pair<i32x8> gather_pair(const int32_t *base, const i32x8 &index) noexcept
+    {
+        int32_t at[8];
+        int32_t first[8];
+        int32_t second[8];
+        storeu(at, index);
+        for (int i = 0; i < 8; ++i)
+        {
+            first[i] = base[at[i]];
+            second[i] = base[at[i] + 1];
+        }
+        return { loadu(first), loadu(second) };
+    }
+    inline Pair<f32x8> gather_pair(const float *base, const i32x8 &index) noexcept
+    {
+        int32_t at[8];
+        float first[8];
+        float second[8];
+        storeu(at, index);
+        for (int i = 0; i < 8; ++i)
+        {
+            first[i] = base[at[i]];
+            second[i] = base[at[i] + 1];
+        }
+        return { loadu(first), loadu(second) };
+    }
 } // namespace simd

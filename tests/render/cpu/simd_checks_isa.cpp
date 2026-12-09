@@ -253,6 +253,18 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             simd::storeu(out, simd::gather(base, simd::loadu(index)));
         }
+        void RASTERMINAL_KERNEL_CALL gather_pair_f32(const float *base, const int32_t *index, float *out) noexcept
+        {
+            const simd::Pair<simd::f32x8> pair = simd::gather_pair(base, simd::loadu(index));
+            simd::storeu(out, pair.first);
+            simd::storeu(out + 8, pair.second);
+        }
+        void RASTERMINAL_KERNEL_CALL gather_pair_i32(const int32_t *base, const int32_t *index, int32_t *out) noexcept
+        {
+            const simd::Pair<simd::i32x8> pair = simd::gather_pair(base, simd::loadu(index));
+            simd::storeu(out, pair.first);
+            simd::storeu(out + 8, pair.second);
+        }
         void RASTERMINAL_KERNEL_CALL store_masked_f32(float *dst, const int32_t *mask, const float *src) noexcept
         {
             simd::store_masked(dst, simd::loadu(mask) < 0, simd::loadu(src));
@@ -349,7 +361,8 @@ namespace render::cpu::RASTERMINAL_ISA
     } // namespace
 
     constinit const checks::SimdOps simd_ops{
-        &apply, &gather_f32, &gather_i32, &store_masked_f32, &store_masked_i32, &lengths,
+        &apply,           &gather_f32,       &gather_i32,       &gather_pair_f32,
+        &gather_pair_i32, &store_masked_f32, &store_masked_i32, &lengths,
     };
 } // namespace render::cpu::RASTERMINAL_ISA
 

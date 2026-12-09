@@ -633,6 +633,30 @@ TEST(simd, gather_reads_the_indexed_elements_up_to_the_array_ends)
     }
 }
 
+// Exactly sized heap arrays: the pair at the highest index ends at the last element.
+TEST(simd, gather_pair_reads_each_index_and_the_next_up_to_the_array_ends)
+{
+    const std::vector<int32_t> index = { 0, 5, 1, 0, 4, 3, 5, 2 };
+    for (const LevelOps &level : runnable_levels())
+    {
+        std::vector<float> floats = { -0.0f, 1.5f, -2.0f, 3.25f, 1e-40f, 1e30f, -7.0f };
+        std::vector<int32_t> ints = { std::numeric_limits<int32_t>::min(), 1, -2, 3, 4, -5,
+                                      std::numeric_limits<int32_t>::max() };
+        std::array<float, 16> got_f{};
+        std::array<int32_t, 16> got_i{};
+        level.ops->gather_pair_f32(floats.data(), index.data(), got_f.data());
+        level.ops->gather_pair_i32(ints.data(), index.data(), got_i.data());
+        for (size_t lane = 0; lane < 8; ++lane)
+        {
+            const auto at = static_cast<size_t>(index[lane]);
+            ASSERT_EQ(bits(got_f.at(lane)), bits(floats[at]));
+            ASSERT_EQ(bits(got_f.at(lane + 8)), bits(floats[at + 1]));
+            ASSERT_EQ(got_i.at(lane), ints[at]);
+            ASSERT_EQ(got_i.at(lane + 8), ints[at + 1]);
+        }
+    }
+}
+
 TEST(simd, masked_store_writes_only_the_selected_lanes)
 {
     const std::array<int32_t, 8> mask = { -1, 0, std::numeric_limits<int32_t>::min(), -1, 0, 1, -1, 0x7fffffff };

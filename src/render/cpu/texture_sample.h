@@ -42,14 +42,14 @@ namespace texture
 
     template <prep::TexelFormat Format, bool Srgb> struct TexelFetch;
 
-    // RGBA8 through the 256-entry sRGB table (R, G and B), or divided by 255.
+    // RGBA8 through the 256-entry sRGB table (R, G and B), or divided by 255. level_sample reads
+    // its words itself and decodes them here.
     template <bool Srgb> struct TexelFetch<prep::TexelFormat::RGBA8, Srgb>
     {
         static constexpr int32_t WORDS = 1;
 
-        static wide::real4 fetch(const int32_t *words, const i32x8 &texel, const float *srgb) noexcept
+        static wide::real4 decode(const i32x8 &w, const float *srgb) noexcept
         {
-            const i32x8 w = simd::gather(words, texel);
             const i32x8 r = w & 0xff;
             const i32x8 g = (w >> 8) & 0xff;
             const i32x8 b = (w >> 16) & 0xff;
@@ -205,11 +205,33 @@ namespace texture
         const Wrapped y = wrap(tex.wrap_v, j0, level.height);
         const i32x8 y0 = level.base + (y.first * level.width_i);
         const i32x8 y1 = level.base + (y.second * level.width_i);
-        const wide::real4 t00 = Fetch::fetch(tex.words, y0 + x.first, srgb);
-        const wide::real4 t10 = Fetch::fetch(tex.words, y0 + x.second, srgb);
-        const wide::real4 t01 = Fetch::fetch(tex.words, y1 + x.first, srgb);
-        const wide::real4 t11 = Fetch::fetch(tex.words, y1 + x.second, srgb);
-        return lerp4(lerp4(t00, t10, alpha), lerp4(t01, t11, alpha), beta);
+        if constexpr (Fetch::WORDS == 1)
+        {
+            // A row's two texels are neighbors unless the wrap splits them, so one paired read
+            // takes both, and split lanes read the second again. The word past the last texel
+            // (ShadeTexture) keeps the paired read in the buffer.
+            simd::Pair<i32x8> top = simd::gather_pair(tex.words, y0 + x.first);
+            simd::Pair<i32x8> bottom = simd::gather_pair(tex.words, y1 + x.first);
+            const m32x8 split = x.second != x.first + 1;
+            if (simd::any(split))
+            {
+                top.second = simd::select(split, simd::gather(tex.words, y0 + x.second), top.second);
+                bottom.second = simd::select(split, simd::gather(tex.words, y1 + x.second), bottom.second);
+            }
+            const wide::real4 t00 = Fetch::decode(top.first, srgb);
+            const wide::real4 t10 = Fetch::decode(top.second, srgb);
+            const wide::real4 t01 = Fetch::decode(bottom.first, srgb);
+            const wide::real4 t11 = Fetch::decode(bottom.second, srgb);
+            return lerp4(lerp4(t00, t10, alpha), lerp4(t01, t11, alpha), beta);
+        }
+        else
+        {
+            const wide::real4 t00 = Fetch::fetch(tex.words, y0 + x.first, srgb);
+            const wide::real4 t10 = Fetch::fetch(tex.words, y0 + x.second, srgb);
+            const wide::real4 t01 = Fetch::fetch(tex.words, y1 + x.first, srgb);
+            const wide::real4 t11 = Fetch::fetch(tex.words, y1 + x.second, srgb);
+            return lerp4(lerp4(t00, t10, alpha), lerp4(t01, t11, alpha), beta);
+        }
     }
 
     // The sample of `tex` at `c`: the anisotropic sum of N probes, each the trilinear (or nearest

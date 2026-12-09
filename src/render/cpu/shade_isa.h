@@ -11,3 +11,5 @@ composite_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance 
 void RASTERMINAL_KERNEL_CALL fill_encode_table(int32_t *table) noexcept;
 void RASTERMINAL_KERNEL_CALL
 environment_probe(const ShadeEnvironment &env, EnvironmentProbe probe, const SharedArrays &arrays) noexcept;
+void RASTERMINAL_KERNEL_CALL
+texture_probe(const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays) noexcept;

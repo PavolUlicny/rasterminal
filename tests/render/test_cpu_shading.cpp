@@ -1031,6 +1031,291 @@ TEST(cpu_shading, textures)
     }
 }
 
+namespace
+{
+    // Coordinates for Kernels::texture_probe, one lane per entry.
+    struct ProbeCoords
+    {
+        std::vector<float> s, t, ds_dx, dt_dx, ds_dy, dt_dy;
+
+        void add(float s_coord, float t_coord, float rho_x, float rho_y)
+        {
+            s.push_back(s_coord);
+            t.push_back(t_coord);
+            ds_dx.push_back(rho_x);
+            dt_dx.push_back(0.0f);
+            ds_dy.push_back(0.0f);
+            dt_dy.push_back(rho_y);
+        }
+    };
+
+    // RGB of every lane of `coords` through each runnable level's texture_probe, which must agree
+    // bit for bit: the baseline level reads texels one at a time and AVX2 with gathers.
+    std::vector<DVec>
+    probe_texture(const render::cpu::ShadeTexture &texture, const float *srgb, const ProbeCoords &coords)
+    {
+        std::vector<std::array<std::vector<float>, 3>> results;
+        for (const render::cpu::Kernels *k : render::cpu::compiled_kernels())
+        {
+            if (!render::cpu::level_runs(k->level))
+            {
+                continue;
+            }
+            std::array<std::vector<float>, 3> out;
+            for (std::vector<float> &o : out)
+            {
+                o.resize(coords.s.size());
+            }
+            render::cpu::SharedArrays arrays;
+            arrays.in = { coords.s.data(),     coords.t.data(),     coords.ds_dx.data(),
+                          coords.dt_dx.data(), coords.ds_dy.data(), coords.dt_dy.data() };
+            arrays.out = { out[0].data(), out[1].data(), out[2].data() };
+            arrays.count = coords.s.size();
+            k->texture_probe(texture, srgb, arrays);
+            if (!results.empty())
+            {
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    ASSERT_TRUE(
+                        std::memcmp(out.at(c).data(), results[0].at(c).data(), out.at(c).size() * sizeof(float)) == 0
+                    );
+                }
+            }
+            results.push_back(std::move(out));
+        }
+        std::vector<DVec> rgb;
+        rgb.reserve(coords.s.size());
+        for (size_t i = 0; i < coords.s.size(); ++i)
+        {
+            rgb.push_back({ dbl(results[0][0][i]), dbl(results[0][1][i]), dbl(results[0][2][i]) });
+        }
+        return rgb;
+    }
+
+    // Vulkan's wrap of integer texel coordinate `i` into [0, size).
+    int64_t wrap_texel(int64_t i, int64_t size, prep::Wrap wrap)
+    {
+        switch (wrap)
+        {
+        case prep::Wrap::Repeat:
+            return ((i % size) + size) % size;
+        case prep::Wrap::MirroredRepeat:
+        {
+            const int64_t t = ((i % (2 * size)) + (2 * size)) % (2 * size);
+            return t < size ? t : (2 * size) - 1 - t;
+        }
+        case prep::Wrap::ClampToEdge:
+            break;
+        }
+        return std::clamp<int64_t>(i, 0, size - 1);
+    }
+
+    // A texture of `image` through `sampler`, as the CPU backend uploads it for a base color slot.
+    struct UploadedTexture
+    {
+        render::cpu::ShadeScene shade;
+        const render::cpu::ShadeTexture *texture = nullptr;
+    };
+
+    std::unique_ptr<UploadedTexture> upload_texture(const prep::PreparedImage &image, const prep::Sampler &sampler)
+    {
+        prep::PreparedScene scene;
+        scene.images.push_back(image);
+        scene.samplers.push_back(sampler);
+        scene.textures.push_back({ 0, 0 });
+        prep::Material m = material({ 1.0f, 1.0f, 1.0f }, 0.0f, 1.0f);
+        m.base_color_texture.texture = 0;
+        scene.materials.push_back(m);
+        auto out = std::make_unique<UploadedTexture>();
+        platform::ThreadPool pool(2);
+        platform::Progress progress;
+        out->shade.upload(scene, std::numeric_limits<uint64_t>::max(), pool, progress);
+        out->texture = out->shade.materials()[0].slots[0].texture;
+        return out;
+    }
+} // namespace
+
+// Every wrap and filter, as sRGB color and as linear data, at taps on both sides of each edge of
+// an 8 by 4 image, where the wrap splits a tap from its right neighbor or folds both onto one
+// texel. Lanes that split and lanes that do not share a vector, so the paired read of a texel
+// and its neighbor must fix up exactly the split ones. The weights are quarters, exact in float.
+TEST(cpu_shading, texture_taps_follow_the_wrap)
+{
+    constexpr int64_t width = 8;
+    constexpr int64_t height = 4;
+    const auto texel = [](int64_t x, int64_t y)
+    {
+        return Pixel{ static_cast<uint8_t>((x * 32) + 8), static_cast<uint8_t>((y * 64) + 24),
+                      static_cast<uint8_t>(((x * 37) + (y * 11) + 5) % 256), 255 };
+    };
+    prep::PreparedImage image;
+    image.format = prep::TexelFormat::RGBA8;
+    image.srgb = true;
+    image.linear = true;
+    image.levels.push_back({ width, height, 0 });
+    for (int64_t y = 0; y < height; ++y)
+    {
+        for (int64_t x = 0; x < width; ++x)
+        {
+            const Pixel p = texel(x, y);
+            image.texels.insert(image.texels.end(), p.begin(), p.end());
+        }
+    }
+    // Zero derivatives magnify, so the mag filter decides.
+    const auto coords_for = [](int64_t size, bool linear)
+    {
+        std::vector<float> out;
+        for (const int64_t i :
+             { int64_t{ -2 }, int64_t{ -1 }, int64_t{ 0 }, int64_t{ 1 }, size - 2, size - 1, size, size + 1 })
+        {
+            for (const double frac : { 0.25, 0.75 })
+            {
+                out.push_back(static_cast<float>(
+                    (static_cast<double>(i) + frac + (linear ? 0.5 : 0.0)) / static_cast<double>(size)
+                ));
+            }
+        }
+        return out;
+    };
+    for (const prep::Filter filter : { prep::Filter::Nearest, prep::Filter::Linear })
+    {
+        const bool linear = filter == prep::Filter::Linear;
+        ProbeCoords coords;
+        for (const float t : coords_for(height, linear))
+        {
+            for (const float s : coords_for(width, linear))
+            {
+                coords.add(s, t, 0.0f, 0.0f);
+            }
+        }
+        for (const prep::Wrap wrap_u : { prep::Wrap::Repeat, prep::Wrap::MirroredRepeat, prep::Wrap::ClampToEdge })
+        {
+            for (const prep::Wrap wrap_v : { prep::Wrap::Repeat, prep::Wrap::ClampToEdge })
+            {
+                prep::Sampler sampler;
+                sampler.mag = sampler.min = sampler.mip = filter;
+                sampler.wrap_u = wrap_u;
+                sampler.wrap_v = wrap_v;
+                const std::unique_ptr<UploadedTexture> up = upload_texture(image, sampler);
+                for (const bool srgb : { false, true })
+                {
+                    const std::vector<DVec> got =
+                        probe_texture(*up->texture, srgb ? up->shade.srgb_table() : nullptr, coords);
+                    const auto value = [&](int64_t i, int64_t j)
+                    {
+                        const Pixel p = texel(wrap_texel(i, width, wrap_u), wrap_texel(j, height, wrap_v));
+                        DVec v{ p[0] / 255.0, p[1] / 255.0, p[2] / 255.0 };
+                        if (srgb)
+                        {
+                            v = { ref::srgb_decode(v[0]), ref::srgb_decode(v[1]), ref::srgb_decode(v[2]) };
+                        }
+                        return v;
+                    };
+                    for (size_t n = 0; n < got.size(); ++n)
+                    {
+                        const double u = (dbl(coords.s[n]) * width) - (linear ? 0.5 : 0.0);
+                        const double v = (dbl(coords.t[n]) * height) - (linear ? 0.5 : 0.0);
+                        const auto i = static_cast<int64_t>(std::floor(u));
+                        const auto j = static_cast<int64_t>(std::floor(v));
+                        const double a = linear ? u - std::floor(u) : 0.0;
+                        const double b = linear ? v - std::floor(v) : 0.0;
+                        const DVec want = (value(i, j) * ((1.0 - a) * (1.0 - b))) +
+                                          (value(i + 1, j) * (a * (1.0 - b))) + (value(i, j + 1) * ((1.0 - a) * b)) +
+                                          (value(i + 1, j + 1) * (a * b));
+                        for (size_t c = 0; c < 3; ++c)
+                        {
+                            if (std::abs(got[n].at(c) - want.at(c)) > 1e-6)
+                            {
+                                ASSERT_FAIL(
+                                    "lane " + std::to_string(n) + " channel " + std::to_string(c) + ": " +
+                                    std::to_string(got[n].at(c)) + " for " + std::to_string(want.at(c))
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// An sRGB texture whose five levels hold unrelated content, sampled trilinearly between levels
+// and at the 1 by 1 level, whose only texel is the last of the image: each level read keeps its
+// own texels, edges included, and blends by the fraction of the level of detail.
+TEST(cpu_shading, texture_levels_keep_their_texels)
+{
+    constexpr uint32_t size = 16;
+    constexpr uint32_t levels = 5;
+    const auto texel = [](uint32_t k, uint32_t x, uint32_t y)
+    {
+        return Pixel{ static_cast<uint8_t>(((x * 29) + (y * 13) + (k * 61) + 3) % 256),
+                      static_cast<uint8_t>(((x * 7) + (k * 101) + 40) % 256),
+                      static_cast<uint8_t>(((y * 53) + (k * 17) + 90) % 256), 255 };
+    };
+    prep::Sampler sampler;
+    sampler.wrap_u = prep::Wrap::Repeat;
+    sampler.wrap_v = prep::Wrap::MirroredRepeat;
+    const std::unique_ptr<UploadedTexture> up = upload_texture(rgba8_image(size, levels, texel), sampler);
+    ASSERT_EQ(up->texture->level_count, static_cast<int32_t>(levels));
+    // Isotropic footprints of 2^lambda level-0 texels; past the last level the lod clamps to it.
+    constexpr std::array<double, 5> lambdas = { 0.5, 1.5, 2.25, 3.5, 4.5 };
+    const std::array<float, 6> positions = { 0.01f, 0.2f, 0.5f, 0.77f, 0.99f, 0.0f };
+    ProbeCoords coords;
+    for (const double lambda : lambdas)
+    {
+        const auto rho = static_cast<float>(std::exp2(lambda) / size);
+        for (const float t : positions)
+        {
+            for (const float s : positions)
+            {
+                coords.add(s, t, rho, rho);
+            }
+        }
+    }
+    const std::vector<DVec> got = probe_texture(*up->texture, up->shade.srgb_table(), coords);
+    const auto bilinear = [&](uint32_t k, double s, double t)
+    {
+        const uint32_t n = size >> k;
+        const double u = (s * n) - 0.5;
+        const double v = (t * n) - 0.5;
+        const auto i = static_cast<int64_t>(std::floor(u));
+        const auto j = static_cast<int64_t>(std::floor(v));
+        const double a = u - std::floor(u);
+        const double b = v - std::floor(v);
+        const auto value = [&](int64_t x, int64_t y)
+        {
+            const Pixel p = texel(
+                k, static_cast<uint32_t>(wrap_texel(x, n, sampler.wrap_u)),
+                static_cast<uint32_t>(wrap_texel(y, n, sampler.wrap_v))
+            );
+            return DVec{ ref::srgb_decode(p[0] / 255.0), ref::srgb_decode(p[1] / 255.0),
+                         ref::srgb_decode(p[2] / 255.0) };
+        };
+        return (value(i, j) * ((1.0 - a) * (1.0 - b))) + (value(i + 1, j) * (a * (1.0 - b))) +
+               (value(i, j + 1) * ((1.0 - a) * b)) + (value(i + 1, j + 1) * (a * b));
+    };
+    for (size_t n = 0; n < got.size(); ++n)
+    {
+        const double d = std::min(std::log2(dbl(coords.ds_dx[n]) * size), static_cast<double>(levels - 1));
+        const auto fine = static_cast<uint32_t>(std::floor(d));
+        const uint32_t coarse = std::min(fine + 1, levels - 1);
+        const double delta = d - std::floor(d);
+        const double s = dbl(coords.s[n]);
+        const double t = dbl(coords.t[n]);
+        const DVec want = (bilinear(fine, s, t) * (1.0 - delta)) + (bilinear(coarse, s, t) * delta);
+        for (size_t c = 0; c < 3; ++c)
+        {
+            if (std::abs(got[n].at(c) - want.at(c)) > 1e-5)
+            {
+                ASSERT_FAIL(
+                    "lane " + std::to_string(n) + " channel " + std::to_string(c) + ": " +
+                    std::to_string(got[n].at(c)) + " for " + std::to_string(want.at(c))
+                );
+            }
+        }
+    }
+}
+
 // An instance with a non-uniform scale and a mirrored one shade as the same geometry transformed
 // beforehand: the cofactor carries the normals and the winding needs no second flip.
 TEST(cpu_shading, normal_matrix)

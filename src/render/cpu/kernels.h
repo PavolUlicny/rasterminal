@@ -166,6 +166,12 @@ namespace render::cpu
         void(RASTERMINAL_KERNEL_CALL *environment_probe)(
             const ShadeEnvironment &environment, EnvironmentProbe probe, const SharedArrays &arrays
         ) noexcept = nullptr;
+        // Samples `texture` as a material slot does, through the sRGB table `srgb` unless it is
+        // null, at the coordinates in channels 0 to 5 of `arrays` (s, t, ds/dx, dt/dx, ds/dy and
+        // dt/dy), and writes R, G and B to its channels 0 to 2, for the tests.
+        void(RASTERMINAL_KERNEL_CALL *texture_probe)(
+            const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays
+        ) noexcept = nullptr;
     };
 
     // One table per level, defined by that level's kernels_isa.cpp; only the compiled levels exist.

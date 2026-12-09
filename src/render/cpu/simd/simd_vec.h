@@ -668,4 +668,51 @@ namespace simd
                          base[i[7]] });
 #endif
     }
+
+    template <class V> struct Pair
+    {
+        V first, second;
+    };
+
+    // Lane i of `first` is base[index lane i] and of `second` base[index lane i + 1]. AVX2 reads
+    // each lane's two elements as one 64-bit element: two 4-lane gathers instead of two 8-lane ones.
+    inline Pair<i32x8> gather_pair(const int32_t *base, const i32x8 &index) noexcept
+    {
+#ifdef RASTERMINAL_SIMD_AVX2
+        // Lanes 0, 1, 4 and 5 go to the first gather, so each 128-bit half of the two results
+        // holds four consecutive lanes and an in-lane shuffle separates the elements.
+        const __m256i order = _mm256_permute4x64_epi64(__builtin_bit_cast(__m256i, index.v), 0xd8);
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) the gather reads raw 64-bit elements
+        const auto *pairs = reinterpret_cast<const long long *>(base);
+        const __m256 low = _mm256_castsi256_ps(_mm256_i32gather_epi64(pairs, _mm256_castsi256_si128(order), 4));
+        const __m256 high = _mm256_castsi256_ps(_mm256_i32gather_epi64(pairs, _mm256_extracti128_si256(order, 1), 4));
+        return { i32x8(__builtin_bit_cast(vi, _mm256_shuffle_ps(low, high, 0x88))),
+                 i32x8(__builtin_bit_cast(vi, _mm256_shuffle_ps(low, high, 0xdd))) };
+#else
+        const vi &i = index.v;
+        return { i32x8(vi{ base[i[0]], base[i[1]], base[i[2]], base[i[3]], base[i[4]], base[i[5]], base[i[6]],
+                           base[i[7]] }),
+                 i32x8(vi{ base[i[0] + 1], base[i[1] + 1], base[i[2] + 1], base[i[3] + 1], base[i[4] + 1],
+                           base[i[5] + 1], base[i[6] + 1], base[i[7] + 1] }) };
+#endif
+    }
+    inline Pair<f32x8> gather_pair(const float *base, const i32x8 &index) noexcept
+    {
+#ifdef RASTERMINAL_SIMD_AVX2
+        const __m256i order = _mm256_permute4x64_epi64(__builtin_bit_cast(__m256i, index.v), 0xd8);
+        // The gather moves each pair's bits as one 64-bit element and no double arithmetic sees them.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        const auto *pairs = reinterpret_cast<const double *>(base); // cppcheck-suppress invalidPointerCast
+        const __m256 low = _mm256_castpd_ps(_mm256_i32gather_pd(pairs, _mm256_castsi256_si128(order), 4));
+        const __m256 high = _mm256_castpd_ps(_mm256_i32gather_pd(pairs, _mm256_extracti128_si256(order, 1), 4));
+        return { f32x8(__builtin_bit_cast(vf, _mm256_shuffle_ps(low, high, 0x88))),
+                 f32x8(__builtin_bit_cast(vf, _mm256_shuffle_ps(low, high, 0xdd))) };
+#else
+        const vi &i = index.v;
+        return { f32x8(vf{ base[i[0]], base[i[1]], base[i[2]], base[i[3]], base[i[4]], base[i[5]], base[i[6]],
+                           base[i[7]] }),
+                 f32x8(vf{ base[i[0] + 1], base[i[1] + 1], base[i[2] + 1], base[i[3] + 1], base[i[4] + 1],
+                           base[i[5] + 1], base[i[6] + 1], base[i[7] + 1] }) };
+#endif
+    }
 } // namespace simd

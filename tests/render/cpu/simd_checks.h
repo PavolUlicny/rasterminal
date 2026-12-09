@@ -120,6 +120,12 @@ namespace render::cpu::checks
             nullptr;
         void(RASTERMINAL_KERNEL_CALL *gather_i32)(const int32_t *base, const int32_t *index, int32_t *out) noexcept =
             nullptr;
+        // Eight lanes: out[i] = base[index[i]] and out[i + 8] = base[index[i] + 1].
+        void(RASTERMINAL_KERNEL_CALL *gather_pair_f32)(const float *base, const int32_t *index, float *out) noexcept =
+            nullptr;
+        void(RASTERMINAL_KERNEL_CALL *gather_pair_i32)(
+            const int32_t *base, const int32_t *index, int32_t *out
+        ) noexcept = nullptr;
         // Eight lanes: dst[i] = src[i] where mask[i] < 0.
         void(RASTERMINAL_KERNEL_CALL *store_masked_f32)(float *dst, const int32_t *mask, const float *src) noexcept =
             nullptr;

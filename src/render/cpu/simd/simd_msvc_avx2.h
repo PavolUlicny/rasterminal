@@ -551,4 +551,29 @@ namespace simd
     {
         return detail::i(_mm256_i32gather_epi32(base, detail::raw(index), 4));
     }
+
+    template <class V> struct Pair
+    {
+        V first, second;
+    };
+
+    // Lanes 0, 1, 4 and 5 go to the first 64-bit gather, so each 128-bit half of the two results
+    // holds four consecutive lanes and an in-lane shuffle separates the elements.
+    inline Pair<i32x8> gather_pair(const int32_t *base, const i32x8 &index) noexcept
+    {
+        const __m256i order = _mm256_permute4x64_epi64(detail::raw(index), 0xd8);
+        const auto *pairs = reinterpret_cast<const long long *>(base);
+        const __m256 low = _mm256_castsi256_ps(_mm256_i32gather_epi64(pairs, _mm256_castsi256_si128(order), 4));
+        const __m256 high = _mm256_castsi256_ps(_mm256_i32gather_epi64(pairs, _mm256_extracti128_si256(order, 1), 4));
+        return { detail::i(_mm256_castps_si256(_mm256_shuffle_ps(low, high, 0x88))),
+                 detail::i(_mm256_castps_si256(_mm256_shuffle_ps(low, high, 0xdd))) };
+    }
+    inline Pair<f32x8> gather_pair(const float *base, const i32x8 &index) noexcept
+    {
+        const __m256i order = _mm256_permute4x64_epi64(detail::raw(index), 0xd8);
+        const auto *pairs = reinterpret_cast<const double *>(base);
+        const __m256 low = _mm256_castpd_ps(_mm256_i32gather_pd(pairs, _mm256_castsi256_si128(order), 4));
+        const __m256 high = _mm256_castpd_ps(_mm256_i32gather_pd(pairs, _mm256_extracti128_si256(order, 1), 4));
+        return { detail::f(_mm256_shuffle_ps(low, high, 0x88)), detail::f(_mm256_shuffle_ps(low, high, 0xdd)) };
+    }
 } // namespace simd

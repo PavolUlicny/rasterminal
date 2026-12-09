@@ -13,7 +13,8 @@
 // - Float to int conversion of NaN or a value outside the int32 range gives INT32_MIN on x86;
 //   NEON saturates and gives 0 for NaN.
 // - Loads and stores without a `u` need 32-byte alignment. A masked store writes only the lanes
-//   the mask selects and touches no other memory. Gathers read only the indexed elements.
+//   the mask selects and touches no other memory. Gathers read only the indexed elements, and
+//   paired gathers those and the elements after them.
 //
 // GCC and Clang use vector extensions, with intrinsics only for what the extensions cannot
 // express. MSVC has no vector extensions and uses intrinsics throughout.

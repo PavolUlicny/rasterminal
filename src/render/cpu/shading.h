@@ -20,7 +20,9 @@ namespace render::cpu
 
     // An image read through a sampler. `words` holds every level's texels as 32-bit words, level
     // 0 first: one word per texel for RGBA8 (R in the low byte), two for RGBA16 and RGBA16F (R
-    // and G in the first, R in its low half), four for RGBA32F. Word indices stay below 2^31.
+    // and G in the first, R in its low half), four for RGBA32F. One more word follows the last
+    // texel: the sampler's paired read of a texel and its right neighbor may touch it but never
+    // samples it. Word indices stay below 2^31.
     struct ShadeTexture
     {
         const int32_t *words = nullptr;

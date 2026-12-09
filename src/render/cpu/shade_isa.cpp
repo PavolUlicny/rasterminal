@@ -897,6 +897,39 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
     }
+
+    void RASTERMINAL_KERNEL_CALL
+    texture_probe(const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays) noexcept
+    {
+        ShadeSlot slot;
+        slot.texture = &texture;
+        for (size_t first = 0; first < arrays.count; first += 8)
+        {
+            const size_t count = arrays.count - first < 8 ? arrays.count - first : 8;
+            alignas(32) float in[6][8] = {};
+            for (size_t c = 0; c < 6; ++c)
+            {
+                if (arrays.in[c] != nullptr)
+                {
+                    std::memcpy(in[c], arrays.in[c] + first, count * sizeof(float));
+                }
+            }
+            const texture::Coords coords{ simd::load(in[0]), simd::load(in[1]), simd::load(in[2]),
+                                          simd::load(in[3]), simd::load(in[4]), simd::load(in[5]) };
+            const wide::real4 v = sample_slot(slot, coords, srgb != nullptr, srgb);
+            alignas(32) float out[3][8] = {};
+            simd::store(out[0], v.x);
+            simd::store(out[1], v.y);
+            simd::store(out[2], v.z);
+            for (size_t c = 0; c < 3; ++c)
+            {
+                if (arrays.out[c] != nullptr)
+                {
+                    std::memcpy(arrays.out[c] + first, out[c], count * sizeof(float));
+                }
+            }
+        }
+    }
 } // namespace render::cpu::RASTERMINAL_ISA
 
 #include "src/render/cpu/isa_end.h"
