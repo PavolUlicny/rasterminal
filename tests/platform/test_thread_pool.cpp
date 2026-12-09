@@ -189,10 +189,10 @@ TEST(thread_pool, callers_on_several_threads_share_the_pool)
             }
         }
     };
-    {
-        std::jthread first(submit);
-        std::jthread second(submit);
-        submit();
-    }
+    std::thread first(submit);
+    std::thread second(submit);
+    submit();
+    first.join();
+    second.join();
     ASSERT_EQ(failures.load(), size_t{ 0 });
 }
