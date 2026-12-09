@@ -7,6 +7,7 @@
 #include "src/platform/expected.h"
 #include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
+#include "src/prep/cube_map.h"
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
@@ -1475,7 +1476,7 @@ TEST(cpu_shading, post)
     platform::ThreadPool pool(4);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     upload(*cpu, scene);
-    render::cpu::ConvertedEnvironment converted = render::cpu::convert_environment(scene.environments[0]);
+    render::cpu::ConvertedEnvironment converted = render::cpu::convert_environment(scene.environments[0], nullptr);
     const render::cpu::ShadeEnvironment &env = converted.view;
 
     const auto tonemap = [](frame::ToneMapper mapper, const DVec &c)
@@ -2001,7 +2002,7 @@ TEST(cpu_shading, cube_seams)
             }
         }
     }
-    render::cpu::ConvertedEnvironment env = render::cpu::convert_environment(source);
+    render::cpu::ConvertedEnvironment env = render::cpu::convert_environment(source, nullptr);
     ASSERT_EQ(env.view.cube_levels, 6);
     const render::cpu::Kernels &kernels = **render::cpu::select_kernels(render::CpuIsa::Best);
     const auto sample = [&](const std::vector<DVec> &directions, float level)
@@ -2094,6 +2095,84 @@ TEST(cpu_shading, cube_seams)
                 }
             }
         }
+    }
+}
+
+// Each converted level is prep::add_borders of the decoded level with its face corners averaged,
+// and the pool changes no bit of it.
+TEST(cpu_shading, converted_cube_is_the_bordered_cube_for_any_pool)
+{
+    prep::Environment source;
+    source.specular.format = prep::TexelFormat::RGBA16F;
+    source.specular.layers = 6;
+    prep::FloatCube cube;
+    cube.size = 64;
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < 6; ++k)
+    {
+        const uint32_t s = cube.size >> k;
+        source.specular.levels.push_back({ s, s, source.specular.texels.size() });
+        std::vector<vec3> &level = cube.levels.emplace_back();
+        for (size_t i = 0; i < size_t{ s } * s * 6; ++i, ++n)
+        {
+            // Every texel differs and is exact in half float, so a border reading the wrong
+            // texel cannot match by value.
+            const size_t row = n / 2048;
+            const vec3 c = { static_cast<float>(n % 2048), static_cast<float>(row), static_cast<float>(k) };
+            level.push_back(c);
+            const std::array<uint16_t, 4> half = { prep::float_to_half(c.x), prep::float_to_half(c.y),
+                                                   prep::float_to_half(c.z), prep::float_to_half(1.0f) };
+            source.specular.texels.resize(source.specular.texels.size() + sizeof(half));
+            std::memcpy(
+                source.specular.texels.data() + source.specular.texels.size() - sizeof(half), half.data(), sizeof(half)
+            );
+        }
+    }
+    const prep::BorderedCube bordered = prep::add_borders(cube, 0, nullptr);
+    const render::cpu::ConvertedEnvironment serial = render::cpu::convert_environment(source, nullptr);
+    ASSERT_EQ(serial.view.cube_levels, 6);
+    for (uint32_t k = 0; k < 6; ++k)
+    {
+        const uint32_t s = cube.size >> k;
+        const size_t stride = size_t{ s } + 2;
+        ASSERT_EQ(serial.view.cube_size[k], static_cast<int32_t>(s));
+        const float *level = serial.cube.get() + (static_cast<size_t>(serial.view.cube_first[k]) * 3);
+        const std::vector<vec3> &want = bordered.levels[k];
+        for (size_t i = 0; i < stride * stride * 6; ++i)
+        {
+            const size_t x = i % stride;
+            const size_t y = (i / stride) % stride;
+            const bool corner = (x == 0 || x == stride - 1) && (y == 0 || y == stride - 1);
+            vec3 expected = want[i];
+            if (corner)
+            {
+                const size_t face_first = i - (y * stride) - x;
+                const size_t inner_x = x == 0 ? 1 : stride - 2;
+                const size_t inner_y = y == 0 ? 1 : stride - 2;
+                expected = (want[face_first + (inner_y * stride) + inner_x] +
+                            want[face_first + (inner_y * stride) + x] + want[face_first + (y * stride) + inner_x]) /
+                           3.0f;
+            }
+            const std::array<float, 3> e = { expected.x, expected.y, expected.z };
+            for (size_t c = 0; c < 3; ++c)
+            {
+                if (corner)
+                {
+                    ASSERT_NEAR(level[(i * 3) + c], e.at(c), 1e-3);
+                }
+                else
+                {
+                    ASSERT_TRUE(level[(i * 3) + c] == e.at(c));
+                }
+            }
+        }
+    }
+    for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
+    {
+        platform::ThreadPool pool(threads);
+        const render::cpu::ConvertedEnvironment pooled = render::cpu::convert_environment(source, &pool);
+        ASSERT_EQ(pooled.floats, serial.floats);
+        ASSERT_TRUE(std::memcmp(pooled.cube.get(), serial.cube.get(), serial.floats * sizeof(float)) == 0);
     }
 }
 

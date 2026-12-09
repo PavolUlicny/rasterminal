@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace platform
@@ -26,7 +27,9 @@ namespace render::cpu
     // but does not copy, and into the prepared environment's background, which must outlive it.
     struct ConvertedEnvironment
     {
-        std::vector<float> cube;
+        // Allocated uninitialized, so the pool's rows first touch its pages.
+        std::unique_ptr<float[]> cube;
+        size_t floats = 0;
         ShadeEnvironment view;
 
         ConvertedEnvironment() = default;
@@ -38,10 +41,12 @@ namespace render::cpu
     };
 
     // The specular cube of `environment` with its borders in float, its irradiance, and its
-    // equirectangular background in place. Throws std::invalid_argument for a specular cube
+    // equirectangular background in place. The pool runs rows of the cube, and null runs them on
+    // the caller; the floats do not depend on it. Throws std::invalid_argument for a specular cube
     // neither RGBA16F nor RGBA32F, or a background that is not RGBA16F or whose level 0 lies past
     // its texels.
-    [[nodiscard]] ConvertedEnvironment convert_environment(const prep::Environment &environment);
+    [[nodiscard]] ConvertedEnvironment
+    convert_environment(const prep::Environment &environment, platform::ThreadPool *pool);
 
     // The bytes convert_environment allocates for `environment`.
     [[nodiscard]] uint64_t converted_environment_bytes(const prep::Environment &environment);

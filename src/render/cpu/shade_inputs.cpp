@@ -31,6 +31,8 @@ namespace render::cpu
     namespace
     {
         constexpr size_t RGB = 3;
+        // Bordered texels per pool range when a specular level converts.
+        constexpr size_t CONVERT_GRAIN_TEXELS = 16384;
 
         uint32_t texel_bytes(prep::TexelFormat format)
         {
@@ -55,26 +57,21 @@ namespace render::cpu
             }
         }
 
-        // `count` texels from byte `offset` on, as linear RGB without alpha.
-        std::vector<vec3> decode_rgb(const prep::PreparedImage &image, size_t offset, size_t count)
+        // Texel i of an RGBA16F or RGBA32F image from byte `offset` on, as linear RGB in `out`.
+        void decode_rgb(const prep::PreparedImage &image, size_t offset, size_t i, float *out)
         {
-            std::vector<vec3> out(count);
-            const uint8_t *texels = image.texels.data() + offset;
-            for (size_t i = 0; i < count; ++i)
+            const uint8_t *texel = image.texels.data() + offset;
+            if (image.format == prep::TexelFormat::RGBA16F)
             {
-                if (image.format == prep::TexelFormat::RGBA16F)
+                std::array<uint16_t, 3> half{};
+                std::memcpy(half.data(), texel + (i * 8), sizeof(half));
+                for (size_t c = 0; c < RGB; ++c)
                 {
-                    std::array<uint16_t, 3> half{};
-                    std::memcpy(half.data(), texels + (i * 8), sizeof(half));
-                    out[i] = { prep::half_to_float(half[0]), prep::half_to_float(half[1]),
-                               prep::half_to_float(half[2]) };
+                    out[c] = prep::half_to_float(half.at(c));
                 }
-                else
-                {
-                    std::memcpy(&out[i], texels + (i * 16), sizeof(vec3));
-                }
+                return;
             }
-            return out;
+            std::memcpy(out, texel + (i * 16), RGB * sizeof(float));
         }
 
         // The kernels sample the background in place: level 0 lies in the texels at a whole
@@ -115,39 +112,69 @@ namespace render::cpu
             return floats;
         }
 
+        // One specular level, `size` texels square from byte `offset` on, in the layout of
+        // prep::add_borders, as RGB floats in `out`. The pool runs rows.
+        void convert_level(
+            const prep::PreparedImage &image, size_t offset, uint32_t size, float *out, platform::ThreadPool *pool
+        )
+        {
+            const size_t stride = size_t{ size } + 2;
+            const auto rows = [&](size_t begin, size_t end, size_t /*slot*/)
+            {
+                for (size_t row = begin; row < end; ++row)
+                {
+                    const auto face = static_cast<uint32_t>(row / stride);
+                    const int64_t y = static_cast<int64_t>(row % stride) - 1;
+                    for (size_t x = 0; x < stride; ++x)
+                    {
+                        const prep::FaceTexel t = prep::edge_texel(size, face, static_cast<int64_t>(x) - 1, y);
+                        decode_rgb(
+                            image, offset, (((size_t{ t.face } * size) + t.y) * size) + t.x,
+                            out + (((row * stride) + x) * RGB)
+                        );
+                    }
+                }
+            };
+            const size_t count = stride * 6;
+            if (pool == nullptr)
+            {
+                rows(0, count, 0);
+            }
+            else
+            {
+                pool->parallel_for(count, std::max<size_t>(1, CONVERT_GRAIN_TEXELS / stride), rows);
+            }
+        }
+
         // Sets each face corner of a bordered level to the mean of the three texels meeting there:
-        // the face's corner texel and the two neighbor faces' corner texels, which add_borders put
-        // in the border next to it. Every face then holds the same value at the cube corner, and
-        // bilinear reads are continuous across it, as the Vulkan specification's "Cube Map Edge
-        // Handling" asks.
-        void average_corners(std::vector<vec3> &texels, uint32_t size)
+        // the face's corner texel and the two neighbor faces' corner texels, which the border holds
+        // next to it. Every face then holds the same value at the cube corner, and bilinear reads
+        // are continuous across it, as the Vulkan specification's "Cube Map Edge Handling" asks.
+        void average_corners(float *texels, uint32_t size)
         {
             const size_t stride = size_t{ size } + 2;
             const size_t last = stride - 1;
+            const auto at = [&](size_t face, size_t x, size_t y)
+            {
+                const float *t = texels + (((((face * stride) + y) * stride) + x) * RGB);
+                return vec3{ t[0], t[1], t[2] };
+            };
             for (size_t face = 0; face < 6; ++face)
             {
-                vec3 *f = texels.data() + (face * stride * stride);
                 for (const size_t y : { size_t{ 0 }, last })
                 {
                     for (const size_t x : { size_t{ 0 }, last })
                     {
                         const size_t inner_x = x == 0 ? 1 : last - 1;
                         const size_t inner_y = y == 0 ? 1 : last - 1;
-                        const vec3 sum =
-                            f[(inner_y * stride) + inner_x] + f[(inner_y * stride) + x] + f[(y * stride) + inner_x];
-                        f[(y * stride) + x] = sum * (1.0f / 3.0f);
+                        const vec3 sum = at(face, inner_x, inner_y) + at(face, x, inner_y) + at(face, inner_x, y);
+                        const vec3 mean = sum * (1.0f / 3.0f);
+                        float *t = texels + (((((face * stride) + y) * stride) + x) * RGB);
+                        t[0] = mean.x;
+                        t[1] = mean.y;
+                        t[2] = mean.z;
                     }
                 }
-            }
-        }
-
-        void append_rgb(std::vector<float> &out, const std::vector<vec3> &texels)
-        {
-            for (const vec3 &t : texels)
-            {
-                out.push_back(t.x);
-                out.push_back(t.y);
-                out.push_back(t.z);
             }
         }
 
@@ -329,7 +356,7 @@ namespace render::cpu
         return floats * sizeof(float);
     }
 
-    ConvertedEnvironment convert_environment(const prep::Environment &environment)
+    ConvertedEnvironment convert_environment(const prep::Environment &environment, platform::ThreadPool *pool)
     {
         ConvertedEnvironment out;
         ShadeEnvironment &view = out.view;
@@ -337,26 +364,21 @@ namespace render::cpu
         if (!specular.levels.empty())
         {
             require_float(specular);
-            prep::FloatCube cube;
-            cube.size = specular.levels[0].width;
+            out.floats = cube_floats(environment);
+            // NOLINTNEXTLINE(modernize-make-unique,cppcoreguidelines-owning-memory)
+            out.cube.reset(new float[out.floats]);
+            size_t first = 0;
             for (size_t k = 0; k < cube_levels(environment); ++k)
             {
                 const prep::MipLevel &level = specular.levels[k];
-                cube.levels.push_back(decode_rgb(specular, level.offset, size_t{ level.width } * level.width * 6));
+                const size_t stride = size_t{ level.width } + 2;
+                convert_level(specular, level.offset, level.width, &out.cube[first], pool);
+                average_corners(&out.cube[first], level.width);
+                view.cube_size[k] = static_cast<int32_t>(level.width);
+                view.cube_first[k] = static_cast<int32_t>(first / RGB);
+                first += stride * stride * 6 * RGB;
             }
-            prep::BorderedCube bordered = prep::add_borders(cube, 0, nullptr);
-            cube = {};
-            out.cube.reserve(cube_floats(environment));
-            for (size_t k = 0; k < bordered.levels.size(); ++k)
-            {
-                const uint32_t size = specular.levels[k].width;
-                average_corners(bordered.levels[k], size);
-                view.cube_size[k] = static_cast<int32_t>(size);
-                view.cube_first[k] = static_cast<int32_t>(out.cube.size() / RGB);
-                append_rgb(out.cube, bordered.levels[k]);
-                std::vector<vec3>().swap(bordered.levels[k]);
-            }
-            view.cube_levels = static_cast<int32_t>(bordered.levels.size());
+            view.cube_levels = static_cast<int32_t>(cube_levels(environment));
         }
         const prep::PreparedImage &background = environment.background;
         if (!background.levels.empty())
@@ -374,7 +396,7 @@ namespace render::cpu
         {
             copy3(view.sh[i], environment.irradiance.at(i));
         }
-        view.cube = out.cube.empty() ? nullptr : out.cube.data();
+        view.cube = out.cube.get();
         return out;
     }
 
@@ -446,16 +468,16 @@ namespace render::cpu
                 {
                     if (job < scene.environments.size())
                     {
-                        m_environments[job] = convert_environment(scene.environments[job]);
+                        m_environments[job] = convert_environment(scene.environments[job], &pool);
                     }
                     else
                     {
-                        const std::vector<vec3> table =
-                            decode_rgb(*brdf, brdf->levels[0].offset, size_t{ table_size } * table_size);
-                        for (size_t i = 0; i < table.size(); ++i)
+                        for (size_t i = 0; i < size_t{ table_size } * table_size; ++i)
                         {
-                            m_brdf[(i * 2) + 0] = table[i].x;
-                            m_brdf[(i * 2) + 1] = table[i].y;
+                            std::array<float, RGB> entry{};
+                            decode_rgb(*brdf, brdf->levels[0].offset, i, entry.data());
+                            m_brdf[(i * 2) + 0] = entry[0];
+                            m_brdf[(i * 2) + 1] = entry[1];
                         }
                     }
                 }
