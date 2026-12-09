@@ -21,6 +21,7 @@
 #include "src/scene/scene.h"
 #include "tests/parity/image_diff.h"
 #include "tests/render/cpu/shared_math_cases.h"
+#include "tests/render/gpu_test.h"
 
 #include <algorithm>
 #include <array>
@@ -2094,22 +2095,7 @@ TEST(cpu_shading, image_light_needs_brdf_table)
 // the limit allows twice that. The parity runner holds real scenes to the parity limits.
 TEST(cpu_shading, gpu_agreement)
 {
-    render::GpuOptions options;
-    const char *selector = std::getenv("RASTERMINAL_GPU_DEVICE"); // NOLINT(concurrency-mt-unsafe)
-    options.device = selector != nullptr ? selector : "0";
-    platform::Expected<std::unique_ptr<render::Backend>, render::FallbackReason> made =
-        render::create_gpu_backend(options);
-    if (!made)
-    {
-        const char *require = std::getenv("RASTERMINAL_REQUIRE_GPU"); // NOLINT(concurrency-mt-unsafe)
-        const std::string reason = "no GPU backend: " + made.error().message;
-        if (require != nullptr && std::string_view(require) == "1")
-        {
-            ASSERT_FAIL(reason);
-        }
-        SKIP(reason);
-    }
-    const std::unique_ptr<render::Backend> gpu = std::move(*made);
+    const gpu_test::GpuBackend gpu;
     prep::PreparedScene scene = busy_scene();
     // Anisotropic filtering is implementation-defined (PLAN 5.13): on the plane's grazing footprint
     // the GPU drivers disagree with each other by more than the limits.

@@ -8,9 +8,11 @@
 #include "src/platform/progress.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
+#include "src/render/gpu/vulkan/vk.h"
 #include "src/render/image.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
+#include "tests/render/gpu_test.h"
 
 #include <array>
 #include <cmath>
@@ -38,26 +40,6 @@ namespace
 
     using Pixel = std::array<uint8_t, 4>;
     using Triangle = std::array<vec3, 3>;
-
-    std::unique_ptr<render::Backend> gpu_backend()
-    {
-        render::GpuOptions options;
-        const char *selector = std::getenv("RASTERMINAL_GPU_DEVICE"); // NOLINT(concurrency-mt-unsafe)
-        options.device = selector != nullptr ? selector : "0";
-        platform::Expected<std::unique_ptr<render::Backend>, render::FallbackReason> made =
-            render::create_gpu_backend(options);
-        if (!made)
-        {
-            const char *require = std::getenv("RASTERMINAL_REQUIRE_GPU"); // NOLINT(concurrency-mt-unsafe)
-            const std::string reason = "no GPU backend: " + made.error().message;
-            if (require != nullptr && std::string_view(require) == "1")
-            {
-                ASSERT_FAIL(reason);
-            }
-            SKIP(reason);
-        }
-        return std::move(*made);
-    }
 
     // A scene whose materials all show as STAND_IN.
     prep::PreparedScene emissive_scene()
@@ -268,7 +250,7 @@ namespace
 
 TEST(gpu_visibility, one_triangle)
 {
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     constexpr uint32_t width = 64;
     constexpr uint32_t height = 48;
     const Triangle tri = facing(3.0f);
@@ -294,7 +276,7 @@ TEST(gpu_visibility, one_triangle)
 
 TEST(gpu_visibility, depth)
 {
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     constexpr uint32_t width = 40;
     constexpr uint32_t height = 30;
     constexpr float distance = 5.0f;
@@ -333,7 +315,7 @@ TEST(gpu_visibility, depth)
 
 TEST(gpu_visibility, nearest_wins)
 {
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     constexpr uint32_t width = 32;
     constexpr uint32_t height = 32;
     // The far triangle comes first in the index list and the near one second, then the reverse
@@ -360,7 +342,7 @@ TEST(gpu_visibility, nearest_wins)
 
 TEST(gpu_visibility, culling)
 {
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     constexpr uint32_t width = 32;
     constexpr uint32_t height = 32;
     const Triangle front = facing(3.0f);
@@ -381,7 +363,7 @@ TEST(gpu_visibility, culling)
 
 TEST(gpu_visibility, mirrored_instance)
 {
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     constexpr uint32_t width = 32;
     constexpr uint32_t height = 32;
     // Primitive 0 faces the camera in its own space and primitive 1 faces away. Mirrored in x,
@@ -409,7 +391,7 @@ TEST(gpu_visibility, mirrored_instance)
 
 TEST(gpu_visibility, instancing)
 {
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     constexpr uint32_t width = 96;
     constexpr uint32_t height = 32;
     const Triangle tri = facing(4.0f, 0.6f);
@@ -442,7 +424,7 @@ TEST(gpu_visibility, instancing)
 
 TEST(gpu_visibility, many_primitives)
 {
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     constexpr uint32_t width = 96;
     constexpr uint32_t height = 48;
     // Positions are relative to their mesh's origin, and the instance transform already
@@ -496,7 +478,7 @@ TEST(gpu_visibility, many_primitives)
 
 TEST(gpu_visibility, empty_frame)
 {
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     constexpr uint32_t width = 24;
     constexpr uint32_t height = 16;
     const Triangle tri = facing(2.0f, 4.0f);
@@ -530,7 +512,7 @@ TEST(gpu_visibility, empty_frame)
 
 TEST(gpu_visibility, resize)
 {
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     const Triangle tri = facing(3.0f);
     prep::PreparedScene scene = emissive_scene();
     scene.meshes.push_back(mesh_of({ primitive_of({ tri.begin(), tri.end() }, { 0, 1, 2 }) }));
@@ -565,13 +547,44 @@ TEST(gpu_visibility, image_does_not_depend_on_earlier_sizes)
     frame::FrameDesc large = frame_of(211, 163);
     add_draw(large, { .instances = { place({}) }, .nodes = { 0 } });
 
-    const std::unique_ptr<render::Backend> fresh = gpu_backend();
+    const gpu_test::GpuBackend fresh;
     upload(*fresh, scene);
     const Pixels first = pixels_of(fresh->render(small));
 
-    const std::unique_ptr<render::Backend> grown = gpu_backend();
+    const gpu_test::GpuBackend grown;
     upload(*grown, scene);
     static_cast<void>(grown->render(large));
     const Pixels after = pixels_of(grown->render(small));
     ASSERT_TRUE(first.rgba == after.rgba);
+}
+
+// The backend API has no invalid use that provokes a validation message, so the test submits one
+// into the shared instance, whose messengers hear every message (src/render/gpu/vulkan/instance.h).
+// The backend's messenger must pass it to the helper, which then fails the test.
+TEST(gpu_visibility, validation_messages_fail_backend_tests)
+{
+    bool failed = false;
+    try
+    {
+        const gpu_test::GpuBackend gpu;
+        (void)gpu->render(frame_of(8, 8));
+        if (vkSubmitDebugUtilsMessageEXT == nullptr)
+        {
+            SKIP("the Vulkan loader has no VK_EXT_debug_utils");
+        }
+        const VkDebugUtilsMessengerCallbackDataEXT data{
+            .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CALLBACK_DATA_EXT,
+            .pMessage = "submitted by gpu_visibility.validation_messages_fail_backend_tests",
+        };
+        // The backend's device was the last to load volk, with its instance.
+        vkSubmitDebugUtilsMessageEXT(
+            volkGetLoadedInstance(), VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+            VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT, &data
+        );
+    }
+    catch (const testing::AssertionError &)
+    {
+        failed = true;
+    }
+    ASSERT_TRUE(failed);
 }

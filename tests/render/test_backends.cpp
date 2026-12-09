@@ -17,6 +17,7 @@
 #include "src/render/cpu/kernels.h"
 #include "src/render/image.h"
 #include "tests/parity/image_diff.h"
+#include "tests/render/gpu_test.h"
 
 #include <algorithm>
 #include <array>
@@ -257,28 +258,6 @@ namespace
         if (!made)
         {
             ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    // The GPU backend on RASTERMINAL_GPU_DEVICE (device 0 by default), or a skip as for the
-    // other GPU tests (tests/render/gpu_test.h).
-    std::unique_ptr<render::Backend> gpu_backend()
-    {
-        render::GpuOptions options;
-        const char *selector = std::getenv("RASTERMINAL_GPU_DEVICE"); // NOLINT(concurrency-mt-unsafe)
-        options.device = selector != nullptr ? selector : "0";
-        platform::Expected<std::unique_ptr<render::Backend>, render::FallbackReason> made =
-            render::create_gpu_backend(options);
-        if (!made)
-        {
-            const char *require = std::getenv("RASTERMINAL_REQUIRE_GPU"); // NOLINT(concurrency-mt-unsafe)
-            const std::string reason = "no GPU backend: " + made.error().message;
-            if (require != nullptr && std::string_view(require) == "1")
-            {
-                ASSERT_FAIL(reason);
-            }
-            SKIP(reason);
         }
         return std::move(*made);
     }
@@ -564,7 +543,7 @@ TEST(backends, cpu_threads_identical)
 
 TEST(backends, gpu_matches_cpu)
 {
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     platform::ThreadPool pool(8);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     const prep::PreparedScene scene = environments_scene();
@@ -605,7 +584,7 @@ TEST(backends, gpu_matches_cpu)
 
 TEST(backends, gpu_grows_its_targets)
 {
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     platform::ThreadPool pool(4);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     const frame::Look gradient = look_of(frame::Background::Gradient);
@@ -666,7 +645,7 @@ TEST(backends, limits_and_info)
     ASSERT_TRUE(cpu->stats().render_ms >= 0.0);
     ASSERT_EQ(cpu->stats().readback_ms, 0.0);
 
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     const render::Info gpu_info = gpu->info();
     ASSERT_TRUE(gpu_info.kind == render::BackendKind::Gpu);
     ASSERT_FALSE(gpu_info.device.empty());

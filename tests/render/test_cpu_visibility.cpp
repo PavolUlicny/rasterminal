@@ -18,6 +18,7 @@
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "tests/render/cpu/reference_front_end.h"
+#include "tests/render/gpu_test.h"
 
 #include <algorithm>
 #include <array>
@@ -60,26 +61,6 @@ namespace
         if (!made)
         {
             ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    std::unique_ptr<render::Backend> gpu_backend()
-    {
-        render::GpuOptions options;
-        const char *selector = std::getenv("RASTERMINAL_GPU_DEVICE"); // NOLINT(concurrency-mt-unsafe)
-        options.device = selector != nullptr ? selector : "0";
-        platform::Expected<std::unique_ptr<render::Backend>, render::FallbackReason> made =
-            render::create_gpu_backend(options);
-        if (!made)
-        {
-            const char *require = std::getenv("RASTERMINAL_REQUIRE_GPU"); // NOLINT(concurrency-mt-unsafe)
-            const std::string reason = "no GPU backend: " + made.error().message;
-            if (require != nullptr && std::string_view(require) == "1")
-            {
-                ASSERT_FAIL(reason);
-            }
-            SKIP(reason);
         }
         return std::move(*made);
     }
@@ -1083,7 +1064,7 @@ TEST(cpu_visibility, levels_agree)
 
 TEST(cpu_visibility, gpu_agreement)
 {
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     platform::ThreadPool pool(8);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     constexpr uint32_t width = 320;
@@ -1882,7 +1863,7 @@ TEST(cpu_front_end, fetch_order_keeps_the_image)
     }
     ASSERT_TRUE(cpu[0] == cpu[1]);
 
-    const std::unique_ptr<render::Backend> gpu = gpu_backend();
+    const gpu_test::GpuBackend gpu;
     std::vector<Pixels> images;
     for (prep::PreparedScene &scene : scenes)
     {
