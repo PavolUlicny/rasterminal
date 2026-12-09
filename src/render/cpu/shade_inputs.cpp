@@ -457,7 +457,7 @@ namespace render::cpu
         m_brdf.assign(size_t{ table_size } * table_size * 2, 0.0f);
         m_brdf_size = static_cast<int32_t>(table_size);
         m_srgb = srgb_decoding();
-        // Both backends report the upload as one unit of progress.
+        // Conversion takes a few milliseconds even on one thread, too short for a progress bar.
         progress.begin("upload", 1);
         const size_t jobs = scene.environments.size() + (has_table ? 1 : 0);
         pool.parallel_for(
