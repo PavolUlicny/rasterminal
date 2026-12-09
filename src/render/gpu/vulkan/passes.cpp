@@ -37,9 +37,8 @@ namespace render::gpu::vulkan
             return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         }
 
-        // Pass code knows what every argument record holds; these are the sizes Vulkan reads.
+        // Pass code knows what every argument record holds; this is the size Vulkan reads.
         constexpr uint32_t INDEXED_RECORD_BYTES = 20;
-        constexpr uint32_t DRAW_RECORD_BYTES = 16;
     } // namespace
 
     // What a pass's record function calls. Arguments name resources by handle, which the device
@@ -93,13 +92,6 @@ namespace render::gpu::vulkan
         {
             m_device->m_vk.vkCmdDrawIndexedIndirect(
                 m_device->m_cmd, m_device->buffer(arguments).buffer, offset, count, INDEXED_RECORD_BYTES
-            );
-        }
-
-        void draw_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) override
-        {
-            m_device->m_vk.vkCmdDrawIndirect(
-                m_device->m_cmd, m_device->buffer(arguments).buffer, offset, count, DRAW_RECORD_BYTES
             );
         }
 

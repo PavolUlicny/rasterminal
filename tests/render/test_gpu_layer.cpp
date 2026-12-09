@@ -230,21 +230,25 @@ TEST(gpu_layer, raster_ndc_up_is_the_top_row)
         .color_formats = { Format::RGBA8Unorm },
         .depth_format = std::nullopt,
     });
-    const BufferHandle arguments = gpu->create_buffer({ .size = 16, .usage = { .indirect = true } });
-    gpu->write_buffer(arguments, 0, bytes_of(std::vector<uint32_t>{ 3, 1, 0, 0 }));
+    const BufferHandle indices = gpu->create_buffer({ .size = 12, .usage = { .index = true } });
+    gpu->write_buffer(indices, 0, bytes_of(std::vector<uint32_t>{ 0, 1, 2 }));
+    const BufferHandle arguments = gpu->create_buffer({ .size = 20, .usage = { .indirect = true } });
+    gpu->write_buffer(arguments, 0, bytes_of(std::vector<uint32_t>{ 3, 1, 0, 0, 0 }));
     const BufferHandle readback = readback_buffer(*gpu, uint64_t{ size } * size * 4);
     const auto push = color_push(1.0f, 0.0f, 0.0f, 1.0f);
 
     const std::array passes = {
         Pass{ .name = "draw",
-              .accesses = { { .buffer = arguments, .usage = Usage::Indirect } },
+              .accesses = { { .buffer = indices, .usage = Usage::Index },
+                            { .buffer = arguments, .usage = Usage::Indirect } },
               .color_targets = { { .texture = target, .clear = { 0.0f, 0.0f, 1.0f, 1.0f } } },
               .record =
                   [&](Commands &c)
               {
                   c.bind(draw);
                   c.push_constants(push);
-                  c.draw_indirect(arguments, 0, 1);
+                  c.bind_index_buffer(indices, 0);
+                  c.draw_indexed_indirect(arguments, 0, 1);
               } },
         Pass{ .name = "copy",
               .accesses = { { .texture = target, .usage = Usage::TransferSrc },

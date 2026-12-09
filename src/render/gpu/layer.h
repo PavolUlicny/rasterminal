@@ -330,7 +330,6 @@ namespace render::gpu
         // Indirect draws read `count` packed argument records at `offset`; their firstInstance
         // indexes the instance table and shaders read SV_VulkanInstanceID (PLAN 5.11.2).
         virtual void draw_indexed_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) = 0;
-        virtual void draw_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) = 0;
         // Restricts raster passes to rows and columns of the targets; transparency renders in
         // strips when its node pool overflows (PLAN 5.5).
         virtual void set_scissor(uint32_t x, uint32_t y, uint32_t width, uint32_t height) = 0;
