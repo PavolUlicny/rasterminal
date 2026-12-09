@@ -37,6 +37,6 @@ namespace parity
 
     [[nodiscard]] bool within(const DiffStats &stats, const Limits &limits);
 
-    inline constexpr Limits PARITY_LIMITS{ .mean = 1.0, .p99 = 6.0, .share = 0.002 };
+    inline constexpr Limits PARITY_LIMITS{ .mean = 0.2, .p99 = 2.0, .share = 0.0003 };
     inline constexpr Limits REFERENCE_LIMITS{ .mean = 0.3, .p99 = 3.0, .share = 0.0005 };
 } // namespace parity
