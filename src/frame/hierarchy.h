@@ -3,6 +3,9 @@
 // The node hierarchy as the runtime walks it: world transforms in double and the nodes drawn
 // from the default scene's roots through visibility and LOD groups. Internal to src/frame.
 
+#include "src/frame/animation.h"
+#include "src/frame/deform.h"
+#include "src/frame/frame_desc.h"
 #include "src/math/bounds.h"
 #include "src/math/dlinalg.h"
 #include "src/prep/prepared_scene.h"
@@ -12,6 +15,11 @@
 #include <cstdint>
 #include <span>
 #include <vector>
+
+namespace platform
+{
+    class ThreadPool;
+} // namespace platform
 
 namespace frame::detail
 {
@@ -122,13 +130,65 @@ namespace frame::detail
         return node.skin == scene::NONE && !node.instances.empty();
     }
 
+    // Whether the primitive draws through the joints of the node's skin rather than through the
+    // node's model matrix (scene.h, Skin).
+    [[nodiscard]] inline bool
+    skinned(const scene::Scene &scene, const scene::Node &node, const prep::PreparedPrimitive &primitive) noexcept
+    {
+        return node.skin < scene.skins.size() && !primitive.joints.empty() && !primitive.positions.empty();
+    }
+
+    // The boxes of skinned and morphed primitives as they are drawn at the rest pose: skinned
+    // through the joints, morphed by the node's default weights. Keeps the scratch it deforms
+    // into.
+    class RestShapes
+    {
+      public:
+        // The scene, and the pool when given, must outlive this. The pool deforms large
+        // primitives in parallel; the boxes do not depend on it.
+        RestShapes(const prep::PreparedScene &scene, platform::ThreadPool *pool);
+
+        // The box, in its stored space, of a primitive of `node` that does not skin: its stored
+        // bounds, or with nonzero default weights, the box of its morphed positions.
+        [[nodiscard]] dbox
+        local_box(uint32_t node, const prep::PreparedMesh &mesh, const prep::PreparedPrimitive &primitive);
+
+        // The world box of a skinned primitive of `node`, with `world` the rest pose.
+        [[nodiscard]] dbox skinned_box(
+            std::span<const dmat4> world,
+            uint32_t node,
+            const prep::PreparedMesh &mesh,
+            const prep::PreparedPrimitive &primitive
+        );
+
+      private:
+        // Deforms the primitive into m_streams. False, deforming nothing, when it would come out
+        // as stored: no skin and no morph terms at the default weights.
+        bool deform_at_rest(
+            uint32_t node,
+            const prep::PreparedMesh &mesh,
+            const prep::PreparedPrimitive &primitive,
+            const SkinPose *pose
+        );
+
+        const prep::PreparedScene *m_scene;
+        Animator m_defaults; // never updated, so its weights are the defaults
+        platform::ThreadPool *m_pool;
+        SkinPose m_pose;
+        std::vector<MorphTerm> m_terms;
+        Deformed m_streams;
+    };
+
     // Adds the world boxes of every primitive drawn from `starts`, with every group at level 0.
+    // Without `rest`, each box is the primitive's stored bounds through its model matrix. With
+    // it, `world` must be the rest pose, and skinned and morphed primitives are deformed as drawn.
     void add_drawn_bounds(
         const prep::PreparedScene &scene,
         const Hierarchy &hierarchy,
         const std::vector<dmat4> &world,
         std::span<const uint32_t> starts,
         std::vector<uint32_t> &stack,
-        dbox &box
+        dbox &box,
+        RestShapes *rest = nullptr
     );
 } // namespace frame::detail

@@ -234,27 +234,22 @@ namespace frame
             }
             const std::vector<prep::PreparedPrimitive> &primitives = m_scene->meshes[node.mesh].primitives;
             const auto index = static_cast<uint32_t>(n);
-            const bool skinned =
-                node.skin < meta.skins.size() && std::ranges::any_of(
-                                                     primitives, [](const prep::PreparedPrimitive &p)
-                                                     { return !p.joints.empty() && !p.positions.empty(); }
-                                                 );
-            if (skinned)
+            const bool any_skinned = std::ranges::any_of(
+                primitives, [&](const prep::PreparedPrimitive &p) { return detail::skinned(meta, node, p); }
+            );
+            if (any_skinned)
             {
                 m_skin_of[n] = static_cast<uint32_t>(m_skins.size());
                 SkinState state;
                 state.node = index;
                 state.skin = node.skin;
-                // Blended needs a dual quaternion share per vertex, which prepared primitives
-                // do not carry.
-                const scene::SkinningMethod method = meta.skins[node.skin].method;
-                state.method = method == scene::SkinningMethod::Blended ? scene::SkinningMethod::Linear : method;
+                state.method = detail::skinning_method(meta.skins[node.skin]);
                 m_skins.push_back(std::move(state));
             }
             for (size_t p = 0; p < primitives.size(); ++p)
             {
                 const prep::PreparedPrimitive &primitive = primitives[p];
-                const bool skin = skinned && !primitive.joints.empty();
+                const bool skin = detail::skinned(meta, node, primitive);
                 if (primitive.positions.empty() || (!skin && primitive.targets.empty()))
                 {
                     continue;
@@ -278,8 +273,9 @@ namespace frame
     {
         m_up = detail::up_rotation(up);
         detail::compute_worlds(m_hierarchy, m_hierarchy.local, m_up, m_world);
+        detail::RestShapes rest(*m_scene, m_pool);
         dbox box;
-        detail::add_drawn_bounds(*m_scene, m_hierarchy, m_world, m_hierarchy.roots, m_stack, box);
+        detail::add_drawn_bounds(*m_scene, m_hierarchy, m_world, m_hierarchy.roots, m_stack, box, &rest);
         m_bounds = world_bounds_of(box);
     }
 
@@ -825,8 +821,9 @@ namespace frame
         std::vector<dmat4> world;
         detail::compute_worlds(hierarchy, hierarchy.local, detail::up_rotation(up), world);
         std::vector<uint32_t> stack;
+        detail::RestShapes rest(scene, nullptr);
         dbox box;
-        detail::add_drawn_bounds(scene, hierarchy, world, hierarchy.roots, stack, box);
+        detail::add_drawn_bounds(scene, hierarchy, world, hierarchy.roots, stack, box, &rest);
         return world_bounds_of(box);
     }
 } // namespace frame

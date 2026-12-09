@@ -52,6 +52,13 @@ namespace frame::detail
         bool flip = false;               // most joint matrices mirror, so the winding flips
     };
 
+    // The method the frame module skins `skin` by. Blended needs a dual quaternion share per
+    // vertex, which prepared primitives do not carry, so it skins linearly.
+    [[nodiscard]] inline scene::SkinningMethod skinning_method(const scene::Skin &skin) noexcept
+    {
+        return skin.method == scene::SkinningMethod::Blended ? scene::SkinningMethod::Linear : skin.method;
+    }
+
     // Poses `pose` for the skin bound by `node`, with world transforms `world`, skinned by
     // `method`. Returns whether the anchor or any joint matrix differs from what `pose` held.
     bool pose_skin(

@@ -8,6 +8,7 @@
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
 #include "src/import/import.h"
+#include "src/math/bounds.h"
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/platform/thread_pool.h"
@@ -15,6 +16,7 @@
 #include "src/prep/material.h"
 #include "src/prep/materials.h"
 #include "src/prep/prepared_scene.h"
+#include "src/scene/attributes.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
@@ -449,6 +451,79 @@ namespace
             }
         }
         return farthest;
+    }
+
+    // A triangle skinned by two joints that are roots of their own: joint 0 at (64, 32, -16),
+    // turned 90 degrees about +Z and scaled by 2, and joint 1 at (-8, 4, 0). Vertex 0 follows
+    // joint 0, vertex 1 joint 1, and vertex 2 half of each. The inverse binds are identity, so
+    // the joints carry the triangle far from its stored place. Every skinned coordinate is a
+    // multiple of 1/8, which float streams hold exactly around anchors up to 2^20 away.
+    prep::PreparedScene skinned_triangle(const scene::Trs &node_local)
+    {
+        prep::PreparedScene s = scene_with_meshes(1);
+        s.meshes[0].origin = { 0.5, 0.25, 0.0 };
+        scene::JointSet set;
+        set.joints = { { 0, 0, 0, 0 }, { 1, 0, 0, 0 }, { 0, 1, 0, 0 } };
+        set.weights = { { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f }, { 0.5f, 0.5f, 0.0f, 0.0f } };
+        s.meshes[0].primitives[0].joints = { set };
+
+        scene::Node skinned = mesh_node(0);
+        skinned.local.trs = node_local;
+        skinned.skin = 0;
+        add_node(s, skinned);
+        scene::Node turned;
+        turned.local.trs = { { 64.0, 32.0, -16.0 }, axis_angle({ 0.0, 0.0, 1.0 }, PI / 2.0), { 2.0, 2.0, 2.0 } };
+        const uint32_t a = add_node(s, turned);
+        const uint32_t b = add_node(s, mesh_node(scene::NONE, { -8.0, 4.0, 0.0 }));
+        scene::Skin skin;
+        skin.joints = { a, b };
+        s.metadata.skins.push_back(skin);
+        return s;
+    }
+
+    // Where scene.h's skinning formula puts skinned_triangle's vertices.
+    std::vector<dvec3> skinned_triangle_vertices(const prep::PreparedScene &s)
+    {
+        const auto joint = [&](size_t j)
+        {
+            const scene::Trs &trs = s.metadata.nodes[s.metadata.skins[0].joints[j]].local.trs;
+            return from_trs(trs.translation, trs.rotation, trs.scale);
+        };
+        const std::vector<vec3> &stored = s.meshes[0].primitives[0].positions;
+        const auto at = [&](size_t v)
+        {
+            const vec3 &p = stored[v];
+            return dvec3{ static_cast<double>(p.x), static_cast<double>(p.y), static_cast<double>(p.z) } +
+                   s.meshes[0].origin;
+        };
+        return { transform_point(joint(0), at(0)), transform_point(joint(1), at(1)),
+                 (transform_point(joint(0), at(2)) + transform_point(joint(1), at(2))) * 0.5 };
+    }
+
+    // `bounds` contain every vertex and are their box to within `eps`.
+    void assert_box_of(const prep::WorldBounds &bounds, const std::vector<dvec3> &vertices, double eps)
+    {
+        dbox box;
+        for (const dvec3 &v : vertices)
+        {
+            ASSERT_TRUE(v.x >= bounds.min.x - 1e-12 && v.y >= bounds.min.y - 1e-12 && v.z >= bounds.min.z - 1e-12);
+            ASSERT_TRUE(v.x <= bounds.max.x + 1e-12 && v.y <= bounds.max.y + 1e-12 && v.z <= bounds.max.z + 1e-12);
+            box.extend(v);
+        }
+        ASSERT_NEAR(bounds.min.x, box.min.x, eps);
+        ASSERT_NEAR(bounds.min.y, box.min.y, eps);
+        ASSERT_NEAR(bounds.min.z, box.min.z, eps);
+        ASSERT_NEAR(bounds.max.x, box.max.x, eps);
+        ASSERT_NEAR(bounds.max.y, box.max.y, eps);
+        ASSERT_NEAR(bounds.max.z, box.max.z, eps);
+    }
+
+    void assert_same_bounds(const prep::WorldBounds &a, const prep::WorldBounds &b)
+    {
+        ASSERT_TRUE(a.min.x == b.min.x && a.min.y == b.min.y && a.min.z == b.min.z);
+        ASSERT_TRUE(a.max.x == b.max.x && a.max.y == b.max.y && a.max.z == b.max.z);
+        ASSERT_TRUE(a.center.x == b.center.x && a.center.y == b.center.y && a.center.z == b.center.z);
+        ASSERT_EQ(a.radius, b.radius);
     }
 } // namespace
 
@@ -997,6 +1072,69 @@ TEST(frame, the_mesh_origin_offsets_its_instances)
     assert_vec3_near(instance_translation(desc, 0), { 1.5f, 0.0f, 0.0f }, 0.0f);
     const prep::WorldBounds bounds = frame::world_bounds(s, scene::Axis::PosY);
     ASSERT_NEAR(bounds.min.x, 0.5, 0.0);
+}
+
+TEST(frame, skinned_bounds_follow_the_joints)
+{
+    const prep::PreparedScene s = skinned_triangle({});
+    assert_box_of(frame::world_bounds(s, scene::Axis::PosY), skinned_triangle_vertices(s), 1e-6);
+}
+
+// glTF ignores a skinned node's own transform. The node's translation is also the anchor the
+// skinned streams are relative to.
+TEST(frame, skinned_bounds_ignore_the_node_transform)
+{
+    const scene::Trs far{ { 1000.0, -2000.0, 500.0 }, axis_angle({ 0.0, 1.0, 0.0 }, 0.5), { 3.0, 3.0, 3.0 } };
+    const prep::PreparedScene s = skinned_triangle(far);
+    assert_box_of(frame::world_bounds(s, scene::Axis::PosY), skinned_triangle_vertices(s), 1e-6);
+}
+
+// The runtime's bounds stay at the rest pose while an animation bends the joints and drives
+// the morph weight, and when the up axis changes mid-animation.
+TEST(frame, runtime_bounds_match_world_bounds_for_skins)
+{
+    prep::PreparedScene s = skinned_strip(64);
+    add_node(s, mesh_node(0, { 0.0, 3.0, 0.0 }));
+    platform::ThreadPool pool(2);
+    frame::Runtime runtime(s, &pool);
+    frame::FrameDesc out;
+    frame::FrameInput input = playing({ 0.0, 0.0, 10.0 }, 0, 0.5);
+    runtime.update(input, out);
+    const prep::WorldBounds y_up = frame::world_bounds(s, scene::Axis::PosY);
+    assert_same_bounds(runtime.bounds(), y_up);
+    // The strip's node sits at z = -2, but the joints at rest leave the strip at z = 0.
+    ASSERT_NEAR(y_up.min.z, 0.0, 0.0);
+    ASSERT_NEAR(y_up.max.z, 0.0, 0.0);
+
+    input.up = scene::Axis::PosZ;
+    input.time = 0.7;
+    runtime.update(input, out);
+    assert_same_bounds(runtime.bounds(), frame::world_bounds(s, scene::Axis::PosZ));
+}
+
+// The mesh's default weight lifts both instances of the first node; the second node's own
+// zero weight keeps it flat.
+TEST(frame, default_morph_weights_move_the_bounds)
+{
+    prep::PreparedScene s = scene_with_meshes(1);
+    scene::MorphShape lift;
+    lift.positions.assign(3, { 0.0f, 0.0f, 0.5f });
+    s.meshes[0].primitives[0].targets.resize(1);
+    s.meshes[0].primitives[0].targets[0].shapes = { lift };
+    s.meshes[0].morph_weights = { 2.0f };
+    scene::Node lifted = mesh_node(0, { 0.0, 0.0, 5.0 });
+    lifted.instances.resize(2);
+    lifted.instances[1].translation = { 10.0, 0.0, 0.0 };
+    add_node(s, lifted);
+    scene::Node flat = mesh_node(0, { 0.0, 0.0, -5.0 });
+    flat.morph_weights = { 0.0f };
+    add_node(s, flat);
+
+    const prep::WorldBounds bounds = frame::world_bounds(s, scene::Axis::PosY);
+    ASSERT_NEAR(bounds.min.x, -1.0, 0.0);
+    ASSERT_NEAR(bounds.max.x, 11.0, 0.0);
+    ASSERT_NEAR(bounds.min.z, -5.0, 0.0);
+    ASSERT_NEAR(bounds.max.z, 6.0, 0.0);
 }
 
 TEST(frame, a_moving_camera_reuses_every_array)

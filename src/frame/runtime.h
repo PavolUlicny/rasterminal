@@ -164,6 +164,8 @@ namespace frame
     };
 
     // The world bounds of every primitive drawn at the rest pose of the default scene, every LOD
-    // group at level 0, after rotating `up` to +Y. The app frames the launch camera with them.
+    // group at level 0, after rotating `up` to +Y. Skinned and morphed primitives count as they
+    // are drawn: through the joints, at the default morph weights. The app frames the launch
+    // camera with them.
     [[nodiscard]] prep::WorldBounds world_bounds(const prep::PreparedScene &scene, scene::Axis up);
 } // namespace frame

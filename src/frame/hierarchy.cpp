@@ -1,5 +1,7 @@
 #include "src/frame/hierarchy.h"
 
+#include "src/frame/animation.h"
+#include "src/frame/deform.h"
 #include "src/math/bounds.h"
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
@@ -207,13 +209,76 @@ namespace frame::detail
         return m;
     }
 
+    RestShapes::RestShapes(const prep::PreparedScene &scene, platform::ThreadPool *pool)
+        : m_scene(&scene), m_defaults(scene.metadata, scene.meshes), m_pool(pool)
+    {
+    }
+
+    bool RestShapes::deform_at_rest(
+        uint32_t node, const prep::PreparedMesh &mesh, const prep::PreparedPrimitive &primitive, const SkinPose *pose
+    )
+    {
+        m_terms.clear();
+        const std::span<const float> weights = m_defaults.weights(node);
+        for (size_t t = 0; t < std::min(weights.size(), primitive.targets.size()); ++t)
+        {
+            add_morph_terms(primitive.targets[t], weights[t], m_terms);
+        }
+        if (pose == nullptr && m_terms.empty())
+        {
+            return false;
+        }
+        DeformSource source;
+        source.primitive = &primitive;
+        source.terms = m_terms;
+        source.origin = mesh.origin;
+        source.skin = pose;
+        deform(source, m_streams, m_pool);
+        return true;
+    }
+
+    dbox RestShapes::local_box(uint32_t node, const prep::PreparedMesh &mesh, const prep::PreparedPrimitive &primitive)
+    {
+        if (!deform_at_rest(node, mesh, primitive, nullptr))
+        {
+            const prep::Bounds &b = primitive.bounds;
+            return { widen(b.min), widen(b.max), false };
+        }
+        dbox box;
+        for (const vec3 &p : m_streams.positions)
+        {
+            box.extend(widen(p));
+        }
+        return box;
+    }
+
+    dbox RestShapes::skinned_box(
+        std::span<const dmat4> world,
+        uint32_t node,
+        const prep::PreparedMesh &mesh,
+        const prep::PreparedPrimitive &primitive
+    )
+    {
+        const scene::Skin &skin = m_scene->metadata.skins[m_scene->metadata.nodes[node].skin];
+        pose_skin(skin, world, node, skinning_method(skin), m_pose);
+        deform_at_rest(node, mesh, primitive, &m_pose);
+        // The streams are relative to the anchor, which is added back in double.
+        dbox box;
+        for (const vec3 &p : m_streams.positions)
+        {
+            box.extend(widen(p) + m_pose.anchor);
+        }
+        return box;
+    }
+
     void add_drawn_bounds(
         const prep::PreparedScene &scene,
         const Hierarchy &hierarchy,
         const std::vector<dmat4> &world,
         std::span<const uint32_t> starts,
         std::vector<uint32_t> &stack,
-        dbox &box
+        dbox &box,
+        RestShapes *rest
     )
     {
         const scene::Scene &meta = scene.metadata;
@@ -225,19 +290,27 @@ namespace frame::detail
             {
                 return;
             }
+            const prep::PreparedMesh &mesh = scene.meshes[node.mesh];
             const bool many = instanced(node);
             const size_t count = many ? node.instances.size() : 1;
-            for (size_t j = 0; j < count; ++j)
+            for (const prep::PreparedPrimitive &primitive : mesh.primitives)
             {
-                const dmat4 model = model_matrix(scene, world, index, many ? static_cast<uint32_t>(j) : scene::NONE);
-                for (const prep::PreparedPrimitive &primitive : scene.meshes[node.mesh].primitives)
+                if (primitive.positions.empty())
                 {
-                    if (primitive.positions.empty())
-                    {
-                        continue;
-                    }
-                    const prep::Bounds &b = primitive.bounds;
-                    const dbox local{ widen(b.min), widen(b.max), false };
+                    continue;
+                }
+                if (rest != nullptr && skinned(meta, node, primitive))
+                {
+                    box.merge(rest->skinned_box(world, index, mesh, primitive));
+                    continue;
+                }
+                const prep::Bounds &b = primitive.bounds;
+                const dbox local = rest != nullptr ? rest->local_box(index, mesh, primitive)
+                                                   : dbox{ widen(b.min), widen(b.max), false };
+                for (size_t j = 0; j < count; ++j)
+                {
+                    const dmat4 model =
+                        model_matrix(scene, world, index, many ? static_cast<uint32_t>(j) : scene::NONE);
                     box.merge(transformed(local, model));
                 }
             }
