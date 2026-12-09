@@ -2,7 +2,6 @@
 
 #include "src/platform/control.h"
 
-#include <cerrno>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -15,6 +14,7 @@
 #endif
 #include <windows.h>
 
+#include <cerrno>
 #include <cstdint>
 #include <process.h>
 #else
