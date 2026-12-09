@@ -198,6 +198,22 @@ namespace
         return flags & (O_ACCMODE | O_APPEND | O_NONBLOCK | O_SYNC | O_ASYNC);
     }
 
+    // FreeBSD's posix_openpt takes no flags beyond O_RDWR, O_NOCTTY and O_CLOEXEC.
+    int open_nonblocking_master()
+    {
+        const int fd = posix_openpt(O_RDWR | O_NOCTTY);
+        const int flags = fd >= 0 ? fcntl(fd, F_GETFL) : -1;
+        if (flags < 0 || fcntl(fd, F_SETFL, static_cast<int>(static_cast<unsigned>(flags) | O_NONBLOCK)) != 0)
+        {
+            if (fd >= 0)
+            {
+                test_close(fd);
+            }
+            return -1;
+        }
+        return fd;
+    }
+
     void flush_test_output_before_fork()
     {
         // TSan flushes streams even in _exit.
@@ -316,7 +332,9 @@ TEST(platform, finish_termination_consumes_pending_suspend_during_clean_exit)
     {
         sigset_t signals = {};
         sigset_t previous_mask = {};
-        if (sigemptyset(&signals) != 0 || !platform::detail::add_job_control_signals(signals) ||
+        // The runner may start the tests with SIGTSTP ignored, which the handler install keeps.
+        if (std::signal(SIGTSTP, SIG_DFL) == SIG_ERR || std::signal(SIGCONT, SIG_DFL) == SIG_ERR ||
+            sigemptyset(&signals) != 0 || !platform::detail::add_job_control_signals(signals) ||
             pthread_sigmask(SIG_UNBLOCK, &signals, nullptr) != 0 || !platform::install_interrupt_handler() ||
             !platform::install_job_control_handler() || pthread_sigmask(SIG_BLOCK, &signals, &previous_mask) != 0 ||
             std::raise(SIGTSTP) != 0)
@@ -436,7 +454,7 @@ TEST(platform, terminal_write_cancels_with_paused_output_before_syscall_and_duri
 {
     for (const bool before_syscall : { true, false })
     {
-        ScopedFd master(posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK));
+        ScopedFd master(open_nonblocking_master());
         ASSERT_TRUE(master.fd >= 0);
         ASSERT_EQ(grantpt(master.fd), 0);
         ASSERT_EQ(unlockpt(master.fd), 0);
@@ -593,7 +611,7 @@ TEST(platform, terminal_reacquisition_skips_mouse_and_queries_for_pending_contro
 
 TEST(platform, terminal_cleanup_preserves_shared_flags_on_exclusive_terminal)
 {
-    ScopedFd master(posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK));
+    ScopedFd master(open_nonblocking_master());
     ASSERT_TRUE(master.fd >= 0);
     ASSERT_TRUE(grantpt(master.fd) == 0);
     ASSERT_TRUE(unlockpt(master.fd) == 0);
@@ -646,7 +664,7 @@ TEST(platform, terminal_cleanup_restart_restores_captured_termios_and_signal_mas
 
 TEST(platform, terminal_cleanup_survives_xoff_without_losing_bytes)
 {
-    ScopedFd master(posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK));
+    ScopedFd master(open_nonblocking_master());
     ASSERT_TRUE(master.fd >= 0);
     ASSERT_EQ(grantpt(master.fd), 0);
     ASSERT_EQ(unlockpt(master.fd), 0);
