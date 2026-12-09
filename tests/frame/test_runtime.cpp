@@ -66,6 +66,7 @@ namespace
         {
             p.indices = { 0, 1, 2 };
         }
+        p.vertex_count = p.positions.size();
         p.bounds = bounds_of(p.positions);
         p.material = material;
         return p;
@@ -208,6 +209,7 @@ namespace
                 prep::PreparedPrimitive p;
                 p.topology = primitive.topology;
                 p.positions = primitive.vertices.positions;
+                p.vertex_count = p.positions.size();
                 p.indices = primitive.indices;
                 p.bounds = bounds_of(p.positions);
                 p.material = primitive.material == scene::NONE ? 0 : primitive.material + 1;
@@ -286,6 +288,7 @@ namespace
             }
         }
         p.joints = { set };
+        p.vertex_count = p.positions.size();
         p.bounds = bounds_of(p.positions);
         scene::MorphShape lift;
         lift.positions.assign(count, { 0.0f, 0.0f, 0.5f });
@@ -1060,6 +1063,24 @@ TEST(frame, world_bounds_follow_the_up_axis)
     runtime.update(input, out);
     ASSERT_NEAR(out.shadow_anchor.y, 5.0, 1e-12);
     ASSERT_NEAR(out.eye_from_anchor.z, 10.0f, 1e-6f);
+}
+
+// After a GPU upload the app drops the positions of primitives frame does not deform; the
+// vertex count still makes them drawn and bounded, and a count of 0 still means no vertices.
+TEST(frame, the_vertex_count_marks_a_primitive_with_vertices)
+{
+    prep::PreparedScene s = scene_with_meshes(2);
+    s.meshes[0].primitives[0].positions = {};
+    s.meshes[1].primitives[0].vertex_count = 0;
+    add_node(s, mesh_node(0, { 0.0, 0.0, 5.0 }));
+    add_node(s, mesh_node(1, { 0.0, 0.0, -5.0 }));
+
+    const frame::FrameDesc desc = frame_of(s, input_at({ 0.0, 0.0, 10.0 }));
+    ASSERT_EQ(desc.draws.size(), size_t{ 1 });
+    ASSERT_EQ(desc.draws[0].mesh, uint32_t{ 0 });
+    const prep::WorldBounds bounds = frame::world_bounds(s, scene::Axis::PosY);
+    ASSERT_NEAR(bounds.min.z, 5.0, 0.0);
+    ASSERT_NEAR(bounds.max.z, 5.0, 0.0);
 }
 
 // Positions are stored relative to the mesh origin, so the origin moves every instance.

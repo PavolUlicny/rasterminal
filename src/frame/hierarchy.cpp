@@ -295,7 +295,7 @@ namespace frame::detail
             const size_t count = many ? node.instances.size() : 1;
             for (const prep::PreparedPrimitive &primitive : mesh.primitives)
             {
-                if (primitive.positions.empty())
+                if (primitive.vertex_count == 0)
                 {
                     continue;
                 }

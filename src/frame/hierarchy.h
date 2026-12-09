@@ -135,7 +135,7 @@ namespace frame::detail
     [[nodiscard]] inline bool
     skinned(const scene::Scene &scene, const scene::Node &node, const prep::PreparedPrimitive &primitive) noexcept
     {
-        return node.skin < scene.skins.size() && !primitive.joints.empty() && !primitive.positions.empty();
+        return node.skin < scene.skins.size() && !primitive.joints.empty() && primitive.vertex_count != 0;
     }
 
     // The boxes of skinned and morphed primitives as they are drawn at the rest pose: skinned

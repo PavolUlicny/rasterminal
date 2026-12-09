@@ -250,7 +250,7 @@ namespace frame
             {
                 const prep::PreparedPrimitive &primitive = primitives[p];
                 const bool skin = detail::skinned(meta, node, primitive);
-                if (primitive.positions.empty() || (!skin && primitive.targets.empty()))
+                if (primitive.vertex_count == 0 || (!skin && primitive.targets.empty()))
                 {
                     continue;
                 }
@@ -524,7 +524,7 @@ namespace frame
                     const prep::PreparedPrimitive &primitive = primitives[p];
                     const bool deformed =
                         entry < m_entries.size() && m_entries[entry].node == index && m_entries[entry].primitive == p;
-                    if (primitive.positions.empty())
+                    if (primitive.vertex_count == 0)
                     {
                         continue;
                     }

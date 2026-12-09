@@ -86,6 +86,7 @@ namespace
     {
         prep::PreparedPrimitive p;
         p.positions = { { -1.0f, -1.0f, 0.0f }, { 1.0f, -1.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } };
+        p.vertex_count = p.positions.size();
         p.normals = { { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f } };
         p.indices = { 0, 1, 2 };
         p.bounds.min = { -1.0f, -1.0f, 0.0f };
