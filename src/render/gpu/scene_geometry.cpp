@@ -12,6 +12,7 @@
 #include <limits>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace render::gpu
@@ -179,6 +180,9 @@ namespace render::gpu
         std::vector<PrimitiveRecord> primitive_records;
         std::vector<uint32_t> first_uvs;
         Totals placed_total;
+        // Indirect draws take the vertex offset as int32 and the first index as uint32, and the
+        // shaders address every stream in 32 bits. Each stream is bound whole.
+        const uint64_t limit = std::min(ADDRESSABLE, m_device->info().max_buffer_bytes);
         for (const prep::PreparedMesh &mesh : scene.meshes)
         {
             m_mesh_first.push_back(static_cast<uint32_t>(m_ranges.size()));
@@ -208,13 +212,13 @@ namespace render::gpu
                     placed_total.vertices += primitive.positions.size();
                     placed_total.indices += primitive.indices.size();
                     placed_total.colors += primitive.colors.size();
-                    // Indirect draws take the vertex offset as int32 and the first index as uint32,
-                    // and the shaders address every stream in 32 bits.
-                    if (placed_total.vertices * POSITION_BYTES > ADDRESSABLE ||
-                        placed_total.indices * INDEX_BYTES > ADDRESSABLE ||
-                        placed_total.colors * COLOR_BYTES > ADDRESSABLE || placed_total.uvs * UV_BYTES > ADDRESSABLE)
+                    if (placed_total.vertices * POSITION_BYTES > limit || placed_total.indices * INDEX_BYTES > limit ||
+                        placed_total.colors * COLOR_BYTES > limit || placed_total.uvs * UV_BYTES > limit)
                     {
-                        throw std::runtime_error("the scene has more triangle geometry than the GPU backend addresses");
+                        throw std::runtime_error(
+                            "the scene has more triangle geometry than the GPU binds in one buffer (" +
+                            std::to_string(limit) + " bytes)"
+                        );
                     }
                 }
                 m_ranges.push_back(placed);

@@ -265,6 +265,8 @@ namespace render::gpu::vulkan
         m_info.timestamps = physical.timestamps;
         m_info.memory_budget = memory_budget(m_allocator, m_physical);
         m_info.max_texture_size = m_limits.maxImageDimension2D;
+        m_max_allocation = physical.max_allocation;
+        m_info.max_buffer_bytes = std::min<uint64_t>(m_limits.maxStorageBufferRange, m_max_allocation);
         setup_descriptors();
 
         m_buffers.emplace_back();
@@ -735,13 +737,20 @@ namespace render::gpu::vulkan
         {
             return;
         }
+        if (size > m_max_allocation)
+        {
+            throw std::runtime_error(
+                "an upload of " + std::to_string(size) + " bytes is larger than the GPU's largest allocation of " +
+                std::to_string(m_max_allocation) + " bytes"
+            );
+        }
         if (m_staging != VK_NULL_HANDLE)
         {
             vmaDestroyBuffer(m_allocator, m_staging, m_staging_allocation);
             m_staging = VK_NULL_HANDLE;
             m_staging_size = 0;
         }
-        const uint64_t capacity = std::bit_ceil(std::max(size, MIN_STAGING_BYTES));
+        const uint64_t capacity = std::min(std::bit_ceil(std::max(size, MIN_STAGING_BYTES)), m_max_allocation);
         const VkBufferCreateInfo create_info{
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
             .size = capacity,

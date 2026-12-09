@@ -70,6 +70,8 @@ TEST(gpu_layer, device_reports_its_limits)
     ASSERT_TRUE(gpu->info().texture_slots >= 1024);
     ASSERT_TRUE(gpu->info().sampler_slots >= 16);
     ASSERT_TRUE(gpu->info().max_texture_size >= 4096);
+    // The spec's minimum storage buffer range; lavapipe reports exactly this.
+    ASSERT_TRUE(gpu->info().max_buffer_bytes >= (uint64_t{ 1 } << 27U));
     ASSERT_TRUE(gpu->info().memory_budget > 0);
     gpu.expect_clean();
 }

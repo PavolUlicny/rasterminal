@@ -168,6 +168,7 @@ namespace render::gpu::vulkan
         VmaAllocation m_staging_allocation = VK_NULL_HANDLE;
         std::byte *m_staging_data = nullptr;
         uint64_t m_staging_size = 0;
+        uint64_t m_max_allocation = 0;
         uint64_t m_staging_used = 0;
         std::vector<Upload> m_uploads;
 

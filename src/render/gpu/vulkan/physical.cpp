@@ -154,8 +154,12 @@ namespace render::gpu::vulkan
             Physical p;
             p.handle = handle;
 
+            VkPhysicalDeviceMaintenance3Properties maintenance3{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES
+            };
             // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): the driver fills every field
-            VkPhysicalDeviceDriverProperties driver{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+            VkPhysicalDeviceDriverProperties driver{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+                                                     .pNext = &maintenance3 };
             VkPhysicalDeviceProperties2 properties{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
                                                     .pNext = &driver };
             vkGetPhysicalDeviceProperties(handle, &properties.properties);
@@ -173,6 +177,7 @@ namespace render::gpu::vulkan
             if (has_driver_properties)
             {
                 p.driver = std::string(driver.driverName) + " " + driver.driverInfo;
+                p.max_allocation = maintenance3.maxMemoryAllocationSize;
             }
 
             uint32_t families = 0;

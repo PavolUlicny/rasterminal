@@ -23,6 +23,7 @@ namespace render::gpu::vulkan
         bool portability_subset = false;
         bool timestamps = false;
         VkPhysicalDeviceLimits limits{};
+        uint64_t max_allocation = 0; // maxMemoryAllocationSize; left 0 below Vulkan 1.2, which the baseline rejects
     };
 
     // Every device in the system's order, each checked against the baseline (PLAN 0.2).

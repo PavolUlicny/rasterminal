@@ -66,6 +66,7 @@ namespace render::gpu
         bool timestamps = false;       // per-pass timing is available
         uint64_t memory_budget = 0;    // bytes, from VK_EXT_memory_budget or 80% of device-local memory
         uint32_t max_texture_size = 0; // largest width or height of a flat texture
+        uint64_t max_buffer_bytes = 0; // largest storage buffer a shader binds whole
         uint32_t texture_slots = 0;    // capacity of the bindless texture table
         uint32_t sampler_slots = 0;
     };
