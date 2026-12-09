@@ -34,7 +34,9 @@ namespace render::cpu::RASTERMINAL_ISA
             return (t.depth + (t.depth_dx * from_origin(px, t.origin_x))) + (t.depth_dy * from_origin(py, t.origin_y));
         }
 
-        // The lowest depth among the 64 pixels of block (bx, by).
+        // The lowest depth among the 64 pixels of block (bx, by). A block that reaches past the
+        // frame keeps a floor of 0, since nothing writes its outside pixels after the clear, so
+        // depth never rejects it; only frame sizes that are not a multiple of BLOCK_SIZE have one.
         float block_floor(const float *depth, uint32_t bx, uint32_t by) noexcept
         {
             const float *first = depth + (size_t{ by } * BLOCK_SIZE * TILE_SIZE) + (size_t{ bx } * BLOCK_SIZE);
