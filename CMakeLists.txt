@@ -392,7 +392,10 @@ target_compile_options(rasterminal_warnings INTERFACE
   # The same cast can be meaningful on LP64 and redundant on ILP32.
   $<$<AND:$<CXX_COMPILER_ID:GNU>,$<NOT:$<BOOL:${RASTERMINAL_ILP32}>>>:-Wuseless-cast>
   $<$<BOOL:${RASTERMINAL_MSVC_STYLE}>:/W4;/WX;/permissive->
-  $<$<BOOL:${RASTERMINAL_MSVC_STYLE}>:/D_CRT_SECURE_NO_WARNINGS>)
+  $<$<BOOL:${RASTERMINAL_MSVC_STYLE}>:/D_CRT_SECURE_NO_WARNINGS>
+  # clang-cl's /W4 is Clang's -Wall -Wextra. assimp's headers mark themselves system headers only
+  # for compilers that define __GNUC__, which clang-cl does not.
+  $<$<AND:$<CXX_COMPILER_ID:Clang>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:-Wno-missing-field-initializers;-Wno-deprecated-copy>)
 
 # Release optimization flags
 # Every non-Debug configuration uses the same CPU-independent speed tier. Explicit -O3
@@ -821,6 +824,8 @@ if(RASTERMINAL_BUILD_TESTS)
     # Keeps Clang's optimizer on IEEE subnormals, as in the release options.
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<AND:$<CXX_COMPILER_ID:Clang,AppleClang>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>>:-fdenormal-fp-math=ieee>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/O2;/fp:fast;/GS;/Gy>
+    # As in the release options: clang-cl's fast math would otherwise assume no infinity or NaN.
+    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/clang:-fno-finite-math-only;/clang:-fdenormal-fp-math=ieee>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-march=native>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/arch:AVX2>
     $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O0>)
