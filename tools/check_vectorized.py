@@ -38,6 +38,8 @@ MIN_PACKED = 4
 PACKED = re.compile(r"\bv(?!p?(mask)?mov|pbroadcast)(\w+ps|p\w+)\b.*%ymm")
 ZEROING = re.compile(r"\bv(p?xor\w*)\s+(%ymm\d+),\2,\2\b")
 FUNC = re.compile(r"^[0-9a-f]+ <(.+)>:$")
+# GCC moves a function's unlikely paths into a separate .cold part, which runs scalar by design.
+COLD = re.compile(r"\[clone \.cold(\.\d+)?\]$")
 
 
 def functions(binary):
@@ -66,7 +68,7 @@ def main(argv):
     errors = []
     for pattern, why in HOT:
         rx = re.compile(pattern)
-        matched = {name: n for name, n in bodies.items() if rx.search(name)}
+        matched = {name: n for name, n in bodies.items() if rx.search(name) and not COLD.search(name)}
         if not matched:
             errors.append(f"{pattern}: no function matches ({why})")
         for name, n in matched.items():
