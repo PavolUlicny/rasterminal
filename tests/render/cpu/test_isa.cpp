@@ -88,8 +88,13 @@ TEST(cpu_isa, detection_finds_a_level_this_machine_runs)
 #if defined(__aarch64__) || defined(_M_ARM64)
     ASSERT_TRUE(level == Level::Neon);
 #elif (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
-    // The compiler's own detection, which also checks that the OS saves YMM state.
-    const bool avx2 = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c");
+    // The compiler's own detection, which also checks that the OS saves YMM state. The avx2
+    // level's target enables the SSE extensions and POPCNT too; an emulator such as
+    // `qemu-x86_64 -cpu Haswell,-popcnt` reports AVX2 without them.
+    const bool avx2 = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") &&
+                      __builtin_cpu_supports("f16c") && __builtin_cpu_supports("sse3") &&
+                      __builtin_cpu_supports("ssse3") && __builtin_cpu_supports("sse4.1") &&
+                      __builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt");
     ASSERT_EQ(level == Level::Avx2, avx2);
     ASSERT_EQ(render::cpu::level_runs(Level::Avx2), avx2);
 #endif

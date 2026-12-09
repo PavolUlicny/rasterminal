@@ -65,18 +65,20 @@ namespace render::cpu
                 return Level::Baseline;
             }
             const uint32_t features = cpuid(1).ecx;
-            const bool fma = (features & (1u << 12u)) != 0;
             const bool osxsave = (features & (1u << 27u)) != 0;
-            const bool avx = (features & (1u << 28u)) != 0;
-            const bool f16c = (features & (1u << 29u)) != 0;
-            const bool avx2 = (cpuid(7).ebx & (1u << 5u)) != 0;
             // xgetbv faults unless the OS enabled XSAVE. XCR0 bits 1 and 2: the OS saves XMM
             // and YMM registers on a context switch, without which AVX code loses state.
             if (!osxsave || (xcr0() & 6u) != 6u)
             {
                 return Level::Baseline;
             }
-            return avx && avx2 && fma && f16c ? Level::Avx2 : Level::Baseline;
+            // Every extension the avx2 level's target("avx2,fma,f16c") enables, implied ones
+            // included: SSE3, SSSE3, FMA, SSE4.1, SSE4.2, POPCNT, AVX and F16C. The compiler turns
+            // bit-counting loops into POPCNT there, and a virtual CPU can report AVX2 without it.
+            constexpr uint32_t avx2_level = (1u << 0u) | (1u << 9u) | (1u << 12u) | (1u << 19u) | (1u << 20u) |
+                                            (1u << 23u) | (1u << 28u) | (1u << 29u);
+            const bool avx2 = (cpuid(7).ebx & (1u << 5u)) != 0;
+            return avx2 && (features & avx2_level) == avx2_level ? Level::Avx2 : Level::Baseline;
 #elif defined(__aarch64__) || defined(_M_ARM64)
             return Level::Neon;
 #else

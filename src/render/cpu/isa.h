@@ -39,8 +39,9 @@ namespace render::cpu
 
     struct Kernels;
 
-    // The best level this CPU and OS run: on x86, Avx2 when the CPU has AVX2, FMA and F16C and
-    // the OS saves YMM state, else Baseline; Neon on arm64; Baseline elsewhere. Detected once.
+    // The best level this CPU and OS run: on x86, Avx2 when the CPU has AVX2, FMA, F16C and the
+    // extensions they imply, POPCNT included, and the OS saves YMM state, else Baseline; Neon on
+    // arm64; Baseline elsewhere. Detected once.
     [[nodiscard]] Level detect_level() noexcept;
 
     // Whether code compiled for `level` runs here. Native always does: the build targets this
