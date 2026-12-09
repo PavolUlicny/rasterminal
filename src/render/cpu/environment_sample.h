@@ -2,8 +2,8 @@
 // specular cube (ShadeEnvironment) with seamless bilinear and trilinear reads, the split-sum table,
 // and the equirectangular background with a polynomial atan2.
 //
-// Include inside a per-ISA level namespace after simd/simd.h and shared_math.h, and after
-// shading.h outside it. No include guard: each per-ISA source includes it once.
+// Include inside a per-ISA level namespace after simd/simd.h, shared_math.h and texture_sample.h,
+// and after shading.h outside it. No include guard: each per-ISA source includes it once.
 
 namespace environment
 {
@@ -52,11 +52,13 @@ namespace environment
         v = atan2(horizontal, d.y) * inverse_pi;
     }
 
-    // Texel `index` (counted in RGB triples) of a float RGB array.
-    inline wide::real3 rgb_at(const float *texels, const i32x8 &index) noexcept
+    // Texel `index` of RGBA16F texels read as 4-byte words: R and G in the first word, B in the
+    // low half of the second.
+    inline wide::real3 half_rgb_at(const int32_t *words, const i32x8 &index) noexcept
     {
-        const i32x8 first = index * 3;
-        return { simd::gather(texels, first), simd::gather(texels, first + 1), simd::gather(texels, first + 2) };
+        const simd::Pair<i32x8> texel = simd::gather_pair(words, index * 2);
+        return { texture::half_to_float(texel.first), texture::half_to_float(texel.first >> 16),
+                 texture::half_to_float(texel.second) };
     }
 
     // Texels `index` and `index + 1` of a float RGB array: their six floats in three paired reads.
@@ -90,8 +92,9 @@ namespace environment
         const i32x8 row = i32x8(env.equirect_width);
         const i32x8 r0 = simd::trunc_to_i32(simd::min(simd::max(y_floor, 0.0f), last_y)) * row;
         const i32x8 r1 = simd::trunc_to_i32(simd::min(simd::max(y_floor + 1.0f, 0.0f), last_y)) * row;
-        const wide::real3 top = wide::lerp(rgb_at(env.equirect, r0 + c0), rgb_at(env.equirect, r0 + c1), fx);
-        const wide::real3 bottom = wide::lerp(rgb_at(env.equirect, r1 + c0), rgb_at(env.equirect, r1 + c1), fx);
+        const wide::real3 top = wide::lerp(half_rgb_at(env.equirect, r0 + c0), half_rgb_at(env.equirect, r0 + c1), fx);
+        const wide::real3 bottom =
+            wide::lerp(half_rgb_at(env.equirect, r1 + c0), half_rgb_at(env.equirect, r1 + c1), fx);
         return wide::lerp(top, bottom, fy);
     }
 

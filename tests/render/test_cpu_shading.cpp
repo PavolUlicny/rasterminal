@@ -359,6 +359,7 @@ namespace
                 }
             }
         }
+        image.texels.resize(image.texels.size() + prep::RGBA8_TAIL_BYTES);
         return image;
     }
 
@@ -1112,22 +1113,24 @@ namespace
     }
 
     // A texture of `image` through `sampler`, as the CPU backend uploads it for a base color slot.
+    // The shade scene samples the scene's image in place.
     struct UploadedTexture
     {
+        prep::PreparedScene scene;
         render::cpu::ShadeScene shade;
         const render::cpu::ShadeTexture *texture = nullptr;
     };
 
     std::unique_ptr<UploadedTexture> upload_texture(const prep::PreparedImage &image, const prep::Sampler &sampler)
     {
-        prep::PreparedScene scene;
+        auto out = std::make_unique<UploadedTexture>();
+        prep::PreparedScene &scene = out->scene;
         scene.images.push_back(image);
         scene.samplers.push_back(sampler);
         scene.textures.push_back({ 0, 0 });
         prep::Material m = material({ 1.0f, 1.0f, 1.0f }, 0.0f, 1.0f);
         m.base_color_texture.texture = 0;
         scene.materials.push_back(m);
-        auto out = std::make_unique<UploadedTexture>();
         platform::ThreadPool pool(2);
         platform::Progress progress;
         out->shade.upload(scene, std::numeric_limits<uint64_t>::max(), pool, progress);
@@ -1162,6 +1165,7 @@ TEST(cpu_shading, texture_taps_follow_the_wrap)
             image.texels.insert(image.texels.end(), p.begin(), p.end());
         }
     }
+    image.texels.resize(image.texels.size() + prep::RGBA8_TAIL_BYTES);
     // Zero derivatives magnify, so the mag filter decides.
     const auto coords_for = [](int64_t size, bool linear)
     {
@@ -1317,6 +1321,54 @@ TEST(cpu_shading, texture_levels_keep_their_texels)
     }
 }
 
+// The last texel of an image is read in a pair with the word after it, under every wrap. The
+// levels take 16 bytes, a whole number of the 8-byte granules ASan tracks, so the sanitizer build
+// fails here when the tail is missing; the baseline level reads each texel through the pointer.
+TEST(cpu_shading, last_texel_read_stays_in_the_image)
+{
+    prep::PreparedImage image;
+    image.format = prep::TexelFormat::RGBA8;
+    image.linear = true;
+    prep::lay_out_levels(image, 3, 1);
+    ASSERT_EQ(image.texels.size(), size_t{ 16 } + prep::RGBA8_TAIL_BYTES);
+    const std::array<Pixel, 4> texels = { Pixel{ 10, 20, 30, 255 }, Pixel{ 40, 50, 60, 255 }, Pixel{ 70, 80, 90, 255 },
+                                          Pixel{ 100, 110, 120, 255 } };
+    std::memcpy(image.texels.data(), texels.data(), sizeof(texels));
+    const auto value = [](const Pixel &p) { return DVec{ p[0] / 255.0, p[1] / 255.0, p[2] / 255.0 }; };
+    for (const prep::Filter filter : { prep::Filter::Nearest, prep::Filter::Linear })
+    {
+        for (const prep::Wrap wrap : { prep::Wrap::Repeat, prep::Wrap::MirroredRepeat, prep::Wrap::ClampToEdge })
+        {
+            prep::Sampler sampler;
+            sampler.mag = sampler.min = sampler.mip = filter;
+            sampler.wrap_u = sampler.wrap_v = wrap;
+            sampler.anisotropy = 1.0f;
+            const std::unique_ptr<UploadedTexture> up = upload_texture(image, sampler);
+            // Magnified near the right edge of level 0, then a footprint of three texels, which
+            // clamps to level 1, the image's last texel.
+            ProbeCoords coords;
+            coords.add(0.99f, 0.5f, 0.0f, 0.0f);
+            coords.add(0.5f, 0.5f, 1.0f, 1.0f);
+            const std::vector<DVec> got = probe_texture(*up->texture, nullptr, coords);
+            const double u = (dbl(coords.s[0]) * 3.0) - (filter == prep::Filter::Linear ? 0.5 : 0.0);
+            const double a = filter == prep::Filter::Linear ? u - std::floor(u) : 0.0;
+            const auto i = static_cast<int64_t>(std::floor(u));
+            const std::array<DVec, 2> want = {
+                (value(texels.at(static_cast<size_t>(wrap_texel(i, 3, wrap)))) * (1.0 - a)) +
+                    (value(texels.at(static_cast<size_t>(wrap_texel(i + 1, 3, wrap)))) * a),
+                value(texels[3]),
+            };
+            for (size_t n = 0; n < want.size(); ++n)
+            {
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    ASSERT_NEAR(got[n].at(c), want.at(n).at(c), 1e-5);
+                }
+            }
+        }
+    }
+}
+
 // An instance with a non-uniform scale and a mirrored one shade as the same geometry transformed
 // beforehand: the cofactor carries the normals and the winding needs no second flip.
 TEST(cpu_shading, normal_matrix)
@@ -1441,7 +1493,8 @@ TEST(cpu_shading, post)
         }
         return DVec{ clamp01(c[0]), clamp01(c[1]), clamp01(c[2]) };
     };
-    // prep::sample_equirect in double over the converted texels.
+    // prep::sample_equirect in double over the prepared texels the backend samples in place.
+    const std::vector<uint8_t> &sky_texels = scene.environments[0].background.texels;
     const auto sky_at = [&](const DVec &d)
     {
         const DVec n = unit3(d);
@@ -1457,8 +1510,10 @@ TEST(cpu_shading, post)
         {
             x = ((x % env.equirect_width) + env.equirect_width) % env.equirect_width;
             y = std::clamp<int64_t>(y, 0, env.equirect_height - 1);
-            const float *t = env.equirect + (((y * env.equirect_width) + x) * 3);
-            return DVec{ dbl(t[0]), dbl(t[1]), dbl(t[2]) };
+            std::array<uint16_t, 3> half{};
+            std::memcpy(half.data(), sky_texels.data() + (((y * env.equirect_width) + x) * 8), sizeof(half));
+            return DVec{ dbl(prep::half_to_float(half[0])), dbl(prep::half_to_float(half[1])),
+                         dbl(prep::half_to_float(half[2])) };
         };
         const DVec top = (at(x0, y0) * (1.0 - ax)) + (at(x0 + 1, y0) * ax);
         const DVec bottom = (at(x0, y0 + 1) * (1.0 - ax)) + (at(x0 + 1, y0 + 1) * ax);

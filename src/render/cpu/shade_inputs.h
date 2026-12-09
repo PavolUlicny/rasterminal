@@ -22,12 +22,11 @@ namespace platform
 
 namespace render::cpu
 {
-    // An environment converted for the kernels. `view` points into the vectors, so the struct
-    // moves but does not copy.
+    // An environment converted for the kernels. `view` points into `cube`, so the struct moves
+    // but does not copy, and into the prepared environment's background, which must outlive it.
     struct ConvertedEnvironment
     {
         std::vector<float> cube;
-        std::vector<float> equirect;
         ShadeEnvironment view;
 
         ConvertedEnvironment() = default;
@@ -38,9 +37,10 @@ namespace render::cpu
         ConvertedEnvironment &operator=(ConvertedEnvironment &&) noexcept = default;
     };
 
-    // The specular cube with its borders, the equirectangular background and the irradiance of
-    // `environment`, in float. Throws std::invalid_argument for texel formats other than RGBA16F
-    // and RGBA32F.
+    // The specular cube of `environment` with its borders in float, its irradiance, and its
+    // equirectangular background in place. Throws std::invalid_argument for a specular cube
+    // neither RGBA16F nor RGBA32F, or a background that is not RGBA16F or whose level 0 lies past
+    // its texels.
     [[nodiscard]] ConvertedEnvironment convert_environment(const prep::Environment &environment);
 
     // The bytes convert_environment allocates for `environment`.
@@ -49,11 +49,13 @@ namespace render::cpu
     class ShadeScene
     {
       public:
-        // Converts what the kernels read of `scene`: the images the core material slots use, the
-        // materials, the environments and the BRDF table, on `pool`. Throws std::runtime_error
-        // when that needs more than `budget` bytes, before allocating it, and std::out_of_range
-        // for a material naming a texture, a texture naming an image or sampler, or a slot naming
-        // a channel the scene does not have.
+        // Converts what the kernels read of `scene`: the materials, the environments and the
+        // BRDF table, on `pool`. The images the core material slots use are sampled in place, so
+        // `scene` must stay alive and unchanged while frames render. Throws std::runtime_error
+        // when the conversion needs more than `budget` bytes, before allocating it, and
+        // std::out_of_range for a material naming a texture, a texture naming an image or
+        // sampler, a slot naming a channel the scene does not have, or an image whose levels or
+        // RGBA8 tail lie past its texels.
         void upload(
             const prep::PreparedScene &scene, uint64_t budget, platform::ThreadPool &pool, platform::Progress &progress
         );
@@ -70,8 +72,7 @@ namespace render::cpu
         [[nodiscard]] const float *srgb_table() const { return m_srgb.data(); }
 
       private:
-        std::vector<std::vector<int32_t>> m_images; // per scene image; empty when no slot reads it
-        std::vector<ShadeTexture> m_textures;       // per scene texture
+        std::vector<ShadeTexture> m_textures; // per scene texture
         std::vector<ShadeMaterial> m_materials;
         std::vector<ConvertedEnvironment> m_environments;
         std::vector<float> m_brdf;

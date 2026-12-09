@@ -208,8 +208,8 @@ namespace texture
         if constexpr (Fetch::WORDS == 1)
         {
             // A row's two texels are neighbors unless the wrap splits them, so one paired read
-            // takes both, and split lanes read the second again. The word past the last texel
-            // (ShadeTexture) keeps the paired read in the buffer.
+            // takes both, and split lanes read the second again. The image's tail
+            // (prep::RGBA8_TAIL_BYTES) keeps the paired read of its last texel in its texels.
             simd::Pair<i32x8> top = simd::gather_pair(tex.words, y0 + x.first);
             simd::Pair<i32x8> bottom = simd::gather_pair(tex.words, y1 + x.first);
             const m32x8 split = x.second != x.first + 1;

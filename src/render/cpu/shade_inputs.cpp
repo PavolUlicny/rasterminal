@@ -77,9 +77,42 @@ namespace render::cpu
             return out;
         }
 
+        // The kernels sample the background in place: level 0 lies in the texels at a whole
+        // word, and every word index fits an int32_t.
+        void check_background(const prep::PreparedImage &image)
+        {
+            if (image.format != prep::TexelFormat::RGBA16F)
+            {
+                throw std::invalid_argument("an environment background is not RGBA16F");
+            }
+            const prep::MipLevel &level = image.levels[0];
+            const uint64_t words = uint64_t{ level.width } * level.height * 2;
+            if (level.offset % 4 != 0 || level.offset > image.texels.size() ||
+                (image.texels.size() - level.offset) / 4 < words)
+            {
+                throw std::invalid_argument("an environment background's level lies past its texels");
+            }
+            if (words > uint64_t{ std::numeric_limits<int32_t>::max() })
+            {
+                throw std::invalid_argument("an environment background is too large for the CPU backend");
+            }
+        }
+
         size_t cube_levels(const prep::Environment &environment)
         {
             return std::min<size_t>(environment.specular.levels.size(), MAX_TEXTURE_LEVELS);
+        }
+
+        // The floats of the bordered specular cube.
+        size_t cube_floats(const prep::Environment &environment)
+        {
+            size_t floats = 0;
+            for (size_t k = 0; k < cube_levels(environment); ++k)
+            {
+                const size_t stride = size_t{ environment.specular.levels[k].width } + 2;
+                floats += stride * stride * 6 * RGB;
+            }
+            return floats;
         }
 
         // Sets each face corner of a bordered level to the mean of the three texels meeting there:
@@ -115,6 +148,36 @@ namespace render::cpu
                 out.push_back(t.x);
                 out.push_back(t.y);
                 out.push_back(t.z);
+            }
+        }
+
+        // The kernels sample a texture's prepared image in place (texture_sample.h): every level
+        // lies in the texels at a whole texel, an RGBA8 image has its tail, and every word index
+        // fits an int32_t.
+        void check_in_place(const prep::PreparedImage &image)
+        {
+            if (image.levels.size() > MAX_TEXTURE_LEVELS ||
+                image.texels.size() / 4 > uint64_t{ std::numeric_limits<int32_t>::max() })
+            {
+                throw std::runtime_error("a texture is too large for the CPU backend");
+            }
+            const uint64_t per_texel = texel_bytes(image.format);
+            uint64_t end = 0;
+            for (const prep::MipLevel &level : image.levels)
+            {
+                if (level.offset % per_texel != 0)
+                {
+                    throw std::out_of_range("a texture level does not start at a whole texel");
+                }
+                end = std::max(end, level.offset + (uint64_t{ level.width } * level.height * per_texel));
+            }
+            if (image.format == prep::TexelFormat::RGBA8)
+            {
+                end += prep::RGBA8_TAIL_BYTES;
+            }
+            if (end > image.texels.size())
+            {
+                throw std::out_of_range("a texture's levels or tail lie past its texels");
             }
         }
 
@@ -257,17 +320,11 @@ namespace render::cpu
         if (!environment.specular.levels.empty())
         {
             require_float(environment.specular);
-            for (size_t k = 0; k < cube_levels(environment); ++k)
-            {
-                const uint64_t stride = uint64_t{ environment.specular.levels[k].width } + 2;
-                floats += stride * stride * 6 * RGB;
-            }
+            floats += cube_floats(environment);
         }
         if (!environment.background.levels.empty())
         {
-            require_float(environment.background);
-            const prep::MipLevel &level = environment.background.levels[0];
-            floats += uint64_t{ level.width } * level.height * RGB;
+            check_background(environment.background);
         }
         return floats * sizeof(float);
     }
@@ -288,6 +345,8 @@ namespace render::cpu
                 cube.levels.push_back(decode_rgb(specular, level.offset, size_t{ level.width } * level.width * 6));
             }
             prep::BorderedCube bordered = prep::add_borders(cube, 0, nullptr);
+            cube = {};
+            out.cube.reserve(cube_floats(environment));
             for (size_t k = 0; k < bordered.levels.size(); ++k)
             {
                 const uint32_t size = specular.levels[k].width;
@@ -295,15 +354,18 @@ namespace render::cpu
                 view.cube_size[k] = static_cast<int32_t>(size);
                 view.cube_first[k] = static_cast<int32_t>(out.cube.size() / RGB);
                 append_rgb(out.cube, bordered.levels[k]);
+                bordered.levels[k] = {};
             }
             view.cube_levels = static_cast<int32_t>(bordered.levels.size());
         }
         const prep::PreparedImage &background = environment.background;
         if (!background.levels.empty())
         {
-            require_float(background);
+            check_background(background);
             const prep::MipLevel &level = background.levels[0];
-            append_rgb(out.equirect, decode_rgb(background, level.offset, size_t{ level.width } * level.height));
+            // The kernels gather 4-byte words from the bytes check_background accepted.
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+            view.equirect = reinterpret_cast<const int32_t *>(background.texels.data() + level.offset);
             view.equirect_width = static_cast<int32_t>(level.width);
             view.equirect_height = static_cast<int32_t>(level.height);
         }
@@ -312,7 +374,6 @@ namespace render::cpu
             copy3(view.sh[i], environment.irradiance.at(i));
         }
         view.cube = out.cube.empty() ? nullptr : out.cube.data();
-        view.equirect = out.equirect.empty() ? nullptr : out.equirect.data();
         return out;
     }
 
@@ -347,25 +408,15 @@ namespace render::cpu
                 used[texture.image] = true;
             }
         }
-        uint64_t total = 0;
-        std::vector<uint32_t> images;
         for (uint32_t i = 0; i < used.size(); ++i)
         {
-            if (!used[i])
+            if (used[i])
             {
-                continue;
+                check_in_place(scene.images[i]);
             }
-            const prep::PreparedImage &image = scene.images[i];
-            if (image.levels.size() > MAX_TEXTURE_LEVELS || image.texels.size() % 4 != 0 ||
-                image.texels.size() / 4 > uint64_t{ std::numeric_limits<int32_t>::max() })
-            {
-                throw std::runtime_error("a texture is too large for the CPU backend");
-            }
-            images.push_back(i);
-            total += image.texels.size() + sizeof(int32_t);
         }
-        total = std::accumulate(
-            scene.environments.begin(), scene.environments.end(), total,
+        uint64_t total = std::accumulate(
+            scene.environments.begin(), scene.environments.end(), uint64_t{ 0 },
             [](uint64_t sum, const prep::Environment &env) { return sum + converted_environment_bytes(env); }
         );
         const std::shared_ptr<const prep::PreparedImage> &brdf = scene.brdf_table;
@@ -378,7 +429,6 @@ namespace render::cpu
             );
         }
 
-        m_images.assign(scene.images.size(), {});
         m_environments.clear();
         m_environments.resize(scene.environments.size());
         m_brdf.assign(size_t{ table_size } * table_size * 2, 0.0f);
@@ -386,24 +436,16 @@ namespace render::cpu
         m_srgb = srgb_decoding();
         // Both backends report the upload as one unit of progress.
         progress.begin("upload", 1);
-        const size_t jobs = images.size() + scene.environments.size() + (has_table ? 1 : 0);
+        const size_t jobs = scene.environments.size() + (has_table ? 1 : 0);
         pool.parallel_for(
             jobs, 1,
             [&](size_t first, size_t end, size_t /*slot*/)
             {
                 for (size_t job = first; job < end; ++job)
                 {
-                    if (job < images.size())
+                    if (job < scene.environments.size())
                     {
-                        const prep::PreparedImage &image = scene.images[images[job]];
-                        std::vector<int32_t> &words = m_images[images[job]];
-                        words.resize((image.texels.size() / 4) + 1);
-                        std::memcpy(words.data(), image.texels.data(), image.texels.size());
-                    }
-                    else if (job < images.size() + scene.environments.size())
-                    {
-                        const size_t e = job - images.size();
-                        m_environments[e] = convert_environment(scene.environments[e]);
+                        m_environments[job] = convert_environment(scene.environments[job]);
                     }
                     else
                     {
@@ -423,14 +465,16 @@ namespace render::cpu
         for (size_t i = 0; i < scene.textures.size(); ++i)
         {
             const prep::Texture &texture = scene.textures[i];
-            if (texture.image >= scene.images.size() || m_images[texture.image].empty())
+            if (texture.image >= scene.images.size() || !used[texture.image])
             {
                 continue;
             }
             const prep::PreparedImage &image = scene.images[texture.image];
             const prep::Sampler &sampler = scene.samplers[texture.sampler];
             ShadeTexture &out = m_textures[i];
-            out.words = m_images[texture.image].data();
+            // The kernels gather 4-byte words from the bytes check_in_place accepted.
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+            out.words = reinterpret_cast<const int32_t *>(image.texels.data());
             out.format = image.format;
             out.mag = sampler.mag;
             out.min = sampler.min;

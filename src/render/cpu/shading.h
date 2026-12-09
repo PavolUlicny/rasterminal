@@ -122,9 +122,9 @@ namespace render::cpu
         int32_t cube_levels = 0;
         int32_t cube_size[MAX_TEXTURE_LEVELS] = {}; // without the border
         int32_t cube_first[MAX_TEXTURE_LEVELS] = {};
-        // The equirectangular background in float RGB triples, rows top first; null for an
-        // EXT_lights_image_based environment.
-        const float *equirect = nullptr;
+        // The prepared RGBA16F background, read in place as 4-byte words, two per texel, rows top
+        // first; null for an EXT_lights_image_based environment.
+        const int32_t *equirect = nullptr;
         int32_t equirect_width = 0;
         int32_t equirect_height = 0;
         float sh[9][3] = {}; // prep::Environment::irradiance

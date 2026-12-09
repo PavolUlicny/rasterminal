@@ -32,9 +32,10 @@ namespace render::cpu::RASTERMINAL_ISA
 
 #include "src/render/cpu/shared_math.h"
 
+#include "src/render/cpu/texture_sample.h"
+
 #include "src/render/cpu/environment_sample.h"
 #include "src/render/cpu/shade_isa.h"
-#include "src/render/cpu/texture_sample.h"
 
     namespace
     {
