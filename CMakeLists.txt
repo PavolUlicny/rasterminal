@@ -443,9 +443,13 @@ set(RASTERMINAL_LTO_LINK_OPTS
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<AND:$<CXX_COMPILER_ID:Clang,AppleClang>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>>:-Wno-unused-command-line-argument>)
 # Fast math is the exception. Each object, LTO included, keeps it from compilation, and at link
 # time the flag only adds crtfastmath.o, startup code that makes every thread flush subnormals to
-# zero. Loaders need subnormals: ufbx samples a stepped key one double past its time.
-set(RASTERMINAL_RELEASE_LINK_OPTS ${RASTERMINAL_RELEASE_OPTS})
-list(REMOVE_ITEM RASTERMINAL_RELEASE_LINK_OPTS -ffast-math)
+# zero. Loaders need subnormals: ufbx samples a stepped key one double past its time. MSVC-style
+# linkers take none of the compile options: lld-link reads each as an input file.
+set(RASTERMINAL_RELEASE_LINK_OPTS)
+if(RASTERMINAL_GNU_STYLE)
+  set(RASTERMINAL_RELEASE_LINK_OPTS ${RASTERMINAL_RELEASE_OPTS})
+  list(REMOVE_ITEM RASTERMINAL_RELEASE_LINK_OPTS -ffast-math)
+endif()
 target_link_options(rasterminal_release_opts INTERFACE
   ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_RELEASE_LINK_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
 
@@ -841,8 +845,11 @@ if(RASTERMINAL_BUILD_TESTS)
 
   add_library(rasterminal_test_opts INTERFACE)
   target_compile_options(rasterminal_test_opts INTERFACE ${RASTERMINAL_TEST_OPTS})
-  set(RASTERMINAL_TEST_LINK_OPTS ${RASTERMINAL_TEST_OPTS})
-  list(REMOVE_ITEM RASTERMINAL_TEST_LINK_OPTS -ffast-math)
+  set(RASTERMINAL_TEST_LINK_OPTS)
+  if(RASTERMINAL_GNU_STYLE)
+    set(RASTERMINAL_TEST_LINK_OPTS ${RASTERMINAL_TEST_OPTS})
+    list(REMOVE_ITEM RASTERMINAL_TEST_LINK_OPTS -ffast-math)
+  endif()
   target_link_options(rasterminal_test_opts INTERFACE
     ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_TEST_LINK_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
 
