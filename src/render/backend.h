@@ -32,6 +32,12 @@ namespace render
         Gpu,
     };
 
+    // The kind as --backend spells it.
+    [[nodiscard]] constexpr std::string_view backend_name(BackendKind kind) noexcept
+    {
+        return kind == BackendKind::Gpu ? "gpu" : "cpu";
+    }
+
     // The opaque surface under an output pixel in the last rendered frame. Transparent surfaces
     // are not in the visibility buffer, so a hit names what lies behind glass.
     struct Hit
@@ -158,6 +164,10 @@ namespace render
         std::string message;
         std::vector<std::string> devices; // every device found, in the --gpu index order
     };
+
+    // `devices` from a FallbackReason as lines of text without a final newline: a heading and
+    // one indented line per device, or one line saying there are none.
+    [[nodiscard]] std::string device_listing(const std::vector<std::string> &devices);
 
     // Safe to call on the device job's thread while the load job runs (PLAN 4.2). Fails without
     // RASTERMINAL_GPU in the build, with the build option named in the reason.

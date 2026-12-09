@@ -250,18 +250,7 @@ namespace app
         // The reason, then every device found with its --gpu index.
         std::string device_error(const render::FallbackReason &reason)
         {
-            std::string out = "no GPU backend: " + reason.message + '\n';
-            if (reason.devices.empty())
-            {
-                out += "rasterminal: no Vulkan devices found";
-                return out;
-            }
-            out += "rasterminal: Vulkan devices, by --gpu index:";
-            for (const std::string &device : reason.devices)
-            {
-                out += "\n  " + device;
-            }
-            return out;
+            return "no GPU backend: " + reason.message + "\nrasterminal: " + render::device_listing(reason.devices);
         }
 
         template <class T> void wait(std::future<T> &job, const platform::Progress &progress, ProgressLine &line)

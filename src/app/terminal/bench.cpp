@@ -157,16 +157,11 @@ namespace app
             std::vector<double> bytes;
         };
 
-        std::string_view backend_name(render::BackendKind kind)
-        {
-            return kind == render::BackendKind::Gpu ? "gpu" : "cpu";
-        }
-
         void print_text(const Report &report)
         {
             std::string out = "bench: " + report.file + "\n";
-            out += "  backend   " + std::string(backend_name(report.info.kind)) + ", " + report.info.device + ", " +
-                   std::to_string(report.threads) + " threads\n";
+            out += "  backend   " + std::string(render::backend_name(report.info.kind)) + ", " + report.info.device +
+                   ", " + std::to_string(report.threads) + " threads\n";
             out += "  size      " + std::to_string(report.width) + "x" + std::to_string(report.height);
             if (report.supersample > 1)
             {
@@ -226,7 +221,7 @@ namespace app
                 out += ':';
                 out += value;
             };
-            field("backend", json_string(backend_name(report.info.kind)));
+            field("backend", json_string(render::backend_name(report.info.kind)));
             field("device", json_string(report.info.device));
             field("threads", std::to_string(report.threads));
             field("width", std::to_string(report.width));

@@ -327,4 +327,18 @@ namespace render
             .message = "this build has no GPU backend (configured with -DRASTERMINAL_GPU=OFF)", .devices = {} } };
     }
 #endif
+
+    std::string device_listing(const std::vector<std::string> &devices)
+    {
+        if (devices.empty())
+        {
+            return "no Vulkan devices found";
+        }
+        std::string out = "Vulkan devices, by --gpu index:";
+        for (const std::string &device : devices)
+        {
+            out += "\n  " + device;
+        }
+        return out;
+    }
 } // namespace render
