@@ -53,14 +53,25 @@ namespace prep
             return steps;
         }
 
-        uint8_t srgb8(float linear)
+        // Positive floats below 2 in buckets of their top 16 bits (the exponent and 7 mantissa
+        // bits), each holding the code of its smallest value. A bucket spans 2^-7 of its values,
+        // closer than any two steps lie, so it holds at most one step.
+        constexpr size_t SRGB8_BUCKETS = 0x4000;
+
+        const std::array<uint8_t, SRGB8_BUCKETS> &srgb8_buckets()
         {
-            if (!std::isfinite(linear))
+            static const std::array<uint8_t, SRGB8_BUCKETS> buckets = []
             {
-                return 0;
-            }
-            const std::array<float, 255> &steps = srgb_steps();
-            return static_cast<uint8_t>(std::ranges::upper_bound(steps, linear) - steps.begin());
+                const std::array<float, 255> &steps = srgb_steps();
+                std::array<uint8_t, SRGB8_BUCKETS> out{};
+                for (size_t b = 0; b < out.size(); ++b)
+                {
+                    const auto smallest = std::bit_cast<float>(static_cast<uint32_t>(b << 16U));
+                    out.at(b) = static_cast<uint8_t>(std::ranges::upper_bound(steps, smallest) - steps.begin());
+                }
+                return out;
+            }();
+            return buckets;
         }
 
         // Rounds to nearest, halves up. Clamping first keeps the sum non-negative and in range, so
@@ -463,6 +474,22 @@ namespace prep
             return 16;
         }
         return 4;
+    }
+
+    uint8_t srgb8(float linear)
+    {
+        const auto bits = std::bit_cast<uint32_t>(linear);
+        if (!std::isfinite(linear) || (bits >> 31U) != 0)
+        {
+            return 0;
+        }
+        const size_t bucket = bits >> 16U;
+        if (bucket >= SRGB8_BUCKETS)
+        {
+            return UINT8_MAX;
+        }
+        const uint8_t code = srgb8_buckets()[bucket];
+        return code < UINT8_MAX && srgb_steps()[code] <= linear ? code + 1 : code;
     }
 
     float srgb_to_linear(float encoded)

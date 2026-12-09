@@ -16,6 +16,10 @@ namespace prep
     // The exact piecewise sRGB decode, not a gamma approximation.
     [[nodiscard]] float srgb_to_linear(float encoded);
 
+    // The nearest 8-bit sRGB code of a linear value: the number of codes k whose midpoint
+    // (k + 0.5) / 255 decodes to at most `linear`. Non-finite values become 0.
+    [[nodiscard]] uint8_t srgb8(float linear);
+
     // Round to nearest even; overflow becomes infinity.
     [[nodiscard]] uint16_t float_to_half(float value);
     [[nodiscard]] float half_to_float(uint16_t half);

@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -261,6 +262,46 @@ TEST(prep_textures, box_filter_at_odd_sizes)
     const prep::TextureResult mean = prepare(with_image(rgba8(3, 3, grid)), { scene_use(0, false) });
     ASSERT_EQ(mean.images[0].levels.size(), size_t{ 2 });
     ASSERT_EQ(static_cast<int>(at(mean.images[0], 1, 0, 0)[0]), 40);
+}
+
+// srgb8 is defined as the number of code midpoints at or below the value; its bucketed lookup
+// must agree at every midpoint, a few ulps around it, every bucket edge and the special values.
+TEST(prep_textures, srgb8_counts_the_midpoints_at_or_below)
+{
+    std::array<float, 255> steps{};
+    for (size_t k = 0; k < steps.size(); ++k)
+    {
+        steps.at(k) = prep::srgb_to_linear((static_cast<float>(k) + 0.5f) / 255.0f);
+    }
+    const auto check = [&](uint32_t bits)
+    {
+        const auto value = std::bit_cast<float>(bits);
+        const auto want =
+            std::isfinite(value) ? static_cast<uint8_t>(std::ranges::upper_bound(steps, value) - steps.begin()) : 0;
+        if (prep::srgb8(value) != want)
+        {
+            ASSERT_FAIL("bits " + std::to_string(bits));
+        }
+    };
+    for (const float step : steps)
+    {
+        const auto bits = std::bit_cast<uint32_t>(step);
+        for (uint32_t d = 0; d <= 64; ++d)
+        {
+            check(bits - d);
+            check(bits + d);
+        }
+    }
+    for (uint32_t bucket = 0; bucket <= 0x4000; ++bucket)
+    {
+        check(bucket << 16U);
+        check((bucket << 16U) - 1U);
+    }
+    for (const float special : { -1.0f, -0.0f, 0.0f, 1.0f, 2.0f, 1e30f, std::numeric_limits<float>::infinity(),
+                                 -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN() })
+    {
+        check(std::bit_cast<uint32_t>(special));
+    }
 }
 
 TEST(prep_textures, srgb_filters_in_linear)
