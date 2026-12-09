@@ -186,6 +186,10 @@ namespace
         // Some PTY drivers let owners bypass exclusivity, so also remove permissions.
         ASSERT_TRUE(fchmod(fd, 0) == 0);
         ScopedFd denied(open(path, O_WRONLY | O_NOCTTY | O_NONBLOCK));
+        if (denied.fd >= 0 && geteuid() == 0)
+        {
+            SKIP("root opens the terminal past TIOCEXCL and its mode here");
+        }
         ASSERT_TRUE(denied.fd < 0);
         ASSERT_EQ(errno, EACCES);
     }
