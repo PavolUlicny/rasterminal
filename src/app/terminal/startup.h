@@ -15,6 +15,7 @@
 
 namespace platform
 {
+    class Progress;
     class ThreadPool;
 } // namespace platform
 
@@ -49,6 +50,20 @@ namespace app
     // count, bounds, materials, joint sets and morph targets. Materials, environments without
     // their texels, notes and the metadata stay. No backend accepts the scene afterwards.
     void drop_uploaded(prep::PreparedScene &scene, render::BackendKind backend);
+
+    // PLAN 4.2 step 2, the load job: imports `file` and prepares it on `pool`. Once import
+    // succeeds, the environment the settings choose decodes and prepares on a thread of its own
+    // beside the scene's preparation when the pool has more than one slot, and after it
+    // otherwise. `progress` sees every stage, the environment's last, and once it is cancelled
+    // the call returns "<file>: cancelled" with the environment stopped. Errors are the whole
+    // message, as start's; `notes` gets the import's notes either way.
+    [[nodiscard]] platform::Expected<prep::PreparedScene, std::string> load_scene(
+        const viewer::Settings &settings,
+        const std::string &file,
+        platform::ThreadPool &pool,
+        platform::Progress &progress,
+        importer::Diagnostics &notes
+    );
 
     // The pool size: -j, else the hardware threads.
     [[nodiscard]] size_t thread_count(const viewer::Settings &settings);

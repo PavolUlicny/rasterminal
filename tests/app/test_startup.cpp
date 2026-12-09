@@ -1,11 +1,22 @@
 #include "tests/test.h"
 #include "src/app/terminal/startup.h"
+#include "src/import/diagnostics.h"
+#include "src/import/import.h"
+#include "src/platform/expected.h"
+#include "src/platform/progress.h"
+#include "src/platform/thread_pool.h"
 #include "src/prep/environment.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
+#include "src/viewer/settings.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 namespace
@@ -41,6 +52,28 @@ namespace
             p.joints[0].weights.assign(3, { 1, 0, 0, 0 });
         }
         return p;
+    }
+
+    constexpr const char *FIXTURE = "tests/fixtures/blend_stack.gltf";
+
+    platform::Expected<prep::PreparedScene, std::string>
+    load(const viewer::Settings &settings, const std::string &file, size_t threads)
+    {
+        platform::ThreadPool pool(threads);
+        platform::Progress progress;
+        importer::Diagnostics notes;
+        return app::load_scene(settings, file, pool, progress, notes);
+    }
+
+    // The environment's bytes, which are all that preparing it beside the scene could change.
+    std::vector<uint8_t> environment_bytes(const prep::Environment &env)
+    {
+        std::vector<uint8_t> out(env.specular.texels);
+        out.insert(out.end(), env.background.texels.begin(), env.background.texels.end());
+        const size_t at = out.size();
+        out.resize(at + sizeof(env.irradiance));
+        std::memcpy(out.data() + at, env.irradiance.data(), sizeof(env.irradiance));
+        return out;
     }
 
     prep::PreparedScene uploaded_scene()
@@ -149,4 +182,71 @@ TEST(startup, drop_after_cpu_upload_keeps_what_the_cpu_backend_renders_from)
     ASSERT_EQ(scene.environments[0].background.texels.size(), size_t{ 16 });
     ASSERT_TRUE(scene.brdf_table != nullptr);
     ASSERT_TRUE(scene.upload_data_dropped);
+}
+
+// One slot prepares the environment after the scene and more prepare it beside; the bytes match.
+TEST(startup, load_scene_is_the_same_beside_or_after)
+{
+    const viewer::Settings settings;
+    const auto after = load(settings, FIXTURE, 1);
+    const auto beside = load(settings, FIXTURE, 16);
+    ASSERT_TRUE(after.has_value());
+    ASSERT_TRUE(beside.has_value());
+    ASSERT_EQ(after->environments.size(), beside->environments.size());
+    ASSERT_TRUE(environment_bytes(after->environments[0]) == environment_bytes(beside->environments[0]));
+    ASSERT_EQ(after->meshes.size(), beside->meshes.size());
+}
+
+// An unreadable environment file and a failing import each give their own message, the import's
+// first, and a failed load leaves nothing behind (ASan checks the leaks).
+TEST(startup, load_scene_failures)
+{
+    viewer::Settings unreadable;
+    unreadable.environment = { viewer::EnvironmentSource::File, "tests/fixtures/missing.hdr" };
+    const std::string missing_model = "tests/fixtures/missing.gltf";
+    const std::string import_error =
+        missing_model + ": " + importer::import_scene(missing_model, importer::ImportOptions{}).error;
+    for (const size_t threads : { size_t{ 1 }, size_t{ 4 } })
+    {
+        const auto bad_environment = load(unreadable, FIXTURE, threads);
+        ASSERT_FALSE(bad_environment.has_value());
+        ASSERT_TRUE(bad_environment.error() == "tests/fixtures/missing.hdr: cannot read the file");
+
+        const auto bad_model = load(viewer::Settings{}, missing_model, threads);
+        ASSERT_FALSE(bad_model.has_value());
+        ASSERT_TRUE(bad_model.error() == import_error);
+
+        const auto both = load(unreadable, missing_model, threads);
+        ASSERT_FALSE(both.has_value());
+        ASSERT_TRUE(both.error() == import_error);
+    }
+}
+
+// A cancel once import has ended lands while the environment, which takes tens of milliseconds
+// on any pool, is still preparing; the load returns promptly with the cancelled error.
+TEST(startup, load_scene_cancellation)
+{
+    for (const size_t threads : { size_t{ 1 }, size_t{ 4 } })
+    {
+        platform::ThreadPool pool(threads);
+        platform::Progress progress;
+        importer::Diagnostics notes;
+        std::optional<platform::Expected<prep::PreparedScene, std::string>> result;
+        std::thread worker([&] { result.emplace(app::load_scene(viewer::Settings{}, FIXTURE, pool, progress, notes)); }
+        );
+        const auto importing = [&progress]
+        {
+            const std::string_view stage = progress.snapshot().stage;
+            return stage.empty() || stage == "reading" || stage == "decoding images";
+        };
+        while (importing())
+        {
+            std::this_thread::yield();
+        }
+        progress.cancel();
+        worker.join();
+        ASSERT_TRUE(result.has_value());
+        ASSERT_FALSE(result->has_value());
+        ASSERT_TRUE(result->error() == std::string(FIXTURE) + ": cancelled");
+    }
 }

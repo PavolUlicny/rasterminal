@@ -40,7 +40,8 @@ namespace app
     {
         using Clock = std::chrono::steady_clock;
 
-        // How often the waiting thread redraws the progress line; ProgressLine limits the rate.
+        // How often a waiting thread redraws the progress line or replays the environment's progress
+        // on it; ProgressLine limits the rate.
         constexpr std::chrono::milliseconds POLL{ 20 };
 
         double ms_since(Clock::time_point since)
@@ -89,6 +90,131 @@ namespace app
             return std::optional<scene::Image>{ std::move(image) };
         }
 
+        // The chosen environment, decoded and prepared. Beside, both run on a thread of their own
+        // from construction on, sharing the pool with the scene's preparation; the thread reports
+        // to its own Progress, since the line shows one stage at a time, and join replays that on
+        // the load's. Otherwise decode and join do the work on the caller.
+        class EnvironmentJob
+        {
+          public:
+            EnvironmentJob(const viewer::EnvironmentChoice &choice, platform::ThreadPool &pool, bool beside)
+                : m_choice(choice), m_pool(pool)
+            {
+                if (beside && choice.source != viewer::EnvironmentSource::None)
+                {
+                    m_decoded = m_decode_done.get_future();
+                    m_prepared = std::async(std::launch::async, [this] { return run(); });
+                }
+            }
+
+            // A load that ends early ends the thread with it.
+            ~EnvironmentJob()
+            {
+                if (m_prepared.valid())
+                {
+                    m_progress.cancel();
+                    m_prepared.wait();
+                }
+            }
+
+            EnvironmentJob(const EnvironmentJob &) = delete;
+            EnvironmentJob &operator=(const EnvironmentJob &) = delete;
+            EnvironmentJob(EnvironmentJob &&) = delete;
+            EnvironmentJob &operator=(EnvironmentJob &&) = delete;
+
+            // The error of an --environment file that does not decode. The built-in image fails
+            // only by throwing, which join rethrows, so only a file is waited for.
+            [[nodiscard]] std::optional<std::string> decode()
+            {
+                if (m_prepared.valid())
+                {
+                    if (m_choice.source == viewer::EnvironmentSource::File)
+                    {
+                        return m_decoded.get();
+                    }
+                    return std::nullopt;
+                }
+                auto image = environment_image(m_choice);
+                if (!image)
+                {
+                    return std::move(image.error());
+                }
+                if (std::optional<scene::Image> &decoded = *image)
+                {
+                    m_image = std::move(*decoded);
+                }
+                return std::nullopt;
+            }
+
+            // Called after decode reported no error, for a choice other than `none`. Passes a
+            // cancel of `progress` on to the thread.
+            [[nodiscard]] platform::Expected<prep::Environment, std::string> join(platform::Progress &progress)
+            {
+                if (!m_prepared.valid())
+                {
+                    return prep::prepare_environment(std::move(m_image), &m_pool, &progress);
+                }
+                uint64_t shown = 0;
+                bool begun = false;
+                for (bool ready = false; !ready;)
+                {
+                    ready = m_prepared.wait_for(POLL) == std::future_status::ready;
+                    if (progress.cancelled())
+                    {
+                        m_progress.cancel();
+                    }
+                    const platform::Progress::Snapshot snapshot = m_progress.snapshot();
+                    if (snapshot.total == 0)
+                    {
+                        continue;
+                    }
+                    if (!begun)
+                    {
+                        progress.begin("environment", snapshot.total);
+                        begun = true;
+                    }
+                    progress.advance(snapshot.done - shown);
+                    shown = snapshot.done;
+                }
+                return m_prepared.get();
+            }
+
+          private:
+            platform::Expected<prep::Environment, std::string> run()
+            {
+                scene::Image image;
+                try
+                {
+                    auto decoded = environment_image(m_choice);
+                    if (!decoded)
+                    {
+                        m_decode_done.set_value(decoded.error());
+                        return platform::Unexpected{ std::move(decoded.error()) };
+                    }
+                    if (std::optional<scene::Image> &value = *decoded)
+                    {
+                        image = std::move(*value);
+                    }
+                    m_decode_done.set_value(std::nullopt);
+                }
+                catch (...)
+                {
+                    m_decode_done.set_exception(std::current_exception());
+                    throw;
+                }
+                return prep::prepare_environment(std::move(image), &m_pool, &m_progress);
+            }
+
+            viewer::EnvironmentChoice m_choice;
+            platform::ThreadPool &m_pool;
+            scene::Image m_image; // decoded on the caller
+            platform::Progress m_progress;
+            std::promise<std::optional<std::string>> m_decode_done;
+            std::future<std::optional<std::string>> m_decoded;
+            // Declared last, so the thread ends before anything it uses is destroyed.
+            std::future<platform::Expected<prep::Environment, std::string>> m_prepared;
+        };
+
         LoadResult load(
             const viewer::Settings &settings,
             const std::string &file,
@@ -98,37 +224,7 @@ namespace app
         {
             const Clock::time_point began = Clock::now();
             LoadResult result;
-            importer::ImportOptions options;
-            options.pool = &pool;
-            options.progress = &progress;
-            importer::ImportResult imported = importer::import_scene(file, options);
-            result.notes = std::move(imported.diagnostics);
-            if (!imported.ok)
-            {
-                result.scene = platform::Unexpected{ file + ": " + imported.error };
-                result.ms = ms_since(began);
-                return result;
-            }
-            auto environment = environment_image(settings.environment);
-            if (!environment)
-            {
-                result.scene = platform::Unexpected{ std::move(environment.error()) };
-                result.ms = ms_since(began);
-                return result;
-            }
-            prep::PrepareOptions prepare;
-            if (environment->has_value())
-            {
-                prepare.environment = [image = std::move(**environment), &pool, &progress]() mutable
-                { return prep::prepare_environment(std::move(image), &pool, &progress); };
-            }
-            prepare.geometry.smooth_angle_degrees = static_cast<float>(settings.smooth_angle);
-            prepare.max_anisotropy = settings.max_anisotropy;
-            result.scene = prep::prepare_scene(std::move(imported.scene), prepare, &pool, &progress);
-            if (!result.scene)
-            {
-                result.scene = platform::Unexpected{ file + ": " + result.scene.error() };
-            }
+            result.scene = load_scene(settings, file, pool, progress, result.notes);
             result.ms = ms_since(began);
             return result;
         }
@@ -221,6 +317,45 @@ namespace app
             release(environment.background.texels);
         }
         scene.brdf_table = nullptr;
+    }
+
+    platform::Expected<prep::PreparedScene, std::string> load_scene(
+        const viewer::Settings &settings,
+        const std::string &file,
+        platform::ThreadPool &pool,
+        platform::Progress &progress,
+        importer::Diagnostics &notes
+    )
+    {
+        importer::ImportOptions options;
+        options.pool = &pool;
+        options.progress = &progress;
+        importer::ImportResult imported = importer::import_scene(file, options);
+        notes = std::move(imported.diagnostics);
+        if (!imported.ok)
+        {
+            return platform::Unexpected{ file + ": " + imported.error };
+        }
+        // Started only now: beside import it would add its memory to the peak of image decoding,
+        // which lies above that of the scene's preparation.
+        EnvironmentJob environment(settings.environment, pool, pool.concurrency() > 1);
+        if (std::optional<std::string> error = environment.decode())
+        {
+            return platform::Unexpected{ std::move(*error) };
+        }
+        prep::PrepareOptions prepare;
+        if (settings.environment.source != viewer::EnvironmentSource::None)
+        {
+            prepare.environment = [&environment, &progress] { return environment.join(progress); };
+        }
+        prepare.geometry.smooth_angle_degrees = static_cast<float>(settings.smooth_angle);
+        prepare.max_anisotropy = settings.max_anisotropy;
+        auto scene = prep::prepare_scene(std::move(imported.scene), prepare, &pool, &progress);
+        if (!scene)
+        {
+            return platform::Unexpected{ file + ": " + scene.error() };
+        }
+        return scene;
     }
 
     size_t thread_count(const viewer::Settings &settings)
