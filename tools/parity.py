@@ -13,6 +13,9 @@ extra scenes its table entry names. The CPU image is compared with each GPU imag
 parity limits and with its reference under the reference limits. Images go to DIR/renders,
 difference images to DIR/diff, and the results to DIR/report.md and DIR/report.json.
 
+Every render passes --max-anisotropy 1: anisotropic filtering is implementation-defined (PLAN
+5.13), so it stays out of these comparisons and task 4.1 checks it separately.
+
 A missing reference fails, unless pending.txt in the reference directory lists the scene as
 pending; its renders still run parity. A pending variant does not render at all. A reference
 that a pending entry covers fails as stale, whether or not the run selects it.
@@ -65,7 +68,7 @@ VARIANTS = (
     Variant("back-faces-kept", ("--no-cull",)),
     Variant("back-faces-highlighted", ("--backface-highlight",)),
     Variant("textures-off", ("--no-textures",)),
-    Variant("shadows", ("--shadows",), ("LightsPunctualLamp",)),
+    Variant("shadows", ("--shadows",), ("LightsPunctualLamp", "spot_wide")),
     Variant("ground-color", ("--ground", "--background", "color")),
     Variant("ground-gradient", ("--ground", "--background", "gradient")),
     Variant("ground-environment", ("--ground", "--background", "environment")),
@@ -166,7 +169,7 @@ def scene_flags(scene):
 def render_command(rasterminal, out_path, size, backend, scene_args, variant_flags, model, threads=None):
     # Variant flags come last so the FXAA and supersampling variants override the base.
     cmd = [str(rasterminal), "--no-config", "--output", str(out_path), "--size", size, *backend.flags,
-           "--no-fxaa", "--supersample", "1", *scene_args, *variant_flags]
+           "--no-fxaa", "--supersample", "1", "--max-anisotropy", "1", *scene_args, *variant_flags]
     if threads is not None:
         cmd += ["-j", str(threads)]
     cmd.append(str(model))

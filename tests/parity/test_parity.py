@@ -119,7 +119,8 @@ class ParityRunnerTest(unittest.TestCase):
                                               if s.name == "DamagedHelmet"), self.cache))
         output = str(self.out / "renders/DamagedHelmet.style-unlit.gpu0.png")
         self.assertIn(["--no-config", "--output", output, "--size", "4x4", "--backend", "gpu", "--gpu", "0",
-                       "--no-fxaa", "--supersample", "1", "--style", "unlit", model], [c["args"] for c in calls])
+                       "--no-fxaa", "--supersample", "1", "--max-anisotropy", "1", "--style", "unlit", model],
+                      [c["args"] for c in calls])
         self.assertEqual(len(calls), 4)
 
     def test_failed_render_fails_its_rows_and_the_run_continues(self):
@@ -195,6 +196,18 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual([c["isa"] for c in calls], [None, "baseline"])
         self.assertIn(("points", "", "cpu/cpu-baseline", "pass"), self.summary(report))
+
+    def test_every_render_turns_anisotropic_filtering_off(self):
+        # The limits assume it: anisotropic filtering is implementation-defined (PLAN 5.13).
+        self.place("Cameras")
+        self.pend("scene Cameras 6.2 scene cameras", "scene points 5.4 points")
+        proc, _, calls = self.run_parity({"cameras": 2}, "--scene", "Cameras", "--scene", "points", "--backends",
+                                         "cpu,gpu:0", "--threads-check", "--baseline-check")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        renders = [c["args"] for c in calls if "--output" in c["args"]]
+        self.assertEqual(len(renders), 18)
+        for args in renders:
+            self.assertTrue(fake_rasterminal.contains(args, ["--max-anisotropy", "1"]), args)
 
     def test_missing_reference_fails(self):
         proc, report, _ = self.run_parity({}, "--scene", "points", "--backends", "cpu")
@@ -402,7 +415,7 @@ class VariantTableTest(unittest.TestCase):
                       ("--supersample", "2"), ("--fxaa",)):
             self.assertTrue(self.covered(flags), f"no variant with {' '.join(flags)}")
         shadows = [v for v in parity.VARIANTS if "--shadows" in v.flags]
-        self.assertTrue(any("LightsPunctualLamp" in v.extra_scenes for v in shadows))
+        self.assertTrue(any({"LightsPunctualLamp", "spot_wide"} <= set(v.extra_scenes) for v in shadows))
 
     def test_variant_names_are_unique_kebab_case(self):
         names = [v.name for v in parity.VARIANTS]
