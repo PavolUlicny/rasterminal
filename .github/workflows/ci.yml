@@ -260,6 +260,36 @@ jobs:
           RASTERMINAL_CPU_ISA: baseline
         run: ctest --test-dir build -C Release -R '^rasterminal_tests$' --output-on-failure
 
+      # The references are this build's kind: portable Release at the avx2 level.
+      - name: Read the sample-assets commit
+        id: scenes
+        if: >-
+          runner.os == 'Linux' && runner.arch == 'X64' && matrix.label == 'gcc'
+          && matrix.build_type == 'Release' && matrix.portable == 'ON'
+        run: echo "commit=$(awk '$1 == "sample-assets" { print $2 }' tests/scenes/manifest.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the parity scenes
+        if: steps.scenes.outcome == 'success'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/rasterminal/glTF-Sample-Assets
+          key: parity-scenes-${{ steps.scenes.outputs.commit }}
+
+      - name: Parity on the ci set (CPU and lavapipe)
+        id: parity
+        if: steps.scenes.outcome == 'success'
+        run: |
+          python3 tools/fetch_scenes.py --set ci > /dev/null
+          python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
+            --set ci --backends cpu,gpu:0 --out parity -j 4
+
+      - name: Upload the parity report
+        if: failure() && steps.parity.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: parity-report
+          path: parity/
+
       # Portable builds reach the AVX2 kernels only through runtime dispatch, so this is where a
       # kernel that silently stopped vectorizing would go unnoticed.
       - name: Check vectorization
