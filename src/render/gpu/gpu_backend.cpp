@@ -2,9 +2,12 @@
 #include "src/render/backend.h"
 
 #include <memory>
+#include <string>
+#include <vector>
 
 #ifdef RASTERMINAL_GPU
 #include "src/frame/frame_desc.h"
+#include "src/frame/runtime.h"
 #include "src/platform/progress.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/background.h"
@@ -27,7 +30,6 @@
 #include <optional>
 #include <ratio>
 #include <stdexcept>
-#include <string>
 #include <string_view>
 #include <utility>
 #endif
@@ -43,6 +45,12 @@ namespace render
         constexpr const char *READBACK_PASS = "readback";
 
         using Clock = std::chrono::steady_clock;
+
+        // Assigning {} to a vector keeps its buffer; a swap with an empty one frees it.
+        template <class T> void release(std::vector<T> &values)
+        {
+            std::vector<T>().swap(values);
+        }
 
         class GpuBackend final : public Backend
         {
@@ -89,6 +97,38 @@ namespace render
                 m_materials.upload(scene, gpu::Environments::slots_used(scene), progress);
                 m_environments.upload(scene);
                 progress.advance();
+            }
+
+            void release_uploaded(prep::PreparedScene &scene) override
+            {
+                for (prep::PreparedMesh &mesh : scene.meshes)
+                {
+                    for (prep::PreparedPrimitive &primitive : mesh.primitives)
+                    {
+                        if (!frame::deformable(primitive))
+                        {
+                            release(primitive.positions);
+                            release(primitive.normals);
+                            release(primitive.tangents);
+                        }
+                        release(primitive.uvs);
+                        release(primitive.colors);
+                        release(primitive.indices);
+                        release(primitive.edge_masks);
+                        release(primitive.edges);
+                    }
+                }
+                release(scene.layer_table);
+                release(scene.images);
+                release(scene.samplers);
+                release(scene.textures);
+                for (prep::Environment &environment : scene.environments)
+                {
+                    release(environment.specular.texels);
+                    release(environment.background.texels);
+                }
+                scene.brdf_table = nullptr;
+                scene.upload_data_dropped = true;
             }
 
             const Image &render(const frame::FrameDesc &frame) override

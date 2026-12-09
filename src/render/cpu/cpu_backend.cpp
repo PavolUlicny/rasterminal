@@ -117,6 +117,17 @@ namespace render
                 m_scene = &scene;
             }
 
+            // Renders from the scene in place but for the specular cubes, which upload converted.
+            void release_uploaded(prep::PreparedScene &scene) override
+            {
+                for (prep::Environment &environment : scene.environments)
+                {
+                    // Assigning {} would keep the buffer.
+                    std::vector<uint8_t>().swap(environment.specular.texels);
+                }
+                scene.upload_data_dropped = true;
+            }
+
             const Image &render(const frame::FrameDesc &frame) override
             {
                 const Clock::time_point start = Clock::now();

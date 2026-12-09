@@ -271,52 +271,7 @@ namespace app
                 line.update(progress.snapshot(), Clock::now());
             }
         }
-
-        // Assigning {} to a vector keeps its buffer; a swap with an empty one frees it.
-        template <class T> void release(std::vector<T> &values)
-        {
-            std::vector<T>().swap(values);
-        }
     } // namespace
-
-    void drop_uploaded(prep::PreparedScene &scene, render::BackendKind backend)
-    {
-        for (prep::Environment &environment : scene.environments)
-        {
-            release(environment.specular.texels);
-        }
-        scene.upload_data_dropped = true;
-        if (backend == render::BackendKind::Cpu)
-        {
-            return;
-        }
-        for (prep::PreparedMesh &mesh : scene.meshes)
-        {
-            for (prep::PreparedPrimitive &primitive : mesh.primitives)
-            {
-                if (primitive.targets.empty() && primitive.joints.empty())
-                {
-                    release(primitive.positions);
-                    release(primitive.normals);
-                    release(primitive.tangents);
-                }
-                release(primitive.uvs);
-                release(primitive.colors);
-                release(primitive.indices);
-                release(primitive.edge_masks);
-                release(primitive.edges);
-            }
-        }
-        release(scene.layer_table);
-        release(scene.images);
-        release(scene.samplers);
-        release(scene.textures);
-        for (prep::Environment &environment : scene.environments)
-        {
-            release(environment.background.texels);
-        }
-        scene.brdf_table = nullptr;
-    }
 
     platform::Expected<prep::PreparedScene, std::string> load_scene(
         const viewer::Settings &settings,
@@ -464,7 +419,7 @@ namespace app
             return platform::Unexpected{ std::string("upload: ") + e.what() };
         }
         out->times.upload = ms_since(upload_start);
-        drop_uploaded(out->scene, out->backend->info().kind);
+        out->backend->release_uploaded(out->scene);
         return out;
     }
 } // namespace app
