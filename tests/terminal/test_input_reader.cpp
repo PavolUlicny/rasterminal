@@ -808,23 +808,26 @@ namespace
         int step = 10;
         for (const int signal : WAKING_SIGNALS)
         {
+            Clock::time_point before_kill;
             std::thread sender(
-                [signal]
+                [signal, &before_kill]
                 {
                     std::this_thread::sleep_for(milliseconds(50));
+                    before_kill = Clock::now();
                     kill(getpid(), signal);
                 }
             );
             const Clock::time_point begin = Clock::now();
             in.reader.wait(begin + LONG_WAIT);
-            const Clock::duration waited = Clock::now() - begin;
+            const Clock::time_point end = Clock::now();
             sender.join();
             const bool recorded = signal == SIGINT    ? platform::interrupt_requested()
                                   : signal == SIGTSTP ? platform::suspend_requested()
                                                       : true;
             clear_requests();
-            // Ending before the signal was sent is as wrong as sleeping through it.
-            if (!recorded || waited < milliseconds(50) || waited >= LONG_WAIT / 2)
+            // Ending before the signal was sent is as wrong as sleeping through it. The sender's
+            // sleep can start before `begin` is read, so the bound is its own clock reading.
+            if (!recorded || end < before_kill || end - begin >= LONG_WAIT / 2)
             {
                 return step;
             }
