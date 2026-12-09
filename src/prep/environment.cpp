@@ -204,20 +204,27 @@ namespace prep
             }
         }
 
-        PreparedImage encode_cube(const FloatCube &cube, platform::ThreadPool *pool)
+        // An RGBA16F cube of `levels` levels from `size` down, its texels sized and zero.
+        PreparedImage cube_layout(uint32_t size, size_t levels)
         {
             PreparedImage image;
             image.format = TexelFormat::RGBA16F;
             image.layers = 6;
             image.linear = true;
             size_t offset = 0;
-            for (size_t k = 0; k < cube.levels.size(); ++k)
+            for (size_t k = 0; k < levels; ++k)
             {
-                const uint32_t size = cube.level_size(k);
-                image.levels.push_back(MipLevel{ size, size, offset });
-                offset += cube.levels[k].size() * RGBA16F_BYTES;
+                const uint32_t level_size = std::max<uint32_t>(1, size >> k);
+                image.levels.push_back(MipLevel{ level_size, level_size, offset });
+                offset += size_t{ level_size } * level_size * 6 * RGBA16F_BYTES;
             }
             image.texels.resize(offset);
+            return image;
+        }
+
+        PreparedImage encode_cube(const FloatCube &cube, platform::ThreadPool *pool)
+        {
+            PreparedImage image = cube_layout(cube.size, cube.levels.size());
             for (size_t k = 0; k < cube.levels.size(); ++k)
             {
                 store_texels(cube.levels[k], image.texels.data() + image.levels[k].offset, pool);
@@ -291,15 +298,16 @@ namespace prep
             }
         }
 
-        // The specular cube from a source cube with its mip chain: level 0 resampled to
-        // SPECULAR_SIZE, then one GGX level per roughness step. Returns false when stopped.
+        // The specular cube from a source cube with its mip chain, stored as RGBA16F: level 0
+        // resampled to SPECULAR_SIZE, then one GGX level per roughness step. Returns false when
+        // stopped.
         template <class Stopped>
         bool prefilter(
             const FloatCube &source,
             platform::ThreadPool *pool,
             platform::Progress *progress,
             const Stopped &stopped,
-            FloatCube &out
+            PreparedImage &out
         )
         {
             // Level 0 is a mirror and takes no samples; GGX at alpha 0 has no finite pdf.
@@ -317,13 +325,11 @@ namespace prep
             }
             const BorderedCube bordered = add_borders(source, first_read, pool);
 
-            out.size = SPECULAR_SIZE;
-            out.levels.assign(SPECULAR_LEVELS, {});
+            out = cube_layout(SPECULAR_SIZE, SPECULAR_LEVELS);
             for (uint32_t k = 0; k < SPECULAR_LEVELS; ++k)
             {
-                const uint32_t size = out.level_size(k);
-                std::vector<vec3> &texels = out.levels[k];
-                texels.resize(size_t{ size } * size * 6);
+                const uint32_t size = out.levels[k].width;
+                uint8_t *texels = out.texels.data() + out.levels[k].offset;
                 const std::vector<PrefilterSample> &samples = level_samples[k];
                 for_cube_rows(
                     pool, size, std::max<size_t>(1, samples.size()), stopped,
@@ -332,10 +338,10 @@ namespace prep
                         for (uint32_t x = 0; x < size; ++x)
                         {
                             const vec3 n = cube_texel_direction(size, face, x, y);
-                            vec3 &result = texels[(((size_t{ face } * size) + y) * size) + x];
+                            uint8_t *result = texels + (((((size_t{ face } * size) + y) * size) + x) * RGBA16F_BYTES);
                             if (k == 0)
                             {
-                                result = sample_cube(source, 0, n);
+                                store_rgba16f(sample_cube(source, 0, n), result);
                                 continue;
                             }
                             const vec3 up =
@@ -351,7 +357,7 @@ namespace prep
                                 sum += sample_bordered(bordered, s.level, s.fraction, l) * s.weight;
                                 weight += s.weight;
                             }
-                            result = sum / weight;
+                            store_rgba16f(sum / weight, result);
                         }
                     }
                 );
@@ -525,13 +531,7 @@ namespace prep
         advance();
         std::vector<vec3>().swap(source->texels);
 
-        FloatCube specular;
-        if (stopped() || !prefilter(cube, pool, progress, stopped, specular))
-        {
-            return Unexpected{ std::string(CANCELLED) };
-        }
-        env.specular = encode_cube(specular, pool);
-        if (stopped())
+        if (stopped() || !prefilter(cube, pool, progress, stopped, env.specular))
         {
             return Unexpected{ std::string(CANCELLED) };
         }
@@ -601,9 +601,7 @@ namespace prep
                 " and prefiltered"
             );
             build_cube_mips(cube, pool);
-            FloatCube specular;
-            prefilter(cube, pool, nullptr, [] { return false; }, specular);
-            env.specular = encode_cube(specular, pool);
+            prefilter(cube, pool, nullptr, [] { return false; }, env.specular);
         }
 
         // The extension stores irradiance SH ("spherical harmonic coefficients for irradiance");
