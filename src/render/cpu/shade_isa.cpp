@@ -81,6 +81,18 @@ namespace render::cpu::RASTERMINAL_ISA
             return (row[0] * p.x) + (row[1] * p.y) + (row[2] * p.z) + row[3];
         }
 
+        // A hint to start loading the cache line at `p`. A compiler without one of these skips it.
+        // GCC finds a function that does nothing but prefetch const and deletes calls to it, so
+        // callers issue this directly rather than from a helper too large to inline early.
+        void prefetch(const void *p) noexcept
+        {
+#if defined(__GNUC__) || defined(__clang__)
+            __builtin_prefetch(p);
+#elif defined(_M_X64) || defined(_M_IX86)
+            _mm_prefetch(static_cast<const char *>(p), _MM_HINT_T0);
+#endif
+        }
+
         void setup(const ShadeInstance &in, uint32_t primitive, Triangle &t) noexcept
         {
             const uint32_t *index = in.indices + (size_t{ primitive } * 3);
@@ -484,6 +496,8 @@ namespace render::cpu::RASTERMINAL_ISA
         ) noexcept
         {
             std::array<const ShadeMaterial *, 8> materials{};
+            std::array<uint64_t, 8> keys{};
+            uint32_t changed = 0;
             for (size_t i = 0; i < 8; ++i)
             {
                 // Lanes without geometry repeat the first covered lane, so every lane holds a
@@ -491,15 +505,44 @@ namespace render::cpu::RASTERMINAL_ISA
                 const size_t from = (covered & (1u << i)) != 0 ? i : static_cast<size_t>(std::countr_zero(covered));
                 const uint32_t instance = tile.instance[offset + from];
                 const uint32_t primitive = tile.primitive[offset + from];
-                const uint64_t key = (uint64_t{ instance } << 32U) | primitive;
+                keys[i] = (uint64_t{ instance } << 32U) | primitive;
                 materials[i] = f.instances[instance].material;
-                if (lane_keys[i] == key)
+                if (lane_keys[i] == keys[i])
                 {
                     continue;
                 }
+                changed |= 1u << i;
+                // Every vertex attribute setup() reads, so that the cache misses of the run's
+                // triangles overlap instead of each setup waiting on its own.
+                const ShadeInstance &in = f.instances[instance];
+                const uint32_t *index = in.indices + (size_t{ primitive } * 3);
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    prefetch(in.positions + index[k]);
+                    if (in.normals != nullptr)
+                    {
+                        prefetch(in.normals + index[k]);
+                    }
+                    if (in.colors != nullptr)
+                    {
+                        prefetch(in.colors + index[k]);
+                    }
+                    for (const vec2 *uvs : in.uvs)
+                    {
+                        if (uvs != nullptr)
+                        {
+                            prefetch(uvs + index[k]);
+                        }
+                    }
+                }
+            }
+            for (; changed != 0; changed &= changed - 1)
+            {
+                const auto i = static_cast<size_t>(std::countr_zero(changed));
+                const uint64_t key = keys[i];
                 if (key != cached_key)
                 {
-                    setup(f.instances[instance], primitive, cached);
+                    setup(f.instances[key >> 32U], static_cast<uint32_t>(key), cached);
                     cached_key = key;
                 }
                 put(lanes, i, cached);
