@@ -217,7 +217,13 @@ namespace render::gpu::vulkan
             .enabledExtensionCount = static_cast<uint32_t>(extensions.size()),
             .ppEnabledExtensionNames = extensions.data(),
         };
-        const VkResult created = vkCreateDevice(m_physical, &create_info, nullptr, &m_device);
+        // NVIDIA 580 on Linux fails about one creation in a hundred with a lost device (kernel
+        // Xid 32) when a process creates devices back to back, at most twice in a row so far.
+        VkResult created = VK_ERROR_DEVICE_LOST;
+        for (int attempt = 0; attempt < 3 && created == VK_ERROR_DEVICE_LOST; attempt++)
+        {
+            created = vkCreateDevice(m_physical, &create_info, nullptr, &m_device);
+        }
         if (created != VK_SUCCESS)
         {
             m_device = VK_NULL_HANDLE;
