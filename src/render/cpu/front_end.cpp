@@ -22,6 +22,7 @@
 #if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(precise, on)
 #pragma fp_contract(off)
+#include <intrin.h>
 #endif
 
 namespace render::cpu
@@ -87,6 +88,38 @@ namespace render::cpu
                 m.at(12 + r) = row.w;
             }
             return m;
+        }
+
+        // Primitives up to this size get their vertices and indices prefetched before their turn.
+        // Each sits in its own allocation, where the hardware prefetchers start only after a few
+        // misses: a scene of many small primitives otherwise waits on most of its first loads.
+        // Larger ones are streams the hardware finds.
+        constexpr size_t PREFETCH_BYTES = size_t{ 16 } << 10U;
+
+        // A hint to start loading the cache line at `p`. A compiler without one skips it.
+        void prefetch(const void *p) noexcept
+        {
+#if defined(__GNUC__) || defined(__clang__)
+            __builtin_prefetch(p);
+#elif defined(_M_X64) || defined(_M_IX86)
+            _mm_prefetch(static_cast<const char *>(p), _MM_HINT_T0);
+#elif defined(_M_ARM64)
+            __prefetch(p);
+#else
+            static_cast<void>(p);
+#endif
+        }
+
+        constexpr size_t CACHE_LINE = 64;
+
+        // Elements at most a cache line apart, so every line of the vector gets a hint.
+        template <class T> void prefetch_all(const std::vector<T> &values) noexcept
+        {
+            constexpr size_t per_line = std::max<size_t>(1, CACHE_LINE / sizeof(T));
+            for (size_t i = 0; i < values.size(); i += per_line)
+            {
+                prefetch(&values[i]);
+            }
         }
 
         // Draws per range of the collect pass, whose work is a few lookups each.
@@ -257,6 +290,15 @@ namespace render::cpu
             const size_t copy_first = job->first_triangle + (copy * job->triangles);
             const size_t copy_end = std::min(end, copy_first + job->triangles);
             const uint32_t instance = job->first_instance + static_cast<uint32_t>(copy);
+            if (copy + 1 == job->instance_count && copy_end < end)
+            {
+                const prep::PreparedPrimitive &p = *std::next(job)->primitive;
+                if ((p.positions.size() * sizeof(vec3)) + (p.indices.size() * sizeof(uint32_t)) <= PREFETCH_BYTES)
+                {
+                    prefetch_all(p.positions);
+                    prefetch_all(p.indices);
+                }
+            }
             SetupJob setup{ .positions = job->primitive->positions.data(),
                             .vertex_count = job->primitive->positions.size(),
                             .indices = job->primitive->indices.data(),
