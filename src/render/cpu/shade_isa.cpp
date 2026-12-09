@@ -647,16 +647,29 @@ namespace render::cpu::RASTERMINAL_ISA
         const uint32_t end_x = tile.x + TILE_SIZE < f.width ? tile.x + TILE_SIZE : f.width;
         const uint32_t end_y = tile.y + TILE_SIZE < f.height ? tile.y + TILE_SIZE : f.height;
         alignas(32) int32_t pixels[8];
+        // The gradient of the tile's rows, eight at a time: a lane gives the scalar result.
+        alignas(32) float gradient[3][TILE_SIZE];
+        if (bg.mode == BackgroundMode::Gradient)
+        {
+            for (uint32_t r = 0; r < TILE_SIZE; r += 8)
+            {
+                const real3 color = wide::background_gradient(
+                    real3(bg.top.x, bg.top.y, bg.top.z), real3(bg.bottom.x, bg.bottom.y, bg.bottom.z),
+                    simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(tile.y + r)),
+                    f32x8(static_cast<float>(f.height))
+                );
+                simd::store(gradient[0] + r, color.x);
+                simd::store(gradient[1] + r, color.y);
+                simd::store(gradient[2] + r, color.z);
+            }
+        }
         for (uint32_t y = tile.y; y < end_y; ++y)
         {
             real3 back = solid;
             if (bg.mode == BackgroundMode::Gradient)
             {
-                const scalar::real3 color = scalar::background_gradient(
-                    scalar::real3(bg.top.x, bg.top.y, bg.top.z), scalar::real3(bg.bottom.x, bg.bottom.y, bg.bottom.z),
-                    static_cast<float>(y), static_cast<float>(f.height)
-                );
-                back = real3(color.x, color.y, color.z);
+                const uint32_t r = y - tile.y;
+                back = real3(f32x8(gradient[0][r]), f32x8(gradient[1][r]), f32x8(gradient[2][r]));
             }
             uint8_t *row = f.pixels + (size_t{ y } * f.stride);
             for (uint32_t x0 = tile.x; x0 < end_x; x0 += 8)
