@@ -298,6 +298,16 @@ target_include_directories(rasterminal_c SYSTEM PRIVATE
 # WEBP_USE_THREAD guards libwebp's lazy DSP initialization on POSIX. cpu.h excludes Windows,
 # where src/import/decode/webp.cpp serializes decoding instead.
 target_compile_definitions(rasterminal_c PRIVATE WEBP_USE_THREAD)
+# clang-cl defines _MSC_VER, so libwebp compiles its SSE4.1 code as it does for MSVC, but Clang
+# emits an intrinsic only where the target allows it. libwebp runs that code after a CPUID check.
+if(RASTERMINAL_MSVC_STYLE AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
+   CMAKE_C_COMPILER_ARCHITECTURE_ID MATCHES "^(x64|X86)$")
+  set_source_files_properties(
+    vendor/libwebp/src/dsp/alpha_processing_sse41.c vendor/libwebp/src/dsp/dec_sse41.c
+    vendor/libwebp/src/dsp/lossless_sse41.c vendor/libwebp/src/dsp/upsampling_sse41.c
+    vendor/libwebp/src/dsp/yuv_sse41.c
+    PROPERTIES COMPILE_OPTIONS /clang:-msse4.1)
+endif()
 # ufbx reads its configuration only in ufbx.c, so these do not have to reach ufbx.h users.
 # UFBX_UBSAN selects masked shifts and byte-wise loads instead of the x86-64 shift wrap the
 # default relies on, which is undefined in C. The cost was within measurement noise. OBJ
@@ -403,6 +413,9 @@ set(RASTERMINAL_RELEASE_OPTS
   # optimizer keeps IEEE subnormals too.
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<AND:$<CXX_COMPILER_ID:Clang,AppleClang>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>>:-fdenormal-fp-math=ieee>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/O2;/fp:fast;/GR-;/Gy>
+  # clang-cl's /fp:fast is Clang's fast math, which assumes no infinity or NaN. These opt out of
+  # that, and of treating subnormals as zero, as the GNU-style options above do.
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/clang:-fno-finite-math-only;/clang:-fdenormal-fp-math=ieee>
   # Portable builds omit the machine-specific tier.
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-march=native>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/arch:AVX2>
