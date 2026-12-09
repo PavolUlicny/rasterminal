@@ -39,9 +39,8 @@ namespace render
     namespace
     {
         constexpr uint32_t MAX_DIMENSION = 16384;
-        // What the targets hold per render pixel: the RGBA8 image, float depth and the two
-        // 32-bit halves of the id.
-        constexpr uint32_t TARGET_BYTES_PER_PIXEL = 16;
+        // What the targets hold per render pixel: the RGBA8 image. Depth and the id live per tile.
+        constexpr uint32_t TARGET_BYTES_PER_PIXEL = 4;
         // The budget when the OS does not report the physical memory.
         constexpr uint64_t FALLBACK_MEMORY = uint64_t{ 8 } << 30U;
         // A 32-bit process has 2 to 4 GiB of address space, which the binary, its libraries, the
@@ -50,6 +49,27 @@ namespace render
         constexpr uint64_t ADDRESS_SPACE_BUDGET_32 = uint64_t{ 1 } << 30U;
 
         using Clock = std::chrono::steady_clock;
+
+        // One tile's visibility targets, row-major with a stride of TILE_SIZE.
+        struct TileTargets
+        {
+            std::array<float, cpu::TILE_PIXELS> depth{};
+            std::array<uint32_t, cpu::TILE_PIXELS> instance{};
+            std::array<uint32_t, cpu::TILE_PIXELS> primitive{};
+        };
+
+        cpu::TileJob
+        tile_job(const std::vector<cpu::BinChunk> &chunks, size_t tile, uint32_t tiles_x, TileTargets &targets)
+        {
+            return { .chunks = chunks.data(),
+                     .chunk_count = chunks.size(),
+                     .tile = static_cast<uint32_t>(tile),
+                     .x = static_cast<uint32_t>(tile % tiles_x) * cpu::TILE_SIZE,
+                     .y = static_cast<uint32_t>(tile / tiles_x) * cpu::TILE_SIZE,
+                     .depth = targets.depth.data(),
+                     .instance = targets.instance.data(),
+                     .primitive = targets.primitive.data() };
+        }
 
         double ms_between(Clock::time_point from, Clock::time_point to)
         {
@@ -65,7 +85,8 @@ namespace render
         struct alignas(64) SlotScratch
         {
             std::vector<float> radiance; // four planes of TILE_PIXELS: r, g, b, t
-            std::array<double, 3> ms{};  // raster, shading and composite of this frame
+            TileTargets targets;
+            std::array<double, 3> ms{}; // raster, shading and composite of this frame
         };
 #ifdef _MSC_VER
 #pragma warning(pop)
@@ -120,6 +141,7 @@ namespace render
                 // A frame that throws leaves nothing for id_at and depth_at.
                 m_width = 0;
                 m_height = 0;
+                m_query_tile = NO_TILE;
 
                 EnvironmentSource source = EnvironmentSource::None;
                 float intensity = 1.0f;
@@ -155,9 +177,6 @@ namespace render
                 const std::vector<cpu::BinChunk> &chunks = m_front_end.chunks();
                 const uint32_t tiles_x = m_front_end.tiles_x();
                 const size_t tiles = size_t{ tiles_x } * m_front_end.tiles_y();
-                m_depth.resize(tiles * cpu::TILE_PIXELS);
-                m_instance.resize(tiles * cpu::TILE_PIXELS);
-                m_primitive.resize(tiles * cpu::TILE_PIXELS);
                 m_slots.resize(m_pool.concurrency());
                 for (SlotScratch &slot : m_slots)
                 {
@@ -178,15 +197,7 @@ namespace render
                                                           .t = planes + (size_t{ 3 } * cpu::TILE_PIXELS) };
                         for (size_t t = first; t < end; ++t)
                         {
-                            const size_t offset = t * cpu::TILE_PIXELS;
-                            const cpu::TileJob tile{ .chunks = chunks.data(),
-                                                     .chunk_count = chunks.size(),
-                                                     .tile = static_cast<uint32_t>(t),
-                                                     .x = static_cast<uint32_t>(t % tiles_x) * cpu::TILE_SIZE,
-                                                     .y = static_cast<uint32_t>(t / tiles_x) * cpu::TILE_SIZE,
-                                                     .depth = m_depth.data() + offset,
-                                                     .instance = m_instance.data() + offset,
-                                                     .primitive = m_primitive.data() + offset };
+                            const cpu::TileJob tile = tile_job(chunks, t, tiles_x, scratch.targets);
                             const Clock::time_point begin = Clock::now();
                             m_kernels.raster_tile(tile);
                             const Clock::time_point rastered = Clock::now();
@@ -215,11 +226,12 @@ namespace render
             [[nodiscard]] std::optional<Hit> id_at(uint32_t x, uint32_t y) const override
             {
                 const std::optional<size_t> at = target_index(x, y);
-                if (!at || m_instance[*at] == cpu::NO_GEOMETRY || m_instance[*at] >= m_instance_nodes.size())
+                if (!at || m_query.instance.at(*at) == cpu::NO_GEOMETRY ||
+                    m_query.instance.at(*at) >= m_instance_nodes.size())
                 {
                     return std::nullopt;
                 }
-                const uint32_t instance = m_instance[*at];
+                const uint32_t instance = m_query.instance.at(*at);
                 // Draws list their instances in order, so the draw is the last one starting at or before it.
                 const auto after = std::ranges::upper_bound(m_draws, instance, {}, &DrawRecord::first_instance);
                 if (after == m_draws.begin())
@@ -233,7 +245,7 @@ namespace render
                 }
                 return Hit{ .draw = static_cast<uint32_t>(draw - m_draws.begin()),
                             .instance = instance,
-                            .primitive = m_primitive[*at],
+                            .primitive = m_query.primitive.at(*at),
                             .node = m_instance_nodes[instance],
                             .material = draw->material };
             }
@@ -242,7 +254,7 @@ namespace render
             {
                 constexpr float none = std::numeric_limits<float>::infinity();
                 const std::optional<size_t> at = target_index(x, y);
-                if (!at || m_instance[*at] == cpu::NO_GEOMETRY || !(m_depth[*at] > 0.0f))
+                if (!at || m_query.instance.at(*at) == cpu::NO_GEOMETRY || !(m_query.depth.at(*at) > 0.0f))
                 {
                     return none;
                 }
@@ -250,7 +262,7 @@ namespace render
                 const std::array<double, 4> ndc = {
                     ((2.0 * (x + 0.5)) / m_width) - 1.0,
                     1.0 - ((2.0 * (y + 0.5)) / m_height),
-                    static_cast<double>(m_depth[*at]),
+                    static_cast<double>(m_query.depth.at(*at)),
                     1.0,
                 };
                 std::array<double, 4> eye{};
@@ -317,7 +329,9 @@ namespace render
                 );
             }
 
-            // Where the targets hold render pixel (x, y): tile by tile, each tile row-major.
+            // Where m_query holds render pixel (x, y) of the last frame, after drawing the tile it
+            // lies in again from the front end's bins. The raster is deterministic, so the targets
+            // are the ones the frame shaded.
             [[nodiscard]] std::optional<size_t> target_index(uint32_t x, uint32_t y) const
             {
                 if (x >= m_width || y >= m_height)
@@ -325,8 +339,12 @@ namespace render
                     return std::nullopt;
                 }
                 const size_t tile = (size_t{ y / cpu::TILE_SIZE } * m_tiles_x) + (x / cpu::TILE_SIZE);
-                return (tile * cpu::TILE_PIXELS) + (size_t{ y % cpu::TILE_SIZE } * cpu::TILE_SIZE) +
-                       (x % cpu::TILE_SIZE);
+                if (tile != m_query_tile)
+                {
+                    m_kernels.raster_tile(tile_job(m_front_end.chunks(), tile, m_tiles_x, m_query));
+                    m_query_tile = tile;
+                }
+                return (size_t{ y % cpu::TILE_SIZE } * cpu::TILE_SIZE) + (x % cpu::TILE_SIZE);
             }
 
             // The front end's wall time, then the back end's split between raster, shading and
@@ -359,10 +377,6 @@ namespace render
             cpu::ShadeScene m_shade;
             cpu::ShadeFrameTables m_tables;
             cpu::FrontEnd m_front_end;
-            // The visibility targets, tile-major (target_index).
-            std::vector<float> m_depth;
-            std::vector<uint32_t> m_instance;
-            std::vector<uint32_t> m_primitive;
             std::vector<uint8_t> m_pixels;
             std::array<int32_t, cpu::ENCODE_BUCKETS> m_encode_table{};
             std::vector<SlotScratch> m_slots; // per pool slot
@@ -377,6 +391,12 @@ namespace render
             bool m_orthographic = false;
             std::vector<DrawRecord> m_draws;
             std::vector<uint32_t> m_instance_nodes;
+            // The tile the queries last read, drawn on demand: a full-frame copy of the targets
+            // would cost 12 bytes per pixel to answer the occasional query. Queries run between
+            // frames on the thread that renders.
+            static constexpr size_t NO_TILE = std::numeric_limits<size_t>::max();
+            mutable TileTargets m_query;
+            mutable size_t m_query_tile = NO_TILE;
         };
     } // namespace
 

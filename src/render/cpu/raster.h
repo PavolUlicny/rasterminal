@@ -1,7 +1,7 @@
 #pragma once
 
 // What the CPU front end hands the tile raster (PLAN 5.3 and 5.10): set-up triangles binned into
-// TILE_SIZE tiles, and the tile-major visibility targets they are drawn into.
+// TILE_SIZE tiles, and the visibility targets of one tile they are drawn into.
 
 #include <array>
 #include <cstddef>

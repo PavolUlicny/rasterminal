@@ -1964,3 +1964,69 @@ TEST(cpu_visibility, bad_draws_throw_at_any_thread_count)
         ASSERT_TRUE(cpu->id_at(16, 12).has_value());
     }
 }
+
+// The backend keeps no full-frame targets and draws a queried tile again from the front end's
+// bins, so its answers must match a full-frame raster of the same bins at every pixel. Columns
+// first, so consecutive queries change tiles, and a smaller second frame, so no tile of the first
+// one answers for it.
+TEST(cpu_visibility, queries_match_a_full_frame_raster)
+{
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ terrain(TERRAIN_CELLS) }));
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    const render::cpu::Kernels &kernels = **render::cpu::select_kernels(render::CpuIsa::Best);
+    for (const frame::FrameDesc &f : { terrain_frame(301, 197), terrain_frame(96, 64) })
+    {
+        const frame::View &view = f.view;
+        render::cpu::FrontEnd front;
+        front.run(f, &scene, view.output_width, view.output_height, kernels, pool);
+        const Visibility full = draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels);
+        static_cast<void>(cpu->render(f));
+        size_t covered = 0;
+        for (uint32_t x = 0; x < view.output_width; ++x)
+        {
+            for (uint32_t y = 0; y < view.output_height; ++y)
+            {
+                const size_t tile =
+                    (size_t{ y / render::cpu::TILE_SIZE } * front.tiles_x()) + (x / render::cpu::TILE_SIZE);
+                const size_t at = (tile * render::cpu::TILE_PIXELS) +
+                                  (size_t{ y % render::cpu::TILE_SIZE } * render::cpu::TILE_SIZE) +
+                                  (x % render::cpu::TILE_SIZE);
+                const std::optional<render::Hit> hit = cpu->id_at(x, y);
+                const float distance = cpu->depth_at(x, y);
+                if (full.instance[at] == render::cpu::NO_GEOMETRY)
+                {
+                    ASSERT_FALSE(hit.has_value());
+                    ASSERT_TRUE(std::isinf(distance));
+                    continue;
+                }
+                ++covered;
+                ASSERT_TRUE(hit.has_value());
+                ASSERT_EQ(hit->instance, full.instance[at]);
+                ASSERT_EQ(hit->primitive, full.primitive[at]);
+                ASSERT_EQ(hit->node, full.instance[at]);
+                // depth_at's own arithmetic on the stored depth, the pixel center in NDC through
+                // the inverse projection.
+                const std::array<double, 4> ndc = { ((2.0 * (x + 0.5)) / view.output_width) - 1.0,
+                                                    1.0 - ((2.0 * (y + 0.5)) / view.output_height),
+                                                    static_cast<double>(full.depth[at]), 1.0 };
+                std::array<double, 4> eye{};
+                for (size_t r = 0; r < 4; ++r)
+                {
+                    for (size_t c = 0; c < 4; ++c)
+                    {
+                        eye.at(r) += static_cast<double>(view.inverse_projection.m[c][r]) * ndc.at(c);
+                    }
+                }
+                const double ex = eye[0] / eye[3];
+                const double ey = eye[1] / eye[3];
+                const double ez = eye[2] / eye[3];
+                const auto expected = static_cast<float>(std::sqrt((ex * ex) + (ey * ey) + (ez * ez)));
+                ASSERT_EQ(std::bit_cast<uint32_t>(distance), std::bit_cast<uint32_t>(expected));
+            }
+        }
+        ASSERT_TRUE(covered > (size_t{ view.output_width } * view.output_height) / 4);
+    }
+}

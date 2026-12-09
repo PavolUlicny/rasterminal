@@ -658,7 +658,7 @@ TEST(backends, limits_and_info)
     const uint64_t memory = platform::physical_memory();
     ASSERT_TRUE(memory > 0);
     ASSERT_EQ(cpu_limits.target_budget, render::cpu::memory_budget(memory));
-    ASSERT_EQ(cpu_limits.target_bytes_per_pixel, 16u);
+    ASSERT_EQ(cpu_limits.target_bytes_per_pixel, 4u);
     const render::Info cpu_info = cpu->info();
     ASSERT_TRUE(cpu_info.kind == render::BackendKind::Cpu);
     const render::cpu::Kernels *kernels = *render::cpu::select_kernels(render::CpuIsa::Best);
