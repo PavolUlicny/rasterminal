@@ -938,14 +938,22 @@ TEST(cpu_shading, textures)
     constexpr float v0 = -0.5f + (0.25f / 64.0f);
     scene.meshes.push_back(mesh_of(quad(-5.0f, 64.0f, { u0, v0 }, 1.0f / 64.0f)));
     scene.images.push_back(checker);
-    for (const prep::Filter filter : { prep::Filter::Nearest, prep::Filter::Linear })
+    // Every pixel minifies, so the min filter decides; a mag filter that differs must not leak in.
+    constexpr std::array<std::pair<prep::Filter, prep::Filter>, 4> filters = {
+        { { prep::Filter::Nearest, prep::Filter::Nearest },
+          { prep::Filter::Linear, prep::Filter::Linear },
+          { prep::Filter::Nearest, prep::Filter::Linear },
+          { prep::Filter::Linear, prep::Filter::Nearest } }
+    };
+    for (const auto &[min_filter, mag_filter] : filters)
     {
-        for (const prep::Wrap wrap : { prep::Wrap::Repeat, prep::Wrap::ClampToEdge })
+        for (const prep::Wrap wrap : { prep::Wrap::Repeat, prep::Wrap::MirroredRepeat, prep::Wrap::ClampToEdge })
         {
             prep::Sampler s;
-            s.mag = s.min = s.mip = filter;
+            s.min = s.mip = min_filter;
+            s.mag = mag_filter;
             s.wrap_u = s.wrap_v = wrap;
-            s.anisotropy = filter == prep::Filter::Nearest ? 1.0f : 8.0f;
+            s.anisotropy = min_filter == prep::Filter::Nearest ? 1.0f : 8.0f;
             scene.samplers.push_back(s);
             scene.textures.push_back({ 0, static_cast<uint32_t>(scene.samplers.size() - 1) });
             prep::Material m = material({ 1.0f, 1.0f, 1.0f }, 0.0f, 1.0f);
@@ -962,8 +970,19 @@ TEST(cpu_shading, textures)
     {
         const auto wrapped = [&](int64_t c)
         {
-            return wrap == prep::Wrap::Repeat ? ((c % level_size) + level_size) % level_size
-                                              : std::clamp<int64_t>(c, 0, level_size - 1);
+            switch (wrap)
+            {
+            case prep::Wrap::Repeat:
+                return ((c % level_size) + level_size) % level_size;
+            case prep::Wrap::MirroredRepeat:
+            {
+                const int64_t t = ((c % (2 * level_size)) + (2 * level_size)) % (2 * level_size);
+                return t < level_size ? t : (2 * level_size) - 1 - t;
+            }
+            case prep::Wrap::ClampToEdge:
+                break;
+            }
+            return std::clamp<int64_t>(c, 0, level_size - 1);
         };
         const Pixel p = cell_color(static_cast<uint32_t>(wrapped(i) / 4), static_cast<uint32_t>(wrapped(j) / 4));
         return DVec{ ref::srgb_decode(p[0] / 255.0), ref::srgb_decode(p[1] / 255.0), ref::srgb_decode(p[2] / 255.0) };
@@ -982,7 +1001,7 @@ TEST(cpu_shading, textures)
                 const double s_coord = static_cast<double>(u0) + ((x + 0.5) / 64.0);
                 const double t_coord = 1.0 - (static_cast<double>(v0) + ((frame_size - (y + 0.5)) / 64.0));
                 DVec want{};
-                if (s.mag == prep::Filter::Nearest)
+                if (s.min == prep::Filter::Nearest)
                 {
                     want = texel(
                         static_cast<int64_t>(std::floor(s_coord * level_size)),

@@ -106,34 +106,43 @@ namespace texture
         }
     };
 
-    // An integer texel coordinate held in a float, wrapped into [0, size). The floor divisions are
-    // exact for |i| below 2^24; the final clamp keeps anything larger, and NaN, in the image.
-    inline i32x8 wrap(prep::Wrap mode, const f32x8 &i, const f32x8 &size) noexcept
+    // Integer texel coordinates i and i + 1, held in a float, wrapped into [0, size): the floor
+    // division wraps i, and i + 1 wraps one step on from it. Both are exact for |i| below 2^24;
+    // the final clamps keep anything larger, and NaN, in the image.
+    struct Wrapped
     {
-        f32x8 r;
+        i32x8 first, second;
+    };
+
+    inline Wrapped wrap(prep::Wrap mode, const f32x8 &i, const f32x8 &size) noexcept
+    {
+        f32x8 a;
+        f32x8 b;
         switch (mode)
         {
         case prep::Wrap::Repeat:
-            r = i - (size * simd::floor(i / size));
+            a = i - (size * simd::floor(i / size));
+            b = a + 1.0f;
+            b = simd::select(b >= size, b - size, b);
             break;
         case prep::Wrap::MirroredRepeat:
         {
             const f32x8 period = size + size;
             const f32x8 t = i - (period * simd::floor(i / period));
-            r = simd::select(t < size, t, period - 1.0f - t);
+            f32x8 u = t + 1.0f;
+            u = simd::select(u >= period, u - period, u);
+            a = simd::select(t < size, t, period - 1.0f - t);
+            b = simd::select(u < size, u, period - 1.0f - u);
             break;
         }
         case prep::Wrap::ClampToEdge:
-            r = i;
+            a = i;
+            b = i + 1.0f;
             break;
         }
-        return simd::trunc_to_i32(simd::min(simd::max(r, 0.0f), size - 1.0f));
-    }
-
-    // Every lane set when `b` holds, none otherwise.
-    inline m32x8 all_lanes(bool b) noexcept
-    {
-        return i32x8(b ? 1 : 0) == 1;
+        const f32x8 last = size - 1.0f;
+        return { simd::trunc_to_i32(simd::min(simd::max(a, 0.0f), last)),
+                 simd::trunc_to_i32(simd::min(simd::max(b, 0.0f), last)) };
     }
 
     inline wide::real4 lerp4(const wide::real4 &a, const wide::real4 &b, const f32x8 &t) noexcept
@@ -147,12 +156,37 @@ namespace texture
                  simd::select(m, a.w, b.w) };
     }
 
+    // One mip level per lane: its size and its first texel.
+    struct Level
+    {
+        i32x8 width_i;
+        f32x8 width;
+        f32x8 height;
+        i32x8 base;
+    };
+
+    // Neighboring pixels mostly share a level, which then needs no gathers.
+    inline Level level_of(const ShadeTexture &tex, const i32x8 &level) noexcept
+    {
+        alignas(32) int32_t lanes[8];
+        simd::store(lanes, level);
+        if (simd::all(level == i32x8(lanes[0])))
+        {
+            const int32_t k = lanes[0];
+            return { i32x8(tex.width[k]), f32x8(static_cast<float>(tex.width[k])),
+                     f32x8(static_cast<float>(tex.height[k])), i32x8(tex.first_texel[k]) };
+        }
+        const i32x8 width_i = simd::gather(tex.width, level);
+        return { width_i, simd::to_f32(width_i), simd::to_f32(simd::gather(tex.height, level)),
+                 simd::gather(tex.first_texel, level) };
+    }
+
     // One level per lane: bilinear where `linear` holds, nearest elsewhere (a bilinear read with
     // zero weights, so both share the code).
     template <prep::TexelFormat Format, bool Srgb>
     wide::real4 level_sample(
         const ShadeTexture &tex,
-        const i32x8 &level,
+        const Level &level,
         const m32x8 &linear,
         const f32x8 &s,
         const f32x8 &t,
@@ -160,25 +194,21 @@ namespace texture
     ) noexcept
     {
         using Fetch = TexelFetch<Format, Srgb>;
-        const i32x8 width_i = simd::gather(tex.width, level);
-        const f32x8 width = simd::to_f32(width_i);
-        const f32x8 height = simd::to_f32(simd::gather(tex.height, level));
-        const i32x8 base = simd::gather(tex.first_texel, level);
         const f32x8 half = simd::select(linear, f32x8(0.5f), f32x8(0.0f));
-        const f32x8 u = (s * width) - half;
-        const f32x8 v = (t * height) - half;
+        const f32x8 u = (s * level.width) - half;
+        const f32x8 v = (t * level.height) - half;
         const f32x8 i0 = simd::floor(u);
         const f32x8 j0 = simd::floor(v);
         const f32x8 alpha = simd::select(linear, u - i0, f32x8(0.0f));
         const f32x8 beta = simd::select(linear, v - j0, f32x8(0.0f));
-        const i32x8 x0 = wrap(tex.wrap_u, i0, width);
-        const i32x8 x1 = wrap(tex.wrap_u, i0 + 1.0f, width);
-        const i32x8 y0 = wrap(tex.wrap_v, j0, height) * width_i;
-        const i32x8 y1 = wrap(tex.wrap_v, j0 + 1.0f, height) * width_i;
-        const wide::real4 t00 = Fetch::fetch(tex.words, base + y0 + x0, srgb);
-        const wide::real4 t10 = Fetch::fetch(tex.words, base + y0 + x1, srgb);
-        const wide::real4 t01 = Fetch::fetch(tex.words, base + y1 + x0, srgb);
-        const wide::real4 t11 = Fetch::fetch(tex.words, base + y1 + x1, srgb);
+        const Wrapped x = wrap(tex.wrap_u, i0, level.width);
+        const Wrapped y = wrap(tex.wrap_v, j0, level.height);
+        const i32x8 y0 = level.base + (y.first * level.width_i);
+        const i32x8 y1 = level.base + (y.second * level.width_i);
+        const wide::real4 t00 = Fetch::fetch(tex.words, y0 + x.first, srgb);
+        const wide::real4 t10 = Fetch::fetch(tex.words, y0 + x.second, srgb);
+        const wide::real4 t01 = Fetch::fetch(tex.words, y1 + x.first, srgb);
+        const wide::real4 t11 = Fetch::fetch(tex.words, y1 + x.second, srgb);
         return lerp4(lerp4(t00, t10, alpha), lerp4(t01, t11, alpha), beta);
     }
 
@@ -209,8 +239,12 @@ namespace texture
         const auto last = static_cast<float>(tex.level_count - 1);
         const m32x8 minified = lambda > 0.0f;
         const f32x8 d = simd::min(simd::select(minified, lambda, f32x8(0.0f)), f32x8(last));
-        const m32x8 filter_linear = (minified & all_lanes(tex.min == prep::Filter::Linear)) |
-                                    (~minified & all_lanes(tex.mag == prep::Filter::Linear));
+        // Minified lanes take the min filter and the others the mag filter.
+        m32x8 filter_linear = tex.min == prep::Filter::Linear ? minified : minified & ~minified;
+        if (tex.mag == prep::Filter::Linear)
+        {
+            filter_linear = filter_linear | ~minified;
+        }
         i32x8 fine;
         i32x8 coarse;
         f32x8 delta(0.0f);
@@ -234,16 +268,18 @@ namespace texture
         const f32x8 step_s = simd::select(along_x, c.ds_dx, c.ds_dy);
         const f32x8 step_t = simd::select(along_x, c.dt_dx, c.dt_dy);
         const f32x8 spacing = 1.0f / (simd::to_f32(probes) + 1.0f);
+        const Level fine_level = level_of(tex, fine);
+        const Level coarse_level = any_blend ? level_of(tex, coarse) : fine_level;
         wide::real4 sum(0.0f);
         for (int32_t i = 1; simd::any(probes >= i32x8(i)); ++i)
         {
             const f32x8 offset = (static_cast<float>(i) * spacing) - 0.5f;
             const f32x8 s = c.s + (step_s * offset);
             const f32x8 t = c.t + (step_t * offset);
-            wide::real4 v = level_sample<Format, Srgb>(tex, fine, filter_linear, s, t, srgb);
+            wide::real4 v = level_sample<Format, Srgb>(tex, fine_level, filter_linear, s, t, srgb);
             if (any_blend)
             {
-                const wide::real4 w = level_sample<Format, Srgb>(tex, coarse, filter_linear, s, t, srgb);
+                const wide::real4 w = level_sample<Format, Srgb>(tex, coarse_level, filter_linear, s, t, srgb);
                 v = select4(blend, lerp4(v, w, delta), v);
             }
             const m32x8 active = i32x8(i) <= probes;
