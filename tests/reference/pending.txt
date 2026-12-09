@@ -1,0 +1,68 @@
+# Parity renders that have no reference image yet, read by tools/parity.py. Each entry names the
+# task that completes it (bench/renderer/PLAN.md section 10) and what it waits for; a task in
+# parentheses is an earlier one the entry also needs.
+#
+#   scene NAME TASK REASON      renders and runs parity, but has no reference
+#   variant NAME TASK REASON    not rendered: the renderer ignores its options so far
+#
+# A pending entry whose reference exists fails the run, so the task that adds the reference also
+# deletes the entry.
+
+scene CompareBaseColor 4.2 vertex colors, emissive map (4.1: texture transform)
+scene CompareNormal 4.2 normal map
+scene CompareAmbientOcclusion 4.2 occlusion map (4.1: clamped samplers)
+scene CompareAlphaCoverage 4.3 blended materials (4.2: masked materials, normal, occlusion and emissive maps)
+scene MetalRoughSpheres 4.1 clamped samplers, nearest mip selection
+scene DamagedHelmet 4.2 normal, occlusion and emissive maps
+scene BoomBox 4.2 normal, occlusion and emissive maps
+scene NormalTangentMirrorTest 4.2 normal and occlusion maps
+scene NormalTangentTest 4.2 normal and occlusion maps
+scene AlphaBlendModeTest 4.3 blended materials (4.2: masked materials, normal and occlusion maps)
+scene TwoSidedPlane 4.2 double-sided material, normal map
+scene TextureTransformTest 4.1 texture transforms, clamped and mirrored samplers
+scene TextureSettingsTest 4.2 double-sided materials (4.1: sampler wrap and filter modes)
+scene TextureCoordinateTest 4.2 double-sided materials
+scene MultiUVTest 4.2 emissive map (4.1: second UV set)
+scene VertexColorTest 4.2 vertex colors, double-sided material
+scene SpecGlossVsMetalRough 4.2 specular-glossiness, normal, occlusion and emissive maps
+scene UnlitTest 4.2 unlit materials
+scene EmissiveStrengthTest 4.2 emissive strength
+scene IORTestGrid 4.3 transmission and volume (4.2: ior, specular)
+scene NodePerformanceTest 4.2 double-sided materials
+scene MeshPrimitiveModes 5.4 points and lines
+scene Cameras 6.2 scene cameras
+scene LightsPunctualLamp 4.3 blended transmission glass (4.2: normal maps)
+scene PointLightIntensityTest 4.2 unlit materials
+scene MaterialsVariantsShoe 4.2 normal and occlusion maps
+scene Fox 6.1 skinning, animation
+scene RecursiveSkeletons 6.1 skinning, animation (4.2: vertex colors)
+scene MorphPrimitivesTest 6.1 morph targets
+scene AnimatedMorphCube 6.1 morph targets, animation
+scene Sponza 4.2 masked materials, normal maps
+scene bump_dome 4.2 bump map, unstated sidedness
+scene z_up 6.2 --up
+scene points 5.4 points
+scene blend_stack 4.3 blended materials
+
+variant style-solid 5.1 Solid style
+variant style-unlit 5.1 Unlit style
+variant style-wireframe 5.2 wireframe style
+variant solid-matcap 5.1 Solid style
+variant solid-neutral 5.1 Solid style
+variant solid-random 5.1 Solid style
+variant inspect-base-color 5.3 inspection views
+variant inspect-normals 5.3 inspection views
+variant inspect-uv-checker 5.3 inspection views
+variant flat-shading 5.2 flat shading
+variant edges 5.2 edges
+variant back-faces-kept 5.2 back-face modes
+variant back-faces-highlighted 5.2 back-face modes
+variant textures-off 5.2 textures toggle
+variant shadows 4.4 shadows
+variant ground-color 4.4 ground shadow catcher
+variant ground-gradient 4.4 ground shadow catcher
+variant ground-environment 4.4 ground shadow catcher
+variant ao-on 4.5 ambient occlusion
+variant ao-off 4.5 ambient occlusion
+variant supersample-2 4.7 supersampling
+variant fxaa 4.7 FXAA

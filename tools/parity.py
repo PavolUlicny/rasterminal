@@ -12,8 +12,13 @@ The base render runs on every selected scene and each variant on the `variants` 
 extra scenes its table entry names. The CPU image is compared with each GPU image under the
 parity limits and with its reference under the reference limits. Images go to DIR/renders,
 difference images to DIR/diff, and the results to DIR/report.md and DIR/report.json.
-Exit 0 when everything passed, 1 when a comparison or render failed, 2 on a usage or manifest
-error.
+
+A missing reference fails, unless pending.txt in the reference directory lists the scene as
+pending; its renders still run parity. A pending variant does not render at all. A reference
+that a pending entry covers fails as stale, whether or not the run selects it.
+
+Exit 0 when everything passed, 1 when a comparison or render failed or a pending entry is stale,
+2 on a usage, manifest or pending list error.
 """
 
 import argparse
@@ -79,6 +84,36 @@ VARIANTS = (
 
 class UsageError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class Pending:
+    kind: str  # scene or variant
+    name: str
+    task: str
+    reason: str
+
+
+def read_pending(path, scenes):
+    """The entries of a pending list keyed by (kind, name); none when the file does not exist."""
+    if not path.is_file():
+        return {}
+    known = {"scene": {s.name for s in scenes}, "variant": {v.name for v in VARIANTS}}
+    entries = {}
+    for number, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split(None, 3)
+        if len(fields) < 4 or fields[0] not in known or not re.fullmatch(r"\d+\.\d+[a-z]?", fields[2]):
+            raise UsageError(f"{path}:{number}: expected 'scene|variant NAME TASK REASON', got '{line}'")
+        entry = Pending(*fields)
+        if entry.name not in known[entry.kind]:
+            raise UsageError(f"{path}:{number}: no {entry.kind} named {entry.name}")
+        if (entry.kind, entry.name) in entries:
+            raise UsageError(f"{path}:{number}: {entry.kind} {entry.name} is listed twice")
+        entries[(entry.kind, entry.name)] = entry
+    return entries
 
 
 @dataclass(frozen=True)
@@ -181,6 +216,7 @@ class Comparison:
     reference: Path = None
     limits: str = None  # parity, reference, or None to require identical images
     diff: Path = None
+    pending: Pending = None  # the entry that says `reference` must not exist yet
     stats: dict = field(default_factory=dict)
     result: str = ""
     error: str = ""
@@ -192,6 +228,14 @@ class Comparison:
             if r is not None and r.error:
                 self.result, self.error = "render failed", f"{r.path.name}: {r.error}"
                 return
+        if self.pending is not None:
+            if self.reference.is_file():
+                p = self.pending
+                self.result = "stale pending"
+                self.error = f"{self.reference.name} exists, but pending.txt lists {p.kind} {p.name} for task {p.task}"
+            else:
+                self.result = "pending"
+            return
         other = self.b.path if self.b is not None else self.reference
         if self.b is None and not other.is_file():
             self.result = "no reference"
@@ -217,7 +261,7 @@ class Comparison:
 
     @property
     def failed(self):
-        return self.result not in ("pass", "no reference", "replaced")
+        return self.result not in ("pass", "pending", "replaced")
 
 
 def select_scenes(args, scenes):
@@ -234,14 +278,23 @@ def select_scenes(args, scenes):
     return chosen
 
 
-def select_variants(args):
-    if not args.variant:
-        return list(VARIANTS)
-    names = {v.name for v in VARIANTS}
-    unknown = [n for n in args.variant if n not in names]
-    if unknown:
-        raise UsageError(f"unknown variant: {', '.join(unknown)}")
-    return [v for v in VARIANTS if v.name in args.variant]
+def select_variants(args, pending):
+    """The selected variants that are not pending, and a note for each pending one."""
+    chosen = list(VARIANTS)
+    if args.variant:
+        names = {v.name for v in VARIANTS}
+        unknown = [n for n in args.variant if n not in names]
+        if unknown:
+            raise UsageError(f"unknown variant: {', '.join(unknown)}")
+        chosen = [v for v in VARIANTS if v.name in args.variant]
+    available, notes = [], []
+    for v in chosen:
+        entry = pending.get(("variant", v.name))
+        if entry is None:
+            available.append(v)
+        else:
+            notes.append(f"variant {v.name}: not rendered until task {entry.task} ({entry.reason})")
+    return available, notes
 
 
 def camera_count(rasterminal, model):
@@ -257,12 +310,13 @@ def camera_count(rasterminal, model):
     return int(m.group(1)), None
 
 
-def plan(args, backends, scenes, variants, out):
+def plan(args, backends, scenes, variants, pending, out):
     """The renders to run and the comparisons to make of them."""
     renders_dir, diff_dir = out / "renders", out / "diff"
     cpu_backend = next(b for b in backends if b.tag == "cpu")
     renders = []
     comparisons = []
+    scene_pending = None  # the entry of the scene being planned
 
     def add_render(name, backend, scene_args, variant_flags, model, threads=None, env=None):
         path = renders_dir / f"{name}.png"
@@ -284,7 +338,7 @@ def plan(args, backends, scenes, variants, out):
                                           diff=diff_dir / f"{key}.{backend.tag}.png"))
         comparisons.append(Comparison(scene_key, variant_name, "cpu/reference", cpu,
                                       reference=args.references / f"{key}.png", limits="reference",
-                                      diff=diff_dir / f"{key}.reference.png"))
+                                      diff=diff_dir / f"{key}.reference.png", pending=scene_pending))
         if variant:
             return
         if args.threads_check:
@@ -301,6 +355,7 @@ def plan(args, backends, scenes, variants, out):
     for scene in scenes:
         model = fetch_scenes.resolve(scene, args.cache)
         base_args = scene_flags(scene)
+        scene_pending = pending.get(("scene", scene.name))
         cameras = [None]
         if scene.options.get("camera") == "scene":
             count, error = camera_count(args.rasterminal, model)
@@ -316,6 +371,18 @@ def plan(args, backends, scenes, variants, out):
             for variant in [None, *scene_variants]:
                 add_set(key, variant, scene_args, model)
     return renders, comparisons
+
+
+def stale_pending(pending, references, planned):
+    """A failing comparison for each reference a pending entry covers, except those `planned`
+    already compares."""
+    stale = []
+    for entry in pending.values():
+        patterns = [f"{entry.name}.png", f"{entry.name}.*.png"] if entry.kind == "scene" else [f"*.{entry.name}.png"]
+        for path in sorted({p for pattern in patterns for p in references.glob(pattern)}):
+            if path not in planned:
+                stale.append(Comparison(path.stem, "", "pending", None, reference=path, pending=entry))
+    return stale
 
 
 def resolve_scenes(scenes, cache):
@@ -372,10 +439,11 @@ def write_report(out, comparisons, notes, written):
 
 
 def update_references(comparisons, references, force):
-    """Copies the CPU images whose reference is missing or fails, or every one with `force`."""
+    """Copies the CPU images whose reference is missing or fails, or every one with `force`; never
+    those of pending scenes."""
     written = []
     for c in comparisons:
-        if c.pair != "cpu/reference" or c.a.error:
+        if c.pair != "cpu/reference" or c.pending is not None or c.a.error:
             continue
         if force or c.result != "pass":
             references.mkdir(parents=True, exist_ok=True)
@@ -426,7 +494,8 @@ def main(argv=None):
         backends = parse_backends(args.backends)
         _, manifest = fetch_scenes.read_manifest()
         scenes, notes = resolve_scenes(select_scenes(args, manifest), args.cache)
-        variants = select_variants(args)
+        pending = read_pending(args.references / "pending.txt", manifest)
+        variants, pending_notes = select_variants(args, pending)
         for scene in scenes:
             scene_flags(scene)
     except (UsageError, ValueError, OSError) as e:
@@ -434,11 +503,16 @@ def main(argv=None):
         return 2
     for note in notes:
         print(note, file=sys.stderr)
+    for scene in scenes:
+        entry = pending.get(("scene", scene.name))
+        if entry is not None:
+            pending_notes.append(f"{scene.name}: no reference until task {entry.task} ({entry.reason})")
 
     out = args.out
     (out / "renders").mkdir(parents=True, exist_ok=True)
     (out / "diff").mkdir(parents=True, exist_ok=True)
-    renders, comparisons = plan(args, backends, scenes, variants, out)
+    renders, comparisons = plan(args, backends, scenes, variants, pending, out)
+    comparisons += stale_pending(pending, args.references, {c.reference for c in comparisons})
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         list(pool.map(run_render, renders))
         list(pool.map(lambda c: c.run(args.compare), comparisons))
@@ -448,7 +522,7 @@ def main(argv=None):
         written = update_references(comparisons, args.references, args.force)
         for path in written:
             print(f"wrote {path}", flush=True)
-    write_report(out, comparisons, notes, written)
+    write_report(out, comparisons, notes + pending_notes, written)
     failed = [c for c in comparisons if c.failed]
     print(f"{len(comparisons)} comparisons, {len(failed)} failed; report in {out / 'report.md'}", file=sys.stderr)
     return 1 if failed else 0

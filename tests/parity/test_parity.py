@@ -64,6 +64,11 @@ class ParityRunnerTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
 
+    def pend(self, *entries):
+        """Writes a pending list of `entries` beside the references."""
+        self.references.mkdir(exist_ok=True)
+        (self.references / "pending.txt").write_text("# test list\n" + "".join(e + "\n" for e in entries))
+
     def run_parity(self, config, *extra):
         log = self.tmp / "log.jsonl"
         log.unlink(missing_ok=True)
@@ -87,6 +92,7 @@ class ParityRunnerTest(unittest.TestCase):
 
     def test_gpu_difference_in_one_variant_fails_first(self):
         self.place("DamagedHelmet")
+        self.pend("scene DamagedHelmet 4.2 maps")
         rule = {"when": [["--backend", "gpu"], ["--style", "unlit"]], "pixels": [[5, [0, 0, 0, 255]]]}
         proc, report, calls = self.run_parity({"rules": [rule]}, "--scene", "DamagedHelmet", "--variant",
                                               "style-unlit", "--backends", "cpu,gpu:0")
@@ -94,8 +100,8 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(self.summary(report), [
             ("DamagedHelmet", "style-unlit", "cpu/gpu0", "fail"),
             ("DamagedHelmet", "", "cpu/gpu0", "pass"),
-            ("DamagedHelmet", "", "cpu/reference", "no reference"),
-            ("DamagedHelmet", "style-unlit", "cpu/reference", "no reference"),
+            ("DamagedHelmet", "", "cpu/reference", "pending"),
+            ("DamagedHelmet", "style-unlit", "cpu/reference", "pending"),
         ])
         failed = report["rows"][0]
         self.assertAlmostEqual(failed["mean"], GREY_TO_BLACK / 16, delta=0.001)
@@ -116,6 +122,8 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(len(calls), 4)
 
     def test_failed_render_fails_its_rows_and_the_run_continues(self):
+        # Pending, so a failed render still fails the reference row.
+        self.pend("scene bump_dome 4.2 bump map", "scene points 5.4 points")
         rule = {"model": "bump_dome", "exit": 1, "stderr": "fake: device lost"}
         proc, report, calls = self.run_parity({"rules": [rule]}, "--scene", "bump_dome", "--scene", "points",
                                               "--backends", "cpu,gpu:0")
@@ -124,7 +132,7 @@ class ParityRunnerTest(unittest.TestCase):
             ("bump_dome", "", "cpu/gpu0", "render failed"),
             ("bump_dome", "", "cpu/reference", "render failed"),
             ("points", "", "cpu/gpu0", "pass"),
-            ("points", "", "cpu/reference", "no reference"),
+            ("points", "", "cpu/reference", "pending"),
         ])
         self.assertIn("fake: device lost", report["rows"][0]["error"])
         self.assertIn("fake: device lost", (self.out / "report.md").read_text())
@@ -132,6 +140,7 @@ class ParityRunnerTest(unittest.TestCase):
 
     def test_scene_cameras_render_once_each(self):
         self.place("Cameras")
+        self.pend("scene Cameras 6.2 scene cameras")
         proc, report, calls = self.run_parity({"cameras": 2}, "--scene", "Cameras", "--backends", "cpu")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         renders = [c["args"] for c in calls if "--output" in c["args"]]
@@ -165,13 +174,14 @@ class ParityRunnerTest(unittest.TestCase):
             self.assertEqual((self.references / f"{name}.png").read_bytes(), rendered)
 
     def test_threads_check_requires_identical_images(self):
+        self.pend("scene bump_dome 4.2 bump map")
         rule = {"when": [["-j", "3"]], "pixels": [[0, [129, 128, 128, 255]]]}
         proc, report, calls = self.run_parity({"rules": [rule]}, "--scene", "bump_dome", "--backends", "cpu",
                                               "--threads-check")
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(self.summary(report), [
             ("bump_dome", "", "cpu/cpu-j3", "fail"),
-            ("bump_dome", "", "cpu/reference", "no reference"),
+            ("bump_dome", "", "cpu/reference", "pending"),
             ("bump_dome", "", "cpu/cpu-j1", "pass"),
             ("bump_dome", "", "cpu/cpu-j16", "pass"),
         ])
@@ -179,10 +189,77 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(sorted(threads), ["1", "16", "3"])
 
     def test_baseline_check_renders_with_the_baseline_isa(self):
+        self.pend("scene points 5.4 points")
         proc, report, calls = self.run_parity({}, "--scene", "points", "--backends", "cpu", "--baseline-check")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual([c["isa"] for c in calls], [None, "baseline"])
         self.assertIn(("points", "", "cpu/cpu-baseline", "pass"), self.summary(report))
+
+    def test_missing_reference_fails(self):
+        proc, report, _ = self.run_parity({}, "--scene", "points", "--backends", "cpu")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(self.summary(report), [("points", "", "cpu/reference", "no reference")])
+
+    def test_pending_scene_without_reference_passes(self):
+        self.pend("scene points 5.4 points")
+        proc, report, calls = self.run_parity({}, "--scene", "points", "--backends", "cpu,gpu:0")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.summary(report), [("points", "", "cpu/gpu0", "pass"),
+                                                ("points", "", "cpu/reference", "pending")])
+        self.assertIn("points: no reference until task 5.4 (points)", report["notes"])
+        self.assertEqual(len(calls), 2)
+
+    def test_pending_scene_with_reference_is_stale(self):
+        self.pend("scene points 5.4 points")
+        fake_rasterminal.write_png(self.references / "points.png", 4, 4, [fake_rasterminal.GREY] * 16)
+        proc, report, _ = self.run_parity({}, "--scene", "points", "--backends", "cpu")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(self.summary(report), [("points", "", "cpu/reference", "stale pending")])
+        self.assertIn("pending.txt lists scene points for task 5.4", report["rows"][0]["error"])
+
+    def test_stale_entry_fails_when_its_scene_is_not_selected(self):
+        # A reference for a pending variant on a scene the run does not render.
+        self.pend("scene points 5.4 points", "variant style-unlit 5.1 Unlit style")
+        fake_rasterminal.write_png(self.references / "DamagedHelmet.style-unlit.png", 4, 4,
+                                   [fake_rasterminal.GREY] * 16)
+        proc, report, _ = self.run_parity({}, "--scene", "points", "--backends", "cpu")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(self.summary(report), [("DamagedHelmet.style-unlit", "", "pending", "stale pending"),
+                                                ("points", "", "cpu/reference", "pending")])
+
+    def test_pending_variant_is_not_rendered(self):
+        self.place("DamagedHelmet")
+        self.pend("scene DamagedHelmet 4.2 maps", "variant style-unlit 5.1 Unlit style")
+        proc, report, calls = self.run_parity({}, "--scene", "DamagedHelmet", "--variant", "style-unlit", "--variant",
+                                              "tone-mapping-agx", "--backends", "cpu")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual([r["variant"] for r in report["rows"]], ["", "tone-mapping-agx"])
+        self.assertFalse(any("--style" in c["args"] for c in calls))
+        self.assertIn("variant style-unlit: not rendered until task 5.1 (Unlit style)", report["notes"])
+
+    def test_update_references_skips_pending_scenes(self):
+        self.pend("scene points 5.4 points")
+        proc, report, _ = self.run_parity({}, "--scene", "points", "--scene", "bump_dome", "--backends", "cpu",
+                                          "--update-references", "--force")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(sorted(p.name for p in self.references.iterdir()), ["bump_dome.png", "pending.txt"])
+
+    def test_bad_pending_list_is_a_usage_error(self):
+        for entries in (["scene NoSuchScene 4.2 nothing"], ["variant no-such-variant 4.2 nothing"],
+                        ["scene points 5.4"], ["scene points soon points"],
+                        ["scene points 5.4 points", "scene points 5.4 points"]):
+            with self.subTest(entries=entries):
+                self.pend(*entries)
+                proc, _, calls = self.run_parity({}, "--scene", "points", "--backends", "cpu")
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn("pending.txt:", proc.stderr)
+                self.assertEqual(calls, [])
+
+    def test_committed_pending_list_is_current(self):
+        references = REPO / "tests/reference"
+        pending = parity.read_pending(references / "pending.txt", fetch_scenes.read_manifest()[1])
+        self.assertTrue(pending)
+        self.assertEqual([c.reference.name for c in parity.stale_pending(pending, references, set())], [])
 
     def test_missing_sample_scene_is_a_usage_error(self):
         proc, _, calls = self.run_parity({}, "--scene", "DamagedHelmet")
