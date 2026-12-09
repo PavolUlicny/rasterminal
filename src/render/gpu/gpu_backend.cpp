@@ -256,6 +256,7 @@ namespace render
         gpu::DeviceRequest request;
         request.selector = options.device;
         request.validation = options.validation;
+        request.on_message = options.on_message;
         platform::Expected<std::unique_ptr<gpu::Device>, gpu::DeviceError> device = gpu::create_vulkan_device(request);
         if (!device)
         {

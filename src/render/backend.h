@@ -11,10 +11,12 @@
 #include "src/render/image.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace platform
@@ -134,6 +136,9 @@ namespace render
         // device; CPU-type devices (lavapipe) are used only when named.
         std::string device;
         bool validation = false; // --gpu-validation
+        // Receives validation messages, from any thread; empty writes them to stderr. Messages
+        // also arrive when the validation layer was enabled from the environment.
+        std::function<void(std::string_view)> on_message;
         // The launch look, whose pipelines are created with the device; other variants are
         // created on first use (PLAN 5.11.1).
         frame::Look look;
