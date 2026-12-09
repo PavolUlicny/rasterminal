@@ -174,17 +174,16 @@ namespace render::cpu::RASTERMINAL_ISA
 
     void RASTERMINAL_KERNEL_CALL raster_tile(const TileJob &job) noexcept
     {
-        // Locals, since the stores could otherwise alias `job` and reload its pointers.
+        // Locals, since the stores could otherwise alias `job` and reload its pointers. A pixel's
+        // primitive is read only where it has an instance, so that target keeps stale values.
         float *depth = job.depth;
         uint32_t *instance = job.instance;
-        uint32_t *primitive = job.primitive;
         const simd::f32x8 cleared(0.0f);
         const simd::u32x8 none(NO_GEOMETRY);
         for (size_t i = 0; i < TILE_PIXELS; i += 8)
         {
             simd::storeu(depth + i, cleared);
             simd::storeu(instance + i, none);
-            simd::storeu(primitive + i, none);
         }
         std::array<float, TILE_BLOCKS> floors{};
         for (size_t c = 0; c < job.chunk_count; ++c)

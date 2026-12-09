@@ -140,8 +140,8 @@ namespace render::cpu
         size_t(RASTERMINAL_KERNEL_CALL *setup_triangles)(
             const FrontFrame &frame, const SetupJob &job, SetupBins &bins
         ) noexcept = nullptr;
-        // Clears the job's tile targets, then draws its binned records into them in submission
-        // order.
+        // Clears the job's depth and instance targets, then draws its binned records into them in
+        // submission order.
         void(RASTERMINAL_KERNEL_CALL *raster_tile)(const TileJob &job) noexcept = nullptr;
         // Shades the tile's covered pixels from the visibility targets raster_tile left in `job`
         // and writes the HDR radiance L, clamped to [0, 65504], and the transmittance T (0
