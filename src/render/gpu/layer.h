@@ -384,7 +384,9 @@ namespace render::gpu
         write_texture(TextureHandle texture, uint32_t level, uint32_t layer, std::span<const std::byte> texels) = 0;
 
         // Set 0: the frame's storage buffers and storage images, by binding number. Set 1: the
-        // bindless table, sampled textures and samplers addressed by index from shaders.
+        // bindless table, sampled textures and samplers addressed by index from shaders. Both sets
+        // are partially bound, so a binding or slot may keep naming a destroyed resource as long
+        // as no pass of the next execute reads it.
         virtual void bind_storage_buffer(uint32_t binding, BufferHandle buffer) = 0;
         virtual void bind_storage_image(uint32_t binding, TextureHandle texture, uint32_t level) = 0;
         virtual void set_texture_slot(uint32_t slot, TextureHandle texture, View view) = 0;
