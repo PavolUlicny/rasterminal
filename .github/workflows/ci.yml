@@ -407,6 +407,11 @@ jobs:
 
       - uses: actions/checkout@v6
 
+      # The checkout belongs to the runner's user, not the container's root, and a parity test
+      # runs tools/update_references.sh, which ends with git status.
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - uses: ./.github/actions/slangc
 
       - name: Use lavapipe
