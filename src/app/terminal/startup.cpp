@@ -173,8 +173,17 @@ namespace app
         }
     } // namespace
 
-    void drop_uploaded(prep::PreparedScene &scene)
+    void drop_uploaded(prep::PreparedScene &scene, render::BackendKind backend)
     {
+        for (prep::Environment &environment : scene.environments)
+        {
+            environment.specular.texels = {};
+        }
+        scene.upload_data_dropped = true;
+        if (backend == render::BackendKind::Cpu)
+        {
+            return;
+        }
         for (prep::PreparedMesh &mesh : scene.meshes)
         {
             for (prep::PreparedPrimitive &primitive : mesh.primitives)
@@ -198,11 +207,9 @@ namespace app
         scene.textures = {};
         for (prep::Environment &environment : scene.environments)
         {
-            environment.specular.texels = {};
             environment.background.texels = {};
         }
         scene.brdf_table = nullptr;
-        scene.upload_data_dropped = true;
     }
 
     size_t thread_count(const viewer::Settings &settings)
@@ -312,10 +319,7 @@ namespace app
             return platform::Unexpected{ std::string("upload: ") + e.what() };
         }
         out->times.upload = ms_since(upload_start);
-        if (out->backend->info().kind == render::BackendKind::Gpu)
-        {
-            drop_uploaded(out->scene);
-        }
+        drop_uploaded(out->scene, out->backend->info().kind);
         return out;
     }
 } // namespace app

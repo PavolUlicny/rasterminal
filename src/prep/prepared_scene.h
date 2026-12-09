@@ -209,7 +209,7 @@ namespace prep
 
         std::vector<std::string> notes; // load notes for the HUD and --info
 
-        // Set once the data a GPU upload copied has been freed (PLAN 4.2 step 4). Backends refuse
+        // Set once the data an upload copied has been freed (PLAN 4.2 step 4). Backends refuse
         // to upload such a scene: its environments keep their level layouts without texels.
         bool upload_data_dropped = false;
     };

@@ -42,12 +42,13 @@ namespace app
         StartupTimes times;
     };
 
-    // PLAN 4.2 startup step 4 after a GPU upload: frees what the GPU backend copied and frame
-    // does not read. Primitives with morph targets or joint sets keep the positions, normals and
-    // tangents frame deforms; every primitive keeps its vertex count, bounds, materials, joint
-    // sets and morph targets. Materials, environments without their texels, notes and the
-    // metadata stay. No backend accepts the scene afterwards.
-    void drop_uploaded(prep::PreparedScene &scene);
+    // PLAN 4.2 startup step 4: frees what `backend` copied at upload and neither it nor frame
+    // reads afterwards. The CPU backend renders from the scene and converts only the specular
+    // cubes, so those texels go. After a GPU upload primitives with morph targets or joint sets
+    // keep the positions, normals and tangents frame deforms; every primitive keeps its vertex
+    // count, bounds, materials, joint sets and morph targets. Materials, environments without
+    // their texels, notes and the metadata stay. No backend accepts the scene afterwards.
+    void drop_uploaded(prep::PreparedScene &scene, render::BackendKind backend);
 
     // The pool size: -j, else the hardware threads.
     [[nodiscard]] size_t thread_count(const viewer::Settings &settings);
