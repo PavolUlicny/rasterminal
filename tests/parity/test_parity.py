@@ -268,6 +268,49 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(calls, [])
 
 
+@unittest.skipIf(os.name == "nt", "update_references.sh is a POSIX shell script")
+class UpdateReferencesTest(unittest.TestCase):
+    """tools/update_references.sh against a stand-in build directory."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="update-references-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.build = self.tmp / "build"
+        self.build.mkdir()
+        fake = self.build / "rasterminal"
+        fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_rasterminal.py"}" "$@"\n')
+        fake.chmod(0o755)
+        (self.build / "rasterminal_compare").symlink_to(COMPARE)
+        self.references = self.tmp / "reference"
+
+    def run_script(self, level):
+        log = self.tmp / "log.jsonl"
+        config = self.tmp / "config.json"
+        config.write_text(json.dumps({"log": str(log), "level": level}))
+        env = dict(os.environ, FAKE_RASTERMINAL_CONFIG=str(config))
+        # The references and cache are this test's, so the script never writes the repository's.
+        proc = subprocess.run(["sh", str(REPO / "tools/update_references.sh"), str(self.build), "--scene", "points",
+                               "--references", str(self.references), "--cache", str(self.tmp / "cache"),
+                               "--size", "4x4"], env=env, capture_output=True, text=True)
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return proc, calls
+
+    def test_refuses_a_level_other_than_avx2(self):
+        for level in ("baseline", "native", "neon"):
+            with self.subTest(level=level):
+                proc, calls = self.run_script(level)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn(f"runs the CPU level '{level}'", proc.stderr)
+                self.assertEqual([c for c in calls if "--output" in c["args"]], [])
+                self.assertFalse(self.references.exists())
+
+    def test_writes_references_at_avx2(self):
+        proc, calls = self.run_script("avx2")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("--bench-json", calls[0]["args"])
+        self.assertEqual([p.name for p in self.references.iterdir()], ["points.png"])
+
+
 def read_help():
     """Option names from --help: plain options, the switches shown as --[no-]NAME, the short
     forms, and each word option's values and default."""

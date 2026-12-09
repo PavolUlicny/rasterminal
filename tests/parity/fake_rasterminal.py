@@ -3,11 +3,12 @@
 
 Reads a JSON config named by $FAKE_RASTERMINAL_CONFIG:
 
-  {"log": PATH, "cameras": N, "rules": [{"when": [[ARG, ...], ...], "model": TEXT,
+  {"log": PATH, "cameras": N, "level": NAME, "rules": [{"when": [[ARG, ...], ...], "model": TEXT,
    "exit": CODE, "stderr": TEXT, "pixels": [[INDEX, [R, G, B, A]], ...]}, ...]}
 
 Each run appends its arguments and RASTERMINAL_CPU_ISA as one JSON line to the log. `--info`
-prints `Cameras: N`. `--output PATH --size WxH` writes a mid-grey opaque PNG, changed by every
+prints `Cameras: N`. `--bench-json` prints the CPU backend's bench JSON with `level` (default
+avx2) as its device. `--output PATH --size WxH` writes a mid-grey opaque PNG, changed by every
 rule whose `when` sequences all appear in the arguments in order and whose `model` text is in
 the last argument. A matching rule with `exit` prints `stderr` and exits with that code instead.
 """
@@ -51,6 +52,10 @@ def main():
 
     if "--info" in args:
         print(f"Cameras: {config.get('cameras', 0)}")
+        return 0
+    if "--bench-json" in args:
+        print(json.dumps({"backend": "cpu", "device": config.get("level", "avx2"), "threads": 1},
+                         separators=(",", ":")))
         return 0
 
     rules = [r for r in config.get("rules", [])
