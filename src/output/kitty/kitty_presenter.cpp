@@ -120,6 +120,28 @@ namespace output
 
             void forget() override { m_forgotten = true; }
 
+            void withdraw(std::string &out) override
+            {
+                if (m_shown)
+                {
+                    out += kitty::FINISH_TRANSMISSION;
+                    out += kitty::DELETE_IMAGE;
+                    m_shown = false;
+                }
+            }
+
+            // Shared memory sends RGBA as the image holds it; direct transmission compresses.
+            // TODO(4.6): dither direct transmission too if its measurement favors it.
+            [[nodiscard]] Traits traits() const override
+            {
+                return { .keeps_alpha = true, .needs_cell_size = true, .dithers = m_shared_memory };
+            }
+
+            [[nodiscard]] PixelSize pixels_per_cell(terminal::CellMetrics cell) const override
+            {
+                return { cell.width, cell.height };
+            }
+
             [[nodiscard]] const EncodeStats &stats() const override { return m_stats; }
 
           private:

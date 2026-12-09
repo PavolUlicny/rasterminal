@@ -9,8 +9,6 @@
 #include "src/platform/thread_pool.h"
 #include "src/render/image.h"
 #include "src/terminal/cells.h"
-#include "src/terminal/geometry.h"
-#include "src/terminal/graphics.h"
 #include "src/terminal/session.h"
 
 #include <algorithm>
@@ -31,23 +29,36 @@ namespace output
         // Band ranges per pool slot, so a slow range does not leave the other slots idle.
         constexpr size_t RANGES_PER_SLOT = 2;
 
-        // Keeps cols * cell inside pixel_fb_size's int arithmetic.
-        constexpr uint32_t MAX_GEOMETRY_INPUT = 0x7FFF;
+        // Inputs are capped here so the products below stay far inside 64 bits.
+        constexpr uint32_t MAX_FIT_INPUT = 0x7FFF;
+        // The longest side of an image; a larger one shrinks to it, keeping its aspect ratio.
+        constexpr uint64_t MAX_SIDE = 8192;
+        constexpr uint64_t BAND_ROWS = 6;
 
-        int geometry_input(uint32_t v) noexcept
+        // The largest 1:1 image that fits `area` and the terminal's limits (0 for none), in whole
+        // sixel bands: terminals round a partial band into a scroll.
+        PixelSize fit(terminal::CellRect area, terminal::CellMetrics cell, uint32_t max_w, uint32_t max_h)
         {
-            return static_cast<int>(std::min(v, MAX_GEOMETRY_INPUT));
-        }
-
-        terminal_geometry::FbSize
-        fit(terminal::CellRect area, terminal::CellMetrics cell, uint32_t max_w, uint32_t max_h)
-        {
-            // Reported metrics are trusted, so the size is centered as well as capped.
-            const terminal_geometry::SixelBounds bounds{ 0, 0, geometry_input(max_w), geometry_input(max_h), true };
-            return terminal_geometry::pixel_fb_size(
-                GraphicsBackend::Sixel, geometry_input(area.cols), geometry_input(area.rows),
-                geometry_input(cell.width), geometry_input(cell.height), bounds
-            );
+            const auto capped = [](uint32_t v) { return uint64_t{ std::min(v, MAX_FIT_INPUT) }; };
+            uint64_t w = capped(area.cols) * capped(cell.width);
+            uint64_t h = capped(area.rows) * capped(cell.height);
+            if (max_w > 0)
+            {
+                w = std::min(w, capped(max_w));
+            }
+            if (max_h > 0)
+            {
+                h = std::min(h, capped(max_h));
+            }
+            const uint64_t longest = std::max(w, h);
+            if (longest > MAX_SIDE)
+            {
+                // A nonzero short side stays at least one pixel.
+                w = w > 0 ? std::max<uint64_t>(1, w * MAX_SIDE / longest) : 0;
+                h = h > 0 ? std::max<uint64_t>(1, h * MAX_SIDE / longest) : 0;
+            }
+            h -= h % BAND_ROWS;
+            return { static_cast<uint32_t>(w), static_cast<uint32_t>(h) };
         }
 
         // How many cells `px` pixels cover, ceiling division.
@@ -73,8 +84,7 @@ namespace output
                 {
                     return {};
                 }
-                const terminal_geometry::FbSize size = fit(area, cell, m_max_w, m_max_h);
-                return { static_cast<uint32_t>(size.w), static_cast<uint32_t>(size.h) };
+                return fit(area, cell, m_max_w, m_max_h);
             }
 
             void encode(
@@ -100,11 +110,22 @@ namespace output
             // Every encode already sends a whole image.
             void forget() override {}
 
+            // A screen clear erases sixel pixels.
+            void withdraw(std::string & /*out*/) override {}
+
+            // An image touching the bottom row scrolls the screen.
+            [[nodiscard]] Traits traits() const override { return { .needs_cell_size = true, .reserved_rows = 1 }; }
+
+            [[nodiscard]] PixelSize pixels_per_cell(terminal::CellMetrics cell) const override
+            {
+                return { cell.width, cell.height };
+            }
+
             [[nodiscard]] const EncodeStats &stats() const override { return m_stats; }
 
           private:
-            // Cells before the image along one axis, centering it like pixel_fb_size does. The
-            // image goes at the area's origin when the cell size is unknown or it does not fit.
+            // Cells before the image along one axis, centering it. The image goes at the area's
+            // origin when the cell size is unknown or it does not fit.
             [[nodiscard]] static uint32_t offset(uint32_t px, uint32_t cells, uint32_t cell_px) noexcept
             {
                 if (cell_px == 0)

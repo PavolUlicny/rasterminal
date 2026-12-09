@@ -1,0 +1,61 @@
+#include "src/output/protocol.h"
+
+#include "src/output/blocks/blocks.h"
+#include "src/output/kitty/kitty_presenter.h"
+#include "src/output/presenter.h"
+#include "src/output/sixel/sixel_presenter.h"
+#include "src/platform/thread_pool.h"
+#include "src/terminal/cells.h"
+#include "src/terminal/session.h"
+
+#include <memory>
+#include <string_view>
+
+namespace output
+{
+    std::string_view protocol_name(Protocol protocol)
+    {
+        switch (protocol)
+        {
+        case Protocol::Blocks:
+            return "blocks";
+        case Protocol::Kitty:
+            return "kitty";
+        case Protocol::Sixel:
+            return "sixel";
+        }
+        return "";
+    }
+
+    Protocol auto_protocol(const terminal::Capabilities &caps, terminal::CellMetrics cell)
+    {
+        if (cell.width == 0 || cell.height == 0)
+        {
+            return Protocol::Blocks;
+        }
+        if (caps.kitty_graphics)
+        {
+            return Protocol::Kitty;
+        }
+        return caps.sixel ? Protocol::Sixel : Protocol::Blocks;
+    }
+
+    std::unique_ptr<Presenter> make_presenter(
+        Protocol protocol,
+        const terminal::Capabilities &caps,
+        const PresenterOptions &options,
+        platform::ThreadPool *pool
+    )
+    {
+        switch (protocol)
+        {
+        case Protocol::Kitty:
+            return make_kitty_presenter(caps, pool);
+        case Protocol::Sixel:
+            return make_sixel_presenter(caps, pool, options.sixel_colors);
+        case Protocol::Blocks:
+            break;
+        }
+        return make_blocks_presenter(options.color, pool);
+    }
+} // namespace output

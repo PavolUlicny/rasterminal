@@ -120,6 +120,13 @@ namespace output
 
             void forget() override { m_valid = false; }
 
+            // A screen clear erases the cells.
+            void withdraw(std::string & /*out*/) override {}
+
+            [[nodiscard]] Traits traits() const override { return {}; }
+
+            [[nodiscard]] PixelSize pixels_per_cell(terminal::CellMetrics /*cell*/) const override { return { 1, 2 }; }
+
             [[nodiscard]] const EncodeStats &stats() const override { return m_stats; }
 
           private:

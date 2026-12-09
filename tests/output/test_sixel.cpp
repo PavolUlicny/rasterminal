@@ -7,8 +7,6 @@
 #include "src/terminal/cells.h"
 #include "src/terminal/cielab.h"
 #include "src/terminal/color.h"
-#include "src/terminal/geometry.h"
-#include "src/terminal/graphics.h"
 #include "src/terminal/session.h"
 #include "tests/output_test_util.h"
 #include "tests/sixel_test_util.h"
@@ -129,27 +127,28 @@ TEST(sixel_presenter, render_size_follows_the_sixel_geometry)
     ASSERT_EQ(capped.width, 300u);
     ASSERT_EQ(capped.height, 198u);
 
-    // The longest side stays within the geometry rules' cap, keeping the aspect ratio.
+    // The longest side stays within 8192 pixels, keeping the aspect ratio.
     const output::PixelSize huge = p->render_size({ 0, 0, 2000, 10 }, { 10, 20 });
-    ASSERT_EQ(huge.width, static_cast<uint32_t>(terminal_geometry::MAX_FB_DIM_PX));
+    ASSERT_EQ(huge.width, 8192u);
     ASSERT_EQ(huge.height, 78u);
+    // A short side that scales below one pixel keeps one; 8192 rows end in a partial band.
+    const output::PixelSize thin = p->render_size({ 0, 0, 1, 2000 }, { 1, 10 });
+    ASSERT_EQ(thin.width, 1u);
+    ASSERT_EQ(thin.height, 8190u);
 }
 
-TEST(sixel_presenter, image_is_centered_where_the_geometry_rules_put_it)
+// A 120x60 image covers 12 of the area's 20 columns and 3 of its 10 rows, so 4 columns and 3
+// rows stay free before it.
+TEST(sixel_presenter, image_is_centered_in_the_area)
 {
     const CellRect area{ 5, 2, 20, 10 };
     const CellMetrics cell{ 10, 20 };
     const auto p = sixel_presenter(nullptr, 0, 120, 60);
     const output::PixelSize size = p->render_size(area, cell);
-    const terminal_geometry::FbSize fb =
-        terminal_geometry::pixel_fb_size(GraphicsBackend::Sixel, 20, 10, 10, 20, { 0, 0, 120, 60, true });
-    ASSERT_EQ(size.width, static_cast<uint32_t>(fb.w));
-    ASSERT_EQ(size.height, static_cast<uint32_t>(fb.h));
+    ASSERT_EQ(size.width, 120u);
+    ASSERT_EQ(size.height, 60u);
     const std::string out = encode(*p, TestImage(size.width, size.height), area, cell);
-    const std::string cup = "\033[" + std::to_string(area.row + static_cast<uint32_t>(fb.origin_row)) + ";" +
-                            std::to_string(area.col + static_cast<uint32_t>(fb.origin_col)) + "H\033P";
-    ASSERT_TRUE(out.rfind(cup, 0) == 0);
-    ASSERT_TRUE(cup == "\033[6;10H\033P");
+    ASSERT_TRUE(out.rfind("\033[6;10H\033P", 0) == 0);
 
     // An image filling the area starts at its origin.
     const output::PixelSize whole = p->render_size(area, { 6, 6 });

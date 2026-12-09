@@ -760,6 +760,7 @@ rasterminal_module(output
     src/output/kitty/kitty.cpp
     src/output/kitty/kitty_presenter.cpp
     src/output/png/png.cpp
+    src/output/protocol.cpp
     src/output/sixel/sixel.cpp
     src/output/sixel/sixel_palette.cpp
     src/output/sixel/sixel_presenter.cpp
@@ -882,6 +883,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/output/test_kitty.cpp
     tests/output/test_kitty_encoder.cpp
     tests/output/test_png.cpp
+    tests/output/test_protocol.cpp
     tests/output/test_sixel.cpp
     tests/output/test_sixel_encoder.cpp
     tests/output/test_sixel_palette.cpp

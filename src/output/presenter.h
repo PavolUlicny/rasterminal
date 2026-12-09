@@ -25,6 +25,22 @@ namespace output
         size_t bytes = 0;
     };
 
+    // What the app adapts to the presenter it runs.
+    struct Traits
+    {
+        // Shows the image's alpha. The others composite over nothing, so the image they get
+        // must be opaque.
+        bool keeps_alpha = false;
+        // render_size is empty without the cell's pixel size.
+        bool needs_cell_size = false;
+        // The image reaches the terminal as 8-bit pixels without compression, so dithering it
+        // costs no bytes (PLAN 5.9).
+        bool dithers = false;
+        // Rows at the bottom of the terminal the image must stay off; the HUD's rows count
+        // toward them.
+        uint32_t reserved_rows = 0;
+    };
+
     // A later GUI window presents a GPU image without readback (DECISIONS 2.5). That path gets
     // its own entry point when it is built; nothing here assumes Image is the only input.
     class Presenter
@@ -49,6 +65,15 @@ namespace output
         // The terminal lost what was shown (resize, resume from suspend): the next encode sends
         // a full image instead of a difference.
         virtual void forget() = 0;
+
+        // Appends the bytes that remove what a screen clear leaves of the shown image, such as a
+        // kitty image, which sits above the text. The next encode shows the image again.
+        virtual void withdraw(std::string &out) = 0;
+
+        [[nodiscard]] virtual Traits traits() const = 0;
+
+        // The image pixels one cell covers, along each axis.
+        [[nodiscard]] virtual PixelSize pixels_per_cell(terminal::CellMetrics cell) const = 0;
 
         [[nodiscard]] virtual const EncodeStats &stats() const = 0;
 
