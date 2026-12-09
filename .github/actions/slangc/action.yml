@@ -3,20 +3,27 @@ description: Install the pinned slangc release (tools/install_slangc.sh) and put
 runs:
   using: composite
   steps:
-    # The key names the install script's hash, which changes with the pinned version.
+    # In a container job the runner.temp expression names the host's directory while
+    # $RUNNER_TEMP names the container's, so every step takes the path the shell sees.
+    - id: dir
+      shell: bash
+      run: echo "path=$RUNNER_TEMP/slang" >> "$GITHUB_OUTPUT"
+
+    # The key names the install script's hash, which changes with the pinned version, and the
+    # directory, which keeps container and host caches apart.
     - uses: actions/cache@v6
       id: cache
       with:
-        path: ${{ runner.temp }}/slang
-        key: slangc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/install_slangc.sh') }}
+        path: ${{ steps.dir.outputs.path }}
+        key: slangc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/install_slangc.sh') }}-${{ steps.dir.outputs.path }}
 
     - if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
-      run: tools/install_slangc.sh "$RUNNER_TEMP/slang"
+      run: tools/install_slangc.sh "${{ steps.dir.outputs.path }}"
 
     - shell: bash
       run: |
-        bin="$RUNNER_TEMP/slang/bin"
+        bin="${{ steps.dir.outputs.path }}/bin"
         "$bin/slangc" -v
         if command -v cygpath >/dev/null; then bin=$(cygpath -w "$bin"); fi
         echo "$bin" >> "$GITHUB_PATH"
