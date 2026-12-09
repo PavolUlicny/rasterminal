@@ -298,8 +298,9 @@ target_include_directories(rasterminal_c SYSTEM PRIVATE
 # WEBP_USE_THREAD guards libwebp's lazy DSP initialization on POSIX. cpu.h excludes Windows,
 # where src/import/decode/webp.cpp serializes decoding instead.
 target_compile_definitions(rasterminal_c PRIVATE WEBP_USE_THREAD)
-# clang-cl defines _MSC_VER, so libwebp compiles its SSE4.1 code as it does for MSVC, but Clang
-# emits an intrinsic only where the target allows it. libwebp runs that code after a CPUID check.
+# clang-cl defines _MSC_VER, so libwebp compiles its SSE4.1 and AVX2 code as it does for MSVC, but
+# Clang emits an intrinsic only where the target allows it. libwebp runs that code after a CPUID
+# check.
 if(RASTERMINAL_MSVC_STYLE AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
    CMAKE_C_COMPILER_ARCHITECTURE_ID MATCHES "^(x64|X86)$")
   set_source_files_properties(
@@ -307,6 +308,7 @@ if(RASTERMINAL_MSVC_STYLE AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
     vendor/libwebp/src/dsp/lossless_sse41.c vendor/libwebp/src/dsp/upsampling_sse41.c
     vendor/libwebp/src/dsp/yuv_sse41.c
     PROPERTIES COMPILE_OPTIONS /clang:-msse4.1)
+  set_source_files_properties(vendor/libwebp/src/dsp/lossless_avx2.c PROPERTIES COMPILE_OPTIONS /clang:-mavx2)
 endif()
 # ufbx reads its configuration only in ufbx.c, so these do not have to reach ufbx.h users.
 # UFBX_UBSAN selects masked shifts and byte-wise loads instead of the x86-64 shift wrap the
@@ -802,6 +804,11 @@ rasterminal_enable_ipo(rasterminal)
 
 # Test binary
 if(RASTERMINAL_BUILD_TESTS)
+  # musl's fortify headers (Alpine) make the checked libc wrappers always_inline, which an LTO link
+  # cannot inline where libstdc++ calls them (vsnprintf in std::to_string).
+  check_cxx_source_compiles(
+    "#include <cstdio>\n#if defined(__linux__) && !defined(__GLIBC__)\n#error\n#endif\nint main() { return 0; }"
+    RASTERMINAL_TEST_FORTIFY)
   # Test sources add stack protection and fortified libc calls; the modules they link keep the
   # release options.
   set(RASTERMINAL_TEST_OPTS
@@ -809,7 +816,8 @@ if(RASTERMINAL_BUILD_TESTS)
       -O3;-funroll-loops;-ffast-math;-fno-finite-math-only;
       -ffunction-sections;-fdata-sections;
       -fomit-frame-pointer;-fstrict-aliasing;
-      -fstack-protector-strong;-D_FORTIFY_SOURCE=2;-pipe>
+      -fstack-protector-strong;-pipe>
+    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>,$<BOOL:${RASTERMINAL_TEST_FORTIFY}>>:-D_FORTIFY_SOURCE=2>
     # Keeps Clang's optimizer on IEEE subnormals, as in the release options.
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<AND:$<CXX_COMPILER_ID:Clang,AppleClang>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>>:-fdenormal-fp-math=ieee>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/O2;/fp:fast;/GS;/Gy>
