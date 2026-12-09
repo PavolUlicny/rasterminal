@@ -774,11 +774,6 @@ namespace viewer
         return OPTIONS;
     }
 
-    const OptionInfo &option_info(Option option) noexcept
-    {
-        return OPTIONS[static_cast<size_t>(option)];
-    }
-
     const OptionInfo *find_option(std::string_view long_name) noexcept
     {
         const std::span<const OptionInfo> table = OPTIONS;

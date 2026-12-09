@@ -83,7 +83,6 @@ TEST(viewer_options, table_lists_options_md_in_order)
             ASSERT_FAIL("entry " + std::to_string(i) + " is " + std::string(table[i].name));
         }
         ASSERT_TRUE(seen.insert(table[i].name).second);
-        ASSERT_TRUE(&viewer::option_info(table[i].option) == &table[i]);
         ASSERT_TRUE(viewer::find_option(table[i].name) == &table[i]);
     }
 }

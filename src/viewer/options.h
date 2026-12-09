@@ -144,7 +144,6 @@ namespace viewer
 
     // Every option in OPTIONS.md order, which keeps each section together.
     [[nodiscard]] std::span<const OptionInfo> options() noexcept;
-    [[nodiscard]] const OptionInfo &option_info(Option option) noexcept;
     // Exact matches only: no prefixes, and a switch's `no-` form is not an entry.
     [[nodiscard]] const OptionInfo *find_option(std::string_view long_name) noexcept;
     [[nodiscard]] const OptionInfo *find_short_option(char short_name) noexcept;
