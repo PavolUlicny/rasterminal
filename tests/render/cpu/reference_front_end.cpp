@@ -19,7 +19,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(precise, on)
 #pragma fp_contract(off)
 #endif

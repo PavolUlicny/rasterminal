@@ -24,6 +24,21 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
+# clang-cl reports the Clang compiler id but takes MSVC's options, so options are chosen by the
+# command-line style, not the compiler id.
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  set(RASTERMINAL_GNU_STYLE OFF)
+  set(RASTERMINAL_MSVC_STYLE ON)
+else()
+  set(RASTERMINAL_GNU_STYLE ON)
+  set(RASTERMINAL_MSVC_STYLE OFF)
+endif()
+# What -fno-fast-math -ffp-contract=off give GCC and Clang, for clang-cl: it ignores MSVC's
+# fp_contract pragma, and its /fp:precise still contracts a*b+c within an expression. The flags
+# override the /fp: options on purpose.
+set(RASTERMINAL_CLANG_CL_STRICT_FP
+  "$<$<AND:$<CXX_COMPILER_ID:Clang>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/clang:-fno-fast-math;/clang:-ffp-contract=off;/clang:-Wno-overriding-option>")
+
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 # Modern glibc may make Threads::Threads empty. Pass -pthread explicitly so its compile and
@@ -31,9 +46,9 @@ find_package(Threads REQUIRED)
 add_library(rasterminal_threads INTERFACE)
 target_link_libraries(rasterminal_threads INTERFACE Threads::Threads)
 target_compile_options(rasterminal_threads INTERFACE
-  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-pthread>)
+  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-pthread>)
 target_link_options(rasterminal_threads INTERFACE
-  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-pthread>)
+  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-pthread>)
 
 # shm_open may live in libc or librt. Link-test both forms because macOS and musl have no librt.
 set(RASTERMINAL_SHM_LIB "")
@@ -145,7 +160,7 @@ endforeach()
 set_source_files_properties(
   vendor/basisu/basisu_impl.cpp
   vendor/tinyexr/tinyexr_impl.cpp
-  PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
+  PROPERTIES COMPILE_OPTIONS "$<IF:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,/w,-w>")
 
 # Keeps a vendored target out of LTO. The per-configuration properties are cleared too,
 # because CMAKE_INTERPROCEDURAL_OPTIMIZATION_<CONFIG> on the command line sets them and they
@@ -317,23 +332,25 @@ set_property(SOURCE vendor/bcdec/bcdec_impl.c APPEND PROPERTY COMPILE_OPTIONS
 # IEEE multiplication or division, which reciprocal math would replace. MSVC gets the same
 # through a pragma in each file.
 set_property(SOURCE src/import/triangulate.cpp src/import/numbers.cpp APPEND PROPERTY COMPILE_OPTIONS
-  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
+  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
+    ${RASTERMINAL_CLANG_CL_STRICT_FP})
 # Environment preparation gives the same bytes for any pool size. Fast math lets each inlined
 # copy of a range body reassociate its sample sums differently (GCC 15 does), so the serial and
 # pooled paths disagree. MSVC gets the same through a pragma in each file.
 set_property(SOURCE src/prep/environment.cpp src/prep/cube_map.cpp APPEND PROPERTY COMPILE_OPTIONS
-  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
+  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
+    ${RASTERMINAL_CLANG_CL_STRICT_FP})
 # Vendored C code gets the common speed flags but none of the aggressive C++ flags. ufbx needs
 # exact IEEE arithmetic for animation key times, so fast math is left out. The integer codecs
 # compile to identical code either way.
 target_compile_options(rasterminal_c PRIVATE
-  $<IF:$<C_COMPILER_ID:MSVC>,/w,-w>
+  $<IF:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,/w,-w>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:
     -O3;-funroll-loops;-ffunction-sections;-fdata-sections;-pipe>
   $<$<AND:$<CONFIG:Debug>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:-O0;-pipe>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<C_COMPILER_ID:MSVC>>:/O2;/Gy>
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/O2;/Gy>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:-march=native>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<C_COMPILER_ID:MSVC>>:/arch:AVX2>)
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/arch:AVX2>)
 
 # Warning flags
 # Clang added -Wno-invalid-feature-combination in version 18. Probe it before use.
@@ -345,7 +362,7 @@ endif()
 add_library(rasterminal_warnings INTERFACE)
 # Only C++ targets consume these flags.
 target_compile_options(rasterminal_warnings INTERFACE
-  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:
+  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:
     -Wall;-Wextra;-Wpedantic;-Wshadow;-Wconversion;-Wsign-conversion;
     -Wold-style-cast;-Wcast-align;-Wunused;-Woverloaded-virtual;
     -Wnon-virtual-dtor;-Wnull-dereference;-Wdouble-promotion;
@@ -360,8 +377,8 @@ target_compile_options(rasterminal_warnings INTERFACE
   $<$<BOOL:${RASTERMINAL_HAS_WNO_IFC}>:-Wno-invalid-feature-combination>
   # The same cast can be meaningful on LP64 and redundant on ILP32.
   $<$<AND:$<CXX_COMPILER_ID:GNU>,$<NOT:$<BOOL:${RASTERMINAL_ILP32}>>>:-Wuseless-cast>
-  $<$<CXX_COMPILER_ID:MSVC>:/W4;/WX;/permissive->
-  $<$<CXX_COMPILER_ID:MSVC>:/D_CRT_SECURE_NO_WARNINGS>)
+  $<$<BOOL:${RASTERMINAL_MSVC_STYLE}>:/W4;/WX;/permissive->
+  $<$<BOOL:${RASTERMINAL_MSVC_STYLE}>:/D_CRT_SECURE_NO_WARNINGS>)
 
 # Release optimization flags
 # Every non-Debug configuration uses the same CPU-independent speed tier. Explicit -O3
@@ -372,7 +389,7 @@ target_compile_options(rasterminal_warnings INTERFACE
 # type_info, which libc++ on Apple arm64 compares by address, so exceptions libc++ throws itself
 # (bad_alloc, length_error) miss `catch (const std::exception &)`.
 set(RASTERMINAL_RELEASE_OPTS
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:
     -O3;-funroll-loops;-ffast-math;-fno-finite-math-only;
     -ffunction-sections;-fdata-sections;
     -fomit-frame-pointer;-fstrict-aliasing;
@@ -384,26 +401,26 @@ set(RASTERMINAL_RELEASE_OPTS
   # Clang's fast math also lets the optimizer treat subnormals as zero, which holds only when
   # crtfastmath.o flushes them at run time. The link step leaves it out (see below), so the
   # optimizer keeps IEEE subnormals too.
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang,AppleClang>>:-fdenormal-fp-math=ieee>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:MSVC>>:/O2;/fp:fast;/GR-;/Gy>
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<AND:$<CXX_COMPILER_ID:Clang,AppleClang>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>>:-fdenormal-fp-math=ieee>
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/O2;/fp:fast;/GR-;/Gy>
   # Portable builds omit the machine-specific tier.
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-march=native>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<CXX_COMPILER_ID:MSVC>>:/arch:AVX2>
-  $<$<AND:$<CONFIG:Debug>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-O0>)
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-march=native>
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/arch:AVX2>
+  $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O0>)
 
 add_library(rasterminal_release_opts INTERFACE)
 target_compile_options(rasterminal_release_opts INTERFACE ${RASTERMINAL_RELEASE_OPTS})
 
 # Drop unused sections, especially from the non-LTO decoder objects.
 set(RASTERMINAL_GC_LINK_OPTS
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>,$<NOT:$<PLATFORM_ID:Darwin>>>:-Wl,--gc-sections>
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>,$<NOT:$<PLATFORM_ID:Darwin>>>:-Wl,--gc-sections>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<PLATFORM_ID:Darwin>>:-Wl,-dead_strip>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:MSVC>>:/OPT:REF;/OPT:ICF>)
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/OPT:REF;/OPT:ICF>)
 
 # LTO performs code generation at link time, so the optimization tier must reach the linker.
 # Clang warns about compile-only members there; suppress that warning at link time.
 set(RASTERMINAL_LTO_LINK_OPTS
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang,AppleClang>>:-Wno-unused-command-line-argument>)
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<AND:$<CXX_COMPILER_ID:Clang,AppleClang>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>>:-Wno-unused-command-line-argument>)
 # Fast math is the exception. Each object, LTO included, keeps it from compilation, and at link
 # time the flag only adds crtfastmath.o, startup code that makes every thread flush subnormals to
 # zero. Loaders need subnormals: ufbx samples a stepped key one double past its time.
@@ -478,9 +495,10 @@ set(RASTERMINAL_CPU_RAISED_LEVELS avx2)
 set(RASTERMINAL_ISA_OPTS ${RASTERMINAL_RELEASE_OPTS})
 list(REMOVE_ITEM RASTERMINAL_ISA_OPTS -ffast-math /fp:fast)
 list(APPEND RASTERMINAL_ISA_OPTS
-  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off;-fno-math-errno;-fno-exceptions;-Wno-psabi>
-  $<$<CXX_COMPILER_ID:MSVC>:/fp:precise>
-  $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<EQUAL:${CMAKE_SIZEOF_VOID_P},4>>:/Gv>)
+  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-ffp-contract=off;-fno-math-errno;-fno-exceptions;-Wno-psabi>
+  $<$<BOOL:${RASTERMINAL_MSVC_STYLE}>:/fp:precise>
+  ${RASTERMINAL_CLANG_CL_STRICT_FP}
+  $<$<AND:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,$<EQUAL:${CMAKE_SIZEOF_VOID_P},4>>:/Gv>)
 
 # rasterminal_cpu_isa(<target> SOURCES <file>...)
 #
@@ -657,7 +675,7 @@ if(RASTERMINAL_GPU)
   list(APPEND RASTERMINAL_RENDER_LIBS rasterminal_vulkan rasterminal_c)
   # VMA's implementation is vendored code: its warnings are not ours.
   set_source_files_properties(src/render/gpu/vulkan/vma.cpp
-    PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
+    PROPERTIES COMPILE_OPTIONS "$<IF:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,/w,-w>")
   # Without it, create_gpu_backend reports that the build has no GPU backend.
   set_property(SOURCE src/render/gpu/gpu_backend.cpp APPEND PROPERTY COMPILE_DEFINITIONS RASTERMINAL_GPU)
 endif()
@@ -671,7 +689,8 @@ rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp sr
 # math flags. Outside LTO, since GCC's would inline the file's functions into fast-math callers and
 # contract them there. MSVC gets the flags through a pragma in the file.
 set_property(SOURCE src/render/cpu/front_end.cpp APPEND PROPERTY COMPILE_OPTIONS
-  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off;-fno-lto>)
+  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off;-fno-lto>
+    ${RASTERMINAL_CLANG_CL_STRICT_FP})
 # The shared shading math compiles as Slang too (PLAN 5.12); its C++ half is in kernels_isa.cpp.
 if(RASTERMINAL_GPU)
   rasterminal_check_shaders(rasterminal_render SHADERS shared_math_check.slang evaluate compute)
@@ -763,7 +782,7 @@ target_link_libraries(rasterminal PRIVATE
   rasterminal_release_opts)
 target_link_options(rasterminal PRIVATE
   ${RASTERMINAL_EXE_LINK_OPTS}
-  $<$<AND:$<BOOL:${RASTERMINAL_STATIC_LIBSTDCXX}>,$<CXX_COMPILER_ID:GNU,Clang>,$<NOT:$<PLATFORM_ID:Darwin>>>:-static-libstdc++;-static-libgcc>)
+  $<$<AND:$<BOOL:${RASTERMINAL_STATIC_LIBSTDCXX}>,$<AND:$<CXX_COMPILER_ID:GNU,Clang>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>,$<NOT:$<PLATFORM_ID:Darwin>>>:-static-libstdc++;-static-libgcc>)
 rasterminal_enable_ipo(rasterminal)
 
 # Test binary
@@ -771,17 +790,17 @@ if(RASTERMINAL_BUILD_TESTS)
   # Test sources add stack protection and fortified libc calls; the modules they link keep the
   # release options.
   set(RASTERMINAL_TEST_OPTS
-    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:
+    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:
       -O3;-funroll-loops;-ffast-math;-fno-finite-math-only;
       -ffunction-sections;-fdata-sections;
       -fomit-frame-pointer;-fstrict-aliasing;
       -fstack-protector-strong;-D_FORTIFY_SOURCE=2;-pipe>
     # Keeps Clang's optimizer on IEEE subnormals, as in the release options.
-    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang,AppleClang>>:-fdenormal-fp-math=ieee>
-    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:MSVC>>:/O2;/fp:fast;/GS;/Gy>
-    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-march=native>
-    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<CXX_COMPILER_ID:MSVC>>:/arch:AVX2>
-    $<$<AND:$<CONFIG:Debug>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-O0>)
+    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<AND:$<CXX_COMPILER_ID:Clang,AppleClang>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>>:-fdenormal-fp-math=ieee>
+    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/O2;/fp:fast;/GS;/Gy>
+    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-march=native>
+    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/arch:AVX2>
+    $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O0>)
 
   add_library(rasterminal_test_opts INTERFACE)
   target_compile_options(rasterminal_test_opts INTERFACE ${RASTERMINAL_TEST_OPTS})
@@ -911,10 +930,12 @@ if(RASTERMINAL_BUILD_TESTS)
   # the same through a pragma in each file.
   set_property(SOURCE tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp
     tests/render/test_backends.cpp tests/render/test_cpu_shading.cpp APPEND PROPERTY
-    COMPILE_OPTIONS $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
+    COMPILE_OPTIONS $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
+    ${RASTERMINAL_CLANG_CL_STRICT_FP})
   # The reference front end must compute what front_end.cpp does, so it compiles as that file does.
   set_property(SOURCE tests/render/cpu/reference_front_end.cpp APPEND PROPERTY COMPILE_OPTIONS
-    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off;-fno-lto>)
+    $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off;-fno-lto>
+    ${RASTERMINAL_CLANG_CL_STRICT_FP})
   if(RASTERMINAL_GPU)
     target_sources(rasterminal_tests PRIVATE
       tests/render/gpu_test.cpp
@@ -924,7 +945,8 @@ if(RASTERMINAL_BUILD_TESTS)
       tests/render/test_gpu_shared_math.cpp
       tests/render/test_gpu_visibility.cpp)
     set_property(SOURCE tests/render/test_gpu_shading.cpp tests/render/test_gpu_shared_math.cpp APPEND PROPERTY
-      COMPILE_OPTIONS $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>)
+      COMPILE_OPTIONS $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
+      ${RASTERMINAL_CLANG_CL_STRICT_FP})
     rasterminal_embed_shaders(rasterminal_tests NAMESPACE test_shaders DIR tests/render/shaders
       SHADERS
         shared_math_check ../../../src/render/shaders/shared_math_check.slang evaluate compute

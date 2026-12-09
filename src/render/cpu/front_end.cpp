@@ -19,7 +19,7 @@
 
 // The clip matrices must come out bit for bit the same in every build, since the kernels snap from
 // them (CMakeLists.txt compiles this file without fast math or contraction for GCC and Clang).
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(precise, on)
 #pragma fp_contract(off)
 #endif
