@@ -8,6 +8,7 @@
 #include "src/scene/image.h"
 #include "src/scene/types.h"
 
+#include <algorithm>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -220,6 +221,24 @@ namespace importer
             return true;
         }
 
+        // The bytes of the chain prep builds on a decoded level: every level down to 1 by 1 and
+        // the 4-byte RGBA8 tail (prep::lay_out_levels). With this capacity prep extends the
+        // decoded buffer in place instead of copying level 0 into a new one.
+        size_t chain_capacity(uint32_t width, uint32_t height, size_t texel_bytes)
+        {
+            size_t total = 4;
+            for (;;)
+            {
+                total += size_t{ width } * height * texel_bytes;
+                if (width == 1 && height == 1)
+                {
+                    return total;
+                }
+                width = std::max(1u, width / 2);
+                height = std::max(1u, height / 2);
+            }
+        }
+
         bool decode_stb(const uint8_t *data, size_t size, scene::Image &image, std::string &error)
         {
             if (size > static_cast<size_t>(INT_MAX))
@@ -270,7 +289,15 @@ namespace importer
             std::vector<uint8_t> pixels;
             try
             {
-                pixels.resize(byte_count);
+                // On 32-bit hosts a chain past max_size would throw length_error, so it gets no room.
+                const size_t capacity =
+                    chain_capacity(static_cast<uint32_t>(w), static_cast<uint32_t>(h), 4 * component_size);
+                if (capacity <= pixels.max_size())
+                {
+                    pixels.reserve(capacity);
+                }
+                const auto *bytes = static_cast<const uint8_t *>(decoded);
+                pixels.assign(bytes, bytes + byte_count);
             }
             catch (const std::bad_alloc &)
             {
@@ -278,7 +305,6 @@ namespace importer
                 set_oom(error);
                 return false;
             }
-            std::memcpy(pixels.data(), decoded, byte_count);
             stbi_image_free(decoded);
 
             std::vector<scene::ImageLevel> levels;
