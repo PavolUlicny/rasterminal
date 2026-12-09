@@ -118,6 +118,7 @@ namespace app
             prep::PrepareOptions prepare;
             prepare.environment = std::move(*environment);
             prepare.geometry.smooth_angle_degrees = static_cast<float>(settings.smooth_angle);
+            prepare.max_anisotropy = settings.max_anisotropy;
             result.scene = prep::prepare_scene(std::move(imported.scene), prepare, &pool, &progress);
             if (!result.scene)
             {

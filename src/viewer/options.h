@@ -123,6 +123,7 @@ namespace viewer
         BenchGraphics,
         BenchJson,
         GpuValidation,
+        MaxAnisotropy,
     };
 
     struct OptionInfo

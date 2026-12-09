@@ -110,7 +110,7 @@ namespace prep
             return Unexpected{ std::string(CANCELLED) };
         }
 
-        TextureResult textures = prepare_textures(scene, materials, pool, progress);
+        TextureResult textures = prepare_textures(scene, materials, options.max_anisotropy, pool, progress);
         if (stopped())
         {
             return Unexpected{ std::string(CANCELLED) };

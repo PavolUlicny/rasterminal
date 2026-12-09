@@ -310,6 +310,19 @@ TEST(prepare, moves_everything_into_place)
     ASSERT_TRUE(meta.textures.empty());
 }
 
+TEST(prepare, max_anisotropy_reaches_the_samplers)
+{
+    prep::PrepareOptions options;
+    ASSERT_EQ(options.max_anisotropy, 8u);
+    const prep::PreparedScene standard = prepare_ok(fixture(2), options, nullptr);
+    ASSERT_EQ(standard.samplers.size(), size_t{ 1 });
+    ASSERT_NEAR(standard.samplers[0].anisotropy, 8.0, 0.0);
+    options.max_anisotropy = 1;
+    const prep::PreparedScene capped = prepare_ok(fixture(2), options, nullptr);
+    ASSERT_EQ(capped.samplers.size(), size_t{ 1 });
+    ASSERT_NEAR(capped.samplers[0].anisotropy, 1.0, 0.0);
+}
+
 TEST(prepare, environment_choices)
 {
     platform::ThreadPool pool(8);

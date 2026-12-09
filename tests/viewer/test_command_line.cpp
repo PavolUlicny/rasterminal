@@ -130,6 +130,7 @@ TEST(viewer_command_line, defaults_match_options_md)
     ASSERT_EQ(s.bench_size.width, 1920u);
     ASSERT_EQ(s.bench_size.height, 1080u);
     ASSERT_EQ(s.bench_warmup, 20u);
+    ASSERT_EQ(s.max_anisotropy, 8u);
     ASSERT_EQ(s.smooth_angle, 60.0);
     ASSERT_EQ(s.spin_speed, 45.0);
 }
@@ -226,6 +227,12 @@ TEST(viewer_command_line, integers)
     expect_error({ "--bench", "99999999999999999999" }, "--bench: '99999999999999999999' is too large");
     ASSERT_EQ(settings_of({ "--bench-warmup", "0" }).bench_warmup, 0u);
     expect_error({ "--bench-warmup", "-1" }, "--bench-warmup: '-1' is not 0 or more");
+
+    ASSERT_EQ(settings_of({ "--max-anisotropy", "1" }).max_anisotropy, 1u);
+    ASSERT_EQ(settings_of({ "--max-anisotropy=16" }).max_anisotropy, 16u);
+    expect_error({ "--max-anisotropy", "0" }, "--max-anisotropy: '0' is not from 1 to 16");
+    expect_error({ "--max-anisotropy", "17" }, "--max-anisotropy: '17' is not from 1 to 16");
+    expect_error({ "--max-anisotropy", "x" }, "--max-anisotropy: 'x' is not a whole number");
 }
 
 TEST(viewer_command_line, sixel_colors)

@@ -209,5 +209,6 @@ namespace viewer
         std::optional<BenchGraphics> bench_graphics; // unset: render only
         bool bench_json = false;
         bool gpu_validation = false;
+        uint32_t max_anisotropy = 8;
     };
 } // namespace viewer

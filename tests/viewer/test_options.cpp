@@ -52,7 +52,7 @@ TEST(viewer_options, table_lists_options_md_in_order)
 {
     // OPTIONS.md's option tables, top to bottom. Keep in step with that file: the table is the
     // only list the program reads, so this is where a drift between them shows.
-    const std::array<std::string_view, 78> expected = {
+    const std::array<std::string_view, 79> expected = {
         // Files and modes
         "output", "output-fps", "size", "info", "formats", "screenshot-file", "screenshot-size", "up", "watch",
         "config", "no-config", "input", "threads", "help", "version",
@@ -71,7 +71,7 @@ TEST(viewer_options, table_lists_options_md_in_order)
         // Animation
         "animation", "play", "animation-speed", "animation-time",
         // Developer
-        "bench", "bench-size", "bench-warmup", "bench-graphics", "bench-json", "gpu-validation"
+        "bench", "bench-size", "bench-warmup", "bench-graphics", "bench-json", "gpu-validation", "max-anisotropy"
     };
     const auto table = viewer::options();
     ASSERT_EQ(table.size(), expected.size());

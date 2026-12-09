@@ -744,6 +744,15 @@ namespace viewer
                 .help = "Khronos validation layer with synchronization validation. Messages go to stderr.",
                 .section = DEVELOPER,
             },
+            OptionInfo{
+                .option = Option::MaxAnisotropy,
+                .name = "max-anisotropy",
+                .kind = ValueKind::Integer,
+                .default_text = "8",
+                .value_name = "N",
+                .help = "Cap anisotropic texture filtering at N (1 turns it off).",
+                .section = DEVELOPER,
+            },
         };
 
         constexpr bool options_in_order()
@@ -755,7 +764,7 @@ namespace viewer
                     return false;
                 }
             }
-            return static_cast<size_t>(Option::GpuValidation) + 1 == OPTIONS.size();
+            return static_cast<size_t>(Option::MaxAnisotropy) + 1 == OPTIONS.size();
         }
         static_assert(options_in_order(), "OPTIONS must list every Option in order");
     } // namespace

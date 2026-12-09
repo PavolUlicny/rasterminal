@@ -8,6 +8,7 @@
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -25,6 +26,7 @@ namespace prep
         // (importer::default_environment()) or nothing for `none`. The caller decodes.
         std::optional<scene::Image> environment;
         GeometryOptions geometry;
+        uint32_t max_anisotropy = 8; // --max-anisotropy, from 1
     };
 
     // Moves the scene's meshes, images and textures into the prepared arrays and keeps the rest

@@ -100,7 +100,7 @@ namespace
     {
         prep::MaterialResult materials;
         materials.textures = std::move(uses);
-        return prep::prepare_textures(s, materials, pool, progress);
+        return prep::prepare_textures(s, materials, 8, pool, progress);
     }
 
     scene::Scene with_image(scene::Image image)
@@ -457,7 +457,7 @@ TEST(prep_textures, shininess_map_matches_constant_mapping)
     const prep::TextureSlot &slot = materials.materials[1].roughness_texture;
     ASSERT_TRUE(slot.present());
     ASSERT_EQ(slot.channel, static_cast<uint32_t>(prep::Channel::R));
-    const prep::TextureResult result = prep::prepare_textures(s, materials, nullptr, nullptr);
+    const prep::TextureResult result = prep::prepare_textures(s, materials, 8, nullptr, nullptr);
     const prep::PreparedImage &image = result.images[result.textures[slot.texture].image];
     for (uint32_t x = 0; x < values.size(); ++x)
     {
@@ -510,6 +510,26 @@ TEST(prep_textures, samplers)
 
     ASSERT_TRUE(result.samplers[2].mip == prep::Filter::Nearest);
     ASSERT_NEAR(result.samplers[2].anisotropy, 1.0, 0.0);
+}
+
+TEST(prep_textures, max_anisotropy_caps_linear_samplers)
+{
+    scene::Scene s = with_image(flat(1, 1, { 0, 0, 0, 255 }));
+    s.samplers.resize(2);
+    s.samplers[1].mag = scene::Filter::Nearest;
+    prep::MaterialResult materials;
+    materials.textures = { scene_use(0, true, 0), scene_use(0, true, 1) };
+    // The cap lowers 8 and never raises it; nearest samplers stay at 1 under any cap.
+    const std::array<std::pair<uint32_t, float>, 4> cases = { { { 1, 1.0f }, { 4, 4.0f }, { 8, 8.0f }, { 16, 8.0f } } };
+    for (const auto &[cap, expected] : cases)
+    {
+        const prep::TextureResult result = prep::prepare_textures(s, materials, cap, nullptr, nullptr);
+        const prep::Sampler &linear = result.samplers[result.textures[0].sampler];
+        const prep::Sampler &nearest = result.samplers[result.textures[1].sampler];
+        ASSERT_NEAR(linear.anisotropy, expected, 0.0);
+        ASSERT_TRUE(nearest.mag == prep::Filter::Nearest);
+        ASSERT_NEAR(nearest.anisotropy, 1.0, 0.0);
+    }
 }
 
 TEST(prep_textures, image_sharing)
@@ -610,7 +630,7 @@ TEST(prep_textures, obj_fixture)
     const scene::Scene s = import_ok("tests/fixtures/bump_dome.obj");
     const prep::MaterialResult materials = prep::prepare_materials(s, nullptr);
     platform::ThreadPool pool(4);
-    const prep::TextureResult result = prep::prepare_textures(s, materials, &pool, nullptr);
+    const prep::TextureResult result = prep::prepare_textures(s, materials, 8, &pool, nullptr);
     ASSERT_EQ(result.textures.size(), materials.textures.size());
     ASSERT_EQ(result.images.size(), size_t{ 1 });
     const prep::PreparedImage &image = result.images[0];
@@ -628,7 +648,7 @@ TEST(prep_textures, gltf_fixtures)
     // The fixture's only image lights the scene; no material samples a texture.
     const scene::Scene ibl = import_ok("tests/fixtures/ibl.gltf");
     const prep::MaterialResult ibl_materials = prep::prepare_materials(ibl, nullptr);
-    const prep::TextureResult none = prep::prepare_textures(ibl, ibl_materials, nullptr, nullptr);
+    const prep::TextureResult none = prep::prepare_textures(ibl, ibl_materials, 8, nullptr, nullptr);
     ASSERT_TRUE(none.images.empty());
     ASSERT_TRUE(none.textures.empty());
 
@@ -652,7 +672,7 @@ TEST(prep_textures, gltf_fixtures)
     const TmpFile file(tmp_path("rasterminal_prep_textures.gltf"), json);
     const scene::Scene s = import_ok(file.path);
     const prep::MaterialResult materials = prep::prepare_materials(s, nullptr);
-    const prep::TextureResult result = prep::prepare_textures(s, materials, nullptr, nullptr);
+    const prep::TextureResult result = prep::prepare_textures(s, materials, 8, nullptr, nullptr);
     ASSERT_EQ(result.images.size(), size_t{ 1 });
     ASSERT_EQ(result.samplers.size(), size_t{ 1 });
     ASSERT_TRUE(result.samplers[0].mag == prep::Filter::Nearest);

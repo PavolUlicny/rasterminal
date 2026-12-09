@@ -76,7 +76,7 @@ namespace prep
             return filter == scene::MipFilter::Nearest ? Filter::Nearest : Filter::Linear;
         }
 
-        Sampler prepared_sampler(const scene::Sampler &sampler)
+        Sampler prepared_sampler(const scene::Sampler &sampler, uint32_t max_anisotropy)
         {
             Sampler out;
             out.mag = prepared_filter(sampler.mag);
@@ -85,7 +85,7 @@ namespace prep
             out.wrap_u = prepared_wrap(sampler.wrap_s);
             out.wrap_v = prepared_wrap(sampler.wrap_t);
             const bool nearest = out.mag == Filter::Nearest || out.min == Filter::Nearest || out.mip == Filter::Nearest;
-            out.anisotropy = nearest ? 1.0f : 8.0f;
+            out.anisotropy = nearest ? 1.0f : static_cast<float>(std::min(max_anisotropy, 8u));
             return out;
         }
 
@@ -425,6 +425,7 @@ namespace prep
     TextureResult prepare_textures(
         const scene::Scene &scene,
         const MaterialResult &materials,
+        uint32_t max_anisotropy,
         platform::ThreadPool *pool,
         platform::Progress *progress
     )
@@ -479,7 +480,7 @@ namespace prep
                 job.cutoffs.insert(job.cutoffs.end(), use.coverage_cutoffs.begin(), use.coverage_cutoffs.end());
             }
 
-            const Sampler prepared = prepared_sampler(sampler);
+            const Sampler prepared = prepared_sampler(sampler, max_anisotropy);
             const auto sampler_key = std::make_tuple(
                 prepared.mag, prepared.min, prepared.mip, prepared.wrap_u, prepared.wrap_v, prepared.anisotropy
             );
