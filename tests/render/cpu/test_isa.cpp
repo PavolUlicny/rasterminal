@@ -87,8 +87,9 @@ TEST(cpu_isa, detection_finds_a_level_this_machine_runs)
     ASSERT_TRUE(render::cpu::level_runs(Level::Baseline));
 #if defined(__aarch64__) || defined(_M_ARM64)
     ASSERT_TRUE(level == Level::Neon);
-#elif (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
-    // The compiler's own detection, which also checks that the OS saves YMM state. The avx2
+#elif (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+    // The compiler's own detection, which also checks that the OS saves YMM state. clang-cl
+    // leaves it out: its data lives in compiler-rt, which clang-cl does not link. The avx2
     // level's target enables the SSE extensions and POPCNT too; an emulator such as
     // `qemu-x86_64 -cpu Haswell,-popcnt` reports AVX2 without them.
     const bool avx2 = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") &&
