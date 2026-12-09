@@ -138,7 +138,8 @@ namespace render
                 const uint32_t height = view.output_height;
                 const size_t stride = size_t{ width } * 4;
                 m_pixels.resize(stride * height);
-                // A frame that throws leaves nothing for id_at and depth_at.
+                // A frame that throws from here on leaves nothing for id_at and depth_at; one rejected
+                // above keeps the last frame queryable, as on the GPU backend.
                 m_width = 0;
                 m_height = 0;
                 m_query_tile = NO_TILE;
