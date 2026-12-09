@@ -45,7 +45,8 @@ namespace platform
             return read_input(input, &record, 1, &read) != 0 && read != 0 ? 0 : -1;
         }
 
-        inline int read_query_bytes(char *out, int cap, int timeout_ms)
+        // Console input belongs to the process, so a session's descriptor selects nothing.
+        inline int read_query_fd(int, char *out, int cap, int timeout_ms)
         {
             HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
             // Slice Windows waits so another thread's Ctrl+C flag is noticed promptly.
@@ -70,12 +71,6 @@ namespace platform
                 n++;
             }
             return finish_query_read(hin, n, ReadConsoleInputW);
-        }
-
-        // Console input belongs to the process, so a session's descriptor selects nothing.
-        inline int read_query_fd(int, char *out, int cap, int timeout_ms)
-        {
-            return read_query_bytes(out, cap, timeout_ms);
         }
 #else
         inline int read_query_fd(int fd, char *out, int cap, int timeout_ms)
@@ -103,13 +98,7 @@ namespace platform
             }
             return (got <= 0) ? -1 : static_cast<int>(got);
         }
-
-        inline int read_query_bytes(char *out, int cap, int timeout_ms)
-        {
-            return read_query_fd(STDIN_FILENO, out, cap, timeout_ms);
-        }
 #endif
-        using ReadQueryBytesFn = int (*)(char *, int, int);
 
         // Probes kitty shm end-to-end with one pixel; real-frame capacity can still fall back.
         // A filled probe stays for the terminal; failed probes are reclaimed here.
@@ -196,84 +185,6 @@ namespace platform
             }
         }
     } // namespace detail
-
-    // Bail paths reset partial escapes and leave the alternate screen.
-    inline bool exit_alt_screen(bool (*write_cleanup)(const char *) = write_terminal_cleanup)
-    {
-        const bool output_restarted = restart_terminal_output_for_cleanup();
-        const bool released = write_cleanup("\033\\\033[?1049l");
-        // cppcheck-suppress knownConditionTrueFalse
-        return output_restarted && released;
-    }
-
-    // DSR ends the reply batch; the session enters the alternate screen afterwards.
-    inline TermGraphics query_term_graphics(
-        detail::ReadQueryBytesFn read_bytes = detail::read_query_bytes,
-        detail::WriteTerminalFn write_bytes = detail::write_terminal_bytes
-    )
-    {
-        TermGraphics tg;
-        // cppcheck-suppress knownConditionTrueFalse
-        if (!enable_vt_input())
-        {
-            tg.failed = true;
-            return tg;
-        }
-        char shm_name[64];
-        const bool shm_probe = detail::open_shm_probe(shm_name, sizeof shm_name);
-
-        // Keep query escapes out of scrollback.
-        std::string query = "\033[?1049h";
-        query += kitty::QUERY;
-        // cppcheck-suppress knownConditionTrueFalse
-        if (shm_probe)
-        {
-            kitty::append_query_shm(query, shm_name);
-        }
-        query += detail::QUERY_CELL_SIZE;
-        query += "\033[c";
-        query += detail::QUERY_SIXEL_GEOMETRY;
-        query += detail::QUERY_SIXEL_REGISTERS;
-        query += "\033[5n";
-        bool canceled = false;
-        const bool flushed = std::fflush(stdout) == 0;
-        if (!flushed || !write_terminal(query.data(), query.size(), true, write_bytes, &canceled))
-        {
-            // End any protocol string split by cancellation.
-            write_terminal_cleanup("\033\\");
-            // cppcheck-suppress knownConditionTrueFalse
-            if (shm_probe)
-            {
-                shm_frame_remove(shm_name);
-            }
-            tg.interrupted = canceled || (!flushed && control_requested());
-            tg.failed = !tg.interrupted;
-            return tg;
-        }
-
-        detail::collect_query_replies(read_bytes, tg, [](const char *, int) {});
-
-        // cppcheck-suppress knownConditionTrueFalse
-        if (shm_probe)
-        {
-            shm_frame_remove(shm_name);
-        }
-        // A t=s OK without the base query's OK names no usable backend.
-        tg.kitty_shm = tg.kitty_shm && tg.kitty;
-        return tg;
-    }
-
-    // Request cell pixels asynchronously; parse_input emits the eventual reply.
-    inline void request_cell_size()
-    {
-        write_terminal(detail::QUERY_CELL_SIZE, std::strlen(detail::QUERY_CELL_SIZE), true);
-    }
-
-    // Refresh the window-dependent sixel geometry limit asynchronously.
-    inline void request_sixel_geometry()
-    {
-        write_terminal(detail::QUERY_SIXEL_GEOMETRY, std::strlen(detail::QUERY_SIXEL_GEOMETRY), true);
-    }
 
     // What the session's startup query found beyond TermGraphics.
     struct SessionReplies

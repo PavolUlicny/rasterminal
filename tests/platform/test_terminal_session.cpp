@@ -17,16 +17,13 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
-#include <poll.h>
 #include <sys/ioctl.h>
-#include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 #endif
 
 using platform_test::ScopedFd;
-using platform_test::ScopedStdoutCapture;
 #ifndef _WIN32
 using platform_test::reset_termios_calls;
 using platform_test::scripted_tcgetattr;
@@ -38,56 +35,6 @@ using platform_test::termios_equal;
 #ifndef _WIN32
 namespace
 {
-    struct TerminalWriteScript
-    {
-        int64_t counts[6] = {};
-        int errors[6] = {};
-        int calls = 0;
-        int suspend_at = -1;
-        bool write_through = false;
-        char output[256] = {};
-        size_t size = 0;
-    };
-
-    TerminalWriteScript &terminal_write_script()
-    {
-        static TerminalWriteScript script;
-        return script;
-    }
-
-    int64_t scripted_terminal_write(const char *data, size_t size)
-    {
-        auto &script = terminal_write_script();
-        if (script.calls >= 6)
-        {
-            errno = EINVAL;
-            return -1;
-        }
-        const int call = script.calls++;
-        const int64_t count = script.counts[call];
-        if (count > 0)
-        {
-            const auto bytes = static_cast<size_t>(count);
-            if (bytes > size || bytes > sizeof script.output - script.size)
-            {
-                errno = EINVAL;
-                return -1;
-            }
-            if (script.write_through && platform::detail::write_terminal_bytes(data, bytes) != count)
-            {
-                return -1;
-            }
-            std::memcpy(script.output + script.size, data, bytes);
-            script.size += bytes;
-        }
-        if (call == script.suspend_at)
-        {
-            platform::detail::job_control_handler(SIGTSTP);
-        }
-        errno = script.errors[call];
-        return count;
-    }
-
     struct ScopedPosixSession
     {
         pid_t pid;
@@ -140,25 +87,6 @@ namespace
         int termios_restored;
     };
 
-    bool read_pipe_value(int fd, void *value, size_t size)
-    {
-        auto *bytes = static_cast<unsigned char *>(value);
-        size_t received = 0;
-        while (received < size)
-        {
-            const ssize_t result = read(fd, bytes + received, size - received);
-            if (result > 0)
-            {
-                received += static_cast<size_t>(result);
-            }
-            else if (result == 0 || errno != EINTR)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
     template <typename Predicate> void await_pty(int master, std::string &output, Predicate ready)
     {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -172,34 +100,6 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         ASSERT_FAIL("timed out waiting for PTY job-control transition");
-    }
-
-    void require_exclusive_terminal(int fd, const char *path)
-    {
-        ASSERT_TRUE(ioctl(fd, TIOCEXCL) == 0);
-        ScopedFd reopened(open(path, O_WRONLY | O_NOCTTY | O_NONBLOCK));
-        if (reopened.fd < 0)
-        {
-            ASSERT_EQ(errno, EBUSY);
-            return;
-        }
-        // Some PTY drivers let owners bypass exclusivity, so also remove permissions.
-        ASSERT_TRUE(fchmod(fd, 0) == 0);
-        ScopedFd denied(open(path, O_WRONLY | O_NOCTTY | O_NONBLOCK));
-        if (denied.fd >= 0 && geteuid() == 0)
-        {
-            SKIP("root opens the terminal past TIOCEXCL and its mode here");
-        }
-        ASSERT_TRUE(denied.fd < 0);
-        ASSERT_EQ(errno, EACCES);
-    }
-
-    int terminal_status_flags(int fd)
-    {
-        const int flags = fcntl(fd, F_GETFL, 0);
-        ASSERT_TRUE(flags >= 0);
-        // Ignore Darwin's internal file-status flags such as FWASWRITTEN.
-        return flags & (O_ACCMODE | O_APPEND | O_NONBLOCK | O_SYNC | O_ASYNC);
     }
 
     // FreeBSD's posix_openpt takes no flags beyond O_RDWR, O_NOCTTY and O_CLOEXEC.
@@ -438,210 +338,6 @@ TEST(platform, finish_termination_delivers_recorded_signal_before_later_pending_
     ASSERT_EQ(WTERMSIG(status), SIGTERM);
 }
 
-TEST(platform, terminal_write_retries_partial_writes_and_repeated_eintr)
-{
-    terminal_write_script() = {};
-    auto &script = terminal_write_script();
-    script.counts[0] = 2;
-    script.counts[1] = -1;
-    script.errors[1] = EINTR;
-    script.counts[2] = -1;
-    script.errors[2] = EINTR;
-    script.counts[3] = 4;
-    ASSERT_TRUE(platform::write_terminal("abcdef", 6, false, scripted_terminal_write));
-    ASSERT_EQ(script.calls, 4);
-    ASSERT_EQ(script.size, static_cast<size_t>(6));
-    ASSERT_TRUE(std::memcmp(script.output, "abcdef", 6) == 0);
-}
-
-TEST(platform, terminal_write_cancels_with_paused_output_before_syscall_and_during_wait)
-{
-    for (const bool before_syscall : { true, false })
-    {
-        ScopedFd master(open_nonblocking_master());
-        ASSERT_TRUE(master.fd >= 0);
-        ASSERT_EQ(grantpt(master.fd), 0);
-        ASSERT_EQ(unlockpt(master.fd), 0);
-        const char *path = ptsname(master.fd); // NOLINT(concurrency-mt-unsafe)
-        ASSERT_TRUE(path != nullptr);
-        ScopedFd slave(open(path, O_RDWR | O_NOCTTY | O_NONBLOCK));
-        ASSERT_TRUE(slave.fd >= 0);
-        // NOLINTNEXTLINE(concurrency-mt-unsafe): parent owns PTY flow control
-        ASSERT_EQ(tcflow(slave.fd, TCOOFF), 0);
-        // Exhaust bytes that macOS queues while paused.
-        const std::string padding(4096, 'x');
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        ssize_t written = 0;
-        while (std::chrono::steady_clock::now() < deadline)
-        {
-            written = write(slave.fd, padding.data(), padding.size());
-            if (written < 0 && errno != EINTR)
-            {
-                break;
-            }
-        }
-        ASSERT_TRUE(written < 0 && errno == EAGAIN);
-        const int flags = fcntl(slave.fd, F_GETFL, 0);
-        ASSERT_TRUE(flags >= 0);
-        const int blocking_flags = static_cast<int>(static_cast<unsigned>(flags) & ~static_cast<unsigned>(O_NONBLOCK));
-        ASSERT_EQ(fcntl(slave.fd, F_SETFL, blocking_flags), 0);
-        int ready[2] = { -1, -1 };
-        ASSERT_EQ(pipe(ready), 0);
-        ScopedFd ready_read(ready[0]);
-        ScopedFd ready_write(ready[1]);
-        flush_test_output_before_fork();
-        const pid_t child = fork();
-        ASSERT_TRUE(child >= 0);
-        if (child == 0)
-        {
-            if (std::signal(SIGALRM, SIG_DFL) == SIG_ERR)
-            {
-                _exit(120);
-            }
-            alarm(3);
-            sigset_t mask = {};
-            sigemptyset(&mask);
-            if (pthread_sigmask(SIG_SETMASK, &mask, nullptr) != 0 ||
-                std::signal(SIGTSTP, platform::detail::job_control_handler) == SIG_ERR ||
-                dup2(slave.fd, STDOUT_FILENO) < 0)
-            {
-                _exit(121);
-            }
-            platform::detail::suspend_flag = 0;
-            static bool inject_before = false;
-            static int notify_fd = -1;
-            inject_before = before_syscall;
-            notify_fd = ready_write.fd;
-            const bool completed = platform::write_terminal(
-                "x", 1, true,
-                [](const char *data, size_t size) -> int64_t
-                {
-                    if (inject_before)
-                    {
-                        std::raise(SIGTSTP);
-                    }
-                    else if (notify_fd >= 0)
-                    {
-                        constexpr char marker = 'w';
-                        if (write(notify_fd, &marker, 1) != 1)
-                        {
-                            _exit(122);
-                        }
-                        notify_fd = -1;
-                    }
-                    return platform::detail::write_terminal_bytes(data, size);
-                }
-            );
-            _exit(
-                !completed && platform::suspend_requested() && fcntl(STDOUT_FILENO, F_GETFL, 0) == blocking_flags ? 0
-                                                                                                                  : 123
-            );
-        }
-        close(ready_write.fd);
-        ready_write.fd = -1;
-        if (!before_syscall)
-        {
-            char marker = 0;
-            const bool notified = read_pipe_value(ready_read.fd, &marker, 1);
-            if (notified)
-            {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                kill(child, SIGTSTP);
-            }
-        }
-        int status = 0;
-        pid_t waited = 0;
-        while ((waited = waitpid(child, &status, 0)) < 0 && errno == EINTR)
-        {
-        }
-        ASSERT_EQ(waited, child);
-        ASSERT_TRUE(WIFEXITED(status));
-        ASSERT_EQ(WEXITSTATUS(status), 0);
-        ASSERT_EQ(fcntl(slave.fd, F_GETFL, 0), blocking_flags);
-    }
-}
-
-TEST(platform, cancelable_terminal_write_restores_flags_after_success_and_error)
-{
-    ScopedStdoutCapture capture;
-    ASSERT_TRUE(capture.valid);
-    const int original_flags = fcntl(STDOUT_FILENO, F_GETFL, 0);
-    ASSERT_TRUE(original_flags >= 0);
-    for (const int flags : { original_flags, original_flags | O_NONBLOCK })
-    {
-        ASSERT_EQ(fcntl(STDOUT_FILENO, F_SETFL, flags), 0);
-        for (const bool success : { true, false })
-        {
-            terminal_write_script() = {};
-            auto &script = terminal_write_script();
-            script.counts[0] = 2;
-            script.counts[1] = -1;
-            script.errors[1] = success ? EINTR : EIO;
-            script.counts[2] = 4;
-            ASSERT_EQ(platform::write_terminal("abcdef", 6, true, scripted_terminal_write), success);
-            ASSERT_EQ(fcntl(STDOUT_FILENO, F_GETFL, 0), flags);
-        }
-    }
-}
-
-TEST(platform, mouse_cleanup_resets_interrupted_escape_before_releasing_ownership)
-{
-    for (const char *partial : { "", "\033", "\033_Ga=T,m=1;AAAA", "\033Pq", "\033[?1002" })
-    {
-        ScopedStdoutCapture capture;
-        ASSERT_TRUE(capture.valid);
-        ASSERT_TRUE(platform::write_terminal(partial));
-        const bool mouse_pending = !platform::disable_mouse();
-        ASSERT_FALSE(mouse_pending);
-        // Mouse resets must follow the terminated partial escape.
-        ASSERT_TRUE(capture.read() == std::string(partial) + "\033\\\033[?1002l\033[?1006l");
-    }
-}
-
-TEST(platform, terminal_reacquisition_skips_mouse_and_queries_for_pending_control)
-{
-    ScopedStdoutCapture capture;
-    ASSERT_TRUE(capture.valid);
-    platform::detail::suspend_flag = 1;
-    bool canceled = false;
-    const bool mouse_ready = platform::enable_mouse(true, &canceled);
-    platform::request_cell_size();
-    platform::request_sixel_geometry();
-    platform::detail::suspend_flag = 0;
-    ASSERT_FALSE(mouse_ready);
-    ASSERT_TRUE(canceled);
-    ASSERT_TRUE(capture.read().empty());
-}
-
-TEST(platform, terminal_cleanup_preserves_shared_flags_on_exclusive_terminal)
-{
-    ScopedFd master(open_nonblocking_master());
-    ASSERT_TRUE(master.fd >= 0);
-    ASSERT_TRUE(grantpt(master.fd) == 0);
-    ASSERT_TRUE(unlockpt(master.fd) == 0);
-    const char *path = ptsname(master.fd); // NOLINT(concurrency-mt-unsafe)
-    ASSERT_TRUE(path != nullptr);
-    ScopedFd slave(open(path, O_RDWR | O_NOCTTY));
-    ASSERT_TRUE(slave.fd >= 0);
-    require_exclusive_terminal(slave.fd, path);
-    const int original_flags = terminal_status_flags(slave.fd);
-    ASSERT_TRUE(original_flags >= 0);
-    for (const int flags : { original_flags, original_flags | O_NONBLOCK })
-    {
-        ASSERT_EQ(fcntl(slave.fd, F_SETFL, flags), 0);
-        {
-            ScopedStdoutCapture capture;
-            ASSERT_TRUE(capture.valid);
-            ASSERT_TRUE(dup2(slave.fd, STDOUT_FILENO) >= 0);
-            ASSERT_TRUE(platform::write_terminal_cleanup("cleanup"));
-            ASSERT_EQ(terminal_status_flags(slave.fd), flags);
-        }
-        std::string output;
-        await_pty(master.fd, output, [&]() { return output.size() >= 7; });
-        ASSERT_TRUE(output == "cleanup");
-    }
-}
-
 TEST(platform, terminal_cleanup_restart_restores_captured_termios_and_signal_mask)
 {
     reset_termios_calls();
@@ -698,11 +394,9 @@ TEST(platform, terminal_cleanup_survives_xoff_without_losing_bytes)
     drain_pty_output(master.fd, output);
     ASSERT_TRUE(output.empty());
 
-    ScopedStdoutCapture capture;
-    ASSERT_TRUE(capture.valid);
-    ASSERT_TRUE(dup2(slave.fd, STDOUT_FILENO) >= 0);
-    ASSERT_TRUE(platform::restart_terminal_output_for_cleanup());
-    ASSERT_TRUE(platform::write_terminal_cleanup("cleanup"));
+    ASSERT_TRUE(platform::restart_terminal_output_for_cleanup(slave.fd));
+    platform::OutputSpan span = { "cleanup", 7 };
+    ASSERT_TRUE(platform::write_terminal_cleanup(slave.fd, &span, 1, 50) == platform::OutputStatus::Written);
 
     const std::string expected = blocked_write == 1 ? "xcleanup" : "cleanup";
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -804,214 +498,10 @@ TEST(platform, raw_mode_restoration_in_background_preserves_signal_mask)
     ASSERT_EQ(WEXITSTATUS(status), 0);
 }
 
-TEST(platform, terminal_cleanup_bounds_full_pipe_writes_and_restores_flags)
-{
-    flush_test_output_before_fork();
-    const pid_t child = fork();
-    ASSERT_TRUE(child >= 0);
-    if (child == 0)
-    {
-        std::signal(SIGALRM, SIG_DFL);
-        alarm(3);
-        int fds[2] = { -1, -1 };
-        if (pipe(fds) != 0 || fcntl(fds[1], F_SETFL, O_NONBLOCK) != 0)
-        {
-            _exit(120);
-        }
-        char padding[4096] = {};
-        while (write(fds[1], padding, sizeof padding) > 0)
-        {
-        }
-        if (errno != EAGAIN || fcntl(fds[1], F_SETFL, 0) != 0 || dup2(fds[1], STDOUT_FILENO) < 0)
-        {
-            _exit(121);
-        }
-        const int flags = fcntl(fds[1], F_GETFL, 0);
-        sigset_t before = {};
-        sigset_t after = {};
-        if (pthread_sigmask(SIG_SETMASK, nullptr, &before) != 0 || platform::write_terminal_cleanup("cleanup") ||
-            fcntl(fds[1], F_GETFL, 0) != flags || pthread_sigmask(SIG_SETMASK, nullptr, &after) != 0 ||
-            sigismember(&before, SIGTTOU) != sigismember(&after, SIGTTOU))
-        {
-            _exit(122);
-        }
-        _exit(0);
-    }
-    int status = 0;
-    pid_t waited = 0;
-    while ((waited = waitpid(child, &status, 0)) < 0 && errno == EINTR)
-    {
-    }
-    ASSERT_EQ(waited, child);
-    ASSERT_TRUE(WIFEXITED(status));
-    ASSERT_EQ(WEXITSTATUS(status), 0);
-}
-
-TEST(platform, terminal_final_cleanup_waits_out_a_stall_beyond_the_suspension_budget)
-{
-    flush_test_output_before_fork();
-    const pid_t child = fork();
-    ASSERT_TRUE(child >= 0);
-    if (child == 0)
-    {
-        std::signal(SIGALRM, SIG_DFL);
-        alarm(3);
-        int fds[2] = { -1, -1 };
-        if (pipe(fds) != 0 || fcntl(fds[1], F_SETFL, O_NONBLOCK) != 0)
-        {
-            _exit(120);
-        }
-        char padding[4096] = {};
-        while (write(fds[1], padding, sizeof padding) > 0)
-        {
-        }
-        if (errno != EAGAIN || fcntl(fds[1], F_SETFL, 0) != 0 || dup2(fds[1], STDOUT_FILENO) < 0)
-        {
-            _exit(121);
-        }
-        const int flags = fcntl(fds[1], F_GETFL, 0);
-        // Four times the suspension budget, well inside the exit budget.
-        std::thread consumer(
-            [reader = fds[0]]()
-            {
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                char buffer[4096];
-                while (read(reader, buffer, sizeof buffer) == static_cast<ssize_t>(sizeof buffer))
-                {
-                }
-            }
-        );
-        const bool written = platform::write_terminal_final_cleanup("cleanup");
-        consumer.join();
-        if (!written || fcntl(fds[1], F_GETFL, 0) != flags)
-        {
-            _exit(122);
-        }
-        _exit(0);
-    }
-    int status = 0;
-    pid_t waited = 0;
-    while ((waited = waitpid(child, &status, 0)) < 0 && errno == EINTR)
-    {
-    }
-    ASSERT_EQ(waited, child);
-    ASSERT_TRUE(WIFEXITED(status));
-    ASSERT_EQ(WEXITSTATUS(status), 0);
-}
-
-TEST(platform, terminal_write_stops_on_permanent_error_or_no_progress)
-{
-    for (const int64_t result : { int64_t{ -1 }, int64_t{ 0 } })
-    {
-        terminal_write_script() = {};
-        auto &script = terminal_write_script();
-        script.counts[0] = 2;
-        script.counts[1] = result;
-        script.errors[1] = EIO;
-        ASSERT_FALSE(platform::write_terminal("abcdef", 6, false, scripted_terminal_write));
-        ASSERT_EQ(script.calls, 2);
-        ASSERT_EQ(script.size, static_cast<size_t>(2));
-        ASSERT_TRUE(std::memcmp(script.output, "ab", 2) == 0);
-    }
-}
-
-TEST(platform, terminal_write_abandons_frame_but_finishes_cleanup_for_control_request)
-{
-    terminal_write_script() = {};
-    auto &script = terminal_write_script();
-    script.counts[0] = 8;
-    script.suspend_at = 0;
-    constexpr char frame[] = "\033[?2026hframe\033[?2026l";
-    const bool frame_written = platform::write_terminal(frame, sizeof frame - 1, true, scripted_terminal_write);
-    const int frame_calls = script.calls;
-    script.counts[1] = -1;
-    script.errors[1] = EINTR;
-    script.counts[2] = 8;
-    constexpr char cleanup[] = "\033[?2026l";
-    const bool cleanup_written = platform::write_terminal(cleanup, sizeof cleanup - 1, false, scripted_terminal_write);
-    platform::detail::suspend_flag = 0;
-    ASSERT_FALSE(frame_written);
-    ASSERT_EQ(frame_calls, 1);
-    ASSERT_TRUE(cleanup_written);
-    ASSERT_EQ(script.calls, 3);
-    ASSERT_EQ(script.size, static_cast<size_t>(16));
-    ASSERT_TRUE(std::memcmp(script.output, "\033[?2026h\033[?2026l", 16) == 0);
-}
-
-TEST(platform, graphics_query_write_records_control_cancellation_at_each_prefix)
-{
-    constexpr char partial_query[] = "\033[?1049h\033_Gi=31,";
-    // Include shell-screen recovery before alternate-screen entry.
-    for (size_t split = 0; split < sizeof partial_query; ++split)
-    {
-        ScopedStdoutCapture recovery;
-        ASSERT_TRUE(recovery.valid);
-        terminal_write_script() = {};
-        auto &script = terminal_write_script();
-        script.counts[0] = static_cast<int64_t>(split);
-        script.suspend_at = 0;
-        script.write_through = true;
-        if (split == 0)
-        {
-            platform::detail::suspend_flag = 1;
-        }
-        constexpr char pending_output[] = "pending output";
-        std::fputs(pending_output, stdout);
-        const TermGraphics result = platform::query_term_graphics(
-            [](char *, int, int)
-            {
-                ASSERT_FAIL("query read ran after its write was canceled");
-                return -1;
-            },
-            scripted_terminal_write
-        );
-        platform::detail::suspend_flag = 0;
-        ASSERT_TRUE(result.interrupted);
-        ASSERT_FALSE(result.failed);
-        ASSERT_EQ(script.calls, split == 0 ? 0 : 1);
-        ASSERT_EQ(script.size, split);
-        ASSERT_TRUE(std::memcmp(script.output, partial_query, split) == 0);
-        ASSERT_TRUE(platform::exit_alt_screen());
-        ASSERT_TRUE(
-            recovery.read() ==
-            std::string(pending_output) + std::string(partial_query, split) + "\033\\\033\\\033[?1049l"
-        );
-    }
-}
-
-TEST(platform, graphics_query_write_failure_is_not_missing_protocol_support)
-{
-    for (const size_t split : { size_t{ 0 }, size_t{ 2 }, size_t{ 12 } })
-    {
-        ScopedStdoutCapture recovery;
-        ASSERT_TRUE(recovery.valid);
-        terminal_write_script() = {};
-        auto &script = terminal_write_script();
-        const int failure = split == 0 ? 0 : 1;
-        script.counts[0] = static_cast<int64_t>(split);
-        script.counts[failure] = -1;
-        script.errors[failure] = EIO;
-        script.write_through = true;
-        const TermGraphics result = platform::query_term_graphics(
-            [](char *, int, int)
-            {
-                ASSERT_FAIL("query read ran after an output failure");
-                return -1;
-            },
-            scripted_terminal_write
-        );
-        ASSERT_TRUE(result.failed);
-        ASSERT_FALSE(result.interrupted);
-        ASSERT_EQ(script.size, split);
-        ASSERT_TRUE(recovery.read() == std::string(script.output, script.size) + "\033\\");
-    }
-}
-
 TEST(platform, query_interruption_survives_canceled_suspend)
 {
-    ScopedStdoutCapture output;
-    ASSERT_TRUE(output.valid);
-    const TermGraphics interrupted = platform::query_term_graphics(
+    TermGraphics interrupted;
+    platform::detail::collect_query_replies(
         [](char *, int, int timeout_ms)
         {
             if (timeout_ms == 0)
@@ -1022,12 +512,14 @@ TEST(platform, query_interruption_survives_canceled_suspend)
             }
             platform::detail::job_control_handler(SIGTSTP);
             return 0;
-        }
+        },
+        interrupted, [](const char *, int) {}
     );
     ASSERT_TRUE(interrupted.interrupted);
     ASSERT_FALSE(platform::control_requested());
 
-    const TermGraphics retried = platform::query_term_graphics(
+    TermGraphics retried;
+    platform::detail::collect_query_replies(
         [](char *out, int cap, int timeout_ms)
         {
             if (timeout_ms == 0)
@@ -1039,21 +531,17 @@ TEST(platform, query_interruption_survives_canceled_suspend)
             ASSERT_TRUE(cap >= length);
             std::memcpy(out, reply, length);
             return length;
-        }
+        },
+        retried, [](const char *, int) {}
     );
     ASSERT_FALSE(retried.interrupted);
     ASSERT_TRUE(retried.kitty);
-    const std::string queries = output.read();
-    const size_t first = queries.find("\033[5n");
-    ASSERT_TRUE(first != std::string::npos);
-    ASSERT_TRUE(queries.find("\033[5n", first + 1) != std::string::npos);
 }
 
 TEST(platform, query_continues_when_suspend_is_canceled_before_observation)
 {
-    ScopedStdoutCapture output;
-    ASSERT_TRUE(output.valid);
-    const TermGraphics completed = platform::query_term_graphics(
+    TermGraphics completed;
+    platform::detail::collect_query_replies(
         [](char *out, int cap, int timeout_ms)
         {
             if (timeout_ms == 0)
@@ -1067,7 +555,8 @@ TEST(platform, query_continues_when_suspend_is_canceled_before_observation)
             ASSERT_TRUE(cap >= length);
             std::memcpy(out, reply, length);
             return length;
-        }
+        },
+        completed, [](const char *, int) {}
     );
     ASSERT_FALSE(completed.interrupted);
     ASSERT_TRUE(completed.sixel);

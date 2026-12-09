@@ -1017,12 +1017,6 @@ TEST(platform, console_state_guard_ignores_pipe_handles)
             ASSERT_FALSE(platform::enable_raw_mode());
             ASSERT_FALSE(platform::detail::console_input_wake_enabled.load());
             ASSERT_FALSE(platform::enable_vt_input());
-            bool canceled = true;
-            ASSERT_FALSE(platform::enable_mouse(true, &canceled));
-            ASSERT_FALSE(canceled);
-            const TermGraphics query = platform::query_term_graphics();
-            ASSERT_TRUE(query.failed);
-            ASSERT_FALSE(query.interrupted);
         }
         ASSERT_TRUE(SetConsoleOutputCP(65001) != 0);
     }

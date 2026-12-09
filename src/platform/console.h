@@ -739,31 +739,6 @@ namespace platform
 #endif
     }
 
-    inline bool enable_mouse(bool cancel_on_control = false, bool *canceled = nullptr)
-    {
-        if (canceled != nullptr)
-        {
-            *canceled = false;
-        }
-        // cppcheck-suppress knownConditionTrueFalse
-        if (!enable_vt_input())
-        {
-            return false;
-        }
-        // Use SGR encoding and report motion only while a button is held.
-        constexpr char setup[] = "\033[?1006h\033[?1002h";
-        return write_terminal(setup, sizeof setup - 1, cancel_on_control, detail::write_terminal_bytes, canceled);
-    }
-
-    inline bool disable_mouse(bool (*write_cleanup)(const char *) = write_terminal_cleanup)
-    {
-        // End partial escapes before mouse resets reach the shell screen.
-        const bool output_restarted = restart_terminal_output_for_cleanup();
-        const bool released = write_cleanup("\033\\\033[?1002l\033[?1006l");
-        // cppcheck-suppress knownConditionTrueFalse
-        return output_restarted && released;
-    }
-
     // The startup query needs replies unechoed and unbuffered (POSIX) and VT sequences in both
     // directions (Windows). Nothing visible changes. Only POSIX changes the guard.
     // cppcheck-suppress constParameterReference
