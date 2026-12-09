@@ -107,7 +107,7 @@ namespace texture
     };
 
     // Integer texel coordinates i and i + 1, held in a float, wrapped into [0, size): the floor
-    // division wraps i, and i + 1 wraps one step on from it. Both are exact for |i| below 2^24;
+    // division wraps i, and i + 1 wraps one step on from it. Both are exact while |i| + size is at most 2^24;
     // the final clamps keep anything larger, and NaN, in the image.
     struct Wrapped
     {
