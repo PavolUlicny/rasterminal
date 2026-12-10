@@ -8,6 +8,7 @@
 #include "src/prep/prepared_scene.h"
 #include "src/viewer/settings.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -90,14 +91,22 @@ TEST(startup, load_scene_cancellation)
         platform::Progress progress;
         importer::Diagnostics notes;
         std::optional<platform::Expected<prep::PreparedScene, std::string>> result;
-        std::thread worker([&] { result.emplace(app::load_scene(viewer::Settings{}, FIXTURE, pool, progress, notes)); }
+        std::atomic<bool> finished{ false };
+        std::thread worker(
+            [&]
+            {
+                result.emplace(app::load_scene(viewer::Settings{}, FIXTURE, pool, progress, notes));
+                finished.store(true);
+            }
         );
         const auto importing = [&progress]
         {
             const std::string_view stage = progress.snapshot().stage;
             return stage.empty() || stage == "reading" || stage == "decoding images";
         };
-        while (importing())
+        // A load that fails before reporting a stage, such as a missing fixture, must fail the
+        // assertions below instead of spinning here.
+        while (importing() && !finished.load())
         {
             std::this_thread::yield();
         }
