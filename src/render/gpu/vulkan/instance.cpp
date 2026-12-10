@@ -15,18 +15,68 @@
 #include <utility>
 #include <vector>
 
+#ifdef __APPLE__
+#include <dlfcn.h>
+#endif
+
 namespace render::gpu::vulkan
 {
     namespace
     {
         constexpr const char *VALIDATION_LAYER = "VK_LAYER_KHRONOS_validation";
 
-        // volkInitialize opens the loader library once per process; the handle stays open.
+#ifdef __APPLE__
+        // volk searches dyld's paths, and /usr/local/lib only while DYLD_FALLBACK_LIBRARY_PATH is
+        // unset. Homebrew installs the loader in /opt/homebrew/lib on Apple silicon and in
+        // /usr/local/lib on Intel, MacPorts in /opt/local/lib.
+        VkResult load_package_loader()
+        {
+            for (const char *path : { "/opt/homebrew/lib/libvulkan.1.dylib", "/usr/local/lib/libvulkan.1.dylib",
+                                      "/opt/local/lib/libvulkan.1.dylib" })
+            {
+                void *module = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+                if (module == nullptr)
+                {
+                    continue;
+                }
+                void *symbol = dlsym(module, "vkGetInstanceProcAddr");
+                PFN_vkGetInstanceProcAddr get_proc = nullptr;
+                static_assert(sizeof symbol == sizeof get_proc);
+                std::memcpy(&get_proc, &symbol, sizeof get_proc);
+                if (get_proc != nullptr)
+                {
+                    volkInitializeCustom(get_proc);
+                    return VK_SUCCESS;
+                }
+                dlclose(module);
+            }
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+#endif
+
+        VkResult open_loader()
+        {
+            VkResult result = volkInitialize();
+            // volk reports success for a library that lacks the entry point.
+            if (result == VK_SUCCESS && vkGetInstanceProcAddr == nullptr)
+            {
+                result = VK_ERROR_INITIALIZATION_FAILED;
+            }
+#ifdef __APPLE__
+            if (result != VK_SUCCESS)
+            {
+                return load_package_loader();
+            }
+#endif
+            return result;
+        }
+
+        // The loader library opens once per process, and its handle stays open.
         VkResult load_loader()
         {
             static std::once_flag once;
             static VkResult result = VK_ERROR_INITIALIZATION_FAILED;
-            std::call_once(once, [] { result = volkInitialize(); });
+            std::call_once(once, [] { result = open_loader(); });
             return result;
         }
 
