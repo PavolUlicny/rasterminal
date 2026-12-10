@@ -30,7 +30,7 @@ namespace render::gpu
         static_assert(sizeof(MaterialSlot) == 48);
         static_assert(sizeof(MaterialRecord) == 240);
 
-        // RGBA8 keeps its bytes; every other format becomes RGBA16F (PLAN 5.11.2).
+        // RGBA8 keeps its bytes; every other format becomes RGBA16Unorm or RGBA16F (PLAN 5.11.2).
         uint64_t device_texel_bytes(prep::TexelFormat format)
         {
             return format == prep::TexelFormat::RGBA8 ? 4 : 8;
@@ -59,12 +59,10 @@ namespace render::gpu
             return image.format == prep::TexelFormat::RGBA8 && image.srgb && image.linear ? 2 : 1;
         }
 
-        // The texels of one level as the device format stores them. RGBA16 becomes RGBA16F, which
-        // every device filters.
-        // TODO(4.1a): R16G16B16A16_UNORM where the device filters it linearly, once the layer
-        // reports that format feature.
-        std::span<const std::byte>
-        device_texels(const prep::PreparedImage &image, const prep::MipLevel &level, std::vector<uint16_t> &scratch)
+        // The texels of one level as `format`, texture_format's choice, stores them.
+        std::span<const std::byte> device_texels(
+            const prep::PreparedImage &image, const prep::MipLevel &level, Format format, std::vector<uint16_t> &scratch
+        )
         {
             const size_t count = size_t{ level.width } * level.height * 4;
             const uint8_t *source = image.texels.data() + level.offset;
@@ -75,6 +73,12 @@ namespace render::gpu
             case prep::TexelFormat::RGBA16F:
                 return std::as_bytes(std::span(source, count * 2));
             case prep::TexelFormat::RGBA16:
+                // Prep stores host byte order and Vulkan reads UNORM16 little-endian, which every
+                // target this builds for is.
+                if (format == Format::RGBA16Unorm)
+                {
+                    return std::as_bytes(std::span(source, count * 2));
+                }
                 scratch.resize(count);
                 for (size_t i = 0; i < count; ++i)
                 {
@@ -120,6 +124,21 @@ namespace render::gpu
             return { v.x, v.y, v.z, w };
         }
     } // namespace
+
+    Format texture_format(const prep::PreparedImage &image, const DeviceInfo &info)
+    {
+        switch (image.format)
+        {
+        case prep::TexelFormat::RGBA8:
+            return image.srgb && !image.linear ? Format::RGBA8Srgb : Format::RGBA8Unorm;
+        case prep::TexelFormat::RGBA16:
+            return info.filters_rgba16_unorm ? Format::RGBA16Unorm : Format::RGBA16Float;
+        case prep::TexelFormat::RGBA16F:
+        case prep::TexelFormat::RGBA32F:
+            break;
+        }
+        return Format::RGBA16Float;
+    }
 
     SceneMaterials::~SceneMaterials()
     {
@@ -248,11 +267,7 @@ namespace render::gpu
             }
             const bool rgba8 = image.format == prep::TexelFormat::RGBA8;
             const bool both = rgba8 && image.srgb && image.linear;
-            Format format = Format::RGBA16Float;
-            if (rgba8)
-            {
-                format = image.srgb && !image.linear ? Format::RGBA8Srgb : Format::RGBA8Unorm;
-            }
+            const Format format = texture_format(image, info);
             const TextureHandle texture =
                 m_device->create_texture({ .format = format,
                                            .width = top.width,
@@ -264,7 +279,7 @@ namespace render::gpu
             m_textures.push_back(texture);
             for (uint32_t l = 0; l < image.levels.size(); ++l)
             {
-                const std::span<const std::byte> texels = device_texels(image, image.levels[l], scratch);
+                const std::span<const std::byte> texels = device_texels(image, image.levels[l], format, scratch);
                 m_device->write_texture(texture, l, 0, texels);
                 written += texels.size();
                 progress.advance((written / MEBIBYTE) - reported);

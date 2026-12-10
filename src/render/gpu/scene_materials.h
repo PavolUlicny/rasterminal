@@ -41,6 +41,11 @@ namespace render::gpu
         MaterialSlot emissive_texture;
     };
 
+    // The device format of a material image (PLAN 5.11.2). RGBA8 keeps its bytes, in an sRGB
+    // format when only sRGB reads need it. RGBA16 keeps its bits where the device filters
+    // RGBA16Unorm linearly; everything else becomes RGBA16F.
+    [[nodiscard]] Format texture_format(const prep::PreparedImage &image, const DeviceInfo &info);
+
     class SceneMaterials
     {
       public:

@@ -69,6 +69,7 @@ namespace render::gpu
         uint64_t max_buffer_bytes = 0; // largest storage buffer a shader binds whole
         uint32_t texture_slots = 0;    // capacity of the bindless texture table
         uint32_t sampler_slots = 0;
+        bool filters_rgba16_unorm = false; // RGBA16Unorm sampled images filter linearly
     };
 
     // Set 0 bindings: storage buffers take 0 to 31, storage images 32 to 47.

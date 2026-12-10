@@ -1002,6 +1002,7 @@ if(RASTERMINAL_BUILD_TESTS)
         layer_fill layer_test.slang fill compute
         layer_upper_half layer_test.slang upper_half vertex
         layer_solid layer_test.slang solid fragment)
+        layer_sample_row layer_test.slang sample_row compute
   endif()
 
   # The parity image comparison (PLAN 9.3), run by tools/parity.py. It builds with the tests so

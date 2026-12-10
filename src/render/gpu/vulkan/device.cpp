@@ -273,6 +273,11 @@ namespace render::gpu::vulkan
         m_info.max_texture_size = m_limits.maxImageDimension2D;
         m_max_allocation = physical.max_allocation;
         m_info.max_buffer_bytes = std::min<uint64_t>(m_limits.maxStorageBufferRange, m_max_allocation);
+        VkFormatProperties rgba16{};
+        vkGetPhysicalDeviceFormatProperties(m_physical, VK_FORMAT_R16G16B16A16_UNORM, &rgba16);
+        constexpr VkFormatFeatureFlags filtered =
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        m_info.filters_rgba16_unorm = (rgba16.optimalTilingFeatures & filtered) == filtered;
         setup_descriptors();
 
         m_buffers.emplace_back();

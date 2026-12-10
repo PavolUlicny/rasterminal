@@ -1,13 +1,21 @@
 #include "tests/render/gpu_test.h"
 #include "tests/test.h"
 
+#include "src/prep/prepared_scene.h"
+#include "src/prep/texture_mips.h"
+#include "src/render/gpu/layer.h"
+#include "src/render/gpu/scene_materials.h"
+
 #include "rasterminal_tests_shaders.h"
 
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 using gpu_test::bytes_of;
@@ -287,5 +295,102 @@ TEST(gpu_layer, timings_name_every_pass)
     ASSERT_EQ(gpu->timings().size(), size_t{ 2 });
     ASSERT_TRUE(std::string_view(gpu->timings()[0].pass) == "clear");
     ASSERT_TRUE(gpu->timings()[1].ms >= 0.0);
+    gpu.expect_clean();
+}
+
+TEST(gpu_layer, rgba16_textures_stay_unorm_where_the_device_filters_them)
+{
+    render::gpu::DeviceInfo with;
+    with.filters_rgba16_unorm = true;
+    const render::gpu::DeviceInfo without;
+    prep::PreparedImage image;
+    image.format = prep::TexelFormat::RGBA16;
+    ASSERT_EQ(render::gpu::texture_format(image, with), Format::RGBA16Unorm);
+    ASSERT_EQ(render::gpu::texture_format(image, without), Format::RGBA16Float);
+    for (const prep::TexelFormat wide : { prep::TexelFormat::RGBA16F, prep::TexelFormat::RGBA32F })
+    {
+        image.format = wide;
+        ASSERT_EQ(render::gpu::texture_format(image, with), Format::RGBA16Float);
+        ASSERT_EQ(render::gpu::texture_format(image, without), Format::RGBA16Float);
+    }
+    image.format = prep::TexelFormat::RGBA8;
+    const std::array<std::array<bool, 2>, 3> reads = { { { true, false }, { false, true }, { true, true } } };
+    for (const std::array<bool, 2> &read : reads)
+    {
+        image.srgb = read[0];
+        image.linear = read[1];
+        const Format expected = read[1] ? Format::RGBA8Unorm : Format::RGBA8Srgb;
+        ASSERT_EQ(render::gpu::texture_format(image, with), expected);
+        ASSERT_EQ(render::gpu::texture_format(image, without), expected);
+    }
+}
+
+// Values one 16-bit step apart just below 1, which RGBA16F would round to the same half, read
+// back as themselves through a linear filter.
+TEST(gpu_layer, rgba16_unorm_samples_keep_sixteen_bits)
+{
+    const Gpu gpu;
+    if (!gpu->info().filters_rgba16_unorm)
+    {
+        SKIP("the device does not filter RGBA16Unorm linearly");
+    }
+    prep::PreparedImage image;
+    image.format = prep::TexelFormat::RGBA16;
+    ASSERT_EQ(render::gpu::texture_format(image, gpu->info()), Format::RGBA16Unorm);
+    constexpr uint32_t width = 4;
+    std::vector<uint16_t> texels;
+    for (uint32_t x = 0; x < width; ++x)
+    {
+        const auto top = static_cast<uint16_t>(65535 - width + 1 + x);
+        texels.insert(
+            texels.end(), { top, static_cast<uint16_t>(top - width), static_cast<uint16_t>(top - (2 * width)), 65535 }
+        );
+    }
+    ASSERT_EQ(prep::float_to_half(65534.0f / 65535.0f), prep::float_to_half(1.0f));
+
+    const TextureHandle texture =
+        gpu->create_texture({ .format = Format::RGBA16Unorm, .width = width, .height = 1, .usage = { .sampled = true } }
+        );
+    gpu->write_texture(texture, 0, 0, bytes_of(texels));
+    gpu->set_texture_slot(0, texture, render::gpu::View::Default);
+    gpu->set_sampler_slot(0, gpu->create_sampler({ .mip = render::gpu::Filter::Nearest }));
+    const PipelineHandle sample = gpu->create_pipeline(ComputePipelineDesc{
+        .shader = gpu_test::shader(test_shaders::layer_sample_row),
+        .push_constant_bytes = 24,
+    });
+    const uint64_t bytes = uint64_t{ width } * 16;
+    const BufferHandle values =
+        gpu->create_buffer({ .size = bytes, .usage = { .storage = true, .transfer_src = true } });
+    const BufferHandle readback = readback_buffer(*gpu, bytes);
+    gpu->bind_storage_buffer(0, values);
+    std::array<std::byte, 24> push{};
+    std::memcpy(push.data() + 16, &width, sizeof(width));
+    const std::array passes = {
+        Pass{ .name = "sample",
+              .accesses = { { .texture = texture, .usage = Usage::Sampled },
+                            { .buffer = values, .usage = Usage::StorageWrite } },
+              .record =
+                  [&](Commands &c)
+              {
+                  c.bind(sample);
+                  c.push_constants(push);
+                  c.dispatch(1, 1, 1);
+              } },
+        read_back(values, readback, bytes),
+        host_read(readback),
+    };
+    ASSERT_TRUE(gpu->execute(passes));
+    const std::vector<uint32_t> words = read_words(*gpu, readback, size_t{ width } * 4);
+    for (size_t i = 0; i < words.size(); ++i)
+    {
+        const auto got = static_cast<double>(std::bit_cast<float>(words[i]));
+        const double want = texels[i] / 65535.0;
+        if (std::abs(got - want) > 0.25 / 65535.0)
+        {
+            ASSERT_FAIL(
+                "value " + std::to_string(i) + " reads " + std::to_string(got) + ", want " + std::to_string(want)
+            );
+        }
+    }
     gpu.expect_clean();
 }
