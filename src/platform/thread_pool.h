@@ -7,12 +7,13 @@
 #include <exception>
 #include <memory>
 #include <mutex>
-#include <thread>
 #include <type_traits>
 #include <vector>
 
 namespace platform
 {
+    class StackThread;
+
     // Workers shared by everything that runs in parallel: import, preparation, the CPU backend's
     // passes. A pool of concurrency N starts N - 1 threads; the thread that calls parallel_for
     // works on its own job too. Several threads may call parallel_for at once (a background load
@@ -113,7 +114,7 @@ namespace platform
         void worker(size_t slot) noexcept;
         [[nodiscard]] Job *pending() const noexcept;
 
-        std::vector<std::thread> m_workers;
+        std::vector<std::unique_ptr<StackThread>> m_workers;
         mutable std::mutex m_mutex;
         std::condition_variable m_work;
         std::condition_variable m_done;

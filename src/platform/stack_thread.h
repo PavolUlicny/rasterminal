@@ -17,6 +17,12 @@ namespace platform
     // commit as the stack reaches them.
     inline constexpr size_t LOAD_STACK_BYTES = size_t{ sizeof(void *) >= 8 ? 64U : 16U } << 20U;
 
+    // Every other thread the program starts runs decoders, preparation, the kernels or Vulkan
+    // driver calls (which may compile shaders) on a stack of this size: glibc's usual default,
+    // where the tests run, instead of musl's 128 KiB or macOS's 512 KiB. It reserves address
+    // space too.
+    inline constexpr size_t WORKER_STACK_BYTES = size_t{ 8 } << 20U;
+
     // A thread running `body` on a stack of `stack_bytes`, joined on destruction. It blocks the
     // signals a WorkerSignalMask blocks, since it may outlive the installing of the handlers.
     // Throws std::system_error when the thread cannot start.

@@ -27,6 +27,17 @@ namespace
         return true;
     }
 
+    // 2 MiB of frames: over musl's 128 KiB, macOS's 512 KiB and Windows' 1 MiB default thread
+    // stacks, within platform::WORKER_STACK_BYTES.
+    // NOLINTNEXTLINE(misc-no-recursion): the frames are the stack the test needs, and depth bounds them
+    size_t deep_frames(size_t depth)
+    {
+        volatile char frame[64 * 1024];
+        frame[0] = static_cast<char>(depth);
+        frame[sizeof(frame) - 1] = 1;
+        return (depth == 0 ? 0 : deep_frames(depth - 1)) + static_cast<size_t>(frame[sizeof(frame) - 1]);
+    }
+
     void assert_covers_once(platform::ThreadPool &pool, size_t count, size_t grain)
     {
         std::vector<std::atomic<int>> hits(count);
@@ -195,4 +206,26 @@ TEST(thread_pool, callers_on_several_threads_share_the_pool)
     first.join();
     second.join();
     ASSERT_EQ(failures.load(), size_t{ 0 });
+}
+
+TEST(thread_pool, workers_have_the_worker_stack)
+{
+    platform::ThreadPool pool(4);
+    std::atomic<size_t> on_workers{ 0 };
+    pool.parallel_for(
+        64, 1,
+        [&](size_t, size_t, size_t slot)
+        {
+            if (slot == 0)
+            {
+                // The caller's own chunks wait, so workers run some of them.
+                wait_for(on_workers, 1);
+            }
+            else if (deep_frames(31) == 32)
+            {
+                on_workers++;
+            }
+        }
+    );
+    ASSERT_TRUE(on_workers.load() > 0);
 }

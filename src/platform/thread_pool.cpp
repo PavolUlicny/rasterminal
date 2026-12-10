@@ -1,13 +1,13 @@
 #include "src/platform/thread_pool.h"
 
-#include "src/platform/control.h"
+#include "src/platform/stack_thread.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <exception>
+#include <memory>
 #include <mutex>
-#include <thread>
 
 namespace platform
 {
@@ -15,12 +15,11 @@ namespace platform
     {
         const size_t workers = std::max<size_t>(concurrency, 1) - 1;
         m_workers.reserve(workers);
-        const WorkerSignalMask mask;
         try
         {
             for (size_t i = 0; i < workers; i++)
             {
-                m_workers.emplace_back([this, i] { worker(i + 1); });
+                m_workers.push_back(std::make_unique<StackThread>(WORKER_STACK_BYTES, [this, i] { worker(i + 1); }));
             }
         }
         catch (...)
@@ -30,10 +29,7 @@ namespace platform
                 m_stop = true;
             }
             m_work.notify_all();
-            for (std::thread &thread : m_workers)
-            {
-                thread.join();
-            }
+            m_workers.clear();
             throw;
         }
     }
@@ -45,10 +41,7 @@ namespace platform
             m_stop = true;
         }
         m_work.notify_all();
-        for (std::thread &thread : m_workers)
-        {
-            thread.join();
-        }
+        m_workers.clear();
     }
 
     void ThreadPool::run(Job &job)
