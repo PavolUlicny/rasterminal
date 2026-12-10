@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the generated scene fixtures (tests/scenes/manifest.txt) next to this script.
+"""Writes the generated fixtures (tests/scenes/manifest.txt, additive/) next to this script.
 
   make_fixtures.py [--check]
 
@@ -332,12 +332,193 @@ def spot_wide():
     return g.encode()
 
 
+# The additive fixtures each hold a lit panel and, in front of it and offset up and right, a flare
+# the format marks additive, so the flare covers part of the panel and part of the background.
+PANEL_COLOR = (0.35, 0.45, 0.6)
+FLARE_COLOR = (1.0, 0.55, 0.15)
+
+
+def lwo_s0(text):
+    """An LWO string: NUL-terminated, padded to an even length."""
+    raw = text.encode() + b"\0"
+    return raw + b"\0" * (len(raw) % 2)
+
+
+def lwo_chunk(kind, body):
+    return kind + struct.pack(">I", len(body)) + body
+
+
+def lwo_subchunk(kind, body):
+    return kind + struct.pack(">H", len(body)) + body
+
+
+def lwo_surface(name, color, additive=None):
+    # Each value is followed by its envelope index, 0 for none.
+    body = lwo_s0(name) + lwo_s0("")
+    body += lwo_subchunk(b"COLR", struct.pack(">3fH", *color, 0))
+    body += lwo_subchunk(b"DIFF", struct.pack(">fH", 1.0, 0))
+    if additive is not None:
+        body += lwo_subchunk(b"ADTR", struct.pack(">fH", additive, 0))
+    return lwo_chunk(b"SURF", body)
+
+
+def additive_lwo():
+    """An LWO2 panel and a flare with 75% additive transparency (ADTR).
+
+    LightWave is left-handed and Y-up with the viewer on -Z, so the flare sits at lower Z and each
+    polygon winds clockwise seen from there.
+    """
+    points, polygons = [], []
+    for cx, cy, z, half in ((0.0, 0.0, 0.0, 1.0), (0.5, 0.5, -0.5, 0.6)):
+        polygons.append([len(points) + k for k in range(4)])
+        points += [(cx + dx * half, cy + dy * half, z) for dx, dy in ((-1, -1), (-1, 1), (1, 1), (1, -1))]
+    pols = b"FACE" + b"".join(struct.pack(">5H", 4, *p) for p in polygons)
+    ptag = b"SURF" + b"".join(struct.pack(">2H", i, i) for i in range(len(polygons)))
+    body = b"LWO2"
+    body += lwo_chunk(b"TAGS", lwo_s0("panel") + lwo_s0("flare"))
+    body += lwo_chunk(b"LAYR", struct.pack(">2H3f", 0, 0, 0.0, 0.0, 0.0) + lwo_s0("glow"))
+    body += lwo_chunk(b"PNTS", b"".join(struct.pack(">3f", *p) for p in points))
+    body += lwo_chunk(b"POLS", pols)
+    body += lwo_chunk(b"PTAG", ptag)
+    body += lwo_surface("panel", PANEL_COLOR)
+    body += lwo_surface("flare", FLARE_COLOR, additive=0.75)
+    return lwo_chunk(b"FORM", body)
+
+
+def tga(color, size=2):
+    """An uncompressed 24-bit TGA of one color, stored top row first."""
+    bgr = bytes(round(255 * c) for c in reversed(color))
+    header = struct.pack("<BBB5xHHHHBB", 0, 0, 2, 0, 0, size, size, 24, 0x20)
+    return header + bgr * (size * size)
+
+
+# Quake 3 keeps models under models/ and shader scripts under scripts/, three levels up; Assimp
+# looks for scripts/<model directory>.shader there. Paths in the files are relative to that root.
+MD3_ROOT = "additive/md3/"
+MD3_MODEL = "models/mapobjects/glow/"
+
+
+def md3_surface(name, texture, cx, cy, z, half):
+    """One quad facing +Z, its triangles clockwise from the front as Quake 3 stores them."""
+    corners = [(cx + dx * half, cy + dy * half, z) for dx, dy in ((-1, -1), (-1, 1), (1, 1), (1, -1))]
+    uvs = [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]
+    shaders = struct.pack("<64sI", (MD3_MODEL + texture).encode(), 0)
+    triangles = struct.pack("<6I", 0, 1, 2, 0, 2, 3)
+    st = b"".join(struct.pack("<2f", *uv) for uv in uvs)
+    # Positions in 1/64 units; normal 0 encodes +Z as latitude and longitude 0.
+    xyz = b"".join(struct.pack("<3hH", *(round(64 * c) for c in p), 0) for p in corners)
+    header_size = 108
+    ofs_shaders = header_size
+    ofs_triangles = ofs_shaders + len(shaders)
+    ofs_st = ofs_triangles + len(triangles)
+    ofs_xyz = ofs_st + len(st)
+    ofs_end = ofs_xyz + len(xyz)
+    header = struct.pack("<4s64si4I5i", b"IDP3", name.encode(), 0, 1, 1, len(corners), 2,
+                         ofs_triangles, ofs_shaders, ofs_st, ofs_xyz, ofs_end)
+    return header + shaders + triangles + st + xyz
+
+
+def additive_md3():
+    """An MD3 panel without a shader and a flare whose shader stage blends `add`."""
+    surfaces = md3_surface("panel", "panel.tga", 0.0, 0.0, 0.0, 1.0)
+    surfaces += md3_surface("flare", "flare.tga", 0.5, 0.5, 0.5, 0.6)
+    header_size, frame_size = 108, 56
+    ofs_frames = header_size
+    ofs_surfaces = ofs_frames + frame_size
+    ofs_eof = ofs_surfaces + len(surfaces)
+    header = struct.pack("<4si64si8i", b"IDP3", 15, (MD3_MODEL + "glow.md3").encode(), 0, 1, 0, 2, 0,
+                         ofs_frames, ofs_surfaces, ofs_surfaces, ofs_eof)
+    frame = struct.pack("<10f16s", -1.0, -1.0, 0.0, 1.1, 1.1, 0.5, 0.0, 0.0, 0.0, 1.6, b"frame0")
+    return header + frame + surfaces
+
+
+def additive_shader():
+    return (f"{MD3_MODEL}flare\n{{\n\t{{\n\t\tmap {MD3_MODEL}flare.tga\n\t\tblendFunc add\n\t}}\n}}\n"
+            .encode())
+
+
+def additive_mdl():
+    """A Half-Life MDL with an embedded panel texture and an additive flare texture.
+
+    Half-Life is Z-up and faces the viewer toward -Y, which Assimp turns into +Z; triangle strips
+    wind clockwise from the front. One bone at the origin carries every vertex.
+    """
+    header_size, bone_size, bodypart_size, model_size, mesh_size, texture_size = 244, 112, 76, 112, 20, 80
+    quads = ((0.0, 0.0, 0.0, 1.0), (0.5, -0.5, 0.5, 0.6))
+    verts = []
+    for cx, y, cz, half in quads:
+        # Strip order: bottom left, top left, bottom right, top right.
+        verts += [(cx + dx * half, y, cz + dz * half) for dx, dz in ((-1, -1), (-1, 1), (1, -1), (1, 1))]
+    size = 2
+    ofs_bones = header_size
+    ofs_bodyparts = ofs_bones + bone_size
+    ofs_models = ofs_bodyparts + bodypart_size
+    ofs_meshes = ofs_models + model_size
+    ofs_vertinfo = ofs_meshes + 2 * mesh_size
+    ofs_norminfo = ofs_vertinfo + len(verts)
+    ofs_verts = ofs_norminfo + 4  # one bone byte, padded to 4
+    ofs_norms = ofs_verts + 12 * len(verts)
+    ofs_tricmds = ofs_norms + 12
+    tricmds = []
+    for quad in range(2):
+        # A 4-vertex strip: vertex, normal, s, t per corner, then the 0 terminator.
+        cmd = [4]
+        for k, (s, t) in enumerate(((0, size), (0, 0), (size, size), (size, 0))):
+            cmd += [4 * quad + k, 0, s, t]
+        tricmds.append(struct.pack(f"<{len(cmd) + 1}h", *cmd, 0))
+    ofs_textures = ofs_tricmds + sum(len(c) for c in tricmds)
+    ofs_skins = ofs_textures + 2 * texture_size
+    ofs_texdata = ofs_skins + 4
+    texel_size = size * size + 256 * 3
+
+    out = bytearray()
+    out += struct.pack("<4si64si15f", b"IDST", 10, b"glow.mdl", 0, *([0.0] * 15))
+    counts = [0,                       # unused
+              1, ofs_bones,            # bones
+              0, 0, 0, 0,              # bone controllers, hitboxes
+              0, 0, 0, 0,              # sequences, sequence groups
+              2, ofs_textures, ofs_texdata,
+              2, 1, ofs_skins,         # skin references, skin families
+              1, ofs_bodyparts,
+              0, 0,                    # attachments
+              0, 0, 0, 0,              # unused
+              0, 0]                    # transitions
+    out += struct.pack("<27i", *counts)
+    out += struct.pack("<32sii6i6f6f", b"root", -1, 0, *([-1] * 6), *([0.0] * 6), *([1.0] * 6))
+    out += struct.pack("<64siii", b"body", 1, 0, ofs_models)
+    out += struct.pack("<64sif10i", b"glow", 0, 0.0, 2, ofs_meshes, len(verts), ofs_vertinfo, ofs_verts,
+                       1, ofs_norminfo, ofs_norms, 0, 0)
+    offset = ofs_tricmds
+    for skin, cmd in enumerate(tricmds):
+        out += struct.pack("<5i", 2, offset, skin, 1, 0)
+        offset += len(cmd)
+    out += bytes(len(verts)) + bytes(4)
+    out += b"".join(struct.pack("<3f", *v) for v in verts)
+    out += struct.pack("<3f", 0.0, -1.0, 0.0)
+    out += b"".join(tricmds)
+    # 0x20 is STUDIO_NF_ADDITIVE.
+    for i, (name, flags) in enumerate((("panel.bmp", 0), ("flare.bmp", 0x20))):
+        out += struct.pack("<64s4i", name.encode(), flags, size, size, ofs_texdata + i * texel_size)
+    out += struct.pack("<2h", 0, 1)
+    for color in (PANEL_COLOR, FLARE_COLOR):
+        palette = bytes(round(255 * c) for c in color) + bytes(255 * 3)
+        out += bytes(size * size) + palette
+    out[72:76] = struct.pack("<i", len(out))  # the header's file length
+    return bytes(out)
+
+
 FIXTURES = {
     "blend_stack.gltf": blend_stack,
     "points.ply": points_ply,
     "z_up.stl": z_up_stl,
     "ibl.gltf": ibl,
     "spot_wide.gltf": spot_wide,
+    "additive/glow.lwo": additive_lwo,
+    "additive/glow.mdl": additive_mdl,
+    MD3_ROOT + MD3_MODEL + "glow.md3": additive_md3,
+    MD3_ROOT + MD3_MODEL + "panel.tga": lambda: tga(PANEL_COLOR),
+    MD3_ROOT + MD3_MODEL + "flare.tga": lambda: tga(FLARE_COLOR),
+    MD3_ROOT + "scripts/glow.shader": additive_shader,
 }
 
 
@@ -354,6 +535,7 @@ def main(argv):
             if not path.exists() or path.read_bytes() != data:
                 stale.append(name)
         else:
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
     for name in stale:
         print(f"{name} differs from its generator; run tests/fixtures/make_fixtures.py")

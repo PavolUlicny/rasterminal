@@ -1,9 +1,10 @@
-// The committed scene fixtures (tests/fixtures, listed in tests/scenes/manifest.txt) still load
-// and still hold what the parity and performance scenes use them for.
+// The committed fixtures (tests/fixtures) still load and still hold what the parity and performance
+// scenes (tests/scenes/manifest.txt) and the loader checks use them for.
 
 #include "tests/test.h"
 #include "src/import/import.h"
 #include "src/math/linalg.h"
+#include "src/scene/image.h"
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
 
@@ -31,6 +32,41 @@ namespace
         const size_t corners =
             primitive.indices.empty() ? primitive.vertices.positions.size() : primitive.indices.size();
         return corners / 3;
+    }
+
+    // The flare's material in an additive fixture (tests/fixtures/additive): named for it in LWO
+    // and MD3, recognized by its texture in Half-Life MDL, which leaves materials unnamed.
+    bool is_flare(const scene::Scene &s, const scene::Material &m)
+    {
+        if (m.name.find("flare") != std::string::npos)
+        {
+            return true;
+        }
+        const scene::TextureRef &diffuse = m.phong.value_or(scene::Phong{}).diffuse_texture;
+        return diffuse.valid() && s.images[s.textures[diffuse.texture].image].uri == "flare.bmp";
+    }
+
+    // Each additive fixture holds a plain panel and a flare the format marks additive. Returns the
+    // flare's opacity.
+    float additive_flare_opacity(const std::string &name)
+    {
+        const scene::Scene s = load(name);
+        ASSERT_EQ(s.materials.size(), size_t{ 2 });
+        float opacity = -1.0f;
+        for (const scene::Material &m : s.materials)
+        {
+            if (is_flare(s, m))
+            {
+                ASSERT_TRUE(m.alpha_mode == scene::AlphaMode::Additive);
+                opacity = m.phong.value_or(scene::Phong{}).opacity;
+            }
+            else
+            {
+                ASSERT_TRUE(m.alpha_mode == scene::AlphaMode::Unspecified);
+            }
+        }
+        ASSERT_TRUE(opacity >= 0.0f);
+        return opacity;
     }
 } // namespace
 
@@ -111,4 +147,21 @@ TEST(fixtures, spot_wide_is_a_wide_shadowing_spot)
     ASSERT_TRUE(s.lights[0].type == scene::LightType::Spot);
     ASSERT_NEAR(s.lights[0].outer_cone, 1.308997f, 1e-5f);
     ASSERT_TRUE(s.lights[0].casts_shadows);
+}
+
+// The flare's ADTR amount is 75%.
+TEST(fixtures, additive_lwo_marks_the_flare_additive)
+{
+    ASSERT_NEAR(additive_flare_opacity("additive/glow.lwo"), 0.75f, 1e-6f);
+}
+
+// The flare's shader script lies in scripts/, three levels above the model, where Assimp looks.
+TEST(fixtures, additive_md3_marks_the_flare_additive)
+{
+    ASSERT_NEAR(additive_flare_opacity("additive/md3/models/mapobjects/glow/glow.md3"), 1.0f, 0.0f);
+}
+
+TEST(fixtures, additive_mdl_marks_the_flare_additive)
+{
+    ASSERT_NEAR(additive_flare_opacity("additive/glow.mdl"), 1.0f, 0.0f);
 }
