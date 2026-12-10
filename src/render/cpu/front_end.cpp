@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -42,6 +43,27 @@ namespace render::cpu
         constexpr size_t MAX_CHUNKS = 256;
         // Room a chunk starts with; it doubles when the setup kernel runs out.
         constexpr size_t FIRST_ROOM = 1024;
+
+        // Whether a pixel of tile (tx, ty) within the triangle's bounds can pass all three edges.
+        // The setup kernel's count (front_end_isa.cpp) has the same test, since the count and the
+        // scatter must agree on every tile.
+        bool reaches_tile(const TriangleSetup &s, uint32_t tx, uint32_t ty) noexcept
+        {
+            const int64_t left = std::max(tx * TILE_SIZE, s.min_x);
+            const int64_t right = std::min((tx * TILE_SIZE) + TILE_SIZE - 1, s.max_x);
+            const int64_t top = std::max(ty * TILE_SIZE, s.min_y);
+            const int64_t bottom = std::min((ty * TILE_SIZE) + TILE_SIZE - 1, s.max_y);
+            for (size_t k = 0; k < 3; ++k)
+            {
+                const int64_t a = s.edge_a[k];
+                const int64_t b = s.edge_b[k];
+                if (s.edge_c[k] + std::max(a * left, a * right) + std::max(b * top, b * bottom) < 0)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
 
         using Matrix = std::array<float, 16>;
 
@@ -385,9 +407,13 @@ namespace render::cpu
             {
                 for (uint32_t tx = first_tx; tx <= last_tx; ++tx)
                 {
-                    chunk.entries[chunk.cursor[(size_t{ ty } * m_frame.tiles_x) + tx]++] = entry;
+                    if (reaches_tile(s, tx, ty))
+                    {
+                        chunk.entries[chunk.cursor[(size_t{ ty } * m_frame.tiles_x) + tx]++] = entry;
+                    }
                 }
             }
         }
+        assert(std::equal(chunk.cursor.begin(), chunk.cursor.end(), std::next(chunk.tile_start.begin())));
     }
 } // namespace render::cpu

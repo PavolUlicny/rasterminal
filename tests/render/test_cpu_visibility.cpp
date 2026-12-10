@@ -1292,6 +1292,24 @@ namespace
         return t;
     }
 
+    // Thin triangles across most of a 10 by 8 tile frame at four slopes: their bounds hold many
+    // tiles that no pixel of theirs reaches.
+    FrontCase sliver_case()
+    {
+        const auto slivers = shared(scene_of({
+            { vec3{ -2.0f, -1.5f, -5.0f }, vec3{ 2.0f, 1.5f, -5.0f }, vec3{ 2.0f, 1.45f, -5.0f } },
+            { vec3{ -2.0f, 1.5f, -5.0f }, vec3{ 2.0f, -1.5f, -5.0f }, vec3{ 2.0f, -1.45f, -5.0f } },
+            { vec3{ -2.0f, -0.3f, -5.0f }, vec3{ 2.0f, 0.3f, -5.0f }, vec3{ 2.0f, 0.32f, -5.0f } },
+            { vec3{ -0.2f, -1.5f, -5.0f }, vec3{ 0.2f, 1.5f, -5.0f }, vec3{ 0.22f, 1.5f, -5.0f } },
+        }));
+        frame::FrameDesc f = frame_of(320, 240);
+        for (uint32_t p = 0; p < 4; ++p)
+        {
+            add_draw(f, { .primitive = p, .instances = { place({}) }, .nodes = { 0 } });
+        }
+        return { "slivers", slivers, f };
+    }
+
     // The fixtures of the cpu_visibility tests above, and dense meshes: most of their triangles
     // cover no pixel center or one, two copies tie in depth, and the near plane cuts one.
     std::vector<FrontCase> front_cases()
@@ -1467,6 +1485,8 @@ namespace
         }
         add("degenerate and tiny", degenerate, degenerate_frame);
 
+        cases.push_back(sliver_case());
+
         const auto huge = shared(scene_of({ facing(3.0f, 1e5f) }));
         for (const bool orthographic : { false, true })
         {
@@ -1561,6 +1581,21 @@ TEST(cpu_front_end, matches_reference)
                 ASSERT_FAIL(c.name + " differs at level " + std::string(render::cpu::level_name(kernels->level)));
             }
         }
+    }
+}
+
+// The reference bins every tile of a triangle's bounds; the front end skips tiles the triangle
+// cannot reach, and the image stays the same (matches_reference).
+TEST(cpu_front_end, slivers_skip_tiles_they_miss)
+{
+    platform::ThreadPool pool(4);
+    const FrontCase c = sliver_case();
+    for (const render::cpu::Kernels *kernels : runnable_kernels())
+    {
+        const Visibility expected = reference(c, *kernels, pool);
+        const Visibility actual = front_end(c, *kernels, pool);
+        ASSERT_TRUE(actual.same_as(expected));
+        ASSERT_TRUE(actual.entries * 2 < expected.entries);
     }
 }
 

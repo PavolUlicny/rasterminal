@@ -60,6 +60,43 @@ namespace render::cpu::RASTERMINAL_ISA
         constexpr uint8_t KIND_COMPACT = 1;
         constexpr uint8_t KIND_CLIP = 2;
 
+        // Whether a pixel of tile (tx, ty) within the triangle's bounds can pass all three edges.
+        // front_end.cpp's scatter has the same test, since the count and the scatter must agree
+        // on every tile.
+        bool reaches_tile(const TriangleSetup &s, uint32_t tx, uint32_t ty) noexcept
+        {
+            const int64_t left = std::max(tx * TILE_SIZE, s.min_x);
+            const int64_t right = std::min((tx * TILE_SIZE) + TILE_SIZE - 1, s.max_x);
+            const int64_t top = std::max(ty * TILE_SIZE, s.min_y);
+            const int64_t bottom = std::min((ty * TILE_SIZE) + TILE_SIZE - 1, s.max_y);
+            for (size_t k = 0; k < 3; ++k)
+            {
+                const int64_t a = s.edge_a[k];
+                const int64_t b = s.edge_b[k];
+                if (s.edge_c[k] + std::max(a * left, a * right) + std::max(b * top, b * bottom) < 0)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Counts a triangle into every tile of its bounds that it reaches.
+        RASTERMINAL_NOINLINE void
+        count_reached_tiles(const TriangleSetup &s, uint32_t *counts, uint32_t tiles_x) noexcept
+        {
+            for (uint32_t ty = s.min_y / TILE_SIZE; ty <= s.max_y / TILE_SIZE; ++ty)
+            {
+                for (uint32_t tx = s.min_x / TILE_SIZE; tx <= s.max_x / TILE_SIZE; ++tx)
+                {
+                    if (reaches_tile(s, tx, ty))
+                    {
+                        ++counts[(size_t{ ty } * tiles_x) + tx];
+                    }
+                }
+            }
+        }
+
         struct Clip
         {
             float x = 0.0f;
@@ -361,13 +398,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 else
                 {
-                    for (uint32_t ty = first_ty; ty <= last_ty; ++ty)
-                    {
-                        for (uint32_t tx = first_tx; tx <= last_tx; ++tx)
-                        {
-                            ++counts[(size_t{ ty } * m_frame->tiles_x) + tx];
-                        }
-                    }
+                    count_reached_tiles(s, counts, m_frame->tiles_x);
                 }
                 const size_t index = m_bins->triangle_count++;
                 m_bins->triangles[index] = s;

@@ -25,6 +25,13 @@ namespace render
 #define RASTERMINAL_KERNEL_CALL
 #endif
 
+// Keeps a rarely taken path out of the hot per-ISA function that calls it.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define RASTERMINAL_NOINLINE __declspec(noinline)
+#else
+#define RASTERMINAL_NOINLINE __attribute__((noinline))
+#endif
+
 namespace render::cpu
 {
     // Portable builds compile Baseline and Avx2 on x86-64, Baseline on 32-bit x86 and other
