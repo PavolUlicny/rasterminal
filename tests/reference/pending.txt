@@ -42,6 +42,7 @@ scene z_up 6.2 --up
 scene points 5.4 points
 scene blend_stack 4.3 blended materials
 scene additive_lwo 4.3 additive material
+scene lightmap 4.2 lightmap layer
 
 variant style-solid 5.1 Solid style
 variant style-unlit 5.1 Unlit style

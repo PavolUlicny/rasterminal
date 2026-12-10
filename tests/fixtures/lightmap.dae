@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+<asset><contributor><authoring_tool>tests/fixtures/make_fixtures.py</authoring_tool></contributor><unit name="meter" meter="1"/><up_axis>Y_UP</up_axis></asset>
+<library_images>
+  <image id="base"><init_from>lightmap_base.png</init_from></image>
+  <image id="baked"><init_from>lightmap_baked.png</init_from></image>
+</library_images>
+<library_effects>
+  <effect id="room-effect"><profile_COMMON>
+      <newparam sid="base-surface"><surface type="2D"><init_from>base</init_from></surface></newparam>
+      <newparam sid="base-sampler"><sampler2D><source>base-surface</source></sampler2D></newparam>
+      <newparam sid="baked-surface"><surface type="2D"><init_from>baked</init_from></surface></newparam>
+      <newparam sid="baked-sampler"><sampler2D><source>baked-surface</source></sampler2D></newparam>
+    <technique sid="common"><lambert>
+      <ambient><texture texture="baked-sampler" texcoord="UVSET1"/></ambient>
+      <diffuse><texture texture="base-sampler" texcoord="UVSET0"/></diffuse>
+    </lambert></technique>
+  </profile_COMMON></effect>
+  <effect id="pillar-effect"><profile_COMMON><technique sid="common"><lambert>
+    <diffuse><color>0.55 0.6 0.7 1</color></diffuse>
+  </lambert></technique></profile_COMMON></effect>
+</library_effects>
+<library_cameras><camera id="view-camera" name="view"><optics><technique_common><perspective><yfov>40</yfov><aspect_ratio>1.333333</aspect_ratio><znear>0.1</znear><zfar>50</zfar></perspective></technique_common></optics></camera></library_cameras>
+<library_materials>
+  <material id="room" name="room"><instance_effect url="#room-effect"/></material>
+  <material id="pillar" name="pillar"><instance_effect url="#pillar-effect"/></material>
+</library_materials>
+<library_geometries>
+  <geometry id="room-mesh" name="room"><mesh>
+    <source id="room-positions"><float_array id="room-positions-array" count="24">-2 0 2 2 0 2 2 0 -2 -2 0 -2 -2 0 -2 2 0 -2 2 2.5 -2 -2 2.5 -2</float_array><technique_common><accessor source="#room-positions-array" count="8" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>
+    <source id="room-normals"><float_array id="room-normals-array" count="24">0 1 0 0 1 0 0 1 0 0 1 0 0 0 1 0 0 1 0 0 1 0 0 1</float_array><technique_common><accessor source="#room-normals-array" count="8" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>
+    <source id="room-uv0"><float_array id="room-uv0-array" count="16">0 2 2 2 2 0 0 0 0 0 2 0 2 1.25 0 1.25</float_array><technique_common><accessor source="#room-uv0-array" count="8" stride="2"><param name="S" type="float"/><param name="T" type="float"/></accessor></technique_common></source>
+    <source id="room-uv1"><float_array id="room-uv1-array" count="16">0.02 0.02 0.48 0.02 0.48 0.98 0.02 0.98 0.52 0.02 0.98 0.02 0.98 0.98 0.52 0.98</float_array><technique_common><accessor source="#room-uv1-array" count="8" stride="2"><param name="S" type="float"/><param name="T" type="float"/></accessor></technique_common></source>
+    <vertices id="room-vertices"><input semantic="POSITION" source="#room-positions"/></vertices>
+    <triangles material="room-symbol" count="4">
+      <input semantic="VERTEX" source="#room-vertices" offset="0"/>
+      <input semantic="NORMAL" source="#room-normals" offset="0"/>
+      <input semantic="TEXCOORD" source="#room-uv0" offset="0" set="0"/>
+      <input semantic="TEXCOORD" source="#room-uv1" offset="0" set="1"/>
+      <p>0 1 2 0 2 3 4 5 6 4 6 7</p>
+    </triangles>
+  </mesh></geometry>
+  <geometry id="pillar-mesh" name="pillar"><mesh>
+    <source id="pillar-positions"><float_array id="pillar-positions-array" count="72">0.05 0 -0.55 0.05 0 -0.05 0.05 1.2 -0.05 0.05 1.2 -0.55 0.55 0 -0.55 0.55 1.2 -0.55 0.55 1.2 -0.05 0.55 0 -0.05 0.05 0 -0.55 0.55 0 -0.55 0.55 0 -0.05 0.05 0 -0.05 0.05 1.2 -0.55 0.05 1.2 -0.05 0.55 1.2 -0.05 0.55 1.2 -0.55 0.05 0 -0.55 0.05 1.2 -0.55 0.55 1.2 -0.55 0.55 0 -0.55 0.05 0 -0.05 0.55 0 -0.05 0.55 1.2 -0.05 0.05 1.2 -0.05</float_array><technique_common><accessor source="#pillar-positions-array" count="24" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>
+    <source id="pillar-normals"><float_array id="pillar-normals-array" count="72">-1 0 0 -1 0 0 -1 0 0 -1 0 0 1 0 0 1 0 0 1 0 0 1 0 0 0 -1 0 0 -1 0 0 -1 0 0 -1 0 0 1 0 0 1 0 0 1 0 0 1 0 0 0 -1 0 0 -1 0 0 -1 0 0 -1 0 0 1 0 0 1 0 0 1 0 0 1</float_array><technique_common><accessor source="#pillar-normals-array" count="24" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>
+    <vertices id="pillar-vertices"><input semantic="POSITION" source="#pillar-positions"/></vertices>
+    <triangles material="pillar-symbol" count="12">
+      <input semantic="VERTEX" source="#pillar-vertices" offset="0"/>
+      <input semantic="NORMAL" source="#pillar-normals" offset="0"/>
+      <p>0 1 2 0 2 3 4 5 6 4 6 7 8 9 10 8 10 11 12 13 14 12 14 15 16 17 18 16 18 19 20 21 22 20 22 23</p>
+    </triangles>
+  </mesh></geometry>
+</library_geometries>
+<library_visual_scenes><visual_scene id="scene">
+  <node id="room" name="room"><instance_geometry url="#room-mesh"><bind_material><technique_common><instance_material symbol="room-symbol" target="#room"><bind_vertex_input semantic="UVSET0" input_semantic="TEXCOORD" input_set="0"/><bind_vertex_input semantic="UVSET1" input_semantic="TEXCOORD" input_set="1"/></instance_material></technique_common></bind_material></instance_geometry></node>
+  <node id="pillar" name="pillar"><instance_geometry url="#pillar-mesh"><bind_material><technique_common><instance_material symbol="pillar-symbol" target="#pillar"/></technique_common></bind_material></instance_geometry></node>
+  <node id="view" name="view"><lookat>2.6 3.4 5.4 0.1 0.7 -0.3 0 1 0</lookat><instance_camera url="#view-camera"/></node>
+</visual_scene></library_visual_scenes>
+<scene><instance_visual_scene url="#scene"/></scene>
+</COLLADA>

@@ -507,6 +507,177 @@ def additive_mdl():
     return bytes(out)
 
 
+def srgb_byte(linear):
+    c = min(max(linear, 0.0), 1.0)
+    c = c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+    return round(255 * c)
+
+
+# The lightmap room: a floor and a back wall share one material whose Collada ambient texture is a
+# lightmap on UV set 1, and a pillar has a plain material. The atlas holds the floor on its left
+# half and the wall on its right, with a margin, and its v runs up as Collada's does.
+ROOM_LIGHT = (-1.5, 3.0, 1.5)
+ATLAS = (128, 64)
+
+
+def floor_uv1(x, z):
+    return 0.02 + 0.46 * (x + 2) / 4, 0.02 + 0.96 * (2 - z) / 4
+
+
+def wall_uv1(x, y):
+    return 0.52 + 0.46 * (x + 2) / 4, 0.02 + 0.96 * y / 2.5
+
+
+def baked(p, shadow):
+    """Linear baked light at p: an ambient floor, falloff from ROOM_LIGHT and a soft shadow."""
+    d = math.sqrt(sum((a - b) ** 2 for a, b in zip(p, ROOM_LIGHT)))
+    return (0.2 + 0.9 * max(0.0, 1.25 - d / 5.0)) * shadow
+
+
+def floor_shadow(x, z):
+    # The pillar's soft shadow, stretched away from the light.
+    along = ((x - 0.3) * 0.7071 - (z + 0.3) * 0.7071) - 0.8
+    across = (x - 0.3) * 0.7071 + (z + 0.3) * 0.7071
+    return 1 - 0.7 * math.exp(-(along * along / 0.35 + across * across / 0.04))
+
+
+def lightmap_baked_png():
+    w, h = ATLAS
+    rows = []
+    for j in range(h):
+        v = 1 - (j + 0.5) / h
+        row = []
+        for i in range(w):
+            u = (i + 0.5) / w
+            if u < 0.5:
+                x = (u - 0.02) / 0.46 * 4 - 2
+                z = 2 - (v - 0.02) / 0.96 * 4
+                light = baked((x, 0.0, z), floor_shadow(x, z))
+                tint = (1.0, 0.92, 0.8)
+            else:
+                x = (u - 0.52) / 0.46 * 4 - 2
+                y = (v - 0.02) / 0.96 * 2.5
+                light = baked((x, y, -2.0), 1.0)
+                tint = (0.85, 0.9, 1.0)
+            row.append(tuple(srgb_byte(light * t) for t in tint) + (255,))
+        rows.append(row)
+    return png_rgba(w, h, rows)
+
+
+def lightmap_base_png():
+    size, cell = 64, 8
+    rows = []
+    for j in range(size):
+        row = []
+        for i in range(size):
+            row.append((214, 196, 160, 255) if (i // cell + j // cell) % 2 else (150, 112, 84, 255))
+        rows.append(row)
+    return png_rgba(size, size, rows)
+
+
+def lightmap_dae():
+    """The lightmap room as Collada, which Assimp reads the ambient texture of as a lightmap."""
+    def fmt(values):
+        return " ".join(f"{v:.6g}" for v in values)
+
+    room = {"pos": [], "nrm": [], "uv0": [], "uv1": [], "idx": []}
+
+    def quad(corners, normal, uv1):
+        first = len(room["pos"]) // 3
+        for c in corners:
+            room["pos"] += list(c)
+            room["nrm"] += list(normal)
+            room["uv0"] += [(c[0] + 2) / 2, (c[2] + 2) / 2 if normal[1] else c[1] / 2]
+            room["uv1"] += list(uv1(c))
+        room["idx"] += [first, first + 1, first + 2, first, first + 2, first + 3]
+
+    # Counterclockwise from the side the normal faces.
+    quad([(-2, 0, 2), (2, 0, 2), (2, 0, -2), (-2, 0, -2)], (0, 1, 0), lambda c: floor_uv1(c[0], c[2]))
+    quad([(-2, 0, -2), (2, 0, -2), (2, 2.5, -2), (-2, 2.5, -2)], (0, 0, 1), lambda c: wall_uv1(c[0], c[1]))
+    pillar_pos, pillar_nrm, pillar_idx = box(0.3, 0.6, -0.3, 0.5, 1.2, 0.5)
+
+    def geometry(name, pos, nrm, idx, uvs, material):
+        sources = [f'    <source id="{name}-positions"><float_array id="{name}-positions-array" '
+                   f'count="{len(pos)}">{fmt(pos)}</float_array><technique_common><accessor '
+                   f'source="#{name}-positions-array" count="{len(pos) // 3}" stride="3"><param name="X" '
+                   'type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>'
+                   '</accessor></technique_common></source>',
+                   f'    <source id="{name}-normals"><float_array id="{name}-normals-array" '
+                   f'count="{len(nrm)}">{fmt(nrm)}</float_array><technique_common><accessor '
+                   f'source="#{name}-normals-array" count="{len(nrm) // 3}" stride="3"><param name="X" '
+                   'type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>'
+                   '</accessor></technique_common></source>']
+        inputs = [f'      <input semantic="VERTEX" source="#{name}-vertices" offset="0"/>',
+                  f'      <input semantic="NORMAL" source="#{name}-normals" offset="0"/>']
+        for k, uv in enumerate(uvs):
+            sources.append(f'    <source id="{name}-uv{k}"><float_array id="{name}-uv{k}-array" '
+                           f'count="{len(uv)}">{fmt(uv)}</float_array><technique_common><accessor '
+                           f'source="#{name}-uv{k}-array" count="{len(uv) // 2}" stride="2"><param '
+                           'name="S" type="float"/><param name="T" type="float"/></accessor>'
+                           '</technique_common></source>')
+            inputs.append(f'      <input semantic="TEXCOORD" source="#{name}-uv{k}" offset="0" set="{k}"/>')
+        return "\n".join([
+            f'  <geometry id="{name}-mesh" name="{name}"><mesh>', *sources,
+            f'    <vertices id="{name}-vertices"><input semantic="POSITION" source="#{name}-positions"/>'
+            '</vertices>',
+            f'    <triangles material="{material}" count="{len(idx) // 3}">', *inputs,
+            f'      <p>{" ".join(str(i) for i in idx)}</p>', "    </triangles>", "  </mesh></geometry>"])
+
+    def surface(sid, image):
+        return (f'      <newparam sid="{sid}-surface"><surface type="2D"><init_from>{image}</init_from>'
+                f'</surface></newparam>\n      <newparam sid="{sid}-sampler"><sampler2D><source>'
+                f'{sid}-surface</source></sampler2D></newparam>')
+
+    doc = "\n".join([
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">',
+        '<asset><contributor><authoring_tool>tests/fixtures/make_fixtures.py</authoring_tool>'
+        '</contributor><unit name="meter" meter="1"/><up_axis>Y_UP</up_axis></asset>',
+        '<library_images>',
+        '  <image id="base"><init_from>lightmap_base.png</init_from></image>',
+        '  <image id="baked"><init_from>lightmap_baked.png</init_from></image>',
+        '</library_images>',
+        '<library_effects>',
+        '  <effect id="room-effect"><profile_COMMON>',
+        surface("base", "base"), surface("baked", "baked"),
+        '    <technique sid="common"><lambert>',
+        '      <ambient><texture texture="baked-sampler" texcoord="UVSET1"/></ambient>',
+        '      <diffuse><texture texture="base-sampler" texcoord="UVSET0"/></diffuse>',
+        '    </lambert></technique>',
+        '  </profile_COMMON></effect>',
+        '  <effect id="pillar-effect"><profile_COMMON><technique sid="common"><lambert>',
+        '    <diffuse><color>0.55 0.6 0.7 1</color></diffuse>',
+        '  </lambert></technique></profile_COMMON></effect>',
+        '</library_effects>',
+        '<library_cameras><camera id="view-camera" name="view"><optics><technique_common><perspective>'
+        '<yfov>40</yfov><aspect_ratio>1.333333</aspect_ratio><znear>0.1</znear><zfar>50</zfar>'
+        '</perspective></technique_common></optics></camera></library_cameras>',
+        '<library_materials>',
+        '  <material id="room" name="room"><instance_effect url="#room-effect"/></material>',
+        '  <material id="pillar" name="pillar"><instance_effect url="#pillar-effect"/></material>',
+        '</library_materials>',
+        '<library_geometries>',
+        geometry("room", room["pos"], room["nrm"], room["idx"], [room["uv0"], room["uv1"]], "room-symbol"),
+        geometry("pillar", pillar_pos, pillar_nrm, pillar_idx, [], "pillar-symbol"),
+        '</library_geometries>',
+        '<library_visual_scenes><visual_scene id="scene">',
+        '  <node id="room" name="room"><instance_geometry url="#room-mesh"><bind_material>'
+        '<technique_common><instance_material symbol="room-symbol" target="#room">'
+        '<bind_vertex_input semantic="UVSET0" input_semantic="TEXCOORD" input_set="0"/>'
+        '<bind_vertex_input semantic="UVSET1" input_semantic="TEXCOORD" input_set="1"/>'
+        '</instance_material></technique_common></bind_material></instance_geometry></node>',
+        '  <node id="pillar" name="pillar"><instance_geometry url="#pillar-mesh"><bind_material>'
+        '<technique_common><instance_material symbol="pillar-symbol" target="#pillar"/>'
+        '</technique_common></bind_material></instance_geometry></node>',
+        '  <node id="view" name="view"><lookat>2.6 3.4 5.4 0.1 0.7 -0.3 0 1 0</lookat>'
+        '<instance_camera url="#view-camera"/></node>',
+        '</visual_scene></library_visual_scenes>',
+        '<scene><instance_visual_scene url="#scene"/></scene>',
+        '</COLLADA>',
+    ])
+    return (doc + "\n").encode()
+
+
 FIXTURES = {
     "blend_stack.gltf": blend_stack,
     "points.ply": points_ply,
@@ -519,6 +690,9 @@ FIXTURES = {
     MD3_ROOT + MD3_MODEL + "panel.tga": lambda: tga(PANEL_COLOR),
     MD3_ROOT + MD3_MODEL + "flare.tga": lambda: tga(FLARE_COLOR),
     MD3_ROOT + "scripts/glow.shader": additive_shader,
+    "lightmap.dae": lightmap_dae,
+    "lightmap_base.png": lightmap_base_png,
+    "lightmap_baked.png": lightmap_baked_png,
 }
 
 
