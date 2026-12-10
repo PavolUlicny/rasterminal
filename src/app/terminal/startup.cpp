@@ -103,17 +103,16 @@ namespace app
                 if (beside && choice.source != viewer::EnvironmentSource::None)
                 {
                     m_decoded = m_decode_done.get_future();
-                    m_prepared = std::async(std::launch::async, [this] { return run(); });
+                    m_prepared.emplace(platform::WORKER_STACK_BYTES, [this] { return run(); });
                 }
             }
 
-            // A load that ends early ends the thread with it.
+            // A load that ends early stops the thread; destroying m_prepared joins it.
             ~EnvironmentJob()
             {
-                if (m_prepared.valid())
+                if (m_prepared)
                 {
                     m_progress.cancel();
-                    m_prepared.wait();
                 }
             }
 
@@ -126,7 +125,7 @@ namespace app
             // only by throwing, which join rethrows, so only a file is waited for.
             [[nodiscard]] std::optional<std::string> decode()
             {
-                if (m_prepared.valid())
+                if (m_prepared)
                 {
                     if (m_choice.source == viewer::EnvironmentSource::File)
                     {
@@ -150,7 +149,7 @@ namespace app
             // cancel of `progress` on to the thread.
             [[nodiscard]] platform::Expected<prep::Environment, std::string> join(platform::Progress &progress)
             {
-                if (!m_prepared.valid())
+                if (!m_prepared)
                 {
                     return prep::prepare_environment(std::move(m_image), &m_pool, &progress);
                 }
@@ -158,7 +157,7 @@ namespace app
                 bool begun = false;
                 for (bool ready = false; !ready;)
                 {
-                    ready = m_prepared.wait_for(POLL) == std::future_status::ready;
+                    ready = m_prepared->result().wait_for(POLL) == std::future_status::ready;
                     if (progress.cancelled())
                     {
                         m_progress.cancel();
@@ -176,7 +175,7 @@ namespace app
                     progress.advance(snapshot.done - shown);
                     shown = snapshot.done;
                 }
-                return m_prepared.get();
+                return m_prepared->result().get();
             }
 
           private:
@@ -212,7 +211,7 @@ namespace app
             std::promise<std::optional<std::string>> m_decode_done;
             std::future<std::optional<std::string>> m_decoded;
             // Declared last, so the thread ends before anything it uses is destroyed.
-            std::future<platform::Expected<prep::Environment, std::string>> m_prepared;
+            std::optional<platform::StackJob<platform::Expected<prep::Environment, std::string>>> m_prepared;
         };
 
         LoadResult load(
@@ -373,11 +372,11 @@ namespace app
     {
         const Clock::time_point start_time = Clock::now();
         platform::Progress progress;
-        std::future<DeviceResult> device_job;
+        std::optional<platform::StackJob<DeviceResult>> device_job;
         if (settings.backend != viewer::Backend::Cpu)
         {
-            device_job = std::async(
-                std::launch::async,
+            device_job.emplace(
+                platform::WORKER_STACK_BYTES,
                 [options = gpu_options(settings, first_look)]
                 {
                     const Clock::time_point began = Clock::now();
@@ -402,9 +401,9 @@ namespace app
         // Both futures are waited for before any return, so a device job outlives no failure.
         wait(load_job.result(), progress, line);
         std::optional<DeviceResult> device;
-        if (device_job.valid())
+        if (device_job)
         {
-            wait(device_job, progress, line);
+            wait(device_job->result(), progress, line);
         }
         line.clear();
 
@@ -412,9 +411,9 @@ namespace app
         try
         {
             loaded = load_job.result().get();
-            if (device_job.valid())
+            if (device_job)
             {
-                device = device_job.get();
+                device = device_job->result().get();
             }
         }
         catch (const std::exception &e)
