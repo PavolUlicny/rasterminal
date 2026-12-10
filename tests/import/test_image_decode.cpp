@@ -4,12 +4,22 @@
 #include "tests/webp_fixtures.h"
 #include "src/import/decode/image_decode.h"
 
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <rasterminal_import_assets.h>
+
+// stb_image's own Radiance reader, private to this file: what the decoder must match.
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_HDR
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
 
 namespace
 {
@@ -415,4 +425,176 @@ TEST(image_decode, decodes_concurrently)
     {
         ASSERT_EQ(oks[static_cast<size_t>(i)], 1);
     }
+}
+
+namespace
+{
+    std::vector<uint8_t> radiance_file(
+        uint32_t width,
+        uint32_t height,
+        const std::vector<uint8_t> &scanlines,
+        const std::string &header = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n"
+    )
+    {
+        const std::string text = header + "-Y " + std::to_string(height) + " +X " + std::to_string(width) + "\n";
+        std::vector<uint8_t> out(text.begin(), text.end());
+        out.insert(out.end(), scanlines.begin(), scanlines.end());
+        return out;
+    }
+
+    // RGBE texels, about a third repeating the one before, so that encoded scanlines hold both
+    // runs and dumps. Exponents cover 0 (black), the subnormal products and the largest.
+    std::vector<uint8_t> rgbe_texels(size_t count)
+    {
+        std::vector<uint8_t> out(count * 4);
+        uint32_t state = 12345;
+        for (size_t i = 0; i < count; ++i)
+        {
+            state = (state * 1664525U) + 1013904223U;
+            const bool repeat = i > 0 && (state >> 28U) < 6;
+            for (size_t c = 0; c < 4; ++c)
+            {
+                out[(i * 4) + c] = repeat ? out[((i - 1) * 4) + c] : static_cast<uint8_t>(state >> (8 * c));
+            }
+        }
+        return out;
+    }
+
+    // Scanlines run-length encoded by channel: 3 or more equal bytes as a run, the rest as dumps
+    // of at most 128.
+    std::vector<uint8_t> rle_scanlines(const std::vector<uint8_t> &texels, uint32_t width, uint32_t height)
+    {
+        std::vector<uint8_t> out;
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            out.insert(out.end(), { 2, 2, static_cast<uint8_t>(width >> 8U), static_cast<uint8_t>(width & 0xFFU) });
+            for (size_t c = 0; c < 4; ++c)
+            {
+                const auto at = [&](uint32_t x) { return texels[(((size_t{ y } * width) + x) * 4) + c]; };
+                const auto run_at = [&](uint32_t x)
+                { return x + 2 < width && at(x) == at(x + 1) && at(x) == at(x + 2); };
+                for (uint32_t x = 0; x < width;)
+                {
+                    if (run_at(x))
+                    {
+                        uint32_t run = 3;
+                        while (x + run < width && run < 127 && at(x + run) == at(x))
+                        {
+                            ++run;
+                        }
+                        out.insert(out.end(), { static_cast<uint8_t>(128 + run), at(x) });
+                        x += run;
+                        continue;
+                    }
+                    uint32_t count = 1;
+                    while (x + count < width && count < 128 && !run_at(x + count))
+                    {
+                        ++count;
+                    }
+                    out.push_back(static_cast<uint8_t>(count));
+                    for (uint32_t i = 0; i < count; ++i)
+                    {
+                        out.push_back(at(x + i));
+                    }
+                    x += count;
+                }
+            }
+        }
+        return out;
+    }
+
+    std::vector<uint8_t> stb_floats(const uint8_t *data, size_t size)
+    {
+        int width = 0;
+        int height = 0;
+        int channels = 0;
+        float *floats = stbi_loadf_from_memory(data, static_cast<int>(size), &width, &height, &channels, 4);
+        ASSERT_TRUE(floats != nullptr);
+        std::vector<uint8_t> out(static_cast<size_t>(width) * static_cast<size_t>(height) * 4 * sizeof(float));
+        std::memcpy(out.data(), floats, out.size());
+        stbi_image_free(floats);
+        return out;
+    }
+
+    void expect_stb_floats(const uint8_t *data, size_t size)
+    {
+        const scene::Image image = decode(data, size);
+        ASSERT_EQ(image.format, scene::PixelFormat::RGBA32F);
+        ASSERT_EQ(image.source_channels, scene::SourceChannels::RGB);
+        ASSERT_EQ(image.levels.size(), size_t{ 1 });
+        ASSERT_TRUE(image.levels[0].pixels == stb_floats(data, size));
+    }
+
+    void expect_stb_floats(const std::vector<uint8_t> &file)
+    {
+        expect_stb_floats(file.data(), file.size());
+    }
+
+    void expect_failure(const std::vector<uint8_t> &file)
+    {
+        expect_failure(file.data(), file.size());
+    }
+} // namespace
+
+TEST(image_decode, radiance_matches_stb_image)
+{
+    expect_stb_floats(assets::default_environment_hdr, std::size(assets::default_environment_hdr));
+    // Narrower than 8, scanlines are flat.
+    expect_stb_floats(radiance_file(5, 3, rgbe_texels(15)));
+    // At 8 or wider a first scanline without the run-length marker makes the image flat.
+    std::vector<uint8_t> flat = rgbe_texels(size_t{ 19 } * 4);
+    flat[0] = 200;
+    expect_stb_floats(radiance_file(19, 4, flat));
+    for (const uint32_t width : { 8U, 37U, 300U })
+    {
+        const std::vector<uint8_t> texels = rgbe_texels(size_t{ width } * 3);
+        expect_stb_floats(radiance_file(width, 3, rle_scanlines(texels, width, 3)));
+    }
+}
+
+TEST(image_decode, malformed_radiance_fails)
+{
+    const std::vector<uint8_t> rle = rle_scanlines(rgbe_texels(size_t{ 37 } * 2), 37, 2);
+    const std::vector<uint8_t> file = radiance_file(37, 2, rle);
+    // Every cut, in the header or in a scanline.
+    for (size_t size = 1; size < file.size(); ++size)
+    {
+        expect_failure(file.data(), size);
+    }
+    const std::vector<uint8_t> flat = radiance_file(5, 3, rgbe_texels(15));
+    expect_failure(flat.data(), flat.size() - 1);
+
+    // A run and a dump past the end of the scanline, an empty dump.
+    expect_failure(radiance_file(8, 1, { 2, 2, 0, 8, 128 + 9, 7 }));
+    expect_failure(radiance_file(8, 1, { 2, 2, 0, 8, 4, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5 }));
+    expect_failure(radiance_file(8, 1, { 2, 2, 0, 8, 0, 128 + 8, 7 }));
+    // A scanline that is not as wide as the image.
+    expect_failure(radiance_file(37, 1, rle_scanlines(rgbe_texels(36), 36, 1)));
+    // A later scanline without the run-length marker.
+    std::vector<uint8_t> mixed = rle_scanlines(rgbe_texels(37), 37, 1);
+    std::vector<uint8_t> second = rgbe_texels(37);
+    second[0] = 200;
+    mixed.insert(mixed.end(), second.begin(), second.end());
+    expect_failure(radiance_file(37, 2, mixed));
+
+    // Headers: no format, another format, no blank line, other orientations, bad numbers.
+    expect_failure(radiance_file(37, 2, rle, "#?RADIANCE\n\n"));
+    expect_failure(radiance_file(37, 2, rle, "#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n"));
+    const std::string open_header = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n";
+    expect_failure(std::vector<uint8_t>(open_header.begin(), open_header.end()));
+    for (const char *resolution : { "+Y 2 +X 37", "-Y 2 -X 37", "-Y 0 +X 37", "-Y 2 +X 0", "-Y -2 +X 37", "-Y 2 +X",
+                                    "-Y x +X 37", "-Y 2 +X 1234567890" })
+    {
+        const std::string text = std::string("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n") + resolution + "\n";
+        std::vector<uint8_t> bad(text.begin(), text.end());
+        bad.insert(bad.end(), rle.begin(), rle.end());
+        expect_failure(bad);
+    }
+    // stb_image's limits: a side over 1 << 24, and RGBA floats past INT_MAX bytes. Neither
+    // allocates.
+    expect_failure(radiance_file((1U << 24U) + 1, 1, rle));
+    expect_failure(radiance_file(16384, 16384, rle));
+    expect_failure(radiance_file(16384, (INT_MAX / 16 / 16384) + 1, rle));
+    // 65536 by 65536 is 2^32 pixels, which a 32-bit size_t wraps to 0.
+    expect_failure(radiance_file(65536, 65536, rle));
 }

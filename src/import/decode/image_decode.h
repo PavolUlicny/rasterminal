@@ -10,8 +10,8 @@ namespace importer
 {
     // Decodes an image file held in memory into image.format, image.levels and
     // image.source_channels, choosing the decoder by content, never by file name or MIME type:
-    // KTX2, WebP, DDS, OpenEXR, then stb_image (PNG, JPEG, BMP, TGA, the first frame of a GIF,
-    // PSD, Radiance HDR, PNM). 16-bit PNG and PNM keep 16 bits (RGBA16), Radiance HDR and OpenEXR
+    // KTX2, WebP, DDS, OpenEXR, Radiance HDR, then stb_image (PNG, JPEG, BMP, TGA, the first frame
+    // of a GIF, PSD, PNM). 16-bit PNG and PNM keep 16 bits (RGBA16), Radiance HDR and OpenEXR
     // keep floats (RGBA32F), everything else is RGBA8; missing channels are filled as stb_image
     // fills them (gray to RGB, alpha 1). KTX2 keeps every mip level it ships. DDS keeps every mip
     // level it ships; BC6H and float DDS formats decode to RGBA32F, 16-bit unorm to RGBA16.
