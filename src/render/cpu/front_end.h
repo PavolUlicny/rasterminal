@@ -57,7 +57,8 @@ namespace render::cpu
             size_t first_triangle = 0; // in submission order over the whole frame
         };
 
-        // Storage grows to the largest frame seen and is reused.
+        // Storage grows to the largest frame seen and is reused across frames; the owner frees it
+        // by replacing the FrontEnd.
         struct Chunk
         {
             std::vector<TriangleSetup> triangles;

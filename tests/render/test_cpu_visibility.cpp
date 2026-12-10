@@ -469,6 +469,11 @@ TEST(cpu_visibility, one_triangle)
     ASSERT_FALSE(cpu->id_at(0, height).has_value());
     ASSERT_TRUE(std::isinf(cpu->depth_at(0, 0)));
     ASSERT_TRUE(std::isinf(cpu->depth_at(width, 0)));
+
+    // An upload leaves nothing of the frame before it to query.
+    upload(*cpu, scene);
+    ASSERT_FALSE(cpu->id_at(width / 2, height / 2).has_value());
+    ASSERT_TRUE(std::isinf(cpu->depth_at(width / 2, height / 2)));
 }
 
 TEST(cpu_visibility, depth)

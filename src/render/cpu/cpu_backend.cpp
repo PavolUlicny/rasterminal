@@ -112,6 +112,11 @@ namespace render
                     throw std::logic_error("the scene's upload data was already dropped");
                 }
                 m_scene = nullptr;
+                // The bins keep the largest frame's storage between frames; a new scene starts
+                // without the old one's.
+                m_front_end = cpu::FrontEnd{};
+                m_queries.clear();
+                m_query_tile = NO_TILE;
                 m_shade.upload(scene, cpu::memory_budget(platform::physical_memory()), m_pool, progress);
                 m_scene = &scene;
             }
