@@ -153,8 +153,9 @@ namespace render
         // Receives validation messages, from any thread; empty writes them to stderr. Messages
         // also arrive when the validation layer was enabled from the environment.
         std::function<void(std::string_view)> on_message;
-        // The launch look, whose pipelines are created with the device; other variants are
-        // created on first use (PLAN 5.11.1).
+        // The launch look. TODO(5.11.1): create its pipelines with the device and the other
+        // variants on first use; nothing reads it yet. The look the first frame draws depends on
+        // the presenter's traits, which the device job runs before.
         frame::Look look;
     };
 
