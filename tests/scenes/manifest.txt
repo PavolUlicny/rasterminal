@@ -60,6 +60,7 @@ points                       fixture  points.ply                                
 blend_stack                  fixture  blend_stack.gltf                                                         3e4b10eee8cd5df4f0163f28d60b110ae02e6e28340b11955b7450b2e80ef622  -             parity,perf,ci
 ibl                          fixture  ibl.gltf                                                                 27c580a0219c1b7aa38a1c6d1b0d36b4b67de2ddff12dfd4691c6de8fc442354  -             parity,ci
 spot_wide                    fixture  spot_wide.gltf                                                           369114563483a3a0a9362ee8a1fb626bad69485ed9ba69b2da7abdf81b7cc0f4  -             parity,ci
+additive_lwo                 fixture  additive/glow.lwo                                                        d27f3870c87338a4aaaa684a0495651b1712dc11bb2fc54b025dad9865285173  -             parity,ci
 sphere_10m                   bench    sphere_10m.glb                                                           26f5ddd281c24efbad5d29992d95cb525be6c2108705b88373d6df6e640ef384  -             perf
 xyzrgb_dragon                local    obj/xyzrgb_dragon.obj                                                    5d7106b58f2ac0d017758480fe607c5b6bf7d6201d930d2dd1ba7022c4d281c0  -             perf
 stanford_bunny               local    stl/Stanford_Bunny.stl                                                   e1ff1293a49eb066de3c02cde6ccd260835e9da8544d43b1411f83f2d55c2eba  -             perf
