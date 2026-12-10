@@ -272,6 +272,11 @@ TEST(gpu_visibility, one_triangle)
     ASSERT_FALSE(gpu->id_at(width, 0).has_value());
     ASSERT_FALSE(gpu->id_at(0, height).has_value());
     ASSERT_TRUE(std::isinf(gpu->depth_at(0, 0)));
+
+    // An upload leaves nothing of the frame before it to query.
+    upload(*gpu, scene);
+    ASSERT_FALSE(gpu->id_at(width / 2, height / 2).has_value());
+    ASSERT_TRUE(std::isinf(gpu->depth_at(width / 2, height / 2)));
 }
 
 TEST(gpu_visibility, depth)
