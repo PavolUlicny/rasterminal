@@ -40,6 +40,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <unordered_set>
@@ -5175,6 +5176,57 @@ TEST(assimp_scene, blend_func_is_absent_when_no_material_key_carries_it)
     int blend_func = -1;
     ASSERT_FALSE(importer::assimp::get_blend_func(material, blend_func));
     ASSERT_EQ(blend_func, -1);
+}
+
+namespace
+{
+    // The material Assimp writes for an additive surface: its blend function and, where the
+    // format states an amount, OPACITY.
+    scene::Material additive_material(const char *extension, std::optional<float> opacity)
+    {
+        aiScene source;
+        source.mNumMaterials = 1;
+        source.mMaterials = new aiMaterial *[1];
+        source.mMaterials[0] = new aiMaterial();
+        const int additive = aiBlendMode_Additive;
+        source.mMaterials[0]->AddProperty(&additive, 1, AI_MATKEY_BLEND_FUNC);
+        if (opacity)
+        {
+            source.mMaterials[0]->AddProperty(&*opacity, 1, AI_MATKEY_OPACITY);
+        }
+        importer::ImportContext ctx;
+        scene::Scene out;
+        (void)importer::assimp::read_materials(source, extension, false, ctx, out);
+        if (out.materials.size() != 1)
+        {
+            ASSERT_FAIL("expected one material");
+        }
+        return out.materials[0];
+    }
+} // namespace
+
+// LightWave's ADTR amount scales the surface color it adds, which is the additive pass's opacity.
+TEST(assimp_scene, lwo_additive_surface_keeps_its_amount_as_opacity)
+{
+    const scene::Material material = additive_material(".lwo", 0.75f);
+    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Additive);
+    ASSERT_NEAR(material.phong.value_or(scene::Phong{}).opacity, 0.75f, 0.0f);
+}
+
+// Quake 3's `blendFunc add` is GL_ONE GL_ONE: the stage adds its full color.
+TEST(assimp_scene, md3_additive_shader_reads_as_additive)
+{
+    const scene::Material material = additive_material(".md3", std::nullopt);
+    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Additive);
+    ASSERT_NEAR(material.phong.value_or(scene::Phong{}).opacity, 1.0f, 0.0f);
+}
+
+// Half-Life's STUDIO_NF_ADDITIVE textures add their full color on an opaque entity.
+TEST(assimp_scene, mdl_additive_texture_reads_as_additive)
+{
+    const scene::Material material = additive_material(".mdl", std::nullopt);
+    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Additive);
+    ASSERT_NEAR(material.phong.value_or(scene::Phong{}).opacity, 1.0f, 0.0f);
 }
 
 // The real malformed 3MF that trips an Assimp assertion leaks under sanitizers, so the

@@ -531,6 +531,7 @@ namespace importer::assimp
             scene::Sidedness sidedness = scene::Sidedness::Unstated;
             bool unlit = false;
             bool blend = false;
+            bool additive = false;
             bool metallic_authored = false;
             float emissive_strength = 1.0f;
         };
@@ -750,10 +751,15 @@ namespace importer::assimp
 
             int blend_func = 0;
             const bool has_blend_func = get_blend_func(source, blend_func);
-            // LWO additive surfaces carry their ADTR glow amount in OPACITY. Treating it
-            // as alpha-OVER opacity renders them incorrectly translucent.
-            const bool additive_opacity = (extension == ".lwo" || extension == ".lxo" || extension == ".lws") &&
-                                          has_blend_func && blend_func == aiBlendMode_Additive;
+            // An additive surface's opacity weighs the color it adds (PLAN 5.9). For LightWave,
+            // Assimp writes the ADTR amount to OPACITY: "the color of the surface is added to the
+            // color of the scene elements behind it in a proportion controlled by the additive
+            // value" (LWO2 file format, ADTR). LightWave also dims what lies behind by the
+            // surface's Transparency, which Assimp drops for an additive surface and the additive
+            // pass cannot express. Quake 3's `blendFunc add` (Q3A shader manual 6.2) and Half-Life's
+            // STUDIO_NF_ADDITIVE textures on an opaque entity draw with GL_ONE GL_ONE and state no
+            // amount, so Assimp writes no OPACITY for them and it stays 1.
+            out.additive = has_blend_func && blend_func == aiBlendMode_Additive;
             // HMP/MDL7 write OPACITY from an often-uninitialized ambient alpha.
             const bool synthetic_zero_opacity = extension == ".hmp" || extension == ".mdl";
             // Assimp reads <transparency> literally and drops a decimal comma's fraction.
@@ -764,7 +770,7 @@ namespace importer::assimp
             {
                 out.alpha *= unit(static_cast<float>(*stated_opacity));
             }
-            else if (!additive_opacity && source.Get(AI_MATKEY_OPACITY, scalar) == AI_SUCCESS && finite(scalar) &&
+            else if (source.Get(AI_MATKEY_OPACITY, scalar) == AI_SUCCESS && finite(scalar) &&
                      (scalar > 0.0f || has_blend_func || !synthetic_zero_opacity))
             {
                 out.alpha *= unit(scalar);
@@ -866,9 +872,9 @@ namespace importer::assimp
                 }
             }
             // Texture alpha alone does not select the transparent pass.
-            out.blend = out.alpha < 1.0f;
+            out.blend = !out.additive && out.alpha < 1.0f;
             // MD3 uses BLEND_FUNC without OPACITY. LWO stamps the same key on every surface,
-            // so it cannot enable blending globally. Additive blending remains unsupported.
+            // so it cannot enable blending globally.
             if (extension == ".md3" && has_blend_func && blend_func == aiBlendMode_Default)
             {
                 out.blend = true;
@@ -1376,7 +1382,9 @@ namespace importer::assimp
                 material.ior = *values.optical_density;
             }
             material.sidedness = values.sidedness;
-            material.alpha_mode = values.blend ? scene::AlphaMode::Blend : scene::AlphaMode::Unspecified;
+            material.alpha_mode = values.additive ? scene::AlphaMode::Additive
+                                  : values.blend  ? scene::AlphaMode::Blend
+                                                  : scene::AlphaMode::Unspecified;
 
             scene::ShadingModel model = scene::ShadingModel::Phong;
             if (values.unlit)
