@@ -24,6 +24,7 @@ typealias sreal = float;
 #include "shared/lights.slang"
 #include "shared/material.slang"
 #include "shared/lightmap.slang"
+#include "shared/shadow.slang"
 
 struct Push
 {
@@ -152,6 +153,27 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         break;
     case 26:
         r = lightmap_result(arg3(i, 0), arg3(i, 3));
+        break;
+    case 27:
+        r = split_irradiance(arg3(i, 0), arg3(i, 3), arg(i, 6));
+        break;
+    case 28:
+        r.x = shadow_bilinear(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4), arg(i, 5));
+        break;
+    case 29:
+        r.x = shadow_filter(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8));
+        break;
+    case 30:
+        r.x = shadow_depth_bias(arg(i, 0), arg(i, 1));
+        break;
+    case 31:
+        r.x = shadow_normal_offset(arg(i, 0));
+        break;
+    case 32:
+        r.x = ground_weight(arg3(i, 0));
+        break;
+    case 33:
+        r.x = ground_shadow(arg(i, 0), arg(i, 1), arg(i, 2));
         break;
     default:
         break;

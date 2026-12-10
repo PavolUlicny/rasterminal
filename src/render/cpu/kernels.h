@@ -46,6 +46,13 @@ namespace render::cpu
         OcclusionWeight,
         ResolvedOpacity,
         LightmapResult,
+        SplitIrradiance,
+        ShadowBilinear,
+        ShadowFilter,
+        ShadowDepthBias,
+        ShadowNormalOffset,
+        GroundWeight,
+        GroundShadow,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

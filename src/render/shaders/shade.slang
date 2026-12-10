@@ -20,6 +20,7 @@ typealias sreal = float;
 #include "shared/lights.slang"
 #include "shared/material.slang"
 #include "shared/lightmap.slang"
+#include "shared/shadow.slang"
 
 // gpu::NO_GEOMETRY and SceneGeometry::NONE.
 static const uint NO_GEOMETRY = 0xFFFFFFFF;

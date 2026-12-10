@@ -459,6 +459,69 @@ namespace shared_math_cases
         { 1.0f, 2.0f, 3.0f, 0.5f, 0.25f, 0.125f },
     } };
 
+    // full, ambient, vis. The whole irradiance is the ambient part plus the derived light's, so
+    // it is at least the ambient part.
+    constexpr std::array<Domain, 7> SPLIT_DOMAINS = { {
+        { 1e2, 205786.0, true },
+        { 1e2, 205786.0, true },
+        { 1e2, 205786.0, true },
+        { 1e-3, 1e2, true },
+        { 1e-3, 1e2, true },
+        { 1e-3, 1e2, true },
+        { 0.0, 1.0, false },
+    } };
+    // Fully shadowed and fully lit, no light (full equal to ambient), a black environment.
+    constexpr std::array<Input, 4> SPLIT_EDGES = { {
+        { 4.0f, 5.0f, 6.0f, 1.0f, 2.0f, 3.0f, 0.0f },
+        { 4.0f, 5.0f, 6.0f, 1.0f, 2.0f, 3.0f, 1.0f },
+        { 1.0f, 2.0f, 3.0f, 1.0f, 2.0f, 3.0f, 0.5f },
+        { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.5f },
+    } };
+    // The four comparison results at either end with the fraction at the texel corners and
+    // between them.
+    constexpr std::array<Input, 6> BILINEAR_EDGES = { {
+        { 0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.5f },
+        { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
+        { 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f },
+        { 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f },
+        { 1.0f, 0.0f, 1.0f, 0.0f, 0.25f, 0.75f },
+    } };
+    constexpr std::array<Input, 3> FILTER_EDGES = { {
+        { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+        { 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f },
+    } };
+    // n_dot_l over [0, 1] and a map depth per texel from a 2048 map down to far finer ones.
+    constexpr std::array<Domain, 2> BIAS_DOMAINS = { { { 0.0, 1.0, false }, { 1e-9, 1.0 / 2048.0, true } } };
+    // Facing the light, grazing, facing away, and the slope cap's angle, tan = 2.
+    constexpr std::array<Input, 5> BIAS_EDGES = { {
+        { 1.0f, 1.0f / 2048.0f },
+        { 0.0f, 1.0f / 2048.0f },
+        { -0.5f, 1.0f / 2048.0f },
+        { 0.4472136f, 1.0f / 2048.0f },
+        { 0.5f, 0.0f },
+    } };
+    constexpr std::array<Input, 2> OFFSET_EDGES = { { { 0.0f }, { 1.0f } } };
+    constexpr std::array<Input, 3> WEIGHT_EDGES = { {
+        { 0.0f, 0.0f, 0.0f },
+        { 1.0f, 1.0f, 1.0f },
+        { 205786.0f, 0.0f, 205786.0f },
+    } };
+    // ao, the weighted visibility and the weight sum, the visibility at most the sum.
+    constexpr std::array<Domain, 3> GROUND_DOMAINS = {
+        { { 0.0, 1.0, false }, { 0.0, 1e2, false }, { 1e2, 1e3, false } }
+    };
+    // No shadowing light (weight sum 0), fully lit, fully shadowed, no AO, and the largest sums.
+    constexpr std::array<Input, 6> GROUND_EDGES = { {
+        { 0.5f, 0.0f, 0.0f },
+        { 1.0f, 3.0f, 3.0f },
+        { 1.0f, 0.0f, 3.0f },
+        { 0.0f, 1.0f, 3.0f },
+        { 0.7f, 1e-30f, 1e-30f },
+        { 0.7f, 205786.0f, 205786.0f },
+    } };
+
     // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
     // them for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a
     // factor of about 1 + ln(2) |y log2 x| e. The others are the largest error seen on x86-64,
@@ -470,9 +533,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV and NVIDIA showed, rounded up by about half,
     // except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2], 3 ulp
     // elsewhere).
-    inline const std::array<Case, 27> &cases()
+    inline const std::array<Case, 34> &cases()
     {
-        static const std::array<Case, 27> all = { {
+        static const std::array<Case, 34> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -640,6 +703,73 @@ namespace shared_math_cases
               LIGHTMAP_EDGES,
               0.0,
               9e-8 },
+            { SharedFn::SplitIrradiance,
+              "split_irradiance",
+              7,
+              3,
+              {},
+              SPLIT_DOMAINS,
+              0.0,
+              1.5e-7,
+              SPLIT_EDGES,
+              0.0,
+              2.2e-7 },
+            { SharedFn::ShadowBilinear,
+              "shadow_bilinear",
+              6,
+              1,
+              { 0.0, 1.0, false },
+              {},
+              1.6e-7,
+              0.0,
+              BILINEAR_EDGES,
+              1.9e-7,
+              0.0 },
+            { SharedFn::ShadowFilter,
+              "shadow_filter",
+              9,
+              1,
+              { 0.0, 1.0, false },
+              {},
+              1.3e-7,
+              0.0,
+              FILTER_EDGES,
+              1.9e-7,
+              0.0 },
+            { SharedFn::ShadowDepthBias,
+              "shadow_depth_bias",
+              2,
+              1,
+              {},
+              BIAS_DOMAINS,
+              0.0,
+              1.8e-7,
+              BIAS_EDGES,
+              0.0,
+              2.8e-7 },
+            { SharedFn::ShadowNormalOffset,
+              "shadow_normal_offset",
+              1,
+              1,
+              { 1e-6, 1e4, true },
+              {},
+              0.0,
+              6e-8,
+              OFFSET_EDGES,
+              0.0,
+              9e-8 },
+            { SharedFn::GroundWeight,
+              "ground_weight",
+              3,
+              1,
+              { 1e-3, 205786.0, true },
+              {},
+              0.0,
+              1.7e-7,
+              WEIGHT_EDGES,
+              0.0,
+              2.3e-7 },
+            { SharedFn::GroundShadow, "ground_shadow", 3, 1, {}, GROUND_DOMAINS, 6e-8, 0.0, GROUND_EDGES, 9e-8, 0.0 },
         } };
         return all;
     }
@@ -977,6 +1107,18 @@ namespace shared_math_cases
             const double norm = std::sqrt(dot(v, v));
             return { v[0] / norm, v[1] / norm, v[2] / norm };
         }
+
+        // Shadows and the ground catcher (task 4.4s's formulas; the depth bias's tangent is
+        // tan(acos(n_dot_l)) here).
+        inline double shadow_depth_bias(double n_dot_l, double texel_depth)
+        {
+            const double slope = std::min(std::tan(std::acos(clamp01(n_dot_l))), 2.0);
+            return texel_depth * (1.0 + (2.0 * slope));
+        }
+        inline double ground_shadow(double ao, double weighted_vis, double weight_sum)
+        {
+            return 1.0 - (ao * (weight_sum > 0.0 ? weighted_vis / weight_sum : 1.0));
+        }
     } // namespace reference
 
     inline DColor evaluate_reference(SharedFn fn, const Input &in)
@@ -1044,6 +1186,24 @@ namespace shared_math_cases
             return { x[0] * x[1] * x[2], 0.0, 0.0 };
         case SharedFn::LightmapResult:
             return { x[0] * x[3], x[1] * x[4], x[2] * x[5] };
+        case SharedFn::SplitIrradiance:
+            return { x[3] + (x[6] * (x[0] - x[3])), x[4] + (x[6] * (x[1] - x[4])), x[5] + (x[6] * (x[2] - x[5])) };
+        case SharedFn::ShadowBilinear:
+        {
+            const double bottom = x[0] + ((x[1] - x[0]) * x[4]);
+            const double top = x[2] + ((x[3] - x[2]) * x[4]);
+            return { bottom + ((top - bottom) * x[5]), 0.0, 0.0 };
+        }
+        case SharedFn::ShadowFilter:
+            return { (x[0] + x[1] + x[2] + x[3] + x[4] + x[5] + x[6] + x[7] + x[8]) / 9.0, 0.0, 0.0 };
+        case SharedFn::ShadowDepthBias:
+            return { reference::shadow_depth_bias(x[0], x[1]), 0.0, 0.0 };
+        case SharedFn::ShadowNormalOffset:
+            return { 1.5 * x[0], 0.0, 0.0 };
+        case SharedFn::GroundWeight:
+            return { (0.2126 * x[0]) + (0.7152 * x[1]) + (0.0722 * x[2]), 0.0, 0.0 };
+        case SharedFn::GroundShadow:
+            return { reference::ground_shadow(x[0], x[1], x[2]), 0.0, 0.0 };
         }
         return {};
     }

@@ -243,6 +243,31 @@ namespace render::cpu::RASTERMINAL_ISA
             case SharedFn::LightmapResult:
                 scalar_n<6>(a, [](X x) { return scalar::lightmap_result(vec3_at<real3>(x, 0), vec3_at<real3>(x, 3)); });
                 break;
+            case SharedFn::SplitIrradiance:
+                scalar_n<7>(
+                    a, [](X x) { return scalar::split_irradiance(vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6]); }
+                );
+                break;
+            case SharedFn::ShadowBilinear:
+                scalar_n<6>(a, [](X x) { return scalar::shadow_bilinear(x[0], x[1], x[2], x[3], x[4], x[5]); });
+                break;
+            case SharedFn::ShadowFilter:
+                scalar_n<9>(
+                    a, [](X x) { return scalar::shadow_filter(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8]); }
+                );
+                break;
+            case SharedFn::ShadowDepthBias:
+                scalar_n<2>(a, [](X x) { return scalar::shadow_depth_bias(x[0], x[1]); });
+                break;
+            case SharedFn::ShadowNormalOffset:
+                scalar_n<1>(a, [](X x) { return scalar::shadow_normal_offset(x[0]); });
+                break;
+            case SharedFn::GroundWeight:
+                scalar_n<3>(a, [](X x) { return scalar::ground_weight(vec3_at<real3>(x, 0)); });
+                break;
+            case SharedFn::GroundShadow:
+                scalar_n<3>(a, [](X x) { return scalar::ground_shadow(x[0], x[1], x[2]); });
+                break;
             }
         }
 
@@ -369,6 +394,31 @@ namespace render::cpu::RASTERMINAL_ISA
                 break;
             case SharedFn::LightmapResult:
                 wide_n<6>(a, [](X x) { return wide::lightmap_result(vec3_at<real3>(x, 0), vec3_at<real3>(x, 3)); });
+                break;
+            case SharedFn::SplitIrradiance:
+                wide_n<7>(
+                    a, [](X x) { return wide::split_irradiance(vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6]); }
+                );
+                break;
+            case SharedFn::ShadowBilinear:
+                wide_n<6>(a, [](X x) { return wide::shadow_bilinear(x[0], x[1], x[2], x[3], x[4], x[5]); });
+                break;
+            case SharedFn::ShadowFilter:
+                wide_n<9>(
+                    a, [](X x) { return wide::shadow_filter(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8]); }
+                );
+                break;
+            case SharedFn::ShadowDepthBias:
+                wide_n<2>(a, [](X x) { return wide::shadow_depth_bias(x[0], x[1]); });
+                break;
+            case SharedFn::ShadowNormalOffset:
+                wide_n<1>(a, [](X x) { return wide::shadow_normal_offset(x[0]); });
+                break;
+            case SharedFn::GroundWeight:
+                wide_n<3>(a, [](X x) { return wide::ground_weight(vec3_at<real3>(x, 0)); });
+                break;
+            case SharedFn::GroundShadow:
+                wide_n<3>(a, [](X x) { return wide::ground_shadow(x[0], x[1], x[2]); });
                 break;
             }
         }
