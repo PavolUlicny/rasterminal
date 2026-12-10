@@ -114,8 +114,9 @@ namespace render
         // DeviceLost.
         virtual const Image &render(const frame::FrameDesc &frame) = 0;
 
-        // About the last rendered frame, in output pixels. depth_at is the distance from the eye
-        // along the view ray in world units, infinity where nothing was hit.
+        // About the last frame rendered since the last upload, in output pixels: before one,
+        // nothing is hit. depth_at is the distance from the eye along the view ray in world
+        // units, infinity where nothing was hit.
         [[nodiscard]] virtual std::optional<Hit> id_at(uint32_t x, uint32_t y) const = 0;
         [[nodiscard]] virtual float depth_at(uint32_t x, uint32_t y) const = 0;
 
