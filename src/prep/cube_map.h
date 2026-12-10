@@ -6,6 +6,7 @@
 #include "src/math/linalg.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -61,9 +62,20 @@ namespace prep
     // Bilinear, wrapping in u and clamping in v.
     [[nodiscard]] vec3 sample_equirect(const Equirect &image, vec2 uv);
 
+    // Directions or colors sampled together, one per lane, as arrays a compiler vectorizes.
+    inline constexpr size_t LANES = 8;
+    using Lanes = std::array<float, LANES>;
+    struct Vec3Lanes
+    {
+        Lanes x{}, y{}, z{};
+    };
+
     // Bilinear within one level. A tap past a face edge reads the neighbor face's texel, so the
     // filter is continuous across seams; at a corner the missing fourth texel repeats a neighbor.
+    // The lanes form reads each lane's direction with the arithmetic of the single one, operation
+    // for operation.
     [[nodiscard]] vec3 sample_cube(const FloatCube &cube, size_t level, const vec3 &d);
+    [[nodiscard]] Vec3Lanes sample_cube(const FloatCube &cube, size_t level, const Vec3Lanes &d);
 
     struct FaceTexel
     {
@@ -91,8 +103,26 @@ namespace prep
     [[nodiscard]] BorderedCube add_borders(const FloatCube &cube, size_t first, platform::ThreadPool *pool);
 
     // Trilinear: sample_cube's bilinear read at `level`, lerped toward level + 1 by `fraction` when
-    // it is above 0.
-    [[nodiscard]] vec3 sample_bordered(const BorderedCube &cube, size_t level, float fraction, const vec3 &d);
+    // it is above 0, per lane as sample_cube reads lanes.
+    [[nodiscard]] Vec3Lanes sample_bordered(const BorderedCube &cube, size_t level, float fraction, const Vec3Lanes &d);
+
+    // A frame per lane.
+    struct FrameLanes
+    {
+        Vec3Lanes tangent, bitangent, normal;
+    };
+
+    // Adds sample_bordered(cube, level, fraction, l) * weight to `sum` per lane, where l is `d` in
+    // the lane's frame: (tangent * d.x) + (bitangent * d.y) + (normal * d.z).
+    void add_bordered(
+        const BorderedCube &cube,
+        size_t level,
+        float fraction,
+        const FrameLanes &frame,
+        const vec3 &d,
+        float weight,
+        Vec3Lanes &sum
+    );
 
     // Area-weighted box resampling: a destination texel averages the source texels it covers,
     // weighted by overlap. Upsampling replicates.
@@ -104,6 +134,6 @@ namespace prep
     [[nodiscard]] FloatCube equirect_to_cube(const Equirect &image, uint32_t size, platform::ThreadPool *pool);
 
     // Adds box-filtered levels below level 0 down to 1 by 1, each max(1, floor(previous / 2)).
-    // The pool runs faces, and null runs them on the caller; the result does not depend on it.
+    // The pool runs rows, and null runs them on the caller; the result does not depend on it.
     void build_cube_mips(FloatCube &cube, platform::ThreadPool *pool);
 } // namespace prep

@@ -4,6 +4,7 @@
 #include "src/platform/thread_pool.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -37,24 +38,139 @@ namespace prep
             return texels[texel_index(size, t.face, t.x, t.y)];
         }
 
-        // sample_cube's bilinear read of one bordered level.
-        vec3 bilinear_bordered(const std::vector<vec3> &texels, uint32_t size, const CubeCoord &c)
+        // std::floor for |x| < 2^31, in a form that vectorizes without SSE4.1.
+        float floor_small(float x)
         {
-            const size_t stride = size_t{ size } + 2;
-            const float x = (c.s * static_cast<float>(size)) - 0.5f;
-            const float y = (c.t * static_cast<float>(size)) - 0.5f;
-            const float x_floor = std::floor(x);
-            const float y_floor = std::floor(y);
-            const float fx = x - x_floor;
-            const float fy = y - y_floor;
-            // s and t in [0, 1] keep the floors in [-1, size - 1]; the clamp keeps reads in the face.
-            const int64_t last = int64_t{ size } - 1;
-            const auto x0 = static_cast<size_t>(std::clamp<int64_t>(static_cast<int64_t>(x_floor), -1, last) + 1);
-            const auto y0 = static_cast<size_t>(std::clamp<int64_t>(static_cast<int64_t>(y_floor), -1, last) + 1);
-            const size_t at = (((size_t{ c.face } * stride) + y0) * stride) + x0;
-            const vec3 top = lerp(texels[at], texels[at + 1], fx);
-            const vec3 bottom = lerp(texels[at + stride], texels[at + stride + 1], fx);
-            return lerp(top, bottom, fy);
+            const auto t = static_cast<float>(static_cast<int32_t>(x));
+            return t > x ? t - 1.0f : t;
+        }
+
+        struct CubeCoordLanes
+        {
+            std::array<int32_t, LANES> face{};
+            Lanes s{}, t{};
+        };
+
+        // cube_coord per lane, its branches as selects of the same values. Every comparison runs
+        // unconditionally, so none is speculated and the loop vectorizes under trapping math.
+        CubeCoordLanes cube_coords(const Vec3Lanes &d)
+        {
+            CubeCoordLanes c;
+            for (size_t k = 0; k < LANES; ++k)
+            {
+                const float x = d.x[k];
+                const float y = d.y[k];
+                const float z = d.z[k];
+                const float ax = std::fabs(x);
+                const float ay = std::fabs(y);
+                const float az = std::fabs(z);
+                const bool px = x >= 0.0f;
+                const bool py = y >= 0.0f;
+                const bool pz = z >= 0.0f;
+                const bool x_major = (ax >= ay) & (ax >= az);
+                const bool y_major = (!x_major) & (ay >= az);
+                const int32_t x_face = px ? 0 : 1;
+                const int32_t y_face = py ? 2 : 3;
+                const int32_t z_face = pz ? 4 : 5;
+                const float x_sc = px ? -z : z;
+                const float z_sc = pz ? x : -x;
+                const float y_tc = py ? z : -z;
+                c.face[k] = x_major ? x_face : (y_major ? y_face : z_face);
+                const float sc = x_major ? x_sc : (y_major ? x : z_sc);
+                const float tc = y_major ? y_tc : -y;
+                const float ma = x_major ? ax : (y_major ? ay : az);
+                const bool positive = ma > 0.0f;
+                const float half_reciprocal = 0.5f / (positive ? ma : 1.0f);
+                const float scale = positive ? half_reciprocal : 0.0f;
+                c.s[k] = (sc * scale) + 0.5f;
+                c.t[k] = (tc * scale) + 0.5f;
+            }
+            return c;
+        }
+
+        // Where each lane's bilinear read falls in a level `size` texels square: the texel at or
+        // left of and above the sample position, which may be -1, and the fractions past it.
+        struct Footprint
+        {
+            std::array<int32_t, LANES> x{}, y{};
+            Lanes fx{}, fy{};
+        };
+
+        Footprint footprint(uint32_t size, const CubeCoordLanes &c)
+        {
+            Footprint f;
+            for (size_t k = 0; k < LANES; ++k)
+            {
+                const float x = (c.s[k] * static_cast<float>(size)) - 0.5f;
+                const float y = (c.t[k] * static_cast<float>(size)) - 0.5f;
+                const float x_floor = floor_small(x);
+                const float y_floor = floor_small(y);
+                f.fx[k] = x - x_floor;
+                f.fy[k] = y - y_floor;
+                f.x[k] = static_cast<int32_t>(x_floor);
+                f.y[k] = static_cast<int32_t>(y_floor);
+            }
+            return f;
+        }
+
+        // The four taps of each lane, top left, top right, bottom left, bottom right, read lane by
+        // lane into one array per tap and channel, so the arithmetic on them vectorizes.
+        using Taps4 = std::array<Vec3Lanes, 4>;
+
+        void set_tap(Taps4 &taps, size_t tap, size_t k, const vec3 &v)
+        {
+            taps[tap].x[k] = v.x;
+            taps[tap].y[k] = v.y;
+            taps[tap].z[k] = v.z;
+        }
+
+        Vec3Lanes blend(const Taps4 &taps, const Footprint &f)
+        {
+            Vec3Lanes out;
+            const auto channel = [&](Lanes Vec3Lanes::*c)
+            {
+                const Lanes &a = taps[0].*c;
+                const Lanes &b = taps[1].*c;
+                const Lanes &d = taps[2].*c;
+                const Lanes &e = taps[3].*c;
+                Lanes &result = out.*c;
+                for (size_t k = 0; k < LANES; ++k)
+                {
+                    const float top = a[k] + ((b[k] - a[k]) * f.fx[k]);
+                    const float bottom = d[k] + ((e[k] - d[k]) * f.fx[k]);
+                    result[k] = top + ((bottom - top) * f.fy[k]);
+                }
+            };
+            channel(&Vec3Lanes::x);
+            channel(&Vec3Lanes::y);
+            channel(&Vec3Lanes::z);
+            return out;
+        }
+
+        // sample_cube's bilinear read of one bordered level per lane.
+        Vec3Lanes bilinear_bordered(const std::vector<vec3> &texels, uint32_t size, const CubeCoordLanes &c)
+        {
+            const uint32_t stride = size + 2;
+            const auto last = static_cast<int32_t>(size - 1);
+            const Footprint f = footprint(size, c);
+            std::array<uint32_t, LANES> at{};
+            for (size_t k = 0; k < LANES; ++k)
+            {
+                // s and t in [0, 1] keep the floors in [-1, size - 1]; the clamp keeps reads in the face.
+                const auto x0 = static_cast<uint32_t>(std::clamp(f.x[k], -1, last) + 1);
+                const auto y0 = static_cast<uint32_t>(std::clamp(f.y[k], -1, last) + 1);
+                at[k] = (((static_cast<uint32_t>(c.face[k]) * stride) + y0) * stride) + x0;
+            }
+            Taps4 taps;
+            for (size_t k = 0; k < LANES; ++k)
+            {
+                const vec3 *texel = texels.data() + at[k];
+                set_tap(taps, 0, k, texel[0]);
+                set_tap(taps, 1, k, texel[1]);
+                set_tap(taps, 2, k, texel[stride]);
+                set_tap(taps, 3, k, texel[stride + 1]);
+            }
+            return blend(taps, f);
         }
 
         struct Taps
@@ -90,6 +206,26 @@ namespace prep
                 }
             }
             return taps;
+        }
+
+        // Destination texel (x, y) of box_resample, each source row of its footprint resampled
+        // across and then the rows down, as box_resample adds them.
+        vec3 box_texel(const vec3 *src, uint32_t src_width, const Taps &across, const Taps &down, size_t x, size_t y)
+        {
+            const float *across_weights = &across.weights[x * across.stride];
+            const float *down_weights = &down.weights[y * down.stride];
+            vec3 sum;
+            for (uint32_t j = 0; j < down.count[y]; ++j)
+            {
+                const vec3 *in = src + ((size_t{ down.first[y] } + j) * src_width);
+                vec3 row;
+                for (uint32_t i = 0; i < across.count[x]; ++i)
+                {
+                    row += in[across.first[x] + i] * across_weights[i];
+                }
+                sum += row * down_weights[j];
+            }
+            return sum;
         }
     } // namespace
 
@@ -200,28 +336,41 @@ namespace prep
 
     vec3 sample_cube(const FloatCube &cube, size_t level, const vec3 &d)
     {
+        Vec3Lanes lanes;
+        lanes.x.fill(d.x);
+        lanes.y.fill(d.y);
+        lanes.z.fill(d.z);
+        const Vec3Lanes value = sample_cube(cube, level, lanes);
+        return { value.x[0], value.y[0], value.z[0] };
+    }
+
+    Vec3Lanes sample_cube(const FloatCube &cube, size_t level, const Vec3Lanes &d)
+    {
         const uint32_t size = cube.level_size(level);
         const std::vector<vec3> &texels = cube.levels[level];
-        const CubeCoord c = cube_coord(d);
-        const float x = (c.s * static_cast<float>(size)) - 0.5f;
-        const float y = (c.t * static_cast<float>(size)) - 0.5f;
-        const float x_floor = std::floor(x);
-        const float y_floor = std::floor(y);
-        const float fx = x - x_floor;
-        const float fy = y - y_floor;
-        const auto x0 = static_cast<int64_t>(x_floor);
-        const auto y0 = static_cast<int64_t>(y_floor);
-        if (x0 >= 0 && y0 >= 0 && x0 + 1 < size && y0 + 1 < size)
+        const CubeCoordLanes c = cube_coords(d);
+        const Footprint f = footprint(size, c);
+        Taps4 taps;
+        for (size_t k = 0; k < LANES; ++k)
         {
-            const size_t at = texel_index(size, c.face, static_cast<uint32_t>(x0), static_cast<uint32_t>(y0));
-            const vec3 top = lerp(texels[at], texels[at + 1], fx);
-            const vec3 bottom = lerp(texels[at + size], texels[at + size + 1], fx);
-            return lerp(top, bottom, fy);
+            const auto face = static_cast<uint32_t>(c.face[k]);
+            const int64_t x0 = f.x[k];
+            const int64_t y0 = f.y[k];
+            if (x0 >= 0 && y0 >= 0 && x0 + 1 < size && y0 + 1 < size)
+            {
+                const size_t at = texel_index(size, face, static_cast<uint32_t>(x0), static_cast<uint32_t>(y0));
+                set_tap(taps, 0, k, texels[at]);
+                set_tap(taps, 1, k, texels[at + 1]);
+                set_tap(taps, 2, k, texels[at + size]);
+                set_tap(taps, 3, k, texels[at + size + 1]);
+                continue;
+            }
+            set_tap(taps, 0, k, fetch(texels, size, face, x0, y0));
+            set_tap(taps, 1, k, fetch(texels, size, face, x0 + 1, y0));
+            set_tap(taps, 2, k, fetch(texels, size, face, x0, y0 + 1));
+            set_tap(taps, 3, k, fetch(texels, size, face, x0 + 1, y0 + 1));
         }
-        const vec3 top = lerp(fetch(texels, size, c.face, x0, y0), fetch(texels, size, c.face, x0 + 1, y0), fx);
-        const vec3 bottom =
-            lerp(fetch(texels, size, c.face, x0, y0 + 1), fetch(texels, size, c.face, x0 + 1, y0 + 1), fx);
-        return lerp(top, bottom, fy);
+        return blend(taps, f);
     }
 
     BorderedCube add_borders(const FloatCube &cube, size_t first, platform::ThreadPool *pool)
@@ -261,15 +410,51 @@ namespace prep
         return out;
     }
 
-    vec3 sample_bordered(const BorderedCube &cube, size_t level, float fraction, const vec3 &d)
+    Vec3Lanes sample_bordered(const BorderedCube &cube, size_t level, float fraction, const Vec3Lanes &d)
     {
-        const CubeCoord c = cube_coord(d);
-        const vec3 fine = bilinear_bordered(cube.levels[level], cube.level_size(level), c);
+        const CubeCoordLanes c = cube_coords(d);
+        Vec3Lanes out = bilinear_bordered(cube.levels[level], cube.level_size(level), c);
         if (fraction <= 0.0f)
         {
-            return fine;
+            return out;
         }
-        return lerp(fine, bilinear_bordered(cube.levels[level + 1], cube.level_size(level + 1), c), fraction);
+        const Vec3Lanes coarse = bilinear_bordered(cube.levels[level + 1], cube.level_size(level + 1), c);
+        for (size_t k = 0; k < LANES; ++k)
+        {
+            out.x[k] += (coarse.x[k] - out.x[k]) * fraction;
+            out.y[k] += (coarse.y[k] - out.y[k]) * fraction;
+            out.z[k] += (coarse.z[k] - out.z[k]) * fraction;
+        }
+        return out;
+    }
+
+    void add_bordered(
+        const BorderedCube &cube,
+        size_t level,
+        float fraction,
+        const FrameLanes &frame,
+        const vec3 &d,
+        float weight,
+        Vec3Lanes &sum
+    )
+    {
+        const Vec3Lanes &t = frame.tangent;
+        const Vec3Lanes &b = frame.bitangent;
+        const Vec3Lanes &n = frame.normal;
+        Vec3Lanes l;
+        for (size_t k = 0; k < LANES; ++k)
+        {
+            l.x[k] = (t.x[k] * d.x) + (b.x[k] * d.y) + (n.x[k] * d.z);
+            l.y[k] = (t.y[k] * d.x) + (b.y[k] * d.y) + (n.y[k] * d.z);
+            l.z[k] = (t.z[k] * d.x) + (b.z[k] * d.y) + (n.z[k] * d.z);
+        }
+        const Vec3Lanes value = sample_bordered(cube, level, fraction, l);
+        for (size_t k = 0; k < LANES; ++k)
+        {
+            sum.x[k] += value.x[k] * weight;
+            sum.y[k] += value.y[k] * weight;
+            sum.z[k] += value.z[k] * weight;
+        }
     }
 
     void box_resample(
@@ -346,25 +531,31 @@ namespace prep
         {
             const uint32_t from = cube.level_size(level - 1);
             const uint32_t to = cube.level_size(level);
+            const Taps taps = box_taps(from, to);
             std::vector<vec3> texels(size_t{ to } * to * 6);
             const std::vector<vec3> &previous = cube.levels[level - 1];
-            const auto faces = [&](size_t begin, size_t end, size_t /*slot*/)
+            const auto rows = [&](size_t begin, size_t end, size_t /*slot*/)
             {
-                for (size_t face = begin; face < end; ++face)
+                for (size_t row = begin; row < end; ++row)
                 {
-                    box_resample(
-                        previous.data() + texel_index(from, static_cast<uint32_t>(face), 0, 0), from, from,
-                        texels.data() + texel_index(to, static_cast<uint32_t>(face), 0, 0), to, to
-                    );
+                    const auto face = static_cast<uint32_t>(row / to);
+                    const size_t y = row % to;
+                    const vec3 *src = previous.data() + texel_index(from, face, 0, 0);
+                    vec3 *dst = texels.data() + (row * to);
+                    for (size_t x = 0; x < to; ++x)
+                    {
+                        dst[x] = box_texel(src, from, taps, taps, x, y);
+                    }
                 }
             };
+            const size_t count = size_t{ to } * 6;
             if (pool == nullptr)
             {
-                faces(0, 6, 0);
+                rows(0, count, 0);
             }
             else
             {
-                pool->parallel_for(6, std::max<size_t>(1, ROW_GRAIN_TEXELS / (size_t{ from } * from)), faces);
+                pool->parallel_for(count, std::max<size_t>(1, ROW_GRAIN_TEXELS / (size_t{ from } * 2)), rows);
             }
             cube.levels.push_back(std::move(texels));
         }

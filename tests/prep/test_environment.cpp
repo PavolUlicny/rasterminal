@@ -509,11 +509,23 @@ TEST(environment, bordered_reads_match_seam_reads)
     for (const float lod : { 0.0f, 0.3f, 1.0f, 2.5f, 3.75f, last - 0.5f, last })
     {
         const float base = std::floor(lod);
-        for (const vec3 &d : directions)
+        for (size_t first = 0; first < directions.size(); first += prep::LANES)
         {
-            const vec3 want = trilinear(cube, lod, d);
-            const vec3 got = prep::sample_bordered(bordered, static_cast<size_t>(base), lod - base, d);
-            assert_near(got, want, 1e-5f);
+            // A short last group repeats its first direction in the spare lanes.
+            prep::Vec3Lanes lanes;
+            for (size_t i = 0; i < prep::LANES; ++i)
+            {
+                const vec3 &d = directions[first + i < directions.size() ? first + i : first];
+                lanes.x[i] = d.x;
+                lanes.y[i] = d.y;
+                lanes.z[i] = d.z;
+            }
+            const prep::Vec3Lanes got = prep::sample_bordered(bordered, static_cast<size_t>(base), lod - base, lanes);
+            for (size_t i = 0; i < prep::LANES; ++i)
+            {
+                const vec3 d = { lanes.x[i], lanes.y[i], lanes.z[i] };
+                assert_near({ got.x[i], got.y[i], got.z[i] }, trilinear(cube, lod, d), 1e-5f);
+            }
         }
     }
 }
