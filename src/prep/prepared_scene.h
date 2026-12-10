@@ -71,9 +71,10 @@ namespace prep
         std::vector<Color16> colors;   // color set 0, face colors folded in; empty when none
         std::vector<uint32_t> indices; // triangle or segment lists; empty for points
         // Per triangle, bit i set when the edge from corner i to corner (i + 1) % 3 is an edge
-        // of the source polygon rather than a diagonal added by triangulation.
+        // of the source polygon rather than a diagonal added by triangulation, and bit i + 3 on
+        // the one corner that draws such an edge in the wireframe style where triangles share it
+        // or a seam splits it.
         std::vector<uint8_t> edge_masks;
-        std::vector<uint32_t> edges; // unique real edges as vertex index pairs, for the wireframe style
         Bounds bounds;
         uint32_t material = 0; // index into PreparedScene::materials; 0 is the default material
         // Material per scene variant index, NONE where the variant does not remap this primitive.

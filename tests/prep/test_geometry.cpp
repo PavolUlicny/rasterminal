@@ -60,6 +60,21 @@ namespace
         return result.meshes[0].primitives[0];
     }
 
+    // The wireframe's edges as vertex pairs in corner order, from the owner bits of the masks.
+    std::vector<uint32_t> wire_edges(const prep::PreparedPrimitive &p)
+    {
+        std::vector<uint32_t> out;
+        for (size_t c = 0; c < p.indices.size(); ++c)
+        {
+            if (((static_cast<unsigned>(p.edge_masks[c / 3]) >> ((c % 3) + 3)) & 1U) != 0)
+            {
+                out.push_back(p.indices[c]);
+                out.push_back(p.indices[c % 3 == 2 ? c - 2 : c + 1]);
+            }
+        }
+        return out;
+    }
+
     void expect_near(const vec3 &a, const vec3 &b, float eps = 1e-5f)
     {
         ASSERT_NEAR(a.x, b.x, eps);
@@ -105,19 +120,22 @@ namespace
         {
             ASSERT_TRUE(i < n);
         }
-        for (const uint32_t i : p.edges)
-        {
-            ASSERT_TRUE(i < n);
-        }
         if (p.topology == scene::Topology::Triangles)
         {
             ASSERT_EQ(p.edge_masks.size(), p.indices.size() / 3);
-        }
-        std::set<std::pair<uint32_t, uint32_t>> seen;
-        for (size_t e = 0; e < p.edges.size(); e += 2)
-        {
-            const auto key = std::minmax(p.edges[e], p.edges[e + 1]);
-            ASSERT_TRUE(seen.insert(key).second);
+            // A corner owns only an edge of the source polygon.
+            for (const uint8_t mask : p.edge_masks)
+            {
+                const unsigned bits = mask;
+                ASSERT_EQ((bits >> 3U) & ~bits & 7U, 0U);
+            }
+            const std::vector<uint32_t> edges = wire_edges(p);
+            std::set<std::pair<uint32_t, uint32_t>> seen;
+            for (size_t e = 0; e < edges.size(); e += 2)
+            {
+                const auto key = std::minmax(edges[e], edges[e + 1]);
+                ASSERT_TRUE(seen.insert(key).second);
+            }
         }
         for (const vec3 &normal : p.normals)
         {
@@ -256,8 +274,8 @@ namespace
         }
         return a.topology == b.topology && same_bits(a.positions, b.positions) && same_bits(a.normals, b.normals) &&
                same_bits(a.tangents, b.tangents) && same_bits(a.colors, b.colors) && a.indices == b.indices &&
-               a.edge_masks == b.edge_masks && a.edges == b.edges && a.material == b.material &&
-               a.variant_materials == b.variant_materials && a.source_primitive == b.source_primitive &&
+               a.edge_masks == b.edge_masks && a.material == b.material && a.variant_materials == b.variant_materials &&
+               a.source_primitive == b.source_primitive &&
                same_bits(
                    std::vector<vec3>{ a.bounds.min, a.bounds.max, a.bounds.center },
                    std::vector<vec3>{ b.bounds.min, b.bounds.max, b.bounds.center }
@@ -302,8 +320,8 @@ TEST(prep_geometry, cube_normals_by_angle)
 
     // 12 cube edges either way: the quad diagonals are not edges, and the 24 split vertices
     // weld back to 8 points.
-    ASSERT_EQ(flat.edges.size(), size_t{ 24 });
-    ASSERT_EQ(smooth.edges.size(), size_t{ 24 });
+    ASSERT_EQ(wire_edges(flat).size(), size_t{ 24 });
+    ASSERT_EQ(wire_edges(smooth).size(), size_t{ 24 });
 }
 
 TEST(prep_geometry, smoothing_groups_separate_faces)
@@ -356,7 +374,7 @@ TEST(prep_geometry, uv_seam_keeps_smoothing)
         }
     }
     // One edge list entry for the seam edge: three edges per triangle, one shared.
-    ASSERT_EQ(out.edges.size(), size_t{ 10 });
+    ASSERT_EQ(wire_edges(out).size(), size_t{ 10 });
 
     // Distinct source positions are distinct points even at the same coordinates.
     p.vertices.source_position = { 0, 1, 2, 3, 4, 5 };
@@ -371,7 +389,7 @@ TEST(prep_geometry, uv_seam_keeps_smoothing)
             );
         }
     }
-    ASSERT_EQ(apart.edges.size(), size_t{ 12 });
+    ASSERT_EQ(wire_edges(apart).size(), size_t{ 12 });
 }
 
 TEST(prep_geometry, area_weighting)
@@ -603,14 +621,14 @@ TEST(prep_geometry, edge_masks_follow_the_triangulator)
         }
     }
     ASSERT_TRUE(outline == (std::array<size_t, 3>{ 4, 5, 3 }));
-    ASSERT_EQ(out.edges.size(), size_t{ 24 });
+    ASSERT_EQ(wire_edges(out).size(), size_t{ 24 });
 
     // Without polygon sizes every triangle edge is real.
     p.polygon_sizes.clear();
     const prep::PreparedPrimitive &raw = only(prepare(scene_of({ p })));
     for (const uint8_t mask : raw.edge_masks)
     {
-        ASSERT_EQ(mask, uint8_t{ 7 });
+        ASSERT_EQ(static_cast<unsigned>(mask) & 7U, 7U);
     }
 }
 
@@ -638,7 +656,7 @@ TEST(prep_geometry, cache_order_keeps_masks_with_triangles)
             ASSERT_EQ((static_cast<unsigned>(out.edge_masks[t]) >> i) & 1u, diagonal ? 0u : 1u);
         }
     }
-    ASSERT_EQ(out.edges.size(), size_t{ 2 } * 2 * 24 * 25);
+    ASSERT_EQ(wire_edges(out).size(), size_t{ 2 } * 2 * 24 * 25);
 }
 
 // Every per-vertex stream, morph shape, joint set and edge must move with its vertex, and the
@@ -726,10 +744,11 @@ TEST(prep_geometry, fetch_order_follows_first_use)
                 ASSERT_TRUE(same(sp.positions[k].x, 1000.0f + static_cast<float>(v)));
             }
             // Grid edges join neighbors along one axis.
-            for (size_t e = 0; e < out.edges.size(); e += 2)
+            const std::vector<uint32_t> edges = wire_edges(out);
+            for (size_t e = 0; e < edges.size(); e += 2)
             {
-                const uint32_t a = find_point(p.vertices.positions, out.positions[out.edges[e]]);
-                const uint32_t b = find_point(p.vertices.positions, out.positions[out.edges[e + 1]]);
+                const uint32_t a = find_point(p.vertices.positions, out.positions[edges[e]]);
+                const uint32_t b = find_point(p.vertices.positions, out.positions[edges[e + 1]]);
                 const auto column = [](uint32_t v) { return static_cast<int>(v % (cells + 1)); };
                 const auto row = [](uint32_t v) { return static_cast<int>(v / (cells + 1)); };
                 ASSERT_EQ(std::abs(column(a) - column(b)) + std::abs(row(a) - row(b)), 1);
@@ -772,7 +791,6 @@ TEST(prep_geometry, points_and_lines_pass_through)
         check_invariants(*out);
         ASSERT_EQ(out->positions.size(), size_t{ 3 });
         ASSERT_TRUE(out->tangents.empty());
-        ASSERT_TRUE(out->edges.empty());
         ASSERT_TRUE(out->edge_masks.empty());
         for (size_t v = 0; v < 3; ++v)
         {
@@ -977,7 +995,7 @@ TEST(prep_geometry, fixtures_prepare_end_to_end)
                 if (in[i].topology == scene::Topology::Triangles)
                 {
                     ASSERT_EQ(out[i].normals.size(), out[i].positions.size());
-                    ASSERT_TRUE(!out[i].edges.empty());
+                    ASSERT_TRUE(!wire_edges(out[i]).empty());
                 }
             }
         }

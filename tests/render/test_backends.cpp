@@ -535,8 +535,7 @@ namespace
         p.uvs = { { { 0, 0 }, { 1, 0 }, { 0, 1 } } };
         p.colors.assign(3, {});
         p.indices = { 0, 1, 2 };
-        p.edge_masks = { 7 };
-        p.edges = { 0, 1, 1, 2, 2, 0 };
+        p.edge_masks = { 0x3F };
         p.bounds.radius = 1.0f;
         p.material = 1;
         p.variant_materials = { 0 };
@@ -621,7 +620,6 @@ TEST(backends, gpu_release_keeps_what_frame_reads)
         ASSERT_EQ(p.colors.capacity(), size_t{ 0 });
         ASSERT_EQ(p.indices.capacity(), size_t{ 0 });
         ASSERT_EQ(p.edge_masks.capacity(), size_t{ 0 });
-        ASSERT_EQ(p.edges.capacity(), size_t{ 0 });
         ASSERT_EQ(p.targets.size(), i % 2 == 1 ? size_t{ 1 } : size_t{ 0 });
         ASSERT_EQ(p.joints.size(), i >= 2 ? size_t{ 1 } : size_t{ 0 });
         ASSERT_NEAR(p.bounds.radius, 1.0, 0.0);
@@ -669,7 +667,6 @@ TEST(backends, cpu_release_keeps_what_the_cpu_backend_renders_from)
         ASSERT_EQ(p.uvs.size(), q.uvs.size());
         ASSERT_EQ(p.colors.size(), q.colors.size());
         ASSERT_EQ(p.indices.size(), q.indices.size());
-        ASSERT_EQ(p.edges.size(), q.edges.size());
     }
     ASSERT_EQ(scene.layer_table.size(), before.layer_table.size());
     ASSERT_EQ(scene.images[0].texels.size(), before.images[0].texels.size());

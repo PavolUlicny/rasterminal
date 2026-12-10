@@ -386,7 +386,8 @@ namespace prep
             return out;
         }
 
-        // Buckets of corners by a key below key_count, each in increasing corner order.
+        // Buckets of corners by a key below key_count, each in increasing corner order. A key of
+        // NONE leaves the corner out.
         struct Buckets
         {
             std::vector<uint32_t> offsets; // key_count + 1
@@ -399,18 +400,32 @@ namespace prep
             b.offsets.assign(key_count + 1, 0);
             for (size_t c = 0; c < corner_count; ++c)
             {
-                ++b.offsets[key(c) + 1];
+                const uint32_t k = key(c);
+                if (k != NONE)
+                {
+                    ++b.offsets[k + 1];
+                }
             }
             for (size_t k = 0; k < key_count; ++k)
             {
                 b.offsets[k + 1] += b.offsets[k];
             }
-            b.corners.resize(corner_count);
-            std::vector<uint32_t> cursor(b.offsets.begin(), b.offsets.end() - 1);
+            b.corners.resize(b.offsets[key_count]);
+            // Each offset serves as its bucket's cursor, which leaves it at the next bucket's
+            // start; shifting them back restores the starts.
             for (size_t c = 0; c < corner_count; ++c)
             {
-                b.corners[cursor[key(c)]++] = static_cast<uint32_t>(c);
+                const uint32_t k = key(c);
+                if (k != NONE)
+                {
+                    b.corners[b.offsets[k]++] = static_cast<uint32_t>(c);
+                }
             }
+            for (size_t k = key_count; k > 0; --k)
+            {
+                b.offsets[k] = b.offsets[k - 1];
+            }
+            b.offsets[0] = 0;
             return b;
         }
 
@@ -858,82 +873,64 @@ namespace prep
             meshopt_remapIndexBuffer(indices.data(), indices.data(), indices.size(), remap.data());
         }
 
-        // Unique outline edges as vertex pairs in first-seen order. Two edges are the same when
-        // their ends weld to the same points in either order, so a UV seam draws once; an edge
-        // whose ends weld to one point has no length and is left out.
-        std::vector<uint32_t> edge_list(
+        // Marks the corner that draws each outline edge in the wireframe style: bit i + 3 of a
+        // triangle's mask for the edge from corner i. Two edges are the same when their ends weld
+        // to the same points in either order, so a UV seam draws once, and the first corner of each
+        // such edge owns it; an edge whose ends weld to one point has no length and is left out.
+        void mark_wire_edges(
             std::span<const uint32_t> indices,
-            std::span<const uint8_t> masks,
+            std::span<uint8_t> masks,
             std::span<const uint32_t> point, // per vertex, below point_count
             size_t point_count,
             platform::ThreadPool *pool
         )
         {
-            struct Edge
+            const auto ends = [&](size_t c)
             {
-                uint32_t lo;
-                uint32_t hi;
+                const size_t next = c % 3 == 2 ? c - 2 : c + 1;
+                return std::pair{ point[indices[c]], point[indices[next]] };
             };
-            std::vector<Edge> edges(indices.size());
-            std::vector<uint8_t> keep(indices.size(), 0);
-            for_ranges(
-                pool, indices.size(),
-                [&](size_t begin, size_t end, size_t)
+            const Buckets by_lo = bucket(
+                indices.size(), point_count,
+                [&](size_t c)
                 {
-                    for (size_t c = begin; c < end; ++c)
-                    {
-                        const size_t next = c % 3 == 2 ? c - 2 : c + 1;
-                        const uint32_t a = point[indices[c]];
-                        const uint32_t b = point[indices[next]];
-                        edges[c] = { std::min(a, b), std::max(a, b) };
-                        keep[c] = (masks[c / 3] & (1u << (c % 3))) != 0 && a != b ? 1 : 0;
-                    }
+                    const auto [a, b] = ends(c);
+                    return (masks[c / 3] & (1u << (c % 3))) != 0 && a != b ? std::min(a, b) : NONE;
                 }
             );
-            const Buckets by_lo =
-                bucket(indices.size(), point_count, [&](size_t c) { return keep[c] != 0 ? edges[c].lo : 0u; });
-            std::vector<std::vector<uint32_t>> scratch(slot_count(pool));
+            // Owners go to a byte per corner first: buckets on different threads own corners of
+            // one triangle.
+            std::vector<uint8_t> owner(indices.size(), 0);
+            std::vector<std::vector<std::pair<uint32_t, uint32_t>>> scratch(slot_count(pool));
             for_ranges(
                 pool, point_count,
                 [&](size_t begin, size_t end, size_t slot)
                 {
-                    std::vector<uint32_t> &list = scratch[slot];
+                    std::vector<std::pair<uint32_t, uint32_t>> &list = scratch[slot];
                     for (size_t k = begin; k < end; ++k)
                     {
                         list.clear();
                         for (uint32_t i = by_lo.offsets[k]; i < by_lo.offsets[k + 1]; ++i)
                         {
-                            if (keep[by_lo.corners[i]] != 0)
-                            {
-                                list.push_back(by_lo.corners[i]);
-                            }
+                            const uint32_t c = by_lo.corners[i];
+                            const auto [a, b] = ends(c);
+                            list.emplace_back(std::max(a, b), c);
                         }
-                        // Corners ascend in the bucket; a stable sort by the far end keeps the first
-                        // of each run at its front.
-                        std::ranges::stable_sort(
-                            list, [&](uint32_t a, uint32_t b) { return edges[a].hi < edges[b].hi; }
-                        );
-                        for (size_t i = 1; i < list.size(); ++i)
+                        std::ranges::sort(list);
+                        for (size_t i = 0; i < list.size(); ++i)
                         {
-                            if (edges[list[i]].hi == edges[list[i - 1]].hi)
+                            if (i == 0 || list[i].first != list[i - 1].first)
                             {
-                                keep[list[i]] = 0;
+                                owner[list[i].second] = 1;
                             }
                         }
                     }
                 }
             );
-            std::vector<uint32_t> out;
             for (size_t c = 0; c < indices.size(); ++c)
             {
-                if (keep[c] != 0)
-                {
-                    const size_t next = c % 3 == 2 ? c - 2 : c + 1;
-                    out.push_back(indices[c]);
-                    out.push_back(indices[next]);
-                }
+                masks[c / 3] = static_cast<uint8_t>(masks[c / 3] | (static_cast<unsigned>(owner[c]) << ((c % 3) + 3)));
             }
-            return out;
         }
 
         // The sphere is centered on the box; its radius is the farthest vertex from that center,
@@ -1342,7 +1339,7 @@ namespace prep
                     {
                         point[o] = welded[part_source[o]];
                     }
-                    out.edges = edge_list(out.indices, out.edge_masks, point, vertices.count(), pool);
+                    mark_wire_edges(out.indices, out.edge_masks, point, vertices.count(), pool);
                 }
                 result.parts.push_back(std::move(out));
             };

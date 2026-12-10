@@ -118,7 +118,6 @@ namespace render
                         release(primitive.colors);
                         release(primitive.indices);
                         release(primitive.edge_masks);
-                        release(primitive.edges);
                     }
                 }
                 release(scene.layer_table);
