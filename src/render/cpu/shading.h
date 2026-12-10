@@ -50,35 +50,70 @@ namespace render::cpu
     inline constexpr float ENCODE_FLOOR = 0x1p-13f;
     inline constexpr size_t ENCODE_BUCKETS = (13 * 128) + 1;
 
-    // The core material slots in the order ShadeInstance::uvs lists their streams.
+    // The core material slots in the order ShadeMaterial::slots and ShadeInstance::uvs list them.
     enum class CoreSlot : uint8_t
     {
         BaseColor,
         Metallic,
         Roughness,
         Emissive,
+        Normal,
+        Occlusion,
+        Specular,
+        Glossiness,
     };
-    inline constexpr size_t CORE_SLOTS = 4;
+    inline constexpr size_t CORE_SLOTS = 8;
+
+    // The texture slots of the shading layers' parameter blocks (prep::LAYERS), which follow the
+    // core slots in ShadeMaterial::slots and ShadeInstance::uvs.
+    enum class LayerSlot : uint8_t
+    {
+        Lightmap,
+    };
+    inline constexpr size_t LAYER_SLOTS = 1;
+    inline constexpr size_t TEXTURE_SLOTS = CORE_SLOTS + LAYER_SLOTS;
+
+    constexpr size_t slot_index(CoreSlot slot)
+    {
+        return static_cast<size_t>(slot);
+    }
+
+    constexpr size_t slot_index(LayerSlot slot)
+    {
+        return CORE_SLOTS + static_cast<size_t>(slot);
+    }
 
     struct ShadeSlot
     {
         const ShadeTexture *texture = nullptr;                       // null when the slot has no texture
         float transform[6] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f }; // prep::TextureSlot::transform
         prep::Channel channel = prep::Channel::R;                    // scalar slots
+        uint32_t uv_set = 0;                                         // prep::TextureSlot::uv_set
+        float scale = 1.0f;                                          // the normal scale or the occlusion strength
     };
 
-    // prep::Material's metallic-roughness core.
+    // prep::Material as the kernels read it.
     struct ShadeMaterial
     {
-        float base_color[3] = { 1.0f, 1.0f, 1.0f }; // linear
+        float base_color[3] = { 1.0f, 1.0f, 1.0f }; // linear; the diffuse color of specular-glossiness
         float metallic = 0.0f;
-        float roughness = 1.0f;
+        float roughness = 1.0f; // 1 - glossiness for specular-glossiness
         float ior = 1.5f;
-        float emissive[3] = {}; // linear, strength applied
-        ShadeSlot slots[CORE_SLOTS];
+        float emissive[3] = {};                   // linear, strength applied
+        float specular[3] = { 1.0f, 1.0f, 1.0f }; // F0 of specular-glossiness
+        ShadeSlot slots[TEXTURE_SLOTS];
+        uint32_t textured_slots = 0; // a bit at slot_index for each slot with a texture
+        uint32_t layer_mask = 0;     // prep::Material::layer_mask
+        bool unlit = false;
+        bool specular_glossiness = false;
         // The metallic and roughness slots read the same texels (a packed map): one sample
         // serves both.
         bool packed_metallic_roughness = false;
+        // The occlusion slot reads those packed texels too (an occlusion-roughness-metallic map).
+        bool packed_occlusion = false;
+        // The specular slot's sRGB sample holds the glossiness in its alpha, which sRGB views
+        // leave linear: one sample serves both.
+        bool packed_specular_glossiness = false;
     };
 
     // One draw-instance of the frame (id x), for the reconstruction of its triangles.
@@ -87,13 +122,18 @@ namespace render::cpu
         const vec3 *positions = nullptr; // null: the instance draws nothing
         const vec3 *normals = nullptr;   // null: the geometric normal
         const prep::Color16 *colors = nullptr;
+        // Null unless the material has a normal map and the primitive tangents.
+        const vec4 *tangents = nullptr;
         const uint32_t *indices = nullptr;
-        const vec2 *uvs[CORE_SLOTS] = {}; // per core slot, its UV set's stream; null when absent
+        // Per texture slot, its UV set's stream; null when the slot has no texture or the
+        // primitive lacks the set.
+        const vec2 *uvs[TEXTURE_SLOTS] = {};
         const ShadeMaterial *material = nullptr;
         // Local to camera-relative world: a row-major 3x4 (frame::InstanceTransform).
         float rows[3][4] = {};
         // The cofactor matrix of the upper 3x3, row-major: normals transform by it.
         float normal_rows[3][3] = {};
+        float determinant_sign = 1.0f; // of the upper 3x3, -1 for a mirroring transform
         // Local to clip space, row-major 4x4 (rows x, y, z, w; z is not used).
         float clip_rows[4][4] = {};
     };
@@ -137,6 +177,8 @@ namespace render::cpu
         const ShadeInstance *instances = nullptr; // by draw-instance index
         const ShadeLight *lights = nullptr;
         size_t light_count = 0;
+        // The layers of the materials the frame shades, a prep::Material::layer_mask.
+        uint32_t layer_mask = 0;
         const ShadeEnvironment *environment = nullptr; // the look's, or null
         float environment_intensity = 1.0f;            // the look's times the environment's
         float environment_rows[3][3] = {};             // world to environment, row-major

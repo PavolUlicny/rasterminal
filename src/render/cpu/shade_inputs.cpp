@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +24,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -230,13 +232,59 @@ namespace render::cpu
             case CoreSlot::Roughness:
                 return material.roughness_texture;
             case CoreSlot::Emissive:
+                return material.emissive_texture;
+            case CoreSlot::Normal:
+                return material.normal_texture;
+            case CoreSlot::Occlusion:
+                return material.occlusion_texture;
+            case CoreSlot::Specular:
+                return material.specular_texture;
+            case CoreSlot::Glossiness:
                 break;
             }
-            return material.emissive_texture;
+            return material.glossiness_texture;
         }
 
-        constexpr std::array<CoreSlot, CORE_SLOTS> CORE = { CoreSlot::BaseColor, CoreSlot::Metallic,
-                                                            CoreSlot::Roughness, CoreSlot::Emissive };
+        // Every texture slot of `material`, by slot_index: the core slots, then its layer blocks'
+        // slots, absent where it lacks the layer. Throws std::out_of_range for a layer mask naming
+        // a layer that does not exist or blocks that lie past the layer table.
+        std::array<prep::TextureSlot, TEXTURE_SLOTS>
+        texture_slots(const prep::Material &material, std::span<const uint32_t> table)
+        {
+            std::array<prep::TextureSlot, TEXTURE_SLOTS> out{};
+            for (size_t k = 0; k < CORE_SLOTS; ++k)
+            {
+                out.at(k) = core_slot(material, static_cast<CoreSlot>(k));
+            }
+            const uint64_t known = (uint64_t{ 1 } << prep::LAYERS.size()) - 1;
+            if ((material.layer_mask & ~known) != 0)
+            {
+                throw std::out_of_range("a material names a shading layer that does not exist");
+            }
+            const uint64_t total_words = std::accumulate(
+                prep::LAYERS.begin(), prep::LAYERS.end(), uint64_t{ 0 },
+                [&material](uint64_t sum, const prep::LayerInfo &info)
+                { return sum + (prep::has_layer(material, info.layer) ? info.words : 0); }
+            );
+            if (material.layer_offset > table.size() || table.size() - material.layer_offset < total_words)
+            {
+                throw std::out_of_range("a material's layer blocks lie past the layer table");
+            }
+            if (prep::has_layer(material, prep::Layer::Lightmap))
+            {
+                const std::span<const uint32_t> block = prep::layer_block(material, table, prep::Layer::Lightmap);
+                std::array<uint32_t, prep::block_words<prep::LightmapParams>()> words{};
+                std::ranges::copy(block, words.begin());
+                const auto params = std::bit_cast<prep::LightmapParams>(words);
+                // The hook samples the slot unconditionally; prep adds the layer only for a texture.
+                if (!params.texture.present())
+                {
+                    throw std::out_of_range("a material's lightmap block names no texture");
+                }
+                out.at(slot_index(LayerSlot::Lightmap)) = params.texture;
+            }
+            return out;
+        }
 
         void copy3(float out[3], const vec3 &v)
         {
@@ -288,19 +336,22 @@ namespace render::cpu
         )
         {
             const prep::PreparedPrimitive &primitive = scene.meshes[draw.mesh].primitives[draw.primitive];
-            const prep::Material &material = scene.materials[draw.material];
+            const ShadeMaterial &material = shade.materials()[draw.material];
+            const size_t vertices = primitive.positions.size();
             ShadeInstance s;
             s.positions = primitive.positions.data();
-            s.normals = primitive.normals.size() == primitive.positions.size() ? primitive.normals.data() : nullptr;
-            s.colors = primitive.colors.size() == primitive.positions.size() ? primitive.colors.data() : nullptr;
+            s.normals = primitive.normals.size() == vertices ? primitive.normals.data() : nullptr;
+            s.colors = primitive.colors.size() == vertices ? primitive.colors.data() : nullptr;
+            const bool normal_mapped = material.slots[slot_index(CoreSlot::Normal)].texture != nullptr;
+            s.tangents = normal_mapped && primitive.tangents.size() == vertices ? primitive.tangents.data() : nullptr;
             s.indices = primitive.indices.data();
-            s.material = &shade.materials()[draw.material];
-            for (const CoreSlot slot : CORE)
+            s.material = &material;
+            for (size_t k = 0; k < TEXTURE_SLOTS; ++k)
             {
-                const prep::TextureSlot &t = core_slot(material, slot);
-                const bool streamed = t.present() && t.uv_set < primitive.uvs.size() &&
-                                      primitive.uvs[t.uv_set].size() == primitive.positions.size();
-                s.uvs[static_cast<size_t>(slot)] = streamed ? primitive.uvs[t.uv_set].data() : nullptr;
+                const ShadeSlot &t = material.slots[k];
+                const bool streamed = t.texture != nullptr && t.uv_set < primitive.uvs.size() &&
+                                      primitive.uvs[t.uv_set].size() == vertices;
+                s.uvs[k] = streamed ? primitive.uvs[t.uv_set].data() : nullptr;
             }
             mat4 local = mat4::identity();
             for (size_t r = 0; r < 3; ++r)
@@ -316,6 +367,7 @@ namespace render::cpu
             const vec3 b = { s.rows[0][1], s.rows[1][1], s.rows[2][1] };
             const vec3 c = { s.rows[0][2], s.rows[1][2], s.rows[2][2] };
             const std::array<vec3, 3> cofactor = { cross(b, c), cross(c, a), cross(a, b) };
+            s.determinant_sign = dot(a, cofactor[0]) < 0.0f ? -1.0f : 1.0f;
             for (size_t r = 0; r < 3; ++r)
             {
                 const auto component = [r](const vec3 &v) { return r == 0 ? v.x : (r == 1 ? v.y : v.z); };
@@ -406,11 +458,14 @@ namespace render::cpu
     {
         // Check every index and size the work before allocating any of it.
         std::vector<bool> used(scene.images.size(), false);
+        std::vector<std::array<prep::TextureSlot, TEXTURE_SLOTS>> material_slots;
+        material_slots.reserve(scene.materials.size());
         for (const prep::Material &material : scene.materials)
         {
-            for (const CoreSlot slot : CORE)
+            material_slots.push_back(texture_slots(material, scene.layer_table));
+            for (size_t k = 0; k < TEXTURE_SLOTS; ++k)
             {
-                const prep::TextureSlot &s = core_slot(material, slot);
+                const prep::TextureSlot &s = material_slots.back().at(k);
                 if (!s.present())
                 {
                     continue;
@@ -527,22 +582,32 @@ namespace render::cpu
             out.roughness = material.roughness;
             out.ior = material.ior;
             copy3(out.emissive, material.emissive);
-            for (const CoreSlot slot : CORE)
+            copy3(out.specular, material.specular);
+            for (size_t k = 0; k < TEXTURE_SLOTS; ++k)
             {
-                const prep::TextureSlot &s = core_slot(material, slot);
-                ShadeSlot &shade = out.slots[static_cast<size_t>(slot)];
+                const prep::TextureSlot &s = material_slots[i].at(k);
+                ShadeSlot &shade = out.slots[k];
                 if (s.present())
                 {
                     shade.texture = &m_textures[s.texture];
+                    out.textured_slots |= 1u << k;
                 }
                 std::ranges::copy(s.transform, shade.transform);
                 shade.channel = static_cast<prep::Channel>(s.channel);
+                shade.uv_set = s.uv_set;
+                shade.scale = s.scale;
             }
-            const prep::TextureSlot &metallic = material.metallic_texture;
-            const prep::TextureSlot &roughness = material.roughness_texture;
-            out.packed_metallic_roughness = metallic.present() && metallic.texture == roughness.texture &&
-                                            metallic.uv_set == roughness.uv_set &&
-                                            metallic.transform == roughness.transform;
+            out.layer_mask = material.layer_mask;
+            out.unlit = material.unlit;
+            out.specular_glossiness = material.specular_glossiness;
+            const auto same_texels = [](const prep::TextureSlot &a, const prep::TextureSlot &b)
+            { return a.present() && a.texture == b.texture && a.uv_set == b.uv_set && a.transform == b.transform; };
+            out.packed_metallic_roughness = same_texels(material.metallic_texture, material.roughness_texture);
+            out.packed_occlusion =
+                out.packed_metallic_roughness && same_texels(material.metallic_texture, material.occlusion_texture);
+            out.packed_specular_glossiness =
+                same_texels(material.specular_texture, material.glossiness_texture) &&
+                material.glossiness_texture.channel == static_cast<uint32_t>(prep::Channel::A);
         }
         m_bytes = total;
         progress.advance();
@@ -584,6 +649,7 @@ namespace render::cpu
             {
                 shades = true;
                 const frame::Draw &draw = frame.draws[d];
+                out.layer_mask |= shade.materials()[draw.material].layer_mask;
                 const auto first = m_draw_of.begin() + static_cast<ptrdiff_t>(draw.first_instance);
                 std::fill(first, first + static_cast<ptrdiff_t>(draw.instance_count), static_cast<uint32_t>(d));
             }

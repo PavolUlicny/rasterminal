@@ -16,6 +16,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -66,8 +67,16 @@ namespace render::cpu::RASTERMINAL_ISA
             float normal[3][3];
             float geometric[3];
             float color[3][3];
-            float uv[CORE_SLOTS][3][2];
+            // Zero for a normal-mapped triangle without tangents: the map leaves the normal as is.
+            float tangent[3][3];
+            float handedness[3];
+            float uv[TEXTURE_SLOTS][3][2];
+            // The material's textured_slots: only their coordinates and, for the normal slot, the
+            // tangent frame are set up and put into lanes.
+            uint32_t used_slots = 0;
         };
+
+        constexpr uint32_t NORMAL_BIT = 1u << slot_index(CoreSlot::Normal);
 
         void cross3(const float a[3], const float b[3], float out[3]) noexcept
         {
@@ -100,6 +109,42 @@ namespace render::cpu::RASTERMINAL_ISA
 #else
             static_cast<void>(p);
 #endif
+        }
+
+        void normalize3(float v[3]) noexcept
+        {
+            const float squared = dot3(v, v);
+            const float factor = squared > 0.0f ? 1.0f / std::sqrt(squared) : 0.0f;
+            v[0] *= factor;
+            v[1] *= factor;
+            v[2] *= factor;
+        }
+
+        // The tangent frame of a normal-mapped triangle, after setup() wrote its normals with the
+        // facing `sign`.
+        void tangent_frame(const ShadeInstance &in, const uint32_t *index, float sign, Triangle &t) noexcept
+        {
+            // With d the determinant's sign, the front face's frame is n_f = d C n (the cofactor
+            // normal follows the winding, which a mirror turns to the back), t_f = M t and
+            // w_f = d w: under a mirror cross(n_f, t_f) reverses against the mirrored bitangent
+            // M b. Shading wants normal_mapped(n_f, t_f, w_f) times the facing f = sign d, and
+            // negating all three arguments negates the result, so the frame here is
+            // f n_f = sign C n, f t_f = sign d M t and f w_f = sign w.
+            const float turn = sign * in.determinant_sign;
+            for (size_t k = 0; k < 3; ++k)
+            {
+                const vec4 &tangent = in.tangents[index[k]];
+                t.handedness[k] = sign * tangent.w;
+                for (size_t r = 0; r < 3; ++r)
+                {
+                    t.tangent[k][r] = turn * ((in.rows[r][0] * tangent.x) + (in.rows[r][1] * tangent.y) +
+                                              (in.rows[r][2] * tangent.z));
+                }
+                // Unit vectors at the vertices, as a mesh baked with this transform stores them, so
+                // the map's tilt does not depend on the instance's scale.
+                normalize3(t.normal[k]);
+                normalize3(t.tangent[k]);
+            }
         }
 
         void setup(const ShadeInstance &in, uint32_t primitive, Triangle &t) noexcept
@@ -152,6 +197,17 @@ namespace render::cpu::RASTERMINAL_ISA
                     t.normal[k][r] = sign * ((row[0] * n.x) + (row[1] * n.y) + (row[2] * n.z));
                 }
             }
+            t.used_slots = in.material->textured_slots;
+            const bool mapped = (t.used_slots & NORMAL_BIT) != 0;
+            if (mapped && in.tangents != nullptr)
+            {
+                tangent_frame(in, index, sign, t);
+            }
+            else if (mapped)
+            {
+                std::memset(t.tangent, 0, sizeof(t.tangent));
+                std::memset(t.handedness, 0, sizeof(t.handedness));
+            }
             constexpr float unorm16 = 1.0f / 65535.0f;
             for (size_t k = 0; k < 3; ++k)
             {
@@ -165,8 +221,9 @@ namespace render::cpu::RASTERMINAL_ISA
                 t.color[k][1] = static_cast<float>(c.g) * unorm16;
                 t.color[k][2] = static_cast<float>(c.b) * unorm16;
             }
-            for (size_t s = 0; s < CORE_SLOTS; ++s)
+            for (uint32_t used = t.used_slots; used != 0; used &= used - 1)
             {
+                const auto s = static_cast<size_t>(std::countr_zero(used));
                 for (size_t k = 0; k < 3; ++k)
                 {
                     const vec2 uv = in.uvs[s] != nullptr ? in.uvs[s][index[k]] : vec2{};
@@ -185,7 +242,9 @@ namespace render::cpu::RASTERMINAL_ISA
             alignas(32) float normal[3][3][8];
             alignas(32) float geometric[3][8];
             alignas(32) float color[3][3][8];
-            alignas(32) float uv[CORE_SLOTS][3][2][8];
+            alignas(32) float tangent[3][3][8];
+            alignas(32) float handedness[3][8];
+            alignas(32) float uv[TEXTURE_SLOTS][3][2][8];
         };
 
         void put(Lanes &l, size_t lane, const Triangle &t) noexcept
@@ -201,8 +260,23 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 l.geometric[k][lane] = t.geometric[k];
             }
-            for (size_t s = 0; s < CORE_SLOTS; ++s)
+            // A slot the lane's material does not sample keeps an earlier triangle's finite
+            // values (Lanes starts zeroed): only the groups of other materials read it, and
+            // their results for this lane are discarded.
+            if ((t.used_slots & NORMAL_BIT) != 0)
             {
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        l.tangent[c][k][lane] = t.tangent[k][c];
+                    }
+                    l.handedness[k][lane] = t.handedness[k];
+                }
+            }
+            for (uint32_t used = t.used_slots; used != 0; used &= used - 1)
+            {
+                const auto s = static_cast<size_t>(std::countr_zero(used));
                 for (size_t k = 0; k < 3; ++k)
                 {
                     l.uv[s][k][0][lane] = t.uv[s][k][0];
@@ -329,17 +403,29 @@ namespace render::cpu::RASTERMINAL_ISA
             return (v.x * 0.2126f) + (v.y * 0.7152f) + (v.z * 0.0722f);
         }
 
-        // The metallic-roughness inputs of PLAN 5.4.2.
+        // The material inputs of PLAN 5.4.2.
         struct Surface
         {
-            real3 base_color;
+            real3 base_color; // the diffuse color of specular-glossiness
             f32x8 metallic;
             f32x8 roughness;
             f32x8 ior;
             real3 emissive;
+            real3 f0;        // specular-glossiness only
+            real3 normal;    // unit, toward the viewer's side
+            f32x8 occlusion; // the weight of indirect light
         };
 
-        Surface evaluate(const ShadeMaterial &m, const Barycentrics &bc, const Lanes &l, const float *srgb) noexcept
+        // `n` is the shading normal without a normal map and `frame_normal` the unnormalized one a
+        // normal map perturbs.
+        Surface evaluate(
+            const ShadeMaterial &m,
+            const Barycentrics &bc,
+            const Lanes &l,
+            const float *srgb,
+            const real3 &n,
+            const real3 &frame_normal
+        ) noexcept
         {
             Surface s;
             s.base_color = real3(m.base_color[0], m.base_color[1], m.base_color[2]);
@@ -347,46 +433,87 @@ namespace render::cpu::RASTERMINAL_ISA
             s.roughness = f32x8(m.roughness);
             s.ior = f32x8(m.ior);
             s.emissive = real3(m.emissive[0], m.emissive[1], m.emissive[2]);
-            // TODO(4.2): specular-glossiness materials take F0 from `specular` here; until then
-            // they shade as metallic-roughness from their diffuse color and 1 - glossiness.
+            s.f0 = real3(m.specular[0], m.specular[1], m.specular[2]);
+            s.normal = n;
+            s.occlusion = f32x8(1.0f);
             // TODO(5.2): look.textures off skips the samples below.
-            const auto slot = [&m](CoreSlot k) -> const ShadeSlot & { return m.slots[static_cast<size_t>(k)]; };
-            const auto uv = [&l](CoreSlot k) -> const float(&)[3][2][8] { return l.uv[static_cast<size_t>(k)]; };
+            const auto slot = [&m](CoreSlot k) -> const ShadeSlot & { return m.slots[slot_index(k)]; };
+            const auto uv = [&l](CoreSlot k) -> const float(&)[3][2][8] { return l.uv[slot_index(k)]; };
+            const auto sampled = [&](CoreSlot k, bool srgb_color)
+            { return sample_slot(slot(k), slot_coords(slot(k), bc, uv(k)), srgb_color, srgb); };
             if (slot(CoreSlot::BaseColor).texture != nullptr)
             {
-                const ShadeSlot &base = slot(CoreSlot::BaseColor);
-                const wide::real4 texel = sample_slot(base, slot_coords(base, bc, uv(CoreSlot::BaseColor)), true, srgb);
+                const wide::real4 texel = sampled(CoreSlot::BaseColor, true);
                 s.base_color = s.base_color * real3(texel.x, texel.y, texel.z);
             }
             s.base_color = s.base_color * real3(bc.at(l.color[0]), bc.at(l.color[1]), bc.at(l.color[2]));
+            if (m.unlit)
+            {
+                return s;
+            }
             const ShadeSlot &metal = slot(CoreSlot::Metallic);
             const ShadeSlot &rough = slot(CoreSlot::Roughness);
             if (m.packed_metallic_roughness)
             {
-                const wide::real4 texel =
-                    sample_slot(metal, slot_coords(metal, bc, uv(CoreSlot::Metallic)), false, srgb);
+                const wide::real4 texel = sampled(CoreSlot::Metallic, false);
                 s.metallic = s.metallic * channel_of(texel, metal.channel);
                 s.roughness = s.roughness * channel_of(texel, rough.channel);
+                if (m.packed_occlusion)
+                {
+                    const ShadeSlot &occlusion = slot(CoreSlot::Occlusion);
+                    s.occlusion = wide::occlusion_weight(channel_of(texel, occlusion.channel), f32x8(occlusion.scale));
+                }
             }
             else
             {
                 if (metal.texture != nullptr)
                 {
-                    const wide::real4 texel =
-                        sample_slot(metal, slot_coords(metal, bc, uv(CoreSlot::Metallic)), false, srgb);
-                    s.metallic = s.metallic * channel_of(texel, metal.channel);
+                    s.metallic = s.metallic * channel_of(sampled(CoreSlot::Metallic, false), metal.channel);
                 }
                 if (rough.texture != nullptr)
                 {
-                    const wide::real4 texel =
-                        sample_slot(rough, slot_coords(rough, bc, uv(CoreSlot::Roughness)), false, srgb);
-                    s.roughness = s.roughness * channel_of(texel, rough.channel);
+                    s.roughness = s.roughness * channel_of(sampled(CoreSlot::Roughness, false), rough.channel);
                 }
+            }
+            if (m.specular_glossiness)
+            {
+                const ShadeSlot &gloss = slot(CoreSlot::Glossiness);
+                f32x8 glossiness(1.0f);
+                if (slot(CoreSlot::Specular).texture != nullptr)
+                {
+                    const wide::real4 texel = sampled(CoreSlot::Specular, true);
+                    s.f0 = s.f0 * real3(texel.x, texel.y, texel.z);
+                    glossiness = texel.w;
+                }
+                if (gloss.texture != nullptr && !m.packed_specular_glossiness)
+                {
+                    glossiness = channel_of(sampled(CoreSlot::Glossiness, false), gloss.channel);
+                }
+                // Roughness holds 1 - the glossiness factor; without a texture it stays as it is.
+                if (gloss.texture != nullptr)
+                {
+                    s.roughness = 1.0f - ((1.0f - s.roughness) * glossiness);
+                }
+            }
+            if (slot(CoreSlot::Normal).texture != nullptr)
+            {
+                const wide::real4 texel = sampled(CoreSlot::Normal, false);
+                const real3 tangent(bc.at(l.tangent[0]), bc.at(l.tangent[1]), bc.at(l.tangent[2]));
+                s.normal = wide::normal_mapped(
+                    frame_normal, tangent, bc.at(l.handedness), real3(texel.x, texel.y, texel.z),
+                    f32x8(slot(CoreSlot::Normal).scale)
+                );
+            }
+            if (slot(CoreSlot::Occlusion).texture != nullptr && !m.packed_occlusion)
+            {
+                const ShadeSlot &occlusion = slot(CoreSlot::Occlusion);
+                s.occlusion = wide::occlusion_weight(
+                    channel_of(sampled(CoreSlot::Occlusion, false), occlusion.channel), f32x8(occlusion.scale)
+                );
             }
             if (slot(CoreSlot::Emissive).texture != nullptr)
             {
-                const ShadeSlot &glow = slot(CoreSlot::Emissive);
-                const wide::real4 texel = sample_slot(glow, slot_coords(glow, bc, uv(CoreSlot::Emissive)), true, srgb);
+                const wide::real4 texel = sampled(CoreSlot::Emissive, true);
                 s.emissive = s.emissive * real3(texel.x, texel.y, texel.z);
             }
             return s;
@@ -395,8 +522,9 @@ namespace render::cpu::RASTERMINAL_ISA
         Surface merge(const m32x8 &m, const Surface &a, const Surface &b) noexcept
         {
             return { wide::select(m, a.base_color, b.base_color), simd::select(m, a.metallic, b.metallic),
-                     simd::select(m, a.roughness, b.roughness), simd::select(m, a.ior, b.ior),
-                     wide::select(m, a.emissive, b.emissive) };
+                     simd::select(m, a.roughness, b.roughness),   simd::select(m, a.ior, b.ior),
+                     wide::select(m, a.emissive, b.emissive),     wide::select(m, a.f0, b.f0),
+                     wide::select(m, a.normal, b.normal),         simd::select(m, a.occlusion, b.occlusion) };
         }
 
         real3 broadcast(const float v[3]) noexcept
@@ -404,19 +532,58 @@ namespace render::cpu::RASTERMINAL_ISA
             return { f32x8(v[0]), f32x8(v[1]), f32x8(v[2]) };
         }
 
-        // The frame's punctual lights (PLAN 5.4.4); ambient lights light the diffuse albedo only.
+        // The material models among a run's lit lanes: the lanes of `Both` that take
+        // specular-glossiness are in `glossy`.
+        enum class Model : uint8_t
+        {
+            MetallicRoughness,
+            SpecularGlossiness,
+            Both,
+        };
+
+        struct Models
+        {
+            Model model = Model::MetallicRoughness;
+            m32x8 glossy;
+        };
+
+        real3 diffuse_albedo(const Models &models, const Surface &s) noexcept
+        {
+            if (models.model == Model::MetallicRoughness)
+            {
+                return s.base_color * (1.0f - s.metallic);
+            }
+            const real3 glossy = wide::specular_glossiness_diffuse(s.base_color, s.f0);
+            if (models.model == Model::SpecularGlossiness)
+            {
+                return glossy;
+            }
+            return wide::select(models.glossy, glossy, s.base_color * (1.0f - s.metallic));
+        }
+
+        // The frame's punctual lights (PLAN 5.4.4). Ambient lights light the diffuse albedo; they are
+        // indirect light, so the occlusion map weights them as it weights image light.
         real3 direct_light(
-            const ShadeFrame &f, const Surface &s, const real3 &n, const real3 &v, const real3 &p, const f32x8 &n_dot_v
+            const ShadeFrame &f,
+            const Surface &s,
+            const Models &models,
+            const real3 &v,
+            const real3 &p,
+            const f32x8 &n_dot_v
         ) noexcept
         {
+            const real3 &n = s.normal;
             real3 sum(0.0f);
+            real3 ambient(0.0f);
+            bool ambient_lit = false;
             for (size_t i = 0; i < f.light_count; ++i)
             {
                 const ShadeLight &light = f.lights[i];
                 const real3 radiance = broadcast(light.radiance);
                 if (light.type == frame::LightType::Ambient)
                 {
-                    sum = sum + (radiance * s.base_color * (1.0f - s.metallic));
+                    ambient = ambient + radiance;
+                    ambient_lit = true;
                     continue;
                 }
                 const real3 travel = broadcast(light.direction);
@@ -447,10 +614,25 @@ namespace render::cpu::RASTERMINAL_ISA
                 const f32x8 n_dot_l = wide::saturate(wide::dot(n, l));
                 const f32x8 n_dot_h = wide::saturate(wide::dot(n, h));
                 const f32x8 v_dot_h = wide::saturate(wide::dot(v, h));
-                const real3 reflected =
-                    wide::brdf_direct(s.base_color, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h);
+                real3 reflected;
+                if (models.model != Model::SpecularGlossiness)
+                {
+                    reflected = wide::brdf_direct(
+                        s.base_color, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h
+                    );
+                }
+                if (models.model != Model::MetallicRoughness)
+                {
+                    const real3 glossy =
+                        wide::brdf_direct_specular(s.base_color, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h);
+                    reflected = models.model == Model::Both ? wide::select(models.glossy, glossy, reflected) : glossy;
+                }
                 // TODO(4.4): the light's shadow map scales its falloff when look.shadows is on.
                 sum = sum + (reflected * radiance * falloff);
+            }
+            if (ambient_lit)
+            {
+                sum = sum + (ambient * diffuse_albedo(models, s) * s.occlusion);
             }
             return sum;
         }
@@ -462,12 +644,14 @@ namespace render::cpu::RASTERMINAL_ISA
                      (d.x * rows[2][0]) + (d.y * rows[2][1]) + (d.z * rows[2][2]) };
         }
 
-        // Split-sum specular and SH diffuse from the frame's environment (PLAN 5.4.3).
+        // Split-sum specular and SH diffuse from the frame's environment (PLAN 5.4.3), weighted by
+        // the occlusion map.
         real3 image_light(
-            const ShadeFrame &f, const Surface &s, const real3 &n, const real3 &v, const f32x8 &n_dot_v
+            const ShadeFrame &f, const Surface &s, const Models &models, const real3 &v, const f32x8 &n_dot_v
         ) noexcept
         {
             const ShadeEnvironment &env = *f.environment;
+            const real3 &n = s.normal;
             // The roughness alpha_of clamps to, which the table and the cube are read at.
             const f32x8 roughness = simd::max(s.roughness, f32x8(0.03f));
             const real3 reflected = (n * (2.0f * wide::dot(n, v))) - v;
@@ -482,15 +666,35 @@ namespace render::cpu::RASTERMINAL_ISA
                                    broadcast(env.sh[6]), broadcast(env.sh[7]), broadcast(env.sh[8]) };
             const real3 irradiance = wide::sh_irradiance(sh, rotate(f.environment_rows, n));
             const f32x8 intensity(f.environment_intensity);
-            // TODO(4.2, 4.5): the occlusion map, and ambient occlusion when look.ao is on, scale
-            // this indirect light.
-            return wide::ibl_radiance(
-                s.base_color, s.metallic, roughness, s.ior, n_dot_v, scale, bias, prefiltered * intensity,
-                irradiance * intensity
-            );
+            // TODO(4.5): ambient occlusion, when look.ao is on, scales this indirect light.
+            real3 light;
+            if (models.model != Model::SpecularGlossiness)
+            {
+                light = wide::ibl_radiance(
+                    s.base_color, s.metallic, roughness, s.ior, n_dot_v, scale, bias, prefiltered * intensity,
+                    irradiance * intensity
+                );
+            }
+            if (models.model != Model::MetallicRoughness)
+            {
+                const real3 glossy = wide::ibl_radiance_specular(
+                    s.base_color, s.f0, roughness, n_dot_v, scale, bias, prefiltered * intensity, irradiance * intensity
+                );
+                light = models.model == Model::Both ? wide::select(models.glossy, glossy, light) : glossy;
+            }
+            return light * s.occlusion;
         }
 
-        // The radiance of the covered lanes of the run at render pixel (x0, y).
+        m32x8 lanes_of(uint32_t bits) noexcept
+        {
+            return (i32x8(static_cast<int32_t>(bits)) & simd::load(lane_bit)) != 0;
+        }
+
+#include "src/render/cpu/layers.h"
+
+        // The radiance of the covered lanes of the run at render pixel (x0, y). `Compiled` is the
+        // set of layers whose hooks the run has compiled in (layers.h).
+        template <uint32_t Compiled>
         real3 shade_run(
             const ShadeFrame &f,
             const TileJob &tile,
@@ -536,8 +740,13 @@ namespace render::cpu::RASTERMINAL_ISA
                     {
                         prefetch(in.colors + index[k]);
                     }
-                    for (const vec2 *uvs : in.uvs)
+                    if (in.tangents != nullptr)
                     {
+                        prefetch(in.tangents + index[k]);
+                    }
+                    for (uint32_t used = in.material->textured_slots; used != 0; used &= used - 1)
+                    {
+                        const vec2 *uvs = in.uvs[static_cast<size_t>(std::countr_zero(used))];
                         if (uvs != nullptr)
                         {
                             prefetch(uvs + index[k]);
@@ -563,10 +772,24 @@ namespace render::cpu::RASTERMINAL_ISA
             const f32x8 py(1.0f - ((static_cast<float>(y) + 0.5f) * f.ndc_y));
             const Barycentrics bc = barycentrics(lanes, px, py, f.ndc_x, f.ndc_y);
 
+            const real3 p(bc.at(lanes.position[0]), bc.at(lanes.position[1]), bc.at(lanes.position[2]));
+            const real3 interpolated(bc.at(lanes.normal[0]), bc.at(lanes.normal[1]), bc.at(lanes.normal[2]));
+            const real3 geometric = wide::normalize(lanes3(lanes.geometric));
+            const f32x8 squared = wide::dot(interpolated, interpolated);
+            const m32x8 smooth = squared > 0.0f;
+            // TODO(5.2): look.flat_shading takes the geometric normal, and the back-face tint marks
+            // back-facing pixels.
+            const real3 n = wide::select(smooth, interpolated * wide::rsqrt(squared), geometric);
+            const real3 frame_normal = wide::select(smooth, interpolated, geometric);
+
             // Each distinct material evaluates for all lanes and keeps its own.
             Surface surface{};
+            uint32_t glossy = 0;
+            uint32_t unlit = 0;
+            std::array<const ShadeMaterial *, 8> group_material{};
+            std::array<uint32_t, 8> group_lanes{};
+            size_t groups = 0;
             uint32_t pending = covered;
-            const i32x8 bits = simd::load(lane_bit);
             while (pending != 0)
             {
                 const ShadeMaterial *m = materials[static_cast<size_t>(std::countr_zero(pending))];
@@ -575,30 +798,76 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     group |= materials[i] == m ? (pending & (1u << i)) : 0u;
                 }
-                const Surface s = evaluate(*m, bc, lanes, f.srgb_table);
-                surface = merge((i32x8(static_cast<int32_t>(group)) & bits) != 0, s, surface);
+                const Surface s = evaluate(*m, bc, lanes, f.srgb_table, n, frame_normal);
+                surface = group == covered ? s : merge(lanes_of(group), s, surface);
+                glossy |= m->specular_glossiness ? group : 0u;
+                unlit |= m->unlit ? group : 0u;
+                group_material[groups] = m;
+                group_lanes[groups] = group;
+                ++groups;
                 pending &= ~group;
             }
+            if (unlit == covered)
+            {
+                return surface.base_color;
+            }
 
-            const real3 p(bc.at(lanes.position[0]), bc.at(lanes.position[1]), bc.at(lanes.position[2]));
-            const real3 interpolated(bc.at(lanes.normal[0]), bc.at(lanes.normal[1]), bc.at(lanes.normal[2]));
-            const real3 geometric = wide::normalize(lanes3(lanes.geometric));
-            const f32x8 squared = wide::dot(interpolated, interpolated);
-            // TODO(4.2): normal maps perturb this normal.
-            // TODO(5.2): look.flat_shading takes the geometric normal, and the back-face tint marks
-            // back-facing pixels.
-            const real3 n = wide::select(squared > 0.0f, interpolated * wide::rsqrt(squared), geometric);
             const real3 v = f.orthographic ? broadcast(f.toward_eye) : wide::normalize(-p);
-            const f32x8 n_dot_v = wide::clamp(wide::dot(n, v), 1e-4f, 1.0f);
-
-            // TODO(4.2): unlit materials return their base color here, without lighting.
-            real3 radiance = surface.emissive + direct_light(f, surface, n, v, p, n_dot_v);
+            const f32x8 n_dot_v = wide::clamp(wide::dot(surface.normal, v), 1e-4f, 1.0f);
+            Models models;
+            const uint32_t lit = covered & ~unlit;
+            if ((glossy & lit) != 0)
+            {
+                models.model = (glossy & lit) == lit ? Model::SpecularGlossiness : Model::Both;
+                models.glossy = lanes_of(glossy);
+            }
+            real3 radiance = surface.emissive + direct_light(f, surface, models, v, p, n_dot_v);
             if (f.image_light)
             {
-                radiance = radiance + image_light(f, surface, n, v, n_dot_v);
+                radiance = radiance + image_light(f, surface, models, v, n_dot_v);
             }
-            // TODO(4.2): the lightmap layer's result hook multiplies the lit radiance here.
-            return radiance;
+            if constexpr (Compiled != 0)
+            {
+                const LayerInputs in{ &bc, &lanes, f.srgb_table };
+                for (size_t g = 0; g < groups; ++g)
+                {
+                    const ShadeMaterial &m = *group_material[g];
+                    if ((m.layer_mask & Compiled) != 0 && !m.unlit)
+                    {
+                        const real3 hooked = LayerRows::result<Compiled>(m, in, radiance);
+                        radiance = group_lanes[g] == covered ? hooked
+                                                             : wide::select(lanes_of(group_lanes[g]), hooked, radiance);
+                    }
+                }
+            }
+            // Unlit materials take their base color, unlit by anything.
+            return unlit == 0 ? radiance : wide::select(lanes_of(unlit), surface.base_color, radiance);
+        }
+
+        // The layers of the materials the tile's pixels show, without a look at the pixels when the
+        // frame's materials have none.
+        uint32_t tile_layers(const ShadeFrame &f, const TileJob &tile, uint32_t rows) noexcept
+        {
+            if (f.layer_mask == 0)
+            {
+                return 0;
+            }
+            uint32_t mask = 0;
+            uint32_t last = NO_GEOMETRY;
+            for (size_t i = 0; i < size_t{ rows } * TILE_SIZE; ++i)
+            {
+                const uint32_t instance = tile.instance[i];
+                if (instance != last && instance != NO_GEOMETRY)
+                {
+                    last = instance;
+                    mask |= f.instances[instance].material->layer_mask;
+                    if (mask == f.layer_mask)
+                    {
+                        break;
+                    }
+                }
+            }
+            return mask;
         }
 
         // wide::encode_unorm8 by ShadeFrame::encode_table. NaN clamps to ENCODE_FLOOR and takes
@@ -669,6 +938,8 @@ namespace render::cpu::RASTERMINAL_ISA
         lane_keys.fill(~uint64_t{ 0 });
         Triangle cached{};
         uint64_t cached_key = ~uint64_t{ 0 };
+        // A tile without layered materials runs the instantiation without hooks.
+        const bool layered = tile_layers(frame, tile, end_y) != 0;
         for (uint32_t row = 0; row < end_y; ++row)
         {
             for (uint32_t column = 0; column < TILE_SIZE; column += 8)
@@ -684,10 +955,14 @@ namespace render::cpu::RASTERMINAL_ISA
                 real3 l(0.0f);
                 if (!frame.stand_in)
                 {
-                    l = shade_run(
-                        frame, tile, offset, tile.x + column, tile.y + row, covered, lanes, lane_keys, cached,
-                        cached_key
-                    );
+                    l = layered ? shade_run<ALL_LAYERS>(
+                                      frame, tile, offset, tile.x + column, tile.y + row, covered, lanes, lane_keys,
+                                      cached, cached_key
+                                  )
+                                : shade_run<0>(
+                                      frame, tile, offset, tile.x + column, tile.y + row, covered, lanes, lane_keys,
+                                      cached, cached_key
+                                  );
                     // NaN becomes 0 before the clamp to the half range.
                     l = wide::select(hit, wide::min(wide::max(l, 0.0f), MAX_HALF), real3(0.0f));
                 }

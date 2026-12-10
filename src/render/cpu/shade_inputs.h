@@ -55,12 +55,13 @@ namespace render::cpu
     {
       public:
         // Converts what the kernels read of `scene`: the materials, the environments and the
-        // BRDF table, on `pool`. The images the core material slots use are sampled in place, so
-        // `scene` must stay alive and unchanged while frames render. Throws std::runtime_error
-        // when the conversion needs more than `budget` bytes, before allocating it, and
-        // std::out_of_range for a material naming a texture, a texture naming an image or
-        // sampler, a slot naming a channel the scene does not have, or an image whose levels or
-        // RGBA8 tail lie past its texels.
+        // BRDF table, on `pool`. The images the material slots use and the primitives' streams
+        // are read in place, so `scene` must stay alive and unchanged while frames render. Throws
+        // std::runtime_error when the conversion needs more than `budget` bytes, before
+        // allocating it, and std::out_of_range for a material naming a texture, a layer or layer
+        // blocks, a texture naming an image or sampler, a slot naming a channel the scene does not
+        // have, a layer block without its texture, or an image whose levels or RGBA8 tail lie past
+        // its texels.
         void upload(
             const prep::PreparedScene &scene, uint64_t budget, platform::ThreadPool &pool, platform::Progress &progress
         );
