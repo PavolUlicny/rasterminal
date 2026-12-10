@@ -2,8 +2,10 @@
 
 #include "src/render/image.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 // An RGBA8 image for presenter tests. Rows may carry padding past width * 4, filled with a
@@ -35,11 +37,13 @@ struct TestImage
 
     void fill(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255)
     {
-        for (uint32_t y = 0; y < height; y++)
+        const std::array<uint8_t, 4> pixel = { r, g, b, a };
+        for (size_t y = 0; y < height; y++)
         {
-            for (uint32_t x = 0; x < width; x++)
+            uint8_t *row = bytes.data() + (y * stride);
+            for (size_t x = 0; x < width; x++)
             {
-                set(x, y, r, g, b, a);
+                std::memcpy(row + (x * 4u), pixel.data(), pixel.size());
             }
         }
     }
