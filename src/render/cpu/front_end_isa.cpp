@@ -6,6 +6,7 @@
 // level, and a compact record's depth equals what raster_isa.cpp computes for the triangle.
 
 #include "src/math/linalg.h"
+#include "src/platform/compiler.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/raster.h"
