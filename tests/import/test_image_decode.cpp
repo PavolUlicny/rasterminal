@@ -4,7 +4,9 @@
 #include "tests/webp_fixtures.h"
 #include "src/import/decode/image_decode.h"
 
+#include <array>
 #include <climits>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -516,18 +518,34 @@ namespace
         return out;
     }
 
-    void expect_stb_floats(const uint8_t *data, size_t size)
+    void expect_floats(const uint8_t *data, size_t size, const std::vector<uint8_t> &floats)
     {
         const scene::Image image = decode(data, size);
         ASSERT_EQ(image.format, scene::PixelFormat::RGBA32F);
         ASSERT_EQ(image.source_channels, scene::SourceChannels::RGB);
         ASSERT_EQ(image.levels.size(), size_t{ 1 });
-        ASSERT_TRUE(image.levels[0].pixels == stb_floats(data, size));
+        ASSERT_TRUE(image.levels[0].pixels == floats);
     }
 
-    void expect_stb_floats(const std::vector<uint8_t> &file)
+    void expect_floats(const std::vector<uint8_t> &file, const std::vector<uint8_t> &floats)
     {
-        expect_stb_floats(file.data(), file.size());
+        expect_floats(file.data(), file.size(), floats);
+    }
+
+    // The floats stb_image gives for RGBE texels: each channel times 2^(e - 136), black at e = 0.
+    std::vector<uint8_t> rgbe_floats(const std::vector<uint8_t> &texels)
+    {
+        std::vector<uint8_t> out(texels.size() * sizeof(float));
+        for (size_t i = 0; i < texels.size(); i += 4)
+        {
+            const int e = texels[i + 3];
+            const float scale = e == 0 ? 0.0f : std::ldexp(1.0f, e - 136);
+            const std::array<float, 4> rgba = { static_cast<float>(texels[i]) * scale,
+                                                static_cast<float>(texels[i + 1]) * scale,
+                                                static_cast<float>(texels[i + 2]) * scale, 1.0f };
+            std::memcpy(out.data() + (i * sizeof(float)), rgba.data(), sizeof(rgba));
+        }
+        return out;
     }
 
     void expect_failure(const std::vector<uint8_t> &file)
@@ -538,17 +556,22 @@ namespace
 
 TEST(image_decode, radiance_matches_stb_image)
 {
-    expect_stb_floats(assets::default_environment_hdr, std::size(assets::default_environment_hdr));
-    // Narrower than 8, scanlines are flat.
-    expect_stb_floats(radiance_file(5, 3, rgbe_texels(15)));
+    const uint8_t *environment = assets::default_environment_hdr;
+    const size_t size = std::size(assets::default_environment_hdr);
+    expect_floats(environment, size, stb_floats(environment, size));
+    // The synthetic files are checked against the texels they encode: GCC 15 builds of this file
+    // get stb_image's flat files wrong after the first row, though the same code built alone
+    // reads them right. Narrower than 8, scanlines are flat.
+    const std::vector<uint8_t> narrow = rgbe_texels(15);
+    expect_floats(radiance_file(5, 3, narrow), rgbe_floats(narrow));
     // At 8 or wider a first scanline without the run-length marker makes the image flat.
     std::vector<uint8_t> flat = rgbe_texels(size_t{ 19 } * 4);
     flat[0] = 200;
-    expect_stb_floats(radiance_file(19, 4, flat));
+    expect_floats(radiance_file(19, 4, flat), rgbe_floats(flat));
     for (const uint32_t width : { 8U, 37U, 300U })
     {
         const std::vector<uint8_t> texels = rgbe_texels(size_t{ width } * 3);
-        expect_stb_floats(radiance_file(width, 3, rle_scanlines(texels, width, 3)));
+        expect_floats(radiance_file(width, 3, rle_scanlines(texels, width, 3)), rgbe_floats(texels));
     }
 }
 
