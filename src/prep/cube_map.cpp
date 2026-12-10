@@ -1,6 +1,7 @@
 #include "src/prep/cube_map.h"
 
 #include "src/math/linalg.h"
+#include "src/platform/compiler.h"
 #include "src/platform/thread_pool.h"
 
 #include <algorithm>
@@ -428,7 +429,7 @@ namespace prep
         return out;
     }
 
-    void add_bordered(
+    RASTERMINAL_NOINLINE void add_bordered(
         const BorderedCube &cube,
         size_t level,
         float fraction,
