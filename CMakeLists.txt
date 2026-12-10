@@ -349,9 +349,11 @@ set_property(SOURCE src/import/triangulate.cpp src/import/numbers.cpp APPEND PRO
 # Environment preparation gives the same bytes for any pool size. Fast math lets each inlined
 # copy of a range body reassociate its sample sums differently (GCC 15 does), so the serial and
 # pooled paths disagree. The BRDF table shares inline GGX sampling with the environment, and the
-# linker keeps one out-of-line copy, so both files need the same flags. MSVC gets the same through
-# a pragma in each file.
-set_property(SOURCE src/prep/environment.cpp src/prep/cube_map.cpp src/prep/brdf_table.cpp APPEND PROPERTY COMPILE_OPTIONS
+# linker keeps one out-of-line copy, so both files need the same flags. The spherical harmonics
+# projection gives other bits out of line with fast math than inlined into environment.cpp, which
+# LTO decides. MSVC gets the same through a pragma in each file.
+set_property(SOURCE src/prep/environment.cpp src/prep/cube_map.cpp src/prep/brdf_table.cpp
+  src/prep/spherical_harmonics.cpp APPEND PROPERTY COMPILE_OPTIONS
   $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
     ${RASTERMINAL_CLANG_CL_STRICT_FP})
 # Vendored C code gets the common speed flags but none of the aggressive C++ flags. ufbx needs

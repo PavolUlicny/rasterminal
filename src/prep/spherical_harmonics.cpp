@@ -11,6 +11,12 @@
 #include <numbers>
 #include <vector>
 
+// Results must not depend on inlining; see the CMake note on the environment files.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma float_control(precise, on)
+#pragma fp_contract(off)
+#endif
+
 namespace prep
 {
     namespace
