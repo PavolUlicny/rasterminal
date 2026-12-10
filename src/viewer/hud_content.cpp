@@ -209,6 +209,7 @@ namespace viewer
         {
             bool on;
             std::string_view text;
+            std::string_view short_text;
         };
         const std::array<Tag, 10> tags = { {
             { state.orthographic, "Ortho" },
@@ -220,18 +221,15 @@ namespace viewer
             { look.shadows, "Shadows" },
             { look.ground, "Ground" },
             { look.ao, "AO" },
-            { state.headlight, "Headlight" },
+            { state.headlight, state.headlight_automatic ? "Headlight (no other light)" : "Headlight",
+              state.headlight_automatic ? "Headlight" : "" },
         } };
         for (size_t i = 0; i < tags.size(); ++i)
         {
             if (tags[i].on)
             {
-                fields.push_back({ std::string(tags[i].text),
-                                   {},
-                                   TAG_PRIORITY - static_cast<uint32_t>(i),
-                                   0,
-                                   ui::Role::Normal,
-                                   ui::Column::Left });
+                fields.push_back({ std::string(tags[i].text), std::string(tags[i].short_text),
+                                   TAG_PRIORITY - static_cast<uint32_t>(i), 0, ui::Role::Normal, ui::Column::Left });
             }
         }
 

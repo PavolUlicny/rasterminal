@@ -35,10 +35,6 @@ namespace viewer
 
         // Every action the viewer cannot do yet, with the PLAN 10 task that wires it.
         constexpr std::array PENDING = {
-            // TODO(4.4): shadows, the ground catcher and the headlight.
-            Pending{ Action::ToggleShadows, "4.4" },
-            Pending{ Action::ToggleGround, "4.4" },
-            Pending{ Action::ToggleHeadlight, "4.4" },
             // TODO(4.5): ambient occlusion.
             Pending{ Action::ToggleAo, "4.5" },
             // TODO(4.6): backgrounds.
@@ -159,7 +155,8 @@ namespace viewer
         : m_input(input), m_camera(camera), m_launch(camera), m_scene_cameras(std::move(scene_cameras)),
           m_spin(settings.spin),
           m_spin_rate((settings.spin_direction == SpinDirection::Left ? 1.0 : -1.0) * settings.spin_speed * DEGREE),
-          m_hud(settings.hud), m_fps(settings.show_fps), m_input_enabled(settings.input)
+          m_headlight_automatic(input.headlight && !settings.headlight), m_hud(settings.hud), m_fps(settings.show_fps),
+          m_input_enabled(settings.input)
     {
         commit_camera();
     }
@@ -198,6 +195,19 @@ namespace viewer
             // The loop renders while continuous() holds, so turning it on needs no render here.
             m_spin = !m_spin;
             m_spin_from.reset();
+            return changes;
+        case Action::ToggleShadows:
+            m_input.look.shadows = !m_input.look.shadows;
+            changes.render = true;
+            return changes;
+        case Action::ToggleGround:
+            m_input.look.ground = !m_input.look.ground;
+            changes.render = true;
+            return changes;
+        case Action::ToggleHeadlight:
+            m_input.headlight = !m_input.headlight;
+            m_headlight_automatic = false;
+            changes.render = true;
             return changes;
         default:
             break;
@@ -489,6 +499,7 @@ namespace viewer
         }
         state.look = m_input.look;
         state.headlight = m_input.headlight;
+        state.headlight_automatic = m_headlight_automatic;
         if (m_input.scene_camera < m_scene_cameras.size())
         {
             state.scene_camera = m_scene_cameras[m_input.scene_camera].name;

@@ -378,3 +378,40 @@ TEST(launch, first_animation_of_a_file_without_any_is_none)
     ASSERT_TRUE(input.has_value());
     ASSERT_EQ(input->animation, scene::NONE);
 }
+
+// PLAN 5.4.4: with --environment none and no direct light in use, the image would be black.
+TEST(launch, the_headlight_turns_on_when_nothing_else_lights_the_scene)
+{
+    scene::Scene s;
+    s.scenes.emplace_back();
+    s.default_scene = 0;
+    const auto add_light = [&](scene::LightType type)
+    {
+        scene::Light light;
+        light.type = type;
+        s.lights.push_back(light);
+        scene::Node node;
+        node.light = static_cast<uint32_t>(s.lights.size() - 1);
+        s.scenes[0].nodes.push_back(static_cast<uint32_t>(s.nodes.size()));
+        s.nodes.push_back(node);
+    };
+    viewer::Settings settings;
+    const auto camera = viewer::launch_camera(settings, s, bounds_at({}, 1.0), 1.0);
+    ASSERT_TRUE(camera.has_value());
+    const auto headlight = [&]
+    {
+        const auto input = viewer::launch_input(settings, s, *camera, viewer::launch_look(settings), 64, 64);
+        ASSERT_TRUE(input.has_value());
+        return input->headlight;
+    };
+
+    ASSERT_FALSE(headlight()); // the default environment lights it
+    settings.environment.source = viewer::EnvironmentSource::None;
+    ASSERT_TRUE(headlight());
+    add_light(scene::LightType::Ambient);
+    ASSERT_TRUE(headlight());
+    add_light(scene::LightType::Point);
+    ASSERT_FALSE(headlight());
+    settings.scene_lights = false;
+    ASSERT_TRUE(headlight());
+}

@@ -73,7 +73,8 @@ namespace viewer
         using Clock = std::chrono::steady_clock;
 
         // `input` is the launch frame input (viewer::launch_input) for `camera`, whose camera
-        // this state replaces with its own. `scene_cameras` are the scene's, by index.
+        // this state replaces with its own; a headlight on there but not in `settings` is the
+        // automatic one. `scene_cameras` are the scene's, by index.
         State(
             const Settings &settings,
             const frame::FrameInput &input,
@@ -146,6 +147,9 @@ namespace viewer
         // The previous frame's start while spinning; unset when the next frame starts the count.
         std::optional<Clock::time_point> m_spin_from;
 
+        // The headlight is on because nothing else lights the scene (viewer::automatic_headlight),
+        // until `L` turns it off.
+        bool m_headlight_automatic;
         bool m_hud;
         bool m_fps;
         bool m_help = false;

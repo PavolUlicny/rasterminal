@@ -137,6 +137,10 @@ TEST(viewer_hud_content, every_field_in_bar_order)
 
     state.look.back_faces = frame::BackFaces::Highlighted;
     expect_field(find(state, "Back tint"), "", 34, 0, ui::Role::Normal);
+
+    // The automatic headlight names why it is on, and shortens to the plain tag.
+    state.headlight_automatic = true;
+    expect_field(find(state, "Headlight (no other light)"), "Headlight", 29, 0, ui::Role::Normal);
 }
 
 TEST(viewer_hud_content, message_kinds_set_the_role)

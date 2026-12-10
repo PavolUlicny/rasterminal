@@ -61,9 +61,13 @@ namespace viewer
     // unset. `dither` stays off: the app sets it for the outputs that dither.
     [[nodiscard]] frame::Look launch_look(const Settings &settings);
 
+    // Whether the headlight turns on by itself (PLAN 5.4.4): with --environment none and no file
+    // light other than an ambient one in use, the image would be black without it.
+    [[nodiscard]] bool automatic_headlight(const Settings &settings, const scene::Scene &scene);
+
     // The first frame's input: camera, up axis, animation and variant resolved against the scene,
-    // lights, look and output size at supersample 1. Fails on an unknown animation or variant,
-    // listing the file's.
+    // lights (the headlight on with --headlight or automatic_headlight), look and output size at
+    // supersample 1. Fails on an unknown animation or variant, listing the file's.
     [[nodiscard]] platform::Expected<frame::FrameInput, std::string> launch_input(
         const Settings &settings,
         const scene::Scene &scene,

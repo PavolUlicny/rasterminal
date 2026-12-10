@@ -209,10 +209,10 @@ TEST(viewer_state, help_blocks_other_actions_but_quit)
 TEST(viewer_state, unavailable_actions_name_themselves)
 {
     viewer::State state = launched();
-    const viewer::Changes changes = state.apply(viewer::Action::ToggleShadows, Clock::now());
+    const viewer::Changes changes = state.apply(viewer::Action::ToggleAo, Clock::now());
     ASSERT_TRUE(changes.hud);
     ASSERT_FALSE(changes.render);
-    expect_text(message_text(state), std::string("toggle-shadows is not available yet"));
+    expect_text(message_text(state), std::string("toggle-ao is not available yet"));
     const std::optional<viewer::HudMessage> message = state.hud(std::nullopt).message;
     ASSERT_TRUE(message.has_value());
     ASSERT_EQ(message->kind, viewer::MessageKind::Info);
@@ -245,7 +245,7 @@ TEST(viewer_state, every_action_is_wired_or_pending)
             expect_text(message_text(state), std::string(info.name) + " is not available yet");
         }
     }
-    expect_text(std::string(viewer::pending_task(viewer::Action::ToggleShadows)), std::string("4.4"));
+    expect_text(std::string(viewer::pending_task(viewer::Action::ToggleAo)), std::string("4.5"));
     expect_text(std::string(viewer::pending_task(viewer::Action::NextFile)), std::string("6.3"));
 }
 
@@ -304,6 +304,52 @@ TEST(viewer_state, fills_the_frame_input)
     ASSERT_TRUE(hud.look.edges);
     ASSERT_TRUE(hud.orthographic);
     ASSERT_FALSE(state.continuous());
+}
+
+TEST(viewer_state, shadows_ground_and_headlight_keys_toggle_the_frame_input)
+{
+    for (const viewer::Action action :
+         { viewer::Action::ToggleShadows, viewer::Action::ToggleGround, viewer::Action::ToggleHeadlight })
+    {
+        ASSERT_TRUE(viewer::pending_task(action).empty());
+    }
+    viewer::State state = launched();
+    const Clock::time_point now = Clock::now();
+    ASSERT_TRUE(state.apply(viewer::Action::ToggleShadows, now).render);
+    ASSERT_TRUE(state.frame_input().look.shadows);
+    ASSERT_TRUE(state.apply(viewer::Action::ToggleGround, now).render);
+    ASSERT_TRUE(state.frame_input().look.ground);
+    ASSERT_TRUE(state.apply(viewer::Action::ToggleHeadlight, now).render);
+    ASSERT_TRUE(state.frame_input().headlight);
+    ASSERT_FALSE(state.hud(std::nullopt).headlight_automatic);
+    state.apply(viewer::Action::ToggleShadows, now);
+    state.apply(viewer::Action::ToggleGround, now);
+    state.apply(viewer::Action::ToggleHeadlight, now);
+    ASSERT_FALSE(state.frame_input().look.shadows || state.frame_input().look.ground || state.frame_input().headlight);
+    expect_text(message_text(state), std::string("(none)"));
+}
+
+// launch_input turned the headlight on without --headlight; L turns it off like any other time,
+// and on again it is the user's.
+TEST(viewer_state, the_automatic_headlight_shows_until_l_turns_it_off)
+{
+    frame::FrameInput input;
+    input.headlight = true;
+    viewer::State state(viewer::Settings{}, input, viewer::LaunchCamera{}, {});
+    viewer::HudState hud = state.hud(std::nullopt);
+    ASSERT_TRUE(hud.headlight && hud.headlight_automatic);
+    state.apply(viewer::Action::ToggleHeadlight, Clock::now());
+    hud = state.hud(std::nullopt);
+    ASSERT_FALSE(hud.headlight || hud.headlight_automatic);
+    state.apply(viewer::Action::ToggleHeadlight, Clock::now());
+    hud = state.hud(std::nullopt);
+    ASSERT_TRUE(hud.headlight);
+    ASSERT_FALSE(hud.headlight_automatic);
+
+    viewer::Settings asked;
+    asked.headlight = true;
+    const viewer::State chosen(asked, input, viewer::LaunchCamera{}, {});
+    ASSERT_FALSE(chosen.hud(std::nullopt).headlight_automatic);
 }
 
 // Arrows turn the scene the way the arrow points, 15 degrees a press.

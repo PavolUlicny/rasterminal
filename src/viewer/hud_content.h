@@ -48,6 +48,7 @@ namespace viewer
         std::optional<std::string> variant;       // set when the file has variants
         frame::Look look;
         bool headlight = false;
+        bool headlight_automatic = false; // on because nothing else lights the scene
         bool orthographic = false;
         std::optional<double> fps; // set while the fps field is shown
         bool help_hint = true;     // off with --no-input, where `?` does nothing

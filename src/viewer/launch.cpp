@@ -2,6 +2,7 @@
 
 #include "src/frame/frame_input.h"
 #include "src/frame/look.h"
+#include "src/frame/runtime.h"
 #include "src/math/camera.h"
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
@@ -234,6 +235,12 @@ namespace viewer
         return out;
     }
 
+    bool automatic_headlight(const Settings &settings, const scene::Scene &scene)
+    {
+        return settings.environment.source == EnvironmentSource::None &&
+               !(settings.scene_lights && frame::has_direct_light(scene));
+    }
+
     platform::Expected<frame::FrameInput, std::string> launch_input(
         const Settings &settings,
         const scene::Scene &scene,
@@ -290,7 +297,7 @@ namespace viewer
         }
 
         input.scene_lights = settings.scene_lights;
-        input.headlight = settings.headlight;
+        input.headlight = settings.headlight || automatic_headlight(settings, scene);
         input.look = frame_look;
         input.output_width = width;
         input.output_height = height;
