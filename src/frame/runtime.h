@@ -8,6 +8,7 @@
 #include "src/frame/frame_desc.h"
 #include "src/frame/frame_input.h"
 #include "src/frame/hierarchy.h"
+#include "src/frame/shadows.h"
 #include "src/math/dlinalg.h"
 #include "src/prep/prepared_scene.h"
 #include "src/scene/scene.h"
@@ -132,6 +133,9 @@ namespace frame
         [[nodiscard]] bool deform_entries(FrameDesc &out);
         void fill_draws(const FrameInput &input, const dvec3 &eye, FrameDesc &out) const;
         void fill_lights(const FrameInput &input, const Eye &eye, FrameDesc &out) const;
+        void note_casters();
+        void fill_shadows(const FrameInput &input, const dmat4 &environment_rotation, FrameDesc &out);
+        void fill_ground(const FrameInput &input, const dvec3 &eye, FrameDesc &out) const;
 
         const prep::PreparedScene *m_scene; // never null
         platform::ThreadPool *m_pool;
@@ -167,6 +171,8 @@ namespace frame
         std::vector<Placement> m_placements; // per instance, in draw order
         std::vector<uint32_t> m_instance_nodes;
         std::vector<LightNode> m_lights;
+        std::vector<ShadowLight> m_shadow_lights; // per m_lights entry, while shadows are on
+        std::vector<uint32_t> m_casters;
 
         std::vector<std::string> m_notes;
     };
@@ -176,4 +182,9 @@ namespace frame
     // are drawn: through the joints, at the default morph weights. The app frames the launch
     // camera with them.
     [[nodiscard]] prep::WorldBounds world_bounds(const prep::PreparedScene &scene, scene::Axis up);
+
+    // Whether a node drawn from the default scene, every LOD group at level 0, carries a light
+    // other than an ambient one: the lights FrameDesc::lights holds before any animation or LOD
+    // switch.
+    [[nodiscard]] bool has_direct_light(const scene::Scene &scene);
 } // namespace frame

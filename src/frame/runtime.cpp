@@ -6,6 +6,7 @@
 #include "src/frame/frame_input.h"
 #include "src/frame/hierarchy.h"
 #include "src/frame/look.h"
+#include "src/frame/shadows.h"
 #include "src/math/bounds.h"
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
@@ -748,6 +749,100 @@ namespace frame
         }
     }
 
+    // One note when more file lights cast than get a map, whether or not shadows are on now.
+    void Runtime::note_casters()
+    {
+        const scene::Scene &meta = m_scene->metadata;
+        const auto casting = static_cast<size_t>(std::ranges::count_if(
+            m_lights,
+            [&](const LightNode &node)
+            {
+                const scene::Light &light = meta.lights[node.light];
+                return light.casts_shadows && light.type != scene::LightType::Ambient;
+            }
+        ));
+        if (casting > MAX_SHADOW_CASTERS)
+        {
+            m_notes.push_back(
+                std::to_string(casting) + " lights cast shadows; the " + std::to_string(MAX_SHADOW_CASTERS) +
+                " brightest at the scene's center do"
+            );
+        }
+    }
+
+    // Placed from world positions in double less the anchor, so the maps do not change while only
+    // the camera moves.
+    void Runtime::fill_shadows(const FrameInput &input, const dmat4 &environment_rotation, FrameDesc &out)
+    {
+        out.shadow_maps.clear();
+        out.derived_light = false;
+        if (!input.look.shadows)
+        {
+            return;
+        }
+        const scene::Scene &meta = m_scene->metadata;
+        m_shadow_lights.clear();
+        m_casters.clear();
+        if (input.scene_lights)
+        {
+            for (size_t i = 0; i < m_lights.size(); ++i)
+            {
+                const LightNode &node = m_lights[i];
+                const Light &light = out.lights[i];
+                m_shadow_lights.push_back({ light.type, node.position - m_bounds.center, node.direction,
+                                            static_cast<double>(light.outer_cone) });
+                if (meta.lights[node.light].casts_shadows && light.type != LightType::Ambient)
+                {
+                    m_casters.push_back(static_cast<uint32_t>(i));
+                }
+            }
+        }
+        rank_casters(std::span(out.lights).first(m_shadow_lights.size()), m_shadow_lights, m_casters);
+        const size_t kept = std::min<size_t>(m_casters.size(), MAX_SHADOW_CASTERS);
+        for (size_t c = 0; c < kept; ++c)
+        {
+            const uint32_t index = m_casters[c];
+            ShadowMap map = fit_shadow_map(m_shadow_lights[index], m_bounds);
+            map.light = index;
+            out.lights[index].shadow_map = static_cast<uint32_t>(out.shadow_maps.size());
+            out.shadow_maps.push_back(map);
+        }
+        if (kept > 0)
+        {
+            return;
+        }
+
+        const std::vector<prep::Environment> &environments = m_scene->environments;
+        const uint32_t chosen = input.look.environment;
+        if (chosen >= environments.size())
+        {
+            return;
+        }
+        const prep::Environment &environment = environments[chosen];
+        const vec3 &color = environment.light_color;
+        if ((0.2126f * color.x) + (0.7152f * color.y) + (0.0722f * color.z) <= 0.0f)
+        {
+            return;
+        }
+        // light_direction points toward the light, which travels the other way.
+        const vec3 &toward = environment.light_direction;
+        const dvec3 travel = -normalize(transform_direction(
+            environment_rotation,
+            { static_cast<double>(toward.x), static_cast<double>(toward.y), static_cast<double>(toward.z) }
+        ));
+        out.shadow_maps.push_back(fit_shadow_map({ LightType::Directional, {}, travel, 0.0 }, m_bounds));
+        out.derived_light = true;
+    }
+
+    void Runtime::fill_ground(const FrameInput &input, const dvec3 &eye, FrameDesc &out) const
+    {
+        GroundPlane &ground = out.ground;
+        ground.on = input.look.ground;
+        const dvec3 center{ m_bounds.center.x, m_bounds.min.y, m_bounds.center.z };
+        ground.center = to_vec3(center - eye);
+        ground.half_extent = static_cast<float>(4.0 * m_bounds.radius);
+    }
+
     void Runtime::update(const FrameInput &input, FrameDesc &out)
     {
         const bool fresh = !m_started;
@@ -785,11 +880,13 @@ namespace frame
             place_lights();
         }
         const bool lights_changed = up_changed || (moved && lights_moved());
+        if (fresh)
+        {
+            note_casters();
+        }
         fill_draws(input, eye.position, out);
         const bool deformed = deform_entries(out);
         fill_lights(input, eye, out);
-        out.derived_light = false;
-        out.shadow_maps.clear();
         out.shadow_anchor = m_bounds.center;
         out.eye_from_anchor = to_vec3(eye.position - m_bounds.center);
         out.look = input.look;
@@ -802,7 +899,10 @@ namespace frame
         const dmat4 own = chosen < environments.size() ? to_dmat4(normalize(environments[chosen].rotation)) : dmat4{};
         const dmat4 up = chosen > 0 ? detail::up_rotation(input.up) : dmat4{};
         const dquat turn = from_axis_angle({ 0.0, 1.0, 0.0 }, static_cast<double>(input.look.environment_rotation));
-        out.environment_rotation = to_mat4(to_dmat4(turn) * up * own);
+        const dmat4 environment_rotation = to_dmat4(turn) * up * own;
+        out.environment_rotation = to_mat4(environment_rotation);
+        fill_shadows(input, environment_rotation, out);
+        fill_ground(input, eye.position, out);
 
         Dirty &dirty = out.dirty;
         dirty.geometry = fresh || levels_changed || deformed;
@@ -814,6 +914,7 @@ namespace frame
                             input.look.environment != previous.look.environment ||
                             input.look.environment_rotation != previous.look.environment_rotation;
         dirty.up_axis = up_changed;
+        dirty.shadows = fresh || input.look.shadows != previous.look.shadows;
 
         m_previous = input;
         m_started = true;
@@ -829,5 +930,21 @@ namespace frame
         dbox box;
         detail::add_drawn_bounds(scene, hierarchy, world, hierarchy.roots, stack, box, &rest);
         return world_bounds_of(box);
+    }
+
+    bool has_direct_light(const scene::Scene &scene)
+    {
+        const detail::Hierarchy hierarchy = detail::build_hierarchy(scene);
+        std::vector<uint32_t> stack;
+        bool found = false;
+        detail::walk(
+            scene, hierarchy, hierarchy.roots, stack, [](uint32_t) { return 0u; },
+            [&](uint32_t index)
+            {
+                const uint32_t light = scene.nodes[index].light;
+                found = found || (light < scene.lights.size() && scene.lights[light].type != scene::LightType::Ambient);
+            }
+        );
+        return found;
     }
 } // namespace frame

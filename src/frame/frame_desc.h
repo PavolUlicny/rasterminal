@@ -113,13 +113,30 @@ namespace frame
     };
 
     // Matrices take anchor-relative positions (PLAN 5.6.2). A receiver's anchor-relative
-    // position is its camera-relative position plus FrameDesc::eye_from_anchor.
+    // position is its camera-relative position plus FrameDesc::eye_from_anchor. Clip space is the
+    // main view's (projection.h): texel row 0 at NDC y = +1 and reverse-Z depth, nearer the light
+    // is larger. Orthographic maps cover the scene bounds' corners with a texel to spare on every
+    // side; perspective and cube maps reach the farthest corner, with the near plane at far / 4096.
+    // Cube faces follow Vulkan's cube map face selection, so sampling the cube in the direction
+    // from the light to a receiver reads the texel that face's matrix projects it to; that layout
+    // mirrors every face, so a face's matrix swaps front and back faces.
+    // Receivers beyond the far plane clamp to it and compare as behind every caster. Receivers
+    // outside a map's xy range are lit.
     struct ShadowMap
     {
         ShadowMapKind kind = ShadowMapKind::Orthographic;
         uint32_t size = 0;
         std::array<mat4, 6> view_projection; // one, or six cube faces in +X -X +Y -Y +Z -Z order
         uint32_t light = scene::NONE;        // FrameDesc::lights; NONE for the derived environment light
+    };
+
+    // The ground shadow catcher (PLAN 5.6.3): a square perpendicular to +Y, which is up after
+    // --up, under the scene bounds' center at their lowest y.
+    struct GroundPlane
+    {
+        bool on = false;
+        vec3 center = { 0.0f, 0.0f, 0.0f }; // camera-relative
+        float half_extent = 0.0f;           // along x and z: four times the bounds' radius
     };
 
     // What changed since the previous frame. The view and the per-frame instance matrices change
@@ -132,10 +149,11 @@ namespace frame
         bool lights = false;
         bool environment = false; // which environment, or its rotation
         bool up_axis = false;
+        bool shadows = false; // shadows turned on or off
 
         [[nodiscard]] bool shadows_invalid() const noexcept
         {
-            return geometry || transforms || lights || environment || up_axis;
+            return geometry || transforms || lights || environment || up_axis || shadows;
         }
     };
 
@@ -148,12 +166,14 @@ namespace frame
         std::vector<Deformed> deformed;
 
         std::vector<Light> lights; // the file's lights in use, then the headlight when on
-        // The derived environment light casts shadows (PLAN 5.6.1): the file has no shadow
-        // casting light in use and shadows are on.
+        // The derived environment light casts shadows (PLAN 5.6.1): shadows are on, the file has
+        // no shadow casting light in use, and the environment's light_color is not black.
         bool derived_light = false;
+        // The file's casting lights' maps, brightest first, then the derived light's.
         std::vector<ShadowMap> shadow_maps;
         scene::dvec3 shadow_anchor;                  // the scene bounds' center
         vec3 eye_from_anchor = { 0.0f, 0.0f, 0.0f }; // eye - shadow_anchor
+        GroundPlane ground;
 
         Look look;
         // Environment to world rotation: --environment-rotation around up, after the

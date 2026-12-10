@@ -686,6 +686,7 @@ rasterminal_module(frame
     src/frame/deform.cpp
     src/frame/hierarchy.cpp
     src/frame/runtime.cpp
+    src/frame/shadows.cpp
   USES prep scene platform math)
 set(RASTERMINAL_RENDER_SOURCES
   src/render/background.cpp
@@ -934,6 +935,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/frame/test_animation.cpp
     tests/frame/test_deform.cpp
     tests/frame/test_runtime.cpp
+    tests/frame/test_shadows.cpp
     tests/render/test_interfaces.cpp
     tests/render/test_backends.cpp
     tests/render/test_cpu_shading.cpp
