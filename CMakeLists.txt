@@ -939,6 +939,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/test_cpu_shading.cpp
     tests/render/test_cpu_visibility.cpp
     tests/render/test_queries.cpp
+    tests/render/test_texture_sampling.cpp
     tests/render/cpu/reference_front_end.cpp
     tests/render/cpu/test_isa.cpp
     tests/render/cpu/test_shared_math.cpp
@@ -978,7 +979,8 @@ if(RASTERMINAL_BUILD_TESTS)
   # Their references and comparisons need IEEE results, NaN and signed zeros included. MSVC gets
   # the same through a pragma in each file.
   set_property(SOURCE tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp
-    tests/render/test_backends.cpp tests/render/test_cpu_shading.cpp APPEND PROPERTY
+    tests/render/test_backends.cpp tests/render/test_cpu_shading.cpp tests/render/test_texture_sampling.cpp
+    APPEND PROPERTY
     COMPILE_OPTIONS $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
     ${RASTERMINAL_CLANG_CL_STRICT_FP})
   # The reference front end must compute what front_end.cpp does, so it compiles as that file does.
@@ -1000,9 +1002,9 @@ if(RASTERMINAL_BUILD_TESTS)
       SHADERS
         shared_math_check ../../../src/render/shaders/shared_math_check.slang evaluate compute
         layer_fill layer_test.slang fill compute
+        layer_sample_row layer_test.slang sample_row compute
         layer_upper_half layer_test.slang upper_half vertex
         layer_solid layer_test.slang solid fragment)
-        layer_sample_row layer_test.slang sample_row compute
   endif()
 
   # The parity image comparison (PLAN 9.3), run by tools/parity.py. It builds with the tests so
