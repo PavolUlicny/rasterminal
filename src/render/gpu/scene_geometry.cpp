@@ -25,10 +25,12 @@ namespace render::gpu
         constexpr uint64_t CHUNK_BYTES = 4 * MEBIBYTE;
         // The shaders address a stream element as its index times its size, in 32 bits.
         constexpr uint64_t POSITION_BYTES = 12;
+        constexpr uint64_t TANGENT_BYTES = 16;
         constexpr uint64_t COLOR_BYTES = 8;
         constexpr uint64_t UV_BYTES = 8;
         constexpr uint64_t INDEX_BYTES = 4;
         static_assert(sizeof(vec3) == POSITION_BYTES);
+        static_assert(sizeof(vec4) == TANGENT_BYTES);
         static_assert(sizeof(prep::Color16) == COLOR_BYTES);
         static_assert(sizeof(vec2) == UV_BYTES);
         static_assert(sizeof(PrimitiveRecord) == 32);
@@ -45,7 +47,7 @@ namespace render::gpu
         {
             const size_t n = primitive.positions.size();
             const auto fits = [n](size_t size) { return size == 0 || size == n; };
-            if (!fits(primitive.normals.size()) || !fits(primitive.colors.size()) ||
+            if (!fits(primitive.normals.size()) || !fits(primitive.tangents.size()) || !fits(primitive.colors.size()) ||
                 !std::ranges::all_of(primitive.uvs, [&](const std::vector<vec2> &set) { return fits(set.size()); }))
             {
                 throw std::invalid_argument("a primitive's vertex streams differ in length");
@@ -110,6 +112,7 @@ namespace render::gpu
         {
             uint64_t vertices = 0;
             uint64_t indices = 0;
+            uint64_t tangents = 0;
             uint64_t colors = 0;
             uint64_t uvs = 0;
             uint64_t uv_sets = 0;
@@ -117,8 +120,8 @@ namespace render::gpu
 
             [[nodiscard]] uint64_t bytes() const
             {
-                return (vertices * POSITION_BYTES * 2) + (indices * INDEX_BYTES) + (colors * COLOR_BYTES) +
-                       (uvs * UV_BYTES) + (uv_sets * 4) + (records * sizeof(PrimitiveRecord));
+                return (vertices * POSITION_BYTES * 2) + (indices * INDEX_BYTES) + (tangents * TANGENT_BYTES) +
+                       (colors * COLOR_BYTES) + (uvs * UV_BYTES) + (uv_sets * 4) + (records * sizeof(PrimitiveRecord));
             }
         };
 
@@ -136,6 +139,7 @@ namespace render::gpu
                     }
                     t.vertices += primitive.positions.size();
                     t.indices += primitive.indices.size();
+                    t.tangents += primitive.tangents.size();
                     t.colors += primitive.colors.size();
                     t.uv_sets += primitive.uvs.size();
                     for (const std::vector<vec2> &set : primitive.uvs)
@@ -165,7 +169,8 @@ namespace render::gpu
 
     void SceneGeometry::release()
     {
-        for (BufferHandle *buffer : { &m_positions, &m_normals, &m_colors, &m_uvs, &m_indices, &m_records, &m_uv_sets })
+        for (BufferHandle *buffer :
+             { &m_positions, &m_normals, &m_tangents, &m_colors, &m_uvs, &m_indices, &m_records, &m_uv_sets })
         {
             m_device->destroy(*buffer);
             *buffer = {};
@@ -200,7 +205,7 @@ namespace render::gpu
             for (const prep::PreparedPrimitive &primitive : mesh.primitives)
             {
                 PrimitiveRange placed;
-                PrimitiveRecord record{ .first_color = NONE };
+                PrimitiveRecord record{ .first_color = NONE, .first_tangent = NONE };
                 if (drawn(primitive))
                 {
                     check_streams(primitive);
@@ -213,6 +218,10 @@ namespace render::gpu
                     {
                         record.first_color = static_cast<uint32_t>(placed_total.colors);
                     }
+                    if (!primitive.tangents.empty())
+                    {
+                        record.first_tangent = static_cast<uint32_t>(placed_total.tangents);
+                    }
                     record.first_uv_set = static_cast<uint32_t>(first_uvs.size());
                     record.uv_set_count = static_cast<uint32_t>(primitive.uvs.size());
                     for (const std::vector<vec2> &set : primitive.uvs)
@@ -222,9 +231,11 @@ namespace render::gpu
                     }
                     placed_total.vertices += primitive.positions.size();
                     placed_total.indices += primitive.indices.size();
+                    placed_total.tangents += primitive.tangents.size();
                     placed_total.colors += primitive.colors.size();
                     check_limit({ placed_total.vertices * POSITION_BYTES, placed_total.indices * INDEX_BYTES,
-                                  placed_total.colors * COLOR_BYTES, placed_total.uvs * UV_BYTES });
+                                  placed_total.tangents * TANGENT_BYTES, placed_total.colors * COLOR_BYTES,
+                                  placed_total.uvs * UV_BYTES });
                 }
                 m_ranges.push_back(placed);
                 primitive_records.push_back(record);
@@ -240,6 +251,7 @@ namespace render::gpu
         };
         m_positions = storage(placed_total.vertices * POSITION_BYTES, "scene positions");
         m_normals = storage(placed_total.vertices * POSITION_BYTES, "scene normals");
+        m_tangents = storage(placed_total.tangents * TANGENT_BYTES, "scene tangents");
         m_colors = storage(placed_total.colors * COLOR_BYTES, "scene colors");
         m_uvs = storage(placed_total.uvs * UV_BYTES, "scene uvs");
         m_indices = storage(placed_total.indices * INDEX_BYTES, "scene indices", true);
@@ -267,6 +279,13 @@ namespace render::gpu
                 else
                 {
                     writer.write(m_normals, vertex_offset, std::as_bytes(std::span(primitive.normals)));
+                }
+                if (record.first_tangent != NONE)
+                {
+                    writer.write(
+                        m_tangents, uint64_t{ record.first_tangent } * TANGENT_BYTES,
+                        std::as_bytes(std::span(primitive.tangents))
+                    );
                 }
                 if (record.first_color != NONE)
                 {

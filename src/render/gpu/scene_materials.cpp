@@ -28,7 +28,30 @@ namespace render::gpu
         constexpr uint32_t NONE = 0xFFFFFFFFU;
         constexpr float HALF_MAX = 65504.0f;
         static_assert(sizeof(MaterialSlot) == 48);
-        static_assert(sizeof(MaterialRecord) == 240);
+        static_assert(sizeof(MaterialRecord) == 464);
+        static_assert(sizeof(TextureRecord) == 16);
+        // shade.slang reads a layer block's prep::TextureSlot as these words.
+        static_assert(sizeof(prep::TextureSlot) == 40 && offsetof(prep::TextureSlot, uv_set) == 4);
+        static_assert(offsetof(prep::TextureSlot, transform) == 8 && offsetof(prep::TextureSlot, channel) == 32);
+        // LAYER_WORDS in src/render/shaders/layers/layers.slang, in prep::Layer order.
+        constexpr std::array<uint32_t, 1> SHADER_LAYER_WORDS = { 10 };
+
+        constexpr bool shader_layers_match()
+        {
+            if (SHADER_LAYER_WORDS.size() != prep::LAYERS.size())
+            {
+                return false;
+            }
+            for (size_t i = 0; i < SHADER_LAYER_WORDS.size(); ++i)
+            {
+                if (SHADER_LAYER_WORDS.at(i) != prep::LAYERS.at(i).words)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        static_assert(shader_layers_match(), "layers.slang's block sizes differ from prep::LAYERS");
 
         // RGBA8 keeps its bytes; every other format becomes RGBA16Unorm or RGBA16F (PLAN 5.11.2).
         uint64_t device_texel_bytes(prep::TexelFormat format)
@@ -123,7 +146,152 @@ namespace render::gpu
         {
             return { v.x, v.y, v.z, w };
         }
+
+        uint64_t table_bytes(const prep::PreparedScene &scene)
+        {
+            return (scene.materials.size() * sizeof(MaterialRecord)) + (scene.textures.size() * sizeof(TextureRecord)) +
+                   (scene.layer_table.size() * sizeof(uint32_t));
+        }
+
+        // Whether one sample of the specular texture serves the glossiness too: both slots read
+        // the same image through the same sampler at the same coordinates, and the glossiness is
+        // its alpha, which the sRGB view the specular slot uses leaves linear. Called once slot_of
+        // accepted both slots.
+        bool glossiness_in_specular(const prep::PreparedScene &scene, const prep::Material &m)
+        {
+            const prep::TextureSlot &specular = m.specular_texture;
+            const prep::TextureSlot &glossiness = m.glossiness_texture;
+            if (!specular.present() || !glossiness.present() ||
+                glossiness.channel != static_cast<uint32_t>(prep::Channel::A) || specular.uv_set != glossiness.uv_set ||
+                specular.transform != glossiness.transform)
+            {
+                return false;
+            }
+            const prep::Texture &a = scene.textures[specular.texture];
+            const prep::Texture &b = scene.textures[glossiness.texture];
+            return a.image == b.image && a.sampler == b.sampler;
+        }
+
+        // Every layer block a material names lies inside the table, and its mask names only
+        // layers prep::LAYERS lists.
+        void check_layers(const prep::Material &m, size_t table_words)
+        {
+            uint64_t words = 0;
+            uint32_t known = 0;
+            for (const prep::LayerInfo &info : prep::LAYERS)
+            {
+                known |= 1U << static_cast<uint32_t>(info.layer);
+                words += prep::has_layer(m, info.layer) ? info.words : 0;
+            }
+            if ((m.layer_mask & ~known) != 0 || (m.layer_mask != 0 && uint64_t{ m.layer_offset } + words > table_words))
+            {
+                throw std::invalid_argument("a material names a layer block the layer table does not have");
+            }
+        }
+
+        MaterialSlot slot_of(
+            const prep::PreparedScene &scene,
+            std::span<const ImageSlots> images,
+            const prep::TextureSlot &slot,
+            bool srgb
+        )
+        {
+            MaterialSlot out;
+            if (!slot.present())
+            {
+                return out;
+            }
+            if (slot.texture >= scene.textures.size())
+            {
+                throw std::invalid_argument("a material names a texture the scene does not have");
+            }
+            const prep::Texture &texture = scene.textures[slot.texture];
+            if (texture.image >= scene.images.size() || texture.sampler >= scene.samplers.size())
+            {
+                throw std::invalid_argument("a texture names an image or sampler the scene does not have");
+            }
+            const ImageSlots &views = images[texture.image];
+            out.image = srgb ? views.srgb : views.linear;
+            // Alpha reads the same through either view, so preparation asks for neither on its
+            // behalf (prep::TextureUse) and the slot takes the one the image has.
+            if (!srgb && slot.channel == static_cast<uint32_t>(prep::Channel::A) && out.image == NONE)
+            {
+                out.image = views.srgb;
+            }
+            if (out.image == NONE)
+            {
+                throw std::invalid_argument(
+                    "a material reads image " + std::to_string(texture.image) + (srgb ? " as sRGB" : " as linear") +
+                    ", which preparation did not prepare for"
+                );
+            }
+            out.sampler = FIRST_SCENE_SAMPLER + texture.sampler;
+            out.uv_set = slot.uv_set;
+            out.channel = slot.channel;
+            const std::array<float, 6> &t = slot.transform;
+            out.u_row = { t[0], t[1], t[2], 0.0f };
+            out.v_row = { t[3], t[4], t[5], 0.0f };
+            return out;
+        }
+
+        void check_image_slots(const prep::PreparedScene &scene, std::span<const ImageSlots> images)
+        {
+            if (images.size() != scene.images.size())
+            {
+                throw std::invalid_argument("image slots for a different number of images");
+            }
+        }
     } // namespace
+
+    MaterialRecord
+    material_record(const prep::PreparedScene &scene, const prep::Material &m, std::span<const ImageSlots> images)
+    {
+        check_image_slots(scene, images);
+        check_layers(m, scene.layer_table.size());
+        const auto slot = [&](const prep::TextureSlot &texture, bool srgb)
+        { return slot_of(scene, images, texture, srgb); };
+        MaterialRecord record{ .base_color = { m.base_color.x, m.base_color.y, m.base_color.z, m.base_color.w },
+                               .emissive_ior = padded(m.emissive, m.ior),
+                               .metallic_roughness = { m.metallic, m.roughness, m.normal_texture.scale,
+                                                       m.occlusion_texture.scale },
+                               .specular = padded(m.specular, 0.0f),
+                               .flags = { m.unlit ? MATERIAL_UNLIT : 0U, m.layer_mask, m.layer_offset, 0U },
+                               .base_color_texture = slot(m.base_color_texture, true),
+                               .metallic_texture = slot(m.metallic_texture, false),
+                               .roughness_texture = slot(m.roughness_texture, false),
+                               .emissive_texture = slot(m.emissive_texture, true),
+                               .normal_texture = slot(m.normal_texture, false),
+                               .occlusion_texture = slot(m.occlusion_texture, false),
+                               .specular_texture = slot(m.specular_texture, true),
+                               .glossiness_texture = slot(m.glossiness_texture, false) };
+        if (m.specular_glossiness)
+        {
+            record.flags[0] |= MATERIAL_SPECULAR_GLOSSINESS;
+            record.flags[0] |= glossiness_in_specular(scene, m) ? MATERIAL_GLOSSINESS_IN_SPECULAR : 0U;
+        }
+        return record;
+    }
+
+    std::vector<TextureRecord> texture_records(const prep::PreparedScene &scene, std::span<const ImageSlots> images)
+    {
+        check_image_slots(scene, images);
+        std::vector<TextureRecord> records(scene.textures.size());
+        std::ranges::transform(
+            scene.textures, records.begin(),
+            [&](const prep::Texture &texture)
+            {
+                if (texture.image >= scene.images.size() || texture.sampler >= scene.samplers.size())
+                {
+                    throw std::invalid_argument("a texture names an image or sampler the scene does not have");
+                }
+                const ImageSlots &image = images[texture.image];
+                return TextureRecord{ .srgb = image.srgb,
+                                      .linear = image.linear,
+                                      .sampler = FIRST_SCENE_SAMPLER + texture.sampler };
+            }
+        );
+        return records;
+    }
 
     Format texture_format(const prep::PreparedImage &image, const DeviceInfo &info)
     {
@@ -152,10 +320,15 @@ namespace render::gpu
             m_device->destroy(texture);
         }
         m_device->destroy(m_records);
+        m_device->destroy(m_texture_table);
+        m_device->destroy(m_layer_table);
         m_textures.clear();
         m_image_slots.clear();
         m_records = {};
+        m_texture_table = {};
+        m_layer_table = {};
         m_count = 0;
+        m_texture_count = 0;
         m_bytes = 0;
     }
 
@@ -166,7 +339,7 @@ namespace render::gpu
 
     uint64_t SceneMaterials::bytes_needed(const prep::PreparedScene &scene)
     {
-        return (scene.materials.size() * sizeof(MaterialRecord)) + all_image_bytes(scene);
+        return table_bytes(scene) + all_image_bytes(scene);
     }
 
     SamplerHandle SceneMaterials::sampler_for(const prep::Sampler &sampler)
@@ -188,39 +361,20 @@ namespace render::gpu
         return made;
     }
 
-    MaterialSlot
-    SceneMaterials::slot_of(const prep::PreparedScene &scene, const prep::TextureSlot &slot, bool srgb) const
+    BufferHandle SceneMaterials::table(std::span<const std::byte> bytes, const char *name)
     {
-        MaterialSlot out;
-        if (!slot.present())
+        const uint64_t limit = m_device->info().max_buffer_bytes;
+        if (bytes.size() > limit)
         {
-            return out;
-        }
-        if (slot.texture >= scene.textures.size())
-        {
-            throw std::invalid_argument("a material names a texture the scene does not have");
-        }
-        const prep::Texture &texture = scene.textures[slot.texture];
-        if (texture.image >= scene.images.size() || texture.sampler >= scene.samplers.size())
-        {
-            throw std::invalid_argument("a texture names an image or sampler the scene does not have");
-        }
-        const ImageSlots &views = m_image_slots[texture.image];
-        out.image = srgb ? views.srgb : views.linear;
-        if (out.image == NONE)
-        {
-            throw std::invalid_argument(
-                "a material reads image " + std::to_string(texture.image) + (srgb ? " as sRGB" : " as linear") +
-                ", which preparation did not prepare for"
+            throw std::runtime_error(
+                std::string("the scene's ") + name + " needs more than the GPU binds in one buffer (" +
+                std::to_string(limit) + " bytes)"
             );
         }
-        out.sampler = FIRST_SCENE_SAMPLER + texture.sampler;
-        out.uv_set = slot.uv_set;
-        out.channel = slot.channel;
-        const std::array<float, 6> &t = slot.transform;
-        out.u_row = { t[0], t[1], t[2], 0.0f };
-        out.v_row = { t[3], t[4], t[5], 0.0f };
-        return out;
+        const BufferHandle buffer =
+            m_device->create_buffer({ .size = bytes.size(), .usage = { .storage = true }, .name = name });
+        m_device->write_buffer(buffer, 0, bytes);
+        return buffer;
     }
 
     void SceneMaterials::upload(const prep::PreparedScene &scene, uint32_t first_slot, platform::Progress &progress)
@@ -313,27 +467,17 @@ namespace render::gpu
             m_device->set_sampler_slot(FIRST_SCENE_SAMPLER + static_cast<uint32_t>(i), sampler_for(scene.samplers[i]));
         }
 
+        const std::vector<TextureRecord> textures = texture_records(scene, m_image_slots);
         std::vector<MaterialRecord> packed(scene.materials.size());
-        // TODO(4.2a): unlit, specular-glossiness, normal and occlusion maps; until then every
-        // material shades as metallic-roughness from its factors and base color.
         std::ranges::transform(
             scene.materials, packed.begin(),
-            [&](const prep::Material &m)
-            {
-                return MaterialRecord{ .base_color = { m.base_color.x, m.base_color.y, m.base_color.z, m.base_color.w },
-                                       .emissive_ior = padded(m.emissive, m.ior),
-                                       .metallic_roughness = { m.metallic, m.roughness, 0.0f, 0.0f },
-                                       .base_color_texture = slot_of(scene, m.base_color_texture, true),
-                                       .metallic_texture = slot_of(scene, m.metallic_texture, false),
-                                       .roughness_texture = slot_of(scene, m.roughness_texture, false),
-                                       .emissive_texture = slot_of(scene, m.emissive_texture, true) };
-            }
+            [&](const prep::Material &m) { return material_record(scene, m, m_image_slots); }
         );
         m_count = static_cast<uint32_t>(packed.size());
-        m_records = m_device->create_buffer(
-            { .size = packed.size() * sizeof(MaterialRecord), .usage = { .storage = true }, .name = "materials" }
-        );
-        m_device->write_buffer(m_records, 0, std::as_bytes(std::span(packed)));
-        m_bytes += packed.size() * sizeof(MaterialRecord);
+        m_texture_count = static_cast<uint32_t>(textures.size());
+        m_records = table(std::as_bytes(std::span(packed)), "materials");
+        m_texture_table = table(std::as_bytes(std::span(textures)), "texture table");
+        m_layer_table = table(std::as_bytes(std::span(scene.layer_table)), "layer table");
+        m_bytes += table_bytes(scene);
     }
 } // namespace render::gpu

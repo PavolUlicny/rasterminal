@@ -27,10 +27,11 @@ namespace render::gpu
     {
         uint32_t first_vertex = 0; // positions and normals
         uint32_t first_index = 0;
-        uint32_t first_color = 0;  // colors, or NONE
-        uint32_t first_uv_set = 0; // the primitive's first entry in the UV set table
-        uint32_t uv_set_count = 0; // entries hold each set's first UV, or NONE for an empty set
-        uint32_t unused[3] = {};
+        uint32_t first_color = 0;   // colors, or NONE
+        uint32_t first_uv_set = 0;  // the primitive's first entry in the UV set table
+        uint32_t uv_set_count = 0;  // entries hold each set's first UV, or NONE for an empty set
+        uint32_t first_tangent = 0; // tangents, or NONE
+        uint32_t unused[2] = {};
     };
 
     class SceneGeometry
@@ -62,6 +63,7 @@ namespace render::gpu
 
         [[nodiscard]] BufferHandle positions() const { return m_positions; }
         [[nodiscard]] BufferHandle normals() const { return m_normals; }
+        [[nodiscard]] BufferHandle tangents() const { return m_tangents; }
         [[nodiscard]] BufferHandle colors() const { return m_colors; }
         [[nodiscard]] BufferHandle uvs() const { return m_uvs; }
         [[nodiscard]] BufferHandle indices() const { return m_indices; }
@@ -75,6 +77,7 @@ namespace render::gpu
         Device *m_device;
         BufferHandle m_positions;
         BufferHandle m_normals;
+        BufferHandle m_tangents;
         BufferHandle m_colors;
         BufferHandle m_uvs;
         BufferHandle m_indices;

@@ -1,8 +1,9 @@
 // Opaque shading (PLAN 5.4), one thread per render pixel: the visibility buffer's surface is
-// reconstructed from its id, its material evaluated, and its radiance lit by the frame's punctual
-// lights and the environment, written with transmittance 0 (PLAN 5.9). Empty pixels get L = 0 and
-// T = 1; the post pass draws the background there. Bindings and layouts match
-// src/render/gpu/shading.h, shading.cpp, scene_geometry.h and scene_materials.h.
+// reconstructed from its id, its material evaluated, its radiance lit by the frame's punctual
+// lights and the environment and passed through the material's shading layers, and written with
+// transmittance 0 (PLAN 5.9). Empty pixels get L = 0 and T = 1; the post pass draws the background
+// there. Bindings and layouts match src/render/gpu/shading.h, shading.cpp, scene_geometry.h and
+// scene_materials.h.
 
 typealias real = float;
 typealias real2 = float2;
@@ -33,6 +34,10 @@ static const uint CHANNEL_R = 0;
 static const uint CHANNEL_G = 1;
 static const uint CHANNEL_B = 2;
 static const uint CHANNEL_A = 3;
+// gpu::MATERIAL_UNLIT, MATERIAL_SPECULAR_GLOSSINESS and MATERIAL_GLOSSINESS_IN_SPECULAR.
+static const uint MATERIAL_UNLIT = 1;
+static const uint MATERIAL_SPECULAR_GLOSSINESS = 2;
+static const uint MATERIAL_GLOSSINESS_IN_SPECULAR = 4;
 // prep::SPECULAR_LEVELS: level k of the specular cube holds roughness k / 5.
 static const float SPECULAR_LEVELS = 6.0;
 // gpu::TRILINEAR_CLAMP_SAMPLER: the specular cube's levels and the BRDF table.
@@ -47,7 +52,7 @@ struct Frame
     float4 environment[3]; // camera-relative to environment rotation, by rows
     float4 irradiance[9];  // radiance SH of the environment
     uint4 counts;          // width, height, lights, image-based light on
-    uint4 slots;           // specular cube, BRDF table
+    uint4 slots;           // specular cube, BRDF table, texture table size
     float4 scales;         // environment intensity
 };
 
@@ -58,9 +63,9 @@ struct Primitive
     uint first_color;
     uint first_uv_set;
     uint uv_set_count;
+    uint first_tangent;
     uint unused0;
     uint unused1;
-    uint unused2;
 };
 
 struct Draw
@@ -82,11 +87,17 @@ struct Material
 {
     float4 base_color;
     float4 emissive_ior;
-    float4 metallic_roughness;
+    float4 metallic_roughness; // metallic, roughness, normal scale, occlusion strength
+    float4 specular;           // specular-glossiness F0
+    uint4 flags;               // MATERIAL_ bits, layer mask, layer offset
     Slot base_color_texture;
     Slot metallic_texture;
     Slot roughness_texture;
     Slot emissive_texture;
+    Slot normal_texture;
+    Slot occlusion_texture;
+    Slot specular_texture;
+    Slot glossiness_texture;
 };
 
 struct Light
@@ -117,6 +128,10 @@ struct Instance
 [[vk::binding(11, 0)]] StructuredBuffer<Material> materials;
 [[vk::binding(12, 0)]] StructuredBuffer<Light> lights;
 [[vk::binding(13, 0)]] StructuredBuffer<Frame> frames;
+[[vk::binding(14, 0)]] ByteAddressBuffer tangents;
+// Per prepared texture: its sRGB view, linear view and sampler slots (gpu::TextureRecord).
+[[vk::binding(15, 0)]] StructuredBuffer<uint4> texture_table;
+[[vk::binding(16, 0)]] StructuredBuffer<uint> layer_table;
 // gpu::ID_BINDING and gpu::RADIANCE_BINDING.
 [[vk::binding(33, 0)]] [format("rg32ui")] RWTexture2D<uint2> ids;
 [[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
@@ -258,16 +273,46 @@ float4 color_of(uint index)
     return float4(unorm) / 65535.0;
 }
 
-// The radiance reflected toward `v` from light arriving along unit `l` with radiance `incoming`.
-float3 reflected(float3 base_color, float metallic, float roughness, float ior, float3 n, float3 v, float3 l,
-                 float3 incoming)
+// The material at the pixel, as lighting and the layer hooks read it.
+struct Surface
 {
-    const float3 h = normalize(l + v);
-    const float n_dot_l = saturate(dot(n, l));
-    const float n_dot_v = clamp(dot(n, v), 1e-4, 1.0);
-    const float n_dot_h = saturate(dot(n, h));
-    const float v_dot_h = saturate(dot(v, h));
-    return brdf_direct(base_color, metallic, roughness, ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h) * incoming;
+    float3 albedo; // the base color, or specular-glossiness's diffuse color
+    float metallic;
+    float roughness;
+    float ior;
+    float3 f0; // specular-glossiness only
+    bool specular_glossiness;
+    float occlusion; // the weight of indirect light
+    float3 n;        // unit, on the eye's side
+    float3 v;        // unit, toward the eye
+};
+
+// What a layer hook reads besides the surface: the pixel's triangle for its texture slots, the
+// material's layer mask and first block, and the texture table's size.
+struct LayerInputs
+{
+    Primitive primitive;
+    Corners c;
+    uint mask;
+    uint offset;
+    uint texture_count;
+};
+
+#include "layers/layers.slang"
+
+// The radiance reflected toward `v` from light arriving along unit `l` with radiance `incoming`.
+float3 reflected(Surface s, float3 l, float3 incoming)
+{
+    const float3 h = normalize(l + s.v);
+    const float n_dot_l = saturate(dot(s.n, l));
+    const float n_dot_v = clamp(dot(s.n, s.v), 1e-4, 1.0);
+    const float n_dot_h = saturate(dot(s.n, h));
+    const float v_dot_h = saturate(dot(s.v, h));
+    if (s.specular_glossiness)
+    {
+        return brdf_direct_specular(s.albedo, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h) * incoming;
+    }
+    return brdf_direct(s.albedo, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h) * incoming;
 }
 
 float3 to_environment(Frame f, float3 d)
@@ -303,6 +348,20 @@ void shade(uint3 id: SV_DispatchThreadID)
     c.vertex = vertex;
     const float3 p = (p0 * c.b.x) + (p1 * c.b.y) + (p2 * c.b.z);
 
+    const Material m = materials[draw.material];
+    float4 base_color = m.base_color * sample_slot(primitive, c, m.base_color_texture);
+    if (primitive.first_color != NONE)
+    {
+        base_color *= (color_of(primitive.first_color + local.x) * c.b.x) +
+                      (color_of(primitive.first_color + local.y) * c.b.y) +
+                      (color_of(primitive.first_color + local.z) * c.b.z);
+    }
+    if ((m.flags.x & MATERIAL_UNLIT) != 0)
+    {
+        radiance[id.xy] = float4(min(base_color.xyz, HALF_MAX), 0.0);
+        return;
+    }
+
     // The cofactor of the instance's 3x3 carries normals through non-uniform scale. Like the
     // geometric normal, it follows the transformed winding, so the screen-space facing alone turns
     // both toward the eye; a mirrored instance's flip_winding needs no second flip.
@@ -315,33 +374,87 @@ void shade(uint3 id: SV_DispatchThreadID)
     const float3 carried =
         float3(dot(cross(r1, r2), interpolated), dot(cross(r2, r0), interpolated), dot(cross(r0, r1), interpolated));
     const float3 geometric = cross(p1 - p0, p2 - p0);
-    // TODO(4.2a): flat shading's geometric normal and the tangent-space normal map hook in here.
-    const float3 n = normalize(dot(carried, carried) > 1e-30 ? carried : geometric) * c.facing;
-    const float3 v = f.eye_direction.w > 0.5 ? f.eye_direction.xyz : normalize(-p);
+    const bool has_normal = dot(carried, carried) > 1e-30;
+    // TODO(5.2): look.flat_shading takes the geometric normal.
+    Surface s;
+    s.n = normalize(has_normal ? carried : geometric) * c.facing;
+    if (m.normal_texture.info.x != NONE && primitive.first_tangent != NONE)
+    {
+        const uint3 at = (vertex - primitive.first_vertex + primitive.first_tangent) * 16;
+        const float4 tangent = (asfloat(tangents.Load4(at.x)) * c.b.x) + (asfloat(tangents.Load4(at.y)) * c.b.y) +
+                               (asfloat(tangents.Load4(at.z)) * c.b.z);
+        // Under a mirror the cofactor normal points inward and the facing turns it back out. The
+        // rows do not flip the tangent, so it takes the determinant's sign here for the facing to
+        // undo. w cross(n, t) is unchanged by flipping both n and t and then takes the facing's
+        // flip, which is the sign the mirror gives the mesh's bitangent turned by the rows: the
+        // stored w stays.
+        const float handed = dot(r0, cross(r1, r2)) < 0.0 ? -1.0 : 1.0;
+        const float3 turned = float3(dot(r0, tangent.xyz), dot(r1, tangent.xyz), dot(r2, tangent.xyz)) * handed;
+        // MikkTSpace's per-pixel form reads the interpolated normal and tangent at their lengths in
+        // the mesh, so the instance's matrices may turn them but not scale them.
+        const float3 n_mesh = has_normal ? carried * sqrt(dot(interpolated, interpolated) / dot(carried, carried))
+                                         : normalize(geometric);
+        const float3 t_mesh = turned * sqrt(dot(tangent.xyz, tangent.xyz) / max(dot(turned, turned), 1e-30));
+        const float3 texel = sample_slot(primitive, c, m.normal_texture).xyz;
+        s.n = normal_mapped(n_mesh, t_mesh, tangent.w < 0.0 ? -1.0 : 1.0, texel, m.metallic_roughness.z) * c.facing;
+    }
+    s.v = f.eye_direction.w > 0.5 ? f.eye_direction.xyz : normalize(-p);
 
-    const Material m = materials[draw.material];
-    // TODO(4.2a): unlit and specular-glossiness materials, and the occlusion map on indirect light.
-    float4 base_color = m.base_color * sample_slot(primitive, c, m.base_color_texture);
-    if (primitive.first_color != NONE)
+    s.albedo = base_color.xyz;
+    s.ior = m.emissive_ior.w;
+    s.metallic = 0.0;
+    s.f0 = float3(0.0, 0.0, 0.0);
+    s.specular_glossiness = (m.flags.x & MATERIAL_SPECULAR_GLOSSINESS) != 0;
+    if (s.specular_glossiness)
     {
-        base_color *= (color_of(primitive.first_color + local.x) * c.b.x) +
-                      (color_of(primitive.first_color + local.y) * c.b.y) +
-                      (color_of(primitive.first_color + local.z) * c.b.z);
+        const float4 specular = sample_slot(primitive, c, m.specular_texture);
+        s.f0 = m.specular.xyz * specular.xyz;
+        float glossiness = 1.0;
+        if ((m.flags.x & MATERIAL_GLOSSINESS_IN_SPECULAR) != 0)
+        {
+            glossiness = specular.w;
+        }
+        else if (m.glossiness_texture.info.x != NONE)
+        {
+            glossiness =
+                channel_of(sample_slot(primitive, c, m.glossiness_texture), m.glossiness_texture.info.w);
+        }
+        // Prep stores 1 - the glossiness factor as the roughness.
+        s.roughness = 1.0 - ((1.0 - m.metallic_roughness.y) * glossiness);
     }
-    float metallic = m.metallic_roughness.x;
-    if (m.metallic_texture.info.x != NONE)
+    else
     {
-        metallic *= channel_of(sample_slot(primitive, c, m.metallic_texture), m.metallic_texture.info.w);
+        s.metallic = m.metallic_roughness.x;
+        if (m.metallic_texture.info.x != NONE)
+        {
+            s.metallic *= channel_of(sample_slot(primitive, c, m.metallic_texture), m.metallic_texture.info.w);
+        }
+        s.roughness = m.metallic_roughness.y;
+        if (m.roughness_texture.info.x != NONE)
+        {
+            s.roughness *= channel_of(sample_slot(primitive, c, m.roughness_texture), m.roughness_texture.info.w);
+        }
     }
-    float roughness = m.metallic_roughness.y;
-    if (m.roughness_texture.info.x != NONE)
+    s.occlusion = 1.0;
+    if (m.occlusion_texture.info.x != NONE)
     {
-        roughness *= channel_of(sample_slot(primitive, c, m.roughness_texture), m.roughness_texture.info.w);
+        s.occlusion = occlusion_weight(
+            channel_of(sample_slot(primitive, c, m.occlusion_texture), m.occlusion_texture.info.w),
+            m.metallic_roughness.w);
     }
     const float3 emissive = m.emissive_ior.xyz * sample_slot(primitive, c, m.emissive_texture).xyz;
-    const float ior = m.emissive_ior.w;
-    const float3 albedo = base_color.xyz;
 
+    LayerInputs layers;
+    layers.primitive = primitive;
+    layers.c = c;
+    layers.mask = m.flags.y;
+    layers.offset = m.flags.z;
+    layers.texture_count = f.slots.z;
+    surface_hooks(s, layers);
+
+    // Ambient lights are indirect light: the occlusion weight applies to them as to the image light.
+    const float3 ambient_albedo =
+        s.specular_glossiness ? specular_glossiness_diffuse(s.albedo, s.f0) : s.albedo * (1.0 - s.metallic);
     // TODO(4.4a): shadows.
     float3 direct = float3(0.0, 0.0, 0.0);
     for (uint i = 0; i < f.counts.z; ++i)
@@ -350,34 +463,35 @@ void shade(uint3 id: SV_DispatchThreadID)
         const uint type = light.kind.x;
         if (type == LIGHT_AMBIENT)
         {
-            direct += light.radiance.xyz * albedo * (1.0 - metallic);
+            direct += light.radiance.xyz * ambient_albedo * s.occlusion;
             continue;
         }
-        if (type == LIGHT_DIRECTIONAL)
+        float3 l = -light.direction.xyz;
+        float3 incoming = light.radiance.xyz;
+        if (type != LIGHT_DIRECTIONAL)
         {
-            direct += reflected(albedo, metallic, roughness, ior, n, v, -light.direction.xyz, light.radiance.xyz);
-            continue;
+            const float3 to_light = light.position.xyz - p;
+            const float distance = length(to_light);
+            l = distance > 0.0 ? to_light / distance : s.n;
+            const float falloff = light.kind.z != 0 ? attenuation_falloff(distance, light.attenuation.xyz)
+                                                    : decay_falloff(distance, light.kind.y);
+            float weight = falloff * range_window(distance, light.position.w);
+            if (type == LIGHT_SPOT)
+            {
+                weight *= spot_cone(dot(-l, light.direction.xyz), light.direction.w, light.attenuation.w);
+            }
+            incoming *= weight;
         }
-        const float3 to_light = light.position.xyz - p;
-        const float distance = length(to_light);
-        const float3 l = distance > 0.0 ? to_light / distance : n;
-        const float falloff = light.kind.z != 0 ? attenuation_falloff(distance, light.attenuation.xyz)
-                                                : decay_falloff(distance, light.kind.y);
-        float weight = falloff * range_window(distance, light.position.w);
-        if (type == LIGHT_SPOT)
-        {
-            weight *= spot_cone(dot(-l, light.direction.xyz), light.direction.w, light.attenuation.w);
-        }
-        direct += reflected(albedo, metallic, roughness, ior, n, v, l, light.radiance.xyz * weight);
+        direct += reflected(s, l, incoming) + light_lobes(s, layers, l, incoming);
     }
 
     float3 indirect = float3(0.0, 0.0, 0.0);
     if (f.counts.w != 0)
     {
         // The roughness alpha_of clamps to, which the table and the cube are read at as well.
-        const float clamped = max(roughness, 0.03);
-        const float n_dot_v = clamp(dot(n, v), 1e-4, 1.0);
-        const float3 reflection = to_environment(f, reflect(-v, n));
+        const float clamped = max(s.roughness, 0.03);
+        const float n_dot_v = clamp(dot(s.n, s.v), 1e-4, 1.0);
+        const float3 reflection = to_environment(f, reflect(-s.v, s.n));
         const float3 prefiltered = cubes[f.slots.x]
                                        .SampleLevel(samplers[TRILINEAR_CLAMP_SAMPLER], reflection,
                                                     clamped * (SPECULAR_LEVELS - 1.0))
@@ -393,12 +507,19 @@ void shade(uint3 id: SV_DispatchThreadID)
         sh.c6 = f.irradiance[6].xyz;
         sh.c7 = f.irradiance[7].xyz;
         sh.c8 = f.irradiance[8].xyz;
-        const float3 irradiance = sh_irradiance(sh, to_environment(f, n));
-        indirect = ibl_radiance(albedo, metallic, clamped, ior, n_dot_v, table.x, table.y, prefiltered, irradiance) *
-                   f.scales.x;
+        const float3 irradiance = sh_irradiance(sh, to_environment(f, s.n));
+        float3 image = float3(0.0, 0.0, 0.0);
+        if (s.specular_glossiness)
+        {
+            image = ibl_radiance_specular(s.albedo, s.f0, clamped, n_dot_v, table.x, table.y, prefiltered, irradiance);
+        }
+        else
+        {
+            image = ibl_radiance(s.albedo, s.metallic, clamped, s.ior, n_dot_v, table.x, table.y, prefiltered, irradiance);
+        }
+        indirect = (image + environment_lobes(s, layers, f)) * f.scales.x * s.occlusion;
     }
 
-    // TODO(4.2a): the lightmap layer's result hook applies here.
-    const float3 lit = emissive + direct + indirect;
+    const float3 lit = result_hooks(s, layers, emissive + direct + indirect);
     radiance[id.xy] = float4(min(lit, HALF_MAX), 0.0);
 }

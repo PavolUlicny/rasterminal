@@ -37,7 +37,7 @@ namespace render::gpu
             std::array<float4, 3> environment{}; // rows of the camera-relative to environment rotation
             std::array<float4, 9> irradiance{};  // the environment's radiance SH
             std::array<uint32_t, 4> counts{};    // width, height, lights, image-based light on
-            std::array<uint32_t, 4> slots{};     // specular cube and BRDF table slots
+            std::array<uint32_t, 4> slots{};     // specular cube and BRDF table slots, texture table size
             float4 scales{};                     // environment intensity
         };
         static_assert(sizeof(ShadeFrame) == 304);
@@ -208,7 +208,7 @@ namespace render::gpu
             values.irradiance.at(k) = padded(env.irradiance.at(k));
         }
         values.counts = { m_width, m_height, static_cast<uint32_t>(frame.lights.size()), image_light ? 1U : 0U };
-        values.slots = { Environments::specular_slot(chosen), BRDF_SLOT, 0, 0 };
+        values.slots = { Environments::specular_slot(chosen), BRDF_SLOT, materials.texture_count(), 0 };
         values.scales = { frame.look.environment_intensity * env.intensity, 0.0f, 0.0f, 0.0f };
         m_device->write_buffer(m_frame, 0, std::as_bytes(std::span(&values, 1)));
 
@@ -224,15 +224,18 @@ namespace render::gpu
         );
         m_device->write_buffer(m_instance_draws, 0, std::as_bytes(std::span(m_instance_draw_list)));
 
-        const std::array<std::array<uint32_t, 2>, 11> buffers = { {
+        const std::array<std::array<uint32_t, 2>, 14> buffers = { {
             { POSITIONS_BINDING, geometry.positions().index },
             { INDICES_BINDING, geometry.indices().index },
             { NORMALS_BINDING, geometry.normals().index },
+            { TANGENTS_BINDING, geometry.tangents().index },
             { COLORS_BINDING, geometry.colors().index },
             { UVS_BINDING, geometry.uvs().index },
             { PRIMITIVES_BINDING, geometry.records().index },
             { UV_SETS_BINDING, geometry.uv_sets().index },
             { MATERIALS_BINDING, materials.records().index },
+            { TEXTURE_TABLE_BINDING, materials.texture_table().index },
+            { LAYER_TABLE_BINDING, materials.layer_table().index },
             { DRAWS_BINDING, m_draws.index },
             { INSTANCE_DRAWS_BINDING, m_instance_draws.index },
             { LIGHTS_BINDING, m_lights.index },

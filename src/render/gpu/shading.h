@@ -29,6 +29,9 @@ namespace render::gpu
     inline constexpr uint32_t MATERIALS_BINDING = 11;
     inline constexpr uint32_t LIGHTS_BINDING = 12;
     inline constexpr uint32_t SHADE_FRAME_BINDING = 13;
+    inline constexpr uint32_t TANGENTS_BINDING = 14;
+    inline constexpr uint32_t TEXTURE_TABLE_BINDING = 15;
+    inline constexpr uint32_t LAYER_TABLE_BINDING = 16;
     // The radiance target as a storage image, written here and read by the post pass.
     inline constexpr uint32_t RADIANCE_BINDING = FIRST_STORAGE_IMAGE_BINDING + 2;
 

@@ -2,15 +2,18 @@
 
 // A prepared scene's materials and their textures on the GPU: one bindless slot per image view
 // (an RGBA8 image read both as sRGB and linear takes two), one sampler slot per prepared
-// sampler, and the material records shade.slang reads.
+// sampler, the material records shade.slang reads, the per-texture slot table and the scene's
+// layer table.
 
 #include "src/platform/progress.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/gpu/layer.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
+#include <span>
 #include <tuple>
 #include <vector>
 
@@ -28,18 +31,54 @@ namespace render::gpu
         std::array<float, 4> v_row = { 0.0f, 1.0f, 0.0f, 0.0f };
     };
 
-    // The metallic-roughness core of prep::Material.
-    // TODO(4.2a): normal, occlusion, specular-glossiness and lightmap slots, and the unlit flag.
+    // Bits of MaterialRecord::flags[0].
+    inline constexpr uint32_t MATERIAL_UNLIT = 1U;
+    inline constexpr uint32_t MATERIAL_SPECULAR_GLOSSINESS = 2U;
+    // The glossiness is the alpha of the specular texel: one sample serves both slots.
+    inline constexpr uint32_t MATERIAL_GLOSSINESS_IN_SPECULAR = 4U;
+
+    // prep::Material as shade.slang reads it.
     struct MaterialRecord
     {
         std::array<float, 4> base_color = {};
-        std::array<float, 4> emissive_ior = {}; // emissive, then ior
-        std::array<float, 4> metallic_roughness = {};
+        std::array<float, 4> emissive_ior = {};       // emissive, then ior
+        std::array<float, 4> metallic_roughness = {}; // metallic, roughness, normal scale, occlusion strength
+        std::array<float, 4> specular = {};           // specular-glossiness F0
+        std::array<uint32_t, 4> flags = {};           // MATERIAL_ bits, layer mask, layer offset
         MaterialSlot base_color_texture;
         MaterialSlot metallic_texture;
         MaterialSlot roughness_texture;
         MaterialSlot emissive_texture;
+        MaterialSlot normal_texture;
+        MaterialSlot occlusion_texture;
+        MaterialSlot specular_texture;
+        MaterialSlot glossiness_texture;
     };
+
+    // A prepared texture's bindless slots, through which layer blocks resolve their
+    // prep::TextureSlot words: its image's sRGB and linear views (NONE for a view preparation did
+    // not ask for) and its sampler.
+    struct TextureRecord
+    {
+        uint32_t srgb = 0xFFFFFFFFU;
+        uint32_t linear = 0xFFFFFFFFU;
+        uint32_t sampler = 0;
+        uint32_t unused = 0;
+    };
+
+    // Bindless slots of an image's views, NONE for a view preparation did not ask for.
+    struct ImageSlots
+    {
+        uint32_t srgb = 0xFFFFFFFFU;
+        uint32_t linear = 0xFFFFFFFFU;
+    };
+
+    // A material's record and the scene's texture table when image i's views took slots
+    // `images[i]`. Both throw std::invalid_argument for references preparation never makes.
+    [[nodiscard]] MaterialRecord
+    material_record(const prep::PreparedScene &scene, const prep::Material &m, std::span<const ImageSlots> images);
+    [[nodiscard]] std::vector<TextureRecord>
+    texture_records(const prep::PreparedScene &scene, std::span<const ImageSlots> images);
 
     // The device format of a material image (PLAN 5.11.2). RGBA8 keeps its bytes, in an sRGB
     // format when only sRGB reads need it. RGBA16 keeps its bits where the device filters
@@ -57,32 +96,27 @@ namespace render::gpu
         SceneMaterials(SceneMaterials &&) = delete;
         SceneMaterials &operator=(SceneMaterials &&) = delete;
 
-        // Replaces the textures, samplers and records with the scene's. Image views take slots
-        // from `first_slot`. Throws std::runtime_error when the device has too few slots or a
-        // texture is larger than it supports, and std::invalid_argument for references preparation
-        // never makes. Advances `progress` once per mebibyte of texels.
+        // Replaces the textures, samplers, records and tables with the scene's. Image views take
+        // slots from `first_slot`. Throws std::runtime_error when the device has too few slots or
+        // a texture or table is larger than it supports, and std::invalid_argument for references
+        // preparation never makes. Advances `progress` once per mebibyte of texels.
         void upload(const prep::PreparedScene &scene, uint32_t first_slot, platform::Progress &progress);
 
         [[nodiscard]] static uint64_t progress_units(const prep::PreparedScene &scene);
-        // Device bytes of the scene's textures and records.
+        // Device bytes of the scene's textures, records and tables.
         [[nodiscard]] static uint64_t bytes_needed(const prep::PreparedScene &scene);
 
         [[nodiscard]] BufferHandle records() const { return m_records; }
+        [[nodiscard]] BufferHandle texture_table() const { return m_texture_table; }
+        [[nodiscard]] BufferHandle layer_table() const { return m_layer_table; }
         [[nodiscard]] uint32_t count() const { return m_count; }
+        [[nodiscard]] uint32_t texture_count() const { return m_texture_count; }
         [[nodiscard]] uint64_t bytes() const { return m_bytes; }
 
       private:
-        // Bindless slots of an image's views, NONE for a view preparation did not ask for.
-        struct ImageSlots
-        {
-            uint32_t srgb = 0xFFFFFFFFU;
-            uint32_t linear = 0xFFFFFFFFU;
-        };
-
         void release();
         [[nodiscard]] SamplerHandle sampler_for(const prep::Sampler &sampler);
-        [[nodiscard]] MaterialSlot
-        slot_of(const prep::PreparedScene &scene, const prep::TextureSlot &slot, bool srgb) const;
+        [[nodiscard]] BufferHandle table(std::span<const std::byte> bytes, const char *name);
 
         Device *m_device;
         std::vector<TextureHandle> m_textures;
@@ -91,7 +125,10 @@ namespace render::gpu
         // across uploads.
         std::map<std::tuple<Filter, Filter, Filter, Wrap, Wrap, float>, SamplerHandle> m_samplers;
         BufferHandle m_records;
+        BufferHandle m_texture_table;
+        BufferHandle m_layer_table;
         uint32_t m_count = 0;
+        uint32_t m_texture_count = 0;
         uint64_t m_bytes = 0;
     };
 } // namespace render::gpu
