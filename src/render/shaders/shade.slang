@@ -18,6 +18,8 @@ typealias sreal = float;
 #include "shared/ibl.slang"
 #include "shared/sh.slang"
 #include "shared/lights.slang"
+#include "shared/material.slang"
+#include "shared/lightmap.slang"
 
 // gpu::NO_GEOMETRY and SceneGeometry::NONE.
 static const uint NO_GEOMETRY = 0xFFFFFFFF;

@@ -40,6 +40,12 @@ namespace render::cpu
         DecayFalloff,
         AttenuationFalloff,
         SpotCone,
+        BrdfDirectSpecular,
+        IblRadianceSpecular,
+        NormalMapped,
+        OcclusionWeight,
+        ResolvedOpacity,
+        LightmapResult,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

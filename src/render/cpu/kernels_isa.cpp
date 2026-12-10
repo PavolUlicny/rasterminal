@@ -202,6 +202,47 @@ namespace render::cpu::RASTERMINAL_ISA
             case SharedFn::SpotCone:
                 scalar_n<3>(a, [](X x) { return scalar::spot_cone(x[0], x[1], x[2]); });
                 break;
+            case SharedFn::BrdfDirectSpecular:
+                scalar_n<11>(
+                    a,
+                    [](X x) {
+                        return scalar::brdf_direct_specular(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], x[7], x[8], x[9], x[10]
+                        );
+                    }
+                );
+                break;
+            case SharedFn::IblRadianceSpecular:
+                scalar_n<16>(
+                    a,
+                    [](X x)
+                    {
+                        return scalar::ibl_radiance_specular(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], x[7], x[8], x[9], vec3_at<real3>(x, 10),
+                            vec3_at<real3>(x, 13)
+                        );
+                    }
+                );
+                break;
+            case SharedFn::NormalMapped:
+                scalar_n<11>(
+                    a,
+                    [](X x) {
+                        return scalar::normal_mapped(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], vec3_at<real3>(x, 7), x[10]
+                        );
+                    }
+                );
+                break;
+            case SharedFn::OcclusionWeight:
+                scalar_n<2>(a, [](X x) { return scalar::occlusion_weight(x[0], x[1]); });
+                break;
+            case SharedFn::ResolvedOpacity:
+                scalar_n<3>(a, [](X x) { return scalar::resolved_opacity(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::LightmapResult:
+                scalar_n<6>(a, [](X x) { return scalar::lightmap_result(vec3_at<real3>(x, 0), vec3_at<real3>(x, 3)); });
+                break;
             }
         }
 
@@ -287,6 +328,47 @@ namespace render::cpu::RASTERMINAL_ISA
                 break;
             case SharedFn::SpotCone:
                 wide_n<3>(a, [](X x) { return wide::spot_cone(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::BrdfDirectSpecular:
+                wide_n<11>(
+                    a,
+                    [](X x) {
+                        return wide::brdf_direct_specular(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], x[7], x[8], x[9], x[10]
+                        );
+                    }
+                );
+                break;
+            case SharedFn::IblRadianceSpecular:
+                wide_n<16>(
+                    a,
+                    [](X x)
+                    {
+                        return wide::ibl_radiance_specular(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], x[7], x[8], x[9], vec3_at<real3>(x, 10),
+                            vec3_at<real3>(x, 13)
+                        );
+                    }
+                );
+                break;
+            case SharedFn::NormalMapped:
+                wide_n<11>(
+                    a,
+                    [](X x) {
+                        return wide::normal_mapped(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], vec3_at<real3>(x, 7), x[10]
+                        );
+                    }
+                );
+                break;
+            case SharedFn::OcclusionWeight:
+                wide_n<2>(a, [](X x) { return wide::occlusion_weight(x[0], x[1]); });
+                break;
+            case SharedFn::ResolvedOpacity:
+                wide_n<3>(a, [](X x) { return wide::resolved_opacity(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::LightmapResult:
+                wide_n<6>(a, [](X x) { return wide::lightmap_result(vec3_at<real3>(x, 0), vec3_at<real3>(x, 3)); });
                 break;
             }
         }

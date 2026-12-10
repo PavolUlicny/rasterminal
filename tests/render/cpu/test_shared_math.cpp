@@ -9,6 +9,7 @@
 #include "src/render/cpu/kernels.h"
 #include "tests/render/cpu/shared_math_cases.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -386,6 +387,75 @@ TEST(shared_math, range_window_and_spot_cone_meet_their_edges_exactly)
             for (size_t i = 1; i < ramp.size(); ++i)
             {
                 ASSERT_TRUE(ramp[i] >= ramp[i - 1]);
+            }
+        }
+    }
+}
+
+TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_at_metallic_0)
+{
+    // PLAN 5.4.2 maps specular-glossiness onto the dielectric half of the metallic-roughness
+    // model. With F0 = f0_from_ior(ior) on every channel and the diffuse color chosen so that
+    // c_diff = diffuse (1 - F0) is the base color, nothing else differs, bit for bit. ior 1 and 3
+    // give F0 0 and 0.25, which f0_from_ior computes exactly.
+    const auto &all = shared_math_cases::cases();
+    const auto case_of = [&all](SharedFn fn) { return *std::ranges::find(all, fn, &shared_math_cases::Case::fn); };
+    const std::vector<Input> direct_in = shared_math_cases::inputs(case_of(SharedFn::BrdfDirect));
+    const std::vector<Input> ibl_in = shared_math_cases::inputs(case_of(SharedFn::IblRadiance));
+    std::vector<Input> direct;
+    std::vector<Input> direct_specular;
+    std::vector<Input> ibl;
+    std::vector<Input> ibl_specular;
+    for (size_t i = 0; i < direct_in.size(); ++i)
+    {
+        const bool ior_3 = i % 2 == 0;
+        const float ior = ior_3 ? 3.0f : 1.0f;
+        const float f0 = ior_3 ? 0.25f : 0.0f;
+        const Input &d = direct_in[i];
+        direct.push_back({ d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0), 0.0f, d[4], ior, d[6], d[7],
+                           d[8], d[9] });
+        direct_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[4], d[6], d[7], d[8], d[9] });
+    }
+    for (size_t i = 0; i < ibl_in.size(); ++i)
+    {
+        const bool ior_3 = i % 2 == 0;
+        const float ior = ior_3 ? 3.0f : 1.0f;
+        const float f0 = ior_3 ? 0.25f : 0.0f;
+        const Input &d = ibl_in[i];
+        ibl.push_back({ d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0), 0.0f, d[4], ior, d[6], d[7], d[8],
+                        d[9], d[10], d[11], d[12], d[13], d[14] });
+        ibl_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[4], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13],
+                                 d[14] });
+    }
+    for (const Kernels *k : runnable_levels())
+    {
+        for (const bool wide : { false, true })
+        {
+            const auto entry = wide ? k->shared_wide : k->shared_scalar;
+            const std::array<std::array<Outputs, 2>, 2> pairs = { {
+                { evaluate(entry, SharedFn::BrdfDirect, direct),
+                  evaluate(entry, SharedFn::BrdfDirectSpecular, direct_specular) },
+                { evaluate(entry, SharedFn::IblRadiance, ibl),
+                  evaluate(entry, SharedFn::IblRadianceSpecular, ibl_specular) },
+            } };
+            for (const std::array<Outputs, 2> &pair : pairs)
+            {
+                for (size_t ch = 0; ch < 3; ++ch)
+                {
+                    const std::vector<float> &want = pair[0].channels[ch];
+                    const std::vector<float> &got = pair[1].channels[ch];
+                    for (size_t i = 0; i < want.size(); ++i)
+                    {
+                        if (!same_bits(got[i], want[i]))
+                        {
+                            ASSERT_FAIL(
+                                std::string(render::cpu::level_name(k->level)) + (wide ? " wide" : " scalar") +
+                                " element " + std::to_string(i) + " channel " + std::to_string(ch) + ": got " +
+                                std::to_string(got[i]) + ", want " + std::to_string(want[i])
+                            );
+                        }
+                    }
+                }
             }
         }
     }

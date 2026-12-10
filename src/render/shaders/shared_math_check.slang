@@ -22,6 +22,8 @@ typealias sreal = float;
 #include "shared/ibl.slang"
 #include "shared/sh.slang"
 #include "shared/lights.slang"
+#include "shared/material.slang"
+#include "shared/lightmap.slang"
 
 struct Push
 {
@@ -132,6 +134,24 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         break;
     case 20:
         r.x = spot_cone(arg(i, 0), arg(i, 1), arg(i, 2));
+        break;
+    case 21:
+        r = brdf_direct_specular(arg3(i, 0), arg3(i, 3), arg(i, 6), arg(i, 7), arg(i, 8), arg(i, 9), arg(i, 10));
+        break;
+    case 22:
+        r = ibl_radiance_specular(arg3(i, 0), arg3(i, 3), arg(i, 6), arg(i, 7), arg(i, 8), arg(i, 9), arg3(i, 10), arg3(i, 13));
+        break;
+    case 23:
+        r = normal_mapped(arg3(i, 0), arg3(i, 3), arg(i, 6), arg3(i, 7), arg(i, 10));
+        break;
+    case 24:
+        r.x = occlusion_weight(arg(i, 0), arg(i, 1));
+        break;
+    case 25:
+        r.x = resolved_opacity(arg(i, 0), arg(i, 1), arg(i, 2));
+        break;
+    case 26:
+        r = lightmap_result(arg3(i, 0), arg3(i, 3));
         break;
     default:
         break;

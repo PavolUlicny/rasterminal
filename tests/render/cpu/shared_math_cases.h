@@ -339,10 +339,130 @@ namespace shared_math_cases
     } };
     constexpr std::array<Domain, 2> POW_DOMAINS = { { { 1e-4, 1e2, true }, { -1.5, 1.5, false } } };
 
+    // diffuse, F0, roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h.
+    constexpr std::array<Domain, 11> BRDF_SPECULAR_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 1e-4, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+    } };
+    // No light, the smallest lobe's peak, a white F0 (no diffuse), a black one, F0 channels at
+    // both ends near v_dot_h = 0, and a gray F0 of f0_from_ior(3) = 0.25 with c_diff 0.75, where
+    // only the intended differences from brdf_direct at metallic 0 remain.
+    constexpr std::array<Input, 6> BRDF_SPECULAR_EDGES = { {
+        { 1.0f, 1.0f, 1.0f, 0.04f, 0.04f, 0.04f, 0.0f, 0.0f, 1e-4f, 0.0f, 0.0f },
+        { 0.5f, 0.5f, 0.5f, 0.04f, 0.04f, 0.04f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.7f, 0.7f, 0.99999994f, 0.7f },
+        { 0.8f, 0.6f, 0.4f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1e-4f, 0.5f, 0.0f },
+        { 0.2f, 0.4f, 0.8f, 1.0f, 0.0f, 0.5f, 0.3f, 0.5f, 0.5f, 0.9f, 1e-3f },
+        { 1.0f, 1.0f, 1.0f, 0.25f, 0.25f, 0.25f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f },
+    } };
+    // diffuse, F0, roughness, N.V, BRDF table scale and bias, prefiltered radiance, irradiance,
+    // in IBL_DOMAINS' ranges.
+    constexpr std::array<Domain, 16> IBL_SPECULAR_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.03, 1.0, false },
+        { 1e-4, 1.0, false },
+        { 0.3, 0.7, false },
+        { 0.0, 0.3, false },
+        { 1e-3, 65504.0, true },
+        { 1e-3, 65504.0, true },
+        { 1e-3, 65504.0, true },
+        { 1e-3, 205786.0, true },
+        { 1e-3, 205786.0, true },
+        { 1e-3, 205786.0, true },
+    } };
+    // Black and white F0 in a uniform environment of radiance 1, the table's corners, the
+    // largest radiance, zero radiance, and the equivalence with ibl_radiance at metallic 0: a
+    // gray F0 of f0_from_ior(3) = 0.25 with c_diff (0.75, 0.375, 0.1875).
+    constexpr std::array<Input, 6> IBL_SPECULAR_EDGES = { {
+        { 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F, PI_F },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F, PI_F },
+        { 1.0f, 1.0f, 1.0f, 0.04f, 0.04f, 0.04f, 1.0f, 1e-4f, 0.0194f, 0.294f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f },
+        { 0.5f, 0.2f, 0.1f, 1.0f, 0.5f, 0.0f, 0.03f, 1.0f, 1.0f, 0.0f, 65504.0f, 65504.0f, 65504.0f, 205786.0f,
+          205786.0f, 205786.0f },
+        { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.2f, 0.8f, 0.5f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
+        { 1.0f, 0.5f, 0.25f, 0.25f, 0.25f, 0.25f, 0.7f, 0.3f, 0.5f, 0.5f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f },
+    } };
+    // n, t, w, texel, scale. n and t are unnormalized and not orthogonal; w covers [-1, 1] for
+    // the bitangent's length as well as its sign. A scale applies to x and y alike, and a negative
+    // one stands for a flipped green channel.
+    constexpr std::array<Domain, 11> NORMAL_DOMAINS = { {
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { -4.0, 4.0, false },
+    } };
+    // The flat texel with w = 1 and w = -1 at scale 1 and 4, scale 0 under a tilted texel, a
+    // tangent parallel to n and a zero one (degenerate frames), a texel mapping to the zero
+    // vector, a unit frame with a negative scale, and the texel's corners. Each of the first five
+    // and the zero vector's gives normalize(n).
+    constexpr std::array<Input, 9> NORMAL_EDGES = { {
+        { 0.3f, -0.5f, 2.0f, 1.5f, 0.2f, 0.4f, 1.0f, 0.5f, 0.5f, 1.0f, 1.0f },
+        { 0.3f, -0.5f, 2.0f, 1.5f, 0.2f, 0.4f, -1.0f, 0.5f, 0.5f, 1.0f, 4.0f },
+        { 0.3f, -0.5f, 2.0f, 1.5f, 0.2f, 0.4f, 1.0f, 0.9f, 0.1f, 0.7f, 0.0f },
+        { 0.3f, -0.5f, 2.0f, 0.6f, -1.0f, 4.0f, 1.0f, 0.6f, 0.1f, 0.2f, 1.0f },
+        { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.2f, 0.8f, 0.3f, 1.0f },
+        { 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.5f, 0.5f, 0.5f, 1.0f },
+        { 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, -1.0f, 0.75f, 0.25f, 0.9f, -2.0f },
+        { 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f },
+        { 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+    } };
+    // occlusion, strength: no occlusion, no strength, full occlusion at full strength, halfway.
+    constexpr std::array<Input, 5> OCCLUSION_EDGES = { {
+        { 1.0f, 0.0f },
+        { 1.0f, 1.0f },
+        { 0.0f, 0.0f },
+        { 0.0f, 1.0f },
+        { 0.5f, 0.5f },
+    } };
+    // factor, source, vertex alpha: opaque, and each one transparent alone.
+    constexpr std::array<Input, 5> OPACITY_EDGES = { {
+        { 1.0f, 1.0f, 1.0f },
+        { 0.0f, 1.0f, 1.0f },
+        { 1.0f, 0.0f, 1.0f },
+        { 1.0f, 1.0f, 0.0f },
+        { 0.5f, 0.5f, 0.5f },
+    } };
+    // Lit radiance up to the half-float maximum, the lightmap texel in [0, 1].
+    constexpr std::array<Domain, 6> LIGHTMAP_DOMAINS = { {
+        { 1e-3, 65504.0, true },
+        { 1e-3, 65504.0, true },
+        { 1e-3, 65504.0, true },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+    } };
+    constexpr std::array<Input, 4> LIGHTMAP_EDGES = { {
+        { 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f },
+        { 65504.0f, 65504.0f, 65504.0f, 1.0f, 1.0f, 1.0f },
+        { 65504.0f, 65504.0f, 65504.0f, 0.0f, 0.0f, 0.0f },
+        { 1.0f, 2.0f, 3.0f, 0.5f, 0.25f, 0.125f },
+    } };
+
     // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
     // them for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a
     // factor of about 1 + ln(2) |y log2 x| e. The others are the largest error seen on x86-64,
-    // rounded up: absolute for results in [0, 1] and for sh_irradiance (see SH_EDGES), relative
+    // rounded up: absolute for results within [-1, 1] and for sh_irradiance (see SH_EDGES), relative
     // for results that span orders of magnitude. AgX's is the largest absolute one, because the
     // terms of its contrast polynomial reach about 40 near 1 and cancel to a result below 1.
     // brdf_direct's is the largest relative one: near v_dot_h = 0 the diffuse weight 1 - fd
@@ -350,9 +470,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV and NVIDIA showed, rounded up by about half,
     // except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2], 3 ulp
     // elsewhere).
-    inline const std::array<Case, 21> &cases()
+    inline const std::array<Case, 27> &cases()
     {
-        static const std::array<Case, 21> all = { {
+        static const std::array<Case, 27> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -454,6 +574,72 @@ namespace shared_math_cases
               0.0,
               2.5e-7 },
             { SharedFn::SpotCone, "spot_cone", 3, 1, {}, SPOT_DOMAINS, 4e-7, 0.0, SPOT_EDGES, 4e-7, 0.0 },
+            { SharedFn::BrdfDirectSpecular,
+              "brdf_direct_specular",
+              11,
+              3,
+              {},
+              BRDF_SPECULAR_DOMAINS,
+              0.0,
+              2.5e-5,
+              BRDF_SPECULAR_EDGES,
+              0.0,
+              2.5e-5 },
+            { SharedFn::IblRadianceSpecular,
+              "ibl_radiance_specular",
+              16,
+              3,
+              {},
+              IBL_SPECULAR_DOMAINS,
+              0.0,
+              1.8e-6,
+              IBL_SPECULAR_EDGES,
+              0.0,
+              1.8e-6 },
+            { SharedFn::NormalMapped,
+              "normal_mapped",
+              11,
+              3,
+              {},
+              NORMAL_DOMAINS,
+              8.5e-7,
+              0.0,
+              NORMAL_EDGES,
+              1.2e-6,
+              0.0 },
+            { SharedFn::OcclusionWeight,
+              "occlusion_weight",
+              2,
+              1,
+              { 0.0, 1.0, false },
+              {},
+              1.1e-7,
+              0.0,
+              OCCLUSION_EDGES,
+              1.1e-7,
+              0.0 },
+            { SharedFn::ResolvedOpacity,
+              "resolved_opacity",
+              3,
+              1,
+              { 0.0, 1.0, false },
+              {},
+              8.5e-8,
+              0.0,
+              OPACITY_EDGES,
+              8.5e-8,
+              0.0 },
+            { SharedFn::LightmapResult,
+              "lightmap_result",
+              6,
+              3,
+              {},
+              LIGHTMAP_DOMAINS,
+              0.0,
+              9e-8,
+              LIGHTMAP_EDGES,
+              0.0,
+              9e-8 },
         } };
         return all;
     }
@@ -730,6 +916,67 @@ namespace shared_math_cases
             const double t = clamp01((cos_angle - cos_outer) / (cos_inner - cos_outer));
             return t * t;
         }
+
+        // Material evaluation, from task 4.2s's formulas, the KHR_materials_pbrSpecularGlossiness
+        // README (c_diff, F0 and alpha), glTF 2.0's occlusionTexture.strength and MikkTSpace's
+        // per-pixel transform.
+        inline double max_of(double a, double b, double c)
+        {
+            return std::max({ a, b, c });
+        }
+        inline DColor brdf_direct_specular(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const double alpha = alpha_of(x[6]);
+            const double n_dot_l = x[7];
+            const double s = ggx_distribution(x[9], alpha) * smith_visibility(n_dot_l, x[8], alpha);
+            const double kept = 1.0 - max_of(x[3], x[4], x[5]);
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                const double f = fresnel_schlick(x[3 + c], x[10]);
+                out[c] = (((1.0 - f) * x[c] * kept / PI) + (f * s)) * n_dot_l;
+            }
+            return out;
+        }
+        inline DColor ibl_radiance_specular(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const double kept = 1.0 - max_of(x[3], x[4], x[5]);
+            const double roughness = x[6];
+            const double n_dot_v = x[7];
+            const double scale = x[8];
+            const double bias = x[9];
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                const double f0 = x[3 + c];
+                const double single = fss_ess(f0, roughness, n_dot_v, scale, bias);
+                const double multiple = fms_ems(f0, single, scale, bias);
+                const double e = x[13 + c] / PI;
+                out[c] = (x[10 + c] * single) + (e * multiple) + (x[c] * kept * e * (1.0 - single - multiple));
+            }
+            return out;
+        }
+        inline DColor normal_mapped(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const DColor n = { x[0], x[1], x[2] };
+            const DColor t = { x[3], x[4], x[5] };
+            const double w = x[6];
+            const double scale = x[10];
+            const DColor b = { w * ((n[1] * t[2]) - (n[2] * t[1])), w * ((n[2] * t[0]) - (n[0] * t[2])),
+                               w * ((n[0] * t[1]) - (n[1] * t[0])) };
+            const double tx = ((2.0 * x[7]) - 1.0) * scale;
+            const double ty = ((2.0 * x[8]) - 1.0) * scale;
+            const double tz = (2.0 * x[9]) - 1.0;
+            DColor m{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                m[c] = (tx * t[c]) + (ty * b[c]) + (tz * n[c]);
+            }
+            const bool degenerate = dot(b, b) == 0.0 || dot(m, m) == 0.0;
+            const DColor &v = degenerate ? n : m;
+            const double norm = std::sqrt(dot(v, v));
+            return { v[0] / norm, v[1] / norm, v[2] / norm };
+        }
     } // namespace reference
 
     inline DColor evaluate_reference(SharedFn fn, const Input &in)
@@ -785,6 +1032,18 @@ namespace shared_math_cases
             return { reference::attenuation_falloff(x[0], x[1], x[2], x[3]), 0.0, 0.0 };
         case SharedFn::SpotCone:
             return { reference::spot_cone(x[0], x[1], x[2]), 0.0, 0.0 };
+        case SharedFn::BrdfDirectSpecular:
+            return reference::brdf_direct_specular(x);
+        case SharedFn::IblRadianceSpecular:
+            return reference::ibl_radiance_specular(x);
+        case SharedFn::NormalMapped:
+            return reference::normal_mapped(x);
+        case SharedFn::OcclusionWeight:
+            return { 1.0 + (x[1] * (x[0] - 1.0)), 0.0, 0.0 };
+        case SharedFn::ResolvedOpacity:
+            return { x[0] * x[1] * x[2], 0.0, 0.0 };
+        case SharedFn::LightmapResult:
+            return { x[0] * x[3], x[1] * x[4], x[2] * x[5] };
         }
         return {};
     }
