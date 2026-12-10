@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Require packed instructions in the AVX2 variants of the CPU backend's hot functions, and in
+"""Require packed instructions in the vector variants of the CPU backend's hot functions, and in
 the hot loops of code built for the baseline ISA.
 
   check_vectorized.py BINARY
 
 Release builds link with LTO, so object files hold compiler IR rather than machine code; the check
 disassembles the linked binary instead. Each entry in HOT names a demangled function by regular
-expression. Every function matching it must contain at least MIN_PACKED packed single-precision
-or integer AVX instructions on ymm registers, and every entry must match at least one function, so
-a renamed or fully inlined kernel fails the check instead of passing it silently. Mark listed kernels
-noinline so they keep a symbol. Kernels a level's table exports keep one anyway. Developer builds
-(-march=native) compile the native level instead of avx2, and are checked the same way. BASELINE
-functions build for the target's baseline (SSE2 in portable x86-64 builds, AVX2 or wider with
--march=native), so they count packed single-precision arithmetic on any register width.
+expression. Every function matching it must contain at least MIN_PACKED packed instructions: on
+x86-64, single-precision or integer AVX instructions on ymm registers in the avx2 level; on arm64,
+NEON instructions on full 128-bit registers in the neon level. Every entry must match at least
+one function, so a renamed or fully inlined kernel fails the check instead of passing it silently.
+Mark listed kernels noinline so they keep a symbol. Kernels a level's table exports keep one
+anyway. Developer builds (-march=native) compile the native level instead, and are checked the
+same way. BASELINE functions build for the target's baseline (SSE2 in portable x86-64 builds,
+AVX2 or wider with -march=native, NEON on arm64), so they count packed single-precision
+arithmetic on any register width.
 """
 
 import re
@@ -22,15 +24,15 @@ import sys
 
 # (demangled name regex, why it must vectorize)
 HOT = [
-    (r"^render::cpu::(avx2|native)::transform_triangles\(",
+    (r"^render::cpu::(avx2|neon|native)::transform_triangles\(",
      "the front end transforms, projects and snaps eight vertices at a time"),
-    (r"^render::cpu::(avx2|native)::setup_triangles\(",
+    (r"^render::cpu::(avx2|neon|native)::setup_triangles\(",
      "the front end rejects and classifies eight triangles at a time"),
-    (r"^render::cpu::(avx2|native)::raster_tile\(",
+    (r"^render::cpu::(avx2|neon|native)::raster_tile\(",
      "the tile raster tests and writes eight pixels at a time"),
-    (r"^render::cpu::(avx2|native)::shade_tile\(",
+    (r"^render::cpu::(avx2|neon|native)::shade_tile\(",
      "shading reconstructs, samples and lights eight pixels at a time"),
-    (r"^render::cpu::(avx2|native)::composite_tile\(",
+    (r"^render::cpu::(avx2|neon|native)::composite_tile\(",
      "the composite tone-maps and encodes eight pixels at a time"),
 ]
 
@@ -44,9 +46,19 @@ MIN_PACKED = 4
 # Integer kernels such as the triangle setup compare through AVX-512 mask registers on the native
 # level, which leaves them few single-precision instructions. Moves, broadcasts and zeroing do not
 # count: a scalar kernel still clears and copies its arrays through ymm registers.
-PACKED = re.compile(r"\bv(?!p?(mask)?mov|pbroadcast)(\w+ps|p\w+)\b.*%ymm")
-PACKED_ARITHMETIC = re.compile(r"\bv?(add|sub|mul|div|min|max|sqrt|fn?m(add|sub)\d*)ps\b")
-ZEROING = re.compile(r"\bv(p?xor\w*)\s+(%ymm\d+),\2,\2\b")
+X86_PACKED = re.compile(r"\bv(?!p?(mask)?mov|pbroadcast)(\w+ps|p\w+)\b.*%ymm")
+X86_ARITHMETIC = re.compile(r"\bv?(add|sub|mul|div|min|max|sqrt|fn?m(add|sub)\d*)ps\b")
+X86_ZEROING = re.compile(r"\bv(p?xor\w*)\s+(%ymm\d+),\s*\2,\s*\2\b")
+# NEON instructions name a full-width arrangement on the operands in ELF output (fadd v0.4s,
+# v1.4s, v2.4s) and on the mnemonic in Mach-O output (fadd.4s v0, v1, v2). Moves, broadcasts,
+# immediates, loads, stores and zeroing do not count, for the same reason as on x86-64.
+ARM_PACKED = re.compile(r"^(?!(mov|movi|mvni|dup|ins|umov|fmov|ld\dr?|st\d)[.\s])\w+"
+                        r"(\.(4s|2d|8h|16b)\s|\s.*\bv\d+\.(4s|2d|8h|16b)\b)")
+ARM_ZEROING = re.compile(r"^eor(\.16b)?\s+(v\d+)\b(\.16b)?,\s*\2\b(\.16b)?,\s*\2\b")
+ARM_ARITHMETIC = re.compile(r"^f(add|sub|mul|div|min|max|minnm|maxnm|sqrt|mla|mls)(\.4s\s|\s+v\d+\.4s\b)")
+ARM_FORMAT = re.compile(r"file format (elf64-littleaarch64|mach-o arm64)\b")
+# Instruction lines start with the address and a colon.
+INSTRUCTION = re.compile(r"^\s*[0-9a-f]+:\s*(.*)$")
 FUNC = re.compile(r"^[0-9a-f]+ <(.+)>:$")
 # GCC moves a function's unlikely paths into a separate .cold part, which runs scalar by design.
 COLD = re.compile(r"\[clone \.cold(\.\d+)?\]$")
@@ -55,21 +67,28 @@ COLD = re.compile(r"\[clone \.cold(\.\d+)?\]$")
 def functions(binary):
     out = subprocess.run(["objdump", "-d", "-C", "--no-show-raw-insn", binary],
                          capture_output=True, text=True, check=True).stdout
+    arm = ARM_FORMAT.search(out) is not None
     current = None
-    ymm = {}
+    packed = {}
     arithmetic = {}
     for line in out.splitlines():
         m = FUNC.match(line)
         if m:
             current = m.group(1)
-            ymm[current] = 0
+            packed[current] = 0
             arithmetic[current] = 0
-        elif current is not None:
-            if PACKED.search(line) and not ZEROING.search(line):
-                ymm[current] += 1
-            if PACKED_ARITHMETIC.search(line):
-                arithmetic[current] += 1
-    return ymm, arithmetic
+            continue
+        m = INSTRUCTION.match(line)
+        if current is None or not m:
+            continue
+        insn = m.group(1)
+        if arm:
+            packed[current] += bool(ARM_PACKED.search(insn) and not ARM_ZEROING.search(insn))
+            arithmetic[current] += bool(ARM_ARITHMETIC.search(insn))
+        else:
+            packed[current] += bool(X86_PACKED.search(insn) and not X86_ZEROING.search(insn))
+            arithmetic[current] += bool(X86_ARITHMETIC.search(insn))
+    return packed, arithmetic
 
 
 def check(bodies, entries, unit, errors):
@@ -90,9 +109,9 @@ def main(argv):
     if shutil.which("objdump") is None:
         print("objdump not found")
         return 2
-    ymm, arithmetic = functions(argv[1])
+    packed, arithmetic = functions(argv[1])
     errors = []
-    check(ymm, HOT, "packed ymm instructions", errors)
+    check(packed, HOT, "packed vector instructions", errors)
     check(arithmetic, BASELINE, "packed single-precision arithmetic instructions", errors)
     for e in errors:
         print(e)

@@ -291,10 +291,11 @@ jobs:
           path: parity/
 
       # Portable builds reach the AVX2 kernels only through runtime dispatch, so this is where a
-      # kernel that silently stopped vectorizing would go unnoticed.
+      # kernel that silently stopped vectorizing would go unnoticed. The arm64 jobs check the NEON
+      # kernels.
       - name: Check vectorization
         if: >-
-          runner.os == 'Linux' && runner.arch == 'X64'
+          runner.os != 'Windows'
           && matrix.build_type == 'Release' && matrix.portable == 'ON'
         run: python3 tools/check_vectorized.py build/rasterminal
 
