@@ -12,6 +12,8 @@
 #include "src/prep/prepared_scene.h"
 #include "src/prep/texture_mips.h"
 #include "src/render/backend.h"
+#include "src/render/gpu/environments.h"
+#include "src/render/gpu/scene_materials.h"
 #include "src/render/image.h"
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
@@ -26,6 +28,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -306,12 +309,13 @@ namespace
         return { a[0] * b[0], a[1] * b[1], a[2] * b[2] };
     }
 
-    // Triangle-list geometry with normals and one UV set.
+    // Triangle-list geometry with normals, one UV set and optional tangents.
     struct Geometry
     {
         std::vector<D3> positions;
         std::vector<D3> normals;
         std::vector<std::array<double, 2>> uvs;
+        std::vector<std::array<double, 4>> tangents; // w is the handedness
         std::vector<uint32_t> indices;
     };
 
@@ -322,6 +326,12 @@ namespace
         {
             p.positions.push_back(narrow(g.positions[i]));
             p.normals.push_back(narrow(g.normals[i]));
+        }
+        for (const std::array<double, 4> &t : g.tangents)
+        {
+            p.tangents.emplace_back(
+                static_cast<float>(t[0]), static_cast<float>(t[1]), static_cast<float>(t[2]), static_cast<float>(t[3])
+            );
         }
         if (!g.uvs.empty())
         {
@@ -617,6 +627,106 @@ namespace
                         (ay * (((1.0 - ax) * channel(x0, y0 + 1, c)) + (ax * channel(x0 + 1, y0 + 1, c))));
         }
         return out;
+    }
+    // The same tangent at every vertex.
+    Geometry with_tangents(Geometry g, const D3 &t, double w)
+    {
+        g.tangents.assign(g.positions.size(), { t[0], t[1], t[2], w });
+        return g;
+    }
+
+    using Texel8 = std::array<uint8_t, 4>;
+
+    // An RGBA8 image of one level, read as sRGB, linear or both, texel (x, y) from `texel` with
+    // row 0 at the top.
+    prep::PreparedImage rgba8_image(
+        uint32_t width, uint32_t height, bool srgb, bool linear, const std::function<Texel8(uint32_t, uint32_t)> &texel
+    )
+    {
+        prep::PreparedImage image;
+        image.srgb = srgb;
+        image.linear = linear;
+        image.levels.push_back({ width, height, 0 });
+        image.texels.resize((size_t{ width } * height * 4) + prep::RGBA8_TAIL_BYTES);
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                const Texel8 t = texel(x, y);
+                std::memcpy(image.texels.data() + (((size_t{ y } * width) + x) * 4), t.data(), 4);
+            }
+        }
+        return image;
+    }
+
+    prep::PreparedImage constant_image(const Texel8 &texel, bool srgb, bool linear)
+    {
+        return rgba8_image(1, 1, srgb, linear, [&](uint32_t, uint32_t) { return texel; });
+    }
+
+    constexpr prep::Sampler NEAREST_CLAMP = { .mag = prep::Filter::Nearest,
+                                              .min = prep::Filter::Nearest,
+                                              .mip = prep::Filter::Nearest,
+                                              .wrap_u = prep::Wrap::ClampToEdge,
+                                              .wrap_v = prep::Wrap::ClampToEdge,
+                                              .anisotropy = 1.0f };
+
+    // A unorm8 code's linear value, raw or through the sRGB decode.
+    D3 unorm(const Texel8 &code)
+    {
+        return { code[0] / 255.0, code[1] / 255.0, code[2] / 255.0 };
+    }
+    D3 srgb_unorm(const Texel8 &code)
+    {
+        return { decoded(code[0]), decoded(code[1]), decoded(code[2]) };
+    }
+
+    // normal_mapped of shared/material.slang (task 4.2s).
+    D3 mapped_normal(const D3 &n, const D3 &t, double w, const D3 &texel, double scale)
+    {
+        std::array<double, render::cpu::SHARED_INPUTS> x{};
+        std::ranges::copy(n, x.begin());
+        std::ranges::copy(t, x.begin() + 3);
+        x[6] = w;
+        std::ranges::copy(texel, x.begin() + 7);
+        x[10] = scale;
+        return ref::normal_mapped(x);
+    }
+
+    // The direct reflection of brdf_direct_specular with the callers' clamps.
+    D3 brdf_specular(const D3 &diffuse, const D3 &f0, double roughness, const D3 &n, const D3 &v, const D3 &l)
+    {
+        const D3 h = unit(add(l, v));
+        std::array<double, render::cpu::SHARED_INPUTS> x{};
+        std::ranges::copy(diffuse, x.begin());
+        std::ranges::copy(f0, x.begin() + 3);
+        x[6] = roughness;
+        x[7] = ref::clamp01(dot3(n, l));
+        x[8] = std::clamp(dot3(n, v), 1e-4, 1.0);
+        x[9] = ref::clamp01(dot3(n, h));
+        x[10] = ref::clamp01(dot3(v, h));
+        return ref::brdf_direct_specular(x);
+    }
+
+    // The environment's irradiance at normal `n`, from its SH.
+    D3 irradiance_at(const prep::Environment &environment, const D3 &n)
+    {
+        std::array<double, render::cpu::SHARED_INPUTS> sh{};
+        for (size_t k = 0; k < 9; ++k)
+        {
+            const D3 coefficient = widen(environment.irradiance.at(k));
+            std::ranges::copy(coefficient, sh.begin() + static_cast<ptrdiff_t>(k * 3));
+        }
+        std::ranges::copy(n, sh.begin() + 27);
+        return ref::sh_irradiance(sh);
+    }
+
+    // A material's layer block as the layer table stores it.
+    template <class Params> void append_block(std::vector<uint32_t> &table, const Params &params)
+    {
+        const size_t at = table.size();
+        table.resize(at + prep::block_words<Params>());
+        std::memcpy(table.data() + at, &params, sizeof(Params));
     }
 } // namespace
 
@@ -1314,4 +1424,655 @@ TEST(gpu_shading, determinism)
     static_cast<void>(gpu.render(frame_at(203, 151)));
     const Pixels after = pixels_of(gpu.render(small));
     ASSERT_TRUE(first.rgba == after.rgba);
+}
+
+// A plane whose normal map holds one tilted normal, under one directional light: every pixel
+// against the BRDF at normal_mapped's normal, for two normal scales and both handedness signs.
+TEST(gpu_shading, normal_map)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    constexpr uint32_t width = 64;
+    constexpr uint32_t height = 48;
+    const D3 base_color = { 0.8, 0.6, 0.4 };
+    // Tilted toward +X and -Y, so the bitangent's sign shows.
+    const Texel8 code = { 179, 89, 238, 255 };
+    prep::PreparedScene scene;
+    for (const double w : { 1.0, -1.0 })
+    {
+        scene.meshes.push_back(mesh_of(with_tangents(square(-3.0, 10.0), { 1.0, 0.0, 0.0 }, w)));
+    }
+    scene.images.push_back(constant_image(code, false, true));
+    scene.samplers.push_back(NEAREST_CLAMP);
+    scene.textures.push_back({ 0, 0 });
+    for (const double normal_scale : { 1.0, 0.5 })
+    {
+        prep::Material m = lit_material(base_color, 0.0, 0.5);
+        m.normal_texture.texture = 0;
+        m.normal_texture.scale = static_cast<float>(normal_scale);
+        scene.materials.push_back(m);
+    }
+    upload(gpu, scene);
+
+    struct Case
+    {
+        uint32_t mesh;
+        uint32_t material;
+        double w;
+        double normal_scale;
+    };
+    const std::array<Case, 3> cases = { { { 0, 0, 1.0, 1.0 }, { 0, 1, 1.0, 0.5 }, { 1, 0, -1.0, 1.0 } } };
+    const D3 travel = unit({ 0.3, -0.4, -1.0 });
+    const D3 radiance = { 0.9, 0.9, 0.9 };
+    for (const Case &c : cases)
+    {
+        frame::FrameDesc f = frame_of(width, height);
+        add_draw(f, c.mesh);
+        f.draws[0].material = c.material;
+        f.lights.push_back(directional(travel, radiance));
+        const Pixels image = pixels_of(gpu.render(f));
+        const D3 n = mapped_normal({ 0.0, 0.0, 1.0 }, { 1.0, 0.0, 0.0 }, c.w, unorm(code), c.normal_scale);
+        const std::string what = "w " + std::to_string(c.w) + ", scale " + std::to_string(c.normal_scale);
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                const Ray ray = ray_at(f.view, x, y);
+                const D3 reflected =
+                    brdf(base_color, 0.0, 0.5, 1.5, n, scale(ray.direction, -1.0), scale(travel, -1.0));
+                expect_codes(image, x, y, times(reflected, radiance), 2, what);
+            }
+        }
+    }
+}
+
+// A double-sided normal-mapped plane seen from behind shades with the negated normal of its front,
+// as if its tangent, bitangent and normal all flipped.
+TEST(gpu_shading, normal_map_back_face)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    constexpr uint32_t width = 64;
+    constexpr uint32_t height = 48;
+    const D3 base_color = { 0.7, 0.7, 0.7 };
+    const Texel8 code = { 179, 89, 238, 255 };
+    // The front faces away from the eye.
+    Geometry away = with_tangents(square(-3.0, 10.0), { 1.0, 0.0, 0.0 }, 1.0);
+    away.normals.assign(away.positions.size(), D3{ 0.0, 0.0, -1.0 });
+    for (size_t i = 0; i < away.indices.size(); i += 3)
+    {
+        std::swap(away.indices[i + 1], away.indices[i + 2]);
+    }
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(away));
+    scene.images.push_back(constant_image(code, false, true));
+    scene.samplers.push_back(NEAREST_CLAMP);
+    scene.textures.push_back({ 0, 0 });
+    prep::Material m = lit_material(base_color, 0.0, 0.6);
+    m.normal_texture.texture = 0;
+    scene.materials.push_back(m);
+    upload(gpu, scene);
+
+    frame::FrameDesc f = frame_of(width, height);
+    add_draw(f, 0);
+    f.draws[0].cull_back = false;
+    const D3 travel = unit({ 0.3, -0.4, -1.0 });
+    const D3 radiance = { 0.9, 0.9, 0.9 };
+    f.lights.push_back(directional(travel, radiance));
+    const Pixels image = pixels_of(gpu.render(f));
+    const D3 front = mapped_normal({ 0.0, 0.0, -1.0 }, { 1.0, 0.0, 0.0 }, 1.0, unorm(code), 1.0);
+    const D3 n = scale(front, -1.0);
+    for (uint32_t y = 0; y < height; ++y)
+    {
+        for (uint32_t x = 0; x < width; ++x)
+        {
+            const Ray ray = ray_at(f.view, x, y);
+            const D3 reflected = brdf(base_color, 0.0, 0.6, 1.5, n, scale(ray.direction, -1.0), scale(travel, -1.0));
+            expect_codes(image, x, y, times(reflected, radiance), 2, "back face");
+        }
+    }
+}
+
+// A normal-mapped quad through a non-uniformly scaled instance, and through a mirrored one with
+// flip_winding, shades as the same quad transformed beforehand: positions by the matrix, normals
+// by its inverse transpose, tangents by the matrix with w times the determinant's sign, and the
+// mirrored copy's winding reversed. The copy with the other sign differs, so the comparison sees
+// the handedness.
+TEST(gpu_shading, normal_map_mirrored_instance)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    constexpr uint32_t size = 96;
+    const Texel8 code = { 200, 70, 220, 255 };
+    const std::array<Rows, 2> transforms = {
+        Rows{ { { 1.5, 0.2, 0.0, 0.3 }, { 0.0, 0.7, 0.1, -0.2 }, { 0.1, 0.0, 1.0, -5.0 } } },
+        Rows{ { { -1.2, 0.0, 0.2, -0.2 }, { 0.1, 0.8, 0.0, 0.1 }, { 0.0, 0.15, 1.1, -5.0 } } },
+    };
+    const std::array<double, 2> signs = { 1.0, -1.0 };
+    prep::PreparedScene scene;
+    for (const double w : signs)
+    {
+        scene.meshes.push_back(mesh_of(with_tangents(square(0.0, 1.0), { 1.0, 0.0, 0.0 }, w)));
+    }
+    // Mesh 2 + 4 t + 2 k + j: transform t, source sign k, baked with sign j's flip of w.
+    for (const Rows &m : transforms)
+    {
+        const D3 r0 = { m[0][0], m[0][1], m[0][2] };
+        const D3 r1 = { m[1][0], m[1][1], m[1][2] };
+        const D3 r2 = { m[2][0], m[2][1], m[2][2] };
+        const double sign = dot3(r0, cross3(r1, r2)) < 0.0 ? -1.0 : 1.0;
+        const Rows normal_rows = { { { cross3(r1, r2)[0], cross3(r1, r2)[1], cross3(r1, r2)[2], 0.0 },
+                                     { cross3(r2, r0)[0], cross3(r2, r0)[1], cross3(r2, r0)[2], 0.0 },
+                                     { cross3(r0, r1)[0], cross3(r0, r1)[1], cross3(r0, r1)[2], 0.0 } } };
+        for (const double w : signs)
+        {
+            for (const double wrong : { 1.0, -1.0 })
+            {
+                const Geometry local = with_tangents(square(0.0, 1.0), { 1.0, 0.0, 0.0 }, w);
+                Geometry placed = local;
+                const D3 x_axis = { 1.0, 0.0, 0.0 };
+                const D3 t = unit(apply(m, x_axis, 0.0));
+                for (size_t i = 0; i < placed.positions.size(); ++i)
+                {
+                    placed.positions[i] = apply(m, local.positions[i]);
+                    placed.normals[i] = scale(unit(apply(normal_rows, local.normals[i], 0.0)), sign);
+                    placed.tangents[i] = { t[0], t[1], t[2], w * sign * wrong };
+                }
+                if (sign < 0.0)
+                {
+                    for (size_t i = 0; i < placed.indices.size(); i += 3)
+                    {
+                        std::swap(placed.indices[i + 1], placed.indices[i + 2]);
+                    }
+                }
+                scene.meshes.push_back(mesh_of(placed));
+            }
+        }
+    }
+    scene.images.push_back(constant_image(code, false, true));
+    scene.samplers.push_back(NEAREST_CLAMP);
+    scene.textures.push_back({ 0, 0 });
+    prep::Material material = lit_material({ 0.7, 0.6, 0.5 }, 0.3, 0.4);
+    material.normal_texture.texture = 0;
+    scene.materials.push_back(material);
+    upload(gpu, scene);
+
+    frame::Light point;
+    point.type = frame::LightType::Point;
+    point.position = { 1.0f, 2.0f, -2.0f };
+    point.radiance = { 8.0f, 8.0f, 8.0f };
+    point.range = std::numeric_limits<float>::infinity();
+    const std::vector<frame::Light> lights = { directional(unit({ -0.5, -0.6, -0.4 }), { 0.6, 0.6, 0.6 }), point };
+    for (uint32_t t = 0; t < transforms.size(); ++t)
+    {
+        const bool mirrored = t == 1;
+        for (uint32_t k = 0; k < signs.size(); ++k)
+        {
+            frame::FrameDesc instanced = frame_of(size, size);
+            add_draw(instanced, k, transforms.at(t), mirrored);
+            instanced.lights = lights;
+            frame::FrameDesc baked = frame_of(size, size);
+            add_draw(baked, 2 + (4 * t) + (2 * k));
+            baked.lights = lights;
+            frame::FrameDesc flipped = baked;
+            flipped.draws[0].mesh += 1;
+            const Pixels a = pixels_of(gpu.render(instanced));
+            const Pixels b = pixels_of(gpu.render(baked));
+            const Pixels c = pixels_of(gpu.render(flipped));
+            const auto edges = [&](uint32_t x, uint32_t y)
+            { return near_silhouette(a, x, y) || near_silhouette(b, x, y); };
+            const std::string what =
+                std::string(mirrored ? "mirrored" : "scaled") + ", w " + std::to_string(signs.at(k));
+            ASSERT_TRUE(expect_same(a, b, 2, edges, what) > 400);
+            ASSERT_FALSE(b.rgba == c.rgba);
+        }
+    }
+}
+
+// Occlusion 0.25 at strength 1 and 0.5 weighs image light and ambient light by
+// 1 + strength (occlusion - 1), and leaves a directional light alone.
+TEST(gpu_shading, occlusion)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    platform::ThreadPool pool(8);
+    constexpr uint32_t width = 48;
+    constexpr uint32_t height = 32;
+    constexpr double radiance = 0.5;
+    const D3 base_color = { 0.8, 0.5, 0.2 };
+    constexpr double roughness = 0.6;
+    const Texel8 code = { 64, 255, 255, 255 };
+    const double occlusion = code[0] / 255.0;
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(square(-3.0, 10.0)));
+    scene.environments.push_back(environment_of([](const D3 &) { return D3{ radiance, radiance, radiance }; }, pool));
+    scene.brdf_table = prep::brdf_table(&pool);
+    scene.images.push_back(constant_image(code, false, true));
+    scene.samplers.push_back(NEAREST_CLAMP);
+    scene.textures.push_back({ 0, 0 });
+    const std::array<double, 2> strengths = { 1.0, 0.5 };
+    for (const double strength : strengths)
+    {
+        prep::Material m = lit_material(base_color, 0.0, roughness);
+        m.occlusion_texture.texture = 0;
+        m.occlusion_texture.scale = static_cast<float>(strength);
+        scene.materials.push_back(m);
+    }
+    upload(gpu, scene);
+
+    const D3 ambient_radiance = { 0.6, 0.6, 0.6 };
+    const D3 travel = unit({ 0.3, -0.4, -1.0 });
+    const D3 n = { 0.0, 0.0, 1.0 };
+    for (uint32_t material = 0; material < strengths.size(); ++material)
+    {
+        const double weight = 1.0 + (strengths.at(material) * (occlusion - 1.0));
+        for (int light = 0; light < 3; ++light)
+        {
+            frame::FrameDesc f = frame_of(width, height);
+            add_draw(f, 0);
+            f.draws[0].material = material;
+            f.look.environment_intensity = light == 0 ? 1.0f : 0.0f;
+            if (light == 1)
+            {
+                frame::Light ambient;
+                ambient.type = frame::LightType::Ambient;
+                ambient.radiance = narrow(ambient_radiance);
+                f.lights.push_back(ambient);
+            }
+            if (light == 2)
+            {
+                f.lights.push_back(directional(travel, { 0.9, 0.9, 0.9 }));
+            }
+            const Pixels image = pixels_of(gpu.render(f));
+            const std::string what =
+                "strength " + std::to_string(strengths.at(material)) + ", light " + std::to_string(light);
+            for (uint32_t y = 0; y < height; ++y)
+            {
+                for (uint32_t x = 0; x < width; ++x)
+                {
+                    const Ray ray = ray_at(f.view, x, y);
+                    const D3 v = scale(ray.direction, -1.0);
+                    D3 expected{};
+                    if (light == 0)
+                    {
+                        const double n_dot_v = std::clamp(dot3(n, v), 1e-4, 1.0);
+                        const std::array<double, 2> table = table_at(*scene.brdf_table, n_dot_v, roughness);
+                        const D3 irradiance = irradiance_at(scene.environments[0], n);
+                        const std::array<double, render::cpu::SHARED_INPUTS> in = {
+                            base_color[0], base_color[1], base_color[2], 0.0,           roughness,
+                            1.5,           n_dot_v,       table[0],      table[1],      radiance,
+                            radiance,      radiance,      irradiance[0], irradiance[1], irradiance[2]
+                        };
+                        expected = scale(ref::ibl_radiance(in), weight);
+                    }
+                    else if (light == 1)
+                    {
+                        expected = scale(times(base_color, ambient_radiance), weight);
+                    }
+                    else
+                    {
+                        expected = scale(brdf(base_color, 0.0, roughness, 1.5, n, v, scale(travel, -1.0)), 0.9);
+                    }
+                    expect_codes(image, x, y, expected, 2, what);
+                }
+            }
+        }
+    }
+}
+
+// Specular-glossiness against brdf_direct_specular, ibl_radiance_specular and the ambient term
+// c_diff: F0 is the specular factor times the texture's RGB, and the glossiness its A (one sample
+// for both slots) or another texture's channel.
+TEST(gpu_shading, specular_glossiness)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    platform::ThreadPool pool(8);
+    constexpr uint32_t width = 48;
+    constexpr uint32_t height = 32;
+    constexpr double radiance = 0.5;
+    const D3 diffuse = { 0.5, 0.6, 0.7 };
+    const D3 specular = { 0.9, 0.8, 0.7 };
+    constexpr double glossiness_factor = 0.8;
+    const Texel8 specular_code = { 200, 180, 150, 153 };
+    const Texel8 glossiness_code = { 0, 102, 0, 255 };
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(square(-3.0, 10.0)));
+    scene.environments.push_back(environment_of([](const D3 &) { return D3{ radiance, radiance, radiance }; }, pool));
+    scene.brdf_table = prep::brdf_table(&pool);
+    scene.images.push_back(constant_image(specular_code, true, true));
+    scene.images.push_back(constant_image(glossiness_code, false, true));
+    scene.samplers.push_back(NEAREST_CLAMP);
+    scene.textures = { { 0, 0 }, { 1, 0 } };
+    for (uint32_t glossiness_texture = 0; glossiness_texture < 2; ++glossiness_texture)
+    {
+        prep::Material m = lit_material(diffuse, 0.0, 1.0 - glossiness_factor);
+        m.specular_glossiness = true;
+        m.specular = narrow(specular);
+        m.specular_texture.texture = 0;
+        m.glossiness_texture.texture = glossiness_texture;
+        m.glossiness_texture.channel =
+            static_cast<uint32_t>(glossiness_texture == 0 ? prep::Channel::A : prep::Channel::G);
+        scene.materials.push_back(m);
+    }
+    upload(gpu, scene);
+
+    const D3 f0 = times(specular, srgb_unorm(specular_code));
+    const D3 c_diff = scale(diffuse, 1.0 - std::max({ f0[0], f0[1], f0[2] }));
+    const D3 travel = unit({ 0.3, -0.4, -1.0 });
+    const D3 n = { 0.0, 0.0, 1.0 };
+    const D3 ambient_radiance = { 0.6, 0.6, 0.6 };
+    for (uint32_t material = 0; material < 2; ++material)
+    {
+        const double glossiness = material == 0 ? specular_code[3] / 255.0 : glossiness_code[1] / 255.0;
+        const double roughness = 1.0 - (glossiness_factor * glossiness);
+        for (int light = 0; light < 3; ++light)
+        {
+            frame::FrameDesc f = frame_of(width, height);
+            add_draw(f, 0);
+            f.draws[0].material = material;
+            f.look.environment_intensity = light == 0 ? 1.0f : 0.0f;
+            if (light == 1)
+            {
+                frame::Light ambient;
+                ambient.type = frame::LightType::Ambient;
+                ambient.radiance = narrow(ambient_radiance);
+                f.lights.push_back(ambient);
+            }
+            if (light == 2)
+            {
+                f.lights.push_back(directional(travel, { 0.9, 0.9, 0.9 }));
+            }
+            const Pixels image = pixels_of(gpu.render(f));
+            const std::string what = "material " + std::to_string(material) + ", light " + std::to_string(light);
+            for (uint32_t y = 0; y < height; ++y)
+            {
+                for (uint32_t x = 0; x < width; ++x)
+                {
+                    const Ray ray = ray_at(f.view, x, y);
+                    const D3 v = scale(ray.direction, -1.0);
+                    D3 expected{};
+                    if (light == 0)
+                    {
+                        const double clamped = std::max(roughness, 0.03);
+                        const double n_dot_v = std::clamp(dot3(n, v), 1e-4, 1.0);
+                        const std::array<double, 2> table = table_at(*scene.brdf_table, n_dot_v, clamped);
+                        const D3 irradiance = irradiance_at(scene.environments[0], n);
+                        const std::array<double, render::cpu::SHARED_INPUTS> in = {
+                            diffuse[0], diffuse[1],    diffuse[2],    f0[0],        f0[1],    f0[2],
+                            clamped,    n_dot_v,       table[0],      table[1],     radiance, radiance,
+                            radiance,   irradiance[0], irradiance[1], irradiance[2]
+                        };
+                        expected = ref::ibl_radiance_specular(in);
+                    }
+                    else if (light == 1)
+                    {
+                        expected = times(c_diff, ambient_radiance);
+                    }
+                    else
+                    {
+                        expected = scale(brdf_specular(diffuse, f0, roughness, n, v, scale(travel, -1.0)), 0.9);
+                    }
+                    expect_codes(image, x, y, expected, 2, what);
+                }
+            }
+        }
+    }
+}
+
+// An unlit material shows its base color factor times its texture times the vertex color, with
+// lights, an environment, emission and a lightmap layer present.
+TEST(gpu_shading, unlit)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    platform::ThreadPool pool(8);
+    constexpr uint32_t width = 32;
+    constexpr uint32_t height = 24;
+    const D3 factor = { 0.9, 0.7, 0.5 };
+    const Texel8 code = { 180, 120, 60, 255 };
+    const prep::Color16 vertex_color = { 52428, 39321, 65535, 65535 };
+    prep::PreparedScene scene;
+    prep::PreparedMesh mesh = mesh_of(square(-3.0, 10.0));
+    mesh.primitives[0].colors.assign(mesh.primitives[0].positions.size(), vertex_color);
+    scene.meshes.push_back(std::move(mesh));
+    scene.environments.push_back(environment_of([](const D3 &) { return D3{ 0.5, 0.5, 0.5 }; }, pool));
+    scene.brdf_table = prep::brdf_table(&pool);
+    scene.images.push_back(constant_image(code, true, false));
+    scene.images.push_back(constant_image({ 20, 20, 20, 255 }, true, false));
+    scene.samplers.push_back(NEAREST_CLAMP);
+    scene.textures = { { 0, 0 }, { 1, 0 } };
+    prep::Material m = lit_material(factor, 0.0, 0.5);
+    m.unlit = true;
+    m.base_color_texture.texture = 0;
+    m.emissive = { 1.0f, 1.0f, 1.0f };
+    prep::LightmapParams lightmap;
+    lightmap.texture.texture = 1;
+    append_block(scene.layer_table, lightmap);
+    m.layer_mask = 1U << static_cast<uint32_t>(prep::Layer::Lightmap);
+    scene.materials.push_back(m);
+    upload(gpu, scene);
+
+    frame::FrameDesc f = frame_of(width, height);
+    add_draw(f, 0);
+    frame::Light ambient;
+    ambient.type = frame::LightType::Ambient;
+    f.lights = { directional(unit({ 0.3, -0.4, -1.0 }), { 2.0, 2.0, 2.0 }), ambient };
+    const Pixels image = pixels_of(gpu.render(f));
+    const D3 vertex = { vertex_color.r / 65535.0, vertex_color.g / 65535.0, vertex_color.b / 65535.0 };
+    const D3 expected = times(times(factor, srgb_unorm(code)), vertex);
+    for (uint32_t y = 0; y < height; ++y)
+    {
+        for (uint32_t x = 0; x < width; ++x)
+        {
+            expect_codes(image, x, y, expected, 1, "unlit");
+        }
+    }
+}
+
+// The lightmap layer multiplies the lit radiance, emission included, by its texel, read on the
+// second UV set through its transform. The material's block follows another material's in the
+// layer table, whose black lightmap shows if the offset is missed. The same material without
+// the layer is unchanged.
+TEST(gpu_shading, lightmap)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    constexpr uint32_t size = 32;
+    const std::array<std::array<Texel8, 2>, 2> codes = { { { { { 255, 128, 64, 255 }, { 64, 255, 128, 255 } } },
+                                                           { { { 128, 64, 255, 255 }, { 200, 200, 200, 255 } } } } };
+    // The view is 2 units wide, so the square's set-0 UVs run from 0 to 1 across it.
+    Geometry quad = square(-1.0, 1.0);
+    prep::PreparedScene scene;
+    prep::PreparedMesh mesh = mesh_of(quad);
+    // Set 1 swaps u and v.
+    mesh.primitives[0].uvs.emplace_back();
+    for (const std::array<double, 2> &uv : quad.uvs)
+    {
+        mesh.primitives[0].uvs[1].emplace_back(static_cast<float>(uv[1]), static_cast<float>(uv[0]));
+    }
+    scene.meshes.push_back(std::move(mesh));
+    scene.images.push_back(rgba8_image(2, 2, true, false, [&](uint32_t x, uint32_t y) { return codes.at(y).at(x); }));
+    scene.images.push_back(constant_image({ 0, 0, 0, 255 }, true, false));
+    scene.samplers.push_back(NEAREST_CLAMP);
+    scene.textures = { { 0, 0 }, { 1, 0 } };
+    prep::LightmapParams other;
+    other.texture.texture = 1;
+    append_block(scene.layer_table, other);
+    const std::array<float, 6> transform = { 0.5f, 0.25f, 0.1f, -0.2f, 0.75f, 0.2f };
+    prep::LightmapParams params;
+    params.texture.texture = 0;
+    params.texture.uv_set = 1;
+    params.texture.transform = transform;
+    append_block(scene.layer_table, params);
+    const D3 base_color = { 0.6, 0.5, 0.4 };
+    const D3 emissive = { 0.1, 0.05, 0.0 };
+    prep::Material plain = lit_material(base_color, 0.0, 0.5);
+    plain.emissive = narrow(emissive);
+    prep::Material lightmapped = plain;
+    lightmapped.layer_mask = 1U << static_cast<uint32_t>(prep::Layer::Lightmap);
+    lightmapped.layer_offset = prep::block_words<prep::LightmapParams>();
+    scene.materials = { lightmapped, plain };
+    upload(gpu, scene);
+
+    const D3 lit = add(emissive, base_color);
+    size_t checked = 0;
+    for (uint32_t material = 0; material < 2; ++material)
+    {
+        frame::FrameDesc f = frame_of(size, size, 1.0f);
+        add_draw(f, 0);
+        f.draws[0].material = material;
+        frame::Light ambient;
+        ambient.type = frame::LightType::Ambient;
+        f.lights.push_back(ambient);
+        const Pixels image = pixels_of(gpu.render(f));
+        for (uint32_t y = 0; y < size; ++y)
+        {
+            for (uint32_t x = 0; x < size; ++x)
+            {
+                if (material == 1)
+                {
+                    expect_codes(image, x, y, lit, 1, "without the layer");
+                    continue;
+                }
+                const double u = (x + 0.5) / size;
+                const double v = 1.0 - ((y + 0.5) / size);
+                const auto at = [&](size_t k) { return static_cast<double>(transform.at(k)); };
+                // Set 1 is (v, u); the sampling coordinate's row runs down from v' = 1.
+                const double s = (at(0) * v) + (at(1) * u) + at(2);
+                const double t = 1.0 - ((at(3) * v) + (at(4) * u) + at(5));
+                // Nearest texels may round either way at a texel edge.
+                if (std::abs(s - 0.5) < 0.04 || std::abs(t - 0.5) < 0.04)
+                {
+                    continue;
+                }
+                const auto texel = [](double c) { return std::clamp(static_cast<int>(std::floor(c * 2.0)), 0, 1); };
+                const Texel8 &code = codes.at(static_cast<size_t>(texel(t))).at(static_cast<size_t>(texel(s)));
+                expect_codes(image, x, y, times(lit, srgb_unorm(code)), 1, "lightmap");
+                ++checked;
+            }
+        }
+    }
+    ASSERT_TRUE(checked > 600);
+}
+
+// The record holds every slot prep set, a texture shared by an sRGB and a linear slot taking each
+// view of its image, and the texture table every texture's views and sampler.
+TEST(gpu_shading, records)
+{
+    namespace gpu = render::gpu;
+    constexpr uint32_t none = 0xFFFFFFFFU;
+    prep::PreparedScene scene;
+    scene.images.resize(2);
+    scene.samplers.resize(2);
+    scene.textures = { { 0, 1 }, { 1, 0 }, { 0, 0 } };
+    const std::vector<gpu::ImageSlots> images = { { .srgb = 7, .linear = 8 }, { .srgb = none, .linear = 9 } };
+    prep::Material m;
+    m.base_color = { 0.1f, 0.2f, 0.3f, 0.4f };
+    m.emissive = { 0.5f, 0.6f, 0.7f };
+    m.ior = 1.4f;
+    m.metallic = 0.25f;
+    m.roughness = 0.75f;
+    m.unlit = true;
+    m.specular_glossiness = true;
+    m.specular = { 0.9f, 0.8f, 0.7f };
+    m.base_color_texture = { .texture = 0, .uv_set = 1, .transform = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f } };
+    m.metallic_texture = { .texture = 0, .channel = static_cast<uint32_t>(prep::Channel::B) };
+    m.roughness_texture = { .texture = 0, .channel = static_cast<uint32_t>(prep::Channel::G) };
+    m.normal_texture = { .texture = 1, .scale = 0.625f };
+    m.occlusion_texture = { .texture = 1, .scale = 0.375f };
+    m.emissive_texture = { .texture = 2 };
+    m.specular_texture = { .texture = 0, .uv_set = 1 };
+    m.glossiness_texture = { .texture = 0, .uv_set = 1, .channel = static_cast<uint32_t>(prep::Channel::A) };
+    append_block(scene.layer_table, prep::LightmapParams{});
+    m.layer_mask = 1;
+    m.layer_offset = 0;
+
+    const gpu::MaterialRecord r = gpu::material_record(scene, m, images);
+    ASSERT_TRUE((r.base_color == std::array<float, 4>{ 0.1f, 0.2f, 0.3f, 0.4f }));
+    ASSERT_TRUE((r.emissive_ior == std::array<float, 4>{ 0.5f, 0.6f, 0.7f, 1.4f }));
+    ASSERT_TRUE((r.metallic_roughness == std::array<float, 4>{ 0.25f, 0.75f, 0.625f, 0.375f }));
+    ASSERT_TRUE((r.specular == std::array<float, 4>{ 0.9f, 0.8f, 0.7f, 0.0f }));
+    const uint32_t flags =
+        gpu::MATERIAL_UNLIT | gpu::MATERIAL_SPECULAR_GLOSSINESS | gpu::MATERIAL_GLOSSINESS_IN_SPECULAR;
+    ASSERT_TRUE((r.flags == std::array<uint32_t, 4>{ flags, 1, 0, 0 }));
+    const uint32_t sampler0 = gpu::FIRST_SCENE_SAMPLER;
+    const uint32_t sampler1 = gpu::FIRST_SCENE_SAMPLER + 1;
+    struct Expected
+    {
+        const gpu::MaterialSlot *slot;
+        uint32_t image;
+        uint32_t sampler;
+        uint32_t uv_set;
+        prep::Channel channel;
+    };
+    const std::array<Expected, 8> expected = { {
+        { &r.base_color_texture, 7, sampler1, 1, prep::Channel::R },
+        { &r.metallic_texture, 8, sampler1, 0, prep::Channel::B },
+        { &r.roughness_texture, 8, sampler1, 0, prep::Channel::G },
+        { &r.emissive_texture, 7, sampler0, 0, prep::Channel::R },
+        { &r.normal_texture, 9, sampler0, 0, prep::Channel::R },
+        { &r.occlusion_texture, 9, sampler0, 0, prep::Channel::R },
+        { &r.specular_texture, 7, sampler1, 1, prep::Channel::R },
+        { &r.glossiness_texture, 8, sampler1, 1, prep::Channel::A },
+    } };
+    for (size_t k = 0; k < expected.size(); ++k)
+    {
+        const Expected &e = expected.at(k);
+        if (e.slot->image != e.image || e.slot->sampler != e.sampler || e.slot->uv_set != e.uv_set ||
+            e.slot->channel != static_cast<uint32_t>(e.channel))
+        {
+            ASSERT_FAIL("slot " + std::to_string(k) + " holds image " + std::to_string(e.slot->image));
+        }
+    }
+    ASSERT_TRUE((r.base_color_texture.u_row == std::array<float, 4>{ 1.0f, 2.0f, 3.0f, 0.0f }));
+    ASSERT_TRUE((r.base_color_texture.v_row == std::array<float, 4>{ 4.0f, 5.0f, 6.0f, 0.0f }));
+
+    const std::vector<gpu::TextureRecord> table = gpu::texture_records(scene, images);
+    ASSERT_EQ(table.size(), size_t{ 3 });
+    const std::array<std::array<uint32_t, 3>, 3> views = {
+        { { 7, 8, sampler1 }, { none, 9, sampler0 }, { 7, 8, sampler0 } }
+    };
+    for (size_t k = 0; k < views.size(); ++k)
+    {
+        const std::array<uint32_t, 3> got = { table.at(k).srgb, table.at(k).linear, table.at(k).sampler };
+        ASSERT_TRUE(got == views.at(k));
+    }
+
+    // The glossiness needs its own sample once its coordinates differ from the specular slot's.
+    prep::Material apart = m;
+    apart.glossiness_texture.transform[2] = 0.5f;
+    ASSERT_EQ(
+        gpu::material_record(scene, apart, images).flags[0], gpu::MATERIAL_UNLIT | gpu::MATERIAL_SPECULAR_GLOSSINESS
+    );
+
+    // References preparation never makes: a linear-only image read as sRGB, and a layer block
+    // past the table's end.
+    const auto rejects = [&](const prep::Material &bad)
+    {
+        try
+        {
+            static_cast<void>(gpu::material_record(scene, bad, images));
+        }
+        catch (const std::invalid_argument &)
+        {
+            return true;
+        }
+        return false;
+    };
+    prep::Material srgb_of_linear = m;
+    srgb_of_linear.emissive_texture.texture = 1;
+    ASSERT_TRUE(rejects(srgb_of_linear));
+    prep::Material past_end = m;
+    past_end.layer_offset = 1;
+    ASSERT_TRUE(rejects(past_end));
+
+    // Alpha reads the same through either view, so an alpha slot takes the sRGB view of an image
+    // preparation gave no linear one.
+    prep::Material alpha_of_srgb = m;
+    scene.images.resize(3);
+    scene.textures.push_back({ 2, 0 });
+    const std::vector<gpu::ImageSlots> with_srgb_only = { images[0], images[1], { .srgb = 10 } };
+    alpha_of_srgb.glossiness_texture.texture = 3;
+    ASSERT_EQ(gpu::material_record(scene, alpha_of_srgb, with_srgb_only).glossiness_texture.image, 10U);
 }
