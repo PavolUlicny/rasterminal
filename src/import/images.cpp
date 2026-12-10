@@ -75,7 +75,7 @@ namespace importer
             outcome.not_found = true;
         }
 
-        // An exception escaping a std::thread terminates the process, so each item catches.
+        // Each item catches, so a failing image becomes its own note instead of failing the import.
         void run_item(scene::Scene &scene, uint32_t index, Outcome &outcome) noexcept
         {
             try
