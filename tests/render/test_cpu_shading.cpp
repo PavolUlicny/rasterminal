@@ -2,6 +2,7 @@
 
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
+#include "src/frame/shadows.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
 #include "src/platform/expected.h"
@@ -3328,4 +3329,122 @@ TEST(cpu_shading, upload_checks_opacity_texture)
         rejected = true;
     }
     ASSERT_TRUE(rejected);
+}
+
+namespace
+{
+    // Fits light `index`'s map to `bounds` for a frame whose eye is the world origin.
+    void add_shadow_map(frame::FrameDesc &f, uint32_t index, const prep::WorldBounds &bounds)
+    {
+        frame::Light &l = f.lights.at(index);
+        const scene::dvec3 at = scene::dvec3{ static_cast<double>(l.position.x), static_cast<double>(l.position.y),
+                                              static_cast<double>(l.position.z) } -
+                                bounds.center;
+        const frame::ShadowLight placed{ l.type, at,
+                                         normalize(scene::dvec3{ static_cast<double>(l.direction.x),
+                                                                 static_cast<double>(l.direction.y),
+                                                                 static_cast<double>(l.direction.z) }),
+                                         static_cast<double>(l.outer_cone) };
+        frame::ShadowMap map = frame::fit_shadow_map(placed, bounds);
+        map.light = index;
+        l.shadow_map = static_cast<uint32_t>(f.shadow_maps.size());
+        f.shadow_maps.push_back(map);
+    }
+} // namespace
+
+// Shadows from every map kind, a masked caster and the ground catcher against the GPU backend.
+TEST(cpu_shading, shadow_gpu_agreement)
+{
+    const gpu_test::GpuBackend gpu;
+    SKIP("TODO(4.4a): the GPU backend renders no shadows until the GPU half merges");
+
+    // Alpha is a disc of holes on a grid, in every level.
+    constexpr uint32_t size = 64;
+    prep::PreparedImage holes = rgba8_image(
+        size, 7,
+        [](uint32_t k, uint32_t x, uint32_t y)
+        {
+            const auto s = static_cast<double>(size >> k);
+            const double u = std::fmod(4.0 * (x + 0.5) / s, 1.0);
+            const double v = std::fmod(4.0 * (y + 0.5) / s, 1.0);
+            const bool hole = std::hypot(u - 0.5, v - 0.5) < 0.3;
+            return Pixel{ 200, 180, 160, static_cast<uint8_t>(hole ? 0 : 255) };
+        }
+    );
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(quad(0.0f, 4.0f)));
+    scene.meshes.push_back(mesh_of(sphere(24, 48)));
+    scene.meshes.push_back(mesh_of(quad(0.0f, 0.8f, {}, 0.625f)));
+    scene.images.push_back(holes);
+    scene.samplers.emplace_back();
+    scene.samplers.back().anisotropy = 1.0f;
+    scene.textures.push_back({ 0, 0 });
+    prep::Material screen = material({ 0.9f, 0.9f, 0.9f }, 0.0f, 0.6f);
+    screen.base_color_texture.texture = 0;
+    screen.opacity_source = prep::OpacitySource::ColorAlpha;
+    screen.alpha_class = prep::AlphaClass::Mask;
+    scene.materials = { material({ 0.7f, 0.7f, 0.7f }, 0.0f, 0.8f), material({ 0.8f, 0.3f, 0.2f }, 0.0f, 0.4f),
+                        screen };
+    platform::ThreadPool pool(8);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    upload(*gpu, scene);
+
+    constexpr uint32_t width = 320;
+    constexpr uint32_t height = 240;
+    frame::FrameDesc f = frame_of(width, height);
+    f.look.background_colors = { vec3{ 0.5f, 0.5f, 0.5f }, vec3{ 0.5f, 0.5f, 0.5f } };
+    // A back wall, a sphere and a screen with holes standing on the ground at y = -1.
+    add_draw(
+        f, 0, 0, rows_of({ { { 1.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f, -9.0f } } })
+    );
+    add_draw(
+        f, 1, 1, rows_of({ { { 0.5f, 0.0f, 0.0f, -1.2f }, { 0.0f, 0.5f, 0.0f, -0.4f }, { 0.0f, 0.0f, 0.5f, -5.0f } } })
+    );
+    add_draw(
+        f, 2, 2, rows_of({ { { 1.0f, 0.0f, 0.0f, 1.2f }, { 0.0f, 1.0f, 0.0f, -0.1f }, { 0.0f, 0.0f, 1.0f, -5.5f } } })
+    );
+    f.draws.back().draw_class = frame::DrawClass::Mask;
+    prep::WorldBounds bounds;
+    bounds.min = { -4.0, -1.0, -9.0 };
+    bounds.max = { 4.0, 3.0, -4.5 };
+    bounds.center = (bounds.min + bounds.max) * 0.5;
+    bounds.radius = length(bounds.max - bounds.min) * 0.5;
+    f.shadow_anchor = bounds.center;
+    f.eye_from_anchor = { static_cast<float>(-bounds.center.x), static_cast<float>(-bounds.center.y),
+                          static_cast<float>(-bounds.center.z) };
+    f.ground.on = true;
+    f.ground.center = { 0.0f, -1.0f, -6.75f };
+    f.ground.half_extent = static_cast<float>(4.0 * bounds.radius);
+
+    frame::Light spot;
+    spot.type = frame::LightType::Spot;
+    spot.radiance = { 6.0f, 6.0f, 6.0f };
+    spot.position = { -1.0f, 2.5f, -5.5f };
+    spot.direction = { 0.0f, -1.0f, 0.0f };
+    spot.range = std::numeric_limits<float>::infinity();
+    spot.inner_cone = 0.6f;
+    spot.outer_cone = static_cast<float>(PI / 4.0);
+    frame::Light point;
+    point.radiance = { 12.0f, 12.0f, 12.0f };
+    point.position = { 2.5f, 1.0f, -4.0f };
+    point.range = std::numeric_limits<float>::infinity();
+    f.lights = { directional({ 0.4f, -1.0f, -0.3f }, 1.5f), spot, point, ambient(0.15f) };
+    f.look.shadows = true;
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        add_shadow_map(f, i, bounds);
+    }
+
+    const std::vector<uint8_t> on_cpu = bytes_of(cpu->render(f));
+    const std::vector<uint8_t> on_gpu = bytes_of(gpu->render(f));
+    const parity::DiffStats stats =
+        parity::compare({ width, height, on_cpu.data() }, { width, height, on_gpu.data() }, nullptr);
+    if (!parity::within(stats, parity::PARITY_LIMITS))
+    {
+        ASSERT_FAIL(
+            "mean " + std::to_string(stats.mean) + ", p99 " + std::to_string(stats.p99) + ", share " +
+            std::to_string(stats.share)
+        );
+    }
 }
