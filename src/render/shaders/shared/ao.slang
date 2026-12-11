@@ -93,3 +93,34 @@ inline real ao_edge_weight(real plane_distance, real center_depth)
 {
     return saturate(1.25f - (abs(plane_distance) / (AO_EDGE_DEPTH * center_depth)));
 }
+
+// The normal prepass stores a unit normal as two 16-bit signed integers (PLAN 5.2 step 3): its
+// octahedral coordinates, which the backends multiply by 32767 and convert to integers exactly,
+// since this rounds them to that grid. Values are in [-1, 1]; a normal with z below 0 folds into
+// the outer triangles, and 0 counts as positive there.
+inline real2 ao_oct_encode(real3 n)
+{
+    const real one = 1.0f;
+    const real inv = one / ((abs(n.x) + abs(n.y)) + abs(n.z));
+    const real px = n.x * inv;
+    const real py = n.y * inv;
+    const real fx = (one - abs(py)) * select(px >= 0.0f, one, -one);
+    const real fy = (one - abs(px)) * select(py >= 0.0f, one, -one);
+    const real ox = select(n.z < 0.0f, fx, px);
+    const real oy = select(n.z < 0.0f, fy, py);
+    const real2 grid = real2(floor((ox * 32767.0f) + 0.5f) / 32767.0f, floor((oy * 32767.0f) + 0.5f) / 32767.0f);
+    return grid;
+}
+
+// The unit normal of octahedral coordinates from ao_oct_encode.
+inline real3 ao_oct_decode(real2 p)
+{
+    const real one = 1.0f;
+    const real z = (one - abs(p.x)) - abs(p.y);
+    const real t = max(-z, 0.0f);
+    const real x = p.x + select(p.x >= 0.0f, -t, t);
+    const real y = p.y + select(p.y >= 0.0f, -t, t);
+    const real inv = one / sqrt(((x * x) + (y * y)) + (z * z));
+    const real3 n = real3(x * inv, y * inv, z * inv);
+    return n;
+}

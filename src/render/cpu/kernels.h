@@ -60,6 +60,13 @@ namespace render::cpu
         AoSlice,
         AoVisibility,
         AoEdgeWeight,
+        AoOctEncode,
+        AoOctDecode,
+        FxaaLuma,
+        FxaaRange,
+        FxaaOrientation,
+        FxaaSubpixel,
+        FxaaOffset,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

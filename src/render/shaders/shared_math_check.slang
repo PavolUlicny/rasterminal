@@ -26,6 +26,7 @@ typealias sreal = float;
 #include "shared/lightmap.slang"
 #include "shared/shadow.slang"
 #include "shared/ao.slang"
+#include "shared/fxaa.slang"
 
 struct Push
 {
@@ -196,6 +197,31 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         break;
     case 40:
         r.x = ao_edge_weight(arg(i, 0), arg(i, 1));
+        break;
+    case 41:
+        r.xy = ao_oct_encode(float3(arg(i, 0), arg(i, 1), arg(i, 2)));
+        break;
+    case 42:
+        r = ao_oct_decode(float2(arg(i, 0), arg(i, 1)));
+        break;
+    case 43:
+        r.x = fxaa_luma(arg(i, 0), arg(i, 1), arg(i, 2));
+        break;
+    case 44:
+        r.x = fxaa_range(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4));
+        break;
+    case 45:
+        r.x = fxaa_orientation(
+            arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8)
+        );
+        break;
+    case 46:
+        r.x = fxaa_subpixel(
+            arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8), arg(i, 9)
+        );
+        break;
+    case 47:
+        r.x = fxaa_offset(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4), arg(i, 5));
         break;
     default:
         break;

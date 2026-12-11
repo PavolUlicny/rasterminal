@@ -592,6 +592,86 @@ namespace shared_math_cases
         { 0.00275f, 1.0f },
         { 0.02f, 1.0f },
     } };
+    // Unit normals: the octants' corners and axes, a fold edge (z = 0) with both signs of zero,
+    // the pole below and a normal in the lower octants.
+    constexpr std::array<Input, 7> OCT_ENCODE_EDGES = { {
+        { 0.0f, 0.0f, 1.0f },
+        { 0.0f, 0.0f, -1.0f },
+        { 1.0f, 0.0f, 0.0f },
+        { 0.0f, -1.0f, 0.0f },
+        { 0.70710677f, -0.70710677f, 0.0f },
+        { -0.0f, 0.70710677f, -0.70710677f },
+        { 0.6f, -0.48f, -0.64f },
+    } };
+    // Octahedral coordinates: the center, the corners of the square (the pole below) and points
+    // in the outer triangles.
+    constexpr std::array<Input, 5> OCT_DECODE_EDGES = { {
+        { 0.0f, 0.0f },
+        { 1.0f, 0.0f },
+        { -1.0f, 1.0f },
+        { 0.75f, 0.75f },
+        { -0.9f, -0.6f },
+    } };
+    // FXAA lumas in their 3x3 order (m, n, s, e, w, nw, ne, sw, se). The range's inputs sit in
+    // [0.4, 0.6], where both sides of its threshold are common.
+    constexpr std::array<Domain, 5> FXAA_RANGE_DOMAINS = {
+        { { 0.4, 0.6, false }, { 0.4, 0.6, false }, { 0.4, 0.6, false }, { 0.4, 0.6, false }, { 0.4, 0.6, false } }
+    };
+    // Flat, a dark step under the floor, a step at and just under the relative threshold of a
+    // bright neighbor, and full contrast.
+    constexpr std::array<Input, 5> FXAA_RANGE_EDGES = { {
+        { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f },
+        { 0.0f, 0.08f, 0.0f, 0.0f, 0.0f },
+        { 1.0f, 0.834f, 1.0f, 1.0f, 1.0f },
+        { 1.0f, 0.835f, 1.0f, 1.0f, 1.0f },
+        { 0.0f, 1.0f, 0.0f, 0.0f, 0.0f },
+    } };
+    // A horizontal step (the north row lit), a vertical one (the west column lit), a diagonal
+    // tie and flat.
+    constexpr std::array<Input, 4> FXAA_ORIENTATION_EDGES = { {
+        { 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f },
+        { 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f },
+        { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f },
+        { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f },
+    } };
+    constexpr std::array<Domain, 10> FXAA_SUBPIXEL_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0833, 1.0, false },
+    } };
+    // A lone bright pixel (the full blend), a center at its block's mean (none) and a deviation
+    // past the range (clamped). The bounds scale with 1 / range, which magnifies the mean's
+    // rounding up to 12 times at the smallest range.
+    constexpr std::array<Input, 3> FXAA_SUBPIXEL_EDGES = { {
+        { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f },
+        { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.2f },
+        { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f },
+    } };
+    // Distances to the two ends, their lumas and the center's, each less the pair mean, and the
+    // subpixel blend.
+    constexpr std::array<Domain, 6> FXAA_OFFSET_DOMAINS = { {
+        { 1.0, 33.0, false },
+        { 1.0, 33.0, false },
+        { -0.5, 0.5, false },
+        { -0.5, 0.5, false },
+        { -0.5, 0.5, false },
+        { 0.0, 0.75, false },
+    } };
+    // The nearer end crossing the mean (a shift), not crossing it (the subpixel blend only), equal
+    // distances (the far end decides), and a zero end luma, which counts as not below the mean.
+    constexpr std::array<Input, 4> FXAA_OFFSET_EDGES = { {
+        { 1.0f, 3.0f, -0.2f, 0.2f, 0.1f, 0.0f },
+        { 1.0f, 3.0f, 0.2f, -0.2f, 0.1f, 0.05f },
+        { 2.0f, 2.0f, 0.2f, -0.2f, 0.1f, 0.0f },
+        { 1.0f, 3.0f, 0.0f, 0.2f, -0.1f, 0.0f },
+    } };
 
     // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
     // them for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a
@@ -604,9 +684,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV and NVIDIA showed, rounded up by about half,
     // except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2], 3 ulp
     // elsewhere).
-    inline const std::array<Case, 41> &cases()
+    inline const std::array<Case, 48> &cases()
     {
-        static const std::array<Case, 41> all = { {
+        static const std::array<Case, 48> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -860,6 +940,65 @@ namespace shared_math_cases
               0.0,
               EDGE_WEIGHT_EDGES,
               6e-7,
+              0.0 },
+            // Encode: the integer grid's half step on top of the arithmetic. Decode: unit length
+            // from inputs anywhere in the square.
+            { SharedFn::AoOctEncode,
+              "ao_oct_encode",
+              3,
+              2,
+              { -1.0, 1.0, false },
+              {},
+              1.6e-5,
+              0.0,
+              OCT_ENCODE_EDGES,
+              1.6e-5,
+              0.0 },
+            { SharedFn::AoOctDecode,
+              "ao_oct_decode",
+              2,
+              3,
+              { -1.0, 1.0, false },
+              {},
+              4e-7,
+              0.0,
+              OCT_DECODE_EDGES,
+              6e-7,
+              0.0 },
+            { SharedFn::FxaaLuma, "fxaa_luma", 3, 1, { 0.0, 1.0, false }, {}, 2e-7, 0.0, {}, 2e-7, 0.0 },
+            { SharedFn::FxaaRange, "fxaa_range", 5, 1, {}, FXAA_RANGE_DOMAINS, 6e-8, 0.0, FXAA_RANGE_EDGES, 6e-8, 0.0 },
+            { SharedFn::FxaaOrientation,
+              "fxaa_orientation",
+              9,
+              1,
+              { 0.0, 1.0, false },
+              {},
+              2e-6,
+              0.0,
+              FXAA_ORIENTATION_EDGES,
+              3e-6,
+              0.0 },
+            { SharedFn::FxaaSubpixel,
+              "fxaa_subpixel",
+              10,
+              1,
+              {},
+              FXAA_SUBPIXEL_DOMAINS,
+              2e-6,
+              0.0,
+              FXAA_SUBPIXEL_EDGES,
+              3e-6,
+              0.0 },
+            { SharedFn::FxaaOffset,
+              "fxaa_offset",
+              6,
+              1,
+              {},
+              FXAA_OFFSET_DOMAINS,
+              2e-7,
+              0.0,
+              FXAA_OFFSET_EDGES,
+              4e-7,
               0.0 },
         } };
         return all;
@@ -1224,6 +1363,62 @@ namespace shared_math_cases
             { return (cos_n + (2.0 * h * sin_n) - ((std::cos(2.0 * h) * cos_n) + (std::sin(2.0 * h) * sin_n))) / 4.0; };
             return (length + ((1.0 - length) * 0.05)) * (arc(h0) + arc(h1));
         }
+        // Octahedral coordinates without the integer grid; ao_oct_encode's bound covers its half step.
+        inline DColor ao_oct_encode(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const double inv = 1.0 / (std::abs(x[0]) + std::abs(x[1]) + std::abs(x[2]));
+            const double px = x[0] * inv;
+            const double py = x[1] * inv;
+            if (!(x[2] < 0.0))
+            {
+                return { px, py, 0.0 };
+            }
+            const double sx = px >= 0.0 ? 1.0 : -1.0;
+            const double sy = py >= 0.0 ? 1.0 : -1.0;
+            return { (1.0 - std::abs(py)) * sx, (1.0 - std::abs(px)) * sy, 0.0 };
+        }
+        inline DColor ao_oct_decode(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const double z = 1.0 - std::abs(x[0]) - std::abs(x[1]);
+            const double t = std::max(-z, 0.0);
+            const double nx = x[0] + (x[0] >= 0.0 ? -t : t);
+            const double ny = x[1] + (x[1] >= 0.0 ? -t : t);
+            const double len = std::sqrt((nx * nx) + (ny * ny) + (z * z));
+            return { nx / len, ny / len, z / len };
+        }
+        // The threshold test in float as the function forms it, so a range that rounds across the
+        // threshold differently in double does not count as an error.
+        inline double fxaa_range(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const double high = std::max({ x[0], x[1], x[2], x[3], x[4] });
+            const double low = std::min({ x[0], x[1], x[2], x[3], x[4] });
+            const auto range = static_cast<float>(high - low);
+            const float threshold = std::max(0.0833f, static_cast<float>(high) * 0.166f);
+            return range < threshold ? 0.0 : high - low;
+        }
+        inline double fxaa_orientation(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const auto second = [](double a, double mid, double b) { return std::abs(a + b - (2.0 * mid)); };
+            const double horizontal =
+                second(x[5], x[4], x[7]) + (2.0 * second(x[1], x[0], x[2])) + second(x[6], x[3], x[8]);
+            const double vertical =
+                second(x[7], x[2], x[8]) + (2.0 * second(x[4], x[0], x[3])) + second(x[5], x[1], x[6]);
+            return horizontal - vertical;
+        }
+        inline double fxaa_subpixel(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const double mean = ((2.0 * (x[1] + x[2] + x[3] + x[4])) + x[5] + x[6] + x[7] + x[8]) / 12.0;
+            const double c = saturate(std::abs(mean - x[0]) / x[9]);
+            const double f = (3.0 - (2.0 * c)) * c * c;
+            return f * f * 0.75;
+        }
+        inline double fxaa_offset(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const bool center_low = x[4] < 0.0;
+            const bool good = x[0] < x[1] ? (x[2] < 0.0) != center_low : (x[3] < 0.0) != center_low;
+            const double shift = 0.5 - (std::min(x[0], x[1]) / (x[0] + x[1]));
+            return std::max(good ? shift : 0.0, x[5]);
+        }
         // The jitter in float as the function forms it, so a sum that rounds across an integer
         // differently in double does not count as an error.
         inline double ao_step_share(double step, double steps, double slice, double noise, double min_share)
@@ -1334,6 +1529,20 @@ namespace shared_math_cases
             return { reference::ao_visibility(x[0], x[1], x[2]), 0.0, 0.0 };
         case SharedFn::AoEdgeWeight:
             return { reference::saturate(1.25 - (std::abs(x[0]) / (0.011 * x[1]))), 0.0, 0.0 };
+        case SharedFn::AoOctEncode:
+            return reference::ao_oct_encode(x);
+        case SharedFn::AoOctDecode:
+            return reference::ao_oct_decode(x);
+        case SharedFn::FxaaLuma:
+            return { (0.299 * x[0]) + (0.587 * x[1]) + (0.114 * x[2]), 0.0, 0.0 };
+        case SharedFn::FxaaRange:
+            return { reference::fxaa_range(x), 0.0, 0.0 };
+        case SharedFn::FxaaOrientation:
+            return { reference::fxaa_orientation(x), 0.0, 0.0 };
+        case SharedFn::FxaaSubpixel:
+            return { reference::fxaa_subpixel(x), 0.0, 0.0 };
+        case SharedFn::FxaaOffset:
+            return { reference::fxaa_offset(x), 0.0, 0.0 };
         }
         return {};
     }

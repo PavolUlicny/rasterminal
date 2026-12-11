@@ -287,6 +287,40 @@ namespace render::cpu::RASTERMINAL_ISA
             case SharedFn::AoEdgeWeight:
                 scalar_n<2>(a, [](X x) { return scalar::ao_edge_weight(x[0], x[1]); });
                 break;
+            case SharedFn::AoOctEncode:
+                scalar_n<3>(
+                    a,
+                    [](X x)
+                    {
+                        const scalar::real2 p = scalar::ao_oct_encode(vec3_at<real3>(x, 0));
+                        return real3(p.x, p.y, 0.0f);
+                    }
+                );
+                break;
+            case SharedFn::AoOctDecode:
+                scalar_n<2>(a, [](X x) { return scalar::ao_oct_decode(scalar::real2(x[0], x[1])); });
+                break;
+            case SharedFn::FxaaLuma:
+                scalar_n<3>(a, [](X x) { return scalar::fxaa_luma(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::FxaaRange:
+                scalar_n<5>(a, [](X x) { return scalar::fxaa_range(x[0], x[1], x[2], x[3], x[4]); });
+                break;
+            case SharedFn::FxaaOrientation:
+                scalar_n<9>(
+                    a,
+                    [](X x) { return scalar::fxaa_orientation(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8]); }
+                );
+                break;
+            case SharedFn::FxaaSubpixel:
+                scalar_n<10>(
+                    a, [](X x)
+                    { return scalar::fxaa_subpixel(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9]); }
+                );
+                break;
+            case SharedFn::FxaaOffset:
+                scalar_n<6>(a, [](X x) { return scalar::fxaa_offset(x[0], x[1], x[2], x[3], x[4], x[5]); });
+                break;
             }
         }
 
@@ -457,6 +491,39 @@ namespace render::cpu::RASTERMINAL_ISA
                 break;
             case SharedFn::AoEdgeWeight:
                 wide_n<2>(a, [](X x) { return wide::ao_edge_weight(x[0], x[1]); });
+                break;
+            case SharedFn::AoOctEncode:
+                wide_n<3>(
+                    a,
+                    [](X x)
+                    {
+                        const wide::real2 p = wide::ao_oct_encode(vec3_at<real3>(x, 0));
+                        return real3(p.x, p.y, 0.0f);
+                    }
+                );
+                break;
+            case SharedFn::AoOctDecode:
+                wide_n<2>(a, [](X x) { return wide::ao_oct_decode(wide::real2(x[0], x[1])); });
+                break;
+            case SharedFn::FxaaLuma:
+                wide_n<3>(a, [](X x) { return wide::fxaa_luma(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::FxaaRange:
+                wide_n<5>(a, [](X x) { return wide::fxaa_range(x[0], x[1], x[2], x[3], x[4]); });
+                break;
+            case SharedFn::FxaaOrientation:
+                wide_n<9>(
+                    a, [](X x) { return wide::fxaa_orientation(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8]); }
+                );
+                break;
+            case SharedFn::FxaaSubpixel:
+                wide_n<10>(
+                    a,
+                    [](X x) { return wide::fxaa_subpixel(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9]); }
+                );
+                break;
+            case SharedFn::FxaaOffset:
+                wide_n<6>(a, [](X x) { return wide::fxaa_offset(x[0], x[1], x[2], x[3], x[4], x[5]); });
                 break;
             }
         }
