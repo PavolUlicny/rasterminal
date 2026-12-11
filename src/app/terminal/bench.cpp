@@ -86,6 +86,11 @@ namespace app
             return output::protocol_name(protocol(graphics));
         }
 
+        ColorMode encoder_color(const viewer::Settings &settings)
+        {
+            return settings.color == viewer::ColorDepth::Palette256 ? ColorMode::Palette256 : ColorMode::TrueColor;
+        }
+
         // A presenter and the area it encodes the bench size into.
         struct Encoder
         {
@@ -104,8 +109,7 @@ namespace app
             caps.sixel = true;
             caps.sixel_registers = sixel::MAX_REGISTERS;
             output::PresenterOptions options;
-            options.color =
-                settings.color == viewer::ColorDepth::Palette256 ? ColorMode::Palette256 : ColorMode::TrueColor;
+            options.color = encoder_color(settings);
             if (settings.sixel_colors)
             {
                 options.sixel_colors = { .min = settings.sixel_colors->min, .max = settings.sixel_colors->max };
@@ -335,7 +339,7 @@ namespace app
     int run_bench(const viewer::Settings &settings, uint32_t frames, const std::string &file)
     {
         platform::ThreadPool pool(thread_count(settings));
-        frame::Look first_look = viewer::launch_look(settings);
+        frame::Look first_look = viewer::launch_look(settings, viewer::KITTY_BACKGROUND);
         Encoder encoder;
         viewer::PixelSize size = settings.bench_size;
         if (const std::optional<viewer::BenchGraphics> graphics = settings.bench_graphics)
@@ -352,6 +356,10 @@ namespace app
             size = { rendered.width, rendered.height };
             const output::Traits traits = encoder.presenter->traits();
             first_look.dither = traits.dithers;
+            first_look.background_colors = viewer::background_colors(
+                settings.background_color, first_look.background,
+                presenter_backgrounds(protocol(*graphics), encoder_color(settings))
+            );
             first_look.transparent_background = first_look.transparent_background && traits.keeps_alpha;
         }
 

@@ -75,11 +75,13 @@ namespace viewer
         // `input` is the launch frame input (viewer::launch_input) for `camera`, whose camera
         // this state replaces with its own; a headlight on there but not in `settings` is the
         // automatic one. `scene_cameras` are the scene's, by index.
+        // `backgrounds` are the presenter's, for the colors of the background `B` switches to.
         State(
             const Settings &settings,
             const frame::FrameInput &input,
             const LaunchCamera &camera,
-            std::vector<scene::Camera> scene_cameras
+            std::vector<scene::Camera> scene_cameras,
+            const BackgroundDefaults &backgrounds
         );
 
         // One press of an action's binding, with the mouse input of drag and wheel actions. While
@@ -133,6 +135,8 @@ namespace viewer
         // Puts m_camera into the frame input; true when the frame changes.
         bool commit_camera();
         [[nodiscard]] double aspect() const noexcept;
+        // Steps the background mode `step` places along B's order, with the colors of the new mode.
+        void cycle_background(int step);
 
         frame::FrameInput m_input;
         // The camera now, in the launch camera's terms; `reset` copies m_launch over it.
@@ -140,6 +144,8 @@ namespace viewer
         LaunchCamera m_launch;
         std::vector<scene::Camera> m_scene_cameras;
         std::optional<ScenePose> m_scene_pose;
+        std::optional<BackgroundColor> m_background_color; // --background-color
+        BackgroundDefaults m_backgrounds;
 
         // TODO(6.1): continuous while an animation plays, too.
         bool m_spin;

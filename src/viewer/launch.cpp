@@ -13,10 +13,12 @@
 #include "src/scene/types.h"
 #include "src/viewer/settings.h"
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -188,7 +190,22 @@ namespace viewer
         return out;
     }
 
-    frame::Look launch_look(const Settings &settings)
+    std::array<vec3, 2> background_colors(
+        const std::optional<BackgroundColor> &chosen, frame::Background mode, const BackgroundDefaults &defaults
+    )
+    {
+        if (chosen)
+        {
+            return { encoded(chosen->top), encoded(chosen->bottom.value_or(chosen->top)) };
+        }
+        if (mode == frame::Background::Color)
+        {
+            return { encoded(defaults.color), encoded(defaults.color) };
+        }
+        return { encoded(defaults.gradient[0]), encoded(defaults.gradient[1]) };
+    }
+
+    frame::Look launch_look(const Settings &settings, const BackgroundDefaults &backgrounds)
     {
         frame::Look out;
         out.style = settings.style;
@@ -212,21 +229,7 @@ namespace viewer
         out.environment_rotation = static_cast<float>(radians(settings.environment_rotation));
 
         out.background = settings.background;
-        if (settings.background_color)
-        {
-            // One color serves both ends of a gradient; a solid background takes the first.
-            const BackgroundColor &chosen = *settings.background_color;
-            out.background_colors = { encoded(chosen.top), encoded(chosen.bottom.value_or(chosen.top)) };
-        }
-        else if (settings.background == frame::Background::Color)
-        {
-            out.background_colors = { encoded(PROVISIONAL_BACKGROUND_COLOR), encoded(PROVISIONAL_BACKGROUND_COLOR) };
-        }
-        else
-        {
-            out.background_colors = { encoded(PROVISIONAL_BACKGROUND_GRADIENT[0]),
-                                      encoded(PROVISIONAL_BACKGROUND_GRADIENT[1]) };
-        }
+        out.background_colors = background_colors(settings.background_color, settings.background, backgrounds);
         out.exposure = static_cast<float>(settings.exposure);
         out.tone_mapper = settings.tone_mapping;
         out.fxaa = settings.fxaa.value_or(PROVISIONAL_FXAA);

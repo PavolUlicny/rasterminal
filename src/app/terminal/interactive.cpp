@@ -672,12 +672,18 @@ namespace app
                 return fail(launched.error());
             }
             launched->input.look.dither = traits.dithers;
+            const viewer::BackgroundDefaults backgrounds =
+                presenter_backgrounds(chosen, presenter_options(settings, caps).color);
+            launched->input.look.background_colors =
+                viewer::background_colors(settings.background_color, launched->input.look.background, backgrounds);
             launched->input.look.transparent_background =
                 launched->input.look.transparent_background && traits.keeps_alpha;
             // TODO(4.7): supersample in the terminal once the backends take a factor above 1.
             launched->input.supersample = 1;
 
-            viewer::State state(settings, launched->input, launched->camera, loaded.scene.metadata.cameras);
+            viewer::State state(
+                settings, launched->input, launched->camera, loaded.scene.metadata.cameras, backgrounds
+            );
             Loop loop(settings, loaded, pool, *session, *presenter, bindings, state);
             loop.layout();
             std::string error;
@@ -748,7 +754,8 @@ namespace app
     int run_interactive(const viewer::Settings &settings, const std::string &file, const input::Bindings &bindings)
     {
         platform::ThreadPool pool(thread_count(settings));
-        const frame::Look first_look = viewer::launch_look(settings);
+        // The presenter's background colors replace these once the session picks it.
+        const frame::Look first_look = viewer::launch_look(settings, viewer::KITTY_BACKGROUND);
         ProgressLine line(stderr, platform::is_tty(2));
         auto loaded = start(settings, file, first_look, pool, line);
         if (!loaded)

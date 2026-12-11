@@ -6,6 +6,7 @@
 #include "src/frame/frame_input.h"
 #include "src/frame/look.h"
 #include "src/math/camera.h"
+#include "src/math/linalg.h"
 #include "src/platform/expected.h"
 #include "src/prep/prepared_scene.h"
 #include "src/scene/scene.h"
@@ -13,15 +14,40 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace viewer
 {
+    // The background colors where --background-color leaves them unset, as sRGB bytes.
+    struct BackgroundDefaults
+    {
+        Rgb color;
+        std::array<Rgb, 2> gradient; // top, bottom
+    };
+    // Per presenter, measured by bytes per frame and by the gradient's steps after the
+    // presenter's quantization. A gradient may cost at most 5% more bytes than the solid color
+    // and step at most one code. Kitty and PNG output keep the full gradient.
+    inline constexpr BackgroundDefaults KITTY_BACKGROUND = {
+        .color = { 0x26, 0x28, 0x2c }, .gradient = { Rgb{ 0x48, 0x4c, 0x54 }, Rgb{ 0x16, 0x17, 0x1a } }
+    };
+    // Truecolor blocks draw a cell whose two pixels differ as a half block with two colors, three
+    // times the bytes of a space, so the gradient spans six codes: a few cell rows hold a step.
+    inline constexpr BackgroundDefaults BLOCKS_BACKGROUND = {
+        .color = { 0x26, 0x28, 0x2c }, .gradient = { Rgb{ 0x2c, 0x2e, 0x33 }, Rgb{ 0x26, 0x28, 0x2d } }
+    };
+    // 256 colors step 10 codes along the gray ramp: the gradient spans four of its entries in even
+    // neutral bands, and the solid color is one entry.
+    inline constexpr BackgroundDefaults BLOCKS_256_BACKGROUND = {
+        .color = { 0x26, 0x26, 0x26 }, .gradient = { Rgb{ 0x3a, 0x3a, 0x3a }, Rgb{ 0x1c, 0x1c, 0x1c } }
+    };
+    // Sixel registers hold whole percents and the palette adapts to each frame, so any gradient
+    // showed bands with tint shifts: both ends take the solid color.
+    inline constexpr BackgroundDefaults SIXEL_BACKGROUND = {
+        .color = { 0x26, 0x28, 0x2c }, .gradient = { Rgb{ 0x26, 0x28, 0x2c }, Rgb{ 0x26, 0x28, 0x2c } }
+    };
+
     // Defaults OPTIONS.md marks as measured, until the tasks that measure them. sRGB bytes.
-    // TODO(4.6): measure the background color and gradient per presenter.
-    inline constexpr Rgb PROVISIONAL_BACKGROUND_COLOR = { 0x26, 0x28, 0x2c };
-    inline constexpr std::array<Rgb, 2> PROVISIONAL_BACKGROUND_GRADIENT = { Rgb{ 0x48, 0x4c, 0x54 },
-                                                                            Rgb{ 0x16, 0x17, 0x1a } };
     // TODO(4.7): measure FXAA's default per presenter.
     inline constexpr bool PROVISIONAL_FXAA = false;
     // TODO(4.5): measure whether AO is on by default.
@@ -57,9 +83,16 @@ namespace viewer
     // The free camera of `camera`'s orbit, with the near plane of its mode.
     [[nodiscard]] frame::FreeCamera free_camera(const LaunchCamera &camera);
 
-    // Every Settings field Look holds, the provisional defaults where Settings leaves one
-    // unset. `dither` stays off: the app sets it for the outputs that dither.
-    [[nodiscard]] frame::Look launch_look(const Settings &settings);
+    // Look::background_colors for `mode`: --background-color when given, where one color serves
+    // both ends of a gradient and a solid background takes the first; else the presenter's
+    // `defaults`.
+    [[nodiscard]] std::array<vec3, 2> background_colors(
+        const std::optional<BackgroundColor> &chosen, frame::Background mode, const BackgroundDefaults &defaults
+    );
+
+    // Every Settings field Look holds, the provisional or presenter defaults where Settings
+    // leaves one unset. `dither` stays off: the app sets it for the outputs that dither.
+    [[nodiscard]] frame::Look launch_look(const Settings &settings, const BackgroundDefaults &backgrounds);
 
     // Whether the headlight turns on by itself (PLAN 5.4.4): with --environment none and no file
     // light other than an ambient one in use, the image would be black without it.

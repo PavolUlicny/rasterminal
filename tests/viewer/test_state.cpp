@@ -1,7 +1,9 @@
 #include "tests/test.h"
 #include "src/frame/frame_input.h"
+#include "src/frame/look.h"
 #include "src/math/camera.h"
 #include "src/math/dlinalg.h"
+#include "src/math/linalg.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "src/viewer/actions.h"
@@ -13,6 +15,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -24,7 +27,7 @@ namespace
 
     viewer::State launched(const viewer::Settings &settings = {})
     {
-        return { settings, frame::FrameInput{}, viewer::LaunchCamera{}, {} };
+        return { settings, frame::FrameInput{}, viewer::LaunchCamera{}, {}, viewer::KITTY_BACKGROUND };
     }
 
     std::string message_text(const viewer::State &state)
@@ -59,7 +62,7 @@ namespace
     // A 16:9 viewport.
     viewer::State camera_state(const viewer::LaunchCamera &camera, const viewer::Settings &settings = {})
     {
-        viewer::State state(settings, frame::FrameInput{}, camera, {});
+        viewer::State state(settings, frame::FrameInput{}, camera, {}, viewer::KITTY_BACKGROUND);
         state.set_output_size(160, 90);
         return state;
     }
@@ -227,7 +230,7 @@ TEST(viewer_state, every_action_is_wired_or_pending)
     camera.orbit.pivot = { 0.5, 0.0, 0.0 };
     for (const viewer::ActionInfo &info : viewer::ACTIONS)
     {
-        viewer::State state(viewer::Settings{}, frame::FrameInput{}, camera, {});
+        viewer::State state(viewer::Settings{}, frame::FrameInput{}, camera, {}, viewer::KITTY_BACKGROUND);
         if (info.action == viewer::Action::Reset)
         {
             state.apply(viewer::Action::OrbitLeft, Clock::now());
@@ -294,7 +297,7 @@ TEST(viewer_state, fills_the_frame_input)
     input.look.edges = true;
     viewer::LaunchCamera camera;
     camera.projection = scene::Projection::Orthographic;
-    viewer::State state(viewer::Settings{}, input, camera, {});
+    viewer::State state(viewer::Settings{}, input, camera, {}, viewer::KITTY_BACKGROUND);
     state.set_output_size(320, 180);
     ASSERT_EQ(state.frame_input().output_width, 320U);
     ASSERT_EQ(state.frame_input().output_height, 180U);
@@ -335,13 +338,68 @@ TEST(viewer_state, shadows_ground_ao_and_headlight_keys_toggle_the_frame_input)
     expect_text(message_text(state), std::string("(none)"));
 }
 
+// B walks gradient, color, environment and wraps, Shift+B walks back, and each mode takes its own
+// colors: the presenter's defaults, or --background-color for both.
+TEST(viewer_state, b_cycles_the_background)
+{
+    for (const viewer::Action action : { viewer::Action::NextBackground, viewer::Action::PreviousBackground })
+    {
+        ASSERT_TRUE(viewer::pending_task(action).empty());
+    }
+    constexpr viewer::BackgroundDefaults defaults = {
+        .color = { 10, 20, 30 }, .gradient = { viewer::Rgb{ 40, 50, 60 }, viewer::Rgb{ 70, 80, 90 } }
+    };
+    frame::FrameInput input;
+    input.look.background_colors = viewer::background_colors({}, frame::Background::Gradient, defaults);
+    viewer::State state(viewer::Settings{}, input, viewer::LaunchCamera{}, {}, defaults);
+    const Clock::time_point now = Clock::now();
+    const auto expect_mode = [&](frame::Background mode, const char *name)
+    {
+        ASSERT_EQ(state.frame_input().look.background, mode);
+        expect_text(message_text(state), std::string("Background: ") + name);
+        const std::array<vec3, 2> colors = viewer::background_colors({}, mode, defaults);
+        for (size_t i = 0; i < colors.size(); ++i)
+        {
+            const vec3 &got = state.frame_input().look.background_colors.at(i);
+            ASSERT_TRUE(got.x == colors.at(i).x && got.y == colors.at(i).y && got.z == colors.at(i).z);
+        }
+    };
+    ASSERT_TRUE(state.apply(viewer::Action::NextBackground, now).render);
+    expect_mode(frame::Background::Color, "color");
+    ASSERT_TRUE(state.apply(viewer::Action::NextBackground, now).render);
+    expect_mode(frame::Background::Environment, "environment");
+    ASSERT_TRUE(state.apply(viewer::Action::NextBackground, now).render);
+    expect_mode(frame::Background::Gradient, "gradient");
+    ASSERT_TRUE(state.apply(viewer::Action::PreviousBackground, now).render);
+    expect_mode(frame::Background::Environment, "environment");
+    ASSERT_TRUE(state.apply(viewer::Action::PreviousBackground, now).render);
+    expect_mode(frame::Background::Color, "color");
+    ASSERT_TRUE(state.apply(viewer::Action::PreviousBackground, now).render);
+    expect_mode(frame::Background::Gradient, "gradient");
+
+    // A transparent background still changes the mode, and the bar says so.
+    viewer::Settings chosen;
+    chosen.background_color = viewer::BackgroundColor{ .top = { 1, 2, 3 }, .bottom = {} };
+    input.look.transparent_background = true;
+    viewer::State transparent(chosen, input, viewer::LaunchCamera{}, {}, defaults);
+    transparent.apply(viewer::Action::NextBackground, now);
+    ASSERT_EQ(transparent.frame_input().look.background, frame::Background::Color);
+    expect_text(message_text(transparent), std::string("Background: color (output transparent)"));
+    for (const vec3 &got : transparent.frame_input().look.background_colors)
+    {
+        ASSERT_NEAR(got.x, 1.0 / 255.0, 1e-7);
+        ASSERT_NEAR(got.y, 2.0 / 255.0, 1e-7);
+        ASSERT_NEAR(got.z, 3.0 / 255.0, 1e-7);
+    }
+}
+
 // launch_input turned the headlight on without --headlight; L turns it off like any other time,
 // and on again it is the user's.
 TEST(viewer_state, the_automatic_headlight_shows_until_l_turns_it_off)
 {
     frame::FrameInput input;
     input.headlight = true;
-    viewer::State state(viewer::Settings{}, input, viewer::LaunchCamera{}, {});
+    viewer::State state(viewer::Settings{}, input, viewer::LaunchCamera{}, {}, viewer::KITTY_BACKGROUND);
     viewer::HudState hud = state.hud(std::nullopt);
     ASSERT_TRUE(hud.headlight && hud.headlight_automatic);
     state.apply(viewer::Action::ToggleHeadlight, Clock::now());
@@ -354,7 +412,7 @@ TEST(viewer_state, the_automatic_headlight_shows_until_l_turns_it_off)
 
     viewer::Settings asked;
     asked.headlight = true;
-    const viewer::State chosen(asked, input, viewer::LaunchCamera{}, {});
+    const viewer::State chosen(asked, input, viewer::LaunchCamera{}, {}, viewer::KITTY_BACKGROUND);
     ASSERT_FALSE(chosen.hud(std::nullopt).headlight_automatic);
 }
 
@@ -759,7 +817,9 @@ namespace
     {
         viewer::LaunchCamera camera = framed_camera();
         camera.scene_camera = 0;
-        viewer::State state(viewer::Settings{}, frame::FrameInput{}, camera, { scene_camera(projection) });
+        viewer::State state(
+            viewer::Settings{}, frame::FrameInput{}, camera, { scene_camera(projection) }, viewer::KITTY_BACKGROUND
+        );
         state.set_output_size(160, 90);
         state.set_scene_pose(scene_pose());
         return state;
@@ -831,7 +891,8 @@ TEST(viewer_state, scene_camera_facing_away_pivots_at_the_radius)
     camera.scene_camera = 0;
     camera.scene_radius = 2.0;
     viewer::State state(
-        viewer::Settings{}, frame::FrameInput{}, camera, { scene_camera(scene::Projection::Perspective) }
+        viewer::Settings{}, frame::FrameInput{}, camera, { scene_camera(scene::Projection::Perspective) },
+        viewer::KITTY_BACKGROUND
     );
     state.set_output_size(160, 90);
     state.set_scene_pose({ { 0.0, 0.0, 5.0 }, { 0.0, 0.0, -1.0 }, { 0.0, 1.0, 0.0 } });

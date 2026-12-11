@@ -3,7 +3,9 @@
 #include "src/app/terminal/startup.h"
 #include "src/frame/frame_input.h"
 #include "src/frame/look.h"
+#include "src/output/protocol.h"
 #include "src/platform/expected.h"
+#include "src/terminal/color.h"
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
@@ -32,6 +34,9 @@ namespace app
         uint32_t height,
         std::FILE *err
     );
+
+    // The background colors `protocol` shows by default; `color` is the blocks presenter's mode.
+    [[nodiscard]] viewer::BackgroundDefaults presenter_backgrounds(output::Protocol protocol, ColorMode color);
 
     // "note: <message>" per line, as the import notes print.
     void print_notes(std::span<const std::string> notes, std::FILE *err);

@@ -1,6 +1,7 @@
 #include "src/viewer/state.h"
 
 #include "src/frame/frame_input.h"
+#include "src/frame/look.h"
 #include "src/math/camera.h"
 #include "src/math/dlinalg.h"
 #include "src/scene/scene.h"
@@ -14,6 +15,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <numbers>
 #include <optional>
@@ -35,9 +37,6 @@ namespace viewer
 
         // Every action the viewer cannot do yet, with the PLAN 10 task that wires it.
         constexpr std::array PENDING = {
-            // TODO(4.6): backgrounds.
-            Pending{ Action::NextBackground, "4.6" },
-            Pending{ Action::PreviousBackground, "4.6" },
             // TODO(5.1): styles.
             Pending{ Action::NextStyle, "5.1" },
             Pending{ Action::PreviousStyle, "5.1" },
@@ -77,6 +76,9 @@ namespace viewer
             Pending{ Action::Reload, "6.3" },
             Pending{ Action::Screenshot, "6.3" },
         };
+        // B's order (CONTROLS.md).
+        constexpr std::array BACKGROUNDS = { frame::Background::Gradient, frame::Background::Color,
+                                             frame::Background::Environment };
         constexpr double PI = std::numbers::pi;
         constexpr double DEGREE = PI / 180.0;
         constexpr double ARROW_TURN = 15.0 * DEGREE;
@@ -126,6 +128,20 @@ namespace viewer
             orbit(o, -right, -down);
         }
 
+        std::string_view background_name(frame::Background background)
+        {
+            switch (background)
+            {
+            case frame::Background::Color:
+                return "color";
+            case frame::Background::Gradient:
+                return "gradient";
+            case frame::Background::Environment:
+                break;
+            }
+            return "environment";
+        }
+
         bool same_camera(const frame::FreeCamera &a, const frame::FreeCamera &b)
         {
             const auto same = [](const dvec3 &u, const dvec3 &v) { return u.x == v.x && u.y == v.y && u.z == v.z; };
@@ -148,10 +164,11 @@ namespace viewer
         const Settings &settings,
         const frame::FrameInput &input,
         const LaunchCamera &camera,
-        std::vector<scene::Camera> scene_cameras
+        std::vector<scene::Camera> scene_cameras,
+        const BackgroundDefaults &backgrounds
     )
         : m_input(input), m_camera(camera), m_launch(camera), m_scene_cameras(std::move(scene_cameras)),
-          m_spin(settings.spin),
+          m_background_color(settings.background_color), m_backgrounds(backgrounds), m_spin(settings.spin),
           m_spin_rate((settings.spin_direction == SpinDirection::Left ? 1.0 : -1.0) * settings.spin_speed * DEGREE),
           m_headlight_automatic(input.headlight && !settings.headlight), m_hud(settings.hud), m_fps(settings.show_fps),
           m_input_enabled(settings.input)
@@ -211,6 +228,20 @@ namespace viewer
             m_headlight_automatic = false;
             changes.render = true;
             return changes;
+        case Action::NextBackground:
+        case Action::PreviousBackground:
+        {
+            cycle_background(action == Action::NextBackground ? 1 : -1);
+            // A transparent background hides the mode, so the bar names it.
+            std::string text = "Background: " + std::string(background_name(m_input.look.background));
+            if (m_input.look.transparent_background)
+            {
+                text += " (output transparent)";
+            }
+            show_message({ std::move(text), MessageKind::Info }, now);
+            changes.render = true;
+            return changes;
+        }
         default:
             break;
         }
@@ -439,6 +470,17 @@ namespace viewer
         m_input.scene_camera = m_camera.scene_camera;
         m_input.camera = camera;
         return changed;
+    }
+
+    void State::cycle_background(int step)
+    {
+        const std::span<const frame::Background> order(BACKGROUNDS);
+        const auto current = std::ranges::find(order, m_input.look.background);
+        const auto count = static_cast<ptrdiff_t>(order.size());
+        const ptrdiff_t index = current == order.end() ? 0 : current - order.begin();
+        const frame::Background next = order[static_cast<size_t>((index + step + count) % count)];
+        m_input.look.background = next;
+        m_input.look.background_colors = background_colors(m_background_color, next, m_backgrounds);
     }
 
     double State::aspect() const noexcept

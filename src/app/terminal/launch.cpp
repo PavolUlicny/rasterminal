@@ -5,8 +5,10 @@
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
 #include "src/import/import.h"
+#include "src/output/protocol.h"
 #include "src/platform/expected.h"
 #include "src/prep/prepared_scene.h"
+#include "src/terminal/color.h"
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
@@ -18,6 +20,20 @@
 
 namespace app
 {
+    viewer::BackgroundDefaults presenter_backgrounds(output::Protocol protocol, ColorMode color)
+    {
+        switch (protocol)
+        {
+        case output::Protocol::Blocks:
+            return color == ColorMode::Palette256 ? viewer::BLOCKS_256_BACKGROUND : viewer::BLOCKS_BACKGROUND;
+        case output::Protocol::Sixel:
+            return viewer::SIXEL_BACKGROUND;
+        case output::Protocol::Kitty:
+            break;
+        }
+        return viewer::KITTY_BACKGROUND;
+    }
+
     void print_notes(std::span<const std::string> notes, std::FILE *err)
     {
         for (const std::string &note : notes)

@@ -50,7 +50,7 @@ namespace app
     {
         const viewer::PixelSize size = settings.size.value_or(DEFAULT_OUTPUT_SIZE);
         platform::ThreadPool pool(thread_count(settings));
-        frame::Look first_look = viewer::launch_look(settings);
+        frame::Look first_look = viewer::launch_look(settings, viewer::KITTY_BACKGROUND);
         first_look.dither = true; // PNG output dithers (PLAN 5.9)
 
         ProgressLine line(stderr, platform::is_tty(2));

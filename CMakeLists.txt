@@ -962,6 +962,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/viewer/test_state.cpp
     tests/app/test_progress_line.cpp
     tests/app/test_supersample.cpp
+    tests/app/test_launch.cpp
     tests/app/test_bench.cpp
     tests/app/test_fps_counter.cpp
     tests/app/test_pacing.cpp
