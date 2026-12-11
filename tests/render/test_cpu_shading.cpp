@@ -3447,3 +3447,122 @@ TEST(cpu_shading, shadow_gpu_agreement)
         );
     }
 }
+
+namespace
+{
+    // A rectangle with corners c, c + u, c + u + v and c + v, facing along u x v.
+    prep::PreparedPrimitive panel(vec3 c, vec3 u, vec3 v)
+    {
+        prep::PreparedPrimitive p;
+        p.positions = { c, c + u, c + u + v, c + v };
+        p.normals.assign(4, normalize(cross(u, v)));
+        p.indices = { 0, 1, 2, 0, 2, 3 };
+        return p;
+    }
+
+    // An axis-aligned box from `low` to `high` with outward faces.
+    prep::PreparedPrimitive box(vec3 low, vec3 high)
+    {
+        const vec3 d = high - low;
+        const vec3 x{ d.x, 0.0f, 0.0f };
+        const vec3 y{ 0.0f, d.y, 0.0f };
+        const vec3 z{ 0.0f, 0.0f, d.z };
+        prep::PreparedPrimitive out;
+        for (const prep::PreparedPrimitive &face : { panel(low, y, x), panel(low + z, x, y), panel(low, z, y),
+                                                     panel(low + x, y, z), panel(low, x, z), panel(low + y, z, x) })
+        {
+            const auto first = static_cast<uint32_t>(out.positions.size());
+            out.positions.insert(out.positions.end(), face.positions.begin(), face.positions.end());
+            out.normals.insert(out.normals.end(), face.normals.begin(), face.normals.end());
+            for (const uint32_t index : face.indices)
+            {
+                out.indices.push_back(first + index);
+            }
+        }
+        return out;
+    }
+
+    // An environment of constant radiance, so AO is the only variation of its light.
+    void light_by_white_environment(prep::PreparedScene &scene, frame::FrameDesc &f)
+    {
+        static const prep::Environment env =
+            prepared_environment(32, [](const DVec &) { return DVec{ 0.4, 0.4, 0.4 }; });
+        scene.environments = { env };
+        scene.brdf_table = prepared_brdf();
+        f.look.environment = 0;
+    }
+
+    // frame_of turned down by `pitch` radians, with AO on at a world radius of 0.25.
+    frame::FrameDesc ao_frame(uint32_t width, uint32_t height, float pitch)
+    {
+        frame::FrameDesc f = frame_of(width, height);
+        const float c = std::cos(pitch);
+        const float s = std::sin(pitch);
+        f.view.view.m[1][1] = c;
+        f.view.view.m[2][1] = -s;
+        f.view.view.m[1][2] = s;
+        f.view.view.m[2][2] = c;
+        f.view.inverse_view.m[1][1] = c;
+        f.view.inverse_view.m[1][2] = -s;
+        f.view.inverse_view.m[2][1] = s;
+        f.view.inverse_view.m[2][2] = c;
+        f.look.ao = true;
+        f.ao_radius = 0.25f;
+        return f;
+    }
+} // namespace
+
+// A crease and a box on the ground with AO on against the GPU backend, within the parity limits.
+TEST(cpu_shading, ao_gpu_agreement)
+{
+    const gpu_test::GpuBackend gpu;
+    SKIP("TODO(4.5a): the GPU backend runs no ambient occlusion until the GPU half merges");
+
+    constexpr uint32_t width = 320;
+    constexpr uint32_t height = 240;
+    std::vector<std::pair<prep::PreparedScene, frame::FrameDesc>> cases;
+    {
+        // The floor at y = -1.5 up to a wall at z = -6 that faces the eye.
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of(panel({ -6.0f, -1.5f, 0.0f }, { 12.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, -6.0f })));
+        scene.meshes.push_back(mesh_of(panel({ -6.0f, -1.5f, -6.0f }, { 12.0f, 0.0f, 0.0f }, { 0.0f, 4.5f, 0.0f })));
+        scene.materials.push_back(material({ 0.8f, 0.8f, 0.8f }, 0.0f, 0.7f));
+        frame::FrameDesc f = ao_frame(width, height, 0.5f);
+        add_draw(f, 0, 0, identity());
+        add_draw(f, 1, 0, identity());
+        light_by_white_environment(scene, f);
+        cases.emplace_back(std::move(scene), f);
+    }
+    {
+        // A unit box standing on the ground catcher, lit by the environment alone.
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of(box({ -0.5f, -1.5f, -4.5f }, { 0.5f, -0.5f, -3.5f })));
+        scene.materials.push_back(material({ 0.7f, 0.5f, 0.4f }, 0.0f, 0.6f));
+        frame::FrameDesc f = ao_frame(width, height, 0.4f);
+        f.look.background_colors = { vec3{ 0.45f, 0.45f, 0.45f }, vec3{ 0.45f, 0.45f, 0.45f } };
+        f.ground.on = true;
+        f.ground.center = { 0.0f, -1.5f, -4.0f };
+        f.ground.half_extent = 20.0f;
+        add_draw(f, 0, 0, identity());
+        light_by_white_environment(scene, f);
+        cases.emplace_back(std::move(scene), f);
+    }
+    platform::ThreadPool pool(8);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    for (const auto &[scene, f] : cases)
+    {
+        upload(*cpu, scene);
+        upload(*gpu, scene);
+        const std::vector<uint8_t> on_cpu = bytes_of(cpu->render(f));
+        const std::vector<uint8_t> on_gpu = bytes_of(gpu->render(f));
+        const parity::DiffStats stats =
+            parity::compare({ width, height, on_cpu.data() }, { width, height, on_gpu.data() }, nullptr);
+        if (!parity::within(stats, parity::PARITY_LIMITS))
+        {
+            ASSERT_FAIL(
+                "mean " + std::to_string(stats.mean) + ", p99 " + std::to_string(stats.p99) + ", share " +
+                std::to_string(stats.share)
+            );
+        }
+    }
+}

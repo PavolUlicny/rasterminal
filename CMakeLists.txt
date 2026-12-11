@@ -962,6 +962,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/test_ao.cpp
     tests/render/test_interfaces.cpp
     tests/render/test_backends.cpp
+    tests/render/test_cpu_ao.cpp
     tests/render/test_cpu_shading.cpp
     tests/render/test_cpu_shadows.cpp
     tests/render/test_cpu_transparency.cpp
@@ -1008,8 +1009,8 @@ if(RASTERMINAL_BUILD_TESTS)
   # Their references and comparisons need IEEE results, NaN and signed zeros included. MSVC gets
   # the same through a pragma in each file.
   set_property(SOURCE tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp
-    tests/render/test_backends.cpp tests/render/test_cpu_shading.cpp tests/render/test_cpu_shadows.cpp
-    tests/render/test_cpu_transparency.cpp tests/render/test_texture_sampling.cpp
+    tests/render/test_backends.cpp tests/render/test_cpu_ao.cpp tests/render/test_cpu_shading.cpp
+    tests/render/test_cpu_shadows.cpp tests/render/test_cpu_transparency.cpp tests/render/test_texture_sampling.cpp
     APPEND PROPERTY
     COMPILE_OPTIONS $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
     ${RASTERMINAL_CLANG_CL_STRICT_FP})
