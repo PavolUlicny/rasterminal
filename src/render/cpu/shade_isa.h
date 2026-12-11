@@ -13,3 +13,4 @@ void RASTERMINAL_KERNEL_CALL
 environment_probe(const ShadeEnvironment &env, EnvironmentProbe probe, const SharedArrays &arrays) noexcept;
 void RASTERMINAL_KERNEL_CALL
 texture_probe(const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays) noexcept;
+void RASTERMINAL_KERNEL_CALL shadow_probe(const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays) noexcept;

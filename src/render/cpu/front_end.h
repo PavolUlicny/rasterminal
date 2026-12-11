@@ -1,12 +1,14 @@
 #pragma once
 
 // The CPU backend's front end (PLAN 5.10): transforms the frame's opaque and masked triangles,
-// clips them, snaps and sets them up, and bins them into TILE_SIZE tiles for the tile raster.
+// clips them, snaps and sets them up, and bins them into TILE_SIZE tiles for the tile raster, for
+// the frame's view or for a face of a shadow map.
 // Chunks of triangles in submission order run in parallel; each transforms the vertices of a block
 // of its triangles into per-thread scratch and sets the block up 8 triangles at a time while the
 // scratch is in cache, through the level's kernels (front_end_isa.cpp).
 
 #include "src/frame/frame_desc.h"
+#include "src/math/linalg.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/raster.h"
@@ -23,13 +25,19 @@ namespace platform
 
 namespace render::cpu
 {
+    // The ground catcher's corners, camera-relative, and its two triangles, counterclockwise seen
+    // from +Y (PLAN 5.6.3).
+    [[nodiscard]] std::array<vec3, 4> ground_corners(const frame::GroundPlane &ground);
+    inline constexpr std::array<uint32_t, 6> GROUND_INDICES = { 0, 1, 2, 0, 2, 3 };
+
     class FrontEnd
     {
       public:
         // Bins `frame`'s opaque and masked triangle draws for a render of `width` by `height`
-        // pixels. `scene` may be null only when the frame draws nothing. Throws
-        // std::invalid_argument for a draw whose instances run past the frame's, and
-        // std::out_of_range for one naming a mesh or primitive the scene lacks.
+        // pixels, then the ground catcher's triangles with id GROUND_INSTANCE when it is on.
+        // `scene` may be null only when the frame draws nothing. Throws std::invalid_argument for
+        // a draw whose instances run past the frame's, and std::out_of_range for one naming a mesh
+        // or primitive the scene lacks.
         void
         run(const frame::FrameDesc &frame,
             const prep::PreparedScene *scene,
@@ -37,6 +45,18 @@ namespace render::cpu
             uint32_t height,
             const Kernels &kernels,
             platform::ThreadPool &pool);
+
+        // Bins the shadow casters of `frame`, its opaque and masked triangle draws with neither
+        // face culled, for one face of a shadow map `size` texels square whose `clip_from_anchor`
+        // takes anchor-relative positions (frame::ShadowMap). Throws as run does.
+        void run_shadow(
+            const frame::FrameDesc &frame,
+            const prep::PreparedScene *scene,
+            const mat4 &clip_from_anchor,
+            uint32_t size,
+            const Kernels &kernels,
+            platform::ThreadPool &pool
+        );
 
         [[nodiscard]] uint32_t tiles_x() const { return m_frame.tiles_x; }
         [[nodiscard]] uint32_t tiles_y() const { return m_tiles_y; }
@@ -55,6 +75,7 @@ namespace render::cpu
             bool cull_back = false;
             bool flip_winding = false;
             bool masked = false;
+            bool ground = false;       // camera-relative positions with id GROUND_INSTANCE
             size_t first_triangle = 0; // in submission order over the whole frame
         };
 
@@ -81,10 +102,24 @@ namespace render::cpu
 
         // The draw's job, or one with no primitive when it bins nothing; throws as run does.
         static Job job_of(const frame::FrameDesc &frame, const prep::PreparedScene *scene, const frame::Draw &draw);
-        void collect(const frame::FrameDesc &frame, const prep::PreparedScene *scene, platform::ThreadPool &pool);
+        // Bins for a target of `width` by `height` pixels through m_clip_from_camera; a shadow
+        // run culls nothing and leaves the ground out.
+        void bin_all(
+            const frame::FrameDesc &frame,
+            const prep::PreparedScene *scene,
+            uint32_t width,
+            uint32_t height,
+            bool shadow,
+            const Kernels &kernels,
+            platform::ThreadPool &pool
+        );
+        void collect(
+            const frame::FrameDesc &frame, const prep::PreparedScene *scene, bool shadow, platform::ThreadPool &pool
+        );
         void bin(const Kernels &kernels, Chunk &chunk, Scratch &scratch, size_t first, size_t end) const;
 
         std::vector<Job> m_jobs;
+        prep::PreparedPrimitive m_ground; // the ground job's triangles
         const frame::InstanceTransform *m_instances = nullptr;
         size_t m_triangles = 0;
         std::array<float, 16> m_clip_from_camera{}; // column-major

@@ -176,6 +176,9 @@ namespace render::cpu
         // whose resolved opacity reaches the material's cutoff, reconstructed and sampled from
         // `job.shade` as shade_tile would.
         void(RASTERMINAL_KERNEL_CALL *raster_tile)(const TileJob &job) noexcept = nullptr;
+        // raster_tile for a shadow map: clears the job's depth target and draws the depth of its
+        // records alone, with the same coverage, depth and masked test. The id targets are unused.
+        void(RASTERMINAL_KERNEL_CALL *raster_depth_tile)(const TileJob &job) noexcept = nullptr;
         // Shades the tile's covered pixels from the visibility targets raster_tile left in `job`
         // and writes the HDR radiance L, clamped to [0, 65504], and the transmittance T (0
         // covered, 1 empty) of every pixel of the tile to `radiance`. Each pixel depends only on
@@ -204,6 +207,13 @@ namespace render::cpu
         // dt/dy), and writes R, G and B to its channels 0 to 2, for the tests.
         void(RASTERMINAL_KERNEL_CALL *texture_probe)(
             const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays
+        ) noexcept = nullptr;
+        // The filtered visibility shading reads from `frame.shadow_maps[map]` at the receivers in
+        // `arrays`: the camera-relative position in channels 0 to 2, the normal before normal
+        // mapping in 3 to 5 and the unit direction toward the light in 6 to 8, written to channel
+        // 0, for the tests.
+        void(RASTERMINAL_KERNEL_CALL *shadow_probe)(
+            const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays
         ) noexcept = nullptr;
     };
 

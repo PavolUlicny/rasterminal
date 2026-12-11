@@ -696,6 +696,7 @@ set(RASTERMINAL_RENDER_SOURCES
   src/render/cpu/cpu_backend.cpp
   src/render/cpu/front_end.cpp
   src/render/cpu/shade_inputs.cpp
+  src/render/cpu/shadows.cpp
   src/render/gpu/gpu_backend.cpp)
 set(RASTERMINAL_RENDER_LIBS "")
 if(RASTERMINAL_GPU)

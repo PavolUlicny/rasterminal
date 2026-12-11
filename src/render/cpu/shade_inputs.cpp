@@ -11,8 +11,10 @@
 #include "src/prep/prepared_scene.h"
 #include "src/prep/texture_mips.h"
 #include "src/render/background.h"
+#include "src/render/cpu/front_end.h"
 #include "src/render/cpu/shading.h"
 #include "src/scene/scene.h"
+#include "src/scene/types.h"
 
 #include <algorithm>
 #include <array>
@@ -419,6 +421,64 @@ namespace render::cpu
             const float n = std::sqrt(dot(v, v));
             return n > 0.0f ? v * (1.0f / n) : v;
         }
+
+        // `map` for the lookup. A directional map's travel is its light's, or `derived_travel` for
+        // the derived environment light.
+        ShadeShadowMap
+        shade_shadow_map(const frame::FrameDesc &frame, const frame::ShadowMap &map, const vec3 &derived_travel)
+        {
+            if (map.size == 0 || map.size % 32 != 0)
+            {
+                throw std::invalid_argument("a shadow map's size is not a positive multiple of 32");
+            }
+            const bool lit = map.light != scene::NONE;
+            if (lit && map.light >= frame.lights.size())
+            {
+                throw std::out_of_range("a shadow map names a light the frame does not have");
+            }
+            ShadeShadowMap out;
+            out.kind = map.kind;
+            out.size = static_cast<int32_t>(map.size);
+            out.light = map.light;
+            const size_t faces = map.kind == frame::ShadowMapKind::Cube ? 6 : 1;
+            for (size_t f = 0; f < faces; ++f)
+            {
+                const mat4 &m = map.view_projection.at(f);
+                for (size_t r = 0; r < 4; ++r)
+                {
+                    for (size_t c = 0; c < 4; ++c)
+                    {
+                        out.matrix[(16 * f) + (4 * r) + c] = m.m[c][r];
+                    }
+                }
+                const vec3 row0 = { m.m[0][0], m.m[1][0], m.m[2][0] };
+                out.texel_scale[f] = 2.0f / (static_cast<float>(map.size) * std::sqrt(dot(row0, row0)));
+            }
+            if (lit)
+            {
+                const frame::Light &light = frame.lights[map.light];
+                copy3(out.light_anchor, light.position + frame.eye_from_anchor);
+                copy3(out.travel, unit(light.direction));
+            }
+            else
+            {
+                copy3(out.travel, derived_travel);
+            }
+            return out;
+        }
+
+        // The derived environment light's travel (PLAN 5.6.1): opposite the environment's light
+        // direction turned into the world by `rotation`, as frame fits its map.
+        vec3 derived_travel(const prep::Environment &environment, const mat4 &rotation)
+        {
+            const vec3 &d = environment.light_direction;
+            const vec3 world = {
+                (rotation.m[0][0] * d.x) + (rotation.m[1][0] * d.y) + (rotation.m[2][0] * d.z),
+                (rotation.m[0][1] * d.x) + (rotation.m[1][1] * d.y) + (rotation.m[2][1] * d.z),
+                (rotation.m[0][2] * d.x) + (rotation.m[1][2] * d.y) + (rotation.m[2][2] * d.z),
+            };
+            return unit(world) * -1.0f;
+        }
     } // namespace
 
     uint64_t converted_environment_bytes(const prep::Environment &environment)
@@ -475,6 +535,7 @@ namespace render::cpu
         for (size_t i = 0; i < environment.irradiance.size(); ++i)
         {
             copy3(view.sh[i], environment.irradiance.at(i));
+            copy3(view.ambient[i], environment.ambient.at(i));
         }
         view.cube = out.cube.get();
         return out;
@@ -723,10 +784,32 @@ namespace render::cpu
             copy3(s.attenuation, light.attenuation);
             s.cos_inner = std::cos(light.inner_cone);
             s.cos_outer = std::cos(light.outer_cone);
+            if (light.shadow_map < frame.shadow_maps.size())
+            {
+                s.shadow_map = light.shadow_map;
+            }
             m_lights.push_back(s);
         }
         out.lights = m_lights.data();
         out.light_count = m_lights.size();
+
+        vec3 travel = { 0.0f, -1.0f, 0.0f };
+        const bool derived = frame.derived_light && !frame.shadow_maps.empty() &&
+                             frame.shadow_maps.back().light == scene::NONE && scene != nullptr &&
+                             look.environment < scene->environments.size();
+        if (derived)
+        {
+            travel = derived_travel(scene->environments[look.environment], frame.environment_rotation);
+            out.derived_map = static_cast<uint32_t>(frame.shadow_maps.size() - 1);
+        }
+        m_shadow_maps.resize(frame.shadow_maps.size());
+        std::ranges::transform(
+            frame.shadow_maps, m_shadow_maps.begin(),
+            [&](const frame::ShadowMap &map) { return shade_shadow_map(frame, map, travel); }
+        );
+        out.shadow_maps = m_shadow_maps.data();
+        out.shadow_map_count = m_shadow_maps.size();
+        copy3(out.eye_from_anchor, frame.eye_from_anchor);
 
         if (scene != nullptr && look.environment < scene->environments.size())
         {
@@ -760,6 +843,27 @@ namespace render::cpu
         out.stand_in = look.style != frame::Style::Pbr || look.inspect != frame::Inspect::None;
         out.background = background;
         out.exposure = static_cast<float>(std::exp2(static_cast<double>(look.exposure)));
+
+        if (frame.ground.on)
+        {
+            m_ground_corners = ground_corners(frame.ground);
+            m_ground = {};
+            m_ground.positions = m_ground_corners.data();
+            m_ground.indices = GROUND_INDICES.data();
+            for (size_t r = 0; r < 3; ++r)
+            {
+                m_ground.rows[r][r] = 1.0f;
+                m_ground.normal_rows[r][r] = 1.0f;
+            }
+            for (size_t r = 0; r < 4; ++r)
+            {
+                for (size_t k = 0; k < 4; ++k)
+                {
+                    m_ground.clip_rows[r][k] = clip_from_camera.m[k][r];
+                }
+            }
+            out.ground = &m_ground;
+        }
         return out;
     }
 } // namespace render::cpu

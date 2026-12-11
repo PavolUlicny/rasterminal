@@ -5,6 +5,7 @@
 // converted per frame.
 
 #include "src/frame/frame_desc.h"
+#include "src/math/linalg.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/background.h"
 #include "src/render/cpu/shading.h"
@@ -94,7 +95,8 @@ namespace render::cpu
         // The shading inputs of `frame` over `shade`, the conversion of `scene`, with the
         // per-draw and per-instance work on `pool`. Throws std::out_of_range for a draw the front
         // end bins that names a material the scene does not have; it skips the draws the front
-        // end rejects, so that both can run at once.
+        // end rejects, so that both can run at once. The shadow maps have no depth until
+        // attach_shadow_depth gives it.
         [[nodiscard]] ShadeFrame build(
             const frame::FrameDesc &frame,
             const prep::PreparedScene *scene,
@@ -103,6 +105,9 @@ namespace render::cpu
             platform::ThreadPool &pool
         );
 
+        // Points the last build's shadow map `map` at its rendered depth.
+        void attach_shadow_depth(size_t map, const float *depth) { m_shadow_maps.at(map).depth = depth; }
+
       private:
         static constexpr uint32_t NO_DRAW = 0xFFFFFFFFU;
 
@@ -110,5 +115,8 @@ namespace render::cpu
         std::vector<uint32_t> m_draw_of;    // per instance, the draw it shades with or NO_DRAW
         std::vector<ShadeInstance> m_instances;
         std::vector<ShadeLight> m_lights;
+        std::vector<ShadeShadowMap> m_shadow_maps;
+        std::array<vec3, 4> m_ground_corners{};
+        ShadeInstance m_ground;
     };
 } // namespace render::cpu

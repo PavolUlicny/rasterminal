@@ -12,6 +12,7 @@
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/raster.h"
 #include "src/render/cpu/shading.h"
+#include "src/scene/types.h"
 
 #include <array>
 #include <bit>
@@ -455,14 +456,199 @@ namespace render::cpu::RASTERMINAL_ISA
             return wide::select(models.glossy, glossy, s.base_color * (1.0f - s.metallic));
         }
 
-        // The frame's punctual lights (PLAN 5.4.4). Ambient lights light the diffuse albedo; they are
-        // indirect light, so the occlusion map weights them as it weights image light.
+        // A shadow map face's matrix rows and texel scale (ShadeShadowMap) in the lanes.
+        struct FaceRows
+        {
+            f32x8 m[4][4];
+            f32x8 texel_scale;
+        };
+
+        // The map's first face in every lane.
+        FaceRows face_rows(const ShadeShadowMap &map) noexcept
+        {
+            FaceRows out;
+            for (size_t r = 0; r < 4; ++r)
+            {
+                for (size_t c = 0; c < 4; ++c)
+                {
+                    out.m[r][c] = f32x8(map.matrix[(4 * r) + c]);
+                }
+            }
+            out.texel_scale = f32x8(map.texel_scale[0]);
+            return out;
+        }
+
+        // Each lane's own face of a cube map.
+        FaceRows face_rows(const ShadeShadowMap &map, const i32x8 &face) noexcept
+        {
+            FaceRows out;
+            const i32x8 first = face * 16;
+            for (size_t r = 0; r < 4; ++r)
+            {
+                for (size_t c = 0; c < 4; ++c)
+                {
+                    out.m[r][c] = simd::gather(map.matrix, first + static_cast<int32_t>((4 * r) + c));
+                }
+            }
+            out.texel_scale = simd::gather(map.texel_scale, face);
+            return out;
+        }
+
+        f32x8 clip_row(const FaceRows &rows, size_t r, const real3 &q) noexcept
+        {
+            return (rows.m[r][0] * q.x) + (rows.m[r][1] * q.y) + (rows.m[r][2] * q.z) + rows.m[r][3];
+        }
+
+        // The cube face, in +X -X +Y -Y +Z -Z order, of the direction `d` from the light: the
+        // axis of the largest magnitude, x before y before z on ties, and its sign, + for 0.
+        i32x8 cube_face(const real3 &d) noexcept
+        {
+            const f32x8 ax = simd::abs(d.x);
+            const f32x8 ay = simd::abs(d.y);
+            const f32x8 az = simd::abs(d.z);
+            const m32x8 x_major = (ax >= ay) & (ax >= az);
+            const m32x8 y_major = ~x_major & (ay >= az);
+            const f32x8 major = simd::select(x_major, d.x, simd::select(y_major, d.y, d.z));
+            const i32x8 axis = simd::select(x_major, i32x8(0), simd::select(y_major, i32x8(2), i32x8(4)));
+            return axis + simd::select(major >= 0.0f, i32x8(0), i32x8(1));
+        }
+
+        // Reverse-Z depth of anchor-relative `q` under `rows`, clamped to [0, 1].
+        f32x8 map_depth(const FaceRows &rows, const real3 &q, bool orthographic) noexcept
+        {
+            const f32x8 z = clip_row(rows, 2, q);
+            return wide::saturate(orthographic ? z : z / clip_row(rows, 3, q));
+        }
+
+        // The filtered visibility of `map` at the lanes' receivers (PLAN 5.6.2): `p` camera-relative,
+        // `n` the unit normal before normal mapping, `n_dot_l` its dot product with the unit
+        // direction toward the light. Every lane reads its 4x4 footprint by gathers; texels outside
+        // the map read the cleared depth 0, which compares lit.
+        f32x8 shadow_visibility(
+            const ShadeFrame &f, const ShadeShadowMap &map, const real3 &p, const real3 &n, const f32x8 &n_dot_l
+        ) noexcept
+        {
+            const bool orthographic = map.kind == frame::ShadowMapKind::Orthographic;
+            const bool cube = map.kind == frame::ShadowMapKind::Cube;
+            const real3 q = p + broadcast(f.eye_from_anchor);
+            const real3 light = broadcast(map.light_anchor);
+            FaceRows rows = cube ? face_rows(map, cube_face(q - light)) : face_rows(map);
+            const f32x8 texel_world = orthographic ? rows.texel_scale : clip_row(rows, 3, q) * rows.texel_scale;
+            const real3 shifted = q + (n * wide::shadow_normal_offset(texel_world));
+            i32x8 face(0);
+            if (cube)
+            {
+                face = cube_face(shifted - light);
+                rows = face_rows(map, face);
+            }
+            const real3 away = orthographic ? broadcast(map.travel) : wide::normalize(shifted - light);
+            const f32x8 w = orthographic ? f32x8(1.0f) : clip_row(rows, 3, shifted);
+            const f32x8 size(static_cast<float>(map.size));
+            const f32x8 u = (((clip_row(rows, 0, shifted) / w) * 0.5f) + 0.5f) * size;
+            const f32x8 v = (0.5f - ((clip_row(rows, 1, shifted) / w) * 0.5f)) * size;
+            const f32x8 z = wide::saturate(clip_row(rows, 2, shifted) / w);
+            const f32x8 texel_depth = simd::abs(z - map_depth(rows, shifted + (away * texel_world), orthographic));
+            const f32x8 receiver = z + wide::shadow_depth_bias(n_dot_l, texel_depth);
+
+            // The footprint's first texel and the fractions, from coordinates held a few texels
+            // outside the map, where every texel is outside and the fractions do not matter, so
+            // that they convert to int32.
+            const f32x8 limit = size + 4.0f;
+            const f32x8 cu = simd::min(simd::max(u - 0.5f, f32x8(-4.0f)), limit);
+            const f32x8 cv = simd::min(simd::max(v - 0.5f, f32x8(-4.0f)), limit);
+            const f32x8 floor_u = simd::floor(cu);
+            const f32x8 floor_v = simd::floor(cv);
+            const f32x8 fx = cu - floor_u;
+            const f32x8 fy = cv - floor_v;
+            const i32x8 bx = simd::trunc_to_i32(floor_u) - 1;
+            const i32x8 by = simd::trunc_to_i32(floor_v) - 1;
+            const int32_t texels = map.size;
+            const int32_t tile_row = (map.size / static_cast<int32_t>(TILE_SIZE)) * static_cast<int32_t>(TILE_PIXELS);
+            const i32x8 face_first = face * (texels * texels);
+            std::array<i32x8, 4> column{};
+            std::array<m32x8, 4> inside_x{};
+            for (size_t i = 0; i < 4; ++i)
+            {
+                const i32x8 x = bx + static_cast<int32_t>(i);
+                inside_x.at(i) = (x >= 0) & (x < texels);
+                const i32x8 held = simd::min(simd::max(x, i32x8(0)), i32x8(texels - 1));
+                column.at(i) = ((held >> 5) * static_cast<int32_t>(TILE_PIXELS)) + (held & 31);
+            }
+            static_assert(TILE_SIZE == 32);
+            std::array<f32x8, 4> rows_lit{};
+            m32x8 all_lit = i32x8(0) == i32x8(0);
+            for (size_t j = 0; j < 4; ++j)
+            {
+                const i32x8 y = by + static_cast<int32_t>(j);
+                const m32x8 inside_y = (y >= 0) & (y < texels);
+                const i32x8 held = simd::min(simd::max(y, i32x8(0)), i32x8(texels - 1));
+                const i32x8 row = face_first + ((held >> 5) * tile_row) + ((held & 31) * 32);
+                std::array<f32x8, 4> lit{};
+                for (size_t i = 0; i < 4; ++i)
+                {
+                    const f32x8 texel = simd::select(
+                        inside_x.at(i) & inside_y, simd::gather(map.depth, row + column.at(i)), f32x8(0.0f)
+                    );
+                    const m32x8 passes = receiver >= texel;
+                    all_lit = all_lit & passes;
+                    lit.at(i) = simd::select(passes, f32x8(1.0f), f32x8(0.0f));
+                }
+                rows_lit.at(j) = wide::shadow_row(lit[0], lit[1], lit[2], lit[3], fx);
+            }
+            // A footprint that passes everywhere is exactly lit, as without the map; the filter's
+            // sum of fractions can round a last bit away from 1.
+            return simd::select(
+                all_lit, f32x8(1.0f), wide::shadow_filter(rows_lit[0], rows_lit[1], rows_lit[2], rows_lit[3], fy)
+            );
+        }
+
+        // The unit direction toward a punctual light and its falloff at `p` (PLAN 5.4.4).
+        struct Incident
+        {
+            real3 l;
+            f32x8 falloff;
+        };
+
+        Incident incident(const ShadeLight &light, const real3 &p) noexcept
+        {
+            const real3 travel = broadcast(light.direction);
+            Incident out{ -travel, f32x8(1.0f) };
+            if (light.type == frame::LightType::Directional)
+            {
+                return out;
+            }
+            const real3 to_light = broadcast(light.position) - p;
+            const f32x8 distance = wide::length(to_light);
+            out.l = to_light / simd::max(distance, f32x8(1e-20f));
+            if (light.has_attenuation)
+            {
+                out.falloff = wide::attenuation_falloff(distance, broadcast(light.attenuation));
+            }
+            else
+            {
+                out.falloff = wide::decay_falloff(distance, simd::u32x8(light.decay));
+            }
+            out.falloff = out.falloff * wide::range_window(distance, f32x8(light.range));
+            if (light.type == frame::LightType::Spot)
+            {
+                out.falloff =
+                    out.falloff *
+                    wide::spot_cone(wide::dot(travel, -out.l), f32x8(light.cos_outer), f32x8(light.cos_inner));
+            }
+            return out;
+        }
+
+        // The frame's punctual lights (PLAN 5.4.4), each light with a shadow map scaled by its
+        // visibility at `p` from `surface_normal`, the normal before normal mapping. Ambient lights
+        // light the diffuse albedo; they are indirect light, so the occlusion map weights them as it
+        // weights image light.
         real3 direct_light(
             const ShadeFrame &f,
             const Surface &s,
             const Models &models,
             const real3 &v,
             const real3 &p,
+            const real3 &surface_normal,
             const f32x8 &n_dot_v
         ) noexcept
         {
@@ -480,30 +666,9 @@ namespace render::cpu::RASTERMINAL_ISA
                     ambient_lit = true;
                     continue;
                 }
-                const real3 travel = broadcast(light.direction);
-                real3 l = -travel;
-                f32x8 falloff(1.0f);
-                if (light.type != frame::LightType::Directional)
-                {
-                    const real3 to_light = broadcast(light.position) - p;
-                    const f32x8 distance = wide::length(to_light);
-                    l = to_light / simd::max(distance, f32x8(1e-20f));
-                    if (light.has_attenuation)
-                    {
-                        falloff = wide::attenuation_falloff(distance, broadcast(light.attenuation));
-                    }
-                    else
-                    {
-                        falloff = wide::decay_falloff(distance, simd::u32x8(light.decay));
-                    }
-                    falloff = falloff * wide::range_window(distance, f32x8(light.range));
-                    if (light.type == frame::LightType::Spot)
-                    {
-                        falloff =
-                            falloff *
-                            wide::spot_cone(wide::dot(travel, -l), f32x8(light.cos_outer), f32x8(light.cos_inner));
-                    }
-                }
+                const Incident in = incident(light, p);
+                const real3 &l = in.l;
+                const f32x8 &falloff = in.falloff;
                 const real3 h = wide::normalize(l + v);
                 const f32x8 n_dot_l = wide::saturate(wide::dot(n, l));
                 const f32x8 n_dot_h = wide::saturate(wide::dot(n, h));
@@ -521,8 +686,24 @@ namespace render::cpu::RASTERMINAL_ISA
                         wide::brdf_direct_specular(s.base_color, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h);
                     reflected = models.model == Model::Both ? wide::select(models.glossy, glossy, reflected) : glossy;
                 }
-                // TODO(4.4): the light's shadow map scales its falloff when look.shadows is on.
-                sum = sum + (reflected * radiance * falloff);
+                if (light.shadow_map == scene::NONE)
+                {
+                    sum = sum + (reflected * radiance * falloff);
+                    continue;
+                }
+                // Lanes facing away from the light are in their own shadow, and lanes it does not
+                // reach take no light from it either way.
+                const f32x8 facing = wide::dot(surface_normal, l);
+                const m32x8 reached = (facing > 0.0f) & (falloff > 0.0f);
+                f32x8 visibility(0.0f);
+                if (simd::any(reached))
+                {
+                    visibility = simd::select(
+                        reached, shadow_visibility(f, f.shadow_maps[light.shadow_map], p, surface_normal, facing),
+                        f32x8(0.0f)
+                    );
+                }
+                sum = sum + (reflected * radiance * falloff * visibility);
             }
             if (ambient_lit)
             {
@@ -538,10 +719,25 @@ namespace render::cpu::RASTERMINAL_ISA
                      (d.x * rows[2][0]) + (d.y * rows[2][1]) + (d.z * rows[2][2]) };
         }
 
+        wide::Sh9 sh9(const float (&coefficients)[9][3]) noexcept
+        {
+            return { broadcast(coefficients[0]), broadcast(coefficients[1]), broadcast(coefficients[2]),
+                     broadcast(coefficients[3]), broadcast(coefficients[4]), broadcast(coefficients[5]),
+                     broadcast(coefficients[6]), broadcast(coefficients[7]), broadcast(coefficients[8]) };
+        }
+
         // Split-sum specular and SH diffuse from the frame's environment (PLAN 5.4.3), weighted by
-        // the occlusion map.
+        // the occlusion map. With the derived light's map, the diffuse term is the ambient part's
+        // plus the light's part times its visibility at `p` from `surface_normal`, the normal
+        // before normal mapping (PLAN 5.6.1).
         real3 image_light(
-            const ShadeFrame &f, const Surface &s, const Models &models, const real3 &v, const f32x8 &n_dot_v
+            const ShadeFrame &f,
+            const Surface &s,
+            const Models &models,
+            const real3 &v,
+            const real3 &p,
+            const real3 &surface_normal,
+            const f32x8 &n_dot_v
         ) noexcept
         {
             const ShadeEnvironment &env = *f.environment;
@@ -555,10 +751,17 @@ namespace render::cpu::RASTERMINAL_ISA
             f32x8 scale;
             f32x8 bias;
             environment::brdf_lookup(f.brdf_table, f.brdf_size, n_dot_v, roughness, scale, bias);
-            const wide::Sh9 sh = { broadcast(env.sh[0]), broadcast(env.sh[1]), broadcast(env.sh[2]),
-                                   broadcast(env.sh[3]), broadcast(env.sh[4]), broadcast(env.sh[5]),
-                                   broadcast(env.sh[6]), broadcast(env.sh[7]), broadcast(env.sh[8]) };
-            const real3 irradiance = wide::sh_irradiance(sh, rotate(f.environment_rows, n));
+            const real3 turned = rotate(f.environment_rows, n);
+            real3 irradiance = wide::sh_irradiance(sh9(env.sh), turned);
+            if (f.derived_map != scene::NONE)
+            {
+                const ShadeShadowMap &map = f.shadow_maps[f.derived_map];
+                const f32x8 facing = wide::dot(surface_normal, -broadcast(map.travel));
+                irradiance = wide::split_irradiance(
+                    irradiance, wide::sh_irradiance(sh9(env.ambient), turned),
+                    shadow_visibility(f, map, p, surface_normal, facing)
+                );
+            }
             const f32x8 intensity(f.environment_intensity);
             // TODO(4.5): ambient occlusion, when look.ao is on, scales this indirect light.
             real3 light;
@@ -714,10 +917,10 @@ namespace render::cpu::RASTERMINAL_ISA
                 models.model = (glossy & lit) == lit ? Model::SpecularGlossiness : Model::Both;
                 models.glossy = lanes_of(glossy);
             }
-            real3 radiance = surface.emissive + direct_light(f, surface, models, v, p, n_dot_v);
+            real3 radiance = surface.emissive + direct_light(f, surface, models, v, p, n, n_dot_v);
             if (f.image_light)
             {
-                radiance = radiance + image_light(f, surface, models, v, n_dot_v);
+                radiance = radiance + image_light(f, surface, models, v, p, n, n_dot_v);
             }
             if constexpr (Compiled != 0)
             {
@@ -737,6 +940,70 @@ namespace render::cpu::RASTERMINAL_ISA
             return unlit == 0 ? radiance : wide::select(lanes_of(unlit), surface.base_color, radiance);
         }
 
+        // The ground catcher's transmittance 1 - s at the run at render pixel (x0, y), whose ids
+        // start at `offset` (PLAN 5.6.3): each map's light weighs in with the luminance of its
+        // unshadowed irradiance on the plane.
+        f32x8
+        ground_transmittance(const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y) noexcept
+        {
+            const ShadeInstance &ground = *f.ground;
+            float edge[2][3][3];
+            reconstruct::clip_edges(ground, ground.indices, edge[0]);
+            reconstruct::clip_edges(ground, ground.indices + 3, edge[1]);
+            const m32x8 second = simd::loadu(tile.primitive + offset) == simd::u32x8(1);
+            f32x8 cx[3];
+            f32x8 cy[3];
+            f32x8 c[3];
+            real3 corner[3];
+            for (size_t k = 0; k < 3; ++k)
+            {
+                cx[k] = simd::select(second, f32x8(edge[1][k][0]), f32x8(edge[0][k][0]));
+                cy[k] = simd::select(second, f32x8(edge[1][k][1]), f32x8(edge[0][k][1]));
+                c[k] = simd::select(second, f32x8(edge[1][k][2]), f32x8(edge[0][k][2]));
+                const vec3 &a = ground.positions[ground.indices[k]];
+                const vec3 &b = ground.positions[ground.indices[3 + k]];
+                corner[k] = wide::select(second, real3(b.x, b.y, b.z), real3(a.x, a.y, a.z));
+            }
+            const f32x8 px = reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(x0), f.ndc_x);
+            const f32x8 py(reconstruct::center_y(y, f.ndc_y));
+            const Barycentrics bc = reconstruct::barycentrics(cx, cy, c, px, py, f.ndc_x, f.ndc_y);
+            const real3 p = (corner[0] * bc.b[0]) + (corner[1] * bc.b[1]) + (corner[2] * bc.b[2]);
+            const real3 up(0.0f, 1.0f, 0.0f);
+            f32x8 weighted(0.0f);
+            f32x8 weights(0.0f);
+            for (size_t k = 0; k < f.shadow_map_count; ++k)
+            {
+                const ShadeShadowMap &map = f.shadow_maps[k];
+                f32x8 weight(0.0f);
+                f32x8 facing(0.0f);
+                if (map.light != scene::NONE)
+                {
+                    const ShadeLight &light = f.lights[map.light];
+                    const Incident in = incident(light, p);
+                    facing = in.l.y;
+                    weight =
+                        wide::ground_weight(broadcast(light.radiance) * (in.falloff * simd::max(facing, f32x8(0.0f))));
+                    if (!simd::any(weight != 0.0f))
+                    {
+                        continue;
+                    }
+                }
+                else if (f.environment != nullptr)
+                {
+                    const real3 turned = rotate(f.environment_rows, up);
+                    const real3 light = wide::sh_irradiance(sh9(f.environment->sh), turned) -
+                                        wide::sh_irradiance(sh9(f.environment->ambient), turned);
+                    weight = wide::ground_weight(light);
+                    facing = -f32x8(map.travel[1]);
+                }
+                weighted = weighted + (weight * shadow_visibility(f, map, p, up, facing));
+                weights = weights + weight;
+            }
+            // TODO(4.5): ambient occlusion's value here when look.ao is on.
+            const f32x8 ao(1.0f);
+            return 1.0f - wide::ground_shadow(ao, weighted, weights);
+        }
+
         // The layers of the materials the tile's pixels show, without a look at the pixels when the
         // frame's materials have none.
         uint32_t tile_layers(const ShadeFrame &f, const TileJob &tile, uint32_t rows) noexcept
@@ -750,7 +1017,7 @@ namespace render::cpu::RASTERMINAL_ISA
             for (size_t i = 0; i < size_t{ rows } * TILE_SIZE; ++i)
             {
                 const uint32_t instance = tile.instance[i];
-                if (instance != last && instance != NO_GEOMETRY)
+                if (instance != last && instance != NO_GEOMETRY && instance != GROUND_INSTANCE)
                 {
                     last = instance;
                     mask |= f.instances[instance].material->layer_mask;
@@ -856,31 +1123,44 @@ namespace render::cpu::RASTERMINAL_ISA
             for (uint32_t column = 0; column < TILE_SIZE; column += 8)
             {
                 const size_t offset = (size_t{ row } * TILE_SIZE) + column;
-                const m32x8 hit = simd::loadu(tile.instance + offset) != simd::u32x8(NO_GEOMETRY);
+                const simd::u32x8 ids = simd::loadu(tile.instance + offset);
+                const m32x8 hit = ids != simd::u32x8(NO_GEOMETRY);
                 const uint32_t covered = simd::bitmask(hit);
                 // composite_tile reads no radiance for a run without geometry.
                 if (covered == 0)
                 {
                     continue;
                 }
+                const m32x8 on_ground = ids == simd::u32x8(GROUND_INSTANCE);
+                const uint32_t ground = frame.ground != nullptr ? simd::bitmask(on_ground) : 0u;
+                const uint32_t drawn = covered & ~ground;
                 real3 l(0.0f);
-                if (!frame.stand_in)
+                if (!frame.stand_in && drawn != 0)
                 {
                     l = layered ? shade_run<ALL_LAYERS>(
-                                      frame, tile, offset, tile.x + column, tile.y + row, covered, lanes, lane_keys,
+                                      frame, tile, offset, tile.x + column, tile.y + row, drawn, lanes, lane_keys,
                                       cached, cached_key
                                   )
                                 : shade_run<0>(
-                                      frame, tile, offset, tile.x + column, tile.y + row, covered, lanes, lane_keys,
+                                      frame, tile, offset, tile.x + column, tile.y + row, drawn, lanes, lane_keys,
                                       cached, cached_key
                                   );
                     // NaN becomes 0 before the clamp to the half range.
                     l = wide::select(hit, wide::min(wide::max(l, 0.0f), MAX_HALF), real3(0.0f));
                 }
+                f32x8 t = simd::select(hit, f32x8(0.0f), f32x8(1.0f));
+                if (ground != 0)
+                {
+                    // The catcher writes no radiance (PLAN 5.9).
+                    l = wide::select(on_ground, real3(0.0f), l);
+                    t = simd::select(
+                        on_ground, ground_transmittance(frame, tile, offset, tile.x + column, tile.y + row), t
+                    );
+                }
                 simd::storeu(radiance.r + offset, l.x);
                 simd::storeu(radiance.g + offset, l.y);
                 simd::storeu(radiance.b + offset, l.z);
-                simd::storeu(radiance.t + offset, simd::select(hit, f32x8(0.0f), f32x8(1.0f)));
+                simd::storeu(radiance.t + offset, t);
             }
         }
     }
@@ -920,7 +1200,8 @@ namespace render::cpu::RASTERMINAL_ISA
             return encode(f, x0, y, wide::display_color(mapped, real3(t), back), i32x8(255));
         }
 
-        // One run that holds geometry or shows the environment.
+        // One run that holds geometry or shows the environment. `covered` holds the lanes of
+        // scene geometry, and `hit` those and the ground catcher's, whose radiance is in `radiance`.
         i32x8 composite_run(
             const ShadeFrame &f,
             const TileRadiance &radiance,
@@ -928,6 +1209,7 @@ namespace render::cpu::RASTERMINAL_ISA
             uint32_t x0,
             uint32_t y,
             const m32x8 &covered,
+            const m32x8 &hit,
             bool empty,
             bool sampled,
             const real3 &empty_radiance,
@@ -968,7 +1250,10 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     sky = environment::sample_cube(*f.environment, d, f32x8(0.0f));
                 }
-                exposed = wide::select(covered, exposed, sky * bg.scale);
+                // The ground catcher's L = 0 and T = 1 - s let the environment through as L = sky (1 - s)
+                // and T = 0 (PLAN 5.9).
+                const real3 behind = sky * bg.scale;
+                exposed = wide::select(covered, exposed, wide::select(hit, exposed + (behind * t), behind));
                 t = simd::select(covered, t, f32x8(0.0f));
             }
             // TODO(4.7): the supersampling resolve, and FXAA when look.fxaa is on.
@@ -1024,8 +1309,10 @@ namespace render::cpu::RASTERMINAL_ISA
             for (uint32_t x0 = tile.x; x0 < end_x; x0 += 8)
             {
                 const size_t offset = (size_t{ y - tile.y } * TILE_SIZE) + (x0 - tile.x);
-                const m32x8 covered = simd::loadu(tile.instance + offset) != simd::u32x8(NO_GEOMETRY);
-                const bool empty = simd::bitmask(covered) == 0;
+                const simd::u32x8 ids = simd::loadu(tile.instance + offset);
+                const m32x8 hit = ids != simd::u32x8(NO_GEOMETRY);
+                const m32x8 covered = hit & (ids != simd::u32x8(GROUND_INSTANCE));
+                const bool empty = simd::bitmask(hit) == 0;
                 i32x8 run;
                 if (empty && !sampled && f.noise == nullptr)
                 {
@@ -1038,7 +1325,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 else
                 {
-                    run = composite_run(f, radiance, offset, x0, y, covered, empty, sampled, empty_radiance, back);
+                    run = composite_run(f, radiance, offset, x0, y, covered, hit, empty, sampled, empty_radiance, back);
                 }
                 simd::store(pixels, run);
                 // A constant size for full runs keeps the copy a vector move.
@@ -1170,6 +1457,32 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     std::memcpy(arrays.out[c] + first, out[c], count * sizeof(float));
                 }
+            }
+        }
+    }
+
+    void RASTERMINAL_KERNEL_CALL
+    shadow_probe(const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays) noexcept
+    {
+        for (size_t first = 0; first < arrays.count; first += 8)
+        {
+            const size_t count = arrays.count - first < 8 ? arrays.count - first : 8;
+            alignas(32) float in[9][8] = {};
+            for (size_t c = 0; c < 9; ++c)
+            {
+                if (arrays.in[c] != nullptr)
+                {
+                    std::memcpy(in[c], arrays.in[c] + first, count * sizeof(float));
+                }
+            }
+            const real3 p(simd::load(in[0]), simd::load(in[1]), simd::load(in[2]));
+            const real3 n(simd::load(in[3]), simd::load(in[4]), simd::load(in[5]));
+            const real3 l(simd::load(in[6]), simd::load(in[7]), simd::load(in[8]));
+            alignas(32) float out[8] = {};
+            simd::store(out, shadow_visibility(frame, frame.shadow_maps[map], p, n, wide::dot(n, l)));
+            if (arrays.out[0] != nullptr)
+            {
+                std::memcpy(arrays.out[0] + first, out, count * sizeof(float));
             }
         }
     }

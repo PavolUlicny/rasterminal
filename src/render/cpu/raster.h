@@ -20,6 +20,8 @@ namespace render::cpu
     inline constexpr int32_t SUBPIXEL_HALF = SUBPIXEL_ONE / 2;
     // Id x of a pixel no geometry covers.
     inline constexpr uint32_t NO_GEOMETRY = 0xFFFFFFFFU;
+    // Id x of the ground shadow catcher's pixels (PLAN 5.6.3); id y is its triangle, 0 or 1.
+    inline constexpr uint32_t GROUND_INSTANCE = 0xFFFFFFFEU;
 
     // One triangle after clipping, snapping and setup, oriented so that its edge functions are
     // positive inside.
@@ -82,7 +84,8 @@ namespace render::cpu
     };
 
     // One tile of the visibility raster. The targets are the tile's TILE_PIXELS pixels, row-major
-    // with a stride of TILE_SIZE, and the raster clears them first.
+    // with a stride of TILE_SIZE, and the raster clears them first. A shadow map's depth-only
+    // raster has no id targets.
     struct TileJob
     {
         const BinChunk *chunks = nullptr; // in submission order

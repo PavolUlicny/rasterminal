@@ -9,6 +9,7 @@
 #include "src/math/linalg.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/background.h"
+#include "src/scene/types.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -161,6 +162,26 @@ namespace render::cpu
         float attenuation[3] = {};
         float cos_inner = 1.0f;
         float cos_outer = 1.0f;
+        uint32_t shadow_map = scene::NONE; // ShadeFrame::shadow_maps
+    };
+
+    // A shadow map as the shading lookup reads it (PLAN 5.6.2). Each face holds size x size
+    // reverse-Z depths in tiles of 32 x 32 texels, the tiles row-major and each tile's texels
+    // row-major, as the tile raster writes them; texel (x, y) covers the map pixel center
+    // (x + 0.5, y + 0.5) with row 0 at NDC y = +1. Faces follow frame::ShadowMap's order.
+    struct ShadeShadowMap
+    {
+        const float *depth = nullptr;
+        frame::ShadowMapKind kind = frame::ShadowMapKind::Orthographic;
+        int32_t size = 0;             // a multiple of 32
+        uint32_t light = scene::NONE; // ShadeFrame::lights, NONE for the derived environment light
+        // Per face, anchor-relative position to clip space, row-major: row r, column c of face f at
+        // 16 f + 4 r + c.
+        float matrix[6 * 16] = {};
+        // Per face, 2 / (size * length of row 0's xyz): the world width of one texel at clip w 1.
+        float texel_scale[6] = {};
+        float light_anchor[3] = {}; // perspective and cube maps: the light's position, anchor-relative
+        float travel[3] = {};       // orthographic maps: the way the light travels, unit
     };
 
     // A prepared environment converted for the kernels.
@@ -179,7 +200,8 @@ namespace render::cpu
         const int32_t *equirect = nullptr;
         int32_t equirect_width = 0;
         int32_t equirect_height = 0;
-        float sh[9][3] = {}; // prep::Environment::irradiance
+        float sh[9][3] = {};      // prep::Environment::irradiance
+        float ambient[9][3] = {}; // prep::Environment::ambient
     };
 
     // One frame's shading and composite inputs.
@@ -208,6 +230,15 @@ namespace render::cpu
         // TODO(5.1, 5.3): styles other than PBR and inspection views shade covered pixels with
         // the flat stand-in until their tasks.
         bool stand_in = false;
+        // Shadows (PLAN 5.6): the frame's maps, frame::FrameDesc::eye_from_anchor, and the map of
+        // the derived environment light, which splits the diffuse environment term.
+        const ShadeShadowMap *shadow_maps = nullptr;
+        size_t shadow_map_count = 0;
+        float eye_from_anchor[3] = {};
+        uint32_t derived_map = scene::NONE;
+        // The ground catcher's triangles, GROUND_INSTANCE's, with its corners as positions, the
+        // identity transform and no material; null when the ground is off.
+        const ShadeInstance *ground = nullptr;
 
         // Composite.
         Background background;

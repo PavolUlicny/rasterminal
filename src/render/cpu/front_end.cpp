@@ -98,6 +98,16 @@ namespace render::cpu
             return result;
         }
 
+        // Moves camera-relative positions to anchor-relative ones.
+        Matrix translation(const vec3 &offset)
+        {
+            Matrix m = elements(mat4::identity());
+            m[12] = offset.x;
+            m[13] = offset.y;
+            m[14] = offset.z;
+            return m;
+        }
+
         Matrix from_rows(const frame::InstanceTransform &t)
         {
             Matrix m = elements(mat4::identity());
@@ -175,6 +185,14 @@ namespace render::cpu
         }
     } // namespace
 
+    std::array<vec3, 4> ground_corners(const frame::GroundPlane &ground)
+    {
+        const vec3 &c = ground.center;
+        const float e = ground.half_extent;
+        return { vec3{ c.x - e, c.y, c.z - e }, vec3{ c.x - e, c.y, c.z + e }, vec3{ c.x + e, c.y, c.z + e },
+                 vec3{ c.x + e, c.y, c.z - e } };
+    }
+
     void FrontEnd::run(
         const frame::FrameDesc &frame,
         const prep::PreparedScene *scene,
@@ -184,12 +202,39 @@ namespace render::cpu
         platform::ThreadPool &pool
     )
     {
+        m_clip_from_camera = product(elements(frame.view.projection), elements(frame.view.view));
+        bin_all(frame, scene, width, height, false, kernels, pool);
+    }
+
+    void FrontEnd::run_shadow(
+        const frame::FrameDesc &frame,
+        const prep::PreparedScene *scene,
+        const mat4 &clip_from_anchor,
+        uint32_t size,
+        const Kernels &kernels,
+        platform::ThreadPool &pool
+    )
+    {
+        m_clip_from_camera = product(elements(clip_from_anchor), translation(frame.eye_from_anchor));
+        bin_all(frame, scene, size, size, true, kernels, pool);
+    }
+
+    void FrontEnd::bin_all(
+        const frame::FrameDesc &frame,
+        const prep::PreparedScene *scene,
+        uint32_t width,
+        uint32_t height,
+        bool shadow,
+        const Kernels &kernels,
+        platform::ThreadPool &pool
+    )
+    {
         m_frame.width = width;
         m_frame.height = height;
         m_frame.tiles_x = (width + TILE_SIZE - 1) / TILE_SIZE;
         m_tiles_y = (height + TILE_SIZE - 1) / TILE_SIZE;
         m_bins.clear();
-        collect(frame, scene, pool);
+        collect(frame, scene, shadow, pool);
         if (m_triangles == 0 || width == 0 || height == 0)
         {
             return;
@@ -270,9 +315,10 @@ namespace render::cpu
                  .masked = masked };
     }
 
-    void FrontEnd::collect(const frame::FrameDesc &frame, const prep::PreparedScene *scene, platform::ThreadPool &pool)
+    void FrontEnd::collect(
+        const frame::FrameDesc &frame, const prep::PreparedScene *scene, bool shadow, platform::ThreadPool &pool
+    )
     {
-        m_clip_from_camera = product(elements(frame.view.projection), elements(frame.view.view));
         m_instances = frame.instances.data();
         m_jobs.resize(frame.draws.size());
         pool.parallel_for(
@@ -293,11 +339,29 @@ namespace render::cpu
             {
                 m_jobs[kept] = job;
                 m_jobs[kept].first_triangle = m_triangles;
+                // A shadow map holds both faces of every caster (PLAN 5.6.2).
+                m_jobs[kept].cull_back = job.cull_back && !shadow;
                 m_triangles += job.triangles * job.instance_count;
                 ++kept;
             }
         }
         m_jobs.resize(kept);
+        if (shadow || !frame.ground.on)
+        {
+            return;
+        }
+        const std::array<vec3, 4> corners = ground_corners(frame.ground);
+        m_ground.positions.assign(corners.begin(), corners.end());
+        m_ground.indices.assign(GROUND_INDICES.begin(), GROUND_INDICES.end());
+        // Culled from below, where the plane is not drawn (PLAN 5.6.3).
+        m_jobs.push_back({ .primitive = &m_ground,
+                           .first_instance = 0,
+                           .instance_count = 1,
+                           .triangles = GROUND_INDICES.size() / 3,
+                           .cull_back = true,
+                           .ground = true,
+                           .first_triangle = m_triangles });
+        m_triangles += GROUND_INDICES.size() / 3;
     }
 
     void FrontEnd::bin(const Kernels &kernels, Chunk &chunk, Scratch &scratch, size_t first, size_t end) const
@@ -313,7 +377,7 @@ namespace render::cpu
             const size_t copy = (g - job->first_triangle) / job->triangles;
             const size_t copy_first = job->first_triangle + (copy * job->triangles);
             const size_t copy_end = std::min(end, copy_first + job->triangles);
-            const uint32_t instance = job->first_instance + static_cast<uint32_t>(copy);
+            const uint32_t instance = job->ground ? GROUND_INSTANCE : job->first_instance + static_cast<uint32_t>(copy);
             if (copy + 1 == job->instance_count && copy_end < end)
             {
                 const prep::PreparedPrimitive &p = *std::next(job)->primitive;
@@ -326,7 +390,9 @@ namespace render::cpu
             SetupJob setup{ .positions = job->primitive->positions.data(),
                             .vertex_count = job->primitive->positions.size(),
                             .indices = job->primitive->indices.data(),
-                            .clip_from_local = product(m_clip_from_camera, from_rows(m_instances[instance])),
+                            .clip_from_local = job->ground
+                                                   ? m_clip_from_camera
+                                                   : product(m_clip_from_camera, from_rows(m_instances[instance])),
                             .instance = instance,
                             .cull_back = job->cull_back,
                             .flip_winding = job->flip_winding,

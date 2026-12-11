@@ -547,9 +547,10 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    constinit const Kernels kernels{ this_level,         &shared_scalar,     &shared_wide,  &transform_triangles,
-                                     &setup_triangles,   &raster_tile,       &shade_tile,   &composite_tile,
-                                     &fill_encode_table, &environment_probe, &texture_probe };
+    constinit const Kernels kernels{ this_level,       &shared_scalar,     &shared_wide,       &transform_triangles,
+                                     &setup_triangles, &raster_tile,       &raster_depth_tile, &shade_tile,
+                                     &composite_tile,  &fill_encode_table, &environment_probe, &texture_probe,
+                                     &shadow_probe };
 } // namespace render::cpu::RASTERMINAL_ISA
 
 #include "src/render/cpu/isa_end.h"

@@ -14,6 +14,7 @@
 #include "src/render/cpu/raster.h"
 #include "src/render/cpu/shade_inputs.h"
 #include "src/render/cpu/shading.h"
+#include "src/render/cpu/shadows.h"
 #include "src/render/image.h"
 #include "src/render/queries.h"
 
@@ -134,6 +135,7 @@ namespace render
                 // The bins keep the largest frame's storage between frames; a new scene starts
                 // without the old one's.
                 m_front_end = cpu::FrontEnd{};
+                m_shadows.clear();
                 m_queries.clear();
                 m_query_tile = NO_TILE;
                 m_shade.upload(scene, cpu::memory_budget(platform::physical_memory()), m_pool, progress);
@@ -204,11 +206,17 @@ namespace render
                         }
                     }
                 );
+                const Clock::time_point binned = Clock::now();
+                const bool mapped = m_shadows.update(frame, m_scene, shade, m_kernels, m_pool);
+                for (size_t map = 0; map < frame.shadow_maps.size(); ++map)
+                {
+                    m_tables.attach_shadow_depth(map, m_shadows.depth(map));
+                }
+                const Clock::time_point shadowed = Clock::now();
                 shade.pixels = m_pixels.data();
                 shade.stride = stride;
                 shade.encode_table = m_encode_table.data();
                 shade.noise = frame.look.dither ? m_noise.data() : nullptr;
-                const Clock::time_point binned = Clock::now();
                 const std::vector<cpu::BinChunk> &chunks = m_front_end.chunks();
                 const uint32_t tiles_x = m_front_end.tiles_x();
                 const size_t tiles = size_t{ tiles_x } * m_front_end.tiles_y();
@@ -255,14 +263,15 @@ namespace render
                 m_image.pixels = m_pixels.data();
                 m_image.has_alpha = background.mode == BackgroundMode::Transparent;
                 const Clock::time_point done = Clock::now();
-                record_stats(start, binned, done);
+                record_stats(start, binned, mapped, shadowed, done);
                 return m_image;
             }
 
             [[nodiscard]] std::optional<Hit> id_at(uint32_t x, uint32_t y) const override
             {
                 const std::optional<size_t> at = target_index(x, y);
-                if (!at)
+                // The ground catcher is background to the queries (PLAN 5.6.3).
+                if (!at || m_query.instance.at(*at) == cpu::GROUND_INSTANCE)
                 {
                     return std::nullopt;
                 }
@@ -272,7 +281,8 @@ namespace render
             [[nodiscard]] float depth_at(uint32_t x, uint32_t y) const override
             {
                 const std::optional<size_t> at = target_index(x, y);
-                if (!at || m_query.instance.at(*at) == cpu::NO_GEOMETRY)
+                if (!at || m_query.instance.at(*at) == cpu::NO_GEOMETRY ||
+                    m_query.instance.at(*at) == cpu::GROUND_INSTANCE)
                 {
                     return std::numeric_limits<float>::infinity();
                 }
@@ -319,10 +329,16 @@ namespace render
                 return (size_t{ y % cpu::TILE_SIZE } * cpu::TILE_SIZE) + (x % cpu::TILE_SIZE);
             }
 
-            // The front end's wall time, then the back end's split between raster, shading and
-            // composite in proportion to the thread time each took, so the passes add up to the
-            // frame.
-            void record_stats(Clock::time_point start, Clock::time_point binned, Clock::time_point done)
+            // The front end's wall time, the shadow maps' from `binned` to `shadowed` when the frame
+            // rendered one, then the back end's split between raster, shading and composite in
+            // proportion to the thread time each took, so the passes add up to the frame.
+            void record_stats(
+                Clock::time_point start,
+                Clock::time_point binned,
+                bool mapped,
+                Clock::time_point shadowed,
+                Clock::time_point done
+            )
             {
                 std::array<double, 3> sums{};
                 for (const SlotScratch &slot : m_slots)
@@ -333,11 +349,15 @@ namespace render
                     }
                 }
                 const double total = sums[0] + sums[1] + sums[2];
-                const double back_end = ms_between(binned, done);
+                const double back_end = ms_between(mapped ? shadowed : binned, done);
                 const double share = total > 0.0 ? back_end / total : 0.0;
                 m_stats.render_ms = ms_between(start, done);
                 m_stats.passes.clear();
                 m_stats.passes.push_back({ .pass = "front end", .ms = ms_between(start, binned) });
+                if (mapped)
+                {
+                    m_stats.passes.push_back({ .pass = "shadow maps", .ms = ms_between(binned, shadowed) });
+                }
                 m_stats.passes.push_back({ .pass = "raster", .ms = sums[0] * share });
                 m_stats.passes.push_back({ .pass = "shading", .ms = sums[1] * share });
                 m_stats.passes.push_back({ .pass = "composite", .ms = sums[2] * share });
@@ -352,6 +372,7 @@ namespace render
             // frame and for the queries after it.
             cpu::ShadeFrame m_shade_frame;
             cpu::FrontEnd m_front_end;
+            cpu::ShadowMaps m_shadows;
             std::vector<uint8_t> m_pixels;
             std::array<int32_t, cpu::ENCODE_BUCKETS> m_encode_table{};
             std::array<int32_t, size_t{ cpu::NOISE_SIZE } * cpu::NOISE_SIZE> m_noise{};

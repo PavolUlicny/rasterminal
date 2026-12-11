@@ -162,8 +162,8 @@ namespace render::cpu::RASTERMINAL_ISA
         // Every pixel of a triangle in one tile: 8x8 blocks rejected by the edges and by depth,
         // then rows of 8 pixels. `floors` holds each block's lowest stored depth. A masked
         // triangle tests opacity only in rows where some pixel passes depth, and sets its Mask up
-        // at the first.
-        template <bool Masked>
+        // at the first. Without `Ids` only depth is written.
+        template <bool Masked, bool Ids>
         void
         raster_triangle(const TileJob &job, const TriangleSetup &t, std::array<float, TILE_BLOCKS> &floors) noexcept
         {
@@ -257,14 +257,17 @@ namespace render::cpu::RASTERMINAL_ISA
                             }
                         }
                         simd::storeu(job.depth + offset, simd::select(pass, z, stored));
-                        simd::storeu(
-                            job.instance + offset,
-                            simd::select(pass, simd::u32x8(t.instance), simd::loadu(job.instance + offset))
-                        );
-                        simd::storeu(
-                            job.primitive + offset,
-                            simd::select(pass, simd::u32x8(t.primitive), simd::loadu(job.primitive + offset))
-                        );
+                        if constexpr (Ids)
+                        {
+                            simd::storeu(
+                                job.instance + offset,
+                                simd::select(pass, simd::u32x8(t.instance), simd::loadu(job.instance + offset))
+                            );
+                            simd::storeu(
+                                job.primitive + offset,
+                                simd::select(pass, simd::u32x8(t.primitive), simd::loadu(job.primitive + offset))
+                            );
+                        }
                         wrote = true;
                     }
                     if (wrote)
@@ -277,7 +280,7 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // A compact write only raises a pixel's depth, so the block floors stay at or below every
         // stored depth and need no update.
-        template <bool Masked> void raster_compact(const TileJob &job, const CompactRecord &c) noexcept
+        template <bool Masked, bool Ids> void raster_compact(const TileJob &job, const CompactRecord &c) noexcept
         {
             const size_t offset = (size_t{ c.y - job.y } * TILE_SIZE) + (c.x - job.x);
             if (c.depth > job.depth[offset])
@@ -292,50 +295,77 @@ namespace render::cpu::RASTERMINAL_ISA
                     }
                 }
                 job.depth[offset] = c.depth;
-                job.instance[offset] = c.instance;
-                job.primitive[offset] = c.primitive;
+                if constexpr (Ids)
+                {
+                    job.instance[offset] = c.instance;
+                    job.primitive[offset] = c.primitive;
+                }
             }
         }
+        // Inlined by force: GCC leaves a large instantiation out of line even with one caller,
+        // which would reduce raster_tile, the symbol tools/check_vectorized.py inspects, to a jump.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define RASTERMINAL_RASTER_INLINE __forceinline
+#else
+#define RASTERMINAL_RASTER_INLINE inline __attribute__((always_inline))
+#endif
+        template <bool Ids> RASTERMINAL_RASTER_INLINE void raster(const TileJob &job) noexcept
+        {
+            // Locals, since the stores could otherwise alias `job` and reload its pointers. A
+            // pixel's primitive is read only where it has an instance, so that target keeps stale
+            // values.
+            float *depth = job.depth;
+            const simd::f32x8 cleared(0.0f);
+            for (size_t i = 0; i < TILE_PIXELS; i += 8)
+            {
+                simd::storeu(depth + i, cleared);
+            }
+            if constexpr (Ids)
+            {
+                uint32_t *instance = job.instance;
+                const simd::u32x8 none(NO_GEOMETRY);
+                for (size_t i = 0; i < TILE_PIXELS; i += 8)
+                {
+                    simd::storeu(instance + i, none);
+                }
+            }
+            std::array<float, TILE_BLOCKS> floors{};
+            for (size_t c = 0; c < job.chunk_count; ++c)
+            {
+                const BinChunk &chunk = job.chunks[c];
+                for (uint32_t e = chunk.tile_start[job.tile]; e < chunk.tile_start[job.tile + 1]; ++e)
+                {
+                    const uint32_t entry = chunk.entries[e];
+                    const uint32_t index = entry & ENTRY_INDEX;
+                    switch (entry & ~ENTRY_INDEX)
+                    {
+                    case 0:
+                        raster_triangle<false, Ids>(job, chunk.triangles[index], floors);
+                        break;
+                    case MASKED_ENTRY:
+                        raster_triangle<true, Ids>(job, chunk.triangles[index], floors);
+                        break;
+                    case COMPACT_ENTRY:
+                        raster_compact<false, Ids>(job, chunk.compact[index]);
+                        break;
+                    default:
+                        raster_compact<true, Ids>(job, chunk.compact[index]);
+                        break;
+                    }
+                }
+            }
+        }
+#undef RASTERMINAL_RASTER_INLINE
     } // namespace
 
     void RASTERMINAL_KERNEL_CALL raster_tile(const TileJob &job) noexcept
     {
-        // Locals, since the stores could otherwise alias `job` and reload its pointers. A pixel's
-        // primitive is read only where it has an instance, so that target keeps stale values.
-        float *depth = job.depth;
-        uint32_t *instance = job.instance;
-        const simd::f32x8 cleared(0.0f);
-        const simd::u32x8 none(NO_GEOMETRY);
-        for (size_t i = 0; i < TILE_PIXELS; i += 8)
-        {
-            simd::storeu(depth + i, cleared);
-            simd::storeu(instance + i, none);
-        }
-        std::array<float, TILE_BLOCKS> floors{};
-        for (size_t c = 0; c < job.chunk_count; ++c)
-        {
-            const BinChunk &chunk = job.chunks[c];
-            for (uint32_t e = chunk.tile_start[job.tile]; e < chunk.tile_start[job.tile + 1]; ++e)
-            {
-                const uint32_t entry = chunk.entries[e];
-                const uint32_t index = entry & ENTRY_INDEX;
-                switch (entry & ~ENTRY_INDEX)
-                {
-                case 0:
-                    raster_triangle<false>(job, chunk.triangles[index], floors);
-                    break;
-                case MASKED_ENTRY:
-                    raster_triangle<true>(job, chunk.triangles[index], floors);
-                    break;
-                case COMPACT_ENTRY:
-                    raster_compact<false>(job, chunk.compact[index]);
-                    break;
-                default:
-                    raster_compact<true>(job, chunk.compact[index]);
-                    break;
-                }
-            }
-        }
+        raster<true>(job);
+    }
+
+    void RASTERMINAL_KERNEL_CALL raster_depth_tile(const TileJob &job) noexcept
+    {
+        raster<false>(job);
     }
 } // namespace render::cpu::RASTERMINAL_ISA
 
