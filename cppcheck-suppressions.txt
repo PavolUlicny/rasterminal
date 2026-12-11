@@ -28,6 +28,7 @@ unusedFunction:src/prep/spherical_harmonics.cpp
 missingInclude:src/render/cpu/cpu_backend.cpp
 missingInclude:src/render/gpu/post.cpp
 missingInclude:src/render/gpu/shading.cpp
+missingInclude:src/render/gpu/shadows.cpp
 missingInclude:src/render/gpu/visibility.cpp
 
 // MikkTSpace calls these through the function pointers in its interface struct.
