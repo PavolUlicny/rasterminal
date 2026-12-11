@@ -86,6 +86,7 @@ namespace scalar
 #include "src/render/shaders/shared/material.slang"   // IWYU pragma: export
 #include "src/render/shaders/shared/lightmap.slang"   // IWYU pragma: export
 #include "src/render/shaders/shared/shadow.slang"     // IWYU pragma: export
+#include "src/render/shaders/shared/ao.slang"         // IWYU pragma: export
 } // namespace scalar
 
 namespace wide
@@ -134,5 +135,6 @@ namespace wide
 #include "src/render/shaders/shared/material.slang"   // IWYU pragma: export
 #include "src/render/shaders/shared/lightmap.slang"   // IWYU pragma: export
 #include "src/render/shaders/shared/shadow.slang"     // IWYU pragma: export
+#include "src/render/shaders/shared/ao.slang"         // IWYU pragma: export
     // NOLINTEND(readability-duplicate-include)
 } // namespace wide

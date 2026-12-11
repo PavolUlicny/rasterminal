@@ -53,6 +53,13 @@ namespace render::cpu
         ShadowNormalOffset,
         GroundWeight,
         GroundShadow,
+        AoAcos,
+        AoFalloff,
+        AoHorizon,
+        AoStepShare,
+        AoSlice,
+        AoVisibility,
+        AoEdgeWeight,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

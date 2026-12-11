@@ -266,6 +266,27 @@ namespace render::cpu::RASTERMINAL_ISA
             case SharedFn::GroundShadow:
                 scalar_n<3>(a, [](X x) { return scalar::ground_shadow(x[0], x[1], x[2]); });
                 break;
+            case SharedFn::AoAcos:
+                scalar_n<1>(a, [](X x) { return scalar::ao_acos(x[0]); });
+                break;
+            case SharedFn::AoFalloff:
+                scalar_n<2>(a, [](X x) { return scalar::ao_falloff(x[0], x[1]); });
+                break;
+            case SharedFn::AoHorizon:
+                scalar_n<4>(a, [](X x) { return scalar::ao_horizon(x[0], x[1], x[2], x[3]); });
+                break;
+            case SharedFn::AoStepShare:
+                scalar_n<5>(a, [](X x) { return scalar::ao_step_share(x[0], x[1], x[2], x[3], x[4]); });
+                break;
+            case SharedFn::AoSlice:
+                scalar_n<5>(a, [](X x) { return scalar::ao_slice(x[0], x[1], x[2], x[3], x[4]); });
+                break;
+            case SharedFn::AoVisibility:
+                scalar_n<3>(a, [](X x) { return scalar::ao_visibility(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::AoEdgeWeight:
+                scalar_n<2>(a, [](X x) { return scalar::ao_edge_weight(x[0], x[1]); });
+                break;
             }
         }
 
@@ -415,6 +436,27 @@ namespace render::cpu::RASTERMINAL_ISA
                 break;
             case SharedFn::GroundShadow:
                 wide_n<3>(a, [](X x) { return wide::ground_shadow(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::AoAcos:
+                wide_n<1>(a, [](X x) { return wide::ao_acos(x[0]); });
+                break;
+            case SharedFn::AoFalloff:
+                wide_n<2>(a, [](X x) { return wide::ao_falloff(x[0], x[1]); });
+                break;
+            case SharedFn::AoHorizon:
+                wide_n<4>(a, [](X x) { return wide::ao_horizon(x[0], x[1], x[2], x[3]); });
+                break;
+            case SharedFn::AoStepShare:
+                wide_n<5>(a, [](X x) { return wide::ao_step_share(x[0], x[1], x[2], x[3], x[4]); });
+                break;
+            case SharedFn::AoSlice:
+                wide_n<5>(a, [](X x) { return wide::ao_slice(x[0], x[1], x[2], x[3], x[4]); });
+                break;
+            case SharedFn::AoVisibility:
+                wide_n<3>(a, [](X x) { return wide::ao_visibility(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::AoEdgeWeight:
+                wide_n<2>(a, [](X x) { return wide::ao_edge_weight(x[0], x[1]); });
                 break;
             }
         }

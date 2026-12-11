@@ -525,6 +525,73 @@ namespace shared_math_cases
         { 0.7f, 1e-30f, 1e-30f },
         { 0.7f, 205786.0f, 205786.0f },
     } };
+    // Horizon cosines just past 1 in magnitude clamp; 0 and the ends are the polynomial's anchors.
+    constexpr std::array<Input, 6> ACOS_EDGES = { {
+        { -1.0f },
+        { 1.0f },
+        { 0.0f },
+        { 1.0000001f },
+        { -1.0000001f },
+        { 0.5f },
+    } };
+    // Distance and effect radius: inside the falloff, at its start, at the radius and beyond.
+    constexpr std::array<Domain, 2> FALLOFF_DOMAINS = { { { 0.0, 2.0, false }, { 0.01, 1.0, false } } };
+    constexpr std::array<Input, 4> FALLOFF_EDGES = { {
+        { 0.0f, 1.0f },
+        { 0.385f, 1.0f },
+        { 1.0f, 1.0f },
+        { 3.0f, 1.0f },
+    } };
+    // Current horizon, lowest horizon and sample cosine in [-1, 1], weight in [0, 1].
+    constexpr std::array<Domain, 4> HORIZON_DOMAINS = {
+        { { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false }, { 0.0, 1.0, false } }
+    };
+    constexpr std::array<Input, 3> HORIZON_EDGES = { {
+        { -1.0f, -1.0f, 1.0f, 0.0f },
+        { -1.0f, -1.0f, 1.0f, 1.0f },
+        { 0.5f, -1.0f, 0.2f, 1.0f },
+    } };
+    // Step, steps, slice and the noise as the backends pass them: steps above the step index,
+    // small integers, noise in [0, 1).
+    constexpr std::array<Domain, 5> STEP_DOMAINS = {
+        { { 0.0, 4.0, false }, { 4.0, 8.0, false }, { 0.0, 8.0, false }, { 0.0, 1.0, false }, { 0.0, 0.5, false } }
+    };
+    constexpr std::array<Input, 3> STEP_EDGES = { {
+        { 0.0f, 2.0f, 0.0f, 0.0f, 0.0f },
+        { 1.0f, 2.0f, 1.0f, 0.9f, 0.05f },
+        { 3.0f, 4.0f, 2.0f, 0.5f, 0.1f },
+    } };
+    // cos n in [0, 1] with its signed sin, the projected length and both horizon cosines.
+    constexpr std::array<Domain, 5> SLICE_DOMAINS = {
+        { { 0.0, 1.0, false }, { -1.0, 1.0, false }, { 0.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false } }
+    };
+    // Open slices (each horizon at its lowest, cos(n +- pi/2)) for n = 0, 0.3 and -1.2, a fully
+    // closed one, and horizons past 1 from rounding.
+    constexpr std::array<Input, 5> SLICE_EDGES = { {
+        { 1.0f, 0.0f, 1.0f, 0.0f, 0.0f },
+        { 0.9553365f, 0.2955202f, 1.0f, -0.2955202f, 0.2955202f },
+        { 0.3623578f, -0.9320391f, 0.5f, 0.9320391f, -0.9320391f },
+        { 1.0f, 0.0f, 1.0f, 1.0f, 1.0f },
+        { 1.0f, 0.0f, 1.0f, 1.0000001f, -1.0000001f },
+    } };
+    // Slice sums, slice counts and screen radii in pixels, the fade active below 10.
+    constexpr std::array<Domain, 3> VISIBILITY_DOMAINS = {
+        { { 0.0, 4.0, false }, { 1.0, 4.0, false }, { 0.0, 40.0, false } }
+    };
+    // Fully open, fully closed (clamped to the floor), a negative sum and a tiny radius.
+    constexpr std::array<Input, 4> VISIBILITY_EDGES = { {
+        { 2.0f, 2.0f, 20.0f },
+        { 0.0f, 2.0f, 20.0f },
+        { -0.01f, 1.0f, 20.0f },
+        { 1.0f, 2.0f, 0.0f },
+    } };
+    // Plane distance and center view depth.
+    constexpr std::array<Domain, 2> EDGE_DOMAINS = { { { -0.1, 0.1, false }, { 0.01, 10.0, true } } };
+    constexpr std::array<Input, 3> EDGE_WEIGHT_EDGES = { {
+        { 0.0f, 1.0f },
+        { 0.00275f, 1.0f },
+        { 0.02f, 1.0f },
+    } };
 
     // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
     // them for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a
@@ -537,9 +604,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV and NVIDIA showed, rounded up by about half,
     // except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2], 3 ulp
     // elsewhere).
-    inline const std::array<Case, 34> &cases()
+    inline const std::array<Case, 41> &cases()
     {
-        static const std::array<Case, 34> all = { {
+        static const std::array<Case, 41> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -764,6 +831,36 @@ namespace shared_math_cases
               0.0,
               2.3e-7 },
             { SharedFn::GroundShadow, "ground_shadow", 3, 1, {}, GROUND_DOMAINS, 6e-8, 0.0, GROUND_EDGES, 9e-8, 0.0 },
+            // Against acos itself: the bound is Abramowitz and Stegun's 6.8e-5.
+            { SharedFn::AoAcos, "ao_acos", 1, 1, { -1.0, 1.0, false }, {}, 7e-5, 0.0, ACOS_EDGES, 7e-5, 0.0 },
+            { SharedFn::AoFalloff, "ao_falloff", 2, 1, {}, FALLOFF_DOMAINS, 4e-7, 0.0, FALLOFF_EDGES, 4e-7, 0.0 },
+            { SharedFn::AoHorizon, "ao_horizon", 4, 1, {}, HORIZON_DOMAINS, 2e-7, 0.0, HORIZON_EDGES, 2e-7, 0.0 },
+            // The GPU may fuse the jitter's multiply and add, which moves it by an ulp of up to 40.
+            { SharedFn::AoStepShare, "ao_step_share", 5, 1, {}, STEP_DOMAINS, 0.0, 1e-6, STEP_EDGES, 4e-6, 1e-6 },
+            // Against XeGTAO's integral with exact angles: the arc cosine's error dominates.
+            { SharedFn::AoSlice, "ao_slice", 5, 1, {}, SLICE_DOMAINS, 1e-4, 0.0, SLICE_EDGES, 1e-4, 0.0 },
+            { SharedFn::AoVisibility,
+              "ao_visibility",
+              3,
+              1,
+              {},
+              VISIBILITY_DOMAINS,
+              1e-7,
+              3e-6,
+              VISIBILITY_EDGES,
+              1e-7,
+              6e-6 },
+            { SharedFn::AoEdgeWeight,
+              "ao_edge_weight",
+              2,
+              1,
+              {},
+              EDGE_DOMAINS,
+              6e-7,
+              0.0,
+              EDGE_WEIGHT_EDGES,
+              6e-7,
+              0.0 },
         } };
         return all;
     }
@@ -1113,6 +1210,35 @@ namespace shared_math_cases
         {
             return 1.0 - (ao * (weight_sum > 0.0 ? weighted_vis / weight_sum : 1.0));
         }
+        inline double saturate(double x)
+        {
+            return std::clamp(x, 0.0, 1.0);
+        }
+        // XeGTAO's slice integral with exact angles, cos(2h - n) expanded over the given cos n and
+        // sin n as the function does, so inputs that are not a unit pair still have one answer.
+        inline double ao_slice(double cos_n, double sin_n, double length, double cos0, double cos1)
+        {
+            const double h1 = std::acos(std::clamp(cos0, -1.0, 1.0));
+            const double h0 = -std::acos(std::clamp(cos1, -1.0, 1.0));
+            const auto arc = [&](double h)
+            { return (cos_n + (2.0 * h * sin_n) - ((std::cos(2.0 * h) * cos_n) + (std::sin(2.0 * h) * sin_n))) / 4.0; };
+            return (length + ((1.0 - length) * 0.05)) * (arc(h0) + arc(h1));
+        }
+        // The jitter in float as the function forms it, so a sum that rounds across an integer
+        // differently in double does not count as an error.
+        inline double ao_step_share(double step, double steps, double slice, double noise, double min_share)
+        {
+            const float k = (static_cast<float>(step) * static_cast<float>(steps)) + static_cast<float>(slice);
+            const float sum = static_cast<float>(noise) + (k * 0.6180339887f);
+            const auto jitter = static_cast<double>(sum - std::floor(sum));
+            const double t = (step + jitter) / steps;
+            return (t * t) + min_share;
+        }
+        inline double ao_visibility(double sum, double slices, double radius)
+        {
+            const double faded = sum + (saturate((10.0 - radius) / 100.0) * 0.5);
+            return std::max(std::pow(std::max(faded / slices, 0.0), 2.2), 0.03);
+        }
     } // namespace reference
 
     inline DColor evaluate_reference(SharedFn fn, const Input &in)
@@ -1194,6 +1320,20 @@ namespace shared_math_cases
             return { (0.2126 * x[0]) + (0.7152 * x[1]) + (0.0722 * x[2]), 0.0, 0.0 };
         case SharedFn::GroundShadow:
             return { reference::ground_shadow(x[0], x[1], x[2]), 0.0, 0.0 };
+        case SharedFn::AoAcos:
+            return { std::acos(std::clamp(x[0], -1.0, 1.0)), 0.0, 0.0 };
+        case SharedFn::AoFalloff:
+            return { reference::saturate((x[1] - x[0]) / (0.615 * x[1])), 0.0, 0.0 };
+        case SharedFn::AoHorizon:
+            return { std::max(x[0], x[1] + ((x[2] - x[1]) * x[3])), 0.0, 0.0 };
+        case SharedFn::AoStepShare:
+            return { reference::ao_step_share(x[0], x[1], x[2], x[3], x[4]), 0.0, 0.0 };
+        case SharedFn::AoSlice:
+            return { reference::ao_slice(x[0], x[1], x[2], x[3], x[4]), 0.0, 0.0 };
+        case SharedFn::AoVisibility:
+            return { reference::ao_visibility(x[0], x[1], x[2]), 0.0, 0.0 };
+        case SharedFn::AoEdgeWeight:
+            return { reference::saturate(1.25 - (std::abs(x[0]) / (0.011 * x[1]))), 0.0, 0.0 };
         }
         return {};
     }

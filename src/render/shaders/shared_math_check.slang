@@ -25,6 +25,7 @@ typealias sreal = float;
 #include "shared/material.slang"
 #include "shared/lightmap.slang"
 #include "shared/shadow.slang"
+#include "shared/ao.slang"
 
 struct Push
 {
@@ -174,6 +175,27 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         break;
     case 33:
         r.x = ground_shadow(arg(i, 0), arg(i, 1), arg(i, 2));
+        break;
+    case 34:
+        r.x = ao_acos(arg(i, 0));
+        break;
+    case 35:
+        r.x = ao_falloff(arg(i, 0), arg(i, 1));
+        break;
+    case 36:
+        r.x = ao_horizon(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3));
+        break;
+    case 37:
+        r.x = ao_step_share(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4));
+        break;
+    case 38:
+        r.x = ao_slice(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4));
+        break;
+    case 39:
+        r.x = ao_visibility(arg(i, 0), arg(i, 1), arg(i, 2));
+        break;
+    case 40:
+        r.x = ao_edge_weight(arg(i, 0), arg(i, 1));
         break;
     default:
         break;
