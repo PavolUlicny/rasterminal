@@ -10,8 +10,6 @@ unusedFunction:src/import/resources.h
 // whether a line still matches.
 // Task 4.4 (shadows): Runtime::bounds, the shadow map's anchor.
 unusedFunction:src/frame/runtime.h
-// Task 4.5 (ambient occlusion): ao_noise_index and ao_directions.
-unusedFunction:src/render/ao.cpp
 // Task 6.2 (first-person mode): the camera's look and mode switches and Mapper::set_first_person.
 unusedFunction:src/math/camera.h
 unusedFunction:src/input/mapper.h
