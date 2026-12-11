@@ -17,8 +17,6 @@ unusedFunction:src/math/camera.h
 unusedFunction:src/input/mapper.h
 // Task 4.2 (the lightmap layer): layer_block.
 unusedFunction:src/prep/material.h
-// Task 4.3 (transparency): fill_buffer resets the node counter, set_scissor draws the strips.
-unusedFunction:src/render/gpu/vulkan/passes.cpp
 // Task 6.4 (help screen scrolling): help_line_count.
 unusedFunction:src/ui/help.cpp
 // Tests check environment preparation and the shared SH evaluation against irradiance_at.
@@ -29,6 +27,7 @@ missingInclude:src/render/cpu/cpu_backend.cpp
 missingInclude:src/render/gpu/post.cpp
 missingInclude:src/render/gpu/shading.cpp
 missingInclude:src/render/gpu/shadows.cpp
+missingInclude:src/render/gpu/transparency.cpp
 missingInclude:src/render/gpu/visibility.cpp
 
 // MikkTSpace calls these through the function pointers in its interface struct.
