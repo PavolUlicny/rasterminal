@@ -248,13 +248,11 @@ namespace render::cpu::RASTERMINAL_ISA
                     a, [](X x) { return scalar::split_irradiance(vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6]); }
                 );
                 break;
-            case SharedFn::ShadowBilinear:
-                scalar_n<6>(a, [](X x) { return scalar::shadow_bilinear(x[0], x[1], x[2], x[3], x[4], x[5]); });
+            case SharedFn::ShadowRow:
+                scalar_n<5>(a, [](X x) { return scalar::shadow_row(x[0], x[1], x[2], x[3], x[4]); });
                 break;
             case SharedFn::ShadowFilter:
-                scalar_n<9>(
-                    a, [](X x) { return scalar::shadow_filter(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8]); }
-                );
+                scalar_n<5>(a, [](X x) { return scalar::shadow_filter(x[0], x[1], x[2], x[3], x[4]); });
                 break;
             case SharedFn::ShadowDepthBias:
                 scalar_n<2>(a, [](X x) { return scalar::shadow_depth_bias(x[0], x[1]); });
@@ -400,13 +398,11 @@ namespace render::cpu::RASTERMINAL_ISA
                     a, [](X x) { return wide::split_irradiance(vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6]); }
                 );
                 break;
-            case SharedFn::ShadowBilinear:
-                wide_n<6>(a, [](X x) { return wide::shadow_bilinear(x[0], x[1], x[2], x[3], x[4], x[5]); });
+            case SharedFn::ShadowRow:
+                wide_n<5>(a, [](X x) { return wide::shadow_row(x[0], x[1], x[2], x[3], x[4]); });
                 break;
             case SharedFn::ShadowFilter:
-                wide_n<9>(
-                    a, [](X x) { return wide::shadow_filter(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8]); }
-                );
+                wide_n<5>(a, [](X x) { return wide::shadow_filter(x[0], x[1], x[2], x[3], x[4]); });
                 break;
             case SharedFn::ShadowDepthBias:
                 wide_n<2>(a, [](X x) { return wide::shadow_depth_bias(x[0], x[1]); });

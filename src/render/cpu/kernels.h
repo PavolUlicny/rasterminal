@@ -47,7 +47,7 @@ namespace render::cpu
         ResolvedOpacity,
         LightmapResult,
         SplitIrradiance,
-        ShadowBilinear,
+        ShadowRow,
         ShadowFilter,
         ShadowDepthBias,
         ShadowNormalOffset,

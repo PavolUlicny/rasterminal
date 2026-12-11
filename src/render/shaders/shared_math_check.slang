@@ -158,10 +158,10 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         r = split_irradiance(arg3(i, 0), arg3(i, 3), arg(i, 6));
         break;
     case 28:
-        r.x = shadow_bilinear(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4), arg(i, 5));
+        r.x = shadow_row(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4));
         break;
     case 29:
-        r.x = shadow_filter(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8));
+        r.x = shadow_filter(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4));
         break;
     case 30:
         r.x = shadow_depth_bias(arg(i, 0), arg(i, 1));

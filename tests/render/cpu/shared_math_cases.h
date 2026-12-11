@@ -479,18 +479,22 @@ namespace shared_math_cases
     } };
     // The four comparison results at either end with the fraction at the texel corners and
     // between them.
-    constexpr std::array<Input, 6> BILINEAR_EDGES = { {
-        { 0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f },
-        { 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.5f },
-        { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        { 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f },
-        { 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f },
-        { 1.0f, 0.0f, 1.0f, 0.0f, 0.25f, 0.75f },
+    // A row of four 0 or 1 comparisons and the fractional position: all lit sums to 3 at any f.
+    constexpr std::array<Input, 5> ROW_EDGES = { {
+        { 0.0f, 0.0f, 0.0f, 0.0f, 0.5f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.3f },
+        { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f },
+        { 0.0f, 0.0f, 0.0f, 1.0f, 1.0f },
+        { 1.0f, 0.0f, 1.0f, 0.0f, 0.25f },
     } };
+    // Four rows, each in [0, 3], and the fractional position; all lit filters to exactly 1.
+    constexpr std::array<Domain, 5> FILTER_DOMAINS = {
+        { { 0.0, 3.0, false }, { 0.0, 3.0, false }, { 0.0, 3.0, false }, { 0.0, 3.0, false }, { 0.0, 1.0, false } }
+    };
     constexpr std::array<Input, 3> FILTER_EDGES = { {
-        { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
-        { 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f },
+        { 0.0f, 0.0f, 0.0f, 0.0f, 0.5f },
+        { 3.0f, 3.0f, 3.0f, 3.0f, 0.7f },
+        { 3.0f, 0.0f, 3.0f, 0.0f, 0.25f },
     } };
     // n_dot_l over [0, 1] and a map depth per texel from a 2048 map down to far finer ones.
     constexpr std::array<Domain, 2> BIAS_DOMAINS = { { { 0.0, 1.0, false }, { 1e-9, 1.0 / 2048.0, true } } };
@@ -714,27 +718,17 @@ namespace shared_math_cases
               SPLIT_EDGES,
               0.0,
               2.2e-7 },
-            { SharedFn::ShadowBilinear,
-              "shadow_bilinear",
-              6,
-              1,
-              { 0.0, 1.0, false },
-              {},
-              1.6e-7,
-              0.0,
-              BILINEAR_EDGES,
-              1.9e-7,
-              0.0 },
+            { SharedFn::ShadowRow, "shadow_row", 5, 1, { 0.0, 1.0, false }, {}, 4.8e-7, 0.0, ROW_EDGES, 4.8e-7, 0.0 },
             { SharedFn::ShadowFilter,
               "shadow_filter",
-              9,
+              5,
               1,
-              { 0.0, 1.0, false },
               {},
-              1.3e-7,
+              FILTER_DOMAINS,
+              1.6e-7,
               0.0,
               FILTER_EDGES,
-              1.9e-7,
+              1.6e-7,
               0.0 },
             { SharedFn::ShadowDepthBias,
               "shadow_depth_bias",
@@ -1188,14 +1182,10 @@ namespace shared_math_cases
             return { x[0] * x[3], x[1] * x[4], x[2] * x[5] };
         case SharedFn::SplitIrradiance:
             return { x[3] + (x[6] * (x[0] - x[3])), x[4] + (x[6] * (x[1] - x[4])), x[5] + (x[6] * (x[2] - x[5])) };
-        case SharedFn::ShadowBilinear:
-        {
-            const double bottom = x[0] + ((x[1] - x[0]) * x[4]);
-            const double top = x[2] + ((x[3] - x[2]) * x[4]);
-            return { bottom + ((top - bottom) * x[5]), 0.0, 0.0 };
-        }
+        case SharedFn::ShadowRow:
+            return { ((1.0 - x[4]) * x[0]) + x[1] + x[2] + (x[4] * x[3]), 0.0, 0.0 };
         case SharedFn::ShadowFilter:
-            return { (x[0] + x[1] + x[2] + x[3] + x[4] + x[5] + x[6] + x[7] + x[8]) / 9.0, 0.0, 0.0 };
+            return { (((1.0 - x[4]) * x[0]) + x[1] + x[2] + (x[4] * x[3])) / 9.0, 0.0, 0.0 };
         case SharedFn::ShadowDepthBias:
             return { reference::shadow_depth_bias(x[0], x[1]), 0.0, 0.0 };
         case SharedFn::ShadowNormalOffset:

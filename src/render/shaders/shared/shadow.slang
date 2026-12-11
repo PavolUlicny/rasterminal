@@ -18,17 +18,19 @@ inline real3 split_irradiance(real3 full, real3 ambient, real vis)
     return ambient + (vis * (full - ambient));
 }
 
-// One bilinear 2x2 comparison: four comparison results (1 lit, 0 shadowed) at texels (0, 0),
-// (1, 0), (0, 1) and (1, 1), weighted by the receiver's fractional texel position.
-inline real shadow_bilinear(real c00, real c10, real c01, real c11, real fx, real fy)
+// The comparison filter is the mean of 3x3 bilinear 2x2 comparisons one texel apart (PLAN 5.6.2).
+// Its weights separate over the 4x4 texel footprint: along each axis 1 - f, 1, 1, f, with f the
+// receiver's fractional texel position, so a row of four comparison results (1 lit, 0 shadowed)
+// reduces first and the GPU reads the footprint with four gathers.
+inline real shadow_row(real c0, real c1, real c2, real c3, real fx)
 {
-    return lerp(lerp(c00, c10, fx), lerp(c01, c11, fx), fy);
+    return ((1.0f - fx) * c0) + c1 + c2 + (fx * c3);
 }
 
-// The mean of the 3x3 bilinear taps one texel apart, a 4x4 texel footprint.
-inline real shadow_filter(real t0, real t1, real t2, real t3, real t4, real t5, real t6, real t7, real t8)
+// The filtered visibility from the footprint's four rows in texel order, each a shadow_row.
+inline real shadow_filter(real r0, real r1, real r2, real r3, real fy)
 {
-    return (t0 + t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8) / 9.0f;
+    return (((1.0f - fy) * r0) + r1 + r2 + (fy * r3)) / 9.0f;
 }
 
 // Slope-scaled depth bias in map depth units: texel_depth (BIAS_CONSTANT + BIAS_SLOPE
