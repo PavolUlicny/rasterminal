@@ -8,9 +8,13 @@ unusedFunction:src/math/dlinalg.h
 unusedFunction:src/import/resources.h
 // Later tasks call these; tests call them meanwhile. Run cppcheck single-threaded to see
 // whether a line still matches.
-// Task 4.4 (shadows): shadows_invalid and Runtime::bounds, the shadow map's anchor.
+// Task 4.4 (shadows): Dirty::shadow_casters_changed, same_shadow_map and Runtime::bounds, the
+// shadow map's anchor.
 unusedFunction:src/frame/frame_desc.h
 unusedFunction:src/frame/runtime.h
+unusedFunction:src/frame/shadows.cpp
+// Task 4.5 (ambient occlusion): ao_noise_index and ao_directions.
+unusedFunction:src/render/ao.cpp
 // Task 6.2 (first-person mode): the camera's look and mode switches and Mapper::set_first_person.
 unusedFunction:src/math/camera.h
 unusedFunction:src/input/mapper.h
