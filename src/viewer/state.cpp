@@ -35,8 +35,6 @@ namespace viewer
 
         // Every action the viewer cannot do yet, with the PLAN 10 task that wires it.
         constexpr std::array PENDING = {
-            // TODO(4.5): ambient occlusion.
-            Pending{ Action::ToggleAo, "4.5" },
             // TODO(4.6): backgrounds.
             Pending{ Action::NextBackground, "4.6" },
             Pending{ Action::PreviousBackground, "4.6" },
@@ -202,6 +200,10 @@ namespace viewer
             return changes;
         case Action::ToggleGround:
             m_input.look.ground = !m_input.look.ground;
+            changes.render = true;
+            return changes;
+        case Action::ToggleAo:
+            m_input.look.ao = !m_input.look.ao;
             changes.render = true;
             return changes;
         case Action::ToggleHeadlight:
