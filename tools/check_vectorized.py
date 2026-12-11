@@ -34,6 +34,12 @@ HOT = [
      "shading reconstructs, samples and lights eight pixels at a time"),
     (r"^render::cpu::(avx2|neon|native)::composite_tile\(",
      "the composite tone-maps and encodes eight pixels at a time"),
+    (r"^render::cpu::(avx2|neon|native)::ao_prepass_tile\(",
+     "the ambient occlusion prepass interpolates and encodes eight normals at a time"),
+    (r"^render::cpu::(avx2|neon|native)::ao_tile\(",
+     "ambient occlusion marches the slices of eight pixels at a time"),
+    (r"^render::cpu::(avx2|neon|native)::ao_denoise_tile\(",
+     "the ambient occlusion denoise weighs eight pixels' neighbors at a time"),
 ]
 
 # (demangled name regex, why it must vectorize), for code outside the per-ISA objects.
