@@ -2,14 +2,15 @@
 
 // The opaque shading pass of PLAN 5.4 on the GPU: one compute thread per render pixel
 // reconstructs the visibility buffer's surface, evaluates its material and lights it with the
-// frame's punctual lights and the environment, and writes HDR radiance L with transmittance T in
-// alpha (PLAN 5.9).
+// frame's punctual lights and the environment, shadowed by the frame's shadow maps, and writes HDR
+// radiance L with transmittance T in alpha (PLAN 5.9), or the ground catcher's T (PLAN 5.6.3).
 
 #include "src/frame/frame_desc.h"
 #include "src/render/gpu/environments.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_geometry.h"
 #include "src/render/gpu/scene_materials.h"
+#include "src/render/gpu/shadows.h"
 
 #include <array>
 #include <cstdint>
@@ -28,16 +29,29 @@ namespace render::gpu
     // The radiance target as a storage image, written here and read by the post pass.
     inline constexpr uint32_t RADIANCE_BINDING = FIRST_STORAGE_IMAGE_BINDING + 2;
 
+    // A shading pipeline: the scene's material features and whether the frame has shadow maps and
+    // the ground catcher. Each compiles in only when used (PLAN 5.11.2).
+    struct ShadeVariant
+    {
+        ShadeFeatures features;
+        bool shadows = false;
+        bool ground = false;
+
+        bool operator==(const ShadeVariant &) const = default;
+    };
+
     // What the shading pass reads besides the frame.
     struct ShadingInputs
     {
         const SceneGeometry *geometry = nullptr;
         const SceneMaterials *materials = nullptr;
         const Environments *environments = nullptr;
+        const Shadows *shadows = nullptr;
         // The visibility pass's tables.
         BufferHandle instances;
         BufferHandle draws;
         BufferHandle instance_draws;
+        BufferHandle ground;
         TextureHandle ids;
     };
 
@@ -55,8 +69,9 @@ namespace render::gpu
         // The radiance target keeps the largest size rendered so far, as the visibility targets do.
         void grow(uint32_t width, uint32_t height);
 
-        // Writes the frame's tables and binds what the pass reads. Call after the visibility
-        // pass's prepare, which checks the draws.
+        // Writes the frame's tables and binds what the pass reads. Call after the visibility and
+        // shadow passes' prepare, which check the draws and the maps. Throws
+        // std::invalid_argument for a light naming a map the frame does not have.
         void prepare(const frame::FrameDesc &frame, const ShadingInputs &inputs);
 
         // The pass of the prepared frame.
@@ -67,12 +82,11 @@ namespace render::gpu
       private:
         void reserve(BufferHandle &buffer, uint64_t &capacity, uint64_t size, const char *name);
 
-        [[nodiscard]] PipelineHandle pipeline_for(const ShadeFeatures &features);
+        [[nodiscard]] PipelineHandle pipeline_for(const ShadeVariant &variant);
 
         Device *m_device;
-        // Variants by the scene features they compile in; the device keeps pipelines until it is
-        // destroyed, so a variant is created once.
-        std::vector<std::pair<ShadeFeatures, PipelineHandle>> m_variants;
+        // The device keeps pipelines until it is destroyed, so a variant is created once.
+        std::vector<std::pair<ShadeVariant, PipelineHandle>> m_variants;
         PipelineHandle m_pipeline;
         TextureHandle m_radiance;
         uint32_t m_capacity_width = 0;

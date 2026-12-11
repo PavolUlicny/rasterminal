@@ -7,8 +7,10 @@
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_geometry.h"
 #include "src/render/gpu/scene_materials.h"
+#include "src/render/gpu/shadows.h"
 #include "src/render/gpu/visibility.h"
 #include "src/scene/scene.h"
+#include "src/scene/types.h"
 
 #include "rasterminal_render_shaders.h"
 
@@ -40,18 +42,22 @@ namespace render::gpu
             std::array<uint32_t, 4> counts{};    // width, height, lights, image-based light on
             std::array<uint32_t, 4> slots{};     // specular cube and BRDF table slots, texture table size
             float4 scales{};                     // environment intensity
+            float4 eye_from_anchor{};
+            std::array<float4, 9> ambient{};   // the environment's radiance SH without its derived light
+            std::array<uint32_t, 4> shadows{}; // shadow maps, the derived light's map or NONE
         };
-        static_assert(sizeof(ShadeFrame) == 304);
+        static_assert(sizeof(ShadeFrame) == 480);
 
         // shade.slang's Light. Ranges are 0 for unbounded lights, which the shared range window
         // reads as no window.
         struct LightRecord
         {
             float4 radiance{};
-            float4 position{};              // w: range
-            float4 direction{};             // the way the light travels; w: cosine of the outer cone
-            float4 attenuation{};           // constant, linear, quadratic; w: cosine of the inner cone
-            std::array<uint32_t, 4> kind{}; // frame::LightType, scene::LightDecay, has attenuation
+            float4 position{};    // w: range
+            float4 direction{};   // the way the light travels; w: cosine of the outer cone
+            float4 attenuation{}; // constant, linear, quadratic; w: cosine of the inner cone
+            // frame::LightType, scene::LightDecay, has attenuation, shadow map or NONE
+            std::array<uint32_t, 4> kind{};
         };
         static_assert(sizeof(LightRecord) == 80);
 
@@ -80,13 +86,13 @@ namespace render::gpu
                      ),
                      .attenuation = padded(light.attenuation, spot ? std::cos(light.inner_cone) : 0.0f),
                      .kind = { static_cast<uint32_t>(light.type), static_cast<uint32_t>(light.decay),
-                               light.has_attenuation ? 1U : 0U, 0U } };
+                               light.has_attenuation ? 1U : 0U, light.shadow_map } };
         }
     } // namespace
 
     Shading::Shading(Device &device) : m_device(&device)
     {
-        m_pipeline = pipeline_for(ShadeFeatures{});
+        m_pipeline = pipeline_for(ShadeVariant{});
         m_frame =
             m_device->create_buffer({ .size = sizeof(ShadeFrame), .usage = { .storage = true }, .name = "shade frame" }
             );
@@ -103,24 +109,27 @@ namespace render::gpu
         m_device->destroy(m_radiance);
     }
 
-    PipelineHandle Shading::pipeline_for(const ShadeFeatures &features)
+    PipelineHandle Shading::pipeline_for(const ShadeVariant &variant)
     {
-        const auto found = std::ranges::find(m_variants, features, &std::pair<ShadeFeatures, PipelineHandle>::first);
+        const auto found = std::ranges::find(m_variants, variant, &std::pair<ShadeVariant, PipelineHandle>::first);
         if (found != m_variants.end())
         {
             return found->second;
         }
-        // The constant_id values of shade.slang's SCENE_ constants.
-        const std::array<SpecConstant, 5> constants = { {
+        // The constant_id values of shade.slang's SCENE_ and FRAME_ constants.
+        const ShadeFeatures &features = variant.features;
+        const std::array<SpecConstant, 7> constants = { {
             { .id = 0, .value = features.unlit ? 1U : 0U },
             { .id = 1, .value = features.specular_glossiness ? 1U : 0U },
             { .id = 2, .value = features.normal_maps ? 1U : 0U },
             { .id = 3, .value = features.occlusion ? 1U : 0U },
             { .id = 4, .value = features.layers },
+            { .id = 5, .value = variant.shadows ? 1U : 0U },
+            { .id = 6, .value = variant.ground ? 1U : 0U },
         } };
         const PipelineHandle made = m_device->create_pipeline(ComputePipelineDesc{
             .shader = shader(shaders::shade), .constants = constants, .name = "shade" });
-        m_variants.emplace_back(features, made);
+        m_variants.emplace_back(variant, made);
         return made;
     }
 
@@ -168,7 +177,16 @@ namespace render::gpu
         m_height = view.render_height;
         const SceneGeometry &geometry = *inputs.geometry;
         const SceneMaterials &materials = *inputs.materials;
-        m_pipeline = pipeline_for(materials.features());
+        const Shadows &shadows = *inputs.shadows;
+        const uint32_t maps = shadows.count();
+        if (std::ranges::any_of(
+                frame.lights, [maps](const frame::Light &light)
+                { return light.shadow_map != scene::NONE && light.shadow_map >= maps; }
+            ))
+        {
+            throw std::invalid_argument("a light names a shadow map the frame does not have");
+        }
+        m_pipeline = pipeline_for({ .features = materials.features(), .shadows = maps > 0, .ground = frame.ground.on });
 
         // TODO(4.3a, 5.4a): blended triangles, points and lines.
         const bool shades = std::ranges::any_of(
@@ -210,6 +228,13 @@ namespace render::gpu
         values.counts = { m_width, m_height, static_cast<uint32_t>(frame.lights.size()), image_light ? 1U : 0U };
         values.slots = { Environments::specular_slot(chosen), BRDF_SLOT, materials.texture_count(), 0 };
         values.scales = { frame.look.environment_intensity * env.intensity, 0.0f, 0.0f, 0.0f };
+        values.eye_from_anchor = padded(frame.eye_from_anchor);
+        for (size_t k = 0; k < env.ambient.size(); ++k)
+        {
+            values.ambient.at(k) = padded(env.ambient.at(k));
+        }
+        // The derived light's map is the frame's last (frame::FrameDesc::shadow_maps).
+        values.shadows = { maps, frame.derived_light && maps > 0 ? maps - 1 : scene::NONE, 0, 0 };
         m_device->write_buffer(m_frame, 0, std::as_bytes(std::span(&values, 1)));
 
         std::vector<LightRecord> lights;
@@ -248,6 +273,14 @@ namespace render::gpu
             }
         }
         m_device->bind_storage_buffer(INSTANCES_BINDING, inputs.instances);
+        if (maps > 0)
+        {
+            m_accesses.insert(m_accesses.end(), shadows.reads().begin(), shadows.reads().end());
+        }
+        if (frame.ground.on)
+        {
+            m_accesses.push_back({ .buffer = inputs.ground, .usage = Usage::StorageRead });
+        }
         if (image_light)
         {
             m_accesses.push_back({ .texture = env.specular, .usage = Usage::Sampled });

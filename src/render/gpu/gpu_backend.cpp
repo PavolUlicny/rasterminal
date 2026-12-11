@@ -17,11 +17,11 @@
 #include "src/render/gpu/scene_geometry.h"
 #include "src/render/gpu/scene_materials.h"
 #include "src/render/gpu/shading.h"
+#include "src/render/gpu/shadows.h"
 #include "src/render/gpu/visibility.h"
 #include "src/render/image.h"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -59,7 +59,7 @@ namespace render
           public:
             explicit GpuBackend(std::unique_ptr<gpu::Device> device)
                 : m_device(std::move(device)), m_geometry(*m_device), m_materials(*m_device), m_environments(*m_device),
-                  m_visibility(*m_device), m_shading(*m_device), m_post(*m_device)
+                  m_visibility(*m_device), m_shadows(*m_device), m_shading(*m_device), m_post(*m_device)
             {
             }
 
@@ -78,6 +78,7 @@ namespace render
                     throw std::logic_error("the scene's upload data was already dropped");
                 }
                 m_visibility.clear_frame();
+                m_shadows.release();
                 // TODO(7.1): drop the top mip of every texture until the scene fits (PLAN 5.11.1).
                 const uint64_t needed = gpu::SceneGeometry::bytes_needed(scene) +
                                         gpu::SceneMaterials::bytes_needed(scene) +
@@ -159,13 +160,16 @@ namespace render
                 m_visibility.grow(width, height);
                 m_shading.grow(width, height);
                 m_visibility.prepare(frame, m_geometry, m_materials);
+                m_shadows.prepare(frame, m_visibility, m_environments);
                 m_shading.prepare(
                     frame, { .geometry = &m_geometry,
                              .materials = &m_materials,
                              .environments = &m_environments,
+                             .shadows = &m_shadows,
                              .instances = m_visibility.instance_buffer(),
                              .draws = m_visibility.draw_buffer(),
                              .instance_draws = m_visibility.instance_draw_buffer(),
+                             .ground = m_visibility.ground_buffer(),
                              .ids = m_visibility.id_target() }
                 );
 
@@ -184,20 +188,20 @@ namespace render
                 };
                 const gpu::TextureHandle pixels = m_pixels;
                 const gpu::BufferHandle readback = m_readback;
-                const std::array<gpu::Pass, 5> passes = {
-                    m_visibility.raster(),
-                    m_shading.pass(),
-                    m_post.pass(post),
-                    gpu::Pass{ .name = READBACK_PASS,
-                               .accesses = { { .texture = pixels, .usage = gpu::Usage::TransferSrc },
-                                             { .buffer = readback, .usage = gpu::Usage::TransferDst } },
-                               .record = [pixels, readback](gpu::Commands &c)
-                               { c.copy_texture_to_buffer(pixels, 0, readback, 0); } },
-                    gpu::Pass{ .name = "host read",
-                               .accesses = { { .buffer = readback, .usage = gpu::Usage::HostRead } } },
-                };
+                m_passes.clear();
+                m_shadows.append_passes(m_passes);
+                m_passes.push_back(m_visibility.raster());
+                m_passes.push_back(m_shading.pass());
+                m_passes.push_back(m_post.pass(post));
+                m_passes.push_back(gpu::Pass{ .name = READBACK_PASS,
+                                              .accesses = { { .texture = pixels, .usage = gpu::Usage::TransferSrc },
+                                                            { .buffer = readback, .usage = gpu::Usage::TransferDst } },
+                                              .record = [pixels, readback](gpu::Commands &c)
+                                              { c.copy_texture_to_buffer(pixels, 0, readback, 0); } });
+                m_passes.push_back(gpu::Pass{ .name = "host read",
+                                              .accesses = { { .buffer = readback, .usage = gpu::Usage::HostRead } } });
                 m_device->bind_storage_image(gpu::PIXEL_BINDING, m_pixels, 0);
-                if (!m_device->execute(passes))
+                if (!m_device->execute(m_passes))
                 {
                     throw DeviceLost("the GPU device was lost while rendering");
                 }
@@ -214,6 +218,12 @@ namespace render
                 m_stats.passes.clear();
                 for (const gpu::PassTiming &timing : m_device->timings())
                 {
+                    // A map's faces and the maps are passes of one name, reported as one.
+                    if (!m_stats.passes.empty() && std::string_view(m_stats.passes.back().pass) == timing.pass)
+                    {
+                        m_stats.passes.back().ms += timing.ms;
+                        continue;
+                    }
                     m_stats.passes.push_back({ .pass = timing.pass, .ms = timing.ms });
                     if (std::string_view(timing.pass) == READBACK_PASS)
                     {
@@ -233,8 +243,8 @@ namespace render
             [[nodiscard]] Limits limits() const override
             {
                 const gpu::DeviceInfo &device = m_device->info();
-                const uint64_t used =
-                    target_bytes() + m_geometry.bytes() + m_materials.bytes() + m_environments.bytes();
+                const uint64_t used = target_bytes() + m_geometry.bytes() + m_materials.bytes() +
+                                      m_environments.bytes() + m_shadows.bytes();
                 return { .max_dimension = device.max_texture_size,
                          .target_budget = device.memory_budget > used ? device.memory_budget - used : 0,
                          .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL,
@@ -290,12 +300,14 @@ namespace render
             gpu::SceneMaterials m_materials;
             gpu::Environments m_environments;
             gpu::Visibility m_visibility;
+            gpu::Shadows m_shadows;
             gpu::Shading m_shading;
             gpu::Post m_post;
             gpu::TextureHandle m_pixels;
             gpu::BufferHandle m_readback;
             uint32_t m_capacity_width = 0;
             uint32_t m_capacity_height = 0;
+            std::vector<gpu::Pass> m_passes;
             Image m_image;
             FrameStats m_stats;
         };

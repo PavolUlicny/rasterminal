@@ -714,6 +714,7 @@ if(RASTERMINAL_GPU)
     src/render/gpu/scene_geometry.cpp
     src/render/gpu/scene_materials.cpp
     src/render/gpu/shading.cpp
+    src/render/gpu/shadows.cpp
     src/render/gpu/visibility.cpp)
   list(APPEND RASTERMINAL_RENDER_LIBS rasterminal_vulkan rasterminal_c)
   # VMA's implementation is vendored code: its warnings are not ours.

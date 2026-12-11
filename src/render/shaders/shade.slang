@@ -1,9 +1,10 @@
 // Opaque shading (PLAN 5.4), one thread per render pixel: the visibility buffer's surface is
 // reconstructed from its id, its material evaluated, its radiance lit by the frame's punctual
-// lights and the environment and passed through the material's shading layers, and written with
-// transmittance 0 (PLAN 5.9). Empty pixels get L = 0 and T = 1; the post pass draws the background
-// there. Bindings and layouts match src/render/gpu/shading.h, shading.cpp, scene_geometry.h and
-// scene_materials.h.
+// lights and the environment, shadowed by the frame's shadow maps (PLAN 5.6), passed through the
+// material's shading layers, and written with transmittance 0 (PLAN 5.9). Empty pixels get L = 0
+// and T = 1, and ground catcher pixels L = 0 and T = 1 - s (PLAN 5.6.3); the post pass draws the
+// background there. Bindings and layouts match src/render/gpu/shading.h, shading.cpp,
+// shadows.cpp, scene_geometry.h and scene_materials.h.
 
 typealias real = float;
 typealias real2 = float2;
@@ -26,10 +27,12 @@ typealias sreal = float;
 
 // gpu::NO_GEOMETRY.
 static const uint NO_GEOMETRY = 0xFFFFFFFF;
-// frame::LightType.
+// frame::LightType and frame::ShadowMapKind.
 static const uint LIGHT_DIRECTIONAL = 0;
 static const uint LIGHT_SPOT = 2;
 static const uint LIGHT_AMBIENT = 3;
+static const uint MAP_ORTHOGRAPHIC = 0;
+static const uint MAP_CUBE = 2;
 // gpu::MATERIAL_UNLIT, MATERIAL_SPECULAR_GLOSSINESS and MATERIAL_GLOSSINESS_IN_SPECULAR.
 static const uint MATERIAL_UNLIT = 1;
 static const uint MATERIAL_SPECULAR_GLOSSINESS = 2;
@@ -41,10 +44,15 @@ static const uint MATERIAL_GLOSSINESS_IN_SPECULAR = 4;
 [vk::constant_id(2)] const bool SCENE_NORMAL_MAPS = true;
 [vk::constant_id(3)] const bool SCENE_OCCLUSION = true;
 [vk::constant_id(4)] const uint SCENE_LAYERS = 0xFFFFFFFF;
+// The frame's shadow maps and ground catcher (gpu::ShadeVariant).
+[vk::constant_id(5)] const bool FRAME_SHADOWS = true;
+[vk::constant_id(6)] const bool FRAME_GROUND = true;
 // prep::SPECULAR_LEVELS: level k of the specular cube holds roughness k / 5.
 static const float SPECULAR_LEVELS = 6.0;
 // gpu::TRILINEAR_CLAMP_SAMPLER: the specular cube's levels and the BRDF table.
 static const uint TRILINEAR_CLAMP_SAMPLER = 2;
+// gpu::SHADOW_MAP_SAMPLER: nearest texels, depth 0 outside the map.
+static const uint SHADOW_MAP_SAMPLER = 3;
 // The largest half float: HDR values are clamped to it before any store (PLAN 5.1).
 static const float HALF_MAX = 65504.0;
 
@@ -57,6 +65,9 @@ struct Frame
     uint4 counts;          // width, height, lights, image-based light on
     uint4 slots;           // specular cube, BRDF table, texture table size
     float4 scales;         // environment intensity
+    float4 eye_from_anchor;
+    float4 ambient[9]; // radiance SH of the environment without its derived light
+    uint4 shadows;     // shadow maps, the derived light's map or NONE
 };
 
 struct Light
@@ -65,7 +76,14 @@ struct Light
     float4 position;    // w: range, 0 when unbounded
     float4 direction;   // the way the light travels; w: cosine of the outer cone
     float4 attenuation; // w: cosine of the inner cone
-    uint4 kind;         // type, decay, has attenuation
+    uint4 kind;         // type, decay, has attenuation, shadow map or NONE
+};
+
+struct ShadowMapRecord
+{
+    uint4 info;      // frame::ShadowMapKind, size, bindless slot, light or NONE
+    float4 light;    // the light's anchor-relative position, or the travel direction of an orthographic map
+    float4 rows[24]; // per face, rows x, y, z and w of its view-projection
 };
 
 [[vk::binding(4, 0)]] ByteAddressBuffer normals;
@@ -75,6 +93,8 @@ struct Light
 // Per prepared texture: its sRGB view, linear view and sampler slots (gpu::TextureRecord).
 [[vk::binding(15, 0)]] StructuredBuffer<uint4> texture_table;
 [[vk::binding(16, 0)]] StructuredBuffer<uint> layer_table;
+// gpu::SHADOW_MAPS_BINDING
+[[vk::binding(19, 0)]] StructuredBuffer<ShadowMapRecord> shadow_maps;
 // gpu::ID_BINDING and gpu::RADIANCE_BINDING.
 [[vk::binding(33, 0)]] [format("rg32ui")] RWTexture2D<uint2> ids;
 [[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
@@ -82,6 +102,7 @@ struct Light
 // declared once per kind, here and in surface.slang; the build allows the overlap
 // (CMakeLists.txt).
 [[vk::binding(0, 1)]] TextureCube<float4> cubes[];
+[[vk::binding(0, 1)]] Texture2DArray<float> map_textures[];
 
 // The material at the pixel, as lighting and the layer hooks read it.
 struct Surface
@@ -130,6 +151,193 @@ float3 to_environment(Frame f, float3 d)
     return float3(dot(f.environment[0].xyz, d), dot(f.environment[1].xyz, d), dot(f.environment[2].xyz, d));
 }
 
+Sh9 sh_of(float4 c[9])
+{
+    Sh9 sh;
+    sh.c0 = c[0].xyz;
+    sh.c1 = c[1].xyz;
+    sh.c2 = c[2].xyz;
+    sh.c3 = c[3].xyz;
+    sh.c4 = c[4].xyz;
+    sh.c5 = c[5].xyz;
+    sh.c6 = c[6].xyz;
+    sh.c7 = c[7].xyz;
+    sh.c8 = c[8].xyz;
+    return sh;
+}
+
+// A punctual light at a camera-relative point: the unit direction toward it and the radiance
+// arriving with its falloff and cone (PLAN 5.4.4).
+struct Incident
+{
+    float3 l;
+    float3 radiance;
+};
+
+// `fallback` is the direction at the light's own position.
+Incident incident(Light light, float3 p, float3 fallback)
+{
+    Incident out;
+    out.l = -light.direction.xyz;
+    out.radiance = light.radiance.xyz;
+    const uint type = light.kind.x;
+    if (type != LIGHT_DIRECTIONAL)
+    {
+        const float3 to_light = light.position.xyz - p;
+        const float distance = length(to_light);
+        out.l = distance > 0.0 ? to_light / distance : fallback;
+        const float falloff = light.kind.z != 0 ? attenuation_falloff(distance, light.attenuation.xyz)
+                                                : decay_falloff(distance, light.kind.y);
+        float weight = falloff * range_window(distance, light.position.w);
+        if (type == LIGHT_SPOT)
+        {
+            weight *= spot_cone(dot(-out.l, light.direction.xyz), light.direction.w, light.attenuation.w);
+        }
+        out.radiance *= weight;
+    }
+    return out;
+}
+
+// The face, in +X -X +Y -Y +Z -Z order, holding direction `d` from the light: the axis of the
+// largest magnitude, x before y before z on ties, + for a component of 0.
+uint cube_face(float3 d)
+{
+    const float3 a = abs(d);
+    if (a.x >= a.y && a.x >= a.z)
+    {
+        return d.x >= 0.0 ? 0 : 1;
+    }
+    if (a.y >= a.z)
+    {
+        return d.y >= 0.0 ? 2 : 3;
+    }
+    return d.z >= 0.0 ? 4 : 5;
+}
+
+// The clip position of anchor-relative `q` under the map face's view-projection.
+float4 map_clip(ShadowMapRecord m, uint face, float3 q)
+{
+    const float4 h = float4(q, 1.0);
+    const uint first = face * 4;
+    return float4(dot(m.rows[first], h), dot(m.rows[first + 1], h), dot(m.rows[first + 2], h), dot(m.rows[first + 3], h));
+}
+
+// Reverse-Z map depth clamped to [0, 1]: beyond the far plane compares as behind every caster,
+// nearer than the near plane as in front of every one.
+float map_depth(float4 c)
+{
+    return saturate(c.z / c.w);
+}
+
+// The comparison results of a gathered 2x2 block, 1 where the receiver is at least as near the
+// light as the texel.
+float4 lit_in(float4 texels, float receiver)
+{
+    return select(float4(receiver) >= texels, float4(1.0), float4(0.0));
+}
+
+// The filtered visibility of map `m` at anchor-relative `q` (PLAN 5.6.2): `n` the unit normal
+// before normal mapping, `n_dot_l` its cosine to the light. Texels outside the map read the
+// cleared depth 0, which compares lit.
+float shadow_visibility(ShadowMapRecord m, float3 q, float3 n, float n_dot_l)
+{
+    const bool orthographic = m.info.x == MAP_ORTHOGRAPHIC;
+    const bool cube = m.info.x == MAP_CUBE;
+    const float size = float(m.info.y);
+    uint face = cube ? cube_face(q - m.light.xyz) : 0;
+    const float w = orthographic ? 1.0 : map_clip(m, face, q).w;
+    const float texel_world = 2.0 * w / (size * length(m.rows[face * 4].xyz));
+    const float3 shifted = q + (n * shadow_normal_offset(texel_world));
+    if (cube)
+    {
+        face = cube_face(shifted - m.light.xyz);
+    }
+    const float4 c = map_clip(m, face, shifted);
+    const float u = ((c.x / c.w) * 0.5 + 0.5) * size;
+    const float v = (0.5 - ((c.y / c.w) * 0.5)) * size;
+    // A footprint this far out holds no texel of the map; NaN coordinates land here too.
+    if (!(u > -2.0 && u < size + 2.0 && v > -2.0 && v < size + 2.0))
+    {
+        return 1.0;
+    }
+    const float z = map_depth(c);
+    const float3 away = orthographic ? m.light.xyz : normalize(shifted - m.light.xyz);
+    const float texel_depth = abs(z - map_depth(map_clip(m, face, shifted + (away * texel_world))));
+    const float receiver = z + shadow_depth_bias(n_dot_l, texel_depth);
+
+    // The 4x4 footprint from texel (x0, y0), read as four 2x2 blocks by gathers at the blocks'
+    // centers. A gather returns the block's texels (0, 1), (1, 1), (1, 0), (0, 0), i right and j
+    // down.
+    const float x0 = floor(u - 0.5) - 1.0;
+    const float y0 = floor(v - 0.5) - 1.0;
+    const float fx = (u - 0.5) - floor(u - 0.5);
+    const float fy = (v - 0.5) - floor(v - 0.5);
+    const float layer = float(face);
+    const uint slot = m.info.z;
+    const SamplerState nearest = samplers[SHADOW_MAP_SAMPLER];
+    const float4 top_left = lit_in(map_textures[slot].GatherRed(nearest, float3((x0 + 1.0) / size, (y0 + 1.0) / size, layer)), receiver);
+    const float4 top_right = lit_in(map_textures[slot].GatherRed(nearest, float3((x0 + 3.0) / size, (y0 + 1.0) / size, layer)), receiver);
+    const float4 bottom_left = lit_in(map_textures[slot].GatherRed(nearest, float3((x0 + 1.0) / size, (y0 + 3.0) / size, layer)), receiver);
+    const float4 bottom_right = lit_in(map_textures[slot].GatherRed(nearest, float3((x0 + 3.0) / size, (y0 + 3.0) / size, layer)), receiver);
+    // A footprint lit everywhere is exactly lit, as without the map: the filter's weights can
+    // round a last bit away from 1.
+    if (all((top_left + top_right + bottom_left + bottom_right) == float4(4.0)))
+    {
+        return 1.0;
+    }
+    const float r0 = shadow_row(top_left.w, top_left.z, top_right.w, top_right.z, fx);
+    const float r1 = shadow_row(top_left.x, top_left.y, top_right.x, top_right.y, fx);
+    const float r2 = shadow_row(bottom_left.w, bottom_left.z, bottom_right.w, bottom_right.z, fx);
+    const float r3 = shadow_row(bottom_left.x, bottom_left.y, bottom_right.x, bottom_right.y, fx);
+    return shadow_filter(r0, r1, r2, r3, fy);
+}
+
+// The ground catcher's shadow amount s at its triangle `triangle` under the pixel (PLAN 5.6.3):
+// each map's light weighs in with the luminance of its unshadowed irradiance on the plane.
+float ground_shadow_at(Frame f, Clip clip, uint2 pixel, uint triangle)
+{
+    const float4 plane = ground[0];
+    const float3 p0 = ground_corner(plane, 0);
+    const float3 p1 = ground_corner(plane, triangle == 0 ? 1 : 2);
+    const float3 p2 = ground_corner(plane, triangle == 0 ? 2 : 3);
+    const Corners c = corners_of(clip, p0, p1, p2, pixel);
+    const float3 p = (p0 * c.b.x) + (p1 * c.b.y) + (p2 * c.b.z);
+    const float3 q = p + f.eye_from_anchor.xyz;
+    const float3 up = float3(0.0, 1.0, 0.0);
+    float weighted = 0.0;
+    float weights = 0.0;
+    if (FRAME_SHADOWS)
+    {
+        for (uint k = 0; k < f.shadows.x; ++k)
+        {
+            const ShadowMapRecord m = shadow_maps[k];
+            float weight = 0.0;
+            float facing = 0.0;
+            if (m.info.w == NONE)
+            {
+                const float3 turned = to_environment(f, up);
+                weight = ground_weight(sh_irradiance(sh_of(f.irradiance), turned) - sh_irradiance(sh_of(f.ambient), turned));
+                facing = -m.light.y;
+            }
+            else
+            {
+                const Incident in = incident(lights[m.info.w], p, up);
+                facing = in.l.y;
+                weight = ground_weight(in.radiance * max(facing, 0.0));
+                if (weight == 0.0)
+                {
+                    continue;
+                }
+            }
+            weighted += weight * shadow_visibility(m, q, up, facing);
+            weights += weight;
+        }
+    }
+    // TODO(4.5): ambient occlusion's value here when look.ao is on.
+    const float ao = 1.0;
+    return ground_shadow(ao, weighted, weights);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void shade(uint3 id: SV_DispatchThreadID)
@@ -145,6 +353,14 @@ void shade(uint3 id: SV_DispatchThreadID)
         radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
         return;
     }
+    Clip clip;
+    clip.rows = f.clip;
+    clip.size = float2(f.counts.xy);
+    if (FRAME_GROUND && hit.x == GROUND)
+    {
+        radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0 - ground_shadow_at(f, clip, id.xy, hit.y));
+        return;
+    }
     // TODO(5.1a, 5.3a): the Solid and Unlit styles and the inspection views replace this shading.
     const Draw draw = draws[instance_draws[hit.x]];
     const Primitive primitive = primitives[draw.primitive];
@@ -154,9 +370,6 @@ void shade(uint3 id: SV_DispatchThreadID)
     const float3 p0 = transformed(instance, position_of(vertex.x));
     const float3 p1 = transformed(instance, position_of(vertex.y));
     const float3 p2 = transformed(instance, position_of(vertex.z));
-    Clip clip;
-    clip.rows = f.clip;
-    clip.size = float2(f.counts.xy);
     Corners c = corners_of(clip, p0, p1, p2, id.xy);
     c.vertex = vertex;
     const float3 p = (p0 * c.b.x) + (p1 * c.b.y) + (p2 * c.b.z);
@@ -191,6 +404,9 @@ void shade(uint3 id: SV_DispatchThreadID)
     // TODO(5.2): look.flat_shading takes the geometric normal.
     Surface s;
     s.n = normalize(has_normal ? carried : geometric) * c.facing;
+    // Shadow lookups offset the receiver along the normal before normal mapping.
+    const float3 surface_normal = s.n;
+    const float3 q = p + f.eye_from_anchor.xyz;
     if (SCENE_NORMAL_MAPS && m.normal_texture.info.x != NONE && primitive.first_tangent != NONE)
     {
         const uint3 at = (vertex - primitive.first_vertex + primitive.first_tangent) * 16;
@@ -265,35 +481,27 @@ void shade(uint3 id: SV_DispatchThreadID)
     layers.texture_count = f.slots.z;
     const LayerValues fetched = fetch_layers(layers);
 
-    // TODO(4.4a): shadows.
     float3 direct = float3(0.0, 0.0, 0.0);
     float3 ambient = float3(0.0, 0.0, 0.0);
     for (uint i = 0; i < f.counts.z; ++i)
     {
         const Light light = lights[i];
-        const uint type = light.kind.x;
-        if (type == LIGHT_AMBIENT)
+        if (light.kind.x == LIGHT_AMBIENT)
         {
             ambient += light.radiance.xyz;
             continue;
         }
-        float3 l = -light.direction.xyz;
-        float3 incoming = light.radiance.xyz;
-        if (type != LIGHT_DIRECTIONAL)
+        Incident in = incident(light, p, s.n);
+        const uint map = light.kind.w;
+        if (FRAME_SHADOWS && map != NONE)
         {
-            const float3 to_light = light.position.xyz - p;
-            const float distance = length(to_light);
-            l = distance > 0.0 ? to_light / distance : s.n;
-            const float falloff = light.kind.z != 0 ? attenuation_falloff(distance, light.attenuation.xyz)
-                                                    : decay_falloff(distance, light.kind.y);
-            float weight = falloff * range_window(distance, light.position.w);
-            if (type == LIGHT_SPOT)
-            {
-                weight *= spot_cone(dot(-l, light.direction.xyz), light.direction.w, light.attenuation.w);
-            }
-            incoming *= weight;
+            // A receiver facing away from the light is in its own shadow, and one the light does
+            // not reach takes nothing from it either way.
+            const float facing = dot(surface_normal, in.l);
+            const bool reached = facing > 0.0 && any(in.radiance > 0.0);
+            in.radiance *= reached ? shadow_visibility(shadow_maps[map], q, surface_normal, facing) : 0.0;
         }
-        direct += reflected(s, l, incoming);
+        direct += reflected(s, in.l, in.radiance);
     }
 
     // Ambient lights are indirect light: the occlusion weight applies to them as to the image light.
@@ -313,17 +521,15 @@ void shade(uint3 id: SV_DispatchThreadID)
                                                     clamped * (SPECULAR_LEVELS - 1.0))
                                        .xyz;
         const float2 table = textures[f.slots.y].SampleLevel(samplers[TRILINEAR_CLAMP_SAMPLER], float2(n_dot_v, clamped), 0.0).xy;
-        Sh9 sh;
-        sh.c0 = f.irradiance[0].xyz;
-        sh.c1 = f.irradiance[1].xyz;
-        sh.c2 = f.irradiance[2].xyz;
-        sh.c3 = f.irradiance[3].xyz;
-        sh.c4 = f.irradiance[4].xyz;
-        sh.c5 = f.irradiance[5].xyz;
-        sh.c6 = f.irradiance[6].xyz;
-        sh.c7 = f.irradiance[7].xyz;
-        sh.c8 = f.irradiance[8].xyz;
-        const float3 irradiance = sh_irradiance(sh, to_environment(f, s.n));
+        const float3 turned = to_environment(f, s.n);
+        float3 irradiance = sh_irradiance(sh_of(f.irradiance), turned);
+        if (FRAME_SHADOWS && f.shadows.y != NONE)
+        {
+            // The derived light's part of the diffuse environment term, shadowed (PLAN 5.6.1).
+            const ShadowMapRecord m = shadow_maps[f.shadows.y];
+            const float vis = shadow_visibility(m, q, surface_normal, dot(surface_normal, -m.light.xyz));
+            irradiance = split_irradiance(irradiance, sh_irradiance(sh_of(f.ambient), turned), vis);
+        }
         float3 image = float3(0.0, 0.0, 0.0);
         if (s.specular_glossiness)
         {
