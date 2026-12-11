@@ -37,7 +37,7 @@ namespace render::gpu
     // The glossiness is the alpha of the specular texel: one sample serves both slots.
     inline constexpr uint32_t MATERIAL_GLOSSINESS_IN_SPECULAR = 4U;
 
-    // prep::Material as shade.slang reads it.
+    // prep::Material as surface.slang reads it.
     struct MaterialRecord
     {
         std::array<float, 4> base_color = {};
@@ -45,6 +45,7 @@ namespace render::gpu
         std::array<float, 4> metallic_roughness = {}; // metallic, roughness, normal scale, occlusion strength
         std::array<float, 4> specular = {};           // specular-glossiness F0
         std::array<uint32_t, 4> flags = {};           // MATERIAL_ bits, layer mask, layer offset
+        std::array<float, 4> opacity = {};            // factor, alpha cutoff
         MaterialSlot base_color_texture;
         MaterialSlot metallic_texture;
         MaterialSlot roughness_texture;
@@ -53,6 +54,9 @@ namespace render::gpu
         MaterialSlot occlusion_texture;
         MaterialSlot specular_texture;
         MaterialSlot glossiness_texture;
+        // The source prep::Material::opacity_source names, read through its channel; no texture
+        // for the factor alone.
+        MaterialSlot opacity_texture;
     };
 
     // Which material features a scene's records use: the shading pass compiles a variant without

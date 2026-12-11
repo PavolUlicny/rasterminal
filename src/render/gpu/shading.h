@@ -18,16 +18,8 @@
 
 namespace render::gpu
 {
-    // Set 0 storage buffers of shade.slang, after visibility.h's.
-    inline constexpr uint32_t INDICES_BINDING = 3;
+    // Set 0 storage buffers only shade.slang reads; visibility.h has those the raster reads too.
     inline constexpr uint32_t NORMALS_BINDING = 4;
-    inline constexpr uint32_t COLORS_BINDING = 5;
-    inline constexpr uint32_t UVS_BINDING = 6;
-    inline constexpr uint32_t PRIMITIVES_BINDING = 7;
-    inline constexpr uint32_t UV_SETS_BINDING = 8;
-    inline constexpr uint32_t DRAWS_BINDING = 9;
-    inline constexpr uint32_t INSTANCE_DRAWS_BINDING = 10;
-    inline constexpr uint32_t MATERIALS_BINDING = 11;
     inline constexpr uint32_t LIGHTS_BINDING = 12;
     inline constexpr uint32_t SHADE_FRAME_BINDING = 13;
     inline constexpr uint32_t TANGENTS_BINDING = 14;
@@ -42,7 +34,10 @@ namespace render::gpu
         const SceneGeometry *geometry = nullptr;
         const SceneMaterials *materials = nullptr;
         const Environments *environments = nullptr;
-        BufferHandle instances; // the visibility pass's instance table
+        // The visibility pass's tables.
+        BufferHandle instances;
+        BufferHandle draws;
+        BufferHandle instance_draws;
         TextureHandle ids;
     };
 
@@ -60,8 +55,8 @@ namespace render::gpu
         // The radiance target keeps the largest size rendered so far, as the visibility targets do.
         void grow(uint32_t width, uint32_t height);
 
-        // Writes the frame's tables and binds what the pass reads. Throws std::invalid_argument for
-        // a draw naming a material the scene does not have.
+        // Writes the frame's tables and binds what the pass reads. Call after the visibility
+        // pass's prepare, which checks the draws.
         void prepare(const frame::FrameDesc &frame, const ShadingInputs &inputs);
 
         // The pass of the prepared frame.
@@ -84,10 +79,6 @@ namespace render::gpu
         uint32_t m_capacity_height = 0;
 
         BufferHandle m_frame;
-        BufferHandle m_draws;
-        uint64_t m_draw_capacity = 0;
-        BufferHandle m_instance_draws;
-        uint64_t m_instance_draw_capacity = 0;
         BufferHandle m_lights;
         uint64_t m_light_capacity = 0;
 
@@ -95,7 +86,5 @@ namespace render::gpu
         uint32_t m_width = 0;
         uint32_t m_height = 0;
         std::vector<Access> m_accesses;
-        std::vector<std::array<uint32_t, 4>> m_draw_records;
-        std::vector<uint32_t> m_instance_draw_list;
     };
 } // namespace render::gpu

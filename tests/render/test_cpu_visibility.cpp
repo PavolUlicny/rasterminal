@@ -2655,8 +2655,6 @@ TEST(cpu_masked, compact_records)
 TEST(cpu_masked, gpu_agreement)
 {
     const gpu_test::GpuBackend gpu;
-    // TODO(4.2a2): drop this skip once the GPU visibility raster discards masked pixels.
-    SKIP("the GPU backend draws masked materials as opaque until task 4.2a2");
     platform::ThreadPool pool(8);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     prep::PreparedScene scene = disc_scene(64, pool);

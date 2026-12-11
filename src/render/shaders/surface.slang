@@ -1,6 +1,8 @@
-// The surface reconstruction of PLAN 5.4.1: a triangle of a draw-instance from its id, and the
-// material slots sampled through it. Bindings and layouts match src/render/gpu/shading.h,
-// scene_geometry.h and scene_materials.h.
+// The surface reconstruction of PLAN 5.4.1 that the visibility raster's masked draws and shading
+// both run, so a masked pixel's opacity reads the barycentrics, derivatives and texels shading
+// would: a triangle of a draw-instance from its id, and the material slots sampled through it.
+// Bindings and layouts match src/render/gpu/visibility.h, scene_geometry.h and
+// scene_materials.h.
 
 // SceneGeometry::NONE, and a MaterialSlot without a texture.
 static const uint NONE = 0xFFFFFFFF;
@@ -51,6 +53,7 @@ struct Material
     float4 metallic_roughness; // metallic, roughness, normal scale, occlusion strength
     float4 specular;           // specular-glossiness F0
     uint4 flags;               // MATERIAL_ bits, layer mask, layer offset
+    float4 opacity;            // factor, alpha cutoff
     Slot base_color_texture;
     Slot metallic_texture;
     Slot roughness_texture;
@@ -59,6 +62,7 @@ struct Material
     Slot occlusion_texture;
     Slot specular_texture;
     Slot glossiness_texture;
+    Slot opacity_texture; // the source prep chose; no texture for the factor alone
 };
 
 // Rows x, y and w of projection times view for camera-relative points, and the render size in

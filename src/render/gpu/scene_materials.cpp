@@ -28,7 +28,7 @@ namespace render::gpu
         constexpr uint32_t NONE = 0xFFFFFFFFU;
         constexpr float HALF_MAX = 65504.0f;
         static_assert(sizeof(MaterialSlot) == 48);
-        static_assert(sizeof(MaterialRecord) == 464);
+        static_assert(sizeof(MaterialRecord) == 528);
         static_assert(sizeof(TextureRecord) == 16);
         // shade.slang reads a layer block's prep::TextureSlot as these words.
         static_assert(sizeof(prep::TextureSlot) == 40 && offsetof(prep::TextureSlot, uv_set) == 4);
@@ -236,6 +236,25 @@ namespace render::gpu
             return out;
         }
 
+        // The slot resolved opacity reads, by prep::Material::opacity_source.
+        prep::TextureSlot opacity_slot(const prep::Material &m)
+        {
+            switch (m.opacity_source)
+            {
+            case prep::OpacitySource::Factor:
+                break;
+            case prep::OpacitySource::ColorAlpha:
+            {
+                prep::TextureSlot slot = m.base_color_texture;
+                slot.channel = static_cast<uint32_t>(prep::Channel::A);
+                return slot;
+            }
+            case prep::OpacitySource::OpacityTexture:
+                return m.opacity_texture;
+            }
+            return {};
+        }
+
         void check_image_slots(const prep::PreparedScene &scene, std::span<const ImageSlots> images)
         {
             if (images.size() != scene.images.size())
@@ -258,6 +277,7 @@ namespace render::gpu
                                                        m.occlusion_texture.scale },
                                .specular = padded(m.specular, 0.0f),
                                .flags = { m.unlit ? MATERIAL_UNLIT : 0U, m.layer_mask, m.layer_offset, 0U },
+                               .opacity = { m.base_color.w, m.alpha_cutoff, 0.0f, 0.0f },
                                .base_color_texture = slot(m.base_color_texture, true),
                                .metallic_texture = slot(m.metallic_texture, false),
                                .roughness_texture = slot(m.roughness_texture, false),
@@ -265,7 +285,8 @@ namespace render::gpu
                                .normal_texture = slot(m.normal_texture, false),
                                .occlusion_texture = slot(m.occlusion_texture, false),
                                .specular_texture = slot(m.specular_texture, true),
-                               .glossiness_texture = slot(m.glossiness_texture, false) };
+                               .glossiness_texture = slot(m.glossiness_texture, false),
+                               .opacity_texture = slot(opacity_slot(m), false) };
         if (m.specular_glossiness)
         {
             record.flags[0] |= MATERIAL_SPECULAR_GLOSSINESS;

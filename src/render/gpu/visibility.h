@@ -1,13 +1,15 @@
 #pragma once
 
 // The visibility raster of PLAN 5.3 on the GPU: depth and a 64-bit id per render pixel for the
-// frame's opaque triangles, and the one-texel reads behind Backend::id_at and depth_at.
+// frame's opaque and masked triangles, the frame's draw tables that shading reads too, and the
+// one-texel reads behind Backend::id_at and depth_at.
 
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
 #include "src/render/backend.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_geometry.h"
+#include "src/render/gpu/scene_materials.h"
 #include "src/render/queries.h"
 
 #include <array>
@@ -17,10 +19,20 @@
 
 namespace render::gpu
 {
-    // Set 0 storage buffers of visibility.slang.
+    // Set 0 storage buffers of visibility.slang and surface.slang; shading.h has those only shading
+    // reads.
     inline constexpr uint32_t POSITIONS_BINDING = 0;
     inline constexpr uint32_t INSTANCES_BINDING = 1;
     inline constexpr uint32_t PROBE_BINDING = 2;
+    inline constexpr uint32_t INDICES_BINDING = 3;
+    inline constexpr uint32_t COLORS_BINDING = 5;
+    inline constexpr uint32_t UVS_BINDING = 6;
+    inline constexpr uint32_t PRIMITIVES_BINDING = 7;
+    inline constexpr uint32_t UV_SETS_BINDING = 8;
+    inline constexpr uint32_t DRAWS_BINDING = 9;
+    inline constexpr uint32_t INSTANCE_DRAWS_BINDING = 10;
+    inline constexpr uint32_t MATERIALS_BINDING = 11;
+    inline constexpr uint32_t CLIP_BINDING = 17;
     // The id target as a storage image, for the composite and the probe.
     inline constexpr uint32_t ID_BINDING = FIRST_STORAGE_IMAGE_BINDING + 1;
     // The bindless slot holding the depth target.
@@ -28,10 +40,15 @@ namespace render::gpu
     // Id x of a pixel no geometry covers.
     inline constexpr uint32_t NO_GEOMETRY = 0xFFFFFFFFU;
 
+    // Rows x, y and w of the view's projection times view, which take camera-relative points to
+    // the homogeneous 2D clip space the masked raster and shading reconstruct triangles in.
+    [[nodiscard]] std::array<std::array<float, 4>, 3> clip_rows(const frame::View &view);
+
     class Visibility
     {
       public:
-        // Creates the raster pipelines for every cull mode and front face, and the probe.
+        // Creates the opaque raster pipelines for every cull mode and front face, and the probe.
+        // The masked ones are created on first use.
         explicit Visibility(Device &device);
         ~Visibility();
 
@@ -44,9 +61,11 @@ namespace render::gpu
         // corner. Binds the id target and the depth slot when they are recreated.
         void grow(uint32_t width, uint32_t height);
 
-        // Writes the instance table and the indirect commands of `frame`'s opaque draws and keeps
-        // what id_at and depth_at need. Call after grow() with the frame's render size.
-        void prepare(const frame::FrameDesc &frame, const SceneGeometry &geometry);
+        // Writes the instance and draw tables and the indirect commands of `frame`'s opaque and
+        // masked draws and keeps what id_at and depth_at need. Call after grow() with the frame's
+        // render size. Throws std::invalid_argument for a draw naming a material the scene does
+        // not have or instances past the frame's.
+        void prepare(const frame::FrameDesc &frame, const SceneGeometry &geometry, const SceneMaterials &materials);
 
         // The raster pass of the prepared frame.
         [[nodiscard]] Pass raster() const;
@@ -55,8 +74,12 @@ namespace render::gpu
         void clear_frame();
 
         [[nodiscard]] TextureHandle id_target() const { return m_ids; }
-        // The prepared frame's instance transforms, which shading reads too.
+        // The prepared frame's tables, which shading reads too: the instance transforms, per draw
+        // its primitive record (SceneGeometry::NONE for draws the raster leaves out) and
+        // material, and per instance its draw.
         [[nodiscard]] BufferHandle instance_buffer() const { return m_instances; }
+        [[nodiscard]] BufferHandle draw_buffer() const { return m_draws; }
+        [[nodiscard]] BufferHandle instance_draw_buffer() const { return m_instance_draws; }
 
         // Each call executes on the device: one texel of each target is copied to the host.
         [[nodiscard]] std::optional<Hit> id_at(uint32_t x, uint32_t y) const;
@@ -81,7 +104,9 @@ namespace render::gpu
             uint32_t first_instance = 0;
         };
 
-        // Indirect commands per pipeline, in m_pipelines order.
+        // Indirect commands per pipeline, in m_pipelines order: the opaque ones first, so masked
+        // fragments behind opaque surfaces fail the depth test before their shader runs where the
+        // driver allows it.
         struct Group
         {
             uint32_t first = 0;
@@ -91,9 +116,12 @@ namespace render::gpu
         [[nodiscard]] std::optional<Texel> probe(uint32_t x, uint32_t y) const;
         void
         reserve_buffer(BufferHandle &buffer, uint64_t &capacity, uint64_t size, BufferUsage usage, const char *name);
+        void create_pipeline(size_t key);
 
         Device *m_device;
-        std::array<PipelineHandle, 4> m_pipelines; // index: cull back * 2 + clockwise front face
+        // Index: masked * 4 + cull back * 2 + clockwise front face; masked pipelines stay null
+        // until a frame draws with them.
+        std::array<PipelineHandle, 8> m_pipelines;
         PipelineHandle m_probe_pipeline;
 
         TextureHandle m_depth;
@@ -105,16 +133,24 @@ namespace render::gpu
         uint64_t m_instance_capacity = 0; // bytes
         BufferHandle m_commands;
         uint64_t m_command_capacity = 0; // bytes
+        BufferHandle m_draws;
+        uint64_t m_draw_capacity = 0; // bytes
+        BufferHandle m_instance_draws;
+        uint64_t m_instance_draw_capacity = 0; // bytes
+        BufferHandle m_clip;
         BufferHandle m_probe;
         BufferHandle m_probe_readback;
 
         // The prepared frame.
         BufferHandle m_positions;
         BufferHandle m_indices;
-        std::array<Group, 4> m_groups{};
+        std::vector<Access> m_masked_reads; // what masked fragments read besides the raster's own
+        std::array<Group, 8> m_groups{};
         std::array<mat4, 2> m_raster_push{}; // view, then projection
         FrameQueries m_queries;              // the render size, and what id_at and depth_at need
-        std::array<std::vector<Command>, 4> m_buckets;
+        std::array<std::vector<Command>, 8> m_buckets;
         std::vector<Command> m_command_list;
+        std::vector<std::array<uint32_t, 4>> m_draw_records;
+        std::vector<uint32_t> m_instance_draw_list;
     };
 } // namespace render::gpu

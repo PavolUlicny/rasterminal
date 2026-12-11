@@ -6,7 +6,10 @@
 #include "src/math/projection.h"
 #include "src/platform/expected.h"
 #include "src/platform/progress.h"
+#include "src/platform/thread_pool.h"
+#include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
+#include "src/prep/texture_mips.h"
 #include "src/render/backend.h"
 #include "src/render/gpu/vulkan/vk.h"
 #include "src/render/image.h"
@@ -21,6 +24,7 @@
 #include <cstdlib>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -85,17 +89,14 @@ namespace
         return transform;
     }
 
-    // The eye at the origin looking down -Z, with a solid blue background.
-    frame::FrameDesc frame_of(uint32_t width, uint32_t height, bool orthographic = false)
+    frame::FrameDesc frame_with(uint32_t width, uint32_t height, const mat4 &projection, bool orthographic)
     {
         frame::FrameDesc f;
         f.look.background = frame::Background::Color;
         f.look.tone_mapper = frame::ToneMapper::None;
         f.look.background_colors = { vec3{ 0.2f, 0.4f, 0.8f }, vec3{ 0.0f, 0.0f, 0.0f } };
         frame::View &v = f.view;
-        const float aspect = static_cast<float>(width) / static_cast<float>(height);
-        v.projection = orthographic ? orthographic_reverse_z(2.0f, aspect, ZNEAR, 100.0f)
-                                    : perspective_reverse_z(YFOV, aspect, ZNEAR);
+        v.projection = projection;
         v.projection_kind = orthographic ? scene::Projection::Orthographic : scene::Projection::Perspective;
         const std::optional<mat4> inverse_projection = inverse(v.projection);
         ASSERT_TRUE(inverse_projection.has_value());
@@ -110,6 +111,18 @@ namespace
         return f;
     }
 
+    // The eye at the origin looking down -Z, with a solid blue background.
+    frame::FrameDesc frame_of(uint32_t width, uint32_t height, bool orthographic = false)
+    {
+        const float aspect = static_cast<float>(width) / static_cast<float>(height);
+        return frame_with(
+            width, height,
+            orthographic ? orthographic_reverse_z(2.0f, aspect, ZNEAR, 100.0f)
+                         : perspective_reverse_z(YFOV, aspect, ZNEAR),
+            orthographic
+        );
+    }
+
     struct DrawSpec
     {
         uint32_t mesh = 0;
@@ -119,6 +132,7 @@ namespace
         std::vector<uint32_t> nodes;
         bool cull_back = false;
         bool flip_winding = false;
+        frame::DrawClass draw_class = frame::DrawClass::Opaque;
     };
 
     void add_draw(frame::FrameDesc &f, const DrawSpec &spec)
@@ -131,6 +145,7 @@ namespace
         draw.instance_count = static_cast<uint32_t>(spec.instances.size());
         draw.cull_back = spec.cull_back;
         draw.flip_winding = spec.flip_winding;
+        draw.draw_class = spec.draw_class;
         f.draws.push_back(draw);
         f.instances.insert(f.instances.end(), spec.instances.begin(), spec.instances.end());
         f.instance_nodes.insert(f.instance_nodes.end(), spec.nodes.begin(), spec.nodes.end());
@@ -592,4 +607,443 @@ TEST(gpu_visibility, validation_messages_fail_backend_tests)
         failed = true;
     }
     ASSERT_TRUE(failed);
+}
+
+// Masked materials (PLAN 5.3): squares whose texture holds a hard-edged disc in alpha, drawn as
+// frame::DrawClass::Mask, so a pixel shows the square only inside the disc. The cases follow
+// cpu_masked in tests/render/test_cpu_visibility.cpp, but read coverage from the image: GPU id_at
+// reads back one pixel per call.
+namespace
+{
+    constexpr double DISC_RADIUS = 0.35; // in texture coordinates, around (0.5, 0.5)
+    // An orthographic view of PIXEL_FRAME square pixels where world x and y are pixel coordinates
+    // centered on the frame (pixel_point), so squares land exactly where a test puts them.
+    constexpr uint32_t PIXEL_FRAME = 64;
+
+    // How far texture coordinates (u, v) lie inside the disc's edge, in texture coordinates.
+    double disc_inside_by(double u, double v)
+    {
+        return DISC_RADIUS - std::hypot(u - 0.5, v - 0.5);
+    }
+
+    // The fraction of a `size` square image's texels whose centers lie inside the disc: the area
+    // its alpha encodes.
+    double disc_fraction(uint32_t size)
+    {
+        size_t inside = 0;
+        for (uint32_t y = 0; y < size; ++y)
+        {
+            for (uint32_t x = 0; x < size; ++x)
+            {
+                inside += disc_inside_by((x + 0.5) / size, (y + 0.5) / size) >= 0.0 ? 1U : 0U;
+            }
+        }
+        return static_cast<double>(inside) / (static_cast<double>(size) * size);
+    }
+
+    // A `size` square white RGBA8 image whose alpha is 255 at texels with centers inside the disc
+    // and 0 elsewhere, with the mips prep makes for a mask of cutoff 0.5.
+    prep::PreparedImage disc_image(uint32_t size, platform::ThreadPool &pool)
+    {
+        std::vector<uint8_t> top(size_t{ size } * size * 4, 255);
+        for (uint32_t y = 0; y < size; ++y)
+        {
+            for (uint32_t x = 0; x < size; ++x)
+            {
+                const double u = (x + 0.5) / size;
+                const double v = (y + 0.5) / size;
+                top[(((size_t{ y } * size) + x) * 4) + 3] = disc_inside_by(u, v) >= 0.0 ? 255 : 0;
+            }
+        }
+        prep::PreparedImage image;
+        image.format = prep::TexelFormat::RGBA8;
+        image.srgb = true;
+        image.linear = true;
+        prep::lay_out_levels(image, size, size, std::move(top));
+        prep::generate_mips(image, { .srgb = true, .coverage_cutoff = 0.5f }, &pool);
+        return image;
+    }
+
+    // A `size` square RGBA8 image whose red rises with u, one step per texel, and whose green
+    // holds the opposite.
+    prep::PreparedImage ramp_image(uint32_t size, platform::ThreadPool &pool)
+    {
+        std::vector<uint8_t> top(size_t{ size } * size * 4, 255);
+        for (uint32_t y = 0; y < size; ++y)
+        {
+            for (uint32_t x = 0; x < size; ++x)
+            {
+                const auto value = static_cast<uint8_t>(std::lround(255.0 * (x + 0.5) / size));
+                top[((size_t{ y } * size) + x) * 4] = value;
+                top[(((size_t{ y } * size) + x) * 4) + 1] = static_cast<uint8_t>(255 - value);
+            }
+        }
+        prep::PreparedImage ramp;
+        ramp.format = prep::TexelFormat::RGBA8;
+        ramp.srgb = true;
+        ramp.linear = true;
+        prep::lay_out_levels(ramp, size, size, std::move(top));
+        prep::generate_mips(ramp, {}, &pool);
+        return ramp;
+    }
+
+    // The square [-1, 1] squared at z = 0 facing +Z, texture coordinates (0, 0) to (1, 1) with v
+    // up, and vertex colors whose alphas are `alpha` at the corners left to right when given.
+    prep::PreparedPrimitive textured_square(std::optional<std::array<float, 2>> alpha = std::nullopt)
+    {
+        prep::PreparedPrimitive p;
+        p.positions = { { -1.0f, -1.0f, 0.0f }, { 1.0f, -1.0f, 0.0f }, { 1.0f, 1.0f, 0.0f }, { -1.0f, 1.0f, 0.0f } };
+        p.uvs.push_back({ { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } });
+        if (alpha)
+        {
+            for (const vec3 &q : p.positions)
+            {
+                const float a = q.x < 0.0f ? (*alpha)[0] : (*alpha)[1];
+                p.colors.push_back({ 65535, 65535, 65535, static_cast<uint16_t>(std::lround(a * 65535.0f)) });
+            }
+        }
+        p.indices = { 0, 1, 2, 0, 2, 3 };
+        return p;
+    }
+
+    // A black dielectric emitting linear `emission`.
+    prep::Material glow(float emission)
+    {
+        prep::Material m;
+        m.base_color = { 0.0f, 0.0f, 0.0f, 1.0f };
+        m.emissive = { emission, emission, emission };
+        return m;
+    }
+
+    // The STAND_IN glow masked by `texture`'s alpha, or by the factor alone without one.
+    prep::Material masked_glow(uint32_t texture, float cutoff = 0.5f)
+    {
+        prep::Material m = glow(0.5f);
+        m.alpha_class = prep::AlphaClass::Mask;
+        m.alpha_cutoff = cutoff;
+        m.base_color_texture.texture = texture;
+        m.opacity_source = texture != prep::NO_TEXTURE ? prep::OpacitySource::ColorAlpha : prep::OpacitySource::Factor;
+        return m;
+    }
+
+    // Mesh 0 the textured square, texture 0 a `size` disc, material 0 masked by it and material 1
+    // an opaque glow dimmer than STAND_IN.
+    prep::PreparedScene disc_scene(uint32_t size, platform::ThreadPool &pool)
+    {
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of({ textured_square() }));
+        scene.images.push_back(disc_image(size, pool));
+        scene.samplers.emplace_back();
+        scene.textures.push_back({ 0, 0 });
+        scene.materials = { masked_glow(0), glow(0.1f) };
+        return scene;
+    }
+
+    frame::FrameDesc pixel_frame()
+    {
+        constexpr float half = PIXEL_FRAME / 2.0f;
+        return frame_with(PIXEL_FRAME, PIXEL_FRAME, orthographic_reverse_z(half, 1.0f, ZNEAR, 100.0f), true);
+    }
+
+    // The square scaled to `half` pixels around pixel (cx, cy) of pixel_frame(), at distance
+    // `distance`.
+    frame::InstanceTransform square_at(float cx, float cy, float half, float distance = 1.0f)
+    {
+        constexpr float frame_half = PIXEL_FRAME / 2.0f;
+        frame::InstanceTransform t;
+        t.rows = { vec4{ half, 0.0f, 0.0f, cx - frame_half }, vec4{ 0.0f, half, 0.0f, frame_half - cy },
+                   vec4{ 0.0f, 0.0f, 1.0f, -distance } };
+        return t;
+    }
+
+    DrawSpec masked_draw(const frame::InstanceTransform &instance, uint32_t node, uint32_t material = 0)
+    {
+        return {
+            .material = material, .instances = { instance }, .nodes = { node }, .draw_class = frame::DrawClass::Mask
+        };
+    }
+
+    // Where a test's disc lies: on a square_at(cx, cy, half), with pixels closer to its edge than
+    // `margin` in texture coordinates left out.
+    struct Disc
+    {
+        double cx = 0.0;
+        double cy = 0.0;
+        double half = 0.0;
+        double margin = 0.0;
+    };
+
+    // Pixels inside the disc show STAND_IN and those outside it `behind`'s pixel, except where
+    // `front` is given and shows more than `behind`. Returns how many pixels show STAND_IN.
+    size_t expect_disc(const Pixels &image, const Disc &disc, const Pixels &behind, const Pixels *front = nullptr)
+    {
+        size_t shown = 0;
+        for (uint32_t y = 0; y < image.height; ++y)
+        {
+            for (uint32_t x = 0; x < image.width; ++x)
+            {
+                const Pixel got = image.at(x, y);
+                shown += got == STAND_IN ? 1U : 0U;
+                if (front != nullptr && front->at(x, y) != behind.at(x, y))
+                {
+                    if (got != front->at(x, y))
+                    {
+                        ASSERT_FAIL("pixel " + std::to_string(x) + "," + std::to_string(y) + " should show the front");
+                    }
+                    continue;
+                }
+                const double u = (x + 0.5 - (disc.cx - disc.half)) / (2.0 * disc.half);
+                const double v = 1.0 - ((y + 0.5 - (disc.cy - disc.half)) / (2.0 * disc.half));
+                const double inside = disc_inside_by(u, v);
+                if (std::abs(inside) <= disc.margin)
+                {
+                    continue;
+                }
+                if (got != (inside > 0.0 ? STAND_IN : behind.at(x, y)))
+                {
+                    ASSERT_FAIL(
+                        "pixel " + std::to_string(x) + "," + std::to_string(y) +
+                        (inside > 0.0 ? " should show the disc" : " should be a hole")
+                    );
+                }
+            }
+        }
+        return shown;
+    }
+} // namespace
+
+// Magnified four times: the mask follows the disc to within a texel.
+TEST(gpu_masked, coverage)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(4);
+    upload(*gpu, disc_scene(16, pool));
+    const Pixels empty = pixels_of(gpu->render(pixel_frame()));
+    frame::FrameDesc f = pixel_frame();
+    add_draw(f, masked_draw(square_at(32.0f, 32.0f, 32.0f), 4));
+    const Pixels image = pixels_of(gpu->render(f));
+    const size_t shown = expect_disc(image, { 32.0, 32.0, 32.0, 1.0 / 16.0 }, empty);
+    const double area = disc_fraction(16) * PIXEL_FRAME * PIXEL_FRAME;
+    ASSERT_NEAR(static_cast<double>(shown), area, area * 0.03);
+    const std::optional<render::Hit> hit = gpu->id_at(32, 32);
+    ASSERT_TRUE(hit.has_value());
+    ASSERT_EQ(hit->node, 4u);
+    ASSERT_FALSE(gpu->id_at(2, 2).has_value());
+}
+
+// Eight texels per pixel, so the samples read level 3: the coverage-preserving mips keep the
+// disc's area, and the edge stays within a pixel's footprint.
+TEST(gpu_masked, minified)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(4);
+    upload(*gpu, disc_scene(256, pool));
+    const Pixels empty = pixels_of(gpu->render(pixel_frame()));
+    frame::FrameDesc f = pixel_frame();
+    add_draw(f, masked_draw(square_at(32.0f, 32.0f, 16.0f), 0));
+    const Pixels image = pixels_of(gpu->render(f));
+    const size_t shown = expect_disc(image, { 32.0, 32.0, 16.0, 1.0 / 32.0 }, empty);
+    const double area = disc_fraction(256) * 32.0 * 32.0;
+    ASSERT_NEAR(static_cast<double>(shown), area, area * 0.05);
+}
+
+// A masked pixel that fails the test leaves depth and id as they were, whatever the order.
+TEST(gpu_masked, depth_order)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(4);
+    upload(*gpu, disc_scene(32, pool));
+    const DrawSpec front_mask = masked_draw(square_at(32.0f, 32.0f, 30.0f, 1.0f), 0);
+    const DrawSpec back_mask = masked_draw(square_at(32.0f, 32.0f, 30.0f, 2.0f), 0);
+    const DrawSpec front_opaque = { .material = 1,
+                                    .instances = { square_at(30.0f, 34.0f, 16.0f, 1.0f) },
+                                    .nodes = { 1 } };
+    const DrawSpec back_opaque = { .material = 1,
+                                   .instances = { square_at(30.0f, 34.0f, 28.0f, 2.0f) },
+                                   .nodes = { 1 } };
+    const Pixels empty = pixels_of(gpu->render(pixel_frame()));
+    const auto alone = [&](const DrawSpec &d)
+    {
+        frame::FrameDesc f = pixel_frame();
+        add_draw(f, d);
+        return pixels_of(gpu->render(f));
+    };
+    const Pixels back = alone(back_opaque);
+    const Pixels front = alone(front_opaque);
+    constexpr Disc disc = { 32.0, 32.0, 30.0, 1.0 / 32.0 };
+
+    for (const bool mask_first : { true, false })
+    {
+        // Holes show the opaque square behind: pixel (5, 60) lies outside the disc and on it.
+        frame::FrameDesc f = pixel_frame();
+        add_draw(f, mask_first ? front_mask : back_opaque);
+        add_draw(f, mask_first ? back_opaque : front_mask);
+        ASSERT_TRUE(expect_disc(pixels_of(gpu->render(f)), disc, back) > 100);
+        const uint32_t opaque = mask_first ? 1 : 0;
+        expect_hit(gpu->id_at(5, 60), { .draw = opaque, .instance = opaque, .primitive = 0, .node = 1, .material = 1 });
+        const std::optional<render::Hit> inside = gpu->id_at(32, 32);
+        ASSERT_TRUE(inside.has_value());
+        ASSERT_EQ(inside->draw, 1 - opaque);
+
+        // The opaque square in front wins.
+        frame::FrameDesc g = pixel_frame();
+        add_draw(g, mask_first ? back_mask : front_opaque);
+        add_draw(g, mask_first ? front_opaque : back_mask);
+        ASSERT_TRUE(expect_disc(pixels_of(gpu->render(g)), disc, empty, &front) > 100);
+    }
+}
+
+// Opacity from the factor alone, from an opacity texture's channel and from vertex alpha, each
+// crossing the cutoff.
+TEST(gpu_masked, resolved_opacity)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(4);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ textured_square() }));
+    scene.meshes.push_back(mesh_of({ textured_square(std::array<float, 2>{ 0.0f, 1.0f }) }));
+    scene.images.push_back(ramp_image(PIXEL_FRAME, pool));
+    scene.samplers.emplace_back();
+    scene.textures.push_back({ 0, 0 });
+
+    // Each material with the opacity it gives at u and the mesh it draws.
+    struct Case
+    {
+        prep::Material material;
+        uint32_t mesh;
+        double (*opacity)(double u);
+    };
+    std::vector<Case> cases;
+    for (const float factor : { 0.4f, 0.6f })
+    {
+        prep::Material m = masked_glow(prep::NO_TEXTURE);
+        m.base_color.w = factor;
+        cases.push_back({ m, 0, factor < 0.5f ? +[](double) { return 0.4; } : +[](double) { return 0.6; } });
+    }
+    for (const prep::Channel channel : { prep::Channel::R, prep::Channel::G })
+    {
+        prep::Material m = masked_glow(prep::NO_TEXTURE, 0.3f);
+        m.opacity_source = prep::OpacitySource::OpacityTexture;
+        m.opacity_texture.texture = 0;
+        m.opacity_texture.channel = static_cast<uint32_t>(channel);
+        cases.push_back({ m, 0, channel == prep::Channel::R ? +[](double u) { return u; } : +[](double u) {
+                             return 1.0 - u;
+                         } });
+    }
+    {
+        prep::Material m = masked_glow(prep::NO_TEXTURE, 0.7f);
+        cases.push_back({ m, 1, [](double u) { return u; } });
+        m.base_color.w = 0.5f;
+        m.alpha_cutoff = 0.2f;
+        cases.push_back({ m, 1, [](double u) { return 0.5 * u; } });
+    }
+    for (const Case &c : cases)
+    {
+        scene.materials.push_back(c.material);
+    }
+    upload(*gpu, scene);
+    const Pixels empty = pixels_of(gpu->render(pixel_frame()));
+
+    for (uint32_t m = 0; m < cases.size(); ++m)
+    {
+        const Case &c = cases[m];
+        frame::FrameDesc f = pixel_frame();
+        add_draw(
+            f, { .mesh = c.mesh,
+                 .material = m,
+                 .instances = { square_at(32.0f, 32.0f, 32.0f) },
+                 .nodes = { 0 },
+                 .draw_class = frame::DrawClass::Mask }
+        );
+        const Pixels image = pixels_of(gpu->render(f));
+        const auto cutoff = static_cast<double>(c.material.alpha_cutoff);
+        size_t shown = 0;
+        for (uint32_t y = 0; y < PIXEL_FRAME; ++y)
+        {
+            for (uint32_t x = 0; x < PIXEL_FRAME; ++x)
+            {
+                const double opacity = c.opacity((x + 0.5) / PIXEL_FRAME);
+                const Pixel got = image.at(x, y);
+                ASSERT_TRUE(got == STAND_IN || got == empty.at(x, y));
+                const bool hit = got == STAND_IN;
+                shown += hit ? 1U : 0U;
+                // Within a pixel of the crossing, the texel quantization may go either way.
+                if (std::abs(opacity - cutoff) > 1.5 / PIXEL_FRAME && hit != (opacity >= cutoff))
+                {
+                    ASSERT_FAIL(
+                        "material " + std::to_string(m) + " at pixel " + std::to_string(x) + "," + std::to_string(y)
+                    );
+                }
+            }
+        }
+        ASSERT_TRUE(shown > 0 || c.opacity(1.0) < cutoff);
+        ASSERT_TRUE(shown < size_t{ PIXEL_FRAME } * PIXEL_FRAME || c.opacity(0.0) >= cutoff);
+    }
+}
+
+// Single-sided masked draws cull back faces, double-sided ones do not, and a mirrored instance
+// flips which face is in front.
+TEST(gpu_masked, culling)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(4);
+    upload(*gpu, disc_scene(32, pool));
+    const Pixels empty = pixels_of(gpu->render(pixel_frame()));
+    // Turned half a turn about y: the back face shows, at the same place.
+    frame::InstanceTransform turned = square_at(32.0f, 32.0f, 30.0f);
+    turned.rows[0].x = -turned.rows[0].x;
+    turned.rows[2].z = -1.0f;
+    frame::InstanceTransform mirrored = square_at(32.0f, 32.0f, 30.0f);
+    mirrored.rows[0].x = -mirrored.rows[0].x;
+
+    const auto image_of = [&](const frame::InstanceTransform &instance, bool cull_back, bool flip_winding)
+    {
+        frame::FrameDesc f = pixel_frame();
+        DrawSpec d = masked_draw(instance, 0);
+        d.cull_back = cull_back;
+        d.flip_winding = flip_winding;
+        add_draw(f, d);
+        return pixels_of(gpu->render(f));
+    };
+    constexpr Disc disc = { 32.0, 32.0, 30.0, 1.0 / 32.0 };
+    ASSERT_TRUE(expect_disc(image_of(square_at(32.0f, 32.0f, 30.0f), true, false), disc, empty) > 100);
+    ASSERT_TRUE(expect_disc(image_of(turned, false, false), disc, empty) > 100);
+    ASSERT_TRUE(expect_disc(image_of(mirrored, true, true), disc, empty) > 100);
+    ASSERT_TRUE(image_of(turned, true, false).rgba == empty.rgba);
+    ASSERT_TRUE(image_of(mirrored, true, false).rgba == empty.rgba);
+}
+
+// A masked draw that keeps every pixel shades exactly as the same draw opaque: the ids it writes
+// feed the same reconstruction. The ramp base color under an ambient light makes the color depend
+// on the texture coordinates.
+TEST(gpu_masked, kept_pixels_shade_as_opaque)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(4);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ textured_square() }));
+    scene.images.push_back(ramp_image(16, pool));
+    scene.samplers.emplace_back();
+    scene.textures.push_back({ 0, 0 });
+    prep::Material m;
+    m.base_color_texture.texture = 0;
+    m.alpha_class = prep::AlphaClass::Mask;
+    scene.materials = { m };
+    upload(*gpu, scene);
+
+    std::vector<Pixels> images;
+    for (const frame::DrawClass draw_class : { frame::DrawClass::Opaque, frame::DrawClass::Mask })
+    {
+        frame::FrameDesc f = pixel_frame();
+        f.lights.push_back({ .type = frame::LightType::Ambient, .radiance = { 0.8f, 0.8f, 0.8f } });
+        add_draw(f, { .instances = { square_at(32.0f, 32.0f, 24.0f) }, .nodes = { 0 }, .draw_class = draw_class });
+        images.push_back(pixels_of(gpu->render(f)));
+    }
+    ASSERT_TRUE(images[0].rgba == images[1].rgba);
+    std::set<uint8_t> reds;
+    for (size_t i = 0; i < images[0].rgba.size(); i += 4)
+    {
+        reds.insert(images[0].rgba[i]);
+    }
+    ASSERT_TRUE(reds.size() > 10);
 }

@@ -158,12 +158,14 @@ namespace render
                 grow_targets(width, height);
                 m_visibility.grow(width, height);
                 m_shading.grow(width, height);
-                m_visibility.prepare(frame, m_geometry);
+                m_visibility.prepare(frame, m_geometry, m_materials);
                 m_shading.prepare(
                     frame, { .geometry = &m_geometry,
                              .materials = &m_materials,
                              .environments = &m_environments,
                              .instances = m_visibility.instance_buffer(),
+                             .draws = m_visibility.draw_buffer(),
+                             .instance_draws = m_visibility.instance_draw_buffer(),
                              .ids = m_visibility.id_target() }
                 );
 

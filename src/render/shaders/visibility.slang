@@ -1,6 +1,21 @@
-// The visibility raster of PLAN 5.3 for opaque triangles, and the one-texel probe behind
-// Backend::id_at and depth_at. Bindings and push constants match src/render/gpu/visibility.h and
-// visibility.cpp.
+// The visibility raster of PLAN 5.3 for opaque and masked triangles, and the one-texel probe
+// behind Backend::id_at and depth_at. Bindings and push constants match
+// src/render/gpu/visibility.h and visibility.cpp.
+
+typealias real = float;
+typealias real2 = float2;
+typealias real3 = float3;
+typealias real4 = float4;
+typealias mask = bool;
+typealias ivec = int;
+typealias uvec = uint;
+typealias sint = int;
+typealias sreal = float;
+
+#include "shared/brdf.slang"
+#include "shared/ibl.slang"
+#include "shared/material.slang"
+#include "surface.slang"
 
 // RasterPush: camera-space rotation, then the projection the backend fitted to its targets.
 struct RasterPush
@@ -17,19 +32,12 @@ struct ProbePush
     uint unused;
 };
 
-// frame::InstanceTransform: a row-major 3x4 affine transform to camera-relative space, which
-// already includes the mesh origin.
-struct Instance
-{
-    float4 rows[3];
-};
-
 [[vk::push_constant]] ConstantBuffer<RasterPush> raster_push;
 [[vk::push_constant]] ConstantBuffer<ProbePush> probe_push;
 
-[[vk::binding(0, 0)]] ByteAddressBuffer positions; // float3 per vertex, relative to the mesh origin
-[[vk::binding(1, 0)]] StructuredBuffer<Instance> instances;
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> probe_out;
+// gpu::CLIP_BINDING: the masked fragments' clip space.
+[[vk::binding(17, 0)]] StructuredBuffer<Clip> clips;
 // gpu::ID_BINDING
 [[vk::binding(33, 0)]] [format("rg32ui")] RWTexture2D<uint2> ids;
 
@@ -55,6 +63,43 @@ Varyings visibility_vertex(uint vertex: SV_VulkanVertexID, uint instance: SV_Vul
 [shader("fragment")]
 uint2 visibility_fragment(nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID) : SV_Target
 {
+    return uint2(instance, primitive);
+}
+
+// A masked material's fragment (PLAN 5.3): the resolved opacity at the pixel center, from the
+// barycentrics and derivatives shading reconstructs there, against the material's cutoff. NaN
+// opacity is discarded too.
+[shader("fragment")]
+uint2 visibility_masked(
+    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID) : SV_Target
+{
+    const Draw draw = draws[instance_draws[instance]];
+    const Primitive record = primitives[draw.primitive];
+    const uint3 local = indices.Load3((record.first_index + (primitive * 3)) * 4);
+    const uint3 vertex = local + record.first_vertex;
+    const Instance t = instances[instance];
+    Corners c = corners_of(clips[0], transformed(t, position_of(vertex.x)), transformed(t, position_of(vertex.y)),
+                           transformed(t, position_of(vertex.z)), uint2(position.xy));
+    c.vertex = vertex;
+
+    const Slot slot = materials[draw.material].opacity_texture;
+    float source = 1.0;
+    if (slot.info.x != NONE)
+    {
+        source = channel_of(sample_slot(record, c, slot), slot.info.w);
+    }
+    float vertex_alpha = 1.0;
+    if (record.first_color != NONE)
+    {
+        vertex_alpha = (color_of(record.first_color + local.x).w * c.b.x) +
+                       (color_of(record.first_color + local.y).w * c.b.y) +
+                       (color_of(record.first_color + local.z).w * c.b.z);
+    }
+    const float2 opacity = materials[draw.material].opacity.xy;
+    if (!(resolved_opacity(opacity.x, source, vertex_alpha) >= opacity.y))
+    {
+        discard;
+    }
     return uint2(instance, primitive);
 }
 

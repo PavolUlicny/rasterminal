@@ -91,14 +91,12 @@ namespace render::gpu
             m_device->create_buffer({ .size = sizeof(ShadeFrame), .usage = { .storage = true }, .name = "shade frame" }
             );
         m_device->bind_storage_buffer(SHADE_FRAME_BINDING, m_frame);
-        reserve(m_draws, m_draw_capacity, FIRST_CAPACITY * 16, "shade draws");
-        reserve(m_instance_draws, m_instance_draw_capacity, FIRST_CAPACITY * 4, "instance draws");
         reserve(m_lights, m_light_capacity, FIRST_CAPACITY * sizeof(LightRecord), "lights");
     }
 
     Shading::~Shading()
     {
-        for (const BufferHandle buffer : { m_frame, m_draws, m_instance_draws, m_lights })
+        for (const BufferHandle buffer : { m_frame, m_lights })
         {
             m_device->destroy(buffer);
         }
@@ -172,30 +170,15 @@ namespace render::gpu
         const SceneMaterials &materials = *inputs.materials;
         m_pipeline = pipeline_for(materials.features());
 
-        // TODO(4.2a, 4.3a, 5.4a): masked and blended triangles, points and lines; the table lists
-        // every draw so the index in it is the frame's draw index.
-        m_draw_records.clear();
-        m_instance_draw_list.assign(frame.instances.size(), 0);
-        bool shades = false;
-        for (size_t d = 0; d < frame.draws.size(); ++d)
-        {
-            const frame::Draw &draw = frame.draws[d];
-            std::array<uint32_t, 4> record = { SceneGeometry::NONE, draw.material, 0, 0 };
-            if (draw.draw_class == frame::DrawClass::Opaque && draw.instance_count > 0)
+        // TODO(4.3a, 5.4a): blended triangles, points and lines.
+        const bool shades = std::ranges::any_of(
+            frame.draws,
+            [](const frame::Draw &draw)
             {
-                if (draw.material >= materials.count())
-                {
-                    throw std::invalid_argument("a draw names a material the scene does not have");
-                }
-                record[0] = geometry.record_index(draw.mesh, draw.primitive);
-                std::fill_n(
-                    m_instance_draw_list.begin() + static_cast<ptrdiff_t>(draw.first_instance), draw.instance_count,
-                    static_cast<uint32_t>(d)
-                );
-                shades = true;
+                return (draw.draw_class == frame::DrawClass::Opaque || draw.draw_class == frame::DrawClass::Mask) &&
+                       draw.instance_count > 0;
             }
-            m_draw_records.push_back(record);
-        }
+        );
 
         const uint32_t chosen = frame.look.environment;
         const UploadedEnvironment &env = inputs.environments->at(chosen);
@@ -207,12 +190,7 @@ namespace render::gpu
         const bool image_light = env.specular.index != 0 && has_table;
 
         ShadeFrame values;
-        const mat4 clip = view.projection * view.view;
-        for (size_t r = 0; r < 3; ++r)
-        {
-            const size_t row = r == 2 ? 3 : r; // x, y, then w
-            values.clip.at(r) = { clip.m[0][row], clip.m[1][row], clip.m[2][row], clip.m[3][row] };
-        }
+        values.clip = clip_rows(view);
         const bool orthographic = view.projection_kind == scene::Projection::Orthographic;
         const mat4 &inverse_view = view.inverse_view;
         values.eye_direction = padded(
@@ -239,12 +217,6 @@ namespace render::gpu
         std::ranges::transform(frame.lights, std::back_inserter(lights), record_of);
         reserve(m_lights, m_light_capacity, std::span(lights).size_bytes(), "lights");
         m_device->write_buffer(m_lights, 0, std::as_bytes(std::span(lights)));
-        reserve(m_draws, m_draw_capacity, std::span(m_draw_records).size_bytes(), "shade draws");
-        m_device->write_buffer(m_draws, 0, std::as_bytes(std::span(m_draw_records)));
-        reserve(
-            m_instance_draws, m_instance_draw_capacity, std::span(m_instance_draw_list).size_bytes(), "instance draws"
-        );
-        m_device->write_buffer(m_instance_draws, 0, std::as_bytes(std::span(m_instance_draw_list)));
 
         const std::array<std::array<uint32_t, 2>, 14> buffers = { {
             { POSITIONS_BINDING, geometry.positions().index },
@@ -258,8 +230,8 @@ namespace render::gpu
             { MATERIALS_BINDING, materials.records().index },
             { TEXTURE_TABLE_BINDING, materials.texture_table().index },
             { LAYER_TABLE_BINDING, materials.layer_table().index },
-            { DRAWS_BINDING, m_draws.index },
-            { INSTANCE_DRAWS_BINDING, m_instance_draws.index },
+            { DRAWS_BINDING, inputs.draws.index },
+            { INSTANCE_DRAWS_BINDING, inputs.instance_draws.index },
             { LIGHTS_BINDING, m_lights.index },
         } };
         m_accesses = { { .texture = inputs.ids, .usage = Usage::StorageRead },

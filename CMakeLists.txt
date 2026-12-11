@@ -749,6 +749,7 @@ if(RASTERMINAL_GPU)
       post post.slang post compute
       visibility_vertex visibility.slang visibility_vertex vertex
       visibility_fragment visibility.slang visibility_fragment fragment
+      visibility_masked visibility.slang visibility_masked fragment
       visibility_probe visibility.slang visibility_probe compute)
 endif()
 rasterminal_module(terminal

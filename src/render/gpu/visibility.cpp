@@ -5,6 +5,7 @@
 #include "src/render/backend.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_geometry.h"
+#include "src/render/gpu/scene_materials.h"
 
 #include "rasterminal_render_shaders.h"
 
@@ -17,6 +18,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace render::gpu
@@ -39,8 +41,17 @@ namespace render::gpu
             uint32_t unused = 0;
         };
 
+        // surface.slang's Clip.
+        struct ClipRecord
+        {
+            std::array<std::array<float, 4>, 3> rows{};
+            std::array<float, 4> size{}; // width, height
+        };
+
         static_assert(sizeof(frame::InstanceTransform) == 48);
+        static_assert(sizeof(ClipRecord) == 64);
         constexpr uint64_t COMMAND_BYTES = 20;
+        constexpr uint64_t DRAW_RECORD_BYTES = 16;
         constexpr uint64_t PROBE_BYTES = 16;
         constexpr uint64_t FIRST_INSTANCE_CAPACITY = 64;
         // multiDrawIndirect guarantees at least this many draws per call.
@@ -51,37 +62,34 @@ namespace render::gpu
             return { std::as_bytes(std::span(words)), "main" };
         }
 
-        constexpr size_t pipeline_key(bool cull_back, bool clockwise)
+        constexpr size_t MASKED = 4;
+
+        constexpr size_t pipeline_key(bool masked, bool cull_back, bool clockwise)
         {
-            return (cull_back ? 2U : 0U) + (clockwise ? 1U : 0U);
+            return (masked ? MASKED : 0U) + (cull_back ? 2U : 0U) + (clockwise ? 1U : 0U);
         }
 
     } // namespace
+
+    std::array<std::array<float, 4>, 3> clip_rows(const frame::View &view)
+    {
+        const mat4 clip = view.projection * view.view;
+        std::array<std::array<float, 4>, 3> rows{};
+        for (size_t r = 0; r < 3; ++r)
+        {
+            const size_t row = r == 2 ? 3 : r; // x, y, then w
+            rows.at(r) = { clip.m[0][row], clip.m[1][row], clip.m[2][row], clip.m[3][row] };
+        }
+        return rows;
+    }
 
     Visibility::Visibility(Device &device) : m_device(&device)
     {
         static_assert(sizeof(Command) == COMMAND_BYTES);
         static_assert(sizeof(Texel) == 12);
-        for (const bool cull_back : { false, true })
+        for (size_t key = 0; key < MASKED; ++key)
         {
-            for (const bool clockwise : { false, true })
-            {
-                static constexpr std::array<const char *, 4> names = { "visibility cull none ccw",
-                                                                       "visibility cull none cw",
-                                                                       "visibility cull back ccw",
-                                                                       "visibility cull back cw" };
-                const size_t key = pipeline_key(cull_back, clockwise);
-                const RasterPipelineDesc desc{
-                    .vertex = shader(shaders::visibility_vertex),
-                    .fragment = shader(shaders::visibility_fragment),
-                    .push_constant_bytes = sizeof(RasterPush),
-                    .cull = cull_back ? CullMode::Back : CullMode::None,
-                    .front_face = clockwise ? FrontFace::Clockwise : FrontFace::CounterClockwise,
-                    .color_formats = { Format::RG32Uint },
-                    .name = names.at(key),
-                };
-                m_pipelines.at(key) = m_device->create_pipeline(desc);
-            }
+            create_pipeline(key);
         }
         m_probe_pipeline = m_device->create_pipeline(ComputePipelineDesc{
             .shader = shader(shaders::visibility_probe), .push_constant_bytes = sizeof(ProbePush), .name = "probe" });
@@ -100,16 +108,46 @@ namespace render::gpu
             m_commands, m_command_capacity, FIRST_INSTANCE_CAPACITY * COMMAND_BYTES, { .indirect = true },
             "indirect commands"
         );
+        reserve_buffer(
+            m_draws, m_draw_capacity, FIRST_INSTANCE_CAPACITY * DRAW_RECORD_BYTES, { .storage = true }, "draws"
+        );
+        reserve_buffer(
+            m_instance_draws, m_instance_draw_capacity, FIRST_INSTANCE_CAPACITY * sizeof(uint32_t), { .storage = true },
+            "instance draws"
+        );
+        m_clip = m_device->create_buffer({ .size = sizeof(ClipRecord), .usage = { .storage = true }, .name = "clip" });
+        m_device->bind_storage_buffer(CLIP_BINDING, m_clip);
     }
 
     Visibility::~Visibility()
     {
-        for (const BufferHandle buffer : { m_instances, m_commands, m_probe, m_probe_readback })
+        for (const BufferHandle buffer :
+             { m_instances, m_commands, m_draws, m_instance_draws, m_clip, m_probe, m_probe_readback })
         {
             m_device->destroy(buffer);
         }
         m_device->destroy(m_depth);
         m_device->destroy(m_ids);
+    }
+
+    void Visibility::create_pipeline(size_t key)
+    {
+        static constexpr std::array<const char *, 8> names = {
+            "visibility cull none ccw",        "visibility cull none cw",         "visibility cull back ccw",
+            "visibility cull back cw",         "visibility masked cull none ccw", "visibility masked cull none cw",
+            "visibility masked cull back ccw", "visibility masked cull back cw",
+        };
+        const bool masked = key >= MASKED;
+        const RasterPipelineDesc desc{
+            .vertex = shader(shaders::visibility_vertex),
+            .fragment = masked ? shader(shaders::visibility_masked) : shader(shaders::visibility_fragment),
+            .push_constant_bytes = sizeof(RasterPush),
+            .cull = (key & 2U) != 0 ? CullMode::Back : CullMode::None,
+            .front_face = (key & 1U) != 0 ? FrontFace::Clockwise : FrontFace::CounterClockwise,
+            .color_formats = { Format::RG32Uint },
+            .name = names.at(key),
+        };
+        m_pipelines.at(key) = m_device->create_pipeline(desc);
     }
 
     // Grows by doubling, so a scene whose instance count creeps up does not recreate every frame.
@@ -164,7 +202,8 @@ namespace render::gpu
         m_queries.clear();
     }
 
-    void Visibility::prepare(const frame::FrameDesc &frame, const SceneGeometry &geometry)
+    void
+    Visibility::prepare(const frame::FrameDesc &frame, const SceneGeometry &geometry, const SceneMaterials &materials)
     {
         const frame::View &view = frame.view;
         m_raster_push = { view.view, view.projection };
@@ -183,12 +222,19 @@ namespace render::gpu
         {
             bucket.clear();
         }
-        for (const frame::Draw &draw : frame.draws)
+        // The table lists every draw, so the index in it is the frame's draw index.
+        m_draw_records.clear();
+        m_instance_draw_list.assign(instances.size(), 0);
+        for (size_t d = 0; d < frame.draws.size(); ++d)
         {
-            // TODO(4.2a, 4.3a, 5.4a): masked and blended triangles, points and lines.
+            const frame::Draw &draw = frame.draws[d];
+            std::array<uint32_t, 4> &record =
+                m_draw_records.emplace_back(std::array<uint32_t, 4>{ SceneGeometry::NONE, draw.material, 0, 0 });
+            // TODO(4.3a, 5.4a): blended triangles, points and lines.
             // TODO(6.1a): deformed draws read their FrameDesc::deformed streams; they draw the rest
             // pose until then.
-            if (draw.draw_class != frame::DrawClass::Opaque || draw.instance_count == 0)
+            const bool masked = draw.draw_class == frame::DrawClass::Mask;
+            if ((draw.draw_class != frame::DrawClass::Opaque && !masked) || draw.instance_count == 0)
             {
                 continue;
             }
@@ -196,12 +242,21 @@ namespace render::gpu
             {
                 throw std::invalid_argument("a draw's instances run past FrameDesc::instances");
             }
+            if (draw.material >= materials.count())
+            {
+                throw std::invalid_argument("a draw names a material the scene does not have");
+            }
+            record[0] = geometry.record_index(draw.mesh, draw.primitive);
+            std::fill_n(
+                m_instance_draw_list.begin() + static_cast<ptrdiff_t>(draw.first_instance), draw.instance_count,
+                static_cast<uint32_t>(d)
+            );
             const PrimitiveRange &placed = geometry.range(draw.mesh, draw.primitive);
             if (placed.index_count == 0)
             {
                 continue;
             }
-            m_buckets.at(pipeline_key(draw.cull_back, draw.flip_winding))
+            m_buckets.at(pipeline_key(masked, draw.cull_back, draw.flip_winding))
                 .push_back({ .index_count = placed.index_count,
                              .instance_count = draw.instance_count,
                              .first_index = placed.first_index,
@@ -210,23 +265,68 @@ namespace render::gpu
         }
 
         m_command_list.clear();
+        bool any_masked = false;
         for (size_t key = 0; key < m_buckets.size(); ++key)
         {
-            m_groups.at(key) = { static_cast<uint32_t>(m_command_list.size()),
-                                 static_cast<uint32_t>(m_buckets.at(key).size()) };
-            m_command_list.insert(m_command_list.end(), m_buckets.at(key).begin(), m_buckets.at(key).end());
+            const std::vector<Command> &bucket = m_buckets.at(key);
+            if (!bucket.empty() && m_pipelines.at(key).index == 0)
+            {
+                create_pipeline(key);
+            }
+            any_masked = any_masked || (key >= MASKED && !bucket.empty());
+            m_groups.at(key) = { static_cast<uint32_t>(m_command_list.size()), static_cast<uint32_t>(bucket.size()) };
+            m_command_list.insert(m_command_list.end(), bucket.begin(), bucket.end());
         }
         const std::span<const Command> commands(m_command_list);
         reserve_buffer(
             m_commands, m_command_capacity, commands.size_bytes(), { .indirect = true }, "indirect commands"
         );
         m_device->write_buffer(m_commands, 0, std::as_bytes(commands));
+        const std::span<const std::array<uint32_t, 4>> draws(m_draw_records);
+        reserve_buffer(m_draws, m_draw_capacity, draws.size_bytes(), { .storage = true }, "draws");
+        m_device->write_buffer(m_draws, 0, std::as_bytes(draws));
+        m_device->bind_storage_buffer(DRAWS_BINDING, m_draws);
+        const std::span<const uint32_t> instance_draws(m_instance_draw_list);
+        reserve_buffer(
+            m_instance_draws, m_instance_draw_capacity, instance_draws.size_bytes(), { .storage = true },
+            "instance draws"
+        );
+        m_device->write_buffer(m_instance_draws, 0, std::as_bytes(instance_draws));
+        m_device->bind_storage_buffer(INSTANCE_DRAWS_BINDING, m_instance_draws);
 
         m_positions = geometry.positions();
         m_indices = geometry.indices();
         if (m_positions.index != 0)
         {
             m_device->bind_storage_buffer(POSITIONS_BINDING, m_positions);
+        }
+
+        m_masked_reads.clear();
+        if (!any_masked)
+        {
+            return;
+        }
+        const ClipRecord clip{ .rows = clip_rows(view),
+                               .size = { static_cast<float>(view.render_width), static_cast<float>(view.render_height),
+                                         0.0f, 0.0f } };
+        m_device->write_buffer(m_clip, 0, std::as_bytes(std::span(&clip, 1)));
+        // A masked draw names an uploaded primitive with indices and an uploaded material, so every
+        // scene buffer here exists.
+        const std::array<std::pair<uint32_t, BufferHandle>, 6> buffers = { {
+            { INDICES_BINDING, m_indices },
+            { COLORS_BINDING, geometry.colors() },
+            { UVS_BINDING, geometry.uvs() },
+            { PRIMITIVES_BINDING, geometry.records() },
+            { UV_SETS_BINDING, geometry.uv_sets() },
+            { MATERIALS_BINDING, materials.records() },
+        } };
+        m_masked_reads = { { .buffer = m_clip, .usage = Usage::StorageRead },
+                           { .buffer = m_draws, .usage = Usage::StorageRead },
+                           { .buffer = m_instance_draws, .usage = Usage::StorageRead } };
+        for (const auto &[binding, buffer] : buffers)
+        {
+            m_device->bind_storage_buffer(binding, buffer);
+            m_masked_reads.push_back({ .buffer = buffer, .usage = Usage::StorageRead });
         }
     }
 
@@ -249,6 +349,7 @@ namespace render::gpu
                           { .buffer = m_instances, .usage = Usage::StorageRead },
                           { .buffer = m_indices, .usage = Usage::Index },
                           { .buffer = m_commands, .usage = Usage::Indirect } };
+        pass.accesses.insert(pass.accesses.end(), m_masked_reads.begin(), m_masked_reads.end());
         pass.record = [pipelines = m_pipelines, groups = m_groups, push = m_raster_push, indices = m_indices,
                        commands = m_commands](Commands &c)
         {
