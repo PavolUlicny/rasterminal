@@ -4,6 +4,8 @@
 // image keeps the rounding the shared encode_unorm8 one, which the CPU backend uses too; the
 // hardware's float to unorm conversion may round either way. With dithering on, each color
 // channel takes the blue-noise texel under the pixel, from the texture repeated across the image.
+// Frames with blend draws run post_transparent, which first composites each pixel's fragment list
+// over the opaque result (PLAN 5.9); frames without keep the plain entry point.
 // TODO(4.7a): the supersample downsample and FXAA follow the composite.
 
 typealias real = float;
@@ -19,6 +21,7 @@ typealias sreal = float;
 #include "shared/srgb.slang"
 #include "shared/tonemap.slang"
 #include "shared/background.slang"
+#include "transparent_lists.slang"
 
 // Match render::BackgroundMode, frame::ToneMapper and render::EnvironmentSource.
 static const uint MODE_COLOR = 0;
@@ -33,6 +36,7 @@ static const uint SOURCE_CUBE = 2;
 // gpu::NOISE_SLOT, and the noise texture's size.
 static const uint NOISE_SLOT = 2;
 static const uint NOISE_SIZE = 64;
+static const float HALF_MAX = 65504.0;
 
 // The layout of PostPush in src/render/gpu/post.cpp.
 struct Push
@@ -52,15 +56,15 @@ struct Push
     float scale;    // render::Background::scale, for the environment's own samples
     float exposure; // 2^EV, for the radiance target
     uint dither;    // frame::Look::dither
-    uint transmittance; // read per-channel transmittance from the transmittance image
+    // post_transparent's rows of the frame: [first_row, first_row + rows).
+    uint first_row;
+    uint rows;
 };
 
 [[vk::push_constant]] ConstantBuffer<Push> push;
-// gpu::PIXEL_BINDING, gpu::RADIANCE_BINDING and gpu::TRANSMITTANCE_BINDING.
+// gpu::PIXEL_BINDING and gpu::RADIANCE_BINDING.
 [[vk::binding(32, 0)]] [format("r32ui")] RWTexture2D<uint> pixels;
 [[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
-// Red and green transmittance as halves (transparent.slang); blue is the radiance target's alpha.
-[[vk::binding(35, 0)]] [format("r32ui")] RWTexture2D<uint> transmittance;
 // Flat and cube textures share the bindless table (see shade.slang).
 [[vk::binding(0, 1)]] Texture2D<float4> textures[];
 [[vk::binding(0, 1)]] TextureCube<float4> cubes[];
@@ -120,33 +124,17 @@ float3 environment(uint2 pixel)
     return float3(0.0, 0.0, 0.0);
 }
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void post(uint3 id: SV_DispatchThreadID)
+// Tone maps the exposed radiance and composites it over the background through transmittance t,
+// whose mean sets coverage over a transparent background.
+void finish(uint2 pixel, float3 exposed, float3 t, float mean_t)
 {
-    if (id.x >= push.width || id.y >= push.height)
-    {
-        return;
-    }
-    // Without blend draws T is gray and held in the radiance target's alpha alone.
-    const float4 lt = radiance[id.xy];
-    float3 exposed = lt.xyz * push.exposure;
-    float3 t = float3(lt.w, lt.w, lt.w);
-    float mean_t = lt.w;
-    if (push.transmittance != 0)
-    {
-        const float2 rg = unpackHalf2x16ToFloat(transmittance[id.xy]);
-        t.x = rg.x;
-        t.y = rg.y;
-        mean_t = (t.x + t.y + t.z) / 3.0;
-    }
     if (push.mode == MODE_TRANSPARENT)
     {
         // Premultiplied display color and coverage; the output stores straight alpha.
         const float3 premultiplied = tonemap(exposed);
         const float alpha = max(1.0 - mean_t, max(premultiplied.x, max(premultiplied.y, premultiplied.z)));
         const float3 straight = alpha < (1.0 / 255.0) ? float3(0.0, 0.0, 0.0) : premultiplied / alpha;
-        pixels[id.xy] = pack(id.xy, straight, alpha);
+        pixels[pixel] = pack(pixel, straight, alpha);
         return;
     }
     float3 background = float3(0.0, 0.0, 0.0);
@@ -156,14 +144,64 @@ void post(uint3 id: SV_DispatchThreadID)
     }
     else if (push.mode == MODE_GRADIENT)
     {
-        background = background_gradient(push.top.xyz, push.bottom.xyz, float(id.y), float(push.height));
+        background = background_gradient(push.top.xyz, push.bottom.xyz, float(pixel.y), float(push.height));
     }
     else if (any(t > 0.0))
     {
         // The environment is the background: it joins the radiance through T, and the pixel is
         // opaque. Empty pixels show it whole (L = 0, T = 1).
-        exposed += environment(id.xy) * push.scale * t;
+        exposed += environment(pixel) * push.scale * t;
         t = float3(0.0, 0.0, 0.0);
     }
-    pixels[id.xy] = pack(id.xy, display_color(tonemap(exposed), t, background), 1.0);
+    pixels[pixel] = pack(pixel, display_color(tonemap(exposed), t, background), 1.0);
+}
+
+// Rounded to a half, as the HDR targets hold radiance and transmittance (PLAN 5.13). The packing
+// functions need no 16-bit arithmetic feature.
+float3 to_half(float3 v)
+{
+    const float2 xy = unpackHalf2x16ToFloat(packHalf2x16(v.xy));
+    return float3(xy, unpackHalf2x16ToFloat(packHalf2x16(v.zz)).x);
+}
+
+// Without blend draws T is gray and held in the radiance target's alpha alone.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void post(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= push.width || id.y >= push.height)
+    {
+        return;
+    }
+    const float4 lt = radiance[id.xy];
+    finish(id.xy, lt.xyz * push.exposure, lt.www, lt.w);
+}
+
+// With blend draws, each pixel's fragment list composites over the opaque L and T first, with
+// per-channel transmittance, and is emptied for the next append.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void post_transparent(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= push.width || id.y >= push.rows)
+    {
+        return;
+    }
+    const uint2 pixel = uint2(id.x, push.first_row + id.y);
+    const float4 lt = radiance[pixel];
+    float3 l = lt.xyz;
+    float3 t = lt.www;
+    const uint at = (pixel.y * states[0].stride) + pixel.x;
+    const uint head = heads[at];
+    if (head != LIST_END)
+    {
+        float3 lf;
+        float3 tf;
+        composite_list(head, lf, tf);
+        // TODO(5.2a): multiply the opaque pass's overlay coverage by mean(tf).
+        l = to_half(min(lf + (tf * l), HALF_MAX));
+        t = to_half(tf * t);
+        heads[at] = LIST_END;
+    }
+    finish(pixel, l * push.exposure, t, (t.x + t.y + t.z) / 3.0);
 }

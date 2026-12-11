@@ -760,6 +760,7 @@ if(RASTERMINAL_GPU)
     SHADERS
       shade shade.slang shade compute
       post post.slang post compute
+      post_transparent post.slang post_transparent compute
       visibility_vertex visibility.slang visibility_vertex vertex
       visibility_fragment visibility.slang visibility_fragment fragment
       visibility_masked visibility.slang visibility_masked fragment
@@ -767,8 +768,7 @@ if(RASTERMINAL_GPU)
       visibility_probe visibility.slang visibility_probe compute
       shadow_map_vertex visibility.slang shadow_map_vertex vertex
       shadow_map_masked visibility.slang shadow_map_masked fragment
-      transparent_fragment transparent.slang transparent_fragment fragment
-      transparent_resolve transparent.slang transparent_resolve compute)
+      transparent_fragment transparent.slang transparent_fragment fragment)
 endif()
 rasterminal_module(terminal
   SOURCES

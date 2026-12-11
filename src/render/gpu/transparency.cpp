@@ -33,14 +33,6 @@ namespace render::gpu
             uint32_t unused = 0;
         };
 
-        struct ResolvePush
-        {
-            uint32_t width = 0;
-            uint32_t first_row = 0;
-            uint32_t rows = 0;
-            uint32_t unused = 0;
-        };
-
         // visibility.slang's RasterPush, which the append raster's vertex shader reads.
         struct RasterPush
         {
@@ -50,11 +42,9 @@ namespace render::gpu
         static_assert(sizeof(RasterPush) == MAX_PUSH_CONSTANT_BYTES);
         static_assert(sizeof(IndexedCommand) == 20);
 
-        constexpr uint32_t GROUP_SIZE = 8; // transparent_resolve's numthreads per axis
         constexpr uint32_t NO_NODE = 0xFFFFFFFFU;
         constexpr uint64_t FIRST_COMMAND_CAPACITY = 16;
-        // The node index is a uint; NO_NODE marks a list's end.
-        constexpr uint64_t MAX_NODES = NO_NODE;
+        constexpr uint64_t MAX_NODES = COUNT_LIMIT - 1;
         constexpr uint32_t STRIP_ALIGNMENT = 32;
 
         template <size_t N> Shader shader(const uint32_t (&words)[N])
@@ -88,9 +78,6 @@ namespace render::gpu
 
     Transparency::Transparency(Device &device, uint64_t pool_limit) : m_device(&device), m_pool_limit(pool_limit)
     {
-        m_resolve = m_device->create_pipeline(ComputePipelineDesc{ .shader = shader(shaders::transparent_resolve),
-                                                                   .push_constant_bytes = sizeof(ResolvePush),
-                                                                   .name = "transparent resolve" });
         m_state = m_device->create_buffer(
             { .size = sizeof(State), .usage = { .storage = true, .transfer_src = true }, .name = "transparency state" }
         );
@@ -112,14 +99,11 @@ namespace render::gpu
     {
         m_device->destroy(m_pool);
         m_device->destroy(m_heads);
-        m_device->destroy(m_transmittance);
         m_pool = {};
         m_heads = {};
-        m_transmittance = {};
         m_capacity = 0;
         m_head_capacity = 0;
-        m_capacity_width = 0;
-        m_capacity_height = 0;
+        m_heads_filled = false;
     }
 
     uint64_t Transparency::cap() const
@@ -136,8 +120,7 @@ namespace render::gpu
 
     uint64_t Transparency::bytes() const
     {
-        return (m_capacity * NODE_BYTES) + (m_head_capacity * sizeof(uint32_t)) +
-               (uint64_t{ m_capacity_width } * m_capacity_height * sizeof(uint32_t)) + sizeof(State);
+        return (m_capacity * NODE_BYTES) + (m_head_capacity * sizeof(uint32_t)) + sizeof(State);
     }
 
     PipelineHandle Transparency::pipeline_for(const ShadeVariant &variant, size_t key)
@@ -193,7 +176,6 @@ namespace render::gpu
         if (nodes > m_capacity)
         {
             create_pool(nodes);
-            write_state();
         }
         return m_capacity >= needed;
     }
@@ -267,33 +249,15 @@ namespace render::gpu
         m_positions = geometry.positions();
         m_indices = geometry.indices();
         m_depth = inputs.depth;
-        m_radiance = inputs.radiance;
         m_append_reads.assign(inputs.reads.begin(), inputs.reads.end());
 
-        // The targets keep the largest render size so far, as the visibility targets do.
-        if (m_width > m_capacity_width || m_height > m_capacity_height)
-        {
-            const uint32_t width = std::max(m_width, m_capacity_width);
-            const uint32_t height = std::max(m_height, m_capacity_height);
-            m_device->destroy(m_transmittance);
-            m_transmittance = {};
-            m_capacity_width = 0;
-            m_capacity_height = 0;
-            m_transmittance = m_device->create_texture({ .format = Format::R32Uint,
-                                                         .width = width,
-                                                         .height = height,
-                                                         .usage = { .storage = true },
-                                                         .name = "transmittance" });
-            m_capacity_width = width;
-            m_capacity_height = height;
-            m_device->bind_storage_image(TRANSMITTANCE_BINDING, m_transmittance, 0);
-        }
         const uint64_t pixels = uint64_t{ m_width } * m_height;
         if (pixels > m_head_capacity)
         {
             m_device->destroy(m_heads);
             m_heads = {};
             m_head_capacity = 0;
+            m_heads_filled = false;
             m_heads = m_device->create_buffer(
                 { .size = pixels * sizeof(uint32_t), .usage = { .storage = true }, .name = "transparent heads" }
             );
@@ -306,7 +270,6 @@ namespace render::gpu
         {
             create_pool(start);
         }
-        write_state();
         return true;
     }
 
@@ -316,23 +279,19 @@ namespace render::gpu
         m_device->write_buffer(m_state, 0, std::as_bytes(std::span(&state, 1)));
     }
 
-    Pass Transparency::clear(uint32_t first_row, uint32_t rows) const
+    void Transparency::append_passes(std::vector<Pass> &passes, uint32_t first_row, uint32_t rows)
     {
-        const uint64_t row_bytes = uint64_t{ m_width } * sizeof(uint32_t);
-        return Pass{ .name = "transparent clear",
-                     .accesses = { { .buffer = m_state, .usage = Usage::TransferDst },
-                                   { .buffer = m_heads, .usage = Usage::TransferDst } },
-                     .record = [state = m_state, heads = m_heads, offset = first_row * row_bytes,
-                                size = rows * row_bytes](Commands &c)
-                     {
-                         c.fill_buffer(state, 0, sizeof(uint32_t), 0);
-                         c.fill_buffer(heads, offset, size, NO_NODE);
-                     } };
-    }
+        write_state();
+        if (!m_heads_filled)
+        {
+            passes.push_back(Pass{ .name = "transparent clear",
+                                   .accesses = { { .buffer = m_heads, .usage = Usage::TransferDst } },
+                                   .record = [heads = m_heads, size = m_head_capacity * sizeof(uint32_t)](Commands &c)
+                                   { c.fill_buffer(heads, 0, size, NO_NODE); } });
+            m_heads_filled = true;
+        }
 
-    Pass Transparency::append(uint32_t first_row, uint32_t rows) const
-    {
-        Pass pass{
+        Pass append{
             .name = "transparent append",
             .accesses = { { .buffer = m_commands, .usage = Usage::Indirect },
                           { .buffer = m_positions, .usage = Usage::StorageRead },
@@ -344,9 +303,9 @@ namespace render::gpu
             .width = m_width,
             .height = m_height,
         };
-        pass.accesses.insert(pass.accesses.end(), m_append_reads.begin(), m_append_reads.end());
-        pass.record = [pipelines = m_group_pipelines, groups = m_groups, push = m_raster_push, indices = m_indices,
-                       commands = m_commands, width = m_width, first_row, rows](Commands &c)
+        append.accesses.insert(append.accesses.end(), m_append_reads.begin(), m_append_reads.end());
+        append.record = [pipelines = m_group_pipelines, groups = m_groups, push = m_raster_push, indices = m_indices,
+                         commands = m_commands, width = m_width, first_row, rows](Commands &c)
         {
             c.set_scissor(0, first_row, width, rows);
             c.bind_index_buffer(indices, 0);
@@ -361,43 +320,28 @@ namespace render::gpu
                 draw_commands(c, commands, groups.at(key));
             }
         };
-        return pass;
+        passes.push_back(std::move(append));
+
+        passes.push_back(Pass{ .name = "transparent count",
+                               .accesses = { { .buffer = m_state, .usage = Usage::TransferSrc },
+                                             { .buffer = m_count, .usage = Usage::TransferDst } },
+                               .record = [state = m_state, count = m_count](Commands &c)
+                               { c.copy_buffer(state, 0, count, 0, sizeof(uint32_t)); } });
+        passes.push_back(Pass{ .name = "transparent count read",
+                               .accesses = { { .buffer = m_count, .usage = Usage::HostRead } } });
     }
 
-    Pass Transparency::resolve(uint32_t first_row, uint32_t rows) const
+    std::array<Access, 3> Transparency::lists() const
     {
-        const ResolvePush push{ .width = m_width, .first_row = first_row, .rows = rows };
-        return Pass{ .name = "transparent resolve",
-                     .accesses = { { .buffer = m_state, .usage = Usage::StorageRead },
-                                   { .buffer = m_heads, .usage = Usage::StorageRead },
-                                   { .buffer = m_pool, .usage = Usage::StorageRead },
-                                   { .texture = m_radiance, .usage = Usage::StorageReadWrite },
-                                   { .texture = m_transmittance, .usage = Usage::StorageWrite } },
-                     .record = [pipeline = m_resolve, push](Commands &c)
-                     {
-                         c.bind(pipeline);
-                         c.push_constants(std::as_bytes(std::span(&push, 1)));
-                         c.dispatch(
-                             (push.width + GROUP_SIZE - 1) / GROUP_SIZE, (push.rows + GROUP_SIZE - 1) / GROUP_SIZE, 1
-                         );
-                     } };
-    }
-
-    std::array<Pass, 2> Transparency::count() const
-    {
-        return { Pass{ .name = "transparent count",
-                       .accesses = { { .buffer = m_state, .usage = Usage::TransferSrc },
-                                     { .buffer = m_count, .usage = Usage::TransferDst } },
-                       .record = [state = m_state, count = m_count](Commands &c)
-                       { c.copy_buffer(state, 0, count, 0, sizeof(uint32_t)); } },
-                 Pass{ .name = "transparent count read",
-                       .accesses = { { .buffer = m_count, .usage = Usage::HostRead } } } };
+        return { { { .buffer = m_state, .usage = Usage::StorageRead },
+                   { .buffer = m_heads, .usage = Usage::StorageReadWrite },
+                   { .buffer = m_pool, .usage = Usage::StorageRead } } };
     }
 
     uint64_t Transparency::counted() const
     {
         uint32_t nodes = 0;
         std::memcpy(&nodes, m_device->mapped(m_count).data(), sizeof(nodes));
-        return nodes;
+        return std::min<uint64_t>(nodes, COUNT_LIMIT);
     }
 } // namespace render::gpu

@@ -190,12 +190,12 @@ namespace render
                              .variant = m_shading.variant(),
                              .reads = m_shading.reads(),
                              .instances = m_visibility.instance_buffer(),
-                             .depth = m_visibility.depth_target(),
-                             .radiance = m_shading.radiance() }
+                             .depth = m_visibility.depth_target() }
                 );
 
                 const uint32_t chosen = frame.look.environment;
                 const gpu::UploadedEnvironment &env = m_environments.at(chosen);
+                const std::array<gpu::Access, 3> lists = m_transparency.lists();
                 const gpu::PostFrame post{
                     .background = background_of(frame, env.source, env.intensity),
                     .exposure = static_cast<float>(std::exp2(static_cast<double>(frame.look.exposure))),
@@ -205,19 +205,22 @@ namespace render
                     .dither = frame.look.dither,
                     .uploaded = &env,
                     .radiance = m_shading.radiance(),
-                    .transmittance = blend ? m_transparency.transmittance() : gpu::TextureHandle{},
                     .pixels = m_pixels,
+                    .lists = blend ? std::span<const gpu::Access>(lists) : std::span<const gpu::Access>(),
+                    .first_row = 0,
+                    .rows = height,
                 };
                 const gpu::TextureHandle pixels = m_pixels;
                 const gpu::BufferHandle readback = m_readback;
-                std::vector<gpu::Pass> output = { m_post.pass(post) };
-                output.push_back(gpu::Pass{ .name = READBACK_PASS,
-                                            .accesses = { { .texture = pixels, .usage = gpu::Usage::TransferSrc },
-                                                          { .buffer = readback, .usage = gpu::Usage::TransferDst } },
-                                            .record = [pixels, readback](gpu::Commands &c)
-                                            { c.copy_texture_to_buffer(pixels, 0, readback, 0); } });
-                output.push_back(gpu::Pass{ .name = "host read",
-                                            .accesses = { { .buffer = readback, .usage = gpu::Usage::HostRead } } });
+                const std::array<gpu::Pass, 2> output = {
+                    gpu::Pass{ .name = READBACK_PASS,
+                               .accesses = { { .texture = pixels, .usage = gpu::Usage::TransferSrc },
+                                             { .buffer = readback, .usage = gpu::Usage::TransferDst } },
+                               .record = [pixels, readback](gpu::Commands &c)
+                               { c.copy_texture_to_buffer(pixels, 0, readback, 0); } },
+                    gpu::Pass{ .name = "host read",
+                               .accesses = { { .buffer = readback, .usage = gpu::Usage::HostRead } } }
+                };
                 m_device->bind_storage_image(gpu::PIXEL_BINDING, m_pixels, 0);
 
                 m_stats.passes.clear();
@@ -229,12 +232,13 @@ namespace render
                 gpu::PoolReport report{ .growths = m_growths };
                 if (!blend)
                 {
+                    m_passes.push_back(m_post.pass(post));
                     m_passes.insert(m_passes.end(), output.begin(), output.end());
                     execute();
                 }
                 else
                 {
-                    render_transparent(height, output, report);
+                    render_transparent(post, output, report);
                 }
                 m_growths = report.growths;
                 if (m_report != nullptr)
@@ -316,91 +320,82 @@ namespace render
                 }
             }
 
-            void append_transparent(uint32_t first_row, uint32_t rows)
+            // Adds the transparent passes over `post`'s rows and the post pass that composites
+            // and empties the lists they fill.
+            void append_transparent(const gpu::PostFrame &post)
             {
-                m_passes.push_back(m_transparency.clear(first_row, rows));
-                m_passes.push_back(m_transparency.append(first_row, rows));
+                m_transparency.append_passes(m_passes, post.first_row, post.rows);
+                m_passes.push_back(m_post.pass(post));
             }
 
-            void append_count()
+            // Runs m_passes, which hold the frame's opaque passes, then the transparent ones, post
+            // and `output` (PLAN 5.5). The node count is read after each fence. A frame that needed
+            // more nodes than the pool holds grows the pool and renders the transparent passes and
+            // post again over the same radiance; past the pool's cap they run in strips of rows,
+            // each with its own fence and count.
+            void
+            render_transparent(const gpu::PostFrame &post, std::span<const gpu::Pass> output, gpu::PoolReport &report)
             {
-                const std::array<gpu::Pass, 2> count = m_transparency.count();
-                m_passes.insert(m_passes.end(), count.begin(), count.end());
-            }
-
-            // Runs m_passes, which hold the frame's opaque passes, then the transparent ones and
-            // `output` (PLAN 5.5). The node count is read after each fence. A frame that needed more
-            // nodes than the pool holds grows the pool and renders again from shading, which
-            // restores the radiance the resolve composited into; past the pool's cap the
-            // transparent passes run in strips of rows, each with its own fence and count.
-            void render_transparent(uint32_t height, std::span<const gpu::Pass> output, gpu::PoolReport &report)
-            {
-                bool strips = m_needed > m_transparency.capacity();
-                if (!strips)
+                if (m_needed <= m_transparency.capacity())
                 {
-                    append_transparent(0, height);
-                    m_passes.push_back(m_transparency.resolve(0, height));
-                    append_count();
-                    m_passes.insert(m_passes.end(), output.begin(), output.end());
-                    execute();
-                    m_needed = m_transparency.counted();
-                    while (m_needed > m_transparency.capacity())
+                    for (;;)
                     {
-                        const uint64_t before = m_transparency.capacity();
-                        const bool fits = m_transparency.grow_pool(m_needed);
-                        report.growths += m_transparency.capacity() > before ? 1U : 0U;
-                        m_passes.push_back(m_shading.pass());
-                        if (!fits)
-                        {
-                            strips = true;
-                            break;
-                        }
-                        append_transparent(0, height);
-                        m_passes.push_back(m_transparency.resolve(0, height));
-                        append_count();
+                        append_transparent(post);
                         m_passes.insert(m_passes.end(), output.begin(), output.end());
                         execute();
                         m_needed = m_transparency.counted();
-                    }
-                }
-                if (strips)
-                {
-                    render_strips(height, output, report);
-                }
-            }
-
-            // m_passes holds what must run before the strips: the opaque passes, or shading
-            // alone after a frame that overflowed. A strip's resolve runs with the next strip's
-            // passes, or with `output` after the last.
-            void render_strips(uint32_t height, std::span<const gpu::Pass> output, gpu::PoolReport &report)
-            {
-                const uint64_t capacity = m_transparency.capacity();
-                const uint32_t base = gpu::strip_rows(height, capacity, m_needed);
-                uint64_t total = 0;
-                for (uint32_t first = 0; first < height;)
-                {
-                    uint32_t rows = std::min(base, height - first);
-                    uint64_t needed = 0;
-                    for (;;)
-                    {
-                        append_transparent(first, rows);
-                        append_count();
-                        execute();
-                        needed = m_transparency.counted();
-                        if (needed <= capacity || rows == 1)
+                        if (m_needed <= m_transparency.capacity())
+                        {
+                            return;
+                        }
+                        const uint64_t before = m_transparency.capacity();
+                        const bool fits = m_transparency.grow_pool(m_needed);
+                        report.growths += m_transparency.capacity() > before ? 1U : 0U;
+                        if (!fits)
                         {
                             break;
                         }
-                        rows /= 2;
+                    }
+                }
+                render_strips(post, output, report);
+            }
+
+            // m_passes holds what must run before the strips: the opaque passes, or nothing after
+            // a frame that overflowed. Each strip's post runs in its strip's execute, so a strip
+            // that overflows and is retried with fewer rows leaves no list behind, and the strips
+            // that follow draw its rows again. `output` joins the strip that reaches the last row.
+            void render_strips(const gpu::PostFrame &post, std::span<const gpu::Pass> output, gpu::PoolReport &report)
+            {
+                const uint64_t capacity = m_transparency.capacity();
+                const uint32_t height = post.height;
+                const uint32_t base = gpu::strip_rows(height, capacity, m_needed);
+                uint64_t total = 0;
+                gpu::PostFrame strip = post;
+                for (uint32_t first = 0; first < height;)
+                {
+                    strip.first_row = first;
+                    strip.rows = std::min(base, height - first);
+                    uint64_t needed = 0;
+                    for (;;)
+                    {
+                        append_transparent(strip);
+                        if (first + strip.rows == height)
+                        {
+                            m_passes.insert(m_passes.end(), output.begin(), output.end());
+                        }
+                        execute();
+                        needed = m_transparency.counted();
+                        if (needed <= capacity || strip.rows == 1)
+                        {
+                            break;
+                        }
+                        strip.rows /= 2;
                     }
                     report.truncated = report.truncated || needed > capacity;
                     total += needed;
-                    m_passes.push_back(m_transparency.resolve(first, rows));
-                    first += rows;
+                    first += strip.rows;
                     ++report.strips;
                 }
-                m_passes.insert(m_passes.end(), output.begin(), output.end());
-                execute();
                 m_needed = total;
             }
 

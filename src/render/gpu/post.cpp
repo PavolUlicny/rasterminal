@@ -38,10 +38,11 @@ namespace render::gpu
             float scale = 1.0f;
             float exposure = 1.0f;
             uint32_t dither = 0;
-            uint32_t transmittance = 0; // per-channel transmittance from the transparency resolve
+            uint32_t first_row = 0;
+            uint32_t rows = 0;
         };
         // No padding: the shader lays the members out back to back.
-        static_assert(sizeof(PostPush) == (5 * 16) + (11 * 4));
+        static_assert(sizeof(PostPush) == (5 * 16) + (12 * 4));
         static_assert(sizeof(PostPush) <= MAX_PUSH_CONSTANT_BYTES);
 
         constexpr uint32_t GROUP_SIZE = 8;  // post.slang's numthreads per axis
@@ -63,6 +64,9 @@ namespace render::gpu
         : m_device(&device),
           m_pipeline(device.create_pipeline(ComputePipelineDesc{
               .shader = shader(shaders::post), .push_constant_bytes = sizeof(PostPush), .name = "post" })),
+          m_transparent(device.create_pipeline(ComputePipelineDesc{ .shader = shader(shaders::post_transparent),
+                                                                    .push_constant_bytes = sizeof(PostPush),
+                                                                    .name = "post transparent" })),
           m_noise(device.create_texture({ .format = Format::RGBA8Unorm,
                                           .width = NOISE_SIZE,
                                           .height = NOISE_SIZE,
@@ -104,7 +108,9 @@ namespace render::gpu
         push.scale = background.scale;
         push.exposure = frame.exposure;
         push.dither = frame.dither ? 1 : 0;
-        push.transmittance = frame.transmittance.index != 0 ? 1 : 0;
+        const bool lists = !frame.lists.empty();
+        push.first_row = lists ? frame.first_row : 0;
+        push.rows = lists ? frame.rows : frame.height;
 
         std::vector<Access> accesses = { { .texture = frame.pixels, .usage = Usage::StorageWrite },
                                          { .texture = frame.radiance, .usage = Usage::StorageRead } };
@@ -116,18 +122,15 @@ namespace render::gpu
         {
             accesses.push_back({ .texture = m_noise, .usage = Usage::Sampled });
         }
-        if (frame.transmittance.index != 0)
-        {
-            accesses.push_back({ .texture = frame.transmittance, .usage = Usage::StorageRead });
-        }
+        accesses.insert(accesses.end(), frame.lists.begin(), frame.lists.end());
         return Pass{ .name = "post",
                      .accesses = std::move(accesses),
-                     .record = [pipeline = m_pipeline, push](Commands &c)
+                     .record = [pipeline = lists ? m_transparent : m_pipeline, push](Commands &c)
                      {
                          c.bind(pipeline);
                          c.push_constants(std::as_bytes(std::span(&push, 1)));
                          c.dispatch(
-                             (push.width + GROUP_SIZE - 1) / GROUP_SIZE, (push.height + GROUP_SIZE - 1) / GROUP_SIZE, 1
+                             (push.width + GROUP_SIZE - 1) / GROUP_SIZE, (push.rows + GROUP_SIZE - 1) / GROUP_SIZE, 1
                          );
                      } };
     }
