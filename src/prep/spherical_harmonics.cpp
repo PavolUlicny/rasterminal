@@ -21,8 +21,11 @@ namespace prep
 {
     namespace
     {
-        constexpr uint32_t SH_WIDTH = 64;
-        constexpr uint32_t SH_HEIGHT = 32;
+        constexpr float PI = std::numbers::pi_v<float>;
+
+        // The derived light's cone around the brightest grid texel, cos 20 degrees: wide enough for
+        // a large studio softbox; a sun's excess sits within a texel or two of its peak.
+        constexpr float LIGHT_CONE_COS = 0.9396926f;
 
         // Rec. 709 luminance weights for the light's direction.
         float luminance(const vec3 &c)
@@ -34,6 +37,55 @@ namespace prep
         size_t band(size_t k)
         {
             return k == 0 ? 0 : (k < 4 ? 1 : 2);
+        }
+
+        vec3 grid_direction(uint32_t x, uint32_t y)
+        {
+            const float theta = PI * (static_cast<float>(y) + 0.5f) / static_cast<float>(SH_HEIGHT);
+            const float phi = 2.0f * PI * (((static_cast<float>(x) + 0.5f) / static_cast<float>(SH_WIDTH)) - 0.5f);
+            return { std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi) };
+        }
+
+        // Exact solid angle of a grid texel in row y, between two latitudes.
+        float grid_solid_angle(uint32_t y)
+        {
+            const float theta0 = PI * static_cast<float>(y) / static_cast<float>(SH_HEIGHT);
+            const float theta1 = PI * static_cast<float>(y + 1) / static_cast<float>(SH_HEIGHT);
+            return (2.0f * PI / static_cast<float>(SH_WIDTH)) * (std::cos(theta0) - std::cos(theta1));
+        }
+
+        // Per-row sums of each texel's radiance times its solid angle times the basis, added in row
+        // order at the end, so the result has one summation order.
+        using RowSums = std::array<std::array<double, 27>, SH_HEIGHT>;
+
+        void add_texel(std::array<double, 27> &sum, const vec3 &weighted, const vec3 &d)
+        {
+            const std::array<float, 9> basis = sh_basis(d);
+            for (size_t k = 0; k < basis.size(); ++k)
+            {
+                sum[(k * 3) + 0] += static_cast<double>(weighted.x * basis[k]);
+                sum[(k * 3) + 1] += static_cast<double>(weighted.y * basis[k]);
+                sum[(k * 3) + 2] += static_cast<double>(weighted.z * basis[k]);
+            }
+        }
+
+        Sh9 sh_of(const RowSums &rows)
+        {
+            std::array<double, 27> total{};
+            for (const std::array<double, 27> &row : rows)
+            {
+                for (size_t i = 0; i < total.size(); ++i)
+                {
+                    total[i] += row[i];
+                }
+            }
+            Sh9 out;
+            for (size_t k = 0; k < out.size(); ++k)
+            {
+                out[k] = { static_cast<float>(total[(k * 3) + 0]), static_cast<float>(total[(k * 3) + 1]),
+                           static_cast<float>(total[(k * 3) + 2]) };
+            }
+            return out;
         }
     } // namespace
 
@@ -50,53 +102,38 @@ namespace prep
                  0.546274f * ((d.x * d.x) - (d.y * d.y)) };
     }
 
-    Sh9 project_radiance(const Equirect &image)
+    std::vector<vec3> sh_grid(const Equirect &image)
     {
-        std::vector<vec3> small(size_t{ SH_WIDTH } * SH_HEIGHT);
-        box_resample(image.texels.data(), image.width, image.height, small.data(), SH_WIDTH, SH_HEIGHT);
+        std::vector<vec3> grid(size_t{ SH_WIDTH } * SH_HEIGHT);
+        box_resample(image.texels.data(), image.width, image.height, grid.data(), SH_WIDTH, SH_HEIGHT);
+        return grid;
+    }
 
-        constexpr float pi = std::numbers::pi_v<float>;
-        // Each row sums into its own array and the rows add in order, so the result has one
-        // summation order.
-        std::array<std::array<double, 27>, SH_HEIGHT> rows{};
+    std::vector<vec3> sh_grid(const FloatCube &cube)
+    {
+        std::vector<vec3> grid(size_t{ SH_WIDTH } * SH_HEIGHT);
         for (uint32_t y = 0; y < SH_HEIGHT; ++y)
         {
-            const float theta0 = pi * static_cast<float>(y) / static_cast<float>(SH_HEIGHT);
-            const float theta1 = pi * static_cast<float>(y + 1) / static_cast<float>(SH_HEIGHT);
-            const float theta = pi * (static_cast<float>(y) + 0.5f) / static_cast<float>(SH_HEIGHT);
-            // Exact solid angle of a texel between two latitudes.
-            const float solid_angle =
-                (2.0f * pi / static_cast<float>(SH_WIDTH)) * (std::cos(theta0) - std::cos(theta1));
-            std::array<double, 27> &sum = rows[y];
             for (uint32_t x = 0; x < SH_WIDTH; ++x)
             {
-                const float phi = 2.0f * pi * (((static_cast<float>(x) + 0.5f) / static_cast<float>(SH_WIDTH)) - 0.5f);
-                const vec3 d = { std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi) };
-                const std::array<float, 9> basis = sh_basis(d);
-                const vec3 radiance = small[(size_t{ y } * SH_WIDTH) + x] * solid_angle;
-                for (size_t k = 0; k < basis.size(); ++k)
-                {
-                    sum[(k * 3) + 0] += static_cast<double>(radiance.x * basis[k]);
-                    sum[(k * 3) + 1] += static_cast<double>(radiance.y * basis[k]);
-                    sum[(k * 3) + 2] += static_cast<double>(radiance.z * basis[k]);
-                }
+                grid[(size_t{ y } * SH_WIDTH) + x] = sample_cube(cube, 0, grid_direction(x, y));
             }
         }
-        std::array<double, 27> total{};
-        for (const std::array<double, 27> &row : rows)
+        return grid;
+    }
+
+    Sh9 project_grid(const std::vector<vec3> &grid)
+    {
+        RowSums rows{};
+        for (uint32_t y = 0; y < SH_HEIGHT; ++y)
         {
-            for (size_t i = 0; i < total.size(); ++i)
+            const float solid_angle = grid_solid_angle(y);
+            for (uint32_t x = 0; x < SH_WIDTH; ++x)
             {
-                total[i] += row[i];
+                add_texel(rows[y], grid[(size_t{ y } * SH_WIDTH) + x] * solid_angle, grid_direction(x, y));
             }
         }
-        Sh9 out;
-        for (size_t k = 0; k < out.size(); ++k)
-        {
-            out[k] = { static_cast<float>(total[(k * 3) + 0]), static_cast<float>(total[(k * 3) + 1]),
-                       static_cast<float>(total[(k * 3) + 2]) };
-        }
-        return out;
+        return sh_of(rows);
     }
 
     Sh9 convolve_cosine(const Sh9 &radiance)
@@ -142,34 +179,74 @@ namespace prep
         return out;
     }
 
-    DerivedLight derive_light(const Sh9 &radiance)
+    DerivedLight derive_light(const std::vector<vec3> &grid, const Sh9 &radiance)
     {
         DerivedLight light;
         light.ambient = radiance;
-        const vec3 order1 = { luminance(radiance[3]), luminance(radiance[1]), luminance(radiance[2]) };
-        const float magnitude = order1.length();
-        // A relative floor: a constant environment projects to rounding noise in band 1.
-        if (!std::isfinite(magnitude) || !(magnitude > 1e-5f * std::fabs(luminance(radiance[0]))))
+        std::array<double, 3> mean{};
+        size_t peak = 0;
+        float brightest = -1.0f;
+        for (uint32_t y = 0; y < SH_HEIGHT; ++y)
+        {
+            const float solid_angle = grid_solid_angle(y);
+            for (uint32_t x = 0; x < SH_WIDTH; ++x)
+            {
+                const size_t i = (size_t{ y } * SH_WIDTH) + x;
+                const vec3 &v = grid[i];
+                mean[0] += static_cast<double>(v.x * solid_angle);
+                mean[1] += static_cast<double>(v.y * solid_angle);
+                mean[2] += static_cast<double>(v.z * solid_angle);
+                if (luminance(v) > brightest)
+                {
+                    brightest = luminance(v);
+                    peak = i;
+                }
+            }
+        }
+        const double sphere = 4.0 * std::numbers::pi;
+        const vec3 floor = { static_cast<float>(mean[0] / sphere), static_cast<float>(mean[1] / sphere),
+                             static_cast<float>(mean[2] / sphere) };
+        const vec3 toward_peak =
+            grid_direction(static_cast<uint32_t>(peak % SH_WIDTH), static_cast<uint32_t>(peak / SH_WIDTH));
+
+        RowSums rows{};
+        std::array<double, 3> color{};
+        std::array<double, 3> toward{};
+        for (uint32_t y = 0; y < SH_HEIGHT; ++y)
+        {
+            const float solid_angle = grid_solid_angle(y);
+            for (uint32_t x = 0; x < SH_WIDTH; ++x)
+            {
+                const vec3 d = grid_direction(x, y);
+                if (dot(d, toward_peak) < LIGHT_CONE_COS)
+                {
+                    continue;
+                }
+                const vec3 &v = grid[(size_t{ y } * SH_WIDTH) + x];
+                const vec3 excess = vec3{ std::max(v.x - floor.x, 0.0f), std::max(v.y - floor.y, 0.0f),
+                                          std::max(v.z - floor.z, 0.0f) } *
+                                    solid_angle;
+                add_texel(rows[y], excess, d);
+                color[0] += static_cast<double>(excess.x);
+                color[1] += static_cast<double>(excess.y);
+                color[2] += static_cast<double>(excess.z);
+                const auto weight = static_cast<double>(luminance(excess));
+                toward[0] += weight * static_cast<double>(d.x);
+                toward[1] += weight * static_cast<double>(d.y);
+                toward[2] += weight * static_cast<double>(d.z);
+            }
+        }
+        const vec3 c = { static_cast<float>(color[0]), static_cast<float>(color[1]), static_cast<float>(color[2]) };
+        // A relative floor: a constant environment leaves rounding noise above its mean.
+        if (!(luminance(c) > 1e-4f * luminance(floor) * static_cast<float>(sphere)))
         {
             return light;
         }
         light.found = true;
-        light.direction = order1 / magnitude;
-
-        // Minimizes sum_k (A_k (R_k - c y_k))^2 per channel, with A the cosine factors of each
-        // coefficient's band, R the radiance SH and y the basis at the light's direction.
-        const std::array<float, 9> basis = sh_basis(light.direction);
-        vec3 numerator;
-        float denominator = 0.0f;
-        for (size_t k = 0; k < basis.size(); ++k)
-        {
-            const float weight = COSINE_LOBE[band(k)] * COSINE_LOBE[band(k)];
-            numerator += radiance[k] * (weight * basis[k]);
-            denominator += weight * basis[k] * basis[k];
-        }
-        const vec3 fit = numerator / denominator;
-        light.color = { std::max(fit.x, 0.0f), std::max(fit.y, 0.0f), std::max(fit.z, 0.0f) };
-        const Sh9 projection = directional_sh(light.direction, light.color);
+        light.color = c;
+        light.direction = normalize(vec3{ static_cast<float>(toward[0]), static_cast<float>(toward[1]),
+                                          static_cast<float>(toward[2]) });
+        const Sh9 projection = sh_of(rows);
         for (size_t k = 0; k < light.ambient.size(); ++k)
         {
             light.ambient[k] = radiance[k] - projection[k];

@@ -510,10 +510,10 @@ namespace prep
             return image;
         }
 
-        void set_irradiance(Environment &env, const Sh9 &radiance)
+        void set_irradiance(Environment &env, const Sh9 &radiance, const std::vector<vec3> &grid)
         {
             env.irradiance = radiance;
-            const DerivedLight light = derive_light(radiance);
+            const DerivedLight light = derive_light(grid, radiance);
             if (light.found)
             {
                 env.light_direction = light.direction;
@@ -656,7 +656,8 @@ namespace prep
         );
         // Called here, not in run_both: LTO inlines it here into this file's strict floating point,
         // and from a lambda it stays a fast-math call whose sums round differently.
-        set_irradiance(env, project_radiance(*source));
+        const std::vector<vec3> grid = sh_grid(*source);
+        set_irradiance(env, project_grid(grid), grid);
         advance();
         std::vector<vec3>().swap(source->texels);
 
@@ -717,6 +718,8 @@ namespace prep
             }
             cube.levels.push_back(std::move(*level));
         }
+        // The derived light splits off the radiance the file ships; its SH are irradiance only.
+        const std::vector<vec3> grid = sh_grid(cube);
         if (shipped)
         {
             env.specular = encode_cube(cube, pool);
@@ -737,7 +740,7 @@ namespace prep
         // Babylon.js, where it originates, applies only the Lambert 1 / pi to them
         // (EXT_lights_image_based.pure.ts, convertIrradianceToLambertianRadiance), so they are
         // already cosine-convolved. Dividing by the per-band factors gives radiance SH.
-        set_irradiance(env, deconvolve_cosine(light.irradiance_coefficients));
+        set_irradiance(env, deconvolve_cosine(light.irradiance_coefficients), grid);
         env.rotation = light.rotation;
         env.intensity = light.intensity;
         return env;

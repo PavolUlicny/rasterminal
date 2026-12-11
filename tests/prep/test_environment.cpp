@@ -596,6 +596,27 @@ TEST(environment, single_bright_texel_aims_the_light)
     }
 }
 
+// A sun in a sky over a black ground: the light takes the sun and little of the sky, so the
+// ambient part still holds nearly the sky's irradiance on an upward surface, pi times its radiance.
+TEST(environment, the_derived_light_leaves_the_sky_to_the_ambient_part)
+{
+    platform::ThreadPool pool(8);
+    scene::Image image = float_image(
+        128, 64, [](const vec3 &d, uint32_t, uint32_t) { return d.y > 0.0f ? vec3{ 1.0f, 1.0f, 1.0f } : vec3{}; }
+    );
+    set_float_texel(image, 80, 12, 5000.0f);
+    const prep::Environment env = prepare_ok(image, &pool);
+    ASSERT_TRUE(dot(env.light_direction, texel_direction(128, 64, 80, 12)) > 0.99f);
+    const double sun = 5000.0 * (2.0 * std::numbers::pi / 128.0) *
+                       (std::cos(std::numbers::pi * 12.0 / 64.0) - std::cos(std::numbers::pi * 13.0 / 64.0));
+    const auto color = static_cast<double>(env.light_color.x);
+    ASSERT_TRUE(color > 0.9 * sun && color < 1.2 * sun);
+    const vec3 up = prep::irradiance_at(env.ambient, { 0.0f, 1.0f, 0.0f });
+    ASSERT_TRUE(up.x > 0.8f * PI && up.x < 1.05f * PI);
+    const vec3 toward = prep::irradiance_at(env.ambient, env.light_direction);
+    ASSERT_TRUE(toward.x > 0.0f);
+}
+
 TEST(environment, prefilter_smooths_with_roughness)
 {
     platform::ThreadPool pool(8);
