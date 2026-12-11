@@ -1002,11 +1002,11 @@ TEST(frame, dirty_flags_follow_the_inputs)
     input.camera.orientation = axis_angle({ 1.0, 0.0, 0.0 }, 0.3);
     runtime.update(input, out);
     ASSERT_FALSE(d.geometry || d.transforms || d.materials || d.lights || d.environment || d.up_axis);
-    ASSERT_FALSE(d.shadows_invalid());
+    ASSERT_FALSE(d.shadow_casters_changed());
 
     input.up = scene::Axis::PosZ;
     runtime.update(input, out);
-    ASSERT_TRUE(d.transforms && d.up_axis && d.shadows_invalid());
+    ASSERT_TRUE(d.transforms && d.up_axis && d.shadow_casters_changed());
     ASSERT_FALSE(d.geometry || d.materials || d.environment);
 
     input.headlight = true;
@@ -1414,12 +1414,12 @@ TEST(frame, dirty_flags_follow_the_animation)
     const frame::Dirty &d = out.dirty;
     runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.25), out);
     runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.5), out);
-    ASSERT_TRUE(d.transforms && d.lights && d.shadows_invalid());
+    ASSERT_TRUE(d.transforms && d.lights && d.shadow_casters_changed());
     ASSERT_FALSE(d.geometry || d.materials || d.environment || d.up_axis);
     assert_vec3_near(out.lights[0].position, { 0.5f, 0.0f, -10.0f }, 1e-6f);
 
     runtime.update(playing({ 1.0, 0.0, 10.0 }, 0, 0.5), out);
-    ASSERT_FALSE(d.transforms || d.lights || d.geometry || d.shadows_invalid());
+    ASSERT_FALSE(d.transforms || d.lights || d.geometry || d.shadow_casters_changed());
 
     runtime.update(playing({ 1.0, 0.0, 10.0 }, 1, 0.25), out);
     ASSERT_TRUE(d.transforms && d.lights && d.geometry);

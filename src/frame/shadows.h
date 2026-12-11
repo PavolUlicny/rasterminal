@@ -46,4 +46,8 @@ namespace frame
     // a directional light, perspective for a spot up to MAX_PERSPECTIVE_CONE, a cube otherwise.
     // ShadowMap::light is left NONE.
     [[nodiscard]] ShadowMap fit_shadow_map(const ShadowLight &light, const prep::WorldBounds &bounds);
+
+    // Whether the two render the same depth: kind, size and the bits of the matrices in use.
+    // ShadowMap::light does not count.
+    [[nodiscard]] bool same_shadow_map(const ShadowMap &a, const ShadowMap &b);
 } // namespace frame

@@ -484,11 +484,11 @@ TEST(shadows, maps_stay_bitwise_unchanged_while_the_camera_moves)
         input.camera.orientation = from_axis_angle(normalize(dvec3{ 0.3, 1.0, 0.2 }), 2.1);
         runtime.update(input, out);
         ASSERT_TRUE(same_bits(before, out.shadow_maps));
-        ASSERT_FALSE(out.dirty.shadows_invalid());
+        ASSERT_FALSE(out.dirty.shadow_casters_changed());
     }
 }
 
-TEST(shadows, maps_are_invalid_after_their_inputs_change)
+TEST(shadows, maps_change_with_their_inputs)
 {
     prep::PreparedScene s = triangle_scene();
     s.environments[0].light_color = { 1.0f, 1.0f, 1.0f };
@@ -512,15 +512,14 @@ TEST(shadows, maps_are_invalid_after_their_inputs_change)
     frame::FrameInput input = shadowed_input();
     input.animation = 0;
     runtime.update(input, out);
-    ASSERT_TRUE(out.dirty.shadows_invalid());
+    ASSERT_TRUE(out.dirty.shadow_casters_changed());
     runtime.update(input, out);
-    ASSERT_FALSE(out.dirty.shadows_invalid());
+    ASSERT_FALSE(out.dirty.shadow_casters_changed());
     std::vector<frame::ShadowMap> last = out.shadow_maps;
 
     const auto changes_maps = [&](const frame::FrameInput &next)
     {
         runtime.update(next, out);
-        ASSERT_TRUE(out.dirty.shadows_invalid());
         ASSERT_FALSE(same_bits(last, out.shadow_maps));
         last = out.shadow_maps;
     };
@@ -538,43 +537,45 @@ TEST(shadows, maps_are_invalid_after_their_inputs_change)
     changes_maps(input);
     ASSERT_TRUE(out.dirty.environment);
 
+    // Off drops the maps; back on, the same maps return, and a backend that dropped its own
+    // renders them again.
     input.look.shadows = false;
     runtime.update(input, out);
-    ASSERT_TRUE(out.dirty.shadows && out.shadow_maps.empty());
-    runtime.update(input, out);
-    ASSERT_FALSE(out.dirty.shadows);
-    // Back on, the maps render once even though nothing else changed.
+    ASSERT_TRUE(out.shadow_maps.empty());
     input.look.shadows = true;
     runtime.update(input, out);
-    ASSERT_TRUE(out.dirty.shadows && out.dirty.shadows_invalid());
     ASSERT_TRUE(same_bits(last, out.shadow_maps));
-    runtime.update(input, out);
-    ASSERT_FALSE(out.dirty.shadows_invalid());
+    ASSERT_FALSE(out.dirty.shadow_casters_changed());
 }
 
-TEST(shadows, toggles_set_the_dirty_flags_backends_need)
+TEST(shadows, toggles_without_a_map_change_keep_the_maps)
 {
     prep::PreparedScene s = triangle_scene();
+    s.environments[0].light_color = { 1.0f, 1.0f, 1.0f };
     frame::Runtime runtime(s);
     frame::FrameDesc out;
     frame::FrameInput input = shadowed_input();
     input.look.shadows = false;
     runtime.update(input, out);
     runtime.update(input, out);
-    ASSERT_FALSE(out.dirty.shadows_invalid());
+    ASSERT_TRUE(out.shadow_maps.empty());
 
     input.look.shadows = true;
     runtime.update(input, out);
-    ASSERT_TRUE(out.dirty.shadows && out.look.shadows);
+    ASSERT_TRUE(out.look.shadows && !out.shadow_maps.empty());
+    const std::vector<frame::ShadowMap> maps = out.shadow_maps;
+    // The headlight never casts: it changes the lights but no map.
     input.headlight = true;
     runtime.update(input, out);
-    ASSERT_TRUE(out.dirty.lights && !out.dirty.shadows);
+    ASSERT_TRUE(out.dirty.lights && !out.dirty.shadow_casters_changed());
+    ASSERT_TRUE(same_bits(maps, out.shadow_maps));
     ASSERT_EQ(out.lights.back().shadow_map, scene::NONE);
     // The ground receives only: it renders no map, so it invalidates none.
     input.look.ground = true;
     runtime.update(input, out);
     ASSERT_TRUE(out.ground.on && out.look.ground);
-    ASSERT_FALSE(out.dirty.shadows_invalid());
+    ASSERT_FALSE(out.dirty.shadow_casters_changed());
+    ASSERT_TRUE(same_bits(maps, out.shadow_maps));
 }
 
 // The triangle sits at z = 5 before --up; after it the lowest point along the new up is under
@@ -620,4 +621,31 @@ TEST(shadows, direct_light_in_use_ignores_ambient_and_hidden_lights)
     ASSERT_FALSE(frame::has_direct_light(s.metadata));
     s.metadata.nodes.back().visible = true;
     ASSERT_TRUE(frame::has_direct_light(s.metadata));
+}
+
+// Backends key their cached maps on this: the light index and a cube's unused faces of a flat map
+// do not change the depth a map holds.
+TEST(shadows, same_shadow_map_compares_what_the_depth_depends_on)
+{
+    frame::ShadowMap a;
+    a.size = 2048;
+    a.view_projection[0] = mat4::identity();
+    frame::ShadowMap b = a;
+    b.light = 3;
+    b.view_projection[5].m[0][0] = 7.0f;
+    ASSERT_TRUE(frame::same_shadow_map(a, b));
+    b.view_projection[0].m[3][1] = std::nextafter(0.0f, 1.0f);
+    ASSERT_FALSE(frame::same_shadow_map(a, b));
+    b = a;
+    b.size = 1024;
+    ASSERT_FALSE(frame::same_shadow_map(a, b));
+
+    frame::ShadowMap cube = a;
+    cube.kind = frame::ShadowMapKind::Cube;
+    cube.size = 512;
+    frame::ShadowMap other = cube;
+    ASSERT_TRUE(frame::same_shadow_map(cube, other));
+    other.view_projection[5].m[0][0] = 7.0f;
+    ASSERT_FALSE(frame::same_shadow_map(cube, other));
+    ASSERT_FALSE(frame::same_shadow_map(a, cube));
 }

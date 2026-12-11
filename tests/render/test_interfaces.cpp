@@ -26,17 +26,20 @@ TEST(interfaces, instance_transform_is_three_rows_of_four_floats)
     ASSERT_TRUE(std::is_trivially_copyable_v<frame::InstanceTransform>);
 }
 
-TEST(interfaces, shadow_maps_are_invalid_after_any_change_that_moves_a_shadow)
+// A variant switch can change a masked caster's coverage; lights, the environment and --up reach
+// a shadow map only through its matrices.
+TEST(interfaces, shadow_casters_change_with_geometry_transforms_and_materials)
 {
-    // A material change alone (a variant switch) keeps cached shadow maps.
-    frame::Dirty dirty;
-    dirty.materials = true;
-    ASSERT_FALSE(dirty.shadows_invalid());
-    for (bool frame::Dirty::*flag : { &frame::Dirty::geometry, &frame::Dirty::transforms, &frame::Dirty::lights,
-                                      &frame::Dirty::environment, &frame::Dirty::up_axis })
+    for (bool frame::Dirty::*flag : { &frame::Dirty::geometry, &frame::Dirty::transforms, &frame::Dirty::materials })
     {
         frame::Dirty d;
         d.*flag = true;
-        ASSERT_TRUE(d.shadows_invalid());
+        ASSERT_TRUE(d.shadow_casters_changed());
+    }
+    for (bool frame::Dirty::*flag : { &frame::Dirty::lights, &frame::Dirty::environment, &frame::Dirty::up_axis })
+    {
+        frame::Dirty d;
+        d.*flag = true;
+        ASSERT_FALSE(d.shadow_casters_changed());
     }
 }

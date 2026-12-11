@@ -914,7 +914,6 @@ namespace frame
                             input.look.environment != previous.look.environment ||
                             input.look.environment_rotation != previous.look.environment_rotation;
         dirty.up_axis = up_changed;
-        dirty.shadows = fresh || input.look.shadows != previous.look.shadows;
 
         m_previous = input;
         m_started = true;

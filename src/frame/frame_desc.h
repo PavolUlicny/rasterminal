@@ -149,12 +149,11 @@ namespace frame
         bool lights = false;
         bool environment = false; // which environment, or its rotation
         bool up_axis = false;
-        bool shadows = false; // shadows turned on or off
 
-        [[nodiscard]] bool shadows_invalid() const noexcept
-        {
-            return geometry || transforms || lights || environment || up_axis || shadows;
-        }
+        // A backend's rendered shadow map stays valid while this is false and the map's
+        // ShadowMap (same_shadow_map) and Look::textures, which decides masked coverage, are
+        // unchanged. Lights, the environment and --up reach a map only through its matrices.
+        [[nodiscard]] bool shadow_casters_changed() const noexcept { return geometry || transforms || materials; }
     };
 
     struct FrameDesc

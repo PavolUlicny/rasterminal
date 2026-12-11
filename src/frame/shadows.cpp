@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <numbers>
 #include <numeric>
@@ -287,5 +288,12 @@ namespace frame
             break;
         }
         return cube_map(light, bounds);
+    }
+
+    bool same_shadow_map(const ShadowMap &a, const ShadowMap &b)
+    {
+        const size_t used = a.kind == ShadowMapKind::Cube ? a.view_projection.size() : 1;
+        return a.kind == b.kind && a.size == b.size &&
+               std::memcmp(a.view_projection.data(), b.view_projection.data(), used * sizeof(mat4)) == 0;
     }
 } // namespace frame
