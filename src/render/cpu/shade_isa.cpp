@@ -941,8 +941,8 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // The ground catcher's transmittance 1 - s at the run at render pixel (x0, y), whose ids
-        // start at `offset` (PLAN 5.6.3): each map's light weighs in with the luminance of its
-        // unshadowed irradiance on the plane.
+        // start at `offset` (PLAN 5.6.3): every light and the environment weigh in with the
+        // luminance of their irradiance on the plane.
         f32x8
         ground_transmittance(const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y) noexcept
         {
@@ -969,39 +969,56 @@ namespace render::cpu::RASTERMINAL_ISA
             const Barycentrics bc = reconstruct::barycentrics(cx, cy, c, px, py, f.ndc_x, f.ndc_y);
             const real3 p = (corner[0] * bc.b[0]) + (corner[1] * bc.b[1]) + (corner[2] * bc.b[2]);
             const real3 up(0.0f, 1.0f, 0.0f);
-            f32x8 weighted(0.0f);
-            f32x8 weights(0.0f);
-            for (size_t k = 0; k < f.shadow_map_count; ++k)
+            f32x8 indirect(0.0f);
+            f32x8 direct(0.0f);
+            f32x8 total(0.0f);
+            if (f.environment != nullptr)
             {
-                const ShadeShadowMap &map = f.shadow_maps[k];
-                f32x8 weight(0.0f);
-                f32x8 facing(0.0f);
-                if (map.light != scene::NONE)
+                const real3 turned = rotate(f.environment_rows, up);
+                const f32x8 intensity(f.environment_intensity);
+                const f32x8 full = wide::ground_weight(wide::sh_irradiance(sh9(f.environment->sh), turned)) * intensity;
+                indirect = full;
+                total = full;
+                if (f.derived_map != scene::NONE)
                 {
-                    const ShadeLight &light = f.lights[map.light];
-                    const Incident in = incident(light, p);
-                    facing = in.l.y;
-                    weight =
-                        wide::ground_weight(broadcast(light.radiance) * (in.falloff * simd::max(facing, f32x8(0.0f))));
-                    if (!simd::any(weight != 0.0f))
-                    {
-                        continue;
-                    }
+                    const ShadeShadowMap &map = f.shadow_maps[f.derived_map];
+                    const f32x8 ambient =
+                        wide::ground_weight(wide::sh_irradiance(sh9(f.environment->ambient), turned)) * intensity;
+                    const f32x8 facing(-map.travel[1]);
+                    indirect = ambient + ((full - ambient) * shadow_visibility(f, map, p, up, facing));
                 }
-                else if (f.environment != nullptr)
+            }
+            for (size_t i = 0; i < f.light_count; ++i)
+            {
+                const ShadeLight &light = f.lights[i];
+                if (light.type == frame::LightType::Ambient)
                 {
-                    const real3 turned = rotate(f.environment_rows, up);
-                    const real3 light = wide::sh_irradiance(sh9(f.environment->sh), turned) -
-                                        wide::sh_irradiance(sh9(f.environment->ambient), turned);
-                    weight = wide::ground_weight(light);
-                    facing = -f32x8(map.travel[1]);
+                    // Shading lights the diffuse albedo by an ambient light's radiance itself, as a
+                    // Lambertian surface is lit by PI times that irradiance.
+                    const f32x8 weight = wide::ground_weight(broadcast(light.radiance) * wide::PI);
+                    indirect = indirect + weight;
+                    total = total + weight;
+                    continue;
                 }
-                weighted = weighted + (weight * shadow_visibility(f, map, p, up, facing));
-                weights = weights + weight;
+                const Incident in = incident(light, p);
+                const f32x8 facing = in.l.y;
+                const f32x8 weight =
+                    wide::ground_weight(broadcast(light.radiance) * (in.falloff * simd::max(facing, f32x8(0.0f))));
+                if (!simd::any(weight != 0.0f))
+                {
+                    continue;
+                }
+                f32x8 visibility(1.0f);
+                if (light.shadow_map != scene::NONE)
+                {
+                    visibility = shadow_visibility(f, f.shadow_maps[light.shadow_map], p, up, facing);
+                }
+                direct = direct + (weight * visibility);
+                total = total + weight;
             }
             // TODO(4.5): ambient occlusion's value here when look.ao is on.
             const f32x8 ao(1.0f);
-            return 1.0f - wide::ground_shadow(ao, weighted, weights);
+            return 1.0f - wide::ground_shadow(ao, indirect, direct, total);
         }
 
         // The layers of the materials the tile's pixels show, without a look at the pixels when the

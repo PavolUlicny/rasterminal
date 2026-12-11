@@ -512,18 +512,20 @@ namespace shared_math_cases
         { 1.0f, 1.0f, 1.0f },
         { 205786.0f, 0.0f, 205786.0f },
     } };
-    // ao, the weighted visibility and the weight sum, the visibility at most the sum.
-    constexpr std::array<Domain, 3> GROUND_DOMAINS = {
-        { { 0.0, 1.0, false }, { 0.0, 1e2, false }, { 1e2, 1e3, false } }
+    // ao, the occluded indirect and direct parts and the unoccluded total, the parts together at
+    // most the total.
+    constexpr std::array<Domain, 4> GROUND_DOMAINS = {
+        { { 0.0, 1.0, false }, { 0.0, 1e2, false }, { 0.0, 1e2, false }, { 2e2, 1e3, false } }
     };
-    // No shadowing light (weight sum 0), fully lit, fully shadowed, no AO, and the largest sums.
+    // No light (total 0), fully lit, fully shadowed, no AO under direct light, and the smallest and
+    // largest totals.
     constexpr std::array<Input, 6> GROUND_EDGES = { {
-        { 0.5f, 0.0f, 0.0f },
-        { 1.0f, 3.0f, 3.0f },
-        { 1.0f, 0.0f, 3.0f },
-        { 0.0f, 1.0f, 3.0f },
-        { 0.7f, 1e-30f, 1e-30f },
-        { 0.7f, 205786.0f, 205786.0f },
+        { 0.5f, 0.0f, 0.0f, 0.0f },
+        { 1.0f, 1.0f, 2.0f, 3.0f },
+        { 1.0f, 0.0f, 0.0f, 3.0f },
+        { 0.0f, 1.0f, 2.0f, 3.0f },
+        { 0.7f, 1e-30f, 0.0f, 1e-30f },
+        { 0.7f, 205786.0f, 0.0f, 205786.0f },
     } };
     // Horizon cosines just past 1 in magnitude clamp; 0 and the ends are the polynomial's anchors.
     constexpr std::array<Input, 6> ACOS_EDGES = { {
@@ -924,7 +926,18 @@ namespace shared_math_cases
               WEIGHT_EDGES,
               0.0,
               2.3e-7 },
-            { SharedFn::GroundShadow, "ground_shadow", 3, 1, {}, GROUND_DOMAINS, 6e-8, 0.0, GROUND_EDGES, 9e-8, 0.0 },
+            // The quotient of a rounded sum near 0.5: up to five ulps on the GPU.
+            { SharedFn::GroundShadow,
+              "ground_shadow",
+              4,
+              1,
+              {},
+              GROUND_DOMAINS,
+              1.5e-7,
+              0.0,
+              GROUND_EDGES,
+              1.5e-7,
+              0.0 },
             // Against acos itself: the bound is Abramowitz and Stegun's 6.8e-5.
             { SharedFn::AoAcos, "ao_acos", 1, 1, { -1.0, 1.0, false }, {}, 7e-5, 0.0, ACOS_EDGES, 7e-5, 0.0 },
             { SharedFn::AoFalloff, "ao_falloff", 2, 1, {}, FALLOFF_DOMAINS, 4e-7, 0.0, FALLOFF_EDGES, 4e-7, 0.0 },
@@ -1376,9 +1389,9 @@ namespace shared_math_cases
             const double slope = std::min(std::tan(std::acos(clamp01(n_dot_l))), 2.0);
             return texel_depth * (1.0 + (2.0 * slope));
         }
-        inline double ground_shadow(double ao, double weighted_vis, double weight_sum)
+        inline double ground_shadow(double ao, double indirect, double direct, double total)
         {
-            return 1.0 - (ao * (weight_sum > 0.0 ? weighted_vis / weight_sum : 1.0));
+            return 1.0 - (total > 0.0 ? ((ao * indirect) + direct) / total : ao);
         }
         inline double saturate(double x)
         {
@@ -1545,7 +1558,7 @@ namespace shared_math_cases
         case SharedFn::GroundWeight:
             return { (0.2126 * x[0]) + (0.7152 * x[1]) + (0.0722 * x[2]), 0.0, 0.0 };
         case SharedFn::GroundShadow:
-            return { reference::ground_shadow(x[0], x[1], x[2]), 0.0, 0.0 };
+            return { reference::ground_shadow(x[0], x[1], x[2], x[3]), 0.0, 0.0 };
         case SharedFn::AoAcos:
             return { std::acos(std::clamp(x[0], -1.0, 1.0)), 0.0, 0.0 };
         case SharedFn::AoFalloff:

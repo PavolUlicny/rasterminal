@@ -1206,9 +1206,9 @@ namespace
     }
 } // namespace
 
-// A box on the ground under a directional light: the catcher is black in the umbra and shows
-// exactly the background far outside it; from below it is not drawn; with a transparent background
-// its alpha is the shadow amount.
+// A box on the ground under a directional and an ambient light: in the umbra the catcher keeps the
+// ambient light's share of the background, far outside it shows exactly the background; from below
+// it is not drawn; with a transparent background its alpha is the shadow amount.
 TEST(gpu_shadows, ground)
 {
     const FloorBox world({ 0.0, 0.5, 0.0 }, false);
@@ -1229,6 +1229,16 @@ TEST(gpu_shadows, ground)
     clear.look.transparent_background = true;
     const std::vector<uint8_t> transparent = bytes_of(gpu.render(clear));
 
+    // The plane's irradiance from the ambient light is PI times its radiance, from the directional
+    // light its radiance times the cosine. The catcher scales the background in linear light.
+    const double ambient_share = (PI * 0.2) / ((PI * 0.2) + (2.0 * -travel.y));
+    const auto shaded = [&](uint8_t code)
+    {
+        const double c = code / 255.0;
+        const double linear = c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+        const double kept = ambient_share * linear;
+        return 255.0 * (kept <= 0.0031308 ? kept * 12.92 : (1.055 * std::pow(kept, 1.0 / 2.4)) - 0.055);
+    };
     size_t umbra = 0;
     size_t outside = 0;
     size_t partial = 0;
@@ -1248,8 +1258,12 @@ TEST(gpu_shadows, ground)
             if (blocks(p, far, world.caster().grown(-0.06)))
             {
                 ++umbra;
-                ASSERT_TRUE(std::max({ got[0], got[1], got[2] }) <= 2);
-                ASSERT_EQ(alpha[3], uint8_t{ 255 });
+                const Pixel background = pixel_of(bare, shot.width, x, y);
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    ASSERT_NEAR(static_cast<double>(got.at(c)), shaded(background.at(c)), 1.5);
+                }
+                ASSERT_NEAR(static_cast<double>(alpha[3]), 255.0 * (1.0 - ambient_share), 1.0);
             }
             else if (!blocks(p, far, world.caster().grown(0.06)))
             {

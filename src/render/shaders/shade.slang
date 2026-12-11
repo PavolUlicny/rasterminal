@@ -293,7 +293,7 @@ float shadow_visibility(ShadowMapRecord m, float3 q, float3 n, float n_dot_l)
 }
 
 // The ground catcher's shadow amount s at its triangle `triangle` under the pixel (PLAN 5.6.3):
-// each map's light weighs in with the luminance of its unshadowed irradiance on the plane.
+// every light and the environment weigh in with the luminance of their irradiance on the plane.
 float ground_shadow_at(Frame f, Clip clip, uint2 pixel, uint triangle)
 {
     const float4 plane = ground[0];
@@ -304,38 +304,53 @@ float ground_shadow_at(Frame f, Clip clip, uint2 pixel, uint triangle)
     const float3 p = (p0 * c.b.x) + (p1 * c.b.y) + (p2 * c.b.z);
     const float3 q = p + f.eye_from_anchor.xyz;
     const float3 up = float3(0.0, 1.0, 0.0);
-    float weighted = 0.0;
-    float weights = 0.0;
-    if (FRAME_SHADOWS)
+    float indirect = 0.0;
+    float direct = 0.0;
+    float total = 0.0;
+    if (f.counts.w != 0)
     {
-        for (uint k = 0; k < f.shadows.x; ++k)
+        const float3 turned = to_environment(f, up);
+        const float full = ground_weight(sh_irradiance(sh_of(f.irradiance), turned)) * f.scales.x;
+        indirect = full;
+        total = full;
+        if (FRAME_SHADOWS && f.shadows.y != NONE)
         {
-            const ShadowMapRecord m = shadow_maps[k];
-            float weight = 0.0;
-            float facing = 0.0;
-            if (m.info.w == NONE)
-            {
-                const float3 turned = to_environment(f, up);
-                weight = ground_weight(sh_irradiance(sh_of(f.irradiance), turned) - sh_irradiance(sh_of(f.ambient), turned));
-                facing = -m.light.y;
-            }
-            else
-            {
-                const Incident in = incident(lights[m.info.w], p, up);
-                facing = in.l.y;
-                weight = ground_weight(in.radiance * max(facing, 0.0));
-                if (weight == 0.0)
-                {
-                    continue;
-                }
-            }
-            weighted += weight * shadow_visibility(m, q, up, facing);
-            weights += weight;
+            const ShadowMapRecord m = shadow_maps[f.shadows.y];
+            const float ambient = ground_weight(sh_irradiance(sh_of(f.ambient), turned)) * f.scales.x;
+            indirect = ambient + ((full - ambient) * shadow_visibility(m, q, up, -m.light.y));
         }
+    }
+    for (uint i = 0; i < f.counts.z; ++i)
+    {
+        const Light light = lights[i];
+        if (light.kind.x == LIGHT_AMBIENT)
+        {
+            // Shading lights the diffuse albedo by an ambient light's radiance itself, as a
+            // Lambertian surface is lit by PI times that irradiance.
+            const float weight = ground_weight(light.radiance.xyz * PI);
+            indirect += weight;
+            total += weight;
+            continue;
+        }
+        const Incident in = incident(light, p, up);
+        const float facing = in.l.y;
+        const float weight = ground_weight(in.radiance * max(facing, 0.0));
+        if (weight == 0.0)
+        {
+            continue;
+        }
+        float visibility = 1.0;
+        const uint map = light.kind.w;
+        if (FRAME_SHADOWS && map != NONE)
+        {
+            visibility = shadow_visibility(shadow_maps[map], q, up, facing);
+        }
+        direct += weight * visibility;
+        total += weight;
     }
     // TODO(4.5): ambient occlusion's value here when look.ao is on.
     const float ao = 1.0;
-    return ground_shadow(ao, weighted, weights);
+    return ground_shadow(ao, indirect, direct, total);
 }
 
 [shader("compute")]

@@ -264,7 +264,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 scalar_n<3>(a, [](X x) { return scalar::ground_weight(vec3_at<real3>(x, 0)); });
                 break;
             case SharedFn::GroundShadow:
-                scalar_n<3>(a, [](X x) { return scalar::ground_shadow(x[0], x[1], x[2]); });
+                scalar_n<4>(a, [](X x) { return scalar::ground_shadow(x[0], x[1], x[2], x[3]); });
                 break;
             case SharedFn::AoAcos:
                 scalar_n<1>(a, [](X x) { return scalar::ao_acos(x[0]); });
@@ -478,7 +478,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 wide_n<3>(a, [](X x) { return wide::ground_weight(vec3_at<real3>(x, 0)); });
                 break;
             case SharedFn::GroundShadow:
-                wide_n<3>(a, [](X x) { return wide::ground_shadow(x[0], x[1], x[2]); });
+                wide_n<4>(a, [](X x) { return wide::ground_shadow(x[0], x[1], x[2], x[3]); });
                 break;
             case SharedFn::AoAcos:
                 wide_n<1>(a, [](X x) { return wide::ao_acos(x[0]); });

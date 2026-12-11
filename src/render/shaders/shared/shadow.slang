@@ -58,11 +58,14 @@ inline real ground_weight(real3 irradiance)
     return dot(irradiance, real3(0.2126f, 0.7152f, 0.0722f));
 }
 
-// The catcher's shadow amount s = 1 - ao sum(w_i vis_i) / sum(w_i), and 1 - ao without a weight.
-// It writes no radiance and a transmittance of 1 - s.
-inline real ground_shadow(real ao, real weighted_vis, real weight_sum)
+// The catcher's shadow amount s: one minus the plane's irradiance luminance with occlusion over
+// its luminance without. `indirect` is the environment's and the ambient lights' part with the
+// derived light's visibility applied, `direct` the punctual lights' part with theirs, and `total`
+// every part unoccluded. AO scales the indirect part, as it does on surfaces; without any light
+// s is 1 - ao. It writes no radiance and a transmittance of 1 - s.
+inline real ground_shadow(real ao, real indirect, real direct, real total)
 {
-    const mask weighted = weight_sum > 0.0f;
-    const real visible = select(weighted, weighted_vis / select(weighted, weight_sum, 1.0f), 1.0f);
-    return 1.0f - (ao * visible);
+    const mask lit = total > 0.0f;
+    const real kept = select(lit, ((ao * indirect) + direct) / select(lit, total, 1.0f), ao);
+    return 1.0f - kept;
 }

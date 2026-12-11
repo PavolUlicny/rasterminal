@@ -175,7 +175,7 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         r.x = ground_weight(arg3(i, 0));
         break;
     case 33:
-        r.x = ground_shadow(arg(i, 0), arg(i, 1), arg(i, 2));
+        r.x = ground_shadow(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3));
         break;
     case 34:
         r.x = ao_acos(arg(i, 0));
