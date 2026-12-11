@@ -3356,8 +3356,6 @@ namespace
 TEST(cpu_shading, shadow_gpu_agreement)
 {
     const gpu_test::GpuBackend gpu;
-    SKIP("TODO(4.4a): the GPU backend renders no shadows until the GPU half merges");
-
     // Alpha is a disc of holes on a grid, in every level.
     constexpr uint32_t size = 64;
     prep::PreparedImage holes = rgba8_image(
@@ -3393,7 +3391,8 @@ TEST(cpu_shading, shadow_gpu_agreement)
     constexpr uint32_t width = 320;
     constexpr uint32_t height = 240;
     frame::FrameDesc f = frame_of(width, height);
-    f.look.background_colors = { vec3{ 0.5f, 0.5f, 0.5f }, vec3{ 0.5f, 0.5f, 0.5f } };
+    // Display 0.5 encodes to 127.5 codes, a rounding tie the drivers break either way.
+    f.look.background_colors = { vec3{ 0.45f, 0.45f, 0.45f }, vec3{ 0.45f, 0.45f, 0.45f } };
     // A back wall, a sphere and a screen with holes standing on the ground at y = -1.
     add_draw(
         f, 0, 0, rows_of({ { { 1.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f, -9.0f } } })
