@@ -996,14 +996,6 @@ TEST(cpu_transparency, gpu_agreement)
         upload(*gpu, scene);
         const std::vector<uint8_t> on_cpu = bytes_of(cpu->render(f));
         const std::vector<uint8_t> on_gpu = bytes_of(gpu->render(f));
-        // TODO(4.3a): drop this skip once the GPU backend draws blend draws; until then its
-        // frame shows the opaque surface alone.
-        frame::FrameDesc opaque_only = f;
-        opaque_only.draws.resize(1);
-        if (bytes_of(gpu->render(opaque_only)) == on_gpu)
-        {
-            SKIP("the GPU backend does not draw blend draws yet");
-        }
         const parity::DiffStats stats =
             parity::compare({ WIDTH, HEIGHT, on_cpu.data() }, { WIDTH, HEIGHT, on_gpu.data() }, nullptr);
         if (!parity::within(stats, parity::PARITY_LIMITS))
