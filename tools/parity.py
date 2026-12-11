@@ -85,6 +85,14 @@ VARIANTS = (
 )
 
 
+# Scenes whose CPU against GPU spread passes the parity limits only with these, for a measured
+# reason. LightsPunctualLamp: RADV and NVIDIA approximate the mip level of diagonal UV gradients,
+# which Vulkan allows, and that moves glints on the normal-mapped stem (p99 2.02); with the level
+# computed exactly in the shader both fall to p99 0.6. Limits as rasterminal_compare's
+# MEAN,P99,SHARE, the parity ones with this scene's p99 raised.
+SCENE_PARITY_LIMITS = {"LightsPunctualLamp": "0.2,3.0,0.0003"}
+
+
 class UsageError(Exception):
     pass
 
@@ -337,7 +345,8 @@ def plan(args, backends, scenes, variants, pending, out):
             if backend is cpu_backend:
                 continue
             r = add_render(f"{key}.{backend.tag}", backend, scene_args, variant_flags, model)
-            comparisons.append(Comparison(scene_key, variant_name, f"cpu/{backend.tag}", cpu, r, limits="parity",
+            comparisons.append(Comparison(scene_key, variant_name, f"cpu/{backend.tag}", cpu, r,
+                                          limits=SCENE_PARITY_LIMITS.get(scene_key.split(".")[0], "parity"),
                                           diff=diff_dir / f"{key}.{backend.tag}.png"))
         comparisons.append(Comparison(scene_key, variant_name, "cpu/reference", cpu,
                                       reference=args.references / f"{key}.png", limits="reference",
