@@ -929,8 +929,9 @@ namespace shared_math_cases
             { SharedFn::AoAcos, "ao_acos", 1, 1, { -1.0, 1.0, false }, {}, 7e-5, 0.0, ACOS_EDGES, 7e-5, 0.0 },
             { SharedFn::AoFalloff, "ao_falloff", 2, 1, {}, FALLOFF_DOMAINS, 4e-7, 0.0, FALLOFF_EDGES, 4e-7, 0.0 },
             { SharedFn::AoHorizon, "ao_horizon", 4, 1, {}, HORIZON_DOMAINS, 2e-7, 0.0, HORIZON_EDGES, 2e-7, 0.0 },
-            // The GPU may fuse the jitter's multiply and add, which moves it by an ulp of up to 40.
-            { SharedFn::AoStepShare, "ao_step_share", 5, 1, {}, STEP_DOMAINS, 0.0, 1e-6, STEP_EDGES, 4e-6, 1e-6 },
+            // The GPU and MSVC's /fp:fast may fuse the jitter's multiply and add, which moves it by an
+            // ulp of up to 40 and the share by up to 2t/steps times that.
+            { SharedFn::AoStepShare, "ao_step_share", 5, 1, {}, STEP_DOMAINS, 2e-6, 1e-6, STEP_EDGES, 4e-6, 1e-6 },
             // Against XeGTAO's integral with exact angles: the arc cosine's error dominates.
             { SharedFn::AoSlice, "ao_slice", 5, 1, {}, SLICE_DOMAINS, 1e-4, 0.0, SLICE_EDGES, 1e-4, 0.0 },
             { SharedFn::AoVisibility,
