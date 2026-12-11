@@ -53,6 +53,8 @@ namespace render::gpu
         constexpr uint64_t COMMAND_BYTES = 20;
         constexpr uint64_t DRAW_RECORD_BYTES = 16;
         constexpr uint64_t PROBE_BYTES = 16;
+        // The ground catcher's two triangles over surface.slang's ground_corner numbering.
+        constexpr std::array<uint32_t, 6> GROUND_INDICES = { 0, 1, 2, 0, 2, 3 };
         constexpr uint64_t FIRST_INSTANCE_CAPACITY = 64;
         // multiDrawIndirect guarantees at least this many draws per call.
         constexpr uint32_t MAX_DRAWS_PER_CALL = 65535;
@@ -70,6 +72,17 @@ namespace render::gpu
         }
 
     } // namespace
+
+    void draw_commands(Commands &c, BufferHandle commands, CommandRange range)
+    {
+        for (uint32_t done = 0; done < range.count; done += MAX_DRAWS_PER_CALL)
+        {
+            c.draw_indexed_indirect(
+                commands, uint64_t{ range.first + done } * COMMAND_BYTES,
+                std::min(range.count - done, MAX_DRAWS_PER_CALL)
+            );
+        }
+    }
 
     std::array<std::array<float, 4>, 3> clip_rows(const frame::View &view)
     {
@@ -117,12 +130,20 @@ namespace render::gpu
         );
         m_clip = m_device->create_buffer({ .size = sizeof(ClipRecord), .usage = { .storage = true }, .name = "clip" });
         m_device->bind_storage_buffer(CLIP_BINDING, m_clip);
+        m_ground = m_device->create_buffer(
+            { .size = sizeof(std::array<float, 4>), .usage = { .storage = true }, .name = "ground" }
+        );
+        m_device->bind_storage_buffer(GROUND_BINDING, m_ground);
+        m_ground_indices = m_device->create_buffer(
+            { .size = sizeof(GROUND_INDICES), .usage = { .index = true }, .name = "ground indices" }
+        );
+        m_device->write_buffer(m_ground_indices, 0, std::as_bytes(std::span(GROUND_INDICES)));
     }
 
     Visibility::~Visibility()
     {
-        for (const BufferHandle buffer :
-             { m_instances, m_commands, m_draws, m_instance_draws, m_clip, m_probe, m_probe_readback })
+        for (const BufferHandle buffer : { m_instances, m_commands, m_draws, m_instance_draws, m_clip, m_ground,
+                                           m_ground_indices, m_probe, m_probe_readback })
         {
             m_device->destroy(buffer);
         }
@@ -277,6 +298,30 @@ namespace render::gpu
             m_groups.at(key) = { static_cast<uint32_t>(m_command_list.size()), static_cast<uint32_t>(bucket.size()) };
             m_command_list.insert(m_command_list.end(), bucket.begin(), bucket.end());
         }
+        m_ground_on = frame.ground.on;
+        if (m_ground_on)
+        {
+            if (m_ground_pipeline.index == 0)
+            {
+                m_ground_pipeline = m_device->create_pipeline(RasterPipelineDesc{
+                    .vertex = shader(shaders::visibility_ground),
+                    .fragment = shader(shaders::visibility_fragment),
+                    .push_constant_bytes = sizeof(RasterPush),
+                    .cull = CullMode::Back,
+                    .front_face = FrontFace::CounterClockwise,
+                    .color_formats = { Format::RG32Uint },
+                    .name = "visibility ground",
+                });
+            }
+            const frame::GroundPlane &plane = frame.ground;
+            const std::array<float, 4> values = { plane.center.x, plane.center.y, plane.center.z, plane.half_extent };
+            m_device->write_buffer(m_ground, 0, std::as_bytes(std::span(values)));
+            m_command_list.push_back({ .index_count = static_cast<uint32_t>(GROUND_INDICES.size()),
+                                       .instance_count = 1,
+                                       .first_index = 0,
+                                       .vertex_offset = 0,
+                                       .first_instance = 0 });
+        }
         const std::span<const Command> commands(m_command_list);
         reserve_buffer(
             m_commands, m_command_capacity, commands.size_bytes(), { .indirect = true }, "indirect commands"
@@ -330,6 +375,27 @@ namespace render::gpu
         }
     }
 
+    CommandRange Visibility::commands_of(size_t first_key, size_t last_key) const
+    {
+        uint32_t count = 0;
+        for (size_t key = first_key; key < last_key; ++key)
+        {
+            count += m_groups.at(key).count;
+        }
+        return { .first = m_groups.at(first_key).first, .count = count };
+    }
+
+    CasterDraws Visibility::caster_draws() const
+    {
+        return { .positions = m_positions,
+                 .instances = m_instances,
+                 .indices = m_indices,
+                 .commands = m_commands,
+                 .opaque = commands_of(0, MASKED),
+                 .masked = commands_of(MASKED, m_groups.size()),
+                 .masked_reads = m_masked_reads };
+    }
+
     Pass Visibility::raster() const
     {
         Pass pass{
@@ -345,31 +411,46 @@ namespace render::gpu
         {
             return pass;
         }
-        pass.accesses = { { .buffer = m_positions, .usage = Usage::StorageRead },
-                          { .buffer = m_instances, .usage = Usage::StorageRead },
-                          { .buffer = m_indices, .usage = Usage::Index },
-                          { .buffer = m_commands, .usage = Usage::Indirect } };
-        pass.accesses.insert(pass.accesses.end(), m_masked_reads.begin(), m_masked_reads.end());
-        pass.record = [pipelines = m_pipelines, groups = m_groups, push = m_raster_push, indices = m_indices,
-                       commands = m_commands](Commands &c)
+        pass.accesses = { { .buffer = m_commands, .usage = Usage::Indirect } };
+        const CommandRange scene = commands_of(0, m_groups.size());
+        if (scene.count > 0)
         {
-            c.bind_index_buffer(indices, 0);
+            pass.accesses.push_back({ .buffer = m_positions, .usage = Usage::StorageRead });
+            pass.accesses.push_back({ .buffer = m_instances, .usage = Usage::StorageRead });
+            pass.accesses.push_back({ .buffer = m_indices, .usage = Usage::Index });
+            pass.accesses.insert(pass.accesses.end(), m_masked_reads.begin(), m_masked_reads.end());
+        }
+        if (m_ground_on)
+        {
+            pass.accesses.push_back({ .buffer = m_ground, .usage = Usage::StorageRead });
+            pass.accesses.push_back({ .buffer = m_ground_indices, .usage = Usage::Index });
+        }
+        pass.record = [pipelines = m_pipelines, groups = m_groups, push = m_raster_push, indices = m_indices,
+                       commands = m_commands, scene, ground = m_ground_on ? m_ground_pipeline : PipelineHandle{},
+                       ground_indices = m_ground_indices](Commands &c)
+        {
+            if (scene.count > 0)
+            {
+                c.bind_index_buffer(indices, 0);
+            }
             for (size_t key = 0; key < pipelines.size(); ++key)
             {
-                const Group &group = groups.at(key);
+                const CommandRange &group = groups.at(key);
                 if (group.count == 0)
                 {
                     continue;
                 }
                 c.bind(pipelines.at(key));
                 c.push_constants(std::as_bytes(std::span(push)));
-                for (uint32_t done = 0; done < group.count; done += MAX_DRAWS_PER_CALL)
-                {
-                    c.draw_indexed_indirect(
-                        commands, uint64_t{ group.first + done } * COMMAND_BYTES,
-                        std::min(group.count - done, MAX_DRAWS_PER_CALL)
-                    );
-                }
+                draw_commands(c, commands, group);
+            }
+            // After the scene, so the plane's hidden pixels fail the depth test early.
+            if (ground.index != 0)
+            {
+                c.bind_index_buffer(ground_indices, 0);
+                c.bind(ground);
+                c.push_constants(std::as_bytes(std::span(push)));
+                draw_commands(c, commands, { .first = scene.first + scene.count, .count = 1 });
             }
         };
         return pass;
@@ -413,7 +494,7 @@ namespace render::gpu
     std::optional<Hit> Visibility::id_at(uint32_t x, uint32_t y) const
     {
         const std::optional<Texel> texel = probe(x, y);
-        if (!texel)
+        if (!texel || texel->id_x == GROUND)
         {
             return std::nullopt;
         }
@@ -423,7 +504,7 @@ namespace render::gpu
     float Visibility::depth_at(uint32_t x, uint32_t y) const
     {
         const std::optional<Texel> texel = probe(x, y);
-        if (!texel || texel->id_x == NO_GEOMETRY)
+        if (!texel || texel->id_x == NO_GEOMETRY || texel->id_x == GROUND)
         {
             return std::numeric_limits<float>::infinity();
         }

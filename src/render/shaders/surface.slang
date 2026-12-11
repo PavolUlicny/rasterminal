@@ -6,6 +6,8 @@
 
 // SceneGeometry::NONE, and a MaterialSlot without a texture.
 static const uint NONE = 0xFFFFFFFF;
+// gpu::GROUND: the id x of a ground catcher pixel, whose id y is its triangle.
+static const uint GROUND = 0xFFFFFFFE;
 // prep::Channel.
 static const uint CHANNEL_R = 0;
 static const uint CHANNEL_G = 1;
@@ -83,6 +85,8 @@ struct Clip
 [[vk::binding(9, 0)]] StructuredBuffer<Draw> draws;
 [[vk::binding(10, 0)]] StructuredBuffer<uint> instance_draws;
 [[vk::binding(11, 0)]] StructuredBuffer<Material> materials;
+// gpu::GROUND_BINDING: frame::GroundPlane's center and half extent.
+[[vk::binding(18, 0)]] StructuredBuffer<float4> ground;
 [[vk::binding(0, 1)]] Texture2D<float4> textures[];
 [[vk::binding(1, 1)]] SamplerState samplers[];
 
@@ -106,6 +110,15 @@ float3 transformed(Instance t, float3 p)
 {
     const float4 local = float4(p, 1.0);
     return float3(dot(t.rows[0], local), dot(t.rows[1], local), dot(t.rows[2], local));
+}
+
+// Corner `corner` (0 to 3) of the ground catcher `plane` (center, half extent), camera-relative,
+// counterclockwise seen from +Y.
+float3 ground_corner(float4 plane, uint corner)
+{
+    const float x = corner >= 2 ? 1.0 : -1.0;
+    const float z = corner == 1 || corner == 2 ? 1.0 : -1.0;
+    return plane.xyz + float3(x * plane.w, 0.0, z * plane.w);
 }
 
 // The homogeneous 2D clip position (x, y, w) of a camera-relative point.

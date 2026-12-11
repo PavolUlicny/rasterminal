@@ -1,6 +1,7 @@
-// The visibility raster of PLAN 5.3 for opaque and masked triangles, and the one-texel probe
-// behind Backend::id_at and depth_at. Bindings and push constants match
-// src/render/gpu/visibility.h and visibility.cpp.
+// The visibility raster of PLAN 5.3 for opaque and masked triangles and the ground catcher, the
+// depth-only shadow map raster of PLAN 5.6.2, and the one-texel probe behind Backend::id_at and
+// depth_at. Bindings and push constants match src/render/gpu/visibility.h, visibility.cpp and
+// shadows.cpp.
 
 typealias real = float;
 typealias real2 = float2;
@@ -24,6 +25,14 @@ struct RasterPush
     float4x4 projection;
 };
 
+// MapPush: a shadow map face's view-projection, which takes anchor-relative points, then the
+// camera-relative to anchor-relative offset (FrameDesc::eye_from_anchor) and the map's size.
+struct MapPush
+{
+    float4x4 view_projection;
+    float4 offset_size;
+};
+
 struct ProbePush
 {
     uint x;
@@ -33,6 +42,7 @@ struct ProbePush
 };
 
 [[vk::push_constant]] ConstantBuffer<RasterPush> raster_push;
+[[vk::push_constant]] ConstantBuffer<MapPush> map_push;
 [[vk::push_constant]] ConstantBuffer<ProbePush> probe_push;
 
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> probe_out;
@@ -66,20 +76,20 @@ uint2 visibility_fragment(nointerpolation uint instance: INSTANCE, uint primitiv
     return uint2(instance, primitive);
 }
 
-// A masked material's fragment (PLAN 5.3): the resolved opacity at the pixel center, from the
-// barycentrics and derivatives shading reconstructs there, against the material's cutoff. NaN
-// opacity is discarded too.
-[shader("fragment")]
-uint2 visibility_masked(
-    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID) : SV_Target
+// Whether a masked material covers the pixel center (PLAN 5.3): the resolved opacity there, from
+// the barycentrics and derivatives shading reconstructs, against the material's cutoff. NaN
+// opacity does not cover. `offset` moves the instance's camera-relative points into the space
+// `clip` takes.
+bool masked_covers(Clip clip, float3 offset, uint instance, uint primitive, uint2 pixel)
 {
     const Draw draw = draws[instance_draws[instance]];
     const Primitive record = primitives[draw.primitive];
     const uint3 local = indices.Load3((record.first_index + (primitive * 3)) * 4);
     const uint3 vertex = local + record.first_vertex;
     const Instance t = instances[instance];
-    Corners c = corners_of(clips[0], transformed(t, position_of(vertex.x)), transformed(t, position_of(vertex.y)),
-                           transformed(t, position_of(vertex.z)), uint2(position.xy));
+    Corners c = corners_of(clip, transformed(t, position_of(vertex.x)) + offset,
+                           transformed(t, position_of(vertex.y)) + offset,
+                           transformed(t, position_of(vertex.z)) + offset, pixel);
     c.vertex = vertex;
 
     const Slot slot = materials[draw.material].opacity_texture;
@@ -96,11 +106,57 @@ uint2 visibility_masked(
                        (color_of(record.first_color + local.z).w * c.b.z);
     }
     const float2 opacity = materials[draw.material].opacity.xy;
-    if (!(resolved_opacity(opacity.x, source, vertex_alpha) >= opacity.y))
+    return resolved_opacity(opacity.x, source, vertex_alpha) >= opacity.y;
+}
+
+[shader("fragment")]
+uint2 visibility_masked(
+    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID) : SV_Target
+{
+    if (!masked_covers(clips[0], float3(0.0, 0.0, 0.0), instance, primitive, uint2(position.xy)))
     {
         discard;
     }
     return uint2(instance, primitive);
+}
+
+// The ground catcher's corners, wound counterclockwise seen from +Y; its index buffer draws them
+// as two triangles.
+[shader("vertex")]
+Varyings visibility_ground(uint vertex: SV_VulkanVertexID)
+{
+    Varyings out;
+    out.position = mul(raster_push.projection, mul(raster_push.view, float4(ground_corner(ground[0], vertex), 1.0)));
+    out.instance = GROUND;
+    return out;
+}
+
+// A shadow map face's depth: every opaque and masked draw, from the map's view-projection.
+[shader("vertex")]
+Varyings shadow_map_vertex(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID)
+{
+    const float3 relative = transformed(instances[instance], position_of(vertex));
+    Varyings out;
+    out.position = mul(map_push.view_projection, float4(relative + map_push.offset_size.xyz, 1.0));
+    out.instance = instance;
+    return out;
+}
+
+// A masked draw's coverage in the map's own pixel grid, with derivatives from the map's matrix and
+// size in place of the view's.
+[shader("fragment")]
+void shadow_map_masked(
+    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID)
+{
+    Clip clip;
+    clip.rows[0] = map_push.view_projection[0];
+    clip.rows[1] = map_push.view_projection[1];
+    clip.rows[2] = map_push.view_projection[3];
+    clip.size = map_push.offset_size.ww;
+    if (!masked_covers(clip, map_push.offset_size.xyz, instance, primitive, uint2(position.xy)))
+    {
+        discard;
+    }
 }
 
 // Writes the id and the stored depth of one texel: id x, id y, depth bits.
