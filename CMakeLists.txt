@@ -399,6 +399,23 @@ target_compile_options(rasterminal_warnings INTERFACE
   # for compilers that define __GNUC__, which clang-cl does not.
   $<$<AND:$<CXX_COMPILER_ID:Clang>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:-Wno-missing-field-initializers;-Wno-deprecated-copy>)
 
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles(
+  "#if !(defined(__x86_64__) || defined(_M_X64)) || defined(_M_ARM64EC)\n#error\n#endif\nint main() { return 0; }"
+  RASTERMINAL_TARGET_X86_64)
+check_cxx_source_compiles(
+  "#if !(defined(__aarch64__) || defined(_M_ARM64))\n#error\n#endif\nint main() { return 0; }"
+  RASTERMINAL_TARGET_ARM64)
+
+# On x86-64 Apple targets, AppleClang 17 gives a frameless function whose frame needs a stack
+# probe compact unwind info that reads its frame size from the wrong bytes, and libunwind then
+# crashes unwinding an exception through it. With a frame pointer it unwinds through RBP instead.
+if(APPLE AND RASTERMINAL_TARGET_X86_64)
+  set(RASTERMINAL_FRAME_POINTER_OPT -fno-omit-frame-pointer)
+else()
+  set(RASTERMINAL_FRAME_POINTER_OPT -fomit-frame-pointer)
+endif()
+
 # Release optimization flags
 # Every non-Debug configuration uses the same CPU-independent speed tier. Explicit -O3
 # overrides the RelWithDebInfo and MinSizeRel defaults.
@@ -411,7 +428,7 @@ set(RASTERMINAL_RELEASE_OPTS
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:
     -O3;-funroll-loops;-ffast-math;-fno-finite-math-only;
     -ffunction-sections;-fdata-sections;
-    -fomit-frame-pointer;-fstrict-aliasing;
+    ${RASTERMINAL_FRAME_POINTER_OPT};-fstrict-aliasing;
     -fmerge-all-constants;-fvisibility=hidden;-fvisibility-inlines-hidden;
     -fno-asynchronous-unwind-tables;-pipe>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>>:
@@ -488,13 +505,6 @@ endfunction()
 # Developer builds (-march=native, RASTERMINAL_PORTABLE off) compile one variant, native, at the
 # global flags: the compiler already targets this machine, so dispatch has nothing to choose and
 # more variants would only add compile time. Shipped builds compile every level of the target.
-include(CheckCXXSourceCompiles)
-check_cxx_source_compiles(
-  "#if !(defined(__x86_64__) || defined(_M_X64)) || defined(_M_ARM64EC)\n#error\n#endif\nint main() { return 0; }"
-  RASTERMINAL_TARGET_X86_64)
-check_cxx_source_compiles(
-  "#if !(defined(__aarch64__) || defined(_M_ARM64))\n#error\n#endif\nint main() { return 0; }"
-  RASTERMINAL_TARGET_ARM64)
 if(NOT RASTERMINAL_PORTABLE)
   set(RASTERMINAL_CPU_LEVELS native)
 elseif(RASTERMINAL_TARGET_X86_64)
@@ -847,7 +857,7 @@ if(RASTERMINAL_BUILD_TESTS)
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:
       -O3;-funroll-loops;-ffast-math;-fno-finite-math-only;
       -ffunction-sections;-fdata-sections;
-      -fomit-frame-pointer;-fstrict-aliasing;
+      ${RASTERMINAL_FRAME_POINTER_OPT};-fstrict-aliasing;
       -fstack-protector-strong;-pipe>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>,$<NOT:$<BOOL:${RASTERMINAL_FORTIFY_HEADERS}>>>:-D_FORTIFY_SOURCE=2>
     $<$<BOOL:${RASTERMINAL_FORTIFY_HEADERS}>:-U_FORTIFY_SOURCE>
