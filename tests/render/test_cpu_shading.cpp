@@ -3212,8 +3212,6 @@ TEST(cpu_shading, material_threads_and_levels)
 TEST(cpu_shading, material_gpu_agreement)
 {
     const gpu_test::GpuBackend gpu;
-    // TODO(4.2): enable when the GPU half of task 4.2 (4.2a1) shades these materials.
-    SKIP("the GPU backend does not shade normal, occlusion, specular-glossiness, unlit or lightmap materials yet");
     prep::PreparedScene scene = material_scene();
     for (prep::Sampler &sampler : scene.samplers)
     {
