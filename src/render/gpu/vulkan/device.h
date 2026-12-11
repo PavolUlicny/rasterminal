@@ -88,7 +88,7 @@ namespace render::gpu::vulkan
             VkFormat format = VK_FORMAT_UNDEFINED;
             VkImageAspectFlags aspect = 0;
             uint32_t layers = 1;
-            VkImageView view = VK_NULL_HANDLE; // every level, 2D or cube
+            VkImageView view = VK_NULL_HANDLE; // every level and layer, 2D, cube or 2D array
             VkImageView srgb_view = VK_NULL_HANDLE;
             VkImageView linear_view = VK_NULL_HANDLE;
             // One 2D view per level and layer, for storage images and targets; made on first use.

@@ -36,6 +36,20 @@ namespace render::gpu::vulkan
             return on ? static_cast<VkFlags>(bit) : 0U;
         }
 
+        VkImageViewType view_type(TextureKind kind)
+        {
+            switch (kind)
+            {
+            case TextureKind::Cube:
+                return VK_IMAGE_VIEW_TYPE_CUBE;
+            case TextureKind::Array:
+                return VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+            case TextureKind::Flat:
+                break;
+            }
+            return VK_IMAGE_VIEW_TYPE_2D;
+        }
+
         uint64_t align_up(uint64_t value, uint64_t alignment)
         {
             return (value + alignment - 1) / alignment * alignment;
@@ -565,7 +579,9 @@ namespace render::gpu::vulkan
         made.desc.levels = std::max(desc.levels, 1U);
         made.format = format_info(desc.format).format;
         made.aspect = desc.format == Format::D32Float ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-        made.layers = desc.kind == TextureKind::Cube ? 6 : 1;
+        made.layers = desc.kind == TextureKind::Cube    ? 6
+                      : desc.kind == TextureKind::Array ? std::max(desc.layers, 1U)
+                                                        : 1;
 
         VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         usage |= when(desc.usage.sampled, VK_IMAGE_USAGE_SAMPLED_BIT);
@@ -616,7 +632,7 @@ namespace render::gpu::vulkan
                 .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                 .pNext = sampled_only ? &sampled_usage : nullptr,
                 .image = made.image,
-                .viewType = desc.kind == TextureKind::Cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D,
+                .viewType = view_type(desc.kind),
                 .format = format,
                 .subresourceRange = { made.aspect, 0, made.desc.levels, 0, made.layers },
             };
@@ -677,6 +693,8 @@ namespace render::gpu::vulkan
                 return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
             case Wrap::ClampToEdge:
                 return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            case Wrap::ClampToBorder:
+                return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
             case Wrap::Repeat:
                 break;
             }
@@ -697,6 +715,7 @@ namespace render::gpu::vulkan
             // Reverse-Z: a sample is lit when it is at least as near as the stored depth.
             .compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL,
             .maxLod = VK_LOD_CLAMP_NONE,
+            .borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
         };
         VkSampler sampler = VK_NULL_HANDLE;
         check_result(m_vk.vkCreateSampler(m_device, &create_info, nullptr, &sampler), "vkCreateSampler");

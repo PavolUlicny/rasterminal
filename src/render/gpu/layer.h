@@ -134,6 +134,7 @@ namespace render::gpu
     {
         Flat, // 2D
         Cube,
+        Array, // TextureDesc::layers 2D layers, sampled as one 2D array
     };
 
     struct TextureUsage
@@ -152,6 +153,7 @@ namespace render::gpu
         uint32_t width = 0;
         uint32_t height = 0;
         uint32_t levels = 1;
+        uint32_t layers = 1; // Array only
         TextureUsage usage;
         // RGBA8 only: the image also gets an sRGB view (RGBA8Unorm) or a linear one (RGBA8Srgb),
         // created so drivers keep compression (PLAN 5.11.2).
@@ -178,6 +180,7 @@ namespace render::gpu
         Repeat,
         MirroredRepeat,
         ClampToEdge,
+        ClampToBorder, // transparent black outside the texture
     };
 
     struct SamplerDesc
@@ -263,8 +266,8 @@ namespace render::gpu
         HostRead, // the readback buffer, read by the CPU after execute returns
     };
 
-    // A resource access. For textures, `level` and `level_count` choose mips; cube textures are
-    // accessed as a whole.
+    // A resource access. For textures, `level` and `level_count` choose mips; the layers of cube
+    // and array textures are accessed as a whole.
     struct Access
     {
         BufferHandle buffer;
@@ -293,7 +296,7 @@ namespace render::gpu
     struct DepthTarget
     {
         TextureHandle texture;
-        uint32_t layer = 0; // cube face for point-light shadow maps
+        uint32_t layer = 0; // of a cube or array texture
         LoadOp load = LoadOp::Clear;
         float clear = 0.0f; // reverse-Z clears to 0
         bool read_only = false;
@@ -377,8 +380,8 @@ namespace render::gpu
         virtual void destroy(TextureHandle texture) = 0;
 
         // Host data reaches device memory through the staging ring and is visible to every pass
-        // of the next execute. A texture write fills one level of one layer (cube face) in full.
-        // Writes between two executes must not overlap.
+        // of the next execute. A texture write fills one level of one layer (cube face or array
+        // layer) in full. Writes between two executes must not overlap.
         virtual void write_buffer(BufferHandle buffer, uint64_t offset, std::span<const std::byte> bytes) = 0;
         virtual void
         write_texture(TextureHandle texture, uint32_t level, uint32_t layer, std::span<const std::byte> texels) = 0;
