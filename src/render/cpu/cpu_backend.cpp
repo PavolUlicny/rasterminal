@@ -28,6 +28,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <ratio>
 #include <stdexcept>
@@ -51,7 +52,24 @@ namespace render
         // passes the fit check and then fails to allocate.
         constexpr uint64_t ADDRESS_SPACE_BUDGET_32 = uint64_t{ 1 } << 30U;
 
+        // Ambient occlusion's slices and steps per slice (PLAN 5.7).
+        // TODO(4.5): the counts the lead picks from the measured candidates (2x2, 2x4, 3x3, 4x4).
+        constexpr uint32_t AO_SLICES = 3;
+        constexpr uint32_t AO_STEPS = 3;
+
         using Clock = std::chrono::steady_clock;
+
+        // The back end's passes, which each pool slot times, in the order of the frame stats.
+        constexpr size_t RASTER = 0;
+        constexpr size_t AO_PREPASS = 1;
+        constexpr size_t AO_MAIN = 2;
+        constexpr size_t AO_RASTER = 3; // the tile's raster again before shading it
+        constexpr size_t AO_DENOISE = 4;
+        constexpr size_t SHADING = 5;
+        constexpr size_t TRANSPARENCY = 6;
+        constexpr size_t COMPOSITE = 7;
+        constexpr std::array<const char *, 8> PASS_NAMES = { "raster",     "ao prepass", "ao",           "ao raster",
+                                                             "ao denoise", "shading",    "transparency", "composite" };
 
         // One tile's visibility targets, row-major with a stride of TILE_SIZE.
         struct TileTargets
@@ -88,6 +106,15 @@ namespace render
             return std::chrono::duration<double, std::milli>(to - from).count();
         }
 
+        // Whether the front end binned any record of the visibility raster: a frame without one
+        // covers no pixel.
+        bool binned_any(const std::vector<cpu::BinChunk> &chunks, size_t tiles)
+        {
+            return std::ranges::any_of(
+                chunks, [tiles](const cpu::BinChunk &chunk) { return chunk.tile_start[tiles] != chunk.tile_start[0]; }
+            );
+        }
+
         // What one pool slot keeps between the passes of its tiles, a cache line apart from the
         // next slot. MSVC warns that the alignment pads the struct, which is its purpose.
 #ifdef _MSC_VER
@@ -103,7 +130,7 @@ namespace render
             // has had since the scene was uploaded; empty while no frame had blend draws.
             std::vector<cpu::Fragment> fragments;
             std::vector<uint32_t> order;
-            std::array<double, 4> ms{}; // raster, shading, transparency and composite of this frame
+            std::array<double, PASS_NAMES.size()> ms{}; // this frame's, by pass
 
             // Exactly `records` long: resize alone may allocate up to twice what it is asked for.
             void fit_arena(size_t records)
@@ -247,44 +274,37 @@ namespace render
                     slot.radiance.resize(size_t{ m_blended ? 6U : 4U } * cpu::TILE_PIXELS);
                     slot.ms = {};
                 }
-                // Each tile runs its passes back to back on one thread, so its radiance stays in
-                // that thread's cache between them.
-                m_pool.parallel_for(
-                    tiles, 1,
-                    [this, &shade, &chunks, &blend_chunks, tiles_x](size_t first, size_t end, size_t slot)
-                    {
-                        SlotScratch &scratch = m_slots[slot];
-                        float *planes = scratch.radiance.data();
-                        const cpu::TileRadiance gray{ .r = planes,
-                                                      .g = planes + cpu::TILE_PIXELS,
-                                                      .b = planes + (size_t{ 2 } * cpu::TILE_PIXELS),
-                                                      .tr = planes + (size_t{ 3 } * cpu::TILE_PIXELS) };
-                        for (size_t t = first; t < end; ++t)
+                const bool occluded = frame.look.ao && binned_any(chunks, tiles);
+                if (!frame.look.ao)
+                {
+                    m_ao.release();
+                }
+                if (occluded)
+                {
+                    render_occluded(frame, shade, tiles_x, tiles);
+                }
+                else
+                {
+                    // Each tile runs its passes back to back on one thread, so its radiance stays in
+                    // that thread's cache between them.
+                    m_pool.parallel_for(
+                        tiles, 1,
+                        [this, &shade, &chunks, &blend_chunks, tiles_x](size_t first, size_t end, size_t slot)
                         {
-                            const cpu::TileJob tile =
-                                tile_job(chunks, blend_chunks, t, tiles_x, scratch.targets, shade);
-                            const Clock::time_point begin = Clock::now();
-                            m_kernels.raster_tile(tile);
-                            const Clock::time_point rastered = Clock::now();
-                            m_kernels.shade_tile(shade, tile, gray);
-                            const Clock::time_point shaded = Clock::now();
-                            const bool tinted = m_blended && transparency(shade, tile, scratch);
-                            const Clock::time_point resolved = Clock::now();
-                            cpu::TileRadiance radiance = gray;
-                            if (tinted)
+                            SlotScratch &scratch = m_slots[slot];
+                            for (size_t t = first; t < end; ++t)
                             {
-                                radiance.tg = planes + (size_t{ 4 } * cpu::TILE_PIXELS);
-                                radiance.tb = planes + (size_t{ 5 } * cpu::TILE_PIXELS);
+                                const cpu::TileJob tile =
+                                    tile_job(chunks, blend_chunks, t, tiles_x, scratch.targets, shade);
+                                const Clock::time_point begin = Clock::now();
+                                m_kernels.raster_tile(tile);
+                                const Clock::time_point rastered = Clock::now();
+                                scratch.ms[RASTER] += ms_between(begin, rastered);
+                                finish_tile(shade, tile, scratch, rastered);
                             }
-                            m_kernels.composite_tile(shade, tile, radiance);
-                            const Clock::time_point composited = Clock::now();
-                            scratch.ms[0] += ms_between(begin, rastered);
-                            scratch.ms[1] += ms_between(rastered, shaded);
-                            scratch.ms[2] += ms_between(shaded, resolved);
-                            scratch.ms[3] += ms_between(resolved, composited);
                         }
-                    }
-                );
+                    );
+                }
                 if (m_blended)
                 {
                     // The pool hands tiles to slots in no fixed order, so every slot keeps the
@@ -306,7 +326,7 @@ namespace render
                 m_image.pixels = m_pixels.data();
                 m_image.has_alpha = background.mode == BackgroundMode::Transparent;
                 const Clock::time_point done = Clock::now();
-                record_stats(start, binned, mapped, shadowed, done);
+                record_stats(start, binned, mapped, shadowed, done, occluded);
                 return m_image;
             }
 
@@ -354,6 +374,101 @@ namespace render
             [[nodiscard]] const FrameStats &stats() const override { return m_stats; }
 
           private:
+            // A frame with ambient occlusion in three passes over the tiles, since a pixel's AO
+            // reads its neighbors' depth and normal and its denoise their AO: the raster and the
+            // normal prepass of every tile, the main pass of every tile, then per tile the raster
+            // again (a pool slot keeps one tile's targets), the denoise and the rest.
+            void
+            render_occluded(const frame::FrameDesc &frame, const cpu::ShadeFrame &shade, uint32_t tiles_x, size_t tiles)
+            {
+                const std::vector<cpu::BinChunk> &chunks = m_front_end.chunks();
+                const std::vector<cpu::BinChunk> &blend_chunks = m_front_end.blend_chunks();
+                const cpu::AoFrame ao = m_ao.fit(frame, tiles_x, m_slots.size(), AO_SLICES, AO_STEPS);
+                m_pool.parallel_for(
+                    tiles, 1,
+                    [this, &shade, &ao, &chunks, &blend_chunks, tiles_x](size_t first, size_t end, size_t slot)
+                    {
+                        SlotScratch &scratch = m_slots[slot];
+                        for (size_t t = first; t < end; ++t)
+                        {
+                            const cpu::TileJob tile =
+                                tile_job(chunks, blend_chunks, t, tiles_x, scratch.targets, shade);
+                            const Clock::time_point begin = Clock::now();
+                            m_kernels.raster_tile(tile);
+                            const Clock::time_point rastered = Clock::now();
+                            m_kernels.ao_prepass_tile(shade, ao, tile);
+                            const Clock::time_point prepassed = Clock::now();
+                            scratch.ms[RASTER] += ms_between(begin, rastered);
+                            scratch.ms[AO_PREPASS] += ms_between(rastered, prepassed);
+                        }
+                    }
+                );
+                m_pool.parallel_for(
+                    tiles, 1,
+                    [this, &shade, &ao, &chunks, &blend_chunks, tiles_x](size_t first, size_t end, size_t slot)
+                    {
+                        SlotScratch &scratch = m_slots[slot];
+                        for (size_t t = first; t < end; ++t)
+                        {
+                            const cpu::TileJob tile =
+                                tile_job(chunks, blend_chunks, t, tiles_x, scratch.targets, shade);
+                            const Clock::time_point begin = Clock::now();
+                            m_kernels.ao_tile(ao, tile);
+                            scratch.ms[AO_MAIN] += ms_between(begin, Clock::now());
+                        }
+                    }
+                );
+                m_pool.parallel_for(
+                    tiles, 1,
+                    [this, &shade, &ao, &chunks, &blend_chunks, tiles_x](size_t first, size_t end, size_t slot)
+                    {
+                        SlotScratch &scratch = m_slots[slot];
+                        uint8_t *codes = m_ao.codes(slot);
+                        for (size_t t = first; t < end; ++t)
+                        {
+                            cpu::TileJob tile = tile_job(chunks, blend_chunks, t, tiles_x, scratch.targets, shade);
+                            tile.ao = codes;
+                            const Clock::time_point begin = Clock::now();
+                            m_kernels.raster_tile(tile);
+                            const Clock::time_point rastered = Clock::now();
+                            m_kernels.ao_denoise_tile(ao, tile, codes);
+                            const Clock::time_point denoised = Clock::now();
+                            scratch.ms[AO_RASTER] += ms_between(begin, rastered);
+                            scratch.ms[AO_DENOISE] += ms_between(rastered, denoised);
+                            finish_tile(shade, tile, scratch, denoised);
+                        }
+                    }
+                );
+            }
+
+            // The passes after the tile's visibility targets are drawn, timed from `ready`:
+            // shading, transparency and the composite.
+            void finish_tile(
+                const cpu::ShadeFrame &shade, const cpu::TileJob &tile, SlotScratch &scratch, Clock::time_point ready
+            ) const
+            {
+                float *planes = scratch.radiance.data();
+                const cpu::TileRadiance gray{ .r = planes,
+                                              .g = planes + cpu::TILE_PIXELS,
+                                              .b = planes + (size_t{ 2 } * cpu::TILE_PIXELS),
+                                              .tr = planes + (size_t{ 3 } * cpu::TILE_PIXELS) };
+                m_kernels.shade_tile(shade, tile, gray);
+                const Clock::time_point shaded = Clock::now();
+                const bool tinted = m_blended && transparency(shade, tile, scratch);
+                const Clock::time_point resolved = Clock::now();
+                cpu::TileRadiance radiance = gray;
+                if (tinted)
+                {
+                    radiance.tg = planes + (size_t{ 4 } * cpu::TILE_PIXELS);
+                    radiance.tb = planes + (size_t{ 5 } * cpu::TILE_PIXELS);
+                }
+                m_kernels.composite_tile(shade, tile, radiance);
+                const Clock::time_point composited = Clock::now();
+                scratch.ms[SHADING] += ms_between(ready, shaded);
+                scratch.ms[TRANSPARENCY] += ms_between(shaded, resolved);
+                scratch.ms[COMPOSITE] += ms_between(resolved, composited);
+            }
+
             // The tile's transparent fragments, rastered against the depth raster_tile left,
             // shaded and composited over the radiance shade_tile wrote, which then holds per-channel
             // transmittance in its last three planes. False when the tile has none, which leaves
@@ -409,18 +524,19 @@ namespace render
             }
 
             // The front end's wall time, the shadow maps' from `binned` to `shadowed` when the frame
-            // rendered one, then the back end's split between raster, shading, transparency (in
-            // frames with blend draws) and composite in proportion to the thread time each took,
-            // so the passes add up to the frame.
+            // rendered one, then the back end's split between its passes in proportion to the
+            // thread time each took, so the passes add up to the frame. Transparency is listed in
+            // frames with blend draws, the AO passes in frames that ran them.
             void record_stats(
                 Clock::time_point start,
                 Clock::time_point binned,
                 bool mapped,
                 Clock::time_point shadowed,
-                Clock::time_point done
+                Clock::time_point done,
+                bool occluded
             )
             {
-                std::array<double, 4> sums{};
+                std::array<double, PASS_NAMES.size()> sums{};
                 for (const SlotScratch &slot : m_slots)
                 {
                     for (size_t p = 0; p < sums.size(); ++p)
@@ -428,7 +544,7 @@ namespace render
                         sums.at(p) += slot.ms.at(p);
                     }
                 }
-                const double total = sums[0] + sums[1] + sums[2] + sums[3];
+                const double total = std::accumulate(sums.begin(), sums.end(), 0.0);
                 const double back_end = ms_between(mapped ? shadowed : binned, done);
                 const double share = total > 0.0 ? back_end / total : 0.0;
                 m_stats.render_ms = ms_between(start, done);
@@ -438,13 +554,15 @@ namespace render
                 {
                     m_stats.passes.push_back({ .pass = "shadow maps", .ms = ms_between(binned, shadowed) });
                 }
-                m_stats.passes.push_back({ .pass = "raster", .ms = sums[0] * share });
-                m_stats.passes.push_back({ .pass = "shading", .ms = sums[1] * share });
-                if (m_blended)
+                for (size_t p = 0; p < sums.size(); ++p)
                 {
-                    m_stats.passes.push_back({ .pass = "transparency", .ms = sums[2] * share });
+                    const bool ao = p >= AO_PREPASS && p <= AO_DENOISE;
+                    if ((ao && !occluded) || (p == TRANSPARENCY && !m_blended))
+                    {
+                        continue;
+                    }
+                    m_stats.passes.push_back({ .pass = PASS_NAMES.at(p), .ms = sums.at(p) * share });
                 }
-                m_stats.passes.push_back({ .pass = "composite", .ms = sums[3] * share });
             }
 
             platform::ThreadPool &m_pool;
@@ -457,6 +575,7 @@ namespace render
             cpu::ShadeFrame m_shade_frame;
             cpu::FrontEnd m_front_end;
             cpu::ShadowMaps m_shadows;
+            cpu::AoTargets m_ao;
             std::vector<uint8_t> m_pixels;
             std::array<int32_t, cpu::ENCODE_BUCKETS> m_encode_table{};
             std::array<int32_t, size_t{ cpu::NOISE_SIZE } * cpu::NOISE_SIZE> m_noise{};

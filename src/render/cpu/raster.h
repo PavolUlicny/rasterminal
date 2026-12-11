@@ -129,5 +129,8 @@ namespace render::cpu
         uint32_t *primitive = nullptr;
         // The frame's shading inputs, which masked records read; null when none is masked.
         const ShadeFrame *shade = nullptr;
+        // The final ambient occlusion codes of the tile's pixels (PLAN 5.7), laid out as the
+        // targets, which shading reads; null when AO is off.
+        const uint8_t *ao = nullptr;
     };
 } // namespace render::cpu

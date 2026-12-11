@@ -742,7 +742,7 @@ rasterminal_module(render
 rasterminal_embed(rasterminal_render NAME assets NAMESPACE assets
   ITEMS "blue_noise_rgba|${PROJECT_SOURCE_DIR}/assets/blue_noise_64_rgba.bin|u8")
 rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp src/render/cpu/front_end_isa.cpp
-  src/render/cpu/raster_isa.cpp src/render/cpu/shade_isa.cpp)
+  src/render/cpu/raster_isa.cpp src/render/cpu/shade_isa.cpp src/render/cpu/ao_isa.cpp)
 # The front end's clip matrices feed the snapped vertices, which must not depend on the build's
 # math flags. Outside LTO, since GCC's would inline the file's functions into fast-math callers and
 # contract them there. MSVC gets the flags through a pragma in the file.

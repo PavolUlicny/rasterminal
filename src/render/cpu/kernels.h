@@ -216,6 +216,21 @@ namespace render::cpu
         void(RASTERMINAL_KERNEL_CALL *composite_tile)(
             const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
         ) noexcept = nullptr;
+        // Ambient occlusion (PLAN 5.7), each over the tile's rows inside the frame. The prepass
+        // copies the depth raster_tile left in `job` to the depth plane and writes the view-space
+        // normal of each covered pixel to the normal plane, from its triangle in `frame` as
+        // shading reconstructs it, before normal mapping.
+        void(RASTERMINAL_KERNEL_CALL *ao_prepass_tile)(
+            const ShadeFrame &frame, const AoFrame &ao, const TileJob &job
+        ) noexcept = nullptr;
+        // The main pass of the tile's covered pixels into the raw plane, from the depth and normal
+        // planes, which every tile's prepass must have filled.
+        void(RASTERMINAL_KERNEL_CALL *ao_tile)(const AoFrame &ao, const TileJob &job) noexcept = nullptr;
+        // The denoise of the tile's covered pixels from the raw plane and its neighbors up to 2
+        // pixels away, which every tile's main pass must have filled: the final codes, laid out as
+        // the tile's targets, into `codes`. Other pixels keep theirs.
+        void(RASTERMINAL_KERNEL_CALL *ao_denoise_tile)(const AoFrame &ao, const TileJob &job, uint8_t *codes) noexcept =
+            nullptr;
         // Fills the ENCODE_BUCKETS entries of ShadeFrame::encode_table for this level.
         void(RASTERMINAL_KERNEL_CALL *fill_encode_table)(int32_t *table) noexcept = nullptr;
         // Evaluates the environment lookups the kernels use on `arrays` (EnvironmentProbe), for

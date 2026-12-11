@@ -1,7 +1,8 @@
-// The pixel reconstruction of PLAN 5.4.1 that the masked raster (raster_isa.cpp) and shading
-// (shade_isa.cpp) both run, so a masked pixel's opacity reads the barycentrics, derivatives and
-// texels shading would: a triangle of a draw-instance from its clip-space vertices, material
-// slots sampled through it, and the resolved opacity of PLAN 5.4.2.
+// The pixel reconstruction of PLAN 5.4.1 that the masked raster (raster_isa.cpp), shading
+// (shade_isa.cpp) and the AO normal prepass (ao_isa.cpp) run, so a masked pixel's opacity reads
+// the barycentrics, derivatives and texels shading would, and AO the normals shading has: a
+// triangle of a draw-instance from its clip-space vertices, material slots sampled through it,
+// and the resolved opacity of PLAN 5.4.2.
 //
 // Include inside a per-ISA level namespace after simd/simd.h, shared_math.h and texture_sample.h,
 // and after shading.h outside it. No include guard: each per-ISA source includes it once.
@@ -48,6 +49,64 @@ namespace reconstruct
             cross3(clip[(k + 1) % 3], clip[(k + 2) % 3], edge[k]);
         }
         return dot3(edge[0], clip[0]) < 0.0f ? -1.0f : 1.0f;
+    }
+
+    // The triangle's camera-relative world `position`s, its edge functions (clip_edges) and its
+    // normals turned toward the viewer's side: the `geometric` cross product of its edges, and
+    // per vertex the vertex normal through the cofactor rows, or the geometric normal when the
+    // primitive has none. Neither is normalized. Returns clip_edges' sign.
+    inline float facing_normals(
+        const ShadeInstance &in,
+        const uint32_t *index,
+        float edge[3][3],
+        float position[3][3],
+        float normal[3][3],
+        float geometric[3]
+    ) noexcept
+    {
+        for (size_t k = 0; k < 3; ++k)
+        {
+            const vec3 &p = in.positions[index[k]];
+            for (size_t r = 0; r < 3; ++r)
+            {
+                position[k][r] = affine(in.rows[r], p);
+            }
+        }
+        // The determinant's sign is positive when the triangle winds counterclockwise in NDC,
+        // that is when its geometric normal (the camera-relative cross product, which the
+        // cofactor normals agree with) faces the eye, for vertices behind the eye too.
+        // Mirrored instances need no extra flip: their cofactor already turns the normals
+        // along with the winding.
+        const float sign = clip_edges(in, index, edge);
+        float e1[3];
+        float e2[3];
+        for (size_t r = 0; r < 3; ++r)
+        {
+            e1[r] = position[1][r] - position[0][r];
+            e2[r] = position[2][r] - position[0][r];
+        }
+        cross3(e1, e2, geometric);
+        geometric[0] *= sign;
+        geometric[1] *= sign;
+        geometric[2] *= sign;
+        for (size_t k = 0; k < 3; ++k)
+        {
+            if (in.normals == nullptr)
+            {
+                for (size_t r = 0; r < 3; ++r)
+                {
+                    normal[k][r] = geometric[r];
+                }
+                continue;
+            }
+            const vec3 &n = in.normals[index[k]];
+            for (size_t r = 0; r < 3; ++r)
+            {
+                const float *row = in.normal_rows[r];
+                normal[k][r] = sign * ((row[0] * n.x) + (row[1] * n.y) + (row[2] * n.z));
+            }
+        }
+        return sign;
     }
 
     // NDC x of the centers of pixel columns `x`, and NDC y of the center of row `y`, from

@@ -1,0 +1,397 @@
+// Ambient occlusion on the CPU (PLAN 5.7): the normal prepass, the GTAO main pass and the
+// denoise, compiled once per CPU level like raster_isa.cpp; kernels_isa.cpp's table exports them.
+// Each pass runs 8 pixels of a row per vector. The formulas are the shared ones in
+// src/render/shaders/shared/ao.slang. To save divisions, positions divide by w through its
+// reciprocal and a sample's horizon cosine divides the dot product rather than the offset, so the
+// last bits differ from the GPU backend's, which divides each component.
+
+#include "src/render/cpu/isa.h"
+#include "src/render/cpu/raster.h"
+#include "src/render/cpu/shading.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+#include "src/render/cpu/isa_begin.h"
+
+namespace render::cpu::RASTERMINAL_ISA
+{
+#include "src/render/cpu/simd/simd.h"
+
+#include "src/render/cpu/shared_math.h"
+
+// reconstruct.h's samplers read it.
+#include "src/render/cpu/texture_sample.h" // IWYU pragma: keep
+
+#include "src/render/cpu/reconstruct.h"
+
+#include "src/render/cpu/ao_isa.h"
+
+    namespace
+    {
+        using simd::f32x8;
+        using simd::i32x8;
+        using simd::m32x8;
+        using wide::real2;
+        using wide::real3;
+
+        alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+
+        // The octahedral grid's scale: ao_oct_encode rounds to multiples of 1 / 32767.
+        constexpr float OCT_SCALE = 32767.0f;
+        // XeGTAO's move of the center toward the eye against self-occlusion from depth rounding.
+        constexpr float CENTER_MOVE = 0.99999f;
+        // The denoiser's kernel per axis, which cancels the 4 x 4 noise pattern (src/render/ao.h).
+        constexpr std::array<float, 5> DENOISE_WEIGHTS = { 0.5f, 1.0f, 1.0f, 1.0f, 0.5f };
+
+        // The triangle data the prepass reads, set up once for every pixel showing it.
+        struct NormalTriangle
+        {
+            float edge[3][3];
+            float normal[3][3];
+            float geometric[3];
+        };
+
+        // A run's triangles, one per lane, indexed [component][vertex][lane] like shading's.
+        struct NormalLanes
+        {
+            alignas(32) float edge[3][3][8];
+            alignas(32) float normal[3][3][8];
+            alignas(32) float geometric[3][8];
+        };
+
+        void put(NormalLanes &l, size_t lane, const NormalTriangle &t) noexcept
+        {
+            for (size_t k = 0; k < 3; ++k)
+            {
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    l.edge[k][c][lane] = t.edge[k][c];
+                    l.normal[c][k][lane] = t.normal[k][c];
+                }
+                l.geometric[k][lane] = t.geometric[k];
+            }
+        }
+
+        f32x8 interpolate(const reconstruct::Barycentrics &bc, const float (&v)[3][8]) noexcept
+        {
+            const f32x8 vertices[3] = { simd::load(v[0]), simd::load(v[1]), simd::load(v[2]) };
+            return bc.at(vertices);
+        }
+
+        real3 rotate(const float rows[3][3], const real3 &d) noexcept
+        {
+            return { (d.x * rows[0][0]) + (d.y * rows[0][1]) + (d.z * rows[0][2]),
+                     (d.x * rows[1][0]) + (d.y * rows[1][1]) + (d.z * rows[1][2]),
+                     (d.x * rows[2][0]) + (d.y * rows[2][1]) + (d.z * rows[2][2]) };
+        }
+
+        // NDC y of the centers of rows `y`, as reconstruct::center_y computes it for one row.
+        f32x8 center_y(const i32x8 &y, float ndc_y) noexcept
+        {
+            return 1.0f - ((simd::to_f32(y) + 0.5f) * ndc_y);
+        }
+
+        // The view-space position at NDC (x, y) and reverse-Z depth z, through the reciprocal of w.
+        real3 position(const AoFrame &ao, const f32x8 &x, const f32x8 &y, const f32x8 &z) noexcept
+        {
+            const auto &m = ao.inverse_projection;
+            f32x8 h[4];
+            for (size_t r = 0; r < 4; ++r)
+            {
+                h[r] = (((x * m[r][0]) + (y * m[r][1])) + (z * m[r][2])) + m[r][3];
+            }
+            const f32x8 inverse_w = 1.0f / h[3];
+            return { h[0] * inverse_w, h[1] * inverse_w, h[2] * inverse_w };
+        }
+
+        real3 decode_normal(const uint32_t *word) noexcept
+        {
+            const i32x8 packed = simd::as_i32(simd::loadu(word));
+            const f32x8 x = simd::to_f32((packed << 16) >> 16) / OCT_SCALE;
+            const f32x8 y = simd::to_f32(packed >> 16) / OCT_SCALE;
+            return wide::ao_oct_decode(real2(x, y));
+        }
+
+        i32x8 load_codes(const uint8_t *codes) noexcept
+        {
+            alignas(32) std::array<int32_t, 8> wide{};
+            for (size_t l = 0; l < wide.size(); ++l)
+            {
+                wide[l] = codes[l];
+            }
+            return simd::load(wide.data());
+        }
+
+        // floor(v * 255 + 0.5) of v in [0, 1] into 8 bytes.
+        void store_codes(uint8_t *codes, const f32x8 &v) noexcept
+        {
+            alignas(32) std::array<int32_t, 8> wide{};
+            simd::store(wide.data(), simd::trunc_to_i32(simd::floor((v * 255.0f) + 0.5f)));
+            for (size_t l = 0; l < wide.size(); ++l)
+            {
+                codes[l] = static_cast<uint8_t>(wide[l]);
+            }
+        }
+
+        // The depths with each lane that has none replaced by a lane's that has one, so the masked
+        // lanes' arithmetic stays finite and their samples land near the run's.
+        f32x8 filled_depth(const f32x8 &depth, const m32x8 &has) noexcept
+        {
+            alignas(32) std::array<float, 8> lanes{};
+            simd::store(lanes.data(), depth);
+            const auto first = static_cast<size_t>(std::countr_zero(simd::bitmask(has)));
+            return simd::select(has, depth, f32x8(lanes[first]));
+        }
+
+        uint32_t rows_of(const AoFrame &ao, const TileJob &job) noexcept
+        {
+            return job.y + TILE_SIZE < ao.height ? TILE_SIZE : ao.height - job.y;
+        }
+    } // namespace
+
+    void RASTERMINAL_KERNEL_CALL
+    ao_prepass_tile(const ShadeFrame &frame, const AoFrame &ao, const TileJob &job) noexcept
+    {
+        NormalLanes lanes{};
+        std::array<uint64_t, 8> lane_keys{};
+        lane_keys.fill(~uint64_t{ 0 });
+        NormalTriangle cached{};
+        uint64_t cached_key = ~uint64_t{ 0 };
+        const uint32_t rows = rows_of(ao, job);
+        for (uint32_t row = 0; row < rows; ++row)
+        {
+            const uint32_t y = job.y + row;
+            const size_t plane = (size_t{ y } * ao.stride) + AO_MARGIN + job.x;
+            std::memcpy(ao.depth + plane, job.depth + (size_t{ row } * TILE_SIZE), TILE_SIZE * sizeof(float));
+            for (uint32_t column = 0; column < TILE_SIZE; column += 8)
+            {
+                const size_t offset = (size_t{ row } * TILE_SIZE) + column;
+                const uint32_t covered = simd::bitmask(simd::loadu(job.instance + offset) != simd::u32x8(NO_GEOMETRY));
+                if (covered == 0)
+                {
+                    continue;
+                }
+                // Lanes without geometry repeat the first covered lane's triangle.
+                for (size_t i = 0; i < 8; ++i)
+                {
+                    const size_t from = (covered & (1u << i)) != 0 ? i : static_cast<size_t>(std::countr_zero(covered));
+                    const uint32_t instance = job.instance[offset + from];
+                    const uint32_t primitive = job.primitive[offset + from];
+                    const uint64_t key = (uint64_t{ instance } << 32U) | primitive;
+                    if (lane_keys[i] == key)
+                    {
+                        continue;
+                    }
+                    if (key != cached_key)
+                    {
+                        // The ground catcher's normal is its geometric one, the up axis.
+                        const ShadeInstance &in =
+                            instance == GROUND_INSTANCE ? *frame.ground : frame.instances[instance];
+                        float position[3][3];
+                        reconstruct::facing_normals(
+                            in, in.indices + (size_t{ primitive } * 3), cached.edge, position, cached.normal,
+                            cached.geometric
+                        );
+                        cached_key = key;
+                    }
+                    put(lanes, i, cached);
+                    lane_keys[i] = key;
+                }
+                f32x8 cx[3];
+                f32x8 cy[3];
+                f32x8 c[3];
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    cx[k] = simd::load(lanes.edge[k][0]);
+                    cy[k] = simd::load(lanes.edge[k][1]);
+                    c[k] = simd::load(lanes.edge[k][2]);
+                }
+                const reconstruct::Barycentrics bc = reconstruct::barycentrics(
+                    cx, cy, c,
+                    reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(job.x + column), ao.ndc_x),
+                    f32x8(reconstruct::center_y(y, ao.ndc_y)), ao.ndc_x, ao.ndc_y
+                );
+                const real3 interpolated = rotate(
+                    ao.view_rows, real3(
+                                      interpolate(bc, lanes.normal[0]), interpolate(bc, lanes.normal[1]),
+                                      interpolate(bc, lanes.normal[2])
+                                  )
+                );
+                const real3 geometric = rotate(
+                    ao.view_rows,
+                    real3(
+                        simd::load(lanes.geometric[0]), simd::load(lanes.geometric[1]), simd::load(lanes.geometric[2])
+                    )
+                );
+                // An interpolated normal that cancels to 0 takes the geometric one, as in shading.
+                const m32x8 smooth = wide::dot(interpolated, interpolated) > 0.0f;
+                const real3 n = wide::normalize(wide::select(smooth, interpolated, geometric));
+                const real2 grid = wide::ao_oct_encode(n);
+                const i32x8 x = simd::trunc_to_i32(simd::floor((grid.x * OCT_SCALE) + 0.5f));
+                const i32x8 yy = simd::trunc_to_i32(simd::floor((grid.y * OCT_SCALE) + 0.5f));
+                simd::storeu(ao.normal + plane + column, simd::as_u32((x & 0xFFFF) | (yy << 16)));
+            }
+        }
+    }
+
+    void RASTERMINAL_KERNEL_CALL ao_tile(const AoFrame &ao, const TileJob &job) noexcept
+    {
+        const float effect = ao.radius * wide::AO_RADIUS_MULTIPLIER;
+        const float pixels_across = ao.projection_x * static_cast<float>(ao.width);
+        const auto last_x = static_cast<int32_t>(ao.width - 1);
+        const auto last_y = static_cast<int32_t>(ao.height - 1);
+        const auto stride = static_cast<int32_t>(ao.stride);
+        const auto steps = static_cast<float>(ao.steps);
+        const uint32_t rows = rows_of(ao, job);
+        for (uint32_t row = 0; row < rows; ++row)
+        {
+            const uint32_t y = job.y + row;
+            const uint32_t pattern = y % 4;
+            const i32x8 py(static_cast<int32_t>(y));
+            const f32x8 ndc_y(reconstruct::center_y(y, ao.ndc_y));
+            for (uint32_t column = 0; column < TILE_SIZE; column += 8)
+            {
+                const size_t plane = (size_t{ y } * ao.stride) + AO_MARGIN + job.x + column;
+                const f32x8 stored = simd::loadu(ao.depth + plane);
+                const m32x8 has = stored != 0.0f;
+                if (!simd::any(has))
+                {
+                    continue;
+                }
+                const i32x8 px = simd::load(lane_index) + static_cast<int32_t>(job.x + column);
+                const real3 p = position(ao, reconstruct::center_x(px, ao.ndc_x), ndc_y, filled_depth(stored, has));
+                const real3 n = decode_normal(ao.normal + plane);
+                const real3 v = ao.orthographic ? real3(0.0f, 0.0f, 1.0f) : wide::normalize(-p);
+                const f32x8 d = ao.orthographic ? f32x8(1.0f) : -p.z;
+                const f32x8 r = effect / ((2.0f * d) / pixels_across);
+                const real3 center = ao.orthographic ? real3(p.x, p.y, p.z * CENTER_MOVE) : p * CENTER_MOVE;
+                const f32x8 min_share = wide::AO_MIN_STEP_PIXELS / r;
+                const f32x8 noise = simd::load(ao.sample_noise[pattern]);
+                f32x8 sum(0.0f);
+                for (uint32_t slice = 0; slice < ao.slices; ++slice)
+                {
+                    const f32x8 cos_phi = simd::load(ao.slice_cos[pattern][slice]);
+                    const f32x8 sin_phi = simd::load(ao.slice_sin[pattern][slice]);
+                    const real3 direction(cos_phi, sin_phi, f32x8(0.0f));
+                    const real3 across = direction - (v * wide::dot(direction, v));
+                    const real3 axis = wide::normalize(wide::cross(across, v));
+                    const real3 projected = n - (axis * wide::dot(n, axis));
+                    const f32x8 projected_length = wide::length(projected);
+                    const m32x8 flat = projected_length == 0.0f;
+                    const f32x8 cos_n = simd::select(
+                        flat, f32x8(1.0f),
+                        wide::saturate(wide::dot(projected, v) / simd::select(flat, f32x8(1.0f), projected_length))
+                    );
+                    const f32x8 sin_n = simd::select(
+                        flat, f32x8(0.0f),
+                        wide::sign(wide::dot(across, projected)) *
+                            simd::sqrt(simd::max(1.0f - (cos_n * cos_n), f32x8(0.0f)))
+                    );
+                    // cos(n + pi/2) and cos(n - pi/2): a side's horizon without occluders.
+                    const std::array<f32x8, 2> low = { -sin_n, sin_n };
+                    std::array<f32x8, 2> horizon = low;
+                    const auto slice_index = static_cast<float>(slice);
+                    for (uint32_t step = 0; step < ao.steps; ++step)
+                    {
+                        const f32x8 share = wide::ao_step_share(
+                            f32x8(static_cast<float>(step)), f32x8(steps), f32x8(slice_index), noise, min_share
+                        );
+                        const f32x8 reach = share * r;
+                        // Screen y points down, so the slice steps by (cos phi, -sin phi).
+                        const i32x8 ox = simd::trunc_to_i32(simd::floor((reach * cos_phi) + 0.5f));
+                        const i32x8 oy = simd::trunc_to_i32(simd::floor((reach * -sin_phi) + 0.5f));
+                        for (size_t side = 0; side < 2; ++side)
+                        {
+                            const i32x8 qx = side == 0 ? px + ox : px - ox;
+                            const i32x8 qy = side == 0 ? py + oy : py - oy;
+                            const i32x8 sx = simd::max(simd::min(qx, i32x8(last_x)), i32x8(0));
+                            const i32x8 sy = simd::max(simd::min(qy, i32x8(last_y)), i32x8(0));
+                            const f32x8 depth =
+                                simd::gather(ao.depth, (sy * stride) + (sx + static_cast<int32_t>(AO_MARGIN)));
+                            const m32x8 sampled = depth != 0.0f;
+                            if (!simd::any(sampled & has))
+                            {
+                                continue;
+                            }
+                            const real3 delta =
+                                position(ao, reconstruct::center_x(sx, ao.ndc_x), center_y(sy, ao.ndc_y), depth) -
+                                center;
+                            const f32x8 distance = wide::length(delta);
+                            const f32x8 weight = wide::ao_falloff(distance, f32x8(effect));
+                            const f32x8 sample_cos = wide::dot(delta, v) / distance;
+                            horizon.at(side) = simd::select(
+                                sampled, wide::ao_horizon(horizon.at(side), low.at(side), sample_cos, weight),
+                                horizon.at(side)
+                            );
+                        }
+                    }
+                    sum = sum + wide::ao_slice(cos_n, sin_n, projected_length, horizon[0], horizon[1]);
+                }
+                const f32x8 raw = wide::ao_visibility(sum, f32x8(static_cast<float>(ao.slices)), r);
+                store_codes(ao.raw + plane, wide::saturate(raw));
+            }
+        }
+    }
+
+    void RASTERMINAL_KERNEL_CALL ao_denoise_tile(const AoFrame &ao, const TileJob &job, uint8_t *codes) noexcept
+    {
+        const uint32_t rows = rows_of(ao, job);
+        for (uint32_t row = 0; row < rows; ++row)
+        {
+            const uint32_t y = job.y + row;
+            for (uint32_t column = 0; column < TILE_SIZE; column += 8)
+            {
+                const uint32_t x0 = job.x + column;
+                const size_t plane = (size_t{ y } * ao.stride) + AO_MARGIN + x0;
+                const f32x8 stored = simd::loadu(ao.depth + plane);
+                const m32x8 has = stored != 0.0f;
+                if (!simd::any(has))
+                {
+                    continue;
+                }
+                const i32x8 px = simd::load(lane_index) + static_cast<int32_t>(x0);
+                const real3 center = position(
+                    ao, reconstruct::center_x(px, ao.ndc_x), f32x8(reconstruct::center_y(y, ao.ndc_y)),
+                    filled_depth(stored, has)
+                );
+                const real3 n = decode_normal(ao.normal + plane);
+                const f32x8 center_depth = -center.z;
+                f32x8 total(0.0f);
+                f32x8 weight_sum(0.0f);
+                for (size_t j = 0; j < DENOISE_WEIGHTS.size(); ++j)
+                {
+                    const int64_t qy = int64_t{ y } + static_cast<int64_t>(j) - 2;
+                    if (qy < 0 || qy >= int64_t{ ao.height })
+                    {
+                        continue;
+                    }
+                    const f32x8 ndc_y(reconstruct::center_y(static_cast<uint32_t>(qy), ao.ndc_y));
+                    const float ky = DENOISE_WEIGHTS.at(j);
+                    // Columns left of the image or past its tiles are the planes' margins, and
+                    // those between the image and its tiles' edge were cleared by the raster: none
+                    // holds a surface.
+                    const size_t neighbors = (static_cast<size_t>(qy) * ao.stride) + AO_MARGIN + x0;
+                    for (size_t i = 0; i < DENOISE_WEIGHTS.size(); ++i)
+                    {
+                        const size_t at = neighbors + i - 2;
+                        const auto dx = static_cast<int32_t>(i) - 2;
+                        const f32x8 depth = simd::loadu(ao.depth + at);
+                        const m32x8 sampled = depth != 0.0f;
+                        const real3 q = position(ao, reconstruct::center_x(px + dx, ao.ndc_x), ndc_y, depth);
+                        const f32x8 w =
+                            (DENOISE_WEIGHTS.at(i) * ky) * wide::ao_edge_weight(wide::dot(n, q - center), center_depth);
+                        const f32x8 raw = simd::to_f32(load_codes(ao.raw + at));
+                        total = total + simd::select(sampled, (w * raw) / 255.0f, f32x8(0.0f));
+                        weight_sum = weight_sum + simd::select(sampled, w, f32x8(0.0f));
+                    }
+                }
+                store_codes(codes + (size_t{ row } * TILE_SIZE) + column, total / weight_sum);
+            }
+        }
+    }
+} // namespace render::cpu::RASTERMINAL_ISA
+
+#include "src/render/cpu/isa_end.h"

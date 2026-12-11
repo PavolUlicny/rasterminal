@@ -44,10 +44,8 @@ namespace render::cpu::RASTERMINAL_ISA
 
     namespace
     {
-        using reconstruct::affine;
         using reconstruct::Barycentrics;
         using reconstruct::channel_of;
-        using reconstruct::cross3;
         using reconstruct::dot3;
         using reconstruct::sample_slot;
         using simd::f32x8;
@@ -141,45 +139,7 @@ namespace render::cpu::RASTERMINAL_ISA
         void setup(const ShadeInstance &in, uint32_t primitive, Triangle &t) noexcept
         {
             const uint32_t *index = in.indices + (size_t{ primitive } * 3);
-            for (size_t k = 0; k < 3; ++k)
-            {
-                const vec3 &p = in.positions[index[k]];
-                for (size_t r = 0; r < 3; ++r)
-                {
-                    t.position[k][r] = affine(in.rows[r], p);
-                }
-            }
-            // The determinant's sign is positive when the triangle winds counterclockwise in NDC,
-            // that is when its geometric normal (the camera-relative cross product, which the
-            // cofactor normals agree with) faces the eye, for vertices behind the eye too.
-            // Mirrored instances need no extra flip: their cofactor already turns the normals
-            // along with the winding.
-            const float sign = reconstruct::clip_edges(in, index, t.edge);
-            float e1[3];
-            float e2[3];
-            for (size_t r = 0; r < 3; ++r)
-            {
-                e1[r] = t.position[1][r] - t.position[0][r];
-                e2[r] = t.position[2][r] - t.position[0][r];
-            }
-            cross3(e1, e2, t.geometric);
-            t.geometric[0] *= sign;
-            t.geometric[1] *= sign;
-            t.geometric[2] *= sign;
-            for (size_t k = 0; k < 3; ++k)
-            {
-                if (in.normals == nullptr)
-                {
-                    std::memcpy(t.normal[k], t.geometric, sizeof(t.geometric));
-                    continue;
-                }
-                const vec3 &n = in.normals[index[k]];
-                for (size_t r = 0; r < 3; ++r)
-                {
-                    const float *row = in.normal_rows[r];
-                    t.normal[k][r] = sign * ((row[0] * n.x) + (row[1] * n.y) + (row[2] * n.z));
-                }
-            }
+            const float sign = reconstruct::facing_normals(in, index, t.edge, t.position, t.normal, t.geometric);
             t.used_slots = in.material->textured_slots;
             const bool mapped = (t.used_slots & NORMAL_BIT) != 0;
             if (mapped && in.tangents != nullptr)
@@ -642,8 +602,8 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // The frame's punctual lights (PLAN 5.4.4), each light with a shadow map scaled by its
         // visibility at `p` from `surface_normal`, the normal before normal mapping. Ambient lights
-        // light the diffuse albedo; they are indirect light, so the occlusion map weights them as it
-        // weights image light.
+        // light the diffuse albedo; they are indirect light, so the surface's occlusion weights them
+        // as it weights image light.
         real3 direct_light(
             const ShadeFrame &f,
             const Surface &s,
@@ -729,7 +689,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // Split-sum specular and SH diffuse from the frame's environment (PLAN 5.4.3), weighted by
-        // the occlusion map. With the derived light's map, the diffuse term is the ambient part's
+        // the surface's occlusion. With the derived light's map, the diffuse term is the ambient part's
         // plus the light's part times its visibility at `p` from `surface_normal`, the normal
         // before normal mapping (PLAN 5.6.1).
         real3 image_light(
@@ -765,7 +725,6 @@ namespace render::cpu::RASTERMINAL_ISA
                 );
             }
             const f32x8 intensity(f.environment_intensity);
-            // TODO(4.5): ambient occlusion, when look.ao is on, scales this indirect light.
             real3 light;
             if (models.model != Model::SpecularGlossiness)
             {
@@ -792,21 +751,36 @@ namespace render::cpu::RASTERMINAL_ISA
 #include "src/render/cpu/layers.h"
 
         // Eight lanes to shade: each lane's ids, eight entries from `instance` and `primitive`,
-        // and its pixel center in NDC.
+        // its pixel center in NDC, and its ambient occlusion as eight final codes (PLAN 5.7), or
+        // null where AO is off or for transparent fragments, which take visibility 1.
         struct Run
         {
-            const uint32_t *instance = nullptr;
-            const uint32_t *primitive = nullptr;
             f32x8 px;
             f32x8 py;
+            const uint32_t *instance = nullptr;
+            const uint32_t *primitive = nullptr;
+            const uint8_t *ao = nullptr;
         };
 
         // A run of covered pixels in row y from render pixel x0 on, whose ids start at `offset`.
         Run row_run(const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y) noexcept
         {
-            return { tile.instance + offset, tile.primitive + offset,
-                     reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(x0), f.ndc_x),
-                     f32x8(reconstruct::center_y(y, f.ndc_y)) };
+            return { .px = reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(x0), f.ndc_x),
+                     .py = f32x8(reconstruct::center_y(y, f.ndc_y)),
+                     .instance = tile.instance + offset,
+                     .primitive = tile.primitive + offset,
+                     .ao = tile.ao != nullptr ? tile.ao + offset : nullptr };
+        }
+
+        // The visibility of eight final AO codes.
+        f32x8 ao_of(const uint8_t *codes) noexcept
+        {
+            alignas(32) std::array<int32_t, 8> wide{};
+            for (size_t l = 0; l < wide.size(); ++l)
+            {
+                wide[l] = codes[l];
+            }
+            return simd::to_f32(simd::load(wide.data())) / 255.0f;
         }
 
         // What transparent fragments shade beyond a covered pixel: per lane, its triangle's
@@ -978,6 +952,12 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 return surface.base_color;
             }
+            if (run.ao != nullptr)
+            {
+                // The smaller, not the product: an occlusion map and ambient occlusion find the same
+                // creases, and both would darken them twice.
+                surface.occlusion = simd::min(surface.occlusion, ao_of(run.ao));
+            }
 
             const real3 v = f.orthographic ? broadcast(f.toward_eye) : wide::normalize(-p);
             const f32x8 n_dot_v = wide::clamp(wide::dot(surface.normal, v), 1e-4f, 1.0f);
@@ -1013,9 +993,11 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // The ground catcher's transmittance 1 - s at the run at render pixel (x0, y), whose ids
         // start at `offset` (PLAN 5.6.3): every light and the environment weigh in with the
-        // luminance of their irradiance on the plane.
-        f32x8
-        ground_transmittance(const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y) noexcept
+        // luminance of their irradiance on the plane, and ambient occlusion `ao` darkens the
+        // indirect share.
+        f32x8 ground_transmittance(
+            const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y, const f32x8 &ao
+        ) noexcept
         {
             const ShadeInstance &ground = *f.ground;
             float edge[2][3][3];
@@ -1087,8 +1069,6 @@ namespace render::cpu::RASTERMINAL_ISA
                 direct = direct + (weight * visibility);
                 total = total + weight;
             }
-            // TODO(4.5): ambient occlusion's value here when look.ao is on.
-            const f32x8 ao(1.0f);
             return 1.0f - wide::ground_shadow(ao, indirect, direct, total);
         }
 
@@ -1236,8 +1216,9 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     // The catcher writes no radiance (PLAN 5.9).
                     l = wide::select(on_ground, real3(0.0f), l);
+                    const f32x8 ao = tile.ao != nullptr ? ao_of(tile.ao + offset) : f32x8(1.0f);
                     t = simd::select(
-                        on_ground, ground_transmittance(frame, tile, offset, tile.x + column, tile.y + row), t
+                        on_ground, ground_transmittance(frame, tile, offset, tile.x + column, tile.y + row, ao), t
                     );
                 }
                 simd::storeu(radiance.r + offset, l.x);
@@ -1278,8 +1259,10 @@ namespace render::cpu::RASTERMINAL_ISA
                 out.base_only |= multiply ? 1u << l : 0u;
             }
             // NDC y as reconstruct::center_y computes it, per lane.
-            const Run run{ instance.data(), primitive.data(), reconstruct::center_x(simd::load(x.data()), frame.ndc_x),
-                           1.0f - ((simd::to_f32(simd::load(y.data())) + 0.5f) * frame.ndc_y) };
+            const Run run{ .px = reconstruct::center_x(simd::load(x.data()), frame.ndc_x),
+                           .py = 1.0f - ((simd::to_f32(simd::load(y.data())) + 0.5f) * frame.ndc_y),
+                           .instance = instance.data(),
+                           .primitive = primitive.data() };
             const uint32_t covered = (1u << lanes_used) - 1;
             f32x8 opacity(0.0f);
             out.opacity = &opacity;
