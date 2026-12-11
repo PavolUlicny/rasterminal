@@ -43,6 +43,20 @@
 #pragma fp_contract(off)
 #endif
 
+// Sanitizer runtimes define the global operator new and delete themselves, and Clang links them
+// statically, where the counting replacements would be second definitions.
+#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
+#define RASTERMINAL_COUNTS_ALLOCATIONS 0
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer) || __has_feature(memory_sanitizer)
+#define RASTERMINAL_COUNTS_ALLOCATIONS 0
+#endif
+#endif
+#ifndef RASTERMINAL_COUNTS_ALLOCATIONS
+#define RASTERMINAL_COUNTS_ALLOCATIONS 1
+#endif
+
+#if RASTERMINAL_COUNTS_ALLOCATIONS
 namespace
 {
     // Allocations through the global operator new while counting() is set, for the steady-state
@@ -135,6 +149,7 @@ void operator delete[](void *p, const std::nothrow_t & /*tag*/) noexcept
 {
     release(p);
 }
+#endif
 
 namespace
 {
@@ -952,6 +967,7 @@ TEST(cpu_transparency, no_blend_draws)
 // than the same frame without blend draws does.
 TEST(cpu_transparency, arena_reuse)
 {
+#if RASTERMINAL_COUNTS_ALLOCATIONS
     const prep::PreparedScene scene = layered_scene(layered_glasses());
     frame::FrameDesc opaque = frame_of(WIDTH, HEIGHT);
     add_draw(opaque, 0, 0, frame::DrawClass::Opaque);
@@ -972,6 +988,9 @@ TEST(cpu_transparency, arena_reuse)
     const size_t with = second_frame_allocations(blend);
     std::printf("cpu_transparency.arena_reuse: %zu allocations without blend draws, %zu with\n", without, with);
     ASSERT_EQ(with, without);
+#else
+    SKIP("a sanitizer runtime defines the global operator new");
+#endif
 }
 
 // The blend-mode and order scenes on the GPU backend, within the parity limits.
