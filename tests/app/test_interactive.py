@@ -82,7 +82,12 @@ fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 signal.signal(signal.SIGTTOU, signal.SIG_IGN)
 pid = os.fork()
 if pid == 0:
-    os.setpgid(0, 0)
+    try:
+        os.setpgid(0, 0)
+    except PermissionError:
+        # macOS can refuse this once the parent's setpgid below has made the same change.
+        if os.getpgrp() != os.getpid():
+            raise
     os.tcsetpgrp(0, os.getpgrp())
     # A foreground job gets default dispositions, even when this test runs as a background job
     # that inherited SIGINT and SIGQUIT ignored.
