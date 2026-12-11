@@ -92,21 +92,8 @@ bool masked_covers(Clip clip, float3 offset, uint instance, uint primitive, uint
                            transformed(t, position_of(vertex.z)) + offset, pixel);
     c.vertex = vertex;
 
-    const Slot slot = materials[draw.material].opacity_texture;
-    float source = 1.0;
-    if (slot.info.x != NONE)
-    {
-        source = channel_of(sample_slot(record, c, slot), slot.info.w);
-    }
-    float vertex_alpha = 1.0;
-    if (record.first_color != NONE)
-    {
-        vertex_alpha = (color_of(record.first_color + local.x).w * c.b.x) +
-                       (color_of(record.first_color + local.y).w * c.b.y) +
-                       (color_of(record.first_color + local.z).w * c.b.z);
-    }
-    const float2 opacity = materials[draw.material].opacity.xy;
-    return resolved_opacity(opacity.x, source, vertex_alpha) >= opacity.y;
+    const Material m = materials[draw.material];
+    return opacity_at(m, record, c, local) >= m.opacity.y;
 }
 
 [shader("fragment")]

@@ -90,6 +90,21 @@ namespace render::gpu
         }
     } // namespace
 
+    std::array<SpecConstant, 7> shade_constants(const ShadeVariant &variant)
+    {
+        // The constant_id values of shade.slang's SCENE_ and FRAME_ constants.
+        const ShadeFeatures &features = variant.features;
+        return { {
+            { .id = 0, .value = features.unlit ? 1U : 0U },
+            { .id = 1, .value = features.specular_glossiness ? 1U : 0U },
+            { .id = 2, .value = features.normal_maps ? 1U : 0U },
+            { .id = 3, .value = features.occlusion ? 1U : 0U },
+            { .id = 4, .value = features.layers },
+            { .id = 5, .value = variant.shadows ? 1U : 0U },
+            { .id = 6, .value = variant.ground ? 1U : 0U },
+        } };
+    }
+
     Shading::Shading(Device &device) : m_device(&device)
     {
         m_pipeline = pipeline_for(ShadeVariant{});
@@ -116,17 +131,7 @@ namespace render::gpu
         {
             return found->second;
         }
-        // The constant_id values of shade.slang's SCENE_ and FRAME_ constants.
-        const ShadeFeatures &features = variant.features;
-        const std::array<SpecConstant, 7> constants = { {
-            { .id = 0, .value = features.unlit ? 1U : 0U },
-            { .id = 1, .value = features.specular_glossiness ? 1U : 0U },
-            { .id = 2, .value = features.normal_maps ? 1U : 0U },
-            { .id = 3, .value = features.occlusion ? 1U : 0U },
-            { .id = 4, .value = features.layers },
-            { .id = 5, .value = variant.shadows ? 1U : 0U },
-            { .id = 6, .value = variant.ground ? 1U : 0U },
-        } };
+        const std::array<SpecConstant, 7> constants = shade_constants(variant);
         const PipelineHandle made = m_device->create_pipeline(ComputePipelineDesc{
             .shader = shader(shaders::shade), .constants = constants, .name = "shade" });
         m_variants.emplace_back(variant, made);
@@ -186,14 +191,16 @@ namespace render::gpu
         {
             throw std::invalid_argument("a light names a shadow map the frame does not have");
         }
-        m_pipeline = pipeline_for({ .features = materials.features(), .shadows = maps > 0, .ground = frame.ground.on });
+        m_variant = { .features = materials.features(), .shadows = maps > 0, .ground = frame.ground.on };
+        m_pipeline = pipeline_for(m_variant);
 
-        // TODO(4.3a, 5.4a): blended triangles, points and lines.
+        // TODO(5.4a): points and lines.
         const bool shades = std::ranges::any_of(
             frame.draws,
             [](const frame::Draw &draw)
             {
-                return (draw.draw_class == frame::DrawClass::Opaque || draw.draw_class == frame::DrawClass::Mask) &&
+                return (draw.draw_class == frame::DrawClass::Opaque || draw.draw_class == frame::DrawClass::Mask ||
+                        draw.draw_class == frame::DrawClass::Blend) &&
                        draw.instance_count > 0;
             }
         );
@@ -259,32 +266,33 @@ namespace render::gpu
             { INSTANCE_DRAWS_BINDING, inputs.instance_draws.index },
             { LIGHTS_BINDING, m_lights.index },
         } };
-        m_accesses = { { .texture = inputs.ids, .usage = Usage::StorageRead },
-                       { .texture = m_radiance, .usage = Usage::StorageWrite },
-                       { .buffer = m_frame, .usage = Usage::StorageRead },
-                       { .buffer = inputs.instances, .usage = Usage::StorageRead } };
+        m_reads = { { .buffer = m_frame, .usage = Usage::StorageRead },
+                    { .buffer = inputs.instances, .usage = Usage::StorageRead } };
         // Before the first upload the scene buffers do not exist; no pixel reads them then.
         for (const std::array<uint32_t, 2> &binding : buffers)
         {
             if (binding[1] != 0)
             {
                 m_device->bind_storage_buffer(binding[0], BufferHandle{ binding[1] });
-                m_accesses.push_back({ .buffer = BufferHandle{ binding[1] }, .usage = Usage::StorageRead });
+                m_reads.push_back({ .buffer = BufferHandle{ binding[1] }, .usage = Usage::StorageRead });
             }
         }
         m_device->bind_storage_buffer(INSTANCES_BINDING, inputs.instances);
         if (maps > 0)
         {
-            m_accesses.insert(m_accesses.end(), shadows.reads().begin(), shadows.reads().end());
-        }
-        if (frame.ground.on)
-        {
-            m_accesses.push_back({ .buffer = inputs.ground, .usage = Usage::StorageRead });
+            m_reads.insert(m_reads.end(), shadows.reads().begin(), shadows.reads().end());
         }
         if (image_light)
         {
-            m_accesses.push_back({ .texture = env.specular, .usage = Usage::Sampled });
-            m_accesses.push_back({ .texture = inputs.environments->brdf_table(), .usage = Usage::Sampled });
+            m_reads.push_back({ .texture = env.specular, .usage = Usage::Sampled });
+            m_reads.push_back({ .texture = inputs.environments->brdf_table(), .usage = Usage::Sampled });
+        }
+        m_accesses = { { .texture = inputs.ids, .usage = Usage::StorageRead },
+                       { .texture = m_radiance, .usage = Usage::StorageWrite } };
+        m_accesses.insert(m_accesses.end(), m_reads.begin(), m_reads.end());
+        if (frame.ground.on)
+        {
+            m_accesses.push_back({ .buffer = inputs.ground, .usage = Usage::StorageRead });
         }
     }
 

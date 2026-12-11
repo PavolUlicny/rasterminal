@@ -3,8 +3,9 @@
 // lights and the environment, shadowed by the frame's shadow maps (PLAN 5.6), passed through the
 // material's shading layers, and written with transmittance 0 (PLAN 5.9). Empty pixels get L = 0
 // and T = 1, and ground catcher pixels L = 0 and T = 1 - s (PLAN 5.6.3); the post pass draws the
-// background there. Bindings and layouts match src/render/gpu/shading.h, shading.cpp,
-// shadows.cpp, scene_geometry.h and scene_materials.h.
+// background there. transparent.slang shades its fragments with the same shade_triangle. Bindings
+// and layouts match src/render/gpu/shading.h, shading.cpp, shadows.cpp, scene_geometry.h and
+// scene_materials.h.
 
 typealias real = float;
 typealias real2 = float2;
@@ -353,39 +354,36 @@ float ground_shadow_at(Frame f, Clip clip, uint2 pixel, uint triangle)
     return ground_shadow(ao, indirect, direct, total);
 }
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void shade(uint3 id: SV_DispatchThreadID)
+// What shading leaves at a pixel of a triangle.
+struct Shaded
 {
-    const Frame f = frames[0];
-    if (id.x >= f.counts.x || id.y >= f.counts.y)
-    {
-        return;
-    }
-    const uint2 hit = ids[id.xy];
-    if (hit.x == NO_GEOMETRY)
-    {
-        radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
+    float3 color;  // radiance, or the base color when unlit; unclamped
+    float opacity; // the resolved opacity when asked for, else 1
+};
+
+Clip clip_of_frame(Frame f)
+{
     Clip clip;
     clip.rows = f.clip;
     clip.size = float2(f.counts.xy);
-    if (FRAME_GROUND && hit.x == GROUND)
-    {
-        radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0 - ground_shadow_at(f, clip, id.xy, hit.y));
-        return;
-    }
+    return clip;
+}
+
+// The surface of triangle `triangle` of draw-instance `instance_index` at `pixel`, reconstructed
+// and shaded as PLAN 5.4 says: the opaque pass and transparent fragments both run this. Without
+// `lit` it stops at the base color, as multiply-mode fragments store it (PLAN 5.9).
+Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, bool lit, bool opacity)
+{
     // TODO(5.1a, 5.3a): the Solid and Unlit styles and the inspection views replace this shading.
-    const Draw draw = draws[instance_draws[hit.x]];
+    const Draw draw = draws[instance_draws[instance_index]];
     const Primitive primitive = primitives[draw.primitive];
-    const Instance instance = instances[hit.x];
-    const uint3 local = indices.Load3((primitive.first_index + (hit.y * 3)) * 4);
+    const Instance instance = instances[instance_index];
+    const uint3 local = indices.Load3((primitive.first_index + (triangle * 3)) * 4);
     const uint3 vertex = local + primitive.first_vertex;
     const float3 p0 = transformed(instance, position_of(vertex.x));
     const float3 p1 = transformed(instance, position_of(vertex.y));
     const float3 p2 = transformed(instance, position_of(vertex.z));
-    Corners c = corners_of(clip, p0, p1, p2, id.xy);
+    Corners c = corners_of(clip_of_frame(f), p0, p1, p2, pixel);
     c.vertex = vertex;
     const float3 p = (p0 * c.b.x) + (p1 * c.b.y) + (p2 * c.b.z);
 
@@ -397,10 +395,12 @@ void shade(uint3 id: SV_DispatchThreadID)
                       (color_of(primitive.first_color + local.y) * c.b.y) +
                       (color_of(primitive.first_color + local.z) * c.b.z);
     }
-    if (SCENE_UNLIT && (m.flags.x & MATERIAL_UNLIT) != 0)
+    Shaded out;
+    out.color = base_color.xyz;
+    out.opacity = opacity ? opacity_at(m, primitive, c, local) : 1.0;
+    if (!lit || (SCENE_UNLIT && (m.flags.x & MATERIAL_UNLIT) != 0))
     {
-        radiance[id.xy] = float4(min(base_color.xyz, HALF_MAX), 0.0);
-        return;
+        return out;
     }
 
     // The cofactor of the instance's 3x3 carries normals through non-uniform scale. Like the
@@ -557,6 +557,30 @@ void shade(uint3 id: SV_DispatchThreadID)
         indirect = image * f.scales.x * s.occlusion;
     }
 
-    const float3 lit = result_hooks(fetched, emissive + direct + indirect);
-    radiance[id.xy] = float4(min(lit, HALF_MAX), 0.0);
+    out.color = result_hooks(fetched, emissive + direct + indirect);
+    return out;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void shade(uint3 id: SV_DispatchThreadID)
+{
+    const Frame f = frames[0];
+    if (id.x >= f.counts.x || id.y >= f.counts.y)
+    {
+        return;
+    }
+    const uint2 hit = ids[id.xy];
+    if (hit.x == NO_GEOMETRY)
+    {
+        radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    if (FRAME_GROUND && hit.x == GROUND)
+    {
+        radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0 - ground_shadow_at(f, clip_of_frame(f), id.xy, hit.y));
+        return;
+    }
+    const Shaded shaded = shade_triangle(f, hit.x, hit.y, id.xy, true, false);
+    radiance[id.xy] = float4(min(shaded.color, HALF_MAX), 0.0);
 }

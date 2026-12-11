@@ -44,7 +44,7 @@ namespace render::gpu
         std::array<float, 4> emissive_ior = {};       // emissive, then ior
         std::array<float, 4> metallic_roughness = {}; // metallic, roughness, normal scale, occlusion strength
         std::array<float, 4> specular = {};           // specular-glossiness F0
-        std::array<uint32_t, 4> flags = {};           // MATERIAL_ bits, layer mask, layer offset
+        std::array<uint32_t, 4> flags = {};           // MATERIAL_ bits, layer mask, layer offset, prep::BlendMode
         std::array<float, 4> opacity = {};            // factor, alpha cutoff
         MaterialSlot base_color_texture;
         MaterialSlot metallic_texture;

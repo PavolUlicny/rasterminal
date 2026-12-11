@@ -251,11 +251,14 @@ namespace render::gpu
             const frame::Draw &draw = frame.draws[d];
             std::array<uint32_t, 4> &record =
                 m_draw_records.emplace_back(std::array<uint32_t, 4>{ SceneGeometry::NONE, draw.material, 0, 0 });
-            // TODO(4.3a, 5.4a): blended triangles, points and lines.
+            // TODO(5.4a): points and lines.
             // TODO(6.1a): deformed draws read their FrameDesc::deformed streams; they draw the rest
             // pose until then.
             const bool masked = draw.draw_class == frame::DrawClass::Mask;
-            if ((draw.draw_class != frame::DrawClass::Opaque && !masked) || draw.instance_count == 0)
+            // Blend draws get their tables here for transparent fragments to shade with, and
+            // raster in the transparency passes.
+            const bool blended = draw.draw_class == frame::DrawClass::Blend;
+            if ((draw.draw_class != frame::DrawClass::Opaque && !masked && !blended) || draw.instance_count == 0)
             {
                 continue;
             }
@@ -273,7 +276,7 @@ namespace render::gpu
                 static_cast<uint32_t>(d)
             );
             const PrimitiveRange &placed = geometry.range(draw.mesh, draw.primitive);
-            if (placed.index_count == 0)
+            if (placed.index_count == 0 || blended)
             {
                 continue;
             }

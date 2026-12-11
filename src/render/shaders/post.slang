@@ -52,12 +52,15 @@ struct Push
     float scale;    // render::Background::scale, for the environment's own samples
     float exposure; // 2^EV, for the radiance target
     uint dither;    // frame::Look::dither
+    uint transmittance; // read per-channel transmittance from the transmittance image
 };
 
 [[vk::push_constant]] ConstantBuffer<Push> push;
-// gpu::PIXEL_BINDING and gpu::RADIANCE_BINDING.
+// gpu::PIXEL_BINDING, gpu::RADIANCE_BINDING and gpu::TRANSMITTANCE_BINDING.
 [[vk::binding(32, 0)]] [format("r32ui")] RWTexture2D<uint> pixels;
 [[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
+// Red and green transmittance as halves (transparent.slang); blue is the radiance target's alpha.
+[[vk::binding(35, 0)]] [format("r32ui")] RWTexture2D<uint> transmittance;
 // Flat and cube textures share the bindless table (see shade.slang).
 [[vk::binding(0, 1)]] Texture2D<float4> textures[];
 [[vk::binding(0, 1)]] TextureCube<float4> cubes[];
@@ -125,16 +128,23 @@ void post(uint3 id: SV_DispatchThreadID)
     {
         return;
     }
-    // While only opaque geometry and the ground catcher exist, T is gray, so it is held as one
-    // channel.
+    // Without blend draws T is gray and held in the radiance target's alpha alone.
     const float4 lt = radiance[id.xy];
     float3 exposed = lt.xyz * push.exposure;
-    float transmittance = lt.w;
+    float3 t = float3(lt.w, lt.w, lt.w);
+    float mean_t = lt.w;
+    if (push.transmittance != 0)
+    {
+        const float2 rg = unpackHalf2x16ToFloat(transmittance[id.xy]);
+        t.x = rg.x;
+        t.y = rg.y;
+        mean_t = (t.x + t.y + t.z) / 3.0;
+    }
     if (push.mode == MODE_TRANSPARENT)
     {
         // Premultiplied display color and coverage; the output stores straight alpha.
         const float3 premultiplied = tonemap(exposed);
-        const float alpha = max(1.0 - transmittance, max(premultiplied.x, max(premultiplied.y, premultiplied.z)));
+        const float alpha = max(1.0 - mean_t, max(premultiplied.x, max(premultiplied.y, premultiplied.z)));
         const float3 straight = alpha < (1.0 / 255.0) ? float3(0.0, 0.0, 0.0) : premultiplied / alpha;
         pixels[id.xy] = pack(id.xy, straight, alpha);
         return;
@@ -148,13 +158,12 @@ void post(uint3 id: SV_DispatchThreadID)
     {
         background = background_gradient(push.top.xyz, push.bottom.xyz, float(id.y), float(push.height));
     }
-    else if (transmittance > 0.0)
+    else if (any(t > 0.0))
     {
         // The environment is the background: it joins the radiance through T, and the pixel is
         // opaque. Empty pixels show it whole (L = 0, T = 1).
-        exposed += environment(id.xy) * push.scale * transmittance;
-        transmittance = 0.0;
+        exposed += environment(id.xy) * push.scale * t;
+        t = float3(0.0, 0.0, 0.0);
     }
-    const float3 t = float3(transmittance, transmittance, transmittance);
     pixels[id.xy] = pack(id.xy, display_color(tonemap(exposed), t, background), 1.0);
 }

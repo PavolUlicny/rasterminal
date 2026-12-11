@@ -38,9 +38,10 @@ namespace render::gpu
             float scale = 1.0f;
             float exposure = 1.0f;
             uint32_t dither = 0;
+            uint32_t transmittance = 0; // per-channel transmittance from the transparency resolve
         };
         // No padding: the shader lays the members out back to back.
-        static_assert(sizeof(PostPush) == (5 * 16) + (10 * 4));
+        static_assert(sizeof(PostPush) == (5 * 16) + (11 * 4));
         static_assert(sizeof(PostPush) <= MAX_PUSH_CONSTANT_BYTES);
 
         constexpr uint32_t GROUP_SIZE = 8;  // post.slang's numthreads per axis
@@ -103,6 +104,7 @@ namespace render::gpu
         push.scale = background.scale;
         push.exposure = frame.exposure;
         push.dither = frame.dither ? 1 : 0;
+        push.transmittance = frame.transmittance.index != 0 ? 1 : 0;
 
         std::vector<Access> accesses = { { .texture = frame.pixels, .usage = Usage::StorageWrite },
                                          { .texture = frame.radiance, .usage = Usage::StorageRead } };
@@ -113,6 +115,10 @@ namespace render::gpu
         if (frame.dither)
         {
             accesses.push_back({ .texture = m_noise, .usage = Usage::Sampled });
+        }
+        if (frame.transmittance.index != 0)
+        {
+            accesses.push_back({ .texture = frame.transmittance, .usage = Usage::StorageRead });
         }
         return Pass{ .name = "post",
                      .accesses = std::move(accesses),

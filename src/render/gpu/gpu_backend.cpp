@@ -9,6 +9,7 @@
 #include "src/frame/frame_desc.h"
 #include "src/frame/runtime.h"
 #include "src/platform/progress.h"
+#include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/background.h"
 #include "src/render/gpu/environments.h"
@@ -18,10 +19,12 @@
 #include "src/render/gpu/scene_materials.h"
 #include "src/render/gpu/shading.h"
 #include "src/render/gpu/shadows.h"
+#include "src/render/gpu/transparency.h"
 #include "src/render/gpu/visibility.h"
 #include "src/render/image.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -29,6 +32,7 @@
 #include <exception>
 #include <optional>
 #include <ratio>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -40,7 +44,8 @@ namespace render
     namespace
     {
         // Per render pixel: the packed pixel image and its readback copy, four bytes each, D32
-        // depth, RG32 ids and RGBA16F radiance.
+        // depth, RG32 ids and RGBA16F radiance. Scenes with blend draws add
+        // gpu::TRANSPARENCY_BYTES_PER_PIXEL.
         constexpr uint32_t TARGET_BYTES_PER_PIXEL = 28;
         // TODO(4.7): raise to 4 when this backend supersamples.
         constexpr uint32_t MAX_SUPERSAMPLE = 1;
@@ -57,9 +62,10 @@ namespace render
         class GpuBackend final : public Backend
         {
           public:
-            explicit GpuBackend(std::unique_ptr<gpu::Device> device)
+            GpuBackend(std::unique_ptr<gpu::Device> device, const gpu::TransparencyOptions &transparency)
                 : m_device(std::move(device)), m_geometry(*m_device), m_materials(*m_device), m_environments(*m_device),
-                  m_visibility(*m_device), m_shadows(*m_device), m_shading(*m_device), m_post(*m_device)
+                  m_visibility(*m_device), m_shadows(*m_device), m_shading(*m_device),
+                  m_transparency(*m_device, transparency.pool_limit), m_post(*m_device), m_report(transparency.report)
             {
             }
 
@@ -79,6 +85,12 @@ namespace render
                 }
                 m_visibility.clear_frame();
                 m_shadows.release();
+                m_transparency.release();
+                m_growths = 0;
+                m_needed = 0;
+                m_blend_scene = std::ranges::any_of(
+                    scene.materials, [](const prep::Material &m) { return m.alpha_class == prep::AlphaClass::Blend; }
+                );
                 // TODO(7.1): drop the top mip of every texture until the scene fits (PLAN 5.11.1).
                 const uint64_t needed = gpu::SceneGeometry::bytes_needed(scene) +
                                         gpu::SceneMaterials::bytes_needed(scene) +
@@ -173,6 +185,15 @@ namespace render
                              .ids = m_visibility.id_target() }
                 );
 
+                const bool blend = m_transparency.prepare(
+                    frame, { .geometry = &m_geometry,
+                             .variant = m_shading.variant(),
+                             .reads = m_shading.reads(),
+                             .instances = m_visibility.instance_buffer(),
+                             .depth = m_visibility.depth_target(),
+                             .radiance = m_shading.radiance() }
+                );
+
                 const uint32_t chosen = frame.look.environment;
                 const gpu::UploadedEnvironment &env = m_environments.at(chosen);
                 const gpu::PostFrame post{
@@ -184,26 +205,43 @@ namespace render
                     .dither = frame.look.dither,
                     .uploaded = &env,
                     .radiance = m_shading.radiance(),
+                    .transmittance = blend ? m_transparency.transmittance() : gpu::TextureHandle{},
                     .pixels = m_pixels,
                 };
                 const gpu::TextureHandle pixels = m_pixels;
                 const gpu::BufferHandle readback = m_readback;
+                std::vector<gpu::Pass> output = { m_post.pass(post) };
+                output.push_back(gpu::Pass{ .name = READBACK_PASS,
+                                            .accesses = { { .texture = pixels, .usage = gpu::Usage::TransferSrc },
+                                                          { .buffer = readback, .usage = gpu::Usage::TransferDst } },
+                                            .record = [pixels, readback](gpu::Commands &c)
+                                            { c.copy_texture_to_buffer(pixels, 0, readback, 0); } });
+                output.push_back(gpu::Pass{ .name = "host read",
+                                            .accesses = { { .buffer = readback, .usage = gpu::Usage::HostRead } } });
+                m_device->bind_storage_image(gpu::PIXEL_BINDING, m_pixels, 0);
+
+                m_stats.passes.clear();
+                m_stats.readback_ms = 0.0;
                 m_passes.clear();
                 m_shadows.append_passes(m_passes);
                 m_passes.push_back(m_visibility.raster());
                 m_passes.push_back(m_shading.pass());
-                m_passes.push_back(m_post.pass(post));
-                m_passes.push_back(gpu::Pass{ .name = READBACK_PASS,
-                                              .accesses = { { .texture = pixels, .usage = gpu::Usage::TransferSrc },
-                                                            { .buffer = readback, .usage = gpu::Usage::TransferDst } },
-                                              .record = [pixels, readback](gpu::Commands &c)
-                                              { c.copy_texture_to_buffer(pixels, 0, readback, 0); } });
-                m_passes.push_back(gpu::Pass{ .name = "host read",
-                                              .accesses = { { .buffer = readback, .usage = gpu::Usage::HostRead } } });
-                m_device->bind_storage_image(gpu::PIXEL_BINDING, m_pixels, 0);
-                if (!m_device->execute(m_passes))
+                gpu::PoolReport report{ .growths = m_growths };
+                if (!blend)
                 {
-                    throw DeviceLost("the GPU device was lost while rendering");
+                    m_passes.insert(m_passes.end(), output.begin(), output.end());
+                    execute();
+                }
+                else
+                {
+                    render_transparent(height, output, report);
+                }
+                m_growths = report.growths;
+                if (m_report != nullptr)
+                {
+                    report.capacity = m_transparency.capacity();
+                    report.needed = blend ? m_needed : 0;
+                    *m_report = report;
                 }
 
                 m_image.width = width;
@@ -214,22 +252,6 @@ namespace render
                 m_image.has_alpha = post.background.mode == BackgroundMode::Transparent;
 
                 m_stats.render_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-                m_stats.readback_ms = 0.0;
-                m_stats.passes.clear();
-                for (const gpu::PassTiming &timing : m_device->timings())
-                {
-                    // A map's faces and the maps are passes of one name, reported as one.
-                    if (!m_stats.passes.empty() && std::string_view(m_stats.passes.back().pass) == timing.pass)
-                    {
-                        m_stats.passes.back().ms += timing.ms;
-                        continue;
-                    }
-                    m_stats.passes.push_back({ .pass = timing.pass, .ms = timing.ms });
-                    if (std::string_view(timing.pass) == READBACK_PASS)
-                    {
-                        m_stats.readback_ms = timing.ms;
-                    }
-                }
                 return m_image;
             }
 
@@ -247,7 +269,8 @@ namespace render
                                       m_environments.bytes() + m_shadows.bytes();
                 return { .max_dimension = device.max_texture_size,
                          .target_budget = device.memory_budget > used ? device.memory_budget - used : 0,
-                         .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL,
+                         .target_bytes_per_pixel =
+                             TARGET_BYTES_PER_PIXEL + (m_blend_scene ? gpu::TRANSPARENCY_BYTES_PER_PIXEL : 0),
                          .max_supersample = MAX_SUPERSAMPLE };
             }
 
@@ -261,7 +284,124 @@ namespace render
           private:
             [[nodiscard]] uint64_t target_bytes() const
             {
-                return uint64_t{ m_capacity_width } * m_capacity_height * TARGET_BYTES_PER_PIXEL;
+                return (uint64_t{ m_capacity_width } * m_capacity_height * TARGET_BYTES_PER_PIXEL) +
+                       m_transparency.bytes();
+            }
+
+            // Executes m_passes and adds their times to the frame's stats, one entry per pass
+            // name: a map's faces, the maps and the strips of a frame report as one.
+            void execute()
+            {
+                if (!m_device->execute(m_passes))
+                {
+                    throw DeviceLost("the GPU device was lost while rendering");
+                }
+                m_passes.clear();
+                for (const gpu::PassTiming &timing : m_device->timings())
+                {
+                    const auto same = [&timing](const PassTime &p) { return std::string_view(p.pass) == timing.pass; };
+                    const auto found = std::ranges::find_if(m_stats.passes, same);
+                    if (found != m_stats.passes.end())
+                    {
+                        found->ms += timing.ms;
+                    }
+                    else
+                    {
+                        m_stats.passes.push_back({ .pass = timing.pass, .ms = timing.ms });
+                    }
+                    if (std::string_view(timing.pass) == READBACK_PASS)
+                    {
+                        m_stats.readback_ms += timing.ms;
+                    }
+                }
+            }
+
+            void append_transparent(uint32_t first_row, uint32_t rows)
+            {
+                m_passes.push_back(m_transparency.clear(first_row, rows));
+                m_passes.push_back(m_transparency.append(first_row, rows));
+            }
+
+            void append_count()
+            {
+                const std::array<gpu::Pass, 2> count = m_transparency.count();
+                m_passes.insert(m_passes.end(), count.begin(), count.end());
+            }
+
+            // Runs m_passes, which hold the frame's opaque passes, then the transparent ones and
+            // `output` (PLAN 5.5). The node count is read after each fence. A frame that needed more
+            // nodes than the pool holds grows the pool and renders again from shading, which
+            // restores the radiance the resolve composited into; past the pool's cap the
+            // transparent passes run in strips of rows, each with its own fence and count.
+            void render_transparent(uint32_t height, std::span<const gpu::Pass> output, gpu::PoolReport &report)
+            {
+                bool strips = m_needed > m_transparency.capacity();
+                if (!strips)
+                {
+                    append_transparent(0, height);
+                    m_passes.push_back(m_transparency.resolve(0, height));
+                    append_count();
+                    m_passes.insert(m_passes.end(), output.begin(), output.end());
+                    execute();
+                    m_needed = m_transparency.counted();
+                    while (m_needed > m_transparency.capacity())
+                    {
+                        const uint64_t before = m_transparency.capacity();
+                        const bool fits = m_transparency.grow_pool(m_needed);
+                        report.growths += m_transparency.capacity() > before ? 1U : 0U;
+                        m_passes.push_back(m_shading.pass());
+                        if (!fits)
+                        {
+                            strips = true;
+                            break;
+                        }
+                        append_transparent(0, height);
+                        m_passes.push_back(m_transparency.resolve(0, height));
+                        append_count();
+                        m_passes.insert(m_passes.end(), output.begin(), output.end());
+                        execute();
+                        m_needed = m_transparency.counted();
+                    }
+                }
+                if (strips)
+                {
+                    render_strips(height, output, report);
+                }
+            }
+
+            // m_passes holds what must run before the strips: the opaque passes, or shading
+            // alone after a frame that overflowed. A strip's resolve runs with the next strip's
+            // passes, or with `output` after the last.
+            void render_strips(uint32_t height, std::span<const gpu::Pass> output, gpu::PoolReport &report)
+            {
+                const uint64_t capacity = m_transparency.capacity();
+                const uint32_t base = gpu::strip_rows(height, capacity, m_needed);
+                uint64_t total = 0;
+                for (uint32_t first = 0; first < height;)
+                {
+                    uint32_t rows = std::min(base, height - first);
+                    uint64_t needed = 0;
+                    for (;;)
+                    {
+                        append_transparent(first, rows);
+                        append_count();
+                        execute();
+                        needed = m_transparency.counted();
+                        if (needed <= capacity || rows == 1)
+                        {
+                            break;
+                        }
+                        rows /= 2;
+                    }
+                    report.truncated = report.truncated || needed > capacity;
+                    total += needed;
+                    m_passes.push_back(m_transparency.resolve(first, rows));
+                    first += rows;
+                    ++report.strips;
+                }
+                m_passes.insert(m_passes.end(), output.begin(), output.end());
+                execute();
+                m_needed = total;
             }
 
             // The targets keep the largest size rendered so far; a smaller frame uses their
@@ -302,7 +442,12 @@ namespace render
             gpu::Visibility m_visibility;
             gpu::Shadows m_shadows;
             gpu::Shading m_shading;
+            gpu::Transparency m_transparency;
             gpu::Post m_post;
+            gpu::PoolReport *m_report;
+            bool m_blend_scene = false; // a material of the uploaded scene is blend class
+            uint64_t m_needed = 0;      // nodes the last frame needed
+            uint32_t m_growths = 0;     // of the pool since the upload
             gpu::TextureHandle m_pixels;
             gpu::BufferHandle m_readback;
             uint32_t m_capacity_width = 0;
@@ -313,7 +458,8 @@ namespace render
         };
     } // namespace
 
-    platform::Expected<std::unique_ptr<Backend>, FallbackReason> create_gpu_backend(const GpuOptions &options)
+    platform::Expected<std::unique_ptr<Backend>, FallbackReason>
+    gpu::create_gpu_backend(const GpuOptions &options, const TransparencyOptions &transparency)
     {
         gpu::DeviceRequest request;
         request.selector = options.device;
@@ -328,12 +474,17 @@ namespace render
         const std::string name = (*device)->info().name;
         try
         {
-            return std::unique_ptr<Backend>(std::make_unique<GpuBackend>(std::move(*device)));
+            return std::unique_ptr<Backend>(std::make_unique<GpuBackend>(std::move(*device), transparency));
         }
         catch (const std::exception &e)
         {
             return platform::Unexpected{ FallbackReason{ .message = name + ": " + e.what(), .devices = { name } } };
         }
+    }
+
+    platform::Expected<std::unique_ptr<Backend>, FallbackReason> create_gpu_backend(const GpuOptions &options)
+    {
+        return gpu::create_gpu_backend(options, {});
     }
 #else
     platform::Expected<std::unique_ptr<Backend>, FallbackReason> create_gpu_backend(const GpuOptions & /*options*/)

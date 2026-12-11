@@ -4,6 +4,8 @@
 // reconstructs the visibility buffer's surface, evaluates its material and lights it with the
 // frame's punctual lights and the environment, shadowed by the frame's shadow maps, and writes HDR
 // radiance L with transmittance T in alpha (PLAN 5.9), or the ground catcher's T (PLAN 5.6.3).
+// Transparent fragments run the same material and lighting code with this pass's variant and
+// tables.
 
 #include "src/frame/frame_desc.h"
 #include "src/render/gpu/environments.h"
@@ -39,6 +41,9 @@ namespace render::gpu
 
         bool operator==(const ShadeVariant &) const = default;
     };
+
+    // The specialization constants of shade.slang's SCENE_ and FRAME_ values for `variant`.
+    [[nodiscard]] std::array<SpecConstant, 7> shade_constants(const ShadeVariant &variant);
 
     // What the shading pass reads besides the frame.
     struct ShadingInputs
@@ -78,6 +83,10 @@ namespace render::gpu
         [[nodiscard]] Pass pass() const;
 
         [[nodiscard]] TextureHandle radiance() const { return m_radiance; }
+        // The prepared frame's variant, and what a pixel's material and lighting read: the
+        // tables, the maps and the environment, without the targets.
+        [[nodiscard]] const ShadeVariant &variant() const { return m_variant; }
+        [[nodiscard]] const std::vector<Access> &reads() const { return m_reads; }
 
       private:
         void reserve(BufferHandle &buffer, uint64_t &capacity, uint64_t size, const char *name);
@@ -87,6 +96,7 @@ namespace render::gpu
         Device *m_device;
         // The device keeps pipelines until it is destroyed, so a variant is created once.
         std::vector<std::pair<ShadeVariant, PipelineHandle>> m_variants;
+        ShadeVariant m_variant;
         PipelineHandle m_pipeline;
         TextureHandle m_radiance;
         uint32_t m_capacity_width = 0;
@@ -99,6 +109,7 @@ namespace render::gpu
         // The prepared frame.
         uint32_t m_width = 0;
         uint32_t m_height = 0;
+        std::vector<Access> m_reads;
         std::vector<Access> m_accesses;
     };
 } // namespace render::gpu

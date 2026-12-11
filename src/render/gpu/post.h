@@ -25,6 +25,9 @@ namespace render::gpu
         bool dither = false;      // frame::Look::dither
         const UploadedEnvironment *uploaded = nullptr;
         TextureHandle radiance;
+        // Red and green transmittance beside the radiance target's blue in alpha, for frames with
+        // blend draws; none keeps alpha as gray transmittance.
+        TextureHandle transmittance;
         TextureHandle pixels;
     };
 

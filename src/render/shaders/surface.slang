@@ -54,7 +54,7 @@ struct Material
     float4 emissive_ior;
     float4 metallic_roughness; // metallic, roughness, normal scale, occlusion strength
     float4 specular;           // specular-glossiness F0
-    uint4 flags;               // MATERIAL_ bits, layer mask, layer offset
+    uint4 flags;               // MATERIAL_ bits, layer mask, layer offset, prep::BlendMode
     float4 opacity;            // factor, alpha cutoff
     Slot base_color_texture;
     Slot metallic_texture;
@@ -229,4 +229,23 @@ float4 color_of(uint index)
     const uint2 packed = colors.Load2(index * 8);
     const uint4 unorm = uint4(packed.x & 0xFFFF, packed.x >> 16, packed.y & 0xFFFF, packed.y >> 16);
     return float4(unorm) / 65535.0;
+}
+
+// The material's resolved opacity at the pixel (PLAN 5.4.2), `local` the triangle's corners
+// within the primitive. Needs shared/material.slang.
+float opacity_at(Material m, Primitive primitive, Corners c, uint3 local)
+{
+    float source = 1.0;
+    if (m.opacity_texture.info.x != NONE)
+    {
+        source = channel_of(sample_slot(primitive, c, m.opacity_texture), m.opacity_texture.info.w);
+    }
+    float vertex_alpha = 1.0;
+    if (primitive.first_color != NONE)
+    {
+        vertex_alpha = (color_of(primitive.first_color + local.x).w * c.b.x) +
+                       (color_of(primitive.first_color + local.y).w * c.b.y) +
+                       (color_of(primitive.first_color + local.z).w * c.b.z);
+    }
+    return resolved_opacity(m.opacity.x, source, vertex_alpha);
 }

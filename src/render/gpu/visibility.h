@@ -3,7 +3,8 @@
 // The visibility raster of PLAN 5.3 on the GPU: depth and a 64-bit id per render pixel for the
 // frame's opaque and masked triangles and the ground catcher (PLAN 5.6.3), the frame's draw tables
 // and indirect commands that shading and the shadow maps read too, and the one-texel reads behind
-// Backend::id_at and depth_at.
+// Backend::id_at and depth_at. Blend draws are in the tables but not in the raster: transparency
+// draws them against the depth target (PLAN 5.5).
 
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
@@ -102,9 +103,11 @@ namespace render::gpu
         void clear_frame();
 
         [[nodiscard]] TextureHandle id_target() const { return m_ids; }
+        // Transparent draws test against it read-only.
+        [[nodiscard]] TextureHandle depth_target() const { return m_depth; }
         // The prepared frame's tables, which shading reads too: the instance transforms, per draw
-        // its primitive record (SceneGeometry::NONE for draws the raster leaves out) and
-        // material, and per instance its draw.
+        // its primitive record (SceneGeometry::NONE for draws neither the raster nor transparency
+        // draws) and material, and per instance its draw.
         [[nodiscard]] BufferHandle instance_buffer() const { return m_instances; }
         [[nodiscard]] BufferHandle draw_buffer() const { return m_draws; }
         [[nodiscard]] BufferHandle instance_draw_buffer() const { return m_instance_draws; }

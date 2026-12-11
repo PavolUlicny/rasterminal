@@ -715,6 +715,7 @@ if(RASTERMINAL_GPU)
     src/render/gpu/scene_materials.cpp
     src/render/gpu/shading.cpp
     src/render/gpu/shadows.cpp
+    src/render/gpu/transparency.cpp
     src/render/gpu/visibility.cpp)
   list(APPEND RASTERMINAL_RENDER_LIBS rasterminal_vulkan rasterminal_c)
   # VMA's implementation is vendored code: its warnings are not ours.
@@ -755,7 +756,9 @@ if(RASTERMINAL_GPU)
       visibility_ground visibility.slang visibility_ground vertex
       visibility_probe visibility.slang visibility_probe compute
       shadow_map_vertex visibility.slang shadow_map_vertex vertex
-      shadow_map_masked visibility.slang shadow_map_masked fragment)
+      shadow_map_masked visibility.slang shadow_map_masked fragment
+      transparent_fragment transparent.slang transparent_fragment fragment
+      transparent_resolve transparent.slang transparent_resolve compute)
 endif()
 rasterminal_module(terminal
   SOURCES
