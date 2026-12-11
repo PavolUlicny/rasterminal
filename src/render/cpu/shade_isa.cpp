@@ -6,7 +6,6 @@
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/prep/environment.h"
-#include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/background.h"
 #include "src/render/cpu/isa.h"
@@ -35,11 +34,19 @@ namespace render::cpu::RASTERMINAL_ISA
 
 #include "src/render/cpu/texture_sample.h"
 
+#include "src/render/cpu/reconstruct.h"
+
 #include "src/render/cpu/environment_sample.h"
 #include "src/render/cpu/shade_isa.h"
 
     namespace
     {
+        using reconstruct::affine;
+        using reconstruct::Barycentrics;
+        using reconstruct::channel_of;
+        using reconstruct::cross3;
+        using reconstruct::dot3;
+        using reconstruct::sample_slot;
         using simd::f32x8;
         using simd::i32x8;
         using simd::m32x8;
@@ -58,9 +65,7 @@ namespace render::cpu::RASTERMINAL_ISA
         // clip-space vertices (PLAN 5.4.1).
         struct Triangle
         {
-            // E_k(x, y) = edge[k] . (x, y, 1) at NDC (x, y); the perspective-correct barycentric
-            // of vertex k is E_k / (E_0 + E_1 + E_2), behind the eye too.
-            float edge[3][3];
+            float edge[3][3]; // reconstruct::clip_edges
             float position[3][3];
             // Normals point toward the viewer's side of the triangle: a back-facing surface's
             // are flipped here.
@@ -77,23 +82,6 @@ namespace render::cpu::RASTERMINAL_ISA
         };
 
         constexpr uint32_t NORMAL_BIT = 1u << slot_index(CoreSlot::Normal);
-
-        void cross3(const float a[3], const float b[3], float out[3]) noexcept
-        {
-            out[0] = (a[1] * b[2]) - (a[2] * b[1]);
-            out[1] = (a[2] * b[0]) - (a[0] * b[2]);
-            out[2] = (a[0] * b[1]) - (a[1] * b[0]);
-        }
-
-        float dot3(const float a[3], const float b[3]) noexcept
-        {
-            return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
-        }
-
-        float affine(const float row[4], const vec3 &p) noexcept
-        {
-            return (row[0] * p.x) + (row[1] * p.y) + (row[2] * p.z) + row[3];
-        }
 
         // A hint to start loading the cache line at `p`. A compiler without one of these skips it.
         // GCC finds a function that does nothing but prefetch const and deletes calls to it, so
@@ -150,7 +138,6 @@ namespace render::cpu::RASTERMINAL_ISA
         void setup(const ShadeInstance &in, uint32_t primitive, Triangle &t) noexcept
         {
             const uint32_t *index = in.indices + (size_t{ primitive } * 3);
-            float clip[3][3];
             for (size_t k = 0; k < 3; ++k)
             {
                 const vec3 &p = in.positions[index[k]];
@@ -158,20 +145,13 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     t.position[k][r] = affine(in.rows[r], p);
                 }
-                clip[k][0] = affine(in.clip_rows[0], p);
-                clip[k][1] = affine(in.clip_rows[1], p);
-                clip[k][2] = affine(in.clip_rows[3], p);
             }
-            for (size_t k = 0; k < 3; ++k)
-            {
-                cross3(clip[(k + 1) % 3], clip[(k + 2) % 3], t.edge[k]);
-            }
-            // The determinant of the clip-space (x, y, w) vertices is positive when the triangle
-            // winds counterclockwise in NDC, that is when its geometric normal (the camera-relative
-            // cross product, which the cofactor normals agree with) faces the eye, for vertices
-            // behind the eye too. Mirrored instances need no extra flip: their cofactor already
-            // turns the normals along with the winding.
-            const float sign = dot3(t.edge[0], clip[0]) < 0.0f ? -1.0f : 1.0f;
+            // The determinant's sign is positive when the triangle winds counterclockwise in NDC,
+            // that is when its geometric normal (the camera-relative cross product, which the
+            // cofactor normals agree with) faces the eye, for vertices behind the eye too.
+            // Mirrored instances need no extra flip: their cofactor already turns the normals
+            // along with the winding.
+            const float sign = reconstruct::clip_edges(in, index, t.edge);
             float e1[3];
             float e2[3];
             for (size_t r = 0; r < 3; ++r)
@@ -234,7 +214,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // The triangles of a run's eight pixels, one per lane. Interpolated attributes are
-        // indexed [component][vertex][lane], as Barycentrics::at reads them.
+        // indexed [component][vertex][lane], as at() reads them.
         struct Lanes
         {
             alignas(32) float edge[3][3][8];
@@ -290,117 +270,31 @@ namespace render::cpu::RASTERMINAL_ISA
             return { simd::load(v[0]), simd::load(v[1]), simd::load(v[2]) };
         }
 
-        // Perspective-correct barycentrics at the pixel centers and their derivatives per pixel
-        // step, from the homogeneous edge functions.
-        struct Barycentrics
+        f32x8 at(const Barycentrics &bc, const float (&v)[3][8]) noexcept
         {
-            f32x8 b[3];
-            f32x8 dx[3];
-            f32x8 dy[3];
-
-            [[nodiscard]] f32x8 at(const float (&v)[3][8]) const noexcept
-            {
-                return (b[0] * simd::load(v[0])) + (b[1] * simd::load(v[1])) + (b[2] * simd::load(v[2]));
-            }
-        };
+            const f32x8 vertices[3] = { simd::load(v[0]), simd::load(v[1]), simd::load(v[2]) };
+            return bc.at(vertices);
+        }
 
         Barycentrics barycentrics(const Lanes &l, const f32x8 &px, const f32x8 &py, float ndc_x, float ndc_y) noexcept
         {
-            Barycentrics out;
-            f32x8 e[3];
             f32x8 cx[3];
             f32x8 cy[3];
+            f32x8 c[3];
             for (size_t k = 0; k < 3; ++k)
             {
                 cx[k] = simd::load(l.edge[k][0]);
                 cy[k] = simd::load(l.edge[k][1]);
-                e[k] = (cx[k] * px) + (cy[k] * py) + simd::load(l.edge[k][2]);
+                c[k] = simd::load(l.edge[k][2]);
             }
-            const f32x8 sum = e[0] + e[1] + e[2];
-            const f32x8 sum_x = cx[0] + cx[1] + cx[2];
-            const f32x8 sum_y = cy[0] + cy[1] + cy[2];
-            // A pixel center on the triangle's horizon line (a sum of 0) cannot be covered; the
-            // centroid keeps it finite should the snapped raster cover it anyway.
-            const m32x8 finite = sum != 0.0f;
-            const f32x8 reciprocal = 1.0f / simd::select(finite, sum, f32x8(1.0f));
-            for (size_t k = 0; k < 3; ++k)
-            {
-                out.b[k] = simd::select(finite, e[k] * reciprocal, f32x8(1.0f / 3.0f));
-                // d(E_k / S) = (dE_k - b_k dS) / S, and NDC y runs against pixel rows.
-                out.dx[k] = (cx[k] - (out.b[k] * sum_x)) * reciprocal * ndc_x;
-                out.dy[k] = (cy[k] - (out.b[k] * sum_y)) * reciprocal * -ndc_y;
-            }
-            return out;
+            return reconstruct::barycentrics(cx, cy, c, px, py, ndc_x, ndc_y);
         }
 
-        // The slot's coordinates through its transform, v-up to the image's t-down.
         texture::Coords slot_coords(const ShadeSlot &slot, const Barycentrics &bc, const float (&uv)[3][2][8]) noexcept
         {
-            f32x8 u(0.0f);
-            f32x8 v(0.0f);
-            f32x8 du_dx(0.0f);
-            f32x8 dv_dx(0.0f);
-            f32x8 du_dy(0.0f);
-            f32x8 dv_dy(0.0f);
-            for (size_t k = 0; k < 3; ++k)
-            {
-                const f32x8 uk = simd::load(uv[k][0]);
-                const f32x8 vk = simd::load(uv[k][1]);
-                u = u + (bc.b[k] * uk);
-                v = v + (bc.b[k] * vk);
-                du_dx = du_dx + (bc.dx[k] * uk);
-                dv_dx = dv_dx + (bc.dx[k] * vk);
-                du_dy = du_dy + (bc.dy[k] * uk);
-                dv_dy = dv_dy + (bc.dy[k] * vk);
-            }
-            const float *t = slot.transform;
-            texture::Coords c;
-            c.s = (u * t[0]) + (v * t[1]) + t[2];
-            c.t = 1.0f - ((u * t[3]) + (v * t[4]) + t[5]);
-            c.ds_dx = (du_dx * t[0]) + (dv_dx * t[1]);
-            c.dt_dx = -((du_dx * t[3]) + (dv_dx * t[4]));
-            c.ds_dy = (du_dy * t[0]) + (dv_dy * t[1]);
-            c.dt_dy = -((du_dy * t[3]) + (dv_dy * t[4]));
-            return c;
-        }
-
-        // The texture of `slot` at `c`; `srgb` decodes RGBA8 color through the table first, as
-        // the GPU's sRGB views do. 16-bit images read as sRGB were decoded to linear by prep.
-        wide::real4 sample_slot(const ShadeSlot &slot, const texture::Coords &c, bool srgb, const float *table) noexcept
-        {
-            const ShadeTexture &tex = *slot.texture;
-            switch (tex.format)
-            {
-            case prep::TexelFormat::RGBA8:
-                return srgb ? texture::sample<prep::TexelFormat::RGBA8, true>(tex, c, table)
-                            : texture::sample<prep::TexelFormat::RGBA8, false>(tex, c, table);
-            case prep::TexelFormat::RGBA16:
-                return texture::sample<prep::TexelFormat::RGBA16, false>(tex, c, table);
-            case prep::TexelFormat::RGBA16F:
-                return texture::sample<prep::TexelFormat::RGBA16F, false>(tex, c, table);
-            case prep::TexelFormat::RGBA32F:
-                break;
-            }
-            return texture::sample<prep::TexelFormat::RGBA32F, false>(tex, c, table);
-        }
-
-        f32x8 channel_of(const wide::real4 &v, prep::Channel channel) noexcept
-        {
-            switch (channel)
-            {
-            case prep::Channel::R:
-                return v.x;
-            case prep::Channel::G:
-                return v.y;
-            case prep::Channel::B:
-                return v.z;
-            case prep::Channel::A:
-                return v.w;
-            case prep::Channel::Luminance:
-                break;
-            }
-            // Rec. 709 weights on the stored channels, as prep reads luminance.
-            return (v.x * 0.2126f) + (v.y * 0.7152f) + (v.z * 0.0722f);
+            const f32x8 u[3] = { simd::load(uv[0][0]), simd::load(uv[1][0]), simd::load(uv[2][0]) };
+            const f32x8 v[3] = { simd::load(uv[0][1]), simd::load(uv[1][1]), simd::load(uv[2][1]) };
+            return reconstruct::slot_coords(slot, bc, u, v);
         }
 
         // The material inputs of PLAN 5.4.2.
@@ -446,7 +340,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 const wide::real4 texel = sampled(CoreSlot::BaseColor, true);
                 s.base_color = s.base_color * real3(texel.x, texel.y, texel.z);
             }
-            s.base_color = s.base_color * real3(bc.at(l.color[0]), bc.at(l.color[1]), bc.at(l.color[2]));
+            s.base_color = s.base_color * real3(at(bc, l.color[0]), at(bc, l.color[1]), at(bc, l.color[2]));
             if (m.unlit)
             {
                 return s;
@@ -498,9 +392,9 @@ namespace render::cpu::RASTERMINAL_ISA
             if (slot(CoreSlot::Normal).texture != nullptr)
             {
                 const wide::real4 texel = sampled(CoreSlot::Normal, false);
-                const real3 tangent(bc.at(l.tangent[0]), bc.at(l.tangent[1]), bc.at(l.tangent[2]));
+                const real3 tangent(at(bc, l.tangent[0]), at(bc, l.tangent[1]), at(bc, l.tangent[2]));
                 s.normal = wide::normal_mapped(
-                    frame_normal, tangent, bc.at(l.handedness), real3(texel.x, texel.y, texel.z),
+                    frame_normal, tangent, at(bc, l.handedness), real3(texel.x, texel.y, texel.z),
                     f32x8(slot(CoreSlot::Normal).scale)
                 );
             }
@@ -767,13 +661,12 @@ namespace render::cpu::RASTERMINAL_ISA
                 lane_keys[i] = key;
             }
 
-            const f32x8 px =
-                ((simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(x0)) + 0.5f) * f.ndc_x) - 1.0f;
-            const f32x8 py(1.0f - ((static_cast<float>(y) + 0.5f) * f.ndc_y));
+            const f32x8 px = reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(x0), f.ndc_x);
+            const f32x8 py(reconstruct::center_y(y, f.ndc_y));
             const Barycentrics bc = barycentrics(lanes, px, py, f.ndc_x, f.ndc_y);
 
-            const real3 p(bc.at(lanes.position[0]), bc.at(lanes.position[1]), bc.at(lanes.position[2]));
-            const real3 interpolated(bc.at(lanes.normal[0]), bc.at(lanes.normal[1]), bc.at(lanes.normal[2]));
+            const real3 p(at(bc, lanes.position[0]), at(bc, lanes.position[1]), at(bc, lanes.position[2]));
+            const real3 interpolated(at(bc, lanes.normal[0]), at(bc, lanes.normal[1]), at(bc, lanes.normal[2]));
             const real3 geometric = wide::normalize(lanes3(lanes.geometric));
             const f32x8 squared = wide::dot(interpolated, interpolated);
             const m32x8 smooth = squared > 0.0f;

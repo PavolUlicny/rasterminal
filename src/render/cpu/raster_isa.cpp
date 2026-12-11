@@ -1,17 +1,31 @@
 // The visibility raster of one tile (PLAN 5.3 and 5.10), compiled once per CPU level like
 // kernels_isa.cpp, whose table exports it.
 
+#include "src/math/linalg.h"
+#include "src/prep/prepared_scene.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/raster.h"
+#include "src/render/cpu/shading.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
 
 #include "src/render/cpu/isa_begin.h"
 
 namespace render::cpu::RASTERMINAL_ISA
 {
 #include "src/render/cpu/simd/simd.h"
+
+// The opacity test in reconstruct.h reads it.
+#include "src/render/cpu/shared_math.h" // IWYU pragma: keep
+
+#include "src/render/cpu/texture_sample.h"
+
+#include "src/render/cpu/reconstruct.h"
 
 #include "src/render/cpu/raster_isa.h"
 
@@ -55,11 +69,105 @@ namespace render::cpu::RASTERMINAL_ISA
             return result;
         }
 
+        // A masked record's triangle as its opacity test reads it, set up from its id.
+        struct Mask
+        {
+            const ShadeMaterial *material = nullptr;
+            // The edge functions' coefficients (reconstruct::clip_edges), and per vertex the
+            // coordinates of the material's opacity slot and the color's alpha, in every lane.
+            simd::f32x8 cx[3];
+            simd::f32x8 cy[3];
+            simd::f32x8 c[3];
+            simd::f32x8 u[3];
+            simd::f32x8 v[3];
+            simd::f32x8 alpha[3];
+        };
+
+        // Triangle `primitive` of draw-instance `instance`. A primitive without the opacity
+        // slot's coordinates or without colors reads coordinates 0 and alpha 1, as shading does.
+        void set_up_mask(const ShadeFrame &f, uint32_t instance, uint32_t primitive, Mask &m) noexcept
+        {
+            const ShadeInstance &in = f.instances[instance];
+            const uint32_t *index = in.indices + (size_t{ primitive } * 3);
+            float edge[3][3];
+            reconstruct::clip_edges(in, index, edge);
+            constexpr float unorm16 = 1.0f / 65535.0f;
+            for (size_t k = 0; k < 3; ++k)
+            {
+                m.cx[k] = simd::f32x8(edge[k][0]);
+                m.cy[k] = simd::f32x8(edge[k][1]);
+                m.c[k] = simd::f32x8(edge[k][2]);
+                const vec2 uv = in.opacity_uvs != nullptr ? in.opacity_uvs[index[k]] : vec2{};
+                m.u[k] = simd::f32x8(uv.x);
+                m.v[k] = simd::f32x8(uv.y);
+                m.alpha[k] =
+                    simd::f32x8(in.colors != nullptr ? static_cast<float>(in.colors[index[k]].a) * unorm16 : 1.0f);
+            }
+            m.material = in.material;
+        }
+
+        // The lanes of render pixels (x, y) whose resolved opacity reaches the cutoff. NaN opacity
+        // does not.
+        simd::m32x8 mask_keeps(const ShadeFrame &f, const Mask &m, const simd::i32x8 &x, uint32_t y) noexcept
+        {
+            const reconstruct::Barycentrics bc = reconstruct::barycentrics(
+                m.cx, m.cy, m.c, reconstruct::center_x(x, f.ndc_x), simd::f32x8(reconstruct::center_y(y, f.ndc_y)),
+                f.ndc_x, f.ndc_y
+            );
+            return reconstruct::opacity(*m.material, bc, m.u, m.v, m.alpha) >= simd::f32x8(m.material->alpha_cutoff);
+        }
+
+        // What raster_triangle keeps of a masked triangle: its Mask, set up at the first row where
+        // a pixel passes depth.
+        struct LazyMask
+        {
+            Mask mask;
+            bool ready = false;
+        };
+
+        struct NoMask
+        {
+        };
+
+        simd::m32x8 keep(
+            NoMask & /*mask*/,
+            const TileJob & /*job*/,
+            const TriangleSetup & /*t*/,
+            const simd::m32x8 &pass,
+            const simd::i32x8 & /*x*/,
+            uint32_t /*y*/
+        ) noexcept
+        {
+            return pass;
+        }
+
+        // The lanes of `pass` whose opacity reaches the cutoff.
+        simd::m32x8 keep(
+            LazyMask &mask,
+            const TileJob &job,
+            const TriangleSetup &t,
+            const simd::m32x8 &pass,
+            const simd::i32x8 &x,
+            uint32_t y
+        ) noexcept
+        {
+            if (!mask.ready)
+            {
+                set_up_mask(*job.shade, t.instance, t.primitive, mask.mask);
+                mask.ready = true;
+            }
+            return pass & mask_keeps(*job.shade, mask.mask, x, y);
+        }
+
         // Every pixel of a triangle in one tile: 8x8 blocks rejected by the edges and by depth,
-        // then rows of 8 pixels. `floors` holds each block's lowest stored depth.
+        // then rows of 8 pixels. `floors` holds each block's lowest stored depth. A masked
+        // triangle tests opacity only in rows where some pixel passes depth, and sets its Mask up
+        // at the first.
+        template <bool Masked>
         void
         raster_triangle(const TileJob &job, const TriangleSetup &t, std::array<float, TILE_BLOCKS> &floors) noexcept
         {
+            std::conditional_t<Masked, LazyMask, NoMask> mask;
             const auto tile_x = static_cast<int32_t>(job.x);
             const auto tile_y = static_cast<int32_t>(job.y);
             constexpr auto last = static_cast<int32_t>(TILE_SIZE - 1);
@@ -134,10 +242,19 @@ namespace render::cpu::RASTERMINAL_ISA
                         const simd::f32x8 z = along_x + (simd::f32x8(t.depth_dy) * simd::f32x8(dy));
                         const size_t offset = (static_cast<size_t>(r) * TILE_SIZE) + static_cast<size_t>(left);
                         const simd::f32x8 stored = simd::loadu(job.depth + offset);
-                        const simd::m32x8 pass = covered & (z > stored);
-                        if (!simd::any(pass))
+                        const simd::m32x8 nearer = covered & (z > stored);
+                        if (!simd::any(nearer))
                         {
                             continue;
+                        }
+                        const simd::m32x8 pass =
+                            keep(mask, job, t, nearer, column + tile_x, job.y + static_cast<uint32_t>(r));
+                        if constexpr (Masked)
+                        {
+                            if (!simd::any(pass))
+                            {
+                                continue;
+                            }
                         }
                         simd::storeu(job.depth + offset, simd::select(pass, z, stored));
                         simd::storeu(
@@ -160,11 +277,20 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // A compact write only raises a pixel's depth, so the block floors stay at or below every
         // stored depth and need no update.
-        void raster_compact(const TileJob &job, const CompactRecord &c) noexcept
+        template <bool Masked> void raster_compact(const TileJob &job, const CompactRecord &c) noexcept
         {
             const size_t offset = (size_t{ c.y - job.y } * TILE_SIZE) + (c.x - job.x);
             if (c.depth > job.depth[offset])
             {
+                if constexpr (Masked)
+                {
+                    Mask mask;
+                    set_up_mask(*job.shade, c.instance, c.primitive, mask);
+                    if ((simd::bitmask(mask_keeps(*job.shade, mask, simd::i32x8(c.x), c.y)) & 1U) == 0)
+                    {
+                        return;
+                    }
+                }
                 job.depth[offset] = c.depth;
                 job.instance[offset] = c.instance;
                 job.primitive[offset] = c.primitive;
@@ -192,13 +318,21 @@ namespace render::cpu::RASTERMINAL_ISA
             for (uint32_t e = chunk.tile_start[job.tile]; e < chunk.tile_start[job.tile + 1]; ++e)
             {
                 const uint32_t entry = chunk.entries[e];
-                if ((entry & COMPACT_ENTRY) != 0)
+                const uint32_t index = entry & ENTRY_INDEX;
+                switch (entry & ~ENTRY_INDEX)
                 {
-                    raster_compact(job, chunk.compact[entry & ~COMPACT_ENTRY]);
-                }
-                else
-                {
-                    raster_triangle(job, chunk.triangles[entry], floors);
+                case 0:
+                    raster_triangle<false>(job, chunk.triangles[index], floors);
+                    break;
+                case MASKED_ENTRY:
+                    raster_triangle<true>(job, chunk.triangles[index], floors);
+                    break;
+                case COMPACT_ENTRY:
+                    raster_compact<false>(job, chunk.compact[index]);
+                    break;
+                default:
+                    raster_compact<true>(job, chunk.compact[index]);
+                    break;
                 }
             }
         }

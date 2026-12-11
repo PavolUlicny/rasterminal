@@ -103,7 +103,13 @@ namespace render::cpu
         float specular[3] = { 1.0f, 1.0f, 1.0f }; // F0 of specular-glossiness
         ShadeSlot slots[TEXTURE_SLOTS];
         uint32_t textured_slots = 0; // a bit at slot_index for each slot with a texture
-        uint32_t layer_mask = 0;     // prep::Material::layer_mask
+        // Opacity (prep::Material): the factor times the source's channel, and the cutoff masked
+        // draws keep pixels at or above. The opacity slot holds the source prep chose, the base
+        // color texture with channel A or the opacity texture, and no texture for the factor alone.
+        float opacity = 1.0f;
+        float alpha_cutoff = 0.5f;
+        ShadeSlot opacity_slot;
+        uint32_t layer_mask = 0; // prep::Material::layer_mask
         bool unlit = false;
         bool specular_glossiness = false;
         // The metallic and roughness slots read the same texels (a packed map): one sample
@@ -128,6 +134,7 @@ namespace render::cpu
         // Per texture slot, its UV set's stream; null when the slot has no texture or the
         // primitive lacks the set.
         const vec2 *uvs[TEXTURE_SLOTS] = {};
+        const vec2 *opacity_uvs = nullptr; // the same for the material's opacity slot
         const ShadeMaterial *material = nullptr;
         // Local to camera-relative world: a row-major 3x4 (frame::InstanceTransform).
         float rows[3][4] = {};

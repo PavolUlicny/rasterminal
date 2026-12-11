@@ -9,11 +9,15 @@
 #include "src/platform/thread_pool.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
+#include "src/prep/texture_mips.h"
 #include "src/render/backend.h"
 #include "src/render/cpu/front_end.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/raster.h"
+#include "src/render/cpu/shade_inputs.h"
+#include "src/render/cpu/shading.h"
+#include "src/render/background.h"
 #include "src/render/image.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
@@ -27,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <numeric>
@@ -181,6 +186,7 @@ namespace
         std::vector<uint32_t> nodes;
         bool cull_back = false;
         bool flip_winding = false;
+        frame::DrawClass draw_class = frame::DrawClass::Opaque;
     };
 
     void add_draw(frame::FrameDesc &f, const DrawSpec &spec)
@@ -193,6 +199,7 @@ namespace
         draw.instance_count = static_cast<uint32_t>(spec.instances.size());
         draw.cull_back = spec.cull_back;
         draw.flip_winding = spec.flip_winding;
+        draw.draw_class = spec.draw_class;
         f.draws.push_back(draw);
         f.instances.insert(f.instances.end(), spec.instances.begin(), spec.instances.end());
         f.instance_nodes.insert(f.instance_nodes.end(), spec.nodes.begin(), spec.nodes.end());
@@ -1168,7 +1175,8 @@ namespace
         const std::vector<render::cpu::BinChunk> &chunks,
         uint32_t tiles_x,
         uint32_t tiles_y,
-        const render::cpu::Kernels &kernels
+        const render::cpu::Kernels &kernels,
+        const render::cpu::ShadeFrame *shade = nullptr
     )
     {
         const size_t tiles = size_t{ tiles_x } * tiles_y;
@@ -1186,7 +1194,8 @@ namespace
                                   .y = static_cast<uint32_t>(t / tiles_x) * render::cpu::TILE_SIZE,
                                   .depth = v.depth.data() + offset,
                                   .instance = v.instance.data() + offset,
-                                  .primitive = v.primitive.data() + offset });
+                                  .primitive = v.primitive.data() + offset,
+                                  .shade = shade });
         }
         for (const render::cpu::BinChunk &chunk : chunks)
         {
@@ -2069,4 +2078,629 @@ TEST(cpu_visibility, queries_match_a_full_frame_raster)
         }
         ASSERT_TRUE(covered > (size_t{ view.output_width } * view.output_height) / 4);
     }
+}
+
+// Masked materials (PLAN 5.3): squares whose texture holds a hard-edged disc in alpha, drawn as
+// frame::DrawClass::Mask, so a pixel shows the square only inside the disc.
+namespace
+{
+    constexpr double DISC_RADIUS = 0.35; // in texture coordinates, around (0.5, 0.5)
+
+    // How far texture coordinates (u, v) lie inside the disc's edge, in texture coordinates.
+    double disc_inside_by(double u, double v)
+    {
+        return DISC_RADIUS - std::hypot(u - 0.5, v - 0.5);
+    }
+
+    // The fraction of a `size` square image's texels whose centers lie inside the disc: the area
+    // its alpha encodes.
+    double disc_fraction(uint32_t size)
+    {
+        size_t inside = 0;
+        for (uint32_t y = 0; y < size; ++y)
+        {
+            for (uint32_t x = 0; x < size; ++x)
+            {
+                inside += disc_inside_by((x + 0.5) / size, (y + 0.5) / size) >= 0.0 ? 1U : 0U;
+            }
+        }
+        return static_cast<double>(inside) / (static_cast<double>(size) * size);
+    }
+
+    // A `size` square white RGBA8 image whose alpha is 255 at texels with centers inside the disc
+    // and 0 elsewhere, with the mips prep makes for a mask of cutoff 0.5.
+    prep::PreparedImage disc_image(uint32_t size, platform::ThreadPool &pool)
+    {
+        std::vector<uint8_t> top(size_t{ size } * size * 4, 255);
+        for (uint32_t y = 0; y < size; ++y)
+        {
+            for (uint32_t x = 0; x < size; ++x)
+            {
+                const double u = (x + 0.5) / size;
+                const double v = (y + 0.5) / size;
+                top[(((size_t{ y } * size) + x) * 4) + 3] = disc_inside_by(u, v) >= 0.0 ? 255 : 0;
+            }
+        }
+        prep::PreparedImage image;
+        image.format = prep::TexelFormat::RGBA8;
+        image.srgb = true;
+        image.linear = true;
+        prep::lay_out_levels(image, size, size, std::move(top));
+        prep::generate_mips(image, { .srgb = true, .coverage_cutoff = 0.5f }, &pool);
+        return image;
+    }
+
+    // The square [-1, 1] squared at z = 0 facing +Z, texture coordinates (0, 0) to (1, 1) with v
+    // up, and vertex colors whose alphas are `alpha` at the corners left to right when given.
+    prep::PreparedPrimitive textured_square(std::optional<std::array<float, 2>> alpha = std::nullopt)
+    {
+        prep::PreparedPrimitive p;
+        p.positions = { { -1.0f, -1.0f, 0.0f }, { 1.0f, -1.0f, 0.0f }, { 1.0f, 1.0f, 0.0f }, { -1.0f, 1.0f, 0.0f } };
+        p.uvs.push_back({ { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } });
+        if (alpha)
+        {
+            for (const vec3 &q : p.positions)
+            {
+                const float a = q.x < 0.0f ? (*alpha)[0] : (*alpha)[1];
+                p.colors.push_back({ 65535, 65535, 65535, static_cast<uint16_t>(std::lround(a * 65535.0f)) });
+            }
+        }
+        p.indices = { 0, 1, 2, 0, 2, 3 };
+        return p;
+    }
+
+    // The draws' emissive glow of upload(), masked by `texture`'s alpha, or by the factor alone
+    // without one.
+    prep::Material masked_glow(uint32_t texture, float cutoff = 0.5f)
+    {
+        prep::Material m;
+        m.base_color = { 0.0f, 0.0f, 0.0f, 1.0f };
+        m.emissive = { 0.5f, 0.5f, 0.5f };
+        m.alpha_class = prep::AlphaClass::Mask;
+        m.alpha_cutoff = cutoff;
+        m.base_color_texture.texture = texture;
+        m.opacity_source = texture != prep::NO_TEXTURE ? prep::OpacitySource::ColorAlpha : prep::OpacitySource::Factor;
+        return m;
+    }
+
+    prep::Material opaque_glow()
+    {
+        prep::Material m;
+        m.base_color = { 0.0f, 0.0f, 0.0f, 1.0f };
+        m.emissive = { 0.5f, 0.5f, 0.5f };
+        return m;
+    }
+
+    // Mesh 0 the textured square, texture 0 a `size` disc, material 0 masked by it and material 1
+    // opaque.
+    prep::PreparedScene disc_scene(uint32_t size, platform::ThreadPool &pool)
+    {
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of({ textured_square() }));
+        scene.images.push_back(disc_image(size, pool));
+        scene.samplers.emplace_back();
+        scene.textures.push_back({ 0, 0 });
+        scene.materials = { masked_glow(0), opaque_glow() };
+        return scene;
+    }
+
+    // The square scaled to `half` pixels around pixel (cx, cy) of pixel_frame(), at distance
+    // `distance`.
+    frame::InstanceTransform square_at(float cx, float cy, float half, float distance = 1.0f)
+    {
+        const vec3 c = pixel_point(cx, cy);
+        frame::InstanceTransform t;
+        t.rows = { vec4{ half, 0.0f, 0.0f, c.x }, vec4{ 0.0f, half, 0.0f, c.y }, vec4{ 0.0f, 0.0f, 1.0f, -distance } };
+        return t;
+    }
+
+    DrawSpec masked_draw(const frame::InstanceTransform &instance, uint32_t node, uint32_t material = 0)
+    {
+        return {
+            .material = material, .instances = { instance }, .nodes = { node }, .draw_class = frame::DrawClass::Mask
+        };
+    }
+
+    // The texture coordinates of pixel (x, y)'s center on a square_at(cx, cy, half).
+    std::array<double, 2> square_uv(uint32_t x, uint32_t y, double cx, double cy, double half)
+    {
+        return { (x + 0.5 - (cx - half)) / (2.0 * half), 1.0 - ((y + 0.5 - (cy - half)) / (2.0 * half)) };
+    }
+
+    // Pixels of pixel_frame() inside the disc of a square_at(cx, cy, half) by more than `margin`
+    // in texture coordinates show instance 0, and those outside it by more show nothing. Returns
+    // how many pixels show it.
+    size_t expect_disc(render::Backend &backend, double cx, double cy, double half, double margin)
+    {
+        size_t shown = 0;
+        for (uint32_t y = 0; y < PIXEL_FRAME; ++y)
+        {
+            for (uint32_t x = 0; x < PIXEL_FRAME; ++x)
+            {
+                const auto [u, v] = square_uv(x, y, cx, cy, half);
+                const double inside = disc_inside_by(u, v);
+                const std::optional<render::Hit> hit = backend.id_at(x, y);
+                shown += hit ? 1U : 0U;
+                if (std::abs(inside) <= margin)
+                {
+                    continue;
+                }
+                if (hit.has_value() != (inside > 0.0))
+                {
+                    ASSERT_FAIL(
+                        "pixel " + std::to_string(x) + "," + std::to_string(y) +
+                        (inside > 0.0 ? " should show the disc" : " should be a hole")
+                    );
+                }
+            }
+        }
+        return shown;
+    }
+
+    // Per pixel, the id that shows when the frames' draws are drawn together, from frames that
+    // each show one of them: the nearest, by depth_at. Pixels where two lie closer than
+    // `tie` are left out as NO_GEOMETRY + 1.
+    std::vector<uint32_t> nearest_of(const std::vector<Targets> &alone, float tie)
+    {
+        std::vector<uint32_t> out(alone.front().depth.size(), 0xFFFFFFFFU);
+        for (size_t i = 0; i < out.size(); ++i)
+        {
+            float best = std::numeric_limits<float>::infinity();
+            for (const Targets &t : alone)
+            {
+                const float d = t.depth[i];
+                if (std::isinf(d))
+                {
+                    continue;
+                }
+                if (std::abs(d - best) < tie)
+                {
+                    out[i] = 0xFFFFFFFFU - 1;
+                }
+                else if (d < best)
+                {
+                    best = d;
+                    out[i] = t.ids[i * 2];
+                }
+            }
+        }
+        return out;
+    }
+
+    // A frame showing only draw `keep` of `f`: the others move behind the eye, which keeps their
+    // instance numbers.
+    frame::FrameDesc only(frame::FrameDesc f, size_t keep)
+    {
+        for (size_t d = 0; d < f.draws.size(); ++d)
+        {
+            if (d != keep)
+            {
+                f.instances[f.draws[d].first_instance].rows[2].w = 50.0f;
+            }
+        }
+        return f;
+    }
+
+    // `f` drawn together shows at every pixel what its draws drawn alone predict.
+    void expect_depth_order(render::Backend &backend, const frame::FrameDesc &f)
+    {
+        std::vector<Targets> alone;
+        alone.reserve(f.draws.size());
+        for (size_t d = 0; d < f.draws.size(); ++d)
+        {
+            alone.push_back(targets_of(backend, only(f, d)));
+        }
+        const std::vector<uint32_t> expected = nearest_of(alone, 1e-4f);
+        const Targets together = targets_of(backend, f);
+        for (size_t i = 0; i < expected.size(); ++i)
+        {
+            if (expected[i] != 0xFFFFFFFFU - 1 && together.ids[i * 2] != expected[i])
+            {
+                ASSERT_FAIL(
+                    "pixel " + std::to_string(i % PIXEL_FRAME) + "," + std::to_string(i / PIXEL_FRAME) + " shows " +
+                    std::to_string(together.ids[i * 2]) + " instead of " + std::to_string(expected[i])
+                );
+            }
+        }
+    }
+
+    // The terrain with texture coordinates across it, so the disc masks it.
+    prep::PreparedPrimitive textured_terrain(uint32_t cells)
+    {
+        prep::PreparedPrimitive p = terrain(cells);
+        p.uvs.emplace_back();
+        for (const vec3 &q : p.positions)
+        {
+            p.uvs[0].emplace_back((q.x + 1.0f) * 0.5f, (q.y + 1.0f) * 0.5f);
+        }
+        return p;
+    }
+
+    // terrain_frame()'s scene masked: the textured terrain, and materials 0 to 2 masked by a
+    // disc.
+    prep::PreparedScene masked_terrain_scene(platform::ThreadPool &pool)
+    {
+        prep::PreparedScene scene = disc_scene(64, pool);
+        scene.meshes[0] = mesh_of({ textured_terrain(TERRAIN_CELLS) });
+        scene.materials = { masked_glow(0), masked_glow(0), masked_glow(0) };
+        return scene;
+    }
+
+    frame::FrameDesc masked_terrain_frame(uint32_t width, uint32_t height)
+    {
+        frame::FrameDesc f = terrain_frame(width, height);
+        for (frame::Draw &draw : f.draws)
+        {
+            draw.draw_class = frame::DrawClass::Mask;
+        }
+        return f;
+    }
+} // namespace
+
+// Magnified four times: the mask follows the disc to within a texel.
+TEST(cpu_masked, coverage)
+{
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    prep::PreparedScene scene = disc_scene(16, pool);
+    upload(*cpu, scene);
+    frame::FrameDesc f = pixel_frame();
+    add_draw(f, masked_draw(square_at(32.0f, 32.0f, 32.0f), 0));
+    static_cast<void>(cpu->render(f));
+    const size_t shown = expect_disc(*cpu, 32.0, 32.0, 32.0, 1.0 / 16.0);
+    const double area = disc_fraction(16) * PIXEL_FRAME * PIXEL_FRAME;
+    ASSERT_NEAR(static_cast<double>(shown), area, area * 0.03);
+}
+
+// Eight texels per pixel, so the samples read level 3: the coverage-preserving mips keep the
+// disc's area, and the edge stays within a pixel's footprint.
+TEST(cpu_masked, minified)
+{
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    prep::PreparedScene scene = disc_scene(256, pool);
+    upload(*cpu, scene);
+    frame::FrameDesc f = pixel_frame();
+    add_draw(f, masked_draw(square_at(32.0f, 32.0f, 16.0f), 0));
+    static_cast<void>(cpu->render(f));
+    const size_t shown = expect_disc(*cpu, 32.0, 32.0, 16.0, 1.0 / 32.0);
+    const double area = disc_fraction(256) * 32.0 * 32.0;
+    ASSERT_NEAR(static_cast<double>(shown), area, area * 0.05);
+}
+
+// A masked pixel that fails the test leaves depth and id as they were, whatever the order.
+TEST(cpu_masked, depth_order)
+{
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    prep::PreparedScene scene = disc_scene(32, pool);
+    upload(*cpu, scene);
+    const DrawSpec front_mask = masked_draw(square_at(32.0f, 32.0f, 30.0f, 1.0f), 0);
+    const DrawSpec back_mask = masked_draw(square_at(32.0f, 32.0f, 30.0f, 2.0f), 0);
+    const DrawSpec front_opaque = { .material = 1,
+                                    .instances = { square_at(30.0f, 34.0f, 16.0f, 1.0f) },
+                                    .nodes = { 1 } };
+    const DrawSpec back_opaque = { .material = 1,
+                                   .instances = { square_at(30.0f, 34.0f, 28.0f, 2.0f) },
+                                   .nodes = { 1 } };
+    frame::InstanceTransform left = square_at(26.0f, 30.0f, 24.0f, 1.5f);
+    left.rows[2].x = 0.4f;
+    frame::InstanceTransform right = square_at(38.0f, 34.0f, 24.0f, 1.5f);
+    right.rows[2].x = -0.4f;
+
+    const std::vector<std::vector<DrawSpec>> cases = {
+        { back_opaque, front_mask },                     // holes show the opaque square
+        { front_mask, back_opaque },                     // the same, the opaque square drawn second
+        { back_mask, front_opaque },                     // the opaque square wins
+        { front_opaque, back_mask },                     //
+        { masked_draw(left, 0), masked_draw(right, 1) }, // crossing masks
+    };
+    for (const std::vector<DrawSpec> &draws : cases)
+    {
+        frame::FrameDesc f = pixel_frame();
+        for (const DrawSpec &d : draws)
+        {
+            add_draw(f, d);
+        }
+        expect_depth_order(*cpu, f);
+    }
+}
+
+// Opacity from the factor alone, from an opacity texture's channel and from vertex alpha, each
+// crossing the cutoff.
+TEST(cpu_masked, resolved_opacity)
+{
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ textured_square() }));
+    scene.meshes.push_back(mesh_of({ textured_square(std::array<float, 2>{ 0.0f, 1.0f }) }));
+    // Red rises with u, one texel per pixel; green holds the opposite.
+    constexpr uint32_t size = PIXEL_FRAME;
+    std::vector<uint8_t> top(size_t{ size } * size * 4, 255);
+    for (uint32_t y = 0; y < size; ++y)
+    {
+        for (uint32_t x = 0; x < size; ++x)
+        {
+            const auto value = static_cast<uint8_t>(std::lround(255.0 * (x + 0.5) / size));
+            top[((size_t{ y } * size) + x) * 4] = value;
+            top[(((size_t{ y } * size) + x) * 4) + 1] = static_cast<uint8_t>(255 - value);
+        }
+    }
+    prep::PreparedImage ramp;
+    ramp.format = prep::TexelFormat::RGBA8;
+    ramp.linear = true;
+    prep::lay_out_levels(ramp, size, size, std::move(top));
+    prep::generate_mips(ramp, {}, &pool);
+    scene.images.push_back(std::move(ramp));
+    scene.samplers.emplace_back();
+    scene.textures.push_back({ 0, 0 });
+
+    // Each material with the opacity it gives at u and the mesh it draws.
+    struct Case
+    {
+        prep::Material material;
+        uint32_t mesh;
+        double (*opacity)(double u);
+    };
+    std::vector<Case> cases;
+    for (const float factor : { 0.4f, 0.6f })
+    {
+        prep::Material m = masked_glow(prep::NO_TEXTURE);
+        m.base_color.w = factor;
+        cases.push_back({ m, 0, factor < 0.5f ? +[](double) { return 0.4; } : +[](double) { return 0.6; } });
+    }
+    for (const prep::Channel channel : { prep::Channel::R, prep::Channel::G })
+    {
+        prep::Material m = masked_glow(prep::NO_TEXTURE, 0.3f);
+        m.opacity_source = prep::OpacitySource::OpacityTexture;
+        m.opacity_texture.texture = 0;
+        m.opacity_texture.channel = static_cast<uint32_t>(channel);
+        cases.push_back({ m, 0, channel == prep::Channel::R ? +[](double u) { return u; } : +[](double u) {
+                             return 1.0 - u;
+                         } });
+    }
+    {
+        prep::Material m = masked_glow(prep::NO_TEXTURE, 0.7f);
+        cases.push_back({ m, 1, [](double u) { return u; } });
+        m.base_color.w = 0.5f;
+        m.alpha_cutoff = 0.2f;
+        cases.push_back({ m, 1, [](double u) { return 0.5 * u; } });
+    }
+    for (const Case &c : cases)
+    {
+        scene.materials.push_back(c.material);
+    }
+    upload(*cpu, scene);
+
+    for (uint32_t m = 0; m < cases.size(); ++m)
+    {
+        const Case &c = cases[m];
+        frame::FrameDesc f = pixel_frame();
+        add_draw(
+            f, { .mesh = c.mesh,
+                 .material = m,
+                 .instances = { square_at(32.0f, 32.0f, 32.0f) },
+                 .nodes = { 0 },
+                 .draw_class = frame::DrawClass::Mask }
+        );
+        static_cast<void>(cpu->render(f));
+        const auto cutoff = static_cast<double>(c.material.alpha_cutoff);
+        size_t shown = 0;
+        for (uint32_t y = 0; y < PIXEL_FRAME; ++y)
+        {
+            for (uint32_t x = 0; x < PIXEL_FRAME; ++x)
+            {
+                const double opacity = c.opacity((x + 0.5) / PIXEL_FRAME);
+                const bool hit = cpu->id_at(x, y).has_value();
+                shown += hit ? 1U : 0U;
+                // Within a pixel of the crossing, the texel quantization may go either way.
+                if (std::abs(opacity - cutoff) > 1.5 / PIXEL_FRAME && hit != (opacity >= cutoff))
+                {
+                    ASSERT_FAIL(
+                        "material " + std::to_string(m) + " at pixel " + std::to_string(x) + "," + std::to_string(y)
+                    );
+                }
+            }
+        }
+        ASSERT_TRUE(shown > 0 || c.opacity(1.0) < cutoff);
+        ASSERT_TRUE(shown < size_t{ PIXEL_FRAME } * PIXEL_FRAME || c.opacity(0.0) >= cutoff);
+    }
+}
+
+// Single-sided masked draws cull back faces, double-sided ones do not, and a mirrored instance
+// flips which face is in front.
+TEST(cpu_masked, culling)
+{
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    prep::PreparedScene scene = disc_scene(32, pool);
+    upload(*cpu, scene);
+    // Turned half a turn about y: the back face shows, at the same place.
+    frame::InstanceTransform turned = square_at(32.0f, 32.0f, 30.0f);
+    turned.rows[0].x = -turned.rows[0].x;
+    turned.rows[2].z = -1.0f;
+    frame::InstanceTransform mirrored = square_at(32.0f, 32.0f, 30.0f);
+    mirrored.rows[0].x = -mirrored.rows[0].x;
+
+    const auto shows = [&](const frame::InstanceTransform &instance, bool cull_back, bool flip_winding)
+    {
+        frame::FrameDesc f = pixel_frame();
+        DrawSpec d = masked_draw(instance, 0);
+        d.cull_back = cull_back;
+        d.flip_winding = flip_winding;
+        add_draw(f, d);
+        static_cast<void>(cpu->render(f));
+        return expect_disc(*cpu, 32.0, 32.0, 30.0, 1.0 / 32.0) != 0;
+    };
+    ASSERT_TRUE(shows(square_at(32.0f, 32.0f, 30.0f), true, false));
+    ASSERT_TRUE(shows(turned, false, false));
+    ASSERT_TRUE(shows(mirrored, true, true));
+    for (const auto &[instance, flip] : { std::pair{ turned, false }, std::pair{ mirrored, false } })
+    {
+        frame::FrameDesc f = pixel_frame();
+        DrawSpec d = masked_draw(instance, 0);
+        d.cull_back = true;
+        d.flip_winding = flip;
+        add_draw(f, d);
+        static_cast<void>(cpu->render(f));
+        for (uint32_t y = 0; y < PIXEL_FRAME; ++y)
+        {
+            for (uint32_t x = 0; x < PIXEL_FRAME; ++x)
+            {
+                ASSERT_FALSE(cpu->id_at(x, y).has_value());
+            }
+        }
+    }
+}
+
+// Identical ids, depth and images at any thread count and, but for depth's last bits, at every
+// level.
+TEST(cpu_masked, deterministic)
+{
+    platform::ThreadPool loader(4);
+    prep::PreparedScene scene = masked_terrain_scene(loader);
+    const frame::FrameDesc f = masked_terrain_frame(301, 197);
+    std::vector<Targets> runs;
+    for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
+    {
+        platform::ThreadPool pool(threads);
+        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+        upload(*cpu, scene);
+        runs.push_back(targets_of(*cpu, f));
+    }
+    ASSERT_TRUE(runs[0] == runs[1]);
+    ASSERT_TRUE(runs[0] == runs[2]);
+
+    const std::unique_ptr<render::Backend> baseline = cpu_backend(loader, render::CpuIsa::Baseline);
+    upload(*baseline, scene);
+    const Targets low = targets_of(*baseline, f);
+    ASSERT_TRUE(low.image.rgba == runs[0].image.rgba);
+    ASSERT_TRUE(low.ids == runs[0].ids);
+
+    // The disc masks part of what the unmasked terrain covers, and the tied copy never shows.
+    frame::FrameDesc opaque = terrain_frame(301, 197);
+    const Targets unmasked = targets_of(*baseline, opaque);
+    size_t covered = 0;
+    size_t covered_unmasked = 0;
+    for (size_t i = 0; i < runs[0].ids.size(); i += 2)
+    {
+        ASSERT_TRUE(runs[0].ids[i] != 1u);
+        covered += runs[0].ids[i] != 0xFFFFFFFFU ? size_t{ 1 } : size_t{ 0 };
+        covered_unmasked += unmasked.ids[i] != 0xFFFFFFFFU ? size_t{ 1 } : size_t{ 0 };
+    }
+    ASSERT_TRUE(covered > runs[0].ids.size() / 20);
+    ASSERT_TRUE(covered * 10 < covered_unmasked * 9);
+}
+
+// Masked triangles mostly below a pixel, so compact records carry them: the raster keeps the same
+// pixels as when the reference front end sets every triangle up in full.
+TEST(cpu_masked, compact_records)
+{
+    platform::ThreadPool pool(8);
+    prep::PreparedScene scene = disc_scene(64, pool);
+    scene.meshes[0] = mesh_of({ textured_terrain(TERRAIN_CELLS) });
+    render::cpu::ShadeScene shade;
+    platform::Progress progress;
+    shade.upload(scene, std::numeric_limits<uint64_t>::max(), pool, progress);
+    for (const bool orthographic : { false, true })
+    {
+        frame::FrameDesc f = frame_of(48, 40, orthographic);
+        add_draw(f, masked_draw(place({ 0.0f, 0.0f, -2.2f }), 0));
+        add_draw(f, masked_draw(place({ 0.1f, 0.05f, -2.2f }), 1));
+        render::cpu::ShadeFrameTables tables;
+        const render::cpu::ShadeFrame frame_shade = tables.build(f, &scene, shade, render::Background{}, pool);
+        // The reference sets up opaque draws only; its entries get the masked flag here.
+        frame::FrameDesc opaque = f;
+        for (frame::Draw &draw : opaque.draws)
+        {
+            draw.draw_class = frame::DrawClass::Opaque;
+        }
+        const frame::View &view = f.view;
+        for (const render::cpu::Kernels *kernels : runnable_kernels())
+        {
+            render::cpu::FrontEnd front;
+            front.run(f, &scene, view.output_width, view.output_height, *kernels, pool);
+            const Visibility actual =
+                draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), *kernels, &frame_shade);
+
+            render::cpu::reference::FrontEnd ref;
+            ref.run(opaque, &scene, view.output_width, view.output_height, pool);
+            const size_t tiles = size_t{ ref.tiles_x() } * ref.tiles_y();
+            std::vector<std::vector<uint32_t>> entries;
+            std::vector<render::cpu::BinChunk> chunks = ref.chunks();
+            for (render::cpu::BinChunk &chunk : chunks)
+            {
+                std::vector<uint32_t> &e = entries.emplace_back(chunk.entries, chunk.entries + chunk.tile_start[tiles]);
+                for (uint32_t &entry : e)
+                {
+                    entry |= render::cpu::MASKED_ENTRY;
+                }
+                chunk.entries = e.data();
+            }
+            const Visibility expected = draw_bins(chunks, ref.tiles_x(), ref.tiles_y(), *kernels, &frame_shade);
+            ASSERT_TRUE(actual.same_as(expected));
+            ASSERT_TRUE(actual.compact * 2 > actual.entries);
+
+            const Visibility unmasked = draw_bins(ref.chunks(), ref.tiles_x(), ref.tiles_y(), *kernels);
+            const auto shown = [](const Visibility &v)
+            { return std::ranges::count_if(v.instance, [](uint32_t i) { return i != render::cpu::NO_GEOMETRY; }); };
+            ASSERT_TRUE(shown(actual) > 100);
+            ASSERT_TRUE(shown(actual) * 10 < shown(unmasked) * 9);
+        }
+    }
+}
+
+// Coverage of the masked disc within an edge pixel of the GPU backend's, seen in perspective.
+TEST(cpu_masked, gpu_agreement)
+{
+    const gpu_test::GpuBackend gpu;
+    // TODO(4.2a2): drop this skip once the GPU visibility raster discards masked pixels.
+    SKIP("the GPU backend draws masked materials as opaque until task 4.2a2");
+    platform::ThreadPool pool(8);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    prep::PreparedScene scene = disc_scene(64, pool);
+    upload(*gpu, scene);
+    upload(*cpu, scene);
+    constexpr uint32_t width = 160;
+    constexpr uint32_t height = 120;
+    frame::FrameDesc f = frame_of(width, height);
+    frame::InstanceTransform tilted;
+    tilted.rows = { vec4{ 0.9f, 0.0f, 0.3f, 0.1f }, vec4{ 0.0f, 0.8f, -0.4f, 0.0f }, vec4{ -0.3f, 0.4f, 0.8f, -2.4f } };
+    add_draw(f, masked_draw(tilted, 0));
+    static_cast<void>(cpu->render(f));
+    static_cast<void>(gpu->render(f));
+    const auto covered = [&](int64_t x, int64_t y)
+    {
+        return x >= 0 && y >= 0 && x < width && y < height &&
+               cpu->id_at(static_cast<uint32_t>(x), static_cast<uint32_t>(y)).has_value();
+    };
+    // GPU id_at reads back one pixel per call, so a grid keeps the test fast.
+    constexpr uint32_t step = 3;
+    size_t shown = 0;
+    for (uint32_t y = 1; y < height; y += step)
+    {
+        for (uint32_t x = 1; x < width; x += step)
+        {
+            const bool on_cpu = covered(x, y);
+            shown += on_cpu ? 1U : 0U;
+            if (on_cpu == gpu->id_at(x, y).has_value())
+            {
+                continue;
+            }
+            bool edge = false;
+            for (int64_t dy = -1; dy <= 1; ++dy)
+            {
+                for (int64_t dx = -1; dx <= 1; ++dx)
+                {
+                    edge = edge || covered(int64_t{ x } + dx, int64_t{ y } + dy) != on_cpu;
+                }
+            }
+            if (!edge)
+            {
+                ASSERT_FAIL("pixel " + std::to_string(x) + "," + std::to_string(y) + " differs off the mask's edge");
+            }
+        }
+    }
+    ASSERT_TRUE(shown > 100);
 }

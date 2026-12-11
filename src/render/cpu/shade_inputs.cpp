@@ -286,6 +286,26 @@ namespace render::cpu
             return out;
         }
 
+        // The slot opacity reads (prep::OpacitySource) with the channel it reads; absent for the
+        // factor alone.
+        prep::TextureSlot opacity_source(const prep::Material &material)
+        {
+            switch (material.opacity_source)
+            {
+            case prep::OpacitySource::Factor:
+                break;
+            case prep::OpacitySource::ColorAlpha:
+            {
+                prep::TextureSlot slot = material.base_color_texture;
+                slot.channel = static_cast<uint32_t>(prep::Channel::A);
+                return slot;
+            }
+            case prep::OpacitySource::OpacityTexture:
+                return material.opacity_texture;
+            }
+            return {};
+        }
+
         void copy3(float out[3], const vec3 &v)
         {
             out[0] = v.x;
@@ -298,8 +318,9 @@ namespace render::cpu
         constexpr size_t INSTANCE_GRAIN = 64;
         constexpr size_t DRAW_GRAIN = 256;
 
-        // Whether the front end draws `draw`'s triangles. The front end runs at the same time and
-        // reports draws naming instances, meshes or primitives that do not exist; this skips them.
+        // Whether the front end draws `draw`'s triangles, those of opaque and masked draws. The
+        // front end runs at the same time and reports draws naming instances, meshes or primitives
+        // that do not exist; this skips them.
         bool shades_with(
             const frame::Draw &draw,
             const frame::FrameDesc &frame,
@@ -307,7 +328,8 @@ namespace render::cpu
             const ShadeScene &shade
         )
         {
-            if (draw.draw_class != frame::DrawClass::Opaque || draw.instance_count == 0 || scene == nullptr ||
+            const bool drawn = draw.draw_class == frame::DrawClass::Opaque || draw.draw_class == frame::DrawClass::Mask;
+            if (!drawn || draw.instance_count == 0 || scene == nullptr ||
                 draw.first_instance > frame.instances.size() ||
                 draw.instance_count > frame.instances.size() - draw.first_instance ||
                 draw.mesh >= scene->meshes.size() || draw.primitive >= scene->meshes[draw.mesh].primitives.size())
@@ -352,6 +374,12 @@ namespace render::cpu
                 const bool streamed = t.texture != nullptr && t.uv_set < primitive.uvs.size() &&
                                       primitive.uvs[t.uv_set].size() == vertices;
                 s.uvs[k] = streamed ? primitive.uvs[t.uv_set].data() : nullptr;
+            }
+            const ShadeSlot &opacity = material.opacity_slot;
+            if (opacity.texture != nullptr && opacity.uv_set < primitive.uvs.size() &&
+                primitive.uvs[opacity.uv_set].size() == vertices)
+            {
+                s.opacity_uvs = primitive.uvs[opacity.uv_set].data();
             }
             mat4 local = mat4::identity();
             for (size_t r = 0; r < 3; ++r)
@@ -458,14 +486,16 @@ namespace render::cpu
     {
         // Check every index and size the work before allocating any of it.
         std::vector<bool> used(scene.images.size(), false);
-        std::vector<std::array<prep::TextureSlot, TEXTURE_SLOTS>> material_slots;
+        // Per material, its texture slots and then its opacity slot.
+        std::vector<std::array<prep::TextureSlot, TEXTURE_SLOTS + 1>> material_slots;
         material_slots.reserve(scene.materials.size());
         for (const prep::Material &material : scene.materials)
         {
-            material_slots.push_back(texture_slots(material, scene.layer_table));
-            for (size_t k = 0; k < TEXTURE_SLOTS; ++k)
+            std::array<prep::TextureSlot, TEXTURE_SLOTS + 1> all{};
+            std::ranges::copy(texture_slots(material, scene.layer_table), all.begin());
+            all.back() = opacity_source(material);
+            for (const prep::TextureSlot &s : all)
             {
-                const prep::TextureSlot &s = material_slots.back().at(k);
                 if (!s.present())
                 {
                     continue;
@@ -485,6 +515,7 @@ namespace render::cpu
                 }
                 used[texture.image] = true;
             }
+            material_slots.push_back(all);
         }
         for (uint32_t i = 0; i < used.size(); ++i)
         {
@@ -583,20 +614,25 @@ namespace render::cpu
             out.ior = material.ior;
             copy3(out.emissive, material.emissive);
             copy3(out.specular, material.specular);
-            for (size_t k = 0; k < TEXTURE_SLOTS; ++k)
+            const auto convert = [this](const prep::TextureSlot &s, ShadeSlot &shade)
             {
-                const prep::TextureSlot &s = material_slots[i].at(k);
-                ShadeSlot &shade = out.slots[k];
                 if (s.present())
                 {
                     shade.texture = &m_textures[s.texture];
-                    out.textured_slots |= 1u << k;
                 }
                 std::ranges::copy(s.transform, shade.transform);
                 shade.channel = static_cast<prep::Channel>(s.channel);
                 shade.uv_set = s.uv_set;
                 shade.scale = s.scale;
+            };
+            for (size_t k = 0; k < TEXTURE_SLOTS; ++k)
+            {
+                convert(material_slots[i].at(k), out.slots[k]);
+                out.textured_slots |= out.slots[k].texture != nullptr ? 1u << k : 0u;
             }
+            convert(material_slots[i].back(), out.opacity_slot);
+            out.opacity = material.base_color.w;
+            out.alpha_cutoff = material.alpha_cutoff;
             out.layer_mask = material.layer_mask;
             out.unlit = material.unlit;
             out.specular_glossiness = material.specular_glossiness;

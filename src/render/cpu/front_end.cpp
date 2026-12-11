@@ -147,8 +147,8 @@ namespace render::cpu
         // Draws per range of the collect pass, whose work is a few lookups each.
         constexpr size_t DRAW_GRAIN = 256;
 
-        // Records of a chunk at most, so that a bin entry can tag the compact ones.
-        constexpr size_t MAX_RECORDS = COMPACT_ENTRY;
+        // Records of a chunk at most, so that a bin entry has room for its flags.
+        constexpr size_t MAX_RECORDS = size_t{ ENTRY_INDEX } + 1;
 
         // Doubles each array of `chunk` with less room left than the setup kernel needs and points
         // `bins` at the storage.
@@ -233,10 +233,11 @@ namespace render::cpu
     FrontEnd::Job
     FrontEnd::job_of(const frame::FrameDesc &frame, const prep::PreparedScene *scene, const frame::Draw &draw)
     {
-        // TODO(4.2a, 4.3a, 5.4a): masked and blended triangles, points and lines.
+        // TODO(4.3a, 5.4a): blended triangles, points and lines.
         // TODO(6.1a): deformed draws read their FrameDesc::deformed streams; they draw the rest
         // pose until then.
-        if (draw.draw_class != frame::DrawClass::Opaque || draw.instance_count == 0)
+        const bool masked = draw.draw_class == frame::DrawClass::Mask;
+        if ((draw.draw_class != frame::DrawClass::Opaque && !masked) || draw.instance_count == 0)
         {
             return {};
         }
@@ -265,7 +266,8 @@ namespace render::cpu
                  .instance_count = draw.instance_count,
                  .triangles = triangles,
                  .cull_back = draw.cull_back,
-                 .flip_winding = draw.flip_winding };
+                 .flip_winding = draw.flip_winding,
+                 .masked = masked };
     }
 
     void FrontEnd::collect(const frame::FrameDesc &frame, const prep::PreparedScene *scene, platform::ThreadPool &pool)
@@ -328,6 +330,7 @@ namespace render::cpu
                             .instance = instance,
                             .cull_back = job->cull_back,
                             .flip_winding = job->flip_winding,
+                            .masked = job->masked,
                             .x = scratch.x.data(),
                             .y = scratch.y.data(),
                             .depth = scratch.depth.data() };
@@ -373,12 +376,12 @@ namespace render::cpu
             const uint32_t entry = chunk.order[r];
             if ((entry & COMPACT_ENTRY) != 0)
             {
-                const CompactRecord &c = chunk.compact[entry & ~COMPACT_ENTRY];
+                const CompactRecord &c = chunk.compact[entry & ENTRY_INDEX];
                 const size_t tile = (size_t{ c.y / TILE_SIZE } * m_frame.tiles_x) + (c.x / TILE_SIZE);
                 chunk.entries[chunk.cursor[tile]++] = entry;
                 continue;
             }
-            const TriangleSetup &s = chunk.triangles[entry];
+            const TriangleSetup &s = chunk.triangles[entry & ENTRY_INDEX];
             const uint32_t first_tx = s.min_x / TILE_SIZE;
             const uint32_t first_ty = s.min_y / TILE_SIZE;
             const uint32_t last_tx = s.max_x / TILE_SIZE;

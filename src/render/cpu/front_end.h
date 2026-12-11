@@ -1,10 +1,10 @@
 #pragma once
 
-// The CPU backend's front end (PLAN 5.10): transforms the frame's opaque triangles, clips them,
-// snaps and sets them up, and bins them into TILE_SIZE tiles for the tile raster. Chunks of
-// triangles in submission order run in parallel; each transforms the vertices of a block of its
-// triangles into per-thread scratch and sets the block up 8 triangles at a time while the scratch
-// is in cache, through the level's kernels (front_end_isa.cpp).
+// The CPU backend's front end (PLAN 5.10): transforms the frame's opaque and masked triangles,
+// clips them, snaps and sets them up, and bins them into TILE_SIZE tiles for the tile raster.
+// Chunks of triangles in submission order run in parallel; each transforms the vertices of a block
+// of its triangles into per-thread scratch and sets the block up 8 triangles at a time while the
+// scratch is in cache, through the level's kernels (front_end_isa.cpp).
 
 #include "src/frame/frame_desc.h"
 #include "src/prep/prepared_scene.h"
@@ -26,10 +26,10 @@ namespace render::cpu
     class FrontEnd
     {
       public:
-        // Bins `frame`'s opaque triangle draws for a render of `width` by `height` pixels. `scene`
-        // may be null only when the frame draws nothing. Throws std::invalid_argument for a draw
-        // whose instances run past the frame's, and std::out_of_range for one naming a mesh or
-        // primitive the scene lacks.
+        // Bins `frame`'s opaque and masked triangle draws for a render of `width` by `height`
+        // pixels. `scene` may be null only when the frame draws nothing. Throws
+        // std::invalid_argument for a draw whose instances run past the frame's, and
+        // std::out_of_range for one naming a mesh or primitive the scene lacks.
         void
         run(const frame::FrameDesc &frame,
             const prep::PreparedScene *scene,
@@ -54,6 +54,7 @@ namespace render::cpu
             size_t triangles = 0; // per instance
             bool cull_back = false;
             bool flip_winding = false;
+            bool masked = false;
             size_t first_triangle = 0; // in submission order over the whole frame
         };
 

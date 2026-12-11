@@ -9,6 +9,8 @@
 
 namespace render::cpu
 {
+    struct ShadeFrame;
+
     inline constexpr uint32_t TILE_SIZE = 32;
     inline constexpr uint32_t TILE_PIXELS = TILE_SIZE * TILE_SIZE;
     inline constexpr uint32_t BLOCK_SIZE = 8;
@@ -62,9 +64,12 @@ namespace render::cpu
         uint32_t primitive = 0; // id y
     };
 
-    // A bin entry with this bit set indexes `compact` with the other bits; one without indexes
-    // `triangles`.
+    // A bin entry with COMPACT_ENTRY set indexes `compact` with its ENTRY_INDEX bits, one without
+    // indexes `triangles`. MASKED_ENTRY marks a record of a masked draw (frame::DrawClass::Mask),
+    // whose pixels pass only where the material's opacity reaches its cutoff.
     inline constexpr uint32_t COMPACT_ENTRY = 1U << 31U;
+    inline constexpr uint32_t MASKED_ENTRY = 1U << 30U;
+    inline constexpr uint32_t ENTRY_INDEX = MASKED_ENTRY - 1;
 
     // One front-end chunk's records and their bins: tile t holds entries[tile_start[t]] up to
     // entries[tile_start[t + 1]], in the submission order of the triangles they came from.
@@ -88,5 +93,7 @@ namespace render::cpu
         float *depth = nullptr;
         uint32_t *instance = nullptr;
         uint32_t *primitive = nullptr;
+        // The frame's shading inputs, which masked records read; null when none is masked.
+        const ShadeFrame *shade = nullptr;
     };
 } // namespace render::cpu

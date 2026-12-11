@@ -403,7 +403,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 const size_t index = m_bins->triangle_count++;
                 m_bins->triangles[index] = s;
-                m_bins->order[index + m_bins->compact_count] = static_cast<uint32_t>(index);
+                m_bins->order[index + m_bins->compact_count] = static_cast<uint32_t>(index) | flags();
             }
 
             // A front-facing or unculled triangle of nonzero area whose bounds hold the one pixel
@@ -431,7 +431,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 ++m_bins->tile_counts[tile + 1];
                 const size_t index = m_bins->compact_count++;
                 m_bins->compact[index] = c;
-                m_bins->order[index + m_bins->triangle_count] = static_cast<uint32_t>(index) | COMPACT_ENTRY;
+                m_bins->order[index + m_bins->triangle_count] = static_cast<uint32_t>(index) | COMPACT_ENTRY | flags();
             }
 
             // Clips against the near plane and the guard band in clip space, then places each
@@ -484,6 +484,9 @@ namespace render::cpu::RASTERMINAL_ISA
 
           private:
             static Plane orient_plane(const Oriented &t) noexcept { return plane_of(orient(t)); }
+
+            // The flag bits of the job's bin entries.
+            [[nodiscard]] uint32_t flags() const noexcept { return m_job->masked ? MASKED_ENTRY : 0U; }
 
             const FrontFrame *m_frame;
             const SetupJob *m_job;

@@ -104,6 +104,7 @@ namespace render::cpu
         uint32_t instance = 0;
         bool cull_back = false;
         bool flip_winding = false;
+        bool masked = false; // the records' bin entries carry MASKED_ENTRY
         // RING_VERTICES entries each, which transform_triangles fills in a form only
         // setup_triangles reads. Vertex v is at v % RING_VERTICES while ring_first <= v <=
         // ring_last, which carries over from one block to the next of the same job. A block whose
@@ -161,7 +162,9 @@ namespace render::cpu
             const FrontFrame &frame, const SetupJob &job, SetupBins &bins
         ) noexcept = nullptr;
         // Clears the job's depth and instance targets, then draws its binned records into them in
-        // submission order.
+        // submission order. A masked record writes only the pixels that pass the depth test and
+        // whose resolved opacity reaches the material's cutoff, reconstructed and sampled from
+        // `job.shade` as shade_tile would.
         void(RASTERMINAL_KERNEL_CALL *raster_tile)(const TileJob &job) noexcept = nullptr;
         // Shades the tile's covered pixels from the visibility targets raster_tile left in `job`
         // and writes the HDR radiance L, clamped to [0, 65504], and the transmittance T (0

@@ -57,8 +57,13 @@ namespace render
             std::array<uint32_t, cpu::TILE_PIXELS> primitive{};
         };
 
-        cpu::TileJob
-        tile_job(const std::vector<cpu::BinChunk> &chunks, size_t tile, uint32_t tiles_x, TileTargets &targets)
+        cpu::TileJob tile_job(
+            const std::vector<cpu::BinChunk> &chunks,
+            size_t tile,
+            uint32_t tiles_x,
+            TileTargets &targets,
+            const cpu::ShadeFrame &shade
+        )
         {
             return { .chunks = chunks.data(),
                      .chunk_count = chunks.size(),
@@ -67,7 +72,8 @@ namespace render
                      .y = static_cast<uint32_t>(tile / tiles_x) * cpu::TILE_SIZE,
                      .depth = targets.depth.data(),
                      .instance = targets.instance.data(),
-                     .primitive = targets.primitive.data() };
+                     .primitive = targets.primitive.data(),
+                     .shade = &shade };
         }
 
         double ms_between(Clock::time_point from, Clock::time_point to)
@@ -170,7 +176,7 @@ namespace render
 
                 // The tables do not read the bins, so they build beside the front end, which hides
                 // the waits of both for the pool's workers. Its errors still come first.
-                cpu::ShadeFrame shade;
+                cpu::ShadeFrame &shade = m_shade_frame;
                 m_pool.parallel_for(
                     2, 1,
                     [&](size_t first, size_t /*end*/, size_t /*slot*/)
@@ -212,7 +218,7 @@ namespace render
                                                           .t = planes + (size_t{ 3 } * cpu::TILE_PIXELS) };
                         for (size_t t = first; t < end; ++t)
                         {
-                            const cpu::TileJob tile = tile_job(chunks, t, tiles_x, scratch.targets);
+                            const cpu::TileJob tile = tile_job(chunks, t, tiles_x, scratch.targets, shade);
                             const Clock::time_point begin = Clock::now();
                             m_kernels.raster_tile(tile);
                             const Clock::time_point rastered = Clock::now();
@@ -293,7 +299,7 @@ namespace render
                 const size_t tile = (size_t{ y / cpu::TILE_SIZE } * m_tiles_x) + (x / cpu::TILE_SIZE);
                 if (tile != m_query_tile)
                 {
-                    m_kernels.raster_tile(tile_job(m_front_end.chunks(), tile, m_tiles_x, m_query));
+                    m_kernels.raster_tile(tile_job(m_front_end.chunks(), tile, m_tiles_x, m_query, m_shade_frame));
                     m_query_tile = tile;
                 }
                 return (size_t{ y % cpu::TILE_SIZE } * cpu::TILE_SIZE) + (x % cpu::TILE_SIZE);
@@ -328,6 +334,9 @@ namespace render
             const prep::PreparedScene *m_scene = nullptr;
             cpu::ShadeScene m_shade;
             cpu::ShadeFrameTables m_tables;
+            // The last frame's shading inputs, which the raster's masked records read, for the
+            // frame and for the queries after it.
+            cpu::ShadeFrame m_shade_frame;
             cpu::FrontEnd m_front_end;
             std::vector<uint8_t> m_pixels;
             std::array<int32_t, cpu::ENCODE_BUCKETS> m_encode_table{};

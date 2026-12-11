@@ -3237,3 +3237,95 @@ TEST(cpu_shading, material_gpu_agreement)
         );
     }
 }
+
+// A masked pixel that passes shades as the same material drawn opaque, to the byte: the mask
+// decides coverage only. Pixels it removes show the background.
+TEST(cpu_shading, masked_pixels_shade_as_opaque)
+{
+    constexpr uint32_t size = 64;
+    // Colors that vary over the image, alpha a disc around its center in every level.
+    prep::PreparedImage image = rgba8_image(
+        size, 7,
+        [](uint32_t k, uint32_t x, uint32_t y)
+        {
+            const auto s = static_cast<double>(size >> k);
+            const double u = (x + 0.5) / s;
+            const double v = (y + 0.5) / s;
+            const bool inside = std::hypot(u - 0.5, v - 0.5) < 0.35;
+            return Pixel{ static_cast<uint8_t>(64 + (x * 2)), static_cast<uint8_t>(200 - y),
+                          static_cast<uint8_t>(((x / 4) + (y / 4)) % 2 == 0 ? 220 : 40),
+                          static_cast<uint8_t>(inside ? 255 : 0) };
+        }
+    );
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(quad(-3.0f, 1.0f, {}, 0.5f)));
+    scene.images.push_back(image);
+    scene.samplers.emplace_back();
+    scene.textures.push_back({ 0, 0 });
+    prep::Material opaque = material({ 0.9f, 0.9f, 0.9f }, 0.2f, 0.5f);
+    opaque.base_color_texture.texture = 0;
+    opaque.opacity_source = prep::OpacitySource::ColorAlpha;
+    prep::Material masked = opaque;
+    masked.alpha_class = prep::AlphaClass::Mask;
+    scene.materials = { opaque, masked };
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+
+    // Turned about y around its center, so the barycentrics are perspective-correct.
+    const float c = std::cos(0.5f);
+    const float sn = std::sin(0.5f);
+    const frame::InstanceTransform turned =
+        rows_of({ { { c, 0.0f, sn, 3.0f * sn }, { 0.0f, 1.0f, 0.0f, 0.0f }, { -sn, 0.0f, c, (3.0f * c) - 3.0f } } });
+    std::array<std::vector<uint8_t>, 2> images;
+    for (uint32_t m = 0; m < 2; ++m)
+    {
+        frame::FrameDesc f = frame_of(96, 80);
+        f.lights.push_back(directional({ 0.3f, -0.4f, -1.0f }, 3.0f));
+        f.lights.push_back(ambient(0.2f));
+        add_draw(f, 0, m, turned);
+        f.draws.back().draw_class = m == 0 ? frame::DrawClass::Opaque : frame::DrawClass::Mask;
+        images.at(m) = bytes_of(cpu->render(f));
+    }
+    size_t kept = 0;
+    size_t removed = 0;
+    for (size_t i = 0; i < images[0].size(); i += 4)
+    {
+        const bool same = std::equal(
+            images[0].begin() + static_cast<ptrdiff_t>(i), images[0].begin() + static_cast<ptrdiff_t>(i + 4),
+            images[1].begin() + static_cast<ptrdiff_t>(i)
+        );
+        const bool background = images[1][i] == 0 && images[1][i + 1] == 0 && images[1][i + 2] == 0;
+        ASSERT_TRUE(same || background);
+        const bool covered = images[0][i] != 0 || images[0][i + 1] != 0 || images[0][i + 2] != 0;
+        kept += covered && same ? 1U : 0U;
+        removed += covered && !same ? 1U : 0U;
+    }
+    ASSERT_TRUE(kept > 500);
+    ASSERT_TRUE(removed > 500);
+}
+
+// The opacity slot's texture is checked at upload like the others.
+TEST(cpu_shading, upload_checks_opacity_texture)
+{
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(quad(-3.0f, 1.0f, {}, 0.5f)));
+    prep::Material m = material({ 1.0f, 1.0f, 1.0f }, 0.0f, 1.0f);
+    m.alpha_class = prep::AlphaClass::Mask;
+    m.opacity_source = prep::OpacitySource::OpacityTexture;
+    m.opacity_texture.texture = 0;
+    scene.materials.push_back(m);
+    platform::ThreadPool pool(2);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    platform::Progress progress;
+    bool rejected = false;
+    try
+    {
+        cpu->upload(scene, progress);
+    }
+    catch (const std::out_of_range &)
+    {
+        rejected = true;
+    }
+    ASSERT_TRUE(rejected);
+}
