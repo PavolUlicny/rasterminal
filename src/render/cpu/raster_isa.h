@@ -5,3 +5,4 @@
 
 void RASTERMINAL_KERNEL_CALL raster_tile(const TileJob &job) noexcept;
 void RASTERMINAL_KERNEL_CALL raster_depth_tile(const TileJob &job) noexcept;
+void RASTERMINAL_KERNEL_CALL raster_blend_tile(const TileJob &job, FragmentArena &arena) noexcept;

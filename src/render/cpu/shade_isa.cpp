@@ -6,6 +6,7 @@
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/prep/environment.h"
+#include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/background.h"
 #include "src/render/cpu/isa.h"
@@ -14,6 +15,7 @@
 #include "src/render/cpu/shading.h"
 #include "src/scene/types.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -789,20 +791,81 @@ namespace render::cpu::RASTERMINAL_ISA
 
 #include "src/render/cpu/layers.h"
 
-        // The radiance of the covered lanes of the run at render pixel (x0, y). `Compiled` is the
-        // set of layers whose hooks the run has compiled in (layers.h).
+        // Eight lanes to shade: each lane's ids, eight entries from `instance` and `primitive`,
+        // and its pixel center in NDC.
+        struct Run
+        {
+            const uint32_t *instance = nullptr;
+            const uint32_t *primitive = nullptr;
+            f32x8 px;
+            f32x8 py;
+        };
+
+        // A run of covered pixels in row y from render pixel x0 on, whose ids start at `offset`.
+        Run row_run(const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y) noexcept
+        {
+            return { tile.instance + offset, tile.primitive + offset,
+                     reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(x0), f.ndc_x),
+                     f32x8(reconstruct::center_y(y, f.ndc_y)) };
+        }
+
+        // What transparent fragments shade beyond a covered pixel: per lane, its triangle's
+        // opacity coordinates and color alpha at the vertices, as reconstruct::opacity reads them.
+        struct OpacityLanes
+        {
+            alignas(32) float u[3][8];
+            alignas(32) float v[3][8];
+            alignas(32) float alpha[3][8];
+        };
+
+        // Triangle `primitive` of `in` into lane `lane`, with the defaults of set_up_mask in
+        // raster_isa.cpp for a primitive without the coordinates or colors.
+        void put_opacity(OpacityLanes &o, size_t lane, const ShadeInstance &in, uint32_t primitive) noexcept
+        {
+            const uint32_t *index = in.indices + (size_t{ primitive } * 3);
+            constexpr float unorm16 = 1.0f / 65535.0f;
+            for (size_t k = 0; k < 3; ++k)
+            {
+                const vec2 uv = in.opacity_uvs != nullptr ? in.opacity_uvs[index[k]] : vec2{};
+                o.u[k][lane] = uv.x;
+                o.v[k][lane] = uv.y;
+                o.alpha[k][lane] = in.colors != nullptr ? static_cast<float>(in.colors[index[k]].a) * unorm16 : 1.0f;
+            }
+        }
+
+        f32x8 opacity_of(const ShadeMaterial &m, const Barycentrics &bc, const OpacityLanes &o) noexcept
+        {
+            const f32x8 u[3] = { simd::load(o.u[0]), simd::load(o.u[1]), simd::load(o.u[2]) };
+            const f32x8 v[3] = { simd::load(o.v[0]), simd::load(o.v[1]), simd::load(o.v[2]) };
+            const f32x8 alpha[3] = { simd::load(o.alpha[0]), simd::load(o.alpha[1]), simd::load(o.alpha[2]) };
+            return reconstruct::opacity(m, bc, u, v, alpha);
+        }
+
+        // What a run of transparent fragments asks of shade_run besides radiance: the lanes that
+        // take their unlit base color (multiply), where their triangles' opacity inputs are kept,
+        // and where their resolved opacity goes. Empty for opaque pixels.
+        struct FragmentOutputs
+        {
+            uint32_t base_only = 0;
+            OpacityLanes *lanes = nullptr;
+            f32x8 *opacity = nullptr;
+        };
+
+        // The radiance of the covered lanes of `run`. `Compiled` is the set of layers whose hooks
+        // the run has compiled in (layers.h). Transparent fragments shade through the same
+        // instantiations as opaque pixels, choosing their extra work at run time: a third
+        // instantiation made GCC inline less of the shading shade_tile calls, which slowed opaque
+        // scenes.
         template <uint32_t Compiled>
         real3 shade_run(
             const ShadeFrame &f,
-            const TileJob &tile,
-            size_t offset,
-            uint32_t x0,
-            uint32_t y,
+            const Run &run,
             uint32_t covered,
             Lanes &lanes,
             std::array<uint64_t, 8> &lane_keys,
             Triangle &cached,
-            uint64_t &cached_key
+            uint64_t &cached_key,
+            const FragmentOutputs &out
         ) noexcept
         {
             std::array<const ShadeMaterial *, 8> materials{};
@@ -813,8 +876,8 @@ namespace render::cpu::RASTERMINAL_ISA
                 // Lanes without geometry repeat the first covered lane, so every lane holds a
                 // finite triangle.
                 const size_t from = (covered & (1u << i)) != 0 ? i : static_cast<size_t>(std::countr_zero(covered));
-                const uint32_t instance = tile.instance[offset + from];
-                const uint32_t primitive = tile.primitive[offset + from];
+                const uint32_t instance = run.instance[from];
+                const uint32_t primitive = run.primitive[from];
                 keys[i] = (uint64_t{ instance } << 32U) | primitive;
                 materials[i] = f.instances[instance].material;
                 if (lane_keys[i] == keys[i])
@@ -861,12 +924,14 @@ namespace render::cpu::RASTERMINAL_ISA
                     cached_key = key;
                 }
                 put(lanes, i, cached);
+                if (out.lanes != nullptr)
+                {
+                    put_opacity(*out.lanes, i, f.instances[key >> 32U], static_cast<uint32_t>(key));
+                }
                 lane_keys[i] = key;
             }
 
-            const f32x8 px = reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(x0), f.ndc_x);
-            const f32x8 py(reconstruct::center_y(y, f.ndc_y));
-            const Barycentrics bc = barycentrics(lanes, px, py, f.ndc_x, f.ndc_y);
+            const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
 
             const real3 p(at(bc, lanes.position[0]), at(bc, lanes.position[1]), at(bc, lanes.position[2]));
             const real3 interpolated(at(bc, lanes.normal[0]), at(bc, lanes.normal[1]), at(bc, lanes.normal[2]));
@@ -898,11 +963,17 @@ namespace render::cpu::RASTERMINAL_ISA
                 surface = group == covered ? s : merge(lanes_of(group), s, surface);
                 glossy |= m->specular_glossiness ? group : 0u;
                 unlit |= m->unlit ? group : 0u;
+                if (out.lanes != nullptr)
+                {
+                    const f32x8 opacity = opacity_of(*m, bc, *out.lanes);
+                    *out.opacity = group == covered ? opacity : simd::select(lanes_of(group), opacity, *out.opacity);
+                }
                 group_material[groups] = m;
                 group_lanes[groups] = group;
                 ++groups;
                 pending &= ~group;
             }
+            unlit |= out.base_only;
             if (unlit == covered)
             {
                 return surface.base_color;
@@ -1154,14 +1225,9 @@ namespace render::cpu::RASTERMINAL_ISA
                 real3 l(0.0f);
                 if (!frame.stand_in && drawn != 0)
                 {
-                    l = layered ? shade_run<ALL_LAYERS>(
-                                      frame, tile, offset, tile.x + column, tile.y + row, drawn, lanes, lane_keys,
-                                      cached, cached_key
-                                  )
-                                : shade_run<0>(
-                                      frame, tile, offset, tile.x + column, tile.y + row, drawn, lanes, lane_keys,
-                                      cached, cached_key
-                                  );
+                    const Run run = row_run(frame, tile, offset, tile.x + column, tile.y + row);
+                    l = layered ? shade_run<ALL_LAYERS>(frame, run, drawn, lanes, lane_keys, cached, cached_key, {})
+                                : shade_run<0>(frame, run, drawn, lanes, lane_keys, cached, cached_key, {});
                     // NaN becomes 0 before the clamp to the half range.
                     l = wide::select(hit, wide::min(wide::max(l, 0.0f), MAX_HALF), real3(0.0f));
                 }
@@ -1177,7 +1243,200 @@ namespace render::cpu::RASTERMINAL_ISA
                 simd::storeu(radiance.r + offset, l.x);
                 simd::storeu(radiance.g + offset, l.y);
                 simd::storeu(radiance.b + offset, l.z);
-                simd::storeu(radiance.t + offset, t);
+                simd::storeu(radiance.tr + offset, t);
+            }
+        }
+    }
+
+    void RASTERMINAL_KERNEL_CALL
+    shade_fragments(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept
+    {
+        Lanes lanes{};
+        std::array<uint64_t, 8> lane_keys{};
+        lane_keys.fill(~uint64_t{ 0 });
+        Triangle cached{};
+        uint64_t cached_key = ~uint64_t{ 0 };
+        OpacityLanes opacity_lanes{};
+        const size_t count = arena.count;
+        for (size_t first = 0; first < count; first += 8)
+        {
+            const size_t lanes_used = count - first < 8 ? count - first : 8;
+            alignas(32) std::array<uint32_t, 8> instance{};
+            alignas(32) std::array<uint32_t, 8> primitive{};
+            alignas(32) std::array<int32_t, 8> x{};
+            alignas(32) std::array<int32_t, 8> y{};
+            FragmentOutputs out{ .lanes = &opacity_lanes };
+            for (size_t l = 0; l < lanes_used; ++l)
+            {
+                const Fragment &fragment = arena.fragments[first + l];
+                instance[l] = fragment.instance;
+                primitive[l] = fragment.primitive & PRIMITIVE_INDEX;
+                x[l] = static_cast<int32_t>(tile.x + (fragment.pixel % TILE_SIZE));
+                y[l] = static_cast<int32_t>(tile.y + (fragment.pixel / TILE_SIZE));
+                const bool multiply =
+                    fragment.primitive >> BLEND_MODE_SHIFT == static_cast<uint32_t>(prep::BlendMode::Multiply);
+                out.base_only |= multiply ? 1u << l : 0u;
+            }
+            // NDC y as reconstruct::center_y computes it, per lane.
+            const Run run{ instance.data(), primitive.data(), reconstruct::center_x(simd::load(x.data()), frame.ndc_x),
+                           1.0f - ((simd::to_f32(simd::load(y.data())) + 0.5f) * frame.ndc_y) };
+            const uint32_t covered = (1u << lanes_used) - 1;
+            f32x8 opacity(0.0f);
+            out.opacity = &opacity;
+            // With every layer's hooks, which test each material's own mask, so one instantiation
+            // serves frames with and without layers.
+            real3 color = shade_run<ALL_LAYERS>(frame, run, covered, lanes, lane_keys, cached, cached_key, out);
+            // NaN becomes 0 before the clamp to the half range, as for opaque pixels.
+            color = wide::min(wide::max(color, 0.0f), MAX_HALF);
+            alignas(32) std::array<std::array<float, 8>, 4> channels{};
+            simd::store(channels[0].data(), color.x);
+            simd::store(channels[1].data(), color.y);
+            simd::store(channels[2].data(), color.z);
+            simd::store(channels[3].data(), opacity);
+            for (size_t l = 0; l < lanes_used; ++l)
+            {
+                Fragment &fragment = arena.fragments[first + l];
+                for (size_t c = 0; c < 4; ++c)
+                {
+                    fragment.color[c] = channels[c][l];
+                }
+            }
+        }
+    }
+
+    namespace
+    {
+        // The composite order of PLAN 5.5: nearer first (reverse-Z depth, larger is nearer), then
+        // the lower draw-instance index, then the lower primitive index. No two fragments of a
+        // pixel have the same instance and primitive, so the order is total.
+        bool composites_before(const Fragment &a, const Fragment &b) noexcept
+        {
+            if (a.depth != b.depth)
+            {
+                return a.depth > b.depth;
+            }
+            if (a.instance != b.instance)
+            {
+                return a.instance < b.instance;
+            }
+            return (a.primitive & PRIMITIVE_INDEX) < (b.primitive & PRIMITIVE_INDEX);
+        }
+
+        // Pixels with more fragments than this sort with std::sort; fewer with insertion, which
+        // most pixels need.
+        constexpr uint32_t INSERTION_SORT = 16;
+    } // namespace
+
+    // PLAN 5.9's front-to-back recurrences over the opaque result. There is no early exit on
+    // opacity, so every fragment counts whatever the depth of the pixel's list.
+    void RASTERMINAL_KERNEL_CALL resolve_fragments(
+        const ShadeFrame &frame, const TileJob &tile, const FragmentArena &arena, const TileRadiance &radiance
+    ) noexcept
+    {
+        const uint32_t end_y = tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y;
+        // Pixels without geometry hold no radiance from shade_tile (it skips their runs); they
+        // start at L = 0, T = 1 here, and every pixel gets the per-channel planes.
+        for (uint32_t row = 0; row < end_y; ++row)
+        {
+            for (uint32_t column = 0; column < TILE_SIZE; column += 8)
+            {
+                const size_t offset = (size_t{ row } * TILE_SIZE) + column;
+                const m32x8 hit = simd::loadu(tile.instance + offset) != simd::u32x8(NO_GEOMETRY);
+                const f32x8 t = simd::select(hit, simd::loadu(radiance.tr + offset), f32x8(1.0f));
+                simd::storeu(radiance.r + offset, simd::select(hit, simd::loadu(radiance.r + offset), f32x8(0.0f)));
+                simd::storeu(radiance.g + offset, simd::select(hit, simd::loadu(radiance.g + offset), f32x8(0.0f)));
+                simd::storeu(radiance.b + offset, simd::select(hit, simd::loadu(radiance.b + offset), f32x8(0.0f)));
+                simd::storeu(radiance.tr + offset, t);
+                simd::storeu(radiance.tg + offset, t);
+                simd::storeu(radiance.tb + offset, t);
+            }
+        }
+
+        // The fragments grouped by pixel in arena.order: pixel p's from start[p] to start[p + 1].
+        std::array<uint32_t, TILE_PIXELS + 1> start{};
+        const auto count = static_cast<uint32_t>(arena.count);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            ++start[arena.fragments[i].pixel + 1];
+        }
+        for (size_t p = 0; p < TILE_PIXELS; ++p)
+        {
+            start[p + 1] += start[p];
+        }
+        std::array<uint32_t, TILE_PIXELS> cursor{};
+        std::copy(start.begin(), start.end() - 1, cursor.begin());
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            arena.order[cursor[arena.fragments[i].pixel]++] = i;
+        }
+
+        const Fragment *fragments = arena.fragments;
+        const auto before = [fragments](uint32_t a, uint32_t b)
+        { return composites_before(fragments[a], fragments[b]); };
+        for (size_t p = 0; p < TILE_PIXELS; ++p)
+        {
+            uint32_t *list = arena.order + start[p];
+            const uint32_t n = start[p + 1] - start[p];
+            if (n == 0)
+            {
+                continue;
+            }
+            if (n <= INSERTION_SORT)
+            {
+                for (uint32_t i = 1; i < n; ++i)
+                {
+                    const uint32_t moving = list[i];
+                    uint32_t j = i;
+                    for (; j > 0 && before(moving, list[j - 1]); --j)
+                    {
+                        list[j] = list[j - 1];
+                    }
+                    list[j] = moving;
+                }
+            }
+            else
+            {
+                std::sort(list, list + n, before);
+            }
+            std::array<float, 3> lf{};
+            std::array<float, 3> tf = { 1.0f, 1.0f, 1.0f };
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                const Fragment &f = fragments[list[i]];
+                const float a = f.color[3];
+                switch (static_cast<prep::BlendMode>(f.primitive >> BLEND_MODE_SHIFT))
+                {
+                case prep::BlendMode::Blend:
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        lf[c] += tf[c] * a * f.color[c];
+                        tf[c] *= 1.0f - a;
+                    }
+                    break;
+                case prep::BlendMode::Additive:
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        lf[c] += tf[c] * a * f.color[c];
+                    }
+                    break;
+                case prep::BlendMode::Multiply:
+                    // m = lerp(1, base color, a).
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        tf[c] *= 1.0f + (a * (f.color[c] - 1.0f));
+                    }
+                    break;
+                }
+            }
+            // TODO(5.2a): the overlay's coverage from opaque shading is multiplied by the mean of
+            // tf here, so glass in front dims it.
+            float *const l[3] = { radiance.r + p, radiance.g + p, radiance.b + p };
+            float *const t[3] = { radiance.tr + p, radiance.tg + p, radiance.tb + p };
+            for (size_t c = 0; c < 3; ++c)
+            {
+                // Additive layers can sum past the half range the stored radiance keeps to.
+                *l[c] = std::min(lf[c] + (tf[c] * *l[c]), MAX_HALF);
+                *t[c] = tf[c] * *t[c];
             }
         }
     }
@@ -1185,13 +1444,14 @@ namespace render::cpu::RASTERMINAL_ISA
     namespace
     {
         // Tone mapping, the stand-in, the background blend and the encode of one run of eight
-        // pixels.
+        // pixels. A run that is not tinted has gray transmittance, all of it in t.x.
         i32x8 finish_run(
             const ShadeFrame &f,
             uint32_t x0,
             uint32_t y,
             const real3 &exposed,
-            const f32x8 &t,
+            const real3 &t,
+            bool tinted,
             const m32x8 &covered,
             const real3 &back
         ) noexcept
@@ -1205,7 +1465,8 @@ namespace render::cpu::RASTERMINAL_ISA
             if (bg.mode == BackgroundMode::Transparent)
             {
                 // Premultiplied P and alpha = max(1 - mean(T), max(P)), stored straight.
-                const f32x8 alpha = simd::max(1.0f - t, simd::max(mapped.x, simd::max(mapped.y, mapped.z)));
+                const f32x8 mean_t = tinted ? (t.x + t.y + t.z) * (1.0f / 3.0f) : t.x;
+                const f32x8 alpha = simd::max(1.0f - mean_t, simd::max(mapped.x, simd::max(mapped.y, mapped.z)));
                 const m32x8 visible = alpha >= (1.0f / 255.0f);
                 const f32x8 divisor = simd::select(visible, alpha, f32x8(1.0f));
                 const i32x8 alpha_codes = simd::trunc_to_i32(
@@ -1214,11 +1475,12 @@ namespace render::cpu::RASTERMINAL_ISA
                 return encode(f, x0, y, wide::select(visible, mapped / divisor, real3(0.0f)), alpha_codes);
             }
             // TODO(5.2): edges and the overlay draw over the composite.
-            return encode(f, x0, y, wide::display_color(mapped, real3(t), back), i32x8(255));
+            return encode(f, x0, y, wide::display_color(mapped, t, back), i32x8(255));
         }
 
         // One run that holds geometry or shows the environment. `covered` holds the lanes of
-        // scene geometry, and `hit` those and the ground catcher's, whose radiance is in `radiance`.
+        // scene geometry, and `hit` those and the ground catcher's, whose radiance is in
+        // `radiance`; a tinted run has every lane's radiance and its T per channel.
         i32x8 composite_run(
             const ShadeFrame &f,
             const TileRadiance &radiance,
@@ -1229,13 +1491,14 @@ namespace render::cpu::RASTERMINAL_ISA
             const m32x8 &hit,
             bool empty,
             bool sampled,
+            bool tinted,
             const real3 &empty_radiance,
             const real3 &back
         ) noexcept
         {
             const Background &bg = f.background;
             real3 exposed = empty_radiance;
-            f32x8 t(1.0f);
+            real3 t(1.0f);
             if (!empty)
             {
                 exposed = real3(
@@ -1243,7 +1506,11 @@ namespace render::cpu::RASTERMINAL_ISA
                               simd::loadu(radiance.b + offset)
                           ) *
                           f.exposure;
-                t = simd::loadu(radiance.t + offset);
+                t = tinted ? real3(
+                                 simd::loadu(radiance.tr + offset), simd::loadu(radiance.tg + offset),
+                                 simd::loadu(radiance.tb + offset)
+                             )
+                           : real3(simd::loadu(radiance.tr + offset));
             }
             if (sampled && !simd::all(covered))
             {
@@ -1268,19 +1535,21 @@ namespace render::cpu::RASTERMINAL_ISA
                     sky = environment::sample_cube(*f.environment, d, f32x8(0.0f));
                 }
                 // The ground catcher's L = 0 and T = 1 - s let the environment through as L = sky (1 - s)
-                // and T = 0 (PLAN 5.9).
+                // and T = 0 (PLAN 5.9), and so does glass with its L and T.
                 const real3 behind = sky * bg.scale;
-                exposed = wide::select(covered, exposed, wide::select(hit, exposed + (behind * t), behind));
-                t = simd::select(covered, t, f32x8(0.0f));
+                const real3 through = exposed + (behind * t);
+                exposed = wide::select(covered, exposed, tinted ? through : wide::select(hit, through, behind));
+                t = wide::select(covered, t, real3(0.0f));
             }
             // TODO(4.7): the supersampling resolve, and FXAA when look.fxaa is on.
-            return finish_run(f, x0, y, exposed, t, covered, back);
+            return finish_run(f, x0, y, exposed, t, tinted, covered, back);
         }
     } // namespace
 
-    // The composite of PLAN 5.9. A run without geometry holds no radiance (shade_tile skips it):
-    // it is black with full transmittance. Outside the environment background and dithering every
-    // such run of a row gives the same pixels, computed once per row by the same finish_run.
+    // The composite of PLAN 5.9. In a gray tile a run without geometry holds no radiance
+    // (shade_tile skips it): it is black with full transmittance. Outside the environment background
+    // and dithering every such run of a row gives the same pixels, computed once per row by the
+    // same finish_run. A tinted tile has radiance and per-channel T in every run.
     void RASTERMINAL_KERNEL_CALL
     composite_tile(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
@@ -1288,6 +1557,7 @@ namespace render::cpu::RASTERMINAL_ISA
         const bool sampled =
             bg.mode == BackgroundMode::Environment && bg.source != EnvironmentSource::None && f.environment != nullptr;
         const real3 empty_radiance = real3(0.0f) * f.exposure;
+        const bool tinted = radiance.tg != nullptr;
         real3 solid(0.0f);
         if (bg.mode == BackgroundMode::Color)
         {
@@ -1329,20 +1599,22 @@ namespace render::cpu::RASTERMINAL_ISA
                 const simd::u32x8 ids = simd::loadu(tile.instance + offset);
                 const m32x8 hit = ids != simd::u32x8(NO_GEOMETRY);
                 const m32x8 covered = hit & (ids != simd::u32x8(GROUND_INSTANCE));
-                const bool empty = simd::bitmask(hit) == 0;
+                const bool empty = !tinted && simd::bitmask(hit) == 0;
                 i32x8 run;
                 if (empty && !sampled && f.noise == nullptr)
                 {
                     if (!have_empty)
                     {
-                        empty_run = finish_run(f, x0, y, empty_radiance, f32x8(1.0f), covered, back);
+                        empty_run = finish_run(f, x0, y, empty_radiance, real3(1.0f), false, covered, back);
                         have_empty = true;
                     }
                     run = empty_run;
                 }
                 else
                 {
-                    run = composite_run(f, radiance, offset, x0, y, covered, hit, empty, sampled, empty_radiance, back);
+                    run = composite_run(
+                        f, radiance, offset, x0, y, covered, hit, empty, sampled, tinted, empty_radiance, back
+                    );
                 }
                 simd::store(pixels, run);
                 // A constant size for full runs keeps the copy a vector move.

@@ -254,15 +254,18 @@ namespace render::cpu
     };
 
     // A tile's HDR radiance and transmittance between shading and composite (PLAN 5.9), float32
-    // planes of TILE_PIXELS row-major with a stride of TILE_SIZE.
-    // TODO(4.3): transmittance per channel once transparency can tint it; opaque shading leaves
-    // only 0 and 1.
+    // planes of TILE_PIXELS row-major with a stride of TILE_SIZE. The transmittance is per channel
+    // in tr, tg and tb for tiles with transparent fragments. Other tiles leave tg and tb null and
+    // keep the gray T of opaque shading in tr alone, which spares the planes and their traffic in
+    // scenes without blend draws.
     struct TileRadiance
     {
         float *r = nullptr;
         float *g = nullptr;
         float *b = nullptr;
-        float *t = nullptr;
+        float *tr = nullptr;
+        float *tg = nullptr;
+        float *tb = nullptr;
     };
 
     // What Kernels::environment_probe evaluates, for tests.

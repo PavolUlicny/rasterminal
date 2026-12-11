@@ -1669,7 +1669,7 @@ namespace
         const render::cpu::TileRadiance radiance{ .r = planes.data(),
                                                   .g = planes.data() + pixels,
                                                   .b = planes.data() + (pixels * 2),
-                                                  .t = planes.data() + (pixels * 3) };
+                                                  .tr = planes.data() + (pixels * 3) };
         k.composite_tile(f, tile, radiance);
         return image;
     }

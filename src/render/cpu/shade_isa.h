@@ -7,6 +7,11 @@
 void RASTERMINAL_KERNEL_CALL
 shade_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept;
 void RASTERMINAL_KERNEL_CALL
+shade_fragments(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept;
+void RASTERMINAL_KERNEL_CALL resolve_fragments(
+    const ShadeFrame &frame, const TileJob &tile, const FragmentArena &arena, const TileRadiance &radiance
+) noexcept;
+void RASTERMINAL_KERNEL_CALL
 composite_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept;
 void RASTERMINAL_KERNEL_CALL fill_encode_table(int32_t *table) noexcept;
 void RASTERMINAL_KERNEL_CALL

@@ -320,9 +320,9 @@ namespace render::cpu
         constexpr size_t INSTANCE_GRAIN = 64;
         constexpr size_t DRAW_GRAIN = 256;
 
-        // Whether the front end draws `draw`'s triangles, those of opaque and masked draws. The
-        // front end runs at the same time and reports draws naming instances, meshes or primitives
-        // that do not exist; this skips them.
+        // Whether the front end draws `draw`'s triangles, those of opaque, masked and blend draws.
+        // The front end runs at the same time and reports draws naming instances, meshes or
+        // primitives that do not exist; this skips them.
         bool shades_with(
             const frame::Draw &draw,
             const frame::FrameDesc &frame,
@@ -330,7 +330,8 @@ namespace render::cpu
             const ShadeScene &shade
         )
         {
-            const bool drawn = draw.draw_class == frame::DrawClass::Opaque || draw.draw_class == frame::DrawClass::Mask;
+            const bool drawn = draw.draw_class == frame::DrawClass::Opaque ||
+                               draw.draw_class == frame::DrawClass::Mask || draw.draw_class == frame::DrawClass::Blend;
             if (!drawn || draw.instance_count == 0 || scene == nullptr ||
                 draw.first_instance > frame.instances.size() ||
                 draw.instance_count > frame.instances.size() - draw.first_instance ||

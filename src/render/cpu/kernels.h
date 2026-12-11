@@ -115,6 +115,8 @@ namespace render::cpu
         bool cull_back = false;
         bool flip_winding = false;
         bool masked = false; // the records' bin entries carry MASKED_ENTRY
+        // ORed into every record's primitive: a blend draw's mode at BLEND_MODE_SHIFT, else 0.
+        uint32_t primitive_bits = 0;
         // RING_VERTICES entries each, which transform_triangles fills in a form only
         // setup_triangles reads. Vertex v is at v % RING_VERTICES while ring_first <= v <=
         // ring_last, which carries over from one block to the next of the same job. A block whose
@@ -179,19 +181,38 @@ namespace render::cpu
         // raster_tile for a shadow map: clears the job's depth target and draws the depth of its
         // records alone, with the same coverage, depth and masked test. The id targets are unused.
         void(RASTERMINAL_KERNEL_CALL *raster_depth_tile)(const TileJob &job) noexcept = nullptr;
+        // Draws the job's blend records against the depth raster_tile left in `job`, which it
+        // only reads: each pixel a record covers in front of it becomes a Fragment in `arena` in
+        // bin order, without color. Sets arena.count to the fragments found and stores those that
+        // fit.
+        void(RASTERMINAL_KERNEL_CALL *raster_blend_tile)(const TileJob &job, FragmentArena &arena) noexcept = nullptr;
         // Shades the tile's covered pixels from the visibility targets raster_tile left in `job`
-        // and writes the HDR radiance L, clamped to [0, 65504], and the transmittance T (0
-        // covered, 1 empty) of every pixel of the tile to `radiance`. Each pixel depends only on
-        // its own id, so the image does not depend on how tiles are split between threads.
-        // 32-bit MSVC compiles these objects with __vectorcall as the default, so the kernels
-        // call no function defined elsewhere: `frame` holds everything they read, prepared
-        // outside them (shade_inputs.h).
+        // and writes the HDR radiance L, clamped to [0, 65504], and the gray transmittance T (0
+        // covered, 1 empty) of every pixel of the tile to radiance.r, g, b and tr. Each pixel
+        // depends only on its own id, so the image does not depend on how tiles are split between
+        // threads. 32-bit MSVC compiles these objects with __vectorcall as the default, so the
+        // kernels call no function defined elsewhere: `frame` holds everything they read,
+        // prepared outside them (shade_inputs.h).
         void(RASTERMINAL_KERNEL_CALL *shade_tile)(
             const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
         ) noexcept = nullptr;
+        // Fills in the color of the arena's first arena.count fragments, which raster_blend_tile
+        // left, eight at a time through the code that shades covered pixels, each from its own
+        // pixel center and triangle.
+        void(RASTERMINAL_KERNEL_CALL *shade_fragments)(
+            const ShadeFrame &frame, const TileJob &job, FragmentArena &arena
+        ) noexcept = nullptr;
+        // The transparent resolve (PLAN 5.5 and 5.9): composites each pixel's shaded fragments
+        // front to back over what shade_tile wrote, in the order of depth, then instance, then
+        // primitive, and writes L and the per-channel T of every pixel of the tile to `radiance`,
+        // whose tg and tb are set. Pixels without geometry start at L = 0, T = 1.
+        void(RASTERMINAL_KERNEL_CALL *resolve_fragments)(
+            const ShadeFrame &frame, const TileJob &job, const FragmentArena &arena, const TileRadiance &radiance
+        ) noexcept = nullptr;
         // Writes the tile's image pixels from `radiance`: the exposure, the tone mapper and the
-        // background (the environment's radiance through empty pixels), then the display
-        // encoding.
+        // background (the environment's radiance through what T lets through), then the display
+        // encoding. With radiance.tg null, T is gray in tr and pixels without geometry are empty;
+        // with it set, resolve_fragments wrote every pixel.
         void(RASTERMINAL_KERNEL_CALL *composite_tile)(
             const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
         ) noexcept = nullptr;

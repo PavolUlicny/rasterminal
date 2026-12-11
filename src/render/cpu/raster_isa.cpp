@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -150,13 +151,43 @@ namespace render::cpu::RASTERMINAL_ISA
             return pass & mask_keeps(*job.shade, mask, x, y);
         }
 
+        // Appends the fragments of record (instance, primitive) at the lanes `lanes` of a row of
+        // 8 pixels, from tile pixel `first` on, at depths `z`.
+        void append(
+            FragmentArena &arena,
+            uint32_t instance,
+            uint32_t primitive,
+            const simd::f32x8 &z,
+            uint32_t lanes,
+            size_t first
+        ) noexcept
+        {
+            alignas(32) std::array<float, 8> depth{};
+            simd::store(depth.data(), z);
+            for (; lanes != 0; lanes &= lanes - 1)
+            {
+                const auto l = static_cast<size_t>(std::countr_zero(lanes));
+                if (arena.count < arena.capacity)
+                {
+                    Fragment &f = arena.fragments[arena.count];
+                    f.depth = depth[l];
+                    f.instance = instance;
+                    f.primitive = primitive;
+                    f.pixel = static_cast<uint32_t>(first + l);
+                }
+                ++arena.count;
+            }
+        }
+
         // Every pixel of a triangle in one tile: 8x8 blocks rejected by the edges and by depth,
         // then rows of 8 pixels. `floors` holds each block's lowest stored depth. A masked
         // triangle tests opacity only in rows where some pixel passes depth, and sets its Mask up
-        // at the first. Without `Ids` only depth is written.
-        template <bool Masked, bool Ids>
-        void
-        raster_triangle(const TileJob &job, const TriangleSetup &t, std::array<float, TILE_BLOCKS> &floors) noexcept
+        // at the first. Without `Ids` only depth is written. A `Blend` triangle writes nothing and
+        // appends the pixels that pass depth to `arena` instead.
+        template <bool Masked, bool Ids, bool Blend>
+        void raster_triangle(
+            const TileJob &job, const TriangleSetup &t, std::array<float, TILE_BLOCKS> &floors, FragmentArena *arena
+        ) noexcept
         {
             std::conditional_t<Masked, Mask, NoMask> mask;
             const auto tile_x = static_cast<int32_t>(job.x);
@@ -236,6 +267,11 @@ namespace render::cpu::RASTERMINAL_ISA
                         const simd::m32x8 nearer = covered & (z > stored);
                         if (!simd::any(nearer))
                         {
+                            continue;
+                        }
+                        if constexpr (Blend)
+                        {
+                            append(*arena, t.instance, t.primitive, z, simd::bitmask(nearer), offset);
                             continue;
                         }
                         const simd::m32x8 pass =
@@ -331,10 +367,10 @@ namespace render::cpu::RASTERMINAL_ISA
                     switch (entry & ~ENTRY_INDEX)
                     {
                     case 0:
-                        raster_triangle<false, Ids>(job, chunk.triangles[index], floors);
+                        raster_triangle<false, Ids, false>(job, chunk.triangles[index], floors, nullptr);
                         break;
                     case MASKED_ENTRY:
-                        raster_triangle<true, Ids>(job, chunk.triangles[index], floors);
+                        raster_triangle<true, Ids, false>(job, chunk.triangles[index], floors, nullptr);
                         break;
                     case COMPACT_ENTRY:
                         raster_compact<false, Ids>(job, chunk.compact[index]);
@@ -357,6 +393,43 @@ namespace render::cpu::RASTERMINAL_ISA
     void RASTERMINAL_KERNEL_CALL raster_depth_tile(const TileJob &job) noexcept
     {
         raster<false>(job);
+    }
+
+    // The opaque depth rejects blocks as it does in raster_tile, from floors of its final values.
+    // Blend records are never masked (prep gives a material one alpha class).
+    void RASTERMINAL_KERNEL_CALL raster_blend_tile(const TileJob &job, FragmentArena &arena) noexcept
+    {
+        arena.count = 0;
+        std::array<float, TILE_BLOCKS> floors{};
+        bool floored = false;
+        for (size_t c = 0; c < job.blend_chunk_count; ++c)
+        {
+            const BinChunk &chunk = job.blend_chunks[c];
+            for (uint32_t e = chunk.tile_start[job.tile]; e < chunk.tile_start[job.tile + 1]; ++e)
+            {
+                const uint32_t entry = chunk.entries[e];
+                const uint32_t index = entry & ENTRY_INDEX;
+                if ((entry & COMPACT_ENTRY) != 0)
+                {
+                    const CompactRecord &r = chunk.compact[index];
+                    const size_t offset = (size_t{ r.y - job.y } * TILE_SIZE) + (r.x - job.x);
+                    if (r.depth > job.depth[offset])
+                    {
+                        append(arena, r.instance, r.primitive, simd::f32x8(r.depth), 1U, offset);
+                    }
+                    continue;
+                }
+                if (!floored)
+                {
+                    for (uint32_t b = 0; b < TILE_BLOCKS; ++b)
+                    {
+                        floors[b] = block_floor(job.depth, b % (TILE_SIZE / BLOCK_SIZE), b / (TILE_SIZE / BLOCK_SIZE));
+                    }
+                    floored = true;
+                }
+                raster_triangle<false, false, true>(job, chunk.triangles[index], floors, &arena);
+            }
+        }
     }
 } // namespace render::cpu::RASTERMINAL_ISA
 

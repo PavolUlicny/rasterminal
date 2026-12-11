@@ -1,7 +1,8 @@
 #pragma once
 
 // What the CPU front end hands the tile raster (PLAN 5.3 and 5.10): set-up triangles binned into
-// TILE_SIZE tiles, and the visibility targets of one tile they are drawn into.
+// TILE_SIZE tiles, the visibility targets of one tile they are drawn into, and the arena of
+// transparent fragments the tile's blend records leave (PLAN 5.5).
 
 #include <array>
 #include <cstddef>
@@ -22,6 +23,10 @@ namespace render::cpu
     inline constexpr uint32_t NO_GEOMETRY = 0xFFFFFFFFU;
     // Id x of the ground shadow catcher's pixels (PLAN 5.6.3); id y is its triangle, 0 or 1.
     inline constexpr uint32_t GROUND_INSTANCE = 0xFFFFFFFEU;
+    // A blend record's primitive holds its draw's prep::BlendMode from this bit up and its
+    // triangle below (PLAN 5.5), which prep::MAX_PRIMITIVE_ELEMENTS keeps within the bits.
+    inline constexpr uint32_t BLEND_MODE_SHIFT = 30;
+    inline constexpr uint32_t PRIMITIVE_INDEX = (1U << BLEND_MODE_SHIFT) - 1;
 
     // One triangle after clipping, snapping and setup, oriented so that its edge functions are
     // positive inside.
@@ -47,7 +52,7 @@ namespace render::cpu
         int32_t origin_x = 0; // vertex 0 in 1/256 pixel
         int32_t origin_y = 0;
         uint32_t instance = 0;  // draw-instance index, id x
-        uint32_t primitive = 0; // triangle within the draw's primitive, id y
+        uint32_t primitive = 0; // triangle within the draw's primitive, id y, or a blend record's
         // Pixels whose centers the triangle's bounds contain, inclusive, within the frame.
         uint32_t min_x = 0;
         uint32_t min_y = 0;
@@ -83,6 +88,30 @@ namespace render::cpu
         const uint32_t *entries = nullptr;
     };
 
+    // One transparent fragment of a tile, 32 bytes.
+    struct Fragment
+    {
+        float depth = 0.0f; // reverse-Z, so the nearer of two has the larger depth
+        uint32_t instance = 0;
+        uint32_t primitive = 0; // with the blend mode, as TriangleSetup::primitive
+        uint32_t pixel = 0;     // within the tile, row-major with a stride of TILE_SIZE
+        // Written by shading: straight color and alpha. The color is the shaded radiance, or the
+        // unlit base color for multiply; alpha is the resolved opacity.
+        float color[4] = {};
+    };
+
+    // The fragments of one tile in storage the caller owns and grows: the raster fills
+    // `fragments` up to `capacity` and sets `count` to every fragment it found, so a count above
+    // the capacity asks for more room and a second raster. `order` has room for `capacity`
+    // indices, which the composite sorts.
+    struct FragmentArena
+    {
+        Fragment *fragments = nullptr;
+        uint32_t *order = nullptr;
+        size_t capacity = 0;
+        size_t count = 0;
+    };
+
     // One tile of the visibility raster. The targets are the tile's TILE_PIXELS pixels, row-major
     // with a stride of TILE_SIZE, and the raster clears them first. A shadow map's depth-only
     // raster has no id targets.
@@ -90,6 +119,8 @@ namespace render::cpu
     {
         const BinChunk *chunks = nullptr; // in submission order
         size_t chunk_count = 0;
+        const BinChunk *blend_chunks = nullptr; // the frame's blend draws, in submission order
+        size_t blend_chunk_count = 0;
         uint32_t tile = 0;
         uint32_t x = 0; // render pixel of the tile's top-left corner
         uint32_t y = 0;

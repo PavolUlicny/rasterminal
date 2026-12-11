@@ -373,7 +373,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 s.origin_x = t.x[0];
                 s.origin_y = t.y[0];
                 s.instance = m_job->instance;
-                s.primitive = primitive;
+                s.primitive = primitive | m_job->primitive_bits;
                 s.min_x = static_cast<uint32_t>(left);
                 s.max_x = static_cast<uint32_t>(right);
                 s.min_y = static_cast<uint32_t>(top);
@@ -425,7 +425,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 // The three float operations of raster_isa.cpp's 8-wide depth, in its order.
                 c.depth = (p.depth + (p.dx * from_origin(px, v[0].x))) + (p.dy * from_origin(py, v[0].y));
                 c.instance = m_job->instance;
-                c.primitive = primitive;
+                c.primitive = primitive | m_job->primitive_bits;
                 const size_t tile = (size_t{ static_cast<uint32_t>(py) / TILE_SIZE } * m_frame->tiles_x) +
                                     (static_cast<uint32_t>(px) / TILE_SIZE);
                 ++m_bins->tile_counts[tile + 1];

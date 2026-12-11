@@ -233,9 +233,10 @@ namespace render::cpu
         m_frame.height = height;
         m_frame.tiles_x = (width + TILE_SIZE - 1) / TILE_SIZE;
         m_tiles_y = (height + TILE_SIZE - 1) / TILE_SIZE;
-        m_bins.clear();
+        m_opaque.bins.clear();
+        m_blend.bins.clear();
         collect(frame, scene, shadow, pool);
-        if (m_triangles == 0 || width == 0 || height == 0)
+        if ((m_opaque.triangles == 0 && m_blend.triangles == 0) || width == 0 || height == 0)
         {
             return;
         }
@@ -249,40 +250,51 @@ namespace render::cpu
             scratch.depth.resize(RING_VERTICES);
         }
 
-        const size_t per_chunk = std::max(MIN_CHUNK_TRIANGLES, (m_triangles + MAX_CHUNKS - 1) / MAX_CHUNKS);
-        const size_t count = (m_triangles + per_chunk - 1) / per_chunk;
-        if (m_chunks.size() < count)
+        for (Pass *pass : { &m_opaque, &m_blend })
         {
-            m_chunks.resize(count);
+            pass->per_chunk = std::max(MIN_CHUNK_TRIANGLES, (pass->triangles + MAX_CHUNKS - 1) / MAX_CHUNKS);
+            pass->chunk_count = (pass->triangles + pass->per_chunk - 1) / pass->per_chunk;
+            if (pass->chunks.size() < pass->chunk_count)
+            {
+                pass->chunks.resize(pass->chunk_count);
+            }
         }
+        // Both passes' chunks in one call, so the blend chunks do not wait for the last opaque one.
         pool.parallel_for(
-            count, 1,
-            [this, &kernels, per_chunk](size_t first, size_t end, size_t slot)
+            m_opaque.chunk_count + m_blend.chunk_count, 1,
+            [this, &kernels](size_t first, size_t end, size_t slot)
             {
                 for (size_t c = first; c < end; ++c)
                 {
-                    bin(kernels, m_chunks[c], m_scratch[slot], c * per_chunk,
-                        std::min(m_triangles, (c + 1) * per_chunk));
+                    const bool blend = c >= m_opaque.chunk_count;
+                    Pass &pass = blend ? m_blend : m_opaque;
+                    const size_t local = blend ? c - m_opaque.chunk_count : c;
+                    bin(kernels, pass, pass.chunks[local], m_scratch[slot], local * pass.per_chunk,
+                        std::min(pass.triangles, (local + 1) * pass.per_chunk));
                 }
             }
         );
-        m_bins.reserve(count);
-        for (size_t c = 0; c < count; ++c)
+        for (Pass *pass : { &m_opaque, &m_blend })
         {
-            const Chunk &chunk = m_chunks[c];
-            m_bins.push_back({ chunk.triangles.data(), chunk.compact.data(), chunk.tile_start.data(),
-                               chunk.entries.data() });
+            pass->bins.reserve(pass->chunk_count);
+            for (size_t c = 0; c < pass->chunk_count; ++c)
+            {
+                const Chunk &chunk = pass->chunks[c];
+                pass->bins.push_back({ chunk.triangles.data(), chunk.compact.data(), chunk.tile_start.data(),
+                                       chunk.entries.data() });
+            }
         }
     }
 
     FrontEnd::Job
     FrontEnd::job_of(const frame::FrameDesc &frame, const prep::PreparedScene *scene, const frame::Draw &draw)
     {
-        // TODO(4.3a, 5.4a): blended triangles, points and lines.
+        // TODO(5.4a): points and lines.
         // TODO(6.1a): deformed draws read their FrameDesc::deformed streams; they draw the rest
         // pose until then.
         const bool masked = draw.draw_class == frame::DrawClass::Mask;
-        if ((draw.draw_class != frame::DrawClass::Opaque && !masked) || draw.instance_count == 0)
+        const bool blend = draw.draw_class == frame::DrawClass::Blend;
+        if ((draw.draw_class != frame::DrawClass::Opaque && !masked && !blend) || draw.instance_count == 0)
         {
             return {};
         }
@@ -306,13 +318,28 @@ namespace render::cpu
         {
             return {};
         }
+        uint32_t primitive_bits = 0;
+        if (blend)
+        {
+            if (draw.material >= scene->materials.size())
+            {
+                throw std::out_of_range("a draw names a material the uploaded scene does not have");
+            }
+            if (triangles > prep::MAX_PRIMITIVE_ELEMENTS)
+            {
+                throw std::length_error("a blend draw's primitive has more triangles than a fragment's index holds");
+            }
+            primitive_bits = static_cast<uint32_t>(scene->materials[draw.material].blend_mode) << BLEND_MODE_SHIFT;
+        }
         return { .primitive = &primitive,
                  .first_instance = draw.first_instance,
                  .instance_count = draw.instance_count,
                  .triangles = triangles,
                  .cull_back = draw.cull_back,
                  .flip_winding = draw.flip_winding,
-                 .masked = masked };
+                 .masked = masked,
+                 .blend = blend,
+                 .primitive_bits = primitive_bits };
     }
 
     void FrontEnd::collect(
@@ -331,21 +358,24 @@ namespace render::cpu
                 }
             }
         );
-        size_t kept = 0;
-        m_triangles = 0;
+        m_opaque.jobs.clear();
+        m_blend.jobs.clear();
+        m_opaque.triangles = 0;
+        m_blend.triangles = 0;
         for (const Job &job : m_jobs)
         {
-            if (job.primitive != nullptr)
+            // Blend materials cast no shadows (PLAN 5.5).
+            if (job.primitive == nullptr || (job.blend && shadow))
             {
-                m_jobs[kept] = job;
-                m_jobs[kept].first_triangle = m_triangles;
-                // A shadow map holds both faces of every caster (PLAN 5.6.2).
-                m_jobs[kept].cull_back = job.cull_back && !shadow;
-                m_triangles += job.triangles * job.instance_count;
-                ++kept;
+                continue;
             }
+            Pass &pass = job.blend ? m_blend : m_opaque;
+            pass.jobs.push_back(job);
+            pass.jobs.back().first_triangle = pass.triangles;
+            // A shadow map holds both faces of every caster (PLAN 5.6.2).
+            pass.jobs.back().cull_back = job.cull_back && !shadow;
+            pass.triangles += job.triangles * job.instance_count;
         }
-        m_jobs.resize(kept);
         if (shadow || !frame.ground.on)
         {
             return;
@@ -354,24 +384,26 @@ namespace render::cpu
         m_ground.positions.assign(corners.begin(), corners.end());
         m_ground.indices.assign(GROUND_INDICES.begin(), GROUND_INDICES.end());
         // Culled from below, where the plane is not drawn (PLAN 5.6.3).
-        m_jobs.push_back({ .primitive = &m_ground,
-                           .first_instance = 0,
-                           .instance_count = 1,
-                           .triangles = GROUND_INDICES.size() / 3,
-                           .cull_back = true,
-                           .ground = true,
-                           .first_triangle = m_triangles });
-        m_triangles += GROUND_INDICES.size() / 3;
+        m_opaque.jobs.push_back({ .primitive = &m_ground,
+                                  .first_instance = 0,
+                                  .instance_count = 1,
+                                  .triangles = GROUND_INDICES.size() / 3,
+                                  .cull_back = true,
+                                  .ground = true,
+                                  .first_triangle = m_opaque.triangles });
+        m_opaque.triangles += GROUND_INDICES.size() / 3;
     }
 
-    void FrontEnd::bin(const Kernels &kernels, Chunk &chunk, Scratch &scratch, size_t first, size_t end) const
+    void FrontEnd::bin(
+        const Kernels &kernels, const Pass &pass, Chunk &chunk, Scratch &scratch, size_t first, size_t end
+    ) const
     {
         const size_t tiles = size_t{ m_frame.tiles_x } * m_tiles_y;
         chunk.tile_start.assign(tiles + 1, 0);
         SetupBins bins{ .tile_counts = chunk.tile_start.data() };
         make_room(chunk, bins);
 
-        auto job = std::prev(std::ranges::upper_bound(m_jobs, first, {}, &Job::first_triangle));
+        auto job = std::prev(std::ranges::upper_bound(pass.jobs, first, {}, &Job::first_triangle));
         for (size_t g = first; g < end;)
         {
             const size_t copy = (g - job->first_triangle) / job->triangles;
@@ -397,6 +429,7 @@ namespace render::cpu
                             .cull_back = job->cull_back,
                             .flip_winding = job->flip_winding,
                             .masked = job->masked,
+                            .primitive_bits = job->primitive_bits,
                             .x = scratch.x.data(),
                             .y = scratch.y.data(),
                             .depth = scratch.depth.data() };
