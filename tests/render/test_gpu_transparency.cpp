@@ -607,6 +607,64 @@ TEST(gpu_transparency, overflow)
     );
 }
 
+// After a frame that overflowed and rendered again with the grown pool, a smaller frame with fewer
+// layers equals a fresh backend's: neither render of the overflowing frame leaves a list behind,
+// whatever the head pointers' new row stride.
+TEST(gpu_transparency, growth_then_reuse)
+{
+    const prep::PreparedScene scene = stack();
+    frame::FrameDesc smaller = frame_of(BACKGROUND);
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        add_draw(smaller, i, i, class_of(scene.materials[i]));
+    }
+    smaller.view.render_width = WIDTH / 2;
+    smaller.view.render_height = HEIGHT / 2;
+    smaller.view.output_width = WIDTH / 2;
+    smaller.view.output_height = HEIGHT / 2;
+    Pixels fresh;
+    {
+        const GpuBackend owned;
+        upload(*owned, scene);
+        fresh = pixels_of(owned->render(smaller));
+    }
+    render::gpu::PoolReport report;
+    const GpuBackend owned({ .report = &report });
+    render::Backend &gpu = *owned;
+    upload(gpu, scene);
+    static_cast<void>(gpu.render(stack_frame(scene)));
+    ASSERT_EQ(report.growths, 1U);
+    ASSERT_TRUE(pixels_of(gpu.render(smaller)) == fresh);
+}
+
+// The post pass empties every list it composites: the next frame, with the glass moved to the
+// other half, shows none of the first frame's fragments.
+TEST(gpu_transparency, heads_reset)
+{
+    prep::PreparedScene scene;
+    scene.meshes = { square(-3.0), square(-2.0, 10.0, -10.0), square(-2.0, 10.0, 10.0) };
+    scene.materials = { unlit(OPAQUE_COLOR), glass({ 1.0, 0.0, 0.0 }, 0.5, BlendMode::Blend) };
+    std::array<frame::FrameDesc, 2> frames = { frame_of(), frame_of() };
+    for (uint32_t side = 0; side < 2; ++side)
+    {
+        add_draw(frames.at(side), 0, 0, frame::DrawClass::Opaque);
+        add_draw(frames.at(side), 1 + side, 1, frame::DrawClass::Blend);
+    }
+    Pixels fresh;
+    {
+        const GpuBackend owned;
+        upload(*owned, scene);
+        fresh = pixels_of(owned->render(frames[1]));
+    }
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    upload(gpu, scene);
+    const Pixels left = pixels_of(gpu.render(frames[0]));
+    const Pixels right = pixels_of(gpu.render(frames[1]));
+    ASSERT_TRUE(right == fresh);
+    ASSERT_TRUE(left.at(CX / 2, CY) != right.at(CX / 2, CY));
+}
+
 // A pool capped below the frame's nodes renders the transparent passes in strips, halving those
 // that still overflow: the image equals the unconstrained one.
 TEST(gpu_transparency, strips)
@@ -719,8 +777,8 @@ TEST(gpu_transparency, id_at)
     ASSERT_FALSE(gpu.id_at(CX + (CX / 2), CY).has_value());
 }
 
-// A frame without blend draws runs no transparent pass and allocates no pool, head pointers or
-// transmittance target, and its image is the same whether or not the scene has blend materials.
+// A frame without blend draws runs no transparent pass and allocates no pool or head pointers,
+// and its image is the same whether or not the scene has blend materials.
 TEST(gpu_transparency, no_blend_draws)
 {
     render::gpu::PoolReport report{ .capacity = 7 };
