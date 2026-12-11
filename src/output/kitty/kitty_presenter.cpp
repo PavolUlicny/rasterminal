@@ -130,8 +130,9 @@ namespace output
                 }
             }
 
-            // Shared memory sends RGBA as the image holds it; direct transmission compresses.
-            // TODO(4.6): dither direct transmission too if its measurement favors it.
+            // Shared memory sends RGBA as the image holds it, so dithering costs nothing there.
+            // Direct transmission deflates it, and blue-noise dithering about doubled those bytes
+            // per frame on glTF sample models and grew a plain gradient about 80 to 90 times.
             [[nodiscard]] Traits traits() const override
             {
                 return { .keeps_alpha = true, .needs_cell_size = true, .dithers = m_shared_memory };
