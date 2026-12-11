@@ -173,6 +173,8 @@ namespace frame
         scene::dvec3 shadow_anchor;                  // the scene bounds' center
         vec3 eye_from_anchor = { 0.0f, 0.0f, 0.0f }; // eye - shadow_anchor
         GroundPlane ground;
+        // Ambient occlusion's world radius (PLAN 5.7): 2% of the scene bounds' diameter.
+        float ao_radius = 0.0f;
 
         Look look;
         // Environment to world rotation: --environment-rotation around up, after the

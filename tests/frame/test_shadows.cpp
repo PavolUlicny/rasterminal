@@ -601,6 +601,8 @@ TEST(shadows, the_ground_lies_under_the_bounds_for_every_up_axis)
         ASSERT_NEAR(center.y, b.min.y, 1e-5);
         ASSERT_NEAR(center.z, b.center.z, 1e-5);
         ASSERT_NEAR(out.ground.half_extent, static_cast<float>(4.0 * b.radius), 1e-6f);
+        // PLAN 5.7: 2% of the bounds' diameter, whether AO is on or not.
+        ASSERT_NEAR(out.ao_radius, static_cast<float>(0.04 * b.radius), 1e-7f);
     }
     frame::Runtime runtime(s);
     frame::FrameDesc out;

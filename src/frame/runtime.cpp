@@ -35,6 +35,7 @@ namespace frame
     namespace
     {
         constexpr double INF = std::numeric_limits<double>::infinity();
+        constexpr double AO_RADIUS_SHARE = 0.02;
 
         struct UnitScale
         {
@@ -903,6 +904,7 @@ namespace frame
         out.environment_rotation = to_mat4(environment_rotation);
         fill_shadows(input, environment_rotation, out);
         fill_ground(input, eye.position, out);
+        out.ao_radius = static_cast<float>(AO_RADIUS_SHARE * 2.0 * m_bounds.radius);
 
         Dirty &dirty = out.dirty;
         dirty.geometry = fresh || levels_changed || deformed;
