@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -117,14 +116,6 @@ namespace render::cpu::RASTERMINAL_ISA
             return reconstruct::opacity(*m.material, bc, m.u, m.v, m.alpha) >= simd::f32x8(m.material->alpha_cutoff);
         }
 
-        // What raster_triangle keeps of a masked triangle: its Mask, set up at the first row where
-        // a pixel passes depth.
-        struct LazyMask
-        {
-            Mask mask;
-            bool ready = false;
-        };
-
         struct NoMask
         {
         };
@@ -141,9 +132,10 @@ namespace render::cpu::RASTERMINAL_ISA
             return pass;
         }
 
-        // The lanes of `pass` whose opacity reaches the cutoff.
+        // The lanes of `pass` whose opacity reaches the cutoff. `mask` is set up at the first call,
+        // while its material is still null.
         simd::m32x8 keep(
-            LazyMask &mask,
+            Mask &mask,
             const TileJob &job,
             const TriangleSetup &t,
             const simd::m32x8 &pass,
@@ -151,12 +143,11 @@ namespace render::cpu::RASTERMINAL_ISA
             uint32_t y
         ) noexcept
         {
-            if (!mask.ready)
+            if (mask.material == nullptr)
             {
-                set_up_mask(*job.shade, t.instance, t.primitive, mask.mask);
-                mask.ready = true;
+                set_up_mask(*job.shade, t.instance, t.primitive, mask);
             }
-            return pass & mask_keeps(*job.shade, mask.mask, x, y);
+            return pass & mask_keeps(*job.shade, mask, x, y);
         }
 
         // Every pixel of a triangle in one tile: 8x8 blocks rejected by the edges and by depth,
@@ -167,7 +158,7 @@ namespace render::cpu::RASTERMINAL_ISA
         void
         raster_triangle(const TileJob &job, const TriangleSetup &t, std::array<float, TILE_BLOCKS> &floors) noexcept
         {
-            std::conditional_t<Masked, LazyMask, NoMask> mask;
+            std::conditional_t<Masked, Mask, NoMask> mask;
             const auto tile_x = static_cast<int32_t>(job.x);
             const auto tile_y = static_cast<int32_t>(job.y);
             constexpr auto last = static_cast<int32_t>(TILE_SIZE - 1);
