@@ -160,6 +160,8 @@ namespace testing
                 );
                 failed++;
             }
+            // A crash loses what stdout still buffers, and with it the name of the test that crashed.
+            std::fflush(stdout);
         }
         std::printf("\n%d passed, %d failed, %d skipped (%zu total)\n", passed, failed, skipped, registry().size());
         return failed == 0 ? 0 : 1;
