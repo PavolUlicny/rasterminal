@@ -28,3 +28,13 @@ inline real encode_unorm8(real display)
 {
     return floor((srgb_encode(saturate(display)) * 255.0f) + 0.5f);
 }
+
+// The 8-bit code of a linear display value dithered by a blue-noise texel's 8-bit value `noise`
+// (PLAN 5.9): round(255 encoded + n - 0.5) with n = (noise + 0.5) / 256, written as one floor. n
+// stays inside (0, 1), so the code moves at most one step and black and white stay exact; over
+// the 256 texel values the mean code is 255 encoded within 1/512.
+inline real encode_unorm8_dithered(real display, real noise)
+{
+    const real n = (noise + 0.5f) * 0.00390625f;
+    return min(floor((srgb_encode(saturate(display)) * 255.0f) + n), 255.0f);
+}

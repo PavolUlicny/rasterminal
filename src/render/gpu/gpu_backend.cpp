@@ -175,6 +175,7 @@ namespace render
                     .width = width,
                     .height = height,
                     .environment = chosen,
+                    .dither = frame.look.dither,
                     .uploaded = &env,
                     .radiance = m_shading.radiance(),
                     .pixels = m_pixels,

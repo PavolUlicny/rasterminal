@@ -50,6 +50,10 @@ namespace render::cpu
     inline constexpr float ENCODE_FLOOR = 0x1p-13f;
     inline constexpr size_t ENCODE_BUCKETS = (13 * 128) + 1;
 
+    // The blue-noise texture dithering reads (PLAN 5.9), NOISE_SIZE texels square, repeated
+    // across the image from its top-left pixel.
+    inline constexpr uint32_t NOISE_SIZE = 64;
+
     // The core material slots in the order ShadeMaterial::slots and ShadeInstance::uvs list them.
     enum class CoreSlot : uint8_t
     {
@@ -213,6 +217,9 @@ namespace render::cpu
         uint8_t *pixels = nullptr; // RGBA8 rows, sRGB-encoded, straight alpha
         size_t stride = 0;
         const int32_t *encode_table = nullptr; // ENCODE_BUCKETS entries
+        // Look::dither: the noise texels, row-major, each one word with R in the low byte and A
+        // in the high one; null leaves the composite undithered.
+        const int32_t *noise = nullptr;
     };
 
     // A tile's HDR radiance and transmittance between shading and composite (PLAN 5.9), float32

@@ -1,8 +1,8 @@
 #pragma once
 
 // The post pass of PLAN 5.9 on the GPU: tone mapping, the composite over the background and the
-// 8-bit encode of every render pixel, from the radiance target into the packed pixel image the
-// readback copies.
+// 8-bit encode of every render pixel, dithered when the look asks, from the radiance target into
+// the packed pixel image the readback copies. The pass owns the blue-noise texture at NOISE_SLOT.
 
 #include "src/render/background.h"
 #include "src/render/gpu/environments.h"
@@ -22,6 +22,7 @@ namespace render::gpu
         uint32_t width = 0;
         uint32_t height = 0;
         uint32_t environment = 0; // frame::Look::environment
+        bool dither = false;      // frame::Look::dither
         const UploadedEnvironment *uploaded = nullptr;
         TextureHandle radiance;
         TextureHandle pixels;
@@ -30,12 +31,21 @@ namespace render::gpu
     class Post
     {
       public:
+        // Creates the pipeline and uploads the noise.
         explicit Post(Device &device);
+        ~Post();
+
+        Post(const Post &) = delete;
+        Post &operator=(const Post &) = delete;
+        Post(Post &&) = delete;
+        Post &operator=(Post &&) = delete;
 
         // The pass for `frame`.
         [[nodiscard]] Pass pass(const PostFrame &frame) const;
 
       private:
+        Device *m_device;
         PipelineHandle m_pipeline;
+        TextureHandle m_noise;
     };
 } // namespace render::gpu

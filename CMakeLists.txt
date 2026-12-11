@@ -725,6 +725,9 @@ rasterminal_module(render
   SOURCES ${RASTERMINAL_RENDER_SOURCES}
   USES frame prep scene platform math
   LIBS ${RASTERMINAL_RENDER_LIBS})
+# The dithering noise (PLAN 8.2), which each backend keeps its own copy of.
+rasterminal_embed(rasterminal_render NAME assets NAMESPACE assets
+  ITEMS "blue_noise_rgba|${PROJECT_SOURCE_DIR}/assets/blue_noise_64_rgba.bin|u8")
 rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp src/render/cpu/front_end_isa.cpp
   src/render/cpu/raster_isa.cpp src/render/cpu/shade_isa.cpp)
 # The front end's clip matrices feed the snapped vertices, which must not depend on the build's

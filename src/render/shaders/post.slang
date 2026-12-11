@@ -2,9 +2,9 @@
 // it over the background, and encode it as packed RGBA8 (R in the low byte) into an R32 storage
 // image the backend copies to the readback buffer. Packing here rather than storing to an RGBA8
 // image keeps the rounding the shared encode_unorm8 one, which the CPU backend uses too; the
-// hardware's float to unorm conversion may round either way.
+// hardware's float to unorm conversion may round either way. With dithering on, each color
+// channel takes the blue-noise texel under the pixel, from the texture repeated across the image.
 // TODO(4.7a): the supersample downsample and FXAA follow the composite.
-// TODO(4.6a): dithering before the 8-bit encode.
 
 typealias real = float;
 typealias real2 = float2;
@@ -30,6 +30,9 @@ static const uint TONE_AGX = 1;
 static const uint TONE_ACES = 2;
 static const uint SOURCE_EQUIRECT = 1;
 static const uint SOURCE_CUBE = 2;
+// gpu::NOISE_SLOT, and the noise texture's size.
+static const uint NOISE_SLOT = 2;
+static const uint NOISE_SIZE = 64;
 
 // The layout of PostPush in src/render/gpu/post.cpp.
 struct Push
@@ -48,6 +51,7 @@ struct Push
     uint sampler;
     float scale;    // render::Background::scale, for the environment's own samples
     float exposure; // 2^EV, for the radiance target
+    uint dither;    // frame::Look::dither
 };
 
 [[vk::push_constant]] ConstantBuffer<Push> push;
@@ -74,13 +78,23 @@ float3 tonemap(float3 c)
     }
 }
 
-uint pack(float3 display, float alpha)
+uint pack(uint2 pixel, float3 display, float alpha)
 {
-    const uint r = uint(encode_unorm8(display.x));
-    const uint g = uint(encode_unorm8(display.y));
-    const uint b = uint(encode_unorm8(display.z));
+    float3 codes;
+    if (push.dither == 0)
+    {
+        codes = float3(encode_unorm8(display.x), encode_unorm8(display.y), encode_unorm8(display.z));
+    }
+    else
+    {
+        // The texture is RGBA8 unorm: scaling back by 255 and rounding gives the texel's bytes.
+        const float4 texel = textures[NOISE_SLOT].Load(int3(int2(pixel % NOISE_SIZE), 0));
+        const float3 noise = floor((texel.xyz * 255.0) + 0.5);
+        codes = float3(encode_unorm8_dithered(display.x, noise.x), encode_unorm8_dithered(display.y, noise.y),
+                       encode_unorm8_dithered(display.z, noise.z));
+    }
     const uint a = uint(floor((saturate(alpha) * 255.0) + 0.5));
-    return r | (g << 8) | (b << 16) | (a << 24);
+    return uint(codes.x) | (uint(codes.y) << 8) | (uint(codes.z) << 16) | (a << 24);
 }
 
 // The environment's radiance along the pixel's ray, as the background shows it.
@@ -122,7 +136,7 @@ void post(uint3 id: SV_DispatchThreadID)
         const float3 premultiplied = tonemap(exposed);
         const float alpha = max(1.0 - transmittance, max(premultiplied.x, max(premultiplied.y, premultiplied.z)));
         const float3 straight = alpha < (1.0 / 255.0) ? float3(0.0, 0.0, 0.0) : premultiplied / alpha;
-        pixels[id.xy] = pack(straight, alpha);
+        pixels[id.xy] = pack(id.xy, straight, alpha);
         return;
     }
     float3 background = float3(0.0, 0.0, 0.0);
@@ -141,5 +155,5 @@ void post(uint3 id: SV_DispatchThreadID)
         transmittance = 0.0;
     }
     const float3 t = float3(transmittance, transmittance, transmittance);
-    pixels[id.xy] = pack(display_color(tonemap(exposed), t, background), 1.0);
+    pixels[id.xy] = pack(id.xy, display_color(tonemap(exposed), t, background), 1.0);
 }

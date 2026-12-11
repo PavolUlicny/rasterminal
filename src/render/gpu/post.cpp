@@ -5,11 +5,13 @@
 #include "src/render/gpu/environments.h"
 #include "src/render/gpu/layer.h"
 
+#include "rasterminal_render_assets.h"
 #include "rasterminal_render_shaders.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <span>
 #include <utility>
 #include <vector>
@@ -35,12 +37,15 @@ namespace render::gpu
             uint32_t sampler = 0;
             float scale = 1.0f;
             float exposure = 1.0f;
+            uint32_t dither = 0;
         };
         // No padding: the shader lays the members out back to back.
-        static_assert(sizeof(PostPush) == (5 * 16) + (9 * 4));
+        static_assert(sizeof(PostPush) == (5 * 16) + (10 * 4));
         static_assert(sizeof(PostPush) <= MAX_PUSH_CONSTANT_BYTES);
 
-        constexpr uint32_t GROUP_SIZE = 8; // post.slang's numthreads per axis
+        constexpr uint32_t GROUP_SIZE = 8;  // post.slang's numthreads per axis
+        constexpr uint32_t NOISE_SIZE = 64; // post.slang's NOISE_SIZE
+        static_assert(std::size(assets::blue_noise_rgba) == size_t{ NOISE_SIZE } * NOISE_SIZE * 4);
 
         template <size_t N> Shader shader(const uint32_t (&words)[N])
         {
@@ -54,9 +59,22 @@ namespace render::gpu
     } // namespace
 
     Post::Post(Device &device)
-        : m_pipeline(device.create_pipeline(ComputePipelineDesc{
-              .shader = shader(shaders::post), .push_constant_bytes = sizeof(PostPush), .name = "post" }))
+        : m_device(&device),
+          m_pipeline(device.create_pipeline(ComputePipelineDesc{
+              .shader = shader(shaders::post), .push_constant_bytes = sizeof(PostPush), .name = "post" })),
+          m_noise(device.create_texture({ .format = Format::RGBA8Unorm,
+                                          .width = NOISE_SIZE,
+                                          .height = NOISE_SIZE,
+                                          .usage = { .sampled = true },
+                                          .name = "blue noise" }))
     {
+        device.write_texture(m_noise, 0, 0, std::as_bytes(std::span(assets::blue_noise_rgba)));
+        device.set_texture_slot(NOISE_SLOT, m_noise, View::Default);
+    }
+
+    Post::~Post()
+    {
+        m_device->destroy(m_noise);
     }
 
     Pass Post::pass(const PostFrame &frame) const
@@ -84,12 +102,17 @@ namespace render::gpu
         push.sampler = cube ? CUBE_SAMPLER : EQUIRECT_SAMPLER;
         push.scale = background.scale;
         push.exposure = frame.exposure;
+        push.dither = frame.dither ? 1 : 0;
 
         std::vector<Access> accesses = { { .texture = frame.pixels, .usage = Usage::StorageWrite },
                                          { .texture = frame.radiance, .usage = Usage::StorageRead } };
         if (sampling)
         {
             accesses.push_back({ .texture = cube ? env.specular : env.background, .usage = Usage::Sampled });
+        }
+        if (frame.dither)
+        {
+            accesses.push_back({ .texture = m_noise, .usage = Usage::Sampled });
         }
         return Pass{ .name = "post",
                      .accesses = std::move(accesses),

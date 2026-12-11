@@ -774,12 +774,9 @@ namespace render::cpu::RASTERMINAL_ISA
             return simd::select((offset & 0xffff) >= (entry & 0x1ffff), code + 1, code);
         }
 
-        // A display color and alpha codes to RGBA8 pixels, one word each in memory order.
-        i32x8 encode(const int32_t *table, const real3 &display, const i32x8 &alpha) noexcept
+        // RGBA8 pixels from color and alpha codes, one word each in memory order.
+        i32x8 pack(const i32x8 &r, const i32x8 &g, const i32x8 &b, const i32x8 &alpha) noexcept
         {
-            const i32x8 r = encode_unorm8(table, display.x);
-            const i32x8 g = encode_unorm8(table, display.y);
-            const i32x8 b = encode_unorm8(table, display.z);
             if constexpr (std::endian::native == std::endian::little)
             {
                 return r | (g << 8) | (b << 16) | (alpha << 24);
@@ -788,6 +785,27 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 return (r << 24) | (g << 16) | (b << 8) | alpha;
             }
+        }
+
+        // A display color and alpha codes to RGBA8 pixels. With ShadeFrame::noise, the color
+        // channels of the run at x0 in row y take the texels under them; x0 is a multiple of 8,
+        // so the run's texels are adjacent.
+        i32x8 encode(const ShadeFrame &f, uint32_t x0, uint32_t y, const real3 &display, const i32x8 &alpha) noexcept
+        {
+            if (f.noise == nullptr)
+            {
+                return pack(
+                    encode_unorm8(f.encode_table, display.x), encode_unorm8(f.encode_table, display.y),
+                    encode_unorm8(f.encode_table, display.z), alpha
+                );
+            }
+            const i32x8 texels = simd::loadu(f.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
+            const auto channel = [&](const f32x8 &value, int shift)
+            {
+                const f32x8 noise = simd::to_f32((texels >> shift) & 0xff);
+                return simd::trunc_to_i32(wide::encode_unorm8_dithered(value, noise));
+            };
+            return pack(channel(display.x, 0), channel(display.y, 8), channel(display.z, 16), alpha);
         }
 
         real3 tone_map(frame::ToneMapper mapper, const real3 &c) noexcept
@@ -872,7 +890,13 @@ namespace render::cpu::RASTERMINAL_ISA
         // Tone mapping, the stand-in, the background blend and the encode of one run of eight
         // pixels.
         i32x8 finish_run(
-            const ShadeFrame &f, const real3 &exposed, const f32x8 &t, const m32x8 &covered, const real3 &back
+            const ShadeFrame &f,
+            uint32_t x0,
+            uint32_t y,
+            const real3 &exposed,
+            const f32x8 &t,
+            const m32x8 &covered,
+            const real3 &back
         ) noexcept
         {
             const Background &bg = f.background;
@@ -890,11 +914,10 @@ namespace render::cpu::RASTERMINAL_ISA
                 const i32x8 alpha_codes = simd::trunc_to_i32(
                     simd::select(visible, wide::floor((wide::saturate(alpha) * 255.0f) + 0.5f), f32x8(0.0f))
                 );
-                return encode(f.encode_table, wide::select(visible, mapped / divisor, real3(0.0f)), alpha_codes);
+                return encode(f, x0, y, wide::select(visible, mapped / divisor, real3(0.0f)), alpha_codes);
             }
-            // TODO(4.6): look.dither dithers the display color before encoding.
             // TODO(5.2): edges and the overlay draw over the composite.
-            return encode(f.encode_table, wide::display_color(mapped, real3(t), back), i32x8(255));
+            return encode(f, x0, y, wide::display_color(mapped, real3(t), back), i32x8(255));
         }
 
         // One run that holds geometry or shows the environment.
@@ -949,13 +972,13 @@ namespace render::cpu::RASTERMINAL_ISA
                 t = simd::select(covered, t, f32x8(0.0f));
             }
             // TODO(4.7): the supersampling resolve, and FXAA when look.fxaa is on.
-            return finish_run(f, exposed, t, covered, back);
+            return finish_run(f, x0, y, exposed, t, covered, back);
         }
     } // namespace
 
     // The composite of PLAN 5.9. A run without geometry holds no radiance (shade_tile skips it):
-    // it is black with full transmittance. Outside the environment background every such run of a
-    // row gives the same pixels, computed once per row by the same finish_run.
+    // it is black with full transmittance. Outside the environment background and dithering every
+    // such run of a row gives the same pixels, computed once per row by the same finish_run.
     void RASTERMINAL_KERNEL_CALL
     composite_tile(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
@@ -1004,11 +1027,11 @@ namespace render::cpu::RASTERMINAL_ISA
                 const m32x8 covered = simd::loadu(tile.instance + offset) != simd::u32x8(NO_GEOMETRY);
                 const bool empty = simd::bitmask(covered) == 0;
                 i32x8 run;
-                if (empty && !sampled)
+                if (empty && !sampled && f.noise == nullptr)
                 {
                     if (!have_empty)
                     {
-                        empty_run = finish_run(f, empty_radiance, f32x8(1.0f), covered, back);
+                        empty_run = finish_run(f, x0, y, empty_radiance, f32x8(1.0f), covered, back);
                         have_empty = true;
                     }
                     run = empty_run;

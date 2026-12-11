@@ -15,11 +15,12 @@
 
 namespace render::gpu
 {
-    // Bindless slots: the depth target takes 0 (visibility.h), the BRDF table 1, and environment
-    // i its specular cube at FIRST_ENVIRONMENT_SLOT + 2i and its background one slot later.
-    // Material textures follow the environments.
+    // Bindless slots: the depth target takes 0 (visibility.h), the BRDF table 1, the dithering
+    // noise 2 (post.h), and environment i its specular cube at FIRST_ENVIRONMENT_SLOT + 2i and its
+    // background one slot later. Material textures follow the environments.
     inline constexpr uint32_t BRDF_SLOT = 1;
-    inline constexpr uint32_t FIRST_ENVIRONMENT_SLOT = 2;
+    inline constexpr uint32_t NOISE_SLOT = 2;
+    inline constexpr uint32_t FIRST_ENVIRONMENT_SLOT = 3;
     inline constexpr uint32_t SLOTS_PER_ENVIRONMENT = 2;
 
     // Sampler slots. The panorama wraps around and clamps at the poles (prep::sample_equirect);

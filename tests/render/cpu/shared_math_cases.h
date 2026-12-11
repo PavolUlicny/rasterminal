@@ -673,6 +673,20 @@ namespace shared_math_cases
         { 1.0f, 3.0f, 0.0f, 0.2f, -0.1f, 0.0f },
     } };
 
+    // A linear display value and an 8-bit noise texel.
+    constexpr std::array<Domain, 2> DITHER_DOMAINS = { { { 0.0, 1.0, false }, { 0.0, 255.0, false } } };
+    // Black and white at both noise ends, which stay exact, values outside [0, 1], which saturate
+    // clamps, and mid gray.
+    constexpr std::array<Input, 7> DITHER_EDGES = { {
+        { 0.0f, 0.0f },
+        { 0.0f, 255.0f },
+        { 1.0f, 0.0f },
+        { 1.0f, 255.0f },
+        { -1.0f, 255.0f },
+        { 2.0f, 0.0f },
+        { 0.5f, 127.0f },
+    } };
+
     // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
     // them for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a
     // factor of about 1 + ln(2) |y log2 x| e. The others are the largest error seen on x86-64,
@@ -684,9 +698,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV and NVIDIA showed, rounded up by about half,
     // except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2], 3 ulp
     // elsewhere).
-    inline const std::array<Case, 48> &cases()
+    inline const std::array<Case, 49> &cases()
     {
-        static const std::array<Case, 48> all = { {
+        static const std::array<Case, 49> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -999,6 +1013,19 @@ namespace shared_math_cases
               0.0,
               FXAA_OFFSET_EDGES,
               4e-7,
+              0.0 },
+            // A code is a floor, so an error in the encode below a step can still move it by one
+            // where the floor's argument lies near a whole number.
+            { SharedFn::EncodeUnorm8Dithered,
+              "encode_unorm8_dithered",
+              2,
+              1,
+              {},
+              DITHER_DOMAINS,
+              1.0,
+              0.0,
+              DITHER_EDGES,
+              1.0,
               0.0 },
         } };
         return all;
@@ -1543,6 +1570,14 @@ namespace shared_math_cases
             return { reference::fxaa_subpixel(x), 0.0, 0.0 };
         case SharedFn::FxaaOffset:
             return { reference::fxaa_offset(x), 0.0, 0.0 };
+        case SharedFn::EncodeUnorm8Dithered:
+            return {
+                std::min(
+                    std::floor((reference::srgb_encode(reference::clamp01(x[0])) * 255.0) + ((x[1] + 0.5) / 256.0)),
+                    255.0
+                ),
+                0.0, 0.0
+            };
         }
         return {};
     }

@@ -223,6 +223,9 @@ void evaluate(uint3 id: SV_DispatchThreadID)
     case 47:
         r.x = fxaa_offset(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4), arg(i, 5));
         break;
+    case 48:
+        r.x = encode_unorm8_dithered(arg(i, 0), arg(i, 1));
+        break;
     default:
         break;
     }

@@ -321,6 +321,9 @@ namespace render::cpu::RASTERMINAL_ISA
             case SharedFn::FxaaOffset:
                 scalar_n<6>(a, [](X x) { return scalar::fxaa_offset(x[0], x[1], x[2], x[3], x[4], x[5]); });
                 break;
+            case SharedFn::EncodeUnorm8Dithered:
+                scalar_n<2>(a, [](X x) { return scalar::encode_unorm8_dithered(x[0], x[1]); });
+                break;
             }
         }
 
@@ -524,6 +527,9 @@ namespace render::cpu::RASTERMINAL_ISA
                 break;
             case SharedFn::FxaaOffset:
                 wide_n<6>(a, [](X x) { return wide::fxaa_offset(x[0], x[1], x[2], x[3], x[4], x[5]); });
+                break;
+            case SharedFn::EncodeUnorm8Dithered:
+                wide_n<2>(a, [](X x) { return wide::encode_unorm8_dithered(x[0], x[1]); });
                 break;
             }
         }

@@ -1119,3 +1119,23 @@ Kontrast 04" by Grzegorz Wronkowski, from Poly Haven
 embedded unchanged as the default environment. It is published under CC0 1.0
 Universal (https://creativecommons.org/publicdomain/zero/1.0/), which waives
 copyright and related rights; no notice is required.
+
+================================================================================
+Free blue noise textures (http://momentsingraphics.de/BlueNoise.html)
+================================================================================
+
+assets/blue_noise_64_rgba.bin holds the 64 by 64 texels of Data/64_64/LDR_RGBA_0.png
+by Christoph Peters, from his free blue noise textures
+(http://momentsingraphics.de/Media/BlueNoise/FreeBlueNoiseTextures.zip), as raw
+8-bit RGBA rows, top row first, with the PNG decoded and nothing else changed. It
+is the dithering noise. Its license reads:
+
+To the extent possible under law, Christoph Peters has waived all copyright and
+related or neighboring rights to the files in this directory and its
+subdirectories. This work is published from: Germany.
+
+The work is made available under the terms of the Creative Commons CC0 Public
+Domain Dedication.
+
+For more information please visit:
+https://creativecommons.org/publicdomain/zero/1.0/

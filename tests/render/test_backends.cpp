@@ -20,6 +20,8 @@
 #include "tests/parity/image_diff.h"
 #include "tests/render/gpu_test.h"
 
+#include "rasterminal_render_assets.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -27,6 +29,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numbers>
@@ -308,6 +311,20 @@ namespace
             return static_cast<uint8_t>(std::floor((one(SharedFn::SrgbEncode, saturated) * 255.0f) + 0.5f));
         }
 
+        // encode_unorm8_dithered of shared/background.slang with an 8-bit noise texel.
+        [[nodiscard]] uint8_t dithered(float display, uint8_t texel) const
+        {
+            const float noise = texel;
+            float out = 0.0f;
+            render::cpu::SharedArrays a;
+            a.in[0] = &display;
+            a.in[1] = &noise;
+            a.out[0] = &out;
+            a.count = 1;
+            m_kernels->shared_scalar(SharedFn::EncodeUnorm8Dithered, a);
+            return static_cast<uint8_t>(out);
+        }
+
         [[nodiscard]] std::array<uint8_t, 4> opaque(const vec3 &display) const
         {
             return { code(display.x), code(display.y), code(display.z), 255 };
@@ -327,6 +344,15 @@ namespace
     {
         const uint8_t *p = image.row(y) + (size_t{ x } * 4);
         return { p[0], p[1], p[2], p[3] };
+    }
+
+    constexpr uint32_t NOISE_SIZE = 64;
+
+    // Channel c of the blue-noise texel the output pixel (x, y) takes.
+    uint8_t noise_at(uint32_t x, uint32_t y, size_t c)
+    {
+        const size_t texel = (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x % NOISE_SIZE);
+        return assets::blue_noise_rgba[(texel * 4) + c];
     }
 
     SharedFn shared_tonemap(frame::ToneMapper mapper)
@@ -364,6 +390,16 @@ namespace
         frame::Look missing = look_of(frame::Background::Environment);
         missing.environment = 7;
         out.push_back({ "missing environment", missing, true });
+        // Dithered codes sit on boundaries that the backends' sRGB encodes may round apart.
+        frame::Look dithered = look_of(frame::Background::Gradient);
+        dithered.dither = true;
+        out.push_back({ "dithered gradient", dithered, false });
+        // AgX lifts black, so empty pixels get an alpha between 0 and 255 to keep.
+        frame::Look lifted = look_of(frame::Background::Environment);
+        lifted.transparent_background = true;
+        lifted.tone_mapper = frame::ToneMapper::Agx;
+        lifted.dither = true;
+        out.push_back({ "dithered transparent", lifted, false });
         for (const frame::ToneMapper mapper : { frame::ToneMapper::KhronosNeutral, frame::ToneMapper::Agx,
                                                 frame::ToneMapper::Aces, frame::ToneMapper::None })
         {
@@ -677,6 +713,161 @@ TEST(backends, cpu_release_keeps_what_the_cpu_backend_renders_from)
     ASSERT_EQ(scene.environments[0].background.texels.size(), size_t{ 16 });
     ASSERT_TRUE(scene.brdf_table != nullptr);
     ASSERT_TRUE(upload_refused(*cpu, scene));
+}
+
+namespace
+{
+    // Each code is the shared dithered encode of the flat color with the texel under the pixel,
+    // so the codes repeat every 64 pixels and stay within a step of the undithered code, and over
+    // one period they average to the unrounded 255 encoded. The color's fractions (1/4, 3/4 and
+    // 1/2 of a step) put every texel half a noise step from a code boundary, which the backends'
+    // sRGB encodes cannot cross.
+    void expect_flat_dither(render::Backend &backend)
+    {
+        // The CPU backend renders from the scene in place.
+        const prep::PreparedScene scene = environments_scene();
+        upload(backend, scene);
+        const SharedMath shared;
+        // Past two periods each way, with a partial run at the right edge.
+        constexpr uint32_t width = 150;
+        constexpr uint32_t height = 140;
+        frame::Look look = look_of(frame::Background::Color);
+        look.background_colors[0] = vec3{ 100.25f, 37.75f, 200.5f } / 255.0f;
+        look.dither = true;
+        const render::Image &image = backend.render(frame_of(width, height, look));
+        ASSERT_FALSE(image.has_alpha);
+        const vec3 display = shared.decode(look.background_colors[0]);
+        const std::array<float, 3> channels = { display.x, display.y, display.z };
+        const std::array<uint8_t, 4> plain = shared.opaque(display);
+        std::array<double, 3> sums{};
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                const std::array<uint8_t, 4> got = pixel(image, x, y);
+                ASSERT_EQ(static_cast<int>(got[3]), 255);
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    ASSERT_EQ(
+                        static_cast<int>(got[c]), static_cast<int>(shared.dithered(channels[c], noise_at(x, y, c)))
+                    );
+                    ASSERT_TRUE(std::abs(static_cast<int>(got[c]) - static_cast<int>(plain[c])) <= 1);
+                    if (x < NOISE_SIZE && y < NOISE_SIZE)
+                    {
+                        sums[c] += got[c];
+                    }
+                }
+                if (x >= NOISE_SIZE)
+                {
+                    ASSERT_TRUE(got == pixel(image, x - NOISE_SIZE, y));
+                }
+                if (y >= NOISE_SIZE)
+                {
+                    ASSERT_TRUE(got == pixel(image, x, y - NOISE_SIZE));
+                }
+            }
+        }
+        // Each channel holds every byte 16 times, so the mean misses by at most 1/512.
+        for (size_t c = 0; c < 3; ++c)
+        {
+            const double mean = sums[c] / double{ NOISE_SIZE * NOISE_SIZE };
+            const double unrounded = 255.0 * static_cast<double>(shared.one(SharedFn::SrgbEncode, channels[c]));
+            ASSERT_NEAR(mean, unrounded, 1.0 / 256.0);
+        }
+    }
+
+    // `dithered` against `plain`: every alpha equal, every color code within one step. Returns
+    // whether any code moved.
+    bool expect_dither_of(const std::vector<uint8_t> &plain, const std::vector<uint8_t> &dithered, const char *what)
+    {
+        ASSERT_EQ(plain.size(), dithered.size());
+        bool moved = false;
+        for (size_t i = 0; i < plain.size(); ++i)
+        {
+            const int difference = static_cast<int>(dithered[i]) - static_cast<int>(plain[i]);
+            if (i % 4 == 3 ? difference != 0 : std::abs(difference) > 1)
+            {
+                ASSERT_FAIL(
+                    std::string(what) + ": byte " + std::to_string(i) + " moved by " + std::to_string(difference)
+                );
+            }
+            moved = moved || difference != 0;
+        }
+        return moved;
+    }
+
+    // Turning dithering off again gives the undithered bytes, alpha never moves, and the gradient,
+    // whose values fall between codes, does move. The solid color's sRGB values are whole codes,
+    // which noise below one step leaves exact.
+    void expect_dither_toggles(render::Backend &backend)
+    {
+        // The CPU backend renders from the scene in place.
+        const prep::PreparedScene scene = environments_scene();
+        upload(backend, scene);
+        for (const Case &c : cases())
+        {
+            frame::Look look = c.look;
+            look.dither = false;
+            const frame::FrameDesc plain_frame = frame_of(203, 117, look, 0.3f, 0.2f);
+            const std::vector<uint8_t> plain = bytes_of(backend.render(plain_frame));
+            look.dither = true;
+            const std::vector<uint8_t> dithered = bytes_of(backend.render(frame_of(203, 117, look, 0.3f, 0.2f)));
+            const bool moved = expect_dither_of(plain, dithered, c.name);
+            if (look.background == frame::Background::Gradient && !moved)
+            {
+                ASSERT_FAIL(std::string(c.name) + ": dithering changed nothing");
+            }
+            ASSERT_TRUE(bytes_of(backend.render(plain_frame)) == plain);
+        }
+    }
+} // namespace
+
+// The asset is the 64 by 64 RGBA texels of Peters' LDR_RGBA_0, whose every channel holds each
+// byte value exactly 16 times; a truncated or reordered copy breaks one of the counts.
+TEST(backends, blue_noise_asset)
+{
+    ASSERT_EQ(std::size(assets::blue_noise_rgba), size_t{ NOISE_SIZE } * NOISE_SIZE * 4);
+    for (size_t c = 0; c < 4; ++c)
+    {
+        std::array<int, 256> counts{};
+        for (uint32_t y = 0; y < NOISE_SIZE; ++y)
+        {
+            for (uint32_t x = 0; x < NOISE_SIZE; ++x)
+            {
+                ++counts[noise_at(x, y, c)];
+            }
+        }
+        ASSERT_TRUE(std::ranges::all_of(counts, [](int n) { return n == 16; }));
+    }
+    // The PNG's first texel, in its channel order.
+    ASSERT_TRUE(
+        (std::array<uint8_t, 4>{ noise_at(0, 0, 0), noise_at(0, 0, 1), noise_at(0, 0, 2), noise_at(0, 0, 3) } ==
+         std::array<uint8_t, 4>{ 94, 219, 134, 96 })
+    );
+}
+
+TEST(backends, cpu_dither_flat_color)
+{
+    platform::ThreadPool pool(4);
+    expect_flat_dither(*cpu_backend(pool));
+}
+
+TEST(backends, cpu_dither_toggles)
+{
+    platform::ThreadPool pool(4);
+    expect_dither_toggles(*cpu_backend(pool));
+}
+
+TEST(backends, gpu_dither_flat_color)
+{
+    const gpu_test::GpuBackend gpu;
+    expect_flat_dither(*gpu);
+}
+
+TEST(backends, gpu_dither_toggles)
+{
+    const gpu_test::GpuBackend gpu;
+    expect_dither_toggles(*gpu);
 }
 
 TEST(backends, cpu_threads_identical)

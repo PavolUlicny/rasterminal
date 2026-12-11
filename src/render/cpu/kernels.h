@@ -67,6 +67,7 @@ namespace render::cpu
         FxaaOrientation,
         FxaaSubpixel,
         FxaaOffset,
+        EncodeUnorm8Dithered,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

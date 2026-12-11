@@ -17,11 +17,14 @@
 #include "src/render/image.h"
 #include "src/render/queries.h"
 
+#include "rasterminal_render_assets.h"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -103,6 +106,16 @@ namespace render
             CpuBackend(platform::ThreadPool &pool, const cpu::Kernels &kernels) : m_pool(pool), m_kernels(kernels)
             {
                 m_kernels.fill_encode_table(m_encode_table.data());
+                static_assert(std::size(assets::blue_noise_rgba) == size_t{ cpu::NOISE_SIZE } * cpu::NOISE_SIZE * 4);
+                const uint8_t *texel = assets::blue_noise_rgba;
+                for (int32_t &word : m_noise)
+                {
+                    word = static_cast<int32_t>(
+                        uint32_t{ texel[0] } | (uint32_t{ texel[1] } << 8U) | (uint32_t{ texel[2] } << 16U) |
+                        (uint32_t{ texel[3] } << 24U)
+                    );
+                    texel += 4;
+                }
             }
             ~CpuBackend() override = default;
 
@@ -194,6 +207,7 @@ namespace render
                 shade.pixels = m_pixels.data();
                 shade.stride = stride;
                 shade.encode_table = m_encode_table.data();
+                shade.noise = frame.look.dither ? m_noise.data() : nullptr;
                 const Clock::time_point binned = Clock::now();
                 const std::vector<cpu::BinChunk> &chunks = m_front_end.chunks();
                 const uint32_t tiles_x = m_front_end.tiles_x();
@@ -340,6 +354,7 @@ namespace render
             cpu::FrontEnd m_front_end;
             std::vector<uint8_t> m_pixels;
             std::array<int32_t, cpu::ENCODE_BUCKETS> m_encode_table{};
+            std::array<int32_t, size_t{ cpu::NOISE_SIZE } * cpu::NOISE_SIZE> m_noise{};
             std::vector<SlotScratch> m_slots; // per pool slot
             Image m_image;
             FrameStats m_stats;

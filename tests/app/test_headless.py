@@ -140,11 +140,16 @@ class HeadlessTest(unittest.TestCase):
         width, height, channels, rows = read_png(path)
         self.assertEqual((width, height, channels), (64, 48, 3))
         # The fixture covers a band across the middle and leaves the left and right columns to the
-        # background: a vertical gradient, light at the top.
+        # background: a vertical gradient, light at the top. PNG output dithers, which moves each code
+        # by at most one step.
+        def near(a, b):
+            return all(abs(x - y) <= 1 for x, y in zip(a, b))
+
         for row in rows:
-            self.assertEqual(row[:3], row[-3:])
+            self.assertTrue(near(row[:3], row[-3:]), (row[:3], row[-3:]))
         self.assertGreater(sum(rows[0][:3]), sum(rows[-1][:3]))
-        self.assertTrue(any(row != row[:3] * width for row in rows), "no geometry drawn")
+        self.assertTrue(any(not near(row[x:x + 3], row[:3]) for row in rows for x in range(0, len(row), 3)),
+                        "no geometry drawn")
 
     def test_default_size(self):
         proc, path = self.output("default.png", "--backend", "cpu")
