@@ -698,9 +698,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV and NVIDIA showed, rounded up by about half,
     // except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2], 3 ulp
     // elsewhere).
-    inline const std::array<Case, 49> &cases()
+    inline const std::array<Case, 51> &cases()
     {
-        static const std::array<Case, 49> all = { {
+        static const std::array<Case, 51> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -1027,6 +1027,9 @@ namespace shared_math_cases
               DITHER_EDGES,
               1.0,
               0.0 },
+            // Codes are floors, as for encode_unorm8_dithered.
+            { SharedFn::Unorm8Code, "unorm8_code", 1, 1, { -0.5, 1.5, false }, {}, 1.0, 0.0, {}, 1.0, 0.0 },
+            { SharedFn::DitherCode, "dither_code", 2, 1, {}, DITHER_DOMAINS, 1.0, 0.0, DITHER_EDGES, 1.0, 0.0 },
         } };
         return all;
     }
@@ -1570,6 +1573,11 @@ namespace shared_math_cases
             return { reference::fxaa_subpixel(x), 0.0, 0.0 };
         case SharedFn::FxaaOffset:
             return { reference::fxaa_offset(x), 0.0, 0.0 };
+        case SharedFn::Unorm8Code:
+            return { std::floor((reference::clamp01(x[0]) * 255.0) + 0.5), 0.0, 0.0 };
+        case SharedFn::DitherCode:
+            return { std::min(std::floor((reference::clamp01(x[0]) * 255.0) + ((x[1] + 0.5) / 256.0)), 255.0), 0.0,
+                     0.0 };
         case SharedFn::EncodeUnorm8Dithered:
             return {
                 std::min(

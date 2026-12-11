@@ -226,6 +226,12 @@ void evaluate(uint3 id: SV_DispatchThreadID)
     case 48:
         r.x = encode_unorm8_dithered(arg(i, 0), arg(i, 1));
         break;
+    case 49:
+        r.x = unorm8_code(arg(i, 0));
+        break;
+    case 50:
+        r.x = dither_code(arg(i, 0), arg(i, 1));
+        break;
     default:
         break;
     }

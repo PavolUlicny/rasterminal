@@ -324,6 +324,12 @@ namespace render::cpu::RASTERMINAL_ISA
             case SharedFn::EncodeUnorm8Dithered:
                 scalar_n<2>(a, [](X x) { return scalar::encode_unorm8_dithered(x[0], x[1]); });
                 break;
+            case SharedFn::Unorm8Code:
+                scalar_n<1>(a, [](X x) { return scalar::unorm8_code(x[0]); });
+                break;
+            case SharedFn::DitherCode:
+                scalar_n<2>(a, [](X x) { return scalar::dither_code(x[0], x[1]); });
+                break;
             }
         }
 
@@ -530,6 +536,12 @@ namespace render::cpu::RASTERMINAL_ISA
                 break;
             case SharedFn::EncodeUnorm8Dithered:
                 wide_n<2>(a, [](X x) { return wide::encode_unorm8_dithered(x[0], x[1]); });
+                break;
+            case SharedFn::Unorm8Code:
+                wide_n<1>(a, [](X x) { return wide::unorm8_code(x[0]); });
+                break;
+            case SharedFn::DitherCode:
+                wide_n<2>(a, [](X x) { return wide::dither_code(x[0], x[1]); });
                 break;
             }
         }
