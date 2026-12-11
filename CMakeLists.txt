@@ -1009,9 +1009,11 @@ if(RASTERMINAL_BUILD_TESTS)
       tests/render/test_gpu_selection.cpp
       tests/render/test_gpu_layer.cpp
       tests/render/test_gpu_shading.cpp
+      tests/render/test_gpu_shadows.cpp
       tests/render/test_gpu_shared_math.cpp
       tests/render/test_gpu_visibility.cpp)
-    set_property(SOURCE tests/render/test_gpu_shading.cpp tests/render/test_gpu_shared_math.cpp APPEND PROPERTY
+    set_property(SOURCE tests/render/test_gpu_shading.cpp tests/render/test_gpu_shadows.cpp
+      tests/render/test_gpu_shared_math.cpp APPEND PROPERTY
       COMPILE_OPTIONS $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
       ${RASTERMINAL_CLANG_CL_STRICT_FP})
     rasterminal_embed_shaders(rasterminal_tests NAMESPACE test_shaders DIR tests/render/shaders
@@ -1020,7 +1022,8 @@ if(RASTERMINAL_BUILD_TESTS)
         layer_fill layer_test.slang fill compute
         layer_sample_row layer_test.slang sample_row compute
         layer_upper_half layer_test.slang upper_half vertex
-        layer_solid layer_test.slang solid fragment)
+        layer_solid layer_test.slang solid fragment
+        shadow_probe shadow_probe.slang probe compute)
   endif()
 
   # The parity image comparison (PLAN 9.3), run by tools/parity.py. It builds with the tests so
