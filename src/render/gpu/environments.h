@@ -16,19 +16,24 @@
 namespace render::gpu
 {
     // Bindless slots: the depth target takes 0 (visibility.h), the BRDF table 1, the dithering
-    // noise 2 (post.h), and environment i its specular cube at FIRST_ENVIRONMENT_SLOT + 2i and its
-    // background one slot later. Material textures follow the environments.
+    // noise 2 (post.h), shadow map i FIRST_SHADOW_MAP_SLOT + i (shadows.h), and environment i its
+    // specular cube at FIRST_ENVIRONMENT_SLOT + 2i and its background one slot later. Material
+    // textures follow the environments.
     inline constexpr uint32_t BRDF_SLOT = 1;
     inline constexpr uint32_t NOISE_SLOT = 2;
-    inline constexpr uint32_t FIRST_ENVIRONMENT_SLOT = 3;
+    inline constexpr uint32_t FIRST_SHADOW_MAP_SLOT = 3;
+    inline constexpr uint32_t SHADOW_MAP_SLOTS = 4;
+    inline constexpr uint32_t FIRST_ENVIRONMENT_SLOT = FIRST_SHADOW_MAP_SLOT + SHADOW_MAP_SLOTS;
     inline constexpr uint32_t SLOTS_PER_ENVIRONMENT = 2;
 
     // Sampler slots. The panorama wraps around and clamps at the poles (prep::sample_equirect);
-    // backgrounds read level 0 only. Material samplers follow.
+    // backgrounds read level 0 only. Shadow maps are read by gathers of nearest texels, with depth
+    // 0 outside the map (shadows.h). Material samplers follow.
     inline constexpr uint32_t EQUIRECT_SAMPLER = 0;
     inline constexpr uint32_t CUBE_SAMPLER = 1;
     inline constexpr uint32_t TRILINEAR_CLAMP_SAMPLER = 2; // the specular levels and the BRDF table
-    inline constexpr uint32_t FIRST_SCENE_SAMPLER = 3;
+    inline constexpr uint32_t SHADOW_MAP_SAMPLER = 3;
+    inline constexpr uint32_t FIRST_SCENE_SAMPLER = 4;
 
     struct UploadedEnvironment
     {
@@ -37,6 +42,10 @@ namespace render::gpu
         EnvironmentSource source = EnvironmentSource::None;
         float intensity = 1.0f;
         std::array<vec3, 9> irradiance = {}; // radiance SH, as prep stores them
+        // The derived shadow light (prep::Environment): the direction toward it in the
+        // environment's frame, and the radiance SH without it.
+        vec3 light_direction = { 0.0f, 1.0f, 0.0f };
+        std::array<vec3, 9> ambient = {};
     };
 
     class Environments

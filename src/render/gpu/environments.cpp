@@ -127,6 +127,8 @@ namespace render::gpu
             env.source = environment_source(source);
             env.intensity = source.intensity;
             env.irradiance = source.irradiance;
+            env.light_direction = source.light_direction;
+            env.ambient = source.ambient;
             const auto index = static_cast<uint32_t>(i);
             if (!source.specular.levels.empty())
             {
