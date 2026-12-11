@@ -125,8 +125,8 @@ void post(uint3 id: SV_DispatchThreadID)
     {
         return;
     }
-    // While only opaque geometry exists, T is 1 on empty pixels and 0 on covered ones, so it is
-    // held as one channel.
+    // While only opaque geometry and the ground catcher exist, T is gray, so it is held as one
+    // channel.
     const float4 lt = radiance[id.xy];
     float3 exposed = lt.xyz * push.exposure;
     float transmittance = lt.w;
@@ -148,10 +148,11 @@ void post(uint3 id: SV_DispatchThreadID)
     {
         background = background_gradient(push.top.xyz, push.bottom.xyz, float(id.y), float(push.height));
     }
-    else if (transmittance > 0.5)
+    else if (transmittance > 0.0)
     {
-        // The environment is the background: an empty pixel shows its radiance, opaque.
-        exposed = environment(id.xy) * push.scale;
+        // The environment is the background: it joins the radiance through T, and the pixel is
+        // opaque. Empty pixels show it whole (L = 0, T = 1).
+        exposed += environment(id.xy) * push.scale * transmittance;
         transmittance = 0.0;
     }
     const float3 t = float3(transmittance, transmittance, transmittance);
