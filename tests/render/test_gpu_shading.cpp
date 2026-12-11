@@ -1870,6 +1870,68 @@ TEST(gpu_shading, unlit)
     }
 }
 
+// Each feature counts once any material uses it; a texture slot in use has a bindless image.
+TEST(gpu_shading, shade_features)
+{
+    using render::gpu::MaterialRecord;
+    ASSERT_TRUE(render::gpu::shade_features({}) == render::gpu::ShadeFeatures{});
+    std::vector<MaterialRecord> records(4);
+    records[1].flags[0] = render::gpu::MATERIAL_UNLIT;
+    records[2].normal_texture.image = 7;
+    records[2].flags[1] = 1U;
+    records[3].flags[0] = render::gpu::MATERIAL_SPECULAR_GLOSSINESS;
+    records[3].occlusion_texture.image = 0;
+    const render::gpu::ShadeFeatures all = render::gpu::shade_features(records);
+    ASSERT_TRUE(all.unlit && all.specular_glossiness && all.normal_maps && all.occlusion && all.layers == 1U);
+    const render::gpu::ShadeFeatures first = render::gpu::shade_features(std::span(records).first(1));
+    ASSERT_TRUE(first == render::gpu::ShadeFeatures{});
+}
+
+// The shading pass compiles a variant per set of material features the scene uses. One backend
+// that uploads a scene without unlit materials, then one with, then the first again must switch
+// variants each time: a stale variant would draw the unlit material lit, or the lit one through
+// a different variant than a fresh backend uses.
+TEST(gpu_shading, variants_follow_the_scene)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    platform::ThreadPool pool(8);
+    constexpr uint32_t width = 16;
+    constexpr uint32_t height = 12;
+    const D3 factor = { 0.9, 0.7, 0.5 };
+    const auto scene_with = [&](bool unlit)
+    {
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of(square(-3.0, 10.0)));
+        scene.environments.push_back(environment_of([](const D3 &) { return D3{ 0.5, 0.5, 0.5 }; }, pool));
+        scene.brdf_table = prep::brdf_table(&pool);
+        prep::Material m = lit_material(factor, 0.0, 0.5);
+        m.unlit = unlit;
+        scene.materials.push_back(m);
+        return scene;
+    };
+    frame::FrameDesc f = frame_of(width, height);
+    add_draw(f, 0);
+    f.lights = { directional(unit({ 0.3, -0.4, -1.0 }), { 2.0, 2.0, 2.0 }) };
+
+    upload(gpu, scene_with(false));
+    const Pixels lit = pixels_of(gpu.render(f));
+    upload(gpu, scene_with(true));
+    const Pixels unlit = pixels_of(gpu.render(f));
+    upload(gpu, scene_with(false));
+    const Pixels again = pixels_of(gpu.render(f));
+
+    for (uint32_t y = 0; y < height; ++y)
+    {
+        for (uint32_t x = 0; x < width; ++x)
+        {
+            expect_codes(unlit, x, y, factor, 1, "unlit");
+        }
+    }
+    ASSERT_TRUE(lit.rgba != unlit.rgba);
+    ASSERT_TRUE(again.rgba == lit.rgba);
+}
+
 // The lightmap layer multiplies the lit radiance, emission included, by its texel, read on the
 // second UV set through its transform. The material's block follows another material's in the
 // layer table, whose black lightmap shows if the offset is missed. The same material without

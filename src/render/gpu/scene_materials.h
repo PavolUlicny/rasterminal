@@ -55,6 +55,22 @@ namespace render::gpu
         MaterialSlot glossiness_texture;
     };
 
+    // Which material features a scene's records use: the shading pass compiles a variant without
+    // the code of the rest (PLAN 5.11.2), since their branches cost registers on every pixel even
+    // when no material takes them.
+    struct ShadeFeatures
+    {
+        bool unlit = false;
+        bool specular_glossiness = false;
+        bool normal_maps = false;
+        bool occlusion = false;
+        uint32_t layers = 0; // the union of the layer masks
+
+        bool operator==(const ShadeFeatures &) const = default;
+    };
+
+    [[nodiscard]] ShadeFeatures shade_features(std::span<const MaterialRecord> records);
+
     // A prepared texture's bindless slots, through which layer blocks resolve their
     // prep::TextureSlot words: its image's sRGB and linear views (NONE for a view preparation did
     // not ask for) and its sampler.
@@ -111,6 +127,7 @@ namespace render::gpu
         [[nodiscard]] BufferHandle layer_table() const { return m_layer_table; }
         [[nodiscard]] uint32_t count() const { return m_count; }
         [[nodiscard]] uint32_t texture_count() const { return m_texture_count; }
+        [[nodiscard]] ShadeFeatures features() const { return m_features; }
         [[nodiscard]] uint64_t bytes() const { return m_bytes; }
 
       private:
@@ -129,6 +146,7 @@ namespace render::gpu
         BufferHandle m_layer_table;
         uint32_t m_count = 0;
         uint32_t m_texture_count = 0;
+        ShadeFeatures m_features;
         uint64_t m_bytes = 0;
     };
 } // namespace render::gpu

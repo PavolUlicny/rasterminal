@@ -3,7 +3,12 @@
 
 static const uint LIGHTMAP_WORDS = 10;
 
-float3 lightmap_result_hook(LayerInputs in, uint block, float3 lit)
+float3 lightmap_fetch(LayerInputs in, uint block)
 {
-    return lightmap_result(lit, sample_slot(in.primitive, in.c, layer_slot(in, block, true)).xyz);
+    return sample_slot(in.primitive, in.c, layer_slot(in, block, true)).xyz;
+}
+
+float3 lightmap_result_hook(float3 texel, float3 lit)
+{
+    return lightmap_result(lit, texel);
 }

@@ -44,14 +44,16 @@ namespace render::gpu
             }
             for (size_t i = 0; i < SHADER_LAYER_WORDS.size(); ++i)
             {
-                if (SHADER_LAYER_WORDS.at(i) != prep::LAYERS.at(i).words)
+                // layers.slang calls result hooks only.
+                const prep::Hooks hooks = prep::LAYERS.at(i).hooks;
+                if (SHADER_LAYER_WORDS.at(i) != prep::LAYERS.at(i).words || hooks.surface || hooks.lobe)
                 {
                     return false;
                 }
             }
             return true;
         }
-        static_assert(shader_layers_match(), "layers.slang's block sizes differ from prep::LAYERS");
+        static_assert(shader_layers_match(), "layers.slang's block sizes or hook kinds differ from prep::LAYERS");
 
         // RGBA8 keeps its bytes; every other format becomes RGBA16Unorm or RGBA16F (PLAN 5.11.2).
         uint64_t device_texel_bytes(prep::TexelFormat format)
@@ -313,6 +315,21 @@ namespace render::gpu
         release();
     }
 
+    ShadeFeatures shade_features(std::span<const MaterialRecord> records)
+    {
+        constexpr uint32_t none = 0xFFFFFFFFU;
+        ShadeFeatures out;
+        for (const MaterialRecord &r : records)
+        {
+            out.unlit = out.unlit || (r.flags[0] & MATERIAL_UNLIT) != 0;
+            out.specular_glossiness = out.specular_glossiness || (r.flags[0] & MATERIAL_SPECULAR_GLOSSINESS) != 0;
+            out.normal_maps = out.normal_maps || r.normal_texture.image != none;
+            out.occlusion = out.occlusion || r.occlusion_texture.image != none;
+            out.layers |= r.flags[1];
+        }
+        return out;
+    }
+
     void SceneMaterials::release()
     {
         for (const TextureHandle texture : m_textures)
@@ -474,6 +491,7 @@ namespace render::gpu
             [&](const prep::Material &m) { return material_record(scene, m, m_image_slots); }
         );
         m_count = static_cast<uint32_t>(packed.size());
+        m_features = shade_features(packed);
         m_texture_count = static_cast<uint32_t>(textures.size());
         m_records = table(std::as_bytes(std::span(packed)), "materials");
         m_texture_table = table(std::as_bytes(std::span(textures)), "texture table");

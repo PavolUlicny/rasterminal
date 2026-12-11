@@ -38,6 +38,13 @@ static const uint CHANNEL_A = 3;
 static const uint MATERIAL_UNLIT = 1;
 static const uint MATERIAL_SPECULAR_GLOSSINESS = 2;
 static const uint MATERIAL_GLOSSINESS_IN_SPECULAR = 4;
+// The scene's material features (gpu::ShadeFeatures), set per pipeline variant: code for a
+// feature no material uses compiles out.
+[vk::constant_id(0)] const bool SCENE_UNLIT = true;
+[vk::constant_id(1)] const bool SCENE_SPECULAR_GLOSSINESS = true;
+[vk::constant_id(2)] const bool SCENE_NORMAL_MAPS = true;
+[vk::constant_id(3)] const bool SCENE_OCCLUSION = true;
+[vk::constant_id(4)] const uint SCENE_LAYERS = 0xFFFFFFFF;
 // prep::SPECULAR_LEVELS: level k of the specular cube holds roughness k / 5.
 static const float SPECULAR_LEVELS = 6.0;
 // gpu::TRILINEAR_CLAMP_SAMPLER: the specular cube's levels and the BRDF table.
@@ -356,7 +363,7 @@ void shade(uint3 id: SV_DispatchThreadID)
                       (color_of(primitive.first_color + local.y) * c.b.y) +
                       (color_of(primitive.first_color + local.z) * c.b.z);
     }
-    if ((m.flags.x & MATERIAL_UNLIT) != 0)
+    if (SCENE_UNLIT && (m.flags.x & MATERIAL_UNLIT) != 0)
     {
         radiance[id.xy] = float4(min(base_color.xyz, HALF_MAX), 0.0);
         return;
@@ -378,7 +385,7 @@ void shade(uint3 id: SV_DispatchThreadID)
     // TODO(5.2): look.flat_shading takes the geometric normal.
     Surface s;
     s.n = normalize(has_normal ? carried : geometric) * c.facing;
-    if (m.normal_texture.info.x != NONE && primitive.first_tangent != NONE)
+    if (SCENE_NORMAL_MAPS && m.normal_texture.info.x != NONE && primitive.first_tangent != NONE)
     {
         const uint3 at = (vertex - primitive.first_vertex + primitive.first_tangent) * 16;
         const float4 tangent = (asfloat(tangents.Load4(at.x)) * c.b.x) + (asfloat(tangents.Load4(at.y)) * c.b.y) +
@@ -404,7 +411,7 @@ void shade(uint3 id: SV_DispatchThreadID)
     s.ior = m.emissive_ior.w;
     s.metallic = 0.0;
     s.f0 = float3(0.0, 0.0, 0.0);
-    s.specular_glossiness = (m.flags.x & MATERIAL_SPECULAR_GLOSSINESS) != 0;
+    s.specular_glossiness = SCENE_SPECULAR_GLOSSINESS && (m.flags.x & MATERIAL_SPECULAR_GLOSSINESS) != 0;
     if (s.specular_glossiness)
     {
         const float4 specular = sample_slot(primitive, c, m.specular_texture);
@@ -436,7 +443,7 @@ void shade(uint3 id: SV_DispatchThreadID)
         }
     }
     s.occlusion = 1.0;
-    if (m.occlusion_texture.info.x != NONE)
+    if (SCENE_OCCLUSION && m.occlusion_texture.info.x != NONE)
     {
         s.occlusion = occlusion_weight(
             channel_of(sample_slot(primitive, c, m.occlusion_texture), m.occlusion_texture.info.w),
@@ -447,23 +454,21 @@ void shade(uint3 id: SV_DispatchThreadID)
     LayerInputs layers;
     layers.primitive = primitive;
     layers.c = c;
-    layers.mask = m.flags.y;
+    layers.mask = m.flags.y & SCENE_LAYERS;
     layers.offset = m.flags.z;
     layers.texture_count = f.slots.z;
-    surface_hooks(s, layers);
+    const LayerValues fetched = fetch_layers(layers);
 
-    // Ambient lights are indirect light: the occlusion weight applies to them as to the image light.
-    const float3 ambient_albedo =
-        s.specular_glossiness ? specular_glossiness_diffuse(s.albedo, s.f0) : s.albedo * (1.0 - s.metallic);
     // TODO(4.4a): shadows.
     float3 direct = float3(0.0, 0.0, 0.0);
+    float3 ambient = float3(0.0, 0.0, 0.0);
     for (uint i = 0; i < f.counts.z; ++i)
     {
         const Light light = lights[i];
         const uint type = light.kind.x;
         if (type == LIGHT_AMBIENT)
         {
-            direct += light.radiance.xyz * ambient_albedo * s.occlusion;
+            ambient += light.radiance.xyz;
             continue;
         }
         float3 l = -light.direction.xyz;
@@ -482,8 +487,13 @@ void shade(uint3 id: SV_DispatchThreadID)
             }
             incoming *= weight;
         }
-        direct += reflected(s, l, incoming) + light_lobes(s, layers, l, incoming);
+        direct += reflected(s, l, incoming);
     }
+
+    // Ambient lights are indirect light: the occlusion weight applies to them as to the image light.
+    const float3 diffuse =
+        s.specular_glossiness ? specular_glossiness_diffuse(s.albedo, s.f0) : s.albedo * (1.0 - s.metallic);
+    direct += ambient * diffuse * s.occlusion;
 
     float3 indirect = float3(0.0, 0.0, 0.0);
     if (f.counts.w != 0)
@@ -517,9 +527,9 @@ void shade(uint3 id: SV_DispatchThreadID)
         {
             image = ibl_radiance(s.albedo, s.metallic, clamped, s.ior, n_dot_v, table.x, table.y, prefiltered, irradiance);
         }
-        indirect = (image + environment_lobes(s, layers, f)) * f.scales.x * s.occlusion;
+        indirect = image * f.scales.x * s.occlusion;
     }
 
-    const float3 lit = result_hooks(s, layers, emissive + direct + indirect);
+    const float3 lit = result_hooks(fetched, emissive + direct + indirect);
     radiance[id.xy] = float4(min(lit, HALF_MAX), 0.0);
 }

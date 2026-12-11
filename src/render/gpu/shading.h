@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace render::gpu
@@ -71,7 +72,12 @@ namespace render::gpu
       private:
         void reserve(BufferHandle &buffer, uint64_t &capacity, uint64_t size, const char *name);
 
+        [[nodiscard]] PipelineHandle pipeline_for(const ShadeFeatures &features);
+
         Device *m_device;
+        // Variants by the scene features they compile in; the device keeps pipelines until it is
+        // destroyed, so a variant is created once.
+        std::vector<std::pair<ShadeFeatures, PipelineHandle>> m_variants;
         PipelineHandle m_pipeline;
         TextureHandle m_radiance;
         uint32_t m_capacity_width = 0;

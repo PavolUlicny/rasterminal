@@ -1,12 +1,14 @@
 // The shading layer table (PLAN 5.4.5): each layer's hooks in prep::Layer order, by hook kind. A
 // hook runs under a test of the material's layer mask, which is uniform per material. Adding a
 // layer is its file, its block size in LAYER_WORDS (src/render/gpu/scene_materials.cpp checks the
-// sizes against prep::LAYERS) and a line under each kind of hook it has. Needs shade.slang's
-// Surface, LayerInputs, Slot, Frame and sample_slot before it.
+// sizes and hook kinds against prep::LAYERS), the values it samples in LayerValues and a line
+// under each kind of hook it has. Only result hooks have a call site: shade.slang gains the surface
+// and lobe ones with the first layer that has such a hook, since even an empty call in the light
+// loop raised NVIDIA's register count. Needs shade.slang's LayerInputs, Slot and sample_slot.
 
-bool has_layer(LayerInputs in, uint layer)
+bool has_layer(uint mask, uint layer)
 {
-    return (in.mask & (1u << layer)) != 0;
+    return (mask & (1u << layer)) != 0;
 }
 
 // A prep::TextureSlot from the layer table's words at `at`, its texture resolved through the
@@ -29,6 +31,15 @@ Slot layer_slot(LayerInputs in, uint at, bool srgb)
 
 #include "layers/lightmap.slang"
 
+// What the hooks read: the material's layer mask and what the layers sampled. Every texture read
+// happens in fetch_layers, before lighting, so no hook keeps the pixel's triangle live through
+// the light loop.
+struct LayerValues
+{
+    uint mask;
+    float3 lightmap;
+};
+
 // prep::Layer values: a material has layer k when bit k of its mask is set.
 static const uint LAYER_LIGHTMAP = 0;
 static const uint LAYER_WORDS[1] = { LIGHTMAP_WORDS };
@@ -40,34 +51,29 @@ uint layer_block(LayerInputs in, uint layer)
     uint at = in.offset;
     for (uint k = 0; k < layer; ++k)
     {
-        at += has_layer(in, k) ? LAYER_WORDS[k] : 0;
+        at += has_layer(in.mask, k) ? LAYER_WORDS[k] : 0;
     }
     return at;
 }
 
-// Before lighting: may change the surface.
-void surface_hooks(inout Surface s, LayerInputs in)
+LayerValues fetch_layers(LayerInputs in)
 {
-}
-
-// Radiance a layer's lobe reflects from light arriving along unit `l` with radiance `incoming`.
-float3 light_lobes(Surface s, LayerInputs in, float3 l, float3 incoming)
-{
-    return float3(0.0, 0.0, 0.0);
-}
-
-// Radiance a layer's lobe reflects from the environment, before its intensity and the occlusion.
-float3 environment_lobes(Surface s, LayerInputs in, Frame f)
-{
-    return float3(0.0, 0.0, 0.0);
+    LayerValues values;
+    values.mask = in.mask;
+    values.lightmap = float3(1.0, 1.0, 1.0);
+    if (has_layer(in.mask, LAYER_LIGHTMAP))
+    {
+        values.lightmap = lightmap_fetch(in, layer_block(in, LAYER_LIGHTMAP));
+    }
+    return values;
 }
 
 // After lighting: may change the lit radiance, emission included.
-float3 result_hooks(Surface s, LayerInputs in, float3 lit)
+float3 result_hooks(LayerValues values, float3 lit)
 {
-    if (has_layer(in, LAYER_LIGHTMAP))
+    if (has_layer(values.mask, LAYER_LIGHTMAP))
     {
-        lit = lightmap_result_hook(in, layer_block(in, LAYER_LIGHTMAP), lit);
+        lit = lightmap_result_hook(values.lightmap, lit);
     }
     return lit;
 }

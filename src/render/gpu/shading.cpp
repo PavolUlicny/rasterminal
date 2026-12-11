@@ -20,6 +20,7 @@
 #include <iterator>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace render::gpu
@@ -85,8 +86,7 @@ namespace render::gpu
 
     Shading::Shading(Device &device) : m_device(&device)
     {
-        m_pipeline =
-            m_device->create_pipeline(ComputePipelineDesc{ .shader = shader(shaders::shade), .name = "shade" });
+        m_pipeline = pipeline_for(ShadeFeatures{});
         m_frame =
             m_device->create_buffer({ .size = sizeof(ShadeFrame), .usage = { .storage = true }, .name = "shade frame" }
             );
@@ -103,6 +103,27 @@ namespace render::gpu
             m_device->destroy(buffer);
         }
         m_device->destroy(m_radiance);
+    }
+
+    PipelineHandle Shading::pipeline_for(const ShadeFeatures &features)
+    {
+        const auto found = std::ranges::find(m_variants, features, &std::pair<ShadeFeatures, PipelineHandle>::first);
+        if (found != m_variants.end())
+        {
+            return found->second;
+        }
+        // The constant_id values of shade.slang's SCENE_ constants.
+        const std::array<SpecConstant, 5> constants = { {
+            { .id = 0, .value = features.unlit ? 1U : 0U },
+            { .id = 1, .value = features.specular_glossiness ? 1U : 0U },
+            { .id = 2, .value = features.normal_maps ? 1U : 0U },
+            { .id = 3, .value = features.occlusion ? 1U : 0U },
+            { .id = 4, .value = features.layers },
+        } };
+        const PipelineHandle made = m_device->create_pipeline(ComputePipelineDesc{
+            .shader = shader(shaders::shade), .constants = constants, .name = "shade" });
+        m_variants.emplace_back(features, made);
+        return made;
     }
 
     // Grows by doubling, so counts that creep up do not recreate every frame.
@@ -149,6 +170,7 @@ namespace render::gpu
         m_height = view.render_height;
         const SceneGeometry &geometry = *inputs.geometry;
         const SceneMaterials &materials = *inputs.materials;
+        m_pipeline = pipeline_for(materials.features());
 
         // TODO(4.2a, 4.3a, 5.4a): masked and blended triangles, points and lines; the table lists
         // every draw so the index in it is the frame's draw index.
