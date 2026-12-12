@@ -123,11 +123,6 @@ namespace render
             values.resize(count);
         }
 
-        size_t round_up_8(size_t n)
-        {
-            return (n + 7) & ~size_t{ 7 };
-        }
-
         double ms_between(Clock::time_point from, Clock::time_point to)
         {
             return std::chrono::duration<double, std::milli>(to - from).count();
@@ -560,10 +555,8 @@ namespace render
                 if (o.supersample == cpu::SEAM_FACTOR)
                 {
                     const size_t floats = size_t{ o.transparent ? 4U : 3U } * cpu::SEAM_SAMPLES;
-                    o.column_stride = round_up_8(o.height);
-                    o.row_stride = round_up_8(o.width);
-                    columns = cpu::seam_count(tiles_x) * floats * o.column_stride;
-                    rows = cpu::seam_count(tiles_y) * floats * o.row_stride;
+                    columns = cpu::seam_count(tiles_x) * floats * o.height;
+                    rows = cpu::seam_count(tiles_y) * floats * o.width;
                 }
                 fit(m_seams, columns + rows);
                 if (!m_seams.empty())

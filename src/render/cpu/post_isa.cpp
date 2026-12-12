@@ -448,39 +448,94 @@ namespace render::cpu::RASTERMINAL_ISA
             return { { samples.r, samples.g, samples.b, samples.tr }, transparent ? 4U : 3U };
         }
 
-        // The samples of the tile's part of the seam blocks in render columns [x_begin, x_end) and
-        // rows [y_begin, y_end), into seam column (row false) or row `seam`. Factor SEAM_FACTOR
-        // only.
-        void copy_seam(
+        // Where seam column (row false) or row `seam` starts in the seam planes, and how many of
+        // its blocks' render columns (rows) lie before the tile edge (Output).
+        struct SeamPart
+        {
+            float *planes;
+            uint32_t near;
+        };
+
+        SeamPart seam_part(const Output &o, uint32_t seam, bool row) noexcept
+        {
+            const uint32_t channels = o.transparent ? 4 : 3;
+            const size_t blocks = row ? o.width : o.height;
+            return { (row ? o.seam_rows : o.seam_columns) + (size_t{ seam } * channels * SEAM_SAMPLES * blocks),
+                     (edge_of_seam(seam) * TILE_SIZE) % SEAM_FACTOR };
+        }
+
+        // The tile's samples of seam column `seam` in render columns [x_begin, x_end), which lie on
+        // one side of the edge, from every row of the tile.
+        void copy_seam_column(
             const ShadeFrame &f,
             const TileJob &tile,
             const SamplePlanes &samples,
             uint32_t seam,
-            bool row,
+            uint32_t x_begin,
+            uint32_t x_end,
+            uint32_t end_y
+        ) noexcept
+        {
+            const SeamPart part = seam_part(f.output, seam, false);
+            const uint32_t width = x_end - x_begin;
+            const size_t plane = size_t{ f.height } * width;
+            float *out = part.planes + (x_begin == tile.x ? samples.channels * size_t{ f.height } * part.near : 0);
+            for (uint32_t c = 0; c < samples.channels; ++c)
+            {
+                const float *in = samples.plane.at(c) + (x_begin - tile.x);
+                float *to = out + (c * plane) + (size_t{ tile.y } * width);
+                for (uint32_t y = tile.y; y < end_y; ++y)
+                {
+                    for (uint32_t i = 0; i < width; ++i)
+                    {
+                        to[i] = in[i];
+                    }
+                    in += TILE_SIZE;
+                    to += width;
+                }
+            }
+        }
+
+        // The tile's samples of seam row `seam` in render rows [y_begin, y_end), which lie on one
+        // side of the edge, and columns [x_begin, x_end).
+        void copy_seam_row(
+            const ShadeFrame &f,
+            const TileJob &tile,
+            const SamplePlanes &samples,
+            uint32_t seam,
             uint32_t x_begin,
             uint32_t x_end,
             uint32_t y_begin,
             uint32_t y_end
         ) noexcept
         {
-            const Output &o = f.output;
-            float *base = row ? o.seam_rows : o.seam_columns;
-            const size_t stride = row ? o.row_stride : o.column_stride;
+            const SeamPart part = seam_part(f.output, seam, true);
+            const uint32_t height = y_end - y_begin;
+            const size_t plane = size_t{ f.width } * height;
+            float *out = part.planes + (y_begin == tile.y ? samples.channels * size_t{ f.width } * part.near : 0);
             for (uint32_t c = 0; c < samples.channels; ++c)
             {
-                float *planes = base + ((((size_t{ seam } * samples.channels) + c) * SEAM_SAMPLES) * stride);
-                for (uint32_t y = y_begin; y < y_end; ++y)
+                for (uint32_t j = 0; j < height; ++j)
                 {
-                    const float *in = samples.plane.at(c) + (size_t{ y - tile.y } * TILE_SIZE);
-                    const uint32_t j = y % SEAM_FACTOR;
-                    for (uint32_t x = x_begin; x < x_end; ++x)
-                    {
-                        const uint32_t k = (j * SEAM_FACTOR) + (x % SEAM_FACTOR);
-                        const uint32_t block = row ? x / SEAM_FACTOR : y / SEAM_FACTOR;
-                        planes[(k * stride) + block] = in[x - tile.x];
-                    }
+                    const float *in =
+                        samples.plane.at(c) + (size_t{ y_begin + j - tile.y } * TILE_SIZE) + (x_begin - tile.x);
+                    float *to = out + (c * plane) + (size_t{ j } * f.width) + x_begin;
+                    std::memcpy(to, in, size_t{ x_end - x_begin } * sizeof(float));
                 }
             }
+        }
+
+        // Lane l is p[S l], from one unaligned load per lane and selects, which cost less than a
+        // gather.
+        template <int32_t S> f32x8 strided(const float *p) noexcept
+        {
+            const i32x8 lane = simd::load(lane_index);
+            f32x8 r = simd::loadu(p);
+            for (int32_t l = 1; l < 8; ++l)
+            {
+                r = simd::select(lane == i32x8(l), simd::loadu(p + (static_cast<ptrdiff_t>(S - 1) * l)), r);
+            }
+            return r;
         }
 
         // The blocks of output rows [by0, by1) and columns [bx0, bx1), which lie inside the tile, 8
@@ -504,6 +559,35 @@ namespace render::cpu::RASTERMINAL_ISA
                 const int32_t row = ((static_cast<int32_t>(by) * n) - tile_y) * static_cast<int32_t>(TILE_SIZE);
                 for (uint32_t x0 = bx0; x0 < bx1; x0 += 8)
                 {
+                    if constexpr (N == 3)
+                    {
+                        // Runs of 8 whole blocks read with strided loads. The last run moves back to
+                        // end at bx1, finishing again blocks the run before finished, to the same
+                        // pixels.
+                        if (bx1 - bx0 >= 8)
+                        {
+                            const uint32_t start = x0 + 8 <= bx1 ? x0 : bx1 - 8;
+                            std::array<f32x8, 4> sums{};
+                            sums.fill(f32x8(0.0f));
+                            for (uint32_t c = 0; c < planes.channels; ++c)
+                            {
+                                const float *p = planes.plane.at(c) + (row - tile_x) + static_cast<int32_t>(start * N);
+                                f32x8 &sum = sums.at(c);
+                                for (int32_t j = 0; j < n; ++j)
+                                {
+                                    const float *q =
+                                        p + (static_cast<ptrdiff_t>(j) * static_cast<ptrdiff_t>(TILE_SIZE));
+                                    sum = ((sum + strided<3>(q)) + strided<3>(q + 1)) + strided<3>(q + 2);
+                                }
+                            }
+                            const i32x8 xs = simd::load(lane_index) + static_cast<int32_t>(start);
+                            const Finished done = finish_blocks(
+                                f.output, real3(sums[0], sums[1], sums[2]), sums[3], xs, i32x8(static_cast<int32_t>(by))
+                            );
+                            store_row(f.output, start, by, 8, done);
+                            continue;
+                        }
+                    }
                     const uint32_t count = bx1 - x0 < 8 ? bx1 - x0 : 8;
                     // Lanes past the last block repeat it, so every read stays in the tile.
                     const i32x8 x = simd::min(
@@ -587,19 +671,19 @@ namespace render::cpu::RASTERMINAL_ISA
         const uint32_t edge_y = tile.y / TILE_SIZE;
         if (tile.x % SEAM_FACTOR != 0)
         {
-            copy_seam(f, tile, planes, seam_of_edge(edge_x), false, tile.x, bx0 * n, tile.y, end_y);
+            copy_seam_column(f, tile, planes, seam_of_edge(edge_x), tile.x, bx0 * n, end_y);
         }
         if (end_x % SEAM_FACTOR != 0)
         {
-            copy_seam(f, tile, planes, seam_of_edge(edge_x + 1), false, bx1 * n, end_x, tile.y, end_y);
+            copy_seam_column(f, tile, planes, seam_of_edge(edge_x + 1), bx1 * n, end_x, end_y);
         }
         if (tile.y % SEAM_FACTOR != 0)
         {
-            copy_seam(f, tile, planes, seam_of_edge(edge_y), true, bx0 * n, bx1 * n, tile.y, by0 * n);
+            copy_seam_row(f, tile, planes, seam_of_edge(edge_y), bx0 * n, bx1 * n, tile.y, by0 * n);
         }
         if (end_y % SEAM_FACTOR != 0)
         {
-            copy_seam(f, tile, planes, seam_of_edge(edge_y + 1), true, bx0 * n, bx1 * n, by1 * n, end_y);
+            copy_seam_row(f, tile, planes, seam_of_edge(edge_y + 1), bx0 * n, bx1 * n, by1 * n, end_y);
         }
     }
 
@@ -608,11 +692,12 @@ namespace render::cpu::RASTERMINAL_ISA
     void RASTERMINAL_KERNEL_CALL average_seam(const Output &o, uint32_t seam, bool row) noexcept
     {
         const uint32_t channels = o.transparent ? 4 : 3;
-        const size_t stride = row ? o.row_stride : o.column_stride;
-        const float *planes =
-            (row ? o.seam_rows : o.seam_columns) + (size_t{ seam } * channels * SEAM_SAMPLES * stride);
-        const uint32_t across = (edge_of_seam(seam) * TILE_SIZE) / SEAM_FACTOR;
+        const SeamPart part = seam_part(o, seam, row);
+        const uint32_t far = SEAM_FACTOR - part.near;
         const uint32_t blocks = row ? o.width : o.height;
+        // Render pixels along the seam: a part's plane holds `near` or `far` of them per block.
+        const size_t along = size_t{ blocks } * SEAM_FACTOR;
+        const uint32_t across = (edge_of_seam(seam) * TILE_SIZE) / SEAM_FACTOR;
         for (uint32_t b0 = 0; b0 < blocks; b0 += 8)
         {
             const i32x8 b = simd::load(lane_index) + static_cast<int32_t>(b0);
@@ -629,14 +714,61 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 continue;
             }
+            // Lanes past the last block repeat it, so every read stays in the planes.
+            const i32x8 first =
+                simd::min(b, i32x8(static_cast<int32_t>(blocks - 1))) * static_cast<int32_t>(SEAM_FACTOR);
+            // A whole group of 8 blocks reads with strided loads, which stay inside its blocks; the
+            // last group, when partial, gathers.
+            const bool whole = b0 + 8 <= blocks;
             std::array<f32x8, 4> sums{};
             sums.fill(f32x8(0.0f));
-            for (uint32_t k = 0; k < SEAM_SAMPLES; ++k)
+            for (uint32_t c = 0; c < channels; ++c)
             {
-                for (uint32_t c = 0; c < channels; ++c)
+                const float *near = part.planes + (c * along * part.near);
+                const float *beyond = part.planes + (channels * along * part.near) + (c * along * far);
+                f32x8 &sum = sums.at(c);
+                for (uint32_t j = 0; j < SEAM_FACTOR; ++j)
                 {
-                    sums.at(c) =
-                        sums.at(c) + simd::loadu(planes + ((((size_t{ c } * SEAM_SAMPLES) + k) * stride) + b0));
+                    if (row)
+                    {
+                        const float *line = j < part.near ? near + (j * along) : beyond + ((j - part.near) * along);
+                        if (whole)
+                        {
+                            const float *q = line + (size_t{ b0 } * SEAM_FACTOR);
+                            sum = ((sum + strided<3>(q)) + strided<3>(q + 1)) + strided<3>(q + 2);
+                            continue;
+                        }
+                        for (int32_t i = 0; i < static_cast<int32_t>(SEAM_FACTOR); ++i)
+                        {
+                            sum = sum + simd::gather(line, first + i);
+                        }
+                    }
+                    else if (whole)
+                    {
+                        const size_t y = (size_t{ b0 } * SEAM_FACTOR) + j;
+                        const float *q = near + (y * part.near);
+                        const float *r = beyond + (y * far);
+                        if (part.near == 1)
+                        {
+                            sum = ((sum + strided<3>(q)) + strided<6>(r)) + strided<6>(r + 1);
+                        }
+                        else
+                        {
+                            sum = ((sum + strided<6>(q)) + strided<6>(q + 1)) + strided<3>(r);
+                        }
+                    }
+                    else
+                    {
+                        const i32x8 y = first + static_cast<int32_t>(j);
+                        for (int32_t i = 0; i < static_cast<int32_t>(part.near); ++i)
+                        {
+                            sum = sum + simd::gather(near, (y * static_cast<int32_t>(part.near)) + i);
+                        }
+                        for (int32_t i = 0; i < static_cast<int32_t>(far); ++i)
+                        {
+                            sum = sum + simd::gather(beyond, (y * static_cast<int32_t>(far)) + i);
+                        }
+                    }
                 }
             }
             const i32x8 fixed(static_cast<int32_t>(across));

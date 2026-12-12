@@ -135,17 +135,17 @@ namespace render::cpu
         uint8_t *alpha = nullptr;
         const int32_t *word_rg_table = nullptr;
         const int32_t *word_b_table = nullptr;
-        // At SEAM_FACTOR, the samples of the blocks that straddle a tile edge, in planes by seam,
-        // channel c (r, g, b, then alpha when transparent) and sample k = 3 j + i of the block:
-        // block row `by` of seam column s at seam_columns[((s * channels + c) * SEAM_SAMPLES + k)
-        // * column_stride + by], and block column `bx` of seam row s at the same place in
-        // seam_rows with row_stride. Blocks on both a seam column and a seam row are in the
-        // columns. The strides are the output height and width rounded up to 8. Null at other
-        // factors.
+        // At SEAM_FACTOR, the samples of the blocks that straddle a tile edge, laid out so that a
+        // tile writes its share of a seam as one run per channel. Seam column s holds channels * 9
+        // * height floats from seam_columns + s times that many, seam row s as many with `width`
+        // from seam_rows. Of a seam's blocks, near = (TILE_SIZE edge_of_seam(s)) % SEAM_FACTOR
+        // render columns (rows) lie before its edge: one plane of those per channel c (r, g, b,
+        // then alpha when transparent), then one of the rest per channel. A column's plane holds
+        // its render columns for one render row after another, a row's plane its render rows of
+        // the render width. Blocks on both a seam column and a seam row are in the columns. Null at
+        // other factors.
         float *seam_columns = nullptr;
         float *seam_rows = nullptr;
-        size_t column_stride = 0;
-        size_t row_stride = 0;
     };
 
     // The core material slots in the order ShadeMaterial::slots and ShadeInstance::uvs list them.

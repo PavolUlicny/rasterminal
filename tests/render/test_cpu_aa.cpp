@@ -920,11 +920,9 @@ TEST(cpu_aa, seams)
             o.encoded = fxaa ? encoded.data() : nullptr;
             o.alpha = fxaa && transparent ? alpha.data() : nullptr;
             tables.use(o);
-            o.column_stride = (out_height + 7) & ~7U;
-            o.row_stride = (out_width + 7) & ~7U;
-            const size_t columns = size_t{ render::cpu::seam_count(tiles_x) } * channels * 9 * o.column_stride;
+            const size_t columns = size_t{ render::cpu::seam_count(tiles_x) } * channels * 9 * out_height;
             std::vector<float> seams(
-                columns + (size_t{ render::cpu::seam_count(tiles_y) } * channels * 9 * o.row_stride), 0.0f
+                columns + (size_t{ render::cpu::seam_count(tiles_y) } * channels * 9 * out_width), 0.0f
             );
             o.seam_columns = seams.data();
             o.seam_rows = seams.data() + columns;
