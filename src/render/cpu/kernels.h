@@ -221,9 +221,10 @@ namespace render::cpu
         // Composites the tile's samples from `radiance`: the exposure, the tone mapper and the
         // background (the environment's radiance through what T lets through). With radiance.tg
         // null, T is gray in tr and pixels without geometry are empty; with it set,
-        // resolve_fragments wrote every pixel. At supersample 1 without FXAA it writes the
-        // encoded pixels to frame.output; otherwise it writes each sample's display color, or
-        // premultiplied color and coverage, back to radiance.r, g, b and tr for average_tile.
+        // resolve_fragments wrote every pixel. At supersample 1 without FXAA's alpha plane it
+        // writes the encoded pixels, or FXAA's encoded words, to frame.output; otherwise it writes
+        // each sample's display color, or premultiplied color and coverage, back to radiance.r, g,
+        // b and tr for average_tile.
         void(RASTERMINAL_KERNEL_CALL *composite_tile)(
             const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
         ) noexcept = nullptr;
@@ -258,8 +259,11 @@ namespace render::cpu
         void(RASTERMINAL_KERNEL_CALL *ao_denoise_tile)(
             const AoFrame &ao, const TileJob &job, float *halo, uint8_t *codes
         ) noexcept = nullptr;
-        // Fills the ENCODE_BUCKETS entries of ShadeFrame::encode_table for this level.
+        // Fills the ENCODE_BUCKETS entries of Output::encode_table for this level.
         void(RASTERMINAL_KERNEL_CALL *fill_encode_table)(int32_t *table) noexcept = nullptr;
+        // Fills Output::word_rg_table and word_b_table for this level, WORD_RG_TABLE.buckets() and
+        // WORD_B_TABLE.buckets() entries.
+        void(RASTERMINAL_KERNEL_CALL *fill_word_tables)(int32_t *rg, int32_t *b) noexcept = nullptr;
         // Evaluates the environment lookups the kernels use on `arrays` (EnvironmentProbe), for
         // the tests.
         void(RASTERMINAL_KERNEL_CALL *environment_probe)(

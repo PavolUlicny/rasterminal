@@ -47,6 +47,8 @@ namespace render
         // the seam planes (cpu::Output) add about 1.5 bytes per render pixel, 2 with a transparent
         // background, to the output's 1. Depth and the id live per tile.
         constexpr uint32_t TARGET_BYTES_PER_PIXEL = 9;
+        // The tables of FXAA's encoded word, red and green then blue (cpu::Output).
+        constexpr size_t WORD_TABLE_ENTRIES = cpu::WORD_RG_TABLE.buckets() + cpu::WORD_B_TABLE.buckets();
         // The ambient occlusion planes while frames render with AO: depth, normal and raw value.
         constexpr uint32_t AO_BYTES_PER_PIXEL = 9;
         // The budget when the OS does not report the physical memory.
@@ -300,7 +302,7 @@ namespace render
                 const uint32_t tiles_x = m_front_end.tiles_x();
                 const size_t tiles = size_t{ tiles_x } * m_front_end.tiles_y();
                 shade.output = fit_output(frame, background, tiles_x, m_front_end.tiles_y());
-                m_direct = factor == 1 && !frame.look.fxaa;
+                m_direct = factor == 1 && shade.output.alpha == nullptr;
                 m_blended = !blend_chunks.empty();
                 m_slots.resize(m_pool.concurrency());
                 for (SlotScratch &slot : m_slots)
@@ -538,10 +540,20 @@ namespace render
                 const size_t pixels = size_t{ o.width } * o.height;
                 fit(m_encoded, frame.look.fxaa ? pixels : 0);
                 fit(m_alpha, frame.look.fxaa && o.transparent ? pixels : 0);
+                const bool tables_built = !m_word_tables.empty();
+                fit(m_word_tables, frame.look.fxaa ? WORD_TABLE_ENTRIES : 0);
                 if (frame.look.fxaa)
                 {
+                    int32_t *rg = m_word_tables.data();
+                    int32_t *b = rg + cpu::WORD_RG_TABLE.buckets();
+                    if (!tables_built)
+                    {
+                        m_kernels.fill_word_tables(rg, b);
+                    }
                     o.encoded = m_encoded.data();
                     o.alpha = o.transparent ? m_alpha.data() : nullptr;
+                    o.word_rg_table = rg;
+                    o.word_b_table = b;
                 }
                 size_t columns = 0;
                 size_t rows = 0;
@@ -725,12 +737,14 @@ namespace render
             cpu::ShadowMaps m_shadows;
             cpu::AoTargets m_ao;
             std::vector<uint8_t> m_pixels; // the output image
-            // FXAA's encoded and alpha planes and the seam planes (cpu::Output), only while a frame
-            // uses them.
+            // FXAA's encoded and alpha planes and its word's tables, then the seam planes
+            // (cpu::Output), only while a frame uses them.
             std::vector<int32_t> m_encoded;
             std::vector<uint8_t> m_alpha;
+            std::vector<int32_t> m_word_tables;
             std::vector<float> m_seams;
-            // The last frame composited straight to the output: factor 1 without FXAA.
+            // The last frame composited straight to the output, or to FXAA's encoded plane when
+            // opaque: factor 1 without FXAA's alpha plane.
             bool m_direct = true;
             std::array<int32_t, cpu::ENCODE_BUCKETS> m_encode_table{};
             std::array<int32_t, size_t{ cpu::NOISE_SIZE } * cpu::NOISE_SIZE> m_noise{};

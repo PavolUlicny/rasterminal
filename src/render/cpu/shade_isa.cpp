@@ -1101,11 +1101,16 @@ namespace render::cpu::RASTERMINAL_ISA
             return mask;
         }
 
-        // A display color and alpha codes to RGBA8 pixels, for a render at the output size. With
-        // Output::noise, the color channels of the run at x0 in row y take the texels under them;
-        // x0 is a multiple of 8, so the run's texels are adjacent.
+        // A display color and alpha codes to RGBA8 pixels, for a render at the output size, or to
+        // FXAA's encoded words with Output::encoded, which only opaque frames composite directly.
+        // With Output::noise, the color channels of the run at x0 in row y take the texels under
+        // them; x0 is a multiple of 8, so the run's texels are adjacent.
         i32x8 encode(const Output &o, uint32_t x0, uint32_t y, const real3 &display, const i32x8 &alpha) noexcept
         {
+            if (o.encoded != nullptr)
+            {
+                return post::encoded_word(o, display);
+            }
             if (o.noise == nullptr)
             {
                 return post::pack(
@@ -1525,8 +1530,8 @@ namespace render::cpu::RASTERMINAL_ISA
         // (shade_tile skips it): it is black with full transmittance. Outside the environment
         // background every such run of a row gives the same samples, computed once per row by the
         // same composite_values, and without dithering the same pixels. A tinted tile has radiance
-        // and per-channel T in every run. Direct encodes the pixels to the output; otherwise the
-        // samples go back to the radiance planes. Both instantiations stay out of line, so the
+        // and per-channel T in every run. Direct encodes the pixels, or FXAA's words, to the
+        // output; otherwise the samples go back to the radiance planes. Both instantiations stay out of line, so the
         // direct loop carries none of the sample path and tools/check_vectorized.py finds each. As
         // one loop, or with both inlined into composite_tile, the direct composite ran 6 to 15%
         // slower.
@@ -1575,7 +1580,10 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 // Only the Direct instantiation writes through it.
                 // NOLINTNEXTLINE(misc-const-correctness)
-                [[maybe_unused]] uint8_t *row = f.output.pixels + (size_t{ y } * f.output.stride);
+                [[maybe_unused]] void *row =
+                    f.output.encoded != nullptr
+                        ? static_cast<void *>(f.output.encoded + (size_t{ y } * f.output.width))
+                        : static_cast<void *>(f.output.pixels + (size_t{ y } * f.output.stride));
                 bool have_empty = false;
                 // The row's empty run once computed: its pixels when Direct, else its samples.
                 std::conditional_t<Direct, i32x8, Composited> cached_empty{};
@@ -1612,7 +1620,7 @@ namespace render::cpu::RASTERMINAL_ISA
                         }
                         simd::store(pixels, run);
                         // A constant size for full runs keeps the copy a vector move.
-                        uint8_t *out = row + (size_t{ x0 } * 4);
+                        uint8_t *out = static_cast<uint8_t *>(row) + (size_t{ x0 } * 4);
                         if (end_x - x0 >= 8)
                         {
                             std::memcpy(out, pixels, sizeof pixels);
@@ -1656,7 +1664,7 @@ namespace render::cpu::RASTERMINAL_ISA
     void RASTERMINAL_KERNEL_CALL
     composite_tile(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
-        if (f.output.supersample == 1 && f.output.encoded == nullptr)
+        if (f.output.supersample == 1 && f.output.alpha == nullptr)
         {
             composite<true>(f, tile, radiance);
         }

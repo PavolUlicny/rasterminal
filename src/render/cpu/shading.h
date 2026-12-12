@@ -12,6 +12,7 @@
 #include "src/render/cpu/raster.h"
 #include "src/scene/types.h"
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
@@ -42,15 +43,40 @@ namespace render::cpu
         int32_t first_texel[MAX_TEXTURE_LEVELS] = {}; // where each level starts, in texels
     };
 
-    // The composite's 8-bit sRGB encode as a lookup (Kernels::fill_encode_table) that gives the
-    // code of the level's encode_unorm8 for every float. A display value clamps to
-    // [ENCODE_FLOOR, 1], below which every code is 0, and its bits less ENCODE_FLOOR's pick a
-    // bucket by their upper bits (13 binades of 128 buckets) and an offset by the low 16. Entry
-    // b holds the code at the bucket's start shifted left by 17 and, below that, the offset of the
-    // first value one code higher, or 2^16 when the bucket has none: buckets are narrow enough to
-    // hold at most one boundary. The last bucket holds 1 alone.
-    inline constexpr float ENCODE_FLOOR = 0x1p-13f;
-    inline constexpr size_t ENCODE_BUCKETS = (13 * 128) + 1;
+    // An sRGB encode to integer codes as a lookup that gives the code of the level's own formula for
+    // every float. A display value clamps to [floor, 1], below which every code is 0, and its bits
+    // less floor's pick a bucket by their upper bits and an offset by the low `bucket_bits`. Entry
+    // b holds the code at the bucket's start shifted left by CODE_SHIFT and, below that, the offset
+    // of the first value one code higher, or 2^bucket_bits when the bucket has none: buckets are
+    // narrow enough to hold at most one boundary. The last bucket holds 1 alone.
+    struct CodeTable
+    {
+        float floor; // a power of two
+        uint32_t bucket_bits;
+
+        [[nodiscard]] constexpr size_t buckets() const noexcept
+        {
+            return ((std::bit_cast<uint32_t>(1.0f) - std::bit_cast<uint32_t>(floor)) >> bucket_bits) + 1;
+        }
+    };
+    inline constexpr uint32_t CODE_SHIFT = 17;
+
+    // The composite's 8-bit encode_unorm8 (Kernels::fill_encode_table): 13 binades of 128 buckets.
+    inline constexpr CodeTable ENCODE_TABLE = { .floor = 0x1p-13f, .bucket_bits = 16 };
+    inline constexpr float ENCODE_FLOOR = ENCODE_TABLE.floor;
+    inline constexpr size_t ENCODE_BUCKETS = ENCODE_TABLE.buckets();
+    // The fields of FXAA's encoded word (Output::encoded; Kernels::fill_word_tables), each
+    // floor(srgb_encode(saturate(x)) * top + 0.5): the 11-bit red and green with top 2047 in 16
+    // binades of 1024 buckets, the 10-bit blue with top 1023 in 15 binades of 512. Each floor lies
+    // below its field's first boundary.
+    inline constexpr CodeTable WORD_RG_TABLE = { .floor = 0x1p-16f, .bucket_bits = 13 };
+    inline constexpr CodeTable WORD_B_TABLE = { .floor = 0x1p-15f, .bucket_bits = 14 };
+    // A word table entry with WORD_EXACT marks a bucket that one step cannot describe, because the
+    // level's srgb_encode puts a code out of order next to a boundary; the encode takes its lanes'
+    // codes from the formula.
+    inline constexpr int32_t WORD_EXACT = 0x10000;
+    static_assert(WORD_RG_TABLE.bucket_bits < 16 && WORD_B_TABLE.bucket_bits < 16);
+    static_assert(ENCODE_BUCKETS == (13 * 128) + 1 && WORD_RG_TABLE.buckets() == (16 * 1024) + 1);
 
     // The blue-noise texture dithering reads (PLAN 5.9), NOISE_SIZE texels square, repeated
     // across the output image from its top-left pixel.
@@ -99,12 +125,16 @@ namespace render::cpu
         const int32_t *noise = nullptr;
         // The composite's samples are premultiplied color and coverage rather than display color.
         bool transparent = false;
-        // With FXAA, the average writes each output pixel's encoded color here (r in bits 0 to
-        // 10, g in 11 to 21 and b in 22 to 31, as floor(e * 2047 + 0.5) and floor(e * 1023 +
-        // 0.5)), rows of `width`, and with a transparent background its final alpha code to
-        // `alpha`; FXAA reads them and writes `pixels`. Null without FXAA.
+        // With FXAA, the average (or at supersample 1 without `alpha`, the composite) writes each
+        // output pixel's encoded color here (r in bits 0 to 10, g in 11 to 21 and b in 22 to 31,
+        // as floor(e * 2047 + 0.5) and floor(e * 1023 + 0.5)), rows of `width`, and with a
+        // transparent background its final alpha code to `alpha`; FXAA reads them and writes
+        // `pixels`. Null without FXAA, as are the tables of the word's fields (WORD_RG_TABLE and
+        // WORD_B_TABLE).
         int32_t *encoded = nullptr;
         uint8_t *alpha = nullptr;
+        const int32_t *word_rg_table = nullptr;
+        const int32_t *word_b_table = nullptr;
         // At SEAM_FACTOR, the samples of the blocks that straddle a tile edge, in planes by seam,
         // channel c (r, g, b, then alpha when transparent) and sample k = 3 j + i of the block:
         // block row `by` of seam column s at seam_columns[((s * channels + c) * SEAM_SAMPLES + k)

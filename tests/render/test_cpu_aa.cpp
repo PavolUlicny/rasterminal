@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -611,6 +612,21 @@ namespace
         }
         return image;
     }
+
+    // The tables of FXAA's encoded word (shading.h) for level `k`.
+    struct WordTables
+    {
+        std::vector<int32_t> rg = std::vector<int32_t>(render::cpu::WORD_RG_TABLE.buckets());
+        std::vector<int32_t> b = std::vector<int32_t>(render::cpu::WORD_B_TABLE.buckets());
+
+        explicit WordTables(const render::cpu::Kernels &k) { k.fill_word_tables(rg.data(), b.data()); }
+
+        void use(render::cpu::Output &o) const
+        {
+            o.word_rg_table = rg.data();
+            o.word_b_table = b.data();
+        }
+    };
 } // namespace
 
 // Factor 1 without FXAA composites straight to the output, with and without dithering, and an
@@ -736,6 +752,124 @@ TEST(cpu_aa, transparent_average)
     }
 }
 
+// FXAA's encoded word gives each field the code of the level's own floor(srgb_encode(saturate(x)) *
+// top + 0.5) through its table, where the composite writes the word at factor 1 and where the
+// average does: for every float of [WORD_RG_TABLE.floor, 1], which holds the blue table's range, and
+// for inputs saturate clamps. Builds without NDEBUG take every 61st float of the range, since
+// their unoptimized kernels need minutes for all of it.
+TEST(cpu_aa, word_tables_match_shared_encode)
+{
+    using render::cpu::Kernels;
+    constexpr size_t pixels = render::cpu::TILE_PIXELS;
+#ifdef NDEBUG
+    constexpr uint32_t step = 1;
+#else
+    constexpr uint32_t step = 61;
+#endif
+    const auto next_up = [](float x, int32_t steps) { return std::bit_cast<float>(std::bit_cast<int32_t>(x) + steps); };
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    const std::vector<float> specials = { 0.0f,
+                                          -0.0f,
+                                          -1e-30f,
+                                          -0.5f,
+                                          -inf,
+                                          next_up(1.0f, 1),
+                                          1.5f,
+                                          65504.0f,
+                                          inf,
+                                          std::numeric_limits<float>::quiet_NaN(),
+                                          -std::numeric_limits<float>::quiet_NaN(),
+                                          std::numeric_limits<float>::denorm_min(),
+                                          1e-30f,
+                                          next_up(render::cpu::WORD_RG_TABLE.floor, -1),
+                                          next_up(render::cpu::WORD_B_TABLE.floor, -1) };
+    const auto first = std::bit_cast<uint32_t>(render::cpu::WORD_RG_TABLE.floor);
+    const auto last = std::bit_cast<uint32_t>(1.0f);
+
+    for (const Kernels *k : render::cpu::compiled_kernels())
+    {
+        if (!render::cpu::level_runs(k->level))
+        {
+            continue;
+        }
+        const WordTables tables(*k);
+        std::vector<int32_t> table(render::cpu::ENCODE_BUCKETS);
+        k->fill_encode_table(table.data());
+        std::vector<float> planes(pixels * 4, 0.0f);
+        std::vector<float> clamped(pixels);
+        std::vector<float> encoded(pixels);
+        std::vector<uint32_t> instance(pixels, 0);
+        std::vector<int32_t> composited(pixels);
+        std::vector<int32_t> averaged(pixels);
+        render::cpu::ShadeFrame f;
+        f.background.mode = render::BackgroundMode::Color;
+        f.background.tone_mapper = frame::ToneMapper::None;
+        f.width = TILE;
+        f.height = TILE;
+        render::cpu::Output &o = f.output;
+        o.width = TILE;
+        o.height = TILE;
+        o.encode_table = table.data();
+        tables.use(o);
+        const render::cpu::TileJob tile{ .instance = instance.data() };
+        const render::cpu::TileRadiance radiance{ .r = planes.data(),
+                                                  .g = planes.data() + pixels,
+                                                  .b = planes.data() + (pixels * 2),
+                                                  .tr = planes.data() + (pixels * 3) };
+        render::cpu::SharedArrays arrays;
+        arrays.in[0] = clamped.data();
+        arrays.out[0] = encoded.data();
+        arrays.count = pixels;
+        size_t special = 0;
+        uint64_t bits = first;
+        while (special < specials.size() || bits <= last)
+        {
+            // Each tile's values in red, green and blue alike.
+            for (size_t i = 0; i < pixels; ++i)
+            {
+                float x = 1.0f;
+                if (special < specials.size())
+                {
+                    x = specials[special++];
+                }
+                else if (bits <= last)
+                {
+                    x = std::bit_cast<float>(static_cast<uint32_t>(bits));
+                    bits += step;
+                }
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    planes[(c * pixels) + i] = x;
+                }
+                const float low = x > 0.0f ? x : 0.0f;
+                clamped[i] = low < 1.0f ? low : 1.0f;
+            }
+            k->shared_wide(SharedFn::SrgbEncode, arrays);
+            o.encoded = composited.data();
+            k->composite_tile(f, tile, radiance);
+            o.encoded = averaged.data();
+            k->average_tile(f, tile, radiance);
+            for (size_t i = 0; i < pixels; ++i)
+            {
+                const auto rg = static_cast<uint32_t>(std::floor((encoded[i] * 2047.0f) + 0.5f));
+                const auto b = static_cast<uint32_t>(std::floor((encoded[i] * 1023.0f) + 0.5f));
+                const uint32_t want = rg | (rg << 11U) | (b << 22U);
+                for (const int32_t word : { composited[i], averaged[i] })
+                {
+                    if (static_cast<uint32_t>(word) != want)
+                    {
+                        ASSERT_FAIL(
+                            std::string(render::cpu::level_name(k->level)) + ": " +
+                            std::to_string(std::bit_cast<uint32_t>(planes[i])) + " gives word " +
+                            std::to_string(static_cast<uint32_t>(word)) + ", not " + std::to_string(want)
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Factor 3 at a size whose blocks straddle tile edges both ways: the tiles' averages and the seam
 // passes together equal a reference that averages the full frame of samples, opaque and
 // transparent, into pixels and into the encoded and alpha planes FXAA reads.
@@ -753,6 +887,7 @@ TEST(cpu_aa, seams)
     const render::cpu::Kernels &k = kernels();
     std::vector<int32_t> table(render::cpu::ENCODE_BUCKETS);
     k.fill_encode_table(table.data());
+    const WordTables tables(k);
     // Samples in [0, 1] from a hash, and coverage 0, 1 or between.
     const auto sample = [](uint32_t x, uint32_t y, uint32_t c)
     {
@@ -784,6 +919,7 @@ TEST(cpu_aa, seams)
             o.transparent = transparent;
             o.encoded = fxaa ? encoded.data() : nullptr;
             o.alpha = fxaa && transparent ? alpha.data() : nullptr;
+            tables.use(o);
             o.column_stride = (out_height + 7) & ~7U;
             o.row_stride = (out_width + 7) & ~7U;
             const size_t columns = size_t{ render::cpu::seam_count(tiles_x) } * channels * 9 * o.column_stride;
