@@ -6,4 +6,5 @@
 
 void RASTERMINAL_KERNEL_CALL ao_prepass_tile(const ShadeFrame &frame, const AoFrame &ao, const TileJob &job) noexcept;
 void RASTERMINAL_KERNEL_CALL ao_tile(const AoFrame &ao, const TileJob &job) noexcept;
-void RASTERMINAL_KERNEL_CALL ao_denoise_tile(const AoFrame &ao, const TileJob &job, uint8_t *codes) noexcept;
+void RASTERMINAL_KERNEL_CALL
+ao_denoise_tile(const AoFrame &ao, const TileJob &job, float *halo, uint8_t *codes) noexcept;

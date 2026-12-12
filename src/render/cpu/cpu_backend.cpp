@@ -130,6 +130,8 @@ namespace render
             // has had since the scene was uploaded; empty while no frame had blend draws.
             std::vector<cpu::Fragment> fragments;
             std::vector<uint32_t> order;
+            // The denoise's scratch (cpu::AO_HALO_FLOATS), while frames render with AO.
+            std::vector<float> ao_halo;
             std::array<double, PASS_NAMES.size()> ms{}; // this frame's, by pass
 
             // Exactly `records` long: resize alone may allocate up to twice what it is asked for.
@@ -278,6 +280,11 @@ namespace render
                 if (!frame.look.ao)
                 {
                     m_ao.release();
+                    for (SlotScratch &slot : m_slots)
+                    {
+                        // Swapped: assigning {} would keep the buffer.
+                        std::vector<float>().swap(slot.ao_halo);
+                    }
                 }
                 if (occluded)
                 {
@@ -384,6 +391,10 @@ namespace render
                 const std::vector<cpu::BinChunk> &chunks = m_front_end.chunks();
                 const std::vector<cpu::BinChunk> &blend_chunks = m_front_end.blend_chunks();
                 const cpu::AoFrame ao = m_ao.fit(frame, tiles_x, m_slots.size(), AO_SLICES, AO_STEPS);
+                for (SlotScratch &slot : m_slots)
+                {
+                    slot.ao_halo.resize(cpu::AO_HALO_FLOATS);
+                }
                 m_pool.parallel_for(
                     tiles, 1,
                     [this, &shade, &ao, &chunks, &blend_chunks, tiles_x](size_t first, size_t end, size_t slot)
@@ -431,7 +442,7 @@ namespace render
                             const Clock::time_point begin = Clock::now();
                             m_kernels.raster_tile(tile);
                             const Clock::time_point rastered = Clock::now();
-                            m_kernels.ao_denoise_tile(ao, tile, codes);
+                            m_kernels.ao_denoise_tile(ao, tile, scratch.ao_halo.data(), codes);
                             const Clock::time_point denoised = Clock::now();
                             scratch.ms[AO_RASTER] += ms_between(begin, rastered);
                             scratch.ms[AO_DENOISE] += ms_between(rastered, denoised);

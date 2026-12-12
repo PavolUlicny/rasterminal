@@ -6,6 +6,7 @@
 // last bits differ from the GPU backend's, which divides each component.
 
 #include "src/render/cpu/isa.h"
+#include "src/render/cpu/kernels.h"
 #include "src/render/cpu/raster.h"
 #include "src/render/cpu/shading.h"
 
@@ -340,54 +341,83 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void RASTERMINAL_KERNEL_CALL ao_denoise_tile(const AoFrame &ao, const TileJob &job, uint8_t *codes) noexcept
+    void RASTERMINAL_KERNEL_CALL
+    ao_denoise_tile(const AoFrame &ao, const TileJob &job, float *halo, uint8_t *codes) noexcept
     {
+        constexpr size_t plane_floats = size_t{ AO_HALO_STRIDE } * AO_HALO_ROWS;
+        float *halo_x = halo;
+        float *halo_y = halo_x + plane_floats;
+        float *halo_z = halo_y + plane_floats;
+        float *halo_raw = halo_z + plane_floats;
         const uint32_t rows = rows_of(ao, job);
-        for (uint32_t row = 0; row < rows; ++row)
+        bool covered = false;
+        for (uint32_t row = 0; row < rows && !covered; ++row)
         {
-            const uint32_t y = job.y + row;
+            const float *depth = ao.depth + (size_t{ job.y + row } * ao.stride) + AO_MARGIN + job.x;
             for (uint32_t column = 0; column < TILE_SIZE; column += 8)
             {
-                const uint32_t x0 = job.x + column;
-                const size_t plane = (size_t{ y } * ao.stride) + AO_MARGIN + x0;
-                const f32x8 stored = simd::loadu(ao.depth + plane);
-                const m32x8 has = stored != 0.0f;
+                covered = covered || simd::any(simd::loadu(depth + column) != 0.0f);
+            }
+        }
+        if (!covered)
+        {
+            return;
+        }
+        // Each tap reads its neighbor's position and code from the scratch, filled once for the
+        // tile and its halo. A pixel without a position holds code -1 and a finite position, so
+        // masked lanes stay finite. Columns left of the image or past its tiles are the planes'
+        // margins, and those between the image and its tiles' edge were cleared by the raster:
+        // none holds a surface.
+        for (uint32_t row = 0; row < rows + (2 * AO_HALO); ++row)
+        {
+            const int64_t y = int64_t{ job.y } + row - AO_HALO;
+            const size_t at = size_t{ row } * AO_HALO_STRIDE;
+            const bool inside = y >= 0 && y < int64_t{ ao.height };
+            const f32x8 ndc_y(inside ? reconstruct::center_y(static_cast<uint32_t>(y), ao.ndc_y) : 0.0f);
+            const size_t plane = inside ? (static_cast<size_t>(y) * ao.stride) + AO_MARGIN + job.x - AO_HALO : 0;
+            for (uint32_t column = 0; column < AO_HALO_STRIDE; column += 8)
+            {
+                const f32x8 depth = inside ? simd::loadu(ao.depth + plane + column) : f32x8(0.0f);
+                const m32x8 has = depth != 0.0f;
+                const i32x8 px = simd::load(lane_index) + (static_cast<int32_t>(job.x + column) - int32_t{ AO_HALO });
+                const real3 p = position(ao, reconstruct::center_x(px, ao.ndc_x), ndc_y, depth);
+                simd::storeu(halo_x + at + column, simd::select(has, p.x, f32x8(0.0f)));
+                simd::storeu(halo_y + at + column, simd::select(has, p.y, f32x8(0.0f)));
+                simd::storeu(halo_z + at + column, simd::select(has, p.z, f32x8(-1.0f)));
+                const f32x8 raw = inside ? simd::to_f32(load_codes(ao.raw + plane + column)) : f32x8(0.0f);
+                simd::storeu(halo_raw + at + column, simd::select(has, raw, f32x8(-1.0f)));
+            }
+        }
+        for (uint32_t row = 0; row < rows; ++row)
+        {
+            for (uint32_t column = 0; column < TILE_SIZE; column += 8)
+            {
+                const size_t at = (size_t{ row + AO_HALO } * AO_HALO_STRIDE) + column + AO_HALO;
+                const m32x8 has = simd::loadu(halo_raw + at) >= 0.0f;
                 if (!simd::any(has))
                 {
                     continue;
                 }
-                const i32x8 px = simd::load(lane_index) + static_cast<int32_t>(x0);
-                const real3 center = position(
-                    ao, reconstruct::center_x(px, ao.ndc_x), f32x8(reconstruct::center_y(y, ao.ndc_y)),
-                    filled_depth(stored, has)
-                );
+                const real3 center(simd::loadu(halo_x + at), simd::loadu(halo_y + at), simd::loadu(halo_z + at));
+                const size_t plane = (size_t{ job.y + row } * ao.stride) + AO_MARGIN + job.x + column;
                 const real3 n = decode_normal(ao.normal + plane);
                 const f32x8 center_depth = -center.z;
+                const size_t first = at - (size_t{ AO_HALO } * AO_HALO_STRIDE) - AO_HALO;
                 f32x8 total(0.0f);
                 f32x8 weight_sum(0.0f);
                 for (size_t j = 0; j < DENOISE_WEIGHTS.size(); ++j)
                 {
-                    const int64_t qy = int64_t{ y } + static_cast<int64_t>(j) - 2;
-                    if (qy < 0 || qy >= int64_t{ ao.height })
-                    {
-                        continue;
-                    }
-                    const f32x8 ndc_y(reconstruct::center_y(static_cast<uint32_t>(qy), ao.ndc_y));
                     const float ky = DENOISE_WEIGHTS.at(j);
-                    // Columns left of the image or past its tiles are the planes' margins, and
-                    // those between the image and its tiles' edge were cleared by the raster: none
-                    // holds a surface.
-                    const size_t neighbors = (static_cast<size_t>(qy) * ao.stride) + AO_MARGIN + x0;
+                    const size_t neighbors = first + (j * AO_HALO_STRIDE);
                     for (size_t i = 0; i < DENOISE_WEIGHTS.size(); ++i)
                     {
-                        const size_t at = neighbors + i - 2;
-                        const auto dx = static_cast<int32_t>(i) - 2;
-                        const f32x8 depth = simd::loadu(ao.depth + at);
-                        const m32x8 sampled = depth != 0.0f;
-                        const real3 q = position(ao, reconstruct::center_x(px + dx, ao.ndc_x), ndc_y, depth);
+                        const size_t q = neighbors + i;
+                        const f32x8 raw = simd::loadu(halo_raw + q);
+                        const m32x8 sampled = raw >= 0.0f;
+                        const real3 offset =
+                            real3(simd::loadu(halo_x + q), simd::loadu(halo_y + q), simd::loadu(halo_z + q)) - center;
                         const f32x8 w =
-                            (DENOISE_WEIGHTS.at(i) * ky) * wide::ao_edge_weight(wide::dot(n, q - center), center_depth);
-                        const f32x8 raw = simd::to_f32(load_codes(ao.raw + at));
+                            (DENOISE_WEIGHTS.at(i) * ky) * wide::ao_edge_weight(wide::dot(n, offset), center_depth);
                         total = total + simd::select(sampled, w * raw, f32x8(0.0f));
                         weight_sum = weight_sum + simd::select(sampled, w, f32x8(0.0f));
                     }

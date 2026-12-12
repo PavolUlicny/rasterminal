@@ -14,6 +14,15 @@
 
 namespace render::cpu
 {
+    // The denoise's scratch: the view-space position and raw code of each pixel of a tile and the
+    // AO_HALO pixels around it, as four planes of AO_HALO_ROWS rows of AO_HALO_STRIDE floats.
+    inline constexpr uint32_t AO_HALO = 2;
+    inline constexpr uint32_t AO_HALO_STRIDE = 40;
+    inline constexpr uint32_t AO_HALO_ROWS = TILE_SIZE + (2 * AO_HALO);
+    inline constexpr size_t AO_HALO_FLOATS = size_t{ 4 } * AO_HALO_STRIDE * AO_HALO_ROWS;
+    // The scratch is filled in runs of 8 and holds every column the tile's taps read.
+    static_assert(AO_HALO_STRIDE % 8 == 0 && AO_HALO_STRIDE >= TILE_SIZE + (2 * AO_HALO));
+
     // The shared shading functions, and the polynomial standard functions under them, that the
     // table evaluates for the shared-math test, numbered as
     // src/render/shaders/shared_math_check.slang numbers them.
@@ -226,11 +235,13 @@ namespace render::cpu
         // The main pass of the tile's covered pixels into the raw plane, from the depth and normal
         // planes, which every tile's prepass must have filled.
         void(RASTERMINAL_KERNEL_CALL *ao_tile)(const AoFrame &ao, const TileJob &job) noexcept = nullptr;
-        // The denoise of the tile's covered pixels from the raw plane and its neighbors up to 2
-        // pixels away, which every tile's main pass must have filled: the final codes, laid out as
-        // the tile's targets, into `codes`. Other pixels keep theirs.
-        void(RASTERMINAL_KERNEL_CALL *ao_denoise_tile)(const AoFrame &ao, const TileJob &job, uint8_t *codes) noexcept =
-            nullptr;
+        // The denoise of the tile's covered pixels from the raw plane and its neighbors up to
+        // AO_HALO pixels away, which every tile's main pass must have filled: the final codes,
+        // laid out as the tile's targets, into `codes`. `halo` is AO_HALO_FLOATS of scratch.
+        // Covered pixels get a final code; other pixels get any value.
+        void(RASTERMINAL_KERNEL_CALL *ao_denoise_tile)(
+            const AoFrame &ao, const TileJob &job, float *halo, uint8_t *codes
+        ) noexcept = nullptr;
         // Fills the ENCODE_BUCKETS entries of ShadeFrame::encode_table for this level.
         void(RASTERMINAL_KERNEL_CALL *fill_encode_table)(int32_t *table) noexcept = nullptr;
         // Evaluates the environment lookups the kernels use on `arrays` (EnvironmentProbe), for
