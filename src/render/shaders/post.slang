@@ -228,8 +228,7 @@ float4 transparent_sample(uint2 pixel)
 }
 
 // The first sample starts the sum, so at SUPERSAMPLE 1 the loop runs no times and the pass is the
-// single-sample one. A sum from zero over a one-trip loop made post_transparent 15% slower on RADV,
-// which kept the loop around the list sort.
+// single-sample one: RADV can keep a one-trip loop, which cost the transparent pass 15%.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void post(uint3 id: SV_DispatchThreadID)
@@ -246,19 +245,62 @@ void post(uint3 id: SV_DispatchThreadID)
     finish(id.xy, sum);
 }
 
+// The side of a group in pixels.
+static const uint GROUP = 8;
+// At SUPERSAMPLE > 1 a group's output pixels cover GROUP * SUPERSAMPLE render pixels per axis, which
+// it composites in bands of BAND render rows, each in steps of GROUP x GROUP neighboring render
+// pixels, before the threads whose blocks the band holds sum them. With each thread walking its own
+// block instead, a step's lanes read fragment lists SUPERSAMPLE pixels apart, and the pass took 15
+// times its single-sample time at 2 on RADV. Bands of GROUP rows, where whole blocks fit, keep the
+// group's shared memory at 4 KB at 4, where all of it at once (16 KB) halved RADV's occupancy.
+static const uint BAND = (GROUP % SUPERSAMPLE == 0) ? GROUP : GROUP * SUPERSAMPLE;
+groupshared float4 composites[BAND][GROUP * SUPERSAMPLE];
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void post_transparent(uint3 id: SV_DispatchThreadID)
+void post_transparent(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID)
 {
-    if (id.x >= push.width / SUPERSAMPLE || id.y >= push.rows)
+    if (SUPERSAMPLE == 1)
     {
+        if (id.x >= push.width || id.y >= push.rows)
+        {
+            return;
+        }
+        const uint2 out = uint2(id.x, push.first_row + id.y);
+        finish(out, transparent_sample(out));
         return;
     }
-    const uint2 out = uint2(id.x, push.first_row + id.y);
-    float4 sum = transparent_sample(sample_of(out, 0));
-    for (uint k = 1; k < SUPERSAMPLE * SUPERSAMPLE; ++k)
+    // No thread leaves before a barrier.
+    const uint2 first = ((group.xy * GROUP) + uint2(0, push.first_row)) * SUPERSAMPLE;
+    const uint end_row = (push.first_row + push.rows) * SUPERSAMPLE;
+    const bool inside = id.x < push.width / SUPERSAMPLE && id.y < push.rows;
+    const uint2 block = local.xy * SUPERSAMPLE;
+    for (uint band = 0; band < (GROUP * SUPERSAMPLE) / BAND; ++band)
     {
-        sum += transparent_sample(sample_of(out, k));
+        if (band != 0)
+        {
+            GroupMemoryBarrierWithGroupSync();
+        }
+        for (uint k = 0; k < (BAND / GROUP) * SUPERSAMPLE; ++k)
+        {
+            const uint2 at = (uint2(k % SUPERSAMPLE, k / SUPERSAMPLE) * GROUP) + local.xy;
+            const uint2 pixel = first + uint2(at.x, (band * BAND) + at.y);
+            if (pixel.x < push.width && pixel.y < end_row)
+            {
+                composites[at.y][at.x] = transparent_sample(pixel);
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (inside && block.y / BAND == band)
+        {
+            // sample_of's order.
+            const uint row = block.y - (band * BAND);
+            float4 sum = composites[row][block.x];
+            for (uint k = 1; k < SUPERSAMPLE * SUPERSAMPLE; ++k)
+            {
+                sum += composites[row + (k / SUPERSAMPLE)][block.x + (k % SUPERSAMPLE)];
+            }
+            finish(uint2(id.x, push.first_row + id.y), sum);
+        }
     }
-    finish(out, sum);
 }
