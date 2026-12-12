@@ -1662,9 +1662,11 @@ namespace
         f.background.tone_mapper = mapper;
         f.width = size;
         f.height = size;
-        f.pixels = image.data();
-        f.stride = size_t{ size } * 4;
-        f.encode_table = table.data();
+        f.output.width = size;
+        f.output.height = size;
+        f.output.pixels = image.data();
+        f.output.stride = size_t{ size } * 4;
+        f.output.encode_table = table.data();
         const render::cpu::TileJob tile{ .instance = instance.data() };
         const render::cpu::TileRadiance radiance{ .r = planes.data(),
                                                   .g = planes.data() + pixels,

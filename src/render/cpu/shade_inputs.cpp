@@ -839,8 +839,8 @@ namespace render::cpu
         copy3(
             out.toward_eye, unit({ view.inverse_view.m[2][0], view.inverse_view.m[2][1], view.inverse_view.m[2][2] })
         );
-        out.width = view.output_width;
-        out.height = view.output_height;
+        out.width = view.render_width;
+        out.height = view.render_height;
         out.ndc_x = out.width != 0 ? 2.0f / static_cast<float>(out.width) : 0.0f;
         out.ndc_y = out.height != 0 ? 2.0f / static_cast<float>(out.height) : 0.0f;
         out.stand_in = look.style != frame::Style::Pbr || look.inspect != frame::Inspect::None;
@@ -880,7 +880,7 @@ namespace render::cpu
         static_assert(AO_NOISE_SIZE == 4, "AoFrame's noise tables hold a 4 x 4 pattern");
         const frame::View &view = frame.view;
         const size_t stride = (size_t{ tiles_x } * TILE_SIZE) + (size_t{ AO_MARGIN } * 2);
-        const uint32_t height = view.output_height;
+        const uint32_t height = view.render_height;
         if (stride != m_stride || height != m_height)
         {
             // The margins must hold no surface; the kernels write every other pixel each frame.
@@ -902,7 +902,7 @@ namespace render::cpu
         ao.normal = m_normal.data();
         ao.raw = m_raw.data();
         ao.stride = stride;
-        ao.width = view.output_width;
+        ao.width = view.render_width;
         ao.height = height;
         ao.ndc_x = ao.width != 0 ? 2.0f / static_cast<float>(ao.width) : 0.0f;
         ao.ndc_y = ao.height != 0 ? 2.0f / static_cast<float>(ao.height) : 0.0f;
@@ -955,7 +955,6 @@ namespace render::cpu
         m_slices = 0;
     }
 
-    // cppcheck-suppress unusedFunction -- tests read it.
     size_t AoTargets::capacity_bytes() const
     {
         return (m_depth.capacity() * sizeof(float)) + (m_normal.capacity() * sizeof(uint32_t)) + m_raw.capacity() +

@@ -5,6 +5,7 @@
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
+#include "src/platform/compiler.h"
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
@@ -22,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 #if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
 #include <intrin.h>
@@ -40,6 +42,7 @@ namespace render::cpu::RASTERMINAL_ISA
 #include "src/render/cpu/reconstruct.h"
 
 #include "src/render/cpu/environment_sample.h"
+#include "src/render/cpu/post_isa.h"
 #include "src/render/cpu/shade_isa.h"
 
     namespace
@@ -1098,49 +1101,22 @@ namespace render::cpu::RASTERMINAL_ISA
             return mask;
         }
 
-        // wide::encode_unorm8 by ShadeFrame::encode_table. NaN clamps to ENCODE_FLOOR and takes
-        // code 0, as saturate gives it 0.
-        i32x8 encode_unorm8(const int32_t *table, const f32x8 &display) noexcept
+        // A display color and alpha codes to RGBA8 pixels, for a render at the output size. With
+        // Output::noise, the color channels of the run at x0 in row y take the texels under them;
+        // x0 is a multiple of 8, so the run's texels are adjacent.
+        i32x8 encode(const Output &o, uint32_t x0, uint32_t y, const real3 &display, const i32x8 &alpha) noexcept
         {
-            const f32x8 clamped = simd::min(simd::max(display, f32x8(ENCODE_FLOOR)), f32x8(1.0f));
-            const i32x8 offset = simd::as_i32(clamped) - std::bit_cast<int32_t>(ENCODE_FLOOR);
-            const i32x8 entry = simd::gather(table, offset >> 16);
-            const i32x8 code = entry >> 17;
-            return simd::select((offset & 0xffff) >= (entry & 0x1ffff), code + 1, code);
-        }
-
-        // RGBA8 pixels from color and alpha codes, one word each in memory order.
-        i32x8 pack(const i32x8 &r, const i32x8 &g, const i32x8 &b, const i32x8 &alpha) noexcept
-        {
-            if constexpr (std::endian::native == std::endian::little)
+            if (o.noise == nullptr)
             {
-                return r | (g << 8) | (b << 16) | (alpha << 24);
-            }
-            else
-            {
-                return (r << 24) | (g << 16) | (b << 8) | alpha;
-            }
-        }
-
-        // A display color and alpha codes to RGBA8 pixels. With ShadeFrame::noise, the color
-        // channels of the run at x0 in row y take the texels under them; x0 is a multiple of 8,
-        // so the run's texels are adjacent.
-        i32x8 encode(const ShadeFrame &f, uint32_t x0, uint32_t y, const real3 &display, const i32x8 &alpha) noexcept
-        {
-            if (f.noise == nullptr)
-            {
-                return pack(
-                    encode_unorm8(f.encode_table, display.x), encode_unorm8(f.encode_table, display.y),
-                    encode_unorm8(f.encode_table, display.z), alpha
+                return post::pack(
+                    post::encode_unorm8(o.encode_table, display.x), post::encode_unorm8(o.encode_table, display.y),
+                    post::encode_unorm8(o.encode_table, display.z), alpha
                 );
             }
-            const i32x8 texels = simd::loadu(f.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
+            const i32x8 texels = simd::loadu(o.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
             const auto channel = [&](const f32x8 &value, int shift)
-            {
-                const f32x8 noise = simd::to_f32((texels >> shift) & 0xff);
-                return simd::trunc_to_i32(wide::encode_unorm8_dithered(value, noise));
-            };
-            return pack(channel(display.x, 0), channel(display.y, 8), channel(display.z, 16), alpha);
+            { return simd::trunc_to_i32(wide::encode_unorm8_dithered(value, post::noise_channel(texels, shift))); };
+            return post::pack(channel(display.x, 0), channel(display.y, 8), channel(display.z, 16), alpha);
         }
 
         real3 tone_map(frame::ToneMapper mapper, const real3 &c) noexcept
@@ -1426,12 +1402,18 @@ namespace render::cpu::RASTERMINAL_ISA
 
     namespace
     {
-        // Tone mapping, the stand-in, the background blend and the encode of one run of eight
-        // pixels. A run that is not tinted has gray transmittance, all of it in t.x.
-        i32x8 finish_run(
+        // One run's composited samples: display color D, or with a transparent background the
+        // premultiplied color P and the coverage alpha (PLAN 5.9).
+        struct Composited
+        {
+            real3 color;
+            f32x8 alpha;
+        };
+
+        // Tone mapping, the stand-in and the background blend of one run of eight samples. A run
+        // that is not tinted has gray transmittance, all of it in t.x.
+        Composited composite_values(
             const ShadeFrame &f,
-            uint32_t x0,
-            uint32_t y,
             const real3 &exposed,
             const real3 &t,
             bool tinted,
@@ -1447,24 +1429,33 @@ namespace render::cpu::RASTERMINAL_ISA
             }
             if (bg.mode == BackgroundMode::Transparent)
             {
-                // Premultiplied P and alpha = max(1 - mean(T), max(P)), stored straight.
+                // alpha = max(1 - mean(T), max(P)).
                 const f32x8 mean_t = tinted ? (t.x + t.y + t.z) * (1.0f / 3.0f) : t.x;
-                const f32x8 alpha = simd::max(1.0f - mean_t, simd::max(mapped.x, simd::max(mapped.y, mapped.z)));
-                const m32x8 visible = alpha >= (1.0f / 255.0f);
-                const f32x8 divisor = simd::select(visible, alpha, f32x8(1.0f));
-                const i32x8 alpha_codes = simd::trunc_to_i32(
-                    simd::select(visible, wide::floor((wide::saturate(alpha) * 255.0f) + 0.5f), f32x8(0.0f))
-                );
-                return encode(f, x0, y, wide::select(visible, mapped / divisor, real3(0.0f)), alpha_codes);
+                return { mapped, simd::max(1.0f - mean_t, simd::max(mapped.x, simd::max(mapped.y, mapped.z))) };
             }
             // TODO(5.2): edges and the overlay draw over the composite.
-            return encode(f, x0, y, wide::display_color(mapped, t, back), i32x8(255));
+            return { wide::display_color(mapped, t, back), f32x8(1.0f) };
+        }
+
+        // The RGBA8 pixels of composited samples at the output size, stored straight.
+        i32x8 encode_composited(const ShadeFrame &f, uint32_t x0, uint32_t y, const Composited &c) noexcept
+        {
+            if (f.background.mode == BackgroundMode::Transparent)
+            {
+                const m32x8 visible = c.alpha >= (1.0f / 255.0f);
+                const f32x8 divisor = simd::select(visible, c.alpha, f32x8(1.0f));
+                const i32x8 alpha_codes = simd::trunc_to_i32(
+                    simd::select(visible, wide::floor((wide::saturate(c.alpha) * 255.0f) + 0.5f), f32x8(0.0f))
+                );
+                return encode(f.output, x0, y, wide::select(visible, c.color / divisor, real3(0.0f)), alpha_codes);
+            }
+            return encode(f.output, x0, y, c.color, i32x8(255));
         }
 
         // One run that holds geometry or shows the environment. `covered` holds the lanes of
         // scene geometry, and `hit` those and the ground catcher's, whose radiance is in
         // `radiance`; a tinted run has every lane's radiance and its T per channel.
-        i32x8 composite_run(
+        Composited composite_run(
             const ShadeFrame &f,
             const TileRadiance &radiance,
             size_t offset,
@@ -1524,93 +1515,154 @@ namespace render::cpu::RASTERMINAL_ISA
                 exposed = wide::select(covered, exposed, tinted ? through : wide::select(hit, through, behind));
                 t = wide::select(covered, t, real3(0.0f));
             }
-            // TODO(4.7): the supersampling resolve, and FXAA when look.fxaa is on.
-            return finish_run(f, x0, y, exposed, t, tinted, covered, back);
+            return composite_values(f, exposed, t, tinted, covered, back);
         }
     } // namespace
 
-    // The composite of PLAN 5.9. In a gray tile a run without geometry holds no radiance
-    // (shade_tile skips it): it is black with full transmittance. Outside the environment background
-    // and dithering every such run of a row gives the same pixels, computed once per row by the
-    // same finish_run. A tinted tile has radiance and per-channel T in every run.
+    namespace
+    {
+        // The composite of PLAN 5.9. In a gray tile a run without geometry holds no radiance
+        // (shade_tile skips it): it is black with full transmittance. Outside the environment
+        // background every such run of a row gives the same samples, computed once per row by the
+        // same composite_values, and without dithering the same pixels. A tinted tile has radiance
+        // and per-channel T in every run. Direct encodes the pixels to the output; otherwise the
+        // samples go back to the radiance planes. Both instantiations stay out of line, so the
+        // direct loop carries none of the sample path and tools/check_vectorized.py finds each. As
+        // one loop, or with both inlined into composite_tile, the direct composite ran 6 to 15%
+        // slower.
+        template <bool Direct>
+        RASTERMINAL_NOINLINE void
+        composite(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
+        {
+            const Background &bg = f.background;
+            const bool sampled = bg.mode == BackgroundMode::Environment && bg.source != EnvironmentSource::None &&
+                                 f.environment != nullptr;
+            const real3 empty_radiance = real3(0.0f) * f.exposure;
+            const bool tinted = radiance.tg != nullptr;
+            [[maybe_unused]] const bool transparent = bg.mode == BackgroundMode::Transparent;
+            real3 solid(0.0f);
+            if (bg.mode == BackgroundMode::Color)
+            {
+                solid = wide::background_color(real3(bg.top.x, bg.top.y, bg.top.z));
+            }
+            const uint32_t end_x = tile.x + TILE_SIZE < f.width ? tile.x + TILE_SIZE : f.width;
+            const uint32_t end_y = tile.y + TILE_SIZE < f.height ? tile.y + TILE_SIZE : f.height;
+            [[maybe_unused]] alignas(32) int32_t pixels[8];
+            // The gradient of the tile's rows, eight at a time: a lane gives the scalar result. Zeroed
+            // because GCC cannot tell that only gradient tiles read it.
+            alignas(32) float gradient[3][TILE_SIZE] = {};
+            if (bg.mode == BackgroundMode::Gradient)
+            {
+                for (uint32_t r = 0; r < TILE_SIZE; r += 8)
+                {
+                    const real3 color = wide::background_gradient(
+                        real3(bg.top.x, bg.top.y, bg.top.z), real3(bg.bottom.x, bg.bottom.y, bg.bottom.z),
+                        simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(tile.y + r)),
+                        f32x8(static_cast<float>(f.height))
+                    );
+                    simd::store(gradient[0] + r, color.x);
+                    simd::store(gradient[1] + r, color.y);
+                    simd::store(gradient[2] + r, color.z);
+                }
+            }
+            for (uint32_t y = tile.y; y < end_y; ++y)
+            {
+                real3 back = solid;
+                if (bg.mode == BackgroundMode::Gradient)
+                {
+                    const uint32_t r = y - tile.y;
+                    back = real3(f32x8(gradient[0][r]), f32x8(gradient[1][r]), f32x8(gradient[2][r]));
+                }
+                // Only the Direct instantiation writes through it.
+                // NOLINTNEXTLINE(misc-const-correctness)
+                [[maybe_unused]] uint8_t *row = f.output.pixels + (size_t{ y } * f.output.stride);
+                bool have_empty = false;
+                // The row's empty run once computed: its pixels when Direct, else its samples.
+                std::conditional_t<Direct, i32x8, Composited> cached_empty{};
+                for (uint32_t x0 = tile.x; x0 < end_x; x0 += 8)
+                {
+                    const size_t offset = (size_t{ y - tile.y } * TILE_SIZE) + (x0 - tile.x);
+                    const simd::u32x8 ids = simd::loadu(tile.instance + offset);
+                    const m32x8 hit = ids != simd::u32x8(NO_GEOMETRY);
+                    const m32x8 covered = hit & (ids != simd::u32x8(GROUND_INSTANCE));
+                    const bool empty = !tinted && simd::bitmask(hit) == 0;
+                    if constexpr (Direct)
+                    {
+                        i32x8 run;
+                        if (empty && !sampled && f.output.noise == nullptr)
+                        {
+                            if (!have_empty)
+                            {
+                                cached_empty = encode_composited(
+                                    f, x0, y, composite_values(f, empty_radiance, real3(1.0f), false, covered, back)
+                                );
+                                have_empty = true;
+                            }
+                            run = cached_empty;
+                        }
+                        else
+                        {
+                            run = encode_composited(
+                                f, x0, y,
+                                composite_run(
+                                    f, radiance, offset, x0, y, covered, hit, empty, sampled, tinted, empty_radiance,
+                                    back
+                                )
+                            );
+                        }
+                        simd::store(pixels, run);
+                        // A constant size for full runs keeps the copy a vector move.
+                        uint8_t *out = row + (size_t{ x0 } * 4);
+                        if (end_x - x0 >= 8)
+                        {
+                            std::memcpy(out, pixels, sizeof pixels);
+                        }
+                        else
+                        {
+                            std::memcpy(out, pixels, size_t{ end_x - x0 } * sizeof(int32_t));
+                        }
+                    }
+                    else
+                    {
+                        Composited c;
+                        if (empty && !sampled)
+                        {
+                            if (!have_empty)
+                            {
+                                cached_empty = composite_values(f, empty_radiance, real3(1.0f), false, covered, back);
+                                have_empty = true;
+                            }
+                            c = cached_empty;
+                        }
+                        else
+                        {
+                            c = composite_run(
+                                f, radiance, offset, x0, y, covered, hit, empty, sampled, tinted, empty_radiance, back
+                            );
+                        }
+                        simd::storeu(radiance.r + offset, c.color.x);
+                        simd::storeu(radiance.g + offset, c.color.y);
+                        simd::storeu(radiance.b + offset, c.color.z);
+                        if (transparent)
+                        {
+                            simd::storeu(radiance.tr + offset, c.alpha);
+                        }
+                    }
+                }
+            }
+        }
+    } // namespace
+
     void RASTERMINAL_KERNEL_CALL
     composite_tile(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
-        const Background &bg = f.background;
-        const bool sampled =
-            bg.mode == BackgroundMode::Environment && bg.source != EnvironmentSource::None && f.environment != nullptr;
-        const real3 empty_radiance = real3(0.0f) * f.exposure;
-        const bool tinted = radiance.tg != nullptr;
-        real3 solid(0.0f);
-        if (bg.mode == BackgroundMode::Color)
+        if (f.output.supersample == 1 && f.output.encoded == nullptr)
         {
-            solid = wide::background_color(real3(bg.top.x, bg.top.y, bg.top.z));
+            composite<true>(f, tile, radiance);
         }
-        const uint32_t end_x = tile.x + TILE_SIZE < f.width ? tile.x + TILE_SIZE : f.width;
-        const uint32_t end_y = tile.y + TILE_SIZE < f.height ? tile.y + TILE_SIZE : f.height;
-        alignas(32) int32_t pixels[8];
-        // The gradient of the tile's rows, eight at a time: a lane gives the scalar result.
-        alignas(32) float gradient[3][TILE_SIZE];
-        if (bg.mode == BackgroundMode::Gradient)
+        else
         {
-            for (uint32_t r = 0; r < TILE_SIZE; r += 8)
-            {
-                const real3 color = wide::background_gradient(
-                    real3(bg.top.x, bg.top.y, bg.top.z), real3(bg.bottom.x, bg.bottom.y, bg.bottom.z),
-                    simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(tile.y + r)),
-                    f32x8(static_cast<float>(f.height))
-                );
-                simd::store(gradient[0] + r, color.x);
-                simd::store(gradient[1] + r, color.y);
-                simd::store(gradient[2] + r, color.z);
-            }
-        }
-        for (uint32_t y = tile.y; y < end_y; ++y)
-        {
-            real3 back = solid;
-            if (bg.mode == BackgroundMode::Gradient)
-            {
-                const uint32_t r = y - tile.y;
-                back = real3(f32x8(gradient[0][r]), f32x8(gradient[1][r]), f32x8(gradient[2][r]));
-            }
-            uint8_t *row = f.pixels + (size_t{ y } * f.stride);
-            bool have_empty = false;
-            i32x8 empty_run(0);
-            for (uint32_t x0 = tile.x; x0 < end_x; x0 += 8)
-            {
-                const size_t offset = (size_t{ y - tile.y } * TILE_SIZE) + (x0 - tile.x);
-                const simd::u32x8 ids = simd::loadu(tile.instance + offset);
-                const m32x8 hit = ids != simd::u32x8(NO_GEOMETRY);
-                const m32x8 covered = hit & (ids != simd::u32x8(GROUND_INSTANCE));
-                const bool empty = !tinted && simd::bitmask(hit) == 0;
-                i32x8 run;
-                if (empty && !sampled && f.noise == nullptr)
-                {
-                    if (!have_empty)
-                    {
-                        empty_run = finish_run(f, x0, y, empty_radiance, real3(1.0f), false, covered, back);
-                        have_empty = true;
-                    }
-                    run = empty_run;
-                }
-                else
-                {
-                    run = composite_run(
-                        f, radiance, offset, x0, y, covered, hit, empty, sampled, tinted, empty_radiance, back
-                    );
-                }
-                simd::store(pixels, run);
-                // A constant size for full runs keeps the copy a vector move.
-                uint8_t *out = row + (size_t{ x0 } * 4);
-                if (end_x - x0 >= 8)
-                {
-                    std::memcpy(out, pixels, sizeof pixels);
-                }
-                else
-                {
-                    std::memcpy(out, pixels, size_t{ end_x - x0 } * sizeof(int32_t));
-                }
-            }
+            composite<false>(f, tile, radiance);
         }
     }
 

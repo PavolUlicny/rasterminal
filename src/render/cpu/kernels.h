@@ -218,13 +218,29 @@ namespace render::cpu
         void(RASTERMINAL_KERNEL_CALL *resolve_fragments)(
             const ShadeFrame &frame, const TileJob &job, const FragmentArena &arena, const TileRadiance &radiance
         ) noexcept = nullptr;
-        // Writes the tile's image pixels from `radiance`: the exposure, the tone mapper and the
-        // background (the environment's radiance through what T lets through), then the display
-        // encoding. With radiance.tg null, T is gray in tr and pixels without geometry are empty;
-        // with it set, resolve_fragments wrote every pixel.
+        // Composites the tile's samples from `radiance`: the exposure, the tone mapper and the
+        // background (the environment's radiance through what T lets through). With radiance.tg
+        // null, T is gray in tr and pixels without geometry are empty; with it set,
+        // resolve_fragments wrote every pixel. At supersample 1 without FXAA it writes the
+        // encoded pixels to frame.output; otherwise it writes each sample's display color, or
+        // premultiplied color and coverage, back to radiance.r, g, b and tr for average_tile.
         void(RASTERMINAL_KERNEL_CALL *composite_tile)(
             const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
         ) noexcept = nullptr;
+        // Averages the blocks of composite_tile's samples that lie inside the tile into
+        // frame.output (tasks/4.7-aa-common.md 3.2): the pixels without FXAA, the encoded planes
+        // with it. At SEAM_FACTOR it copies the samples of the blocks across the tile's edges to
+        // the seam planes.
+        void(RASTERMINAL_KERNEL_CALL *average_tile)(
+            const ShadeFrame &frame, const TileJob &job, const TileRadiance &samples
+        ) noexcept = nullptr;
+        // Averages the blocks of seam column `seam`, or seam row with `row`, into the output as
+        // average_tile does, from the seam planes every tile's average_tile filled.
+        void(RASTERMINAL_KERNEL_CALL *average_seam)(const Output &output, uint32_t seam, bool row) noexcept = nullptr;
+        // FXAA (tasks/4.7-aa-common.md 3.3 to 3.5) of the output tile of TILE_SIZE pixels at
+        // (x, y), in output pixels, from the encoded planes every block's average filled, into
+        // output.pixels.
+        void(RASTERMINAL_KERNEL_CALL *fxaa_tile)(const Output &output, uint32_t x, uint32_t y) noexcept = nullptr;
         // Ambient occlusion (PLAN 5.7), each over the tile's rows inside the frame. The prepass
         // copies the depth raster_tile left in `job` to the depth plane and writes the view-space
         // normal of each covered pixel to the normal plane, from its triangle in `frame` as

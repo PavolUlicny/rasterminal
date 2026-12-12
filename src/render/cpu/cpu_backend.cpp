@@ -42,10 +42,13 @@ namespace render
     namespace
     {
         constexpr uint32_t MAX_DIMENSION = 16384;
-        // TODO(4.7): raise to 4 when this backend supersamples.
-        constexpr uint32_t MAX_SUPERSAMPLE = 1;
-        // What the targets hold per render pixel: the RGBA8 image. Depth and the id live per tile.
-        constexpr uint32_t TARGET_BYTES_PER_PIXEL = 4;
+        // What the targets hold per render pixel, at most, at any factor: the RGBA8 image and FXAA's
+        // encoded and alpha planes take 9 bytes per output pixel, the most at factor 1. At factor 3
+        // the seam planes (cpu::Output) add about 1.5 bytes per render pixel, 2 with a transparent
+        // background, to the output's 1. Depth and the id live per tile.
+        constexpr uint32_t TARGET_BYTES_PER_PIXEL = 9;
+        // The ambient occlusion planes while frames render with AO: depth, normal and raw value.
+        constexpr uint32_t AO_BYTES_PER_PIXEL = 9;
         // The budget when the OS does not report the physical memory.
         constexpr uint64_t FALLBACK_MEMORY = uint64_t{ 8 } << 30U;
         // A 32-bit process has 2 to 4 GiB of address space, which the binary, its libraries, the
@@ -64,8 +67,11 @@ namespace render
         constexpr size_t SHADING = 5;
         constexpr size_t TRANSPARENCY = 6;
         constexpr size_t COMPOSITE = 7;
-        constexpr std::array<const char *, 8> PASS_NAMES = { "raster",     "ao prepass", "ao",           "ao raster",
-                                                             "ao denoise", "shading",    "transparency", "composite" };
+        constexpr size_t AVERAGE = 8;
+        constexpr size_t FXAA = 9;
+        constexpr std::array<const char *, 10> PASS_NAMES = { "raster",     "ao prepass", "ao",           "ao raster",
+                                                              "ao denoise", "shading",    "transparency", "composite",
+                                                              "average",    "fxaa" };
 
         // One tile's visibility targets, row-major with a stride of TILE_SIZE.
         struct TileTargets
@@ -95,6 +101,29 @@ namespace render
                      .instance = targets.instance.data(),
                      .primitive = targets.primitive.data(),
                      .shade = &shade };
+        }
+
+        // Frees a vector's buffer: assigning {} would keep it.
+        template <class T> void release(std::vector<T> &values)
+        {
+            std::vector<T>().swap(values);
+        }
+
+        // Sizes `values` to `count` elements, allocating no more than that, or frees the buffer for 0.
+        template <class T> void fit(std::vector<T> &values, size_t count)
+        {
+            if (count == 0)
+            {
+                release(values);
+                return;
+            }
+            values.reserve(count);
+            values.resize(count);
+        }
+
+        size_t round_up_8(size_t n)
+        {
+            return (n + 7) & ~size_t{ 7 };
         }
 
         double ms_between(Clock::time_point from, Clock::time_point to)
@@ -201,11 +230,18 @@ namespace render
             {
                 const Clock::time_point start = Clock::now();
                 const frame::View &view = frame.view;
-                if (view.supersample != 1)
+                const uint32_t factor = view.supersample;
+                if (factor == 0 || factor > cpu::MAX_SUPERSAMPLE)
                 {
-                    throw std::invalid_argument("the CPU backend renders without supersampling");
+                    throw std::invalid_argument("the CPU backend supersamples by 1 to 4");
                 }
-                if (view.output_width > MAX_DIMENSION || view.output_height > MAX_DIMENSION)
+                if (uint64_t{ view.output_width } * factor != view.render_width ||
+                    uint64_t{ view.output_height } * factor != view.render_height)
+                {
+                    throw std::invalid_argument("FrameDesc::view's render size is not its output size times the factor"
+                    );
+                }
+                if (view.render_width > MAX_DIMENSION || view.render_height > MAX_DIMENSION)
                 {
                     throw std::invalid_argument("render size above the CPU backend's limit");
                 }
@@ -214,10 +250,12 @@ namespace render
                     throw std::invalid_argument("FrameDesc::instance_nodes needs one node per instance");
                 }
 
-                const uint32_t width = view.output_width;
-                const uint32_t height = view.output_height;
-                const size_t stride = size_t{ width } * 4;
-                m_pixels.resize(stride * height);
+                const uint32_t width = view.render_width;
+                const uint32_t height = view.render_height;
+                const uint32_t output_width = view.output_width;
+                const uint32_t output_height = view.output_height;
+                const size_t stride = size_t{ output_width } * 4;
+                m_pixels.resize(stride * output_height);
                 // A frame that throws from here on leaves nothing for id_at and depth_at; one rejected
                 // above keeps the last frame queryable, as on the GPU backend.
                 m_queries.clear();
@@ -257,14 +295,12 @@ namespace render
                     m_tables.attach_shadow_depth(map, m_shadows.depth(map));
                 }
                 const Clock::time_point shadowed = Clock::now();
-                shade.pixels = m_pixels.data();
-                shade.stride = stride;
-                shade.encode_table = m_encode_table.data();
-                shade.noise = frame.look.dither ? m_noise.data() : nullptr;
                 const std::vector<cpu::BinChunk> &chunks = m_front_end.chunks();
                 const std::vector<cpu::BinChunk> &blend_chunks = m_front_end.blend_chunks();
                 const uint32_t tiles_x = m_front_end.tiles_x();
                 const size_t tiles = size_t{ tiles_x } * m_front_end.tiles_y();
+                shade.output = fit_output(frame, background, tiles_x, m_front_end.tiles_y());
+                m_direct = factor == 1 && !frame.look.fxaa;
                 m_blended = !blend_chunks.empty();
                 m_slots.resize(m_pool.concurrency());
                 for (SlotScratch &slot : m_slots)
@@ -308,6 +344,7 @@ namespace render
                         }
                     );
                 }
+                post(shade.output, tiles_x, m_front_end.tiles_y());
                 if (m_blended)
                 {
                     // The pool hands tiles to slots in no fixed order, so every slot keeps the
@@ -322,14 +359,15 @@ namespace render
                 }
 
                 m_tiles_x = tiles_x;
+                m_factor = factor;
                 m_queries.keep(frame, width, height);
-                m_image.width = width;
-                m_image.height = height;
+                m_image.width = output_width;
+                m_image.height = output_height;
                 m_image.stride = stride;
                 m_image.pixels = m_pixels.data();
                 m_image.has_alpha = background.mode == BackgroundMode::Transparent;
                 const Clock::time_point done = Clock::now();
-                record_stats(start, binned, mapped, shadowed, done, occluded);
+                record_stats(start, binned, mapped, shadowed, done, occluded, frame.look.fxaa);
                 return m_image;
             }
 
@@ -352,7 +390,7 @@ namespace render
                 {
                     return std::numeric_limits<float>::infinity();
                 }
-                return m_queries.distance(x, y, m_query.depth.at(*at));
+                return m_queries.distance(sample_of(x), sample_of(y), m_query.depth.at(*at));
             }
 
             // The memory budget less what the uploaded scene's converted textures and
@@ -363,8 +401,9 @@ namespace render
                 const uint64_t used = std::min(budget, m_shade.bytes());
                 return { .max_dimension = MAX_DIMENSION,
                          .target_budget = budget - used,
-                         .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL,
-                         .max_supersample = MAX_SUPERSAMPLE };
+                         .target_bytes_per_pixel =
+                             TARGET_BYTES_PER_PIXEL + (m_ao.capacity_bytes() > 0 ? AO_BYTES_PER_PIXEL : 0),
+                         .max_supersample = cpu::MAX_SUPERSAMPLE };
             }
 
             [[nodiscard]] Info info() const override
@@ -474,6 +513,95 @@ namespace render
                 scratch.ms[SHADING] += ms_between(ready, shaded);
                 scratch.ms[TRANSPARENCY] += ms_between(shaded, resolved);
                 scratch.ms[COMPOSITE] += ms_between(resolved, composited);
+                if (!m_direct)
+                {
+                    m_kernels.average_tile(shade, tile, radiance);
+                    scratch.ms[AVERAGE] += ms_between(composited, Clock::now());
+                }
+            }
+
+            // The output planes of a frame (cpu::Output), sized to its output, its factor and its
+            // look; those it does not use are freed.
+            cpu::Output
+            fit_output(const frame::FrameDesc &frame, const Background &background, uint32_t tiles_x, uint32_t tiles_y)
+            {
+                const frame::View &view = frame.view;
+                cpu::Output o;
+                o.supersample = view.supersample;
+                o.width = view.output_width;
+                o.height = view.output_height;
+                o.pixels = m_pixels.data();
+                o.stride = size_t{ o.width } * 4;
+                o.encode_table = m_encode_table.data();
+                o.noise = frame.look.dither ? m_noise.data() : nullptr;
+                o.transparent = background.mode == BackgroundMode::Transparent;
+                const size_t pixels = size_t{ o.width } * o.height;
+                fit(m_encoded, frame.look.fxaa ? pixels : 0);
+                fit(m_alpha, frame.look.fxaa && o.transparent ? pixels : 0);
+                if (frame.look.fxaa)
+                {
+                    o.encoded = m_encoded.data();
+                    o.alpha = o.transparent ? m_alpha.data() : nullptr;
+                }
+                size_t columns = 0;
+                size_t rows = 0;
+                if (o.supersample == cpu::SEAM_FACTOR)
+                {
+                    const size_t floats = size_t{ o.transparent ? 4U : 3U } * cpu::SEAM_SAMPLES;
+                    o.column_stride = round_up_8(o.height);
+                    o.row_stride = round_up_8(o.width);
+                    columns = cpu::seam_count(tiles_x) * floats * o.column_stride;
+                    rows = cpu::seam_count(tiles_y) * floats * o.row_stride;
+                }
+                fit(m_seams, columns + rows);
+                if (!m_seams.empty())
+                {
+                    o.seam_columns = m_seams.data();
+                    o.seam_rows = m_seams.data() + columns;
+                }
+                return o;
+            }
+
+            // The output passes after every tile: the blocks across tile edges, then FXAA.
+            void post(const cpu::Output &o, uint32_t tiles_x, uint32_t tiles_y)
+            {
+                if (o.seam_columns != nullptr)
+                {
+                    const uint32_t columns = cpu::seam_count(tiles_x);
+                    m_pool.parallel_for(
+                        size_t{ columns } + cpu::seam_count(tiles_y), 1,
+                        [this, &o, columns](size_t first, size_t end, size_t slot)
+                        {
+                            const Clock::time_point begin = Clock::now();
+                            for (size_t j = first; j < end; ++j)
+                            {
+                                const bool row = j >= columns;
+                                m_kernels.average_seam(o, static_cast<uint32_t>(row ? j - columns : j), row);
+                            }
+                            m_slots[slot].ms[AVERAGE] += ms_between(begin, Clock::now());
+                        }
+                    );
+                }
+                if (o.encoded != nullptr)
+                {
+                    const uint32_t across = (o.width + cpu::TILE_SIZE - 1) / cpu::TILE_SIZE;
+                    const uint32_t down = (o.height + cpu::TILE_SIZE - 1) / cpu::TILE_SIZE;
+                    m_pool.parallel_for(
+                        size_t{ across } * down, 1,
+                        [this, &o, across](size_t first, size_t end, size_t slot)
+                        {
+                            const Clock::time_point begin = Clock::now();
+                            for (size_t t = first; t < end; ++t)
+                            {
+                                m_kernels.fxaa_tile(
+                                    o, static_cast<uint32_t>(t % across) * cpu::TILE_SIZE,
+                                    static_cast<uint32_t>(t / across) * cpu::TILE_SIZE
+                                );
+                            }
+                            m_slots[slot].ms[FXAA] += ms_between(begin, Clock::now());
+                        }
+                    );
+                }
             }
 
             // The tile's transparent fragments, rastered against the depth raster_tile left,
@@ -510,11 +638,21 @@ namespace render
                 return true;
             }
 
-            // Where m_query holds render pixel (x, y) of the last frame, after drawing the tile it
-            // lies in again from the front end's bins. The raster is deterministic, so the targets
-            // are the ones the frame shaded.
-            [[nodiscard]] std::optional<size_t> target_index(uint32_t x, uint32_t y) const
+            // The render sample at the center of output pixel coordinate v's block
+            // (tasks/4.7-aa-common.md 3.6), past every render size when v is outside.
+            [[nodiscard]] uint32_t sample_of(uint32_t v) const
             {
+                const uint64_t sample = (uint64_t{ v } * m_factor) + (m_factor / 2);
+                return sample < MAX_DIMENSION ? static_cast<uint32_t>(sample) : MAX_DIMENSION;
+            }
+
+            // Where m_query holds the sample of output pixel (x, y) of the last frame, after drawing
+            // the tile it lies in again from the front end's bins. The raster is deterministic, so
+            // the targets are the ones the frame shaded.
+            [[nodiscard]] std::optional<size_t> target_index(uint32_t output_x, uint32_t output_y) const
+            {
+                const uint32_t x = sample_of(output_x);
+                const uint32_t y = sample_of(output_y);
                 if (x >= m_queries.width() || y >= m_queries.height())
                 {
                     return std::nullopt;
@@ -533,14 +671,16 @@ namespace render
             // The front end's wall time, the shadow maps' from `binned` to `shadowed` when the frame
             // rendered one, then the back end's split between its passes in proportion to the
             // thread time each took, so the passes add up to the frame. Transparency is listed in
-            // frames with blend draws, the AO passes in frames that ran them.
+            // frames with blend draws, the AO passes in frames that ran them, the average in frames
+            // that supersample or run FXAA, and FXAA in frames with it.
             void record_stats(
                 Clock::time_point start,
                 Clock::time_point binned,
                 bool mapped,
                 Clock::time_point shadowed,
                 Clock::time_point done,
-                bool occluded
+                bool occluded,
+                bool fxaa
             )
             {
                 std::array<double, PASS_NAMES.size()> sums{};
@@ -564,7 +704,8 @@ namespace render
                 for (size_t p = 0; p < sums.size(); ++p)
                 {
                     const bool ao = p >= AO_PREPASS && p <= AO_DENOISE;
-                    if ((ao && !occluded) || (p == TRANSPARENCY && !m_blended))
+                    if ((ao && !occluded) || (p == TRANSPARENCY && !m_blended) || (p == AVERAGE && m_direct) ||
+                        (p == FXAA && !fxaa))
                     {
                         continue;
                     }
@@ -583,7 +724,14 @@ namespace render
             cpu::FrontEnd m_front_end;
             cpu::ShadowMaps m_shadows;
             cpu::AoTargets m_ao;
-            std::vector<uint8_t> m_pixels;
+            std::vector<uint8_t> m_pixels; // the output image
+            // FXAA's encoded and alpha planes and the seam planes (cpu::Output), only while a frame
+            // uses them.
+            std::vector<int32_t> m_encoded;
+            std::vector<uint8_t> m_alpha;
+            std::vector<float> m_seams;
+            // The last frame composited straight to the output: factor 1 without FXAA.
+            bool m_direct = true;
             std::array<int32_t, cpu::ENCODE_BUCKETS> m_encode_table{};
             std::array<int32_t, size_t{ cpu::NOISE_SIZE } * cpu::NOISE_SIZE> m_noise{};
             std::vector<SlotScratch> m_slots; // per pool slot
@@ -594,6 +742,7 @@ namespace render
             // The last frame, for id_at and depth_at.
             FrameQueries m_queries;
             uint32_t m_tiles_x = 0;
+            uint32_t m_factor = 1;
             // The tile the queries last read, drawn on demand: a full-frame copy of the targets
             // would cost 12 bytes per pixel to answer the occasional query. Queries run between
             // frames on the thread that renders.
