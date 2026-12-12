@@ -1025,6 +1025,7 @@ if(RASTERMINAL_BUILD_TESTS)
   if(RASTERMINAL_GPU)
     target_sources(rasterminal_tests PRIVATE
       tests/render/gpu_test.cpp
+      tests/render/test_gpu_ao.cpp
       tests/render/test_gpu_selection.cpp
       tests/render/test_gpu_layer.cpp
       tests/render/test_gpu_shading.cpp
