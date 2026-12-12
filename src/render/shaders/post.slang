@@ -156,14 +156,6 @@ void finish(uint2 pixel, float3 exposed, float3 t, float mean_t)
     pixels[pixel] = pack(pixel, display_color(tonemap(exposed), t, background), 1.0);
 }
 
-// Rounded to a half, as the HDR targets hold radiance and transmittance (PLAN 5.13). The packing
-// functions need no 16-bit arithmetic feature.
-float3 to_half(float3 v)
-{
-    const float2 xy = unpackHalf2x16ToFloat(packHalf2x16(v.xy));
-    return float3(xy, unpackHalf2x16ToFloat(packHalf2x16(v.zz)).x);
-}
-
 // Without blend draws T is gray and held in the radiance target's alpha alone.
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -199,8 +191,9 @@ void post_transparent(uint3 id: SV_DispatchThreadID)
         float3 tf;
         composite_list(head, lf, tf);
         // TODO(5.2a): multiply the opaque pass's overlay coverage by mean(tf).
-        l = to_half(min(lf + (tf * l), HALF_MAX));
-        t = to_half(tf * t);
+        // Additive layers can sum past the half range the stored radiance keeps to.
+        l = min(lf + (tf * l), HALF_MAX);
+        t = tf * t;
         heads[at] = LIST_END;
     }
     finish(pixel, l * push.exposure, t, (t.x + t.y + t.z) / 3.0);
