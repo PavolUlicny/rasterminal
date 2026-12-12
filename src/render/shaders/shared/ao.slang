@@ -18,6 +18,9 @@ static const sreal AO_STEP_POWER = 2.0f;
 static const sreal AO_FINAL_POWER = 2.2f;
 // No pixel turns fully black: a visible pixel sees some light.
 static const sreal AO_MIN_VISIBILITY = 0.03f;
+// The raw visibility is stored as a share of this, XeGTAO's packing scale: before the denoise it
+// overshoots 1 on open surfaces, and the overshoot has to survive the store to average out.
+static const sreal AO_TERM_SCALE = 1.5f;
 // The denoiser's edge scale, XeGTAO's: a neighbor's weight falls from 1 at a quarter of this share
 // of the center's view depth off the center's tangent plane to 0 at 1.25 times it.
 static const sreal AO_EDGE_DEPTH = 0.011f;
