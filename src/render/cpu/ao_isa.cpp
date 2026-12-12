@@ -307,11 +307,15 @@ namespace render::cpu::RASTERMINAL_ISA
                         {
                             const i32x8 qx = side == 0 ? px + ox : px - ox;
                             const i32x8 qy = side == 0 ? py + oy : py - oy;
+                            // Samples outside the image are skipped; the clamp only keeps their
+                            // gather inside the planes.
+                            const m32x8 inside =
+                                ((qx >= i32x8(0)) & (qx <= i32x8(last_x))) & ((qy >= i32x8(0)) & (qy <= i32x8(last_y)));
                             const i32x8 sx = simd::max(simd::min(qx, i32x8(last_x)), i32x8(0));
                             const i32x8 sy = simd::max(simd::min(qy, i32x8(last_y)), i32x8(0));
                             const f32x8 depth =
                                 simd::gather(ao.depth, (sy * stride) + (sx + static_cast<int32_t>(AO_MARGIN)));
-                            const m32x8 sampled = depth != 0.0f;
+                            const m32x8 sampled = inside & (depth != 0.0f);
                             if (!simd::any(sampled & has))
                             {
                                 continue;
@@ -331,7 +335,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     sum = sum + wide::ao_slice(cos_n, sin_n, projected_length, horizon[0], horizon[1]);
                 }
                 const f32x8 raw = wide::ao_visibility(sum, f32x8(static_cast<float>(ao.slices)), r);
-                store_codes(ao.raw + plane, wide::saturate(raw));
+                store_codes(ao.raw + plane, wide::saturate(raw / wide::AO_TERM_SCALE));
             }
         }
     }
@@ -384,11 +388,14 @@ namespace render::cpu::RASTERMINAL_ISA
                         const f32x8 w =
                             (DENOISE_WEIGHTS.at(i) * ky) * wide::ao_edge_weight(wide::dot(n, q - center), center_depth);
                         const f32x8 raw = simd::to_f32(load_codes(ao.raw + at));
-                        total = total + simd::select(sampled, (w * raw) / 255.0f, f32x8(0.0f));
+                        total = total + simd::select(sampled, w * raw, f32x8(0.0f));
                         weight_sum = weight_sum + simd::select(sampled, w, f32x8(0.0f));
                     }
                 }
-                store_codes(codes + (size_t{ row } * TILE_SIZE) + column, total / weight_sum);
+                // The raw codes are shares of AO_TERM_SCALE in 255ths; the scale applies once to
+                // the weighted sum instead of to every tap.
+                const f32x8 term = (total * wide::AO_TERM_SCALE) / 255.0f;
+                store_codes(codes + (size_t{ row } * TILE_SIZE) + column, wide::saturate(term / weight_sum));
             }
         }
     }
