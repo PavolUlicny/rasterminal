@@ -107,6 +107,7 @@ namespace render::gpu::vulkan
                 { core.fragmentStoresAndAtomics, "fragmentStoresAndAtomics" },
                 { core.samplerAnisotropy, "samplerAnisotropy" },
                 { core.fullDrawIndexUint32, "fullDrawIndexUint32" },
+                { core.shaderStorageImageExtendedFormats, "shaderStorageImageExtendedFormats" },
                 { v11.shaderDrawParameters, "shaderDrawParameters" },
                 { v12.runtimeDescriptorArray, "runtimeDescriptorArray" },
                 { v12.shaderSampledImageArrayNonUniformIndexing, "shaderSampledImageArrayNonUniformIndexing" },

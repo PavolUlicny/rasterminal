@@ -99,6 +99,8 @@ namespace render::gpu::vulkan
             return { VK_FORMAT_R16_SFLOAT, 2 };
         case Format::R32Float:
             return { VK_FORMAT_R32_SFLOAT, 4 };
+        case Format::R8Uint:
+            return { VK_FORMAT_R8_UINT, 1 };
         case Format::R32Uint:
             return { VK_FORMAT_R32_UINT, 4 };
         case Format::RG32Uint:
@@ -199,6 +201,7 @@ namespace render::gpu::vulkan
         features.features.fragmentStoresAndAtomics = VK_TRUE;
         features.features.samplerAnisotropy = VK_TRUE;
         features.features.fullDrawIndexUint32 = VK_TRUE;
+        features.features.shaderStorageImageExtendedFormats = VK_TRUE;
 
         std::vector<const char *> extensions;
         if (!physical.core13)

@@ -125,6 +125,7 @@ namespace render::gpu
         RG16Float,
         R16Float,
         R32Float,
+        R8Uint,
         R32Uint,
         RG32Uint,
         D32Float,
