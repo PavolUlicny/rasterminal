@@ -3,9 +3,10 @@
 // The opaque shading pass of PLAN 5.4 on the GPU: one compute thread per render pixel
 // reconstructs the visibility buffer's surface, evaluates its material and lights it with the
 // frame's punctual lights and the environment, shadowed by the frame's shadow maps, and writes HDR
-// radiance L with transmittance T in alpha (PLAN 5.9), or the ground catcher's T (PLAN 5.6.3).
-// Transparent fragments run the same material and lighting code with this pass's variant and
-// tables.
+// radiance L with transmittance T in alpha (PLAN 5.9), or the ground catcher's T (PLAN 5.6.3),
+// with the indirect light occluded by the frame's ambient occlusion when it runs (PLAN 5.7).
+// Transparent fragments run the same material and lighting code with this pass's tables and its
+// variant without AO.
 
 #include "src/frame/frame_desc.h"
 #include "src/render/gpu/environments.h"
@@ -31,18 +32,20 @@ namespace render::gpu
     // The radiance target as a storage image, written here and read by the post pass.
     inline constexpr uint32_t RADIANCE_BINDING = FIRST_STORAGE_IMAGE_BINDING + 2;
 
-    // A shading pipeline: the scene's material features and whether the frame has shadow maps and
-    // the ground catcher. Each compiles in only when used (PLAN 5.11.2).
+    // A shading pipeline: the scene's material features and whether the frame has shadow maps, the
+    // ground catcher and ambient occlusion. Each compiles in only when used (PLAN 5.11.2).
     struct ShadeVariant
     {
         ShadeFeatures features;
         bool shadows = false;
         bool ground = false;
+        bool ao = false; // the opaque pass's only: shade_constants leaves it out
 
         bool operator==(const ShadeVariant &) const = default;
     };
 
-    // The specialization constants of shade.slang's SCENE_ and FRAME_ values for `variant`.
+    // The specialization constants of shade.slang's SCENE_ and FRAME_ values for `variant`, but for
+    // FRAME_AO, which only the opaque pass sets.
     [[nodiscard]] std::array<SpecConstant, 7> shade_constants(const ShadeVariant &variant);
 
     // What the shading pass reads besides the frame.
@@ -58,6 +61,7 @@ namespace render::gpu
         BufferHandle instance_draws;
         BufferHandle ground;
         TextureHandle ids;
+        TextureHandle ao; // the denoised visibility when the frame runs AO, else none
     };
 
     class Shading
@@ -83,9 +87,15 @@ namespace render::gpu
         [[nodiscard]] Pass pass() const;
 
         [[nodiscard]] TextureHandle radiance() const { return m_radiance; }
-        // The prepared frame's variant, and what a pixel's material and lighting read: the
-        // tables, the maps and the environment, without the targets.
-        [[nodiscard]] const ShadeVariant &variant() const { return m_variant; }
+        // The prepared frame's variant without AO, which transparent fragments run, and what a
+        // pixel's material and lighting read: the tables, the maps and the environment, without
+        // the targets.
+        [[nodiscard]] ShadeVariant variant() const
+        {
+            ShadeVariant fragments = m_variant;
+            fragments.ao = false;
+            return fragments;
+        }
         [[nodiscard]] const std::vector<Access> &reads() const { return m_reads; }
 
       private:

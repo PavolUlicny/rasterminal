@@ -719,6 +719,7 @@ if(RASTERMINAL_GPU)
     src/render/gpu/vulkan/device.cpp
     src/render/gpu/vulkan/passes.cpp
     src/render/gpu/vulkan/pipelines.cpp
+    src/render/gpu/ao.cpp
     src/render/gpu/environments.cpp
     src/render/gpu/post.cpp
     src/render/gpu/scene_geometry.cpp
@@ -758,6 +759,9 @@ if(RASTERMINAL_GPU)
   list(APPEND RASTERMINAL_SLANGC_FLAGS -warnings-disable 39001)
   rasterminal_embed_shaders(rasterminal_render NAMESPACE shaders
     SHADERS
+      ao_prepass ao.slang ao_prepass compute
+      ao_main ao.slang ao_main compute
+      ao_denoise ao.slang ao_denoise compute
       shade shade.slang shade compute
       post post.slang post compute
       post_transparent post.slang post_transparent compute

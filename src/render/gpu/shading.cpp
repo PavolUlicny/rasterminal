@@ -131,7 +131,10 @@ namespace render::gpu
         {
             return found->second;
         }
-        const std::array<SpecConstant, 7> constants = shade_constants(variant);
+        const std::array<SpecConstant, 7> shared = shade_constants(variant);
+        std::array<SpecConstant, 8> constants{};
+        std::ranges::copy(shared, constants.begin());
+        constants.back() = { .id = 7, .value = variant.ao ? 1U : 0U }; // shade.slang's FRAME_AO
         const PipelineHandle made = m_device->create_pipeline(ComputePipelineDesc{
             .shader = shader(shaders::shade), .constants = constants, .name = "shade" });
         m_variants.emplace_back(variant, made);
@@ -191,7 +194,9 @@ namespace render::gpu
         {
             throw std::invalid_argument("a light names a shadow map the frame does not have");
         }
-        m_variant = { .features = materials.features(), .shadows = maps > 0, .ground = frame.ground.on };
+        m_variant = {
+            .features = materials.features(), .shadows = maps > 0, .ground = frame.ground.on, .ao = inputs.ao.index != 0
+        };
         m_pipeline = pipeline_for(m_variant);
 
         // TODO(5.4a): points and lines.
@@ -293,6 +298,10 @@ namespace render::gpu
         if (frame.ground.on)
         {
             m_accesses.push_back({ .buffer = inputs.ground, .usage = Usage::StorageRead });
+        }
+        if (m_variant.ao)
+        {
+            m_accesses.push_back({ .texture = inputs.ao, .usage = Usage::StorageRead });
         }
     }
 

@@ -12,6 +12,7 @@
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/background.h"
+#include "src/render/gpu/ao.h"
 #include "src/render/gpu/environments.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/post.h"
@@ -45,7 +46,8 @@ namespace render
     {
         // Per render pixel: the packed pixel image and its readback copy, four bytes each, D32
         // depth, RG32 ids and RGBA16F radiance. Scenes with blend draws add
-        // gpu::TRANSPARENCY_BYTES_PER_PIXEL.
+        // gpu::TRANSPARENCY_BYTES_PER_PIXEL, and frames with ambient occlusion
+        // gpu::AO_BYTES_PER_PIXEL.
         constexpr uint32_t TARGET_BYTES_PER_PIXEL = 28;
         // TODO(4.7): raise to 4 when this backend supersamples.
         constexpr uint32_t MAX_SUPERSAMPLE = 1;
@@ -62,9 +64,13 @@ namespace render
         class GpuBackend final : public Backend
         {
           public:
-            GpuBackend(std::unique_ptr<gpu::Device> device, const gpu::TransparencyOptions &transparency)
+            GpuBackend(
+                std::unique_ptr<gpu::Device> device,
+                const gpu::TransparencyOptions &transparency,
+                const gpu::AoOptions &ao
+            )
                 : m_device(std::move(device)), m_geometry(*m_device), m_materials(*m_device), m_environments(*m_device),
-                  m_visibility(*m_device), m_shadows(*m_device), m_shading(*m_device),
+                  m_visibility(*m_device), m_shadows(*m_device), m_ao(*m_device, ao), m_shading(*m_device),
                   m_transparency(*m_device, transparency.pool_limit), m_post(*m_device), m_report(transparency.report)
             {
             }
@@ -173,6 +179,14 @@ namespace render
                 m_shading.grow(width, height);
                 m_visibility.prepare(frame, m_geometry, m_materials);
                 m_shadows.prepare(frame, m_visibility, m_environments);
+                const bool ao = m_ao.prepare(
+                    frame, { .geometry = &m_geometry,
+                             .instances = m_visibility.instance_buffer(),
+                             .draws = m_visibility.draw_buffer(),
+                             .instance_draws = m_visibility.instance_draw_buffer(),
+                             .ids = m_visibility.id_target(),
+                             .depth = m_visibility.depth_target() }
+                );
                 m_shading.prepare(
                     frame, { .geometry = &m_geometry,
                              .materials = &m_materials,
@@ -182,7 +196,8 @@ namespace render
                              .draws = m_visibility.draw_buffer(),
                              .instance_draws = m_visibility.instance_draw_buffer(),
                              .ground = m_visibility.ground_buffer(),
-                             .ids = m_visibility.id_target() }
+                             .ids = m_visibility.id_target(),
+                             .ao = ao ? m_ao.result() : gpu::TextureHandle{} }
                 );
 
                 const bool blend = m_transparency.prepare(
@@ -228,6 +243,10 @@ namespace render
                 m_passes.clear();
                 m_shadows.append_passes(m_passes);
                 m_passes.push_back(m_visibility.raster());
+                if (ao)
+                {
+                    m_ao.append_passes(m_passes);
+                }
                 m_passes.push_back(m_shading.pass());
                 gpu::PoolReport report{ .growths = m_growths };
                 if (!blend)
@@ -240,6 +259,7 @@ namespace render
                 {
                     render_transparent(post, output, report);
                 }
+                m_ao.report(ao);
                 m_growths = report.growths;
                 if (m_report != nullptr)
                 {
@@ -273,8 +293,9 @@ namespace render
                                       m_environments.bytes() + m_shadows.bytes();
                 return { .max_dimension = device.max_texture_size,
                          .target_budget = device.memory_budget > used ? device.memory_budget - used : 0,
-                         .target_bytes_per_pixel =
-                             TARGET_BYTES_PER_PIXEL + (m_blend_scene ? gpu::TRANSPARENCY_BYTES_PER_PIXEL : 0),
+                         .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL +
+                                                   (m_blend_scene ? gpu::TRANSPARENCY_BYTES_PER_PIXEL : 0) +
+                                                   (m_ao.bytes() > 0 ? gpu::AO_BYTES_PER_PIXEL : 0),
                          .max_supersample = MAX_SUPERSAMPLE };
             }
 
@@ -289,7 +310,7 @@ namespace render
             [[nodiscard]] uint64_t target_bytes() const
             {
                 return (uint64_t{ m_capacity_width } * m_capacity_height * TARGET_BYTES_PER_PIXEL) +
-                       m_transparency.bytes();
+                       m_transparency.bytes() + m_ao.bytes();
             }
 
             // Executes m_passes and adds their times to the frame's stats, one entry per pass
@@ -436,6 +457,7 @@ namespace render
             gpu::Environments m_environments;
             gpu::Visibility m_visibility;
             gpu::Shadows m_shadows;
+            gpu::Ao m_ao;
             gpu::Shading m_shading;
             gpu::Transparency m_transparency;
             gpu::Post m_post;
@@ -456,6 +478,12 @@ namespace render
     platform::Expected<std::unique_ptr<Backend>, FallbackReason>
     gpu::create_gpu_backend(const GpuOptions &options, const TransparencyOptions &transparency)
     {
+        return create_gpu_backend(options, transparency, {});
+    }
+
+    platform::Expected<std::unique_ptr<Backend>, FallbackReason>
+    gpu::create_gpu_backend(const GpuOptions &options, const TransparencyOptions &transparency, const AoOptions &ao)
+    {
         gpu::DeviceRequest request;
         request.selector = options.device;
         request.validation = options.validation;
@@ -469,7 +497,7 @@ namespace render
         const std::string name = (*device)->info().name;
         try
         {
-            return std::unique_ptr<Backend>(std::make_unique<GpuBackend>(std::move(*device), transparency));
+            return std::unique_ptr<Backend>(std::make_unique<GpuBackend>(std::move(*device), transparency, ao));
         }
         catch (const std::exception &e)
         {
