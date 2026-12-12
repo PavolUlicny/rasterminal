@@ -1,14 +1,18 @@
 #pragma once
 
-// The post pass of PLAN 5.9 on the GPU: the composite of the transparent fragment lists in frames
-// with blend draws, tone mapping, the composite over the background and the 8-bit encode of every
-// render pixel, dithered when the look asks, from the radiance target into the packed pixel image
-// the readback copies. The pass owns the blue-noise texture at NOISE_SLOT.
+// The post passes of PLAN 5.9 on the GPU: the composite of the transparent fragment lists in frames
+// with blend draws, tone mapping, the composite over the background, the supersample average and
+// the 8-bit encode of every output pixel, dithered when the look asks, from the radiance target
+// into the packed pixel image the readback copies. With FXAA the encode goes to an output-size
+// plane that the FXAA pass filters, dithers and quantizes into the packed pixels. Post owns the
+// blue-noise texture at NOISE_SLOT and the FXAA planes, which exist only while FXAA is on.
 
 #include "src/render/background.h"
 #include "src/render/gpu/environments.h"
 #include "src/render/gpu/layer.h"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -16,21 +20,33 @@ namespace render::gpu
 {
     // The packed RGBA8 pixel image as a storage image.
     inline constexpr uint32_t PIXEL_BINDING = FIRST_STORAGE_IMAGE_BINDING;
+    // The FXAA planes: the encoded colors as R32 and, over a transparent background, the alpha
+    // codes as R8.
+    inline constexpr uint32_t FXAA_PLANE_BINDING = FIRST_STORAGE_IMAGE_BINDING + 6;
+    inline constexpr uint32_t FXAA_ALPHA_BINDING = FIRST_STORAGE_IMAGE_BINDING + 7;
+    // Per output pixel while FXAA is on.
+    inline constexpr uint32_t FXAA_BYTES_PER_PIXEL = 4 + 1;
+    // The largest supersample factor the post pass has a variant for.
+    inline constexpr uint32_t MAX_SUPERSAMPLE = 4;
 
     struct PostFrame
     {
         Background background;
         float exposure = 1.0f; // 2^EV
+        // The render size, `supersample` times the output's in each axis.
         uint32_t width = 0;
         uint32_t height = 0;
+        uint32_t supersample = 1;
         uint32_t environment = 0; // frame::Look::environment
         bool dither = false;      // frame::Look::dither
+        bool fxaa = false;        // frame::Look::fxaa; Post::prepare made the planes for it
         const UploadedEnvironment *uploaded = nullptr;
         TextureHandle radiance;
         TextureHandle pixels;
         // The transparent passes' fragment lists (Transparency::lists), for frames with blend
-        // draws: the pass composites each pixel's list over the radiance and empties it, over
-        // rows [first_row, first_row + rows). Empty for frames without, which cover every row.
+        // draws: the pass composites each render pixel's list over the radiance and empties it,
+        // over render rows [first_row, first_row + rows), whole blocks of `supersample` rows.
+        // Empty for frames without, which cover every row.
         std::span<const Access> lists;
         uint32_t first_row = 0;
         uint32_t rows = 0;
@@ -39,7 +55,7 @@ namespace render::gpu
     class Post
     {
       public:
-        // Creates the pipelines and uploads the noise.
+        // Uploads the noise.
         explicit Post(Device &device);
         ~Post();
 
@@ -48,13 +64,31 @@ namespace render::gpu
         Post(Post &&) = delete;
         Post &operator=(Post &&) = delete;
 
-        // The pass for `frame`.
-        [[nodiscard]] Pass pass(const PostFrame &frame) const;
+        // Creates the FXAA planes for an output of `width` by `height` when `fxaa` is on, the
+        // alpha plane only with `alpha`, and frees what the frame does not use. Call before
+        // building the frame's passes.
+        void prepare(uint32_t width, uint32_t height, bool fxaa, bool alpha);
+
+        // The post pass for `frame`, over its rows.
+        [[nodiscard]] Pass pass(const PostFrame &frame);
+        // The FXAA pass for `frame`, over the whole output, after every post pass of the frame.
+        [[nodiscard]] Pass fxaa_pass(const PostFrame &frame);
+
+        // Device memory of the FXAA planes.
+        [[nodiscard]] uint64_t bytes() const;
 
       private:
+        // The post variant by supersample factor, FXAA and fragment lists, created on first use.
+        [[nodiscard]] PipelineHandle pipeline(uint32_t supersample, bool fxaa, bool lists);
+        void release_planes();
+
         Device *m_device;
-        PipelineHandle m_pipeline;
-        PipelineHandle m_transparent;
+        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2> m_pipelines{};
+        PipelineHandle m_fxaa;
         TextureHandle m_noise;
+        TextureHandle m_plane;
+        TextureHandle m_alpha;
+        uint32_t m_plane_width = 0;
+        uint32_t m_plane_height = 0;
     };
 } // namespace render::gpu

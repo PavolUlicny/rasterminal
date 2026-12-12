@@ -45,7 +45,20 @@ namespace render::gpu
         static_assert(sizeof(PostPush) == (5 * 16) + (12 * 4));
         static_assert(sizeof(PostPush) <= MAX_PUSH_CONSTANT_BYTES);
 
-        constexpr uint32_t GROUP_SIZE = 8;  // post.slang's numthreads per axis
+        // The push constants of src/render/shaders/fxaa.slang.
+        struct FxaaPush
+        {
+            uint32_t width = 0;
+            uint32_t height = 0;
+            uint32_t dither = 0;
+            uint32_t alpha = 0;
+        };
+
+        // post.slang's constant_id values.
+        constexpr uint32_t SUPERSAMPLE_CONSTANT = 0;
+        constexpr uint32_t FXAA_CONSTANT = 1;
+
+        constexpr uint32_t GROUP_SIZE = 8;  // post.slang's and fxaa.slang's numthreads per axis
         constexpr uint32_t NOISE_SIZE = 64; // post.slang's NOISE_SIZE
         static_assert(std::size(assets::blue_noise_rgba) == size_t{ NOISE_SIZE } * NOISE_SIZE * 4);
 
@@ -61,17 +74,11 @@ namespace render::gpu
     } // namespace
 
     Post::Post(Device &device)
-        : m_device(&device),
-          m_pipeline(device.create_pipeline(ComputePipelineDesc{
-              .shader = shader(shaders::post), .push_constant_bytes = sizeof(PostPush), .name = "post" })),
-          m_transparent(device.create_pipeline(ComputePipelineDesc{ .shader = shader(shaders::post_transparent),
-                                                                    .push_constant_bytes = sizeof(PostPush),
-                                                                    .name = "post transparent" })),
-          m_noise(device.create_texture({ .format = Format::RGBA8Unorm,
-                                          .width = NOISE_SIZE,
-                                          .height = NOISE_SIZE,
-                                          .usage = { .sampled = true },
-                                          .name = "blue noise" }))
+        : m_device(&device), m_noise(device.create_texture({ .format = Format::RGBA8Unorm,
+                                                             .width = NOISE_SIZE,
+                                                             .height = NOISE_SIZE,
+                                                             .usage = { .sampled = true },
+                                                             .name = "blue noise" }))
     {
         device.write_texture(m_noise, 0, 0, std::as_bytes(std::span(assets::blue_noise_rgba)));
         device.set_texture_slot(NOISE_SLOT, m_noise, View::Default);
@@ -79,10 +86,83 @@ namespace render::gpu
 
     Post::~Post()
     {
+        release_planes();
         m_device->destroy(m_noise);
     }
 
-    Pass Post::pass(const PostFrame &frame) const
+    PipelineHandle Post::pipeline(uint32_t supersample, bool fxaa, bool lists)
+    {
+        const size_t key = ((((size_t{ supersample } - 1) * 2) + (fxaa ? 1 : 0)) * 2) + (lists ? 1 : 0);
+        PipelineHandle &made = m_pipelines.at(key);
+        if (made.index == 0)
+        {
+            const std::array<SpecConstant, 2> constants = {
+                SpecConstant{ .id = SUPERSAMPLE_CONSTANT, .value = supersample },
+                SpecConstant{ .id = FXAA_CONSTANT, .value = fxaa ? 1U : 0U }
+            };
+            made = m_device->create_pipeline(ComputePipelineDesc{ .shader = lists ? shader(shaders::post_transparent)
+                                                                                  : shader(shaders::post),
+                                                                  .constants = constants,
+                                                                  .push_constant_bytes = sizeof(PostPush),
+                                                                  .name = lists ? "post transparent" : "post" });
+        }
+        return made;
+    }
+
+    void Post::release_planes()
+    {
+        m_device->destroy(m_plane);
+        m_device->destroy(m_alpha);
+        m_plane = {};
+        m_alpha = {};
+        m_plane_width = 0;
+        m_plane_height = 0;
+    }
+
+    void Post::prepare(uint32_t width, uint32_t height, bool fxaa, bool alpha)
+    {
+        if (!fxaa || width != m_plane_width || height != m_plane_height)
+        {
+            release_planes();
+        }
+        if (!fxaa)
+        {
+            return;
+        }
+        if (!alpha && m_alpha.index != 0)
+        {
+            m_device->destroy(m_alpha);
+            m_alpha = {};
+        }
+        if (m_plane.index == 0)
+        {
+            m_plane = m_device->create_texture({ .format = Format::R32Uint,
+                                                 .width = width,
+                                                 .height = height,
+                                                 .usage = { .storage = true },
+                                                 .name = "fxaa plane" });
+            m_plane_width = width;
+            m_plane_height = height;
+            m_device->bind_storage_image(FXAA_PLANE_BINDING, m_plane, 0);
+        }
+        if (alpha && m_alpha.index == 0)
+        {
+            m_alpha = m_device->create_texture({ .format = Format::R8Uint,
+                                                 .width = width,
+                                                 .height = height,
+                                                 .usage = { .storage = true },
+                                                 .name = "fxaa alpha" });
+            m_device->bind_storage_image(FXAA_ALPHA_BINDING, m_alpha, 0);
+        }
+    }
+
+    uint64_t Post::bytes() const
+    {
+        const uint64_t pixels = uint64_t{ m_plane_width } * m_plane_height;
+        return (m_plane.index != 0 ? pixels * 4 : 0) + (m_alpha.index != 0 ? pixels : 0);
+    }
+
+    Pass Post::pass(const PostFrame &frame)
     {
         const Background &background = frame.background;
         const UploadedEnvironment &env = *frame.uploaded;
@@ -108,29 +188,75 @@ namespace render::gpu
         push.scale = background.scale;
         push.exposure = frame.exposure;
         push.dither = frame.dither ? 1 : 0;
+        // The shader takes output rows.
+        const uint32_t n = frame.supersample;
         const bool lists = !frame.lists.empty();
-        push.first_row = lists ? frame.first_row : 0;
-        push.rows = lists ? frame.rows : frame.height;
+        push.first_row = lists ? frame.first_row / n : 0;
+        push.rows = (lists ? frame.rows : frame.height) / n;
 
-        std::vector<Access> accesses = { { .texture = frame.pixels, .usage = Usage::StorageWrite },
-                                         { .texture = frame.radiance, .usage = Usage::StorageRead } };
+        std::vector<Access> accesses = { { .texture = frame.radiance, .usage = Usage::StorageRead } };
+        if (frame.fxaa)
+        {
+            accesses.push_back({ .texture = m_plane, .usage = Usage::StorageWrite });
+            if (m_alpha.index != 0)
+            {
+                accesses.push_back({ .texture = m_alpha, .usage = Usage::StorageWrite });
+            }
+        }
+        else
+        {
+            accesses.push_back({ .texture = frame.pixels, .usage = Usage::StorageWrite });
+            if (frame.dither)
+            {
+                accesses.push_back({ .texture = m_noise, .usage = Usage::Sampled });
+            }
+        }
         if (sampling)
         {
             accesses.push_back({ .texture = cube ? env.specular : env.background, .usage = Usage::Sampled });
+        }
+        accesses.insert(accesses.end(), frame.lists.begin(), frame.lists.end());
+        return Pass{ .name = "post",
+                     .accesses = std::move(accesses),
+                     .record = [pipeline = pipeline(n, frame.fxaa, lists), push, columns = frame.width / n](Commands &c)
+                     {
+                         c.bind(pipeline);
+                         c.push_constants(std::as_bytes(std::span(&push, 1)));
+                         c.dispatch(
+                             (columns + GROUP_SIZE - 1) / GROUP_SIZE, (push.rows + GROUP_SIZE - 1) / GROUP_SIZE, 1
+                         );
+                     } };
+    }
+
+    Pass Post::fxaa_pass(const PostFrame &frame)
+    {
+        if (m_fxaa.index == 0)
+        {
+            m_fxaa = m_device->create_pipeline(ComputePipelineDesc{
+                .shader = shader(shaders::fxaa), .push_constant_bytes = sizeof(FxaaPush), .name = "fxaa" });
+        }
+        const FxaaPush push{ .width = m_plane_width,
+                             .height = m_plane_height,
+                             .dither = frame.dither ? 1U : 0U,
+                             .alpha = m_alpha.index != 0 ? 1U : 0U };
+        std::vector<Access> accesses = { { .texture = m_plane, .usage = Usage::StorageRead },
+                                         { .texture = frame.pixels, .usage = Usage::StorageWrite } };
+        if (m_alpha.index != 0)
+        {
+            accesses.push_back({ .texture = m_alpha, .usage = Usage::StorageRead });
         }
         if (frame.dither)
         {
             accesses.push_back({ .texture = m_noise, .usage = Usage::Sampled });
         }
-        accesses.insert(accesses.end(), frame.lists.begin(), frame.lists.end());
-        return Pass{ .name = "post",
+        return Pass{ .name = "fxaa",
                      .accesses = std::move(accesses),
-                     .record = [pipeline = lists ? m_transparent : m_pipeline, push](Commands &c)
+                     .record = [pipeline = m_fxaa, push](Commands &c)
                      {
                          c.bind(pipeline);
                          c.push_constants(std::as_bytes(std::span(&push, 1)));
                          c.dispatch(
-                             (push.width + GROUP_SIZE - 1) / GROUP_SIZE, (push.rows + GROUP_SIZE - 1) / GROUP_SIZE, 1
+                             (push.width + GROUP_SIZE - 1) / GROUP_SIZE, (push.height + GROUP_SIZE - 1) / GROUP_SIZE, 1
                          );
                      } };
     }

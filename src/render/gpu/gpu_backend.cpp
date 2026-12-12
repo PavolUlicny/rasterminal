@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <optional>
 #include <ratio>
 #include <span>
@@ -44,13 +45,16 @@ namespace render
 #ifdef RASTERMINAL_GPU
     namespace
     {
-        // Per render pixel: the packed pixel image and its readback copy, four bytes each, D32
-        // depth, RG32 ids and RGBA16F radiance. Scenes with blend draws add
+        // Per render pixel: D32 depth, RG32 ids and RGBA16F radiance. Scenes with blend draws add
         // gpu::TRANSPARENCY_BYTES_PER_PIXEL, and frames with ambient occlusion
         // gpu::AO_BYTES_PER_PIXEL.
-        constexpr uint32_t TARGET_BYTES_PER_PIXEL = 28;
-        // TODO(4.7): raise to 4 when this backend supersamples.
-        constexpr uint32_t MAX_SUPERSAMPLE = 1;
+        constexpr uint32_t RENDER_BYTES_PER_PIXEL = 20;
+        // Per output pixel: the packed pixel image and its readback copy, four bytes each, and
+        // gpu::FXAA_BYTES_PER_PIXEL while FXAA is on.
+        constexpr uint32_t OUTPUT_BYTES_PER_PIXEL = 8;
+        // What Limits states per render pixel. An output pixel's bytes count as a render pixel's,
+        // which bounds them at every factor.
+        constexpr uint32_t TARGET_BYTES_PER_PIXEL = RENDER_BYTES_PER_PIXEL + OUTPUT_BYTES_PER_PIXEL;
         constexpr const char *READBACK_PASS = "readback";
 
         using Clock = std::chrono::steady_clock;
@@ -156,14 +160,20 @@ namespace render
             {
                 const Clock::time_point start = Clock::now();
                 const frame::View &view = frame.view;
-                if (view.supersample != 1)
+                const uint32_t n = view.supersample;
+                if (n < 1 || n > gpu::MAX_SUPERSAMPLE)
                 {
-                    throw std::invalid_argument("the GPU backend renders without supersampling");
+                    throw std::invalid_argument("supersample factor outside the GPU backend's range");
                 }
                 const uint32_t width = view.output_width;
                 const uint32_t height = view.output_height;
+                if (uint64_t{ view.render_width } != uint64_t{ width } * n ||
+                    uint64_t{ view.render_height } != uint64_t{ height } * n)
+                {
+                    throw std::invalid_argument("render size is not the output size times the supersample factor");
+                }
                 const uint32_t limit = m_device->info().max_texture_size;
-                if (width > limit || height > limit)
+                if (view.render_width > limit || view.render_height > limit)
                 {
                     throw std::invalid_argument("render size above the GPU's limit");
                 }
@@ -174,9 +184,12 @@ namespace render
                     m_visibility.clear_frame();
                     return m_image;
                 }
+                m_supersample = n;
                 grow_targets(width, height);
-                m_visibility.grow(width, height);
-                m_shading.grow(width, height);
+                m_render_capacity_width = std::max(m_render_capacity_width, view.render_width);
+                m_render_capacity_height = std::max(m_render_capacity_height, view.render_height);
+                m_visibility.grow(view.render_width, view.render_height);
+                m_shading.grow(view.render_width, view.render_height);
                 m_visibility.prepare(frame, m_geometry, m_materials);
                 m_shadows.prepare(frame, m_visibility, m_environments);
                 const bool ao = m_ao.prepare(
@@ -214,28 +227,35 @@ namespace render
                 const gpu::PostFrame post{
                     .background = background_of(frame, env.source, env.intensity),
                     .exposure = static_cast<float>(std::exp2(static_cast<double>(frame.look.exposure))),
-                    .width = width,
-                    .height = height,
+                    .width = view.render_width,
+                    .height = view.render_height,
+                    .supersample = n,
                     .environment = chosen,
                     .dither = frame.look.dither,
+                    .fxaa = frame.look.fxaa,
                     .uploaded = &env,
                     .radiance = m_shading.radiance(),
                     .pixels = m_pixels,
                     .lists = blend ? std::span<const gpu::Access>(lists) : std::span<const gpu::Access>(),
                     .first_row = 0,
-                    .rows = height,
+                    .rows = view.render_height,
                 };
+                m_post.prepare(width, height, post.fxaa, post.background.mode == BackgroundMode::Transparent);
                 const gpu::TextureHandle pixels = m_pixels;
                 const gpu::BufferHandle readback = m_readback;
-                const std::array<gpu::Pass, 2> output = {
-                    gpu::Pass{ .name = READBACK_PASS,
-                               .accesses = { { .texture = pixels, .usage = gpu::Usage::TransferSrc },
-                                             { .buffer = readback, .usage = gpu::Usage::TransferDst } },
-                               .record = [pixels, readback](gpu::Commands &c)
-                               { c.copy_texture_to_buffer(pixels, 0, readback, 0); } },
-                    gpu::Pass{ .name = "host read",
-                               .accesses = { { .buffer = readback, .usage = gpu::Usage::HostRead } } }
-                };
+                // FXAA reads neighbors across strips, so it runs once every post pass is done.
+                std::vector<gpu::Pass> output;
+                if (post.fxaa)
+                {
+                    output.push_back(m_post.fxaa_pass(post));
+                }
+                output.push_back(gpu::Pass{ .name = READBACK_PASS,
+                                            .accesses = { { .texture = pixels, .usage = gpu::Usage::TransferSrc },
+                                                          { .buffer = readback, .usage = gpu::Usage::TransferDst } },
+                                            .record = [pixels, readback](gpu::Commands &c)
+                                            { c.copy_texture_to_buffer(pixels, 0, readback, 0); } });
+                output.push_back(gpu::Pass{ .name = "host read",
+                                            .accesses = { { .buffer = readback, .usage = gpu::Usage::HostRead } } });
                 m_device->bind_storage_image(gpu::PIXEL_BINDING, m_pixels, 0);
 
                 m_stats.passes.clear();
@@ -281,10 +301,15 @@ namespace render
 
             [[nodiscard]] std::optional<Hit> id_at(uint32_t x, uint32_t y) const override
             {
-                return m_visibility.id_at(x, y);
+                const std::optional<std::array<uint32_t, 2>> at = sample_at(x, y);
+                return at ? m_visibility.id_at((*at)[0], (*at)[1]) : std::nullopt;
             }
 
-            [[nodiscard]] float depth_at(uint32_t x, uint32_t y) const override { return m_visibility.depth_at(x, y); }
+            [[nodiscard]] float depth_at(uint32_t x, uint32_t y) const override
+            {
+                const std::optional<std::array<uint32_t, 2>> at = sample_at(x, y);
+                return at ? m_visibility.depth_at((*at)[0], (*at)[1]) : std::numeric_limits<float>::infinity();
+            }
 
             [[nodiscard]] Limits limits() const override
             {
@@ -295,8 +320,9 @@ namespace render
                          .target_budget = device.memory_budget > used ? device.memory_budget - used : 0,
                          .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL +
                                                    (m_blend_scene ? gpu::TRANSPARENCY_BYTES_PER_PIXEL : 0) +
-                                                   (m_ao.bytes() > 0 ? gpu::AO_BYTES_PER_PIXEL : 0),
-                         .max_supersample = MAX_SUPERSAMPLE };
+                                                   (m_ao.bytes() > 0 ? gpu::AO_BYTES_PER_PIXEL : 0) +
+                                                   (m_post.bytes() > 0 ? gpu::FXAA_BYTES_PER_PIXEL : 0),
+                         .max_supersample = gpu::MAX_SUPERSAMPLE };
             }
 
             [[nodiscard]] Info info() const override
@@ -309,8 +335,21 @@ namespace render
           private:
             [[nodiscard]] uint64_t target_bytes() const
             {
-                return (uint64_t{ m_capacity_width } * m_capacity_height * TARGET_BYTES_PER_PIXEL) +
+                return (uint64_t{ m_render_capacity_width } * m_render_capacity_height * RENDER_BYTES_PER_PIXEL) +
+                       (uint64_t{ m_capacity_width } * m_capacity_height * OUTPUT_BYTES_PER_PIXEL) + m_post.bytes() +
                        m_transparency.bytes() + m_ao.bytes();
+            }
+
+            // The render pixel at the center of output pixel (x, y)'s block in the last frame.
+            [[nodiscard]] std::optional<std::array<uint32_t, 2>> sample_at(uint32_t x, uint32_t y) const
+            {
+                const uint64_t sx = (uint64_t{ x } * m_supersample) + (m_supersample / 2);
+                const uint64_t sy = (uint64_t{ y } * m_supersample) + (m_supersample / 2);
+                if (sx > std::numeric_limits<uint32_t>::max() || sy > std::numeric_limits<uint32_t>::max())
+                {
+                    return std::nullopt;
+                }
+                return std::array<uint32_t, 2>{ static_cast<uint32_t>(sx), static_cast<uint32_t>(sy) };
             }
 
             // Executes m_passes and adds their times to the frame's stats, one entry per pass
@@ -385,11 +424,13 @@ namespace render
             // a frame that overflowed. Each strip's post runs in its strip's execute, so a strip
             // that overflows and is retried with fewer rows leaves no list behind, and the strips
             // that follow draw its rows again. `output` joins the strip that reaches the last row.
+            // Strips cover whole blocks of supersample rows, so each post writes whole output rows.
             void render_strips(const gpu::PostFrame &post, std::span<const gpu::Pass> output, gpu::PoolReport &report)
             {
                 const uint64_t capacity = m_transparency.capacity();
                 const uint32_t height = post.height;
-                const uint32_t base = gpu::strip_rows(height, capacity, m_needed);
+                const uint32_t n = post.supersample;
+                const uint32_t base = std::max(gpu::strip_rows(height, capacity, m_needed) / n * n, n);
                 uint64_t total = 0;
                 gpu::PostFrame strip = post;
                 for (uint32_t first = 0; first < height;)
@@ -406,11 +447,11 @@ namespace render
                         }
                         execute();
                         needed = m_transparency.counted();
-                        if (needed <= capacity || strip.rows == 1)
+                        if (needed <= capacity || strip.rows == n)
                         {
                             break;
                         }
-                        strip.rows /= 2;
+                        strip.rows = std::max(strip.rows / 2 / n * n, n);
                     }
                     report.truncated = report.truncated || needed > capacity;
                     total += needed;
@@ -467,8 +508,11 @@ namespace render
             uint32_t m_growths = 0;     // of the pool since the upload
             gpu::TextureHandle m_pixels;
             gpu::BufferHandle m_readback;
-            uint32_t m_capacity_width = 0;
+            uint32_t m_capacity_width = 0; // of the output-size images
             uint32_t m_capacity_height = 0;
+            uint32_t m_render_capacity_width = 0; // the largest render size, which the targets keep
+            uint32_t m_render_capacity_height = 0;
+            uint32_t m_supersample = 1; // of the last frame
             std::vector<gpu::Pass> m_passes;
             Image m_image;
             FrameStats m_stats;
