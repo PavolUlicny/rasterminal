@@ -22,6 +22,7 @@ unusedFunction:src/prep/spherical_harmonics.cpp
 
 // The build generates the embedded shader and asset headers, so cppcheck cannot find them.
 missingInclude:src/render/cpu/cpu_backend.cpp
+missingInclude:src/render/gpu/ao.cpp
 missingInclude:src/render/gpu/post.cpp
 missingInclude:src/render/gpu/shading.cpp
 missingInclude:src/render/gpu/shadows.cpp
