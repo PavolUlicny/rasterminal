@@ -3516,7 +3516,6 @@ namespace
 TEST(cpu_shading, ao_gpu_agreement)
 {
     const gpu_test::GpuBackend gpu;
-    SKIP("TODO(4.5a): the GPU backend runs no ambient occlusion until the GPU half merges");
 
     constexpr uint32_t width = 320;
     constexpr uint32_t height = 240;

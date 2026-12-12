@@ -29,8 +29,8 @@ static const uint DEPTH_SLOT = 0;
 static const uint TABLE_SAMPLE_NOISE = 16;
 static const uint TABLE_DIRECTIONS = 32;
 // The main pass's counts (gpu::AoCounts).
-[vk::constant_id(0)] const uint AO_SLICES = 3;
-[vk::constant_id(1)] const uint AO_STEPS = 3;
+[vk::constant_id(0)] const uint AO_SLICES = 2;
+[vk::constant_id(1)] const uint AO_STEPS = 4;
 
 struct AoFrame
 {

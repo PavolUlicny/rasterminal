@@ -8,6 +8,7 @@
 
 #include "src/frame/frame_desc.h"
 #include "src/platform/expected.h"
+#include "src/render/ao.h"
 #include "src/render/backend.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_geometry.h"
@@ -31,8 +32,8 @@ namespace render::gpu
     // Slices per pixel and steps per side of a slice in the main pass.
     struct AoCounts
     {
-        uint32_t slices = 3;
-        uint32_t steps = 3;
+        uint32_t slices = AO_SLICES;
+        uint32_t steps = AO_STEPS;
     };
 
     // The last AO frame's raw and denoised codes, rows packed tightly, for tests and the quality

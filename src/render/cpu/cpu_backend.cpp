@@ -6,6 +6,7 @@
 #include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/prepared_scene.h"
+#include "src/render/ao.h"
 #include "src/render/backend.h"
 #include "src/render/background.h"
 #include "src/render/cpu/front_end.h"
@@ -51,11 +52,6 @@ namespace render
         // thread stacks and the scene share and fragment, so half of a larger machine's memory
         // passes the fit check and then fails to allocate.
         constexpr uint64_t ADDRESS_SPACE_BUDGET_32 = uint64_t{ 1 } << 30U;
-
-        // Ambient occlusion's slices and steps per slice (PLAN 5.7).
-        // TODO(4.5): the counts the lead picks from the measured candidates (2x2, 2x4, 3x3, 4x4).
-        constexpr uint32_t AO_SLICES = 3;
-        constexpr uint32_t AO_STEPS = 3;
 
         using Clock = std::chrono::steady_clock;
 

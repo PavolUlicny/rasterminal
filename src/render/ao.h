@@ -11,6 +11,10 @@
 
 namespace render
 {
+    // The main pass's slices per pixel and steps per side of a slice, the same in both backends.
+    inline constexpr uint32_t AO_SLICES = 2;
+    inline constexpr uint32_t AO_STEPS = 4;
+
     inline constexpr uint32_t AO_NOISE_SIZE = 4;
     inline constexpr uint32_t AO_NOISE_COUNT = AO_NOISE_SIZE * AO_NOISE_SIZE;
 
