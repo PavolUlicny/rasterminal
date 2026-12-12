@@ -189,6 +189,8 @@ namespace render::cpu::RASTERMINAL_ISA
             const TileJob &job, const TriangleSetup &t, std::array<float, TILE_BLOCKS> &floors, FragmentArena *arena
         ) noexcept
         {
+            // The blend instantiation writes neither `mask` nor a block's `wrote`: it writes no depth.
+            // NOLINTNEXTLINE(misc-const-correctness)
             std::conditional_t<Masked, Mask, NoMask> mask;
             const auto tile_x = static_cast<int32_t>(job.x);
             const auto tile_y = static_cast<int32_t>(job.y);
@@ -252,7 +254,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     {
                         edge_x[k] = simd::i32x8(start[k]) + (column * t.edge_a[k]);
                     }
-                    bool wrote = false;
+                    bool wrote = false; // NOLINT(misc-const-correctness): see `mask`
                     for (int32_t r = std::max(top, y0); r <= std::min(bottom, y1); ++r)
                     {
                         const simd::i32x8 e0 = edge_x[0] + simd::i32x8(t.edge_b[0] * r);
