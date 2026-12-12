@@ -108,6 +108,30 @@ namespace render::cpu::RASTERMINAL_ISA
             return { h[0] * inverse_w, h[1] * inverse_w, h[2] * inverse_w };
         }
 
+        // Whether row r of the inverse projection reads only coordinate r and the constant, as
+        // perspective_reverse_z's and orthographic_reverse_z's inverses do (z for w).
+        bool sparse_inverse(const AoFrame &ao) noexcept
+        {
+            const auto &m = ao.inverse_projection;
+            return m[0][1] == 0.0f && m[0][2] == 0.0f && m[1][0] == 0.0f && m[1][2] == 0.0f && m[2][0] == 0.0f &&
+                   m[2][1] == 0.0f && m[3][0] == 0.0f && m[3][1] == 0.0f;
+        }
+
+        // position(), with the products of a sparse inverse's zero entries left out. They add a
+        // signed zero to each row, which changes at most the sign of a zero result, and no zero
+        // coordinate's sign reaches a code.
+        real3 sample_position(const AoFrame &ao, bool sparse, const f32x8 &x, const f32x8 &y, const f32x8 &z) noexcept
+        {
+            if (!sparse)
+            {
+                return position(ao, x, y, z);
+            }
+            const auto &m = ao.inverse_projection;
+            const f32x8 inverse_w = 1.0f / ((z * m[3][2]) + m[3][3]);
+            return { ((x * m[0][0]) + m[0][3]) * inverse_w, ((y * m[1][1]) + m[1][3]) * inverse_w,
+                     ((z * m[2][2]) + m[2][3]) * inverse_w };
+        }
+
         real3 decode_normal(const uint32_t *word) noexcept
         {
             const i32x8 packed = simd::as_i32(simd::loadu(word));
@@ -246,6 +270,7 @@ namespace render::cpu::RASTERMINAL_ISA
         const auto last_y = static_cast<int32_t>(ao.height - 1);
         const auto stride = static_cast<int32_t>(ao.stride);
         const auto steps = static_cast<float>(ao.steps);
+        const bool sparse = sparse_inverse(ao);
         const uint32_t rows = rows_of(ao, job);
         for (uint32_t row = 0; row < rows; ++row)
         {
@@ -308,10 +333,11 @@ namespace render::cpu::RASTERMINAL_ISA
                         {
                             const i32x8 qx = side == 0 ? px + ox : px - ox;
                             const i32x8 qy = side == 0 ? py + oy : py - oy;
-                            // Samples outside the image are skipped; the clamp only keeps their
-                            // gather inside the planes.
-                            const m32x8 inside =
-                                ((qx >= i32x8(0)) & (qx <= i32x8(last_x))) & ((qy >= i32x8(0)) & (qy <= i32x8(last_y)));
+                            // Samples outside the image are skipped, negative coordinates included
+                            // by the unsigned compare; the clamp only keeps their gather inside
+                            // the planes.
+                            const m32x8 inside = (simd::as_u32(qx) <= simd::u32x8(ao.width - 1)) &
+                                                 (simd::as_u32(qy) <= simd::u32x8(ao.height - 1));
                             const i32x8 sx = simd::max(simd::min(qx, i32x8(last_x)), i32x8(0));
                             const i32x8 sy = simd::max(simd::min(qy, i32x8(last_y)), i32x8(0));
                             const f32x8 depth =
@@ -322,7 +348,9 @@ namespace render::cpu::RASTERMINAL_ISA
                                 continue;
                             }
                             const real3 delta =
-                                position(ao, reconstruct::center_x(sx, ao.ndc_x), center_y(sy, ao.ndc_y), depth) -
+                                sample_position(
+                                    ao, sparse, reconstruct::center_x(sx, ao.ndc_x), center_y(sy, ao.ndc_y), depth
+                                ) -
                                 center;
                             const f32x8 distance = wide::length(delta);
                             const f32x8 weight = wide::ao_falloff(distance, f32x8(effect));
