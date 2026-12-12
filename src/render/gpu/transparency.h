@@ -57,8 +57,9 @@ namespace render::gpu
         uint64_t needed = 0;
         uint32_t growths = 0; // since the scene was uploaded
         uint32_t strips = 0;  // the last frame's strips; 0 when it rendered whole
-        // A strip of one row overflowed the capped pool, so the last frame dropped fragments.
-        // PLAN 5.5 asks for a note then, which render::Backend has no way to carry yet.
+        // A strip of the fewest rows (one block of supersampled rows) overflowed the capped pool,
+        // so the last frame dropped fragments. PLAN 5.5 asks for a note then, which
+        // render::Backend has no way to carry yet.
         bool truncated = false;
     };
 
