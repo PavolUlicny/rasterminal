@@ -3574,7 +3574,6 @@ TEST(cpu_shading, ao_gpu_agreement)
 TEST(cpu_shading, aa_gpu_agreement)
 {
     const gpu_test::GpuBackend gpu;
-    SKIP("TODO(4.7a): the GPU backend renders at factor 1 without FXAA until the GPU half merges");
 
     constexpr uint32_t width = 320;
     constexpr uint32_t height = 240;
@@ -3590,7 +3589,8 @@ TEST(cpu_shading, aa_gpu_agreement)
         scene.meshes.push_back(mesh_of(quad(0.0f, 1.0f)));
         scene.materials.push_back(material({ 0.9f, 0.85f, 0.8f }, 0.0f, 0.5f));
         frame::FrameDesc f = frame_of(width, height);
-        f.look.background_colors = { vec3{ 0.1f, 0.12f, 0.2f }, vec3{ 0.1f, 0.12f, 0.2f } };
+        // Off the rounding ties of 8-bit codes (0.1 is 25.5), which the backends may break apart.
+        f.look.background_colors = { vec3{ 0.11f, 0.12f, 0.2f }, vec3{ 0.11f, 0.12f, 0.2f } };
         add_draw(
             f, 0, 0,
             rows_of({ { { 0.955f, -0.296f, 0.0f, 0.1f }, { 0.296f, 0.955f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f, -3.0f } } }
@@ -3614,7 +3614,7 @@ TEST(cpu_shading, aa_gpu_agreement)
     {
         upload(*cpu, c.scene);
         upload(*gpu, c.scene);
-        for (const uint32_t factor : { 1U, 2U, 3U })
+        for (const uint32_t factor : { 1U, 2U, 3U, 4U })
         {
             for (const bool fxaa : { false, true })
             {
