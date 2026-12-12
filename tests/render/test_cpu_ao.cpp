@@ -70,11 +70,6 @@ namespace
     constexpr double EFFECT = 0.25 * 1.457;
     constexpr float CREASE_RADIUS = 0.5f;
     constexpr double CREASE_EFFECT = 0.5 * 1.457;
-    // The lowest final code an open surface seen at a grazing angle keeps at three or more slices,
-    // and at two. The main pass clamps its raw codes to 255 before the denoise averages them, so
-    // the open slices that integrate above 1 no longer offset those below.
-    constexpr int OPEN_FLOOR = 248;
-    constexpr int OPEN_FLOOR_TWO_SLICES = 230;
 
     double dbl(float f)
     {
@@ -220,9 +215,10 @@ namespace
                  { { -6.0f, -1.5f, -6.0f }, { 12.0f, 0.0f, 0.0f }, { 0.0f, height, 0.0f } } };
     }
 
-    // The same crease cut short so it stays inside the frame of a camera pitched by 0.4. A sample
-    // that clamps to the image edge is not on its slice, and on a surface seen at an angle it
-    // reads as an occluder.
+    // The same crease cut short so it stays near the view axis of a camera pitched by 0.4. The
+    // slices follow screen directions, which bunch up across the view ray's tilt once projected
+    // about it, where an open plane's projected normal is shortest, so a plane far off the axis
+    // integrates below 1: the full crease's open floor falls to 250.
     std::vector<Rect> framed_corner(float height)
     {
         return { { { -1.8f, -1.5f, -3.2f }, { 3.6f, 0.0f, 0.0f }, { 0.0f, 0.0f, -2.8f } },
@@ -361,6 +357,7 @@ namespace
         std::array<uint32_t, render::cpu::TILE_PIXELS> instance{};
         std::array<uint32_t, render::cpu::TILE_PIXELS> primitive{};
         std::array<uint8_t, render::cpu::TILE_PIXELS> codes{};
+        std::vector<float> halo(render::cpu::AO_HALO_FLOATS);
         const auto job = [&](size_t t)
         {
             return render::cpu::TileJob{ .chunks = front.chunks().data(),
@@ -395,7 +392,7 @@ namespace
         for (size_t t = 0; t < tiles; ++t)
         {
             const render::cpu::TileJob tile = job(t);
-            kernels.ao_denoise_tile(ao, tile, codes.data());
+            kernels.ao_denoise_tile(ao, tile, halo.data(), codes.data());
             for (uint32_t i = 0; i < render::cpu::TILE_PIXELS; ++i)
             {
                 const uint32_t x = tile.x + (i % render::cpu::TILE_SIZE);
@@ -450,9 +447,8 @@ namespace
     }
 
     // The crease's shape: AO falls toward the crease on both surfaces, row by row, and every pixel
-    // whose denoise reads only pixels farther than the effect radius from the crease is open, at
-    // least `open_floor`. Rows may rise by a code where the open surface's clamped codes flicker.
-    void expect_crease(const AoCodes &a, int open_floor = OPEN_FLOOR)
+    // whose denoise reads only pixels farther than the effect radius from the crease is open.
+    void expect_crease(const AoCodes &a)
     {
         const auto wall = [](const DVec &p) { return p[2] < -5.999; };
         const auto floor = [](const DVec &p) { return p[1] < -1.499; };
@@ -466,7 +462,7 @@ namespace
             {
                 continue;
             }
-            if (above && *mean > *above + 1.0)
+            if (above && *mean > *above)
             {
                 ASSERT_FAIL("wall row " + std::to_string(y) + " rises toward the crease: " + std::to_string(*mean));
             }
@@ -483,7 +479,7 @@ namespace
             {
                 continue;
             }
-            if (below && *mean > *below + 1.0)
+            if (below && *mean > *below)
             {
                 ASSERT_FAIL("floor row " + std::to_string(y) + " rises toward the crease: " + std::to_string(*mean));
             }
@@ -513,7 +509,7 @@ namespace
                 }
                 if (far)
                 {
-                    ASSERT_TRUE(a.final[a.at(x, y)] >= open_floor);
+                    ASSERT_EQ(int{ a.final[a.at(x, y)] }, 255);
                     ++open;
                 }
             }
@@ -568,8 +564,8 @@ namespace
     }
 } // namespace
 
-// A plane facing the camera with nothing near it: every slice is open. It stops short of the
-// image edge, where clamped samples leave their slice.
+// A plane facing the camera with nothing near it: every slice is open. It stays within 30 degrees
+// of the view axis; past that the screen-space slices integrate an open plane below 1 (framed_corner).
 TEST(cpu_ao, open_plane)
 {
     const prep::PreparedScene scene =
@@ -597,7 +593,7 @@ TEST(cpu_ao, tilted_plane)
     const float s = std::sin(std::numbers::pi_v<float> / 3.0f);
     for (const float side : { 1.0f, -1.0f })
     {
-        // Normal (side sin 60, 0, cos 60) through (0, 0, -6), inside the frame as in open_plane.
+        // Normal (side sin 60, 0, cos 60) through (0, 0, -6), near the view axis as in open_plane.
         const vec3 u{ 4.0f * c, 0.0f, -4.0f * side * s };
         const vec3 v{ 0.0f, 3.0f, 0.0f };
         const prep::PreparedScene scene = scene_of({ mesh_of({ { vec3{ 0.0f, -1.5f, -6.0f } - (u * 0.5f), u, v } }) });
@@ -643,36 +639,33 @@ TEST(cpu_ao, orthographic)
     expect_crease(a);
 }
 
-// A narrow strip in front of a wall: just beyond the effect radius it occludes nothing, inside
-// it darkens the wall beside it. The falloff weighs it by two thirds at 0.6 of the radius, and by
-// a third at 0.8, which the denoise averages down to a code or two.
+// A narrow strip in front of a wall: just beyond the effect radius it leaves the wall's AO as it
+// is without the strip, just inside it darkens the wall beside it. At 0.9 of the radius the
+// falloff weighs the strip by 0.16 and the wall darkens by up to 3 codes; at 0.95 (weight 0.08)
+// the change rounds away after the denoise. The screen radius is 16 pixels here; at 96 x 72 it is
+// 4, and no strip farther than 0.7 of the radius shows.
 TEST(cpu_ao, radius)
 {
-    for (const double gap : { 1.05, 0.6 })
+    const Rect wall = { { -2.4f, -1.8f, -6.0f }, { 4.8f, 0.0f, 0.0f }, { 0.0f, 3.6f, 0.0f } };
+    frame::FrameDesc f = frame_of(384, 288, 0.0f);
+    add_draw(f, 0, 0);
+    const AoCodes alone = ao_codes(scene_of({ mesh_of({ wall }) }), f);
+    for (const double gap : { 1.05, 0.9 })
     {
         const auto z = static_cast<float>(-6.0 + (gap * EFFECT));
-        const prep::PreparedScene scene =
-            scene_of({ mesh_of({ { { -2.4f, -1.8f, -6.0f }, { 4.8f, 0.0f, 0.0f }, { 0.0f, 3.6f, 0.0f } },
-                                 { { -0.2f, -1.2f, z }, { 0.4f, 0.0f, 0.0f }, { 0.0f, 2.4f, 0.0f } } }) });
-        frame::FrameDesc f = frame_of(96, 72, 0.0f);
-        add_draw(f, 0, 0);
-        const AoCodes a = ao_codes(scene, f);
-        uint8_t darkest = 255;
+        const AoCodes a = ao_codes(
+            scene_of({ mesh_of({ wall, { { -0.2f, -1.2f, z }, { 0.4f, 0.0f, 0.0f }, { 0.0f, 2.4f, 0.0f } } }) }), f
+        );
+        int darkest = 0;
         for (size_t i = 0; i < a.final.size(); ++i)
         {
-            if (a.depth[i] != 0.0f)
+            if (a.depth[i] != 0.0f && a.world[i][2] < -5.999)
             {
-                darkest = std::min(darkest, a.final[i]);
+                ASSERT_TRUE(a.final[i] <= alone.final[i]);
+                darkest = std::max(darkest, int{ alone.final[i] } - int{ a.final[i] });
             }
         }
-        if (gap > 1.0)
-        {
-            ASSERT_EQ(int{ darkest }, 255);
-        }
-        else
-        {
-            ASSERT_TRUE(darkest < 250);
-        }
+        ASSERT_TRUE(gap > 1.0 ? darkest == 0 : darkest >= 2);
     }
 }
 
@@ -723,18 +716,21 @@ TEST(cpu_ao, pattern)
 }
 
 // A step with its own crease far in front of an open plane: the denoise keeps the step's low AO out
-// of the plane's pixels beside its silhouette.
+// of the plane's pixels beside its silhouette, which keep the AO of the plane alone.
 TEST(cpu_ao, edges)
 {
-    std::vector<Rect> step = { { { -1.0f, -1.5f, -3.0f }, { 2.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, -3.0f } },
-                               { { -1.0f, -1.5f, -6.0f }, { 2.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } } };
-    const prep::PreparedScene scene =
-        scene_of({ mesh_of(step),
-                   mesh_of({ { { -40.0f, -40.0f, -20.0f }, { 80.0f, 0.0f, 0.0f }, { 0.0f, 80.0f, 0.0f } } }) });
+    const std::vector<Rect> step = { { { -1.0f, -1.5f, -3.0f }, { 2.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, -3.0f } },
+                                     { { -1.0f, -1.5f, -6.0f }, { 2.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } } };
+    const Rect plane = { { -40.0f, -40.0f, -20.0f }, { 80.0f, 0.0f, 0.0f }, { 0.0f, 80.0f, 0.0f } };
+    const prep::PreparedScene scene = scene_of({ mesh_of(step), mesh_of({ plane }) });
+    const prep::PreparedScene alone = scene_of({ mesh_of({ plane }) });
     frame::FrameDesc f = frame_of(128, 96, 0.3f);
     add_draw(f, 0, 0);
     add_draw(f, 1, 0);
+    frame::FrameDesc g = frame_of(128, 96, 0.3f);
+    add_draw(g, 0, 0);
     const AoCodes a = ao_codes(scene, f);
+    const AoCodes b = ao_codes(alone, g);
     uint32_t beside = 0;
     for (uint32_t y = 2; y + 2 < a.height; ++y)
     {
@@ -749,18 +745,63 @@ TEST(cpu_ao, edges)
             {
                 for (uint32_t qx = x - 2; qx <= x + 2; ++qx)
                 {
-                    dark_neighbor = dark_neighbor || (a.instance[a.at(qx, qy)] == 0 && a.raw[a.at(qx, qy)] < 200);
+                    dark_neighbor = dark_neighbor || (a.instance[a.at(qx, qy)] == 0 && a.final[a.at(qx, qy)] < 200);
                 }
             }
             if (dark_neighbor)
             {
-                ASSERT_EQ(int{ a.raw[a.at(x, y)] }, 255);
-                ASSERT_TRUE(a.final[a.at(x, y)] >= 253);
+                ASSERT_TRUE(std::abs(int{ a.final[a.at(x, y)] } - int{ b.final[b.at(x, y)] }) <= 2);
                 ++beside;
             }
         }
     }
     ASSERT_TRUE(beside >= 4);
+}
+
+// An open plane at 60 degrees to the view that runs past the image's sides: a pixel near the border
+// has AO as if the image went on, which a wider image with the same pixels shows. Samples outside
+// the image are skipped; clamped to the edge they left their slice and darkened the plane to 159.
+TEST(cpu_ao, border)
+{
+    const float c = std::cos(std::numbers::pi_v<float> / 3.0f);
+    const float s = std::sin(std::numbers::pi_v<float> / 3.0f);
+    for (const bool orthographic : { false, true })
+    {
+        for (const float side : { 1.0f, -1.0f })
+        {
+            const vec3 u{ 40.0f * c, 0.0f, -40.0f * side * s };
+            const vec3 v{ 0.0f, 30.0f, 0.0f };
+            const prep::PreparedScene scene =
+                scene_of({ mesh_of({ { vec3{ 0.0f, -15.0f, -6.0f } - (u * 0.5f), u, v } }) });
+            frame::FrameDesc f = frame_of(128, 96, 0.0f, orthographic);
+            add_draw(f, 0, 0);
+            // Twice the size at half the scale: pixel (x, y) of f is pixel (x + 64, y + 48) here.
+            frame::FrameDesc wide = frame_of(256, 192, 0.0f, orthographic);
+            add_draw(wide, 0, 0);
+            wide.view.projection = f.view.projection;
+            wide.view.projection.m[0][0] *= 0.5f;
+            wide.view.projection.m[1][1] *= 0.5f;
+            const std::optional<mat4> inverse_projection = inverse(wide.view.projection);
+            ASSERT_TRUE(inverse_projection.has_value());
+            wide.view.inverse_projection = *inverse_projection;
+            const AoCodes a = ao_codes(scene, f);
+            const AoCodes b = ao_codes(scene, wide);
+            uint32_t edge = 0;
+            for (uint32_t y = 0; y < a.height; ++y)
+            {
+                for (uint32_t x = 0; x < a.width; ++x)
+                {
+                    if (!a.covered(x, y))
+                    {
+                        continue;
+                    }
+                    ASSERT_TRUE(std::abs(int{ a.final[a.at(x, y)] } - int{ b.final[b.at(x + 64, y + 48)] }) <= 1);
+                    edge += x == 0 || x + 1 == a.width ? 1U : 0U;
+                }
+            }
+            ASSERT_TRUE(edge >= 90);
+        }
+    }
 }
 
 // Pixels without a surface keep the background, and a frame that covers nothing runs no AO pass
@@ -997,8 +1038,6 @@ TEST(cpu_ao, candidate_counts)
     for (const auto &[slices, steps] :
          { std::pair{ 2U, 2U }, std::pair{ 2U, 4U }, std::pair{ 3U, 3U }, std::pair{ 4U, 4U } })
     {
-        expect_crease(
-            ao_codes(scene, f, render::CpuIsa::Best, slices, steps), slices > 2 ? OPEN_FLOOR : OPEN_FLOOR_TWO_SLICES
-        );
+        expect_crease(ao_codes(scene, f, render::CpuIsa::Best, slices, steps));
     }
 }
