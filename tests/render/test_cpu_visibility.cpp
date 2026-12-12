@@ -259,14 +259,27 @@ namespace
     {
         Targets t;
         t.image = pixels_of(backend.render(f));
-        for (uint32_t y = 0; y < t.image.height; ++y)
+        const size_t pixels = size_t{ t.image.width } * t.image.height;
+        t.ids.resize(2 * pixels);
+        t.depth.resize(pixels);
+        // Tile by tile: the CPU backend draws a tile again for each query outside the last one, and
+        // row order would draw every tile once per row.
+        constexpr uint32_t tile = render::cpu::TILE_SIZE;
+        for (uint32_t ty = 0; ty < t.image.height; ty += tile)
         {
-            for (uint32_t x = 0; x < t.image.width; ++x)
+            for (uint32_t tx = 0; tx < t.image.width; tx += tile)
             {
-                const std::optional<render::Hit> hit = backend.id_at(x, y);
-                t.ids.push_back(hit ? hit->instance : 0xFFFFFFFFU);
-                t.ids.push_back(hit ? hit->primitive : 0xFFFFFFFFU);
-                t.depth.push_back(backend.depth_at(x, y));
+                for (uint32_t y = ty; y < std::min(ty + tile, t.image.height); ++y)
+                {
+                    for (uint32_t x = tx; x < std::min(tx + tile, t.image.width); ++x)
+                    {
+                        const size_t i = (size_t{ y } * t.image.width) + x;
+                        const std::optional<render::Hit> hit = backend.id_at(x, y);
+                        t.ids[2 * i] = hit ? hit->instance : 0xFFFFFFFFU;
+                        t.ids[(2 * i) + 1] = hit ? hit->primitive : 0xFFFFFFFFU;
+                        t.depth[i] = backend.depth_at(x, y);
+                    }
+                }
             }
         }
         return t;
