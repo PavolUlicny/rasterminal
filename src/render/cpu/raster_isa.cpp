@@ -272,30 +272,32 @@ namespace render::cpu::RASTERMINAL_ISA
                         if constexpr (Blend)
                         {
                             append(*arena, t.instance, t.primitive, z, simd::bitmask(nearer), offset);
-                            continue;
                         }
-                        const simd::m32x8 pass =
-                            keep(mask, job, t, nearer, column + tile_x, job.y + static_cast<uint32_t>(r));
-                        if constexpr (Masked)
+                        else
                         {
-                            if (!simd::any(pass))
+                            const simd::m32x8 pass =
+                                keep(mask, job, t, nearer, column + tile_x, job.y + static_cast<uint32_t>(r));
+                            if constexpr (Masked)
                             {
-                                continue;
+                                if (!simd::any(pass))
+                                {
+                                    continue;
+                                }
                             }
+                            simd::storeu(job.depth + offset, simd::select(pass, z, stored));
+                            if constexpr (Ids)
+                            {
+                                simd::storeu(
+                                    job.instance + offset,
+                                    simd::select(pass, simd::u32x8(t.instance), simd::loadu(job.instance + offset))
+                                );
+                                simd::storeu(
+                                    job.primitive + offset,
+                                    simd::select(pass, simd::u32x8(t.primitive), simd::loadu(job.primitive + offset))
+                                );
+                            }
+                            wrote = true;
                         }
-                        simd::storeu(job.depth + offset, simd::select(pass, z, stored));
-                        if constexpr (Ids)
-                        {
-                            simd::storeu(
-                                job.instance + offset,
-                                simd::select(pass, simd::u32x8(t.instance), simd::loadu(job.instance + offset))
-                            );
-                            simd::storeu(
-                                job.primitive + offset,
-                                simd::select(pass, simd::u32x8(t.primitive), simd::loadu(job.primitive + offset))
-                            );
-                        }
-                        wrote = true;
                     }
                     if (wrote)
                     {
