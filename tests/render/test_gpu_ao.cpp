@@ -372,6 +372,26 @@ namespace
         return best;
     }
 
+    // How far apart on `mesh`'s plane pixel (x, y) and its right and lower neighbors land: the
+    // pixel's footprint along the surface, which on a grazing plane is many times its width.
+    double corner_footprint(const Shot &shot, uint32_t x, uint32_t y, uint32_t mesh)
+    {
+        const dvec3 point = mesh == 0 ? dvec3{ 0.0, 0.0, 0.0 } : dvec3{ 0.0, 0.0, -1.0 };
+        const dvec3 n = mesh == 0 ? dvec3{ 0.0, 1.0, 0.0 } : dvec3{ 0.0, 0.0, 1.0 };
+        const std::optional<dvec3> at_pixel = hit_plane(shot.ray(x, y), point, n);
+        double footprint = 0.0;
+        for (const auto &[dx, dy] : { std::pair{ 1U, 0U }, std::pair{ 0U, 1U } })
+        {
+            const std::optional<dvec3> beside = hit_plane(shot.ray(x + dx, y + dy), point, n);
+            if (!at_pixel || !beside)
+            {
+                return 1e300;
+            }
+            footprint = std::max(footprint, length(*beside - *at_pixel));
+        }
+        return footprint;
+    }
+
     // The final AO of the corner's meshes `meshes` from `shot`.
     std::vector<uint8_t> corner_ao(const Shot &shot, double radius, const std::vector<uint32_t> &meshes)
     {
@@ -393,9 +413,10 @@ namespace
 
     // The corner seen from its open side: the crease runs across the image's middle rows. Row
     // averages of the final AO over the middle half of the columns fall toward the crease from both
-    // sides. Pixels more than an effect radius (and the denoiser's reach) from it keep the AO of
-    // their surface drawn alone: the other surface is out of reach. That AO is 255 in orthographic
-    // views, but in perspective only near the view axis: the slices are spread evenly in screen
+    // sides. Pixels more than an effect radius (and the denoiser's reach along their surface) from
+    // it keep the AO of their surface drawn alone: the other surface is out of reach. Away from the
+    // image's border that AO is 255 in orthographic views, but in perspective only near the view
+    // axis: the slices are spread evenly in screen
     // angle, not around an off-axis view vector, so an open surface tilted from the view loses a
     // few codes away from the axis (down to 245 at this corner's image corners).
     void check_corner(const Shot &shot, double radius)
@@ -434,17 +455,16 @@ namespace
             {
                 const std::optional<CornerHit> hit = corner_hit(shot, x, y);
                 // Three pixels' footprint past the radius: the denoiser reaches two pixels out.
-                const auto ray = shot.ray(x, y);
-                const auto beside = shot.ray(x + 1, y);
-                const double footprint = shot.orthographic ? length(beside.first - ray.first)
-                                                           : 0.02 * (length(ray.first - shot.target) + 4.0);
-                if (!hit || hit->distance <= effect + (3.0 * footprint))
+                if (!hit || hit->distance <= effect + (3.0 * corner_footprint(shot, x, y, hit->mesh)))
                 {
                     continue;
                 }
                 ASSERT_EQ(at(corner, x, y), at(alone.at(hit->mesh), x, y));
                 ++open;
-                if (shot.orthographic || off_axis(shot, x, y) < 10.0)
+                // Within two pixels of the image's border the denoiser's kernel is cut short and no
+                // longer cancels the noise pattern: a grazing open floor dips to 250 there.
+                const bool whole_kernel = x >= 2 && y >= 2 && x + 2 < WIDTH && y + 2 < HEIGHT;
+                if (whole_kernel && (shot.orthographic || off_axis(shot, x, y) < 10.0))
                 {
                     ASSERT_EQ(at(corner, x, y), 255);
                     ++on_axis;
@@ -485,8 +505,8 @@ namespace
 // A plane facing the camera with nothing near it is open everywhere. In orthographic views every
 // slice integrates to 1. In perspective the view vector tilts away from the plane's normal off the
 // axis while the slices stay spread evenly in screen angle, so the sum falls short there: the
-// spec's algorithm, modeled on the host, gives 255 up to 20 degrees from the axis and 240 at this
-// image's corners, 42 degrees out.
+// spec's algorithm gives 255 up to 20 degrees from the axis and 239 at two slices at this image's
+// corners, 42 degrees out.
 TEST(gpu_ao, open_plane)
 {
     const std::vector<uint8_t> flat = facing_plane_ao({}, 0.2, { FACING.eye, FACING.target, true, 1.0 });
@@ -498,7 +518,7 @@ TEST(gpu_ao, open_plane)
     {
         for (uint32_t x = 0; x < WIDTH; ++x)
         {
-            ASSERT_TRUE(at(ao, x, y) >= 240);
+            ASSERT_TRUE(at(ao, x, y) >= 238);
             if (off_axis(FACING, x, y) < 20.0)
             {
                 ASSERT_EQ(at(ao, x, y), 255);

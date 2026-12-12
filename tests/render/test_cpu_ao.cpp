@@ -9,6 +9,7 @@
 #include "src/platform/thread_pool.h"
 #include "src/prep/environment.h"
 #include "src/prep/prepared_scene.h"
+#include "src/render/ao.h"
 #include "src/render/backend.h"
 #include "src/render/background.h"
 #include "src/render/cpu/front_end.h"
@@ -324,8 +325,8 @@ namespace
         const prep::PreparedScene &scene,
         const frame::FrameDesc &f,
         render::CpuIsa isa = render::CpuIsa::Best,
-        uint32_t slices = 3,
-        uint32_t steps = 3
+        uint32_t slices = render::AO_SLICES,
+        uint32_t steps = render::AO_STEPS
     )
     {
         const render::cpu::Kernels &kernels = **render::cpu::select_kernels(isa);
