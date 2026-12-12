@@ -275,7 +275,7 @@ TEST(launch, look_provisional_defaults)
     expect_vec(look.background_colors[0], encoded(viewer::KITTY_BACKGROUND.gradient[0]));
     expect_vec(look.background_colors[1], encoded(viewer::KITTY_BACKGROUND.gradient[1]));
     ASSERT_EQ(look.fxaa, viewer::PROVISIONAL_FXAA);
-    ASSERT_EQ(look.ao, viewer::PROVISIONAL_AO);
+    ASSERT_EQ(look.ao, viewer::DEFAULT_AO);
     const vec3 edge = encoded(viewer::PROVISIONAL_EDGE_COLOR);
     expect_vec(
         look.edge_color, { prep::srgb_to_linear(edge.x), prep::srgb_to_linear(edge.y), prep::srgb_to_linear(edge.z) }

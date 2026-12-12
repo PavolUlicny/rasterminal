@@ -478,7 +478,7 @@ namespace viewer
             OptionInfo{
                 .option = Option::Ao,
                 .name = "ao",
-                .default_text = "measured",
+                .default_text = "off",
                 .help = "Screen-space ambient occlusion.",
                 .section = LIGHTING,
             },

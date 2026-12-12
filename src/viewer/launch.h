@@ -47,11 +47,13 @@ namespace viewer
         .color = { 0x26, 0x28, 0x2c }, .gradient = { Rgb{ 0x26, 0x28, 0x2c }, Rgb{ 0x26, 0x28, 0x2c } }
     };
 
+    // Ambient occlusion is off by default: at 1080p it takes the frame 1.4 to 2.3 times as long on
+    // the GPU and about 1.7 times on the CPU, for a moderate change under image-based light.
+    inline constexpr bool DEFAULT_AO = false;
+
     // Defaults OPTIONS.md marks as measured, until the tasks that measure them. sRGB bytes.
     // TODO(4.7): measure FXAA's default per presenter.
     inline constexpr bool PROVISIONAL_FXAA = false;
-    // TODO(4.5): measure whether AO is on by default.
-    inline constexpr bool PROVISIONAL_AO = false;
     // TODO(5.2): measure the edge and wireframe color.
     inline constexpr Rgb PROVISIONAL_EDGE_COLOR = { 0xff, 0xff, 0xff };
 
