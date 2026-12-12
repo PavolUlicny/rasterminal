@@ -678,8 +678,6 @@ namespace app
                 viewer::background_colors(settings.background_color, launched->input.look.background, backgrounds);
             launched->input.look.transparent_background =
                 launched->input.look.transparent_background && traits.keeps_alpha;
-            // TODO(4.7): supersample in the terminal once the backends take a factor above 1.
-            launched->input.supersample = 1;
 
             viewer::State state(
                 settings, launched->input, launched->camera, loaded.scene.metadata.cameras, backgrounds
