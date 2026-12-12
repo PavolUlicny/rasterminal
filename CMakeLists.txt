@@ -765,6 +765,7 @@ if(RASTERMINAL_GPU)
       shade shade.slang shade compute
       post post.slang post compute
       post_transparent post.slang post_transparent compute
+      fxaa fxaa.slang fxaa compute
       visibility_vertex visibility.slang visibility_vertex vertex
       visibility_fragment visibility.slang visibility_fragment fragment
       visibility_masked visibility.slang visibility_masked fragment
