@@ -348,10 +348,12 @@ class HeadlessTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("instance each other in a cycle", proc.stderr.decode(errors="replace"))
 
+    # One axis past half the CPU backend's 16384-pixel limit, so factor 2 does not fit.
     def test_supersample_note(self):
-        proc, _ = self.output("ss.png", "--backend", "cpu", "--size", "8x8", "--supersample", "2")
+        proc, _ = self.output("ss.png", "--backend", "cpu", "--size", "8200x8", "--supersample", "2")
         self.assert_ok(proc)
-        self.assertIn("--supersample 2 reduced to 1", proc.stderr.decode(errors="replace"))
+        self.assertIn("--supersample 2 reduced to 1: a 16400x16 render exceeds the backend's limit of 16384 pixels per axis",
+                      proc.stderr.decode(errors="replace"))
 
 
 def main():

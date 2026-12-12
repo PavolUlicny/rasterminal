@@ -3567,3 +3567,75 @@ TEST(cpu_shading, ao_gpu_agreement)
         }
     }
 }
+
+// Supersampling and FXAA against the GPU backend (tasks/4.7-aa-common.md 4): a turned square and
+// the material scene at factors 1 to 3 with FXAA off and on, within the limits gpu_agreement
+// explains for the material scene and the parity limits for the square.
+TEST(cpu_shading, aa_gpu_agreement)
+{
+    const gpu_test::GpuBackend gpu;
+    SKIP("TODO(4.7a): the GPU backend renders at factor 1 without FXAA until the GPU half merges");
+
+    constexpr uint32_t width = 320;
+    constexpr uint32_t height = 240;
+    struct Case
+    {
+        prep::PreparedScene scene;
+        frame::FrameDesc frame;
+        parity::Limits limits;
+    };
+    std::vector<Case> cases;
+    {
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of(quad(0.0f, 1.0f)));
+        scene.materials.push_back(material({ 0.9f, 0.85f, 0.8f }, 0.0f, 0.5f));
+        frame::FrameDesc f = frame_of(width, height);
+        f.look.background_colors = { vec3{ 0.1f, 0.12f, 0.2f }, vec3{ 0.1f, 0.12f, 0.2f } };
+        add_draw(
+            f, 0, 0,
+            rows_of({ { { 0.955f, -0.296f, 0.0f, 0.1f }, { 0.296f, 0.955f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f, -3.0f } } }
+            )
+        );
+        f.lights.push_back(directional({ 0.2f, -0.3f, -1.0f }, 2.0f));
+        cases.push_back({ std::move(scene), f, parity::PARITY_LIMITS });
+    }
+    {
+        prep::PreparedScene scene = material_scene();
+        for (prep::Sampler &sampler : scene.samplers)
+        {
+            sampler.anisotropy = 1.0f;
+        }
+        cases.push_back({ std::move(scene), material_frame(width, height),
+                          parity::Limits{ .mean = 0.4, .p99 = 3.0, .share = parity::PARITY_LIMITS.share } });
+    }
+    platform::ThreadPool pool(8);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    for (const Case &c : cases)
+    {
+        upload(*cpu, c.scene);
+        upload(*gpu, c.scene);
+        for (const uint32_t factor : { 1U, 2U, 3U })
+        {
+            for (const bool fxaa : { false, true })
+            {
+                frame::FrameDesc f = c.frame;
+                f.view.supersample = factor;
+                f.view.render_width = width * factor;
+                f.view.render_height = height * factor;
+                f.look.fxaa = fxaa;
+                const std::vector<uint8_t> on_cpu = bytes_of(cpu->render(f));
+                const std::vector<uint8_t> on_gpu = bytes_of(gpu->render(f));
+                const parity::DiffStats stats =
+                    parity::compare({ width, height, on_cpu.data() }, { width, height, on_gpu.data() }, nullptr);
+                if (!parity::within(stats, c.limits))
+                {
+                    ASSERT_FAIL(
+                        "factor " + std::to_string(factor) + (fxaa ? " with FXAA" : "") + ": mean " +
+                        std::to_string(stats.mean) + ", p99 " + std::to_string(stats.p99) + ", share " +
+                        std::to_string(stats.share)
+                    );
+                }
+            }
+        }
+    }
+}
