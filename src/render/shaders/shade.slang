@@ -1,10 +1,11 @@
 // Opaque shading (PLAN 5.4), one thread per render pixel: the visibility buffer's surface is
 // reconstructed from its id, its material evaluated, its radiance lit by the frame's punctual
-// lights and the environment, shadowed by the frame's shadow maps (PLAN 5.6), passed through the
-// material's shading layers, and written with transmittance 0 (PLAN 5.9). Empty pixels get L = 0
-// and T = 1, and ground catcher pixels L = 0 and T = 1 - s (PLAN 5.6.3); the post pass draws the
-// background there. transparent.slang shades its fragments with the same shade_triangle. Bindings
-// and layouts match src/render/gpu/shading.h, shading.cpp, shadows.cpp, scene_geometry.h and
+// lights and the environment, shadowed by the frame's shadow maps (PLAN 5.6), its indirect light
+// occluded by the frame's ambient occlusion (PLAN 5.7), passed through the material's shading
+// layers, and written with transmittance 0 (PLAN 5.9). Empty pixels get L = 0 and T = 1, and
+// ground catcher pixels L = 0 and T = 1 - s (PLAN 5.6.3); the post pass draws the background
+// there. transparent.slang shades its fragments with the same shade_triangle. Bindings and layouts
+// match src/render/gpu/shading.h, shading.cpp, shadows.cpp, ao.h, scene_geometry.h and
 // scene_materials.h.
 
 typealias real = float;
@@ -48,6 +49,9 @@ static const uint MATERIAL_GLOSSINESS_IN_SPECULAR = 4;
 // The frame's shadow maps and ground catcher (gpu::ShadeVariant).
 [vk::constant_id(5)] const bool FRAME_SHADOWS = true;
 [vk::constant_id(6)] const bool FRAME_GROUND = true;
+// The frame runs ambient occlusion. Only the opaque pass sets it: transparent fragments keep the
+// default and read visibility 1.
+[vk::constant_id(7)] const bool FRAME_AO = false;
 // prep::SPECULAR_LEVELS: level k of the specular cube holds roughness k / 5.
 static const float SPECULAR_LEVELS = 6.0;
 // gpu::TRILINEAR_CLAMP_SAMPLER: the specular cube's levels and the BRDF table.
@@ -99,6 +103,8 @@ struct ShadowMapRecord
 // gpu::ID_BINDING and gpu::RADIANCE_BINDING.
 [[vk::binding(33, 0)]] [format("rg32ui")] RWTexture2D<uint2> ids;
 [[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
+// gpu::AO_BINDING: the denoised visibility as 8-bit codes.
+[[vk::binding(37, 0)]] [format("r8ui")] RWTexture2D<uint> ao_codes;
 // The bindless table holds flat and cube textures in one array of sampled images, so it is
 // declared once per kind, here and in surface.slang; the build allows the overlap
 // (CMakeLists.txt).
@@ -114,7 +120,7 @@ struct Surface
     float ior;
     float3 f0; // specular-glossiness only
     bool specular_glossiness;
-    float occlusion; // the weight of indirect light
+    float occlusion; // the material's weight of indirect light
     float3 n;        // unit, on the eye's side
     float3 v;        // unit, toward the eye
 };
@@ -294,8 +300,9 @@ float shadow_visibility(ShadowMapRecord m, float3 q, float3 n, float n_dot_l)
 }
 
 // The ground catcher's shadow amount s at its triangle `triangle` under the pixel (PLAN 5.6.3):
-// every light and the environment weigh in with the luminance of their irradiance on the plane.
-float ground_shadow_at(Frame f, Clip clip, uint2 pixel, uint triangle)
+// every light and the environment weigh in with the luminance of their irradiance on the plane, the
+// indirect part times the pixel's ambient visibility `ao`.
+float ground_shadow_at(Frame f, Clip clip, uint2 pixel, uint triangle, float ao)
 {
     const float4 plane = ground[0];
     const float3 p0 = ground_corner(plane, 0);
@@ -349,8 +356,6 @@ float ground_shadow_at(Frame f, Clip clip, uint2 pixel, uint triangle)
         direct += weight * visibility;
         total += weight;
     }
-    // TODO(4.5): ambient occlusion's value here when look.ao is on.
-    const float ao = 1.0;
     return ground_shadow(ao, indirect, direct, total);
 }
 
@@ -371,8 +376,9 @@ Clip clip_of_frame(Frame f)
 
 // The surface of triangle `triangle` of draw-instance `instance_index` at `pixel`, reconstructed
 // and shaded as PLAN 5.4 says: the opaque pass and transparent fragments both run this. Without
-// `lit` it stops at the base color, as multiply-mode fragments store it (PLAN 5.9).
-Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, bool lit, bool opacity)
+// `lit` it stops at the base color, as multiply-mode fragments store it (PLAN 5.9). `ao` is the
+// pixel's ambient visibility, read with FRAME_AO only.
+Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, bool lit, bool opacity, float ao = 1.0)
 {
     // TODO(5.1a, 5.3a): the Solid and Unlit styles and the inspection views replace this shading.
     const Draw draw = draws[instance_draws[instance_index]];
@@ -520,9 +526,12 @@ Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, 
     }
 
     // Ambient lights are indirect light: the occlusion weight applies to them as to the image light.
+    // Ambient occlusion and an occlusion texture find the same creases, so the smaller one wins
+    // rather than their product.
+    const float occlusion = FRAME_AO ? min(s.occlusion, ao) : s.occlusion;
     const float3 diffuse =
         s.specular_glossiness ? specular_glossiness_diffuse(s.albedo, s.f0) : s.albedo * (1.0 - s.metallic);
-    direct += ambient * diffuse * s.occlusion;
+    direct += ambient * diffuse * occlusion;
 
     float3 indirect = float3(0.0, 0.0, 0.0);
     if (f.counts.w != 0)
@@ -554,7 +563,7 @@ Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, 
         {
             image = ibl_radiance(s.albedo, s.metallic, clamped, s.ior, n_dot_v, table.x, table.y, prefiltered, irradiance);
         }
-        indirect = image * f.scales.x * s.occlusion;
+        indirect = image * f.scales.x * occlusion;
     }
 
     out.color = result_hooks(fetched, emissive + direct + indirect);
@@ -576,11 +585,12 @@ void shade(uint3 id: SV_DispatchThreadID)
         radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
         return;
     }
+    const float ao = FRAME_AO ? float(ao_codes[id.xy]) / 255.0 : 1.0;
     if (FRAME_GROUND && hit.x == GROUND)
     {
-        radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0 - ground_shadow_at(f, clip_of_frame(f), id.xy, hit.y));
+        radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0 - ground_shadow_at(f, clip_of_frame(f), id.xy, hit.y, ao));
         return;
     }
-    const Shaded shaded = shade_triangle(f, hit.x, hit.y, id.xy, true, false);
+    const Shaded shaded = shade_triangle(f, hit.x, hit.y, id.xy, true, false, ao);
     radiance[id.xy] = float4(min(shaded.color, HALF_MAX), 0.0);
 }
