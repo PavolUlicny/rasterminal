@@ -752,12 +752,13 @@ TEST(cpu_aa, transparent_average)
     }
 }
 
-// FXAA's encoded word gives each field the code of the level's own floor(srgb_encode(saturate(x)) *
-// top + 0.5) through its table, where the composite writes the word at factor 1 and where the
-// average does: for every float of [WORD_RG_TABLE.floor, 1], which holds the blue table's range, and
-// for inputs saturate clamps. Builds without NDEBUG take every 61st float of the range, since
-// their unoptimized kernels need minutes for all of it.
-TEST(cpu_aa, word_tables_match_shared_encode)
+// The composite's 8-bit pixels and FXAA's encoded word give each channel or field the code of the
+// level's own floor(srgb_encode(saturate(x)) * top + 0.5) through their tables, where the
+// composite writes at factor 1 and where the average does: for every float of
+// [WORD_RG_TABLE.floor, 1], which holds the blue and 8-bit tables' ranges, and for inputs saturate
+// clamps. Builds without NDEBUG take every 61st float of the range, since their unoptimized
+// kernels need minutes for all of it.
+TEST(cpu_aa, encode_tables_match_shared_encode)
 {
     using render::cpu::Kernels;
     constexpr size_t pixels = render::cpu::TILE_PIXELS;
@@ -801,6 +802,8 @@ TEST(cpu_aa, word_tables_match_shared_encode)
         std::vector<uint32_t> instance(pixels, 0);
         std::vector<int32_t> composited(pixels);
         std::vector<int32_t> averaged(pixels);
+        std::vector<uint8_t> composited_pixels(pixels * 4);
+        std::vector<uint8_t> averaged_pixels(pixels * 4);
         render::cpu::ShadeFrame f;
         f.background.mode = render::BackgroundMode::Color;
         f.background.tone_mapper = frame::ToneMapper::None;
@@ -809,6 +812,7 @@ TEST(cpu_aa, word_tables_match_shared_encode)
         render::cpu::Output &o = f.output;
         o.width = TILE;
         o.height = TILE;
+        o.stride = size_t{ TILE } * 4;
         o.encode_table = table.data();
         tables.use(o);
         const render::cpu::TileJob tile{ .instance = instance.data() };
@@ -849,20 +853,42 @@ TEST(cpu_aa, word_tables_match_shared_encode)
             k->composite_tile(f, tile, radiance);
             o.encoded = averaged.data();
             k->average_tile(f, tile, radiance);
+            o.encoded = nullptr;
+            o.pixels = composited_pixels.data();
+            k->composite_tile(f, tile, radiance);
+            o.pixels = averaged_pixels.data();
+            k->average_tile(f, tile, radiance);
             for (size_t i = 0; i < pixels; ++i)
             {
                 const auto rg = static_cast<uint32_t>(std::floor((encoded[i] * 2047.0f) + 0.5f));
                 const auto b = static_cast<uint32_t>(std::floor((encoded[i] * 1023.0f) + 0.5f));
                 const uint32_t want = rg | (rg << 11U) | (b << 22U);
+                const auto code = static_cast<uint8_t>(std::floor((encoded[i] * 255.0f) + 0.5f));
+                const auto input = [&] {
+                    return std::string(render::cpu::level_name(k->level)) + ": " +
+                           std::to_string(std::bit_cast<uint32_t>(planes[i]));
+                };
                 for (const int32_t word : { composited[i], averaged[i] })
                 {
                     if (static_cast<uint32_t>(word) != want)
                     {
                         ASSERT_FAIL(
-                            std::string(render::cpu::level_name(k->level)) + ": " +
-                            std::to_string(std::bit_cast<uint32_t>(planes[i])) + " gives word " +
-                            std::to_string(static_cast<uint32_t>(word)) + ", not " + std::to_string(want)
+                            input() + " gives word " + std::to_string(static_cast<uint32_t>(word)) + ", not " +
+                            std::to_string(want)
                         );
+                    }
+                }
+                for (const std::vector<uint8_t> *image : { &composited_pixels, &averaged_pixels })
+                {
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        if ((*image)[(i * 4) + c] != code)
+                        {
+                            ASSERT_FAIL(
+                                input() + " gives code " + std::to_string((*image)[(i * 4) + c]) + ", not " +
+                                std::to_string(code)
+                            );
+                        }
                     }
                 }
             }
