@@ -1415,9 +1415,17 @@ namespace render::cpu::RASTERMINAL_ISA
             f32x8 alpha;
         };
 
+        // Inlined by force: GCC keeps it out of line, and passing each run's vectors through memory
+        // cost the composite 8%. Inlining encode as well slowed shade_tile by 3%.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define RASTERMINAL_COMPOSITE_INLINE __forceinline
+#else
+#define RASTERMINAL_COMPOSITE_INLINE inline __attribute__((always_inline))
+#endif
+
         // Tone mapping, the stand-in and the background blend of one run of eight samples. A run
         // that is not tinted has gray transmittance, all of it in t.x.
-        Composited composite_values(
+        RASTERMINAL_COMPOSITE_INLINE Composited composite_values(
             const ShadeFrame &f,
             const real3 &exposed,
             const real3 &t,
