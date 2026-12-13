@@ -123,6 +123,7 @@ namespace viewer
 
         // The output size in pixels for the next frame.
         void set_output_size(uint32_t width, uint32_t height) noexcept;
+        void set_supersample(uint32_t factor) noexcept { m_input.supersample = factor; }
         [[nodiscard]] const frame::FrameInput &frame_input() const noexcept { return m_input; }
 
         // The bar's content; `fps` is the counter's value, shown only while the fps field is on.

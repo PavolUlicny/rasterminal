@@ -651,6 +651,17 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_frame(lambda f: kitty_frame(f) and b"s=600,v=380" in f, mark)
         self.quit(viewer)
 
+    # A resize past the backend's limit at the launch factor renders at a lower factor with a note
+    # instead of failing the render: 410 columns of 10-pixel cells are 4100 pixels, and 4100 * 4
+    # passes the CPU backend's 16384 per axis where 4100 * 3 does not.
+    def test_resize_refits_the_supersample_factor(self):
+        viewer = self.start("--supersample", "4", reply=KITTY_REPLY, rows=4)
+        viewer.wait_frame(lambda f: kitty_frame(f) and b"s=800,v=60" in f)
+        mark = self.resize_and_answer(viewer, 410, 4, (10, 20), (10, 20))
+        viewer.wait_frame(lambda f: kitty_frame(f) and b"s=4100,v=60" in f, mark)
+        viewer.wait_for(lambda out: b"--supersample 4 reduced to 3" in out, mark)
+        self.quit(viewer)
+
     def test_suspend_and_resume(self):
         viewer = self.start("--graphics", "blocks")
         viewer.wait_frame(image_frame)

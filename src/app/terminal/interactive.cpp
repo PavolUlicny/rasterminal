@@ -49,6 +49,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -214,7 +215,8 @@ namespace app
                 terminal::Session &session,
                 output::Presenter &presenter,
                 const input::Bindings &bindings,
-                viewer::State &state
+                viewer::State &state,
+                uint32_t auto_supersample
             )
                 : m_loaded(loaded), m_session(session), m_reader(session.input_reader()),
                   m_mapper(
@@ -225,7 +227,8 @@ namespace app
                       presenter.traits().needs_cell_size || (session.capabilities().pixel_mouse && settings.input)
                   ),
                   m_presenter(presenter), m_cells(color_mode(settings, session.capabilities())), m_state(state),
-                  m_runtime(loaded.scene, &pool), m_pacer(settings.max_fps), m_help(help_entries(bindings))
+                  m_runtime(loaded.scene, &pool), m_pacer(settings.max_fps), m_help(help_entries(bindings)),
+                  m_supersample{ .asked = settings.supersample, .automatic = auto_supersample, .note = {} }
             {
             }
 
@@ -434,6 +437,31 @@ namespace app
                     m_render = {};
                 }
                 m_state.set_output_size(m_render.width, m_render.height);
+                refit_supersample();
+            }
+
+            // The factor fitted at launch can pass the backend's limits at a larger size, so each
+            // size fits it again. A reduction's note shows when it differs from the last one.
+            void refit_supersample()
+            {
+                if (m_render.width == 0)
+                {
+                    return;
+                }
+                auto choice = choose_supersample(
+                    m_supersample.asked, m_supersample.automatic, m_render.width, m_render.height,
+                    m_loaded.backend->limits()
+                );
+                if (!choice)
+                {
+                    throw std::runtime_error(choice.error());
+                }
+                m_state.set_supersample(choice->factor);
+                if (choice->note && choice->note != m_supersample.note)
+                {
+                    m_state.queue_message({ *choice->note, viewer::MessageKind::Info }, Clock::now());
+                }
+                m_supersample.note = std::move(choice->note);
             }
 
             // Lays out again when the size changed. A new grid or window pixel size can be a font
@@ -622,6 +650,12 @@ namespace app
             const render::Image *m_image = nullptr;
             std::string m_out;
             Need m_need;
+            struct
+            {
+                std::optional<uint32_t> asked; // --supersample, unset for auto
+                uint32_t automatic = 1;
+                std::optional<std::string> note; // the last reduction's
+            } m_supersample;
         };
 
         int fail(const std::string &message)
@@ -686,11 +720,11 @@ namespace app
             viewer::State state(
                 settings, launched->input, launched->camera, loaded.scene.metadata.cameras, defaults.backgrounds
             );
-            Loop loop(settings, loaded, pool, *session, *presenter, bindings, state);
-            loop.layout();
+            Loop loop(settings, loaded, pool, *session, *presenter, bindings, state, automatic);
             std::string error;
             try
             {
+                loop.layout();
                 const frame::Runtime &runtime = loop.prepare();
                 print_notes(runtime.notes(), stderr);
                 const Clock::time_point now = Clock::now();
