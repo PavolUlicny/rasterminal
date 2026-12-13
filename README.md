@@ -187,7 +187,7 @@ String values are case-insensitive. Value flags accept `--flag value`, `--flag=v
 | `--cull` / `--no-cull` | none | `on` | Backface culling initial state |
 | `--texture` / `--no-texture` | none | `on` | Texture rendering initial state |
 | `--ao` / `--no-ao` | none | `on` | Baked ambient occlusion |
-| `--supersample` | none | `auto` | Render at `N` times the output size, then downsample: `1` to `4`, or `auto`, which is `4` except for kitty and sixel on the CPU backend, where it is `1`. `--bench` without `--bench-graphics` renders at `1` without FXAA unless `--supersample` or `--fxaa` is given. A render past the backend's size limit or memory budget uses the largest factor that fits, with a note |
+| `--supersample` | none | `auto` | Render at `N` times the output size, then downsample: `1` to `4`, or `auto`, the largest factor whose samples per frame fit the budget measured for this output and backend (at 1280x720: `1` for kitty and sixel on the CPU backend or a software Vulkan device, `4` on a GPU; PNG output: `4`). `--bench` without `--bench-graphics` renders at `1` without FXAA unless `--supersample` or `--fxaa` is given. A render past the backend's size limit or memory budget uses the largest factor that fits, with a note |
 | `--fxaa` / `--no-fxaa` | none | `off` | FXAA edge smoothing after the downsample |
 | `--smooth-angle` | none | `60` | Crease angle `[0, 180]` for computed normals; ignored for OBJ smoothing groups and FBX files, which smooth by their own rules |
 

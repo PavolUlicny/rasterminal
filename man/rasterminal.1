@@ -250,10 +250,18 @@ or
 .BR auto .
 Default:
 .BR auto ,
-which is
-.BR 4 ,
-except for kitty and sixel on the CPU backend, which use
-.BR 1 .
+the largest factor whose samples per frame (width times height times
+.IR N \(ha2)
+fit the budget measured for this output and backend, checked again whenever the
+terminal is resized. At 1280x720, kitty and sixel get
+.B 1
+on the CPU backend and on a software Vulkan device such as lavapipe, and
+.B 4
+on a GPU. Blocks get
+.B 4
+on both up to 44800 pixels, such as 200 columns by 112 rows. PNG output renders one
+image and always asks for
+.BR 4 .
 .B \-\-bench
 without
 .B \-\-bench\-graphics
