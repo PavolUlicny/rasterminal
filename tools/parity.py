@@ -51,8 +51,8 @@ class Variant:
 
 
 # Every variant of PLAN 9.4. Defaults that are settled in the options table (pbr, culling,
-# the gradient background, khronos-neutral) are the base render; Solid's modes are spelled out
-# so each one appears here, and AO runs both ways because its default is still to be measured.
+# the gradient background, khronos-neutral, AO off) are the base render; Solid's modes are
+# spelled out so each one appears here.
 VARIANTS = (
     Variant("style-solid", ("--style", "solid", "--solid-lighting", "studio", "--solid-color", "material")),
     Variant("style-unlit", ("--style", "unlit")),
@@ -74,7 +74,6 @@ VARIANTS = (
     Variant("ground-gradient", ("--ground", "--shadows", "--background", "gradient")),
     Variant("ground-environment", ("--ground", "--shadows", "--background", "environment")),
     Variant("ao-on", ("--ao",)),
-    Variant("ao-off", ("--no-ao",)),
     Variant("tone-mapping-agx", ("--tone-mapping", "agx")),
     Variant("tone-mapping-aces", ("--tone-mapping", "aces")),
     Variant("tone-mapping-none", ("--tone-mapping", "none")),
