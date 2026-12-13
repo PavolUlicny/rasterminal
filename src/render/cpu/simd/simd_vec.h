@@ -328,19 +328,53 @@ namespace simd
         return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x >= y; }) };
     }
 
+    // AVX2's blend reads each lane's sign bit alone, which a mask's lanes agree with. minps and
+    // maxps return their second operand unless the first compares less (greater), as simd.h's
+    // min and max do. NEON's vminq_f32 and vmaxq_f32 return NaN for a NaN in either input, so it
+    // compares and selects.
     inline f32x8 select(const m32x8 &m, const f32x8 &a, const f32x8 &b) noexcept
     {
+#ifdef RASTERMINAL_SIMD_AVX2
+        return f32x8(__builtin_bit_cast(
+            vf, _mm256_blendv_ps(
+                    __builtin_bit_cast(__m256, b.v), __builtin_bit_cast(__m256, a.v), __builtin_bit_cast(__m256, m.v)
+                )
+        ));
+#else
         const vi bits = (__builtin_bit_cast(vi, a.v) & m.v) | (__builtin_bit_cast(vi, b.v) & ~m.v);
         return f32x8(__builtin_bit_cast(vf, bits));
+#endif
     }
+    // NOLINTBEGIN(portability-simd-intrinsics): this header is the portable layer the check asks for.
     inline f32x8 min(const f32x8 &a, const f32x8 &b) noexcept
     {
+#ifdef RASTERMINAL_SIMD_AVX2
+        return f32x8(
+            __builtin_bit_cast(vf, _mm256_min_ps(__builtin_bit_cast(__m256, a.v), __builtin_bit_cast(__m256, b.v)))
+        );
+#elif defined(RASTERMINAL_SIMD_SSE2)
+        const auto x = __builtin_bit_cast(detail::f128x2, a.v);
+        const auto y = __builtin_bit_cast(detail::f128x2, b.v);
+        return f32x8(__builtin_bit_cast(vf, detail::f128x2{ _mm_min_ps(x.lo, y.lo), _mm_min_ps(x.hi, y.hi) }));
+#else
         return select(a < b, a, b);
+#endif
     }
     inline f32x8 max(const f32x8 &a, const f32x8 &b) noexcept
     {
+#ifdef RASTERMINAL_SIMD_AVX2
+        return f32x8(
+            __builtin_bit_cast(vf, _mm256_max_ps(__builtin_bit_cast(__m256, a.v), __builtin_bit_cast(__m256, b.v)))
+        );
+#elif defined(RASTERMINAL_SIMD_SSE2)
+        const auto x = __builtin_bit_cast(detail::f128x2, a.v);
+        const auto y = __builtin_bit_cast(detail::f128x2, b.v);
+        return f32x8(__builtin_bit_cast(vf, detail::f128x2{ _mm_max_ps(x.lo, y.lo), _mm_max_ps(x.hi, y.hi) }));
+#else
         return select(a > b, a, b);
+#endif
     }
+    // NOLINTEND(portability-simd-intrinsics)
     inline f32x8 abs(const f32x8 &a) noexcept
     {
         return f32x8(__builtin_bit_cast(vf, __builtin_bit_cast(vi, a.v) & 0x7fffffff));
@@ -459,16 +493,38 @@ namespace simd
 
     inline i32x8 select(const m32x8 &m, const i32x8 &a, const i32x8 &b) noexcept
     {
+#ifdef RASTERMINAL_SIMD_AVX2
+        return i32x8(__builtin_bit_cast(
+            vi, _mm256_blendv_epi8(
+                    __builtin_bit_cast(__m256i, b.v), __builtin_bit_cast(__m256i, a.v), __builtin_bit_cast(__m256i, m.v)
+                )
+        ));
+#else
         return i32x8((a.v & m.v) | (b.v & ~m.v));
+#endif
     }
+    // NOLINTBEGIN(portability-simd-intrinsics)
     inline i32x8 min(const i32x8 &a, const i32x8 &b) noexcept
     {
+#ifdef RASTERMINAL_SIMD_AVX2
+        return i32x8(
+            __builtin_bit_cast(vi, _mm256_min_epi32(__builtin_bit_cast(__m256i, a.v), __builtin_bit_cast(__m256i, b.v)))
+        );
+#else
         return select(a < b, a, b);
+#endif
     }
     inline i32x8 max(const i32x8 &a, const i32x8 &b) noexcept
     {
+#ifdef RASTERMINAL_SIMD_AVX2
+        return i32x8(
+            __builtin_bit_cast(vi, _mm256_max_epi32(__builtin_bit_cast(__m256i, a.v), __builtin_bit_cast(__m256i, b.v)))
+        );
+#else
         return select(a > b, a, b);
+#endif
     }
+    // NOLINTEND(portability-simd-intrinsics)
     // INT32_MIN stays INT32_MIN.
     inline i32x8 abs(const i32x8 &a) noexcept
     {
@@ -542,16 +598,38 @@ namespace simd
 
     inline u32x8 select(const m32x8 &m, const u32x8 &a, const u32x8 &b) noexcept
     {
+#ifdef RASTERMINAL_SIMD_AVX2
+        return u32x8(__builtin_bit_cast(
+            vu, _mm256_blendv_epi8(
+                    __builtin_bit_cast(__m256i, b.v), __builtin_bit_cast(__m256i, a.v), __builtin_bit_cast(__m256i, m.v)
+                )
+        ));
+#else
         return u32x8(detail::to_vu((detail::to_vi(a.v) & m.v) | (detail::to_vi(b.v) & ~m.v)));
+#endif
     }
+    // NOLINTBEGIN(portability-simd-intrinsics)
     inline u32x8 min(const u32x8 &a, const u32x8 &b) noexcept
     {
+#ifdef RASTERMINAL_SIMD_AVX2
+        return u32x8(
+            __builtin_bit_cast(vu, _mm256_min_epu32(__builtin_bit_cast(__m256i, a.v), __builtin_bit_cast(__m256i, b.v)))
+        );
+#else
         return select(a < b, a, b);
+#endif
     }
     inline u32x8 max(const u32x8 &a, const u32x8 &b) noexcept
     {
+#ifdef RASTERMINAL_SIMD_AVX2
+        return u32x8(
+            __builtin_bit_cast(vu, _mm256_max_epu32(__builtin_bit_cast(__m256i, a.v), __builtin_bit_cast(__m256i, b.v)))
+        );
+#else
         return select(a > b, a, b);
+#endif
     }
+    // NOLINTEND(portability-simd-intrinsics)
 
     // Memory.
 
