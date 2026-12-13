@@ -3367,6 +3367,105 @@ TEST(cpu_shading, style_gpu_agreement)
     }
 }
 
+namespace
+{
+    // The edge masks of triangles that come in pairs (a, b, c), (a, c, d) from quads, whose shared
+    // a-c edge is a diagonal, as sphere() and quad() make them.
+    void quad_masks(prep::PreparedPrimitive &p)
+    {
+        p.edge_masks.clear();
+        for (size_t t = 0; t < p.indices.size() / 3; ++t)
+        {
+            p.edge_masks.push_back(t % 2 == 0 ? 0b011 : 0b110);
+        }
+    }
+} // namespace
+
+// Edges at widths 1 and 3 at supersample 1 and 2, the back-face highlight and each inspection view
+// against the GPU backend, within the parity limits: style_scene's normal-mapped sphere and blend
+// square, with a single-sided square seen from behind and a square without UVs.
+TEST(cpu_shading, overlay_gpu_agreement)
+{
+    const gpu_test::GpuBackend gpu;
+    // TODO(5.2a): enable when the GPU half of task 5.2 writes and composites the overlay.
+    SKIP("the GPU backend does not draw edges, the back-face highlight or inspection views yet");
+    prep::PreparedScene scene = style_scene();
+    for (prep::Sampler &sampler : scene.samplers)
+    {
+        sampler.anisotropy = 1.0f;
+    }
+    for (prep::PreparedMesh &mesh : scene.meshes)
+    {
+        quad_masks(mesh.primitives[0]);
+    }
+    prep::PreparedPrimitive bare = scene.meshes[1].primitives[0];
+    bare.uvs.clear();
+    bare.tangents.clear();
+    scene.meshes.push_back(mesh_of(bare));
+    prep::Material single = material({ 0.4f, 0.7f, 0.3f }, 0.0f, 0.5f);
+    single.double_sided = false;
+    scene.materials.push_back(single);
+    platform::ThreadPool pool(8);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    upload(*gpu, scene);
+    constexpr uint32_t width = 320;
+    constexpr uint32_t height = 240;
+    const auto glass = static_cast<uint32_t>(scene.materials.size() - 2);
+    frame::FrameDesc base = style_frame(width, height, glass);
+    base.look.back_faces = frame::BackFaces::Shown;
+    base.look.edge_color = { 0.9f, 0.85f, 0.1f };
+    // Turned half a turn about Y, so the eye sees its back.
+    add_draw(
+        base, 1, glass + 1,
+        rows_of({ { { -0.5f, 0.0f, 0.0f, -1.4f }, { 0.0f, 0.5f, 0.0f, -0.9f }, { 0.0f, 0.0f, -0.5f, -3.0f } } })
+    );
+    add_draw(
+        base, 2, 4,
+        rows_of({ { { 0.4f, 0.0f, 0.0f, 1.5f }, { 0.0f, 0.4f, 0.0f, -1.0f }, { 0.0f, 0.0f, 0.4f, -3.0f } } })
+    );
+    std::vector<std::pair<std::string, frame::FrameDesc>> cases;
+    for (const uint32_t factor : { 1U, 2U })
+    {
+        for (const float line : { 1.0f, 3.0f })
+        {
+            frame::FrameDesc f = base;
+            f.look.edges = true;
+            f.look.line_width = line;
+            f.view.supersample = factor;
+            f.view.render_width = width * factor;
+            f.view.render_height = height * factor;
+            cases.emplace_back("edges " + std::to_string(line) + " at " + std::to_string(factor), f);
+        }
+    }
+    frame::FrameDesc f = base;
+    f.look.back_faces = frame::BackFaces::Highlighted;
+    cases.emplace_back("highlight", f);
+    // frame::Runtime draws blend materials as opaque under a view.
+    f = base;
+    f.draws[2].draw_class = frame::DrawClass::Opaque;
+    for (const frame::Inspect view : { frame::Inspect::BaseColor, frame::Inspect::Normals, frame::Inspect::UvChecker })
+    {
+        f.look.inspect = view;
+        cases.emplace_back("view " + std::to_string(static_cast<int>(view)), f);
+    }
+    for (const auto &[name, frame] : cases)
+    {
+        const uint32_t w = frame.view.output_width;
+        const uint32_t h = frame.view.output_height;
+        const std::vector<uint8_t> on_cpu = bytes_of(cpu->render(frame));
+        const std::vector<uint8_t> on_gpu = bytes_of(gpu->render(frame));
+        const parity::DiffStats stats = parity::compare({ w, h, on_cpu.data() }, { w, h, on_gpu.data() }, nullptr);
+        if (!parity::within(stats, parity::PARITY_LIMITS))
+        {
+            ASSERT_FAIL(
+                name + ": mean " + std::to_string(stats.mean) + ", p99 " + std::to_string(stats.p99) + ", share " +
+                std::to_string(stats.share)
+            );
+        }
+    }
+}
+
 // A masked pixel that passes shades as the same material drawn opaque, to the byte: the mask
 // decides coverage only. Pixels it removes show the background.
 TEST(cpu_shading, masked_pixels_shade_as_opaque)
