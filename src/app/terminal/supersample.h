@@ -48,11 +48,11 @@ namespace app
         uint64_t cpu = 0;
         uint64_t gpu = 0;
     };
-    inline constexpr SampleBudgets BLOCKS_SAMPLE_BUDGETS = { .cpu = sample_budget_at(200, 224, 4, 100),
+    inline constexpr SampleBudgets BLOCKS_SAMPLE_BUDGETS = { .cpu = sample_budget_at(200, 224, 4, 94),
                                                              .gpu = sample_budget_at(200, 224, 4, 26) };
-    inline constexpr SampleBudgets SIXEL_SAMPLE_BUDGETS = { .cpu = sample_budget_at(1280, 720, 1, 133),
+    inline constexpr SampleBudgets SIXEL_SAMPLE_BUDGETS = { .cpu = sample_budget_at(1280, 720, 1, 127),
                                                             .gpu = sample_budget_at(1280, 720, 4, 191) };
-    inline constexpr SampleBudgets KITTY_SAMPLE_BUDGETS = { .cpu = sample_budget_at(1280, 720, 1, 177),
+    inline constexpr SampleBudgets KITTY_SAMPLE_BUDGETS = { .cpu = sample_budget_at(1280, 720, 1, 170),
                                                             .gpu = sample_budget_at(1280, 720, 4, 243) };
     // --output writes one image, so no frame time bounds it: every factor fits.
     inline constexpr uint64_t PNG_SAMPLE_BUDGET = UINT64_MAX;
