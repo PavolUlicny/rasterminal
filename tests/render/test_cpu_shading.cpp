@@ -3387,8 +3387,6 @@ namespace
 TEST(cpu_shading, overlay_gpu_agreement)
 {
     const gpu_test::GpuBackend gpu;
-    // TODO(5.2a): enable when the GPU half of task 5.2 writes and composites the overlay.
-    SKIP("the GPU backend does not draw edges, the back-face highlight or inspection views yet");
     prep::PreparedScene scene = style_scene();
     for (prep::Sampler &sampler : scene.samplers)
     {
@@ -3424,7 +3422,13 @@ TEST(cpu_shading, overlay_gpu_agreement)
         base, 2, 4,
         rows_of({ { { 0.4f, 0.0f, 0.0f, 1.5f }, { 0.0f, 0.4f, 0.0f, -1.0f }, { 0.0f, 0.0f, 0.4f, -3.0f } } })
     );
-    std::vector<std::pair<std::string, frame::FrameDesc>> cases;
+    struct Case
+    {
+        std::string name;
+        frame::FrameDesc frame;
+        parity::Limits limits = parity::PARITY_LIMITS;
+    };
+    std::vector<Case> cases;
     for (const uint32_t factor : { 1U, 2U })
     {
         for (const float line : { 1.0f, 3.0f })
@@ -3435,28 +3439,31 @@ TEST(cpu_shading, overlay_gpu_agreement)
             f.view.supersample = factor;
             f.view.render_width = width * factor;
             f.view.render_height = height * factor;
-            cases.emplace_back("edges " + std::to_string(line) + " at " + std::to_string(factor), f);
+            cases.push_back({ "edges " + std::to_string(line) + " at " + std::to_string(factor), f });
         }
     }
     frame::FrameDesc f = base;
     f.look.back_faces = frame::BackFaces::Highlighted;
-    cases.emplace_back("highlight", f);
+    cases.push_back({ "highlight", f });
     // frame::Runtime draws blend materials as opaque under a view.
     f = base;
     f.draws[2].draw_class = frame::DrawClass::Opaque;
+    // The views show the sphere's textures with no lighting to soften them, so they take
+    // material_gpu_agreement's limits for the texture units' filter rounding.
+    constexpr parity::Limits textured{ .mean = 0.4, .p99 = 3.0, .share = parity::PARITY_LIMITS.share };
     for (const frame::Inspect view : { frame::Inspect::BaseColor, frame::Inspect::Normals, frame::Inspect::UvChecker })
     {
         f.look.inspect = view;
-        cases.emplace_back("view " + std::to_string(static_cast<int>(view)), f);
+        cases.push_back({ "view " + std::to_string(static_cast<int>(view)), f, textured });
     }
-    for (const auto &[name, frame] : cases)
+    for (const auto &[name, frame, limits] : cases)
     {
         const uint32_t w = frame.view.output_width;
         const uint32_t h = frame.view.output_height;
         const std::vector<uint8_t> on_cpu = bytes_of(cpu->render(frame));
         const std::vector<uint8_t> on_gpu = bytes_of(gpu->render(frame));
         const parity::DiffStats stats = parity::compare({ w, h, on_cpu.data() }, { w, h, on_gpu.data() }, nullptr);
-        if (!parity::within(stats, parity::PARITY_LIMITS))
+        if (!parity::within(stats, limits))
         {
             ASSERT_FAIL(
                 name + ": mean " + std::to_string(stats.mean) + ", p99 " + std::to_string(stats.p99) + ", share " +
