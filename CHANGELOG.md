@@ -12,6 +12,8 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Added
 
 - `--sixel-colors auto|N|MIN-MAX` sets the sixel palette size. A range lets each scene take a size within it; `auto`, the default, is 24 to 64 colors.
+- `--supersample auto|N` renders at N times the output size, from 1 to 4, and averages it down, which smooths edges and fine texture detail. `auto`, the default, is 4 for blocks and 1 for kitty, sixel and PNG output, the largest factor that keeps a frame of the test scenes under 33 ms on the CPU. When a factor would pass the renderer's size limit or memory budget, also after a terminal resize, rasterminal uses the largest one that fits and says so.
+- `--fxaa` smooths edges with FXAA after the downsample. It is off by default: measured against 256 samples per pixel, it blurred more texture detail than it smoothed edges in most test scenes.
 - `--bench-graphics kitty|sixel|blocks` makes `--bench` also encode each frame for that backend and report the encode time and bytes per frame. Kitty uses direct transport, the path a remote session takes.
 - A native FBX loader built on ufbx replaces Assimp's FBX importer. More files open, including FBX 6 ASCII files, and FBX files load about three times faster. Hidden nodes are not drawn, faces marked as holes are left out, and LOD groups draw their most detailed level.
 - KTX2, WebP and DDS textures load in every model format, chosen by file content rather than extension. DDS support covers 2D textures with BC1 to BC7 block compression or uncompressed formats.

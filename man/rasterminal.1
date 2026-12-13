@@ -237,6 +237,34 @@ terminal of 240 columns and 62 rows, pass
 Without this option, only rendering is measured. Requires
 .BR \-\-bench .
 .TP
+.BI \-\-supersample " N"
+Render at
+.I N
+times the output size in each direction, then average each
+.IR N x N
+block into one output pixel:
+.B 1
+to
+.BR 4 ,
+or
+.BR auto .
+Default:
+.BR auto ,
+which is
+.B 4
+for blocks and
+.B 1
+for kitty, sixel and PNG output. When the render at
+.I N
+would pass the rendering backend's size limit or memory budget, the largest
+factor that fits is used and a note says why; this is checked again whenever the
+terminal is resized.
+.TP
+.BR \-\-fxaa ", " \-\-no\-fxaa
+Enable or disable FXAA edge smoothing, applied after the supersample average;
+the later flag wins. Default:
+.BR \-\-no\-fxaa .
+.TP
 .BI \-\-smooth\-angle " DEG"
 Crease angle in degrees, in
 .BR [0,\ 180] ,
