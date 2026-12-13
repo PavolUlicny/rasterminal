@@ -3312,8 +3312,6 @@ namespace
 TEST(cpu_shading, style_gpu_agreement)
 {
     const gpu_test::GpuBackend gpu;
-    // TODO(5.1a): enable when the GPU half of task 5.1 shades these styles and toggles.
-    SKIP("the GPU backend does not shade the Solid and Unlit styles, flat shading or textures off yet");
     prep::PreparedScene scene = style_scene();
     for (prep::Sampler &sampler : scene.samplers)
     {
