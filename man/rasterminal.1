@@ -251,10 +251,19 @@ or
 Default:
 .BR auto ,
 which is
-.B 4
-for blocks and
+.BR 4 ,
+except for kitty and sixel on the CPU backend, which use
+.BR 1 .
+.B \-\-bench
+without
+.B \-\-bench\-graphics
+renders at factor
 .B 1
-for kitty, sixel and PNG output. When the render at
+without FXAA, unless
+.B \-\-supersample
+or
+.B \-\-fxaa
+is given. When the render at
 .I N
 would pass the rendering backend's size limit or memory budget, the largest
 factor that fits is used and a note says why; this is checked again whenever the
