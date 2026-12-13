@@ -37,6 +37,9 @@ RASTERMINAL = None
 # The deepest Collada node tree the import accepts (MAX_COLLADA_DEPTH in
 # src/import/formats/assimp_prechecks.cpp), counting the visual scene as a level.
 COLLADA_MAX_DEPTH = 2048
+# --supersample auto per --bench-graphics presenter on each backend kind.
+AUTO_SUPERSAMPLE_CPU = {"kitty": 1, "sixel": 1, "blocks": 4}
+AUTO_SUPERSAMPLE_GPU = {"kitty": 4, "sixel": 4, "blocks": 4}
 
 
 def collada_chain(levels, library=""):
@@ -200,13 +203,16 @@ class HeadlessTest(unittest.TestCase):
         # The Windows CRT writes every line end as CR LF; a progress line is a CR alone.
         self.assertIsNone(re.search(rb"\r(?!\n)", proc.stderr))
 
-    def gpu_run(self, name, *args):
-        proc, path = self.output(name, "--backend", "gpu", "--gpu", gpu_device(), *args)
+    def skip_without_gpu(self, proc):
         if proc.returncode != 0 and b"no GPU backend" in proc.stderr:
             reason = proc.stderr.decode(errors="replace").strip()
             if gpu_required():
                 self.fail(reason)
             self.skipTest(reason)
+
+    def gpu_run(self, name, *args):
+        proc, path = self.output(name, "--backend", "gpu", "--gpu", gpu_device(), *args)
+        self.skip_without_gpu(proc)
         return proc, path
 
     # The backgrounds are byte-identical on both backends (task 3.1a). Shaded pixels may differ by
@@ -255,9 +261,10 @@ class HeadlessTest(unittest.TestCase):
         self.assert_ok(cpu)
         self.assertEqual(path.read_bytes(), cpu_path.read_bytes())
 
-    def bench(self, *args):
-        proc = self.run_binary("--backend", "cpu", "--bench", "5", "--bench-warmup", "1", "--bench-size", "64x48",
+    def bench(self, *args, backend=("--backend", "cpu")):
+        proc = self.run_binary(*backend, "--bench", "5", "--bench-warmup", "1", "--bench-size", "64x48",
                                "--bench-json", *args, FIXTURE)
+        self.skip_without_gpu(proc)
         self.assert_ok(proc)
         return json.loads(proc.stdout), proc.stderr.decode(errors="replace")
 
@@ -272,6 +279,8 @@ class HeadlessTest(unittest.TestCase):
         self.assertNotIn("bytes", report)
         self.assertEqual(report["backend"], "cpu")
         self.assertEqual((report["width"], report["height"], report["frames"]), (64, 48, 5))
+        # Without a presenter the bench measures the renderer's base cost, at factor 1.
+        self.assertEqual(report["supersample"], 1)
         self.assertGreaterEqual(report["threads"], 1)
         self.assertTrue(report["device"])
         self.assertIn("render", text)
@@ -285,12 +294,24 @@ class HeadlessTest(unittest.TestCase):
         for graphics in ("kitty", "sixel", "blocks"):
             report, _ = self.bench("--bench-graphics", graphics)
             self.assertEqual(report["graphics"], graphics)
+            # With one it takes that presenter's --supersample auto for the backend.
+            self.assertEqual(report["supersample"], AUTO_SUPERSAMPLE_CPU[graphics], graphics)
             for key in ("encode_ms", "encode_p95_ms", "write_ms", "write_max_ms", "bytes"):
                 self.assertIsInstance(report[key], (int, float), f"{graphics} {key}")
             # Blocks repaint only changed cells, and a background-only image never changes after
             # the warmup frame.
             if graphics != "blocks":
                 self.assertGreater(report["bytes"], 0)
+
+    # The GPU backend takes each presenter's GPU auto factor; without a presenter the bench stays
+    # at factor 1 on it too.
+    def test_bench_gpu_supersample(self):
+        gpu = ("--backend", "gpu", "--gpu", gpu_device())
+        report, _ = self.bench(backend=gpu)
+        self.assertEqual(report["supersample"], 1)
+        for graphics, factor in AUTO_SUPERSAMPLE_GPU.items():
+            report, _ = self.bench("--bench-graphics", graphics, backend=gpu)
+            self.assertEqual(report["supersample"], factor, graphics)
 
     def test_rejected_outputs(self):
         for value, feature in (("-", "standard output"), (str(self.tmp / "f{frame}.png"), "{frame}")):
@@ -353,6 +374,13 @@ class HeadlessTest(unittest.TestCase):
         proc, _ = self.output("ss.png", "--backend", "cpu", "--size", "8200x8", "--supersample", "2")
         self.assert_ok(proc)
         self.assertIn("--supersample 2 reduced to 1: a 16400x16 render exceeds the backend's limit of 16384 pixels per axis",
+                      proc.stderr.decode(errors="replace"))
+
+    # --output's auto asks for factor 4 on either backend; this size fits only factor 1.
+    def test_png_auto_supersample(self):
+        proc, _ = self.output("auto.png", "--backend", "cpu", "--size", "8200x8")
+        self.assert_ok(proc)
+        self.assertIn("--supersample auto (4) reduced to 1: a 32800x32 render exceeds the backend's limit",
                       proc.stderr.decode(errors="replace"))
 
 

@@ -23,19 +23,26 @@ namespace app
     [[nodiscard]] platform::Expected<SupersampleFit, std::string>
     fit_supersample(uint32_t requested, uint32_t width, uint32_t height, const render::Limits &limits);
 
-    // --supersample auto per output, measured on the CPU backend: the largest factor whose frame
-    // (render and encode) stays under 33 ms on five scenes at the output's usual size (blocks
-    // 200x112 cells, sixel and kitty 1280x720, PNG 1920x1080) and whose error against a
-    // 256-sample render is at least 10% below the next lower factor's. Blocks at 4 take at most
-    // 10 ms; at 1280x720, factor 2 takes 38 to 42 ms on Sponza's interior. Blocks in truecolor
-    // and in 256 colors measured alike.
-    inline constexpr uint32_t KITTY_AUTO_SUPERSAMPLE = 1;
-    inline constexpr uint32_t BLOCKS_AUTO_SUPERSAMPLE = 4;
-    inline constexpr uint32_t SIXEL_AUTO_SUPERSAMPLE = 1;
-    inline constexpr uint32_t PNG_AUTO_SUPERSAMPLE = 1; // --output
+    // --supersample auto per output and backend kind: the largest factor whose frame (render and
+    // encode) stays under 33 ms on five scenes at the output's usual size (blocks 200x112 cells,
+    // sixel and kitty 1280x720) and whose error against a 256-sample render is at least 10% below
+    // the next lower factor's. CPU frames were measured on the CPU backend, GPU frames on an
+    // integrated GPU (Radeon 780M). On the CPU, blocks at 4 take at most 10 ms and factor 2 at
+    // 1280x720 takes 38 to 42 ms on Sponza's interior; on the 780M every output at 4 stays under
+    // 25 ms.
+    struct AutoSupersample
+    {
+        uint32_t cpu = 1;
+        uint32_t gpu = 1;
+    };
+    inline constexpr AutoSupersample KITTY_AUTO_SUPERSAMPLE = { .cpu = 1, .gpu = 4 };
+    inline constexpr AutoSupersample BLOCKS_AUTO_SUPERSAMPLE = { .cpu = 4, .gpu = 4 };
+    inline constexpr AutoSupersample SIXEL_AUTO_SUPERSAMPLE = { .cpu = 1, .gpu = 4 };
+    // --output writes one image, so no frame time limits its factor on either backend.
+    inline constexpr uint32_t PNG_AUTO_SUPERSAMPLE = 4;
 
-    // The factor --supersample auto asks for with `protocol`.
-    [[nodiscard]] uint32_t auto_supersample(output::Protocol protocol);
+    // The factor --supersample auto asks for with `protocol` on a `kind` backend.
+    [[nodiscard]] uint32_t auto_supersample(output::Protocol protocol, render::BackendKind kind);
 
     // The factor a run renders at for --supersample (unset: `automatic`) and the output size,
     // capped to the backend's largest factor, with the note to show when it is below the asked

@@ -698,7 +698,7 @@ namespace app
             }
 
             const ColorMode color = presenter_options(settings, caps).color;
-            const uint32_t automatic = auto_supersample(chosen);
+            const uint32_t automatic = auto_supersample(chosen, loaded.backend->info().kind);
             // The launch camera needs an aspect before the loop knows its first size.
             const output::PixelSize pixels =
                 presenter->render_size(image_viewport(size, settings.hud, *presenter), size.cell);

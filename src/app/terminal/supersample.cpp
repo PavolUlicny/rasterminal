@@ -71,18 +71,21 @@ namespace app
         return fit;
     }
 
-    uint32_t auto_supersample(output::Protocol protocol)
+    uint32_t auto_supersample(output::Protocol protocol, render::BackendKind kind)
     {
+        AutoSupersample table = KITTY_AUTO_SUPERSAMPLE;
         switch (protocol)
         {
         case output::Protocol::Blocks:
-            return BLOCKS_AUTO_SUPERSAMPLE;
+            table = BLOCKS_AUTO_SUPERSAMPLE;
+            break;
         case output::Protocol::Sixel:
-            return SIXEL_AUTO_SUPERSAMPLE;
+            table = SIXEL_AUTO_SUPERSAMPLE;
+            break;
         case output::Protocol::Kitty:
             break;
         }
-        return KITTY_AUTO_SUPERSAMPLE;
+        return kind == render::BackendKind::Gpu ? table.gpu : table.cpu;
     }
 
     platform::Expected<SupersampleChoice, std::string> choose_supersample(

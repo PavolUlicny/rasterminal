@@ -53,6 +53,9 @@ namespace app
         // One pixel per cell, so the encode area is the bench size over the presenter's pixels
         // per cell, and its render size the bench size.
         constexpr terminal::CellMetrics BENCH_CELL = { 1, 1 };
+        // Without --bench-graphics the bench measures the renderer's base cost: factor 1, no FXAA.
+        constexpr viewer::PresenterDefaults BENCH_DEFAULTS = { .backgrounds = viewer::KITTY_BACKGROUND, .fxaa = false };
+        constexpr uint32_t BENCH_SUPERSAMPLE = 1;
 
         double ms_since(Clock::time_point since)
         {
@@ -340,16 +343,13 @@ namespace app
     int run_bench(const viewer::Settings &settings, uint32_t frames, const std::string &file)
     {
         platform::ThreadPool pool(thread_count(settings));
-        // Without a presenter the bench takes the defaults of --output's PNG file.
-        frame::Look first_look = viewer::launch_look(settings, viewer::PNG_DEFAULTS);
-        uint32_t automatic = PNG_AUTO_SUPERSAMPLE;
+        frame::Look first_look = viewer::launch_look(settings, BENCH_DEFAULTS);
         Encoder encoder;
         viewer::PixelSize size = settings.bench_size;
         if (const std::optional<viewer::BenchGraphics> graphics = settings.bench_graphics)
         {
             const viewer::PresenterDefaults defaults = presenter_defaults(protocol(*graphics), encoder_color(settings));
             first_look = viewer::launch_look(settings, defaults);
-            automatic = auto_supersample(protocol(*graphics));
             encoder = make_encoder(settings, *graphics, pool);
             const output::PixelSize rendered = encoder.presenter->render_size(encoder.area, BENCH_CELL);
             if (rendered.width == 0 || rendered.height == 0)
@@ -379,6 +379,10 @@ namespace app
         {
             return fail(loaded.error());
         }
+        const uint32_t automatic =
+            settings.bench_graphics
+                ? auto_supersample(protocol(*settings.bench_graphics), (*loaded)->backend->info().kind)
+                : BENCH_SUPERSAMPLE;
         auto launched = launch(settings, **loaded, first_look, automatic, size.width, size.height, stderr);
         if (!launched)
         {

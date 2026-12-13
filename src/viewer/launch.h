@@ -55,9 +55,9 @@ namespace viewer
     struct PresenterDefaults
     {
         BackgroundDefaults backgrounds;
-        // Off for every presenter: at each one's auto supersample factor FXAA raised the error
-        // against a 256-sample render on at least 3 of 5 scenes, blurring texture detail the
-        // render keeps, where the default needs it lower on 4.
+        // Off for every presenter: at each one's auto supersample factor on either backend kind,
+        // FXAA raised the error against a 256-sample render on at least 3 of 5 scenes, blurring
+        // texture detail the render keeps, where the default needs it lower on 4.
         bool fxaa = false;
     };
     inline constexpr PresenterDefaults KITTY_DEFAULTS = { .backgrounds = KITTY_BACKGROUND, .fxaa = false };
