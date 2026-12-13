@@ -237,7 +237,7 @@ TEST(launch, look_takes_every_setting)
     settings.fxaa = true;
     settings.transparent_background = true;
 
-    const frame::Look look = viewer::launch_look(settings, viewer::KITTY_BACKGROUND);
+    const frame::Look look = viewer::launch_look(settings, viewer::KITTY_DEFAULTS);
     ASSERT_EQ(look.style, frame::Style::Solid);
     ASSERT_EQ(look.solid_lighting, frame::SolidLighting::Matcap);
     ASSERT_EQ(look.solid_color, frame::SolidColor::Random);
@@ -270,11 +270,11 @@ TEST(launch, look_takes_every_setting)
 
 TEST(launch, look_provisional_defaults)
 {
-    const frame::Look look = viewer::launch_look(viewer::Settings{}, viewer::KITTY_BACKGROUND);
+    const frame::Look look = viewer::launch_look(viewer::Settings{}, viewer::KITTY_DEFAULTS);
     ASSERT_EQ(look.background, frame::Background::Gradient);
     expect_vec(look.background_colors[0], encoded(viewer::KITTY_BACKGROUND.gradient[0]));
     expect_vec(look.background_colors[1], encoded(viewer::KITTY_BACKGROUND.gradient[1]));
-    ASSERT_EQ(look.fxaa, viewer::PROVISIONAL_FXAA);
+    ASSERT_EQ(look.fxaa, viewer::KITTY_DEFAULTS.fxaa);
     ASSERT_EQ(look.ao, viewer::DEFAULT_AO);
     const vec3 edge = encoded(viewer::PROVISIONAL_EDGE_COLOR);
     expect_vec(
@@ -285,21 +285,27 @@ TEST(launch, look_provisional_defaults)
 
     viewer::Settings color;
     color.background = frame::Background::Color;
-    const frame::Look solid = viewer::launch_look(color, viewer::KITTY_BACKGROUND);
+    const frame::Look solid = viewer::launch_look(color, viewer::KITTY_DEFAULTS);
     expect_vec(solid.background_colors[0], encoded(viewer::KITTY_BACKGROUND.color));
 
-    // The presenter's defaults, for either mode.
-    constexpr viewer::BackgroundDefaults other = { .color = { 7, 8, 9 },
-                                                   .gradient = { viewer::Rgb{ 4, 5, 6 }, viewer::Rgb{ 1, 2, 3 } } };
+    // The presenter's defaults, for either background mode, and its FXAA unless --[no-]fxaa says.
+    constexpr viewer::PresenterDefaults other = {
+        .backgrounds = { .color = { 7, 8, 9 }, .gradient = { viewer::Rgb{ 4, 5, 6 }, viewer::Rgb{ 1, 2, 3 } } },
+        .fxaa = !viewer::KITTY_DEFAULTS.fxaa
+    };
     expect_vec(viewer::launch_look(color, other).background_colors[0], encoded({ 7, 8, 9 }));
     const frame::Look ramp = viewer::launch_look(viewer::Settings{}, other);
     expect_vec(ramp.background_colors[0], encoded({ 4, 5, 6 }));
     expect_vec(ramp.background_colors[1], encoded({ 1, 2, 3 }));
+    ASSERT_EQ(ramp.fxaa, other.fxaa);
+    viewer::Settings fxaa_asked;
+    fxaa_asked.fxaa = !other.fxaa;
+    ASSERT_EQ(viewer::launch_look(fxaa_asked, other).fxaa, !other.fxaa);
 
     // One given color serves both ends of a gradient.
     viewer::Settings one;
     one.background_color = viewer::BackgroundColor{ .top = { 1, 2, 3 }, .bottom = {} };
-    const frame::Look flat = viewer::launch_look(one, viewer::KITTY_BACKGROUND);
+    const frame::Look flat = viewer::launch_look(one, viewer::KITTY_DEFAULTS);
     expect_vec(flat.background_colors[0], encoded({ 1, 2, 3 }));
     expect_vec(flat.background_colors[1], encoded({ 1, 2, 3 }));
 }
@@ -309,9 +315,9 @@ TEST(launch, back_face_highlight_overrides_cull)
 {
     viewer::Settings settings;
     settings.backface_highlight = true;
-    ASSERT_EQ(viewer::launch_look(settings, viewer::KITTY_BACKGROUND).back_faces, frame::BackFaces::Highlighted);
+    ASSERT_EQ(viewer::launch_look(settings, viewer::KITTY_DEFAULTS).back_faces, frame::BackFaces::Highlighted);
     settings.cull = false;
-    ASSERT_EQ(viewer::launch_look(settings, viewer::KITTY_BACKGROUND).back_faces, frame::BackFaces::Highlighted);
+    ASSERT_EQ(viewer::launch_look(settings, viewer::KITTY_DEFAULTS).back_faces, frame::BackFaces::Highlighted);
 }
 
 TEST(launch, input_resolves_animation_variant_and_size)
@@ -329,7 +335,7 @@ TEST(launch, input_resolves_animation_variant_and_size)
     settings.headlight = true;
     const auto camera = viewer::launch_camera(settings, s, bounds_at({}, 1.0), 2.0);
     ASSERT_TRUE(camera.has_value());
-    const frame::Look look = viewer::launch_look(settings, viewer::KITTY_BACKGROUND);
+    const frame::Look look = viewer::launch_look(settings, viewer::KITTY_DEFAULTS);
 
     auto input = viewer::launch_input(settings, s, *camera, look, 640, 320);
     ASSERT_TRUE(input.has_value());
@@ -381,8 +387,8 @@ TEST(launch, first_animation_of_a_file_without_any_is_none)
     const auto camera = viewer::launch_camera(viewer::Settings{}, scene::Scene{}, bounds_at({}, 1.0), 1.0);
     ASSERT_TRUE(camera.has_value());
     const auto input = viewer::launch_input(
-        viewer::Settings{}, scene::Scene{}, *camera, viewer::launch_look(viewer::Settings{}, viewer::KITTY_BACKGROUND),
-        8, 8
+        viewer::Settings{}, scene::Scene{}, *camera, viewer::launch_look(viewer::Settings{}, viewer::KITTY_DEFAULTS), 8,
+        8
     );
     ASSERT_TRUE(input.has_value());
     ASSERT_EQ(input->animation, scene::NONE);
@@ -410,7 +416,7 @@ TEST(launch, the_headlight_turns_on_when_nothing_else_lights_the_scene)
     const auto headlight = [&]
     {
         const auto input =
-            viewer::launch_input(settings, s, *camera, viewer::launch_look(settings, viewer::KITTY_BACKGROUND), 64, 64);
+            viewer::launch_input(settings, s, *camera, viewer::launch_look(settings, viewer::KITTY_DEFAULTS), 64, 64);
         ASSERT_TRUE(input.has_value());
         return input->headlight;
     };

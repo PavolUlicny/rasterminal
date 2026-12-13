@@ -63,25 +63,39 @@ TEST(supersample, error_at_factor_one)
     expect_contains(fit.error(), "budget");
 }
 
-// Limits default to a largest factor of 1, what both backends report until they supersample, so
-// every request above 1 renders at 1 and says so.
-TEST(supersample, choice_is_capped_to_what_the_backends_render)
+// --supersample auto asks for the presenter's factor and fits it as an asked one, with the note
+// saying the factor was auto's.
+TEST(supersample, auto_takes_the_presenters_factor)
 {
-    auto choice = app::choose_supersample(std::nullopt, 1920, 1080, limits(16384, PLENTY, 4));
+    render::Limits four = limits(16384, PLENTY, 4);
+    four.max_supersample = 4;
+    auto choice = app::choose_supersample(std::nullopt, 3, 1920, 1080, four);
+    ASSERT_TRUE(choice.has_value());
+    ASSERT_EQ(choice->factor, 3u);
+    ASSERT_FALSE(choice->note.has_value());
+
+    choice = app::choose_supersample(1, 3, 1920, 1080, four);
     ASSERT_TRUE(choice.has_value());
     ASSERT_EQ(choice->factor, 1u);
     ASSERT_FALSE(choice->note.has_value());
 
-    choice = app::choose_supersample(1, 1920, 1080, limits(16384, PLENTY, 4));
+    // 8000 * 3 = 24000 and 8000 * 2 = 16000 against a 16384 limit.
+    choice = app::choose_supersample(std::nullopt, 3, 8000, 100, four);
     ASSERT_TRUE(choice.has_value());
-    ASSERT_FALSE(choice->note.has_value());
+    ASSERT_EQ(choice->factor, 2u);
+    ASSERT_TRUE(choice->note.has_value());
+    expect_contains(*choice->note, "--supersample auto (3) reduced to 2");
+}
 
-    choice = app::choose_supersample(3, 1920, 1080, limits(16384, PLENTY, 4));
+// A backend whose largest factor is below the asked one renders at its largest and says so.
+TEST(supersample, choice_is_capped_to_the_backends_largest_factor)
+{
+    auto choice = app::choose_supersample(3, 1, 1920, 1080, limits(16384, PLENTY, 4));
     ASSERT_TRUE(choice.has_value());
     ASSERT_EQ(choice->factor, 1u);
     ASSERT_TRUE(choice->note.has_value());
-    expect_contains(*choice->note, "--supersample 3 reduced to 1");
+    expect_contains(*choice->note, "--supersample 3 reduced to 1: the backend's largest factor is 1");
 
-    choice = app::choose_supersample(1, 20000, 10, limits(16384, PLENTY, 4));
+    choice = app::choose_supersample(1, 1, 20000, 10, limits(16384, PLENTY, 4));
     ASSERT_FALSE(choice.has_value());
 }

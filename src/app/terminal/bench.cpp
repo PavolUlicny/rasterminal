@@ -3,6 +3,7 @@
 #include "src/app/terminal/launch.h"
 #include "src/app/terminal/progress_line.h"
 #include "src/app/terminal/startup.h"
+#include "src/app/terminal/supersample.h"
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
@@ -339,11 +340,16 @@ namespace app
     int run_bench(const viewer::Settings &settings, uint32_t frames, const std::string &file)
     {
         platform::ThreadPool pool(thread_count(settings));
-        frame::Look first_look = viewer::launch_look(settings, viewer::KITTY_BACKGROUND);
+        // Without a presenter the bench takes the defaults of --output's PNG file.
+        frame::Look first_look = viewer::launch_look(settings, viewer::PNG_DEFAULTS);
+        uint32_t automatic = PNG_AUTO_SUPERSAMPLE;
         Encoder encoder;
         viewer::PixelSize size = settings.bench_size;
         if (const std::optional<viewer::BenchGraphics> graphics = settings.bench_graphics)
         {
+            const viewer::PresenterDefaults defaults = presenter_defaults(protocol(*graphics), encoder_color(settings));
+            first_look = viewer::launch_look(settings, defaults);
+            automatic = auto_supersample(protocol(*graphics));
             encoder = make_encoder(settings, *graphics, pool);
             const output::PixelSize rendered = encoder.presenter->render_size(encoder.area, BENCH_CELL);
             if (rendered.width == 0 || rendered.height == 0)
@@ -356,10 +362,6 @@ namespace app
             size = { rendered.width, rendered.height };
             const output::Traits traits = encoder.presenter->traits();
             first_look.dither = traits.dithers;
-            first_look.background_colors = viewer::background_colors(
-                settings.background_color, first_look.background,
-                presenter_backgrounds(protocol(*graphics), encoder_color(settings))
-            );
             first_look.transparent_background = first_look.transparent_background && traits.keeps_alpha;
         }
 
@@ -377,7 +379,7 @@ namespace app
         {
             return fail(loaded.error());
         }
-        auto launched = launch(settings, **loaded, first_look, size.width, size.height, stderr);
+        auto launched = launch(settings, **loaded, first_look, automatic, size.width, size.height, stderr);
         if (!launched)
         {
             return fail(launched.error());

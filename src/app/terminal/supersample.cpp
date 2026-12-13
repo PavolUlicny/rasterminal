@@ -1,5 +1,6 @@
 #include "src/app/terminal/supersample.h"
 
+#include "src/output/protocol.h"
 #include "src/platform/expected.h"
 #include "src/render/backend.h"
 
@@ -13,10 +14,6 @@ namespace app
 {
     namespace
     {
-        // TODO(4.7): pick auto's factor per presenter, and name the backend's largest factor in
-        // the note, once the backends supersample.
-        constexpr uint32_t AUTO_SUPERSAMPLE = 1;
-
         constexpr uint64_t MIB = uint64_t{ 1 } << 20U;
 
         std::string size_text(uint64_t width, uint64_t height)
@@ -74,10 +71,29 @@ namespace app
         return fit;
     }
 
-    platform::Expected<SupersampleChoice, std::string>
-    choose_supersample(std::optional<uint32_t> requested, uint32_t width, uint32_t height, const render::Limits &limits)
+    uint32_t auto_supersample(output::Protocol protocol)
     {
-        const uint32_t wanted = requested.value_or(AUTO_SUPERSAMPLE);
+        switch (protocol)
+        {
+        case output::Protocol::Blocks:
+            return BLOCKS_AUTO_SUPERSAMPLE;
+        case output::Protocol::Sixel:
+            return SIXEL_AUTO_SUPERSAMPLE;
+        case output::Protocol::Kitty:
+            break;
+        }
+        return KITTY_AUTO_SUPERSAMPLE;
+    }
+
+    platform::Expected<SupersampleChoice, std::string> choose_supersample(
+        std::optional<uint32_t> requested,
+        uint32_t automatic,
+        uint32_t width,
+        uint32_t height,
+        const render::Limits &limits
+    )
+    {
+        const uint32_t wanted = requested.value_or(automatic);
         const auto fit = fit_supersample(wanted, width, height, limits);
         if (!fit)
         {
@@ -89,9 +105,9 @@ namespace app
         {
             const std::string why = choice.factor == fit->factor
                                         ? fit->reduced_by
-                                        : std::string("this build renders without supersampling");
-            choice.note =
-                "--supersample " + std::to_string(wanted) + " reduced to " + std::to_string(choice.factor) + ": " + why;
+                                        : "the backend's largest factor is " + std::to_string(limits.max_supersample);
+            const std::string asked = requested ? std::to_string(wanted) : "auto (" + std::to_string(wanted) + ")";
+            choice.note = "--supersample " + asked + " reduced to " + std::to_string(choice.factor) + ": " + why;
         }
         return choice;
     }

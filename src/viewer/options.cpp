@@ -262,7 +262,7 @@ namespace viewer
             OptionInfo{
                 .option = Option::Fxaa,
                 .name = "fxaa",
-                .default_text = "measured per presenter",
+                .default_text = "off",
                 .help = "Smooth edges with FXAA.",
                 .section = OUTPUT,
             },
@@ -273,7 +273,7 @@ namespace viewer
                 .words = AUTO_WORD,
                 .default_text = "auto",
                 .value_name = "N",
-                .help = "Render at N times the output size, then downsample: auto, or 1 to 4.",
+                .help = "Render at N times the output size, then downsample: auto (4 for blocks, else 1), or 1 to 4.",
                 .section = OUTPUT,
             },
             OptionInfo{

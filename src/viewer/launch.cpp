@@ -205,7 +205,7 @@ namespace viewer
         return { encoded(defaults.gradient[0]), encoded(defaults.gradient[1]) };
     }
 
-    frame::Look launch_look(const Settings &settings, const BackgroundDefaults &backgrounds)
+    frame::Look launch_look(const Settings &settings, const PresenterDefaults &defaults)
     {
         frame::Look out;
         out.style = settings.style;
@@ -229,10 +229,10 @@ namespace viewer
         out.environment_rotation = static_cast<float>(radians(settings.environment_rotation));
 
         out.background = settings.background;
-        out.background_colors = background_colors(settings.background_color, settings.background, backgrounds);
+        out.background_colors = background_colors(settings.background_color, settings.background, defaults.backgrounds);
         out.exposure = static_cast<float>(settings.exposure);
         out.tone_mapper = settings.tone_mapping;
-        out.fxaa = settings.fxaa.value_or(PROVISIONAL_FXAA);
+        out.fxaa = settings.fxaa.value_or(defaults.fxaa);
         out.dither = false;
         out.transparent_background = settings.transparent_background;
         return out;

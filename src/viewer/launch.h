@@ -51,9 +51,23 @@ namespace viewer
     // the GPU and about 1.7 times on the CPU, for a moderate change under image-based light.
     inline constexpr bool DEFAULT_AO = false;
 
-    // Defaults OPTIONS.md marks as measured, until the tasks that measure them. sRGB bytes.
-    // TODO(4.7): measure FXAA's default per presenter.
-    inline constexpr bool PROVISIONAL_FXAA = false;
+    // What a look takes from its presenter where Settings leaves it unset.
+    struct PresenterDefaults
+    {
+        BackgroundDefaults backgrounds;
+        // Off for every presenter: at each one's auto supersample factor FXAA raised the error
+        // against a 256-sample render on at least 3 of 5 scenes, blurring texture detail the
+        // render keeps, where the default needs it lower on 4.
+        bool fxaa = false;
+    };
+    inline constexpr PresenterDefaults KITTY_DEFAULTS = { .backgrounds = KITTY_BACKGROUND, .fxaa = false };
+    inline constexpr PresenterDefaults BLOCKS_DEFAULTS = { .backgrounds = BLOCKS_BACKGROUND, .fxaa = false };
+    inline constexpr PresenterDefaults BLOCKS_256_DEFAULTS = { .backgrounds = BLOCKS_256_BACKGROUND, .fxaa = false };
+    inline constexpr PresenterDefaults SIXEL_DEFAULTS = { .backgrounds = SIXEL_BACKGROUND, .fxaa = false };
+    // --output's PNG file.
+    inline constexpr PresenterDefaults PNG_DEFAULTS = { .backgrounds = KITTY_BACKGROUND, .fxaa = false };
+
+    // A default OPTIONS.md marks as measured, until the task that measures it. sRGB bytes.
     // TODO(5.2): measure the edge and wireframe color.
     inline constexpr Rgb PROVISIONAL_EDGE_COLOR = { 0xff, 0xff, 0xff };
 
@@ -94,7 +108,7 @@ namespace viewer
 
     // Every Settings field Look holds, the provisional or presenter defaults where Settings
     // leaves one unset. `dither` stays off: the app sets it for the outputs that dither.
-    [[nodiscard]] frame::Look launch_look(const Settings &settings, const BackgroundDefaults &backgrounds);
+    [[nodiscard]] frame::Look launch_look(const Settings &settings, const PresenterDefaults &defaults);
 
     // Whether the headlight turns on by itself (PLAN 5.4.4): with --environment none and no file
     // light other than an ambient one in use, the image would be black without it.

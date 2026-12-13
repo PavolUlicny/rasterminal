@@ -20,18 +20,18 @@
 
 namespace app
 {
-    viewer::BackgroundDefaults presenter_backgrounds(output::Protocol protocol, ColorMode color)
+    viewer::PresenterDefaults presenter_defaults(output::Protocol protocol, ColorMode color)
     {
         switch (protocol)
         {
         case output::Protocol::Blocks:
-            return color == ColorMode::Palette256 ? viewer::BLOCKS_256_BACKGROUND : viewer::BLOCKS_BACKGROUND;
+            return color == ColorMode::Palette256 ? viewer::BLOCKS_256_DEFAULTS : viewer::BLOCKS_DEFAULTS;
         case output::Protocol::Sixel:
-            return viewer::SIXEL_BACKGROUND;
+            return viewer::SIXEL_DEFAULTS;
         case output::Protocol::Kitty:
             break;
         }
-        return viewer::KITTY_BACKGROUND;
+        return viewer::KITTY_DEFAULTS;
     }
 
     void print_notes(std::span<const std::string> notes, std::FILE *err)
@@ -46,6 +46,7 @@ namespace app
         const viewer::Settings &settings,
         const Loaded &loaded,
         const frame::Look &first_look,
+        uint32_t automatic,
         uint32_t width,
         uint32_t height,
         std::FILE *err
@@ -71,7 +72,8 @@ namespace app
         {
             return platform::Unexpected{ std::move(input.error()) };
         }
-        const auto supersample = choose_supersample(settings.supersample, width, height, loaded.backend->limits());
+        const auto supersample =
+            choose_supersample(settings.supersample, automatic, width, height, loaded.backend->limits());
         if (!supersample)
         {
             return platform::Unexpected{ supersample.error() };

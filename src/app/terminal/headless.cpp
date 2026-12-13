@@ -3,6 +3,7 @@
 #include "src/app/terminal/launch.h"
 #include "src/app/terminal/progress_line.h"
 #include "src/app/terminal/startup.h"
+#include "src/app/terminal/supersample.h"
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
@@ -50,7 +51,7 @@ namespace app
     {
         const viewer::PixelSize size = settings.size.value_or(DEFAULT_OUTPUT_SIZE);
         platform::ThreadPool pool(thread_count(settings));
-        frame::Look first_look = viewer::launch_look(settings, viewer::KITTY_BACKGROUND);
+        frame::Look first_look = viewer::launch_look(settings, viewer::PNG_DEFAULTS);
         first_look.dither = true; // PNG output dithers (PLAN 5.9)
 
         ProgressLine line(stderr, platform::is_tty(2));
@@ -59,7 +60,8 @@ namespace app
         {
             return fail(loaded.error());
         }
-        const auto launched = launch(settings, **loaded, first_look, size.width, size.height, stderr);
+        const auto launched =
+            launch(settings, **loaded, first_look, PNG_AUTO_SUPERSAMPLE, size.width, size.height, stderr);
         if (!launched)
         {
             return fail(launched.error());

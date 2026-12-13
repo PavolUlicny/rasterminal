@@ -24,19 +24,20 @@ namespace app
 
     // Between startup and the first frame: prints the fallback line and the load notes to `err`,
     // then builds the launch camera and frame input for a width x height output and fits the
-    // supersample factor to the backend, printing its note when the factor is reduced. Errors are
-    // the message to print after "rasterminal: ".
+    // supersample factor to the backend (`automatic` for --supersample auto), printing its note
+    // when the factor is reduced. Errors are the message to print after "rasterminal: ".
     [[nodiscard]] platform::Expected<Launch, std::string> launch(
         const viewer::Settings &settings,
         const Loaded &loaded,
         const frame::Look &first_look,
+        uint32_t automatic,
         uint32_t width,
         uint32_t height,
         std::FILE *err
     );
 
-    // The background colors `protocol` shows by default; `color` is the blocks presenter's mode.
-    [[nodiscard]] viewer::BackgroundDefaults presenter_backgrounds(output::Protocol protocol, ColorMode color);
+    // The look defaults `protocol` shows with; `color` is the blocks presenter's mode.
+    [[nodiscard]] viewer::PresenterDefaults presenter_defaults(output::Protocol protocol, ColorMode color);
 
     // "note: <message>" per line, as the import notes print.
     void print_notes(std::span<const std::string> notes, std::FILE *err);

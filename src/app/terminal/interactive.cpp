@@ -5,6 +5,7 @@
 #include "src/app/terminal/pacing.h"
 #include "src/app/terminal/progress_line.h"
 #include "src/app/terminal/startup.h"
+#include "src/app/terminal/supersample.h"
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
@@ -662,25 +663,28 @@ namespace app
                 );
             }
 
+            const ColorMode color = presenter_options(settings, caps).color;
+            const uint32_t automatic = auto_supersample(chosen);
             // The launch camera needs an aspect before the loop knows its first size.
             const output::PixelSize pixels =
                 presenter->render_size(image_viewport(size, settings.hud, *presenter), size.cell);
-            auto launched =
-                launch(settings, loaded, first_look, std::max(pixels.width, 1U), std::max(pixels.height, 1U), stderr);
+            auto launched = launch(
+                settings, loaded, first_look, automatic, std::max(pixels.width, 1U), std::max(pixels.height, 1U), stderr
+            );
             if (!launched)
             {
                 return fail(launched.error());
             }
-            launched->input.look.dither = traits.dithers;
-            const viewer::BackgroundDefaults backgrounds =
-                presenter_backgrounds(chosen, presenter_options(settings, caps).color);
-            launched->input.look.background_colors =
-                viewer::background_colors(settings.background_color, launched->input.look.background, backgrounds);
-            launched->input.look.transparent_background =
-                launched->input.look.transparent_background && traits.keeps_alpha;
+            const viewer::PresenterDefaults defaults = presenter_defaults(chosen, color);
+            frame::Look &launched_look = launched->input.look;
+            launched_look.dither = traits.dithers;
+            launched_look.background_colors =
+                viewer::background_colors(settings.background_color, launched_look.background, defaults.backgrounds);
+            launched_look.fxaa = settings.fxaa.value_or(defaults.fxaa);
+            launched_look.transparent_background = launched_look.transparent_background && traits.keeps_alpha;
 
             viewer::State state(
-                settings, launched->input, launched->camera, loaded.scene.metadata.cameras, backgrounds
+                settings, launched->input, launched->camera, loaded.scene.metadata.cameras, defaults.backgrounds
             );
             Loop loop(settings, loaded, pool, *session, *presenter, bindings, state);
             loop.layout();
@@ -752,8 +756,8 @@ namespace app
     int run_interactive(const viewer::Settings &settings, const std::string &file, const input::Bindings &bindings)
     {
         platform::ThreadPool pool(thread_count(settings));
-        // The presenter's background colors replace these once the session picks it.
-        const frame::Look first_look = viewer::launch_look(settings, viewer::KITTY_BACKGROUND);
+        // The presenter's defaults replace these once the session picks it.
+        const frame::Look first_look = viewer::launch_look(settings, viewer::KITTY_DEFAULTS);
         ProgressLine line(stderr, platform::is_tty(2));
         auto loaded = start(settings, file, first_look, pool, line);
         if (!loaded)
