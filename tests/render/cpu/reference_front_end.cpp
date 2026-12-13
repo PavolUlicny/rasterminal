@@ -200,7 +200,9 @@ namespace render::cpu::reference
         const mat4 clip_from_camera = product(frame.view.projection, frame.view.view);
         for (const frame::Draw &draw : frame.draws)
         {
-            // TODO(4.2a, 4.3a, 5.4a): masked and blended triangles, points and lines.
+            // Opaque draws only: a test of masked draws passes them in as opaque and flags the
+            // entries itself (cpu_masked.compact_records).
+            // TODO(5.4a): points and lines.
             // TODO(6.1a): deformed draws read their FrameDesc::deformed streams; they draw the rest
             // pose until then.
             if (draw.draw_class != frame::DrawClass::Opaque || draw.instance_count == 0)
