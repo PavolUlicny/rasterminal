@@ -22,8 +22,11 @@
 
 #include "src/render/cpu/isa_begin.h"
 
-// Inlined by force: GCC keeps finish_blocks out of line for its callers, and the call per run of 8
-// pixels with its vector arguments through memory costs a third of the N = 1 average.
+// Arrays here index with [] rather than at(): where the compiler cannot prove an index in range,
+// libc++ keeps at()'s throw helper as a weak symbol outside the level's namespace, which
+// tools/check_isa_objects.py rejects.
+
+// For the helpers GCC keeps out of line although the call costs; each use says why.
 #if defined(_MSC_VER) && !defined(__clang__)
 #define RASTERMINAL_POST_INLINE __forceinline
 #else
@@ -62,6 +65,8 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // Finishes the blocks of output pixels (x, y) from the sums of their samples in 3.2's order:
         // display color, or premultiplied color and coverage when transparent.
+        // Inlined by force: the call per run of 8 pixels, with its vector arguments through memory,
+        // costs a third of the N = 1 average.
         RASTERMINAL_POST_INLINE Finished finish_blocks(
             const Output &o,
             const wide::real3 &sum,
@@ -228,6 +233,11 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // The planes stay uninitialized: fill_lumas writes every part FXAA reads before it reads it.
         // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+#ifdef _MSC_VER
+#pragma warning(push)
+// MSVC warns that the planes' alignment for vector loads pads the struct, which costs nothing here.
+#pragma warning(disable : 4324)
+#endif
         struct LumaTile
         {
             alignas(32) float luma[LUMA_ROWS * LUMA_STRIDE];
@@ -236,6 +246,9 @@ namespace render::cpu::RASTERMINAL_ISA
             int32_t top = 0;
             uint32_t arms = 0; // the arms filled
         };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
         // NOLINTEND(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
 
         // The row of encoded words at y clamped to the image.
@@ -493,9 +506,9 @@ namespace render::cpu::RASTERMINAL_ISA
             float reach = wide::FXAA_STEP_0;
             for (size_t k = 0; k < steps.size(); ++k)
             {
-                u_n = simd::select(done_n, u_n, u_n - steps.at(k));
-                u_p = simd::select(done_p, u_p, u_p + steps.at(k));
-                reach += steps.at(k);
+                u_n = simd::select(done_n, u_n, u_n - steps[k]);
+                u_p = simd::select(done_p, u_p, u_p + steps[k]);
+                reach += steps[k];
                 if (simd::all(done_n & done_p) || k + 1 == steps.size())
                 {
                     break;
@@ -572,7 +585,7 @@ namespace render::cpu::RASTERMINAL_ISA
             float *out = part.planes + (x_begin == tile.x ? samples.channels * size_t{ f.height } * part.near : 0);
             for (uint32_t c = 0; c < samples.channels; ++c)
             {
-                const float *in = samples.plane.at(c) + (x_begin - tile.x);
+                const float *in = samples.plane[c] + (x_begin - tile.x);
                 float *to = out + (c * plane) + (size_t{ tile.y } * width);
                 for (uint32_t y = tile.y; y < end_y; ++y)
                 {
@@ -608,7 +621,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 for (uint32_t j = 0; j < height; ++j)
                 {
                     const float *in =
-                        samples.plane.at(c) + (size_t{ y_begin + j - tile.y } * TILE_SIZE) + (x_begin - tile.x);
+                        samples.plane[c] + (size_t{ y_begin + j - tile.y } * TILE_SIZE) + (x_begin - tile.x);
                     float *to = out + (c * plane) + (size_t{ j } * f.width) + x_begin;
                     std::memcpy(to, in, size_t{ x_end - x_begin } * sizeof(float));
                 }
@@ -631,8 +644,10 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // The blocks of output rows [by0, by1) and columns [bx0, bx1), which lie inside the tile, 8
         // output pixels of a row at a time, each summed in the order of tasks/4.7-aa-common.md 3.2.
+        // Inlined by force so average_tile holds the vector work on every compiler: GCC on arm64
+        // keeps every factor's copy out of line.
         template <uint32_t N>
-        void average_blocks(
+        RASTERMINAL_POST_INLINE void average_blocks(
             const ShadeFrame &f,
             const TileJob &tile,
             const SamplePlanes &planes,
@@ -662,8 +677,8 @@ namespace render::cpu::RASTERMINAL_ISA
                             sums.fill(f32x8(0.0f));
                             for (uint32_t c = 0; c < planes.channels; ++c)
                             {
-                                const float *p = planes.plane.at(c) + (row - tile_x) + static_cast<int32_t>(start * N);
-                                f32x8 &sum = sums.at(c);
+                                const float *p = planes.plane[c] + (row - tile_x) + static_cast<int32_t>(start * N);
+                                f32x8 &sum = sums[c];
                                 for (int32_t j = 0; j < n; ++j)
                                 {
                                     const float *q =
@@ -693,8 +708,8 @@ namespace render::cpu::RASTERMINAL_ISA
                         const i32x8 at = first + (j * static_cast<int32_t>(TILE_SIZE));
                         for (uint32_t c = 0; c < planes.channels; ++c)
                         {
-                            const float *plane = planes.plane.at(c);
-                            f32x8 &sum = sums.at(c);
+                            const float *plane = planes.plane[c];
+                            f32x8 &sum = sums[c];
                             if constexpr (N == 1)
                             {
                                 sum = sum + simd::loadu(plane + (row - tile_x) + static_cast<int32_t>(x0));
@@ -818,7 +833,7 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 const float *near = part.planes + (c * along * part.near);
                 const float *beyond = part.planes + (channels * along * part.near) + (c * along * far);
-                f32x8 &sum = sums.at(c);
+                f32x8 &sum = sums[c];
                 for (uint32_t j = 0; j < SEAM_FACTOR; ++j)
                 {
                     if (row)
