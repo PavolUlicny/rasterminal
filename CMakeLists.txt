@@ -1039,16 +1039,18 @@ if(RASTERMINAL_BUILD_TESTS)
       tests/render/test_gpu_shading.cpp
       tests/render/test_gpu_shadows.cpp
       tests/render/test_gpu_shared_math.cpp
+      tests/render/test_gpu_styles.cpp
       tests/render/test_gpu_transparency.cpp
       tests/render/test_gpu_visibility.cpp)
     set_property(SOURCE tests/render/test_gpu_aa.cpp tests/render/test_gpu_shading.cpp
-      tests/render/test_gpu_shadows.cpp tests/render/test_gpu_shared_math.cpp
+      tests/render/test_gpu_shadows.cpp tests/render/test_gpu_shared_math.cpp tests/render/test_gpu_styles.cpp
       tests/render/test_gpu_transparency.cpp APPEND PROPERTY
       COMPILE_OPTIONS $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
       ${RASTERMINAL_CLANG_CL_STRICT_FP})
     rasterminal_embed_shaders(rasterminal_tests NAMESPACE test_shaders DIR tests/render/shaders
       SHADERS
         shared_math_check ../../../src/render/shaders/shared_math_check.slang evaluate compute
+        matcap_fill ../../../src/render/shaders/matcap.slang matcap_fill compute
         layer_fill layer_test.slang fill compute
         layer_sample_row layer_test.slang sample_row compute
         layer_upper_half layer_test.slang upper_half vertex
