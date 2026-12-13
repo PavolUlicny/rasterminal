@@ -136,6 +136,7 @@ namespace render::gpu
         uint64_t m_light_capacity = 0;
         BufferHandle m_node_colors; // created on the first frame with random colors
         uint64_t m_node_color_capacity = 0;
+        std::vector<uint32_t> m_colored_nodes; // the nodes whose colors m_node_colors holds
 
         // Kept until the backend is destroyed once a frame made it.
         TextureHandle m_matcap;

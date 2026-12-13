@@ -216,12 +216,18 @@ namespace render::gpu
 
     void Shading::write_node_colors(const frame::FrameDesc &frame)
     {
-        std::vector<float4> colors(std::max<size_t>(frame.instance_nodes.size(), 1));
-        std::ranges::transform(
-            frame.instance_nodes, colors.begin(), [](uint32_t node) { return padded(node_color(node)); }
-        );
-        reserve(m_node_colors, m_node_color_capacity, std::span(colors).size_bytes(), "node colors");
-        m_device->write_buffer(m_node_colors, 0, std::as_bytes(std::span(colors)));
+        // The nodes change only with the frame's draws, so most frames keep the written colors.
+        // Equal nodes are an equal size, so the buffer has not grown since and still holds them.
+        if (m_node_colors.index == 0 || frame.instance_nodes != m_colored_nodes)
+        {
+            std::vector<float4> colors(std::max<size_t>(frame.instance_nodes.size(), 1));
+            std::ranges::transform(
+                frame.instance_nodes, colors.begin(), [](uint32_t node) { return padded(node_color(node)); }
+            );
+            reserve(m_node_colors, m_node_color_capacity, std::span(colors).size_bytes(), "node colors");
+            m_device->write_buffer(m_node_colors, 0, std::as_bytes(std::span(colors)));
+            m_colored_nodes = frame.instance_nodes;
+        }
         m_device->bind_storage_buffer(NODE_COLORS_BINDING, m_node_colors);
     }
 

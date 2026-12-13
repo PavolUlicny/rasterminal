@@ -523,7 +523,8 @@ TEST(gpu_styles, solid_material_color)
 }
 
 // Two instances of one mesh in different nodes take their nodes' random colors, the same on the
-// next frame.
+// next frame. The backend keeps the colors while the nodes stay, so swapping them must swap the
+// colors.
 TEST(gpu_styles, solid_random_color)
 {
     const gpu_test::GpuBackend owned;
@@ -543,6 +544,10 @@ TEST(gpu_styles, solid_random_color)
     ASSERT_TRUE(image.at(8, 8) != image.at(24, 8));
     const Pixels again = pixels_of(gpu.render(f));
     ASSERT_TRUE(again.rgba == image.rgba);
+    std::swap(f.instance_nodes[0], f.instance_nodes[1]);
+    const Pixels swapped = pixels_of(gpu.render(f));
+    ASSERT_TRUE(swapped.at(8, 8) == image.at(24, 8));
+    ASSERT_TRUE(swapped.at(24, 8) == image.at(8, 8));
 }
 
 // The matcap shader's image: every texel against the double formula within the half float rounding
