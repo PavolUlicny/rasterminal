@@ -672,6 +672,38 @@ TEST(gpu_overlay, overlay_lifetime)
     }
 }
 
+// Edges over a highlighted back face composite over the tint, with and without a view. At width 3
+// the first column has full coverage, the largest overlay code shading stores.
+TEST(gpu_overlay, edges_over_the_highlight)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene;
+    scene.meshes = { back_square(-3.0, HALF, 0.0) };
+    scene.materials = { unlit(SURFACE) };
+    upload(gpu, scene);
+    const D3 tinted = mix(SURFACE, TINT, 0.6);
+    for (const frame::Inspect view : { frame::Inspect::None, frame::Inspect::BaseColor })
+    {
+        for (const double width : { 1.0, 3.0 })
+        {
+            frame::FrameDesc f = edged_frame(static_cast<float>(width));
+            f.look.back_faces = frame::BackFaces::Highlighted;
+            f.look.inspect = view;
+            const Pixels image = pixels_of(gpu.render(f));
+            for (size_t k = 0; k < NEAR_EDGE.size(); ++k)
+            {
+                const double e = coverage(EDGE_DISTANCE.at(k), width);
+                expect_codes(
+                    image.at(NEAR_EDGE.at(k), ROW), mix(tinted, EDGE, e), 1,
+                    "width " + std::to_string(width) + " distance " + std::to_string(EDGE_DISTANCE.at(k))
+                );
+            }
+            expect_codes(image.at(DIAGONAL - 5, ROW), tinted, 1, "interior");
+        }
+    }
+}
+
 // A view lights no surface, so with the ground off no shadow map or AO pass runs; the ground
 // catcher still reads both.
 TEST(gpu_overlay, views_skip_lighting_passes)
