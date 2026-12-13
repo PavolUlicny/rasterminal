@@ -301,6 +301,7 @@ namespace render
                 {
                     render_transparent(post, output, report);
                 }
+                m_shading.executed();
                 m_ao.report(ao);
                 m_growths = report.growths;
                 if (m_report != nullptr)

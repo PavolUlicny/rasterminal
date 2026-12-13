@@ -410,7 +410,6 @@ namespace render::gpu
     {
         if (m_fill_matcap)
         {
-            m_matcap_filled = true;
             const MatcapPush push{ .key = padded(STUDIO_KEY),
                                    .fill = padded(STUDIO_FILL),
                                    .rim = padded(STUDIO_RIM),

@@ -99,6 +99,8 @@ namespace render::gpu
         // The passes of the prepared frame: the matcap's fill on the first frame that reads it,
         // then the shading pass.
         void append_passes(std::vector<Pass> &passes);
+        // Records that the prepared frame's passes ran, so a later frame fills no matcap.
+        void executed() { m_matcap_filled = m_matcap_filled || m_fill_matcap; }
 
         [[nodiscard]] TextureHandle radiance() const { return m_radiance; }
         // The prepared frame's variant without AO, which transparent fragments run, and what a
@@ -138,7 +140,7 @@ namespace render::gpu
         // Kept until the backend is destroyed once a frame made it.
         TextureHandle m_matcap;
         PipelineHandle m_matcap_pipeline;
-        bool m_matcap_filled = false; // by a pass handed out
+        bool m_matcap_filled = false; // by a frame whose passes ran
         bool m_fill_matcap = false;   // the prepared frame's passes make the matcap
 
         // The prepared frame.
