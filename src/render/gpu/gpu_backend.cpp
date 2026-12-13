@@ -47,8 +47,8 @@ namespace render
     namespace
     {
         // Per render pixel: D32 depth, RG32 ids and RGBA16F radiance. Scenes with blend draws add
-        // gpu::TRANSPARENCY_BYTES_PER_PIXEL, and frames with ambient occlusion
-        // gpu::AO_BYTES_PER_PIXEL.
+        // gpu::TRANSPARENCY_BYTES_PER_PIXEL, frames with ambient occlusion gpu::AO_BYTES_PER_PIXEL,
+        // and frames with an overlay gpu::OVERLAY_BYTES_PER_PIXEL.
         constexpr uint32_t RENDER_BYTES_PER_PIXEL = 20;
         // Per output pixel: the packed pixel image and its readback copy, four bytes each, and
         // gpu::FXAA_BYTES_PER_PIXEL while FXAA is on.
@@ -193,12 +193,14 @@ namespace render
                 m_shading.grow(view.render_width, view.render_height);
                 m_visibility.prepare(frame, m_geometry, m_materials);
                 // Shadow maps and AO run only when something reads them. PBR surfaces read both,
-                // and so does the ground catcher; the Solid style's studio lighting reads AO. The
-                // Wireframe style draws as PBR until task 5.4a gives it lines.
+                // and so does the ground catcher; the Solid style's studio lighting reads AO. An
+                // inspection view lights no surface. The Wireframe style draws as PBR until task
+                // 5.4a gives it lines.
                 const frame::Look &look = frame.look;
-                const bool lit = look.style == frame::Style::Pbr || look.style == frame::Style::Wireframe;
-                const bool studio =
-                    look.style == frame::Style::Solid && look.solid_lighting == frame::SolidLighting::Studio;
+                const bool surfaces = look.inspect == frame::Inspect::None;
+                const bool lit = surfaces && (look.style == frame::Style::Pbr || look.style == frame::Style::Wireframe);
+                const bool studio = surfaces && look.style == frame::Style::Solid &&
+                                    look.solid_lighting == frame::SolidLighting::Studio;
                 const bool shadows = lit || frame.ground.on;
                 if (shadows || frame.shadow_maps.empty())
                 {
@@ -254,6 +256,7 @@ namespace render
                     .fxaa = frame.look.fxaa,
                     .uploaded = &env,
                     .radiance = m_shading.radiance(),
+                    .overlay = m_shading.overlay(),
                     .pixels = m_pixels,
                     .lists = blend ? std::span<const gpu::Access>(lists) : std::span<const gpu::Access>(),
                     .first_row = 0,
@@ -344,6 +347,7 @@ namespace render
                          .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL +
                                                    (m_blend_scene ? gpu::TRANSPARENCY_BYTES_PER_PIXEL : 0) +
                                                    (m_ao.bytes() > 0 ? gpu::AO_BYTES_PER_PIXEL : 0) +
+                                                   (m_shading.overlay_bytes() > 0 ? gpu::OVERLAY_BYTES_PER_PIXEL : 0) +
                                                    (m_post.bytes() > 0 ? gpu::FXAA_BYTES_PER_PIXEL : 0),
                          .max_supersample = gpu::MAX_SUPERSAMPLE };
             }
@@ -363,7 +367,7 @@ namespace render
             {
                 return (uint64_t{ m_render_capacity_width } * m_render_capacity_height * RENDER_BYTES_PER_PIXEL) +
                        (uint64_t{ m_capacity_width } * m_capacity_height * OUTPUT_BYTES_PER_PIXEL) + m_post.bytes() +
-                       m_transparency.bytes() + m_ao.bytes();
+                       m_transparency.bytes() + m_ao.bytes() + m_shading.overlay_bytes();
             }
 
             // The render pixel at the center of output pixel (x, y)'s block in the last frame.

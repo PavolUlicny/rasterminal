@@ -7,7 +7,9 @@
 // float to unorm conversion may round either way. With dithering on, each color channel takes the
 // blue-noise texel under the output pixel, from the texture repeated across the image. Frames with
 // blend draws run post_transparent, which first composites each render pixel's fragment list over
-// the opaque result (PLAN 5.9); frames without keep the plain entry point.
+// the opaque result (PLAN 5.9); frames without keep the plain entry point. Frames with an overlay
+// composite it over each render pixel's result before the average; exposure and tone mapping never
+// touch it.
 
 typealias real = float;
 typealias real2 = float2;
@@ -38,9 +40,11 @@ static const uint SOURCE_CUBE = 2;
 static const uint NOISE_SLOT = 2;
 static const uint NOISE_SIZE = 64;
 static const float HALF_MAX = 65504.0;
-// The variant (gpu::Post): the supersample factor, and whether FXAA follows.
+// The variant (gpu::Post): the supersample factor, whether FXAA follows, and whether the frame has an
+// overlay.
 [vk::constant_id(0)] const uint SUPERSAMPLE = 1;
 [vk::constant_id(1)] const bool FXAA = false;
+[vk::constant_id(2)] const bool OVERLAY = false;
 
 // The layout of PostPush in src/render/gpu/post.cpp.
 struct Push
@@ -71,6 +75,8 @@ struct Push
 [[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
 [[vk::binding(38, 0)]] [format("r32ui")] RWTexture2D<uint> plane;
 [[vk::binding(39, 0)]] [format("r8ui")] RWTexture2D<uint> alpha_plane;
+// gpu::OVERLAY_BINDING: premultiplied display color and coverage.
+[[vk::binding(41, 0)]] [format("rgba16f")] RWTexture2D<float4> overlay;
 // Flat and cube textures share the bindless table (see shade.slang).
 [[vk::binding(0, 1)]] Texture2D<float4> textures[];
 [[vk::binding(0, 1)]] TextureCube<float4> cubes[];
@@ -196,12 +202,22 @@ uint2 sample_of(uint2 out, uint k)
     return (out * SUPERSAMPLE) + uint2(k % SUPERSAMPLE, k / SUPERSAMPLE);
 }
 
+// The overlay's premultiplied (c, a), scaled by `dim`, over a composite: D (1 - a) + c, or over a
+// transparent background P (1 - a) + c with coverage alpha (1 - a) + a. A composite over an opaque
+// background keeps coverage 1.
+float4 with_overlay(float4 composited, uint2 pixel, float dim)
+{
+    const float4 o = overlay[pixel] * dim;
+    return (composited * (1.0 - o.w)) + o;
+}
+
 // A render pixel's composite without blend draws, where T is gray and held in the radiance
 // target's alpha alone.
 float4 opaque_sample(uint2 pixel)
 {
     const float4 lt = radiance[pixel];
-    return composite(pixel, lt.xyz * push.exposure, lt.www, lt.w);
+    const float4 d = composite(pixel, lt.xyz * push.exposure, lt.www, lt.w);
+    return OVERLAY ? with_overlay(d, pixel, 1.0) : d;
 }
 
 // A render pixel's composite with blend draws: its fragment list composites over the opaque L and
@@ -213,18 +229,21 @@ float4 transparent_sample(uint2 pixel)
     float3 t = lt.www;
     const uint at = (pixel.y * states[0].stride) + pixel.x;
     const uint head = heads[at];
+    // Glass in front dims the overlay by its mean transmittance (PLAN 5.9).
+    float dim = 1.0;
     if (head != LIST_END)
     {
         float3 lf;
         float3 tf;
         composite_list(head, lf, tf);
-        // TODO(5.2a): multiply the opaque pass's overlay coverage by mean(tf).
+        dim = (tf.x + tf.y + tf.z) / 3.0;
         // Additive layers can sum past the half range the stored radiance keeps to.
         l = min(lf + (tf * l), HALF_MAX);
         t = tf * t;
         heads[at] = LIST_END;
     }
-    return composite(pixel, l * push.exposure, t, (t.x + t.y + t.z) / 3.0);
+    const float4 d = composite(pixel, l * push.exposure, t, (t.x + t.y + t.z) / 3.0);
+    return OVERLAY ? with_overlay(d, pixel, dim) : d;
 }
 
 // The first sample starts the sum, so at SUPERSAMPLE 1 the loop runs no times and the pass is the

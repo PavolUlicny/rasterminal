@@ -1,7 +1,8 @@
 #pragma once
 
 // The post passes of PLAN 5.9 on the GPU: the composite of the transparent fragment lists in frames
-// with blend draws, tone mapping, the composite over the background, the supersample average and
+// with blend draws, tone mapping, the composite over the background and of the overlay, the
+// supersample average and
 // the 8-bit encode of every output pixel, dithered when the look asks, from the radiance target
 // into the packed pixel image the readback copies. With FXAA the encode goes to an output-size
 // plane that the FXAA pass filters, dithers and quantizes into the packed pixels. Post owns the
@@ -42,6 +43,7 @@ namespace render::gpu
         bool fxaa = false;        // frame::Look::fxaa; Post::prepare made the planes for it
         const UploadedEnvironment *uploaded = nullptr;
         TextureHandle radiance;
+        TextureHandle overlay; // none for frames without an overlay
         TextureHandle pixels;
         // The transparent passes' fragment lists (Transparency::lists), for frames with blend
         // draws: the pass composites each render pixel's list over the radiance and empties it,
@@ -78,12 +80,13 @@ namespace render::gpu
         [[nodiscard]] uint64_t bytes() const;
 
       private:
-        // The post variant by supersample factor, FXAA and fragment lists, created on first use.
-        [[nodiscard]] PipelineHandle pipeline(uint32_t supersample, bool fxaa, bool lists);
+        // The post variant by supersample factor, FXAA, fragment lists and overlay, created on first
+        // use.
+        [[nodiscard]] PipelineHandle pipeline(uint32_t supersample, bool fxaa, bool lists, bool overlay);
         void release_planes();
 
         Device *m_device;
-        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2> m_pipelines{};
+        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 2> m_pipelines{};
         PipelineHandle m_fxaa;
         TextureHandle m_noise;
         TextureHandle m_plane;

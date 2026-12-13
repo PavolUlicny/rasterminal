@@ -57,6 +57,7 @@ namespace render::gpu
         // post.slang's constant_id values.
         constexpr uint32_t SUPERSAMPLE_CONSTANT = 0;
         constexpr uint32_t FXAA_CONSTANT = 1;
+        constexpr uint32_t OVERLAY_CONSTANT = 2;
 
         constexpr uint32_t GROUP_SIZE = 8;  // post.slang's and fxaa.slang's numthreads per axis
         constexpr uint32_t NOISE_SIZE = 64; // post.slang's NOISE_SIZE
@@ -90,15 +91,17 @@ namespace render::gpu
         m_device->destroy(m_noise);
     }
 
-    PipelineHandle Post::pipeline(uint32_t supersample, bool fxaa, bool lists)
+    PipelineHandle Post::pipeline(uint32_t supersample, bool fxaa, bool lists, bool overlay)
     {
-        const size_t key = ((((size_t{ supersample } - 1) * 2) + (fxaa ? 1 : 0)) * 2) + (lists ? 1 : 0);
+        const size_t key =
+            ((((((size_t{ supersample } - 1) * 2) + (fxaa ? 1 : 0)) * 2) + (lists ? 1 : 0)) * 2) + (overlay ? 1 : 0);
         PipelineHandle &made = m_pipelines.at(key);
         if (made.index == 0)
         {
-            const std::array<SpecConstant, 2> constants = {
+            const std::array<SpecConstant, 3> constants = {
                 SpecConstant{ .id = SUPERSAMPLE_CONSTANT, .value = supersample },
-                SpecConstant{ .id = FXAA_CONSTANT, .value = fxaa ? 1U : 0U }
+                SpecConstant{ .id = FXAA_CONSTANT, .value = fxaa ? 1U : 0U },
+                SpecConstant{ .id = OVERLAY_CONSTANT, .value = overlay ? 1U : 0U }
             };
             made = m_device->create_pipeline(ComputePipelineDesc{ .shader = lists ? shader(shaders::post_transparent)
                                                                                   : shader(shaders::post),
@@ -195,6 +198,11 @@ namespace render::gpu
         push.rows = (lists ? frame.rows : frame.height) / n;
 
         std::vector<Access> accesses = { { .texture = frame.radiance, .usage = Usage::StorageRead } };
+        const bool overlay = frame.overlay.index != 0;
+        if (overlay)
+        {
+            accesses.push_back({ .texture = frame.overlay, .usage = Usage::StorageRead });
+        }
         if (frame.fxaa)
         {
             accesses.push_back({ .texture = m_plane, .usage = Usage::StorageWrite });
@@ -216,9 +224,10 @@ namespace render::gpu
             accesses.push_back({ .texture = cube ? env.specular : env.background, .usage = Usage::Sampled });
         }
         accesses.insert(accesses.end(), frame.lists.begin(), frame.lists.end());
+        const PipelineHandle chosen = pipeline(n, frame.fxaa, lists, overlay);
         return Pass{ .name = "post",
                      .accesses = std::move(accesses),
-                     .record = [pipeline = pipeline(n, frame.fxaa, lists), push, columns = frame.width / n](Commands &c)
+                     .record = [pipeline = chosen, push, columns = frame.width / n](Commands &c)
                      {
                          c.bind(pipeline);
                          c.push_constants(std::as_bytes(std::span(&push, 1)));

@@ -4,8 +4,10 @@
 // occluded by the frame's ambient occlusion (PLAN 5.7), passed through the material's shading
 // layers, and written with transmittance 0 (PLAN 5.9). The Solid and Unlit styles (PLAN 5.8.1)
 // replace the material and lighting. Empty pixels get L = 0 and T = 1, and ground catcher pixels
-// L = 0 and T = 1 - s (PLAN 5.6.3); the post pass draws the background there. transparent.slang
-// shades its fragments with the same shade_triangle. Bindings and layouts match
+// L = 0 and T = 1 - s (PLAN 5.6.3); the post pass draws the background there. Frames with an
+// inspection view, edges or the back-face highlight also write the overlay target (PLAN 5.8.2,
+// 5.9), and a view replaces the shaded color with L = 0 and T = 0. transparent.slang shades its
+// fragments with the same shade_triangle. Bindings and layouts match
 // src/render/gpu/shading.h, shading.cpp, shadows.cpp, ao.h, scene_geometry.h and
 // scene_materials.h.
 
@@ -61,10 +63,20 @@ static const uint MATERIAL_GLOSSINESS_IN_SPECULAR = 4;
 [vk::constant_id(9)] const bool SOLID_MATCAP = false;
 [vk::constant_id(10)] const uint SOLID_COLOR = 0;
 [vk::constant_id(11)] const bool FLAT_SHADING = false;
+// The frame's overlay (gpu::ShadeVariant): frame::Inspect, edges and the back-face highlight. Only
+// the opaque pass sets them: transparent fragments write no overlay.
+[vk::constant_id(12)] const uint FRAME_INSPECT = 0;
+[vk::constant_id(13)] const bool FRAME_EDGES = false;
+[vk::constant_id(14)] const bool FRAME_BACK_FACES = false;
 static const uint STYLE_SOLID = 1;
 static const uint STYLE_UNLIT = 2;
 static const uint COLOR_MATERIAL = 0;
 static const uint COLOR_RANDOM = 2;
+static const uint INSPECT_BASE_COLOR = 1;
+static const uint INSPECT_NORMALS = 2;
+static const uint INSPECT_UV_CHECKER = 3;
+// What the UV checker shows on a primitive without UV set 0: sRGB 0.5 as a linear display value.
+static const float UV_CHECKER_GRAY = 0.214041;
 // prep::SPECULAR_LEVELS: level k of the specular cube holds roughness k / 5.
 static const float SPECULAR_LEVELS = 6.0;
 // gpu::TRILINEAR_CLAMP_SAMPLER: the specular cube's levels and the BRDF table.
@@ -89,6 +101,7 @@ struct Frame
     float4 studio[4];  // the studio rig's key, fill and rim directions and up, camera-relative
     float4 view[3];    // rows of the camera-relative to view space rotation
     float4 neutral;    // the Solid style's neutral albedo
+    float4 edge;       // the edge color, and the line width in render pixels
 };
 
 struct Light
@@ -119,11 +132,16 @@ struct ShadowMapRecord
 // gpu::NODE_COLORS_BINDING: the Solid style's random albedo per draw-instance, bound only while the
 // color is Random.
 [[vk::binding(25, 0)]] StructuredBuffer<float4> node_colors;
+// gpu::EDGE_MASKS_BINDING: a byte per triangle, read as the word holding it.
+[[vk::binding(26, 0)]] ByteAddressBuffer edge_masks;
 // gpu::ID_BINDING and gpu::RADIANCE_BINDING.
 [[vk::binding(33, 0)]] [format("rg32ui")] RWTexture2D<uint2> ids;
 [[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
 // gpu::AO_BINDING: the denoised visibility as 8-bit codes.
 [[vk::binding(37, 0)]] [format("r8ui")] RWTexture2D<uint> ao_codes;
+// gpu::OVERLAY_BINDING: premultiplied display color and coverage, bound only in frames with an
+// overlay.
+[[vk::binding(41, 0)]] [format("rgba16f")] RWTexture2D<float4> overlay;
 // The bindless table holds flat and cube textures in one array of sampled images, so it is
 // declared once per kind, here and in surface.slang; the build allows the overlap
 // (CMakeLists.txt).
@@ -455,27 +473,100 @@ Clip clip_of_frame(Frame f)
     return clip;
 }
 
-// The surface of triangle `triangle` of draw-instance `instance_index` at `pixel`, reconstructed
-// and shaded as PLAN 5.4 and the frame's style say: the opaque pass and transparent fragments both
-// run this. Without `lit` it stops at the base color, as multiply-mode fragments store it in every
-// style (PLAN 5.9). `ao` is the pixel's ambient visibility, read with FRAME_AO only.
-Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, bool lit, bool opacity, float ao = 1.0)
+// Triangle `index` of a draw-instance reconstructed at a pixel (PLAN 5.4.1).
+struct Triangle
 {
-    const Draw draw = draws[instance_draws[instance_index]];
-    const Primitive primitive = primitives[draw.primitive];
-    const Instance instance = instances[instance_index];
-    const uint3 local = indices.Load3((primitive.first_index + (triangle * 3)) * 4);
-    const uint3 vertex = local + primitive.first_vertex;
-    const float3 p0 = transformed(instance, position_of(vertex.x));
-    const float3 p1 = transformed(instance, position_of(vertex.y));
-    const float3 p2 = transformed(instance, position_of(vertex.z));
-    Corners c = corners_of(clip_of_frame(f), p0, p1, p2, pixel);
-    c.vertex = vertex;
-    const float3 p = (p0 * c.b.x) + (p1 * c.b.y) + (p2 * c.b.z);
+    uint index;
+    Draw draw;
+    Primitive primitive;
+    Instance instance;
+    uint3 local; // the corners within the primitive
+    float3 p0;   // the camera-relative corners
+    float3 p1;
+    float3 p2;
+    Corners c;
+    float3 p; // the camera-relative point at the pixel
+};
 
-    const Material m = materials[draw.material];
+Triangle triangle_at(Frame f, uint instance_index, uint triangle, uint2 pixel)
+{
+    Triangle t;
+    t.index = triangle;
+    t.draw = draws[instance_draws[instance_index]];
+    t.primitive = primitives[t.draw.primitive];
+    t.instance = instances[instance_index];
+    t.local = indices.Load3((t.primitive.first_index + (triangle * 3)) * 4);
+    const uint3 vertex = t.local + t.primitive.first_vertex;
+    t.p0 = transformed(t.instance, position_of(vertex.x));
+    t.p1 = transformed(t.instance, position_of(vertex.y));
+    t.p2 = transformed(t.instance, position_of(vertex.z));
+    t.c = corners_of(clip_of_frame(f), t.p0, t.p1, t.p2, pixel);
+    t.c.vertex = vertex;
+    t.p = (t.p0 * t.c.b.x) + (t.p1 * t.c.b.y) + (t.p2 * t.c.b.z);
+    return t;
+}
+
+// The base color factor times its texture times the vertex color.
+float4 base_color_at(Triangle t, Material m)
+{
+    float4 base_color = m.base_color * sample_slot(t.primitive, t.c, m.base_color_texture);
+    if (t.primitive.first_color != NONE)
+    {
+        base_color *= (color_of(t.primitive.first_color + t.local.x) * t.c.b.x) +
+                      (color_of(t.primitive.first_color + t.local.y) * t.c.b.y) +
+                      (color_of(t.primitive.first_color + t.local.z) * t.c.b.z);
+    }
+    return base_color;
+}
+
+// The unit shading normal on the eye's side: `n`, the facing normal before normal mapping, perturbed
+// by the material's normal map when it has one.
+float3 mapped_normal(Triangle t, Material m, VertexNormal normal, float3 n)
+{
+    if (SCENE_NORMAL_MAPS && m.normal_texture.info.x != NONE && t.primitive.first_tangent != NONE)
+    {
+        const uint3 at = (t.c.vertex - t.primitive.first_vertex + t.primitive.first_tangent) * 16;
+        const float4 tangent = (asfloat(tangents.Load4(at.x)) * t.c.b.x) + (asfloat(tangents.Load4(at.y)) * t.c.b.y) +
+                               (asfloat(tangents.Load4(at.z)) * t.c.b.z);
+        // Under a mirror the cofactor normal points inward and the facing turns it back out. The
+        // rows do not flip the tangent, so it takes the determinant's sign here for the facing to
+        // undo. w cross(n, t) is unchanged by flipping both n and t and then takes the facing's
+        // flip, which is the sign the mirror gives the mesh's bitangent turned by the rows: the
+        // stored w stays.
+        const float3 r0 = t.instance.rows[0].xyz;
+        const float3 r1 = t.instance.rows[1].xyz;
+        const float3 r2 = t.instance.rows[2].xyz;
+        const float handed = dot(r0, cross(r1, r2)) < 0.0 ? -1.0 : 1.0;
+        const float3 turned = float3(dot(r0, tangent.xyz), dot(r1, tangent.xyz), dot(r2, tangent.xyz)) * handed;
+        // MikkTSpace's per-pixel form reads the interpolated normal and tangent at their lengths in
+        // the mesh, so the instance's matrices may turn them but not scale them. Flat shading's
+        // tangent frame takes the geometric normal.
+        const float length_ratio = dot(normal.interpolated, normal.interpolated) / dot(normal.carried, normal.carried);
+        const float3 n_mesh = normal.smooth ? normal.carried * sqrt(length_ratio) : normalize(normal.geometric);
+        const float3 t_mesh = turned * sqrt(dot(tangent.xyz, tangent.xyz) / max(dot(turned, turned), 1e-30));
+        const float3 texel = sample_slot(t.primitive, t.c, m.normal_texture).xyz;
+        return normal_mapped(n_mesh, t_mesh, tangent.w < 0.0 ? -1.0 : 1.0, texel, m.metallic_roughness.z) * t.c.facing;
+    }
+    return n;
+}
+
+// The reconstructed surface shaded as PLAN 5.4 and the frame's style say. Without `lit` it stops at
+// the base color, as multiply-mode fragments store it in every style (PLAN 5.9). `ao` is the
+// pixel's ambient visibility, read with FRAME_AO only.
+Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool opacity, float ao)
+{
+    const Primitive primitive = t.primitive;
+    const Instance instance = t.instance;
+    const uint3 local = t.local;
+    const uint3 vertex = t.c.vertex;
+    const float3 p0 = t.p0;
+    const float3 p1 = t.p1;
+    const float3 p2 = t.p2;
+    const Corners c = t.c;
+    const float3 p = t.p;
+
+    const Material m = materials[t.draw.material];
     Shaded out;
-    // TODO(5.2a): the inspection views replace the shaded color here.
     if (lit && FRAME_STYLE == STYLE_SOLID)
     {
         out.opacity = opacity ? opacity_at(m, primitive, c, local) : 1.0;
@@ -483,13 +574,7 @@ Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, 
         out.color = solid_radiance(f, m, instance_index, n, p, ao);
         return out;
     }
-    float4 base_color = m.base_color * sample_slot(primitive, c, m.base_color_texture);
-    if (primitive.first_color != NONE)
-    {
-        base_color *= (color_of(primitive.first_color + local.x) * c.b.x) +
-                      (color_of(primitive.first_color + local.y) * c.b.y) +
-                      (color_of(primitive.first_color + local.z) * c.b.z);
-    }
+    const float4 base_color = base_color_at(t, m);
     out.color = base_color.xyz;
     out.opacity = opacity ? opacity_at(m, primitive, c, local) : 1.0;
     if (!lit || FRAME_STYLE == STYLE_UNLIT || (SCENE_UNLIT && (m.flags.x & MATERIAL_UNLIT) != 0))
@@ -499,34 +584,10 @@ Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, 
 
     const VertexNormal normal = vertex_normal(instance, vertex, c, p0, p1, p2);
     Surface s;
-    s.n = facing_normal(normal, c);
     // Shadow lookups offset the receiver along the normal before normal mapping.
-    const float3 surface_normal = s.n;
+    const float3 surface_normal = facing_normal(normal, c);
     const float3 q = p + f.eye_from_anchor.xyz;
-    if (SCENE_NORMAL_MAPS && m.normal_texture.info.x != NONE && primitive.first_tangent != NONE)
-    {
-        const uint3 at = (vertex - primitive.first_vertex + primitive.first_tangent) * 16;
-        const float4 tangent = (asfloat(tangents.Load4(at.x)) * c.b.x) + (asfloat(tangents.Load4(at.y)) * c.b.y) +
-                               (asfloat(tangents.Load4(at.z)) * c.b.z);
-        // Under a mirror the cofactor normal points inward and the facing turns it back out. The
-        // rows do not flip the tangent, so it takes the determinant's sign here for the facing to
-        // undo. w cross(n, t) is unchanged by flipping both n and t and then takes the facing's
-        // flip, which is the sign the mirror gives the mesh's bitangent turned by the rows: the
-        // stored w stays.
-        const float3 r0 = instance.rows[0].xyz;
-        const float3 r1 = instance.rows[1].xyz;
-        const float3 r2 = instance.rows[2].xyz;
-        const float handed = dot(r0, cross(r1, r2)) < 0.0 ? -1.0 : 1.0;
-        const float3 turned = float3(dot(r0, tangent.xyz), dot(r1, tangent.xyz), dot(r2, tangent.xyz)) * handed;
-        // MikkTSpace's per-pixel form reads the interpolated normal and tangent at their lengths in
-        // the mesh, so the instance's matrices may turn them but not scale them. Flat shading's
-        // tangent frame takes the geometric normal.
-        const float length_ratio = dot(normal.interpolated, normal.interpolated) / dot(normal.carried, normal.carried);
-        const float3 n_mesh = normal.smooth ? normal.carried * sqrt(length_ratio) : normalize(normal.geometric);
-        const float3 t_mesh = turned * sqrt(dot(tangent.xyz, tangent.xyz) / max(dot(turned, turned), 1e-30));
-        const float3 texel = sample_slot(primitive, c, m.normal_texture).xyz;
-        s.n = normal_mapped(n_mesh, t_mesh, tangent.w < 0.0 ? -1.0 : 1.0, texel, m.metallic_roughness.z) * c.facing;
-    }
+    s.n = mapped_normal(t, m, normal, surface_normal);
     s.v = f.eye_direction.w > 0.5 ? f.eye_direction.xyz : normalize(-p);
 
     s.albedo = base_color.xyz;
@@ -649,6 +710,83 @@ Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, 
     return out;
 }
 
+// The surface of triangle `triangle` of draw-instance `instance_index` at `pixel`, reconstructed
+// and shaded: the opaque pass and transparent fragments both run this.
+Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, bool lit, bool opacity, float ao = 1.0)
+{
+    return shade_surface(f, triangle_at(f, instance_index, triangle, pixel), instance_index, lit, opacity, ao);
+}
+
+bool writes_overlay()
+{
+    return FRAME_INSPECT != 0 || FRAME_EDGES || FRAME_BACK_FACES;
+}
+
+// The inspection view's color at the reconstructed surface (PLAN 5.8.2), a linear display value.
+// Each view of frame::Inspect has its case here.
+float3 inspect_color(Triangle t)
+{
+    const Material m = materials[t.draw.material];
+    if (FRAME_INSPECT == INSPECT_BASE_COLOR)
+    {
+        return base_color_at(t, m).xyz;
+    }
+    if (FRAME_INSPECT == INSPECT_NORMALS)
+    {
+        const VertexNormal normal = vertex_normal(t.instance, t.c.vertex, t.c, t.p0, t.p1, t.p2);
+        return normal_view_color(mapped_normal(t, m, normal, facing_normal(normal, t.c)));
+    }
+    // The UV checker reads UV set 0 without the slots' transforms.
+    const Primitive primitive = t.primitive;
+    const uint first = primitive.uv_set_count > 0 ? uv_sets[primitive.first_uv_set] : NONE;
+    if (first == NONE)
+    {
+        return float3(UV_CHECKER_GRAY, UV_CHECKER_GRAY, UV_CHECKER_GRAY);
+    }
+    const float2 t0 = asfloat(uvs.Load2((first + t.local.x) * 8));
+    const float2 t1 = asfloat(uvs.Load2((first + t.local.y) * 8));
+    const float2 t2 = asfloat(uvs.Load2((first + t.local.z) * 8));
+    const float2 uv = (t0 * t.c.b.x) + (t1 * t.c.b.y) + (t2 * t.c.b.z);
+    const float2 ddx = (t0 * t.c.dbdx.x) + (t1 * t.c.dbdx.y) + (t2 * t.c.dbdx.z);
+    const float2 ddy = (t0 * t.c.dbdy.x) + (t1 * t.c.dbdy.y) + (t2 * t.c.dbdy.z);
+    return uv_checker_color(uv.x, uv.y, max(abs(ddx.x), abs(ddy.x)), max(abs(ddx.y), abs(ddy.y)));
+}
+
+// The eye sees the triangle's back as authored: the screen winding, undone for a mirroring draw.
+bool back_facing(Triangle t)
+{
+    return (t.draw.flip_winding != 0 ? -t.c.facing : t.c.facing) < 0.0;
+}
+
+// The coverage of the triangle's real edges at the pixel (PLAN 5.8.2): bit i of its edge mask marks
+// the edge from corner i to corner (i + 1) % 3, where corner (i + 2) % 3's barycentric is 0.
+float edge_coverage(Frame f, Triangle t)
+{
+    const uint at = t.primitive.first_edge + t.index;
+    const uint mask = (edge_masks.Load(at & ~3u) >> ((at & 3u) * 8u)) & 0xFFu;
+    const float half_width = f.edge.w * 0.5;
+    float e = 0.0;
+    if ((mask & 1u) != 0)
+    {
+        e = max(e, line_coverage(edge_distance(t.c.b.z, t.c.dbdx.z, t.c.dbdy.z), half_width));
+    }
+    if ((mask & 2u) != 0)
+    {
+        e = max(e, line_coverage(edge_distance(t.c.b.x, t.c.dbdx.x, t.c.dbdy.x), half_width));
+    }
+    if ((mask & 4u) != 0)
+    {
+        e = max(e, line_coverage(edge_distance(t.c.b.y, t.c.dbdx.y, t.c.dbdy.y), half_width));
+    }
+    return e;
+}
+
+// Premultiplied `src` over `dst`.
+float4 over(float4 dst, float4 src)
+{
+    return src + (dst * (1.0 - src.w));
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void shade(uint3 id: SV_DispatchThreadID)
@@ -662,14 +800,50 @@ void shade(uint3 id: SV_DispatchThreadID)
     if (hit.x == NO_GEOMETRY)
     {
         radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
+        if (writes_overlay())
+        {
+            overlay[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        }
         return;
     }
     const float ao = FRAME_AO ? float(ao_codes[id.xy]) / 255.0 : 1.0;
     if (FRAME_GROUND && hit.x == GROUND)
     {
         radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0 - ground_shadow_at(f, clip_of_frame(f), id.xy, hit.y, ao));
+        if (writes_overlay())
+        {
+            overlay[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        }
         return;
     }
-    const Shaded shaded = shade_triangle(f, hit.x, hit.y, id.xy, true, false, ao);
-    radiance[id.xy] = float4(min(shaded.color, HALF_MAX), 0.0);
+    if (!writes_overlay())
+    {
+        const Shaded shaded = shade_triangle(f, hit.x, hit.y, id.xy, true, false, ao);
+        radiance[id.xy] = float4(min(shaded.color, HALF_MAX), 0.0);
+        return;
+    }
+    // The overlay composites the view, the highlight and the edges in that order (PLAN 5.9).
+    const Triangle t = triangle_at(f, hit.x, hit.y, id.xy);
+    float4 o = float4(0.0, 0.0, 0.0, 0.0);
+    if (FRAME_INSPECT != 0)
+    {
+        o = float4(inspect_color(t), 1.0);
+        radiance[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+    }
+    else
+    {
+        const Shaded shaded = shade_surface(f, t, hit.x, true, false, ao);
+        radiance[id.xy] = float4(min(shaded.color, HALF_MAX), 0.0);
+    }
+    if (FRAME_BACK_FACES && back_facing(t))
+    {
+        const float3 tint = float3(BACK_FACE_TINT_R, BACK_FACE_TINT_G, BACK_FACE_TINT_B);
+        o = over(o, float4(tint * BACK_FACE_COVERAGE, BACK_FACE_COVERAGE));
+    }
+    if (FRAME_EDGES)
+    {
+        const float e = edge_coverage(f, t);
+        o = over(o, float4(f.edge.xyz * e, e));
+    }
+    overlay[id.xy] = o;
 }

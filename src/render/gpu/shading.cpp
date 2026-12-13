@@ -49,8 +49,9 @@ namespace render::gpu
             std::array<float4, 4> studio{};    // render::StudioRig: key, fill, rim, up
             std::array<float4, 3> view{};      // rows of the camera-relative to view space rotation
             float4 neutral{};                  // render::SOLID_NEUTRAL
+            float4 edge{};                     // frame::Look::edge_color, and the line width in render pixels
         };
-        static_assert(sizeof(ShadeFrame) == 608);
+        static_assert(sizeof(ShadeFrame) == 624);
 
         // matcap.slang's MatcapPush.
         struct MatcapPush
@@ -105,7 +106,8 @@ namespace render::gpu
 
     std::array<SpecConstant, SHADE_CONSTANTS> shade_constants(const ShadeVariant &variant)
     {
-        // The constant_id values of shade.slang's constants; FRAME_AO takes 7.
+        // The constant_id values of shade.slang's constants; FRAME_AO takes 7, and FRAME_INSPECT,
+        // FRAME_EDGES and FRAME_BACK_FACES 12 to 14.
         const ShadeFeatures &features = variant.features;
         return { {
             { .id = 0, .value = features.unlit ? 1U : 0U },
@@ -139,6 +141,7 @@ namespace render::gpu
             m_device->destroy(buffer);
         }
         m_device->destroy(m_radiance);
+        m_device->destroy(m_overlay);
         m_device->destroy(m_matcap);
     }
 
@@ -150,9 +153,16 @@ namespace render::gpu
             return found->second;
         }
         const std::array<SpecConstant, SHADE_CONSTANTS> shared = shade_constants(variant);
-        std::array<SpecConstant, SHADE_CONSTANTS + 1> constants{};
+        std::array<SpecConstant, SHADE_CONSTANTS + 4> constants{};
         std::ranges::copy(shared, constants.begin());
-        constants.back() = { .id = 7, .value = variant.ao ? 1U : 0U }; // shade.slang's FRAME_AO
+        // shade.slang's FRAME_AO, FRAME_INSPECT, FRAME_EDGES and FRAME_BACK_FACES.
+        const std::array<SpecConstant, 4> opaque = { {
+            { .id = 7, .value = variant.ao ? 1U : 0U },
+            { .id = 12, .value = static_cast<uint32_t>(variant.inspect) },
+            { .id = 13, .value = variant.edges ? 1U : 0U },
+            { .id = 14, .value = variant.back_faces ? 1U : 0U },
+        } };
+        std::ranges::copy(opaque, constants.begin() + SHADE_CONSTANTS);
         const PipelineHandle made = m_device->create_pipeline(ComputePipelineDesc{
             .shader = shader(shaders::shade), .constants = constants, .name = "shade" });
         m_variants.emplace_back(variant, made);
@@ -214,6 +224,30 @@ namespace render::gpu
             .shader = shader(shaders::matcap_fill), .push_constant_bytes = sizeof(MatcapPush), .name = "matcap" });
     }
 
+    void Shading::prepare_overlay(bool used)
+    {
+        if (used && m_overlay.index != 0 && m_overlay_width == m_width && m_overlay_height == m_height)
+        {
+            return;
+        }
+        m_device->destroy(m_overlay);
+        m_overlay = {};
+        m_overlay_width = 0;
+        m_overlay_height = 0;
+        if (!used)
+        {
+            return;
+        }
+        m_overlay = m_device->create_texture({ .format = Format::RGBA16Float,
+                                               .width = m_width,
+                                               .height = m_height,
+                                               .usage = { .storage = true },
+                                               .name = "overlay" });
+        m_overlay_width = m_width;
+        m_overlay_height = m_height;
+        m_device->bind_storage_image(OVERLAY_BINDING, m_overlay, 0);
+    }
+
     void Shading::write_node_colors(const frame::FrameDesc &frame)
     {
         // The nodes change only with the frame's draws, so most frames keep the written colors.
@@ -272,6 +306,23 @@ namespace render::gpu
             m_variant.flat_shading = look.flat_shading;
             break;
         }
+        // A view replaces the style's color and reads only its own inputs: the normals view the
+        // normal maps and flat shading, the others neither.
+        if (look.inspect != frame::Inspect::None)
+        {
+            const bool normals = look.inspect == frame::Inspect::Normals;
+            m_variant.features = { .normal_maps = normals && materials.features(look.textures).normal_maps };
+            m_variant.style = frame::Style::Pbr;
+            m_variant.solid_lighting = frame::SolidLighting::Studio;
+            m_variant.solid_color = frame::SolidColor::Material;
+            m_variant.flat_shading = normals && look.flat_shading;
+            m_variant.inspect = look.inspect;
+        }
+        m_variant.edges = look.edges;
+        m_variant.back_faces = look.back_faces == frame::BackFaces::Highlighted;
+        const bool writes_overlay =
+            m_variant.inspect != frame::Inspect::None || m_variant.edges || m_variant.back_faces;
+        prepare_overlay(writes_overlay);
         m_pipeline = pipeline_for(m_variant);
         const bool solid = m_variant.style == frame::Style::Solid;
         const bool matcap = solid && m_variant.solid_lighting == frame::SolidLighting::Matcap;
@@ -346,6 +397,8 @@ namespace render::gpu
             }
             values.neutral = padded(SOLID_NEUTRAL);
         }
+        // Line widths are in output pixels, so a supersampled render draws them that many times wider.
+        values.edge = padded(look.edge_color, look.line_width * static_cast<float>(view.supersample));
         m_device->write_buffer(m_frame, 0, std::as_bytes(std::span(&values, 1)));
 
         std::vector<LightRecord> lights;
@@ -402,6 +455,15 @@ namespace render::gpu
         m_accesses = { { .texture = inputs.ids, .usage = Usage::StorageRead },
                        { .texture = m_radiance, .usage = Usage::StorageWrite } };
         m_accesses.insert(m_accesses.end(), m_reads.begin(), m_reads.end());
+        if (writes_overlay)
+        {
+            m_accesses.push_back({ .texture = m_overlay, .usage = Usage::StorageWrite });
+        }
+        if (m_variant.edges && geometry.edge_masks().index != 0)
+        {
+            m_device->bind_storage_buffer(EDGE_MASKS_BINDING, geometry.edge_masks());
+            m_accesses.push_back({ .buffer = geometry.edge_masks(), .usage = Usage::StorageRead });
+        }
         if (frame.ground.on)
         {
             m_accesses.push_back({ .buffer = inputs.ground, .usage = Usage::StorageRead });
