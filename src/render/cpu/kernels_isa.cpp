@@ -1,7 +1,9 @@
 // One level's kernel table, compiled once per CPU level (rasterminal_cpu_isa in CMakeLists.txt).
 
+#include "src/math/linalg.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
+#include "src/render/styles.h"
 
 #include <array>
 #include <cstddef>
@@ -623,14 +625,49 @@ namespace render::cpu::RASTERMINAL_ISA
                 break;
             }
         }
+
+        void RASTERMINAL_KERNEL_CALL fill_matcap(float *texels) noexcept
+        {
+            using wide::real3;
+            const auto rig = [](const vec3 &d) { return real3(d.x, d.y, d.z); };
+            const real3 key = rig(STUDIO_KEY);
+            const real3 fill = rig(STUDIO_FILL);
+            const real3 rim = rig(STUDIO_RIM);
+            const real3 toward_eye(0.0f, 0.0f, 1.0f);
+            const real3 up(0.0f, 1.0f, 0.0f);
+            constexpr float texel = 1.0f / static_cast<float>(MATCAP_SIZE);
+            static_assert(MATCAP_SIZE % 8 == 0);
+            for (uint32_t j = 0; j < MATCAP_SIZE; ++j)
+            {
+                const simd::f32x8 v((static_cast<float>(j) + 0.5f) * texel);
+                for (uint32_t i = 0; i < MATCAP_SIZE; i += 8)
+                {
+                    const simd::f32x8 u =
+                        (simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(i)) + 0.5f) * texel;
+                    const wide::real2 t = wide::studio_terms(
+                        wide::matcap_normal(u, v), toward_eye, key, fill, rim, up, simd::f32x8(1.0f)
+                    );
+                    alignas(32) float x[8];
+                    alignas(32) float y[8];
+                    simd::store(x, t.x);
+                    simd::store(y, t.y);
+                    float *row = texels + (((size_t{ j } * MATCAP_SIZE) + i) * 2);
+                    for (size_t l = 0; l < 8; ++l)
+                    {
+                        row[2 * l] = x[l];
+                        row[(2 * l) + 1] = y[l];
+                    }
+                }
+            }
+        }
     } // namespace
 
-    constinit const Kernels kernels{ this_level,         &shared_scalar,   &shared_wide,       &transform_triangles,
-                                     &setup_triangles,   &raster_tile,     &raster_depth_tile, &raster_blend_tile,
-                                     &shade_tile,        &shade_fragments, &resolve_fragments, &composite_tile,
-                                     &average_tile,      &average_seam,    &fxaa_tile,         &ao_prepass_tile,
-                                     &ao_tile,           &ao_denoise_tile, &fill_encode_table, &fill_word_tables,
-                                     &environment_probe, &texture_probe,   &shadow_probe };
+    constinit const Kernels kernels{ this_level,       &shared_scalar,     &shared_wide,       &transform_triangles,
+                                     &setup_triangles, &raster_tile,       &raster_depth_tile, &raster_blend_tile,
+                                     &shade_tile,      &shade_fragments,   &resolve_fragments, &composite_tile,
+                                     &average_tile,    &average_seam,      &fxaa_tile,         &ao_prepass_tile,
+                                     &ao_tile,         &ao_denoise_tile,   &fill_encode_table, &fill_word_tables,
+                                     &fill_matcap,     &environment_probe, &texture_probe,     &shadow_probe };
 } // namespace render::cpu::RASTERMINAL_ISA
 
 #include "src/render/cpu/isa_end.h"

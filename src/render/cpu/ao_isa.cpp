@@ -186,6 +186,7 @@ namespace render::cpu::RASTERMINAL_ISA
         NormalTriangle cached{};
         uint64_t cached_key = ~uint64_t{ 0 };
         const uint32_t rows = rows_of(ao, job);
+        const m32x8 smooth_shading = i32x8(frame.flat_shading ? 0 : -1) != 0;
         for (uint32_t row = 0; row < rows; ++row)
         {
             const uint32_t y = job.y + row;
@@ -251,8 +252,9 @@ namespace render::cpu::RASTERMINAL_ISA
                         simd::load(lanes.geometric[0]), simd::load(lanes.geometric[1]), simd::load(lanes.geometric[2])
                     )
                 );
-                // An interpolated normal that cancels to 0 takes the geometric one, as in shading.
-                const m32x8 smooth = wide::dot(interpolated, interpolated) > 0.0f;
+                // Flat shading, or an interpolated normal that cancels to 0, takes the geometric one, as
+                // in shading.
+                const m32x8 smooth = (wide::dot(interpolated, interpolated) > 0.0f) & smooth_shading;
                 const real3 n = wide::normalize(wide::select(smooth, interpolated, geometric));
                 const real2 grid = wide::ao_oct_encode(n);
                 const i32x8 x = simd::trunc_to_i32(simd::floor((grid.x * OCT_SCALE) + 0.5f));

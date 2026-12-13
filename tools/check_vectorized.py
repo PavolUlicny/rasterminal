@@ -32,6 +32,8 @@ HOT = [
      "the tile raster tests and writes eight pixels at a time"),
     (r"^render::cpu::(avx2|neon|native)::shade_tile\(",
      "shading reconstructs, samples and lights eight pixels at a time"),
+    (r"^void render::cpu::(avx2|neon|native)::\(anonymous namespace\)::shade_tile_variant<",
+     "the other shading variants (flat shading, Solid, Unlit) shade eight pixels at a time"),
     (r"^void render::cpu::(avx2|neon|native)::\(anonymous namespace\)::composite<true>\(",
      "the composite tone-maps and encodes eight pixels at a time"),
     (r"^void render::cpu::(avx2|neon|native)::\(anonymous namespace\)::composite<false>\(",

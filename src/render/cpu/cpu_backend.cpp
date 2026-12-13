@@ -137,6 +137,19 @@ namespace render
             );
         }
 
+        // Whether shading reads the shadow maps, and the ambient occlusion: PBR surfaces read both,
+        // Solid studio surfaces AO alone, Solid matcap and Unlit surfaces neither, and the ground
+        // catcher both. The stand-in still shades transparent fragments as PBR.
+        bool reads_shadows(const cpu::ShadeFrame &shade)
+        {
+            return shade.ground != nullptr || shade.stand_in || shade.style == cpu::ShadeStyle::Pbr;
+        }
+
+        bool reads_ao(const cpu::ShadeFrame &shade)
+        {
+            return reads_shadows(shade) || shade.style == cpu::ShadeStyle::SolidStudio;
+        }
+
         // What one pool slot keeps between the passes of its tiles, a cache line apart from the
         // next slot. MSVC warns that the alignment pads the struct, which is its purpose.
 #ifdef _MSC_VER
@@ -267,6 +280,10 @@ namespace render
                     intensity = env.intensity;
                 }
                 const Background background = background_of(frame, source, intensity);
+                if (!frame.look.textures)
+                {
+                    m_shade.build_untextured();
+                }
 
                 // The tables do not read the bins, so they build beside the front end, which hides
                 // the waits of both for the pool's workers. Its errors still come first.
@@ -286,10 +303,28 @@ namespace render
                     }
                 );
                 const Clock::time_point binned = Clock::now();
-                const bool mapped = m_shadows.update(frame, m_scene, shade, m_kernels, m_pool);
-                for (size_t map = 0; map < frame.shadow_maps.size(); ++map)
+                if (shade.style == cpu::ShadeStyle::SolidMatcap)
                 {
-                    m_tables.attach_shadow_depth(map, m_shadows.depth(map));
+                    if (m_matcap.empty())
+                    {
+                        m_matcap = cpu::matcap_image(m_kernels);
+                    }
+                    shade.matcap = m_matcap.data();
+                }
+                bool mapped = false;
+                if (reads_shadows(shade))
+                {
+                    mapped = m_shadows.update(frame, m_scene, shade, m_kernels, m_pool);
+                    for (size_t map = 0; map < frame.shadow_maps.size(); ++map)
+                    {
+                        m_tables.attach_shadow_depth(map, m_shadows.depth(map));
+                    }
+                }
+                else if (frame.shadow_maps.empty() || frame.dirty.shadow_casters_changed())
+                {
+                    // A skipped map stays cached only while it stays valid: a later frame's dirty
+                    // flags do not cover what changed in this one.
+                    m_shadows.clear();
                 }
                 const Clock::time_point shadowed = Clock::now();
                 const std::vector<cpu::BinChunk> &chunks = m_front_end.chunks();
@@ -305,8 +340,9 @@ namespace render
                     slot.radiance.resize(size_t{ m_blended ? 6U : 4U } * cpu::TILE_PIXELS);
                     slot.ms = {};
                 }
-                const bool occluded = frame.look.ao && binned_any(chunks, tiles);
-                if (!frame.look.ao)
+                const bool ao = frame.look.ao && reads_ao(shade);
+                const bool occluded = ao && binned_any(chunks, tiles);
+                if (!ao)
                 {
                     m_ao.release();
                     for (SlotScratch &slot : m_slots)
@@ -730,6 +766,8 @@ namespace render
             cpu::FrontEnd m_front_end;
             cpu::ShadowMaps m_shadows;
             cpu::AoTargets m_ao;
+            // The Solid matcap (cpu::matcap_image), from the first frame that reads it on.
+            std::vector<float> m_matcap;
             std::vector<uint8_t> m_pixels; // the output image
             // FXAA's encoded and alpha planes and its word's tables, then the seam planes
             // (cpu::Output), only while a frame uses them.

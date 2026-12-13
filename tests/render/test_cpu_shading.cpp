@@ -3179,36 +3179,55 @@ TEST(cpu_shading, material_runs_do_not_matter)
     }
 }
 
-// The material scene at 1, 3 and 16 threads, and at the baseline level within the last bits of
-// the shared math.
+namespace
+{
+    // `f` over the material scene at 1, 3 and 16 threads, and at the baseline level within the last
+    // bits of the shared math.
+    void expect_threads_and_levels(const frame::FrameDesc &f)
+    {
+        const prep::PreparedScene scene = material_scene();
+        std::vector<uint8_t> reference;
+        for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
+        {
+            platform::ThreadPool pool(threads);
+            const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+            upload(*cpu, scene);
+            const std::vector<uint8_t> image = bytes_of(cpu->render(f));
+            if (reference.empty())
+            {
+                reference = image;
+            }
+            ASSERT_TRUE(image == reference);
+            ASSERT_TRUE(bytes_of(cpu->render(f)) == reference);
+        }
+        platform::ThreadPool pool(4);
+        const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
+        upload(*baseline, scene);
+        const std::vector<uint8_t> low = bytes_of(baseline->render(f));
+        int worst = 0;
+        for (size_t i = 0; i < low.size(); ++i)
+        {
+            worst = std::max(worst, std::abs(static_cast<int>(low[i]) - static_cast<int>(reference[i])));
+        }
+        ASSERT_TRUE(worst <= 1);
+    }
+} // namespace
+
 TEST(cpu_shading, material_threads_and_levels)
 {
-    const prep::PreparedScene scene = material_scene();
-    const frame::FrameDesc f = material_frame(211, 137);
-    std::vector<uint8_t> reference;
-    for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
-    {
-        platform::ThreadPool pool(threads);
-        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-        upload(*cpu, scene);
-        const std::vector<uint8_t> image = bytes_of(cpu->render(f));
-        if (reference.empty())
-        {
-            reference = image;
-        }
-        ASSERT_TRUE(image == reference);
-        ASSERT_TRUE(bytes_of(cpu->render(f)) == reference);
-    }
-    platform::ThreadPool pool(4);
-    const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
-    upload(*baseline, scene);
-    const std::vector<uint8_t> low = bytes_of(baseline->render(f));
-    int worst = 0;
-    for (size_t i = 0; i < low.size(); ++i)
-    {
-        worst = std::max(worst, std::abs(static_cast<int>(low[i]) - static_cast<int>(reference[i])));
-    }
-    ASSERT_TRUE(worst <= 1);
+    expect_threads_and_levels(material_frame(211, 137));
+}
+
+// The Solid and Unlit styles, as material_threads_and_levels checks PBR.
+TEST(cpu_shading, style_threads_and_levels)
+{
+    frame::FrameDesc f = material_frame(211, 137);
+    f.look.style = frame::Style::Solid;
+    expect_threads_and_levels(f);
+    f.look.solid_lighting = frame::SolidLighting::Matcap;
+    expect_threads_and_levels(f);
+    f.look.style = frame::Style::Unlit;
+    expect_threads_and_levels(f);
 }
 
 // The material scene against the GPU backend, within the limits gpu_agreement explains.
@@ -3238,6 +3257,115 @@ TEST(cpu_shading, material_gpu_agreement)
             "mean " + std::to_string(stats.mean) + ", p99 " + std::to_string(stats.p99) + ", share " +
             std::to_string(stats.share)
         );
+    }
+}
+
+namespace
+{
+    // The material scene's normal-mapped sphere with vertex colors, drawn as two nodes, and a blend
+    // quad in front of them.
+    prep::PreparedScene style_scene()
+    {
+        prep::PreparedScene scene = material_scene();
+        prep::PreparedPrimitive &sphere = scene.meshes[0].primitives[0];
+        for (const vec3 &n : sphere.normals)
+        {
+            const auto unorm = [](float v)
+            { return static_cast<uint16_t>(std::lround((0.5f + (0.5f * v)) * 65535.0f)); };
+            sphere.colors.push_back({ unorm(n.x), unorm(n.y), unorm(n.z), 65535 });
+        }
+        prep::Material glass = material({ 0.3f, 0.6f, 0.9f }, 0.0f, 0.2f);
+        glass.base_color.w = 0.45f;
+        glass.alpha_class = prep::AlphaClass::Blend;
+        scene.materials.push_back(glass);
+        return scene;
+    }
+
+    // style_scene's draws, its blend quad with material `glass`.
+    frame::FrameDesc style_frame(uint32_t width, uint32_t height, uint32_t glass)
+    {
+        frame::FrameDesc f = busy_frame(width, height);
+        f.draws.clear();
+        f.instances.clear();
+        f.instance_nodes.clear();
+        add_draw(
+            f, 0, 0,
+            rows_of({ { { 1.0f, 0.0f, 0.0f, -1.1f }, { 0.0f, 1.0f, 0.0f, 0.2f }, { 0.0f, 0.0f, 1.0f, -4.0f } } })
+        );
+        add_draw(
+            f, 0, 0,
+            rows_of({ { { 0.8f, 0.0f, 0.0f, 1.1f }, { 0.0f, 0.8f, 0.0f, -0.3f }, { 0.0f, 0.0f, 0.8f, -3.6f } } })
+        );
+        add_draw(
+            f, 1, glass,
+            rows_of({ { { 1.2f, 0.0f, 0.0f, 0.3f }, { 0.0f, 0.8f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f, -2.5f } } })
+        );
+        f.draws.back().draw_class = frame::DrawClass::Blend;
+        f.instance_nodes = { 3, 11, 5 };
+        f.lights.push_back(ambient(0.3f));
+        return f;
+    }
+} // namespace
+
+// The Solid and Unlit styles, flat shading and textures off against the GPU backend, within the
+// parity limits.
+TEST(cpu_shading, style_gpu_agreement)
+{
+    const gpu_test::GpuBackend gpu;
+    // TODO(5.1a): enable when the GPU half of task 5.1 shades these styles and toggles.
+    SKIP("the GPU backend does not shade the Solid and Unlit styles, flat shading or textures off yet");
+    prep::PreparedScene scene = style_scene();
+    for (prep::Sampler &sampler : scene.samplers)
+    {
+        sampler.anisotropy = 1.0f;
+    }
+    platform::ThreadPool pool(8);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    upload(*gpu, scene);
+    constexpr uint32_t width = 320;
+    constexpr uint32_t height = 240;
+    const auto glass = static_cast<uint32_t>(scene.materials.size() - 1);
+    std::vector<std::pair<std::string, frame::FrameDesc>> cases;
+    for (const frame::SolidLighting lighting : { frame::SolidLighting::Studio, frame::SolidLighting::Matcap })
+    {
+        for (const frame::SolidColor color :
+             { frame::SolidColor::Material, frame::SolidColor::Neutral, frame::SolidColor::Random })
+        {
+            frame::FrameDesc f = style_frame(width, height, glass);
+            f.look.style = frame::Style::Solid;
+            f.look.solid_lighting = lighting;
+            f.look.solid_color = color;
+            cases.emplace_back(
+                "solid " + std::to_string(static_cast<int>(lighting)) + " " + std::to_string(static_cast<int>(color)), f
+            );
+        }
+    }
+    frame::FrameDesc f = style_frame(width, height, glass);
+    f.look.style = frame::Style::Unlit;
+    cases.emplace_back("unlit", f);
+    f.look.style = frame::Style::Pbr;
+    f.look.flat_shading = true;
+    cases.emplace_back("flat", f);
+    f.look.style = frame::Style::Solid;
+    cases.emplace_back("flat solid", f);
+    f.look.style = frame::Style::Pbr;
+    f.look.flat_shading = false;
+    f.look.textures = false;
+    cases.emplace_back("textures off", f);
+    for (const auto &[name, frame] : cases)
+    {
+        const std::vector<uint8_t> on_cpu = bytes_of(cpu->render(frame));
+        const std::vector<uint8_t> on_gpu = bytes_of(gpu->render(frame));
+        const parity::DiffStats stats =
+            parity::compare({ width, height, on_cpu.data() }, { width, height, on_gpu.data() }, nullptr);
+        if (!parity::within(stats, parity::PARITY_LIMITS))
+        {
+            ASSERT_FAIL(
+                name + ": mean " + std::to_string(stats.mean) + ", p99 " + std::to_string(stats.p99) + ", share " +
+                std::to_string(stats.share)
+            );
+        }
     }
 }
 

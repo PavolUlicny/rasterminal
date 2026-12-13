@@ -297,6 +297,15 @@ namespace render::cpu
         float ambient[9][3] = {}; // prep::Environment::ambient
     };
 
+    // How shade_tile and shade_fragments shade surfaces (PLAN 5.8.1), each a compiled variant.
+    enum class ShadeStyle : uint8_t
+    {
+        Pbr,
+        SolidStudio,
+        SolidMatcap,
+        Unlit,
+    };
+
     // One frame's shading and composite inputs.
     struct ShadeFrame
     {
@@ -320,9 +329,21 @@ namespace render::cpu
         // Render pixel to NDC: x' = (x + 0.5) * ndc_x - 1, y' = 1 - (y + 0.5) * ndc_y.
         float ndc_x = 0.0f;
         float ndc_y = 0.0f;
-        // TODO(5.1, 5.3): styles other than PBR and inspection views shade covered pixels with
+        // TODO(5.2b, 5.4b): the inspection views and the Wireframe style shade covered pixels with
         // the flat stand-in until their tasks.
         bool stand_in = false;
+        ShadeStyle style = ShadeStyle::Pbr;
+        // Surfaces take their triangle's geometric normal (PLAN 5.8.2).
+        bool flat_shading = false;
+        // The Solid style: render::studio_rig's key, fill and rim directions and up, the
+        // camera-relative world to view space rotation (row-major), and per draw-instance its
+        // albedo as three floats, which only Solid frames set.
+        float rig[4][3] = {};
+        float view_rows[3][3] = {};
+        const float *solid_colors = nullptr;
+        // Solid matcap: render::MATCAP_SIZE rows of as many (x, y) texel pairs, the top row first,
+        // rounded to half precision.
+        const float *matcap = nullptr;
         // Shadows (PLAN 5.6): the frame's maps, frame::FrameDesc::eye_from_anchor, and the map of
         // the derived environment light, which splits the diffuse environment term.
         const ShadeShadowMap *shadow_maps = nullptr;

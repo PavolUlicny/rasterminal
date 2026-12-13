@@ -13,8 +13,10 @@
 #include "src/render/ao.h"
 #include "src/render/background.h"
 #include "src/render/cpu/front_end.h"
+#include "src/render/cpu/kernels.h"
 #include "src/render/cpu/raster.h"
 #include "src/render/cpu/shading.h"
+#include "src/render/styles.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
@@ -317,6 +319,45 @@ namespace render::cpu
             out[2] = v.z;
         }
 
+        // The shading variant of a look that shades surfaces.
+        ShadeStyle shade_style(const frame::Look &look)
+        {
+            switch (look.style)
+            {
+            case frame::Style::Solid:
+                return look.solid_lighting == frame::SolidLighting::Matcap ? ShadeStyle::SolidMatcap
+                                                                           : ShadeStyle::SolidStudio;
+            case frame::Style::Unlit:
+                return ShadeStyle::Unlit;
+            case frame::Style::Pbr:
+            case frame::Style::Wireframe:
+                break;
+            }
+            return ShadeStyle::Pbr;
+        }
+
+        // The Solid albedo of draw-instance `instance` of `frame` with `material`, which is null
+        // for an instance no pixel shows.
+        vec3 solid_color(
+            frame::SolidColor mode, const frame::FrameDesc &frame, const ShadeMaterial *material, size_t instance
+        )
+        {
+            switch (mode)
+            {
+            case frame::SolidColor::Material:
+                if (material != nullptr)
+                {
+                    return { material->base_color[0], material->base_color[1], material->base_color[2] };
+                }
+                break;
+            case frame::SolidColor::Neutral:
+                break;
+            case frame::SolidColor::Random:
+                return node_color(frame.instance_nodes.at(instance));
+            }
+            return SOLID_NEUTRAL;
+        }
+
         // Rows per range of the per-instance tables and draws per range of their checks, a few
         // microseconds of work each.
         constexpr size_t INSTANCE_GRAIN = 64;
@@ -356,14 +397,14 @@ namespace render::cpu
 
         ShadeInstance shade_instance(
             const prep::PreparedScene &scene,
-            const ShadeScene &shade,
+            const std::vector<ShadeMaterial> &materials,
             const frame::Draw &draw,
             const frame::InstanceTransform &transform,
             const mat4 &clip_from_camera
         )
         {
             const prep::PreparedPrimitive &primitive = scene.meshes[draw.mesh].primitives[draw.primitive];
-            const ShadeMaterial &material = shade.materials()[draw.material];
+            const ShadeMaterial &material = materials[draw.material];
             const size_t vertices = primitive.positions.size();
             ShadeInstance s;
             s.positions = primitive.positions.data();
@@ -667,6 +708,7 @@ namespace render::cpu
             }
         }
 
+        std::vector<ShadeMaterial>().swap(m_untextured);
         m_materials.assign(scene.materials.size(), {});
         for (size_t i = 0; i < scene.materials.size(); ++i)
         {
@@ -713,6 +755,32 @@ namespace render::cpu
         progress.advance();
     }
 
+    void ShadeScene::build_untextured()
+    {
+        if (m_untextured.size() == m_materials.size())
+        {
+            return;
+        }
+        m_untextured = m_materials;
+        for (ShadeMaterial &m : m_untextured)
+        {
+            for (ShadeSlot &slot : m.slots)
+            {
+                slot.texture = nullptr;
+            }
+            m.opacity_slot.texture = nullptr;
+            m.textured_slots = 0;
+            // The packed reads sample their slot without testing it for a texture.
+            m.packed_metallic_roughness = false;
+            m.packed_occlusion = false;
+            m.packed_specular_glossiness = false;
+            // The lightmap, the only layer, is its texture alone, and its hook samples it
+            // unconditionally: without the texture the material has no layer.
+            static_assert(prep::LAYERS.size() == 1 && prep::LAYERS[0].layer == prep::Layer::Lightmap);
+            m.layer_mask = 0;
+        }
+    }
+
     const ShadeEnvironment *ShadeScene::environment(uint32_t index) const
     {
         return index < m_environments.size() ? &m_environments[index].view : nullptr;
@@ -728,7 +796,16 @@ namespace render::cpu
     {
         const frame::View &view = frame.view;
         const frame::Look &look = frame.look;
+        if (!look.textures && shade.untextured_materials().size() != shade.materials().size())
+        {
+            throw std::logic_error("a frame with textures off before ShadeScene::build_untextured");
+        }
+        const std::vector<ShadeMaterial> &materials = look.textures ? shade.materials() : shade.untextured_materials();
         ShadeFrame out;
+        out.stand_in = look.style == frame::Style::Wireframe || look.inspect != frame::Inspect::None;
+        out.style = out.stand_in ? ShadeStyle::Pbr : shade_style(look);
+        out.flat_shading = look.flat_shading;
+        const bool solid = out.style == ShadeStyle::SolidStudio || out.style == ShadeStyle::SolidMatcap;
         m_draw_shades.resize(frame.draws.size());
         pool.parallel_for(
             frame.draws.size(), DRAW_GRAIN,
@@ -749,13 +826,21 @@ namespace render::cpu
             {
                 shades = true;
                 const frame::Draw &draw = frame.draws[d];
-                out.layer_mask |= shade.materials()[draw.material].layer_mask;
+                out.layer_mask |= materials[draw.material].layer_mask;
                 const auto first = m_draw_of.begin() + static_cast<ptrdiff_t>(draw.first_instance);
                 std::fill(first, first + static_cast<ptrdiff_t>(draw.instance_count), static_cast<uint32_t>(d));
             }
         }
 
         m_instances.resize(frame.instances.size());
+        if (solid)
+        {
+            m_solid_colors.resize(frame.instances.size() * RGB);
+        }
+        else
+        {
+            std::vector<float>().swap(m_solid_colors);
+        }
         const mat4 clip_from_camera = view.projection * view.view;
         pool.parallel_for(
             m_instances.size(), INSTANCE_GRAIN,
@@ -763,15 +848,38 @@ namespace render::cpu
             {
                 for (size_t i = first; i < end; ++i)
                 {
-                    m_instances[i] = m_draw_of[i] == NO_DRAW ? ShadeInstance{}
-                                                             : shade_instance(
-                                                                   *scene, shade, frame.draws[m_draw_of[i]],
-                                                                   frame.instances[i], clip_from_camera
-                                                               );
+                    const uint32_t d = m_draw_of[i];
+                    m_instances[i] =
+                        d == NO_DRAW
+                            ? ShadeInstance{}
+                            : shade_instance(*scene, materials, frame.draws[d], frame.instances[i], clip_from_camera);
+                    if (solid)
+                    {
+                        copy3(
+                            m_solid_colors.data() + (i * RGB),
+                            solid_color(look.solid_color, frame, m_instances[i].material, i)
+                        );
+                    }
                 }
             }
         );
         out.instances = m_instances.data();
+        if (solid)
+        {
+            out.solid_colors = m_solid_colors.data();
+            const StudioRig rig = studio_rig(view);
+            copy3(out.rig[0], rig.key);
+            copy3(out.rig[1], rig.fill);
+            copy3(out.rig[2], rig.rim);
+            copy3(out.rig[3], rig.up);
+            for (size_t r = 0; r < 3; ++r)
+            {
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    out.view_rows[r][c] = view.view.m[c][r];
+                }
+            }
+        }
 
         m_lights.clear();
         for (const frame::Light &light : frame.lights)
@@ -843,7 +951,6 @@ namespace render::cpu
         out.height = view.render_height;
         out.ndc_x = out.width != 0 ? 2.0f / static_cast<float>(out.width) : 0.0f;
         out.ndc_y = out.height != 0 ? 2.0f / static_cast<float>(out.height) : 0.0f;
-        out.stand_in = look.style != frame::Style::Pbr || look.inspect != frame::Inspect::None;
         out.background = background;
         out.exposure = static_cast<float>(std::exp2(static_cast<double>(look.exposure)));
 
@@ -868,6 +975,16 @@ namespace render::cpu
             out.ground = &m_ground;
         }
         return out;
+    }
+
+    std::vector<float> matcap_image(const Kernels &kernels)
+    {
+        std::vector<float> texels(size_t{ MATCAP_SIZE } * MATCAP_SIZE * 2);
+        kernels.fill_matcap(texels.data());
+        std::ranges::transform(
+            texels, texels.begin(), [](float t) { return prep::half_to_float(prep::float_to_half(t)); }
+        );
+        return texels;
     }
 
     AoFrame

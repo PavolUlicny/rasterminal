@@ -14,6 +14,7 @@
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/raster.h"
 #include "src/render/cpu/shading.h"
+#include "src/render/styles.h"
 #include "src/scene/types.h"
 
 #include <algorithm>
@@ -59,6 +60,12 @@ namespace render::cpu::RASTERMINAL_ISA
         alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
         alignas(32) constexpr int32_t lane_bit[8] = { 1, 2, 4, 8, 16, 32, 64, 128 };
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#define RASTERMINAL_ALWAYS_INLINE __forceinline
+#else
+#define RASTERMINAL_ALWAYS_INLINE inline __attribute__((always_inline))
+#endif
+
         // The largest half float: HDR values are clamped to it before any store (PLAN 5.1).
         constexpr float MAX_HALF = 65504.0f;
         // The display color of covered pixels in styles not shaded yet, linear.
@@ -86,6 +93,8 @@ namespace render::cpu::RASTERMINAL_ISA
         };
 
         constexpr uint32_t NORMAL_BIT = 1u << slot_index(CoreSlot::Normal);
+        constexpr uint32_t BASE_COLOR_BIT = 1u << slot_index(CoreSlot::BaseColor);
+        constexpr uint32_t ALL_SLOTS = ~0u;
 
         // A hint to start loading the cache line at `p`. A compiler without one of these skips it.
         // GCC finds a function that does nothing but prefetch const and deletes calls to it, so
@@ -139,11 +148,13 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        void setup(const ShadeInstance &in, uint32_t primitive, Triangle &t) noexcept
+        // With the coordinates of the material's textured slots among `slots`. One function for
+        // every shading variant: GCC stops inlining reconstruct::facing_normals into more than one.
+        void setup(const ShadeInstance &in, uint32_t primitive, uint32_t slots, Triangle &t) noexcept
         {
             const uint32_t *index = in.indices + (size_t{ primitive } * 3);
             const float sign = reconstruct::facing_normals(in, index, t.edge, t.position, t.normal, t.geometric);
-            t.used_slots = in.material->textured_slots;
+            t.used_slots = in.material->textured_slots & slots;
             const bool mapped = (t.used_slots & NORMAL_BIT) != 0;
             if (mapped && in.tangents != nullptr)
             {
@@ -193,7 +204,8 @@ namespace render::cpu::RASTERMINAL_ISA
             alignas(32) float uv[TEXTURE_SLOTS][3][2][8];
         };
 
-        void put(Lanes &l, size_t lane, const Triangle &t) noexcept
+        // A triangle setup set up, its vertex colors with `Colors`.
+        template <bool Colors> void put(Lanes &l, size_t lane, const Triangle &t) noexcept
         {
             for (size_t k = 0; k < 3; ++k)
             {
@@ -202,7 +214,10 @@ namespace render::cpu::RASTERMINAL_ISA
                     l.edge[k][c][lane] = t.edge[k][c];
                     l.position[c][k][lane] = t.position[k][c];
                     l.normal[c][k][lane] = t.normal[k][c];
-                    l.color[c][k][lane] = t.color[k][c];
+                    if constexpr (Colors)
+                    {
+                        l.color[c][k][lane] = t.color[k][c];
+                    }
                 }
                 l.geometric[k][lane] = t.geometric[k];
             }
@@ -263,6 +278,21 @@ namespace render::cpu::RASTERMINAL_ISA
             return reconstruct::slot_coords(slot, bc, u, v);
         }
 
+        // The base color of PLAN 5.4.2, which unlit materials show: the factor times the base color
+        // texture times the vertex color.
+        real3 base_color_of(const ShadeMaterial &m, const Barycentrics &bc, const Lanes &l, const float *srgb) noexcept
+        {
+            real3 color(m.base_color[0], m.base_color[1], m.base_color[2]);
+            const ShadeSlot &slot = m.slots[slot_index(CoreSlot::BaseColor)];
+            if (slot.texture != nullptr)
+            {
+                const wide::real4 texel =
+                    sample_slot(slot, slot_coords(slot, bc, l.uv[slot_index(CoreSlot::BaseColor)]), true, srgb);
+                color = color * real3(texel.x, texel.y, texel.z);
+            }
+            return color * real3(at(bc, l.color[0]), at(bc, l.color[1]), at(bc, l.color[2]));
+        }
+
         // The material inputs of PLAN 5.4.2.
         struct Surface
         {
@@ -296,7 +326,6 @@ namespace render::cpu::RASTERMINAL_ISA
             s.f0 = real3(m.specular[0], m.specular[1], m.specular[2]);
             s.normal = n;
             s.occlusion = f32x8(1.0f);
-            // TODO(5.2): look.textures off skips the samples below.
             const auto slot = [&m](CoreSlot k) -> const ShadeSlot & { return m.slots[slot_index(k)]; };
             const auto uv = [&l](CoreSlot k) -> const float(&)[3][2][8] { return l.uv[slot_index(k)]; };
             const auto sampled = [&](CoreSlot k, bool srgb_color)
@@ -379,7 +408,9 @@ namespace render::cpu::RASTERMINAL_ISA
             return s;
         }
 
-        Surface merge(const m32x8 &m, const Surface &a, const Surface &b) noexcept
+        // Inlined by force, as put_opacity is: the shading variants bring this file to GCC's
+        // inline-unit-growth limit, past which it leaves both out of line in PBR shading.
+        RASTERMINAL_ALWAYS_INLINE Surface merge(const m32x8 &m, const Surface &a, const Surface &b) noexcept
         {
             return { wide::select(m, a.base_color, b.base_color), simd::select(m, a.metallic, b.metallic),
                      simd::select(m, a.roughness, b.roughness),   simd::select(m, a.ior, b.ior),
@@ -797,7 +828,8 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // Triangle `primitive` of `in` into lane `lane`, with the defaults of set_up_mask in
         // raster_isa.cpp for a primitive without the coordinates or colors.
-        void put_opacity(OpacityLanes &o, size_t lane, const ShadeInstance &in, uint32_t primitive) noexcept
+        RASTERMINAL_ALWAYS_INLINE void
+        put_opacity(OpacityLanes &o, size_t lane, const ShadeInstance &in, uint32_t primitive) noexcept
         {
             const uint32_t *index = in.indices + (size_t{ primitive } * 3);
             constexpr float unorm16 = 1.0f / 65535.0f;
@@ -828,13 +860,14 @@ namespace render::cpu::RASTERMINAL_ISA
             f32x8 *opacity = nullptr;
         };
 
-        // The radiance of the covered lanes of `run`. `Compiled` is the set of layers whose hooks
-        // the run has compiled in (layers.h). Transparent fragments shade through the same
-        // instantiations as opaque pixels, choosing their extra work at run time: a third
-        // instantiation made GCC inline less of the shading shade_tile calls, which slowed opaque
-        // scenes.
-        template <uint32_t Compiled>
-        real3 shade_run(
+        // Puts the triangle of each lane of `run` into `lanes`, and its material into `materials`:
+        // lanes without geometry repeat the first covered lane, so every lane holds a finite
+        // triangle. Only lanes whose triangle changed are set up, as setup does for `Slots`, and
+        // for transparent fragments their opacity inputs go to `opacity`. Afterwards `lane_keys`
+        // holds each lane's (instance, primitive) key. Inlined by force, so that each shading
+        // variant compiles it into its own loop.
+        template <uint32_t Slots, bool Colors>
+        RASTERMINAL_ALWAYS_INLINE void load_lanes(
             const ShadeFrame &f,
             const Run &run,
             uint32_t covered,
@@ -842,16 +875,14 @@ namespace render::cpu::RASTERMINAL_ISA
             std::array<uint64_t, 8> &lane_keys,
             Triangle &cached,
             uint64_t &cached_key,
-            const FragmentOutputs &out
+            OpacityLanes *opacity,
+            std::array<const ShadeMaterial *, 8> &materials
         ) noexcept
         {
-            std::array<const ShadeMaterial *, 8> materials{};
             std::array<uint64_t, 8> keys{};
             uint32_t changed = 0;
             for (size_t i = 0; i < 8; ++i)
             {
-                // Lanes without geometry repeat the first covered lane, so every lane holds a
-                // finite triangle.
                 const size_t from = (covered & (1u << i)) != 0 ? i : static_cast<size_t>(std::countr_zero(covered));
                 const uint32_t instance = run.instance[from];
                 const uint32_t primitive = run.primitive[from];
@@ -873,15 +904,15 @@ namespace render::cpu::RASTERMINAL_ISA
                     {
                         prefetch(in.normals + index[k]);
                     }
-                    if (in.colors != nullptr)
+                    if (Colors && in.colors != nullptr)
                     {
                         prefetch(in.colors + index[k]);
                     }
-                    if (in.tangents != nullptr)
+                    if ((Slots & NORMAL_BIT) != 0 && in.tangents != nullptr)
                     {
                         prefetch(in.tangents + index[k]);
                     }
-                    for (uint32_t used = in.material->textured_slots; used != 0; used &= used - 1)
+                    for (uint32_t used = in.material->textured_slots & Slots; used != 0; used &= used - 1)
                     {
                         const vec2 *uvs = in.uvs[static_cast<size_t>(std::countr_zero(used))];
                         if (uvs != nullptr)
@@ -897,28 +928,73 @@ namespace render::cpu::RASTERMINAL_ISA
                 const uint64_t key = keys[i];
                 if (key != cached_key)
                 {
-                    setup(f.instances[key >> 32U], static_cast<uint32_t>(key), cached);
+                    setup(f.instances[key >> 32U], static_cast<uint32_t>(key), Slots, cached);
                     cached_key = key;
                 }
-                put(lanes, i, cached);
-                if (out.lanes != nullptr)
+                put<Colors>(lanes, i, cached);
+                if (opacity != nullptr)
                 {
-                    put_opacity(*out.lanes, i, f.instances[key >> 32U], static_cast<uint32_t>(key));
+                    put_opacity(*opacity, i, f.instances[key >> 32U], static_cast<uint32_t>(key));
                 }
                 lane_keys[i] = key;
             }
+        }
+
+        // The shading normal without a normal map, unit and toward the viewer's side, and the
+        // unnormalized normal a normal map perturbs: the interpolated vertex normal, or the
+        // geometric one with flat shading or where the interpolated one cancels to 0. Inlined by
+        // force: GCC keeps it out of line, which passes the result through memory.
+        struct Normals
+        {
+            real3 unit;
+            real3 mesh;
+        };
+
+        template <bool Flat>
+        RASTERMINAL_ALWAYS_INLINE Normals normals_of(const Lanes &lanes, const Barycentrics &bc) noexcept
+        {
+            const real3 geometric = wide::normalize(lanes3(lanes.geometric));
+            if constexpr (Flat)
+            {
+                return { geometric, geometric };
+            }
+            else
+            {
+                const real3 interpolated(at(bc, lanes.normal[0]), at(bc, lanes.normal[1]), at(bc, lanes.normal[2]));
+                const f32x8 squared = wide::dot(interpolated, interpolated);
+                const m32x8 smooth = squared > 0.0f;
+                return { wide::select(smooth, interpolated * wide::rsqrt(squared), geometric),
+                         wide::select(smooth, interpolated, geometric) };
+            }
+        }
+
+        // The PBR radiance of the covered lanes of `run`. `Compiled` is the set of layers whose hooks
+        // the run has compiled in (layers.h). Transparent fragments shade through the same
+        // instantiations as opaque pixels, choosing their extra work at run time: a third
+        // instantiation made GCC inline less of the shading shade_tile calls, which slowed opaque
+        // scenes.
+        template <uint32_t Compiled, bool Flat>
+        real3 shade_run(
+            const ShadeFrame &f,
+            const Run &run,
+            uint32_t covered,
+            Lanes &lanes,
+            std::array<uint64_t, 8> &lane_keys,
+            Triangle &cached,
+            uint64_t &cached_key,
+            const FragmentOutputs &out
+        ) noexcept
+        {
+            std::array<const ShadeMaterial *, 8> materials{};
+            load_lanes<ALL_SLOTS, true>(f, run, covered, lanes, lane_keys, cached, cached_key, out.lanes, materials);
 
             const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
 
             const real3 p(at(bc, lanes.position[0]), at(bc, lanes.position[1]), at(bc, lanes.position[2]));
-            const real3 interpolated(at(bc, lanes.normal[0]), at(bc, lanes.normal[1]), at(bc, lanes.normal[2]));
-            const real3 geometric = wide::normalize(lanes3(lanes.geometric));
-            const f32x8 squared = wide::dot(interpolated, interpolated);
-            const m32x8 smooth = squared > 0.0f;
-            // TODO(5.2): look.flat_shading takes the geometric normal, and the back-face tint marks
-            // back-facing pixels.
-            const real3 n = wide::select(smooth, interpolated * wide::rsqrt(squared), geometric);
-            const real3 frame_normal = wide::select(smooth, interpolated, geometric);
+            // TODO(5.2b): the back-face tint marks back-facing pixels.
+            const Normals normals = normals_of<Flat>(lanes, bc);
+            const real3 &n = normals.unit;
+            const real3 &frame_normal = normals.mesh;
 
             // Each distinct material evaluates for all lanes and keeps its own.
             Surface surface{};
@@ -992,6 +1068,134 @@ namespace render::cpu::RASTERMINAL_ISA
             }
             // Unlit materials take their base color, unlit by anything.
             return unlit == 0 ? radiance : wide::select(lanes_of(unlit), surface.base_color, radiance);
+        }
+
+        // The matcap texels (ShadeFrame::matcap) at `uv` with Vulkan's bilinear filter and clamped
+        // edges: texel (i, j) has its center at ((i + 0.5) / MATCAP_SIZE, (j + 0.5) / MATCAP_SIZE).
+        wide::real2 matcap_at(const float *matcap, const wide::real2 &uv) noexcept
+        {
+            constexpr auto size = static_cast<float>(MATCAP_SIZE);
+            constexpr auto last = static_cast<int32_t>(MATCAP_SIZE - 1);
+            // Clamped to one texel beyond the image so the integer conversion cannot overflow; unit
+            // normals read inside it.
+            const f32x8 x = simd::min(simd::max((uv.x * size) - 0.5f, f32x8(-1.0f)), f32x8(size));
+            const f32x8 y = simd::min(simd::max((uv.y * size) - 0.5f, f32x8(-1.0f)), f32x8(size));
+            const f32x8 floor_x = simd::floor(x);
+            const f32x8 floor_y = simd::floor(y);
+            const f32x8 fx = x - floor_x;
+            const f32x8 fy = y - floor_y;
+            const i32x8 i = simd::trunc_to_i32(floor_x);
+            const i32x8 j = simd::trunc_to_i32(floor_y);
+            const auto held = [](const i32x8 &v) { return simd::min(simd::max(v, i32x8(0)), i32x8(last)); };
+            const i32x8 x0 = held(i) * 2;
+            const i32x8 x1 = held(i + 1) * 2;
+            const i32x8 row0 = held(j) * static_cast<int32_t>(MATCAP_SIZE * 2);
+            const i32x8 row1 = held(j + 1) * static_cast<int32_t>(MATCAP_SIZE * 2);
+            const auto channel = [&](int32_t c)
+            {
+                const f32x8 top =
+                    (simd::gather(matcap, row0 + x0 + c) * (1.0f - fx)) + (simd::gather(matcap, row0 + x1 + c) * fx);
+                const f32x8 bottom =
+                    (simd::gather(matcap, row1 + x0 + c) * (1.0f - fx)) + (simd::gather(matcap, row1 + x1 + c) * fx);
+                return (top * (1.0f - fy)) + (bottom * fy);
+            };
+            return { channel(0), channel(1) };
+        }
+
+        // The Solid radiance (PLAN 5.8.1) of the lanes load_lanes put into `lanes`, their albedo
+        // from ShadeFrame::solid_colors. Inlined by force, as normals_of is.
+        template <ShadeStyle Style, bool Flat>
+        RASTERMINAL_ALWAYS_INLINE real3 solid_radiance(
+            const ShadeFrame &f,
+            const Run &run,
+            const Lanes &lanes,
+            const Barycentrics &bc,
+            const std::array<uint64_t, 8> &lane_keys
+        ) noexcept
+        {
+            const real3 n = normals_of<Flat>(lanes, bc).unit;
+            alignas(32) std::array<int32_t, 8> first{};
+            for (size_t i = 0; i < first.size(); ++i)
+            {
+                first[i] = static_cast<int32_t>(lane_keys[i] >> 32U) * 3;
+            }
+            const i32x8 color = simd::load(first.data());
+            const real3 albedo(
+                simd::gather(f.solid_colors, color), simd::gather(f.solid_colors, color + 1),
+                simd::gather(f.solid_colors, color + 2)
+            );
+            wide::real2 t;
+            if constexpr (Style == ShadeStyle::SolidStudio)
+            {
+                const real3 p(at(bc, lanes.position[0]), at(bc, lanes.position[1]), at(bc, lanes.position[2]));
+                const real3 v = f.orthographic ? broadcast(f.toward_eye) : wide::normalize(-p);
+                const f32x8 ao = run.ao != nullptr ? ao_of(run.ao) : f32x8(1.0f);
+                t = wide::studio_terms(
+                    n, v, broadcast(f.rig[0]), broadcast(f.rig[1]), broadcast(f.rig[2]), broadcast(f.rig[3]), ao
+                );
+            }
+            else
+            {
+                static_assert(Style == ShadeStyle::SolidMatcap);
+                t = matcap_at(f.matcap, wide::matcap_uv(rotate(f.view_rows, n)));
+            }
+            return (albedo * t.x) + real3(t.y, t.y, t.y);
+        }
+
+        // The radiance of the covered lanes of `run` in the Solid and Unlit styles (PLAN 5.8.1),
+        // which read only the normal, the albedo and AO, or the base color. Transparent fragments
+        // (`Fragments`) also take their opacity, and multiply lanes their base color.
+        template <ShadeStyle Style, bool Flat, bool Fragments>
+        real3 shade_styled(
+            const ShadeFrame &f,
+            const Run &run,
+            uint32_t covered,
+            Lanes &lanes,
+            std::array<uint64_t, 8> &lane_keys,
+            Triangle &cached,
+            uint64_t &cached_key,
+            const FragmentOutputs &out
+        ) noexcept
+        {
+            constexpr bool unlit = Style == ShadeStyle::Unlit;
+            constexpr bool base = unlit || Fragments;
+            std::array<const ShadeMaterial *, 8> materials{};
+            load_lanes<base ? BASE_COLOR_BIT : 0u, base>(
+                f, run, covered, lanes, lane_keys, cached, cached_key, Fragments ? out.lanes : nullptr, materials
+            );
+            const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
+            real3 color(0.0f);
+            if constexpr (!unlit)
+            {
+                color = solid_radiance<Style, Flat>(f, run, lanes, bc, lane_keys);
+            }
+            if constexpr (base)
+            {
+                const uint32_t based = unlit ? covered : out.base_only & covered;
+                for (uint32_t pending = covered; pending != 0;)
+                {
+                    const ShadeMaterial *m = materials[static_cast<size_t>(std::countr_zero(pending))];
+                    uint32_t group = 0;
+                    for (uint32_t i = 0; i < 8; ++i)
+                    {
+                        group |= materials[i] == m ? (pending & (1u << i)) : 0u;
+                    }
+                    if constexpr (Fragments)
+                    {
+                        const f32x8 opacity = opacity_of(*m, bc, *out.lanes);
+                        *out.opacity =
+                            group == covered ? opacity : simd::select(lanes_of(group), opacity, *out.opacity);
+                    }
+                    const uint32_t taken = group & based;
+                    if (taken != 0)
+                    {
+                        const real3 b = base_color_of(*m, bc, lanes, f.srgb_table);
+                        color = taken == covered ? b : wide::select(lanes_of(taken), b, color);
+                    }
+                    pending &= ~group;
+                }
+            }
+            return color;
         }
 
         // The ground catcher's transmittance 1 - s at the run at render pixel (x0, y), whose ids
@@ -1152,119 +1356,247 @@ namespace render::cpu::RASTERMINAL_ISA
             }
             return wide::tonemap_none(c);
         }
+
+        // shade_tile in one shading variant, inlined by force into the function that runs it:
+        // GCC keeps a function this large out of line even where it has one caller.
+        template <ShadeStyle Style, bool Flat>
+        RASTERMINAL_ALWAYS_INLINE void
+        shade_rows(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
+        {
+            const uint32_t end_y = tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y;
+            // The triangle each lane of `lanes` holds and the last one set up, by (instance,
+            // primitive) key; no pixel has the all-ones key.
+            Lanes lanes{};
+            std::array<uint64_t, 8> lane_keys{};
+            lane_keys.fill(~uint64_t{ 0 });
+            Triangle cached{};
+            uint64_t cached_key = ~uint64_t{ 0 };
+            // A PBR tile without layered materials runs the instantiation without hooks.
+            [[maybe_unused]] const bool layered = Style == ShadeStyle::Pbr && tile_layers(frame, tile, end_y) != 0;
+            for (uint32_t row = 0; row < end_y; ++row)
+            {
+                for (uint32_t column = 0; column < TILE_SIZE; column += 8)
+                {
+                    const size_t offset = (size_t{ row } * TILE_SIZE) + column;
+                    const simd::u32x8 ids = simd::loadu(tile.instance + offset);
+                    const m32x8 hit = ids != simd::u32x8(NO_GEOMETRY);
+                    const uint32_t covered = simd::bitmask(hit);
+                    // composite_tile reads no radiance for a run without geometry.
+                    if (covered == 0)
+                    {
+                        continue;
+                    }
+                    const m32x8 on_ground = ids == simd::u32x8(GROUND_INSTANCE);
+                    const uint32_t ground = frame.ground != nullptr ? simd::bitmask(on_ground) : 0u;
+                    const uint32_t drawn = covered & ~ground;
+                    real3 l(0.0f);
+                    if (!frame.stand_in && drawn != 0)
+                    {
+                        const Run run = row_run(frame, tile, offset, tile.x + column, tile.y + row);
+                        if constexpr (Style == ShadeStyle::Pbr)
+                        {
+                            l = layered
+                                    ? shade_run<ALL_LAYERS, Flat>(
+                                          frame, run, drawn, lanes, lane_keys, cached, cached_key, {}
+                                      )
+                                    : shade_run<0, Flat>(frame, run, drawn, lanes, lane_keys, cached, cached_key, {});
+                        }
+                        else
+                        {
+                            l = shade_styled<Style, Flat, false>(
+                                frame, run, drawn, lanes, lane_keys, cached, cached_key, {}
+                            );
+                        }
+                        // NaN becomes 0 before the clamp to the half range.
+                        l = wide::select(hit, wide::min(wide::max(l, 0.0f), MAX_HALF), real3(0.0f));
+                    }
+                    f32x8 t = simd::select(hit, f32x8(0.0f), f32x8(1.0f));
+                    if (ground != 0)
+                    {
+                        // The catcher writes no radiance (PLAN 5.9).
+                        l = wide::select(on_ground, real3(0.0f), l);
+                        const f32x8 ao = tile.ao != nullptr ? ao_of(tile.ao + offset) : f32x8(1.0f);
+                        t = simd::select(
+                            on_ground, ground_transmittance(frame, tile, offset, tile.x + column, tile.y + row, ao), t
+                        );
+                    }
+                    simd::storeu(radiance.r + offset, l.x);
+                    simd::storeu(radiance.g + offset, l.y);
+                    simd::storeu(radiance.b + offset, l.z);
+                    simd::storeu(radiance.tr + offset, t);
+                }
+            }
+        }
+
+        // shade_fragments in one shading variant, inlined by force as shade_rows is.
+        template <ShadeStyle Style, bool Flat>
+        RASTERMINAL_ALWAYS_INLINE void
+        shade_fragment_runs(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept
+        {
+            Lanes lanes{};
+            std::array<uint64_t, 8> lane_keys{};
+            lane_keys.fill(~uint64_t{ 0 });
+            Triangle cached{};
+            uint64_t cached_key = ~uint64_t{ 0 };
+            OpacityLanes opacity_lanes{};
+            const size_t count = arena.count;
+            for (size_t first = 0; first < count; first += 8)
+            {
+                const size_t lanes_used = count - first < 8 ? count - first : 8;
+                alignas(32) std::array<uint32_t, 8> instance{};
+                alignas(32) std::array<uint32_t, 8> primitive{};
+                alignas(32) std::array<int32_t, 8> x{};
+                alignas(32) std::array<int32_t, 8> y{};
+                FragmentOutputs out{ .lanes = &opacity_lanes };
+                for (size_t l = 0; l < lanes_used; ++l)
+                {
+                    const Fragment &fragment = arena.fragments[first + l];
+                    instance[l] = fragment.instance;
+                    primitive[l] = fragment.primitive & PRIMITIVE_INDEX;
+                    x[l] = static_cast<int32_t>(tile.x + (fragment.pixel % TILE_SIZE));
+                    y[l] = static_cast<int32_t>(tile.y + (fragment.pixel / TILE_SIZE));
+                    const bool multiply =
+                        fragment.primitive >> BLEND_MODE_SHIFT == static_cast<uint32_t>(prep::BlendMode::Multiply);
+                    out.base_only |= multiply ? 1u << l : 0u;
+                }
+                // NDC y as reconstruct::center_y computes it, per lane.
+                const Run run{ .px = reconstruct::center_x(simd::load(x.data()), frame.ndc_x),
+                               .py = 1.0f - ((simd::to_f32(simd::load(y.data())) + 0.5f) * frame.ndc_y),
+                               .instance = instance.data(),
+                               .primitive = primitive.data() };
+                const uint32_t covered = (1u << lanes_used) - 1;
+                f32x8 opacity(0.0f);
+                out.opacity = &opacity;
+                real3 color(0.0f);
+                if constexpr (Style == ShadeStyle::Pbr)
+                {
+                    // With every layer's hooks, which test each material's own mask, so one
+                    // instantiation serves frames with and without layers.
+                    color = shade_run<ALL_LAYERS, Flat>(frame, run, covered, lanes, lane_keys, cached, cached_key, out);
+                }
+                else
+                {
+                    color =
+                        shade_styled<Style, Flat, true>(frame, run, covered, lanes, lane_keys, cached, cached_key, out);
+                }
+                // NaN becomes 0 before the clamp to the half range, as for opaque pixels.
+                color = wide::min(wide::max(color, 0.0f), MAX_HALF);
+                alignas(32) std::array<std::array<float, 8>, 4> channels{};
+                simd::store(channels[0].data(), color.x);
+                simd::store(channels[1].data(), color.y);
+                simd::store(channels[2].data(), color.z);
+                simd::store(channels[3].data(), opacity);
+                for (size_t l = 0; l < lanes_used; ++l)
+                {
+                    Fragment &fragment = arena.fragments[first + l];
+                    for (size_t c = 0; c < 4; ++c)
+                    {
+                        fragment.color[c] = channels[c][l];
+                    }
+                }
+            }
+        }
+
+        // The variants other than PBR without flat shading, out of line: that one stays inlined in
+        // the kernels as it was before the others existed, and tools/check_vectorized.py finds
+        // each tile variant by its symbol.
+        template <ShadeStyle Style, bool Flat>
+        RASTERMINAL_NOINLINE void
+        shade_tile_variant(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
+        {
+            shade_rows<Style, Flat>(frame, tile, radiance);
+        }
+
+        template <ShadeStyle Style, bool Flat>
+        RASTERMINAL_NOINLINE void
+        shade_fragments_variant(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept
+        {
+            shade_fragment_runs<Style, Flat>(frame, tile, arena);
+        }
     } // namespace
 
+    // The style and flat shading pick the variant per tile (PLAN 5.10). Unlit reads no normal.
     void RASTERMINAL_KERNEL_CALL
     shade_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
-        const uint32_t end_y = tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y;
-        // The triangle each lane of `lanes` holds and the last one set up, by (instance,
-        // primitive) key; no pixel has the all-ones key.
-        Lanes lanes{};
-        std::array<uint64_t, 8> lane_keys{};
-        lane_keys.fill(~uint64_t{ 0 });
-        Triangle cached{};
-        uint64_t cached_key = ~uint64_t{ 0 };
-        // A tile without layered materials runs the instantiation without hooks.
-        const bool layered = tile_layers(frame, tile, end_y) != 0;
-        for (uint32_t row = 0; row < end_y; ++row)
+        const bool flat = frame.flat_shading;
+        switch (frame.style)
         {
-            for (uint32_t column = 0; column < TILE_SIZE; column += 8)
+        case ShadeStyle::Pbr:
+            if (flat)
             {
-                const size_t offset = (size_t{ row } * TILE_SIZE) + column;
-                const simd::u32x8 ids = simd::loadu(tile.instance + offset);
-                const m32x8 hit = ids != simd::u32x8(NO_GEOMETRY);
-                const uint32_t covered = simd::bitmask(hit);
-                // composite_tile reads no radiance for a run without geometry.
-                if (covered == 0)
-                {
-                    continue;
-                }
-                const m32x8 on_ground = ids == simd::u32x8(GROUND_INSTANCE);
-                const uint32_t ground = frame.ground != nullptr ? simd::bitmask(on_ground) : 0u;
-                const uint32_t drawn = covered & ~ground;
-                real3 l(0.0f);
-                if (!frame.stand_in && drawn != 0)
-                {
-                    const Run run = row_run(frame, tile, offset, tile.x + column, tile.y + row);
-                    l = layered ? shade_run<ALL_LAYERS>(frame, run, drawn, lanes, lane_keys, cached, cached_key, {})
-                                : shade_run<0>(frame, run, drawn, lanes, lane_keys, cached, cached_key, {});
-                    // NaN becomes 0 before the clamp to the half range.
-                    l = wide::select(hit, wide::min(wide::max(l, 0.0f), MAX_HALF), real3(0.0f));
-                }
-                f32x8 t = simd::select(hit, f32x8(0.0f), f32x8(1.0f));
-                if (ground != 0)
-                {
-                    // The catcher writes no radiance (PLAN 5.9).
-                    l = wide::select(on_ground, real3(0.0f), l);
-                    const f32x8 ao = tile.ao != nullptr ? ao_of(tile.ao + offset) : f32x8(1.0f);
-                    t = simd::select(
-                        on_ground, ground_transmittance(frame, tile, offset, tile.x + column, tile.y + row, ao), t
-                    );
-                }
-                simd::storeu(radiance.r + offset, l.x);
-                simd::storeu(radiance.g + offset, l.y);
-                simd::storeu(radiance.b + offset, l.z);
-                simd::storeu(radiance.tr + offset, t);
+                shade_tile_variant<ShadeStyle::Pbr, true>(frame, tile, radiance);
             }
+            else
+            {
+                shade_rows<ShadeStyle::Pbr, false>(frame, tile, radiance);
+            }
+            return;
+        case ShadeStyle::SolidStudio:
+            if (flat)
+            {
+                shade_tile_variant<ShadeStyle::SolidStudio, true>(frame, tile, radiance);
+            }
+            else
+            {
+                shade_tile_variant<ShadeStyle::SolidStudio, false>(frame, tile, radiance);
+            }
+            return;
+        case ShadeStyle::SolidMatcap:
+            if (flat)
+            {
+                shade_tile_variant<ShadeStyle::SolidMatcap, true>(frame, tile, radiance);
+            }
+            else
+            {
+                shade_tile_variant<ShadeStyle::SolidMatcap, false>(frame, tile, radiance);
+            }
+            return;
+        case ShadeStyle::Unlit:
+            shade_tile_variant<ShadeStyle::Unlit, false>(frame, tile, radiance);
+            return;
         }
     }
 
     void RASTERMINAL_KERNEL_CALL
     shade_fragments(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept
     {
-        Lanes lanes{};
-        std::array<uint64_t, 8> lane_keys{};
-        lane_keys.fill(~uint64_t{ 0 });
-        Triangle cached{};
-        uint64_t cached_key = ~uint64_t{ 0 };
-        OpacityLanes opacity_lanes{};
-        const size_t count = arena.count;
-        for (size_t first = 0; first < count; first += 8)
+        const bool flat = frame.flat_shading;
+        switch (frame.style)
         {
-            const size_t lanes_used = count - first < 8 ? count - first : 8;
-            alignas(32) std::array<uint32_t, 8> instance{};
-            alignas(32) std::array<uint32_t, 8> primitive{};
-            alignas(32) std::array<int32_t, 8> x{};
-            alignas(32) std::array<int32_t, 8> y{};
-            FragmentOutputs out{ .lanes = &opacity_lanes };
-            for (size_t l = 0; l < lanes_used; ++l)
+        case ShadeStyle::Pbr:
+            if (flat)
             {
-                const Fragment &fragment = arena.fragments[first + l];
-                instance[l] = fragment.instance;
-                primitive[l] = fragment.primitive & PRIMITIVE_INDEX;
-                x[l] = static_cast<int32_t>(tile.x + (fragment.pixel % TILE_SIZE));
-                y[l] = static_cast<int32_t>(tile.y + (fragment.pixel / TILE_SIZE));
-                const bool multiply =
-                    fragment.primitive >> BLEND_MODE_SHIFT == static_cast<uint32_t>(prep::BlendMode::Multiply);
-                out.base_only |= multiply ? 1u << l : 0u;
+                shade_fragments_variant<ShadeStyle::Pbr, true>(frame, tile, arena);
             }
-            // NDC y as reconstruct::center_y computes it, per lane.
-            const Run run{ .px = reconstruct::center_x(simd::load(x.data()), frame.ndc_x),
-                           .py = 1.0f - ((simd::to_f32(simd::load(y.data())) + 0.5f) * frame.ndc_y),
-                           .instance = instance.data(),
-                           .primitive = primitive.data() };
-            const uint32_t covered = (1u << lanes_used) - 1;
-            f32x8 opacity(0.0f);
-            out.opacity = &opacity;
-            // With every layer's hooks, which test each material's own mask, so one instantiation
-            // serves frames with and without layers.
-            real3 color = shade_run<ALL_LAYERS>(frame, run, covered, lanes, lane_keys, cached, cached_key, out);
-            // NaN becomes 0 before the clamp to the half range, as for opaque pixels.
-            color = wide::min(wide::max(color, 0.0f), MAX_HALF);
-            alignas(32) std::array<std::array<float, 8>, 4> channels{};
-            simd::store(channels[0].data(), color.x);
-            simd::store(channels[1].data(), color.y);
-            simd::store(channels[2].data(), color.z);
-            simd::store(channels[3].data(), opacity);
-            for (size_t l = 0; l < lanes_used; ++l)
+            else
             {
-                Fragment &fragment = arena.fragments[first + l];
-                for (size_t c = 0; c < 4; ++c)
-                {
-                    fragment.color[c] = channels[c][l];
-                }
+                shade_fragment_runs<ShadeStyle::Pbr, false>(frame, tile, arena);
             }
+            return;
+        case ShadeStyle::SolidStudio:
+            if (flat)
+            {
+                shade_fragments_variant<ShadeStyle::SolidStudio, true>(frame, tile, arena);
+            }
+            else
+            {
+                shade_fragments_variant<ShadeStyle::SolidStudio, false>(frame, tile, arena);
+            }
+            return;
+        case ShadeStyle::SolidMatcap:
+            if (flat)
+            {
+                shade_fragments_variant<ShadeStyle::SolidMatcap, true>(frame, tile, arena);
+            }
+            else
+            {
+                shade_fragments_variant<ShadeStyle::SolidMatcap, false>(frame, tile, arena);
+            }
+            return;
+        case ShadeStyle::Unlit:
+            shade_fragments_variant<ShadeStyle::Unlit, false>(frame, tile, arena);
+            return;
         }
     }
 
@@ -1415,17 +1747,11 @@ namespace render::cpu::RASTERMINAL_ISA
             f32x8 alpha;
         };
 
-        // Inlined by force: GCC keeps it out of line, and passing each run's vectors through memory
-        // cost the composite 8%. Inlining encode as well slowed shade_tile by 3%.
-#if defined(_MSC_VER) && !defined(__clang__)
-#define RASTERMINAL_COMPOSITE_INLINE __forceinline
-#else
-#define RASTERMINAL_COMPOSITE_INLINE inline __attribute__((always_inline))
-#endif
-
         // Tone mapping, the stand-in and the background blend of one run of eight samples. A run
-        // that is not tinted has gray transmittance, all of it in t.x.
-        RASTERMINAL_COMPOSITE_INLINE Composited composite_values(
+        // that is not tinted has gray transmittance, all of it in t.x. Inlined by force: GCC keeps
+        // it out of line, and passing each run's vectors through memory cost the composite 8%.
+        // Inlining encode as well slowed shade_tile by 3%.
+        RASTERMINAL_ALWAYS_INLINE Composited composite_values(
             const ShadeFrame &f,
             const real3 &exposed,
             const real3 &t,

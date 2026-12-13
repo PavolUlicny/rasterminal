@@ -271,6 +271,11 @@ namespace render::cpu
         // Fills Output::word_rg_table and word_b_table for this level, WORD_RG_TABLE.buckets() and
         // WORD_B_TABLE.buckets() entries.
         void(RASTERMINAL_KERNEL_CALL *fill_word_tables)(int32_t *rg, int32_t *b) noexcept = nullptr;
+        // Fills the Solid style's matcap (ShadeFrame::matcap) before its rounding to half
+        // precision: texel (i, j), j counted from the top, is studio_terms of matcap_normal at its
+        // center seen along -z with the rig in view space (render::STUDIO_KEY, STUDIO_FILL,
+        // STUDIO_RIM and up +y) and no occlusion, its x then its y, MATCAP_SIZE squared pairs.
+        void(RASTERMINAL_KERNEL_CALL *fill_matcap)(float *texels) noexcept = nullptr;
         // Evaluates the environment lookups the kernels use on `arrays` (EnvironmentProbe), for
         // the tests.
         void(RASTERMINAL_KERNEL_CALL *environment_probe)(
