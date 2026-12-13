@@ -69,9 +69,10 @@ VARIANTS = (
     Variant("back-faces-highlighted", ("--backface-highlight",)),
     Variant("textures-off", ("--no-textures",)),
     Variant("shadows", ("--shadows",), ("LightsPunctualLamp", "spot_wide")),
-    Variant("ground-color", ("--ground", "--background", "color")),
-    Variant("ground-gradient", ("--ground", "--background", "gradient")),
-    Variant("ground-environment", ("--ground", "--background", "environment")),
+    # The ground only catches shadows, so without them it draws nothing.
+    Variant("ground-color", ("--ground", "--shadows", "--background", "color")),
+    Variant("ground-gradient", ("--ground", "--shadows", "--background", "gradient")),
+    Variant("ground-environment", ("--ground", "--shadows", "--background", "environment")),
     Variant("ao-on", ("--ao",)),
     Variant("ao-off", ("--no-ao",)),
     Variant("tone-mapping-agx", ("--tone-mapping", "agx")),
