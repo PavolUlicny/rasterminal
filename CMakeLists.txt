@@ -1038,15 +1038,16 @@ if(RASTERMINAL_BUILD_TESTS)
       tests/render/test_gpu_ao.cpp
       tests/render/test_gpu_selection.cpp
       tests/render/test_gpu_layer.cpp
+      tests/render/test_gpu_overlay.cpp
       tests/render/test_gpu_shading.cpp
       tests/render/test_gpu_shadows.cpp
       tests/render/test_gpu_shared_math.cpp
       tests/render/test_gpu_styles.cpp
       tests/render/test_gpu_transparency.cpp
       tests/render/test_gpu_visibility.cpp)
-    set_property(SOURCE tests/render/test_gpu_aa.cpp tests/render/test_gpu_shading.cpp
-      tests/render/test_gpu_shadows.cpp tests/render/test_gpu_shared_math.cpp tests/render/test_gpu_styles.cpp
-      tests/render/test_gpu_transparency.cpp APPEND PROPERTY
+    set_property(SOURCE tests/render/test_gpu_aa.cpp tests/render/test_gpu_overlay.cpp
+      tests/render/test_gpu_shading.cpp tests/render/test_gpu_shadows.cpp tests/render/test_gpu_shared_math.cpp
+      tests/render/test_gpu_styles.cpp tests/render/test_gpu_transparency.cpp APPEND PROPERTY
       COMPILE_OPTIONS $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
       ${RASTERMINAL_CLANG_CL_STRICT_FP})
     rasterminal_embed_shaders(rasterminal_tests NAMESPACE test_shaders DIR tests/render/shaders
