@@ -152,13 +152,15 @@ TEST(supersample, auto_follows_the_window_size)
 {
     using output::Protocol;
     ASSERT_EQ(auto_factor(Protocol::Kitty, CPU_BACKEND, 2560, 1440), 1u);
-    ASSERT_EQ(auto_factor(Protocol::Sixel, CPU_BACKEND, 640, 360), 2u);
+    ASSERT_EQ(auto_factor(Protocol::Sixel, CPU_BACKEND, 640, 360), 3u);
+    ASSERT_EQ(auto_factor(Protocol::Sixel, GPU_BACKEND, 1920, 1080), 3u);
     ASSERT_EQ(auto_factor(Protocol::Kitty, GPU_BACKEND, 2560, 1440), 2u);
     ASSERT_EQ(auto_factor(Protocol::Sixel, GPU_BACKEND, 640, 360), 4u);
-    // Blocks render one pixel per column and two per row: 80x24 and 300x80 cells.
+    // Blocks render one pixel per column and two per row: 80x24, 300x80 and 500x300 cells.
     ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 80, 48), 4u);
-    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 300, 160), 3u);
-    ASSERT_EQ(auto_factor(Protocol::Blocks, GPU_BACKEND, 300, 160), 3u);
+    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 300, 160), 4u);
+    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 500, 600), 2u);
+    ASSERT_EQ(auto_factor(Protocol::Blocks, GPU_BACKEND, 500, 600), 4u);
 }
 
 // lavapipe renders slower than the CPU backend, so a CPU-type Vulkan device takes the CPU budget.

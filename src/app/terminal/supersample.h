@@ -30,24 +30,30 @@ namespace app
     }
 
     // --supersample auto is the largest factor whose samples per frame fit a budget measured per
-    // output and backend kind. Factor F met the rule at the output's reference size W0xH0 (frame,
-    // render and encode, under 33 ms on five scenes; error against a 256-sample render at least
-    // 10% below F - 1's), so the budget is W0 * H0 * F^2 samples. Blocks were measured at
-    // 200x112 cells (200x224 pixels), sixel and kitty at 1280x720. CPU frames come from the CPU
-    // backend, GPU frames from an integrated GPU (Radeon 780M). On the CPU, blocks at 4 take at
-    // most 10 ms and factor 2 at 1280x720 takes 38 to 42 ms on Sponza's interior; on the 780M
-    // every output at 4 stays under 25 ms, so the GPU budgets and the CPU blocks budget are
-    // lower bounds.
+    // output and backend kind. The rule (frame, render and encode, under 33 ms on five scenes;
+    // error against a 256-sample render at least 10% below F - 1's) picked factor F at the
+    // output's reference size, blocks at 200x112 cells (200x224 pixels), sixel and kitty at
+    // 1280x720, with a slowest frame of T ms. The budget is the samples whose frame, scaled from
+    // T in proportion to samples, reaches 33 ms: the encode does not grow with the factor, so the
+    // scaling overestimates the time and the budget stays under the limit. CPU frames come from
+    // the CPU backend, GPU frames from an integrated GPU (Radeon 780M).
+    [[nodiscard]] constexpr uint64_t
+    sample_budget_at(uint32_t width, uint32_t height, uint32_t factor, uint32_t slowest_ms_tenths) noexcept
+    {
+        return samples(width, height, factor) * 330 / slowest_ms_tenths;
+    }
+
     struct SampleBudgets
     {
         uint64_t cpu = 0;
         uint64_t gpu = 0;
     };
-    inline constexpr SampleBudgets KITTY_SAMPLE_BUDGETS = { .cpu = samples(1280, 720, 1),
-                                                            .gpu = samples(1280, 720, 4) };
-    inline constexpr SampleBudgets BLOCKS_SAMPLE_BUDGETS = { .cpu = samples(200, 224, 4), .gpu = samples(200, 224, 4) };
-    inline constexpr SampleBudgets SIXEL_SAMPLE_BUDGETS = { .cpu = samples(1280, 720, 1),
-                                                            .gpu = samples(1280, 720, 4) };
+    inline constexpr SampleBudgets BLOCKS_SAMPLE_BUDGETS = { .cpu = sample_budget_at(200, 224, 4, 100),
+                                                             .gpu = sample_budget_at(200, 224, 4, 26) };
+    inline constexpr SampleBudgets SIXEL_SAMPLE_BUDGETS = { .cpu = sample_budget_at(1280, 720, 1, 133),
+                                                            .gpu = sample_budget_at(1280, 720, 4, 191) };
+    inline constexpr SampleBudgets KITTY_SAMPLE_BUDGETS = { .cpu = sample_budget_at(1280, 720, 1, 177),
+                                                            .gpu = sample_budget_at(1280, 720, 4, 243) };
     // --output writes one image, so no frame time bounds it: every factor fits.
     inline constexpr uint64_t PNG_SAMPLE_BUDGET = UINT64_MAX;
 

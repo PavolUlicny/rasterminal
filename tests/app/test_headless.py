@@ -301,7 +301,7 @@ class HeadlessTest(unittest.TestCase):
     # With a presenter, auto is the largest factor whose samples fit that presenter's budget for
     # the backend. On the CPU, kitty's and sixel's budgets are one sample per pixel at 1280x720.
     def test_bench_auto_follows_the_budget(self):
-        for graphics, size, factor in (("kitty", "1280x720", 1), ("sixel", "640x360", 2), ("blocks", "200x224", 4)):
+        for graphics, size, factor in (("kitty", "1280x720", 1), ("sixel", "640x360", 3), ("blocks", "200x224", 4)):
             report, _ = self.bench("--bench-graphics", graphics, size=size)
             self.assertEqual(report["supersample"], factor, graphics)
 
