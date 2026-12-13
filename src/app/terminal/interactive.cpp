@@ -440,8 +440,9 @@ namespace app
                 refit_supersample();
             }
 
-            // The factor fitted at launch can pass the backend's limits at a larger size, so each
-            // size fits it again. A reduction's note shows when it differs from the last one.
+            // Auto's factor follows the size through its sample budget, and any factor can pass the
+            // backend's limits at a larger size, so each size chooses it again. A reduction's note
+            // shows when it differs from the last one.
             void refit_supersample()
             {
                 if (m_render.width == 0)
@@ -652,8 +653,8 @@ namespace app
             Need m_need;
             struct
             {
-                std::optional<uint32_t> asked; // --supersample, unset for auto
-                uint64_t auto_budget = 0;
+                std::optional<uint32_t> asked;   // --supersample, unset for auto
+                uint64_t auto_budget = 0;        // samples per frame --supersample auto may render
                 std::optional<std::string> note; // the last reduction's
             } m_supersample;
         };
