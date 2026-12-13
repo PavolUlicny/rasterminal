@@ -702,6 +702,7 @@ set(RASTERMINAL_RENDER_SOURCES
   src/render/ao.cpp
   src/render/background.cpp
   src/render/queries.cpp
+  src/render/styles.cpp
   src/render/cpu/isa.cpp
   src/render/cpu/cpu_backend.cpp
   src/render/cpu/front_end.cpp
@@ -975,6 +976,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/test_cpu_transparency.cpp
     tests/render/test_cpu_visibility.cpp
     tests/render/test_queries.cpp
+    tests/render/test_styles.cpp
     tests/render/test_texture_sampling.cpp
     tests/render/cpu/reference_front_end.cpp
     tests/render/cpu/test_isa.cpp
