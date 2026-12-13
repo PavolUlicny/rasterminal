@@ -29,6 +29,8 @@ namespace render::gpu
         constexpr uint64_t COLOR_BYTES = 8;
         constexpr uint64_t UV_BYTES = 8;
         constexpr uint64_t INDEX_BYTES = 4;
+        // Shaders read an edge mask as the 32-bit word holding it, so the buffer ends on a whole word.
+        constexpr uint64_t EDGE_WORD_BYTES = 4;
         static_assert(sizeof(vec3) == POSITION_BYTES);
         static_assert(sizeof(vec4) == TANGENT_BYTES);
         static_assert(sizeof(prep::Color16) == COLOR_BYTES);
@@ -42,7 +44,8 @@ namespace render::gpu
         }
 
         // Streams are empty or have one element per vertex. Normals may be empty in scenes built
-        // by hand; shading then uses the geometric normal.
+        // by hand; shading then uses the geometric normal. Edge masks are empty or one per
+        // triangle; without them no edge is drawn.
         void check_streams(const prep::PreparedPrimitive &primitive)
         {
             const size_t n = primitive.positions.size();
@@ -51,6 +54,10 @@ namespace render::gpu
                 !std::ranges::all_of(primitive.uvs, [&](const std::vector<vec2> &set) { return fits(set.size()); }))
             {
                 throw std::invalid_argument("a primitive's vertex streams differ in length");
+            }
+            if (!primitive.edge_masks.empty() && primitive.edge_masks.size() * 3 != primitive.indices.size())
+            {
+                throw std::invalid_argument("a primitive's edge masks are not one per triangle");
             }
         }
 
@@ -112,16 +119,23 @@ namespace render::gpu
         {
             uint64_t vertices = 0;
             uint64_t indices = 0;
+            uint64_t triangles = 0;
             uint64_t tangents = 0;
             uint64_t colors = 0;
             uint64_t uvs = 0;
             uint64_t uv_sets = 0;
             uint64_t records = 0;
 
+            [[nodiscard]] uint64_t edge_bytes() const
+            {
+                return (triangles + EDGE_WORD_BYTES - 1) / EDGE_WORD_BYTES * EDGE_WORD_BYTES;
+            }
+
             [[nodiscard]] uint64_t bytes() const
             {
-                return (vertices * POSITION_BYTES * 2) + (indices * INDEX_BYTES) + (tangents * TANGENT_BYTES) +
-                       (colors * COLOR_BYTES) + (uvs * UV_BYTES) + (uv_sets * 4) + (records * sizeof(PrimitiveRecord));
+                return (vertices * POSITION_BYTES * 2) + (indices * INDEX_BYTES) + edge_bytes() +
+                       (tangents * TANGENT_BYTES) + (colors * COLOR_BYTES) + (uvs * UV_BYTES) + (uv_sets * 4) +
+                       (records * sizeof(PrimitiveRecord));
             }
         };
 
@@ -139,6 +153,7 @@ namespace render::gpu
                     }
                     t.vertices += primitive.positions.size();
                     t.indices += primitive.indices.size();
+                    t.triangles += primitive.indices.size() / 3;
                     t.tangents += primitive.tangents.size();
                     t.colors += primitive.colors.size();
                     t.uv_sets += primitive.uvs.size();
@@ -169,8 +184,8 @@ namespace render::gpu
 
     void SceneGeometry::release()
     {
-        for (BufferHandle *buffer :
-             { &m_positions, &m_normals, &m_tangents, &m_colors, &m_uvs, &m_indices, &m_records, &m_uv_sets })
+        for (BufferHandle *buffer : { &m_positions, &m_normals, &m_tangents, &m_colors, &m_uvs, &m_indices,
+                                      &m_edge_masks, &m_records, &m_uv_sets })
         {
             m_device->destroy(*buffer);
             *buffer = {};
@@ -214,6 +229,7 @@ namespace render::gpu
                     placed.index_count = static_cast<uint32_t>(primitive.indices.size());
                     record.first_vertex = placed.first_vertex;
                     record.first_index = placed.first_index;
+                    record.first_edge = static_cast<uint32_t>(placed_total.triangles);
                     if (!primitive.colors.empty())
                     {
                         record.first_color = static_cast<uint32_t>(placed_total.colors);
@@ -231,6 +247,7 @@ namespace render::gpu
                     }
                     placed_total.vertices += primitive.positions.size();
                     placed_total.indices += primitive.indices.size();
+                    placed_total.triangles += primitive.indices.size() / 3;
                     placed_total.tangents += primitive.tangents.size();
                     placed_total.colors += primitive.colors.size();
                     check_limit({ placed_total.vertices * POSITION_BYTES, placed_total.indices * INDEX_BYTES,
@@ -255,6 +272,7 @@ namespace render::gpu
         m_colors = storage(placed_total.colors * COLOR_BYTES, "scene colors");
         m_uvs = storage(placed_total.uvs * UV_BYTES, "scene uvs");
         m_indices = storage(placed_total.indices * INDEX_BYTES, "scene indices", true);
+        m_edge_masks = storage(placed_total.edge_bytes(), "scene edge masks");
         m_records = storage(primitive_records.size() * sizeof(PrimitiveRecord), "scene primitives");
         m_uv_sets = storage(first_uvs.size() * 4, "scene uv sets");
         m_bytes = placed_total.bytes();
@@ -305,6 +323,14 @@ namespace render::gpu
                 writer.write(
                     m_indices, uint64_t{ record.first_index } * INDEX_BYTES, std::as_bytes(std::span(primitive.indices))
                 );
+                if (primitive.edge_masks.empty())
+                {
+                    writer.zero(m_edge_masks, record.first_edge, primitive.indices.size() / 3);
+                }
+                else
+                {
+                    writer.write(m_edge_masks, record.first_edge, std::as_bytes(std::span(primitive.edge_masks)));
+                }
             }
         }
         writer.write(m_records, 0, std::as_bytes(std::span(primitive_records)));

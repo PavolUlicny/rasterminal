@@ -249,8 +249,8 @@ namespace render::gpu
         for (size_t d = 0; d < frame.draws.size(); ++d)
         {
             const frame::Draw &draw = frame.draws[d];
-            std::array<uint32_t, 4> &record =
-                m_draw_records.emplace_back(std::array<uint32_t, 4>{ SceneGeometry::NONE, draw.material, 0, 0 });
+            std::array<uint32_t, 4> &record = m_draw_records.emplace_back(std::array<uint32_t, 4>{
+                SceneGeometry::NONE, draw.material, draw.flip_winding ? 1U : 0U, 0 });
             // TODO(5.4a): points and lines.
             // TODO(6.1a): deformed draws read their FrameDesc::deformed streams; they draw the rest
             // pose until then.

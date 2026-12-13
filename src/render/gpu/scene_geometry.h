@@ -1,8 +1,9 @@
 #pragma once
 
 // A prepared scene's triangle geometry on the GPU: every primitive's vertex streams in
-// byte-address buffers and its indices in one 32-bit index buffer, back to back in mesh order,
-// with a table that tells the shading pass where each primitive's streams start.
+// byte-address buffers, its indices in one 32-bit index buffer and its edge masks one byte per
+// triangle in another byte-address buffer, back to back in mesh order, with a table that tells the
+// shading pass where each primitive's streams start.
 
 #include "src/platform/progress.h"
 #include "src/prep/prepared_scene.h"
@@ -27,11 +28,12 @@ namespace render::gpu
     {
         uint32_t first_vertex = 0; // positions and normals
         uint32_t first_index = 0;
+        uint32_t first_edge = 0;    // the byte of the first triangle's edge mask
         uint32_t first_color = 0;   // colors, or NONE
         uint32_t first_uv_set = 0;  // the primitive's first entry in the UV set table
         uint32_t uv_set_count = 0;  // entries hold each set's first UV, or NONE for an empty set
         uint32_t first_tangent = 0; // tangents, or NONE
-        uint32_t unused[2] = {};
+        uint32_t unused = 0;
     };
 
     class SceneGeometry
@@ -67,6 +69,7 @@ namespace render::gpu
         [[nodiscard]] BufferHandle colors() const { return m_colors; }
         [[nodiscard]] BufferHandle uvs() const { return m_uvs; }
         [[nodiscard]] BufferHandle indices() const { return m_indices; }
+        [[nodiscard]] BufferHandle edge_masks() const { return m_edge_masks; }
         [[nodiscard]] BufferHandle records() const { return m_records; }
         [[nodiscard]] BufferHandle uv_sets() const { return m_uv_sets; }
         [[nodiscard]] uint64_t bytes() const { return m_bytes; }
@@ -81,6 +84,7 @@ namespace render::gpu
         BufferHandle m_colors;
         BufferHandle m_uvs;
         BufferHandle m_indices;
+        BufferHandle m_edge_masks;
         BufferHandle m_records;
         BufferHandle m_uv_sets;
         std::vector<uint32_t> m_mesh_first; // index into m_ranges of each mesh's first primitive

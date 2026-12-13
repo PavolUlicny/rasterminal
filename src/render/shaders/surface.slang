@@ -25,20 +25,20 @@ struct Primitive
 {
     uint first_vertex;
     uint first_index;
+    uint first_edge; // the byte of the first triangle's edge mask
     uint first_color;
     uint first_uv_set;
     uint uv_set_count;
     uint first_tangent;
-    uint unused0;
-    uint unused1;
+    uint unused;
 };
 
 struct Draw
 {
     uint primitive;
     uint material;
-    uint unused0;
-    uint unused1;
+    uint flip_winding; // 1 when the instances' transforms mirror, frame::Draw::flip_winding
+    uint unused;
 };
 
 struct Slot

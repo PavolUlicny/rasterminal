@@ -107,7 +107,7 @@ namespace render::gpu
         [[nodiscard]] TextureHandle depth_target() const { return m_depth; }
         // The prepared frame's tables, which shading reads too: the instance transforms, per draw
         // its primitive record (SceneGeometry::NONE for draws neither the raster nor transparency
-        // draws) and material, and per instance its draw.
+        // draws), material and whether its instances mirror, and per instance its draw.
         [[nodiscard]] BufferHandle instance_buffer() const { return m_instances; }
         [[nodiscard]] BufferHandle draw_buffer() const { return m_draws; }
         [[nodiscard]] BufferHandle instance_draw_buffer() const { return m_instance_draws; }
