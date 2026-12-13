@@ -2,4 +2,5 @@ newmtl M
 Kd 0.8 0.8 0.8
 Ks 0.3 0.3 0.3
 Ns 32
-map_Bump bump_dome.bmp
+# The height map climbs its full range over 64 texels, too gentle to see at the default multiplier.
+map_Bump -bm 48 bump_dome.bmp
