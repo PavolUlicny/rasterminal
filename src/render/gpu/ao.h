@@ -14,6 +14,7 @@
 #include "src/render/gpu/scene_geometry.h"
 #include "src/render/gpu/transparency.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -59,6 +60,9 @@ namespace render::gpu
     // What the prepass reads besides the frame: the visibility pass's tables and id target.
     struct AoInputs
     {
+        // Something in the frame reads AO: surfaces of the PBR style or the Solid style's studio
+        // lighting, or the ground catcher (PLAN 5.8.1).
+        bool needed = true;
         const SceneGeometry *geometry = nullptr;
         BufferHandle instances;
         BufferHandle draws;
@@ -78,8 +82,8 @@ namespace render::gpu
         Ao(Ao &&) = delete;
         Ao &operator=(Ao &&) = delete;
 
-        // Whether `frame` runs AO: the look asks for it, the radius is positive and the raster
-        // draws something. Then writes the frame's values and binds what the passes read,
+        // Whether `frame` runs AO: something needs it, the look asks for it, the radius is positive
+        // and the raster draws something. Then writes the frame's values and binds what the passes read,
         // creating the targets at the render size; otherwise frees everything. The prepass reads
         // the scene buffers at the bindings the shading pass's prepare sets.
         bool prepare(const frame::FrameDesc &frame, const AoInputs &inputs);
@@ -101,7 +105,8 @@ namespace render::gpu
 
         Device *m_device;
         AoOptions m_options;
-        PipelineHandle m_prepass; // created on the first AO frame, as the others
+        // Created on the first AO frame, the prepass once per value of frame::Look::flat_shading.
+        std::array<PipelineHandle, 2> m_prepass;
         PipelineHandle m_main;
         PipelineHandle m_denoise;
 
@@ -114,7 +119,8 @@ namespace render::gpu
         uint32_t m_width = 0;
         uint32_t m_height = 0;
 
-        TextureHandle m_depth; // the prepared frame's visibility depth
+        TextureHandle m_depth;     // the prepared frame's visibility depth
+        PipelineHandle m_prepared; // the prepared frame's prepass
         std::vector<Access> m_prepass_reads;
     };
 } // namespace render::gpu

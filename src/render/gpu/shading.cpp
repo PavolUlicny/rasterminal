@@ -9,6 +9,7 @@
 #include "src/render/gpu/scene_materials.h"
 #include "src/render/gpu/shadows.h"
 #include "src/render/gpu/visibility.h"
+#include "src/render/styles.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
@@ -45,8 +46,20 @@ namespace render::gpu
             float4 eye_from_anchor{};
             std::array<float4, 9> ambient{};   // the environment's radiance SH without its derived light
             std::array<uint32_t, 4> shadows{}; // shadow maps, the derived light's map or NONE
+            std::array<float4, 4> studio{};    // render::StudioRig: key, fill, rim, up
+            std::array<float4, 3> view{};      // rows of the camera-relative to view space rotation
+            float4 neutral{};                  // render::SOLID_NEUTRAL
         };
-        static_assert(sizeof(ShadeFrame) == 480);
+        static_assert(sizeof(ShadeFrame) == 608);
+
+        // matcap.slang's MatcapPush.
+        struct MatcapPush
+        {
+            float4 key{};
+            float4 fill{};
+            float4 rim{};
+            std::array<uint32_t, 4> size{};
+        };
 
         // shade.slang's Light. Ranges are 0 for unbounded lights, which the shared range window
         // reads as no window.
@@ -61,7 +74,7 @@ namespace render::gpu
         };
         static_assert(sizeof(LightRecord) == 80);
 
-        constexpr uint32_t GROUP_SIZE = 8; // shade.slang's numthreads per axis
+        constexpr uint32_t GROUP_SIZE = 8; // shade.slang's and matcap.slang's numthreads per axis
         constexpr uint64_t FIRST_CAPACITY = 64;
 
         template <size_t N> Shader shader(const uint32_t (&words)[N])
@@ -90,9 +103,9 @@ namespace render::gpu
         }
     } // namespace
 
-    std::array<SpecConstant, 7> shade_constants(const ShadeVariant &variant)
+    std::array<SpecConstant, SHADE_CONSTANTS> shade_constants(const ShadeVariant &variant)
     {
-        // The constant_id values of shade.slang's SCENE_ and FRAME_ constants.
+        // The constant_id values of shade.slang's constants; FRAME_AO takes 7.
         const ShadeFeatures &features = variant.features;
         return { {
             { .id = 0, .value = features.unlit ? 1U : 0U },
@@ -102,6 +115,10 @@ namespace render::gpu
             { .id = 4, .value = features.layers },
             { .id = 5, .value = variant.shadows ? 1U : 0U },
             { .id = 6, .value = variant.ground ? 1U : 0U },
+            { .id = 8, .value = static_cast<uint32_t>(variant.style) },
+            { .id = 9, .value = variant.solid_lighting == frame::SolidLighting::Matcap ? 1U : 0U },
+            { .id = 10, .value = static_cast<uint32_t>(variant.solid_color) },
+            { .id = 11, .value = variant.flat_shading ? 1U : 0U },
         } };
     }
 
@@ -117,11 +134,12 @@ namespace render::gpu
 
     Shading::~Shading()
     {
-        for (const BufferHandle buffer : { m_frame, m_lights })
+        for (const BufferHandle buffer : { m_frame, m_lights, m_node_colors })
         {
             m_device->destroy(buffer);
         }
         m_device->destroy(m_radiance);
+        m_device->destroy(m_matcap);
     }
 
     PipelineHandle Shading::pipeline_for(const ShadeVariant &variant)
@@ -131,8 +149,8 @@ namespace render::gpu
         {
             return found->second;
         }
-        const std::array<SpecConstant, 7> shared = shade_constants(variant);
-        std::array<SpecConstant, 8> constants{};
+        const std::array<SpecConstant, SHADE_CONSTANTS> shared = shade_constants(variant);
+        std::array<SpecConstant, SHADE_CONSTANTS + 1> constants{};
         std::ranges::copy(shared, constants.begin());
         constants.back() = { .id = 7, .value = variant.ao ? 1U : 0U }; // shade.slang's FRAME_AO
         const PipelineHandle made = m_device->create_pipeline(ComputePipelineDesc{
@@ -178,26 +196,89 @@ namespace render::gpu
         m_device->bind_storage_image(RADIANCE_BINDING, m_radiance, 0);
     }
 
+    void Shading::prepare_matcap()
+    {
+        m_fill_matcap = !m_matcap_filled;
+        if (m_matcap.index != 0)
+        {
+            return;
+        }
+        m_matcap = m_device->create_texture({ .format = Format::RG16Float,
+                                              .width = MATCAP_SIZE,
+                                              .height = MATCAP_SIZE,
+                                              .usage = { .sampled = true, .storage = true },
+                                              .name = "matcap" });
+        m_device->set_texture_slot(MATCAP_SLOT, m_matcap, View::Default);
+        m_device->bind_storage_image(MATCAP_BINDING, m_matcap, 0);
+        m_matcap_pipeline = m_device->create_pipeline(ComputePipelineDesc{
+            .shader = shader(shaders::matcap_fill), .push_constant_bytes = sizeof(MatcapPush), .name = "matcap" });
+    }
+
+    void Shading::write_node_colors(const frame::FrameDesc &frame)
+    {
+        std::vector<float4> colors(std::max<size_t>(frame.instance_nodes.size(), 1));
+        std::ranges::transform(
+            frame.instance_nodes, colors.begin(), [](uint32_t node) { return padded(node_color(node)); }
+        );
+        reserve(m_node_colors, m_node_color_capacity, std::span(colors).size_bytes(), "node colors");
+        m_device->write_buffer(m_node_colors, 0, std::as_bytes(std::span(colors)));
+        m_device->bind_storage_buffer(NODE_COLORS_BINDING, m_node_colors);
+    }
+
     void Shading::prepare(const frame::FrameDesc &frame, const ShadingInputs &inputs)
     {
         const frame::View &view = frame.view;
+        const frame::Look &look = frame.look;
         m_width = view.render_width;
         m_height = view.render_height;
         const SceneGeometry &geometry = *inputs.geometry;
         const SceneMaterials &materials = *inputs.materials;
-        const Shadows &shadows = *inputs.shadows;
-        const uint32_t maps = shadows.count();
+        const size_t named = frame.shadow_maps.size();
         if (std::ranges::any_of(
-                frame.lights, [maps](const frame::Light &light)
-                { return light.shadow_map != scene::NONE && light.shadow_map >= maps; }
+                frame.lights, [named](const frame::Light &light)
+                { return light.shadow_map != scene::NONE && light.shadow_map >= named; }
             ))
         {
             throw std::invalid_argument("a light names a shadow map the frame does not have");
         }
-        m_variant = {
-            .features = materials.features(), .shadows = maps > 0, .ground = frame.ground.on, .ao = inputs.ao.index != 0
-        };
+        const uint32_t maps = inputs.shadows != nullptr ? inputs.shadows->count() : 0;
+        m_variant = { .features = materials.features(look.textures),
+                      .shadows = maps > 0,
+                      .ground = frame.ground.on,
+                      .ao = inputs.ao.index != 0 };
+        // The Solid and Unlit styles read no material feature but the opacity, which every variant
+        // has. Wireframe draws as PBR until task 5.4a gives it lines.
+        switch (look.style)
+        {
+        case frame::Style::Solid:
+            m_variant.features = {};
+            m_variant.style = frame::Style::Solid;
+            m_variant.solid_lighting = look.solid_lighting;
+            m_variant.solid_color = look.solid_color;
+            m_variant.flat_shading = look.flat_shading;
+            break;
+        case frame::Style::Unlit:
+            m_variant.features = {};
+            m_variant.style = frame::Style::Unlit;
+            break;
+        case frame::Style::Pbr:
+        case frame::Style::Wireframe:
+            m_variant.flat_shading = look.flat_shading;
+            break;
+        }
         m_pipeline = pipeline_for(m_variant);
+        const bool solid = m_variant.style == frame::Style::Solid;
+        const bool matcap = solid && m_variant.solid_lighting == frame::SolidLighting::Matcap;
+        const bool random = solid && m_variant.solid_color == frame::SolidColor::Random;
+        m_fill_matcap = false;
+        if (matcap)
+        {
+            prepare_matcap();
+        }
+        if (random)
+        {
+            write_node_colors(frame);
+        }
 
         // TODO(5.4a): points and lines.
         const bool shades = std::ranges::any_of(
@@ -238,7 +319,9 @@ namespace render::gpu
             values.irradiance.at(k) = padded(env.irradiance.at(k));
         }
         values.counts = { m_width, m_height, static_cast<uint32_t>(frame.lights.size()), image_light ? 1U : 0U };
-        values.slots = { Environments::specular_slot(chosen), BRDF_SLOT, materials.texture_count(), 0 };
+        // Layer blocks find their textures through the table, so textures off empties it.
+        values.slots = { Environments::specular_slot(chosen), BRDF_SLOT, look.textures ? materials.texture_count() : 0,
+                         MATCAP_SLOT };
         values.scales = { frame.look.environment_intensity * env.intensity, 0.0f, 0.0f, 0.0f };
         values.eye_from_anchor = padded(frame.eye_from_anchor);
         for (size_t k = 0; k < env.ambient.size(); ++k)
@@ -247,6 +330,16 @@ namespace render::gpu
         }
         // The derived light's map is the frame's last (frame::FrameDesc::shadow_maps).
         values.shadows = { maps, frame.derived_light && maps > 0 ? maps - 1 : scene::NONE, 0, 0 };
+        if (solid)
+        {
+            const StudioRig rig = studio_rig(view);
+            values.studio = { padded(rig.key), padded(rig.fill), padded(rig.rim), padded(rig.up) };
+            for (size_t r = 0; r < 3; ++r)
+            {
+                values.view.at(r) = { view.view.m[0][r], view.view.m[1][r], view.view.m[2][r], 0.0f };
+            }
+            values.neutral = padded(SOLID_NEUTRAL);
+        }
         m_device->write_buffer(m_frame, 0, std::as_bytes(std::span(&values, 1)));
 
         std::vector<LightRecord> lights;
@@ -264,7 +357,7 @@ namespace render::gpu
             { UVS_BINDING, geometry.uvs().index },
             { PRIMITIVES_BINDING, geometry.records().index },
             { UV_SETS_BINDING, geometry.uv_sets().index },
-            { MATERIALS_BINDING, materials.records().index },
+            { MATERIALS_BINDING, materials.records(look.textures).index },
             { TEXTURE_TABLE_BINDING, materials.texture_table().index },
             { LAYER_TABLE_BINDING, materials.layer_table().index },
             { DRAWS_BINDING, inputs.draws.index },
@@ -285,7 +378,15 @@ namespace render::gpu
         m_device->bind_storage_buffer(INSTANCES_BINDING, inputs.instances);
         if (maps > 0)
         {
-            m_reads.insert(m_reads.end(), shadows.reads().begin(), shadows.reads().end());
+            m_reads.insert(m_reads.end(), inputs.shadows->reads().begin(), inputs.shadows->reads().end());
+        }
+        if (matcap)
+        {
+            m_reads.push_back({ .texture = m_matcap, .usage = Usage::Sampled });
+        }
+        if (random)
+        {
+            m_reads.push_back({ .buffer = m_node_colors, .usage = Usage::StorageRead });
         }
         if (image_light)
         {
@@ -305,14 +406,32 @@ namespace render::gpu
         }
     }
 
-    Pass Shading::pass() const
+    void Shading::append_passes(std::vector<Pass> &passes)
     {
-        return Pass{ .name = "shade",
-                     .accesses = m_accesses,
-                     .record = [pipeline = m_pipeline, width = m_width, height = m_height](Commands &c)
-                     {
-                         c.bind(pipeline);
-                         c.dispatch((width + GROUP_SIZE - 1) / GROUP_SIZE, (height + GROUP_SIZE - 1) / GROUP_SIZE, 1);
-                     } };
+        if (m_fill_matcap)
+        {
+            m_matcap_filled = true;
+            const MatcapPush push{ .key = padded(STUDIO_KEY),
+                                   .fill = padded(STUDIO_FILL),
+                                   .rim = padded(STUDIO_RIM),
+                                   .size = { MATCAP_SIZE, 0, 0, 0 } };
+            passes.push_back(Pass{ .name = "matcap",
+                                   .accesses = { { .texture = m_matcap, .usage = Usage::StorageWrite } },
+                                   .record = [pipeline = m_matcap_pipeline, push](Commands &c)
+                                   {
+                                       constexpr uint32_t groups = (MATCAP_SIZE + GROUP_SIZE - 1) / GROUP_SIZE;
+                                       c.bind(pipeline);
+                                       c.push_constants(std::as_bytes(std::span(&push, 1)));
+                                       c.dispatch(groups, groups, 1);
+                                   } });
+        }
+        passes.push_back(Pass{
+            .name = "shade",
+            .accesses = m_accesses,
+            .record = [pipeline = m_pipeline, width = m_width, height = m_height](Commands &c)
+            {
+                c.bind(pipeline);
+                c.dispatch((width + GROUP_SIZE - 1) / GROUP_SIZE, (height + GROUP_SIZE - 1) / GROUP_SIZE, 1);
+            } });
     }
 } // namespace render::gpu

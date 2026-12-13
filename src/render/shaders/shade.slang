@@ -2,10 +2,11 @@
 // reconstructed from its id, its material evaluated, its radiance lit by the frame's punctual
 // lights and the environment, shadowed by the frame's shadow maps (PLAN 5.6), its indirect light
 // occluded by the frame's ambient occlusion (PLAN 5.7), passed through the material's shading
-// layers, and written with transmittance 0 (PLAN 5.9). Empty pixels get L = 0 and T = 1, and
-// ground catcher pixels L = 0 and T = 1 - s (PLAN 5.6.3); the post pass draws the background
-// there. transparent.slang shades its fragments with the same shade_triangle. Bindings and layouts
-// match src/render/gpu/shading.h, shading.cpp, shadows.cpp, ao.h, scene_geometry.h and
+// layers, and written with transmittance 0 (PLAN 5.9). The Solid and Unlit styles (PLAN 5.8.1)
+// replace the material and lighting. Empty pixels get L = 0 and T = 1, and ground catcher pixels
+// L = 0 and T = 1 - s (PLAN 5.6.3); the post pass draws the background there. transparent.slang
+// shades its fragments with the same shade_triangle. Bindings and layouts match
+// src/render/gpu/shading.h, shading.cpp, shadows.cpp, ao.h, scene_geometry.h and
 // scene_materials.h.
 
 typealias real = float;
@@ -25,6 +26,8 @@ typealias sreal = float;
 #include "shared/material.slang"
 #include "shared/lightmap.slang"
 #include "shared/shadow.slang"
+#include "shared/srgb.slang"
+#include "shared/styles.slang"
 #include "surface.slang"
 
 // gpu::NO_GEOMETRY.
@@ -52,6 +55,16 @@ static const uint MATERIAL_GLOSSINESS_IN_SPECULAR = 4;
 // The frame runs ambient occlusion. Only the opaque pass sets it: transparent fragments keep the
 // default and read visibility 1.
 [vk::constant_id(7)] const bool FRAME_AO = false;
+// The frame's style and its options (gpu::ShadeVariant): frame::Style, whether
+// frame::SolidLighting is Matcap, frame::SolidColor, and frame::Look::flat_shading.
+[vk::constant_id(8)] const uint FRAME_STYLE = 0;
+[vk::constant_id(9)] const bool SOLID_MATCAP = false;
+[vk::constant_id(10)] const uint SOLID_COLOR = 0;
+[vk::constant_id(11)] const bool FLAT_SHADING = false;
+static const uint STYLE_SOLID = 1;
+static const uint STYLE_UNLIT = 2;
+static const uint COLOR_MATERIAL = 0;
+static const uint COLOR_RANDOM = 2;
 // prep::SPECULAR_LEVELS: level k of the specular cube holds roughness k / 5.
 static const float SPECULAR_LEVELS = 6.0;
 // gpu::TRILINEAR_CLAMP_SAMPLER: the specular cube's levels and the BRDF table.
@@ -68,11 +81,14 @@ struct Frame
     float4 environment[3]; // camera-relative to environment rotation, by rows
     float4 irradiance[9];  // radiance SH of the environment
     uint4 counts;          // width, height, lights, image-based light on
-    uint4 slots;           // specular cube, BRDF table, texture table size
+    uint4 slots;           // specular cube, BRDF table, texture table size, matcap
     float4 scales;         // environment intensity
     float4 eye_from_anchor;
     float4 ambient[9]; // radiance SH of the environment without its derived light
     uint4 shadows;     // shadow maps, the derived light's map or NONE
+    float4 studio[4];  // the studio rig's key, fill and rim directions and up, camera-relative
+    float4 view[3];    // rows of the camera-relative to view space rotation
+    float4 neutral;    // the Solid style's neutral albedo
 };
 
 struct Light
@@ -100,6 +116,9 @@ struct ShadowMapRecord
 [[vk::binding(16, 0)]] StructuredBuffer<uint> layer_table;
 // gpu::SHADOW_MAPS_BINDING
 [[vk::binding(19, 0)]] StructuredBuffer<ShadowMapRecord> shadow_maps;
+// gpu::NODE_COLORS_BINDING: the Solid style's random albedo per draw-instance, bound only while the
+// color is Random.
+[[vk::binding(25, 0)]] StructuredBuffer<float4> node_colors;
 // gpu::ID_BINDING and gpu::RADIANCE_BINDING.
 [[vk::binding(33, 0)]] [format("rg32ui")] RWTexture2D<uint2> ids;
 [[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
@@ -359,6 +378,68 @@ float ground_shadow_at(Frame f, Clip clip, uint2 pixel, uint triangle, float ao)
     return ground_shadow(ao, indirect, direct, total);
 }
 
+// The vertex normals of a triangle's pixel: interpolated in the mesh, carried through the
+// instance's cofactor, and the triangle's geometric normal by its winding. The cofactor of the
+// instance's 3x3 carries normals through non-uniform scale. Like the geometric normal, it follows
+// the transformed winding, so the screen-space facing alone turns both toward the eye; a mirrored
+// instance's flip_winding needs no second flip.
+struct VertexNormal
+{
+    float3 interpolated;
+    float3 carried;
+    float3 geometric;
+    bool smooth; // carried is the shading normal: flat shading is off and it does not vanish
+};
+
+VertexNormal vertex_normal(Instance instance, uint3 vertex, Corners c, float3 p0, float3 p1, float3 p2)
+{
+    const float3 r0 = instance.rows[0].xyz;
+    const float3 r1 = instance.rows[1].xyz;
+    const float3 r2 = instance.rows[2].xyz;
+    VertexNormal out;
+    out.interpolated = (asfloat(normals.Load3(vertex.x * 12)) * c.b.x) +
+                       (asfloat(normals.Load3(vertex.y * 12)) * c.b.y) +
+                       (asfloat(normals.Load3(vertex.z * 12)) * c.b.z);
+    out.carried = float3(dot(cross(r1, r2), out.interpolated), dot(cross(r2, r0), out.interpolated),
+                         dot(cross(r0, r1), out.interpolated));
+    out.geometric = cross(p1 - p0, p2 - p0);
+    out.smooth = !FLAT_SHADING && dot(out.carried, out.carried) > 1e-30;
+    return out;
+}
+
+// The unit shading normal before normal mapping, on the eye's side.
+float3 facing_normal(VertexNormal normal, Corners c)
+{
+    return normalize(normal.smooth ? normal.carried : normal.geometric) * c.facing;
+}
+
+// The Solid style's radiance (PLAN 5.8.1) at unit normal `n` on the eye's side, at camera-relative
+// `p`, with ambient visibility `ao`.
+float3 solid_radiance(Frame f, Material m, uint instance_index, float3 n, float3 p, float ao)
+{
+    float3 albedo = f.neutral.xyz;
+    if (SOLID_COLOR == COLOR_MATERIAL)
+    {
+        albedo = m.base_color.xyz;
+    }
+    else if (SOLID_COLOR == COLOR_RANDOM)
+    {
+        albedo = node_colors[instance_index].xyz;
+    }
+    float2 terms;
+    if (SOLID_MATCAP)
+    {
+        const float3 n_view = float3(dot(f.view[0].xyz, n), dot(f.view[1].xyz, n), dot(f.view[2].xyz, n));
+        terms = textures[f.slots.w].SampleLevel(samplers[TRILINEAR_CLAMP_SAMPLER], matcap_uv(n_view), 0.0).xy;
+    }
+    else
+    {
+        const float3 v = f.eye_direction.w > 0.5 ? f.eye_direction.xyz : normalize(-p);
+        terms = studio_terms(n, v, f.studio[0].xyz, f.studio[1].xyz, f.studio[2].xyz, f.studio[3].xyz, ao);
+    }
+    return (albedo * terms.x) + terms.y;
+}
+
 // What shading leaves at a pixel of a triangle.
 struct Shaded
 {
@@ -375,12 +456,11 @@ Clip clip_of_frame(Frame f)
 }
 
 // The surface of triangle `triangle` of draw-instance `instance_index` at `pixel`, reconstructed
-// and shaded as PLAN 5.4 says: the opaque pass and transparent fragments both run this. Without
-// `lit` it stops at the base color, as multiply-mode fragments store it (PLAN 5.9). `ao` is the
-// pixel's ambient visibility, read with FRAME_AO only.
+// and shaded as PLAN 5.4 and the frame's style say: the opaque pass and transparent fragments both
+// run this. Without `lit` it stops at the base color, as multiply-mode fragments store it in every
+// style (PLAN 5.9). `ao` is the pixel's ambient visibility, read with FRAME_AO only.
 Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, bool lit, bool opacity, float ao = 1.0)
 {
-    // TODO(5.1a, 5.3a): the Solid and Unlit styles and the inspection views replace this shading.
     const Draw draw = draws[instance_draws[instance_index]];
     const Primitive primitive = primitives[draw.primitive];
     const Instance instance = instances[instance_index];
@@ -394,6 +474,15 @@ Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, 
     const float3 p = (p0 * c.b.x) + (p1 * c.b.y) + (p2 * c.b.z);
 
     const Material m = materials[draw.material];
+    Shaded out;
+    // TODO(5.2a): the inspection views replace the shaded color here.
+    if (lit && FRAME_STYLE == STYLE_SOLID)
+    {
+        out.opacity = opacity ? opacity_at(m, primitive, c, local) : 1.0;
+        const float3 n = facing_normal(vertex_normal(instance, vertex, c, p0, p1, p2), c);
+        out.color = solid_radiance(f, m, instance_index, n, p, ao);
+        return out;
+    }
     float4 base_color = m.base_color * sample_slot(primitive, c, m.base_color_texture);
     if (primitive.first_color != NONE)
     {
@@ -401,30 +490,16 @@ Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, 
                       (color_of(primitive.first_color + local.y) * c.b.y) +
                       (color_of(primitive.first_color + local.z) * c.b.z);
     }
-    Shaded out;
     out.color = base_color.xyz;
     out.opacity = opacity ? opacity_at(m, primitive, c, local) : 1.0;
-    if (!lit || (SCENE_UNLIT && (m.flags.x & MATERIAL_UNLIT) != 0))
+    if (!lit || FRAME_STYLE == STYLE_UNLIT || (SCENE_UNLIT && (m.flags.x & MATERIAL_UNLIT) != 0))
     {
         return out;
     }
 
-    // The cofactor of the instance's 3x3 carries normals through non-uniform scale. Like the
-    // geometric normal, it follows the transformed winding, so the screen-space facing alone turns
-    // both toward the eye; a mirrored instance's flip_winding needs no second flip.
-    const float3 r0 = instance.rows[0].xyz;
-    const float3 r1 = instance.rows[1].xyz;
-    const float3 r2 = instance.rows[2].xyz;
-    const float3 interpolated = (asfloat(normals.Load3(vertex.x * 12)) * c.b.x) +
-                                (asfloat(normals.Load3(vertex.y * 12)) * c.b.y) +
-                                (asfloat(normals.Load3(vertex.z * 12)) * c.b.z);
-    const float3 carried =
-        float3(dot(cross(r1, r2), interpolated), dot(cross(r2, r0), interpolated), dot(cross(r0, r1), interpolated));
-    const float3 geometric = cross(p1 - p0, p2 - p0);
-    const bool has_normal = dot(carried, carried) > 1e-30;
-    // TODO(5.2): look.flat_shading takes the geometric normal.
+    const VertexNormal normal = vertex_normal(instance, vertex, c, p0, p1, p2);
     Surface s;
-    s.n = normalize(has_normal ? carried : geometric) * c.facing;
+    s.n = facing_normal(normal, c);
     // Shadow lookups offset the receiver along the normal before normal mapping.
     const float3 surface_normal = s.n;
     const float3 q = p + f.eye_from_anchor.xyz;
@@ -438,12 +513,16 @@ Shaded shade_triangle(Frame f, uint instance_index, uint triangle, uint2 pixel, 
         // undo. w cross(n, t) is unchanged by flipping both n and t and then takes the facing's
         // flip, which is the sign the mirror gives the mesh's bitangent turned by the rows: the
         // stored w stays.
+        const float3 r0 = instance.rows[0].xyz;
+        const float3 r1 = instance.rows[1].xyz;
+        const float3 r2 = instance.rows[2].xyz;
         const float handed = dot(r0, cross(r1, r2)) < 0.0 ? -1.0 : 1.0;
         const float3 turned = float3(dot(r0, tangent.xyz), dot(r1, tangent.xyz), dot(r2, tangent.xyz)) * handed;
         // MikkTSpace's per-pixel form reads the interpolated normal and tangent at their lengths in
-        // the mesh, so the instance's matrices may turn them but not scale them.
-        const float3 n_mesh = has_normal ? carried * sqrt(dot(interpolated, interpolated) / dot(carried, carried))
-                                         : normalize(geometric);
+        // the mesh, so the instance's matrices may turn them but not scale them. Flat shading's
+        // tangent frame takes the geometric normal.
+        const float length_ratio = dot(normal.interpolated, normal.interpolated) / dot(normal.carried, normal.carried);
+        const float3 n_mesh = normal.smooth ? normal.carried * sqrt(length_ratio) : normalize(normal.geometric);
         const float3 t_mesh = turned * sqrt(dot(tangent.xyz, tangent.xyz) / max(dot(turned, turned), 1e-30));
         const float3 texel = sample_slot(primitive, c, m.normal_texture).xyz;
         s.n = normal_mapped(n_mesh, t_mesh, tangent.w < 0.0 ? -1.0 : 1.0, texel, m.metallic_roughness.z) * c.facing;

@@ -31,6 +31,8 @@ static const uint TABLE_DIRECTIONS = 32;
 // The main pass's counts (gpu::AoCounts).
 [vk::constant_id(0)] const uint AO_SLICES = 2;
 [vk::constant_id(1)] const uint AO_STEPS = 4;
+// The prepass's frame::Look::flat_shading.
+[vk::constant_id(2)] const bool FLAT_SHADING = false;
 
 struct AoFrame
 {
@@ -87,7 +89,7 @@ uint code_of(float value)
 }
 
 // The view-space normal of the covered pixel's surface before normal mapping, facing the eye as
-// shading turns it.
+// shading turns it: the triangle's geometric normal with flat shading.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void ao_prepass(uint3 id: SV_DispatchThreadID)
@@ -125,7 +127,7 @@ void ao_prepass(uint3 id: SV_DispatchThreadID)
                                     (asfloat(normals.Load3(vertex.z * 12)) * c.b.z);
         const float3 carried = float3(dot(cross(r1, r2), interpolated), dot(cross(r2, r0), interpolated),
                                       dot(cross(r0, r1), interpolated));
-        const float3 surface = dot(carried, carried) > 1e-30 ? carried : cross(p1 - p0, p2 - p0);
+        const float3 surface = !FLAT_SHADING && dot(carried, carried) > 1e-30 ? carried : cross(p1 - p0, p2 - p0);
         const float3 turned = float3(dot(f.view[0].xyz, surface), dot(f.view[1].xyz, surface), dot(f.view[2].xyz, surface));
         n = normalize(turned) * c.facing;
     }

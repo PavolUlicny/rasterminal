@@ -765,6 +765,7 @@ if(RASTERMINAL_GPU)
       ao_main ao.slang ao_main compute
       ao_denoise ao.slang ao_denoise compute
       shade shade.slang shade compute
+      matcap_fill matcap.slang matcap_fill compute
       post post.slang post compute
       post_transparent post.slang post_transparent compute
       fxaa fxaa.slang fxaa compute

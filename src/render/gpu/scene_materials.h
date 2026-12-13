@@ -2,8 +2,8 @@
 
 // A prepared scene's materials and their textures on the GPU: one bindless slot per image view
 // (an RGBA8 image read both as sRGB and linear takes two), one sampler slot per prepared
-// sampler, the material records shade.slang reads, the per-texture slot table and the scene's
-// layer table.
+// sampler, the material records shade.slang reads, a second set of them without textures for
+// frames with textures off (PLAN 5.8.2), the per-texture slot table and the scene's layer table.
 
 #include "src/platform/progress.h"
 #include "src/prep/prepared_scene.h"
@@ -75,6 +75,9 @@ namespace render::gpu
 
     [[nodiscard]] ShadeFeatures shade_features(std::span<const MaterialRecord> records);
 
+    // `record` with every texture slot reading as absent; the factors stay.
+    [[nodiscard]] MaterialRecord untextured(const MaterialRecord &record);
+
     // A prepared texture's bindless slots, through which layer blocks resolve their
     // prep::TextureSlot words: its image's sRGB and linear views (NONE for a view preparation did
     // not ask for) and its sampler.
@@ -126,12 +129,18 @@ namespace render::gpu
         // Device bytes of the scene's textures, records and tables.
         [[nodiscard]] static uint64_t bytes_needed(const prep::PreparedScene &scene);
 
-        [[nodiscard]] BufferHandle records() const { return m_records; }
+        // The records for frames with frame::Look::textures `textures`, and the features they use.
+        // Layer blocks find their textures through the texture table, so frames with textures off
+        // shade with a texture count of 0 instead.
+        [[nodiscard]] BufferHandle records(bool textures) const { return textures ? m_records : m_untextured; }
+        [[nodiscard]] ShadeFeatures features(bool textures) const
+        {
+            return textures ? m_features : m_untextured_features;
+        }
         [[nodiscard]] BufferHandle texture_table() const { return m_texture_table; }
         [[nodiscard]] BufferHandle layer_table() const { return m_layer_table; }
         [[nodiscard]] uint32_t count() const { return m_count; }
         [[nodiscard]] uint32_t texture_count() const { return m_texture_count; }
-        [[nodiscard]] ShadeFeatures features() const { return m_features; }
         [[nodiscard]] uint64_t bytes() const { return m_bytes; }
 
       private:
@@ -146,11 +155,13 @@ namespace render::gpu
         // across uploads.
         std::map<std::tuple<Filter, Filter, Filter, Wrap, Wrap, float>, SamplerHandle> m_samplers;
         BufferHandle m_records;
+        BufferHandle m_untextured;
         BufferHandle m_texture_table;
         BufferHandle m_layer_table;
         uint32_t m_count = 0;
         uint32_t m_texture_count = 0;
         ShadeFeatures m_features;
+        ShadeFeatures m_untextured_features;
         uint64_t m_bytes = 0;
     };
 } // namespace render::gpu

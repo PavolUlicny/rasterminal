@@ -366,7 +366,7 @@ namespace render::gpu
             { UVS_BINDING, geometry.uvs() },
             { PRIMITIVES_BINDING, geometry.records() },
             { UV_SETS_BINDING, geometry.uv_sets() },
-            { MATERIALS_BINDING, materials.records() },
+            { MATERIALS_BINDING, materials.records(frame.look.textures) },
         } };
         m_masked_reads = { { .buffer = m_clip, .usage = Usage::StorageRead },
                            { .buffer = m_draws, .usage = Usage::StorageRead },

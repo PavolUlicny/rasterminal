@@ -7,6 +7,7 @@
 
 #ifdef RASTERMINAL_GPU
 #include "src/frame/frame_desc.h"
+#include "src/frame/look.h"
 #include "src/frame/runtime.h"
 #include "src/platform/progress.h"
 #include "src/prep/material.h"
@@ -191,9 +192,27 @@ namespace render
                 m_visibility.grow(view.render_width, view.render_height);
                 m_shading.grow(view.render_width, view.render_height);
                 m_visibility.prepare(frame, m_geometry, m_materials);
-                m_shadows.prepare(frame, m_visibility, m_environments);
+                // Shadow maps and AO run only when something reads them. PBR surfaces read both,
+                // and so does the ground catcher; the Solid style's studio lighting reads AO. The
+                // Wireframe style draws as PBR until task 5.4a gives it lines.
+                const frame::Look &look = frame.look;
+                const bool lit = look.style == frame::Style::Pbr || look.style == frame::Style::Wireframe;
+                const bool studio =
+                    look.style == frame::Style::Solid && look.solid_lighting == frame::SolidLighting::Studio;
+                const bool shadows = lit || frame.ground.on;
+                if (shadows || frame.shadow_maps.empty())
+                {
+                    // Without maps this frees the cached ones.
+                    m_shadows.prepare(frame, m_visibility, m_environments);
+                }
+                else if (frame.dirty.shadow_casters_changed())
+                {
+                    // Skipped maps stay cached, but the cache sees only the frame it prepares.
+                    m_shadows.release();
+                }
                 const bool ao = m_ao.prepare(
-                    frame, { .geometry = &m_geometry,
+                    frame, { .needed = lit || studio || frame.ground.on,
+                             .geometry = &m_geometry,
                              .instances = m_visibility.instance_buffer(),
                              .draws = m_visibility.draw_buffer(),
                              .instance_draws = m_visibility.instance_draw_buffer(),
@@ -204,7 +223,7 @@ namespace render
                     frame, { .geometry = &m_geometry,
                              .materials = &m_materials,
                              .environments = &m_environments,
-                             .shadows = &m_shadows,
+                             .shadows = shadows ? &m_shadows : nullptr,
                              .instances = m_visibility.instance_buffer(),
                              .draws = m_visibility.draw_buffer(),
                              .instance_draws = m_visibility.instance_draw_buffer(),
@@ -261,13 +280,16 @@ namespace render
                 m_stats.passes.clear();
                 m_stats.readback_ms = 0.0;
                 m_passes.clear();
-                m_shadows.append_passes(m_passes);
+                if (shadows)
+                {
+                    m_shadows.append_passes(m_passes);
+                }
                 m_passes.push_back(m_visibility.raster());
                 if (ao)
                 {
                     m_ao.append_passes(m_passes);
                 }
-                m_passes.push_back(m_shading.pass());
+                m_shading.append_passes(m_passes);
                 gpu::PoolReport report{ .growths = m_growths };
                 if (!blend)
                 {

@@ -149,10 +149,11 @@ namespace render::gpu
             return { v.x, v.y, v.z, w };
         }
 
+        // The material records count twice: with textures and without.
         uint64_t table_bytes(const prep::PreparedScene &scene)
         {
-            return (scene.materials.size() * sizeof(MaterialRecord)) + (scene.textures.size() * sizeof(TextureRecord)) +
-                   (scene.layer_table.size() * sizeof(uint32_t));
+            return (scene.materials.size() * sizeof(MaterialRecord) * 2) +
+                   (scene.textures.size() * sizeof(TextureRecord)) + (scene.layer_table.size() * sizeof(uint32_t));
         }
 
         // Whether one sample of the specular texture serves the glossiness too: both slots read
@@ -352,6 +353,19 @@ namespace render::gpu
         return out;
     }
 
+    MaterialRecord untextured(const MaterialRecord &record)
+    {
+        MaterialRecord out = record;
+        for (MaterialSlot *slot : { &out.base_color_texture, &out.metallic_texture, &out.roughness_texture,
+                                    &out.emissive_texture, &out.normal_texture, &out.occlusion_texture,
+                                    &out.specular_texture, &out.glossiness_texture, &out.opacity_texture })
+        {
+            *slot = MaterialSlot{};
+        }
+        out.flags[0] &= ~MATERIAL_GLOSSINESS_IN_SPECULAR;
+        return out;
+    }
+
     void SceneMaterials::release()
     {
         for (const TextureHandle texture : m_textures)
@@ -359,11 +373,13 @@ namespace render::gpu
             m_device->destroy(texture);
         }
         m_device->destroy(m_records);
+        m_device->destroy(m_untextured);
         m_device->destroy(m_texture_table);
         m_device->destroy(m_layer_table);
         m_textures.clear();
         m_image_slots.clear();
         m_records = {};
+        m_untextured = {};
         m_texture_table = {};
         m_layer_table = {};
         m_count = 0;
@@ -516,6 +532,9 @@ namespace render::gpu
         m_features = shade_features(packed);
         m_texture_count = static_cast<uint32_t>(textures.size());
         m_records = table(std::as_bytes(std::span(packed)), "materials");
+        std::ranges::transform(packed, packed.begin(), untextured);
+        m_untextured_features = shade_features(packed);
+        m_untextured = table(std::as_bytes(std::span(packed)), "untextured materials");
         m_texture_table = table(std::as_bytes(std::span(textures)), "texture table");
         m_layer_table = table(std::as_bytes(std::span(scene.layer_table)), "layer table");
         m_bytes += table_bytes(scene);

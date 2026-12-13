@@ -174,19 +174,25 @@ namespace render::gpu
     bool Ao::prepare(const frame::FrameDesc &frame, const AoInputs &inputs)
     {
         const frame::View &view = frame.view;
-        const bool runs =
-            frame.look.ao && std::isfinite(frame.ao_radius) && frame.ao_radius > 0.0f && rasters_anything(frame);
+        const bool runs = inputs.needed && frame.look.ao && std::isfinite(frame.ao_radius) && frame.ao_radius > 0.0f &&
+                          rasters_anything(frame);
         if (!runs)
         {
             release();
             return false;
         }
-        if (m_prepass.index == 0)
+        PipelineHandle &prepass = m_prepass.at(frame.look.flat_shading ? 1 : 0);
+        if (prepass.index == 0)
+        {
+            const std::array<SpecConstant, 1> flat = { { { .id = 2, .value = frame.look.flat_shading ? 1U : 0U } } };
+            prepass = m_device->create_pipeline(ComputePipelineDesc{
+                .shader = shader(shaders::ao_prepass), .constants = flat, .name = "ao prepass" });
+        }
+        m_prepared = prepass;
+        if (m_main.index == 0)
         {
             const std::array<SpecConstant, 2> counts = { { { .id = 0, .value = m_options.counts.slices },
                                                            { .id = 1, .value = m_options.counts.steps } } };
-            m_prepass = m_device->create_pipeline(ComputePipelineDesc{ .shader = shader(shaders::ao_prepass),
-                                                                       .name = "ao prepass" });
             m_main = m_device->create_pipeline(ComputePipelineDesc{
                 .shader = shader(shaders::ao_main), .constants = counts, .name = "ao main" });
             m_denoise = m_device->create_pipeline(ComputePipelineDesc{ .shader = shader(shaders::ao_denoise),
@@ -261,7 +267,7 @@ namespace render::gpu
         const Access depth{ .texture = m_depth, .usage = Usage::Sampled };
         std::vector<Access> prepass = m_prepass_reads;
         prepass.push_back({ .texture = m_normals, .usage = Usage::StorageWrite });
-        passes.push_back(Pass{ .name = "ao prepass", .accesses = std::move(prepass), .record = dispatch(m_prepass) });
+        passes.push_back(Pass{ .name = "ao prepass", .accesses = std::move(prepass), .record = dispatch(m_prepared) });
         passes.push_back(Pass{ .name = "ao main",
                                .accesses = { depth,
                                              { .buffer = m_frame, .usage = Usage::StorageRead },

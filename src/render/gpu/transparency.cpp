@@ -137,7 +137,7 @@ namespace render::gpu
             "transparent cull back ccw",
             "transparent cull back cw",
         };
-        const std::array<SpecConstant, 7> constants = shade_constants(variant);
+        const std::array<SpecConstant, SHADE_CONSTANTS> constants = shade_constants(variant);
         const PipelineHandle made = m_device->create_pipeline(RasterPipelineDesc{
             .vertex = shader(shaders::visibility_vertex),
             .fragment = shader(shaders::transparent_fragment),

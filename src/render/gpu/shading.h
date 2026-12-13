@@ -5,10 +5,13 @@
 // frame's punctual lights and the environment, shadowed by the frame's shadow maps, and writes HDR
 // radiance L with transmittance T in alpha (PLAN 5.9), or the ground catcher's T (PLAN 5.6.3),
 // with the indirect light occluded by the frame's ambient occlusion when it runs (PLAN 5.7).
+// The Solid and Unlit styles replace the material and lighting (PLAN 5.8.1); the Solid style's
+// matcap image is made once, by a compute pass on the first frame that reads it, and kept.
 // Transparent fragments run the same material and lighting code with this pass's tables and its
 // variant without AO.
 
 #include "src/frame/frame_desc.h"
+#include "src/frame/look.h"
 #include "src/render/gpu/environments.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_geometry.h"
@@ -29,24 +32,34 @@ namespace render::gpu
     inline constexpr uint32_t TANGENTS_BINDING = 14;
     inline constexpr uint32_t TEXTURE_TABLE_BINDING = 15;
     inline constexpr uint32_t LAYER_TABLE_BINDING = 16;
+    // The Solid style's random albedo per draw-instance, while the frame's color is Random.
+    inline constexpr uint32_t NODE_COLORS_BINDING = 25;
     // The radiance target as a storage image, written here and read by the post pass.
     inline constexpr uint32_t RADIANCE_BINDING = FIRST_STORAGE_IMAGE_BINDING + 2;
+    // The matcap image as a storage image, written once by its fill pass.
+    inline constexpr uint32_t MATCAP_BINDING = FIRST_STORAGE_IMAGE_BINDING + 8;
 
-    // A shading pipeline: the scene's material features and whether the frame has shadow maps, the
-    // ground catcher and ambient occlusion. Each compiles in only when used (PLAN 5.11.2).
+    // A shading pipeline: the scene's material features, whether the frame has shadow maps, the
+    // ground catcher and ambient occlusion, and its style. Each compiles in only when used (PLAN
+    // 5.11.2). Shading::prepare keeps only what the style reads, so one image never compiles twice.
     struct ShadeVariant
     {
         ShadeFeatures features;
         bool shadows = false;
         bool ground = false;
         bool ao = false; // the opaque pass's only: shade_constants leaves it out
+        frame::Style style = frame::Style::Pbr;
+        frame::SolidLighting solid_lighting = frame::SolidLighting::Studio;
+        frame::SolidColor solid_color = frame::SolidColor::Material;
+        bool flat_shading = false;
 
         bool operator==(const ShadeVariant &) const = default;
     };
 
-    // The specialization constants of shade.slang's SCENE_ and FRAME_ values for `variant`, but for
-    // FRAME_AO, which only the opaque pass sets.
-    [[nodiscard]] std::array<SpecConstant, 7> shade_constants(const ShadeVariant &variant);
+    // The specialization constants of shade.slang's SCENE_, FRAME_, SOLID_ and FLAT_SHADING values
+    // for `variant`, but for FRAME_AO, which only the opaque pass sets.
+    inline constexpr size_t SHADE_CONSTANTS = 11;
+    [[nodiscard]] std::array<SpecConstant, SHADE_CONSTANTS> shade_constants(const ShadeVariant &variant);
 
     // What the shading pass reads besides the frame.
     struct ShadingInputs
@@ -54,7 +67,7 @@ namespace render::gpu
         const SceneGeometry *geometry = nullptr;
         const SceneMaterials *materials = nullptr;
         const Environments *environments = nullptr;
-        const Shadows *shadows = nullptr;
+        const Shadows *shadows = nullptr; // null when nothing in the frame reads its shadow maps
         // The visibility pass's tables.
         BufferHandle instances;
         BufferHandle draws;
@@ -83,8 +96,9 @@ namespace render::gpu
         // std::invalid_argument for a light naming a map the frame does not have.
         void prepare(const frame::FrameDesc &frame, const ShadingInputs &inputs);
 
-        // The pass of the prepared frame.
-        [[nodiscard]] Pass pass() const;
+        // The passes of the prepared frame: the matcap's fill on the first frame that reads it,
+        // then the shading pass.
+        void append_passes(std::vector<Pass> &passes);
 
         [[nodiscard]] TextureHandle radiance() const { return m_radiance; }
         // The prepared frame's variant without AO, which transparent fragments run, and what a
@@ -102,6 +116,9 @@ namespace render::gpu
         void reserve(BufferHandle &buffer, uint64_t &capacity, uint64_t size, const char *name);
 
         [[nodiscard]] PipelineHandle pipeline_for(const ShadeVariant &variant);
+        // Creates the matcap image the first time a frame reads it.
+        void prepare_matcap();
+        void write_node_colors(const frame::FrameDesc &frame);
 
         Device *m_device;
         // The device keeps pipelines until it is destroyed, so a variant is created once.
@@ -115,6 +132,14 @@ namespace render::gpu
         BufferHandle m_frame;
         BufferHandle m_lights;
         uint64_t m_light_capacity = 0;
+        BufferHandle m_node_colors; // created on the first frame with random colors
+        uint64_t m_node_color_capacity = 0;
+
+        // Kept until the backend is destroyed once a frame made it.
+        TextureHandle m_matcap;
+        PipelineHandle m_matcap_pipeline;
+        bool m_matcap_filled = false; // by a pass handed out
+        bool m_fill_matcap = false;   // the prepared frame's passes make the matcap
 
         // The prepared frame.
         uint32_t m_width = 0;
