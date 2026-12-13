@@ -689,6 +689,72 @@ namespace shared_math_cases
         { 0.5f, 127.0f },
     } };
 
+    // Normal, view, the key, fill and rim directions and up, then ambient visibility. The vectors
+    // need not be unit: the reference follows the same formula.
+    constexpr std::array<Domain, 19> STUDIO_DOMAINS = { {
+        { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false },
+        { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false },
+        { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false },
+        { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false }, { 0.0, 1.0, false },
+    } };
+    // Every light facing the normal and the eye; the key straight behind the eye's direction (l + v
+    // is 0); grazing view; and a normal facing away from the up.
+    constexpr std::array<Input, 4> STUDIO_EDGES = { {
+        { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f,
+          1.0f },
+        { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -1.0f, 0.6f, 0.0f, 0.8f, 0.0f, 0.6f, -0.8f, 0.0f, 1.0f, 0.0f,
+          0.5f },
+        { 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, -0.6f, 0.6f, 0.52915f, 0.6f, 0.0f, 0.8f, 0.0f, 0.6f, -0.8f, 0.0f, 1.0f,
+          0.0f, 1.0f },
+        { 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, -0.6f, 0.6f, 0.52915f, 0.6f, 0.0f, 0.8f, 0.0f, 0.6f, -0.8f, 0.0f, 1.0f,
+          0.0f, 0.0f },
+    } };
+    // Texel centers inside, on and outside the unit disc.
+    constexpr std::array<Input, 4> MATCAP_NORMAL_EDGES = { {
+        { 0.5f, 0.5f },
+        { 1.0f, 0.5f },
+        { 0.0f, 0.0f },
+        { 1.2f, -0.2f },
+    } };
+    // UV position, then the footprint in UV units: from a texel of a 4096 texture to whole cells.
+    constexpr std::array<Domain, 4> CHECKER_DOMAINS = { {
+        { -2.0, 2.0, false },
+        { -2.0, 2.0, false },
+        { 1.0 / 4096.0, 2.0, true },
+        { 1.0 / 4096.0, 2.0, true },
+    } };
+    // A cell's center with no footprint (the floor), a cell corner, and a footprint of whole
+    // periods, which averages to the mean.
+    constexpr std::array<Input, 3> CHECKER_EDGES = { {
+        { 0.0625f, 0.0625f, 0.0f, 0.0f },
+        { 0.125f, 0.125f, 0.01f, 0.01f },
+        { 0.3f, 0.7f, 0.25f, 0.25f },
+    } };
+    constexpr std::array<Input, 3> NORMAL_VIEW_EDGES = { {
+        { 0.0f, 0.0f, 1.0f },
+        { -1.0f, 0.0f, 0.0f },
+        { 2.0f, -2.0f, 0.0f },
+    } };
+    // A barycentric and its two screen derivatives.
+    constexpr std::array<Domain, 3> BARYCENTRIC_DOMAINS = { {
+        { -0.1, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+    } };
+    // On the edge, a pixel past it, and flat derivatives, which the floor keeps finite.
+    constexpr std::array<Input, 3> BARYCENTRIC_EDGES = { {
+        { 0.0f, 0.1f, 0.0f },
+        { -0.05f, 0.1f, 0.2f },
+        { 0.5f, 0.0f, 0.0f },
+    } };
+    // A distance and a half width in render pixels.
+    constexpr std::array<Domain, 2> LINE_DOMAINS = { { { 0.0, 10.0, false }, { 0.0, 8.0, false } } };
+    constexpr std::array<Input, 3> LINE_EDGES = { {
+        { 0.0f, 0.5f },
+        { 1.0f, 0.5f },
+        { 0.5f, 0.5f },
+    } };
+
     // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
     // them for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a
     // factor of about 1 + ln(2) |y log2 x| e. The others are the largest error seen on x86-64,
@@ -700,9 +766,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV, NVIDIA and KosmicKrisp showed, rounded up by
     // about half, except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2],
     // 3 ulp elsewhere).
-    inline const std::array<Case, 51> &cases()
+    inline const std::array<Case, 58> &cases()
     {
-        static const std::array<Case, 51> all = { {
+        static const std::array<Case, 58> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -1047,6 +1113,56 @@ namespace shared_math_cases
             // Codes are floors, as for encode_unorm8_dithered.
             { SharedFn::Unorm8Code, "unorm8_code", 1, 1, { -0.5, 1.5, false }, {}, 1.0, 0.0, {}, 1.0, 0.0 },
             { SharedFn::DitherCode, "dither_code", 2, 1, {}, DITHER_DOMAINS, 1.0, 0.0, DITHER_EDGES, 1.0, 0.0 },
+            { SharedFn::StudioTerms, "studio_terms", 19, 2, {}, STUDIO_DOMAINS, 1e-6, 1e-5, STUDIO_EDGES, 1e-6, 1e-5 },
+            // z is the square root of 1 - r^2, which near the rim takes the root of r^2's rounding.
+            { SharedFn::MatcapNormal,
+              "matcap_normal",
+              2,
+              3,
+              { -0.2, 1.2, false },
+              {},
+              5e-4,
+              0.0,
+              MATCAP_NORMAL_EDGES,
+              5e-4,
+              0.0 },
+            { SharedFn::MatcapUv, "matcap_uv", 3, 2, { -1.0, 1.0, false }, {}, 1e-7, 0.0, {}, 1e-7, 0.0 },
+            // The filter divides the rounding of positions near 2 by footprints down to 0.001 cells.
+            { SharedFn::UvCheckerColor,
+              "uv_checker_color",
+              4,
+              3,
+              {},
+              CHECKER_DOMAINS,
+              5e-4,
+              0.0,
+              CHECKER_EDGES,
+              5e-4,
+              0.0 },
+            { SharedFn::NormalViewColor,
+              "normal_view_color",
+              3,
+              3,
+              { -1.0, 1.0, false },
+              {},
+              1e-6,
+              0.0,
+              NORMAL_VIEW_EDGES,
+              1e-6,
+              0.0 },
+            { SharedFn::EdgeDistance,
+              "edge_distance",
+              3,
+              1,
+              {},
+              BARYCENTRIC_DOMAINS,
+              0.0,
+              1e-6,
+              BARYCENTRIC_EDGES,
+              0.0,
+              1e-6 },
+            // The rounding of a sum of operands up to 8.
+            { SharedFn::LineCoverage, "line_coverage", 2, 1, {}, LINE_DOMAINS, 1e-6, 0.0, LINE_EDGES, 1e-6, 0.0 },
         } };
         return all;
     }
@@ -1400,6 +1516,70 @@ namespace shared_math_cases
         {
             return std::clamp(x, 0.0, 1.0);
         }
+        // The rig's lights as studio_light and studio_terms add them up (styles.slang).
+        inline std::array<double, 2> studio_light(const DColor &n, const DColor &v, const DColor &l, double radiance)
+        {
+            constexpr double alpha = 0.25;
+            constexpr double f0 = 0.04;
+            const double n_dot_l = clamp01(dot(n, l));
+            const double n_dot_v = std::clamp(dot(n, v), 1e-4, 1.0);
+            const DColor sum = { l[0] + v[0], l[1] + v[1], l[2] + v[2] };
+            const double inv = 1.0 / std::sqrt(std::max(dot(sum, sum), 1e-30));
+            const DColor h = { sum[0] * inv, sum[1] * inv, sum[2] * inv };
+            const double n_dot_h = clamp01(dot(n, h));
+            const double v_dot_h = clamp01(dot(v, h));
+            const double fresnel = f0 + ((1.0 - f0) * std::pow(1.0 - v_dot_h, 5.0));
+            const double specular =
+                ggx_distribution(n_dot_h, alpha) * smith_visibility(n_dot_l, n_dot_v, alpha) * fresnel;
+            const double lit = n_dot_l * radiance;
+            return { (1.0 - fresnel) / std::numbers::pi * lit, specular * lit };
+        }
+        inline DColor studio_terms(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const auto vec = [&](size_t c) { return DColor{ x[c], x[c + 1], x[c + 2] }; };
+            const DColor n = vec(0);
+            const DColor v = vec(3);
+            const auto k = studio_light(n, v, vec(6), 2.7);
+            const auto f = studio_light(n, v, vec(9), 0.75);
+            const auto r = studio_light(n, v, vec(12), 1.4);
+            const double t = 0.5 + (0.5 * dot(n, vec(15)));
+            const double ambient = (0.06 + ((0.2 - 0.06) * t)) * x[18];
+            return { k[0] + f[0] + r[0] + ambient, k[1] + f[1] + r[1], 0.0 };
+        }
+        inline DColor matcap_normal(double u, double v)
+        {
+            double x = (2.0 * u) - 1.0;
+            double y = 1.0 - (2.0 * v);
+            const double r2 = (x * x) + (y * y);
+            const double z = std::sqrt(std::max(1.0 - r2, 0.0));
+            if (r2 > 1.0)
+            {
+                x /= std::sqrt(r2);
+                y /= std::sqrt(r2);
+            }
+            return { x, y, z };
+        }
+        inline double frac(double x)
+        {
+            return x - std::floor(x);
+        }
+        // The box filter of a unit square wave of period 2 over [x - w / 2, x + w / 2].
+        inline double filtered_square(double x, double w)
+        {
+            return 2.0 * (std::abs(frac((x - (0.5 * w)) * 0.5) - 0.5) - std::abs(frac((x + (0.5 * w)) * 0.5) - 0.5)) /
+                   w;
+        }
+        inline DColor uv_checker_color(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const double fx = std::max(x[2] * 8.0, 1e-3);
+            const double fy = std::max(x[3] * 8.0, 1e-3);
+            const double dark = 0.5 - (0.5 * filtered_square(x[0] * 8.0, fx) * filtered_square(x[1] * 8.0, fy));
+            const double shade = 1.0 - (0.7 * dark);
+            const double gu = frac(x[0]);
+            const double gv = frac(x[1]);
+            return { srgb_decode((0.25 + (0.75 * gu)) * shade), srgb_decode((0.25 + (0.75 * gv)) * shade),
+                     srgb_decode((0.25 + (0.75 * (1.0 - gu))) * shade) };
+        }
         // XeGTAO's slice integral with exact angles, cos(2h - n) expanded over the given cos n and
         // sin n as the function does, so inputs that are not a unit pair still have one answer.
         inline double ao_slice(double cos_n, double sin_n, double length, double cos0, double cos1)
@@ -1595,6 +1775,22 @@ namespace shared_math_cases
         case SharedFn::DitherCode:
             return { std::min(std::floor((reference::clamp01(x[0]) * 255.0) + ((x[1] + 0.5) / 256.0)), 255.0), 0.0,
                      0.0 };
+        case SharedFn::StudioTerms:
+            return reference::studio_terms(x);
+        case SharedFn::MatcapNormal:
+            return reference::matcap_normal(x[0], x[1]);
+        case SharedFn::MatcapUv:
+            return { 0.5 + (0.5 * x[0]), 0.5 - (0.5 * x[1]), 0.0 };
+        case SharedFn::UvCheckerColor:
+            return reference::uv_checker_color(x);
+        case SharedFn::NormalViewColor:
+            return { reference::srgb_decode(reference::clamp01((0.5 * x[0]) + 0.5)),
+                     reference::srgb_decode(reference::clamp01((0.5 * x[1]) + 0.5)),
+                     reference::srgb_decode(reference::clamp01((0.5 * x[2]) + 0.5)) };
+        case SharedFn::EdgeDistance:
+            return { std::max(x[0], 0.0) / std::sqrt(std::max((x[1] * x[1]) + (x[2] * x[2]), 1e-30)), 0.0, 0.0 };
+        case SharedFn::LineCoverage:
+            return { reference::clamp01(x[1] + 0.5 - x[0]), 0.0, 0.0 };
         case SharedFn::EncodeUnorm8Dithered:
             return {
                 std::min(

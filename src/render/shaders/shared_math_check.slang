@@ -27,6 +27,7 @@ typealias sreal = float;
 #include "shared/shadow.slang"
 #include "shared/ao.slang"
 #include "shared/fxaa.slang"
+#include "shared/styles.slang"
 
 struct Push
 {
@@ -231,6 +232,27 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         break;
     case 50:
         r.x = dither_code(arg(i, 0), arg(i, 1));
+        break;
+    case 51:
+        r.xy = studio_terms(arg3(i, 0), arg3(i, 3), arg3(i, 6), arg3(i, 9), arg3(i, 12), arg3(i, 15), arg(i, 18));
+        break;
+    case 52:
+        r = matcap_normal(arg(i, 0), arg(i, 1));
+        break;
+    case 53:
+        r.xy = matcap_uv(arg3(i, 0));
+        break;
+    case 54:
+        r = uv_checker_color(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3));
+        break;
+    case 55:
+        r = normal_view_color(arg3(i, 0));
+        break;
+    case 56:
+        r.x = edge_distance(arg(i, 0), arg(i, 1), arg(i, 2));
+        break;
+    case 57:
+        r.x = line_coverage(arg(i, 0), arg(i, 1));
         break;
     default:
         break;

@@ -332,6 +332,44 @@ namespace render::cpu::RASTERMINAL_ISA
             case SharedFn::DitherCode:
                 scalar_n<2>(a, [](X x) { return scalar::dither_code(x[0], x[1]); });
                 break;
+            case SharedFn::StudioTerms:
+                scalar_n<19>(
+                    a,
+                    [](X x)
+                    {
+                        const scalar::real2 t = scalar::studio_terms(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), vec3_at<real3>(x, 6), vec3_at<real3>(x, 9),
+                            vec3_at<real3>(x, 12), vec3_at<real3>(x, 15), x[18]
+                        );
+                        return real3(t.x, t.y, 0.0f);
+                    }
+                );
+                break;
+            case SharedFn::MatcapNormal:
+                scalar_n<2>(a, [](X x) { return scalar::matcap_normal(x[0], x[1]); });
+                break;
+            case SharedFn::MatcapUv:
+                scalar_n<3>(
+                    a,
+                    [](X x)
+                    {
+                        const scalar::real2 uv = scalar::matcap_uv(vec3_at<real3>(x, 0));
+                        return real3(uv.x, uv.y, 0.0f);
+                    }
+                );
+                break;
+            case SharedFn::UvCheckerColor:
+                scalar_n<4>(a, [](X x) { return scalar::uv_checker_color(x[0], x[1], x[2], x[3]); });
+                break;
+            case SharedFn::NormalViewColor:
+                scalar_n<3>(a, [](X x) { return scalar::normal_view_color(vec3_at<real3>(x, 0)); });
+                break;
+            case SharedFn::EdgeDistance:
+                scalar_n<3>(a, [](X x) { return scalar::edge_distance(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::LineCoverage:
+                scalar_n<2>(a, [](X x) { return scalar::line_coverage(x[0], x[1]); });
+                break;
             }
         }
 
@@ -544,6 +582,44 @@ namespace render::cpu::RASTERMINAL_ISA
                 break;
             case SharedFn::DitherCode:
                 wide_n<2>(a, [](X x) { return wide::dither_code(x[0], x[1]); });
+                break;
+            case SharedFn::StudioTerms:
+                wide_n<19>(
+                    a,
+                    [](X x)
+                    {
+                        const wide::real2 t = wide::studio_terms(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), vec3_at<real3>(x, 6), vec3_at<real3>(x, 9),
+                            vec3_at<real3>(x, 12), vec3_at<real3>(x, 15), x[18]
+                        );
+                        return real3(t.x, t.y, 0.0f);
+                    }
+                );
+                break;
+            case SharedFn::MatcapNormal:
+                wide_n<2>(a, [](X x) { return wide::matcap_normal(x[0], x[1]); });
+                break;
+            case SharedFn::MatcapUv:
+                wide_n<3>(
+                    a,
+                    [](X x)
+                    {
+                        const wide::real2 uv = wide::matcap_uv(vec3_at<real3>(x, 0));
+                        return real3(uv.x, uv.y, 0.0f);
+                    }
+                );
+                break;
+            case SharedFn::UvCheckerColor:
+                wide_n<4>(a, [](X x) { return wide::uv_checker_color(x[0], x[1], x[2], x[3]); });
+                break;
+            case SharedFn::NormalViewColor:
+                wide_n<3>(a, [](X x) { return wide::normal_view_color(vec3_at<real3>(x, 0)); });
+                break;
+            case SharedFn::EdgeDistance:
+                wide_n<3>(a, [](X x) { return wide::edge_distance(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::LineCoverage:
+                wide_n<2>(a, [](X x) { return wide::line_coverage(x[0], x[1]); });
                 break;
             }
         }

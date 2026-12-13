@@ -79,6 +79,13 @@ namespace render::cpu
         EncodeUnorm8Dithered,
         Unorm8Code,
         DitherCode,
+        StudioTerms,
+        MatcapNormal,
+        MatcapUv,
+        UvCheckerColor,
+        NormalViewColor,
+        EdgeDistance,
+        LineCoverage,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.
