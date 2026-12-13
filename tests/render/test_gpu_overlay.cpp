@@ -9,7 +9,6 @@
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
-#include "src/render/gpu/shading.h"
 #include "src/render/image.h"
 #include "src/scene/types.h"
 #include "tests/render/cpu/shared_math_cases.h"
@@ -649,8 +648,8 @@ TEST(gpu_overlay, transparent_background)
     ASSERT_TRUE(image.at(NEAR_EDGE[0] - 1, ROW) == (Pixel{ 0, 0, 0, 0 }));
 }
 
-// The overlay target exists only while frames write one, and a frame without it renders the same
-// bytes as before any overlay frame.
+// The radiance target carries the overlay, so an overlay frame adds no target memory, and a frame
+// without one renders the same bytes as before any overlay frame.
 TEST(gpu_overlay, overlay_lifetime)
 {
     const gpu_test::GpuBackend owned;
@@ -667,15 +666,9 @@ TEST(gpu_overlay, overlay_lifetime)
         f.look.back_faces = which == 1 ? frame::BackFaces::Highlighted : frame::BackFaces::Culled;
         f.look.inspect = which == 2 ? frame::Inspect::Normals : frame::Inspect::None;
         static_cast<void>(gpu.render(f));
-        const render::Limits with = gpu.limits();
-        ASSERT_EQ(with.target_bytes_per_pixel, without.target_bytes_per_pixel + render::gpu::OVERLAY_BYTES_PER_PIXEL);
-        ASSERT_TRUE(
-            without.target_budget - with.target_budget >=
-            uint64_t{ WIDTH } * HEIGHT * render::gpu::OVERLAY_BYTES_PER_PIXEL
-        );
-        ASSERT_TRUE(pixels_of(gpu.render(plain)).rgba == before.rgba);
         ASSERT_EQ(gpu.limits().target_bytes_per_pixel, without.target_bytes_per_pixel);
         ASSERT_EQ(gpu.limits().target_budget, without.target_budget);
+        ASSERT_TRUE(pixels_of(gpu.render(plain)).rgba == before.rgba);
     }
 }
 

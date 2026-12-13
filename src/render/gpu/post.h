@@ -2,12 +2,13 @@
 
 // The post passes of PLAN 5.9 on the GPU: the composite of the transparent fragment lists in frames
 // with blend draws, tone mapping, the composite over the background and of the overlay, the
-// supersample average and
-// the 8-bit encode of every output pixel, dithered when the look asks, from the radiance target
-// into the packed pixel image the readback copies. With FXAA the encode goes to an output-size
+// supersample average and the 8-bit encode of every output pixel, dithered when the look asks, from
+// the radiance target, which carries the overlay too, into the packed pixel image the readback
+// copies. With FXAA the encode goes to an output-size
 // plane that the FXAA pass filters, dithers and quantizes into the packed pixels. Post owns the
 // blue-noise texture at NOISE_SLOT and the FXAA planes, which exist only while FXAA is on.
 
+#include "src/math/linalg.h"
 #include "src/render/background.h"
 #include "src/render/gpu/environments.h"
 #include "src/render/gpu/layer.h"
@@ -30,6 +31,16 @@ namespace render::gpu
     // The largest supersample factor the post pass has a variant for.
     inline constexpr uint32_t MAX_SUPERSAMPLE = 4;
 
+    // How the radiance target carries a frame's overlay (shade.slang's shade()): not at all, as a
+    // code in covered pixels' alpha for edges and the back-face highlight, or as covered pixels'
+    // display color under an inspection view. Values match post.slang's OVERLAY.
+    enum class Overlay : uint8_t
+    {
+        None,
+        Packed,
+        View,
+    };
+
     struct PostFrame
     {
         Background background;
@@ -43,7 +54,8 @@ namespace render::gpu
         bool fxaa = false;        // frame::Look::fxaa; Post::prepare made the planes for it
         const UploadedEnvironment *uploaded = nullptr;
         TextureHandle radiance;
-        TextureHandle overlay; // none for frames without an overlay
+        Overlay overlay = Overlay::None;
+        vec3 edge_color = { 0.0f, 0.0f, 0.0f }; // frame::Look::edge_color, for the Packed overlay
         TextureHandle pixels;
         // The transparent passes' fragment lists (Transparency::lists), for frames with blend
         // draws: the pass composites each render pixel's list over the radiance and empties it,
@@ -82,11 +94,11 @@ namespace render::gpu
       private:
         // The post variant by supersample factor, FXAA, fragment lists and overlay, created on first
         // use.
-        [[nodiscard]] PipelineHandle pipeline(uint32_t supersample, bool fxaa, bool lists, bool overlay);
+        [[nodiscard]] PipelineHandle pipeline(uint32_t supersample, bool fxaa, bool lists, Overlay overlay);
         void release_planes();
 
         Device *m_device;
-        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 2> m_pipelines{};
+        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 3> m_pipelines{};
         PipelineHandle m_fxaa;
         TextureHandle m_noise;
         TextureHandle m_plane;

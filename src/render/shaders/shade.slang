@@ -5,11 +5,10 @@
 // layers, and written with transmittance 0 (PLAN 5.9). The Solid and Unlit styles (PLAN 5.8.1)
 // replace the material and lighting. Empty pixels get L = 0 and T = 1, and ground catcher pixels
 // L = 0 and T = 1 - s (PLAN 5.6.3); the post pass draws the background there. Frames with an
-// inspection view, edges or the back-face highlight also write the overlay target (PLAN 5.8.2,
-// 5.9), and a view replaces the shaded color with L = 0 and T = 0. transparent.slang shades its
-// fragments with the same shade_triangle. Bindings and layouts match
-// src/render/gpu/shading.h, shading.cpp, shadows.cpp, ao.h, scene_geometry.h and
-// scene_materials.h.
+// inspection view, edges or the back-face highlight carry the overlay (PLAN 5.8.2, 5.9) in the
+// radiance target too, as shade() describes. transparent.slang shades its fragments with the same
+// shade_triangle. Bindings and layouts match src/render/gpu/shading.h, shading.cpp, shadows.cpp,
+// ao.h, scene_geometry.h and scene_materials.h.
 
 typealias real = float;
 typealias real2 = float2;
@@ -64,7 +63,7 @@ static const uint MATERIAL_GLOSSINESS_IN_SPECULAR = 4;
 [vk::constant_id(10)] const uint SOLID_COLOR = 0;
 [vk::constant_id(11)] const bool FLAT_SHADING = false;
 // The frame's overlay (gpu::ShadeVariant): frame::Inspect, edges and the back-face highlight. Only
-// the opaque pass sets them: transparent fragments write no overlay.
+// the opaque pass sets them: transparent fragments carry no overlay.
 [vk::constant_id(12)] const uint FRAME_INSPECT = 0;
 [vk::constant_id(13)] const bool FRAME_EDGES = false;
 [vk::constant_id(14)] const bool FRAME_BACK_FACES = false;
@@ -139,9 +138,6 @@ struct ShadowMapRecord
 [[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
 // gpu::AO_BINDING: the denoised visibility as 8-bit codes.
 [[vk::binding(37, 0)]] [format("r8ui")] RWTexture2D<uint> ao_codes;
-// gpu::OVERLAY_BINDING: premultiplied display color and coverage, bound only in frames with an
-// overlay.
-[[vk::binding(41, 0)]] [format("rgba16f")] RWTexture2D<float4> overlay;
 // The bindless table holds flat and cube textures in one array of sampled images, so it is
 // declared once per kind, here and in surface.slang; the build allows the overlap
 // (CMakeLists.txt).
@@ -787,6 +783,11 @@ float4 over(float4 dst, float4 src)
     return src + (dst * (1.0 - src.w));
 }
 
+// Covered pixels carry the overlay in the radiance target's alpha, which only post.slang reads.
+// Under an inspection view the pixel stores the composited overlay's display color with T = 0, in
+// place of radiance. Otherwise a covered pixel with overlay coverage stores its radiance with alpha
+// -(1 + q + 1024 b): q is the edge coverage times 1023, rounded, and b is 1 on a back face with the
+// highlight on. Every such value is an integer of at most 2048, exact in half precision.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void shade(uint3 id: SV_DispatchThreadID)
@@ -800,20 +801,12 @@ void shade(uint3 id: SV_DispatchThreadID)
     if (hit.x == NO_GEOMETRY)
     {
         radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
-        if (writes_overlay())
-        {
-            overlay[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
-        }
         return;
     }
     const float ao = FRAME_AO ? float(ao_codes[id.xy]) / 255.0 : 1.0;
     if (FRAME_GROUND && hit.x == GROUND)
     {
         radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0 - ground_shadow_at(f, clip_of_frame(f), id.xy, hit.y, ao));
-        if (writes_overlay())
-        {
-            overlay[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
-        }
         return;
     }
     if (!writes_overlay())
@@ -822,28 +815,28 @@ void shade(uint3 id: SV_DispatchThreadID)
         radiance[id.xy] = float4(min(shaded.color, HALF_MAX), 0.0);
         return;
     }
-    // The overlay composites the view, the highlight and the edges in that order (PLAN 5.9).
     const Triangle t = triangle_at(f, hit.x, hit.y, id.xy);
-    float4 o = float4(0.0, 0.0, 0.0, 0.0);
+    const bool tinted = FRAME_BACK_FACES && back_facing(t);
+    const float e = FRAME_EDGES ? edge_coverage(f, t) : 0.0;
     if (FRAME_INSPECT != 0)
     {
-        o = float4(inspect_color(t), 1.0);
-        radiance[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        // The view, the highlight and the edges composite in that order (PLAN 5.9).
+        float4 o = float4(inspect_color(t), 1.0);
+        if (tinted)
+        {
+            const float3 tint = float3(BACK_FACE_TINT_R, BACK_FACE_TINT_G, BACK_FACE_TINT_B);
+            o = over(o, float4(tint * BACK_FACE_COVERAGE, BACK_FACE_COVERAGE));
+        }
+        if (FRAME_EDGES)
+        {
+            o = over(o, float4(f.edge.xyz * e, e));
+        }
+        radiance[id.xy] = float4(o.xyz, 0.0);
+        return;
     }
-    else
-    {
-        const Shaded shaded = shade_surface(f, t, hit.x, true, false, ao);
-        radiance[id.xy] = float4(min(shaded.color, HALF_MAX), 0.0);
-    }
-    if (FRAME_BACK_FACES && back_facing(t))
-    {
-        const float3 tint = float3(BACK_FACE_TINT_R, BACK_FACE_TINT_G, BACK_FACE_TINT_B);
-        o = over(o, float4(tint * BACK_FACE_COVERAGE, BACK_FACE_COVERAGE));
-    }
-    if (FRAME_EDGES)
-    {
-        const float e = edge_coverage(f, t);
-        o = over(o, float4(f.edge.xyz * e, e));
-    }
-    overlay[id.xy] = o;
+    const Shaded shaded = shade_surface(f, t, hit.x, true, false, ao);
+    const float q = floor((e * 1023.0) + 0.5);
+    const float b = tinted ? 1.0 : 0.0;
+    const float code = q + b > 0.0 ? -(1.0 + q + (1024.0 * b)) : 0.0;
+    radiance[id.xy] = float4(min(shaded.color, HALF_MAX), code);
 }

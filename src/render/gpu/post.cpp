@@ -68,9 +68,9 @@ namespace render::gpu
             return { std::as_bytes(std::span(words)), "main" };
         }
 
-        std::array<float, 4> padded(const vec3 &v)
+        std::array<float, 4> padded(const vec3 &v, float w)
         {
-            return { v.x, v.y, v.z, 0.0f };
+            return { v.x, v.y, v.z, w };
         }
     } // namespace
 
@@ -91,17 +91,17 @@ namespace render::gpu
         m_device->destroy(m_noise);
     }
 
-    PipelineHandle Post::pipeline(uint32_t supersample, bool fxaa, bool lists, bool overlay)
+    PipelineHandle Post::pipeline(uint32_t supersample, bool fxaa, bool lists, Overlay overlay)
     {
-        const size_t key =
-            ((((((size_t{ supersample } - 1) * 2) + (fxaa ? 1 : 0)) * 2) + (lists ? 1 : 0)) * 2) + (overlay ? 1 : 0);
+        const auto kind = static_cast<uint32_t>(overlay);
+        const size_t key = ((((((size_t{ supersample } - 1) * 2) + (fxaa ? 1 : 0)) * 2) + (lists ? 1 : 0)) * 3) + kind;
         PipelineHandle &made = m_pipelines.at(key);
         if (made.index == 0)
         {
             const std::array<SpecConstant, 3> constants = {
                 SpecConstant{ .id = SUPERSAMPLE_CONSTANT, .value = supersample },
                 SpecConstant{ .id = FXAA_CONSTANT, .value = fxaa ? 1U : 0U },
-                SpecConstant{ .id = OVERLAY_CONSTANT, .value = overlay ? 1U : 0U }
+                SpecConstant{ .id = OVERLAY_CONSTANT, .value = kind }
             };
             made = m_device->create_pipeline(ComputePipelineDesc{ .shader = lists ? shader(shaders::post_transparent)
                                                                                   : shader(shaders::post),
@@ -175,11 +175,12 @@ namespace render::gpu
         const bool cube = env.source == EnvironmentSource::Cube;
 
         PostPush push;
-        push.top = padded(background.top);
-        push.bottom = padded(background.bottom);
-        push.ray_origin = padded(background.ray_origin);
-        push.ray_x = padded(background.ray_x);
-        push.ray_y = padded(background.ray_y);
+        // post.slang's Push holds the edge color in these three w.
+        push.top = padded(background.top, frame.edge_color.x);
+        push.bottom = padded(background.bottom, frame.edge_color.y);
+        push.ray_origin = padded(background.ray_origin, frame.edge_color.z);
+        push.ray_x = padded(background.ray_x, 0.0f);
+        push.ray_y = padded(background.ray_y, 0.0f);
         push.width = frame.width;
         push.height = frame.height;
         push.mode = static_cast<uint32_t>(background.mode);
@@ -198,11 +199,6 @@ namespace render::gpu
         push.rows = (lists ? frame.rows : frame.height) / n;
 
         std::vector<Access> accesses = { { .texture = frame.radiance, .usage = Usage::StorageRead } };
-        const bool overlay = frame.overlay.index != 0;
-        if (overlay)
-        {
-            accesses.push_back({ .texture = frame.overlay, .usage = Usage::StorageRead });
-        }
         if (frame.fxaa)
         {
             accesses.push_back({ .texture = m_plane, .usage = Usage::StorageWrite });
@@ -224,7 +220,7 @@ namespace render::gpu
             accesses.push_back({ .texture = cube ? env.specular : env.background, .usage = Usage::Sampled });
         }
         accesses.insert(accesses.end(), frame.lists.begin(), frame.lists.end());
-        const PipelineHandle chosen = pipeline(n, frame.fxaa, lists, overlay);
+        const PipelineHandle chosen = pipeline(n, frame.fxaa, lists, frame.overlay);
         return Pass{ .name = "post",
                      .accesses = std::move(accesses),
                      .record = [pipeline = chosen, push, columns = frame.width / n](Commands &c)

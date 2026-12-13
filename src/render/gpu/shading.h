@@ -7,14 +7,15 @@
 // with the indirect light occluded by the frame's ambient occlusion when it runs (PLAN 5.7).
 // The Solid and Unlit styles replace the material and lighting (PLAN 5.8.1); the Solid style's
 // matcap image is made once, by a compute pass on the first frame that reads it, and kept. Frames
-// with an inspection view, edges or the back-face highlight also write the overlay target (PLAN
-// 5.8.2, 5.9), which exists only while frames write it. Transparent fragments run the same material
-// and lighting code with this pass's tables and its variant without AO and the overlay.
+// with an inspection view, edges or the back-face highlight also write the overlay (PLAN 5.8.2,
+// 5.9), which the radiance target carries as gpu::Overlay says. Transparent fragments run the same
+// material and lighting code with this pass's tables and its variant without AO and the overlay.
 
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/render/gpu/environments.h"
 #include "src/render/gpu/layer.h"
+#include "src/render/gpu/post.h"
 #include "src/render/gpu/scene_geometry.h"
 #include "src/render/gpu/scene_materials.h"
 #include "src/render/gpu/shadows.h"
@@ -41,10 +42,6 @@ namespace render::gpu
     inline constexpr uint32_t RADIANCE_BINDING = FIRST_STORAGE_IMAGE_BINDING + 2;
     // The matcap image as a storage image, written once by its fill pass.
     inline constexpr uint32_t MATCAP_BINDING = FIRST_STORAGE_IMAGE_BINDING + 8;
-    // The overlay target as a storage image, written here and read by the post pass.
-    inline constexpr uint32_t OVERLAY_BINDING = FIRST_STORAGE_IMAGE_BINDING + 9;
-    // Per render pixel while frames write the overlay: RGBA16F.
-    inline constexpr uint32_t OVERLAY_BYTES_PER_PIXEL = 8;
 
     // A shading pipeline: the scene's material features, whether the frame has shadow maps, the
     // ground catcher and ambient occlusion, its style, and what it writes to the overlay. Each
@@ -115,12 +112,14 @@ namespace render::gpu
         void executed() { m_matcap_filled = m_matcap_filled || m_fill_matcap; }
 
         [[nodiscard]] TextureHandle radiance() const { return m_radiance; }
-        // The overlay target when the prepared frame writes one, else none.
-        [[nodiscard]] TextureHandle overlay() const { return m_overlay; }
-        // Device memory of the overlay target.
-        [[nodiscard]] uint64_t overlay_bytes() const
+        // How the prepared frame's radiance target carries its overlay.
+        [[nodiscard]] Overlay overlay() const
         {
-            return uint64_t{ m_overlay_width } * m_overlay_height * OVERLAY_BYTES_PER_PIXEL;
+            if (m_variant.inspect != frame::Inspect::None)
+            {
+                return Overlay::View;
+            }
+            return m_variant.edges || m_variant.back_faces ? Overlay::Packed : Overlay::None;
         }
         // The prepared frame's variant without AO and the overlay, which transparent fragments run,
         // and what a pixel's material and lighting read: the tables, the maps and the environment,
@@ -142,9 +141,6 @@ namespace render::gpu
         [[nodiscard]] PipelineHandle pipeline_for(const ShadeVariant &variant);
         // Creates the matcap image the first time a frame reads it.
         void prepare_matcap();
-        // Creates the overlay target at the render size when the prepared frame writes one, and
-        // frees it when it does not.
-        void prepare_overlay(bool used);
         void write_node_colors(const frame::FrameDesc &frame);
 
         Device *m_device;
@@ -155,9 +151,6 @@ namespace render::gpu
         TextureHandle m_radiance;
         uint32_t m_capacity_width = 0;
         uint32_t m_capacity_height = 0;
-        TextureHandle m_overlay;
-        uint32_t m_overlay_width = 0;
-        uint32_t m_overlay_height = 0;
 
         BufferHandle m_frame;
         BufferHandle m_lights;

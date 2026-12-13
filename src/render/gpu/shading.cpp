@@ -141,7 +141,6 @@ namespace render::gpu
             m_device->destroy(buffer);
         }
         m_device->destroy(m_radiance);
-        m_device->destroy(m_overlay);
         m_device->destroy(m_matcap);
     }
 
@@ -224,30 +223,6 @@ namespace render::gpu
             .shader = shader(shaders::matcap_fill), .push_constant_bytes = sizeof(MatcapPush), .name = "matcap" });
     }
 
-    void Shading::prepare_overlay(bool used)
-    {
-        if (used && m_overlay.index != 0 && m_overlay_width == m_width && m_overlay_height == m_height)
-        {
-            return;
-        }
-        m_device->destroy(m_overlay);
-        m_overlay = {};
-        m_overlay_width = 0;
-        m_overlay_height = 0;
-        if (!used)
-        {
-            return;
-        }
-        m_overlay = m_device->create_texture({ .format = Format::RGBA16Float,
-                                               .width = m_width,
-                                               .height = m_height,
-                                               .usage = { .storage = true },
-                                               .name = "overlay" });
-        m_overlay_width = m_width;
-        m_overlay_height = m_height;
-        m_device->bind_storage_image(OVERLAY_BINDING, m_overlay, 0);
-    }
-
     void Shading::write_node_colors(const frame::FrameDesc &frame)
     {
         // The nodes change only with the frame's draws, so most frames keep the written colors.
@@ -320,9 +295,6 @@ namespace render::gpu
         }
         m_variant.edges = look.edges;
         m_variant.back_faces = look.back_faces == frame::BackFaces::Highlighted;
-        const bool writes_overlay =
-            m_variant.inspect != frame::Inspect::None || m_variant.edges || m_variant.back_faces;
-        prepare_overlay(writes_overlay);
         m_pipeline = pipeline_for(m_variant);
         const bool solid = m_variant.style == frame::Style::Solid;
         const bool matcap = solid && m_variant.solid_lighting == frame::SolidLighting::Matcap;
@@ -455,10 +427,6 @@ namespace render::gpu
         m_accesses = { { .texture = inputs.ids, .usage = Usage::StorageRead },
                        { .texture = m_radiance, .usage = Usage::StorageWrite } };
         m_accesses.insert(m_accesses.end(), m_reads.begin(), m_reads.end());
-        if (writes_overlay)
-        {
-            m_accesses.push_back({ .texture = m_overlay, .usage = Usage::StorageWrite });
-        }
         if (m_variant.edges && geometry.edge_masks().index != 0)
         {
             m_device->bind_storage_buffer(EDGE_MASKS_BINDING, geometry.edge_masks());
