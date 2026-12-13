@@ -24,6 +24,19 @@ namespace simd::detail
     {
         return _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
     }
+    // Lane i of out[k] is p[3 i + k], from x = p[0..3], y = p[4..7] and z = p[8..11].
+    inline void load3_f(const float *p, hf (&out)[3]) noexcept
+    {
+        const hf x = _mm_loadu_ps(p);
+        const hf y = _mm_loadu_ps(p + 4);
+        const hf z = _mm_loadu_ps(p + 8);
+        out[0] = _mm_shuffle_ps(x, _mm_shuffle_ps(y, z, _MM_SHUFFLE(1, 0, 0, 2)), _MM_SHUFFLE(3, 0, 3, 0));
+        out[1] = _mm_shuffle_ps(
+            _mm_shuffle_ps(x, y, _MM_SHUFFLE(0, 0, 1, 1)), _mm_shuffle_ps(y, z, _MM_SHUFFLE(2, 2, 3, 3)),
+            _MM_SHUFFLE(2, 0, 2, 0)
+        );
+        out[2] = _mm_shuffle_ps(_mm_shuffle_ps(x, y, _MM_SHUFFLE(1, 1, 2, 2)), z, _MM_SHUFFLE(3, 0, 2, 0));
+    }
     inline void store_f(float *p, hf a) noexcept
     {
         _mm_storeu_ps(p, a);

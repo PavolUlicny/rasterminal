@@ -585,6 +585,20 @@ namespace simd
         return loadu(lanes);
     }
 
+    template <class V> struct Triple
+    {
+        V first, second, third;
+    };
+
+    inline Triple<f32x8> load_deinterleaved3(const float *p) noexcept
+    {
+        detail::hf lo[3];
+        detail::hf hi[3];
+        detail::load3_f(p, lo);
+        detail::load3_f(p + 12, hi);
+        return { detail::mkf(lo[0], hi[0]), detail::mkf(lo[1], hi[1]), detail::mkf(lo[2], hi[2]) };
+    }
+
     template <class V> struct Pair
     {
         V first, second;

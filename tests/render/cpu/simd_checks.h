@@ -132,6 +132,8 @@ namespace render::cpu::checks
         void(RASTERMINAL_KERNEL_CALL *store_masked_i32)(
             int32_t *dst, const int32_t *mask, const int32_t *src
         ) noexcept = nullptr;
+        // Lane i of out, out + 8 and out + 16 is p[3 i], p[3 i + 1] and p[3 i + 2].
+        void(RASTERMINAL_KERNEL_CALL *load_deinterleaved3)(const float *p, float *out) noexcept = nullptr;
         // The length of (3, 4, 12) through the global double ::length of src/math/dlinalg.h and
         // through the shared math's scalar and wide length, called from the same namespace.
         void(RASTERMINAL_KERNEL_CALL *lengths)(double *global, float *shared_scalar, float *shared_wide) noexcept =

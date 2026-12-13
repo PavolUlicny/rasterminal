@@ -274,6 +274,14 @@ namespace render::cpu::RASTERMINAL_ISA
             simd::store_masked(dst, simd::loadu(mask) < 0, simd::loadu(src));
         }
 
+        void RASTERMINAL_KERNEL_CALL load_deinterleaved3(const float *p, float *out) noexcept
+        {
+            const simd::Triple<simd::f32x8> t = simd::load_deinterleaved3(p);
+            simd::storeu(out, t.first);
+            simd::storeu(out + 8, t.second);
+            simd::storeu(out + 16, t.third);
+        }
+
         void RASTERMINAL_KERNEL_CALL lengths(double *global, float *shared_scalar, float *shared_wide) noexcept
         {
             *global = ::length(dvec3{ 3.0, 4.0, 12.0 });
@@ -362,7 +370,8 @@ namespace render::cpu::RASTERMINAL_ISA
 
     constinit const checks::SimdOps simd_ops{
         &apply,           &gather_f32,       &gather_i32,       &gather_pair_f32,
-        &gather_pair_i32, &store_masked_f32, &store_masked_i32, &lengths,
+        &gather_pair_i32, &store_masked_f32, &store_masked_i32, &load_deinterleaved3,
+        &lengths,
     };
 } // namespace render::cpu::RASTERMINAL_ISA
 

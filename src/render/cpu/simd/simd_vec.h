@@ -695,6 +695,70 @@ namespace simd
         std::memcpy(p, &a.v, sizeof a.v);
     }
 
+    template <class V> struct Triple
+    {
+        V first, second, third;
+    };
+
+    // Lane i of `first`, `second` and `third` is p[3 i], p[3 i + 1] and p[3 i + 2]: the 24 floats
+    // from p, which needs no alignment.
+    inline Triple<f32x8> load_deinterleaved3(const float *p) noexcept
+    {
+#ifdef RASTERMINAL_SIMD_AVX2
+        // Each result's elements lie in distinct lanes of the three loads, so two blends gather
+        // them into one vector and a permute orders them.
+        const __m256 a = _mm256_loadu_ps(p);
+        const __m256 b = _mm256_loadu_ps(p + 8);
+        const __m256 c = _mm256_loadu_ps(p + 16);
+        const __m256 first = _mm256_blend_ps(_mm256_blend_ps(a, b, 0x92), c, 0x24);
+        const __m256 second = _mm256_blend_ps(_mm256_blend_ps(a, b, 0x24), c, 0x49);
+        const __m256 third = _mm256_blend_ps(_mm256_blend_ps(a, b, 0x49), c, 0x92);
+        return {
+            f32x8(__builtin_bit_cast(vf, _mm256_permutevar8x32_ps(first, _mm256_setr_epi32(0, 3, 6, 1, 4, 7, 2, 5)))),
+            f32x8(__builtin_bit_cast(vf, _mm256_permutevar8x32_ps(second, _mm256_setr_epi32(1, 4, 7, 2, 5, 0, 3, 6)))),
+            f32x8(__builtin_bit_cast(vf, _mm256_permutevar8x32_ps(third, _mm256_setr_epi32(2, 5, 0, 3, 6, 1, 4, 7))))
+        };
+#elif defined(RASTERMINAL_SIMD_SSE2)
+        // Per half, from x = p[0..3], y = p[4..7] and z = p[8..11].
+        const auto half = [](const float *q, __m128 &first, __m128 &second, __m128 &third)
+        {
+            const __m128 x = _mm_loadu_ps(q);
+            const __m128 y = _mm_loadu_ps(q + 4);
+            const __m128 z = _mm_loadu_ps(q + 8);
+            first = _mm_shuffle_ps(x, _mm_shuffle_ps(y, z, _MM_SHUFFLE(1, 0, 0, 2)), _MM_SHUFFLE(3, 0, 3, 0));
+            second = _mm_shuffle_ps(
+                _mm_shuffle_ps(x, y, _MM_SHUFFLE(0, 0, 1, 1)), _mm_shuffle_ps(y, z, _MM_SHUFFLE(2, 2, 3, 3)),
+                _MM_SHUFFLE(2, 0, 2, 0)
+            );
+            third = _mm_shuffle_ps(_mm_shuffle_ps(x, y, _MM_SHUFFLE(1, 1, 2, 2)), z, _MM_SHUFFLE(3, 0, 2, 0));
+        };
+        detail::f128x2 first{};
+        detail::f128x2 second{};
+        detail::f128x2 third{};
+        half(p, first.lo, second.lo, third.lo);
+        half(p + 12, first.hi, second.hi, third.hi);
+        return { f32x8(__builtin_bit_cast(vf, first)), f32x8(__builtin_bit_cast(vf, second)),
+                 f32x8(__builtin_bit_cast(vf, third)) };
+#elif defined(RASTERMINAL_SIMD_NEON)
+        const float32x4x3_t lo = vld3q_f32(p);
+        const float32x4x3_t hi = vld3q_f32(p + 12);
+        return { f32x8(__builtin_bit_cast(vf, detail::f128x2{ lo.val[0], hi.val[0] })),
+                 f32x8(__builtin_bit_cast(vf, detail::f128x2{ lo.val[1], hi.val[1] })),
+                 f32x8(__builtin_bit_cast(vf, detail::f128x2{ lo.val[2], hi.val[2] })) };
+#else
+        vf first{};
+        vf second{};
+        vf third{};
+        for (int i = 0; i < 8; ++i)
+        {
+            first[i] = p[3 * i];
+            second[i] = p[(3 * i) + 1];
+            third[i] = p[(3 * i) + 2];
+        }
+        return { f32x8(first), f32x8(second), f32x8(third) };
+#endif
+    }
+
     // Lane i goes to p[i] where the mask selects it. No alignment needed.
     inline void store_masked(float *p, const m32x8 &m, const f32x8 &a) noexcept
     {

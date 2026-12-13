@@ -24,6 +24,14 @@ namespace simd::detail
     {
         return vld1q_s32(p);
     }
+    // Lane i of out[k] is p[3 i + k].
+    inline void load3_f(const float *p, hf (&out)[3]) noexcept
+    {
+        const float32x4x3_t v = vld3q_f32(p);
+        out[0] = v.val[0];
+        out[1] = v.val[1];
+        out[2] = v.val[2];
+    }
     inline void store_f(float *p, hf a) noexcept
     {
         vst1q_f32(p, a);

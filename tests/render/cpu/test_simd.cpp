@@ -711,6 +711,33 @@ TEST(simd, min_max_and_select_keep_nan_and_signed_zero_operands)
     }
 }
 
+// The 24 floats start one float into their heap array, off 32-byte alignment, and end it, so a
+// read past them shows under a sanitizer. NaN payloads and signed zeros pass through unchanged.
+TEST(simd, load_deinterleaved3_splits_every_third_float)
+{
+    std::vector<float> floats(25);
+    for (size_t i = 0; i < floats.size(); ++i)
+    {
+        floats[i] = static_cast<float>(i) - 12.5f;
+    }
+    floats[4] = -0.0f;
+    floats[9] = std::bit_cast<float>(0x7fc12345u);
+    floats[24] = std::bit_cast<float>(0xffd00001u);
+    const float *p = floats.data() + 1;
+    for (const LevelOps &level : runnable_levels())
+    {
+        std::array<float, 24> got{};
+        level.ops->load_deinterleaved3(p, got.data());
+        for (size_t lane = 0; lane < 8; ++lane)
+        {
+            for (size_t k = 0; k < 3; ++k)
+            {
+                ASSERT_EQ(bits(got.at((k * 8) + lane)), bits(p[(3 * lane) + k]));
+            }
+        }
+    }
+}
+
 TEST(simd, masked_store_writes_only_the_selected_lanes)
 {
     const std::array<int32_t, 8> mask = { -1, 0, std::numeric_limits<int32_t>::min(), -1, 0, 1, -1, 0x7fffffff };

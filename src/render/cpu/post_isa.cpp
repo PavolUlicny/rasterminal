@@ -544,7 +544,8 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // Lane l is p[S l], from one unaligned load per lane and selects, which cost less than a
-        // gather.
+        // gather. It reads no further than the last lane's float, where load_deinterleaved3 reads
+        // two more.
         template <int32_t S> f32x8 strided(const float *p) noexcept
         {
             const i32x8 lane = simd::load(lane_index);
@@ -579,9 +580,9 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     if constexpr (N == 3)
                     {
-                        // Runs of 8 whole blocks read with strided loads. The last run moves back to
-                        // end at bx1, finishing again blocks the run before finished, to the same
-                        // pixels.
+                        // Runs of 8 whole blocks, each row of their samples read deinterleaved. The
+                        // last run moves back to end at bx1, finishing again blocks the run before
+                        // finished, to the same pixels.
                         if (bx1 - bx0 >= 8)
                         {
                             const uint32_t start = x0 + 8 <= bx1 ? x0 : bx1 - 8;
@@ -595,7 +596,8 @@ namespace render::cpu::RASTERMINAL_ISA
                                 {
                                     const float *q =
                                         p + (static_cast<ptrdiff_t>(j) * static_cast<ptrdiff_t>(TILE_SIZE));
-                                    sum = ((sum + strided<3>(q)) + strided<3>(q + 1)) + strided<3>(q + 2);
+                                    const simd::Triple<f32x8> block = simd::load_deinterleaved3(q);
+                                    sum = ((sum + block.first) + block.second) + block.third;
                                 }
                             }
                             const i32x8 xs = simd::load(lane_index) + static_cast<int32_t>(start);
@@ -735,8 +737,8 @@ namespace render::cpu::RASTERMINAL_ISA
             // Lanes past the last block repeat it, so every read stays in the planes.
             const i32x8 first =
                 simd::min(b, i32x8(static_cast<int32_t>(blocks - 1))) * static_cast<int32_t>(SEAM_FACTOR);
-            // A whole group of 8 blocks reads with strided loads, which stay inside its blocks; the
-            // last group, when partial, gathers.
+            // A whole group of 8 blocks reads deinterleaved or strided, inside its blocks; the last
+            // group, when partial, gathers.
             const bool whole = b0 + 8 <= blocks;
             std::array<f32x8, 4> sums{};
             sums.fill(f32x8(0.0f));
@@ -753,7 +755,8 @@ namespace render::cpu::RASTERMINAL_ISA
                         if (whole)
                         {
                             const float *q = line + (size_t{ b0 } * SEAM_FACTOR);
-                            sum = ((sum + strided<3>(q)) + strided<3>(q + 1)) + strided<3>(q + 2);
+                            const simd::Triple<f32x8> block = simd::load_deinterleaved3(q);
+                            sum = ((sum + block.first) + block.second) + block.third;
                             continue;
                         }
                         for (int32_t i = 0; i < static_cast<int32_t>(SEAM_FACTOR); ++i)

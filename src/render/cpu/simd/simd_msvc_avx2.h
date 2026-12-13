@@ -552,6 +552,26 @@ namespace simd
         return detail::i(_mm256_i32gather_epi32(base, detail::raw(index), 4));
     }
 
+    template <class V> struct Triple
+    {
+        V first, second, third;
+    };
+
+    // Each result's elements lie in distinct lanes of the three loads, so two blends gather them
+    // into one vector and a permute orders them.
+    inline Triple<f32x8> load_deinterleaved3(const float *p) noexcept
+    {
+        const __m256 a = _mm256_loadu_ps(p);
+        const __m256 b = _mm256_loadu_ps(p + 8);
+        const __m256 c = _mm256_loadu_ps(p + 16);
+        const __m256 first = _mm256_blend_ps(_mm256_blend_ps(a, b, 0x92), c, 0x24);
+        const __m256 second = _mm256_blend_ps(_mm256_blend_ps(a, b, 0x24), c, 0x49);
+        const __m256 third = _mm256_blend_ps(_mm256_blend_ps(a, b, 0x49), c, 0x92);
+        return { detail::f(_mm256_permutevar8x32_ps(first, _mm256_setr_epi32(0, 3, 6, 1, 4, 7, 2, 5))),
+                 detail::f(_mm256_permutevar8x32_ps(second, _mm256_setr_epi32(1, 4, 7, 2, 5, 0, 3, 6))),
+                 detail::f(_mm256_permutevar8x32_ps(third, _mm256_setr_epi32(2, 5, 0, 3, 6, 1, 4, 7))) };
+    }
+
     template <class V> struct Pair
     {
         V first, second;
