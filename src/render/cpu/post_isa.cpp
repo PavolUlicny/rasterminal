@@ -292,6 +292,24 @@ namespace render::cpu::RASTERMINAL_ISA
             return post::pack(channel(e.x, 0), channel(e.y, 8), channel(e.z, 16), alpha);
         }
 
+        // quantize for colors decode gave, which lie in [0, 1]: there saturate and the clamp to 255
+        // change nothing, and the floor of the non-negative sum is its truncation.
+        i32x8 quantize_decoded(const Output &o, uint32_t x0, uint32_t y, const real3 &e, const i32x8 &alpha) noexcept
+        {
+            if (o.noise == nullptr)
+            {
+                const auto channel = [](const f32x8 &value) { return simd::trunc_to_i32((value * 255.0f) + 0.5f); };
+                return post::pack(channel(e.x), channel(e.y), channel(e.z), alpha);
+            }
+            const i32x8 texels = simd::loadu(o.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
+            const auto channel = [&](const f32x8 &value, int shift)
+            {
+                const f32x8 n = (post::noise_channel(texels, shift) + 0.5f) * 0.00390625f;
+                return simd::trunc_to_i32((value * 255.0f) + n);
+            };
+            return post::pack(channel(e.x, 0), channel(e.y, 8), channel(e.z, 16), alpha);
+        }
+
         // FXAA on the lanes of `edge`, the run at column q of row r of `lumas`' tile whose range is
         // not 0 (3.4), from their neighbors' lumas l; other lanes keep `center`.
         real3 fxaa_run(
@@ -943,7 +961,8 @@ namespace render::cpu::RASTERMINAL_ISA
                 const m32x8 inside = x < i32x8(static_cast<int32_t>(end_x));
                 const m32x8 edge = (range != 0.0f) & inside;
                 real3 color = core_color(lumas, q, r, 0, 0);
-                if (simd::any(edge))
+                const bool filtered = simd::any(edge);
+                if (filtered)
                 {
                     color = fxaa_run(o, lumas, q, r, edge, color, l, range);
                 }
@@ -959,7 +978,9 @@ namespace render::cpu::RASTERMINAL_ISA
                     alpha = simd::load(codes);
                 }
                 alignas(32) int32_t pixels[8];
-                simd::store(pixels, quantize(o, x0, y, color, alpha));
+                simd::store(
+                    pixels, filtered ? quantize(o, x0, y, color, alpha) : quantize_decoded(o, x0, y, color, alpha)
+                );
                 copy_run(out_row + (size_t{ x0 } * 4), pixels, count);
             }
         }

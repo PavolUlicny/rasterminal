@@ -1096,6 +1096,104 @@ TEST(cpu_aa, fxaa_dark)
     ASSERT_TRUE(bytes_of(cpu->render(f)) == plain);
 }
 
+// Runs FXAA leaves alone take a shortcut to their 8-bit codes. A ramp one code a column keeps
+// every run unfiltered, so at every level each 11-bit red and green code and each 10-bit blue code
+// meets every noise value, and no noise, against the shared dither_code and unorm8_code.
+TEST(cpu_aa, fxaa_unfiltered_codes)
+{
+    using render::cpu::NOISE_SIZE;
+    constexpr uint32_t width = 2048;
+    constexpr uint32_t height = NOISE_SIZE;
+    constexpr size_t count = size_t{ width } * height;
+    std::vector<int32_t> plane(count);
+    std::vector<float> decoded(count * 3);
+    for (size_t i = 0; i < count; ++i)
+    {
+        const auto x = static_cast<uint32_t>(i % width);
+        const std::array<uint32_t, 3> codes = { x, 2047 - x, x / 2 };
+        plane[i] = static_cast<int32_t>(codes[0] | (codes[1] << 11U) | (codes[2] << 22U));
+        decoded[i] = static_cast<float>(codes[0]) / 2047.0f;
+        decoded[count + i] = static_cast<float>(codes[1]) / 2047.0f;
+        decoded[(count * 2) + i] = static_cast<float>(codes[2]) / 1023.0f;
+    }
+    std::vector<uint8_t> image(count * 4);
+    std::vector<int32_t> noise(size_t{ NOISE_SIZE } * NOISE_SIZE);
+    std::vector<float> noise_values(count * 3);
+    std::vector<float> want(count * 3);
+    render::cpu::Output o;
+    o.width = width;
+    o.height = height;
+    o.pixels = image.data();
+    o.stride = size_t{ width } * 4;
+    o.encoded = plane.data();
+    for (const render::cpu::Kernels *k : render::cpu::compiled_kernels())
+    {
+        if (!render::cpu::level_runs(k->level))
+        {
+            continue;
+        }
+        // Pass p gives the texel at column j and row y the value (j + y + 64 p) % 256, offset per
+        // channel, so every column meets all 256 in each channel over the passes.
+        for (int32_t pass = -1; pass < 4; ++pass)
+        {
+            o.noise = pass < 0 ? nullptr : noise.data();
+            for (uint32_t y = 0; pass >= 0 && y < NOISE_SIZE; ++y)
+            {
+                for (uint32_t j = 0; j < NOISE_SIZE; ++j)
+                {
+                    const uint32_t v = (j + y + (64 * static_cast<uint32_t>(pass))) % 256;
+                    noise[(size_t{ y } * NOISE_SIZE) + j] =
+                        static_cast<int32_t>(v | (((v + 85) % 256) << 8U) | (((v + 170) % 256) << 16U));
+                }
+            }
+            for (uint32_t y = 0; y < height; y += TILE)
+            {
+                for (uint32_t x = 0; x < width; x += TILE)
+                {
+                    k->fxaa_tile(o, x, y);
+                }
+            }
+            render::cpu::SharedArrays arrays;
+            arrays.count = count * 3;
+            arrays.in[0] = decoded.data();
+            arrays.out[0] = want.data();
+            if (pass < 0)
+            {
+                k->shared_scalar(SharedFn::Unorm8Code, arrays);
+            }
+            else
+            {
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    for (size_t i = 0; i < count; ++i)
+                    {
+                        const auto texel =
+                            static_cast<uint32_t>(noise[((i / width) * NOISE_SIZE) + ((i % width) % NOISE_SIZE)]);
+                        noise_values[(c * count) + i] = static_cast<float>((texel >> (8 * c)) & 0xffU);
+                    }
+                }
+                arrays.in[1] = noise_values.data();
+                k->shared_scalar(SharedFn::DitherCode, arrays);
+            }
+            for (size_t i = 0; i < count; ++i)
+            {
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    if (image[(i * 4) + c] != static_cast<uint8_t>(want[(c * count) + i]))
+                    {
+                        ASSERT_FAIL(
+                            std::string(render::cpu::level_name(k->level)) + ": pixel " + std::to_string(i) +
+                            " channel " + std::to_string(c) + " pass " + std::to_string(pass) + " gives " +
+                            std::to_string(image[(i * 4) + c]) + ", not " + std::to_string(want[(c * count) + i])
+                        );
+                    }
+                }
+                ASSERT_EQ(image[(i * 4) + 3], uint8_t{ 255 });
+            }
+        }
+    }
+}
+
 // FXAA changes color only: with a transparent background, the alpha codes of a supersampled
 // frame with FXAA equal those without.
 TEST(cpu_aa, fxaa_alpha)
