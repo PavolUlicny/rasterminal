@@ -673,6 +673,12 @@ namespace frame
             const bool single_sided =
                 draw.material < m_scene->materials.size() && !m_scene->materials[draw.material].double_sided;
             draw.cull_back = surface && single_sided && look.back_faces == BackFaces::Culled;
+            // Inspection views never mix in lit glass (PLAN 5.8.2): blend draws join the visibility
+            // raster.
+            if (draw.draw_class == DrawClass::Blend && look.inspect != Inspect::None)
+            {
+                draw.draw_class = DrawClass::Opaque;
+            }
             draw.point_shape = look.point_shape;
             draw.size = draw.draw_class == DrawClass::Points  ? look.point_size
                         : draw.draw_class == DrawClass::Lines ? look.line_width
@@ -909,7 +915,10 @@ namespace frame
         Dirty &dirty = out.dirty;
         dirty.geometry = fresh || levels_changed || deformed;
         dirty.transforms = moved;
-        dirty.materials = variant_changed;
+        // An inspection view draws blend materials as opaque (fill_draws), which changes the casters.
+        const bool inspecting_changed =
+            (input.look.inspect != Inspect::None) != (previous.look.inspect != Inspect::None);
+        dirty.materials = variant_changed || inspecting_changed;
         dirty.lights = lights_changed || levels_changed || input.scene_lights != previous.scene_lights ||
                        input.headlight != previous.headlight;
         dirty.environment = fresh || (up_changed && chosen > 0) ||

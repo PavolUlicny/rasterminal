@@ -839,6 +839,40 @@ TEST(frame, draws_are_ordered_by_class_then_mesh_and_primitive)
     }
 }
 
+// An inspection view draws blend materials in the visibility raster, and turning views on or off
+// changes the shadow casters; moving between two views does not.
+TEST(frame, inspection_views_draw_blend_materials_as_opaque)
+{
+    prep::PreparedScene s = scene_with_meshes(0);
+    s.materials.push_back(material(prep::AlphaClass::Blend, false));
+    prep::PreparedMesh mesh;
+    mesh.primitives = { triangle(1) };
+    s.meshes.push_back(mesh);
+    add_node(s, mesh_node(0));
+
+    frame::Runtime runtime(s);
+    frame::FrameInput input = input_at({ 0.0, 0.0, 10.0 });
+    frame::FrameDesc out;
+    runtime.update(input, out);
+    ASSERT_TRUE(out.draws.at(0).draw_class == frame::DrawClass::Blend);
+    runtime.update(input, out);
+    ASSERT_FALSE(out.dirty.materials);
+
+    input.look.inspect = frame::Inspect::Normals;
+    runtime.update(input, out);
+    ASSERT_TRUE(out.draws.at(0).draw_class == frame::DrawClass::Opaque);
+    ASSERT_TRUE(out.dirty.materials);
+    input.look.inspect = frame::Inspect::UvChecker;
+    runtime.update(input, out);
+    ASSERT_TRUE(out.draws.at(0).draw_class == frame::DrawClass::Opaque);
+    ASSERT_FALSE(out.dirty.materials);
+
+    input.look.inspect = frame::Inspect::None;
+    runtime.update(input, out);
+    ASSERT_TRUE(out.draws.at(0).draw_class == frame::DrawClass::Blend);
+    ASSERT_TRUE(out.dirty.materials);
+}
+
 // The camera node sits at (5, 0, 0) turned to look down -X, with a scale that must not change
 // the view. The viewport is 3:1 against the camera's 2:1.
 TEST(frame, a_scene_camera_follows_its_node)
