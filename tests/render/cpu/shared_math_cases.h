@@ -697,9 +697,9 @@ namespace shared_math_cases
     // terms of its contrast polynomial reach about 40 near 1 and cancel to a result below 1.
     // brdf_direct's is the largest relative one: near v_dot_h = 0 the diffuse weight 1 - fd
     // cancels to about (1 - F0) 5 v_dot_h.
-    // GPU bounds: the largest errors lavapipe, RADV and NVIDIA showed, rounded up by about half,
-    // except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2], 3 ulp
-    // elsewhere).
+    // GPU bounds: the largest errors lavapipe, RADV, NVIDIA and KosmicKrisp showed, rounded up by
+    // about half, except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2],
+    // 3 ulp elsewhere).
     inline const std::array<Case, 51> &cases()
     {
         static const std::array<Case, 51> all = { {
@@ -804,6 +804,9 @@ namespace shared_math_cases
               0.0,
               2.5e-7 },
             { SharedFn::SpotCone, "spot_cone", 3, 1, {}, SPOT_DOMAINS, 4e-7, 0.0, SPOT_EDGES, 4e-7, 0.0 },
+            // Near v_dot_h = 0 the diffuse weight 1 - F cancels, and a driver that fuses F's
+            // multiply-add (Vulkan allows it; KosmicKrisp does) moves it by an ulp of 1. Times
+            // c_diff / pi that is up to 2e-8 absolute, so the GPU bound allows a few such ulps.
             { SharedFn::BrdfDirectSpecular,
               "brdf_direct_specular",
               11,
@@ -813,7 +816,7 @@ namespace shared_math_cases
               0.0,
               2.5e-5,
               BRDF_SPECULAR_EDGES,
-              0.0,
+              1e-7,
               2.5e-5 },
             { SharedFn::IblRadianceSpecular,
               "ibl_radiance_specular",
