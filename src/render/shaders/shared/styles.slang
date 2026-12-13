@@ -36,7 +36,9 @@ inline real2 studio_light(real3 n, real3 v, real3 l, real radiance)
     const real specular =
         ggx_distribution(n_dot_h, STUDIO_ALPHA) * smith_visibility(n_dot_l, n_dot_v, STUDIO_ALPHA) * fresnel;
     const real lit = n_dot_l * radiance;
-    return real2((1.0f - fresnel) * (1.0f / PI) * lit, specular * lit); // NOLINT(modernize-use-std-numbers)
+    // NOLINTNEXTLINE(modernize-use-std-numbers)
+    const real2 terms = real2((1.0f - fresnel) * (1.0f / PI) * lit, specular * lit);
+    return terms;
 }
 
 // The whole rig at unit normal `n` seen along unit `v`, with the directions toward the key, fill
@@ -50,7 +52,8 @@ inline real2 studio_terms(real3 n, real3 v, real3 key, real3 fill, real3 rim, re
     const real2 r = studio_light(n, v, rim, STUDIO_RIM_RADIANCE);
     const real t = 0.5f + (0.5f * dot(n, up));
     const real ambient = (STUDIO_GROUND + ((STUDIO_SKY - STUDIO_GROUND) * t)) * ao;
-    return real2(k.x + f.x + r.x + ambient, k.y + f.y + r.y);
+    const real2 terms = real2(k.x + f.x + r.x + ambient, k.y + f.y + r.y);
+    return terms;
 }
 
 // The view-space normal a matcap texel shows (PLAN 5.8.1), from its center (u, v) in [0, 1] with v
@@ -62,14 +65,16 @@ inline real3 matcap_normal(real u, real v)
     const real y = 1.0f - (2.0f * v);
     const real r2 = (x * x) + (y * y);
     const real scale = select(r2 > 1.0f, rsqrt(max(r2, 1e-30f)), 1.0f);
-    return real3(x * scale, y * scale, sqrt(max(1.0f - r2, 0.0f)));
+    const real3 n = real3(x * scale, y * scale, sqrt(max(1.0f - r2, 0.0f)));
+    return n;
 }
 
 // Where a matcap is read for unit view-space normal `n`: matcap_normal's inverse on the front
 // hemisphere. A normal turned away from the eye reads the front texel with the same x and y.
 inline real2 matcap_uv(real3 n)
 {
-    return real2(0.5f + (0.5f * n.x), 0.5f - (0.5f * n.y));
+    const real2 uv = real2(0.5f + (0.5f * n.x), 0.5f - (0.5f * n.y));
+    return uv;
 }
 
 // The UV checker view (PLAN 5.8.2) at (u, v) on UV set 0, whose pixel footprint spans (wu, wv) in
@@ -94,16 +99,17 @@ inline real3 uv_checker_color(real u, real v, real wu, real wv)
     const real r = (0.25f + (0.75f * gu)) * shade;
     const real g = (0.25f + (0.75f * gv)) * shade;
     const real b = (0.25f + (0.75f * (1.0f - gu))) * shade;
-    return real3(srgb_decode(r), srgb_decode(g), srgb_decode(b));
+    const real3 color = real3(srgb_decode(r), srgb_decode(g), srgb_decode(b));
+    return color;
 }
 
 // The normals view (PLAN 5.8.2): unit world-space normal `n` as the linear display value whose
 // sRGB encoding is 0.5 n + 0.5, so the output's codes read as a normal map's.
 inline real3 normal_view_color(real3 n)
 {
-    return real3(
-        srgb_decode(saturate((0.5f * n.x) + 0.5f)), srgb_decode(saturate((0.5f * n.y) + 0.5f)),
-        srgb_decode(saturate((0.5f * n.z) + 0.5f)));
+    const real3 color = real3(srgb_decode(saturate((0.5f * n.x) + 0.5f)), srgb_decode(saturate((0.5f * n.y) + 0.5f)),
+                              srgb_decode(saturate((0.5f * n.z) + 0.5f)));
+    return color;
 }
 
 // The distance in render pixels from a pixel center to the edge where barycentric `b` is 0, from
