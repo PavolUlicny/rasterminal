@@ -37,17 +37,6 @@ namespace viewer
 
         // Every action the viewer cannot do yet, with the PLAN 10 task that wires it.
         constexpr std::array PENDING = {
-            // TODO(5.1): styles.
-            Pending{ Action::NextStyle, "5.1" },
-            Pending{ Action::PreviousStyle, "5.1" },
-            // TODO(5.2): edges, flat shading, back faces and textures.
-            Pending{ Action::ToggleEdges, "5.2" },
-            Pending{ Action::ToggleFlatShading, "5.2" },
-            Pending{ Action::CycleBackFaces, "5.2" },
-            Pending{ Action::ToggleTextures, "5.2" },
-            // TODO(5.3): inspection views.
-            Pending{ Action::NextInspection, "5.3" },
-            Pending{ Action::PreviousInspection, "5.3" },
             // TODO(6.1): animation playback.
             Pending{ Action::TogglePlay, "6.1" },
             Pending{ Action::StepBack, "6.1" },
@@ -79,6 +68,13 @@ namespace viewer
         // B's order (CONTROLS.md).
         constexpr std::array BACKGROUNDS = { frame::Background::Gradient, frame::Background::Color,
                                              frame::Background::Environment };
+        // M's, I's and K's orders (CONTROLS.md).
+        constexpr std::array STYLES = { frame::Style::Pbr, frame::Style::Solid, frame::Style::Unlit,
+                                        frame::Style::Wireframe };
+        constexpr std::array INSPECTIONS = { frame::Inspect::None, frame::Inspect::BaseColor, frame::Inspect::Normals,
+                                             frame::Inspect::UvChecker };
+        constexpr std::array BACK_FACES = { frame::BackFaces::Culled, frame::BackFaces::Shown,
+                                            frame::BackFaces::Highlighted };
         constexpr double PI = std::numbers::pi;
         constexpr double DEGREE = PI / 180.0;
         constexpr double ARROW_TURN = 15.0 * DEGREE;
@@ -89,6 +85,17 @@ namespace viewer
         constexpr double ARROW_PAN = 0.1;
         constexpr double KEY_ZOOM = 1.25;
         constexpr double WHEEL_ZOOM = 1.1;
+
+        // The entry `step` places after `current` in `order`, wrapping around; the first entry when
+        // `current` is not in it.
+        template <class T, size_t N> T cycled(const std::array<T, N> &order, T current, int step)
+        {
+            const std::span<const T> entries(order);
+            const auto found = std::ranges::find(entries, current);
+            const auto count = static_cast<ptrdiff_t>(N);
+            const ptrdiff_t index = found == entries.end() ? 0 : found - entries.begin();
+            return entries[static_cast<size_t>((index + step + count) % count)];
+        }
 
         bool is_camera_action(Action action)
         {
@@ -226,6 +233,32 @@ namespace viewer
         case Action::ToggleHeadlight:
             m_input.headlight = !m_input.headlight;
             m_headlight_automatic = false;
+            changes.render = true;
+            return changes;
+        case Action::NextStyle:
+        case Action::PreviousStyle:
+            m_input.look.style = cycled(STYLES, m_input.look.style, action == Action::NextStyle ? 1 : -1);
+            changes.render = true;
+            return changes;
+        case Action::NextInspection:
+        case Action::PreviousInspection:
+            m_input.look.inspect = cycled(INSPECTIONS, m_input.look.inspect, action == Action::NextInspection ? 1 : -1);
+            changes.render = true;
+            return changes;
+        case Action::ToggleEdges:
+            m_input.look.edges = !m_input.look.edges;
+            changes.render = true;
+            return changes;
+        case Action::ToggleFlatShading:
+            m_input.look.flat_shading = !m_input.look.flat_shading;
+            changes.render = true;
+            return changes;
+        case Action::CycleBackFaces:
+            m_input.look.back_faces = cycled(BACK_FACES, m_input.look.back_faces, 1);
+            changes.render = true;
+            return changes;
+        case Action::ToggleTextures:
+            m_input.look.textures = !m_input.look.textures;
             changes.render = true;
             return changes;
         case Action::NextBackground:
@@ -474,11 +507,7 @@ namespace viewer
 
     void State::cycle_background(int step)
     {
-        const std::span<const frame::Background> order(BACKGROUNDS);
-        const auto current = std::ranges::find(order, m_input.look.background);
-        const auto count = static_cast<ptrdiff_t>(order.size());
-        const ptrdiff_t index = current == order.end() ? 0 : current - order.begin();
-        const frame::Background next = order[static_cast<size_t>((index + step + count) % count)];
+        const frame::Background next = cycled(BACKGROUNDS, m_input.look.background, step);
         m_input.look.background = next;
         m_input.look.background_colors = background_colors(m_background_color, next, m_backgrounds);
     }

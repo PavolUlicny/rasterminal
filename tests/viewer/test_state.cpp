@@ -212,10 +212,10 @@ TEST(viewer_state, help_blocks_other_actions_but_quit)
 TEST(viewer_state, unavailable_actions_name_themselves)
 {
     viewer::State state = launched();
-    const viewer::Changes changes = state.apply(viewer::Action::ToggleEdges, Clock::now());
+    const viewer::Changes changes = state.apply(viewer::Action::NextVariant, Clock::now());
     ASSERT_TRUE(changes.hud);
     ASSERT_FALSE(changes.render);
-    expect_text(message_text(state), std::string("toggle-edges is not available yet"));
+    expect_text(message_text(state), std::string("next-variant is not available yet"));
     const std::optional<viewer::HudMessage> message = state.hud(std::nullopt).message;
     ASSERT_TRUE(message.has_value());
     ASSERT_EQ(message->kind, viewer::MessageKind::Info);
@@ -248,7 +248,7 @@ TEST(viewer_state, every_action_is_wired_or_pending)
             expect_text(message_text(state), std::string(info.name) + " is not available yet");
         }
     }
-    expect_text(std::string(viewer::pending_task(viewer::Action::ToggleEdges)), std::string("5.2"));
+    expect_text(std::string(viewer::pending_task(viewer::Action::TogglePlay)), std::string("6.1"));
     expect_text(std::string(viewer::pending_task(viewer::Action::NextFile)), std::string("6.3"));
 }
 
@@ -283,8 +283,8 @@ TEST(viewer_state, an_action_message_replaces_the_queue)
     state.queue_message({ "first", viewer::MessageKind::Warning }, start);
     state.queue_message({ "second", viewer::MessageKind::Warning }, start);
     const Clock::time_point later = start + std::chrono::seconds(1);
-    state.apply(viewer::Action::NextStyle, later);
-    expect_text(message_text(state), std::string("next-style is not available yet"));
+    state.apply(viewer::Action::NextVariant, later);
+    expect_text(message_text(state), std::string("next-variant is not available yet"));
     ASSERT_TRUE(state.message_deadline() == later + viewer::MESSAGE_TIME);
     ASSERT_TRUE(state.expire_messages(later + viewer::MESSAGE_TIME));
     expect_text(message_text(state), std::string("(none)"));
@@ -335,6 +335,42 @@ TEST(viewer_state, shadows_ground_ao_and_headlight_keys_toggle_the_frame_input)
         state.frame_input().look.shadows || state.frame_input().look.ground || state.frame_input().look.ao ||
         state.frame_input().headlight
     );
+    expect_text(message_text(state), std::string("(none)"));
+}
+
+// M walks PBR, Solid, Unlit, Wireframe and I none, base color, normals, UV checker, each wrapping
+// and walking back with Shift; K walks culled, shown, highlighted and wraps.
+TEST(viewer_state, look_keys_cycle_and_toggle_the_frame_input)
+{
+    viewer::State state = launched();
+    const Clock::time_point now = Clock::now();
+    const auto look = [&] { return state.frame_input().look; };
+    for (const frame::Style style :
+         { frame::Style::Solid, frame::Style::Unlit, frame::Style::Wireframe, frame::Style::Pbr })
+    {
+        ASSERT_TRUE(state.apply(viewer::Action::NextStyle, now).render);
+        ASSERT_EQ(look().style, style);
+    }
+    state.apply(viewer::Action::PreviousStyle, now);
+    ASSERT_EQ(look().style, frame::Style::Wireframe);
+    for (const frame::Inspect view :
+         { frame::Inspect::BaseColor, frame::Inspect::Normals, frame::Inspect::UvChecker, frame::Inspect::None })
+    {
+        ASSERT_TRUE(state.apply(viewer::Action::NextInspection, now).render);
+        ASSERT_EQ(look().inspect, view);
+    }
+    state.apply(viewer::Action::PreviousInspection, now);
+    ASSERT_EQ(look().inspect, frame::Inspect::UvChecker);
+    for (const frame::BackFaces mode :
+         { frame::BackFaces::Shown, frame::BackFaces::Highlighted, frame::BackFaces::Culled })
+    {
+        ASSERT_TRUE(state.apply(viewer::Action::CycleBackFaces, now).render);
+        ASSERT_EQ(look().back_faces, mode);
+    }
+    ASSERT_TRUE(state.apply(viewer::Action::ToggleEdges, now).render);
+    ASSERT_TRUE(state.apply(viewer::Action::ToggleFlatShading, now).render);
+    ASSERT_TRUE(state.apply(viewer::Action::ToggleTextures, now).render);
+    ASSERT_TRUE(look().edges && look().flat_shading && !look().textures);
     expect_text(message_text(state), std::string("(none)"));
 }
 
