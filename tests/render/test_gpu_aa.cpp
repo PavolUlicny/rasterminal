@@ -808,7 +808,7 @@ TEST(gpu_aa, limits)
     const render::Limits limits = gpu.limits();
     ASSERT_EQ(limits.max_supersample, 4U);
     const uint32_t wide = (limits.max_dimension / 4) + 1;
-    const auto by_dimension = app::choose_supersample(4, 1, wide, 2, limits);
+    const auto by_dimension = app::choose_supersample(4, 0, wide, 2, limits);
     ASSERT_TRUE(by_dimension.has_value());
     ASSERT_EQ(by_dimension->factor, 3U);
     ASSERT_TRUE(by_dimension->note.has_value());
@@ -820,7 +820,7 @@ TEST(gpu_aa, limits)
     );
     if (uint64_t{ side } * 4 <= limits.max_dimension)
     {
-        const auto by_budget = app::choose_supersample(4, 1, side, side, limits);
+        const auto by_budget = app::choose_supersample(4, 0, side, side, limits);
         ASSERT_TRUE(by_budget.has_value());
         ASSERT_EQ(by_budget->factor, 3U);
         ASSERT_TRUE(by_budget->note.has_value());

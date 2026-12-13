@@ -37,9 +37,6 @@ RASTERMINAL = None
 # The deepest Collada node tree the import accepts (MAX_COLLADA_DEPTH in
 # src/import/formats/assimp_prechecks.cpp), counting the visual scene as a level.
 COLLADA_MAX_DEPTH = 2048
-# --supersample auto per --bench-graphics presenter on each backend kind.
-AUTO_SUPERSAMPLE_CPU = {"kitty": 1, "sixel": 1, "blocks": 4}
-AUTO_SUPERSAMPLE_GPU = {"kitty": 4, "sixel": 4, "blocks": 4}
 
 
 def collada_chain(levels, library=""):
@@ -261,8 +258,8 @@ class HeadlessTest(unittest.TestCase):
         self.assert_ok(cpu)
         self.assertEqual(path.read_bytes(), cpu_path.read_bytes())
 
-    def bench(self, *args, backend=("--backend", "cpu")):
-        proc = self.run_binary(*backend, "--bench", "5", "--bench-warmup", "1", "--bench-size", "64x48",
+    def bench(self, *args, backend=("--backend", "cpu"), size="64x48"):
+        proc = self.run_binary(*backend, "--bench", "5", "--bench-warmup", "1", "--bench-size", size,
                                "--bench-json", *args, FIXTURE)
         self.skip_without_gpu(proc)
         self.assert_ok(proc)
@@ -294,8 +291,6 @@ class HeadlessTest(unittest.TestCase):
         for graphics in ("kitty", "sixel", "blocks"):
             report, _ = self.bench("--bench-graphics", graphics)
             self.assertEqual(report["graphics"], graphics)
-            # With one it takes that presenter's --supersample auto for the backend.
-            self.assertEqual(report["supersample"], AUTO_SUPERSAMPLE_CPU[graphics], graphics)
             for key in ("encode_ms", "encode_p95_ms", "write_ms", "write_max_ms", "bytes"):
                 self.assertIsInstance(report[key], (int, float), f"{graphics} {key}")
             # Blocks repaint only changed cells, and a background-only image never changes after
@@ -303,15 +298,22 @@ class HeadlessTest(unittest.TestCase):
             if graphics != "blocks":
                 self.assertGreater(report["bytes"], 0)
 
-    # The GPU backend takes each presenter's GPU auto factor; without a presenter the bench stays
-    # at factor 1 on it too.
+    # With a presenter, auto is the largest factor whose samples fit that presenter's budget for
+    # the backend. On the CPU, kitty's and sixel's budgets are one sample per pixel at 1280x720.
+    def test_bench_auto_follows_the_budget(self):
+        for graphics, size, factor in (("kitty", "1280x720", 1), ("sixel", "640x360", 2), ("blocks", "200x224", 4)):
+            report, _ = self.bench("--bench-graphics", graphics, size=size)
+            self.assertEqual(report["supersample"], factor, graphics)
+
+    # A hardware GPU's kitty budget is 16 samples per pixel at 1280x720; a CPU-type Vulkan device
+    # (llvmpipe) takes the CPU budget. Without a presenter the bench stays at factor 1.
     def test_bench_gpu_supersample(self):
         gpu = ("--backend", "gpu", "--gpu", gpu_device())
         report, _ = self.bench(backend=gpu)
         self.assertEqual(report["supersample"], 1)
-        for graphics, factor in AUTO_SUPERSAMPLE_GPU.items():
-            report, _ = self.bench("--bench-graphics", graphics, backend=gpu)
-            self.assertEqual(report["supersample"], factor, graphics)
+        report, _ = self.bench("--bench-graphics", "kitty", size="1280x720", backend=gpu)
+        software = report["device"].startswith("llvmpipe")
+        self.assertEqual(report["supersample"], 1 if software else 4, report["device"])
 
     def test_rejected_outputs(self):
         for value, feature in (("-", "standard output"), (str(self.tmp / "f{frame}.png"), "{frame}")):

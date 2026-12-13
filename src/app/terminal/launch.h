@@ -24,13 +24,13 @@ namespace app
 
     // Between startup and the first frame: prints the fallback line and the load notes to `err`,
     // then builds the launch camera and frame input for a width x height output and fits the
-    // supersample factor to the backend (`automatic` for --supersample auto), printing its note
+    // supersample factor to the backend (`auto_budget` for --supersample auto), printing its note
     // when the factor is reduced. Errors are the message to print after "rasterminal: ".
     [[nodiscard]] platform::Expected<Launch, std::string> launch(
         const viewer::Settings &settings,
         const Loaded &loaded,
         const frame::Look &first_look,
-        uint32_t automatic,
+        uint64_t auto_budget,
         uint32_t width,
         uint32_t height,
         std::FILE *err

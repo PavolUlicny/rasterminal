@@ -1,5 +1,6 @@
 #include "tests/test.h"
 #include "src/app/terminal/supersample.h"
+#include "src/output/protocol.h"
 #include "src/render/backend.h"
 
 #include <cstdint>
@@ -63,39 +64,123 @@ TEST(supersample, error_at_factor_one)
     expect_contains(fit.error(), "budget");
 }
 
-// --supersample auto asks for the presenter's factor and fits it as an asked one, with the note
-// saying the factor was auto's.
-TEST(supersample, auto_takes_the_presenters_factor)
+// --supersample auto takes the largest factor its budget allows at the output size and fits it
+// as an asked one, with the note saying the factor was auto's.
+TEST(supersample, auto_takes_the_budgets_factor)
 {
     render::Limits four = limits(16384, PLENTY, 4);
     four.max_supersample = 4;
-    auto choice = app::choose_supersample(std::nullopt, 3, 1920, 1080, four);
+    auto choice = app::choose_supersample(std::nullopt, app::samples(1920, 1080, 3), 1920, 1080, four);
     ASSERT_TRUE(choice.has_value());
     ASSERT_EQ(choice->factor, 3u);
     ASSERT_FALSE(choice->note.has_value());
 
-    choice = app::choose_supersample(1, 3, 1920, 1080, four);
-    ASSERT_TRUE(choice.has_value());
-    ASSERT_EQ(choice->factor, 1u);
-    ASSERT_FALSE(choice->note.has_value());
-
     // 8000 * 3 = 24000 and 8000 * 2 = 16000 against a 16384 limit.
-    choice = app::choose_supersample(std::nullopt, 3, 8000, 100, four);
+    choice = app::choose_supersample(std::nullopt, app::samples(8000, 100, 3), 8000, 100, four);
     ASSERT_TRUE(choice.has_value());
     ASSERT_EQ(choice->factor, 2u);
     ASSERT_TRUE(choice->note.has_value());
     expect_contains(*choice->note, "--supersample auto (3) reduced to 2");
+
+    // Auto stops at the backend's largest factor without a note.
+    four.max_supersample = 2;
+    choice = app::choose_supersample(std::nullopt, app::PNG_SAMPLE_BUDGET, 64, 48, four);
+    ASSERT_TRUE(choice.has_value());
+    ASSERT_EQ(choice->factor, 2u);
+    ASSERT_FALSE(choice->note.has_value());
+}
+
+// The budget binds auto only; an asked factor meets the size and memory fit alone.
+TEST(supersample, asked_factor_ignores_the_budget)
+{
+    render::Limits four = limits(16384, PLENTY, 4);
+    four.max_supersample = 4;
+    auto choice = app::choose_supersample(4, 0, 1920, 1080, four);
+    ASSERT_TRUE(choice.has_value());
+    ASSERT_EQ(choice->factor, 4u);
+    ASSERT_FALSE(choice->note.has_value());
+
+    choice = app::choose_supersample(1, app::PNG_SAMPLE_BUDGET, 1920, 1080, four);
+    ASSERT_TRUE(choice.has_value());
+    ASSERT_EQ(choice->factor, 1u);
+}
+
+TEST(supersample, budget_factor_is_the_largest_that_fits)
+{
+    const uint64_t budget = app::samples(100, 100, 2);
+    ASSERT_EQ(app::budget_factor(budget, 100, 100, 4), 2u); // exactly the budget fits
+    ASSERT_EQ(app::budget_factor(budget, 101, 100, 4), 1u);
+    ASSERT_EQ(app::budget_factor(budget, 50, 50, 4), 4u);
+    ASSERT_EQ(app::budget_factor(budget, 50, 50, 3), 3u);
+    ASSERT_EQ(app::budget_factor(0, 1, 1, 4), 1u);
+    ASSERT_EQ(app::budget_factor(app::PNG_SAMPLE_BUDGET, 20000, 20000, 4), 4u);
+}
+
+namespace
+{
+    const render::Info CPU_BACKEND = {
+        .kind = render::BackendKind::Cpu, .device = {}, .threads = 1, .software = false
+    };
+    const render::Info GPU_BACKEND = {
+        .kind = render::BackendKind::Gpu, .device = {}, .threads = 0, .software = false
+    };
+    const render::Info SOFTWARE_GPU_BACKEND = {
+        .kind = render::BackendKind::Gpu, .device = {}, .threads = 0, .software = true
+    };
+
+    uint32_t auto_factor(output::Protocol protocol, const render::Info &backend, uint32_t width, uint32_t height)
+    {
+        return app::budget_factor(app::sample_budget(protocol, backend), width, height, 4);
+    }
+} // namespace
+
+// Each budget gives back the factor measured at its output's reference size: blocks 200x224,
+// sixel and kitty 1280x720.
+TEST(supersample, budgets_reproduce_the_measured_factors)
+{
+    using output::Protocol;
+    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 200, 224), 4u);
+    ASSERT_EQ(auto_factor(Protocol::Sixel, CPU_BACKEND, 1280, 720), 1u);
+    ASSERT_EQ(auto_factor(Protocol::Kitty, CPU_BACKEND, 1280, 720), 1u);
+    ASSERT_EQ(auto_factor(Protocol::Blocks, GPU_BACKEND, 200, 224), 4u);
+    ASSERT_EQ(auto_factor(Protocol::Sixel, GPU_BACKEND, 1280, 720), 4u);
+    ASSERT_EQ(auto_factor(Protocol::Kitty, GPU_BACKEND, 1280, 720), 4u);
+}
+
+// A window larger than the reference size lowers the factor and a smaller one raises it.
+TEST(supersample, auto_follows_the_window_size)
+{
+    using output::Protocol;
+    ASSERT_EQ(auto_factor(Protocol::Kitty, CPU_BACKEND, 2560, 1440), 1u);
+    ASSERT_EQ(auto_factor(Protocol::Sixel, CPU_BACKEND, 640, 360), 2u);
+    ASSERT_EQ(auto_factor(Protocol::Kitty, GPU_BACKEND, 2560, 1440), 2u);
+    ASSERT_EQ(auto_factor(Protocol::Sixel, GPU_BACKEND, 640, 360), 4u);
+    // Blocks render one pixel per column and two per row: 80x24 and 300x80 cells.
+    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 80, 48), 4u);
+    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 300, 160), 3u);
+    ASSERT_EQ(auto_factor(Protocol::Blocks, GPU_BACKEND, 300, 160), 3u);
+}
+
+// lavapipe renders slower than the CPU backend, so a CPU-type Vulkan device takes the CPU budget.
+TEST(supersample, software_vulkan_device_takes_the_cpu_budget)
+{
+    for (const output::Protocol protocol :
+         { output::Protocol::Blocks, output::Protocol::Sixel, output::Protocol::Kitty })
+    {
+        ASSERT_EQ(app::sample_budget(protocol, SOFTWARE_GPU_BACKEND), app::sample_budget(protocol, CPU_BACKEND));
+    }
+    ASSERT_EQ(auto_factor(output::Protocol::Kitty, SOFTWARE_GPU_BACKEND, 1280, 720), 1u);
 }
 
 // A backend whose largest factor is below the asked one renders at its largest and says so.
 TEST(supersample, choice_is_capped_to_the_backends_largest_factor)
 {
-    auto choice = app::choose_supersample(3, 1, 1920, 1080, limits(16384, PLENTY, 4));
+    auto choice = app::choose_supersample(3, 0, 1920, 1080, limits(16384, PLENTY, 4));
     ASSERT_TRUE(choice.has_value());
     ASSERT_EQ(choice->factor, 1u);
     ASSERT_TRUE(choice->note.has_value());
     expect_contains(*choice->note, "--supersample 3 reduced to 1: the backend's largest factor is 1");
 
-    choice = app::choose_supersample(1, 1, 20000, 10, limits(16384, PLENTY, 4));
+    choice = app::choose_supersample(1, 0, 20000, 10, limits(16384, PLENTY, 4));
     ASSERT_FALSE(choice.has_value());
 }

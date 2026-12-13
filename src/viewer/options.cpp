@@ -273,8 +273,8 @@ namespace viewer
                 .words = AUTO_WORD,
                 .default_text = "auto",
                 .value_name = "N",
-                .help = "Render at N times the output size, then downsample: auto (4; 1 for kitty and sixel on the "
-                        "CPU), or 1 to 4.",
+                .help = "Render at N times the output size, then downsample: 1 to 4, or auto, the largest factor "
+                        "whose samples per frame fit the budget measured for this output and backend.",
                 .section = OUTPUT,
             },
             OptionInfo{

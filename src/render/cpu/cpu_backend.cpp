@@ -407,7 +407,8 @@ namespace render
             {
                 return { .kind = BackendKind::Cpu,
                          .device = std::string(cpu::level_name(m_kernels.level)),
-                         .threads = static_cast<uint32_t>(m_pool.concurrency()) };
+                         .threads = static_cast<uint32_t>(m_pool.concurrency()),
+                         .software = false };
             }
 
             [[nodiscard]] const FrameStats &stats() const override { return m_stats; }

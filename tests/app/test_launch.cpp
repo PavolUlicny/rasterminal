@@ -2,13 +2,9 @@
 #include "src/app/terminal/launch.h"
 #include "src/app/terminal/supersample.h"
 #include "src/output/protocol.h"
-#include "src/render/backend.h"
 #include "src/terminal/color.h"
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
-
-#include <array>
-#include <utility>
 
 namespace
 {
@@ -39,18 +35,4 @@ TEST(app_launch, presenter_defaults_follow_the_presenter)
     ASSERT_TRUE(same_defaults(
         app::presenter_defaults(output::Protocol::Blocks, ColorMode::Palette256), viewer::BLOCKS_256_DEFAULTS
     ));
-}
-
-TEST(app_launch, auto_supersample_follows_the_presenter_and_backend_kind)
-{
-    const std::array<std::pair<output::Protocol, app::AutoSupersample>, 3> table = {
-        { { output::Protocol::Kitty, app::KITTY_AUTO_SUPERSAMPLE },
-          { output::Protocol::Sixel, app::SIXEL_AUTO_SUPERSAMPLE },
-          { output::Protocol::Blocks, app::BLOCKS_AUTO_SUPERSAMPLE } }
-    };
-    for (const auto &[protocol, factors] : table)
-    {
-        ASSERT_EQ(app::auto_supersample(protocol, render::BackendKind::Cpu), factors.cpu);
-        ASSERT_EQ(app::auto_supersample(protocol, render::BackendKind::Gpu), factors.gpu);
-    }
 }

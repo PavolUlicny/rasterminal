@@ -46,7 +46,7 @@ namespace app
         const viewer::Settings &settings,
         const Loaded &loaded,
         const frame::Look &first_look,
-        uint32_t automatic,
+        uint64_t auto_budget,
         uint32_t width,
         uint32_t height,
         std::FILE *err
@@ -73,7 +73,7 @@ namespace app
             return platform::Unexpected{ std::move(input.error()) };
         }
         const auto supersample =
-            choose_supersample(settings.supersample, automatic, width, height, loaded.backend->limits());
+            choose_supersample(settings.supersample, auto_budget, width, height, loaded.backend->limits());
         if (!supersample)
         {
             return platform::Unexpected{ supersample.error() };

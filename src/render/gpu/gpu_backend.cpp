@@ -327,7 +327,10 @@ namespace render
 
             [[nodiscard]] Info info() const override
             {
-                return { .kind = BackendKind::Gpu, .device = m_device->info().name, .threads = 0 };
+                return { .kind = BackendKind::Gpu,
+                         .device = m_device->info().name,
+                         .threads = 0,
+                         .software = m_device->info().type == gpu::DeviceType::Cpu };
             }
 
             [[nodiscard]] const FrameStats &stats() const override { return m_stats; }

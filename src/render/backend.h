@@ -62,8 +62,9 @@ namespace render
     struct Info
     {
         BackendKind kind = BackendKind::Cpu;
-        std::string device;   // GPU name, or the CPU ISA level in use ("avx2", "neon", "baseline")
-        uint32_t threads = 0; // CPU workers; 0 on the GPU backend
+        std::string device;    // GPU name, or the CPU ISA level in use ("avx2", "neon", "baseline")
+        uint32_t threads = 0;  // CPU workers; 0 on the GPU backend
+        bool software = false; // a GPU backend on a CPU-type Vulkan device (lavapipe)
     };
 
     struct PassTime

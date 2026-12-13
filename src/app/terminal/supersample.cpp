@@ -71,32 +71,43 @@ namespace app
         return fit;
     }
 
-    uint32_t auto_supersample(output::Protocol protocol, render::BackendKind kind)
+    uint64_t sample_budget(output::Protocol protocol, const render::Info &backend)
     {
-        AutoSupersample table = KITTY_AUTO_SUPERSAMPLE;
+        SampleBudgets budgets = KITTY_SAMPLE_BUDGETS;
         switch (protocol)
         {
         case output::Protocol::Blocks:
-            table = BLOCKS_AUTO_SUPERSAMPLE;
+            budgets = BLOCKS_SAMPLE_BUDGETS;
             break;
         case output::Protocol::Sixel:
-            table = SIXEL_AUTO_SUPERSAMPLE;
+            budgets = SIXEL_SAMPLE_BUDGETS;
             break;
         case output::Protocol::Kitty:
             break;
         }
-        return kind == render::BackendKind::Gpu ? table.gpu : table.cpu;
+        return backend.kind == render::BackendKind::Gpu && !backend.software ? budgets.gpu : budgets.cpu;
+    }
+
+    uint32_t budget_factor(uint64_t budget, uint32_t width, uint32_t height, uint32_t max_factor)
+    {
+        uint32_t factor = 1;
+        while (factor < max_factor && samples(width, height, factor + 1) <= budget)
+        {
+            ++factor;
+        }
+        return factor;
     }
 
     platform::Expected<SupersampleChoice, std::string> choose_supersample(
         std::optional<uint32_t> requested,
-        uint32_t automatic,
+        uint64_t auto_budget,
         uint32_t width,
         uint32_t height,
         const render::Limits &limits
     )
     {
-        const uint32_t wanted = requested.value_or(automatic);
+        const uint32_t wanted =
+            requested ? *requested : budget_factor(auto_budget, width, height, limits.max_supersample);
         const auto fit = fit_supersample(wanted, width, height, limits);
         if (!fit)
         {

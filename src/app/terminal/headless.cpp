@@ -61,7 +61,7 @@ namespace app
             return fail(loaded.error());
         }
         const auto launched =
-            launch(settings, **loaded, first_look, PNG_AUTO_SUPERSAMPLE, size.width, size.height, stderr);
+            launch(settings, **loaded, first_look, PNG_SAMPLE_BUDGET, size.width, size.height, stderr);
         if (!launched)
         {
             return fail(launched.error());

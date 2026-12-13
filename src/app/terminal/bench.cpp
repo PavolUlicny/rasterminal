@@ -54,8 +54,9 @@ namespace app
         // per cell, and its render size the bench size.
         constexpr terminal::CellMetrics BENCH_CELL = { 1, 1 };
         // Without --bench-graphics the bench measures the renderer's base cost: factor 1, no FXAA.
+        // A budget of no samples leaves auto at its least factor, 1.
         constexpr viewer::PresenterDefaults BENCH_DEFAULTS = { .backgrounds = viewer::KITTY_BACKGROUND, .fxaa = false };
-        constexpr uint32_t BENCH_SUPERSAMPLE = 1;
+        constexpr uint64_t BENCH_SAMPLE_BUDGET = 0;
 
         double ms_since(Clock::time_point since)
         {
@@ -379,11 +380,10 @@ namespace app
         {
             return fail(loaded.error());
         }
-        const uint32_t automatic =
-            settings.bench_graphics
-                ? auto_supersample(protocol(*settings.bench_graphics), (*loaded)->backend->info().kind)
-                : BENCH_SUPERSAMPLE;
-        auto launched = launch(settings, **loaded, first_look, automatic, size.width, size.height, stderr);
+        const uint64_t auto_budget = settings.bench_graphics
+                                         ? sample_budget(protocol(*settings.bench_graphics), (*loaded)->backend->info())
+                                         : BENCH_SAMPLE_BUDGET;
+        auto launched = launch(settings, **loaded, first_look, auto_budget, size.width, size.height, stderr);
         if (!launched)
         {
             return fail(launched.error());

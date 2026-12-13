@@ -216,7 +216,7 @@ namespace app
                 output::Presenter &presenter,
                 const input::Bindings &bindings,
                 viewer::State &state,
-                uint32_t auto_supersample
+                uint64_t auto_budget
             )
                 : m_loaded(loaded), m_session(session), m_reader(session.input_reader()),
                   m_mapper(
@@ -228,7 +228,7 @@ namespace app
                   ),
                   m_presenter(presenter), m_cells(color_mode(settings, session.capabilities())), m_state(state),
                   m_runtime(loaded.scene, &pool), m_pacer(settings.max_fps), m_help(help_entries(bindings)),
-                  m_supersample{ .asked = settings.supersample, .automatic = auto_supersample, .note = {} }
+                  m_supersample{ .asked = settings.supersample, .auto_budget = auto_budget, .note = {} }
             {
             }
 
@@ -449,7 +449,7 @@ namespace app
                     return;
                 }
                 auto choice = choose_supersample(
-                    m_supersample.asked, m_supersample.automatic, m_render.width, m_render.height,
+                    m_supersample.asked, m_supersample.auto_budget, m_render.width, m_render.height,
                     m_loaded.backend->limits()
                 );
                 if (!choice)
@@ -653,7 +653,7 @@ namespace app
             struct
             {
                 std::optional<uint32_t> asked; // --supersample, unset for auto
-                uint32_t automatic = 1;
+                uint64_t auto_budget = 0;
                 std::optional<std::string> note; // the last reduction's
             } m_supersample;
         };
@@ -698,12 +698,13 @@ namespace app
             }
 
             const ColorMode color = presenter_options(settings, caps).color;
-            const uint32_t automatic = auto_supersample(chosen, loaded.backend->info().kind);
+            const uint64_t auto_budget = sample_budget(chosen, loaded.backend->info());
             // The launch camera needs an aspect before the loop knows its first size.
             const output::PixelSize pixels =
                 presenter->render_size(image_viewport(size, settings.hud, *presenter), size.cell);
             auto launched = launch(
-                settings, loaded, first_look, automatic, std::max(pixels.width, 1U), std::max(pixels.height, 1U), stderr
+                settings, loaded, first_look, auto_budget, std::max(pixels.width, 1U), std::max(pixels.height, 1U),
+                stderr
             );
             if (!launched)
             {
@@ -720,7 +721,7 @@ namespace app
             viewer::State state(
                 settings, launched->input, launched->camera, loaded.scene.metadata.cameras, defaults.backgrounds
             );
-            Loop loop(settings, loaded, pool, *session, *presenter, bindings, state, automatic);
+            Loop loop(settings, loaded, pool, *session, *presenter, bindings, state, auto_budget);
             std::string error;
             try
             {
