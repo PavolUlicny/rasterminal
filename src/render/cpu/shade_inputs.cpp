@@ -414,6 +414,10 @@ namespace render::cpu
             s.tangents = normal_mapped && primitive.tangents.size() == vertices ? primitive.tangents.data() : nullptr;
             s.indices = primitive.indices.data();
             s.material = &material;
+            s.edge_masks =
+                primitive.edge_masks.size() == primitive.indices.size() / 3 ? primitive.edge_masks.data() : nullptr;
+            s.winding = draw.flip_winding ? -1.0f : 1.0f;
+            s.uv0 = !primitive.uvs.empty() && primitive.uvs[0].size() == vertices ? primitive.uvs[0].data() : nullptr;
             for (size_t k = 0; k < TEXTURE_SLOTS; ++k)
             {
                 const ShadeSlot &t = material.slots[k];
@@ -802,9 +806,18 @@ namespace render::cpu
         }
         const std::vector<ShadeMaterial> &materials = look.textures ? shade.materials() : shade.untextured_materials();
         ShadeFrame out;
-        out.stand_in = look.style == frame::Style::Wireframe || look.inspect != frame::Inspect::None;
-        out.style = out.stand_in ? ShadeStyle::Pbr : shade_style(look);
+        out.stand_in = look.style == frame::Style::Wireframe;
+        out.style = shade_style(look);
         out.flat_shading = look.flat_shading;
+        if (!out.stand_in)
+        {
+            out.inspect = look.inspect;
+            out.highlight = look.back_faces == frame::BackFaces::Highlighted;
+            out.edges = look.edges;
+            out.overlay = out.inspect != frame::Inspect::None || out.highlight || out.edges;
+            copy3(out.edge_color, look.edge_color);
+            out.edge_half_width = 0.5f * look.line_width * static_cast<float>(view.supersample);
+        }
         const bool solid = out.style == ShadeStyle::SolidStudio || out.style == ShadeStyle::SolidMatcap;
         m_draw_shades.resize(frame.draws.size());
         pool.parallel_for(

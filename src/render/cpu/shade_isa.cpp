@@ -24,6 +24,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
+#include <numeric>
 #include <type_traits>
 
 #if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
@@ -64,6 +66,11 @@ namespace render::cpu::RASTERMINAL_ISA
 #define RASTERMINAL_ALWAYS_INLINE __forceinline
 #else
 #define RASTERMINAL_ALWAYS_INLINE inline __attribute__((always_inline))
+#endif
+#if defined(__GNUC__) && !defined(__clang__)
+#define RASTERMINAL_NOCLONE __attribute__((noclone))
+#else
+#define RASTERMINAL_NOCLONE
 #endif
 
         // The largest half float: HDR values are clamped to it before any store (PLAN 5.1).
@@ -149,8 +156,10 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // With the coordinates of the material's textured slots among `slots`. One function for
-        // every shading variant: GCC stops inlining reconstruct::facing_normals into more than one.
-        void setup(const ShadeInstance &in, uint32_t primitive, uint32_t slots, Triangle &t) noexcept
+        // every shading variant and slot set: GCC stops inlining reconstruct::facing_normals and
+        // tangent_frame into more than one copy.
+        RASTERMINAL_NOCLONE void
+        setup(const ShadeInstance &in, uint32_t primitive, uint32_t slots, Triangle &t) noexcept
         {
             const uint32_t *index = in.indices + (size_t{ primitive } * 3);
             const float sign = reconstruct::facing_normals(in, index, t.edge, t.position, t.normal, t.geometric);
@@ -991,7 +1000,6 @@ namespace render::cpu::RASTERMINAL_ISA
             const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
 
             const real3 p(at(bc, lanes.position[0]), at(bc, lanes.position[1]), at(bc, lanes.position[2]));
-            // TODO(5.2b): the back-face tint marks back-facing pixels.
             const Normals normals = normals_of<Flat>(lanes, bc);
             const real3 &n = normals.unit;
             const real3 &frame_normal = normals.mesh;
@@ -1196,6 +1204,233 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
             }
             return color;
+        }
+
+        // The material groups among the `covered` lanes of `materials`: calls `each(m, group)` once
+        // per distinct material with the lanes that show it.
+        template <class Each>
+        RASTERMINAL_ALWAYS_INLINE void
+        for_material_groups(const std::array<const ShadeMaterial *, 8> &materials, uint32_t covered, Each each) noexcept
+        {
+            for (uint32_t pending = covered; pending != 0;)
+            {
+                const ShadeMaterial *m = materials[static_cast<size_t>(std::countr_zero(pending))];
+                uint32_t group = 0;
+                for (uint32_t i = 0; i < 8; ++i)
+                {
+                    group |= materials[i] == m ? (pending & (1u << i)) : 0u;
+                }
+                each(*m, group);
+                pending &= ~group;
+            }
+        }
+
+        // The edge functions of each lane's triangle, for the passes that read no other part of
+        // the triangle: lanes without geometry repeat the first covered lane, and only
+        // lanes whose triangle changed are set up, as in load_lanes.
+        void load_edges(
+            const ShadeFrame &f, const Run &run, uint32_t covered, Lanes &lanes, std::array<uint64_t, 8> &lane_keys
+        ) noexcept
+        {
+            for (size_t i = 0; i < 8; ++i)
+            {
+                const size_t from = (covered & (1u << i)) != 0 ? i : static_cast<size_t>(std::countr_zero(covered));
+                const uint32_t instance = run.instance[from];
+                const uint32_t primitive = run.primitive[from];
+                const uint64_t key = (uint64_t{ instance } << 32U) | primitive;
+                if (lane_keys[i] == key)
+                {
+                    continue;
+                }
+                const ShadeInstance &in = f.instances[instance];
+                float edge[3][3];
+                reconstruct::clip_edges(in, in.indices + (size_t{ primitive } * 3), edge);
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        lanes.edge[k][c][i] = edge[k][c];
+                    }
+                }
+                lane_keys[i] = key;
+            }
+        }
+
+        // The display color of inspection view `View` (PLAN 5.8.2) at the covered lanes of `run`,
+        // a linear value: every view's case is here. The base color and the normal are the ones
+        // PBR evaluates, through its out-of-line evaluate: views that inlined their own texture
+        // reads and triangle setup pushed GCC past its inline-unit-growth limit, which left parts
+        // of PBR shading out of line. Inlined by force, as normals_of is.
+        template <frame::Inspect View, bool Flat>
+        RASTERMINAL_ALWAYS_INLINE real3 view_color(
+            const ShadeFrame &f,
+            const Run &run,
+            uint32_t covered,
+            Lanes &lanes,
+            std::array<uint64_t, 8> &lane_keys,
+            Triangle &cached,
+            uint64_t &cached_key
+        ) noexcept
+        {
+            real3 color(0.0f);
+            if constexpr (View == frame::Inspect::UvChecker)
+            {
+                load_edges(f, run, covered, lanes, lane_keys);
+                const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
+                alignas(32) float u[3][8] = {};
+                alignas(32) float v[3][8] = {};
+                uint32_t mapped = 0;
+                for (size_t i = 0; i < 8; ++i)
+                {
+                    const ShadeInstance &in = f.instances[lane_keys[i] >> 32U];
+                    if (in.uv0 == nullptr)
+                    {
+                        continue;
+                    }
+                    mapped |= 1u << i;
+                    const uint32_t *index = in.indices + (size_t{ static_cast<uint32_t>(lane_keys[i]) } * 3);
+                    for (size_t k = 0; k < 3; ++k)
+                    {
+                        u[k][i] = in.uv0[index[k]].x;
+                        v[k][i] = in.uv0[index[k]].y;
+                    }
+                }
+                f32x8 u_at(0.0f);
+                f32x8 v_at(0.0f);
+                f32x8 du_dx(0.0f);
+                f32x8 du_dy(0.0f);
+                f32x8 dv_dx(0.0f);
+                f32x8 dv_dy(0.0f);
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    const f32x8 uk = simd::load(u[k]);
+                    const f32x8 vk = simd::load(v[k]);
+                    u_at = u_at + (bc.b[k] * uk);
+                    v_at = v_at + (bc.b[k] * vk);
+                    du_dx = du_dx + (bc.dx[k] * uk);
+                    du_dy = du_dy + (bc.dy[k] * uk);
+                    dv_dx = dv_dx + (bc.dx[k] * vk);
+                    dv_dy = dv_dy + (bc.dy[k] * vk);
+                }
+                const real3 checker = wide::uv_checker_color(
+                    u_at, v_at, simd::max(simd::abs(du_dx), simd::abs(du_dy)),
+                    simd::max(simd::abs(dv_dx), simd::abs(dv_dy))
+                );
+                // sRGB 0.5 gray where the primitive has no UV set 0.
+                color = wide::select(lanes_of(mapped), checker, real3(0.214041f));
+            }
+            else
+            {
+                constexpr bool base = View == frame::Inspect::BaseColor;
+                static_assert(base || View == frame::Inspect::Normals);
+                std::array<const ShadeMaterial *, 8> materials{};
+                load_lanes<ALL_SLOTS, true>(f, run, covered, lanes, lane_keys, cached, cached_key, nullptr, materials);
+                const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
+                // The base color reads no normal.
+                Normals normals{ real3(0.0f), real3(0.0f) };
+                if constexpr (!base)
+                {
+                    normals = normals_of<Flat>(lanes, bc);
+                }
+                for_material_groups(
+                    materials, covered,
+                    [&](const ShadeMaterial &m, uint32_t group)
+                    {
+                        const Surface s = evaluate(m, bc, lanes, f.srgb_table, normals.unit, normals.mesh);
+                        const real3 c = base ? s.base_color : wide::normal_view_color(s.normal);
+                        color = group == covered ? c : wide::select(lanes_of(group), c, color);
+                    }
+                );
+            }
+            return color;
+        }
+
+        // The overlay of the `drawn` lanes of `run` (tasks/5-common.md 3.6), composited with `over`
+        // from (0, 0) and stored into TileRadiance::overlay's planes at `offset`: the inspection
+        // view's colors `view` at full coverage when not null, then the back-face highlight on
+        // back-facing lanes and edges as the frame has them. Other lanes get (0, 0). `lanes` holds
+        // the edge functions of the run's triangles, whose keys are in `lane_keys`. Out of line, so
+        // every variant shares one copy.
+        RASTERMINAL_NOINLINE void put_overlay(
+            const ShadeFrame &f,
+            const Run &run,
+            uint32_t drawn,
+            const Lanes &lanes,
+            const std::array<uint64_t, 8> &lane_keys,
+            const real3 *view,
+            float *overlay,
+            size_t offset
+        ) noexcept
+        {
+            real3 c(0.0f);
+            f32x8 a(0.0f);
+            if (view != nullptr)
+            {
+                c = *view;
+                a = f32x8(1.0f);
+            }
+            if (f.highlight || f.edges)
+            {
+                alignas(32) std::array<float, 8> winding{};
+                alignas(32) std::array<int32_t, 8> masks{};
+                for (size_t i = 0; i < 8; ++i)
+                {
+                    const ShadeInstance &in = f.instances[lane_keys[i] >> 32U];
+                    winding[i] = in.winding;
+                    masks[i] = in.edge_masks != nullptr ? in.edge_masks[static_cast<uint32_t>(lane_keys[i])] : 0;
+                }
+                if (f.highlight)
+                {
+                    // The edge functions' sum at the pixel center has the sign of the clip-space
+                    // determinant (reconstruct::clip_edges) wherever the triangle is visible, so
+                    // it tells the screen winding.
+                    const f32x8 sum = std::accumulate(
+                        std::begin(lanes.edge), std::end(lanes.edge), f32x8(0.0f),
+                        [&run](const f32x8 &total, const auto &edge) {
+                            return total + (simd::load(edge[0]) * run.px) + (simd::load(edge[1]) * run.py) +
+                                   simd::load(edge[2]);
+                        }
+                    );
+                    const m32x8 back = (sum * simd::load(winding.data())) < 0.0f;
+                    const f32x8 coverage(wide::BACK_FACE_COVERAGE);
+                    const real3 tint =
+                        real3(wide::BACK_FACE_TINT_R, wide::BACK_FACE_TINT_G, wide::BACK_FACE_TINT_B) * coverage;
+                    c = wide::select(back, tint + (c * (1.0f - coverage)), c);
+                    a = simd::select(back, coverage + (a * (1.0f - coverage)), a);
+                }
+                if (f.edges)
+                {
+                    const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
+                    const i32x8 mask = simd::load(masks.data());
+                    const f32x8 half(f.edge_half_width);
+                    f32x8 e(0.0f);
+                    for (size_t i = 0; i < 3; ++i)
+                    {
+                        // Edge i runs from corner i to corner i + 1, where corner i + 2's
+                        // barycentric is 0.
+                        const size_t k = (i + 2) % 3;
+                        const f32x8 coverage =
+                            wide::line_coverage(wide::edge_distance(bc.b[k], bc.dx[k], bc.dy[k]), half);
+                        e = simd::select((mask & static_cast<int32_t>(1u << i)) != 0, simd::max(e, coverage), e);
+                    }
+                    c = (broadcast(f.edge_color) * e) + (c * (1.0f - e));
+                    a = e + (a * (1.0f - e));
+                }
+            }
+            const m32x8 on = lanes_of(drawn);
+            simd::storeu(overlay + offset, simd::select(on, c.x, f32x8(0.0f)));
+            simd::storeu(overlay + TILE_PIXELS + offset, simd::select(on, c.y, f32x8(0.0f)));
+            simd::storeu(overlay + (size_t{ 2 } * TILE_PIXELS) + offset, simd::select(on, c.z, f32x8(0.0f)));
+            simd::storeu(overlay + (size_t{ 3 } * TILE_PIXELS) + offset, simd::select(on, a, f32x8(0.0f)));
+        }
+
+        // An overlay of (0, 0) for the run at `offset`.
+        void clear_overlay(float *overlay, size_t offset) noexcept
+        {
+            for (size_t plane = 0; plane < 4; ++plane)
+            {
+                simd::storeu(overlay + (plane * TILE_PIXELS) + offset, f32x8(0.0f));
+            }
         }
 
         // The ground catcher's transmittance 1 - s at the run at render pixel (x0, y), whose ids
@@ -1513,12 +1748,111 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             shade_fragment_runs<Style, Flat>(frame, tile, arena);
         }
+
+        // The tile's overlay planes (tasks/5-common.md 3.6), in a pass of their own so that the
+        // style variants compile as they do for frames without an overlay. With an inspection
+        // view `View` this pass shades the tile instead of the style: triangle pixels take the
+        // view's color in the overlay and no radiance, and the ground its transmittance.
+        template <frame::Inspect View, bool Flat>
+        RASTERMINAL_NOINLINE void
+        overlay_rows(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
+        {
+            constexpr bool view = View != frame::Inspect::None;
+            const uint32_t end_y = tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y;
+            Lanes lanes{};
+            std::array<uint64_t, 8> lane_keys{};
+            lane_keys.fill(~uint64_t{ 0 });
+            // Set up by the views that read more than the edge functions; the other instantiations
+            // leave them unused.
+            // NOLINTBEGIN(misc-const-correctness)
+            [[maybe_unused]] Triangle cached{};
+            [[maybe_unused]] uint64_t cached_key = ~uint64_t{ 0 };
+            // NOLINTEND(misc-const-correctness)
+            for (uint32_t row = 0; row < end_y; ++row)
+            {
+                for (uint32_t column = 0; column < TILE_SIZE; column += 8)
+                {
+                    const size_t offset = (size_t{ row } * TILE_SIZE) + column;
+                    const simd::u32x8 ids = simd::loadu(tile.instance + offset);
+                    const m32x8 hit = ids != simd::u32x8(NO_GEOMETRY);
+                    const uint32_t covered = simd::bitmask(hit);
+                    // composite_tile reads no radiance for a run without geometry, but in tiles
+                    // with transparent fragments it reads the overlay of every run.
+                    if (covered == 0)
+                    {
+                        clear_overlay(radiance.overlay, offset);
+                        continue;
+                    }
+                    const m32x8 on_ground = ids == simd::u32x8(GROUND_INSTANCE);
+                    const uint32_t ground = frame.ground != nullptr ? simd::bitmask(on_ground) : 0u;
+                    const uint32_t drawn = covered & ~ground;
+                    if (drawn != 0)
+                    {
+                        const Run run = row_run(frame, tile, offset, tile.x + column, tile.y + row);
+                        if constexpr (view)
+                        {
+                            const real3 color =
+                                view_color<View, Flat>(frame, run, drawn, lanes, lane_keys, cached, cached_key);
+                            put_overlay(frame, run, drawn, lanes, lane_keys, &color, radiance.overlay, offset);
+                        }
+                        else
+                        {
+                            load_edges(frame, run, drawn, lanes, lane_keys);
+                            put_overlay(frame, run, drawn, lanes, lane_keys, nullptr, radiance.overlay, offset);
+                        }
+                    }
+                    else
+                    {
+                        clear_overlay(radiance.overlay, offset);
+                    }
+                    if constexpr (view)
+                    {
+                        f32x8 t = simd::select(hit, f32x8(0.0f), f32x8(1.0f));
+                        if (ground != 0)
+                        {
+                            const f32x8 ao = tile.ao != nullptr ? ao_of(tile.ao + offset) : f32x8(1.0f);
+                            t = simd::select(
+                                on_ground, ground_transmittance(frame, tile, offset, tile.x + column, tile.y + row, ao),
+                                t
+                            );
+                        }
+                        simd::storeu(radiance.r + offset, f32x8(0.0f));
+                        simd::storeu(radiance.g + offset, f32x8(0.0f));
+                        simd::storeu(radiance.b + offset, f32x8(0.0f));
+                        simd::storeu(radiance.tr + offset, t);
+                    }
+                }
+            }
+        }
     } // namespace
 
-    // The style and flat shading pick the variant per tile (PLAN 5.10). Unlit reads no normal.
+    // An inspection view, or else the style and flat shading, pick the variant per tile (PLAN
+    // 5.10), and edges and the back-face highlight add the overlay pass. Unlit and the base color
+    // and UV checker views have no flat variant, as they read no shading normal.
     void RASTERMINAL_KERNEL_CALL
     shade_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
+        switch (frame.inspect)
+        {
+        case frame::Inspect::None:
+            break;
+        case frame::Inspect::BaseColor:
+            overlay_rows<frame::Inspect::BaseColor, false>(frame, tile, radiance);
+            return;
+        case frame::Inspect::Normals:
+            if (frame.flat_shading)
+            {
+                overlay_rows<frame::Inspect::Normals, true>(frame, tile, radiance);
+            }
+            else
+            {
+                overlay_rows<frame::Inspect::Normals, false>(frame, tile, radiance);
+            }
+            return;
+        case frame::Inspect::UvChecker:
+            overlay_rows<frame::Inspect::UvChecker, false>(frame, tile, radiance);
+            return;
+        }
         const bool flat = frame.flat_shading;
         switch (frame.style)
         {
@@ -1531,7 +1865,7 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 shade_rows<ShadeStyle::Pbr, false>(frame, tile, radiance);
             }
-            return;
+            break;
         case ShadeStyle::SolidStudio:
             if (flat)
             {
@@ -1541,7 +1875,7 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 shade_tile_variant<ShadeStyle::SolidStudio, false>(frame, tile, radiance);
             }
-            return;
+            break;
         case ShadeStyle::SolidMatcap:
             if (flat)
             {
@@ -1551,10 +1885,14 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 shade_tile_variant<ShadeStyle::SolidMatcap, false>(frame, tile, radiance);
             }
-            return;
+            break;
         case ShadeStyle::Unlit:
             shade_tile_variant<ShadeStyle::Unlit, false>(frame, tile, radiance);
-            return;
+            break;
+        }
+        if (frame.overlay)
+        {
+            overlay_rows<frame::Inspect::None, false>(frame, tile, radiance);
         }
     }
 
@@ -1724,8 +2062,15 @@ namespace render::cpu::RASTERMINAL_ISA
                     break;
                 }
             }
-            // TODO(5.2a): the overlay's coverage from opaque shading is multiplied by the mean of
-            // tf here, so glass in front dims it.
+            // Glass in front dims the overlay opaque shading wrote (PLAN 5.9).
+            if (radiance.overlay != nullptr)
+            {
+                const float mean_tf = (tf[0] + tf[1] + tf[2]) * (1.0f / 3.0f);
+                for (size_t plane = 0; plane < 4; ++plane)
+                {
+                    radiance.overlay[(plane * TILE_PIXELS) + p] *= mean_tf;
+                }
+            }
             float *const l[3] = { radiance.r + p, radiance.g + p, radiance.b + p };
             float *const t[3] = { radiance.tr + p, radiance.tg + p, radiance.tb + p };
             for (size_t c = 0; c < 3; ++c)
@@ -1747,17 +2092,21 @@ namespace render::cpu::RASTERMINAL_ISA
             f32x8 alpha;
         };
 
-        // Tone mapping, the stand-in and the background blend of one run of eight samples. A run
-        // that is not tinted has gray transmittance, all of it in t.x. Inlined by force: GCC keeps
-        // it out of line, and passing each run's vectors through memory cost the composite 8%.
-        // Inlining encode as well slowed shade_tile by 3%.
+        // Tone mapping, the stand-in, the background blend and the overlay at `overlay` (the run's
+        // part of TileRadiance::overlay, null for none) of one run of eight samples. A run that is
+        // not tinted has gray transmittance, all of it in t.x. Inlined by force: GCC keeps it out
+        // of line, and passing each run's vectors through memory cost the composite 8%. Inlining
+        // encode as well slowed shade_tile by 3%. The overlay is a test per run, not an
+        // instantiation: two more composite instantiations pushed GCC past its inline-unit-growth
+        // limit, which left parts of PBR shading out of line.
         RASTERMINAL_ALWAYS_INLINE Composited composite_values(
             const ShadeFrame &f,
             const real3 &exposed,
             const real3 &t,
             bool tinted,
             const m32x8 &covered,
-            const real3 &back
+            const real3 &back,
+            const float *overlay
         ) noexcept
         {
             const Background &bg = f.background;
@@ -1766,14 +2115,32 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 mapped = wide::select(covered, real3(STAND_IN), mapped);
             }
+            Composited out;
             if (bg.mode == BackgroundMode::Transparent)
             {
                 // alpha = max(1 - mean(T), max(P)).
                 const f32x8 mean_t = tinted ? (t.x + t.y + t.z) * (1.0f / 3.0f) : t.x;
-                return { mapped, simd::max(1.0f - mean_t, simd::max(mapped.x, simd::max(mapped.y, mapped.z))) };
+                out = { mapped, simd::max(1.0f - mean_t, simd::max(mapped.x, simd::max(mapped.y, mapped.z))) };
             }
-            // TODO(5.2): edges and the overlay draw over the composite.
-            return { wide::display_color(mapped, t, back), f32x8(1.0f) };
+            else
+            {
+                out = { wide::display_color(mapped, t, back), f32x8(1.0f) };
+            }
+            if (overlay != nullptr)
+            {
+                // Premultiplied over: D' = D (1 - a) + c, and alpha' = alpha (1 - a) + a.
+                const real3 c(
+                    simd::loadu(overlay), simd::loadu(overlay + TILE_PIXELS),
+                    simd::loadu(overlay + (size_t{ 2 } * TILE_PIXELS))
+                );
+                const f32x8 a = simd::loadu(overlay + (size_t{ 3 } * TILE_PIXELS));
+                out.color = (out.color * (1.0f - a)) + c;
+                if (bg.mode == BackgroundMode::Transparent)
+                {
+                    out.alpha = (out.alpha * (1.0f - a)) + a;
+                }
+            }
+            return out;
         }
 
         // The RGBA8 pixels of composited samples at the output size, stored straight.
@@ -1793,7 +2160,8 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // One run that holds geometry or shows the environment. `covered` holds the lanes of
         // scene geometry, and `hit` those and the ground catcher's, whose radiance is in
-        // `radiance`; a tinted run has every lane's radiance and its T per channel.
+        // `radiance`; a tinted run has every lane's radiance and its T per channel. A run
+        // that is not empty composites the tile's overlay, if it has one.
         Composited composite_run(
             const ShadeFrame &f,
             const TileRadiance &radiance,
@@ -1854,7 +2222,8 @@ namespace render::cpu::RASTERMINAL_ISA
                 exposed = wide::select(covered, exposed, tinted ? through : wide::select(hit, through, behind));
                 t = wide::select(covered, t, real3(0.0f));
             }
-            return composite_values(f, exposed, t, tinted, covered, back);
+            const float *overlay = !empty && radiance.overlay != nullptr ? radiance.overlay + offset : nullptr;
+            return composite_values(f, exposed, t, tinted, covered, back, overlay);
         }
     } // namespace
 
@@ -1936,7 +2305,8 @@ namespace render::cpu::RASTERMINAL_ISA
                             if (!have_empty)
                             {
                                 cached_empty = encode_composited(
-                                    f, x0, y, composite_values(f, empty_radiance, real3(1.0f), false, covered, back)
+                                    f, x0, y,
+                                    composite_values(f, empty_radiance, real3(1.0f), false, covered, back, nullptr)
                                 );
                                 have_empty = true;
                             }
@@ -1971,7 +2341,8 @@ namespace render::cpu::RASTERMINAL_ISA
                         {
                             if (!have_empty)
                             {
-                                cached_empty = composite_values(f, empty_radiance, real3(1.0f), false, covered, back);
+                                cached_empty =
+                                    composite_values(f, empty_radiance, real3(1.0f), false, covered, back, nullptr);
                                 have_empty = true;
                             }
                             c = cached_empty;

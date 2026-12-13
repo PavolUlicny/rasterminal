@@ -6,6 +6,7 @@
 // stay valid until the next upload or frame that rebuilds them.
 
 #include "src/frame/frame_desc.h"
+#include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/background.h"
@@ -241,6 +242,14 @@ namespace render::cpu
         float determinant_sign = 1.0f; // of the upper 3x3, -1 for a mirroring transform
         // Local to clip space, row-major 4x4 (rows x, y, z, w; z is not used).
         float clip_rows[4][4] = {};
+        // The primitive's prep::PreparedPrimitive::edge_masks, one per triangle; null when it has
+        // none, which draws no edges.
+        const uint8_t *edge_masks = nullptr;
+        // -1 when the draw's frame::Draw::flip_winding is set: the authored front then winds
+        // clockwise on screen.
+        float winding = 1.0f;
+        // UV set 0, the UV checker's coordinates; null when the primitive lacks it.
+        const vec2 *uv0 = nullptr;
     };
 
     struct ShadeLight
@@ -329,10 +338,19 @@ namespace render::cpu
         // Render pixel to NDC: x' = (x + 0.5) * ndc_x - 1, y' = 1 - (y + 0.5) * ndc_y.
         float ndc_x = 0.0f;
         float ndc_y = 0.0f;
-        // TODO(5.2b, 5.4b): the inspection views and the Wireframe style shade covered pixels with
-        // the flat stand-in until their tasks.
+        // TODO(5.4b): the Wireframe style shades covered pixels with the flat stand-in until its
+        // task.
         bool stand_in = false;
         ShadeStyle style = ShadeStyle::Pbr;
+        // The overlay (PLAN 5.9): display colors over the composite, which tiles keep in
+        // TileRadiance::overlay. A frame has one when an inspection view, the back-face highlight
+        // or edges are on. A view replaces the shading of triangle pixels, whatever the style.
+        bool overlay = false;
+        frame::Inspect inspect = frame::Inspect::None;
+        bool highlight = false;
+        bool edges = false;
+        float edge_color[3] = {};     // linear display value
+        float edge_half_width = 0.5f; // render pixels: half the look's line width times the factor
         // Surfaces take their triangle's geometric normal (PLAN 5.8.2).
         bool flat_shading = false;
         // The Solid style: render::studio_rig's key, fill and rim directions and up, the
@@ -375,6 +393,9 @@ namespace render::cpu
         float *tr = nullptr;
         float *tg = nullptr;
         float *tb = nullptr;
+        // In frames with an overlay, four more planes: its premultiplied r, g and b, then its
+        // coverage, linear display values. Null otherwise.
+        float *overlay = nullptr;
     };
 
     // The AO planes (PLAN 5.7) hold full rows of tiles, with AO_MARGIN columns on both sides that

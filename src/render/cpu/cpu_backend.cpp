@@ -1,6 +1,7 @@
 #include "src/render/cpu/cpu_backend.h"
 
 #include "src/frame/frame_desc.h"
+#include "src/frame/look.h"
 #include "src/platform/expected.h"
 #include "src/platform/memory.h"
 #include "src/platform/progress.h"
@@ -138,16 +139,19 @@ namespace render
         }
 
         // Whether shading reads the shadow maps, and the ambient occlusion: PBR surfaces read both,
-        // Solid studio surfaces AO alone, Solid matcap and Unlit surfaces neither, and the ground
-        // catcher both. The stand-in still shades transparent fragments as PBR.
-        bool reads_shadows(const cpu::ShadeFrame &shade)
+        // Solid studio surfaces AO alone, Solid matcap and Unlit surfaces and inspection views
+        // neither, and the ground catcher both. Transparent fragments (`blended`) shade in the
+        // frame's style even under a view, and read no AO.
+        bool reads_shadows(const cpu::ShadeFrame &shade, bool blended)
         {
-            return shade.ground != nullptr || shade.stand_in || shade.style == cpu::ShadeStyle::Pbr;
+            const bool pbr = shade.style == cpu::ShadeStyle::Pbr;
+            return shade.ground != nullptr || (pbr && (shade.inspect == frame::Inspect::None || blended));
         }
 
         bool reads_ao(const cpu::ShadeFrame &shade)
         {
-            return reads_shadows(shade) || shade.style == cpu::ShadeStyle::SolidStudio;
+            const bool lit = shade.style == cpu::ShadeStyle::Pbr || shade.style == cpu::ShadeStyle::SolidStudio;
+            return shade.ground != nullptr || (lit && shade.inspect == frame::Inspect::None);
         }
 
         // What one pool slot keeps between the passes of its tiles, a cache line apart from the
@@ -167,6 +171,9 @@ namespace render
             std::vector<uint32_t> order;
             // The denoise's scratch (cpu::AO_HALO_FLOATS), while frames render with AO.
             std::vector<float> ao_halo;
+            // The overlay's four planes of TILE_PIXELS (cpu::TileRadiance::overlay), while frames
+            // have one.
+            std::vector<float> overlay;
             std::array<double, PASS_NAMES.size()> ms{}; // this frame's, by pass
 
             // Exactly `records` long: resize alone may allocate up to twice what it is asked for.
@@ -312,7 +319,7 @@ namespace render
                     shade.matcap = m_matcap.data();
                 }
                 bool mapped = false;
-                if (reads_shadows(shade))
+                if (reads_shadows(shade, !m_front_end.blend_chunks().empty()))
                 {
                     mapped = m_shadows.update(frame, m_scene, shade, m_kernels, m_pool);
                     for (size_t map = 0; map < frame.shadow_maps.size(); ++map)
@@ -338,6 +345,7 @@ namespace render
                 for (SlotScratch &slot : m_slots)
                 {
                     slot.radiance.resize(size_t{ m_blended ? 6U : 4U } * cpu::TILE_PIXELS);
+                    fit(slot.overlay, shade.overlay ? size_t{ 4 } * cpu::TILE_PIXELS : 0);
                     slot.ms = {};
                 }
                 const bool ao = frame.look.ao && reads_ao(shade);
@@ -531,7 +539,8 @@ namespace render
                 const cpu::TileRadiance gray{ .r = planes,
                                               .g = planes + cpu::TILE_PIXELS,
                                               .b = planes + (size_t{ 2 } * cpu::TILE_PIXELS),
-                                              .tr = planes + (size_t{ 3 } * cpu::TILE_PIXELS) };
+                                              .tr = planes + (size_t{ 3 } * cpu::TILE_PIXELS),
+                                              .overlay = shade.overlay ? scratch.overlay.data() : nullptr };
                 m_kernels.shade_tile(shade, tile, gray);
                 const Clock::time_point shaded = Clock::now();
                 const bool tinted = m_blended && transparency(shade, tile, scratch);
@@ -674,7 +683,8 @@ namespace render
                                                   .b = planes + (size_t{ 2 } * cpu::TILE_PIXELS),
                                                   .tr = planes + (size_t{ 3 } * cpu::TILE_PIXELS),
                                                   .tg = planes + (size_t{ 4 } * cpu::TILE_PIXELS),
-                                                  .tb = planes + (size_t{ 5 } * cpu::TILE_PIXELS) };
+                                                  .tb = planes + (size_t{ 5 } * cpu::TILE_PIXELS),
+                                                  .overlay = shade.overlay ? scratch.overlay.data() : nullptr };
                 m_kernels.shade_fragments(shade, tile, arena);
                 m_kernels.resolve_fragments(shade, tile, arena, radiance);
                 return true;
