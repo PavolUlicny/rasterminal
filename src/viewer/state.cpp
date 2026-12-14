@@ -320,13 +320,9 @@ namespace viewer
         case Action::ToggleSpin:
         {
             // The loop renders while continuous() holds, so turning it on needs no render here.
-            // A clock that keeps running for playback keeps its count.
             const bool running = clock_running();
             m_spin = !m_spin;
-            if (running != clock_running())
-            {
-                m_clock_from.reset();
-            }
+            restart_clock(running);
             return changes;
         }
         case Action::ToggleShadows:
@@ -492,10 +488,7 @@ namespace viewer
                 changes.hud = true;
                 return changes;
             }
-            if (running != clock_running())
-            {
-                m_clock_from.reset();
-            }
+            restart_clock(running);
             changes.render = true;
             return changes;
         }
@@ -507,7 +500,12 @@ namespace viewer
         const uint32_t bit = move_bit(action);
         const bool running = clock_running();
         m_held = down ? (m_held | bit) : (m_held & ~bit);
-        if (running != clock_running())
+        restart_clock(running);
+    }
+
+    void State::restart_clock(bool was_running)
+    {
+        if (was_running != clock_running())
         {
             m_clock_from.reset();
         }
@@ -516,10 +514,10 @@ namespace viewer
     void State::relaunch(const LaunchCamera &camera)
     {
         m_launch = camera;
-        const bool first_person = m_camera.first_person;
+        const bool in_first_person = m_camera.first_person;
         const uint32_t scene_camera = m_camera.scene_camera;
         m_camera = camera;
-        m_camera.first_person = first_person;
+        m_camera.first_person = in_first_person;
         m_camera.scene_camera = scene_camera;
         commit_camera();
     }

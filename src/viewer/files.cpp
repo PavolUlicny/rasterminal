@@ -8,6 +8,7 @@
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
@@ -70,10 +71,7 @@ namespace viewer
                 return platform::Unexpected{ path + ": no file in this directory has a supported format" };
             }
             std::ranges::sort(found);
-            for (auto &entry : found)
-            {
-                out.push_back(std::move(entry.second));
-            }
+            std::ranges::transform(found, std::back_inserter(out), [](auto &entry) { return std::move(entry.second); });
         }
         return out;
     }

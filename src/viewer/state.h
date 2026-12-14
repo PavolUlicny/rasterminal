@@ -197,6 +197,9 @@ namespace viewer
         [[nodiscard]] double span() const noexcept;
         // A speed of 0 holds the pose, so it needs no frames.
         [[nodiscard]] bool playing() const noexcept { return m_playing && m_speed != 0.0 && span() > 0.0; }
+        // A clock that started or stopped counts from the next frame; one that kept running keeps
+        // its count.
+        void restart_clock(bool was_running);
         // Whether the clock drives frames: spin, playback or walking, while the help screen is closed.
         [[nodiscard]] bool clock_running() const noexcept { return (m_spin || playing() || walking()) && !m_help; }
 
