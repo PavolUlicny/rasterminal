@@ -319,6 +319,17 @@ TEST(input_mapper, release_after_leaving_first_person_ends_the_move)
     expect_fires(f, "\033[115;1;115u", "toggle-shadows");
 }
 
+// While suspended the terminal reports no releases, so a key let go then and pressed again after
+// the resume would otherwise read as the old hold's repeat and never start.
+TEST(input_mapper, release_all_forgets_held_keys)
+{
+    Fixture f({ .key_releases = true });
+    f.mapper.set_first_person(true);
+    expect(f, f.feed("\033[119;1;119u"), "move-forward", Phase::Start);
+    f.mapper.release_all();
+    expect(f, f.feed("\033[119;1;119u"), "move-forward", Phase::Start);
+}
+
 TEST(input_mapper, drags_report_deltas_per_button)
 {
     Fixture f;

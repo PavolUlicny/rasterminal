@@ -67,6 +67,12 @@ namespace input
         feed(const terminal::InputEvent &event, std::chrono::steady_clock::time_point now);
 
         void set_first_person(bool on) noexcept { m_first_person = on; }
+        // Forgets held keys and drags, as when the terminal stops reporting releases (suspend).
+        void release_all() noexcept
+        {
+            m_held.clear();
+            m_drag = {};
+        }
 
       private:
         struct HeldKey
