@@ -1,12 +1,16 @@
 #include "src/render/gpu/scene_geometry.h"
 
+#include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
 #include "src/platform/progress.h"
 #include "src/prep/prepared_scene.h"
+#include "src/render/backend.h"
 #include "src/render/gpu/layer.h"
 #include "src/scene/scene.h"
+#include "src/scene/types.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -37,6 +41,9 @@ namespace render::gpu
         static_assert(sizeof(vec2) == UV_BYTES);
         static_assert(sizeof(PrimitiveRecord) == 32);
         constexpr uint64_t ADDRESSABLE = std::numeric_limits<uint32_t>::max();
+        constexpr const char *POSITION_NAME = "scene positions";
+        constexpr const char *NORMAL_NAME = "scene normals";
+        constexpr const char *TANGENT_NAME = "scene tangents";
 
         enum class Placed : uint8_t
         {
@@ -234,7 +241,10 @@ namespace render::gpu
         release();
         m_mesh_first.clear();
         m_ranges.clear();
-        std::vector<PrimitiveRecord> primitive_records;
+        m_records_list.clear();
+        m_slots.clear();
+        m_counts = {};
+        std::vector<PrimitiveRecord> &primitive_records = m_records_list;
         std::vector<uint32_t> first_uvs;
         Totals placed_total;
         // Point and line vertices start after every triangle list's.
@@ -257,7 +267,7 @@ namespace render::gpu
             for (const prep::PreparedPrimitive &primitive : mesh.primitives)
             {
                 PrimitiveRange placed;
-                PrimitiveRecord record{ .first_color = NONE, .first_tangent = NONE };
+                PrimitiveRecord record{ .first_color = NONE, .first_tangent = NONE, .first_normal = NONE };
                 const Placed kind = placed_as(primitive);
                 if (kind != Placed::None)
                 {
@@ -272,6 +282,10 @@ namespace render::gpu
                         placed.index_count = static_cast<uint32_t>(primitive.indices.size());
                     }
                     record.first_vertex = placed.first_vertex;
+                    if (triangles)
+                    {
+                        record.first_normal = placed.first_vertex;
+                    }
                     record.first_index = placed.first_index;
                     record.first_edge = static_cast<uint32_t>(placed_total.triangles);
                     if (!primitive.colors.empty())
@@ -305,20 +319,26 @@ namespace render::gpu
                 primitive_records.push_back(record);
             }
         }
+        m_mesh_first.push_back(static_cast<uint32_t>(m_ranges.size()));
         // impostor_vertices counted from the triangle lists' total; the totals count them apart.
         placed_total.impostor_vertices -= placed_total.vertices;
         placed_total.uv_sets = first_uvs.size();
         placed_total.records = primitive_records.size();
         check_limit({ placed_total.records * sizeof(PrimitiveRecord), placed_total.uv_sets * 4 });
 
-        const auto storage = [&](uint64_t size, const char *name, bool index = false) {
-            return m_device->create_buffer({ .size = size, .usage = { .storage = true, .index = index }, .name = name }
+        // The streams deformed entries extend are copied into larger buffers on the device.
+        const auto storage = [&](uint64_t size, const char *name, bool index = false, bool deformable = false)
+        {
+            return m_device->create_buffer(
+                { .size = size, .usage = { .storage = true, .index = index, .transfer_src = deformable }, .name = name }
             );
         };
-        m_positions =
-            storage((placed_total.vertices + placed_total.impostor_vertices) * POSITION_BYTES, "scene positions");
-        m_normals = storage(placed_total.vertices * POSITION_BYTES, "scene normals");
-        m_tangents = storage(placed_total.tangents * TANGENT_BYTES, "scene tangents");
+        m_counts = { .positions = placed_total.vertices + placed_total.impostor_vertices,
+                     .normals = placed_total.vertices,
+                     .tangents = placed_total.tangents };
+        m_positions = storage(m_counts.positions * POSITION_BYTES, POSITION_NAME, false, true);
+        m_normals = storage(m_counts.normals * POSITION_BYTES, NORMAL_NAME, false, true);
+        m_tangents = storage(m_counts.tangents * TANGENT_BYTES, TANGENT_NAME, false, true);
         m_colors = storage(placed_total.colors * COLOR_BYTES, "scene colors");
         m_uvs = storage(placed_total.uvs * UV_BYTES, "scene uvs");
         m_indices = storage(placed_total.indices * INDEX_BYTES, "scene indices", true);
@@ -397,6 +417,253 @@ namespace render::gpu
         writer.finish((m_bytes + MEBIBYTE - 1) / MEBIBYTE);
     }
 
+    void SceneGeometry::place_deformed(const frame::FrameDesc &frame)
+    {
+        m_deformed_written = 0;
+        const size_t entries = frame.deformed.size();
+        if (m_slots.size() < entries)
+        {
+            m_slots.resize(entries);
+        }
+        m_drawn_primitive.assign(entries, NONE);
+        m_drawn.clear();
+        m_unplaced.clear();
+        StreamCounts added;
+        for (const frame::Draw &draw : frame.draws)
+        {
+            if (draw.deformed == scene::NONE || draw.instance_count == 0)
+            {
+                continue;
+            }
+            if (draw.deformed >= entries)
+            {
+                throw std::invalid_argument("a draw names a deformed entry the frame does not have");
+            }
+            const uint32_t primitive = record_index(draw.mesh, draw.primitive);
+            const uint32_t n = m_ranges[primitive].vertex_count;
+            uint32_t &drawn = m_drawn_primitive[draw.deformed];
+            const Slot &slot = m_slots[draw.deformed];
+            const uint32_t expected = drawn != NONE ? drawn : slot.primitive;
+            if (expected != NONE && expected != primitive)
+            {
+                throw std::invalid_argument("a deformed entry is drawn with two primitives");
+            }
+            // A primitive with nothing to draw has no streams to place.
+            if (drawn != NONE || n == 0)
+            {
+                continue;
+            }
+            const frame::Deformed &streams = frame.deformed[draw.deformed];
+            // Once placed, an entry's own normals and tangents must keep coming.
+            const PrimitiveRecord &rest = m_records_list[primitive];
+            const PrimitiveRecord &own = m_records_list[slot.record != NONE ? slot.record : primitive];
+            const auto fits = [n](size_t size, bool own_stream) { return size == n || (size == 0 && !own_stream); };
+            if (streams.positions.size() != n || !fits(streams.normals.size(), own.first_normal != rest.first_normal) ||
+                !fits(streams.tangents.size(), own.first_tangent != rest.first_tangent))
+            {
+                throw std::invalid_argument("a draw's deformed streams are not one per vertex");
+            }
+            drawn = primitive;
+            m_drawn.push_back(draw.deformed);
+            if (slot.record != NONE)
+            {
+                continue;
+            }
+            m_unplaced.push_back(draw.deformed);
+            added.positions += n;
+            if (rest.first_normal != NONE)
+            {
+                added.normals += streams.normals.empty() ? 0 : n;
+                added.tangents += streams.tangents.empty() ? 0 : n;
+            }
+        }
+
+        const auto placed_before = static_cast<uint32_t>(m_records_list.size());
+        if (!m_unplaced.empty())
+        {
+            StreamCounts next = m_counts;
+            grow(added);
+            for (const uint32_t e : m_unplaced)
+            {
+                const uint32_t primitive = m_drawn_primitive[e];
+                const frame::Deformed &streams = frame.deformed[e];
+                PrimitiveRange placed = m_ranges[primitive];
+                PrimitiveRecord record = m_records_list[primitive];
+                placed.first_vertex = static_cast<uint32_t>(next.positions);
+                record.first_vertex = placed.first_vertex;
+                next.positions += placed.vertex_count;
+                if (record.first_normal != NONE && !streams.normals.empty())
+                {
+                    record.first_normal = static_cast<uint32_t>(next.normals);
+                    next.normals += placed.vertex_count;
+                }
+                if (record.first_normal != NONE && !streams.tangents.empty())
+                {
+                    record.first_tangent = static_cast<uint32_t>(next.tangents);
+                    next.tangents += placed.vertex_count;
+                }
+                m_slots[e] = { .record = static_cast<uint32_t>(m_records_list.size()), .primitive = primitive };
+                m_ranges.push_back(placed);
+                m_records_list.push_back(record);
+            }
+            const std::span<const PrimitiveRecord> list(m_records_list);
+            m_device->destroy(m_records);
+            m_records = {};
+            m_records = m_device->create_buffer(
+                { .size = list.size_bytes(), .usage = { .storage = true }, .name = "scene primitives" }
+            );
+            m_device->write_buffer(m_records, 0, std::as_bytes(list));
+            m_bytes += uint64_t{ m_unplaced.size() } * sizeof(PrimitiveRecord);
+        }
+
+        // An entry placed by this frame has no streams on the device yet.
+        for (const uint32_t e : m_drawn)
+        {
+            const uint32_t record = m_slots[e].record;
+            if (record >= placed_before || frame.deformed[e].changed)
+            {
+                write_deformed(frame.deformed[e], m_records_list[record], m_records_list[m_slots[e].primitive]);
+            }
+        }
+    }
+
+    // Recreates the streams that gain elements with room for `added`, copying what they hold on the
+    // device: one execute, with the old and new buffers both alive until it finishes.
+    void SceneGeometry::grow(const StreamCounts &added)
+    {
+        const StreamCounts total{ .positions = m_counts.positions + added.positions,
+                                  .normals = m_counts.normals + added.normals,
+                                  .tangents = m_counts.tangents + added.tangents };
+        const uint64_t limit = std::min(ADDRESSABLE, m_device->info().max_buffer_bytes);
+        const uint64_t record_bytes = (m_records_list.size() + m_unplaced.size()) * sizeof(PrimitiveRecord);
+        if (total.positions * POSITION_BYTES > limit || total.normals * POSITION_BYTES > limit ||
+            total.tangents * TANGENT_BYTES > limit || record_bytes > limit)
+        {
+            throw std::runtime_error(
+                "the deformed streams outgrow what the GPU binds in one buffer (" + std::to_string(limit) + " bytes)"
+            );
+        }
+        struct Stream
+        {
+            BufferHandle *buffer;
+            uint64_t used;  // bytes
+            uint64_t grown; // bytes
+            const char *name;
+        };
+        const std::array<Stream, 3> streams = { {
+            { &m_positions, m_counts.positions * POSITION_BYTES, total.positions * POSITION_BYTES, POSITION_NAME },
+            { &m_normals, m_counts.normals * POSITION_BYTES, total.normals * POSITION_BYTES, NORMAL_NAME },
+            { &m_tangents, m_counts.tangents * TANGENT_BYTES, total.tangents * TANGENT_BYTES, TANGENT_NAME },
+        } };
+        struct Copy
+        {
+            BufferHandle source;
+            BufferHandle target;
+            uint64_t bytes = 0;
+        };
+        std::array<Copy, 3> copies{};
+        Pass move{ .name = "deformed streams move" };
+        try
+        {
+            for (size_t i = 0; i < streams.size(); ++i)
+            {
+                const Stream &stream = streams.at(i);
+                if (stream.grown == stream.used)
+                {
+                    continue;
+                }
+                Copy &copy = copies.at(i);
+                copy.source = *stream.buffer;
+                copy.target = m_device->create_buffer(
+                    { .size = stream.grown, .usage = { .storage = true, .transfer_src = true }, .name = stream.name }
+                );
+                copy.bytes = stream.used;
+                if (copy.bytes > 0)
+                {
+                    move.accesses.push_back({ .buffer = copy.source, .usage = Usage::TransferSrc });
+                    move.accesses.push_back({ .buffer = copy.target, .usage = Usage::TransferDst });
+                }
+            }
+            if (!move.accesses.empty())
+            {
+                move.record = [copies](Commands &c)
+                {
+                    for (const Copy &copy : copies)
+                    {
+                        if (copy.bytes > 0)
+                        {
+                            c.copy_buffer(copy.source, 0, copy.target, 0, copy.bytes);
+                        }
+                    }
+                };
+                if (!m_device->execute(std::span(&move, 1)))
+                {
+                    throw DeviceLost("the GPU device was lost while placing deformed streams");
+                }
+            }
+        }
+        catch (...)
+        {
+            for (const Copy &copy : copies)
+            {
+                m_device->destroy(copy.target);
+            }
+            throw;
+        }
+        for (size_t i = 0; i < streams.size(); ++i)
+        {
+            if (copies.at(i).target.index != 0)
+            {
+                m_device->destroy(*streams.at(i).buffer);
+                *streams.at(i).buffer = copies.at(i).target;
+            }
+        }
+        m_bytes +=
+            (added.positions * POSITION_BYTES) + (added.normals * POSITION_BYTES) + (added.tangents * TANGENT_BYTES);
+        m_counts = total;
+    }
+
+    // Normals and tangents are written where the entry has its own.
+    void SceneGeometry::write_deformed(
+        const frame::Deformed &streams, const PrimitiveRecord &record, const PrimitiveRecord &rest
+    )
+    {
+        const auto write = [this](BufferHandle buffer, uint64_t offset, std::span<const std::byte> bytes)
+        {
+            m_device->write_buffer(buffer, offset, bytes);
+            m_deformed_written += bytes.size();
+        };
+        write(
+            m_positions, uint64_t{ record.first_vertex } * POSITION_BYTES, std::as_bytes(std::span(streams.positions))
+        );
+        if (record.first_normal != rest.first_normal)
+        {
+            write(
+                m_normals, uint64_t{ record.first_normal } * POSITION_BYTES, std::as_bytes(std::span(streams.normals))
+            );
+        }
+        if (record.first_tangent != rest.first_tangent)
+        {
+            write(
+                m_tangents, uint64_t{ record.first_tangent } * TANGENT_BYTES, std::as_bytes(std::span(streams.tangents))
+            );
+        }
+    }
+
+    uint32_t SceneGeometry::draw_record(const frame::Draw &draw) const
+    {
+        if (draw.deformed < m_slots.size() && m_slots[draw.deformed].record != NONE)
+        {
+            return m_slots[draw.deformed].record;
+        }
+        return record_index(draw.mesh, draw.primitive);
+    }
+
+    const PrimitiveRange &SceneGeometry::draw_range(const frame::Draw &draw) const
+    {
+        return m_ranges[draw_record(draw)];
+    }
+
     const PrimitiveRange &SceneGeometry::range(uint32_t mesh, uint32_t primitive) const
     {
         return m_ranges[record_index(mesh, primitive)];
@@ -404,13 +671,11 @@ namespace render::gpu
 
     uint32_t SceneGeometry::record_index(uint32_t mesh, uint32_t primitive) const
     {
-        if (mesh >= m_mesh_first.size())
+        if (m_mesh_first.empty() || mesh >= m_mesh_first.size() - 1)
         {
             throw std::out_of_range("a draw names a mesh the uploaded scene does not have");
         }
-        const uint32_t end =
-            mesh + 1 < m_mesh_first.size() ? m_mesh_first[mesh + 1] : static_cast<uint32_t>(m_ranges.size());
-        if (primitive >= end - m_mesh_first[mesh])
+        if (primitive >= m_mesh_first[mesh + 1] - m_mesh_first[mesh])
         {
             throw std::out_of_range("a draw names a primitive the uploaded scene does not have");
         }

@@ -32,7 +32,7 @@ struct Primitive
     uint first_uv_set;
     uint uv_set_count;
     uint first_tangent;
-    uint unused;
+    uint first_normal; // triangle lists
 };
 
 // gpu::DrawKind, a draw's flags above the mirror bit.

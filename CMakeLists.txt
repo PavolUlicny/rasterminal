@@ -1054,6 +1054,7 @@ if(RASTERMINAL_BUILD_TESTS)
       tests/render/gpu_test.cpp
       tests/render/test_gpu_aa.cpp
       tests/render/test_gpu_ao.cpp
+      tests/render/test_gpu_deformed.cpp
       tests/render/test_gpu_selection.cpp
       tests/render/test_gpu_layer.cpp
       tests/render/test_gpu_overlay.cpp

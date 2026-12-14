@@ -7,7 +7,14 @@
 // primitives have positions, colors and UVs but no normals or tangents (their normal is the
 // impostor's, PLAN 5.4.1), so their vertices follow every triangle list's and the normal stream
 // ends with the triangle lists.
+//
+// Deformed entries (frame::FrameDesc::deformed) get copies of their streams after the rest
+// elements of the position, normal and tangent buffers, and records after the primitives' in the
+// primitive table. The copies are placed the first frame that draws an entry, which recreates those
+// buffers with room for them, and are written again only when the entry changed. A draw reads
+// its entry's record, so every pass reads the deformed streams without a branch.
 
+#include "src/frame/frame_desc.h"
 #include "src/platform/progress.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/gpu/layer.h"
@@ -30,14 +37,14 @@ namespace render::gpu
     // elements of their stream; NONE marks a stream the primitive lacks.
     struct PrimitiveRecord
     {
-        uint32_t first_vertex = 0; // positions, and normals for triangle lists
+        uint32_t first_vertex = 0; // positions
         uint32_t first_index = 0;
         uint32_t first_edge = 0;    // the byte of the first triangle's edge mask
         uint32_t first_color = 0;   // colors, or NONE
         uint32_t first_uv_set = 0;  // the primitive's first entry in the UV set table
         uint32_t uv_set_count = 0;  // entries hold each set's first UV, or NONE for an empty set
         uint32_t first_tangent = 0; // tangents, or NONE
-        uint32_t unused = 0;
+        uint32_t first_normal = 0;  // normals of a triangle list, or NONE
     };
 
     class SceneGeometry
@@ -63,10 +70,23 @@ namespace render::gpu
         [[nodiscard]] static uint64_t progress_units(const prep::PreparedScene &scene);
         [[nodiscard]] static uint64_t bytes_needed(const prep::PreparedScene &scene);
 
+        // Places the deformed entries `frame`'s draws name and writes the streams of those that
+        // are new to the buffers or changed. Placing new entries recreates the buffers they grow,
+        // which executes on the device. Call before the passes' prepare. Throws std::out_of_range
+        // as range() does, std::invalid_argument for an entry the frame does not have, drawn with
+        // two primitives, or whose streams are not one per vertex (normals and tangents may be
+        // empty, which keeps the primitive's own), std::runtime_error past the binding limit, and
+        // DeviceLost.
+        void place_deformed(const frame::FrameDesc &frame);
+
         // Throws std::out_of_range for a mesh or primitive the uploaded scene does not have.
         [[nodiscard]] const PrimitiveRange &range(uint32_t mesh, uint32_t primitive) const;
         // The primitive's index in the primitive table.
         [[nodiscard]] uint32_t record_index(uint32_t mesh, uint32_t primitive) const;
+        // What a draw reads after place_deformed: its deformed entry's record and range when it has
+        // one, else its primitive's.
+        [[nodiscard]] uint32_t draw_record(const frame::Draw &draw) const;
+        [[nodiscard]] const PrimitiveRange &draw_range(const frame::Draw &draw) const;
 
         [[nodiscard]] BufferHandle positions() const { return m_positions; }
         [[nodiscard]] BufferHandle normals() const { return m_normals; }
@@ -78,9 +98,30 @@ namespace render::gpu
         [[nodiscard]] BufferHandle records() const { return m_records; }
         [[nodiscard]] BufferHandle uv_sets() const { return m_uv_sets; }
         [[nodiscard]] uint64_t bytes() const { return m_bytes; }
+        // Bytes of deformed streams the last place_deformed wrote.
+        // cppcheck-suppress unusedFunction -- tests read it.
+        [[nodiscard]] uint64_t deformed_bytes_written() const { return m_deformed_written; }
 
       private:
+        // An entry's record, or NONE before a frame drew it, and its primitive's record, which
+        // every later draw of the entry must name.
+        struct Slot
+        {
+            uint32_t record = NONE;
+            uint32_t primitive = NONE;
+        };
+
+        // Element counts of the streams the deformed copies extend.
+        struct StreamCounts
+        {
+            uint64_t positions = 0;
+            uint64_t normals = 0;
+            uint64_t tangents = 0;
+        };
+
         void release();
+        void grow(const StreamCounts &added);
+        void write_deformed(const frame::Deformed &streams, const PrimitiveRecord &record, const PrimitiveRecord &rest);
 
         Device *m_device;
         BufferHandle m_positions;
@@ -92,8 +133,19 @@ namespace render::gpu
         BufferHandle m_edge_masks;
         BufferHandle m_records;
         BufferHandle m_uv_sets;
-        std::vector<uint32_t> m_mesh_first; // index into m_ranges of each mesh's first primitive
+        // Index into m_ranges of each mesh's first primitive, then the primitives' total.
+        std::vector<uint32_t> m_mesh_first;
+        // Per primitive table entry: the primitives', then the deformed entries' in placement order.
         std::vector<PrimitiveRange> m_ranges;
+        std::vector<PrimitiveRecord> m_records_list;
+        StreamCounts m_counts;     // elements in each stream's buffer, deformed copies included
+        std::vector<Slot> m_slots; // per FrameDesc::deformed entry
+
+        // The frame being placed.
+        std::vector<uint32_t> m_drawn_primitive; // per entry: the primitive's record, or NONE when not drawn
+        std::vector<uint32_t> m_drawn;           // entries in the order the draws name them first
+        std::vector<uint32_t> m_unplaced;        // the drawn entries without a slot yet
         uint64_t m_bytes = 0;
+        uint64_t m_deformed_written = 0;
     };
 } // namespace render::gpu

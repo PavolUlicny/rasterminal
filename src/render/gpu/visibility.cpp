@@ -292,8 +292,6 @@ namespace render::gpu
             const frame::Draw &draw = frame.draws[d];
             std::array<uint32_t, 4> &record = m_draw_records.emplace_back(std::array<uint32_t, 4>{
                 SceneGeometry::NONE, draw.material, draw.flip_winding ? 1U : 0U, 0 });
-            // TODO(6.1a): deformed draws read their FrameDesc::deformed streams; they draw the rest
-            // pose until then.
             if (draw.instance_count == 0)
             {
                 continue;
@@ -306,12 +304,12 @@ namespace render::gpu
             {
                 throw std::invalid_argument("a draw names a material the scene does not have");
             }
-            record[0] = geometry.record_index(draw.mesh, draw.primitive);
+            record[0] = geometry.draw_record(draw);
             std::fill_n(
                 m_instance_draw_list.begin() + static_cast<ptrdiff_t>(draw.first_instance), draw.instance_count,
                 static_cast<uint32_t>(d)
             );
-            const PrimitiveRange &placed = geometry.range(draw.mesh, draw.primitive);
+            const PrimitiveRange &placed = geometry.draw_range(draw);
             if (draw.draw_class == frame::DrawClass::Points || draw.draw_class == frame::DrawClass::Lines)
             {
                 // Points and lines are opaque whatever their material (PLAN 5.4.1). Their sizes

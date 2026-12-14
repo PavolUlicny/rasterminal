@@ -181,6 +181,9 @@ namespace render
                 {
                     throw std::invalid_argument("render size above the GPU's limit");
                 }
+                // Before the size check: an entry that changed must reach the buffers even when
+                // nothing is drawn, since the next frame does not mark it changed again.
+                m_geometry.place_deformed(frame);
                 if (width == 0 || height == 0)
                 {
                     m_image = Image{};

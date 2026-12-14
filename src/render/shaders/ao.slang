@@ -133,7 +133,9 @@ void ao_prepass(uint3 id: SV_DispatchThreadID)
     {
         const Primitive primitive = primitives[draw.primitive];
         const Instance instance = instances[hit.x];
-        const uint3 vertex = indices.Load3((primitive.first_index + (hit.y * 3)) * 4) + primitive.first_vertex;
+        const uint3 local = indices.Load3((primitive.first_index + (hit.y * 3)) * 4);
+        const uint3 vertex = local + primitive.first_vertex;
+        const uint3 normal = local + primitive.first_normal;
         const float3 p0 = transformed(instance, position_of(vertex.x));
         const float3 p1 = transformed(instance, position_of(vertex.y));
         const float3 p2 = transformed(instance, position_of(vertex.z));
@@ -141,9 +143,9 @@ void ao_prepass(uint3 id: SV_DispatchThreadID)
         const float3 r0 = instance.rows[0].xyz;
         const float3 r1 = instance.rows[1].xyz;
         const float3 r2 = instance.rows[2].xyz;
-        const float3 interpolated = (asfloat(normals.Load3(vertex.x * 12)) * c.b.x) +
-                                    (asfloat(normals.Load3(vertex.y * 12)) * c.b.y) +
-                                    (asfloat(normals.Load3(vertex.z * 12)) * c.b.z);
+        const float3 interpolated = (asfloat(normals.Load3(normal.x * 12)) * c.b.x) +
+                                    (asfloat(normals.Load3(normal.y * 12)) * c.b.y) +
+                                    (asfloat(normals.Load3(normal.z * 12)) * c.b.z);
         const float3 carried = float3(dot(cross(r1, r2), interpolated), dot(cross(r2, r0), interpolated),
                                       dot(cross(r0, r1), interpolated));
         const float3 surface = !FLAT_SHADING && dot(carried, carried) > 1e-30 ? carried : cross(p1 - p0, p2 - p0);

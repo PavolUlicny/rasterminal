@@ -193,7 +193,7 @@ namespace render::gpu
             {
                 continue;
             }
-            const PrimitiveRange &placed = geometry.range(draw.mesh, draw.primitive);
+            const PrimitiveRange &placed = geometry.draw_range(draw);
             if (placed.index_count == 0)
             {
                 continue;

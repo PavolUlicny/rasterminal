@@ -410,15 +410,16 @@ struct VertexNormal
     bool smooth; // carried is the shading normal: flat shading is off and it does not vanish
 };
 
-VertexNormal vertex_normal(Instance instance, uint3 vertex, Corners c, float3 p0, float3 p1, float3 p2)
+// `normal` indexes the corners' normals: the primitive-local corners plus Primitive::first_normal.
+VertexNormal vertex_normal(Instance instance, uint3 normal, Corners c, float3 p0, float3 p1, float3 p2)
 {
     const float3 r0 = instance.rows[0].xyz;
     const float3 r1 = instance.rows[1].xyz;
     const float3 r2 = instance.rows[2].xyz;
     VertexNormal out;
-    out.interpolated = (asfloat(normals.Load3(vertex.x * 12)) * c.b.x) +
-                       (asfloat(normals.Load3(vertex.y * 12)) * c.b.y) +
-                       (asfloat(normals.Load3(vertex.z * 12)) * c.b.z);
+    out.interpolated = (asfloat(normals.Load3(normal.x * 12)) * c.b.x) +
+                       (asfloat(normals.Load3(normal.y * 12)) * c.b.y) +
+                       (asfloat(normals.Load3(normal.z * 12)) * c.b.z);
     out.carried = float3(dot(cross(r1, r2), out.interpolated), dot(cross(r2, r0), out.interpolated),
                          dot(cross(r0, r1), out.interpolated));
     out.geometric = cross(p1 - p0, p2 - p0);
@@ -613,7 +614,6 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     const Primitive primitive = t.primitive;
     const Instance instance = t.instance;
     const uint3 local = t.local;
-    const uint3 vertex = t.c.vertex;
     const float3 p0 = t.p0;
     const float3 p1 = t.p1;
     const float3 p2 = t.p2;
@@ -625,7 +625,8 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     if (lit && FRAME_STYLE == STYLE_SOLID)
     {
         out.opacity = opacity ? opacity_at(m, primitive, c, local) : 1.0;
-        const float3 n = t.impostor ? t.n : facing_normal(vertex_normal(instance, vertex, c, p0, p1, p2), c);
+        const float3 n =
+            t.impostor ? t.n : facing_normal(vertex_normal(instance, local + primitive.first_normal, c, p0, p1, p2), c);
         out.color = solid_radiance(f, m, instance_index, n, p, ao);
         return out;
     }
@@ -643,7 +644,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     s.n = t.n;
     if (!t.impostor)
     {
-        const VertexNormal normal = vertex_normal(instance, vertex, c, p0, p1, p2);
+        const VertexNormal normal = vertex_normal(instance, local + primitive.first_normal, c, p0, p1, p2);
         surface_normal = facing_normal(normal, c);
         s.n = mapped_normal(t, m, normal, surface_normal);
     }
@@ -797,7 +798,8 @@ float3 inspect_color(Triangle t)
     }
     if (FRAME_INSPECT == INSPECT_NORMALS)
     {
-        const VertexNormal normal = vertex_normal(t.instance, t.c.vertex, t.c, t.p0, t.p1, t.p2);
+        const VertexNormal normal =
+            vertex_normal(t.instance, t.local + t.primitive.first_normal, t.c, t.p0, t.p1, t.p2);
         return normal_view_color(mapped_normal(t, m, normal, facing_normal(normal, t.c)));
     }
     // The UV checker reads UV set 0 without the slots' transforms.
