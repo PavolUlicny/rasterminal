@@ -12,6 +12,9 @@
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
+#include "src/render/cpu/isa.h"
+#include "src/render/cpu/kernels.h"
+#include "src/render/cpu/raster.h"
 #include "src/render/image.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
@@ -1201,6 +1204,104 @@ TEST(cpu_points_lines, wireframe_long_segments)
         samples.push_back({ x, far.ay + ((far.by - far.ay) * (x - far.ax) / (far.bx - far.ax)) });
     }
     expect_segments(image, size, segments, samples, "long segments");
+}
+
+// Elements wholly outside the frame but inside the guard band, past each side, reach no tile.
+// The kernel once gave those past the right or bottom side a tile code off the grid and counted
+// it past the end of the tile counts.
+TEST(cpu_points_lines, elements_outside_the_frame_reach_nothing)
+{
+    constexpr uint32_t size = 64;
+    constexpr uint32_t tiles_x = size / render::cpu::TILE_SIZE;
+    constexpr size_t tiles = size_t{ tiles_x } * tiles_x;
+    constexpr size_t spare = 64;
+    const render::cpu::FrontFrame frame{ .width = size,
+                                         .height = size,
+                                         .tiles_x = tiles_x,
+                                         .guard_x = 1.0f + ((2.0f * render::cpu::GUARD_PIXELS) / size),
+                                         .guard_y = 1.0f + ((2.0f * render::cpu::GUARD_PIXELS) / size) };
+    // Local x and y are NDC at clip w 1 and depth 0.5: 1.5 is 16 pixels past a side.
+    std::array<float, 16> clip_from_local{};
+    clip_from_local[0] = 1.0f;
+    clip_from_local[5] = 1.0f;
+    clip_from_local[14] = 0.5f;
+    clip_from_local[15] = 1.0f;
+    // A point near pixel (8, 8), then one past the right, bottom, left and top sides.
+    const std::vector<vec3> points = { { -0.734f, 0.734f, 0.0f },
+                                       { 1.5f, 0.0f, 0.0f },
+                                       { 0.0f, -1.5f, 0.0f },
+                                       { -1.5f, 0.0f, 0.0f },
+                                       { 0.0f, 1.5f, 0.0f } };
+    // Short segments from each point to a neighbor 0.01 to its right.
+    std::vector<vec3> ends;
+    std::vector<uint32_t> pairs;
+    for (const vec3 &p : points)
+    {
+        pairs.push_back(static_cast<uint32_t>(ends.size()));
+        ends.push_back(p);
+        pairs.push_back(static_cast<uint32_t>(ends.size()));
+        ends.emplace_back(p.x + 0.01f, p.y, p.z);
+    }
+    // One triangle per point, its three edges drawn.
+    std::vector<vec3> corners;
+    std::vector<uint32_t> triangles;
+    for (const vec3 &p : points)
+    {
+        for (const vec3 &d : { vec3{ 0.0f, 0.0f, 0.0f }, vec3{ 0.01f, 0.0f, 0.0f }, vec3{ 0.0f, 0.01f, 0.0f } })
+        {
+            triangles.push_back(static_cast<uint32_t>(corners.size()));
+            corners.emplace_back(p.x + d.x, p.y + d.y, p.z);
+        }
+    }
+    const std::vector<uint8_t> masks(points.size(), 0b111000);
+    struct Case
+    {
+        const char *name;
+        render::cpu::ElementKind kind;
+        const std::vector<vec3> *positions;
+        const uint32_t *indices;
+        size_t elements;
+        size_t per_point; // elements of each point
+    };
+    const std::array<Case, 3> cases = {
+        Case{ "points", render::cpu::ElementKind::CirclePoints, &points, nullptr, points.size(), 1 },
+        Case{ "lines", render::cpu::ElementKind::Lines, &ends, pairs.data(), points.size(), 1 },
+        Case{ "wireframe", render::cpu::ElementKind::Wire, &corners, triangles.data(), 3 * points.size(), 3 }
+    };
+    for (const render::cpu::Kernels *kernels : render::cpu::compiled_kernels())
+    {
+        if (!render::cpu::level_runs(kernels->level))
+        {
+            continue;
+        }
+        for (const Case &c : cases)
+        {
+            const std::string name = std::string(render::cpu::level_name(kernels->level)) + " " + c.name;
+            std::vector<uint32_t> counts(tiles + 1 + spare, 0);
+            std::vector<uint32_t> reached(c.elements, 0);
+            const render::cpu::ElementJob job{ .kind = c.kind,
+                                               .positions = c.positions->data(),
+                                               .indices = c.indices,
+                                               .edge_masks = masks.data(),
+                                               .clip_from_local = clip_from_local,
+                                               .first = 0,
+                                               .end = c.elements,
+                                               .reach = 1.5f,
+                                               .tile_counts = counts.data(),
+                                               .reached = reached.data() };
+            kernels->bin_elements(frame, job);
+            for (size_t e = 0; e < c.elements; ++e)
+            {
+                const bool inside = e < c.per_point;
+                if (inside ? reached[e] != 0 : reached[e] != render::cpu::REACH_NONE)
+                {
+                    ASSERT_FAIL(name + ": element " + std::to_string(e) + " reached " + std::to_string(reached[e]));
+                }
+            }
+            ASSERT_EQ(counts[1], c.per_point);
+            ASSERT_TRUE(std::all_of(counts.begin() + 2, counts.end(), [](uint32_t n) { return n == 0; }));
+        }
+    }
 }
 
 // Short and long edges of two instances alternate in one tile, so its runs of entries mix both

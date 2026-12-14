@@ -959,7 +959,8 @@ namespace render::cpu::RASTERMINAL_ISA
                 const f32x8 first_y = simd::max(from_y, f32x8(0.0f));
                 const f32x8 wide = simd::min(to_x, f32x8(columns - 1.0f)) - first_x;
                 const f32x8 tall = simd::min(to_y, f32x8(rows - 1.0f)) - first_y;
-                const m32x8 square = (wide <= 1.0f) & (tall <= 1.0f);
+                // Without `hits` the clamped span can be negative, and first_x or first_y off the grid.
+                const m32x8 square = hits & (wide <= 1.0f) & (tall <= 1.0f);
                 const i32x8 code =
                     ((simd::trunc_to_i32(first_y) * i32x8(frame.tiles_x)) + simd::trunc_to_i32(first_x)) |
                     simd::select(wide == 1.0f, i32x8(REACH_WIDE), i32x8(0)) |
