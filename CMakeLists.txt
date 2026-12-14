@@ -784,6 +784,8 @@ if(RASTERMINAL_GPU)
       shadow_map_masked visibility.slang shadow_map_masked fragment
       transparent_fragment transparent.slang transparent_fragment fragment
       wire_vertex wire_lines.slang wire_vertex vertex
+      wire_count wire_lines.slang wire_count compute
+      wire_write wire_lines.slang wire_write compute
       wire_fragment wire_lines.slang wire_fragment fragment)
 endif()
 rasterminal_module(terminal

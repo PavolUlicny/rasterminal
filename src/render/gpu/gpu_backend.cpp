@@ -99,6 +99,7 @@ namespace render
                 m_visibility.clear_frame();
                 m_shadows.release();
                 m_transparency.release();
+                m_wire.release();
                 m_growths = 0;
                 m_needed = 0;
                 m_blend_scene = std::ranges::any_of(
