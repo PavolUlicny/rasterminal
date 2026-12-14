@@ -3473,6 +3473,154 @@ TEST(cpu_shading, overlay_gpu_agreement)
     }
 }
 
+namespace
+{
+    // style_scene with a cloud of colored points, segments of which one crosses the near plane,
+    // and Wireframe edge bits on its meshes' outlines.
+    prep::PreparedScene points_lines_scene()
+    {
+        prep::PreparedScene scene = style_scene();
+        for (prep::Sampler &sampler : scene.samplers)
+        {
+            sampler.anisotropy = 1.0f;
+        }
+        for (prep::PreparedMesh &mesh : scene.meshes)
+        {
+            quad_masks(mesh.primitives[0]);
+            for (uint8_t &mask : mesh.primitives[0].edge_masks)
+            {
+                mask = static_cast<uint8_t>(mask | (mask << 3U));
+            }
+        }
+        prep::PreparedPrimitive cloud;
+        cloud.topology = scene::Topology::Points;
+        for (uint32_t i = 0; i < 400; ++i)
+        {
+            const float a = static_cast<float>(i) * 2.39996f;
+            const float r = 0.05f * std::sqrt(static_cast<float>(i));
+            cloud.positions.emplace_back(r * std::cos(a), r * std::sin(a), 0.3f * std::sin(a * 3.0f));
+            const auto unorm = [](float v) { return static_cast<uint16_t>(std::lround(v * 65535.0f)); };
+            cloud.colors.push_back({ unorm(0.5f + (0.5f * std::cos(a))), unorm(0.5f + (0.5f * std::sin(a))),
+                                     unorm(0.6f), 65535 });
+        }
+        scene.meshes.push_back(mesh_of(cloud));
+        prep::PreparedPrimitive segments;
+        segments.topology = scene::Topology::Lines;
+        segments.positions = { { -1.5f, -1.0f, -3.0f }, { 1.5f, -0.6f, -5.0f }, { -1.2f, 1.0f, -4.0f },
+                               { 1.4f, 0.9f, -2.5f },   { 0.6f, -0.5f, -2.0f }, { 0.8f, -0.7f, 1.0f } };
+        segments.indices = { 0, 1, 2, 3, 4, 5 };
+        segments.colors = { { 65535, 0, 0, 65535 },     { 0, 0, 65535, 65535 },     { 0, 65535, 0, 65535 },
+                            { 65535, 65535, 0, 65535 }, { 0, 65535, 65535, 65535 }, { 65535, 0, 65535, 65535 } };
+        scene.meshes.push_back(mesh_of(segments));
+        return scene;
+    }
+
+    void add_element_draw(
+        frame::FrameDesc &f,
+        uint32_t mesh,
+        const frame::InstanceTransform &instance,
+        frame::DrawClass draw_class,
+        float size,
+        frame::PointShape shape = frame::PointShape::Circle
+    )
+    {
+        add_draw(f, mesh, 0, instance);
+        f.draws.back().draw_class = draw_class;
+        f.draws.back().size = size;
+        f.draws.back().point_shape = shape;
+    }
+} // namespace
+
+// Circle and sphere points, segments with one crossing the near plane, and a Wireframe frame of
+// style_scene's polygon meshes, under every style and view at supersample 1 and 2, against the GPU
+// backend within the parity limits.
+TEST(cpu_shading, points_lines_gpu_agreement)
+{
+    const gpu_test::GpuBackend gpu;
+    const prep::PreparedScene scene = points_lines_scene();
+    platform::ThreadPool pool(8);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    upload(*gpu, scene);
+    constexpr uint32_t width = 320;
+    constexpr uint32_t height = 240;
+    const auto glass = static_cast<uint32_t>(scene.materials.size() - 1);
+    const auto cloud = static_cast<uint32_t>(scene.meshes.size() - 2);
+    frame::FrameDesc base = style_frame(width, height, glass);
+    add_element_draw(
+        base, cloud,
+        rows_of({ { { 1.0f, 0.0f, 0.0f, -0.4f }, { 0.0f, 1.0f, 0.0f, 0.3f }, { 0.0f, 0.0f, 1.0f, -2.5f } } }),
+        frame::DrawClass::Points, 4.0f
+    );
+    add_element_draw(
+        base, cloud,
+        rows_of({ { { 1.0f, 0.0f, 0.0f, 0.5f }, { 0.0f, 1.0f, 0.0f, -0.2f }, { 0.0f, 0.0f, 1.0f, -3.0f } } }),
+        frame::DrawClass::Points, 9.0f, frame::PointShape::Sphere
+    );
+    add_element_draw(
+        base, cloud + 1,
+        rows_of({ { { 1.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f, 0.0f } } }),
+        frame::DrawClass::Lines, 3.0f
+    );
+    struct Case
+    {
+        std::string name;
+        frame::FrameDesc frame;
+        parity::Limits limits = parity::PARITY_LIMITS;
+    };
+    // The views show the sphere's textures with no lighting to soften them, so they take
+    // material_gpu_agreement's limits for the texture units' filter rounding.
+    constexpr parity::Limits textured{ .mean = 0.4, .p99 = 3.0, .share = parity::PARITY_LIMITS.share };
+    std::vector<Case> cases;
+    for (const uint32_t factor : { 1U, 2U })
+    {
+        frame::FrameDesc f = base;
+        f.view.supersample = factor;
+        f.view.render_width = width * factor;
+        f.view.render_height = height * factor;
+        const std::string at = " at " + std::to_string(factor);
+        cases.push_back({ "pbr" + at, f });
+        f.look.style = frame::Style::Solid;
+        cases.push_back({ "solid studio" + at, f });
+        f.look.solid_lighting = frame::SolidLighting::Matcap;
+        cases.push_back({ "solid matcap" + at, f });
+        f.look.style = frame::Style::Unlit;
+        cases.push_back({ "unlit" + at, f });
+        f.look.style = frame::Style::Wireframe;
+        f.look.wire_color = { 0.9f, 0.85f, 0.1f };
+        for (const float line : { 1.0f, 3.0f })
+        {
+            f.look.line_width = line;
+            cases.push_back({ "wireframe " + std::to_string(line) + at, f });
+        }
+        f.look.style = frame::Style::Pbr;
+        f.look.line_width = 1.0f;
+        // frame::Runtime draws blend materials as opaque under a view.
+        f.draws[2].draw_class = frame::DrawClass::Opaque;
+        for (const frame::Inspect view :
+             { frame::Inspect::BaseColor, frame::Inspect::Normals, frame::Inspect::UvChecker })
+        {
+            f.look.inspect = view;
+            cases.push_back({ "view " + std::to_string(static_cast<int>(view)) + at, f, textured });
+        }
+    }
+    for (const auto &[name, frame, limits] : cases)
+    {
+        const uint32_t w = frame.view.output_width;
+        const uint32_t h = frame.view.output_height;
+        const std::vector<uint8_t> on_cpu = bytes_of(cpu->render(frame));
+        const std::vector<uint8_t> on_gpu = bytes_of(gpu->render(frame));
+        const parity::DiffStats stats = parity::compare({ w, h, on_cpu.data() }, { w, h, on_gpu.data() }, nullptr);
+        if (!parity::within(stats, limits))
+        {
+            ASSERT_FAIL(
+                name + ": mean " + std::to_string(stats.mean) + ", p99 " + std::to_string(stats.p99) + ", share " +
+                std::to_string(stats.share)
+            );
+        }
+    }
+}
+
 // A masked pixel that passes shades as the same material drawn opaque, to the byte: the mask
 // decides coverage only. Pixels it removes show the background.
 TEST(cpu_shading, masked_pixels_shade_as_opaque)
