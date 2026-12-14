@@ -963,7 +963,7 @@ namespace viewer
             HudAnimation animation;
             animation.name = all ? "all" : m_animation_names[m_input.animation];
             animation.index = all ? 0 : m_input.animation;
-            // At speed 0 the bar still says the animation plays, as P left it.
+            // At speed 0 the bar still says the animation plays, as Space left it.
             animation.playing = m_playing && span() > 0.0;
             animation.duration = span();
             animation.time = wrapped(m_input.time, animation.duration);
