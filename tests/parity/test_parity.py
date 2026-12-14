@@ -272,7 +272,6 @@ class ParityRunnerTest(unittest.TestCase):
     def test_committed_pending_list_is_current(self):
         references = REPO / "tests/reference"
         pending = parity.read_pending(references / "pending.txt", fetch_scenes.read_manifest()[1])
-        self.assertTrue(pending)
         self.assertEqual([c.reference.name for c in parity.stale_pending(pending, references, set())], [])
 
     def test_missing_sample_scene_is_a_usage_error(self):

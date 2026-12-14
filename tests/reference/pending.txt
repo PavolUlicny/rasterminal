@@ -7,11 +7,3 @@
 #
 # A pending entry whose reference exists fails the run, so the task that adds the reference also
 # deletes the entry.
-
-scene Cameras 6.2 scene cameras
-scene Fox 6.1 skinning, animation
-scene RecursiveSkeletons 6.1 skinning, animation (4.2: vertex colors)
-scene MorphPrimitivesTest 6.1 morph targets
-scene AnimatedMorphCube 6.1 morph targets, animation
-scene z_up 6.2 --up
-
