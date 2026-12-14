@@ -1,5 +1,6 @@
 #include "src/viewer/state.h"
 
+#include "src/frame/animation.h"
 #include "src/frame/frame_input.h"
 #include "src/frame/look.h"
 #include "src/math/camera.h"
@@ -37,14 +38,6 @@ namespace viewer
 
         // Every action the viewer cannot do yet, with the PLAN 10 task that wires it.
         constexpr std::array PENDING = {
-            // TODO(6.1): animation playback.
-            Pending{ Action::TogglePlay, "6.1" },
-            Pending{ Action::StepBack, "6.1" },
-            Pending{ Action::StepForward, "6.1" },
-            Pending{ Action::PreviousAnimation, "6.1" },
-            Pending{ Action::NextAnimation, "6.1" },
-            Pending{ Action::Slower, "6.1" },
-            Pending{ Action::Faster, "6.1" },
             // TODO(6.2): scene cameras, first-person mode, the double-click pivot and the up axis.
             Pending{ Action::SetPivot, "6.2" },
             Pending{ Action::NextCamera, "6.2" },
@@ -85,6 +78,27 @@ namespace viewer
         constexpr double ARROW_PAN = 0.1;
         constexpr double KEY_ZOOM = 1.25;
         constexpr double WHEEL_ZOOM = 1.1;
+        // `,` and `.` step the animation by one frame at this rate (PLAN 4.6).
+        constexpr double STEP_SECONDS = 1.0 / 30.0;
+        // `<` and `>` halve and double the speed within these magnitudes.
+        constexpr double SLOWEST = 1.0 / 64.0;
+        constexpr double FASTEST = 64.0;
+
+        // `time` within [0, span), as the animation plays it.
+        double wrapped(double time, double span)
+        {
+            if (!(span > 0.0) || !std::isfinite(time))
+            {
+                return 0.0;
+            }
+            double offset = std::fmod(time, span);
+            if (offset < 0.0)
+            {
+                offset += span;
+            }
+            // A tiny negative remainder plus the span rounds to the span itself.
+            return offset < span ? offset : 0.0;
+        }
 
         // The entry `step` places after `current` in `order`, wrapping around; the first entry when
         // `current` is not in it.
@@ -171,15 +185,24 @@ namespace viewer
         const Settings &settings,
         const frame::FrameInput &input,
         const LaunchCamera &camera,
-        std::vector<scene::Camera> scene_cameras,
+        const scene::Scene &scene,
         const BackgroundDefaults &backgrounds
     )
-        : m_input(input), m_camera(camera), m_launch(camera), m_scene_cameras(std::move(scene_cameras)),
+        : m_input(input), m_camera(camera), m_launch(camera), m_scene_cameras(scene.cameras),
           m_background_color(settings.background_color), m_backgrounds(backgrounds), m_spin(settings.spin),
           m_spin_rate((settings.spin_direction == SpinDirection::Left ? 1.0 : -1.0) * settings.spin_speed * DEGREE),
+          m_playing(settings.play), m_speed(settings.animation_speed),
           m_headlight_automatic(input.headlight && !settings.headlight), m_hud(settings.hud), m_fps(settings.show_fps),
           m_input_enabled(settings.input)
     {
+        for (size_t i = 0; i < scene.animations.size(); ++i)
+        {
+            const frame::PlaybackRange range = frame::playback_range(scene, static_cast<uint32_t>(i));
+            m_animation_names.push_back(scene.animations[i].name);
+            m_animation_spans.push_back(range.end - range.start);
+        }
+        const frame::PlaybackRange all = frame::playback_range(scene, frame::ALL_ANIMATIONS);
+        m_all_span = all.end - all.start;
         commit_camera();
     }
 
@@ -194,7 +217,7 @@ namespace viewer
         if (action == Action::Help)
         {
             m_help = !m_help;
-            m_spin_from.reset();
+            m_clock_from.reset();
             changes.help = true;
             return changes;
         }
@@ -214,10 +237,17 @@ namespace viewer
             changes.hud = true;
             return changes;
         case Action::ToggleSpin:
+        {
             // The loop renders while continuous() holds, so turning it on needs no render here.
+            // A clock that keeps running for playback keeps its count.
+            const bool running = clock_running();
             m_spin = !m_spin;
-            m_spin_from.reset();
+            if (running != clock_running())
+            {
+                m_clock_from.reset();
+            }
             return changes;
+        }
         case Action::ToggleShadows:
             m_input.look.shadows = !m_input.look.shadows;
             changes.render = true;
@@ -292,6 +322,22 @@ namespace viewer
             changes.render = commit_camera();
             return changes;
         }
+        if (info(action).section == Section::Animation)
+        {
+            const bool running = clock_running();
+            if (!animate(action))
+            {
+                show_message({ "This file has no animations", MessageKind::Info }, now);
+                changes.hud = true;
+                return changes;
+            }
+            if (running != clock_running())
+            {
+                m_clock_from.reset();
+            }
+            changes.render = true;
+            return changes;
+        }
         if (!pending_task(action).empty())
         {
             show_message({ std::string(info(action).name) + " is not available yet", MessageKind::Info }, now);
@@ -300,13 +346,85 @@ namespace viewer
         return changes;
     }
 
+    bool State::animate(Action action)
+    {
+        const auto count = static_cast<uint32_t>(m_animation_names.size());
+        if (count == 0)
+        {
+            return false;
+        }
+        uint32_t &selected = m_input.animation;
+        switch (action)
+        {
+        case Action::TogglePlay:
+            if (selected == scene::NONE)
+            {
+                selected = 0;
+                m_input.time = 0.0;
+                m_playing = true;
+            }
+            else
+            {
+                m_playing = !m_playing;
+            }
+            break;
+        case Action::StepBack:
+        case Action::StepForward:
+            if (selected == scene::NONE)
+            {
+                selected = 0;
+                m_input.time = 0.0;
+            }
+            m_playing = false;
+            m_input.time =
+                wrapped(m_input.time + (action == Action::StepForward ? STEP_SECONDS : -STEP_SECONDS), span());
+            break;
+        case Action::PreviousAnimation:
+        case Action::NextAnimation:
+        {
+            const bool next = action == Action::NextAnimation;
+            if (selected >= count)
+            {
+                selected = next ? 0 : count - 1;
+            }
+            else
+            {
+                selected = (selected + (next ? 1 : count - 1)) % count;
+            }
+            m_input.time = 0.0;
+            break;
+        }
+        case Action::Slower:
+        case Action::Faster:
+        {
+            const double magnitude =
+                std::clamp(std::abs(m_speed) * (action == Action::Faster ? 2.0 : 0.5), SLOWEST, FASTEST);
+            m_speed = std::copysign(magnitude, m_speed);
+            break;
+        }
+        default:
+            break;
+        }
+        return true;
+    }
+
+    double State::span() const noexcept
+    {
+        const uint32_t selected = m_input.animation;
+        if (selected == frame::ALL_ANIMATIONS)
+        {
+            return m_animation_names.empty() ? 0.0 : m_all_span;
+        }
+        return selected < m_animation_spans.size() ? m_animation_spans[selected] : 0.0;
+    }
+
     Changes State::close_help()
     {
         Changes changes;
         if (m_help)
         {
             m_help = false;
-            m_spin_from.reset();
+            m_clock_from.reset();
             changes.help = true;
         }
         return changes;
@@ -314,22 +432,30 @@ namespace viewer
 
     void State::start_frame(Clock::time_point now)
     {
-        if (!m_spin || m_help)
+        if (!clock_running())
         {
-            m_spin_from.reset();
+            m_clock_from.reset();
             return;
         }
-        if (m_spin_from && now > *m_spin_from)
+        if (m_clock_from && now > *m_clock_from)
         {
-            const double seconds = std::chrono::duration<double>(now - *m_spin_from).count();
-            leave_scene_camera();
-            Orbit &o = m_camera.orbit;
-            spin(o, m_spin_rate * seconds);
-            // Hours of spin would otherwise grow the yaw until the step loses precision.
-            o.yaw = std::remainder(o.yaw, 2.0 * PI);
-            commit_camera();
+            const double seconds = std::chrono::duration<double>(now - *m_clock_from).count();
+            if (m_spin)
+            {
+                leave_scene_camera();
+                Orbit &o = m_camera.orbit;
+                spin(o, m_spin_rate * seconds);
+                // Hours of spin would otherwise grow the yaw until the step loses precision.
+                o.yaw = std::remainder(o.yaw, 2.0 * PI);
+                commit_camera();
+            }
+            if (playing())
+            {
+                // Wrapped for the same reason; the frame module loops the time the same way.
+                m_input.time = wrapped(m_input.time + (m_speed * seconds), span());
+            }
         }
-        m_spin_from = now;
+        m_clock_from = now;
     }
 
     void State::leave_scene_camera()
@@ -576,6 +702,18 @@ namespace viewer
         if (m_input.scene_camera < m_scene_cameras.size())
         {
             state.scene_camera = m_scene_cameras[m_input.scene_camera].name;
+        }
+        const bool all = m_input.animation == frame::ALL_ANIMATIONS && !m_animation_names.empty();
+        if (all || m_input.animation < m_animation_names.size())
+        {
+            HudAnimation animation;
+            animation.name = all ? "all" : m_animation_names[m_input.animation];
+            animation.index = all ? 0 : m_input.animation;
+            animation.playing = playing();
+            animation.duration = span();
+            animation.time = wrapped(m_input.time, animation.duration);
+            animation.speed = m_speed;
+            state.animation = std::move(animation);
         }
         state.orthographic =
             m_input.scene_camera == scene::NONE && m_input.camera.projection == scene::Projection::Orthographic;

@@ -22,7 +22,6 @@
 #include "src/platform/thread_pool.h"
 #include "src/render/backend.h"
 #include "src/render/image.h"
-#include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/color.h"
@@ -720,7 +719,7 @@ namespace app
             launched_look.transparent_background = launched_look.transparent_background && traits.keeps_alpha;
 
             viewer::State state(
-                settings, launched->input, launched->camera, loaded.scene.metadata.cameras, defaults.backgrounds
+                settings, launched->input, launched->camera, loaded.scene.metadata, defaults.backgrounds
             );
             Loop loop(settings, loaded, pool, *session, *presenter, bindings, state, auto_budget);
             std::string error;

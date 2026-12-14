@@ -25,6 +25,8 @@ import time
 import unittest
 from pathlib import Path
 
+from test_headless import moving_triangle
+
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "tests/fixtures/spot_wide.gltf"
 TIMEOUT = 60
@@ -306,7 +308,7 @@ class Terminal:
 class Viewer(Terminal):
     """rasterminal on a pty under the job shell."""
 
-    def __init__(self, *args, reply=PLAIN_REPLY, cols=80, rows=24, cell=(10, 20), **modes):
+    def __init__(self, *args, reply=PLAIN_REPLY, cols=80, rows=24, cell=(10, 20), model=FIXTURE, **modes):
         super().__init__(reply, cols, rows, cell, **modes)
         report_r, report_w = os.pipe()
         command_r, command_w = os.pipe()
@@ -316,7 +318,7 @@ class Viewer(Terminal):
         self.stderr = tempfile.TemporaryFile()
         env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
         env.pop("RASTERMINAL_CPU_ISA", None)
-        command = [str(RASTERMINAL), "--no-config", *map(str, args), str(FIXTURE)]
+        command = [str(RASTERMINAL), "--no-config", *map(str, args), str(model)]
         self.shell = subprocess.Popen([sys.executable, "-c", JOB_SHELL, str(report_w), str(command_r), *command],
                                       stdin=self.slave, stdout=self.slave, stderr=self.stderr, env=env,
                                       pass_fds=(report_w, command_r))
@@ -849,6 +851,26 @@ class InteractiveTest(unittest.TestCase):
         mark = viewer.size()
         time.sleep(1.0)
         self.assertEqual(viewer.since(mark), b"")
+        self.quit(viewer)
+
+    # A playing animation draws frames by itself; Space pauses it and `.` steps one frame.
+    def test_playback(self):
+        model = Path(tempfile.mkdtemp(prefix="interactive-test-")) / "moving.gltf"
+        self.addCleanup(shutil.rmtree, model.parent, ignore_errors=True)
+        model.write_text(moving_triangle())
+        viewer = self.start("--graphics", "blocks", "--max-fps", "30", model=model)
+        viewer.wait_frame(image_frame)
+        time.sleep(1.0)
+        mark = viewer.size()
+        time.sleep(1.0)
+        self.assertGreaterEqual(len([f for f in viewer.frames(mark) if image_frame(f)]), 3)
+        viewer.send(b" ")
+        time.sleep(0.3)
+        mark = viewer.size()
+        time.sleep(1.0)
+        self.assertEqual(viewer.since(mark), b"")
+        viewer.send(b".")
+        viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
 
     # Job control around the whole viewer: the cases below stop, continue and end it in the ways a

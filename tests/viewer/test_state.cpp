@@ -19,6 +19,7 @@
 #include <numbers>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -28,6 +29,42 @@ namespace
     viewer::State launched(const viewer::Settings &settings = {})
     {
         return { settings, frame::FrameInput{}, viewer::LaunchCamera{}, {}, viewer::KITTY_BACKGROUND };
+    }
+
+    // One animation per entry of `ends`, each keyed from 0 to its end in seconds.
+    scene::Scene animated_scene(const std::vector<double> &ends)
+    {
+        scene::Scene scene;
+        for (size_t i = 0; i < ends.size(); ++i)
+        {
+            scene::Animation animation;
+            animation.name = "clip" + std::to_string(i);
+            scene::AnimationSampler sampler;
+            sampler.times = { 0.0, ends[i] };
+            sampler.values = { 0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F };
+            sampler.components = 3;
+            animation.samplers.push_back(std::move(sampler));
+            scene.animations.push_back(std::move(animation));
+        }
+        return scene;
+    }
+
+    viewer::State animated(const std::vector<double> &ends, const viewer::Settings &settings = {})
+    {
+        frame::FrameInput input;
+        input.animation = ends.empty() ? scene::NONE : 0;
+        input.time = settings.animation_time;
+        return { settings, input, viewer::LaunchCamera{}, animated_scene(ends), viewer::KITTY_BACKGROUND };
+    }
+
+    viewer::HudAnimation animation_of(const viewer::State &state)
+    {
+        const std::optional<viewer::HudAnimation> animation = state.hud(std::nullopt).animation;
+        if (!animation)
+        {
+            ASSERT_FAIL("the HUD shows no animation");
+        }
+        return animation.value_or(viewer::HudAnimation{});
     }
 
     std::string message_text(const viewer::State &state)
@@ -230,7 +267,9 @@ TEST(viewer_state, every_action_is_wired_or_pending)
     camera.orbit.pivot = { 0.5, 0.0, 0.0 };
     for (const viewer::ActionInfo &info : viewer::ACTIONS)
     {
-        viewer::State state(viewer::Settings{}, frame::FrameInput{}, camera, {}, viewer::KITTY_BACKGROUND);
+        viewer::State state(
+            viewer::Settings{}, frame::FrameInput{}, camera, animated_scene({ 2.0 }), viewer::KITTY_BACKGROUND
+        );
         if (info.action == viewer::Action::Reset)
         {
             state.apply(viewer::Action::OrbitLeft, Clock::now());
@@ -248,7 +287,7 @@ TEST(viewer_state, every_action_is_wired_or_pending)
             expect_text(message_text(state), std::string(info.name) + " is not available yet");
         }
     }
-    expect_text(std::string(viewer::pending_task(viewer::Action::TogglePlay)), std::string("6.1"));
+    expect_text(std::string(viewer::pending_task(viewer::Action::SetPivot)), std::string("6.2"));
     expect_text(std::string(viewer::pending_task(viewer::Action::NextFile)), std::string("6.3"));
 }
 
@@ -849,12 +888,20 @@ namespace
         return camera;
     }
 
+    scene::Scene with_cameras(std::vector<scene::Camera> cameras)
+    {
+        scene::Scene scene;
+        scene.cameras = std::move(cameras);
+        return scene;
+    }
+
     viewer::State scene_camera_state(scene::Projection projection)
     {
         viewer::LaunchCamera camera = framed_camera();
         camera.scene_camera = 0;
         viewer::State state(
-            viewer::Settings{}, frame::FrameInput{}, camera, { scene_camera(projection) }, viewer::KITTY_BACKGROUND
+            viewer::Settings{}, frame::FrameInput{}, camera, with_cameras({ scene_camera(projection) }),
+            viewer::KITTY_BACKGROUND
         );
         state.set_output_size(160, 90);
         state.set_scene_pose(scene_pose());
@@ -927,7 +974,7 @@ TEST(viewer_state, scene_camera_facing_away_pivots_at_the_radius)
     camera.scene_camera = 0;
     camera.scene_radius = 2.0;
     viewer::State state(
-        viewer::Settings{}, frame::FrameInput{}, camera, { scene_camera(scene::Projection::Perspective) },
+        viewer::Settings{}, frame::FrameInput{}, camera, with_cameras({ scene_camera(scene::Projection::Perspective) }),
         viewer::KITTY_BACKGROUND
     );
     state.set_output_size(160, 90);
@@ -935,4 +982,139 @@ TEST(viewer_state, scene_camera_facing_away_pivots_at_the_radius)
     state.apply(viewer::Action::ZoomIn, Clock::now());
     // Zooming in by 1.25 toward a pivot 2 ahead moves the eye 0.4.
     assert_vec_near(camera_of(state).position, { 0.0, 0.0, 5.4 }, 1e-12);
+}
+
+// Playback advances by the time between frame starts, times the speed, and wraps at the range's
+// end; a paused animation stays put.
+TEST(viewer_state, playback_follows_the_clock)
+{
+    viewer::Settings settings;
+    settings.animation_speed = 2.0;
+    viewer::State state = animated({ 1.5 }, settings);
+    ASSERT_TRUE(state.continuous());
+    const Clock::time_point start{};
+    state.start_frame(start);
+    ASSERT_NEAR(state.frame_input().time, 0.0, 1e-12);
+    state.start_frame(start + std::chrono::milliseconds(250));
+    ASSERT_NEAR(state.frame_input().time, 0.5, 1e-12);
+    state.start_frame(start + std::chrono::milliseconds(1000));
+    // 2 s of animation time in a 1.5 s range.
+    ASSERT_NEAR(state.frame_input().time, 0.5, 1e-12);
+
+    ASSERT_TRUE(state.apply(viewer::Action::TogglePlay, start).render);
+    ASSERT_FALSE(state.continuous());
+    state.start_frame(start + std::chrono::milliseconds(2000));
+    ASSERT_NEAR(state.frame_input().time, 0.5, 1e-12);
+    // Playing again starts the count afresh: the paused second does not play.
+    state.apply(viewer::Action::TogglePlay, start);
+    state.start_frame(start + std::chrono::milliseconds(3000));
+    state.start_frame(start + std::chrono::milliseconds(3100));
+    ASSERT_NEAR(state.frame_input().time, 0.7, 1e-12);
+}
+
+// A negative speed plays backward through the start into the end of the range.
+TEST(viewer_state, negative_speed_plays_backward)
+{
+    viewer::Settings settings;
+    settings.animation_speed = -1.0;
+    settings.animation_time = 0.25;
+    viewer::State state = animated({ 1.0 }, settings);
+    const Clock::time_point start{};
+    state.start_frame(start);
+    state.start_frame(start + std::chrono::milliseconds(500));
+    ASSERT_NEAR(state.frame_input().time, 0.75, 1e-12);
+    const std::optional<viewer::HudAnimation> hud = state.hud(std::nullopt).animation;
+    ASSERT_TRUE(hud.has_value());
+    ASSERT_NEAR(hud->speed, -1.0, 0.0);
+    ASSERT_NEAR(hud->time, 0.75, 1e-12);
+    ASSERT_NEAR(hud->duration, 1.0, 0.0);
+}
+
+// Steps move one 1/30 s frame and pause; the speed halves and doubles within its limits and keeps
+// its sign.
+TEST(viewer_state, steps_and_speed)
+{
+    viewer::Settings settings;
+    settings.animation_speed = -1.0;
+    viewer::State state = animated({ 1.0 }, settings);
+    ASSERT_TRUE(state.apply(viewer::Action::StepForward, Clock::now()).render);
+    ASSERT_FALSE(state.continuous());
+    ASSERT_NEAR(state.frame_input().time, 1.0 / 30.0, 1e-12);
+    state.apply(viewer::Action::StepBack, Clock::now());
+    state.apply(viewer::Action::StepBack, Clock::now());
+    ASSERT_NEAR(state.frame_input().time, 1.0 - (1.0 / 30.0), 1e-12);
+
+    state.apply(viewer::Action::Faster, Clock::now());
+    ASSERT_NEAR(animation_of(state).speed, -2.0, 0.0);
+    for (int i = 0; i < 20; ++i)
+    {
+        state.apply(viewer::Action::Slower, Clock::now());
+    }
+    ASSERT_NEAR(animation_of(state).speed, -1.0 / 64.0, 0.0);
+}
+
+// { and } cycle the animations from the start of each; Space picks the first after --animation
+// none.
+TEST(viewer_state, animations_cycle)
+{
+    viewer::Settings settings;
+    settings.animation_time = 0.5;
+    viewer::State state = animated({ 1.0, 2.0, 3.0 }, settings);
+    state.apply(viewer::Action::PreviousAnimation, Clock::now());
+    ASSERT_EQ(state.frame_input().animation, 2U);
+    ASSERT_NEAR(state.frame_input().time, 0.0, 0.0);
+    expect_text(animation_of(state).name, std::string("clip2"));
+    state.apply(viewer::Action::NextAnimation, Clock::now());
+    ASSERT_EQ(state.frame_input().animation, 0U);
+
+    settings.play = false;
+    frame::FrameInput input;
+    viewer::State rest(settings, input, viewer::LaunchCamera{}, animated_scene({ 1.0 }), viewer::KITTY_BACKGROUND);
+    ASSERT_FALSE(rest.hud(std::nullopt).animation.has_value());
+    ASSERT_FALSE(rest.continuous());
+    rest.apply(viewer::Action::TogglePlay, Clock::now());
+    ASSERT_EQ(rest.frame_input().animation, 0U);
+    ASSERT_TRUE(rest.continuous());
+}
+
+// --animation all plays every animation on one clock over their union.
+TEST(viewer_state, all_animations_share_a_clock)
+{
+    frame::FrameInput input;
+    input.animation = frame::ALL_ANIMATIONS;
+    viewer::State state(
+        viewer::Settings{}, input, viewer::LaunchCamera{}, animated_scene({ 1.0, 2.5 }), viewer::KITTY_BACKGROUND
+    );
+    const std::optional<viewer::HudAnimation> hud = state.hud(std::nullopt).animation;
+    ASSERT_TRUE(hud.has_value());
+    expect_text(hud->name, std::string("all"));
+    ASSERT_NEAR(hud->duration, 2.5, 0.0);
+}
+
+// Without animations the keys say so instead of rendering.
+TEST(viewer_state, animation_keys_without_animations)
+{
+    viewer::State state = launched();
+    for (const viewer::Action action :
+         { viewer::Action::TogglePlay, viewer::Action::NextAnimation, viewer::Action::Faster })
+    {
+        const viewer::Changes changes = state.apply(action, Clock::now());
+        ASSERT_FALSE(changes.render);
+        ASSERT_TRUE(changes.hud);
+        expect_text(message_text(state), std::string("This file has no animations"));
+    }
+    ASSERT_FALSE(state.continuous());
+}
+
+// Spin and playback share the frame clock: turning one off while the other runs keeps the count.
+TEST(viewer_state, spin_and_playback_share_the_clock)
+{
+    viewer::Settings settings;
+    settings.spin = true;
+    viewer::State state = animated({ 10.0 }, settings);
+    const Clock::time_point start{};
+    state.start_frame(start);
+    state.apply(viewer::Action::ToggleSpin, start + std::chrono::milliseconds(100));
+    state.start_frame(start + std::chrono::milliseconds(200));
+    ASSERT_NEAR(state.frame_input().time, 0.2, 1e-12);
 }

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -74,13 +75,13 @@ namespace viewer
 
         // `input` is the launch frame input (viewer::launch_input) for `camera`, whose camera
         // this state replaces with its own; a headlight on there but not in `settings` is the
-        // automatic one. `scene_cameras` are the scene's, by index.
+        // automatic one. The state copies the cameras and animations of `scene` it needs.
         // `backgrounds` are the presenter's, for the colors of the background `B` switches to.
         State(
             const Settings &settings,
             const frame::FrameInput &input,
             const LaunchCamera &camera,
-            std::vector<scene::Camera> scene_cameras,
+            const scene::Scene &scene,
             const BackgroundDefaults &backgrounds
         );
 
@@ -90,12 +91,12 @@ namespace viewer
         // `reset` first switches to a free orbit at that camera's pose.
         Changes apply(Action action, Clock::time_point now, const Pointer &pointer = {});
 
-        // Called once at the start of each frame: turns the spin by the time since the previous
-        // frame started.
+        // Called once at the start of each frame: turns the spin and advances a playing animation
+        // by the time since the previous frame started.
         void start_frame(Clock::time_point now);
-        // The time until the next frame start does not turn the spin; the app calls this when it
-        // suspends.
-        void pause_clock() noexcept { m_spin_from.reset(); }
+        // The time until the next frame start neither turns the spin nor plays; the app calls
+        // this when it suspends.
+        void pause_clock() noexcept { m_clock_from.reset(); }
 
         // The active scene camera's pose in the frame just drawn, which the app passes after
         // each update while one is active.
@@ -119,7 +120,7 @@ namespace viewer
 
         // Whether frames follow each other without input: a playing animation or a spinning
         // camera, paced by --max-fps.
-        [[nodiscard]] bool continuous() const noexcept { return m_spin; }
+        [[nodiscard]] bool continuous() const noexcept { return m_spin || playing(); }
 
         // The output size in pixels for the next frame.
         void set_output_size(uint32_t width, uint32_t height) noexcept;
@@ -138,6 +139,13 @@ namespace viewer
         [[nodiscard]] double aspect() const noexcept;
         // Steps the background mode `step` places along B's order, with the colors of the new mode.
         void cycle_background(int step);
+        // The animation keys' effect; false when the file has no animations to act on.
+        bool animate(Action action);
+        // The selected animation's playback range length in seconds, 0 for none.
+        [[nodiscard]] double span() const noexcept;
+        [[nodiscard]] bool playing() const noexcept { return m_playing && span() > 0.0; }
+        // Whether the clock drives frames: spin or playback, while the help screen is closed.
+        [[nodiscard]] bool clock_running() const noexcept { return (m_spin || playing()) && !m_help; }
 
         frame::FrameInput m_input;
         // The camera now, in the launch camera's terms; `reset` copies m_launch over it.
@@ -148,11 +156,17 @@ namespace viewer
         std::optional<BackgroundColor> m_background_color; // --background-color
         BackgroundDefaults m_backgrounds;
 
-        // TODO(6.1): continuous while an animation plays, too.
         bool m_spin;
         double m_spin_rate; // radians per second; positive turns the near side left
-        // The previous frame's start while spinning; unset when the next frame starts the count.
-        std::optional<Clock::time_point> m_spin_from;
+        // The previous frame's start while the clock runs; unset when the next frame starts the
+        // count.
+        std::optional<Clock::time_point> m_clock_from;
+
+        std::vector<std::string> m_animation_names; // by index
+        std::vector<double> m_animation_spans;      // playback range lengths, by index
+        double m_all_span = 0.0;                    // ALL_ANIMATIONS'
+        bool m_playing;
+        double m_speed; // factor; negative plays backward
 
         // The headlight is on because nothing else lights the scene (viewer::automatic_headlight),
         // until `L` turns it off.
