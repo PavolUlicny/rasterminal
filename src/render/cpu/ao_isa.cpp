@@ -12,7 +12,7 @@
 #include "src/render/cpu/shading.h"
 
 #include <array>
-#include <cmath>
+#include <cmath> // IWYU pragma: keep (reconstruct.h uses it inside the level namespace)
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
