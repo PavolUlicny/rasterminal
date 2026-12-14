@@ -10,7 +10,6 @@
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
 #include "src/output/png/png.h"
-#include "src/platform/path.h"
 #include "src/platform/progress.h"
 #include "src/platform/terminal_io.h"
 #include "src/platform/thread_pool.h"
@@ -25,9 +24,7 @@
 #include <cstdio>
 #include <ctime>
 #include <exception>
-#include <filesystem>
 #include <string>
-#include <system_error>
 
 namespace app
 {
@@ -52,12 +49,19 @@ namespace app
         {
             return sequence;
         }
-        const double offset = std::fmod(start, span);
-        double remaining = step > 0.0 ? span - offset : offset;
-        if (!(remaining > 0.0))
+        double offset = std::fmod(start, span);
+        if (offset < 0.0)
         {
-            remaining = span;
+            offset += span;
         }
+        // A start one rounding away from a loop boundary, as 0.3 in a 0.1 * 3 s span, is on it,
+        // so the sequence covers the whole loop rather than the sliver before the boundary.
+        const double tolerance = span * 1e-9;
+        if (offset <= tolerance || span - offset <= tolerance)
+        {
+            offset = 0.0;
+        }
+        const double remaining = step > 0.0 ? span - offset : (offset > 0.0 ? offset : span);
         // Without the allowance a span of 1 s at 30 fps rounds to 30.000000000000004 steps and
         // renders a frame past the end.
         const double steps = std::ceil((remaining / std::abs(step)) - 1e-6);
@@ -111,14 +115,7 @@ namespace app
         viewer::TemplateFields fields{ .model = model, .n = 1, .frame = 0, .date = date };
         if (name.has_counter())
         {
-            fields.n = name.first_unused(
-                fields, sequence.count,
-                [](const std::string &candidate)
-                {
-                    std::error_code error;
-                    return std::filesystem::exists(platform::utf8_path(candidate), error) || error;
-                }
-            );
+            fields.n = name.first_unused(fields, sequence.count, viewer::name_taken);
         }
 
         frame::Runtime runtime((*loaded)->scene, &pool);

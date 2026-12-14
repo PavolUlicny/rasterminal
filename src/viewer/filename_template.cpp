@@ -7,9 +7,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace viewer
@@ -171,5 +173,11 @@ namespace viewer
     std::string model_name(const std::string &path)
     {
         return platform::path_utf8(platform::utf8_path(path).stem());
+    }
+
+    bool name_taken(const std::string &path)
+    {
+        std::error_code error;
+        return std::filesystem::exists(platform::utf8_path(path), error);
     }
 } // namespace viewer

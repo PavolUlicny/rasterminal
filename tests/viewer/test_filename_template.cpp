@@ -89,6 +89,18 @@ TEST(filename_template, first_unused_skips_taken_names)
     ASSERT_EQ(fixed->first_unused(FIELDS, 1, exists), 1U);
 }
 
+// A name the file system cannot check counts as free, so {n} stops at 1 and the write reports
+// the error instead of the search running forever.
+TEST(filename_template, an_unchecked_name_is_free)
+{
+    const std::string too_long = std::string(300, 'x') + "/{n}.png";
+    const auto name = viewer::FilenameTemplate::parse(too_long);
+    ASSERT_TRUE(name.has_value());
+    ASSERT_FALSE(viewer::name_taken(std::string(300, 'x') + "/1.png"));
+    ASSERT_EQ(name->first_unused(FIELDS, 1, viewer::name_taken), 1U);
+    ASSERT_TRUE(viewer::name_taken("."));
+}
+
 TEST(filename_template, date_and_model)
 {
     std::tm noon{};

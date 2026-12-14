@@ -65,4 +65,9 @@ namespace viewer
 
     // A path's file name without its last extension, as {model} gives it.
     [[nodiscard]] std::string model_name(const std::string &path);
+
+    // Whether `path` names something that exists, for first_unused. A path that cannot be checked
+    // (a directory without search permission, a name too long) counts as free, so the search ends
+    // and the write reports the error.
+    [[nodiscard]] bool name_taken(const std::string &path);
 } // namespace viewer

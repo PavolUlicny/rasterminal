@@ -39,3 +39,20 @@ TEST(output_sequence, no_range_is_one_frame)
     ASSERT_EQ(app::output_sequence(0.0, 1.0 / 30.0, 0.0).count, 1U);
     ASSERT_EQ(app::output_sequence(0.3, 1.0 / 30.0, -1.0).count, 1U);
 }
+
+// 0.1 * 3 is one rounding above 0.3, so a start of 0.3 sits a sliver before the span's end. It is
+// the loop's start, and the sequence is the whole loop, forward or backward.
+TEST(output_sequence, a_start_on_a_boundary_covers_the_loop)
+{
+    const double span = 0.1 * 3.0;
+    ASSERT_EQ(app::output_sequence(0.3, 0.1, span).count, 3U);
+    ASSERT_EQ(app::output_sequence(0.3, -0.1, span).count, 3U);
+    ASSERT_EQ(app::output_sequence(span * 2.0, 0.1, span).count, 3U);
+}
+
+// A negative start plays from where the loop puts it.
+TEST(output_sequence, a_negative_start_wraps)
+{
+    const app::FrameSequence sequence = app::output_sequence(-0.25, 0.25, 1.0);
+    ASSERT_EQ(sequence.count, 1U);
+}

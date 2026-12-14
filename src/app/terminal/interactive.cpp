@@ -56,13 +56,11 @@
 #include <cstdlib>
 #include <ctime>
 #include <exception>
-#include <filesystem>
 #include <future>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -190,7 +188,10 @@ namespace app
                   m_supersample{ .asked = settings.supersample, .auto_budget = auto_budget, .note = {} }
             {
                 m_mapper.set_first_person(state.first_person());
-                watch(Clock::now());
+                if (settings.watch)
+                {
+                    m_watch = viewer::FileWatch(m_files.front(), Clock::now());
+                }
             }
 
             // The size and layout the first frame renders at.
@@ -269,9 +270,11 @@ namespace app
                     bool is_reload,
                     const viewer::Settings &settings,
                     const std::string &path,
-                    platform::ThreadPool &pool
+                    platform::ThreadPool &pool,
+                    Clock::time_point now
                 )
                     : file(file_index), reload(is_reload),
+                      watch(settings.watch ? viewer::FileWatch(path, now) : viewer::FileWatch{}),
                       job(platform::LOAD_STACK_BYTES,
                           [this, &settings, path, &pool] { return load_scene(settings, path, pool, progress, notes); })
                 {
@@ -288,6 +291,9 @@ namespace app
                 bool uploading = false; // the job is done; the upload follows the next draw
                 platform::Progress progress;
                 importer::Diagnostics notes;
+                // From the time the file had when the load started, so a write during the load
+                // reloads it again.
+                viewer::FileWatch watch;
                 // Declared last: the job reads the members above.
                 platform::StackJob<platform::Expected<prep::PreparedScene, std::string>> job;
             };
@@ -545,15 +551,6 @@ namespace app
                 return pointer;
             }
 
-            // Watches the file on screen, with --watch.
-            void watch(Clock::time_point now)
-            {
-                if (m_settings.watch)
-                {
-                    m_watch = viewer::FileWatch(m_files[m_file], now);
-                }
-            }
-
             // The file the next file key steps from: the one loading or asked for last.
             [[nodiscard]] size_t target_file() const
             {
@@ -561,7 +558,7 @@ namespace app
                 {
                     return m_queued->file;
                 }
-                return m_load ? m_load->file : m_file;
+                return m_load && !m_load->progress.cancelled() ? m_load->file : m_file;
             }
 
             void step_file(int32_t step, Clock::time_point now)
@@ -580,7 +577,8 @@ namespace app
 
             // Loads `file` in the background, or queues it behind the load running, which it
             // cancels. Asking for the file on screen again without `reload` drops both. A cancelled
-            // load runs on until it notices, and poll_load discards it, so no request waits for it.
+            // load runs on until the importer notices, which may take until its parse ends, and
+            // poll_load then discards it and starts the queued request.
             void request_file(size_t file, bool reload, Clock::time_point now)
             {
                 if (!m_load)
@@ -607,8 +605,9 @@ namespace app
 
             void start_load(FileRequest request, Clock::time_point now)
             {
-                m_load =
-                    std::make_unique<Load>(request.file, request.reload, m_settings, m_files[request.file], m_pool);
+                m_load = std::make_unique<Load>(
+                    request.file, request.reload, m_settings, m_files[request.file], m_pool, now
+                );
                 show_load_progress();
                 m_load_poll = now + LOAD_POLL;
             }
@@ -696,24 +695,31 @@ namespace app
                 const std::unique_ptr<Load> load = std::move(m_load);
                 m_state.set_loading(std::nullopt);
                 m_need.hud = true;
-                std::optional<std::string> error;
+                std::unique_ptr<prep::PreparedScene> scene;
+                std::string error;
                 try
                 {
                     platform::Expected<prep::PreparedScene, std::string> loaded = load->job.result().get();
                     if (loaded)
                     {
-                        install(std::make_unique<prep::PreparedScene>(std::move(*loaded)), *load, now);
-                        return;
+                        scene = std::make_unique<prep::PreparedScene>(std::move(*loaded));
                     }
-                    error = std::move(loaded.error());
+                    else
+                    {
+                        // load_scene's errors start with the path.
+                        error = std::move(loaded.error());
+                    }
                 }
                 catch (const std::exception &e)
                 {
-                    error = e.what();
+                    error = file_name(m_files[load->file]) + ": " + e.what();
                 }
-                m_state.show_message(
-                    { file_name(m_files[load->file]) + ": " + *error, viewer::MessageKind::Error }, now
-                );
+                if (!scene)
+                {
+                    m_state.show_message({ std::move(error), viewer::MessageKind::Error }, now);
+                    return;
+                }
+                install(std::move(scene), *load, now);
             }
 
             struct SceneLaunch
@@ -793,7 +799,7 @@ namespace app
                 m_scene = m_owned.get();
                 m_runtime = std::make_unique<frame::Runtime>(*m_scene, &m_pool);
                 m_file = load.file;
-                watch(now);
+                m_watch = load.watch;
                 m_session.set_title(name);
 
                 m_state.replace_scene(m_scene->metadata, launched->camera, launched->input, load.reload);
@@ -804,9 +810,9 @@ namespace app
                 {
                     m_state.show_message({ "Reloaded " + name, viewer::MessageKind::Info }, now);
                 }
-                if (launched->note)
+                if (const std::optional<std::string> &note = launched->note)
                 {
-                    m_state.queue_message({ *launched->note, viewer::MessageKind::Warning }, now);
+                    m_state.queue_message({ *note, viewer::MessageKind::Warning }, now);
                 }
                 if (std::optional<viewer::HudMessage> warnings = warnings_message(load.notes, *m_scene, *m_runtime))
                 {
@@ -845,6 +851,9 @@ namespace app
                 input.look.dither = true;
                 input.look.fxaa = m_settings.fxaa.value_or(viewer::PNG_DEFAULTS.fxaa);
                 input.look.transparent_background = m_settings.transparent_background;
+                input.look.background_colors = viewer::background_colors(
+                    m_settings.background_color, input.look.background, viewer::PNG_DEFAULTS.backgrounds
+                );
                 frame::FrameDesc desc;
                 m_runtime->update(input, desc);
                 const render::Image &image = m_backend->render(desc);
@@ -859,14 +868,7 @@ namespace app
                 const std::string model = viewer::model_name(m_files[m_file]);
                 const std::string date = viewer::template_date(std::time(nullptr));
                 viewer::TemplateFields fields{ .model = model, .n = 1, .frame = 0, .date = date };
-                fields.n = name->first_unused(
-                    fields, 1,
-                    [](const std::string &candidate)
-                    {
-                        std::error_code error;
-                        return std::filesystem::exists(platform::utf8_path(candidate), error) || error;
-                    }
-                );
+                fields.n = name->first_unused(fields, 1, viewer::name_taken);
                 const std::string target = name->expand(fields);
                 std::string error;
                 if (output::write_png(image, target, error))
@@ -884,6 +886,7 @@ namespace app
                 m_state.pause_clock();
                 // Releases that arrive while suspended are lost.
                 m_state.release_all();
+                m_mapper.release_all();
                 m_session.suspend();
                 // The terminal dropped its queued input with the mode changes, so a sequence the
                 // reader holds the start of has lost its end; the next byte must not extend it.
@@ -903,6 +906,8 @@ namespace app
                 }
                 m_state.set_output_size(m_render.width, m_render.height);
                 refit_supersample();
+                // A wider or taller screen shows more of the help, so its top line can pass the last page.
+                scroll_help(0);
             }
 
             // Auto's factor follows the size through its sample budget, and any factor can pass the
@@ -922,11 +927,12 @@ namespace app
                     throw std::runtime_error(choice.error());
                 }
                 m_state.set_supersample(choice->factor);
-                if (choice->note && choice->note != m_supersample.note)
+                std::optional<std::string> note = std::move(choice->note);
+                if (note && note != m_supersample.note)
                 {
-                    m_state.queue_message({ *choice->note, viewer::MessageKind::Info }, Clock::now());
+                    m_state.queue_message({ *note, viewer::MessageKind::Info }, Clock::now());
                 }
-                m_supersample.note = std::move(choice->note);
+                m_supersample.note = std::move(note);
             }
 
             // Lays out again when the size changed. A new grid or window pixel size can be a font
@@ -1232,6 +1238,8 @@ namespace app
                 session->enter(true);
                 const int status = loop.run();
                 loop.finish();
+                // The terminal comes back before the loop waits for a load still running.
+                session.reset();
                 return status;
             }
             catch (const render::DeviceLost &e)
