@@ -1971,77 +1971,358 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
+        // Eight Wireframe segments of one draw-instance, set up across lanes as element_of and
+        // element_quad set up each one, operation for operation, so every lane holds the bits the
+        // scalar setup gives. The quad's edge functions are taken at the tile's top-left pixel.
+        struct WireLanes
+        {
+            // Local ends: x, y and z of the first, then of the second.
+            alignas(32) float ends[6][8];
+            alignas(32) float x[8]; // the clipped first end, render pixels
+            alignas(32) float y[8];
+            alignas(32) float nx[8];
+            alignas(32) float ny[8];
+            // Quad's edge k at the tile's pixel (dx, dy): c[k] + a[k] dx + b[k] dy. Within
+            // +-2^30, which keeps every sign over the tile and its sums within int32.
+            alignas(32) int32_t a[4][8];
+            alignas(32) int32_t b[4][8];
+            alignas(32) int32_t c[4][8];
+            // The pixels of the tile within the quad's bounds, inclusive.
+            alignas(32) int32_t x0[8];
+            alignas(32) int32_t x1[8];
+            alignas(32) int32_t y0[8];
+            alignas(32) int32_t y1[8];
+        };
+
+        // Snapped corners within this many 1/256 pixels of the tile's corner keep the edge
+        // functions' products below 2^30 each, so they evaluate in int32.
+        constexpr int32_t WIRE_NEAR = 16384;
+
+        // Sets up `count` lanes from their ends through clip rows `rows`, with `half` the line's half
+        // width, for the tile at render pixel (tile_x, tile_y). Returns a bit per lane whose segment
+        // the scalar setup keeps and whose quad's bounds reach a pixel of the tile.
+        uint32_t wire_lanes(
+            const ShadeFrame &f,
+            const float (&rows)[4][4],
+            float half,
+            uint32_t count,
+            int32_t tile_x,
+            int32_t tile_y,
+            WireLanes &l
+        ) noexcept
+        {
+            const auto width = static_cast<float>(f.width);
+            const auto height = static_cast<float>(f.height);
+            f32x8 a[4];
+            f32x8 b[4];
+            {
+                const f32x8 ax = simd::load(l.ends[0]);
+                const f32x8 ay = simd::load(l.ends[1]);
+                const f32x8 az = simd::load(l.ends[2]);
+                const f32x8 bx = simd::load(l.ends[3]);
+                const f32x8 by = simd::load(l.ends[4]);
+                const f32x8 bz = simd::load(l.ends[5]);
+                for (size_t r = 0; r < 4; ++r)
+                {
+                    const float *row = rows[r];
+                    a[r] = (row[0] * ax) + (row[1] * ay) + (row[2] * az) + row[3];
+                    b[r] = (row[0] * bx) + (row[1] * by) + (row[2] * bz) + row[3];
+                }
+            }
+            const float guard_x = 1.0f + ((2.0f * GUARD_PIXELS) / width);
+            const float guard_y = 1.0f + ((2.0f * GUARD_PIXELS) / height);
+            const auto distances = [guard_x, guard_y](const f32x8(&v)[4], f32x8(&d)[5])
+            {
+                d[0] = v[3] - v[2];
+                d[1] = (guard_x * v[3]) - v[0];
+                d[2] = (guard_x * v[3]) + v[0];
+                d[3] = (guard_y * v[3]) - v[1];
+                d[4] = (guard_y * v[3]) + v[1];
+            };
+            f32x8 da[5];
+            f32x8 db[5];
+            distances(a, da);
+            distances(b, db);
+            // std::max and std::min's choices, which keep the first argument on a tie or a NaN.
+            f32x8 first(0.0f);
+            f32x8 last(1.0f);
+            m32x8 kept = simd::load(lane_index) < i32x8(count);
+            for (size_t k = 0; k < 5; ++k)
+            {
+                const m32x8 in_a = da[k] >= 0.0f;
+                const m32x8 in_b = db[k] >= 0.0f;
+                kept = kept & (in_a | in_b);
+                const f32x8 cut = da[k] / (da[k] - db[k]);
+                first = simd::select(~in_a & (first < cut), cut, first);
+                last = simd::select(in_a & ~in_b & (cut < last), cut, last);
+            }
+            kept = kept & (first <= last);
+            f32x8 x[2];
+            f32x8 y[2];
+            for (size_t end = 0; end < 2; ++end)
+            {
+                const f32x8 t = end == 0 ? first : last;
+                f32x8 v[4];
+                for (size_t r = 0; r < 4; ++r)
+                {
+                    v[r] = a[r] + ((b[r] - a[r]) * t);
+                }
+                const f32x8 inverse_w = 1.0f / v[3];
+                x[end] = ((v[0] * inverse_w * 0.5f) + 0.5f) * width;
+                y[end] = (0.5f - (v[1] * inverse_w * 0.5f)) * height;
+            }
+            const f32x8 dx = x[1] - x[0];
+            const f32x8 dy = y[1] - y[0];
+            const f32x8 squared = (dx * dx) + (dy * dy);
+            kept = kept & (squared > 0.0f) & (squared < std::numeric_limits<float>::infinity());
+            const f32x8 inverse_length = simd::sqrt(1.0f / squared);
+            const f32x8 nx = -dy * inverse_length;
+            const f32x8 ny = dx * inverse_length;
+            simd::store(l.x, x[0]);
+            simd::store(l.y, y[0]);
+            simd::store(l.nx, nx);
+            simd::store(l.ny, ny);
+
+            const float reach = half + 0.5f;
+            const f32x8 ox = nx * reach;
+            const f32x8 oy = ny * reach;
+            const i32x8 sx[4] = { reconstruct::snap(x[0] + ox), reconstruct::snap(x[0] - ox),
+                                  reconstruct::snap(x[1] - ox), reconstruct::snap(x[1] + ox) };
+            const i32x8 sy[4] = { reconstruct::snap(y[0] + oy), reconstruct::snap(y[0] - oy),
+                                  reconstruct::snap(y[1] - oy), reconstruct::snap(y[1] + oy) };
+            const i32x8 origin_x(tile_x * SUBPIXEL_ONE);
+            const i32x8 origin_y(tile_y * SUBPIXEL_ONE);
+            m32x8 near = kept;
+            i32x8 rx[4];
+            i32x8 ry[4];
+            for (size_t k = 0; k < 4; ++k)
+            {
+                rx[k] = sx[k] - origin_x;
+                ry[k] = sy[k] - origin_y;
+                near = near & (simd::abs(rx[k]) < WIRE_NEAR) & (simd::abs(ry[k]) < WIRE_NEAR);
+            }
+            for (size_t k = 0; k < 4; ++k)
+            {
+                const size_t to = (k + 1) % 4;
+                const i32x8 ex = sx[to] - sx[k];
+                const i32x8 ey = sy[to] - sy[k];
+                // quad_of's top-left rule.
+                const i32x8 exclusive = simd::select((ey > 0) | ((ey == 0) & (ex <= 0)), i32x8(1), i32x8(0));
+                simd::store(l.a[k], -ey);
+                simd::store(l.b[k], ex);
+                // Wrapping arithmetic: exact for near lanes, and far lanes are redone below.
+                const simd::u32x8 sum = (simd::as_u32(ey) * simd::as_u32(rx[k])) -
+                                        (simd::as_u32(ex) * simd::as_u32(ry[k])) +
+                                        (simd::as_u32(ex - ey) * simd::u32x8(SUBPIXEL_HALF)) - simd::as_u32(exclusive);
+                simd::store(l.c[k], simd::as_i32(sum) >> 8);
+            }
+            const i32x8 left = simd::min(simd::min(sx[0], sx[1]), simd::min(sx[2], sx[3]));
+            const i32x8 right = simd::max(simd::max(sx[0], sx[1]), simd::max(sx[2], sx[3]));
+            const i32x8 top = simd::min(simd::min(sy[0], sy[1]), simd::min(sy[2], sy[3]));
+            const i32x8 bottom = simd::max(simd::max(sy[0], sy[1]), simd::max(sy[2], sy[3]));
+            constexpr auto last_pixel = static_cast<int32_t>(TILE_SIZE - 1);
+            const auto frame_x = static_cast<int32_t>(f.width) - 1 - tile_x;
+            const auto frame_y = static_cast<int32_t>(f.height) - 1 - tile_y;
+            const i32x8 x0 = simd::max(((left - SUBPIXEL_HALF + SUBPIXEL_ONE - 1) >> 8) - tile_x, i32x8(0));
+            const i32x8 x1 = simd::min(((right - SUBPIXEL_HALF) >> 8) - tile_x, i32x8(std::min(frame_x, last_pixel)));
+            const i32x8 y0 = simd::max(((top - SUBPIXEL_HALF + SUBPIXEL_ONE - 1) >> 8) - tile_y, i32x8(0));
+            const i32x8 y1 = simd::min(((bottom - SUBPIXEL_HALF) >> 8) - tile_y, i32x8(std::min(frame_y, last_pixel)));
+            simd::store(l.x0, x0);
+            simd::store(l.x1, x1);
+            simd::store(l.y0, y0);
+            simd::store(l.y1, y1);
+            const uint32_t drawn = simd::bitmask(kept & (x0 <= x1) & (y0 <= y1));
+            // Far corners take each edge's constant in int64, as quad_of does, then the clamp.
+            const uint32_t far_lanes = drawn & ~simd::bitmask(near);
+            if (far_lanes == 0)
+            {
+                return drawn;
+            }
+            alignas(32) int32_t corner_x[4][8];
+            alignas(32) int32_t corner_y[4][8];
+            for (size_t k = 0; k < 4; ++k)
+            {
+                simd::store(corner_x[k], rx[k]);
+                simd::store(corner_y[k], ry[k]);
+            }
+            for (uint32_t far = far_lanes; far != 0; far &= far - 1)
+            {
+                const auto lane = static_cast<size_t>(std::countr_zero(far));
+                for (size_t k = 0; k < 4; ++k)
+                {
+                    const size_t to = (k + 1) % 4;
+                    const int64_t ex = int64_t{ corner_x[to][lane] } - corner_x[k][lane];
+                    const int64_t ey = int64_t{ corner_y[to][lane] } - corner_y[k][lane];
+                    const auto exclusive = static_cast<int64_t>(
+                        static_cast<unsigned>(ey > 0) |
+                        (static_cast<unsigned>(ey == 0) & static_cast<unsigned>(ex <= 0))
+                    );
+                    const int64_t at_origin = (ey * corner_x[k][lane]) - (ex * corner_y[k][lane]);
+                    constexpr int64_t bound = 1'073'741'824;
+                    l.c[k][lane] = static_cast<int32_t>(std::clamp(
+                        reconstruct::floor_div_subpixel(at_origin + ((ex - ey) * SUBPIXEL_HALF) - exclusive), -bound,
+                        bound
+                    ));
+                }
+            }
+            return drawn;
+        }
+
+        // Composites the coverage of lane `lane` of `l` into the tile's coverage plane, eight
+        // columns of a row at a time.
+        void wire_lane(
+            const WireLanes &l, size_t lane, const f32x8 &half, int32_t tile_x, int32_t tile_y, float *coverage
+        ) noexcept
+        {
+            const i32x8 lanes = simd::load(lane_index);
+            const int32_t x0 = l.x0[lane];
+            const int32_t x1 = l.x1[lane];
+            const int32_t y0 = l.y0[lane];
+            const int32_t y1 = l.y1[lane];
+            const float ex = l.x[lane];
+            const float ey = l.y[lane];
+            const float nx = l.nx[lane];
+            const float ny = l.ny[lane];
+            // A quad narrower than eight columns takes one group, which stays within the row; a
+            // wider one takes aligned groups.
+            constexpr auto last_group = static_cast<int32_t>(TILE_SIZE - 8);
+            const bool narrow = x1 - x0 < 8;
+            const int32_t start = narrow ? std::min(x0, last_group) : (x0 / 8) * 8;
+            int32_t step_x[4];
+            int32_t step_y[4];
+            i32x8 row[4];
+            for (size_t k = 0; k < 4; ++k)
+            {
+                step_x[k] = l.a[k][lane];
+                step_y[k] = l.b[k][lane];
+                row[k] = i32x8(l.c[k][lane] + (step_x[k] * start) + (step_y[k] * y0)) + (lanes * step_x[k]);
+            }
+            // The distance to the line is |across + down| with the two products of the scalar
+            // setup's dot product.
+            const auto put = [&](const m32x8 &covered, const f32x8 &across, int32_t r, int32_t left)
+            {
+                const f32x8 down((static_cast<float>(tile_y + r) + 0.5f - ey) * ny);
+                const f32x8 distance = simd::abs(across + down);
+                const f32x8 a = simd::select(covered, wide::line_coverage(distance, half), f32x8(0.0f));
+                float *pixels = coverage + (static_cast<size_t>(r) * TILE_SIZE) + static_cast<size_t>(left);
+                simd::storeu(pixels, a + (simd::loadu(pixels) * (1.0f - a)));
+            };
+            if (narrow)
+            {
+                const i32x8 column = lanes + start;
+                const m32x8 inside = (column >= x0) & (column <= x1);
+                const f32x8 across = (simd::to_f32(column + tile_x) + 0.5f - ex) * nx;
+                for (int32_t r = y0; r <= y1; ++r)
+                {
+                    const m32x8 covered = ((row[0] | row[1] | row[2] | row[3]) >= 0) & inside;
+                    if (simd::any(covered))
+                    {
+                        put(covered, across, r, start);
+                    }
+                    for (size_t k = 0; k < 4; ++k)
+                    {
+                        row[k] = row[k] + step_y[k];
+                    }
+                }
+                return;
+            }
+            for (int32_t r = y0; r <= y1; ++r)
+            {
+                for (int32_t left = start; left <= x1; left += 8)
+                {
+                    const i32x8 column = lanes + left;
+                    const int32_t offset = left - start;
+                    i32x8 sign_bits(0);
+                    for (size_t k = 0; k < 4; ++k)
+                    {
+                        sign_bits = sign_bits | (row[k] + i32x8(offset * step_x[k]));
+                    }
+                    const m32x8 covered = (sign_bits >= 0) & (column >= x0) & (column <= x1);
+                    if (simd::any(covered))
+                    {
+                        put(covered, (simd::to_f32(column + tile_x) + 0.5f - ex) * nx, r, left);
+                    }
+                }
+                for (size_t k = 0; k < 4; ++k)
+                {
+                    row[k] = row[k] + step_y[k];
+                }
+            }
+        }
+
         // The Wireframe style's overlay (tasks/5-common.md 3.9): from (0, 0), each segment the tile's
         // wire bins hold composites (wire_color * c, c) with `over` in bin order, c being
-        // line_coverage at a covered pixel center's distance to the segment's line.
+        // line_coverage at a covered pixel center's distance to the segment's line. With one color
+        // for every segment, `over` keeps the color at wire_color times the coverage, so the
+        // segments composite coverage alone and the color planes follow from it, which changes
+        // only rounding. Runs of up to eight entries of one draw-instance are set up together.
         RASTERMINAL_NOINLINE void
         wire_rows(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
         {
             float *overlay = radiance.overlay;
-            for (size_t i = 0; i < size_t{ 4 } * TILE_PIXELS; i += 8)
+            float *coverage = overlay + (size_t{ 3 } * TILE_PIXELS);
+            for (size_t i = 0; i < TILE_PIXELS; i += 8)
             {
-                simd::storeu(overlay + i, f32x8(0.0f));
+                simd::storeu(coverage + i, f32x8(0.0f));
             }
-            const i32x8 lanes = simd::load(lane_index);
             const auto tile_x = static_cast<int32_t>(tile.x);
             const auto tile_y = static_cast<int32_t>(tile.y);
-            constexpr auto last = static_cast<int32_t>(TILE_SIZE - 1);
-            const real3 color = broadcast(frame.wire_color);
+            WireLanes lanes{};
             size_t cursor = 0;
             for (size_t c = 0; c < tile.wire_chunk_count; ++c)
             {
                 const BinChunk &chunk = tile.wire_chunks[c];
-                for (uint32_t entry = chunk.tile_start[tile.tile]; entry < chunk.tile_start[tile.tile + 1]; ++entry)
+                const uint32_t end = chunk.tile_start[tile.tile + 1];
+                for (uint32_t entry = chunk.tile_start[tile.tile]; entry < end;)
                 {
-                    const size_t element = chunk.first + (chunk.entries[entry] & ENTRY_INDEX);
+                    size_t element = chunk.first + (chunk.entries[entry] & ENTRY_INDEX);
                     const ElementDraw &draw =
                         reconstruct::element_draw(tile.wire_draws, tile.wire_draw_count, element, cursor);
+                    const size_t draw_end = draw.first + (size_t{ draw.count } * draw.instance_count);
                     uint32_t index = 0;
                     const uint32_t instance = reconstruct::element_instance(draw, element - draw.first, index);
-                    uint32_t v[2];
-                    reconstruct::element_vertices(ElementKind::Wire, draw.indices, index, v);
-                    reconstruct::Element e;
-                    if (!reconstruct::element_of(
-                            frame, frame.instances[instance].clip_rows, ElementKind::Wire, draw.half,
-                            draw.positions[v[0]], draw.positions[v[1]], e
-                        ) ||
-                        !reconstruct::element_quad(frame, e))
+                    uint32_t count = 0;
+                    for (;;)
                     {
-                        continue;
-                    }
-                    const f32x8 half(draw.half);
-                    const int32_t x0 = std::max(e.quad.min_x - tile_x, 0);
-                    const int32_t x1 = std::min(e.quad.max_x - tile_x, last);
-                    const int32_t y0 = std::max(e.quad.min_y - tile_y, 0);
-                    const int32_t y1 = std::min(e.quad.max_y - tile_y, last);
-                    const int32_t start = (x0 / 8) * 8;
-                    reconstruct::QuadRows rows(e.quad, tile_x + start, tile_y + y0);
-                    for (int32_t r = y0; r <= y1; ++r)
-                    {
-                        rows.next(lanes);
-                        const f32x8 py(static_cast<float>(tile_y + r) + 0.5f);
-                        for (int32_t left = start; left <= x1; left += 8)
+                        uint32_t v[2];
+                        reconstruct::element_vertices(ElementKind::Wire, draw.indices, index, v);
+                        const vec3 &p0 = draw.positions[v[0]];
+                        const vec3 &p1 = draw.positions[v[1]];
+                        lanes.ends[0][count] = p0.x;
+                        lanes.ends[1][count] = p0.y;
+                        lanes.ends[2][count] = p0.z;
+                        lanes.ends[3][count] = p1.x;
+                        lanes.ends[4][count] = p1.y;
+                        lanes.ends[5][count] = p1.z;
+                        ++count;
+                        ++entry;
+                        if (count == 8 || entry == end)
                         {
-                            const i32x8 column = lanes + left;
-                            const m32x8 covered = rows.covers(left - start) & (column >= x0) & (column <= x1);
-                            if (!simd::any(covered))
-                            {
-                                continue;
-                            }
-                            const f32x8 px = simd::to_f32(column + tile_x) + 0.5f;
-                            const f32x8 distance = simd::abs(((px - e.x[0]) * e.nx) + ((py - e.y[0]) * e.ny));
-                            const f32x8 a = simd::select(covered, wide::line_coverage(distance, half), f32x8(0.0f));
-                            float *red = overlay + (static_cast<size_t>(r) * TILE_SIZE) + static_cast<size_t>(left);
-                            const f32x8 keep = 1.0f - a;
-                            simd::storeu(red, (color.x * a) + (simd::loadu(red) * keep));
-                            simd::storeu(red + TILE_PIXELS, (color.y * a) + (simd::loadu(red + TILE_PIXELS) * keep));
-                            float *blue = red + (size_t{ 2 } * TILE_PIXELS);
-                            simd::storeu(blue, (color.z * a) + (simd::loadu(blue) * keep));
-                            float *coverage = red + (size_t{ 3 } * TILE_PIXELS);
-                            simd::storeu(coverage, a + (simd::loadu(coverage) * keep));
+                            break;
+                        }
+                        element = chunk.first + (chunk.entries[entry] & ENTRY_INDEX);
+                        if (element >= draw_end ||
+                            reconstruct::element_instance(draw, element - draw.first, index) != instance)
+                        {
+                            break;
                         }
                     }
+                    const uint32_t drawn =
+                        wire_lanes(frame, frame.instances[instance].clip_rows, draw.half, count, tile_x, tile_y, lanes);
+                    const f32x8 half(draw.half);
+                    for (uint32_t bits = drawn; bits != 0; bits &= bits - 1)
+                    {
+                        wire_lane(lanes, static_cast<size_t>(std::countr_zero(bits)), half, tile_x, tile_y, coverage);
+                    }
                 }
+            }
+            const real3 color = broadcast(frame.wire_color);
+            for (size_t i = 0; i < TILE_PIXELS; i += 8)
+            {
+                const f32x8 a = simd::loadu(coverage + i);
+                simd::storeu(overlay + i, color.x * a);
+                simd::storeu(overlay + TILE_PIXELS + i, color.y * a);
+                simd::storeu(overlay + (size_t{ 2 } * TILE_PIXELS) + i, color.z * a);
             }
         }
     } // namespace
