@@ -28,6 +28,8 @@ HOT = [
      "the front end transforms, projects and snaps eight vertices at a time"),
     (r"^render::cpu::(avx2|neon|native)::setup_triangles\(",
      "the front end rejects and classifies eight triangles at a time"),
+    (r"^void render::cpu::(avx2|neon|native)::\(anonymous namespace\)::bin_kind<",
+     "the front end clips and bins eight points or segments at a time"),
     (r"^render::cpu::(avx2|neon|native)::raster_tile\(",
      "the tile raster tests and writes eight pixels at a time"),
     (r"^void render::cpu::(avx2|neon|native)::\(anonymous namespace\)::raster_element<",

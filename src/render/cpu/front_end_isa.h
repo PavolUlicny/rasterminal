@@ -6,3 +6,4 @@
 
 void RASTERMINAL_KERNEL_CALL transform_triangles(const FrontFrame &frame, SetupJob &job) noexcept;
 size_t RASTERMINAL_KERNEL_CALL setup_triangles(const FrontFrame &frame, const SetupJob &job, SetupBins &bins) noexcept;
+void RASTERMINAL_KERNEL_CALL bin_elements(const FrontFrame &frame, const ElementJob &job) noexcept;

@@ -6,8 +6,8 @@
 // own, and so do the Wireframe style's segments (tasks/5-common.md 3.9).
 // Chunks of triangles in submission order run in parallel; each transforms the vertices of a block
 // of its triangles into per-thread scratch and sets the block up 8 triangles at a time while the
-// scratch is in cache, through the level's kernels (front_end_isa.cpp). Points and segments bin
-// one at a time here without a record (ElementDraw): the tile passes rebuild them.
+// scratch is in cache, through the level's kernels (front_end_isa.cpp). Points and segments bin 8
+// at a time through bin_elements without a record (ElementDraw): the tile passes rebuild them.
 
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
@@ -139,27 +139,16 @@ namespace render::cpu
         // Render pixels: a point's center twice, or a segment's clipped ends, x first.
         using Ends = std::array<float, 4>;
 
-        // The tiles an element reaches: up to two, NO_TILE in an unused one, or MANY_TILES in
-        // `first` for more (front_end.cpp).
-        struct Reached
-        {
-            uint32_t first = 0;
-            uint32_t second = 0;
-        };
-
         // Where a pool slot's blocks keep their vertices, as Kernels::transform_triangles writes
-        // them; where its chunk's elements keep their Ends, infinite for one that bins nothing,
-        // and the tiles they reach between counting and scattering; and where a Wire block keeps
-        // its vertices in render pixels, infinite outside the near plane or the guard band.
+        // them; where its chunk's elements keep their REACH codes (Kernels::bin_elements) between
+        // counting and scattering, and the Ends of those coded REACH_OTHER, in order.
         struct Scratch
         {
             std::vector<int32_t> x;
             std::vector<int32_t> y;
             std::vector<float> depth;
+            std::vector<uint32_t> reached;
             std::vector<Ends> ends;
-            std::vector<Reached> reached;
-            std::vector<float> wire_x;
-            std::vector<float> wire_y;
         };
 
         // The draw's job, its Wire job with `wire`, or one with no primitive when it bins nothing;
@@ -188,11 +177,6 @@ namespace render::cpu
         // The Ends of element `element` of an element job through `clip_from_local`, or false
         // when it bins nothing.
         bool element_ends(const Job &job, const Matrix &clip_from_local, size_t element, Ends &ends) const;
-        // The Ends of elements [first, end) of a Wire job, infinite where one bins nothing, in
-        // ends[element - first].
-        void wire_ends(
-            const Job &job, const Matrix &clip_from_local, size_t first, size_t end, Scratch &scratch, Ends *ends
-        ) const;
         // Calls each(tile) for every tile in which the tile passes may find a pixel center that an
         // element of `job` at `ends` covers: the tiles within a pixel of its quad, as the front
         // end's arithmetic places it.

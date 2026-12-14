@@ -40,13 +40,6 @@ namespace render::cpu
         // of them. Both are constants of the scene, never of the thread count, so the bins are too.
         constexpr size_t MIN_CHUNK_TRIANGLES = 4096;
         constexpr size_t MAX_CHUNKS = 256;
-        // A Reached tile that is unused, or that stands for more than two.
-        constexpr uint32_t NO_TILE = std::numeric_limits<uint32_t>::max();
-        constexpr uint32_t MANY_TILES = NO_TILE - 1;
-
-        // The most vertices a Wire block projects once for all its edges; a block whose indices
-        // span more projects each edge's ends instead.
-        constexpr size_t WIRE_VERTICES = 16384;
         // Room a chunk starts with; it doubles when the setup kernel runs out.
         constexpr size_t FIRST_ROOM = 1024;
 
@@ -341,6 +334,7 @@ namespace render::cpu
             }
         }
 
+        // How far an element's tiles reach past a point's center or a segment's ends on each axis.
         // A Wireframe quad reaches half a pixel past its line's half width (tasks/5-common.md 3.9).
         float element_reach(ElementKind kind, float half) noexcept
         {
@@ -668,74 +662,15 @@ namespace render::cpu
                to_pixels(b, m_frame, ends[2], ends[3]);
     }
 
-    void FrontEnd::wire_ends(
-        const Job &job, const Matrix &clip_from_local, size_t first, size_t end, Scratch &scratch, Ends *ends
-    ) const
-    {
-        const uint32_t *indices = job.primitive->indices.data();
-        const uint8_t *masks = job.primitive->edge_masks.data();
-        constexpr float outside = std::numeric_limits<float>::infinity();
-        scratch.wire_x.resize(WIRE_VERTICES);
-        scratch.wire_y.resize(WIRE_VERTICES);
-        for (size_t block = first; block < end; block += 3 * BLOCK_TRIANGLES)
-        {
-            const size_t block_end = std::min(end, block + (3 * BLOCK_TRIANGLES));
-            // Both ends of every corner's edge are among its triangle's indices.
-            const auto [lowest, highest] =
-                std::minmax_element(indices + (block - (block % 3)), indices + (((block_end + 2) / 3) * 3));
-            const size_t low = *lowest;
-            const bool cached = *highest - low < WIRE_VERTICES;
-            if (cached)
-            {
-                // Inside every plane clip_segment clips to, a segment's ends project unclipped.
-                for (size_t v = low; v <= *highest; ++v)
-                {
-                    const Clip c = to_clip(clip_from_local, job.positions[v]);
-                    float x = outside;
-                    float y = outside;
-                    const bool inside = c.w - c.z >= 0.0f && (m_frame.guard_x * c.w) - c.x >= 0.0f &&
-                                        (m_frame.guard_x * c.w) + c.x >= 0.0f &&
-                                        (m_frame.guard_y * c.w) - c.y >= 0.0f && (m_frame.guard_y * c.w) + c.y >= 0.0f;
-                    if (!inside || !to_pixels(c, m_frame, x, y))
-                    {
-                        x = outside;
-                        y = outside;
-                    }
-                    scratch.wire_x[v - low] = x;
-                    scratch.wire_y[v - low] = y;
-                }
-            }
-            for (size_t e = block; e < block_end; ++e)
-            {
-                Ends &out = ends[e - first];
-                const size_t triangle = e / 3;
-                const size_t corner = e % 3;
-                const size_t from = indices[e] - low;
-                const size_t to = indices[(3 * triangle) + ((corner + 1) % 3)] - low;
-                const bool drawn = (masks[triangle] & (8U << corner)) != 0;
-                if (drawn && cached && std::isfinite(scratch.wire_x[from]) && std::isfinite(scratch.wire_x[to]))
-                {
-                    out = { scratch.wire_x[from], scratch.wire_y[from], scratch.wire_x[to], scratch.wire_y[to] };
-                }
-                else if (!drawn || !element_ends(job, clip_from_local, e, out))
-                {
-                    out[0] = outside;
-                }
-            }
-        }
-    }
-
     template <class Each> void FrontEnd::element_tiles(const Job &job, const Ends &ends, const Each &each) const
     {
         const uint32_t columns = m_frame.tiles_x;
+        const float reach = element_reach(job.kind, job.half);
         if (job.kind != ElementKind::CirclePoints && job.kind != ElementKind::SpherePoints)
         {
-            segment_tiles(
-                ends[0], ends[1], ends[2], ends[3], element_reach(job.kind, job.half), columns, m_tiles_y, each
-            );
+            segment_tiles(ends[0], ends[1], ends[2], ends[3], reach, columns, m_tiles_y, each);
             return;
         }
-        const float reach = job.half + ELEMENT_MARGIN;
         uint32_t first_tx = 0;
         uint32_t last_tx = 0;
         uint32_t first_ty = 0;
@@ -765,6 +700,7 @@ namespace render::cpu
         const size_t tiles = size_t{ m_frame.tiles_x } * m_tiles_y;
         chunk.tile_start.assign(tiles + 1, 0);
         chunk.spans.clear();
+        scratch.ends.clear();
         SetupBins bins{ .tile_counts = chunk.tile_start.data() };
         make_room(chunk, bins);
 
@@ -790,51 +726,35 @@ namespace render::cpu
             if (job->kind != ElementKind::Triangles)
             {
                 const Span span{ .job = &*job, .first = g - copy_first, .end = local_end, .base = copy_first };
-                scratch.ends.resize(std::max(scratch.ends.size(), end - first));
-                scratch.reached.resize(scratch.ends.size());
-                Ends *ends = scratch.ends.data() + (g - first);
-                Reached *reached = scratch.reached.data() + (g - first);
-                if (job->kind == ElementKind::Wire)
-                {
-                    wire_ends(*job, clip_from_local, span.first, span.end, scratch, ends);
-                }
-                else
-                {
-                    for (size_t e = span.first; e < span.end; ++e)
-                    {
-                        if (!element_ends(*job, clip_from_local, e, ends[e - span.first]))
-                        {
-                            ends[e - span.first][0] = std::numeric_limits<float>::infinity();
-                        }
-                    }
-                }
+                scratch.reached.resize(std::max(scratch.reached.size(), end - first));
+                uint32_t *reached = scratch.reached.data() + (g - first);
+                kernels.bin_elements(
+                    m_frame, { .kind = job->kind,
+                               .positions = job->positions,
+                               .indices = job->primitive->indices.data(),
+                               .edge_masks = job->primitive->edge_masks.data(),
+                               .clip_from_local = clip_from_local,
+                               .first = span.first,
+                               .end = span.end,
+                               .reach = element_reach(job->kind, job->half),
+                               .tile_counts = chunk.tile_start.data(),
+                               .reached = reached }
+                );
                 for (size_t e = span.first; e < span.end; ++e)
                 {
-                    Reached &touched = reached[e - span.first];
-                    touched = { .first = NO_TILE, .second = NO_TILE };
-                    if (std::isfinite(ends[e - span.first][0]))
+                    uint32_t &code = reached[e - span.first];
+                    if (code != REACH_OTHER)
                     {
-                        element_tiles(
-                            *job, ends[e - span.first],
-                            [&chunk, &touched](size_t tile)
-                            {
-                                ++chunk.tile_start[tile + 1];
-                                const auto t = static_cast<uint32_t>(tile);
-                                if (touched.first == NO_TILE)
-                                {
-                                    touched.first = t;
-                                }
-                                else if (touched.second == NO_TILE)
-                                {
-                                    touched.second = t;
-                                }
-                                else
-                                {
-                                    touched.first = MANY_TILES;
-                                }
-                            }
-                        );
+                        continue;
                     }
+                    Ends ends{};
+                    if (!element_ends(*job, clip_from_local, e, ends))
+                    {
+                        code = REACH_NONE;
+                        continue;
+                    }
+                    element_tiles(*job, ends, [&chunk](size_t tile) { ++chunk.tile_start[tile + 1]; });
+                    scratch.ends.push_back(ends);
                 }
                 chunk.spans.push_back(span);
             }
@@ -898,6 +818,15 @@ namespace render::cpu
         chunk.cursor.assign(chunk.tile_start.begin(), chunk.tile_start.end() - 1);
         // One spare entry past the bins takes the writes of tiles a triangle misses.
         chunk.entries.resize(total + 1);
+        // The REACH codes' tiles as scatter_record writes a small triangle's: tiles they leave out
+        // write the spare entry.
+        const auto add = [&chunk, total](size_t tile, uint32_t entry, uint32_t reached)
+        {
+            uint32_t &cursor = chunk.cursor[tile];
+            chunk.entries[reached != 0 ? cursor : total] = entry;
+            cursor += reached;
+        };
+        size_t other = 0;
         for (const Span &span : chunk.spans)
         {
             if (span.job != nullptr)
@@ -905,23 +834,28 @@ namespace render::cpu
                 for (size_t e = span.first; e < span.end; ++e)
                 {
                     const size_t index = span.base + e - first;
-                    const Reached touched = scratch.reached[index];
+                    const uint32_t code = scratch.reached[index];
                     const auto entry = ELEMENT_ENTRY | static_cast<uint32_t>(index);
-                    if (touched.first == MANY_TILES)
+                    if (code == REACH_NONE)
+                    {
+                        continue;
+                    }
+                    if (code == REACH_OTHER)
                     {
                         element_tiles(
-                            *span.job, scratch.ends[index],
+                            *span.job, scratch.ends[other++],
                             [&chunk, entry](size_t tile) { chunk.entries[chunk.cursor[tile]++] = entry; }
                         );
                         continue;
                     }
-                    for (const uint32_t tile : { touched.first, touched.second })
-                    {
-                        if (tile != NO_TILE)
-                        {
-                            chunk.entries[chunk.cursor[tile]++] = entry;
-                        }
-                    }
+                    const size_t tile = code & REACH_TILE;
+                    const uint32_t right = (code / REACH_WIDE) & 1U;
+                    const uint32_t below = code / REACH_TALL;
+                    const size_t under = tile + (size_t{ below } * m_frame.tiles_x);
+                    add(tile, entry, 1);
+                    add(tile + right, entry, right);
+                    add(under, entry, below);
+                    add(under + right, entry, right & below);
                 }
                 continue;
             }

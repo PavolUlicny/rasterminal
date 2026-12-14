@@ -820,6 +820,196 @@ namespace render::cpu::RASTERMINAL_ISA
         }
         return job.end;
     }
+
+    namespace
+    {
+        // The vertices element `e` of a job of `Kind` draws between, and 1 when it is drawn.
+        struct LaneVertices
+        {
+            size_t from = 0;
+            size_t to = 0;
+            size_t drawn = 0;
+        };
+
+        template <ElementKind Kind> LaneVertices lane_vertices(const ElementJob &job, size_t e) noexcept
+        {
+            if constexpr (Kind == ElementKind::Lines)
+            {
+                return { .from = job.indices[2 * e], .to = job.indices[(2 * e) + 1], .drawn = 1 };
+            }
+            else if constexpr (Kind == ElementKind::Wire)
+            {
+                const size_t triangle = e / 3;
+                const size_t corner = e % 3;
+                const size_t next = corner == 2 ? 0 : corner + 1;
+                return { .from = job.indices[e],
+                         .to = job.indices[(3 * triangle) + next],
+                         .drawn = (uint32_t{ job.edge_masks[triangle] } >> (corner + 3)) & 1U };
+            }
+            else
+            {
+                return { .from = e, .to = e, .drawn = 1 };
+            }
+        }
+
+        // bin_elements for elements of `Kind`, CirclePoints standing for both point shapes. Kept
+        // out of line for tools/check_vectorized.py.
+        template <ElementKind Kind>
+        RASTERMINAL_NOINLINE void bin_kind(const FrontFrame &frame, const ElementJob &job) noexcept
+        {
+            using simd::f32x8;
+            using simd::i32x8;
+            using simd::m32x8;
+            const std::array<float, 16> &m = job.clip_from_local;
+            const f32x8 width(static_cast<float>(frame.width));
+            const f32x8 height(static_cast<float>(frame.height));
+            const f32x8 guard_x(frame.guard_x);
+            const f32x8 guard_y(frame.guard_y);
+            const uint32_t tiles_y = (frame.height + TILE_SIZE - 1) / TILE_SIZE;
+            const auto columns = static_cast<float>(frame.tiles_x);
+            const auto rows = static_cast<float>(tiles_y);
+            const f32x8 infinity(std::numeric_limits<float>::infinity());
+            const f32x8 tile(static_cast<float>(TILE_SIZE));
+            uint32_t *counts = job.tile_counts + 1;
+            for (size_t e = job.first; e < job.end;)
+            {
+                // Drawn elements only take lanes; every Wireframe corner first reaches nothing.
+                alignas(32) std::array<std::array<float, 8>, 6> ends{};
+                std::array<size_t, 8> at{};
+                size_t lanes = 0;
+                for (; lanes < 8 && e < job.end; ++e)
+                {
+                    const auto [from, to, drawn] = lane_vertices<Kind>(job, e);
+                    if constexpr (Kind == ElementKind::Wire)
+                    {
+                        job.reached[e - job.first] = REACH_NONE;
+                    }
+                    const vec3 &a = job.positions[from];
+                    ends[0][lanes] = a.x;
+                    ends[1][lanes] = a.y;
+                    ends[2][lanes] = a.z;
+                    if constexpr (Kind != ElementKind::CirclePoints)
+                    {
+                        const vec3 &b = job.positions[to];
+                        ends[3][lanes] = b.x;
+                        ends[4][lanes] = b.y;
+                        ends[5][lanes] = b.z;
+                    }
+                    at[lanes] = e - job.first;
+                    lanes += drawn;
+                }
+                // to_clip's order.
+                const auto clip = [&m](const f32x8 &x, const f32x8 &y, const f32x8 &z, size_t row)
+                { return ((f32x8(m[row]) * x) + (f32x8(m[4 + row]) * y)) + (f32x8(m[8 + row]) * z) + m[12 + row]; };
+                const auto inside = [&guard_x, &guard_y](const f32x8 &x, const f32x8 &y, const f32x8 &z, const f32x8 &w)
+                {
+                    return (w - z >= 0.0f) & ((guard_x * w) - x >= 0.0f) & ((guard_x * w) + x >= 0.0f) &
+                           ((guard_y * w) - y >= 0.0f) & ((guard_y * w) + y >= 0.0f);
+                };
+                const f32x8 ax = simd::load(ends[0].data());
+                const f32x8 ay = simd::load(ends[1].data());
+                const f32x8 az = simd::load(ends[2].data());
+                const f32x8 cx = clip(ax, ay, az, 0);
+                const f32x8 cy = clip(ax, ay, az, 1);
+                const f32x8 cz = clip(ax, ay, az, 2);
+                const f32x8 cw = clip(ax, ay, az, 3);
+                const f32x8 inv_w = f32x8(1.0f) / cw;
+                const f32x8 x = ((cx * inv_w * 0.5f) + 0.5f) * width;
+                const f32x8 y = (0.5f - (cy * inv_w * 0.5f)) * height;
+                m32x8 sure = (simd::abs(x) < infinity) & (simd::abs(y) < infinity);
+                f32x8 low_x = x;
+                f32x8 high_x = x;
+                f32x8 low_y = y;
+                f32x8 high_y = y;
+                if constexpr (Kind == ElementKind::CirclePoints)
+                {
+                    // Points at the depth range's ends are left to the caller, which allows for the
+                    // tile passes' rounding.
+                    const f32x8 depth = cz / cw;
+                    sure = sure & (cw > 0.0f) & (depth >= 0.0f) & (depth <= 1.0f);
+                }
+                else
+                {
+                    const f32x8 bx = simd::load(ends[3].data());
+                    const f32x8 by = simd::load(ends[4].data());
+                    const f32x8 bz = simd::load(ends[5].data());
+                    const f32x8 dx = clip(bx, by, bz, 0);
+                    const f32x8 dy = clip(bx, by, bz, 1);
+                    const f32x8 dz = clip(bx, by, bz, 2);
+                    const f32x8 dw = clip(bx, by, bz, 3);
+                    const f32x8 inv_dw = f32x8(1.0f) / dw;
+                    const f32x8 x2 = ((dx * inv_dw * 0.5f) + 0.5f) * width;
+                    const f32x8 y2 = (0.5f - (dy * inv_dw * 0.5f)) * height;
+                    // Ends inside every plane the caller clips to project unclipped.
+                    sure = sure & inside(cx, cy, cz, cw) & inside(dx, dy, dz, dw) & (simd::abs(x2) < infinity) &
+                           (simd::abs(y2) < infinity);
+                    low_x = simd::min(x, x2);
+                    high_x = simd::max(x, x2);
+                    low_y = simd::min(y, y2);
+                    high_y = simd::max(y, y2);
+                }
+                // tile_range in front_end.cpp: the tiles holding a pixel center in [low, high].
+                const f32x8 from_x = simd::floor((low_x - job.reach - 0.5f) / tile);
+                const f32x8 to_x = simd::floor((high_x + job.reach - 0.5f) / tile);
+                const f32x8 from_y = simd::floor((low_y - job.reach - 0.5f) / tile);
+                const f32x8 to_y = simd::floor((high_y + job.reach - 0.5f) / tile);
+                const m32x8 hits = (to_x >= 0.0f) & (from_x < columns) & (from_x <= to_x) & (to_y >= 0.0f) &
+                                   (from_y < rows) & (from_y <= to_y);
+                const f32x8 first_x = simd::max(from_x, f32x8(0.0f));
+                const f32x8 first_y = simd::max(from_y, f32x8(0.0f));
+                const f32x8 wide = simd::min(to_x, f32x8(columns - 1.0f)) - first_x;
+                const f32x8 tall = simd::min(to_y, f32x8(rows - 1.0f)) - first_y;
+                const m32x8 square = (wide <= 1.0f) & (tall <= 1.0f);
+                const i32x8 code =
+                    ((simd::trunc_to_i32(first_y) * i32x8(frame.tiles_x)) + simd::trunc_to_i32(first_x)) |
+                    simd::select(wide == 1.0f, i32x8(REACH_WIDE), i32x8(0)) |
+                    simd::select(tall == 1.0f, i32x8(REACH_TALL), i32x8(0));
+                alignas(32) std::array<uint32_t, 8> reached{};
+                simd::store(
+                    reached.data(),
+                    simd::as_u32(simd::select(
+                        sure & square, code, simd::select(sure & ~hits, i32x8(REACH_NONE), i32x8(REACH_OTHER))
+                    ))
+                );
+                for (size_t l = 0; l < lanes; ++l)
+                {
+                    const uint32_t r = reached[l];
+                    job.reached[at[l]] = r;
+                    if (r >= REACH_OTHER)
+                    {
+                        continue;
+                    }
+                    const uint32_t right = (r / REACH_WIDE) & 1U;
+                    const uint32_t below = r / REACH_TALL;
+                    uint32_t *top = counts + (r & REACH_TILE);
+                    uint32_t *under = top + (size_t{ below } * frame.tiles_x);
+                    ++top[0];
+                    top[right] += right;
+                    under[0] += below;
+                    under[right] += right & below;
+                }
+            }
+        }
+    } // namespace
+
+    void RASTERMINAL_KERNEL_CALL bin_elements(const FrontFrame &frame, const ElementJob &job) noexcept
+    {
+        switch (job.kind)
+        {
+        case ElementKind::CirclePoints:
+        case ElementKind::SpherePoints:
+            bin_kind<ElementKind::CirclePoints>(frame, job);
+            return;
+        case ElementKind::Lines:
+            bin_kind<ElementKind::Lines>(frame, job);
+            return;
+        case ElementKind::Wire:
+            bin_kind<ElementKind::Wire>(frame, job);
+            return;
+        case ElementKind::Triangles:
+            break;
+        }
+    }
 } // namespace render::cpu::RASTERMINAL_ISA
 
 #include "src/render/cpu/isa_end.h"

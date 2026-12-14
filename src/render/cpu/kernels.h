@@ -167,6 +167,35 @@ namespace render::cpu
     // `compact` for one.
     inline constexpr size_t MAX_FAN = 6;
 
+    // What bin_elements writes for an element whose tiles fit a square of two by two: the tile
+    // index of the top-left one, with REACH_WIDE for the tile right of it as well, REACH_TALL for
+    // the tile below it, and both for those two and the one below right. REACH_NONE for an element
+    // that reaches no tile, REACH_OTHER for one the caller bins.
+    inline constexpr uint32_t REACH_WIDE = 1U << 30U;
+    inline constexpr uint32_t REACH_TALL = 1U << 31U;
+    inline constexpr uint32_t REACH_TILE = REACH_WIDE - 1;
+    inline constexpr uint32_t REACH_NONE = 0xFFFFFFFFU;
+    inline constexpr uint32_t REACH_OTHER = 0xFFFFFFFEU;
+
+    // Elements [first, end) of one instance of a point, line or Wireframe draw (ElementDraw) for
+    // bin_elements.
+    struct ElementJob
+    {
+        ElementKind kind = ElementKind::CirclePoints;
+        const vec3 *positions = nullptr;
+        const uint32_t *indices = nullptr;
+        const uint8_t *edge_masks = nullptr;
+        // Column-major: column c, row r at 4 c + r.
+        std::array<float, 16> clip_from_local{};
+        size_t first = 0;
+        size_t end = 0;
+        // Render pixels on each axis past a point's center or a segment's ends: the element's
+        // tiles hold every pixel center within it.
+        float reach = 0.0f;
+        uint32_t *tile_counts = nullptr; // the entries of tile t at t + 1
+        uint32_t *reached = nullptr;     // end - first entries
+    };
+
     struct Kernels
     {
         Level level = Level::Baseline;
@@ -189,6 +218,13 @@ namespace render::cpu
         size_t(RASTERMINAL_KERNEL_CALL *setup_triangles)(
             const FrontFrame &frame, const SetupJob &job, SetupBins &bins
         ) noexcept = nullptr;
+        // Projects the job's elements 8 at a time and writes each one's REACH code to
+        // reached[e - first], counting those that reach a square of tiles into tile_counts. An
+        // undrawn Wireframe edge and an element outside every tile reach none; a point near or
+        // past the depth range's ends or behind the eye, a segment that crosses the near plane or
+        // the guard band, an element whose tiles do not fit the square and one whose projection
+        // is not finite are the caller's.
+        void(RASTERMINAL_KERNEL_CALL *bin_elements)(const FrontFrame &frame, const ElementJob &job) noexcept = nullptr;
         // Clears the job's depth and instance targets, then draws its binned records into them in
         // submission order. A masked record writes only the pixels that pass the depth test and
         // whose resolved opacity reaches the material's cutoff, reconstructed and sampled from
