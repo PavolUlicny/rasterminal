@@ -158,7 +158,7 @@ TEST(ui_help, options_table_at_80_by_24)
         }
         const std::vector<const ui::Span *> footer = row_spans(layout, PAGE);
         ASSERT_EQ(footer.size(), size_t{ 2 });
-        expect_text(footer[0]->text, "? or Esc closes");
+        expect_text(footer[0]->text, "? or Esc closes, arrows and Page Up/Down scroll");
         ASSERT_EQ(footer[0]->col, 0u);
         ASSERT_TRUE(footer[0]->role == ui::Role::Dim);
         const std::string range =
@@ -220,6 +220,19 @@ TEST(ui_help, options_table_at_80_by_24)
         ASSERT_EQ(last.spans[i].col, past.spans[i].col);
         expect_text(last.spans[i].text, past.spans[i].text);
     }
+}
+
+// The scroll keys show only when there is more than a page, and give way to the range when the
+// width cannot fit both.
+TEST(ui_help, footer_names_the_scroll_keys_when_they_fit)
+{
+    const std::vector<ui::HelpEntry> entries = option_entries();
+    const ui::CellLayout tall = ui::layout_help(entries, 80, ui::help_line_count(entries, 80) + 1, 0);
+    expect_text(row_spans(tall, tall.rows - 1)[0]->text, "? or Esc closes");
+    const ui::CellLayout narrow = ui::layout_help(entries, 50, 10, 0);
+    const std::vector<const ui::Span *> footer = row_spans(narrow, 9);
+    ASSERT_EQ(footer.size(), size_t{ 2 });
+    expect_text(footer[0]->text, "? or Esc closes");
 }
 
 TEST(ui_help, degenerate_sizes)

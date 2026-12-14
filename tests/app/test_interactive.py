@@ -309,7 +309,8 @@ class Terminal:
 class Viewer(Terminal):
     """rasterminal on a pty under the job shell."""
 
-    def __init__(self, *args, reply=PLAIN_REPLY, cols=80, rows=24, cell=(10, 20), model=FIXTURE, **modes):
+    def __init__(self, *args, reply=PLAIN_REPLY, cols=80, rows=24, cell=(10, 20), model=FIXTURE, config=None,
+                 **modes):
         super().__init__(reply, cols, rows, cell, **modes)
         report_r, report_w = os.pipe()
         command_r, command_w = os.pipe()
@@ -319,7 +320,8 @@ class Viewer(Terminal):
         self.stderr = tempfile.TemporaryFile()
         env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
         env.pop("RASTERMINAL_CPU_ISA", None)
-        command = [str(RASTERMINAL), "--no-config", *map(str, args), str(model)]
+        config_args = ["--no-config"] if config is None else ["--config", str(config)]
+        command = [str(RASTERMINAL), *config_args, *map(str, args), str(model)]
         self.shell = subprocess.Popen([sys.executable, "-c", JOB_SHELL, str(report_w), str(command_r), *command],
                                       stdin=self.slave, stdout=self.slave, stderr=self.stderr, env=env,
                                       pass_fds=(report_w, command_r))
@@ -716,9 +718,45 @@ class InteractiveTest(unittest.TestCase):
         viewer.send(b"?")
         help_screen = viewer.wait_frame(lambda f: b"? or Esc closes" in f, mark)
         self.assertIn(b"Orbit left", help_screen)
+        total = int(re.search(rb"1-23 of (\d+)", help_screen).group(1))
+        # Down, Page Down, the wheel and End scroll; Up at the top does nothing.
+        for key, first in ((b"\x1b[B", 2), (b"\x1b[6~", 25), (b"\x1b[<65;10;10M", 28),
+                           (b"\x1b[F", total - 22)):
+            mark = viewer.size()
+            viewer.send(key)
+            viewer.wait_frame(lambda f, first=first: f"{first}-{first + 22} of {total}".encode() in f, mark)
+        mark = viewer.size()
+        viewer.send(b"\x1b[H\x1b[A")
+        viewer.wait_frame(lambda f: b"1-23 of" in f, mark)
+        time.sleep(0.3)
+        self.assertEqual([f for f in viewer.frames(mark) if b"1-23 of" not in f], [])
         mark = viewer.size()
         viewer.send(b"\x1b")
         viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
+
+    # A key.<action> line in the config file replaces the action's default key, on the help screen
+    # too.
+    def test_rebinding(self):
+        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        config = directory / "config"
+        config.write_text("key.toggle-hud = z\n")
+        viewer = self.start("--graphics", "blocks", config=config)
+        viewer.wait_frame(image_frame)
+        mark = viewer.size()
+        viewer.send(b"h")
+        time.sleep(0.5)
+        self.assertEqual(viewer.frames(mark), [])
+        viewer.send(b"z")
+        frame = viewer.wait_frame(image_frame, mark)
+        self.assertNotIn(b"? help", frame)
+        mark = viewer.size()
+        # The Interface section is on the last page.
+        viewer.send(b"?\x1b[F")
+        help_screen = viewer.wait_frame(lambda f: b"Hide or show the HUD" in f, mark)
+        self.assertRegex(help_screen, rb"Z(\x1b\[[0-9;]*m| )*Hide or show the HUD")
+        viewer.send(b"\x1b")
         self.quit(viewer)
 
     def test_no_input(self):

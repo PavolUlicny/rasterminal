@@ -842,6 +842,7 @@ set(RASTERMINAL_EXE_LINK_OPTS
 
 # The app module is the executable. The tests compile the sources other than main again.
 set(RASTERMINAL_APP_SOURCES
+  src/app/terminal/bindings.cpp
   src/app/terminal/help.cpp
   src/app/terminal/progress_line.cpp
   src/app/terminal/supersample.cpp

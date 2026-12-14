@@ -23,6 +23,7 @@ namespace ui
         // cells, so a split word always keeps a code point per row.
         constexpr uint32_t NARROW = 20;
         constexpr std::string_view CLOSE = "? or Esc closes";
+        constexpr std::string_view CLOSE_AND_SCROLL = "? or Esc closes, arrows and Page Up/Down scroll";
 
         using cell_text::cells;
         using cell_text::cut;
@@ -176,20 +177,21 @@ namespace ui
             }
         }
 
-        // The close keys always show; the range only when it fits beside them.
+        // The close keys always show; the scroll keys and the range only when they fit beside them.
         const uint32_t footer = rows - 1;
-        std::string close = cut(CLOSE, cols);
-        const uint32_t close_width = cells(close);
-        layout.spans.push_back({ footer, 0, std::move(close), Role::Dim });
+        std::string range;
         if (shown > 0 && shown < total)
         {
-            std::string range =
-                std::to_string(first + 1) + '-' + std::to_string(first + shown) + " of " + std::to_string(total);
-            const uint32_t range_width = cells(range);
-            if (close_width + GAP + range_width <= cols)
-            {
-                layout.spans.push_back({ footer, cols - range_width, std::move(range), Role::Dim });
-            }
+            range = std::to_string(first + 1) + '-' + std::to_string(first + shown) + " of " + std::to_string(total);
+        }
+        const uint32_t range_width = range.empty() ? 0 : GAP + cells(range);
+        const bool scroll_fits = !range.empty() && cells(CLOSE_AND_SCROLL) + range_width <= cols;
+        std::string close = cut(scroll_fits ? CLOSE_AND_SCROLL : CLOSE, cols);
+        const uint32_t close_width = cells(close);
+        layout.spans.push_back({ footer, 0, std::move(close), Role::Dim });
+        if (!range.empty() && close_width + range_width <= cols)
+        {
+            layout.spans.push_back({ footer, cols - cells(range), std::move(range), Role::Dim });
         }
         return layout;
     }

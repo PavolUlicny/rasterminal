@@ -1,5 +1,6 @@
 #include "src/app/terminal/interactive.h"
 
+#include "src/app/terminal/bindings.h"
 #include "src/app/terminal/fps_counter.h"
 #include "src/app/terminal/launch.h"
 #include "src/app/terminal/pacing.h"
@@ -38,7 +39,6 @@
 #include "src/ui/hud.h"
 #include "src/ui/terminal_cells.h"
 #include "src/viewer/actions.h"
-#include "src/viewer/config.h"
 #include "src/viewer/filename_template.h"
 #include "src/viewer/files.h"
 #include "src/viewer/hud_content.h"
@@ -58,12 +58,10 @@
 #include <exception>
 #include <filesystem>
 #include <future>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -72,46 +70,6 @@ namespace app
 {
     namespace
     {
-        input::ActionKind action_kind(viewer::Payload payload)
-        {
-            switch (payload)
-            {
-            case viewer::Payload::None:
-                return input::ActionKind::Trigger;
-            case viewer::Payload::Held:
-                return input::ActionKind::Held;
-            case viewer::Payload::Drag:
-                return input::ActionKind::Drag;
-            case viewer::Payload::Wheel:
-                return input::ActionKind::Wheel;
-            case viewer::Payload::Point:
-                return input::ActionKind::Point;
-            }
-            return input::ActionKind::Trigger;
-        }
-
-        std::string_view section_name(viewer::Section section)
-        {
-            switch (section)
-            {
-            case viewer::Section::Camera:
-                return "Camera";
-            case viewer::Section::FirstPerson:
-                return "First person";
-            case viewer::Section::Look:
-                return "Look";
-            case viewer::Section::Lighting:
-                return "Lighting";
-            case viewer::Section::Animation:
-                return "Animation";
-            case viewer::Section::Files:
-                return "Files";
-            case viewer::Section::Interface:
-                return "Interface";
-            }
-            return {};
-        }
-
         ColorMode color_mode(const viewer::Settings &settings, const terminal::Capabilities &caps)
         {
             switch (settings.color)
@@ -188,36 +146,6 @@ namespace app
             return viewer::HudMessage{ std::move(text), viewer::MessageKind::Warning };
         }
 
-        // The help screen's entries: each bound action with its keys by section, then the keys
-        // the bindings cannot change.
-        std::vector<ui::HelpEntry> help_entries(const input::Bindings &bindings)
-        {
-            std::vector<ui::HelpEntry> entries;
-            for (const viewer::ActionInfo &action : viewer::ACTIONS)
-            {
-                const std::optional<input::ActionId> id = bindings.find(action.name);
-                if (!id || bindings.bindings(*id).empty())
-                {
-                    continue;
-                }
-                std::string keys;
-                for (const input::Binding &binding : bindings.bindings(*id))
-                {
-                    keys += keys.empty() ? "" : ", ";
-                    keys += input::describe(binding);
-                }
-                entries.push_back({ std::string(section_name(action.section)), std::move(keys),
-                                    std::string(action.help) });
-            }
-            const std::string interface_section(section_name(viewer::Section::Interface));
-            entries.push_back({ interface_section, "Ctrl+C", "Quit" });
-            if constexpr (platform::JOB_CONTROL)
-            {
-                entries.push_back({ interface_section, "Ctrl+Z", "Suspend to the shell" });
-            }
-            return entries;
-        }
-
         std::string file_name(const std::string &path)
         {
             return platform::path_utf8(platform::utf8_path(path).filename());
@@ -226,6 +154,7 @@ namespace app
         // How often a background load's progress is read, which is also how soon its end is
         // noticed.
         constexpr std::chrono::milliseconds LOAD_POLL{ 100 };
+        constexpr int64_t HELP_WHEEL_LINES = 3;
         constexpr uint32_t SCREENSHOT_HEIGHT = 1080; // with the view's aspect, when --screenshot-size is unset
 
         // Input to viewer state, then a frame, the help screen or the HUD row alone, then a wait
@@ -403,6 +332,14 @@ namespace app
                     apply(m_state.close_help(), now);
                     return true;
                 }
+                if (m_state.help_open())
+                {
+                    if (const std::optional<int64_t> lines = help_scroll(event))
+                    {
+                        scroll_help(*lines);
+                        return true;
+                    }
+                }
                 const std::optional<input::Result> result = m_mapper.feed(event, now);
                 if (!result)
                 {
@@ -446,6 +383,60 @@ namespace app
                 m_mapper.set_first_person(m_state.first_person());
                 apply(changes, now);
                 return !changes.quit;
+            }
+
+            // Lines a scroll key or the wheel moves the open help screen by, as Esc closes it: the
+            // bindings have no actions for these, and the keys act differently with help closed.
+            [[nodiscard]] std::optional<int64_t> help_scroll(const terminal::InputEvent &event) const
+            {
+                const int64_t page = std::max<int64_t>(int64_t{ m_size.rows } - 1, 1);
+                if (event.type == terminal::InputEvent::Type::Mouse && event.mouse.kind == terminal::MouseKind::Wheel)
+                {
+                    switch (event.mouse.button)
+                    {
+                    case terminal::MouseButton::WheelUp:
+                        return -HELP_WHEEL_LINES;
+                    case terminal::MouseButton::WheelDown:
+                        return HELP_WHEEL_LINES;
+                    default:
+                        return std::nullopt;
+                    }
+                }
+                if (event.type != terminal::InputEvent::Type::Key || event.key.kind == terminal::KeyKind::Release)
+                {
+                    return std::nullopt;
+                }
+                switch (event.key.key)
+                {
+                case terminal::keys::UP:
+                    return -1;
+                case terminal::keys::DOWN:
+                    return 1;
+                case terminal::keys::PAGE_UP:
+                    return -page;
+                case terminal::keys::PAGE_DOWN:
+                    return page;
+                case terminal::keys::HOME:
+                    return INT32_MIN;
+                case terminal::keys::END:
+                    return INT32_MAX;
+                default:
+                    return std::nullopt;
+                }
+            }
+
+            void scroll_help(int64_t lines)
+            {
+                const auto page = std::max<int64_t>(int64_t{ m_size.rows } - 1, 1);
+                const int64_t total = ui::help_line_count(m_help, m_size.cols);
+                const int64_t last = std::max<int64_t>(total - page, 0);
+                const auto first =
+                    static_cast<uint32_t>(std::clamp(int64_t{ m_help_first } + lines, int64_t{ 0 }, last));
+                if (first != m_help_first)
+                {
+                    m_help_first = first;
+                    m_need.clear = true;
+                }
             }
 
             // The surface under the cursor in the frame on screen, if one is shown and was hit.
@@ -513,6 +504,7 @@ namespace app
                 m_need.hud = m_need.hud || changes.hud;
                 if (changes.help)
                 {
+                    m_help_first = 0;
                     m_need.clear = true;
                     m_need.render = m_need.render || !m_image;
                     m_need.repaint = true;
@@ -985,7 +977,7 @@ namespace app
                     }
                     // An image above the text, as kitty's, comes back with the next encode.
                     m_presenter.withdraw(m_out);
-                    const ui::CellLayout help = ui::layout_help(m_help, m_size.cols, m_size.rows, 0);
+                    const ui::CellLayout help = ui::layout_help(m_help, m_size.cols, m_size.rows, m_help_first);
                     m_cells.draw(help, 0, 0, m_out);
                     // A render asked for while the help is open happens when it closes.
                     m_need = { .render = m_need.render };
@@ -1137,6 +1129,7 @@ namespace app
             FpsCounter m_fps;
             FramePacer m_pacer;
             std::vector<ui::HelpEntry> m_help;
+            uint32_t m_help_first = 0; // the help screen's top line
 
             terminal::Size m_size;
             terminal::CellRect m_viewport;
@@ -1255,34 +1248,6 @@ namespace app
             return fail(error);
         }
     } // namespace
-
-    platform::Expected<input::Bindings, std::string> make_bindings(const viewer::Config &config)
-    {
-        input::Bindings bindings;
-        for (const viewer::ActionInfo &action : viewer::ACTIONS)
-        {
-            const input::Layer layer =
-                action.section == viewer::Section::FirstPerson ? input::Layer::FirstPerson : input::Layer::Orbit;
-            bindings.add(action.name, action_kind(action.payload), layer);
-        }
-        std::vector<input::ConfigLine> lines;
-        lines.reserve(config.bindings.size());
-        std::ranges::transform(
-            config.bindings, std::back_inserter(lines),
-            [&config](const viewer::KeyBinding &binding)
-            {
-                return input::ConfigLine{ .action = std::string(viewer::info(binding.action).name),
-                                          .key = binding.key,
-                                          .file = config.file,
-                                          .line = static_cast<int>(binding.line) };
-            }
-        );
-        if (std::optional<std::string> error = bindings.apply(lines))
-        {
-            return platform::Unexpected{ std::move(*error) };
-        }
-        return bindings;
-    }
 
     int run_interactive(
         const viewer::Settings &settings, const std::vector<std::string> &files, const input::Bindings &bindings

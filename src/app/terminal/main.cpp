@@ -1,5 +1,6 @@
 #include "src/app/terminal/bench.h"
 #include "src/app/terminal/headless.h"
+#include "src/app/terminal/bindings.h"
 #include "src/app/terminal/help.h"
 #include "src/app/terminal/interactive.h"
 #include "src/platform/console.h"

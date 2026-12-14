@@ -1,5 +1,6 @@
 #include "tests/test.h"
 #include "src/app/terminal/help.h"
+#include "src/viewer/actions.h"
 #include "src/viewer/options.h"
 
 #include <algorithm>
@@ -230,4 +231,16 @@ TEST(help, lists_every_option_by_section_within_80_columns)
     ASSERT_TRUE(
         flat.find("How surfaces are drawn. Values: pbr, solid, unlit, wireframe. Default: pbr.") != std::string::npos
     );
+    // The keys follow the options, each action with its default keys and the name a config line
+    // rebinds it by.
+    const size_t keys = flat.find(" Keys (key.<action> lines in the config file rebind them): ");
+    ASSERT_TRUE(keys != std::string::npos && keys > flat.find("Developer options:"));
+    for (const viewer::ActionInfo &action : viewer::ACTIONS)
+    {
+        if (flat.find("Action: " + std::string(action.name) + '.', keys) == std::string::npos)
+        {
+            ASSERT_FAIL(std::string(action.name) + " is not listed");
+        }
+    }
+    ASSERT_TRUE(flat.find(" Ctrl+P Save a screenshot") != std::string::npos);
 }

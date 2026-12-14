@@ -1,9 +1,13 @@
 #include "src/app/terminal/help.h"
 
+#include "src/app/terminal/bindings.h"
+#include "src/viewer/actions.h"
+#include "src/viewer/config.h"
 #include "src/viewer/options.h"
 
 #include <cstddef>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -151,6 +155,37 @@ namespace app
             }
             append_entry(out, usage(option), description(option));
         }
+
+        const auto bindings = make_bindings(viewer::Config{});
+        if (!bindings)
+        {
+            throw std::logic_error("the default bindings: " + bindings.error());
+        }
+        out += "\nKeys (key.<action> lines in the config file rebind them):\n";
+        std::optional<viewer::Section> group;
+        const auto start_group = [&](viewer::Section next)
+        {
+            if (group != next)
+            {
+                group = next;
+                out += '\n';
+                out += section_name(next);
+                out += ":\n";
+            }
+        };
+        for (const viewer::ActionInfo &action : viewer::ACTIONS)
+        {
+            const std::string keys = bound_keys(*bindings, action);
+            if (!keys.empty())
+            {
+                start_group(action.section);
+                append_entry(
+                    out, "  " + keys, std::string(action.help) + ". Action: " + std::string(action.name) + '.'
+                );
+            }
+        }
+        start_group(viewer::Section::Interface);
+        append_entry(out, "  Ctrl+C", "Quit.");
         return out;
     }
 } // namespace app
