@@ -873,7 +873,14 @@ namespace app
                 std::string error;
                 if (output::write_png(image, target, error))
                 {
-                    m_state.show_message({ "Saved " + target, viewer::MessageKind::Info }, now);
+                    // The name leads, so a bar too narrow for the whole path cuts the directory.
+                    const std::string directory = platform::path_utf8(platform::utf8_path(target).parent_path());
+                    std::string text = "Saved " + file_name(target);
+                    if (!directory.empty())
+                    {
+                        text += " in " + directory;
+                    }
+                    m_state.show_message({ std::move(text), viewer::MessageKind::Info }, now);
                 }
                 else
                 {

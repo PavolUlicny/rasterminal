@@ -1020,20 +1020,23 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_for(lambda out: b"Reloaded model.gltf" in out, mark)
         self.quit(viewer)
 
-    # Ctrl+P renders the view at --screenshot-size and names the file in the bar.
+    # Ctrl+P renders the view at --screenshot-size and names the file in the bar. The directory is
+    # longer than the bar, as macOS temporary directories are, and the name must still show.
     def test_screenshot(self):
-        directory = self.model_directory(["model.gltf"])
+        models = self.model_directory(["model.gltf"])
+        directory = models / ("d" * 70)
+        directory.mkdir()
         viewer = self.start("--graphics", "blocks", "--animation", "none", "--screenshot-size", "64x48",
-                            "--screenshot-file", str(directory / "{model}_{n}.png"), model=directory / "model.gltf")
+                            "--screenshot-file", str(directory / "{model}_{n}.png"), model=models / "model.gltf")
         viewer.wait_frame(image_frame)
         mark = viewer.size()
         viewer.send(b"\x10")
-        viewer.wait_for(lambda out: b"Saved " in out and b"model_1.png" in out, mark)
+        viewer.wait_for(lambda out: b"Saved model_1.png" in out, mark)
         width, height, _, _ = read_png(directory / "model_1.png")
         self.assertEqual((width, height), (64, 48))
         mark = viewer.size()
         viewer.send(b"\x10")
-        viewer.wait_for(lambda out: b"model_2.png" in out, mark)
+        viewer.wait_for(lambda out: b"Saved model_2.png" in out, mark)
         self.quit(viewer)
 
     # Job control around the whole viewer: the cases below stop, continue and end it in the ways a
