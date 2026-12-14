@@ -4,26 +4,39 @@
 #include "src/app/terminal/progress_line.h"
 #include "src/app/terminal/startup.h"
 #include "src/app/terminal/supersample.h"
+#include "src/frame/animation.h"
 #include "src/frame/frame_desc.h"
+#include "src/frame/frame_input.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
 #include "src/output/png/png.h"
+#include "src/platform/path.h"
+#include "src/platform/progress.h"
 #include "src/platform/terminal_io.h"
 #include "src/platform/thread_pool.h"
 #include "src/render/image.h"
+#include "src/viewer/filename_template.h"
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <ctime>
 #include <exception>
-#include <optional>
+#include <filesystem>
 #include <string>
+#include <system_error>
 
 namespace app
 {
     namespace
     {
         constexpr viewer::PixelSize DEFAULT_OUTPUT_SIZE = { 1920, 1080 };
+        // Over 90 hours at 30 fps: a longer sequence comes from a mistaken option, as a tiny
+        // --animation-speed.
+        constexpr uint64_t MAX_SEQUENCE_FRAMES = 10'000'000;
 
         int fail(const std::string &message)
         {
@@ -32,24 +45,35 @@ namespace app
         }
     } // namespace
 
-    std::optional<std::string> unsupported_output(const std::string &path)
+    FrameSequence output_sequence(double start, double step, double span)
     {
-        // TODO(6.3): write the PNG to stdout for "-".
-        if (path == "-")
+        FrameSequence sequence{ .start = start, .step = step, .count = 1 };
+        if (!(span > 0.0) || !std::isfinite(span) || !(step != 0.0))
         {
-            return "--output -: writing the PNG to standard output is not implemented yet";
+            return sequence;
         }
-        // TODO(6.1): expand {model}, {n}, {frame} and {date}, and render sequences for {frame}.
-        if (path.find_first_of("{}") != std::string::npos)
+        const double offset = std::fmod(start, span);
+        double remaining = step > 0.0 ? span - offset : offset;
+        if (!(remaining > 0.0))
         {
-            return "--output " + path + ": filename templates and image sequences ({frame}) are not implemented yet";
+            remaining = span;
         }
-        return std::nullopt;
+        // Without the allowance a span of 1 s at 30 fps rounds to 30.000000000000004 steps and
+        // renders a frame past the end.
+        const double steps = std::ceil((remaining / std::abs(step)) - 1e-6);
+        sequence.count = steps >= 1.0 ? static_cast<uint64_t>(std::min(steps, 1e18)) : 1;
+        return sequence;
     }
 
     int render_output(const viewer::Settings &settings, const std::string &path, const std::string &file)
     {
         const viewer::PixelSize size = settings.size.value_or(DEFAULT_OUTPUT_SIZE);
+        auto parsed = viewer::FilenameTemplate::parse(path);
+        if (!parsed)
+        {
+            return fail("--output " + path + ": " + parsed.error());
+        }
+        const viewer::FilenameTemplate &name = *parsed;
         platform::ThreadPool pool(thread_count(settings));
         frame::Look first_look = viewer::launch_look(settings, viewer::PNG_DEFAULTS);
         first_look.dither = true; // PNG output dithers (PLAN 5.9)
@@ -60,28 +84,78 @@ namespace app
         {
             return fail(loaded.error());
         }
-        const auto launched =
-            launch(settings, **loaded, first_look, PNG_SAMPLE_BUDGET, size.width, size.height, stderr);
+        auto launched = launch(settings, **loaded, first_look, PNG_SAMPLE_BUDGET, size.width, size.height, stderr);
         if (!launched)
         {
             return fail(launched.error());
         }
+        frame::FrameInput &input = launched->input;
+
+        FrameSequence sequence{ .start = input.time, .step = 0.0, .count = 1 };
+        if (name.has_frame())
+        {
+            const frame::PlaybackRange range = frame::playback_range((*loaded)->scene.metadata, input.animation);
+            sequence = output_sequence(
+                input.time, settings.animation_speed / static_cast<double>(settings.output_fps), range.end - range.start
+            );
+            if (sequence.count > MAX_SEQUENCE_FRAMES)
+            {
+                return fail(
+                    "--output " + path + ": the sequence would have " + std::to_string(sequence.count) +
+                    " frames; raise --animation-speed or lower --output-fps"
+                );
+            }
+        }
+        const std::string model = viewer::model_name(file);
+        const std::string date = viewer::template_date(std::time(nullptr));
+        viewer::TemplateFields fields{ .model = model, .n = 1, .frame = 0, .date = date };
+        if (name.has_counter())
+        {
+            fields.n = name.first_unused(
+                fields, sequence.count,
+                [](const std::string &candidate)
+                {
+                    std::error_code error;
+                    return std::filesystem::exists(platform::utf8_path(candidate), error) || error;
+                }
+            );
+        }
 
         frame::Runtime runtime((*loaded)->scene, &pool);
         frame::FrameDesc desc;
+        platform::Progress progress;
+        progress.begin("frame", sequence.count);
         try
         {
-            runtime.update(launched->input, desc);
-            print_notes(runtime.notes(), stderr);
-            const render::Image &image = (*loaded)->backend->render(desc);
-            std::string error;
-            if (!output::write_png(image, path, error))
+            for (uint64_t f = 0; f < sequence.count; ++f)
             {
-                return fail(path + ": " + error);
+                input.time = sequence.time(f);
+                runtime.update(input, desc);
+                if (f == 0)
+                {
+                    print_notes(runtime.notes(), stderr);
+                }
+                const render::Image &image = (*loaded)->backend->render(desc);
+                fields.frame = f;
+                const std::string target = name.expand(fields);
+                std::string error;
+                if (!output::write_png(image, target, error))
+                {
+                    line.clear();
+                    std::string message = target + ": ";
+                    message += error;
+                    return fail(message);
+                }
+                if (sequence.count > 1)
+                {
+                    progress.advance();
+                    line.update(progress.snapshot(), ProgressLine::Clock::now());
+                }
             }
         }
         catch (const std::exception &e)
         {
+            line.clear();
             return fail(e.what());
         }
         return 0;

@@ -9,6 +9,7 @@ RASTERMINAL_REQUIRE_GPU=1.
 """
 
 import argparse
+import base64
 import json
 import math
 import os
@@ -57,6 +58,32 @@ def collada_chain(levels, library=""):
 <scene><instance_visual_scene url="#s"/></scene>
 </COLLADA>
 """
+
+
+def moving_triangle():
+    """A glTF triangle whose node moves 1 unit along +x over 1 s."""
+    data = struct.pack("<9f", -0.5, -0.5, 0, 0.5, -0.5, 0, 0, 0.5, 0)
+    data += struct.pack("<2f", 0, 1)
+    data += struct.pack("<6f", -0.5, 0, 0, 0.5, 0, 0)
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "buffers": [{"byteLength": len(data),
+                     "uri": "data:application/octet-stream;base64," + base64.b64encode(data).decode()}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                        {"buffer": 0, "byteOffset": 36, "byteLength": 8},
+                        {"buffer": 0, "byteOffset": 44, "byteLength": 24}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [-0.5, -0.5, 0], "max": [0.5, 0.5, 0]},
+                      {"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+                      {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC3"}],
+        "animations": [{"channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
+                        "samplers": [{"input": 1, "output": 2}]}],
+    }
+    return json.dumps(gltf)
 
 
 def read_png(path):
@@ -316,12 +343,62 @@ class HeadlessTest(unittest.TestCase):
         self.assertEqual(report["supersample"], 1 if software else 4, report["device"])
 
     def test_rejected_outputs(self):
-        for value, feature in (("-", "standard output"), (str(self.tmp / "f{frame}.png"), "{frame}")):
+        for value, feature in ((str(self.tmp / "f{fram}.png"), "{fram} is not a template"),
+                               (str(self.tmp / "f{frame:0}.png"), "the width must be 1 to 9")):
             proc = self.run_binary("--output", value, FIXTURE)
             self.assertEqual(proc.returncode, 2, value)
             self.assertIn(feature, proc.stderr.decode(errors="replace"))
             self.assertEqual(proc.stdout, b"")
+        proc = self.run_binary("--output", self.tmp / "f{frame}.png", "--animation-speed", "0", FIXTURE)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("nonzero --animation-speed", proc.stderr.decode(errors="replace"))
+        proc = self.run_binary("--output", self.tmp / "x.png", "--screenshot-file", "s{frame}.png", FIXTURE)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--screenshot-file", proc.stderr.decode(errors="replace"))
         self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_png_to_stdout(self):
+        proc = self.run_binary("--output", "-", "--backend", "cpu", "--size", "16x8", FIXTURE)
+        self.assert_ok(proc)
+        self.assertEqual(proc.stdout[:8], b"\x89PNG\r\n\x1a\n")
+        (self.tmp / "out.png").write_bytes(proc.stdout)
+        self.assertEqual(read_png(self.tmp / "out.png")[:3], (16, 8, 3))
+
+    def test_counter_takes_the_next_free_number(self):
+        for _ in range(2):
+            proc = self.run_binary("--output", self.tmp / "{model}_{n}.png", "--backend", "cpu", "--size", "16x8",
+                                   FIXTURE)
+            self.assert_ok(proc)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["spot_wide_1.png", "spot_wide_2.png"])
+
+    def test_image_sequence(self):
+        model = self.tmp / "moving.gltf"
+        model.write_text(moving_triangle())
+        out = self.tmp / "seq"
+        out.mkdir()
+        proc = self.run_binary("--output", out / "f_{frame:3}.png", "--output-fps", "4", "--backend", "cpu",
+                               "--size", "32x24", model)
+        self.assert_ok(proc)
+        # One pass of the 1 s animation at 4 fps; its end is the loop's start, so 4 frames.
+        names = sorted(p.name for p in out.iterdir())
+        self.assertEqual(names, ["f_000.png", "f_001.png", "f_002.png", "f_003.png"])
+        self.assertNotEqual(read_png(out / "f_000.png")[3], read_png(out / "f_002.png")[3])
+
+        # Backward from 0.5 s: 0.5 and 0.25, then 0 would be the next pass.
+        back = self.tmp / "back"
+        back.mkdir()
+        proc = self.run_binary("--output", back / "{frame}.png", "--output-fps", "4", "--animation-speed", "-1",
+                               "--animation-time", "0.5", "--backend", "cpu", "--size", "32x24", model)
+        self.assert_ok(proc)
+        self.assertEqual(sorted(p.name for p in back.iterdir()), ["0.png", "1.png"])
+        self.assertEqual(read_png(back / "0.png")[3], read_png(out / "f_002.png")[3])
+
+        # A file without animations renders the one frame.
+        still = self.tmp / "still"
+        still.mkdir()
+        proc = self.run_binary("--output", still / "{frame}.png", "--backend", "cpu", "--size", "16x8", FIXTURE)
+        self.assert_ok(proc)
+        self.assertEqual([p.name for p in still.iterdir()], ["0.png"])
 
     def test_errors_after_loading(self):
         proc, _ = self.output("camera.png", "--backend", "cpu", "--camera", "nope")

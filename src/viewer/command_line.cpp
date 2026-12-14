@@ -4,6 +4,7 @@
 #include "src/math/dlinalg.h"
 #include "src/platform/expected.h"
 #include "src/scene/scene.h"
+#include "src/viewer/filename_template.h"
 #include "src/viewer/options.h"
 #include "src/viewer/settings.h"
 
@@ -958,6 +959,30 @@ namespace viewer
         if (settings.output && settings.bench)
         {
             return "--output and --bench cannot be used together";
+        }
+        if (settings.output && *settings.output != "-")
+        {
+            const auto output = FilenameTemplate::parse(*settings.output);
+            if (!output)
+            {
+                return "--output " + *settings.output + ": " + output.error();
+            }
+            // A sequence renders until the animation passes its end, which a speed of 0 never does.
+            if (output->has_frame() && !(settings.animation_speed != 0.0))
+            {
+                return "--output " + *settings.output + ": an image sequence needs a nonzero --animation-speed";
+            }
+        }
+        const auto screenshot = FilenameTemplate::parse(settings.screenshot_file);
+        if (!screenshot)
+        {
+            return "--screenshot-file " + settings.screenshot_file + ": " + screenshot.error();
+        }
+        if (screenshot->has_frame())
+        {
+            return "--screenshot-file " + settings.screenshot_file +
+                   ": {frame} names image sequences, which only "
+                   "--output renders";
         }
         if (!settings.camera_position)
         {

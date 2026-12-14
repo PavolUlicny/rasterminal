@@ -690,7 +690,7 @@ namespace viewer
                 .kind = ValueKind::Number,
                 .default_text = "0",
                 .value_name = "SECONDS",
-                .help = "Start time, 0 or more. With --output, the frame rendered.",
+                .help = "Start time, 0 or more. With --output, the frame rendered, or the first of a sequence.",
                 .section = ANIMATION,
             },
 

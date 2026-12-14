@@ -80,13 +80,6 @@ int main(int argc, char *argv[])
     {
         return viewer::print_info(line->files, *settings, stdout, stderr);
     }
-    if (settings->output)
-    {
-        if (const std::optional<std::string> error = app::unsupported_output(*settings->output))
-        {
-            return usage_error(*error);
-        }
-    }
     if (settings->bench && line->files.size() > 1)
     {
         return usage_error("--bench takes one file, but " + std::to_string(line->files.size()) + " were given");

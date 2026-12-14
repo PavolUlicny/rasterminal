@@ -826,6 +826,7 @@ rasterminal_module(viewer
     src/viewer/options.cpp
     src/viewer/command_line.cpp
     src/viewer/config.cpp
+    src/viewer/filename_template.cpp
     src/viewer/formats.cpp
     src/viewer/info.cpp
     src/viewer/hud_content.cpp
@@ -1000,6 +1001,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/viewer/test_options.cpp
     tests/viewer/test_command_line.cpp
     tests/viewer/test_config.cpp
+    tests/viewer/test_filename_template.cpp
     tests/viewer/test_formats.cpp
     tests/viewer/test_info.cpp
     tests/viewer/test_hud_content.cpp
@@ -1008,6 +1010,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/app/test_progress_line.cpp
     tests/app/test_supersample.cpp
     tests/app/test_launch.cpp
+    tests/app/test_output_sequence.cpp
     tests/app/test_bench.cpp
     tests/app/test_fps_counter.cpp
     tests/app/test_pacing.cpp
