@@ -985,6 +985,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/test_backends.cpp
     tests/render/test_cpu_aa.cpp
     tests/render/test_cpu_ao.cpp
+    tests/render/test_cpu_deformed.cpp
     tests/render/test_cpu_overlay.cpp
     tests/render/test_cpu_points_lines.cpp
     tests/render/test_cpu_shading.cpp
