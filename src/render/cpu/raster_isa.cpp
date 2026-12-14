@@ -16,6 +16,10 @@
 #include <cstdint>
 #include <type_traits>
 
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
+#include <intrin.h>
+#endif
+
 #include "src/render/cpu/isa_begin.h"
 
 namespace render::cpu::RASTERMINAL_ISA
@@ -404,6 +408,42 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
+        // How many entries ahead of the raster an element entry's vertices start loading: a tile's
+        // points and segments come from anywhere in their streams, so each would wait on memory.
+        constexpr uint32_t PREFETCH_ENTRIES = 8;
+
+        void prefetch(const void *p) noexcept
+        {
+#if defined(__GNUC__) || defined(__clang__)
+            __builtin_prefetch(p);
+#elif defined(_M_X64) || defined(_M_IX86)
+            _mm_prefetch(static_cast<const char *>(p), _MM_HINT_T0);
+#elif defined(_M_ARM64)
+            __prefetch(p);
+#else
+            static_cast<void>(p);
+#endif
+        }
+
+        // Starts loading the vertices of `entry` of `chunk` when it is an element entry, finding
+        // its draw from `cursor` on as raster_element does.
+        void prefetch_element(const TileJob &job, const BinChunk &chunk, uint32_t entry, size_t &cursor) noexcept
+        {
+            if ((entry & ~ENTRY_INDEX) != ELEMENT_ENTRY)
+            {
+                return;
+            }
+            const size_t element = chunk.first + (entry & ENTRY_INDEX);
+            const ElementDraw &draw =
+                reconstruct::element_draw(job.element_draws, job.element_draw_count, element, cursor);
+            uint32_t index = 0;
+            reconstruct::element_instance(draw, element - draw.first, index);
+            uint32_t v[2];
+            reconstruct::element_vertices(draw.kind, draw.indices, index, v);
+            prefetch(draw.positions + v[0]);
+            prefetch(draw.positions + v[1]);
+        }
+
         // Inlined by force: GCC leaves a large instantiation out of line even with one caller,
         // which would reduce raster_tile, the symbol tools/check_vectorized.py inspects, to a jump.
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -433,12 +473,18 @@ namespace render::cpu::RASTERMINAL_ISA
             }
             std::array<float, TILE_BLOCKS> floors{};
             size_t cursor = 0;
+            size_t ahead = 0;
             for (size_t c = 0; c < job.chunk_count; ++c)
             {
                 const BinChunk &chunk = job.chunks[c];
-                for (uint32_t e = chunk.tile_start[job.tile]; e < chunk.tile_start[job.tile + 1]; ++e)
+                const uint32_t end = chunk.tile_start[job.tile + 1];
+                for (uint32_t e = chunk.tile_start[job.tile]; e < end; ++e)
                 {
                     const uint32_t entry = chunk.entries[e];
+                    if (job.element_draw_count != 0 && e + PREFETCH_ENTRIES < end)
+                    {
+                        prefetch_element(job, chunk, chunk.entries[e + PREFETCH_ENTRIES], ahead);
+                    }
                     const uint32_t index = entry & ENTRY_INDEX;
                     switch (entry & ~ENTRY_INDEX)
                     {
