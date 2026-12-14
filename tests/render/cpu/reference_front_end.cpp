@@ -203,8 +203,6 @@ namespace render::cpu::reference
             // Opaque triangle draws only: a test of masked draws passes them in as opaque and flags
             // the entries itself (cpu_masked.compact_records). Points and lines bin without records,
             // which test_cpu_points_lines.cpp checks against their coverage rules instead.
-            // TODO(6.1a): deformed draws read their FrameDesc::deformed streams; they draw the rest
-            // pose until then.
             if (draw.draw_class != frame::DrawClass::Opaque || draw.instance_count == 0)
             {
                 continue;
@@ -229,10 +227,21 @@ namespace render::cpu::reference
             {
                 continue;
             }
+            const vec3 *positions = primitive.positions.data();
+            if (draw.deformed != scene::NONE)
+            {
+                if (draw.deformed >= frame.deformed.size() ||
+                    frame.deformed[draw.deformed].positions.size() != primitive.positions.size())
+                {
+                    throw std::invalid_argument("a draw's deformed positions are not one per vertex");
+                }
+                positions = frame.deformed[draw.deformed].positions.data();
+            }
             for (uint32_t i = 0; i < draw.instance_count; ++i)
             {
                 const uint32_t instance = draw.first_instance + i;
                 m_jobs.push_back({ .primitive = &primitive,
+                                   .positions = positions,
                                    .clip_from_local = product(clip_from_camera, from_rows(frame.instances[instance])),
                                    .instance = instance,
                                    .cull_back = draw.cull_back,
@@ -260,7 +269,7 @@ namespace render::cpu::reference
                     {
                         ++job;
                     }
-                    const vec3 &p = job->primitive->positions[v - job->first_vertex];
+                    const vec3 &p = job->positions[v - job->first_vertex];
                     m_clip[v] = product(job->clip_from_local, vec4{ p.x, p.y, p.z, 1.0f });
                 }
             }

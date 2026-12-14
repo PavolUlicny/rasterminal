@@ -1588,6 +1588,24 @@ namespace
             );
             add("turned sphere", ball_scene, std::move(f));
         }
+        // Two draws of the dense sphere from entries of their own, one over two instances.
+        {
+            const std::vector<vec3> &rest = ball_scene->meshes[0].primitives[0].positions;
+            frame::FrameDesc f = frame_of(320, 200);
+            f.deformed.resize(2);
+            for (const vec3 &p : rest)
+            {
+                f.deformed[0].positions.push_back(p * (1.0f + (0.15f * std::sin(9.0f * p.y))));
+                f.deformed[1].positions.emplace_back((0.6f * p.x) + 0.4f, 1.3f * p.y, 0.6f * p.z);
+            }
+            add_draw(f, { .instances = { place({ -0.8f, 0.0f, -3.5f }) }, .nodes = { 0 } });
+            f.draws.back().deformed = 0;
+            add_draw(
+                f, { .instances = { place({ 0.2f, 0.1f, -3.0f }), place({ 1.0f, -0.3f, -4.0f }) }, .nodes = { 1, 2 } }
+            );
+            f.draws.back().deformed = 1;
+            add("deformed sphere", ball_scene, std::move(f));
+        }
         return cases;
     }
 } // namespace

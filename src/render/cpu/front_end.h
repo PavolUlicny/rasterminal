@@ -32,6 +32,21 @@ namespace render::cpu
     [[nodiscard]] std::array<vec3, 4> ground_corners(const frame::GroundPlane &ground);
     inline constexpr std::array<uint32_t, 6> GROUND_INDICES = { 0, 1, 2, 0, 2, 3 };
 
+    // The vertex streams a draw renders its primitive from: the primitive's, or a deformed draw's
+    // FrameDesc::deformed entry's, which the caller keeps until its next frame. Normals and
+    // tangents are null where the primitive lacks one per vertex.
+    struct VertexStreams
+    {
+        const vec3 *positions = nullptr;
+        const vec3 *normals = nullptr;
+        const vec4 *tangents = nullptr;
+    };
+
+    // Throws std::invalid_argument for a deformed draw whose entry the frame lacks, or whose
+    // positions, or normals and tangents where the primitive has them, are not one per vertex.
+    [[nodiscard]] VertexStreams
+    vertex_streams(const frame::FrameDesc &frame, const frame::Draw &draw, const prep::PreparedPrimitive &primitive);
+
     class FrontEnd
     {
       public:
@@ -40,10 +55,10 @@ namespace render::cpu
         // GROUND_INSTANCE when it is on, and its blend draws apart from them. In the Wireframe
         // style it bins the segments of every triangle draw apart instead, and no triangle or
         // ground. `scene` may be null only when the frame draws nothing.
-        // Throws std::invalid_argument for a draw whose instances run past the frame's,
-        // std::out_of_range for one naming a mesh, primitive or material the scene lacks, and
-        // std::length_error for a blend draw whose primitive has more triangles than its records'
-        // primitive index holds.
+        // Throws std::invalid_argument for a draw whose instances run past the frame's or whose
+        // deformed streams vertex_streams rejects, std::out_of_range for one naming a mesh,
+        // primitive or material the scene lacks, and std::length_error for a blend draw whose
+        // primitive has more triangles than its records' primitive index holds.
         void
         run(const frame::FrameDesc &frame,
             const prep::PreparedScene *scene,
@@ -83,7 +98,7 @@ namespace render::cpu
         {
             const prep::PreparedPrimitive *primitive = nullptr; // null when the draw bins nothing
             ElementKind kind = ElementKind::Triangles;
-            const vec3 *positions = nullptr; // the primitive's, or a Wire draw's deformed ones
+            const vec3 *positions = nullptr; // VertexStreams::positions
             float half = 0.5f;               // elements: ElementDraw::half
             uint32_t first_instance = 0;
             uint32_t instance_count = 0;

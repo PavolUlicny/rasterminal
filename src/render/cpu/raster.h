@@ -128,7 +128,7 @@ namespace render::cpu
         ElementKind kind = ElementKind::CirclePoints;
         // Render pixels: half a point's side or half a line's width.
         float half = 0.5f;
-        const vec3 *positions = nullptr; // the deformed ones for a deformed Wire draw
+        const vec3 *positions = nullptr; // the deformed ones for a deformed draw
         const uint32_t *indices = nullptr;
         const uint8_t *edge_masks = nullptr;
     };

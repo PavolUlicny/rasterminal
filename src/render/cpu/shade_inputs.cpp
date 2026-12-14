@@ -401,24 +401,26 @@ namespace render::cpu
             return true;
         }
 
+        // Throws as vertex_streams does.
         ShadeInstance shade_instance(
+            const frame::FrameDesc &frame,
             const prep::PreparedScene &scene,
             const std::vector<ShadeMaterial> &materials,
             const frame::Draw &draw,
             const frame::InstanceTransform &transform,
-            const mat4 &clip_from_camera,
-            uint32_t supersample
+            const mat4 &clip_from_camera
         )
         {
             const prep::PreparedPrimitive &primitive = scene.meshes[draw.mesh].primitives[draw.primitive];
             const ShadeMaterial &material = materials[draw.material];
             const size_t vertices = primitive.positions.size();
+            const VertexStreams streams = vertex_streams(frame, draw, primitive);
             ShadeInstance s;
-            s.positions = primitive.positions.data();
-            s.normals = primitive.normals.size() == vertices ? primitive.normals.data() : nullptr;
+            s.positions = streams.positions;
+            s.normals = streams.normals;
             s.colors = primitive.colors.size() == vertices ? primitive.colors.data() : nullptr;
             const bool normal_mapped = material.slots[slot_index(CoreSlot::Normal)].texture != nullptr;
-            s.tangents = normal_mapped && primitive.tangents.size() == vertices ? primitive.tangents.data() : nullptr;
+            s.tangents = normal_mapped ? streams.tangents : nullptr;
             s.indices = primitive.indices.data();
             s.material = &material;
             if (draw.draw_class == frame::DrawClass::Points || draw.draw_class == frame::DrawClass::Lines)
@@ -428,7 +430,7 @@ namespace render::cpu
                 s.element = draw.draw_class == frame::DrawClass::Lines
                                 ? ElementKind::Lines
                                 : (sphere ? ElementKind::SpherePoints : ElementKind::CirclePoints);
-                s.half = 0.5f * draw.size * static_cast<float>(supersample);
+                s.half = 0.5f * draw.size * static_cast<float>(frame.view.supersample);
             }
             else
             {
@@ -888,8 +890,8 @@ namespace render::cpu
                     const uint32_t d = m_draw_of[i];
                     m_instances[i] = d == NO_DRAW ? ShadeInstance{}
                                                   : shade_instance(
-                                                        *scene, materials, frame.draws[d], frame.instances[i],
-                                                        clip_from_camera, view.supersample
+                                                        frame, *scene, materials, frame.draws[d], frame.instances[i],
+                                                        clip_from_camera
                                                     );
                     if (solid)
                     {

@@ -8,6 +8,7 @@
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/raster.h"
 #include "src/scene/scene.h"
+#include "src/scene/types.h"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -144,7 +146,7 @@ namespace render::cpu
         constexpr size_t CACHE_LINE = 64;
 
         // Elements at most a cache line apart, so every line of the vector gets a hint.
-        template <class T> void prefetch_all(const std::vector<T> &values) noexcept
+        template <class T> void prefetch_all(std::span<const T> values) noexcept
         {
             constexpr size_t per_line = std::max<size_t>(1, CACHE_LINE / sizeof(T));
             for (size_t i = 0; i < values.size(); i += per_line)
@@ -350,6 +352,33 @@ namespace render::cpu
                  vec3{ c.x + e, c.y, c.z - e } };
     }
 
+    VertexStreams
+    vertex_streams(const frame::FrameDesc &frame, const frame::Draw &draw, const prep::PreparedPrimitive &primitive)
+    {
+        const size_t vertices = primitive.positions.size();
+        const bool normals = primitive.normals.size() == vertices;
+        const bool tangents = primitive.tangents.size() == vertices;
+        if (draw.deformed == scene::NONE)
+        {
+            return { .positions = primitive.positions.data(),
+                     .normals = normals ? primitive.normals.data() : nullptr,
+                     .tangents = tangents ? primitive.tangents.data() : nullptr };
+        }
+        if (draw.deformed >= frame.deformed.size())
+        {
+            throw std::invalid_argument("a draw names a deformed entry the frame does not have");
+        }
+        const frame::Deformed &d = frame.deformed[draw.deformed];
+        if (d.positions.size() != vertices || (normals && d.normals.size() != vertices) ||
+            (tangents && d.tangents.size() != vertices))
+        {
+            throw std::invalid_argument("a draw's deformed streams are not one per vertex");
+        }
+        return { .positions = d.positions.data(),
+                 .normals = normals ? d.normals.data() : nullptr,
+                 .tangents = tangents ? d.tangents.data() : nullptr };
+    }
+
     void FrontEnd::run(
         const frame::FrameDesc &frame,
         const prep::PreparedScene *scene,
@@ -461,8 +490,6 @@ namespace render::cpu
         const frame::FrameDesc &frame, const prep::PreparedScene *scene, const frame::Draw &draw, bool wire
     )
     {
-        // TODO(6.1a): triangle, point and line draws read their FrameDesc::deformed streams; they
-        // draw the rest pose until then, which only the Wireframe's segments do not.
         const bool masked = draw.draw_class == frame::DrawClass::Mask;
         const bool blend = draw.draw_class == frame::DrawClass::Blend;
         const bool points = draw.draw_class == frame::DrawClass::Points;
@@ -492,7 +519,7 @@ namespace render::cpu
             return {};
         }
         Job job{ .primitive = &primitive,
-                 .positions = primitive.positions.data(),
+                 .positions = vertex_streams(frame, draw, primitive).positions,
                  .first_instance = draw.first_instance,
                  .instance_count = draw.instance_count };
         const auto factor = static_cast<float>(frame.view.supersample);
@@ -519,11 +546,6 @@ namespace render::cpu
             if (primitive.edge_masks.size() != triangles)
             {
                 return {};
-            }
-            if (draw.deformed < frame.deformed.size() &&
-                frame.deformed[draw.deformed].positions.size() == primitive.positions.size())
-            {
-                job.positions = frame.deformed[draw.deformed].positions.data();
             }
             job.kind = ElementKind::Wire;
             job.elements = 3 * triangles;
@@ -713,11 +735,12 @@ namespace render::cpu
             const uint32_t instance = job->ground ? GROUND_INSTANCE : job->first_instance + static_cast<uint32_t>(copy);
             if (copy + 1 == job->instance_count && copy_end < end)
             {
-                const prep::PreparedPrimitive &p = *std::next(job)->primitive;
+                const Job &next = *std::next(job);
+                const prep::PreparedPrimitive &p = *next.primitive;
                 if ((p.positions.size() * sizeof(vec3)) + (p.indices.size() * sizeof(uint32_t)) <= PREFETCH_BYTES)
                 {
-                    prefetch_all(p.positions);
-                    prefetch_all(p.indices);
+                    prefetch_all(std::span(next.positions, p.positions.size()));
+                    prefetch_all(std::span<const uint32_t>(p.indices));
                 }
             }
             const Matrix clip_from_local =

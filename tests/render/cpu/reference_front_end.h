@@ -27,8 +27,8 @@ namespace render::cpu::reference
       public:
         // Bins `frame`'s opaque triangle draws for a render of `width` by `height` pixels. `scene`
         // may be null only when the frame draws nothing. Throws std::invalid_argument for a draw
-        // whose instances run past the frame's, and std::out_of_range for one naming a mesh or
-        // primitive the scene lacks.
+        // whose instances run past the frame's or whose deformed positions are not one per vertex,
+        // and std::out_of_range for one naming a mesh or primitive the scene lacks.
         void
         run(const frame::FrameDesc &frame,
             const prep::PreparedScene *scene,
@@ -47,6 +47,7 @@ namespace render::cpu::reference
         struct Job
         {
             const prep::PreparedPrimitive *primitive = nullptr;
+            const vec3 *positions = nullptr; // the primitive's, or a deformed draw's entry's
             mat4 clip_from_local;
             uint32_t instance = 0;
             bool cull_back = false;
