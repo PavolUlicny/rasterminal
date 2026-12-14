@@ -1110,6 +1110,22 @@ TEST(viewer_state, steps_and_speed)
     ASSERT_NEAR(animation_of(state).speed, -1.0 / 64.0, 0.0);
 }
 
+// Speed 0 holds the pose without drawing frames; > starts it at the slowest speed and < keeps it.
+TEST(viewer_state, speed_zero_holds_the_pose)
+{
+    viewer::Settings settings;
+    settings.animation_speed = 0.0;
+    viewer::State state = animated({ 1.0 }, settings);
+    ASSERT_TRUE(animation_of(state).playing);
+    ASSERT_FALSE(state.continuous());
+    state.apply(viewer::Action::Slower, Clock::now());
+    ASSERT_NEAR(animation_of(state).speed, 0.0, 0.0);
+    ASSERT_FALSE(state.continuous());
+    state.apply(viewer::Action::Faster, Clock::now());
+    ASSERT_NEAR(animation_of(state).speed, 1.0 / 64.0, 0.0);
+    ASSERT_TRUE(state.continuous());
+}
+
 // { and } cycle the animations from the start of each; Space picks the first after --animation
 // none.
 TEST(viewer_state, animations_cycle)
@@ -1272,8 +1288,45 @@ TEST(viewer_state, held_keys_walk_with_the_clock)
     state.hold(viewer::Action::MoveForward, false);
     ASSERT_FALSE(state.continuous());
 
+    // Leaving first person lets go of the held keys, so coming back does not walk.
     state.hold(viewer::Action::MoveBack, true);
     state.apply(viewer::Action::ToggleFirstPerson, Clock::now());
+    state.apply(viewer::Action::ToggleFirstPerson, Clock::now());
+    ASSERT_FALSE(state.continuous());
+}
+
+// Walking moves the free camera, so it leaves an active scene camera at its pose.
+TEST(viewer_state, walking_leaves_the_scene_camera)
+{
+    viewer::LaunchCamera camera = framed_camera();
+    camera.first_person = true;
+    viewer::State state(
+        viewer::Settings{}, frame::FrameInput{}, camera, with_cameras({ scene::Camera{} }), viewer::KITTY_BACKGROUND
+    );
+    state.apply(viewer::Action::NextCamera, Clock::now());
+    ASSERT_EQ(state.frame_input().scene_camera, 0U);
+    state.hold(viewer::Action::MoveForward, true);
+    state.start_frame(Clock::time_point{});
+    state.start_frame(Clock::time_point{} + std::chrono::milliseconds(100));
+    ASSERT_EQ(state.frame_input().scene_camera, scene::NONE);
+
+    state.hold(viewer::Action::MoveForward, false);
+    state.apply(viewer::Action::NextCamera, Clock::now());
+    ASSERT_EQ(state.frame_input().scene_camera, 0U);
+    state.apply(viewer::Action::MoveForward, Clock::now());
+    ASSERT_EQ(state.frame_input().scene_camera, scene::NONE);
+}
+
+// The keys are still down across a reload, so the walk goes on; another file starts still.
+TEST(viewer_state, held_keys_survive_a_reload)
+{
+    viewer::LaunchCamera camera = framed_camera();
+    camera.first_person = true;
+    viewer::State state = camera_state(camera);
+    state.hold(viewer::Action::MoveForward, true);
+    state.replace_scene(scene::Scene{}, camera, frame::FrameInput{}, true);
+    ASSERT_TRUE(state.continuous());
+    state.replace_scene(scene::Scene{}, camera, frame::FrameInput{}, false);
     ASSERT_FALSE(state.continuous());
 }
 

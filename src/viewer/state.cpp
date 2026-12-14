@@ -99,8 +99,9 @@ namespace viewer
             {
                 offset += span;
             }
-            // A tiny negative remainder plus the span rounds to the span itself.
-            return offset < span ? offset : 0.0;
+            // A time one rounding short of a whole number of loops, or a tiny negative remainder
+            // plus the span, is the loop's start.
+            return span - offset > span * 1e-9 ? offset : 0.0;
         }
 
         // The entry `step` places after `current` in `order`, wrapping around; the first entry when
@@ -242,7 +243,6 @@ namespace viewer
     {
         take_scene(scene);
         m_scene_pose.reset();
-        m_held = 0;
         m_clock_from.reset();
         m_launch = camera;
         const auto valid = [](uint32_t index, size_t count) { return index == scene::NONE || index < count; };
@@ -267,6 +267,7 @@ namespace viewer
         else
         {
             m_camera = camera;
+            m_held = 0;
             m_input.up = input.up;
             m_input.animation = input.animation;
             m_input.time = input.time;
@@ -456,6 +457,7 @@ namespace viewer
             // A press or repeat without release events; held keys come through hold().
             if (m_camera.first_person)
             {
+                leave_scene_camera();
                 walk(move_bit(action), WALK_STEP_SECONDS);
                 changes.render = commit_camera();
             }
@@ -637,6 +639,12 @@ namespace viewer
         case Action::Slower:
         case Action::Faster:
         {
+            // --animation-speed 0 holds the pose: slower keeps it, faster starts at the slowest speed.
+            if (m_speed == 0.0)
+            {
+                m_speed = action == Action::Faster ? SLOWEST : 0.0;
+                break;
+            }
             const double magnitude =
                 std::clamp(std::abs(m_speed) * (action == Action::Faster ? 2.0 : 0.5), SLOWEST, FASTEST);
             m_speed = std::copysign(magnitude, m_speed);
@@ -691,6 +699,7 @@ namespace viewer
             }
             if (walking())
             {
+                leave_scene_camera();
                 walk(m_held, seconds);
                 commit_camera();
             }
@@ -956,7 +965,8 @@ namespace viewer
             HudAnimation animation;
             animation.name = all ? "all" : m_animation_names[m_input.animation];
             animation.index = all ? 0 : m_input.animation;
-            animation.playing = playing();
+            // At speed 0 the bar still says the animation plays, as P left it.
+            animation.playing = m_playing && span() > 0.0;
             animation.duration = span();
             animation.time = wrapped(m_input.time, animation.duration);
             animation.speed = m_speed;

@@ -107,11 +107,11 @@ namespace viewer
         // `reset` first switches to a free orbit at that camera's pose.
         Changes apply(Action action, Clock::time_point now, const Pointer &pointer = {});
 
-        // Called once at the start of each frame: turns the spin and advances a playing animation
-        // by the time since the previous frame started.
+        // Called once at the start of each frame: turns the spin, moves a first-person walk and
+        // advances a playing animation by the time since the previous frame started.
         void start_frame(Clock::time_point now);
-        // The time until the next frame start neither turns the spin nor plays; the app calls
-        // this when it suspends.
+        // The time until the next frame start neither turns the spin, walks nor plays; the app
+        // calls this when it suspends.
         void pause_clock() noexcept { m_clock_from.reset(); }
 
         // The active scene camera's pose in the frame just drawn, which the app passes after
@@ -127,8 +127,8 @@ namespace viewer
         // Another file, or the same one again, replaced the scene. `camera` and `input` are its
         // launch camera and frame input (viewer::launch_input with this state's look); the look,
         // the HUD and the clocks' settings stay. A new file starts from them. A reload keeps the
-        // camera, the up axis and the animation, variant and scene camera chosen, where the
-        // scene still has them.
+        // camera, the up axis, the held keys and the animation, variant and scene camera chosen,
+        // where the scene still has them.
         void replace_scene(
             const scene::Scene &scene, const LaunchCamera &camera, const frame::FrameInput &input, bool reload
         );
@@ -157,8 +157,8 @@ namespace viewer
         [[nodiscard]] bool help_open() const noexcept { return m_help; }
         [[nodiscard]] bool first_person() const noexcept { return m_camera.first_person; }
 
-        // Whether frames follow each other without input: a playing animation or a spinning
-        // camera, paced by --max-fps.
+        // Whether frames follow each other without input: a playing animation, a spinning camera or
+        // a first-person walk, paced by --max-fps.
         [[nodiscard]] bool continuous() const noexcept { return m_spin || playing() || walking(); }
 
         // The output size in pixels for the next frame.
@@ -195,8 +195,9 @@ namespace viewer
         bool animate(Action action);
         // The selected animation's playback range length in seconds, 0 for none.
         [[nodiscard]] double span() const noexcept;
-        [[nodiscard]] bool playing() const noexcept { return m_playing && span() > 0.0; }
-        // Whether the clock drives frames: spin or playback, while the help screen is closed.
+        // A speed of 0 holds the pose, so it needs no frames.
+        [[nodiscard]] bool playing() const noexcept { return m_playing && m_speed != 0.0 && span() > 0.0; }
+        // Whether the clock drives frames: spin, playback or walking, while the help screen is closed.
         [[nodiscard]] bool clock_running() const noexcept { return (m_spin || playing() || walking()) && !m_help; }
 
         frame::FrameInput m_input;
