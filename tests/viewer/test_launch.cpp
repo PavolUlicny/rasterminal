@@ -247,6 +247,7 @@ TEST(launch, look_takes_every_setting)
     ASSERT_TRUE(look.edges);
     // Option colors are sRGB; the look holds them linear.
     expect_vec(look.edge_color, { 1.0f, 0.0f, prep::srgb_to_linear(128.0f / 255.0f) });
+    expect_vec(look.wire_color, look.edge_color);
     ASSERT_FALSE(look.textures);
     ASSERT_EQ(look.point_size, 7.0f);
     ASSERT_EQ(look.point_shape, frame::PointShape::Sphere);
@@ -276,9 +277,13 @@ TEST(launch, look_provisional_defaults)
     expect_vec(look.background_colors[1], encoded(viewer::KITTY_BACKGROUND.gradient[1]));
     ASSERT_EQ(look.fxaa, viewer::KITTY_DEFAULTS.fxaa);
     ASSERT_EQ(look.ao, viewer::DEFAULT_AO);
-    const vec3 edge = encoded(viewer::PROVISIONAL_EDGE_COLOR);
+    const vec3 edge = encoded(viewer::EDGE_COLOR);
     expect_vec(
         look.edge_color, { prep::srgb_to_linear(edge.x), prep::srgb_to_linear(edge.y), prep::srgb_to_linear(edge.z) }
+    );
+    const vec3 wire = encoded(viewer::WIRE_COLOR);
+    expect_vec(
+        look.wire_color, { prep::srgb_to_linear(wire.x), prep::srgb_to_linear(wire.y), prep::srgb_to_linear(wire.z) }
     );
     ASSERT_EQ(look.back_faces, frame::BackFaces::Culled);
     ASSERT_FALSE(look.transparent_background);

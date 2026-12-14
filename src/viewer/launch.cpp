@@ -219,7 +219,8 @@ namespace viewer
         out.shadows = settings.shadows;
         out.ground = settings.ground;
         out.ao = settings.ao.value_or(DEFAULT_AO);
-        out.edge_color = linear(settings.edge_color.value_or(PROVISIONAL_EDGE_COLOR));
+        out.edge_color = linear(settings.edge_color.value_or(EDGE_COLOR));
+        out.wire_color = linear(settings.edge_color.value_or(WIRE_COLOR));
         out.point_size = static_cast<float>(settings.point_size);
         out.line_width = static_cast<float>(settings.line_width);
         out.point_shape = settings.point_shape;

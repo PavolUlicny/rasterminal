@@ -67,9 +67,12 @@ namespace viewer
     // --output's PNG file.
     inline constexpr PresenterDefaults PNG_DEFAULTS = { .backgrounds = KITTY_BACKGROUND, .fxaa = false };
 
-    // A default OPTIONS.md marks as measured, until the task that measures it. sRGB bytes.
-    // TODO(5.2): measure the edge and wireframe color.
-    inline constexpr Rgb PROVISIONAL_EDGE_COLOR = { 0xff, 0xff, 0xff };
+    // The --edge-color defaults, sRGB bytes. Edges lie on surfaces and Wireframe lines on the
+    // background, and no one color contrasts with both: white edges fade on the Solid style's light
+    // surfaces (10th percentile contrast 1.14 on DamagedHelmet) and black lines on the dark default
+    // background (1.17).
+    inline constexpr Rgb EDGE_COLOR = { 0x00, 0x00, 0x00 };
+    inline constexpr Rgb WIRE_COLOR = { 0xe0, 0xe0, 0xe0 };
 
     // The camera a run starts with. `orbit` is always set; while a scene camera is active it is
     // not shown.

@@ -83,7 +83,8 @@ namespace frame
         bool shadows = false;
         bool ground = false;
         bool ao = false;
-        vec3 edge_color = { 0.0f, 0.0f, 0.0f };
+        vec3 edge_color = { 0.0f, 0.0f, 0.0f }; // edges over surfaces
+        vec3 wire_color = { 0.0f, 0.0f, 0.0f }; // the Wireframe style's lines
         float point_size = 3.0f;
         float line_width = 1.0f;
         PointShape point_shape = PointShape::Circle;

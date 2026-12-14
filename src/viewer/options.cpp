@@ -344,9 +344,9 @@ namespace viewer
                 .option = Option::EdgeColor,
                 .name = "edge-color",
                 .kind = ValueKind::Color,
-                .default_text = "measured",
+                .default_text = "#000000, #e0e0e0 for the wireframe style",
                 .value_name = "COLOR",
-                .help = "Color of edges and of the wireframe style, as #rrggbb or r,g,b.",
+                .help = "Color of edges and of the wireframe style's lines, as #rrggbb or r,g,b.",
                 .section = LOOK,
             },
             OptionInfo{
