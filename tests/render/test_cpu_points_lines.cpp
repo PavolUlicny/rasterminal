@@ -1079,6 +1079,169 @@ TEST(cpu_points_lines, wireframe_near_clip)
 
 namespace
 {
+    // A segment in render pixels.
+    struct PixelSegment
+    {
+        double ax = 0.0;
+        double ay = 0.0;
+        double bx = 0.0;
+        double by = 0.0;
+    };
+
+    PixelSegment pixel_segment(float ax, float ay, float bx, float by)
+    {
+        return { static_cast<double>(ax), static_cast<double>(ay), static_cast<double>(bx), static_cast<double>(by) };
+    }
+
+    // The distance in render pixels from (x, y) to the segment's line, or infinity where (x, y)
+    // projects past either end.
+    double segment_distance(const PixelSegment &s, double x, double y)
+    {
+        const double dx = s.bx - s.ax;
+        const double dy = s.by - s.ay;
+        const double along = (((x - s.ax) * dx) + ((y - s.ay) * dy)) / ((dx * dx) + (dy * dy));
+        if (along < 0.0 || along > 1.0)
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+        return std::abs(((x - s.ax) * dy) - ((y - s.ay) * dx)) / std::hypot(dx, dy);
+    }
+
+    // A triangle of render-pixel corners in a square orthographic frame of `size` pixels at depth
+    // -1 once drawn at moved(0, 0, -1), with the Wireframe edge mask `mask`.
+    void add_pixel_triangle(prep::PreparedPrimitive &p, const std::array<float, 6> &corners, float size, uint8_t mask)
+    {
+        const auto first = static_cast<uint32_t>(p.positions.size());
+        for (size_t k = 0; k < 3; ++k)
+        {
+            p.positions.emplace_back(world_x(corners.at(2 * k), size), world_y(corners.at((2 * k) + 1), size), 0.0f);
+            p.normals.emplace_back(0.0f, 0.0f, 1.0f);
+            p.indices.push_back(first + static_cast<uint32_t>(k));
+        }
+        p.edge_masks.push_back(mask);
+    }
+
+    // Every pixel in a 5 x 5 block around each sample of each segment that lies within a pixel of
+    // that segment alone shows line_coverage of its distance at width 1 within 1 code.
+    void expect_segments(
+        const std::vector<uint8_t> &image,
+        uint32_t size,
+        const std::vector<PixelSegment> &segments,
+        const std::vector<std::array<double, 2>> &samples,
+        const std::string &what
+    )
+    {
+        size_t checked = 0;
+        for (const auto &[x, y] : samples)
+        {
+            for (int dy = -2; dy <= 2; ++dy)
+            {
+                for (int dx = -2; dx <= 2; ++dx)
+                {
+                    const auto px = static_cast<uint32_t>(std::floor(x) + dx);
+                    const auto py = static_cast<uint32_t>(std::floor(y) + dy);
+                    double nearest = std::numeric_limits<double>::infinity();
+                    size_t near_count = 0;
+                    for (const PixelSegment &s : segments)
+                    {
+                        const double d = segment_distance(s, px + 0.5, py + 0.5);
+                        nearest = std::min(nearest, d);
+                        near_count += d < 1.5 ? 1 : 0;
+                    }
+                    if (near_count != 1)
+                    {
+                        continue;
+                    }
+                    const double e = std::clamp(1.0 - nearest, 0.0, 1.0);
+                    expect_display(pixel_of(image, size, px, py), { e, e, e }, 1, what + at_pixel(px, py));
+                    ++checked;
+                }
+            }
+        }
+        ASSERT_TRUE(checked > 5 * samples.size());
+    }
+} // namespace
+
+// Segments far longer than a tile, one clipped to the guard band at both ends, keep their
+// coverage in tiles far from their ends.
+TEST(cpu_points_lines, wireframe_long_segments)
+{
+    constexpr uint32_t size = 512;
+    const std::array<float, 6> corners = { 20.25f, 30.5f, 490.75f, 300.25f, 60.5f, 480.5f };
+    const std::array<float, 6> clipped = { -30000.0f, 100.5f, 30000.0f, 140.5f, 256.0f, -30000.0f };
+    prep::PreparedPrimitive p;
+    add_pixel_triangle(p, corners, static_cast<float>(size), 0b111000);
+    add_pixel_triangle(p, clipped, static_cast<float>(size), 0b001000);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(p));
+    scene.materials = { lit({ 0.5f, 0.5f, 0.5f }) };
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    frame::FrameDesc f = wire_frame(size, 1.0f);
+    add_draw(f, 0, 0, moved(0.0f, 0.0f, -1.0f));
+    const std::vector<uint8_t> image = bytes_of(cpu->render(f));
+    std::vector<PixelSegment> segments;
+    std::vector<std::array<double, 2>> samples;
+    for (size_t k = 0; k < 3; ++k)
+    {
+        const size_t to = (k + 1) % 3;
+        const PixelSegment s =
+            pixel_segment(corners.at(2 * k), corners.at((2 * k) + 1), corners.at(2 * to), corners.at((2 * to) + 1));
+        segments.push_back(s);
+        for (const double t : { 0.2, 0.5, 0.8 })
+        {
+            samples.push_back({ s.ax + ((s.bx - s.ax) * t), s.ay + ((s.by - s.ay) * t) });
+        }
+    }
+    const PixelSegment far = pixel_segment(clipped[0], clipped[1], clipped[2], clipped[3]);
+    segments.push_back(far);
+    for (const double x : { 40.0, 300.0, 470.0 })
+    {
+        samples.push_back({ x, far.ay + ((far.by - far.ay) * (x - far.ax) / (far.bx - far.ax)) });
+    }
+    expect_segments(image, size, segments, samples, "long segments");
+}
+
+// Short and long edges of two instances alternate in one tile, so its runs of entries mix both
+// and end where the instance changes.
+TEST(cpu_points_lines, wireframe_mixed_tile)
+{
+    constexpr uint32_t size = 256;
+    constexpr float shift = 15.0f;
+    prep::PreparedPrimitive p;
+    std::vector<PixelSegment> segments;
+    std::vector<std::array<double, 2>> samples;
+    for (uint32_t k = 0; k < 6; ++k)
+    {
+        const float y = 33.25f + (2.5f * static_cast<float>(k));
+        const float x0 = k % 2 == 0 ? 36.25f : 5.5f;
+        const float x1 = k % 2 == 0 ? 41.75f : 250.5f;
+        add_pixel_triangle(p, { x0, y, x1, y, x0, y + 100.0f }, static_cast<float>(size), 0b001000);
+        for (const float moved_by : { 0.0f, shift })
+        {
+            segments.push_back(pixel_segment(x0, y + moved_by, x1, y + moved_by));
+            samples.push_back({ 38.5, static_cast<double>(y + moved_by) });
+        }
+    }
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(p));
+    scene.materials = { lit({ 0.5f, 0.5f, 0.5f }) };
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    frame::FrameDesc f = wire_frame(size, 1.0f);
+    frame::Draw draw;
+    draw.instance_count = 2;
+    f.draws.push_back(draw);
+    f.instances = { moved(0.0f, 0.0f, -1.0f), moved(0.0f, -2.0f * shift / static_cast<float>(size), -1.0f) };
+    f.instance_nodes = { 0, 1 };
+    const std::vector<uint8_t> image = bytes_of(cpu->render(f));
+    expect_segments(image, size, segments, samples, "mixed tile");
+}
+
+namespace
+{
     // Points enough for several front-end chunks, of both shapes and two sizes, segments, and a
     // sphere and a square, all crossing tile edges in a perspective view.
     prep::PreparedScene busy_scene()
