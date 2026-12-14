@@ -10,6 +10,7 @@ parent in its session is orphaned, and the kernel drops Ctrl+Z's stop for those.
 
 import argparse
 import fcntl
+import json
 import os
 import re
 import select
@@ -25,7 +26,7 @@ import time
 import unittest
 from pathlib import Path
 
-from test_headless import moving_triangle
+from test_headless import moving_triangle, read_png
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "tests/fixtures/spot_wide.gltf"
@@ -698,11 +699,11 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_frame(image_frame)
         mark = viewer.size()
         viewer.send(b"v")
-        shown = viewer.wait_frame(lambda f: b"next-variant is not available yet" in f, mark)
+        shown = viewer.wait_frame(lambda f: b"This file has no material variants" in f, mark)
         self.assertNotIn(UPPER_HALF, shown)
         self.assertEqual(shown.count(b"\x1b[24;1H"), 1)
         self.assertLess(len(shown), 400)
-        cleared = viewer.wait_frame(lambda f: b"not available" not in f, mark + viewer.since(mark).find(shown)
+        cleared = viewer.wait_frame(lambda f: b"material variants" not in f, mark + viewer.since(mark).find(shown)
                                     + len(shown), timeout=10)
         self.assertNotIn(UPPER_HALF, cleared)
         self.assertIn(b"? help", cleared)
@@ -920,6 +921,73 @@ class InteractiveTest(unittest.TestCase):
         frame = viewer.wait_frame(image_frame, mark)
         self.assertNotEqual(frame, first)
         viewer.wait_for(lambda out: b"Up axis: +z" in out, mark)
+        self.quit(viewer)
+
+    def model_directory(self, names):
+        """A fresh directory holding the moving triangle under each of `names`."""
+        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        for name in names:
+            (directory / name).write_text(moving_triangle())
+        return directory
+
+    # A directory opens its first model by name; ] and [ load the others in the background and
+    # retitle the window.
+    def test_file_keys(self):
+        directory = self.model_directory(["a.gltf", "notes.txt"])
+        # Turned, so its frame differs from the first file's.
+        turned = json.loads(moving_triangle())
+        turned["nodes"][0]["rotation"] = [0, 0, 0.7071068, 0.7071068]
+        (directory / "b.gltf").write_text(json.dumps(turned))
+        viewer = self.start("--graphics", "blocks", "--animation", "none", model=directory)
+        viewer.wait_frame(image_frame)
+        viewer.wait_for(lambda out: b"\x1b]2;a.gltf" in out)
+        mark = viewer.size()
+        viewer.send(b"]")
+        viewer.wait_for(lambda out: b"\x1b]2;b.gltf" in out, mark)
+        viewer.wait_frame(image_frame, mark)
+        mark = viewer.size()
+        viewer.send(b"]")
+        viewer.wait_for(lambda out: b"\x1b]2;a.gltf" in out, mark)
+        self.quit(viewer)
+
+    # A change on disk reloads the file and keeps the view; a file that no longer loads keeps the
+    # old scene and says why. Ctrl+R reloads at once.
+    def test_reload(self):
+        directory = self.model_directory(["model.gltf"])
+        model = directory / "model.gltf"
+        viewer = self.start("--graphics", "blocks", "--animation", "none", model=model)
+        viewer.wait_frame(image_frame)
+        mark = viewer.size()
+        viewer.send(b"\x12")
+        viewer.wait_for(lambda out: b"Reloaded model.gltf" in out, mark)
+        time.sleep(0.3)
+        mark = viewer.size()
+        model.write_text("{")
+        later = time.time() + 5
+        os.utime(model, (later, later))
+        viewer.wait_for(lambda out: b"model.gltf: " in out, mark)
+        mark = viewer.size()
+        model.write_text(moving_triangle())
+        later += 5
+        os.utime(model, (later, later))
+        viewer.wait_for(lambda out: b"Reloaded model.gltf" in out, mark)
+        self.quit(viewer)
+
+    # Ctrl+P renders the view at --screenshot-size and names the file in the bar.
+    def test_screenshot(self):
+        directory = self.model_directory(["model.gltf"])
+        viewer = self.start("--graphics", "blocks", "--animation", "none", "--screenshot-size", "64x48",
+                            "--screenshot-file", str(directory / "{model}_{n}.png"), model=directory / "model.gltf")
+        viewer.wait_frame(image_frame)
+        mark = viewer.size()
+        viewer.send(b"\x10")
+        viewer.wait_for(lambda out: b"Saved " in out and b"model_1.png" in out, mark)
+        width, height, _, _ = read_png(directory / "model_1.png")
+        self.assertEqual((width, height), (64, 48))
+        mark = viewer.size()
+        viewer.send(b"\x10")
+        viewer.wait_for(lambda out: b"model_2.png" in out, mark)
         self.quit(viewer)
 
     # Job control around the whole viewer: the cases below stop, continue and end it in the ways a

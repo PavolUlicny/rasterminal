@@ -247,29 +247,93 @@ TEST(viewer_state, help_blocks_other_actions_but_quit)
     ASSERT_TRUE(state.apply(viewer::Action::Quit, Clock::now()).quit);
 }
 
-TEST(viewer_state, unavailable_actions_name_themselves)
+// V walks the variants, then the file's default, and wraps.
+TEST(viewer_state, variants_cycle_through_the_default)
 {
-    viewer::State state = launched();
-    const viewer::Changes changes = state.apply(viewer::Action::NextVariant, Clock::now());
+    scene::Scene scene;
+    scene.variants = { "red", "blue" };
+    viewer::State state(
+        viewer::Settings{}, frame::FrameInput{}, viewer::LaunchCamera{}, scene, viewer::KITTY_BACKGROUND
+    );
+    expect_text(state.hud(std::nullopt).variant.value_or("(none)"), std::string("default"));
+    ASSERT_TRUE(state.apply(viewer::Action::NextVariant, Clock::now()).render);
+    ASSERT_EQ(state.frame_input().variant, 0U);
+    expect_text(state.hud(std::nullopt).variant.value_or("(none)"), std::string("red"));
+    state.apply(viewer::Action::NextVariant, Clock::now());
+    state.apply(viewer::Action::NextVariant, Clock::now());
+    ASSERT_EQ(state.frame_input().variant, scene::NONE);
+    state.apply(viewer::Action::PreviousVariant, Clock::now());
+    ASSERT_EQ(state.frame_input().variant, 1U);
+
+    viewer::State none = launched();
+    const viewer::Changes changes = none.apply(viewer::Action::NextVariant, Clock::now());
     ASSERT_TRUE(changes.hud);
     ASSERT_FALSE(changes.render);
-    expect_text(message_text(state), std::string("next-variant is not available yet"));
-    const std::optional<viewer::HudMessage> message = state.hud(std::nullopt).message;
-    ASSERT_TRUE(message.has_value());
-    ASSERT_EQ(message->kind, viewer::MessageKind::Info);
+    expect_text(message_text(none), std::string("This file has no material variants"));
+    ASSERT_FALSE(none.hud(std::nullopt).variant.has_value());
 }
 
-// Every action is either wired here or has the task that wires it, so none does nothing silently.
+// The file and screenshot keys are requests the app carries out.
+TEST(viewer_state, file_keys_ask_the_app)
+{
+    viewer::State state = launched();
+    ASSERT_EQ(state.apply(viewer::Action::NextFile, Clock::now()).file_step, 1);
+    ASSERT_EQ(state.apply(viewer::Action::PreviousFile, Clock::now()).file_step, -1);
+    ASSERT_TRUE(state.apply(viewer::Action::Reload, Clock::now()).reload);
+    ASSERT_TRUE(state.apply(viewer::Action::Screenshot, Clock::now()).screenshot);
+}
+
+// A reload keeps the view and the choices the new scene still has; another file starts from its
+// own launch camera and input.
+TEST(viewer_state, replace_scene_keeps_the_view_only_on_reload)
+{
+    scene::Scene scene = animated_scene({ 1.0, 2.0 });
+    scene.variants = { "red", "blue" };
+    scene.cameras.emplace_back();
+    viewer::State state(viewer::Settings{}, frame::FrameInput{}, framed_camera(), scene, viewer::KITTY_BACKGROUND);
+    state.apply(viewer::Action::OrbitLeft, Clock::now());
+    state.apply(viewer::Action::NextAnimation, Clock::now());
+    state.apply(viewer::Action::NextVariant, Clock::now());
+    state.apply(viewer::Action::NextVariant, Clock::now());
+    state.apply(viewer::Action::CycleUp, Clock::now());
+    const dvec3 eye = camera_of(state).position;
+    const uint32_t animation = state.frame_input().animation;
+
+    viewer::LaunchCamera relaunched = framed_camera();
+    relaunched.orbit.pivot = { 0.0, 3.0, 0.0 };
+    frame::FrameInput input;
+    input.animation = scene::NONE;
+    input.variant = scene::NONE;
+    state.replace_scene(scene, relaunched, input, true);
+    assert_vec_near(camera_of(state).position, eye, 0.0);
+    ASSERT_EQ(state.frame_input().animation, animation);
+    ASSERT_EQ(state.frame_input().variant, 1U);
+    ASSERT_TRUE(state.frame_input().up == scene::Axis::PosZ);
+
+    // The reloaded file lost its second variant.
+    scene.variants = { "red" };
+    state.replace_scene(scene, relaunched, input, true);
+    ASSERT_EQ(state.frame_input().variant, scene::NONE);
+
+    state.replace_scene(animated_scene({}), relaunched, input, false);
+    ASSERT_EQ(state.frame_input().animation, scene::NONE);
+    ASSERT_TRUE(state.frame_input().up == scene::Axis::PosY);
+    ASSERT_FALSE(state.hud(std::nullopt).variant.has_value());
+    assert_vec_near(camera_of(state).position, viewer::free_camera(relaunched).position, 0.0);
+}
+
+// Every action does something, so none does nothing silently.
 // The camera starts away from every standard view and framing, the drag and wheel actions get
 // motion and the pivot action a surface, and the scene has an animation and a camera, so each
 // action has something to change; reset follows an orbit and the movement keys work in
 // first-person mode.
-TEST(viewer_state, every_action_is_wired_or_pending)
+TEST(viewer_state, every_action_is_wired)
 {
     viewer::LaunchCamera camera = framed_camera();
     camera.orbit.pivot = { 0.5, 0.0, 0.0 };
     scene::Scene scene = animated_scene({ 2.0 });
     scene.cameras.emplace_back();
+    scene.variants = { "red" };
     for (const viewer::ActionInfo &info : viewer::ACTIONS)
     {
         viewer::State state(viewer::Settings{}, frame::FrameInput{}, camera, scene, viewer::KITTY_BACKGROUND);
@@ -285,18 +349,12 @@ TEST(viewer_state, every_action_is_wired_or_pending)
             .dx = 0.1, .dy = 0.1, .x = 0.2, .y = 0.1, .steps = 1, .surface = dvec3{ 0.2, 0.3, 0.1 }
         };
         const viewer::Changes changes = state.apply(info.action, Clock::now(), pointer);
-        const bool wired = changes.quit || changes.help || changes.render || state.fps_shown() || state.continuous();
-        const bool pending = !viewer::pending_task(info.action).empty();
-        if (wired == pending)
+        const bool request = changes.file_step != 0 || changes.reload || changes.screenshot;
+        if (!(changes.quit || changes.help || changes.render || request || state.fps_shown() || state.continuous()))
         {
-            ASSERT_FAIL(std::string(info.name) + (wired ? " is wired but listed as pending" : " does nothing"));
-        }
-        if (pending)
-        {
-            expect_text(message_text(state), std::string(info.name) + " is not available yet");
+            ASSERT_FAIL(std::string(info.name) + " does nothing");
         }
     }
-    expect_text(std::string(viewer::pending_task(viewer::Action::NextFile)), std::string("6.3"));
 }
 
 TEST(viewer_state, messages_expire_in_order)
@@ -331,7 +389,7 @@ TEST(viewer_state, an_action_message_replaces_the_queue)
     state.queue_message({ "second", viewer::MessageKind::Warning }, start);
     const Clock::time_point later = start + std::chrono::seconds(1);
     state.apply(viewer::Action::NextVariant, later);
-    expect_text(message_text(state), std::string("next-variant is not available yet"));
+    expect_text(message_text(state), std::string("This file has no material variants"));
     ASSERT_TRUE(state.message_deadline() == later + viewer::MESSAGE_TIME);
     ASSERT_TRUE(state.expire_messages(later + viewer::MESSAGE_TIME));
     expect_text(message_text(state), std::string("(none)"));
@@ -358,11 +416,6 @@ TEST(viewer_state, fills_the_frame_input)
 
 TEST(viewer_state, shadows_ground_ao_and_headlight_keys_toggle_the_frame_input)
 {
-    for (const viewer::Action action : { viewer::Action::ToggleShadows, viewer::Action::ToggleGround,
-                                         viewer::Action::ToggleAo, viewer::Action::ToggleHeadlight })
-    {
-        ASSERT_TRUE(viewer::pending_task(action).empty());
-    }
     viewer::State state = launched();
     const Clock::time_point now = Clock::now();
     ASSERT_TRUE(state.apply(viewer::Action::ToggleShadows, now).render);
@@ -425,10 +478,6 @@ TEST(viewer_state, look_keys_cycle_and_toggle_the_frame_input)
 // colors: the presenter's defaults, or --background-color for both.
 TEST(viewer_state, b_cycles_the_background)
 {
-    for (const viewer::Action action : { viewer::Action::NextBackground, viewer::Action::PreviousBackground })
-    {
-        ASSERT_TRUE(viewer::pending_task(action).empty());
-    }
     constexpr viewer::BackgroundDefaults defaults = {
         .color = { 10, 20, 30 }, .gradient = { viewer::Rgb{ 40, 50, 60 }, viewer::Rgb{ 70, 80, 90 } }
     };

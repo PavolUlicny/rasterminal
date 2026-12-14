@@ -7,6 +7,7 @@
 #include "src/version.h"
 #include "src/viewer/command_line.h"
 #include "src/viewer/config.h"
+#include "src/viewer/files.h"
 #include "src/viewer/formats.h"
 #include "src/viewer/info.h"
 
@@ -76,26 +77,33 @@ int main(int argc, char *argv[])
     {
         return usage_error(bindings.error());
     }
+    const auto files = viewer::expand_files(line->files);
+    if (!files)
+    {
+        return usage_error(files.error());
+    }
     if (line->info)
     {
-        return viewer::print_info(line->files, *settings, stdout, stderr);
+        return viewer::print_info(*files, *settings, stdout, stderr);
     }
-    if (settings->bench && line->files.size() > 1)
+    if ((settings->bench || settings->output) && files->size() > 1)
     {
-        return usage_error("--bench takes one file, but " + std::to_string(line->files.size()) + " were given");
+        return usage_error(
+            std::string(settings->bench ? "--bench" : "--output") + " takes one file, but the paths given name " +
+            std::to_string(files->size())
+        );
     }
     try
     {
         if (const std::optional<std::string> &path = settings->output)
         {
-            return app::render_output(*settings, *path, line->files.front());
+            return app::render_output(*settings, *path, files->front());
         }
         if (const std::optional<uint32_t> frames = settings->bench)
         {
-            return app::run_bench(*settings, *frames, line->files.front());
+            return app::run_bench(*settings, *frames, files->front());
         }
-        // TODO(6.3): cycle through every file given, and the supported files in a directory.
-        return app::run_interactive(*settings, line->files.front(), *bindings);
+        return app::run_interactive(*settings, *files, *bindings);
     }
     catch (const std::exception &e)
     {

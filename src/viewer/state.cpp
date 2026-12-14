@@ -31,19 +31,6 @@ namespace viewer
 {
     namespace
     {
-        struct Pending
-        {
-            Action action;
-            std::string_view task;
-        };
-
-        // Every action the viewer cannot do yet, with the PLAN 10 task that wires it.
-        constexpr std::array PENDING = {
-            // TODO(6.3): files, reload, screenshots and material variants.
-            Pending{ Action::NextVariant, "6.3" },  Pending{ Action::PreviousVariant, "6.3" },
-            Pending{ Action::PreviousFile, "6.3" }, Pending{ Action::NextFile, "6.3" },
-            Pending{ Action::Reload, "6.3" },       Pending{ Action::Screenshot, "6.3" },
-        };
         // B's order (CONTROLS.md).
         constexpr std::array BACKGROUNDS = { frame::Background::Gradient, frame::Background::Color,
                                              frame::Background::Environment };
@@ -215,14 +202,6 @@ namespace viewer
         return view.eye + (normalize(forward + across) * static_cast<double>(depth));
     }
 
-    std::string_view pending_task(Action action) noexcept
-    {
-        // Through a span: a std::array iterator is a pointer only in some standard libraries.
-        const std::span<const Pending> table(PENDING);
-        const auto entry = std::ranges::find(table, action, &Pending::action);
-        return entry == table.end() ? std::string_view{} : entry->task;
-    }
-
     State::State(
         const Settings &settings,
         const frame::FrameInput &input,
@@ -230,13 +209,23 @@ namespace viewer
         const scene::Scene &scene,
         const BackgroundDefaults &backgrounds
     )
-        : m_input(input), m_camera(camera), m_launch(camera), m_scene_cameras(scene.cameras),
-          m_background_color(settings.background_color), m_backgrounds(backgrounds), m_spin(settings.spin),
+        : m_input(input), m_camera(camera), m_launch(camera), m_background_color(settings.background_color),
+          m_backgrounds(backgrounds), m_spin(settings.spin),
           m_spin_rate((settings.spin_direction == SpinDirection::Left ? 1.0 : -1.0) * settings.spin_speed * DEGREE),
           m_playing(settings.play), m_speed(settings.animation_speed), m_walk_speed(settings.first_person_speed),
-          m_headlight_automatic(input.headlight && !settings.headlight), m_hud(settings.hud), m_fps(settings.show_fps),
-          m_input_enabled(settings.input)
+          m_headlight_automatic(input.headlight && !settings.headlight), m_headlight_option(settings.headlight),
+          m_hud(settings.hud), m_fps(settings.show_fps), m_input_enabled(settings.input)
     {
+        take_scene(scene);
+        commit_camera();
+    }
+
+    void State::take_scene(const scene::Scene &scene)
+    {
+        m_scene_cameras = scene.cameras;
+        m_variant_names = scene.variants;
+        m_animation_names.clear();
+        m_animation_spans.clear();
         for (size_t i = 0; i < scene.animations.size(); ++i)
         {
             const frame::PlaybackRange range = frame::playback_range(scene, static_cast<uint32_t>(i));
@@ -245,7 +234,56 @@ namespace viewer
         }
         const frame::PlaybackRange all = frame::playback_range(scene, frame::ALL_ANIMATIONS);
         m_all_span = all.end - all.start;
+    }
+
+    void State::replace_scene(
+        const scene::Scene &scene, const LaunchCamera &camera, const frame::FrameInput &input, bool reload
+    )
+    {
+        take_scene(scene);
+        m_scene_pose.reset();
+        m_held = 0;
+        m_clock_from.reset();
+        m_launch = camera;
+        const auto valid = [](uint32_t index, size_t count) { return index == scene::NONE || index < count; };
+        if (reload)
+        {
+            m_camera.scene_center = camera.scene_center;
+            m_camera.scene_radius = camera.scene_radius;
+            if (!valid(m_camera.scene_camera, m_scene_cameras.size()))
+            {
+                m_camera.scene_camera = scene::NONE;
+            }
+            const bool all = m_input.animation == frame::ALL_ANIMATIONS;
+            if (!all && !valid(m_input.animation, m_animation_names.size()))
+            {
+                m_input.animation = input.animation;
+            }
+            if (!valid(m_input.variant, m_variant_names.size()))
+            {
+                m_input.variant = input.variant;
+            }
+        }
+        else
+        {
+            m_camera = camera;
+            m_input.up = input.up;
+            m_input.animation = input.animation;
+            m_input.time = input.time;
+            m_input.variant = input.variant;
+            m_input.headlight = input.headlight;
+            m_headlight_automatic = input.headlight && !m_headlight_option;
+        }
         commit_camera();
+    }
+
+    void State::cycle_variant(int step)
+    {
+        // The file's default sits after the last variant in the ring.
+        const auto count = static_cast<int64_t>(m_variant_names.size());
+        const int64_t current = m_input.variant == scene::NONE ? count : m_input.variant;
+        const int64_t next = (current + step + count + 1) % (count + 1);
+        m_input.variant = next == count ? scene::NONE : static_cast<uint32_t>(next);
     }
 
     Changes State::apply(Action action, Clock::time_point now, const Pointer &pointer)
@@ -365,6 +403,17 @@ namespace viewer
             cycle_camera(action == Action::NextCamera ? 1 : -1);
             changes.render = commit_camera();
             return changes;
+        case Action::NextVariant:
+        case Action::PreviousVariant:
+            if (m_variant_names.empty())
+            {
+                show_message({ "This file has no material variants", MessageKind::Info }, now);
+                changes.hud = true;
+                return changes;
+            }
+            cycle_variant(action == Action::NextVariant ? 1 : -1);
+            changes.render = true;
+            return changes;
         case Action::CycleUp:
             m_input.up = m_input.up == scene::Axis::PosY ? scene::Axis::PosZ : scene::Axis::PosY;
             show_message({ "Up axis: " + std::string(axis_name(m_input.up)), MessageKind::Info }, now);
@@ -388,6 +437,16 @@ namespace viewer
                 m_camera.orbit = exact_camera(p.position, *pointer.surface, rotate(p.orientation, { 0.0, 1.0, 0.0 }));
             }
             changes.render = commit_camera();
+            return changes;
+        case Action::NextFile:
+        case Action::PreviousFile:
+            changes.file_step = action == Action::NextFile ? 1 : -1;
+            return changes;
+        case Action::Reload:
+            changes.reload = true;
+            return changes;
+        case Action::Screenshot:
+            changes.screenshot = true;
             return changes;
         default:
             break;
@@ -437,11 +496,6 @@ namespace viewer
             }
             changes.render = true;
             return changes;
-        }
-        if (!pending_task(action).empty())
-        {
-            show_message({ std::string(info(action).name) + " is not available yet", MessageKind::Info }, now);
-            changes.hud = true;
         }
         return changes;
     }
@@ -911,6 +965,11 @@ namespace viewer
         if (m_camera.first_person)
         {
             state.first_person_speed = m_walk_speed;
+        }
+        state.loading = m_loading;
+        if (!m_variant_names.empty())
+        {
+            state.variant = m_input.variant < m_variant_names.size() ? m_variant_names[m_input.variant] : "default";
         }
         state.orthographic =
             m_input.scene_camera == scene::NONE && m_input.camera.projection == scene::Projection::Orthographic;

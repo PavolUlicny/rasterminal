@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace viewer
@@ -36,6 +37,11 @@ namespace viewer
         // The up axis changed, which moves the scene's bounds: the app frames a new launch camera
         // for them (State::relaunch).
         bool reframe = false;
+        // Requests the app carries out: open the file `file_step` places along the list, load the
+        // file again, or save a screenshot.
+        int32_t file_step = 0;
+        bool reload = false;
+        bool screenshot = false;
         bool quit = false;
 
         Changes &operator|=(const Changes &other) noexcept
@@ -45,6 +51,9 @@ namespace viewer
             hud = hud || other.hud;
             help = help || other.help;
             reframe = reframe || other.reframe;
+            file_step = other.file_step != 0 ? other.file_step : file_step;
+            reload = reload || other.reload;
+            screenshot = screenshot || other.screenshot;
             quit = quit || other.quit;
             return *this;
         }
@@ -76,9 +85,6 @@ namespace viewer
         dvec3 up;   // the camera's +Y
     };
 
-    // The task in PLAN 10 that wires an action, or empty when it works now.
-    [[nodiscard]] std::string_view pending_task(Action action) noexcept;
-
     class State
     {
       public:
@@ -97,8 +103,7 @@ namespace viewer
         );
 
         // One press of an action's binding, with the mouse input of drag and wheel actions. While
-        // the help screen is open only `help` and `quit` act. An action that is not wired yet
-        // shows a message naming it. With a scene camera active, a camera action other than
+        // the help screen is open only `help` and `quit` act. With a scene camera active, a camera action other than
         // `reset` first switches to a free orbit at that camera's pose.
         Changes apply(Action action, Clock::time_point now, const Pointer &pointer = {});
 
@@ -119,6 +124,15 @@ namespace viewer
         // Lets go of every held key, as when the terminal stops reporting them (suspend).
         void release_all() noexcept { m_held = 0; }
 
+        // Another file, or the same one again, replaced the scene. `camera` and `input` are its
+        // launch camera and frame input (viewer::launch_input with this state's look); the look,
+        // the HUD and the clocks' settings stay. A new file starts from them. A reload keeps the
+        // camera, the up axis and the animation, variant and scene camera chosen, where the
+        // scene still has them.
+        void replace_scene(
+            const scene::Scene &scene, const LaunchCamera &camera, const frame::FrameInput &input, bool reload
+        );
+
         // Replaces the launch camera, and the camera now, after the up axis changed. The active
         // scene camera and first-person mode stay.
         void relaunch(const LaunchCamera &camera);
@@ -134,6 +148,9 @@ namespace viewer
         bool expire_messages(Clock::time_point now);
         // When the shown message expires, if one is shown.
         [[nodiscard]] std::optional<Clock::time_point> message_deadline() const;
+
+        // What the bar says about a file loading in the background; nothing when none is.
+        void set_loading(std::optional<std::string> text) { m_loading = std::move(text); }
 
         [[nodiscard]] bool hud_visible() const noexcept { return m_hud; }
         [[nodiscard]] bool fps_shown() const noexcept { return m_fps; }
@@ -163,6 +180,10 @@ namespace viewer
         void walk(uint32_t held, double seconds);
         // Steps the scene cameras `step` places along C's order: the free camera, then each one.
         void cycle_camera(int step);
+        // Steps the variants `step` places along V's order: each one, then the file's default.
+        void cycle_variant(int step);
+        // The cameras, animations and variants of `scene` that the state keeps.
+        void take_scene(const scene::Scene &scene);
         [[nodiscard]] bool walking() const noexcept { return m_camera.first_person && m_held != 0; }
         void leave_scene_camera();
         // Puts m_camera into the frame input; true when the frame changes.
@@ -183,6 +204,7 @@ namespace viewer
         LaunchCamera m_camera;
         LaunchCamera m_launch;
         std::vector<scene::Camera> m_scene_cameras;
+        std::vector<std::string> m_variant_names;
         std::optional<ScenePose> m_scene_pose;
         std::optional<BackgroundColor> m_background_color; // --background-color
         BackgroundDefaults m_backgrounds;
@@ -205,11 +227,13 @@ namespace viewer
         // The headlight is on because nothing else lights the scene (viewer::automatic_headlight),
         // until `L` turns it off.
         bool m_headlight_automatic;
+        bool m_headlight_option; // --headlight
         bool m_hud;
         bool m_fps;
         bool m_help = false;
         bool m_input_enabled;              // --input: the keys, `?` among them, act
         std::deque<HudMessage> m_messages; // the front one is shown
+        std::optional<std::string> m_loading;
         Clock::time_point m_message_end;
     };
 } // namespace viewer

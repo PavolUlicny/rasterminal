@@ -20,6 +20,7 @@ namespace viewer
     {
         // Higher stays longer as the bar narrows. Tags take TAG_PRIORITY down, one per tag.
         constexpr uint32_t FPS_PRIORITY = 110;
+        constexpr uint32_t LOADING_PRIORITY = 105;
         constexpr uint32_t MESSAGE_PRIORITY = 100;
         constexpr uint32_t FIRST_PERSON_PRIORITY = 90;
         constexpr uint32_t ANIMATION_PRIORITY = 80;
@@ -170,6 +171,11 @@ namespace viewer
     std::vector<ui::Field> hud_fields(const HudState &state)
     {
         std::vector<ui::Field> fields;
+        if (state.loading)
+        {
+            fields.push_back({ sanitize_controls(*state.loading), "Loading", LOADING_PRIORITY, 8, ui::Role::Dim,
+                               ui::Column::Left });
+        }
         if (state.message)
         {
             fields.push_back({ sanitize_controls(state.message->text),

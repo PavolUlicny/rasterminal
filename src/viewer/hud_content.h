@@ -42,6 +42,7 @@ namespace viewer
     struct HudState
     {
         std::optional<HudMessage> message;
+        std::optional<std::string> loading;       // a file loading in the background, and how far it is
         std::optional<double> first_person_speed; // set while first-person mode is on
         std::optional<HudAnimation> animation;    // set when the file has animations
         std::optional<std::string> scene_camera;  // name of the active scene camera, if one is

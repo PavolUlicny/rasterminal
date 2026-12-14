@@ -9,15 +9,19 @@
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
+#include "src/import/diagnostics.h"
 #include "src/input/bindings.h"
 #include "src/input/mapper.h"
 #include "src/math/dlinalg.h"
+#include "src/output/png/png.h"
 #include "src/output/presenter.h"
 #include "src/output/protocol.h"
 #include "src/output/sixel/sixel.h"
 #include "src/platform/control.h"
 #include "src/platform/expected.h"
 #include "src/platform/path.h"
+#include "src/platform/progress.h"
+#include "src/platform/stack_thread.h"
 #include "src/platform/terminal_io.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/prepared_scene.h"
@@ -35,6 +39,8 @@
 #include "src/ui/terminal_cells.h"
 #include "src/viewer/actions.h"
 #include "src/viewer/config.h"
+#include "src/viewer/filename_template.h"
+#include "src/viewer/files.h"
 #include "src/viewer/hud_content.h"
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
@@ -42,17 +48,23 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <exception>
+#include <filesystem>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -148,11 +160,13 @@ namespace app
         }
 
         // The load warnings as one message: the first, and how many more there are.
-        std::optional<viewer::HudMessage> warnings_message(const Loaded &loaded, const frame::Runtime &runtime)
+        std::optional<viewer::HudMessage> warnings_message(
+            const importer::Diagnostics &import_notes, const prep::PreparedScene &scene, const frame::Runtime &runtime
+        )
         {
-            const std::array<const std::vector<std::string> *, 3> lists = { &loaded.import_notes.messages(),
-                                                                            &loaded.scene.notes, &runtime.notes() };
-            size_t count = loaded.import_notes.dropped();
+            const std::array<const std::vector<std::string> *, 3> lists = { &import_notes.messages(), &scene.notes,
+                                                                            &runtime.notes() };
+            size_t count = import_notes.dropped();
             const std::string *first = nullptr;
             for (const std::vector<std::string> *list : lists)
             {
@@ -204,13 +218,26 @@ namespace app
             return entries;
         }
 
+        std::string file_name(const std::string &path)
+        {
+            return platform::path_utf8(platform::utf8_path(path).filename());
+        }
+
+        // How often a background load's progress is read, which is also how soon its end is
+        // noticed.
+        constexpr std::chrono::milliseconds LOAD_POLL{ 100 };
+        constexpr uint32_t SCREENSHOT_HEIGHT = 1080; // with the view's aspect, when --screenshot-size is unset
+
         // Input to viewer state, then a frame, the help screen or the HUD row alone, then a wait
         // until input or the next deadline.
         class Loop
         {
           public:
+            // `files` is the file list, the first of which is loaded. The loop takes the backend
+            // over, since the scenes it loads later must outlive it.
             Loop(
                 const viewer::Settings &settings,
+                std::vector<std::string> files,
                 Loaded &loaded,
                 platform::ThreadPool &pool,
                 terminal::Session &session,
@@ -219,7 +246,8 @@ namespace app
                 viewer::State &state,
                 uint64_t auto_budget
             )
-                : m_loaded(loaded), m_session(session), m_reader(session.input_reader()),
+                : m_pool(pool), m_files(std::move(files)), m_loaded(loaded), m_scene(&loaded.scene),
+                  m_backend(std::move(loaded.backend)), m_session(session), m_reader(session.input_reader()),
                   m_mapper(
                       bindings, { .key_releases = session.capabilities().kitty_keyboard, .no_input = !settings.input }
                   ),
@@ -228,11 +256,12 @@ namespace app
                       presenter.traits().needs_cell_size || (session.capabilities().pixel_mouse && settings.input)
                   ),
                   m_presenter(presenter), m_cells(color_mode(settings, session.capabilities())), m_state(state),
-                  m_settings(settings), m_runtime(loaded.scene, &pool), m_pacer(settings.max_fps),
-                  m_help(help_entries(bindings)),
+                  m_settings(settings), m_runtime(std::make_unique<frame::Runtime>(loaded.scene, &pool)),
+                  m_pacer(settings.max_fps), m_help(help_entries(bindings)),
                   m_supersample{ .asked = settings.supersample, .auto_budget = auto_budget, .note = {} }
             {
                 m_mapper.set_first_person(state.first_person());
+                watch(Clock::now());
             }
 
             // The size and layout the first frame renders at.
@@ -242,7 +271,7 @@ namespace app
             [[nodiscard]] const frame::Runtime &prepare()
             {
                 update();
-                return m_runtime;
+                return *m_runtime;
             }
 
             // Runs until quit; the status for a clean exit.
@@ -264,6 +293,11 @@ namespace app
                     if (!follow_size())
                     {
                         return 0;
+                    }
+                    poll_load(now);
+                    if (!m_load && m_watch.changed(now))
+                    {
+                        request_file(m_file, true, now);
                     }
                     if (m_state.expire_messages(now))
                     {
@@ -298,6 +332,43 @@ namespace app
                 bool hud = false;
             };
 
+            // A file loading on a thread of its own while the old scene stays on screen.
+            struct Load
+            {
+                Load(
+                    size_t file_index,
+                    bool is_reload,
+                    const viewer::Settings &settings,
+                    const std::string &path,
+                    platform::ThreadPool &pool
+                )
+                    : file(file_index), reload(is_reload),
+                      job(platform::LOAD_STACK_BYTES,
+                          [this, &settings, path, &pool] { return load_scene(settings, path, pool, progress, notes); })
+                {
+                }
+                Load(const Load &) = delete;
+                Load &operator=(const Load &) = delete;
+                Load(Load &&) = delete;
+                Load &operator=(Load &&) = delete;
+                // The job's thread joins after this, when `job` is destroyed.
+                ~Load() { progress.cancel(); }
+
+                size_t file;
+                bool reload;
+                bool uploading = false; // the job is done; the upload follows the next draw
+                platform::Progress progress;
+                importer::Diagnostics notes;
+                // Declared last: the job reads the members above.
+                platform::StackJob<platform::Expected<prep::PreparedScene, std::string>> job;
+            };
+
+            struct FileRequest
+            {
+                size_t file = 0;
+                bool reload = false;
+            };
+
             // Applies waiting input; false on quit.
             bool take_input(Clock::time_point now)
             {
@@ -329,7 +400,7 @@ namespace app
                 if (m_state.help_open() && event.type == terminal::InputEvent::Type::Key &&
                     event.key.key == terminal::keys::ESC && event.key.kind != terminal::KeyKind::Release)
                 {
-                    apply(m_state.close_help());
+                    apply(m_state.close_help(), now);
                     return true;
                 }
                 const std::optional<input::Result> result = m_mapper.feed(event, now);
@@ -373,7 +444,7 @@ namespace app
                 }
                 const viewer::Changes changes = m_state.apply(action, now, pointer);
                 m_mapper.set_first_person(m_state.first_person());
-                apply(changes);
+                apply(changes, now);
                 return !changes.quit;
             }
 
@@ -391,7 +462,7 @@ namespace app
                 {
                     return std::nullopt;
                 }
-                const float depth = m_loaded.backend->depth_at(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+                const float depth = m_backend->depth_at(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
                 return viewer::surface_point(m_desc.view, pointer.x, pointer.y, depth);
             }
 
@@ -400,22 +471,39 @@ namespace app
             {
                 viewer::Settings settings = m_settings;
                 settings.up = m_state.frame_input().up;
-                const prep::WorldBounds bounds = frame::world_bounds(m_loaded.scene, settings.up);
-                const double aspect = m_render.height == 0
-                                          ? 1.0
-                                          : static_cast<double>(m_render.width) / static_cast<double>(m_render.height);
-                const auto camera = viewer::launch_camera(settings, m_loaded.scene.metadata, bounds, aspect);
+                const prep::WorldBounds bounds = frame::world_bounds(*m_scene, settings.up);
+                const auto camera = viewer::launch_camera(settings, m_scene->metadata, bounds, aspect());
                 if (camera)
                 {
                     m_state.relaunch(*camera);
                 }
             }
 
-            void apply(const viewer::Changes &changes)
+            [[nodiscard]] double aspect() const
+            {
+                return m_render.height == 0
+                           ? 1.0
+                           : static_cast<double>(m_render.width) / static_cast<double>(m_render.height);
+            }
+
+            void apply(const viewer::Changes &changes, Clock::time_point now)
             {
                 if (changes.reframe)
                 {
                     reframe();
+                }
+                if (changes.file_step != 0)
+                {
+                    step_file(changes.file_step, now);
+                }
+                if (changes.reload)
+                {
+                    const size_t file = target_file();
+                    request_file(file, file == m_file, now);
+                }
+                if (changes.screenshot)
+                {
+                    screenshot(now);
                 }
                 if (changes.viewport)
                 {
@@ -465,6 +553,340 @@ namespace app
                 return pointer;
             }
 
+            // Watches the file on screen, with --watch.
+            void watch(Clock::time_point now)
+            {
+                if (m_settings.watch)
+                {
+                    m_watch = viewer::FileWatch(m_files[m_file], now);
+                }
+            }
+
+            // The file the next file key steps from: the one loading or asked for last.
+            [[nodiscard]] size_t target_file() const
+            {
+                if (m_queued)
+                {
+                    return m_queued->file;
+                }
+                return m_load ? m_load->file : m_file;
+            }
+
+            void step_file(int32_t step, Clock::time_point now)
+            {
+                const size_t count = m_files.size();
+                if (count < 2)
+                {
+                    m_state.show_message({ "There is no other file", viewer::MessageKind::Info }, now);
+                    m_need.hud = true;
+                    return;
+                }
+                const size_t magnitude = static_cast<size_t>(std::abs(step)) % count;
+                const size_t offset = step > 0 ? magnitude : count - magnitude;
+                request_file((target_file() + offset) % count, false, now);
+            }
+
+            // Loads `file` in the background, or queues it behind the load running, which it
+            // cancels. Asking for the file on screen again without `reload` drops both. A cancelled
+            // load runs on until it notices, and poll_load discards it, so no request waits for it.
+            void request_file(size_t file, bool reload, Clock::time_point now)
+            {
+                if (!m_load)
+                {
+                    start_load({ .file = file, .reload = reload }, now);
+                    return;
+                }
+                if (file == m_load->file && reload == m_load->reload && !m_load->progress.cancelled())
+                {
+                    m_queued.reset();
+                    return;
+                }
+                m_load->progress.cancel();
+                if (file == m_file && !reload)
+                {
+                    m_queued.reset();
+                }
+                else
+                {
+                    m_queued = FileRequest{ .file = file, .reload = reload };
+                }
+                show_load_progress();
+            }
+
+            void start_load(FileRequest request, Clock::time_point now)
+            {
+                m_load =
+                    std::make_unique<Load>(request.file, request.reload, m_settings, m_files[request.file], m_pool);
+                show_load_progress();
+                m_load_poll = now + LOAD_POLL;
+            }
+
+            // The bar names the file that will load next, with the stage of its load once it runs.
+            void show_load_progress()
+            {
+                std::optional<std::string> text;
+                if (m_queued)
+                {
+                    text = "Loading " + file_name(m_files[m_queued->file]);
+                }
+                else if (!m_load->progress.cancelled())
+                {
+                    text = load_text();
+                }
+                if (m_state.hud(std::nullopt).loading != text)
+                {
+                    m_state.set_loading(std::move(text));
+                    m_need.hud = true;
+                }
+            }
+
+            [[nodiscard]] std::string load_text() const
+            {
+                const platform::Progress::Snapshot snapshot = m_load->progress.snapshot();
+                std::string text = "Loading " + file_name(m_files[m_load->file]);
+                if (*snapshot.stage != '\0')
+                {
+                    text += ": ";
+                    text += snapshot.stage;
+                    if (snapshot.total > 0)
+                    {
+                        text +=
+                            ' ' + std::to_string(std::min<uint64_t>(snapshot.done * 100 / snapshot.total, 100)) + '%';
+                    }
+                }
+                return text;
+            }
+
+            // Follows the background load: its progress while it runs, then a queued file, or the
+            // upload and the new scene. A failed load keeps the scene on screen and shows why.
+            void poll_load(Clock::time_point now)
+            {
+                if (!m_load)
+                {
+                    return;
+                }
+                if (!m_load->uploading)
+                {
+                    if (now < m_load_poll)
+                    {
+                        return;
+                    }
+                    m_load_poll = now + LOAD_POLL;
+                    if (m_load->job.result().wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                    {
+                        show_load_progress();
+                        return;
+                    }
+                }
+                if (m_queued)
+                {
+                    const FileRequest next = *m_queued;
+                    m_queued.reset();
+                    m_load.reset();
+                    start_load(next, now);
+                    return;
+                }
+                if (m_load->progress.cancelled())
+                {
+                    m_load.reset();
+                    m_state.set_loading(std::nullopt);
+                    m_need.hud = true;
+                    return;
+                }
+                if (!m_load->uploading)
+                {
+                    // The upload blocks the loop, so the bar says so first.
+                    m_load->uploading = true;
+                    m_state.set_loading("Loading " + file_name(m_files[m_load->file]) + ": upload");
+                    m_need.hud = true;
+                    return;
+                }
+                const std::unique_ptr<Load> load = std::move(m_load);
+                m_state.set_loading(std::nullopt);
+                m_need.hud = true;
+                std::optional<std::string> error;
+                try
+                {
+                    platform::Expected<prep::PreparedScene, std::string> loaded = load->job.result().get();
+                    if (loaded)
+                    {
+                        install(std::make_unique<prep::PreparedScene>(std::move(*loaded)), *load, now);
+                        return;
+                    }
+                    error = std::move(loaded.error());
+                }
+                catch (const std::exception &e)
+                {
+                    error = e.what();
+                }
+                m_state.show_message(
+                    { file_name(m_files[load->file]) + ": " + *error, viewer::MessageKind::Error }, now
+                );
+            }
+
+            struct SceneLaunch
+            {
+                viewer::LaunchCamera camera;
+                frame::FrameInput input;
+                std::optional<std::string> note; // why the options naming scene items did not apply
+            };
+
+            // The launch camera and frame input for `scene` from the options, about the up axis on
+            // screen for a reload.
+            [[nodiscard]] platform::Expected<SceneLaunch, std::string>
+            launch_scene(const prep::PreparedScene &scene, bool reload) const
+            {
+                viewer::Settings settings = m_settings;
+                if (reload)
+                {
+                    settings.up = m_state.frame_input().up;
+                }
+                const auto attempt = [&](const viewer::Settings &options
+                                     ) -> platform::Expected<SceneLaunch, std::string>
+                {
+                    const prep::WorldBounds bounds = frame::world_bounds(scene, options.up);
+                    auto camera = viewer::launch_camera(options, scene.metadata, bounds, aspect());
+                    if (!camera)
+                    {
+                        return platform::Unexpected{ std::move(camera.error()) };
+                    }
+                    auto input = viewer::launch_input(
+                        options, scene.metadata, *camera, m_state.frame_input().look, std::max(m_render.width, 1U),
+                        std::max(m_render.height, 1U)
+                    );
+                    if (!input)
+                    {
+                        return platform::Unexpected{ std::move(input.error()) };
+                    }
+                    return SceneLaunch{ .camera = *camera, .input = *input, .note = {} };
+                };
+                auto launched = attempt(settings);
+                if (launched)
+                {
+                    return launched;
+                }
+                // --camera, --animation and --variant can name what this file lacks.
+                settings.camera.reset();
+                settings.animation = {};
+                settings.variant.reset();
+                auto fallback = attempt(settings);
+                if (fallback)
+                {
+                    fallback->note = std::move(launched.error());
+                }
+                return fallback;
+            }
+
+            // Uploads the loaded scene and puts it on screen in place of the old one. An upload
+            // that throws has already dropped the old scene, so its error ends the loop.
+            void install(std::unique_ptr<prep::PreparedScene> scene, const Load &load, Clock::time_point now)
+            {
+                const std::string name = file_name(m_files[load.file]);
+                auto launched = launch_scene(*scene, load.reload);
+                if (!launched)
+                {
+                    m_state.show_message({ name + ": " + launched.error(), viewer::MessageKind::Error }, now);
+                    return;
+                }
+                platform::Progress progress;
+                m_backend->upload(*scene, progress);
+                m_backend->release_uploaded(*scene);
+                m_image = nullptr;
+                m_runtime.reset();
+                m_owned = std::move(scene);
+                if (m_scene == &m_loaded.scene)
+                {
+                    m_loaded.scene = prep::PreparedScene{};
+                }
+                m_scene = m_owned.get();
+                m_runtime = std::make_unique<frame::Runtime>(*m_scene, &m_pool);
+                m_file = load.file;
+                watch(now);
+                m_session.set_title(name);
+
+                m_state.replace_scene(m_scene->metadata, launched->camera, launched->input, load.reload);
+                m_mapper.set_first_person(m_state.first_person());
+                // The runtime's notes come with its first update.
+                update();
+                if (load.reload)
+                {
+                    m_state.show_message({ "Reloaded " + name, viewer::MessageKind::Info }, now);
+                }
+                if (launched->note)
+                {
+                    m_state.queue_message({ *launched->note, viewer::MessageKind::Warning }, now);
+                }
+                if (std::optional<viewer::HudMessage> warnings = warnings_message(load.notes, *m_scene, *m_runtime))
+                {
+                    m_state.queue_message(std::move(*warnings), now);
+                }
+                m_need.render = true;
+            }
+
+            // Renders the view offscreen at --screenshot-size, as --output would, and saves it.
+            // The next frame renders at the interactive size again.
+            void screenshot(Clock::time_point now)
+            {
+                viewer::PixelSize size{ .width = 0, .height = SCREENSHOT_HEIGHT };
+                if (m_settings.screenshot_size)
+                {
+                    size = *m_settings.screenshot_size;
+                }
+                else
+                {
+                    size.width = std::max(1U, static_cast<uint32_t>(std::lround(aspect() * SCREENSHOT_HEIGHT)));
+                }
+                const auto supersample = choose_supersample(
+                    m_settings.supersample, PNG_SAMPLE_BUDGET, size.width, size.height, m_backend->limits()
+                );
+                if (!supersample)
+                {
+                    m_state.show_message({ "Screenshot: " + supersample.error(), viewer::MessageKind::Error }, now);
+                    m_need.hud = true;
+                    return;
+                }
+                frame::FrameInput input = m_state.frame_input();
+                input.output_width = size.width;
+                input.output_height = size.height;
+                input.supersample = supersample->factor;
+                // The look --output renders with, rather than the presenter's.
+                input.look.dither = true;
+                input.look.fxaa = m_settings.fxaa.value_or(viewer::PNG_DEFAULTS.fxaa);
+                input.look.transparent_background = m_settings.transparent_background;
+                frame::FrameDesc desc;
+                m_runtime->update(input, desc);
+                const render::Image &image = m_backend->render(desc);
+                m_image = nullptr;
+                m_need.render = true;
+
+                const auto name = viewer::FilenameTemplate::parse(m_settings.screenshot_file);
+                if (!name)
+                {
+                    throw std::logic_error("--screenshot-file passed validation: " + name.error());
+                }
+                const std::string model = viewer::model_name(m_files[m_file]);
+                const std::string date = viewer::template_date(std::time(nullptr));
+                viewer::TemplateFields fields{ .model = model, .n = 1, .frame = 0, .date = date };
+                fields.n = name->first_unused(
+                    fields, 1,
+                    [](const std::string &candidate)
+                    {
+                        std::error_code error;
+                        return std::filesystem::exists(platform::utf8_path(candidate), error) || error;
+                    }
+                );
+                const std::string target = name->expand(fields);
+                std::string error;
+                if (output::write_png(image, target, error))
+                {
+                    m_state.show_message({ "Saved " + target, viewer::MessageKind::Info }, now);
+                }
+                else
+                {
+                    m_state.show_message({ target + ": " + error, viewer::MessageKind::Error }, now);
+                }
+            }
+
             void suspend()
             {
                 m_state.pause_clock();
@@ -501,8 +923,7 @@ namespace app
                     return;
                 }
                 auto choice = choose_supersample(
-                    m_supersample.asked, m_supersample.auto_budget, m_render.width, m_render.height,
-                    m_loaded.backend->limits()
+                    m_supersample.asked, m_supersample.auto_budget, m_render.width, m_render.height, m_backend->limits()
                 );
                 if (!choice)
                 {
@@ -607,14 +1028,14 @@ namespace app
                 m_fps.frame(now);
                 m_pacer.started(now);
                 update();
-                m_image = &m_loaded.backend->render(m_desc);
+                m_image = &m_backend->render(m_desc);
             }
 
             // The frame description for the state's input; a scene camera's pose goes back to
             // the state, which a camera action starts a free orbit from.
             void update()
             {
-                m_runtime.update(m_state.frame_input(), m_desc);
+                m_runtime->update(m_state.frame_input(), m_desc);
                 if (m_state.frame_input().scene_camera != scene::NONE)
                 {
                     const frame::View &view = m_desc.view;
@@ -675,13 +1096,34 @@ namespace app
                 {
                     earlier(m_pacer.next_start());
                 }
+                if (m_load)
+                {
+                    earlier(m_load->uploading ? Clock::now() : m_load_poll);
+                }
+                else if (const std::optional<Clock::time_point> poll = m_watch.next_poll())
+                {
+                    earlier(*poll);
+                }
                 return next;
             }
 
             // Input, a resize and control requests end the wait; the next pass reads what changed.
             void wait(std::optional<Clock::time_point> until) const { m_reader.wait(until); }
 
+            platform::ThreadPool &m_pool;
+            std::vector<std::string> m_files;
+            size_t m_file = 0; // the file on screen
             Loaded &m_loaded;
+            // The scene on screen: the first file's in m_loaded until another replaces it, then
+            // m_owned.
+            prep::PreparedScene *m_scene;
+            std::unique_ptr<prep::PreparedScene> m_owned;
+            // Declared after the scenes, which it may render from in place until it is destroyed.
+            std::unique_ptr<render::Backend> m_backend;
+            std::unique_ptr<Load> m_load;
+            std::optional<FileRequest> m_queued; // asked for while m_load runs, which it replaces
+            Clock::time_point m_load_poll;
+            viewer::FileWatch m_watch;
             terminal::Session &m_session;
             terminal::InputReader m_reader;
             input::Mapper m_mapper;
@@ -690,7 +1132,7 @@ namespace app
             ui::TerminalCells m_cells;
             viewer::State &m_state;
             const viewer::Settings &m_settings;
-            frame::Runtime m_runtime;
+            std::unique_ptr<frame::Runtime> m_runtime; // reads *m_scene
             frame::FrameDesc m_desc;
             FpsCounter m_fps;
             FramePacer m_pacer;
@@ -720,7 +1162,7 @@ namespace app
         // The terminal part of startup and the loop; the session is gone when this returns.
         int run_session(
             const viewer::Settings &settings,
-            const std::string &file,
+            const std::vector<std::string> &files,
             Loaded &loaded,
             const frame::Look &first_look,
             platform::ThreadPool &pool,
@@ -774,7 +1216,7 @@ namespace app
             viewer::State state(
                 settings, launched->input, launched->camera, loaded.scene.metadata, defaults.backgrounds
             );
-            Loop loop(settings, loaded, pool, *session, *presenter, bindings, state, auto_budget);
+            Loop loop(settings, files, loaded, pool, *session, *presenter, bindings, state, auto_budget);
             std::string error;
             try
             {
@@ -786,11 +1228,12 @@ namespace app
                 {
                     state.queue_message({ "CPU backend: " + *loaded.fallback, viewer::MessageKind::Warning }, now);
                 }
-                if (std::optional<viewer::HudMessage> warnings = warnings_message(loaded, runtime))
+                if (std::optional<viewer::HudMessage> warnings =
+                        warnings_message(loaded.import_notes, loaded.scene, runtime))
                 {
                     state.queue_message(std::move(*warnings), now);
                 }
-                session->set_title(platform::path_utf8(platform::utf8_path(file).filename()));
+                session->set_title(file_name(files.front()));
                 // Mouse reporting stays on with --no-input, so the wheel does not scroll the
                 // terminal or turn into arrow keys.
                 session->enter(true);
@@ -841,13 +1284,15 @@ namespace app
         return bindings;
     }
 
-    int run_interactive(const viewer::Settings &settings, const std::string &file, const input::Bindings &bindings)
+    int run_interactive(
+        const viewer::Settings &settings, const std::vector<std::string> &files, const input::Bindings &bindings
+    )
     {
         platform::ThreadPool pool(thread_count(settings));
         // The presenter's defaults replace these once the session picks it.
         const frame::Look first_look = viewer::launch_look(settings, viewer::KITTY_DEFAULTS);
         ProgressLine line(stderr, platform::is_tty(2));
-        auto loaded = start(settings, file, first_look, pool, line);
+        auto loaded = start(settings, files.front(), first_look, pool, line);
         if (!loaded)
         {
             return fail(loaded.error());
@@ -867,7 +1312,7 @@ namespace app
             {
                 return fail("cannot install the signal handlers");
             }
-            status = run_session(settings, file, **loaded, first_look, pool, bindings);
+            status = run_session(settings, files, **loaded, first_look, pool, bindings);
         }
         return platform::finish_termination(status);
     }

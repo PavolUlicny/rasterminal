@@ -357,6 +357,26 @@ class HeadlessTest(unittest.TestCase):
         self.assertIn("--screenshot-file", proc.stderr.decode(errors="replace"))
         self.assertEqual(list(self.tmp.iterdir()), [])
 
+    # A directory stands for the models in it, so --output takes one holding a single model and
+    # rejects one holding more, or none.
+    def test_directories(self):
+        models = self.tmp / "models"
+        models.mkdir()
+        (models / "a.gltf").write_text(moving_triangle())
+        (models / "readme.txt").write_text("")
+        proc = self.run_binary("--output", self.tmp / "out.png", "--backend", "cpu", "--size", "16x8", models)
+        self.assert_ok(proc)
+        self.assertEqual(read_png(self.tmp / "out.png")[:2], (16, 8))
+        (models / "b.gltf").write_text(moving_triangle())
+        proc = self.run_binary("--output", self.tmp / "two.png", models)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("the paths given name 2", proc.stderr.decode(errors="replace"))
+        empty = self.tmp / "empty"
+        empty.mkdir()
+        proc = self.run_binary("--output", self.tmp / "none.png", empty)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("no file in this directory", proc.stderr.decode(errors="replace"))
+
     def test_png_to_stdout(self):
         proc = self.run_binary("--output", "-", "--backend", "cpu", "--size", "16x8", FIXTURE)
         self.assert_ok(proc)
