@@ -319,7 +319,8 @@ namespace render::cpu
             out[2] = v.z;
         }
 
-        // The shading variant of a look that shades surfaces.
+        // The shading variant of a look. The Wireframe style shades only points and lines, as Unlit
+        // does (tasks/5-common.md 3.9).
         ShadeStyle shade_style(const frame::Look &look)
         {
             switch (look.style)
@@ -328,9 +329,9 @@ namespace render::cpu
                 return look.solid_lighting == frame::SolidLighting::Matcap ? ShadeStyle::SolidMatcap
                                                                            : ShadeStyle::SolidStudio;
             case frame::Style::Unlit:
+            case frame::Style::Wireframe:
                 return ShadeStyle::Unlit;
             case frame::Style::Pbr:
-            case frame::Style::Wireframe:
                 break;
             }
             return ShadeStyle::Pbr;
@@ -363,9 +364,10 @@ namespace render::cpu
         constexpr size_t INSTANCE_GRAIN = 64;
         constexpr size_t DRAW_GRAIN = 256;
 
-        // Whether the front end draws `draw`'s triangles, those of opaque, masked and blend draws.
-        // The front end runs at the same time and reports draws naming instances, meshes or
-        // primitives that do not exist; this skips them.
+        // Whether the front end draws `draw`: the triangles of opaque, masked and blend draws, which
+        // the Wireframe style draws as lines, and points and lines. The front end runs at the same
+        // time and reports draws naming instances, meshes or primitives that do not exist; this
+        // skips them.
         bool shades_with(
             const frame::Draw &draw,
             const frame::FrameDesc &frame,
@@ -373,7 +375,9 @@ namespace render::cpu
             const ShadeScene &shade
         )
         {
-            const bool drawn = draw.draw_class == frame::DrawClass::Opaque ||
+            const bool points = draw.draw_class == frame::DrawClass::Points;
+            const bool lines = draw.draw_class == frame::DrawClass::Lines;
+            const bool drawn = points || lines || draw.draw_class == frame::DrawClass::Opaque ||
                                draw.draw_class == frame::DrawClass::Mask || draw.draw_class == frame::DrawClass::Blend;
             if (!drawn || draw.instance_count == 0 || scene == nullptr ||
                 draw.first_instance > frame.instances.size() ||
@@ -383,8 +387,10 @@ namespace render::cpu
                 return false;
             }
             const prep::PreparedPrimitive &primitive = scene->meshes[draw.mesh].primitives[draw.primitive];
-            if (primitive.topology != scene::Topology::Triangles || primitive.indices.size() < 3 ||
-                primitive.positions.empty())
+            const scene::Topology topology =
+                points ? scene::Topology::Points : (lines ? scene::Topology::Lines : scene::Topology::Triangles);
+            const size_t least = points ? 0 : (lines ? 2 : 3);
+            if (primitive.topology != topology || primitive.indices.size() < least || primitive.positions.empty())
             {
                 return false;
             }
@@ -400,7 +406,8 @@ namespace render::cpu
             const std::vector<ShadeMaterial> &materials,
             const frame::Draw &draw,
             const frame::InstanceTransform &transform,
-            const mat4 &clip_from_camera
+            const mat4 &clip_from_camera,
+            uint32_t supersample
         )
         {
             const prep::PreparedPrimitive &primitive = scene.meshes[draw.mesh].primitives[draw.primitive];
@@ -414,9 +421,21 @@ namespace render::cpu
             s.tangents = normal_mapped && primitive.tangents.size() == vertices ? primitive.tangents.data() : nullptr;
             s.indices = primitive.indices.data();
             s.material = &material;
-            s.edge_masks =
-                primitive.edge_masks.size() == primitive.indices.size() / 3 ? primitive.edge_masks.data() : nullptr;
-            s.winding = draw.flip_winding ? -1.0f : 1.0f;
+            if (draw.draw_class == frame::DrawClass::Points || draw.draw_class == frame::DrawClass::Lines)
+            {
+                // Edges and the back-face highlight do not apply (tasks/5-common.md 3.8).
+                const bool sphere = draw.point_shape == frame::PointShape::Sphere;
+                s.element = draw.draw_class == frame::DrawClass::Lines
+                                ? ElementKind::Lines
+                                : (sphere ? ElementKind::SpherePoints : ElementKind::CirclePoints);
+                s.half = 0.5f * draw.size * static_cast<float>(supersample);
+            }
+            else
+            {
+                s.edge_masks =
+                    primitive.edge_masks.size() == primitive.indices.size() / 3 ? primitive.edge_masks.data() : nullptr;
+                s.winding = draw.flip_winding ? -1.0f : 1.0f;
+            }
             s.uv0 = !primitive.uvs.empty() && primitive.uvs[0].size() == vertices ? primitive.uvs[0].data() : nullptr;
             for (size_t k = 0; k < TEXTURE_SLOTS; ++k)
             {
@@ -806,10 +825,15 @@ namespace render::cpu
         }
         const std::vector<ShadeMaterial> &materials = look.textures ? shade.materials() : shade.untextured_materials();
         ShadeFrame out;
-        out.stand_in = look.style == frame::Style::Wireframe;
+        out.wire = look.style == frame::Style::Wireframe;
         out.style = shade_style(look);
         out.flat_shading = look.flat_shading;
-        if (!out.stand_in)
+        if (out.wire)
+        {
+            out.overlay = true;
+            copy3(out.wire_color, look.wire_color);
+        }
+        else
         {
             out.inspect = look.inspect;
             out.highlight = look.back_faces == frame::BackFaces::Highlighted;
@@ -862,10 +886,11 @@ namespace render::cpu
                 for (size_t i = first; i < end; ++i)
                 {
                     const uint32_t d = m_draw_of[i];
-                    m_instances[i] =
-                        d == NO_DRAW
-                            ? ShadeInstance{}
-                            : shade_instance(*scene, materials, frame.draws[d], frame.instances[i], clip_from_camera);
+                    m_instances[i] = d == NO_DRAW ? ShadeInstance{}
+                                                  : shade_instance(
+                                                        *scene, materials, frame.draws[d], frame.instances[i],
+                                                        clip_from_camera, view.supersample
+                                                    );
                     if (solid)
                     {
                         copy3(
@@ -960,6 +985,16 @@ namespace render::cpu
         copy3(
             out.toward_eye, unit({ view.inverse_view.m[2][0], view.inverse_view.m[2][1], view.inverse_view.m[2][2] })
         );
+        copy3(
+            out.view_right, unit({ view.inverse_view.m[0][0], view.inverse_view.m[0][1], view.inverse_view.m[0][2] })
+        );
+        copy3(out.view_up, unit({ view.inverse_view.m[1][0], view.inverse_view.m[1][1], view.inverse_view.m[1][2] }));
+        // View space's +z is the backward axis, so a unit step toward the eye is projection column 2.
+        out.toward_eye_z = view.projection.m[2][2];
+        out.toward_eye_w = view.projection.m[2][3];
+        out.pixel_world = view.render_width != 0 && view.projection.m[0][0] != 0.0f
+                              ? 2.0f / (static_cast<float>(view.render_width) * view.projection.m[0][0])
+                              : 0.0f;
         out.width = view.render_width;
         out.height = view.render_height;
         out.ndc_x = out.width != 0 ? 2.0f / static_cast<float>(out.width) : 0.0f;
@@ -967,7 +1002,8 @@ namespace render::cpu
         out.background = background;
         out.exposure = static_cast<float>(std::exp2(static_cast<double>(look.exposure)));
 
-        if (frame.ground.on)
+        // The Wireframe style draws no ground (tasks/5-common.md 3.9), and the front end bins none.
+        if (frame.ground.on && !out.wire)
         {
             m_ground_corners = ground_corners(frame.ground);
             m_ground = {};

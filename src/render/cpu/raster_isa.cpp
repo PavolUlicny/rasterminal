@@ -2,6 +2,7 @@
 // kernels_isa.cpp, whose table exports it.
 
 #include "src/math/linalg.h"
+#include "src/platform/compiler.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/raster.h"
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -333,6 +335,75 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
             }
         }
+        // Point or segment `element` of the pass (ElementDraw) in one tile, with id y the element's
+        // index with ELEMENT_PRIMITIVE. Its writes only raise depths, so the block floors stay
+        // below every stored depth, as for compact records. Out of line, so the triangle loop
+        // compiles as it does without elements.
+        template <bool Ids>
+        RASTERMINAL_NOINLINE void raster_element(const TileJob &job, size_t element, size_t &cursor) noexcept
+        {
+            const ElementDraw &draw =
+                reconstruct::element_draw(job.element_draws, job.element_draw_count, element, cursor);
+            uint32_t index = 0;
+            const uint32_t instance = reconstruct::element_instance(draw, element - draw.first, index);
+            const ShadeFrame &f = *job.shade;
+            uint32_t v[2];
+            reconstruct::element_vertices(draw.kind, draw.indices, index, v);
+            reconstruct::Element e;
+            if (!reconstruct::element_of(
+                    f, f.instances[instance].clip_rows, draw.kind, draw.half, draw.positions[v[0]],
+                    draw.positions[v[1]], e
+                ) ||
+                !reconstruct::element_quad(f, e))
+            {
+                return;
+            }
+            const auto tile_x = static_cast<int32_t>(job.x);
+            const auto tile_y = static_cast<int32_t>(job.y);
+            constexpr auto last = static_cast<int32_t>(TILE_SIZE - 1);
+            const int32_t x0 = std::max(e.quad.min_x - tile_x, 0);
+            const int32_t x1 = std::min(e.quad.max_x - tile_x, last);
+            const int32_t y0 = std::max(e.quad.min_y - tile_y, 0);
+            const int32_t y1 = std::min(e.quad.max_y - tile_y, last);
+            const simd::i32x8 lanes = simd::load(lane_index);
+            const uint32_t id = index | ELEMENT_PRIMITIVE;
+            const int32_t start = (x0 / 8) * 8;
+            reconstruct::QuadRows rows(e.quad, tile_x + start, tile_y + y0);
+            for (int32_t r = y0; r <= y1; ++r)
+            {
+                rows.next(lanes);
+                const simd::f32x8 py(static_cast<float>(tile_y + r) + 0.5f);
+                for (int32_t left = start; left <= x1; left += 8)
+                {
+                    const simd::i32x8 column = lanes + left;
+                    const simd::f32x8 px = simd::to_f32(column + tile_x) + 0.5f;
+                    const simd::m32x8 covered = reconstruct::element_covers(
+                        e, rows.covers(left - start) & (column >= x0) & (column <= x1), px, py
+                    );
+                    if (!simd::any(covered))
+                    {
+                        continue;
+                    }
+                    const simd::f32x8 z = reconstruct::element_depth(f, e, px, py);
+                    const size_t offset = (static_cast<size_t>(r) * TILE_SIZE) + static_cast<size_t>(left);
+                    const simd::f32x8 stored = simd::loadu(job.depth + offset);
+                    const simd::m32x8 nearer = covered & (z > stored);
+                    simd::storeu(job.depth + offset, simd::select(nearer, z, stored));
+                    if constexpr (Ids)
+                    {
+                        simd::storeu(
+                            job.instance + offset,
+                            simd::select(nearer, simd::u32x8(instance), simd::loadu(job.instance + offset))
+                        );
+                        simd::storeu(
+                            job.primitive + offset,
+                            simd::select(nearer, simd::u32x8(id), simd::loadu(job.primitive + offset))
+                        );
+                    }
+                }
+            }
+        }
+
         // Inlined by force: GCC leaves a large instantiation out of line even with one caller,
         // which would reduce raster_tile, the symbol tools/check_vectorized.py inspects, to a jump.
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -361,6 +432,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
             }
             std::array<float, TILE_BLOCKS> floors{};
+            size_t cursor = 0;
             for (size_t c = 0; c < job.chunk_count; ++c)
             {
                 const BinChunk &chunk = job.chunks[c];
@@ -378,6 +450,9 @@ namespace render::cpu::RASTERMINAL_ISA
                         break;
                     case COMPACT_ENTRY:
                         raster_compact<false, Ids>(job, chunk.compact[index]);
+                        break;
+                    case ELEMENT_ENTRY:
+                        raster_element<Ids>(job, chunk.first + index, cursor);
                         break;
                     default:
                         raster_compact<true, Ids>(job, chunk.compact[index]);

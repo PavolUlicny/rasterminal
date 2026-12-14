@@ -84,26 +84,38 @@ namespace render
             std::array<uint32_t, cpu::TILE_PIXELS> primitive{};
         };
 
-        cpu::TileJob tile_job(
-            const std::vector<cpu::BinChunk> &chunks,
-            const std::vector<cpu::BinChunk> &blend_chunks,
-            size_t tile,
-            uint32_t tiles_x,
-            TileTargets &targets,
-            const cpu::ShadeFrame &shade
-        )
+        // Tile `tile` of the front end's last run.
+        cpu::TileJob
+        tile_job(const cpu::FrontEnd &front_end, size_t tile, TileTargets &targets, const cpu::ShadeFrame &shade)
         {
-            return { .chunks = chunks.data(),
-                     .chunk_count = chunks.size(),
-                     .blend_chunks = blend_chunks.data(),
-                     .blend_chunk_count = blend_chunks.size(),
+            const uint32_t tiles_x = front_end.tiles_x();
+            return { .chunks = front_end.chunks().data(),
+                     .chunk_count = front_end.chunks().size(),
+                     .blend_chunks = front_end.blend_chunks().data(),
+                     .blend_chunk_count = front_end.blend_chunks().size(),
                      .tile = static_cast<uint32_t>(tile),
                      .x = static_cast<uint32_t>(tile % tiles_x) * cpu::TILE_SIZE,
                      .y = static_cast<uint32_t>(tile / tiles_x) * cpu::TILE_SIZE,
                      .depth = targets.depth.data(),
                      .instance = targets.instance.data(),
                      .primitive = targets.primitive.data(),
-                     .shade = &shade };
+                     .shade = &shade,
+                     .element_draws = front_end.element_draws().data(),
+                     .element_draw_count = front_end.element_draws().size(),
+                     .wire_chunks = front_end.wire_chunks().data(),
+                     .wire_chunk_count = front_end.wire_chunks().size(),
+                     .wire_draws = front_end.wire_draws().data(),
+                     .wire_draw_count = front_end.wire_draws().size() };
+        }
+
+        // Whether a Wireframe segment reaches the tile, without which a Wireframe frame's tile
+        // neither draws nor composites an overlay.
+        bool reaches_wire(const cpu::TileJob &tile)
+        {
+            return std::any_of(
+                tile.wire_chunks, tile.wire_chunks + tile.wire_chunk_count, [&tile](const cpu::BinChunk &chunk)
+                { return chunk.tile_start[tile.tile + 1] != chunk.tile_start[tile.tile]; }
+            );
         }
 
         // Frees a vector's buffer: assigning {} would keep it.
@@ -335,12 +347,11 @@ namespace render
                 }
                 const Clock::time_point shadowed = Clock::now();
                 const std::vector<cpu::BinChunk> &chunks = m_front_end.chunks();
-                const std::vector<cpu::BinChunk> &blend_chunks = m_front_end.blend_chunks();
                 const uint32_t tiles_x = m_front_end.tiles_x();
                 const size_t tiles = size_t{ tiles_x } * m_front_end.tiles_y();
                 shade.output = fit_output(frame, background, tiles_x, m_front_end.tiles_y());
                 m_direct = factor == 1 && shade.output.alpha == nullptr;
-                m_blended = !blend_chunks.empty();
+                m_blended = !m_front_end.blend_chunks().empty();
                 m_slots.resize(m_pool.concurrency());
                 for (SlotScratch &slot : m_slots)
                 {
@@ -369,13 +380,12 @@ namespace render
                     // that thread's cache between them.
                     m_pool.parallel_for(
                         tiles, 1,
-                        [this, &shade, &chunks, &blend_chunks, tiles_x](size_t first, size_t end, size_t slot)
+                        [this, &shade](size_t first, size_t end, size_t slot)
                         {
                             SlotScratch &scratch = m_slots[slot];
                             for (size_t t = first; t < end; ++t)
                             {
-                                const cpu::TileJob tile =
-                                    tile_job(chunks, blend_chunks, t, tiles_x, scratch.targets, shade);
+                                const cpu::TileJob tile = tile_job(m_front_end, t, scratch.targets, shade);
                                 const Clock::time_point begin = Clock::now();
                                 m_kernels.raster_tile(tile);
                                 const Clock::time_point rastered = Clock::now();
@@ -420,7 +430,7 @@ namespace render
                 {
                     return std::nullopt;
                 }
-                return m_queries.hit(m_query.instance.at(*at), m_query.primitive.at(*at));
+                return m_queries.hit(m_query.instance.at(*at), m_query.primitive.at(*at) & ~cpu::ELEMENT_PRIMITIVE);
             }
 
             [[nodiscard]] float depth_at(uint32_t x, uint32_t y) const override
@@ -465,8 +475,6 @@ namespace render
             void
             render_occluded(const frame::FrameDesc &frame, const cpu::ShadeFrame &shade, uint32_t tiles_x, size_t tiles)
             {
-                const std::vector<cpu::BinChunk> &chunks = m_front_end.chunks();
-                const std::vector<cpu::BinChunk> &blend_chunks = m_front_end.blend_chunks();
                 const cpu::AoFrame ao = m_ao.fit(frame, tiles_x, m_slots.size(), AO_SLICES, AO_STEPS);
                 for (SlotScratch &slot : m_slots)
                 {
@@ -474,13 +482,12 @@ namespace render
                 }
                 m_pool.parallel_for(
                     tiles, 1,
-                    [this, &shade, &ao, &chunks, &blend_chunks, tiles_x](size_t first, size_t end, size_t slot)
+                    [this, &shade, &ao](size_t first, size_t end, size_t slot)
                     {
                         SlotScratch &scratch = m_slots[slot];
                         for (size_t t = first; t < end; ++t)
                         {
-                            const cpu::TileJob tile =
-                                tile_job(chunks, blend_chunks, t, tiles_x, scratch.targets, shade);
+                            const cpu::TileJob tile = tile_job(m_front_end, t, scratch.targets, shade);
                             const Clock::time_point begin = Clock::now();
                             m_kernels.raster_tile(tile);
                             const Clock::time_point rastered = Clock::now();
@@ -493,13 +500,12 @@ namespace render
                 );
                 m_pool.parallel_for(
                     tiles, 1,
-                    [this, &shade, &ao, &chunks, &blend_chunks, tiles_x](size_t first, size_t end, size_t slot)
+                    [this, &shade, &ao](size_t first, size_t end, size_t slot)
                     {
                         SlotScratch &scratch = m_slots[slot];
                         for (size_t t = first; t < end; ++t)
                         {
-                            const cpu::TileJob tile =
-                                tile_job(chunks, blend_chunks, t, tiles_x, scratch.targets, shade);
+                            const cpu::TileJob tile = tile_job(m_front_end, t, scratch.targets, shade);
                             const Clock::time_point begin = Clock::now();
                             m_kernels.ao_tile(ao, tile);
                             scratch.ms[AO_MAIN] += ms_between(begin, Clock::now());
@@ -508,13 +514,13 @@ namespace render
                 );
                 m_pool.parallel_for(
                     tiles, 1,
-                    [this, &shade, &ao, &chunks, &blend_chunks, tiles_x](size_t first, size_t end, size_t slot)
+                    [this, &shade, &ao](size_t first, size_t end, size_t slot)
                     {
                         SlotScratch &scratch = m_slots[slot];
                         uint8_t *codes = m_ao.codes(slot);
                         for (size_t t = first; t < end; ++t)
                         {
-                            cpu::TileJob tile = tile_job(chunks, blend_chunks, t, tiles_x, scratch.targets, shade);
+                            cpu::TileJob tile = tile_job(m_front_end, t, scratch.targets, shade);
                             tile.ao = codes;
                             const Clock::time_point begin = Clock::now();
                             m_kernels.raster_tile(tile);
@@ -536,11 +542,12 @@ namespace render
             ) const
             {
                 float *planes = scratch.radiance.data();
+                const bool overlaid = shade.overlay && (!shade.wire || reaches_wire(tile));
                 const cpu::TileRadiance gray{ .r = planes,
                                               .g = planes + cpu::TILE_PIXELS,
                                               .b = planes + (size_t{ 2 } * cpu::TILE_PIXELS),
                                               .tr = planes + (size_t{ 3 } * cpu::TILE_PIXELS),
-                                              .overlay = shade.overlay ? scratch.overlay.data() : nullptr };
+                                              .overlay = overlaid ? scratch.overlay.data() : nullptr };
                 m_kernels.shade_tile(shade, tile, gray);
                 const Clock::time_point shaded = Clock::now();
                 const bool tinted = m_blended && transparency(shade, tile, scratch);
@@ -712,9 +719,7 @@ namespace render
                 const size_t tile = (size_t{ y / cpu::TILE_SIZE } * m_tiles_x) + (x / cpu::TILE_SIZE);
                 if (tile != m_query_tile)
                 {
-                    m_kernels.raster_tile(tile_job(
-                        m_front_end.chunks(), m_front_end.blend_chunks(), tile, m_tiles_x, m_query, m_shade_frame
-                    ));
+                    m_kernels.raster_tile(tile_job(m_front_end, tile, m_query, m_shade_frame));
                     m_query_tile = tile;
                 }
                 return (size_t{ y % cpu::TILE_SIZE } * cpu::TILE_SIZE) + (x % cpu::TILE_SIZE);

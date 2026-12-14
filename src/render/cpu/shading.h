@@ -240,7 +240,7 @@ namespace render::cpu
         // The cofactor matrix of the upper 3x3, row-major: normals transform by it.
         float normal_rows[3][3] = {};
         float determinant_sign = 1.0f; // of the upper 3x3, -1 for a mirroring transform
-        // Local to clip space, row-major 4x4 (rows x, y, z, w; z is not used).
+        // Local to clip space, row-major 4x4 (rows x, y, z, w; only points and lines read z).
         float clip_rows[4][4] = {};
         // The primitive's prep::PreparedPrimitive::edge_masks, one per triangle; null when it has
         // none, which draws no edges.
@@ -250,6 +250,10 @@ namespace render::cpu
         float winding = 1.0f;
         // UV set 0, the UV checker's coordinates; null when the primitive lacks it.
         const vec2 *uv0 = nullptr;
+        // Points and lines: `indices` holds segment pairs, or nothing for points, and `half` is half
+        // a point's side or a line's width in render pixels.
+        ElementKind element = ElementKind::Triangles;
+        float half = 0.5f;
     };
 
     struct ShadeLight
@@ -334,18 +338,29 @@ namespace render::cpu
         int32_t brdf_size = 0;
         const float *srgb_table = nullptr; // linear values of the 256 8-bit sRGB codes
         bool orthographic = false;
-        float toward_eye[3] = { 0.0f, 0.0f, 1.0f }; // world, for orthographic views
+        // The view's axes in world space: backward, which orthographic views shade along, right
+        // and up.
+        float toward_eye[3] = { 0.0f, 0.0f, 1.0f };
+        float view_right[3] = { 1.0f, 0.0f, 0.0f };
+        float view_up[3] = { 0.0f, 1.0f, 0.0f };
+        // Sphere points (tasks/5-common.md 3.8): the clip z and w of a unit step toward the eye,
+        // and the world size of one render pixel at clip w 1.
+        float toward_eye_z = 0.0f;
+        float toward_eye_w = 0.0f;
+        float pixel_world = 0.0f;
         // Render pixel to NDC: x' = (x + 0.5) * ndc_x - 1, y' = 1 - (y + 0.5) * ndc_y.
         float ndc_x = 0.0f;
         float ndc_y = 0.0f;
-        // TODO(5.4b): the Wireframe style shades covered pixels with the flat stand-in until its
-        // task.
-        bool stand_in = false;
         ShadeStyle style = ShadeStyle::Pbr;
         // The overlay (PLAN 5.9): display colors over the composite, which tiles keep in
         // TileRadiance::overlay. A frame has one when an inspection view, the back-face highlight
-        // or edges are on. A view replaces the shading of triangle pixels, whatever the style.
+        // or edges are on, or in the Wireframe style. A view replaces the shading of triangle
+        // pixels, whatever the style.
         bool overlay = false;
+        // The Wireframe style (tasks/5-common.md 3.9): no surfaces, and TileJob::wire_chunks' lines
+        // composited into the overlay in `wire_color`, a linear display value.
+        bool wire = false;
+        float wire_color[3] = {};
         frame::Inspect inspect = frame::Inspect::None;
         bool highlight = false;
         bool edges = false;

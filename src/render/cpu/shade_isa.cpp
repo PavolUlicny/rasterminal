@@ -75,8 +75,14 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // The largest half float: HDR values are clamped to it before any store (PLAN 5.1).
         constexpr float MAX_HALF = 65504.0f;
-        // The display color of covered pixels in styles not shaded yet, linear.
-        constexpr float STAND_IN = 0.5f;
+
+        // The last point or segment an element lane rebuilt (put_elements), by its lane key.
+        struct ElementCache
+        {
+            uint64_t key = ~uint64_t{ 0 };
+            reconstruct::Element element;
+            uint32_t vertices[2] = {};
+        };
 
         // One triangle of a draw-instance, set up once for every pixel showing it: vertex
         // attributes in camera-relative world space and the homogeneous edge functions of its
@@ -97,6 +103,7 @@ namespace render::cpu::RASTERMINAL_ISA
             // The material's textured_slots: only their coordinates and, for the normal slot, the
             // tangent frame are set up and put into lanes.
             uint32_t used_slots = 0;
+            ElementCache element;
         };
 
         constexpr uint32_t NORMAL_BIT = 1u << slot_index(CoreSlot::Normal);
@@ -869,6 +876,106 @@ namespace render::cpu::RASTERMINAL_ISA
             f32x8 *opacity = nullptr;
         };
 
+        // Puts the point or segment of each `elements` lane of `run`, whose keys are `keys`, into
+        // `lanes` as an impostor (tasks/5-common.md 3.8): constant edge functions, which give the
+        // pixel's barycentrics with zero derivatives, and the impostor normal at every corner, and
+        // with `attributes` the vertices' positions and colors and the coordinates of the `slots`
+        // its material samples. Corners 0 and 1 are the element's vertices and corner 2 repeats
+        // vertex 1. The lane's key keeps the element's index without ELEMENT_PRIMITIVE, so the next
+        // run's pixel sets the lane up again. Out of line, so the triangle loops compile as they do
+        // without elements.
+        RASTERMINAL_NOINLINE void put_elements(
+            const ShadeFrame &f,
+            const Run &run,
+            uint32_t elements,
+            const std::array<uint64_t, 8> &keys,
+            Lanes &lanes,
+            std::array<uint64_t, 8> &lane_keys,
+            ElementCache &cache,
+            uint32_t slots,
+            bool attributes
+        ) noexcept
+        {
+            alignas(32) std::array<float, 8> ndc_x{};
+            alignas(32) std::array<float, 8> ndc_y{};
+            simd::store(ndc_x.data(), run.px);
+            simd::store(ndc_y.data(), run.py);
+            constexpr float unorm16 = 1.0f / 65535.0f;
+            for (; elements != 0; elements &= elements - 1)
+            {
+                const auto i = static_cast<size_t>(std::countr_zero(elements));
+                const uint64_t key = keys[i];
+                const ShadeInstance &in = f.instances[key >> 32U];
+                if (cache.key != key)
+                {
+                    reconstruct::element_vertices(
+                        in.element, in.indices, static_cast<uint32_t>(key) & ~ELEMENT_PRIMITIVE, cache.vertices
+                    );
+                    reconstruct::element_of(
+                        f, in.clip_rows, in.element, in.half, in.positions[cache.vertices[0]],
+                        in.positions[cache.vertices[1]], cache.element
+                    );
+                    cache.key = key;
+                }
+                const reconstruct::Element &e = cache.element;
+                const float px = (ndc_x[i] + 1.0f) / f.ndc_x;
+                const float py = (1.0f - ndc_y[i]) / f.ndc_y;
+                float b[3] = { 1.0f, 0.0f, 0.0f };
+                if (e.kind == ElementKind::Lines)
+                {
+                    const float t = reconstruct::segment_along(e, reconstruct::screen_along(e, px, py));
+                    b[0] = 1.0f - t;
+                    b[1] = t;
+                }
+                float n[3];
+                reconstruct::element_normal(f, e, px, py, n);
+                // The geometric normal is the corners' normal interpolated as barycentrics() and at()
+                // compute it, so flat shading changes nothing.
+                const float reciprocal = 1.0f / ((b[0] + b[1]) + b[2]);
+                const float w[3] = { b[0] * reciprocal, b[1] * reciprocal, b[2] * reciprocal };
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    lanes.geometric[c][i] = ((w[0] * n[c]) + (w[1] * n[c])) + (w[2] * n[c]);
+                }
+                const uint32_t corner[3] = { cache.vertices[0], cache.vertices[1], cache.vertices[1] };
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    lanes.edge[k][0][i] = 0.0f;
+                    lanes.edge[k][1][i] = 0.0f;
+                    lanes.edge[k][2][i] = b[k];
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        lanes.normal[c][k][i] = n[c];
+                    }
+                    if (!attributes)
+                    {
+                        continue;
+                    }
+                    const vec3 &p = in.positions[corner[k]];
+                    for (size_t r = 0; r < 3; ++r)
+                    {
+                        lanes.position[r][k][i] = reconstruct::affine(in.rows[r], p);
+                        lanes.color[r][k][i] = in.colors != nullptr ? static_cast<float>(
+                                                                          r == 0   ? in.colors[corner[k]].r
+                                                                          : r == 1 ? in.colors[corner[k]].g
+                                                                                   : in.colors[corner[k]].b
+                                                                      ) * unorm16
+                                                                    : 1.0f;
+                        lanes.tangent[r][k][i] = 0.0f;
+                    }
+                    lanes.handedness[k][i] = 0.0f;
+                    for (uint32_t used = in.material->textured_slots & slots; used != 0; used &= used - 1)
+                    {
+                        const auto s = static_cast<size_t>(std::countr_zero(used));
+                        const vec2 uv = in.uvs[s] != nullptr ? in.uvs[s][corner[k]] : vec2{};
+                        lanes.uv[s][k][0][i] = uv.x;
+                        lanes.uv[s][k][1][i] = uv.y;
+                    }
+                }
+                lane_keys[i] = key & ~uint64_t{ ELEMENT_PRIMITIVE };
+            }
+        }
+
         // Puts the triangle of each lane of `run` into `lanes`, and its material into `materials`:
         // lanes without geometry repeat the first covered lane, so every lane holds a finite
         // triangle. Only lanes whose triangle changed are set up, as setup does for `Slots`, and
@@ -890,6 +997,7 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             std::array<uint64_t, 8> keys{};
             uint32_t changed = 0;
+            uint32_t elements = 0;
             for (size_t i = 0; i < 8; ++i)
             {
                 const size_t from = (covered & (1u << i)) != 0 ? i : static_cast<size_t>(std::countr_zero(covered));
@@ -899,6 +1007,11 @@ namespace render::cpu::RASTERMINAL_ISA
                 materials[i] = f.instances[instance].material;
                 if (lane_keys[i] == keys[i])
                 {
+                    continue;
+                }
+                if ((primitive & ELEMENT_PRIMITIVE) != 0)
+                {
+                    elements |= 1u << i;
                     continue;
                 }
                 changed |= 1u << i;
@@ -946,6 +1059,10 @@ namespace render::cpu::RASTERMINAL_ISA
                     put_opacity(*opacity, i, f.instances[key >> 32U], static_cast<uint32_t>(key));
                 }
                 lane_keys[i] = key;
+            }
+            if (elements != 0)
+            {
+                put_elements(f, run, elements, keys, lanes, lane_keys, cached.element, Slots, true);
             }
         }
 
@@ -1229,17 +1346,30 @@ namespace render::cpu::RASTERMINAL_ISA
         // the triangle: lanes without geometry repeat the first covered lane, and only
         // lanes whose triangle changed are set up, as in load_lanes.
         void load_edges(
-            const ShadeFrame &f, const Run &run, uint32_t covered, Lanes &lanes, std::array<uint64_t, 8> &lane_keys
+            const ShadeFrame &f,
+            const Run &run,
+            uint32_t covered,
+            Lanes &lanes,
+            std::array<uint64_t, 8> &lane_keys,
+            ElementCache &elements_seen
         ) noexcept
         {
+            std::array<uint64_t, 8> keys{};
+            uint32_t elements = 0;
             for (size_t i = 0; i < 8; ++i)
             {
                 const size_t from = (covered & (1u << i)) != 0 ? i : static_cast<size_t>(std::countr_zero(covered));
                 const uint32_t instance = run.instance[from];
                 const uint32_t primitive = run.primitive[from];
                 const uint64_t key = (uint64_t{ instance } << 32U) | primitive;
+                keys[i] = key;
                 if (lane_keys[i] == key)
                 {
+                    continue;
+                }
+                if ((primitive & ELEMENT_PRIMITIVE) != 0)
+                {
+                    elements |= 1u << i;
                     continue;
                 }
                 const ShadeInstance &in = f.instances[instance];
@@ -1253,6 +1383,10 @@ namespace render::cpu::RASTERMINAL_ISA
                     }
                 }
                 lane_keys[i] = key;
+            }
+            if (elements != 0)
+            {
+                put_elements(f, run, elements, keys, lanes, lane_keys, elements_seen, 0, false);
             }
         }
 
@@ -1275,7 +1409,7 @@ namespace render::cpu::RASTERMINAL_ISA
             real3 color(0.0f);
             if constexpr (View == frame::Inspect::UvChecker)
             {
-                load_edges(f, run, covered, lanes, lane_keys);
+                load_edges(f, run, covered, lanes, lane_keys, cached.element);
                 const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
                 alignas(32) float u[3][8] = {};
                 alignas(32) float v[3][8] = {};
@@ -1288,11 +1422,23 @@ namespace render::cpu::RASTERMINAL_ISA
                         continue;
                     }
                     mapped |= 1u << i;
-                    const uint32_t *index = in.indices + (size_t{ static_cast<uint32_t>(lane_keys[i]) } * 3);
+                    const auto primitive = static_cast<uint32_t>(lane_keys[i]);
+                    uint32_t corner[3] = {};
+                    if (in.element == ElementKind::Triangles)
+                    {
+                        std::copy_n(in.indices + (size_t{ primitive } * 3), 3, corner);
+                    }
+                    else
+                    {
+                        uint32_t ends[2];
+                        reconstruct::element_vertices(in.element, in.indices, primitive, ends);
+                        corner[0] = ends[0];
+                        corner[1] = corner[2] = ends[1];
+                    }
                     for (size_t k = 0; k < 3; ++k)
                     {
-                        u[k][i] = in.uv0[index[k]].x;
-                        v[k][i] = in.uv0[index[k]].y;
+                        u[k][i] = in.uv0[corner[k]].x;
+                        v[k][i] = in.uv0[corner[k]].y;
                     }
                 }
                 f32x8 u_at(0.0f);
@@ -1625,7 +1771,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     const uint32_t ground = frame.ground != nullptr ? simd::bitmask(on_ground) : 0u;
                     const uint32_t drawn = covered & ~ground;
                     real3 l(0.0f);
-                    if (!frame.stand_in && drawn != 0)
+                    if (drawn != 0)
                     {
                         const Run run = row_run(frame, tile, offset, tile.x + column, tile.y + row);
                         if constexpr (Style == ShadeStyle::Pbr)
@@ -1797,7 +1943,7 @@ namespace render::cpu::RASTERMINAL_ISA
                         }
                         else
                         {
-                            load_edges(frame, run, drawn, lanes, lane_keys);
+                            load_edges(frame, run, drawn, lanes, lane_keys, cached.element);
                             put_overlay(frame, run, drawn, lanes, lane_keys, nullptr, radiance.overlay, offset);
                         }
                     }
@@ -1824,11 +1970,86 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
             }
         }
+
+        // The Wireframe style's overlay (tasks/5-common.md 3.9): from (0, 0), each segment the tile's
+        // wire bins hold composites (wire_color * c, c) with `over` in bin order, c being
+        // line_coverage at a covered pixel center's distance to the segment's line.
+        RASTERMINAL_NOINLINE void
+        wire_rows(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
+        {
+            float *overlay = radiance.overlay;
+            for (size_t i = 0; i < size_t{ 4 } * TILE_PIXELS; i += 8)
+            {
+                simd::storeu(overlay + i, f32x8(0.0f));
+            }
+            const i32x8 lanes = simd::load(lane_index);
+            const auto tile_x = static_cast<int32_t>(tile.x);
+            const auto tile_y = static_cast<int32_t>(tile.y);
+            constexpr auto last = static_cast<int32_t>(TILE_SIZE - 1);
+            const real3 color = broadcast(frame.wire_color);
+            size_t cursor = 0;
+            for (size_t c = 0; c < tile.wire_chunk_count; ++c)
+            {
+                const BinChunk &chunk = tile.wire_chunks[c];
+                for (uint32_t entry = chunk.tile_start[tile.tile]; entry < chunk.tile_start[tile.tile + 1]; ++entry)
+                {
+                    const size_t element = chunk.first + (chunk.entries[entry] & ENTRY_INDEX);
+                    const ElementDraw &draw =
+                        reconstruct::element_draw(tile.wire_draws, tile.wire_draw_count, element, cursor);
+                    uint32_t index = 0;
+                    const uint32_t instance = reconstruct::element_instance(draw, element - draw.first, index);
+                    uint32_t v[2];
+                    reconstruct::element_vertices(ElementKind::Wire, draw.indices, index, v);
+                    reconstruct::Element e;
+                    if (!reconstruct::element_of(
+                            frame, frame.instances[instance].clip_rows, ElementKind::Wire, draw.half,
+                            draw.positions[v[0]], draw.positions[v[1]], e
+                        ) ||
+                        !reconstruct::element_quad(frame, e))
+                    {
+                        continue;
+                    }
+                    const f32x8 half(draw.half);
+                    const int32_t x0 = std::max(e.quad.min_x - tile_x, 0);
+                    const int32_t x1 = std::min(e.quad.max_x - tile_x, last);
+                    const int32_t y0 = std::max(e.quad.min_y - tile_y, 0);
+                    const int32_t y1 = std::min(e.quad.max_y - tile_y, last);
+                    const int32_t start = (x0 / 8) * 8;
+                    reconstruct::QuadRows rows(e.quad, tile_x + start, tile_y + y0);
+                    for (int32_t r = y0; r <= y1; ++r)
+                    {
+                        rows.next(lanes);
+                        const f32x8 py(static_cast<float>(tile_y + r) + 0.5f);
+                        for (int32_t left = start; left <= x1; left += 8)
+                        {
+                            const i32x8 column = lanes + left;
+                            const m32x8 covered = rows.covers(left - start) & (column >= x0) & (column <= x1);
+                            if (!simd::any(covered))
+                            {
+                                continue;
+                            }
+                            const f32x8 px = simd::to_f32(column + tile_x) + 0.5f;
+                            const f32x8 distance = simd::abs(((px - e.x[0]) * e.nx) + ((py - e.y[0]) * e.ny));
+                            const f32x8 a = simd::select(covered, wide::line_coverage(distance, half), f32x8(0.0f));
+                            float *red = overlay + (static_cast<size_t>(r) * TILE_SIZE) + static_cast<size_t>(left);
+                            const f32x8 keep = 1.0f - a;
+                            simd::storeu(red, (color.x * a) + (simd::loadu(red) * keep));
+                            simd::storeu(red + TILE_PIXELS, (color.y * a) + (simd::loadu(red + TILE_PIXELS) * keep));
+                            float *blue = red + (size_t{ 2 } * TILE_PIXELS);
+                            simd::storeu(blue, (color.z * a) + (simd::loadu(blue) * keep));
+                            float *coverage = red + (size_t{ 3 } * TILE_PIXELS);
+                            simd::storeu(coverage, a + (simd::loadu(coverage) * keep));
+                        }
+                    }
+                }
+            }
+        }
     } // namespace
 
     // An inspection view, or else the style and flat shading, pick the variant per tile (PLAN
-    // 5.10), and edges and the back-face highlight add the overlay pass. Unlit and the base color
-    // and UV checker views have no flat variant, as they read no shading normal.
+    // 5.10), and edges and the back-face highlight add the overlay pass, or the Wireframe style its
+    // lines. Unlit and the base color and UV checker views have no flat variant, as they read no
+    // shading normal.
     void RASTERMINAL_KERNEL_CALL
     shade_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
@@ -1890,7 +2111,15 @@ namespace render::cpu::RASTERMINAL_ISA
             shade_tile_variant<ShadeStyle::Unlit, false>(frame, tile, radiance);
             break;
         }
-        if (frame.overlay)
+        if (frame.wire)
+        {
+            // Null in a tile no Wireframe segment reaches (cpu_backend.cpp).
+            if (radiance.overlay != nullptr)
+            {
+                wire_rows(frame, tile, radiance);
+            }
+        }
+        else if (frame.overlay)
         {
             overlay_rows<frame::Inspect::None, false>(frame, tile, radiance);
         }
@@ -2092,7 +2321,7 @@ namespace render::cpu::RASTERMINAL_ISA
             f32x8 alpha;
         };
 
-        // Tone mapping, the stand-in, the background blend and the overlay at `overlay` (the run's
+        // Tone mapping, the background blend and the overlay at `overlay` (the run's
         // part of TileRadiance::overlay, null for none) of one run of eight samples. A run that is
         // not tinted has gray transmittance, all of it in t.x. Inlined by force: GCC keeps it out
         // of line, and passing each run's vectors through memory cost the composite 8%. Inlining
@@ -2104,17 +2333,12 @@ namespace render::cpu::RASTERMINAL_ISA
             const real3 &exposed,
             const real3 &t,
             bool tinted,
-            const m32x8 &covered,
             const real3 &back,
             const float *overlay
         ) noexcept
         {
             const Background &bg = f.background;
-            real3 mapped = tone_map(bg.tone_mapper, exposed);
-            if (f.stand_in)
-            {
-                mapped = wide::select(covered, real3(STAND_IN), mapped);
-            }
+            const real3 mapped = tone_map(bg.tone_mapper, exposed);
             Composited out;
             if (bg.mode == BackgroundMode::Transparent)
             {
@@ -2161,7 +2385,8 @@ namespace render::cpu::RASTERMINAL_ISA
         // One run that holds geometry or shows the environment. `covered` holds the lanes of
         // scene geometry, and `hit` those and the ground catcher's, whose radiance is in
         // `radiance`; a tinted run has every lane's radiance and its T per channel. A run
-        // that is not empty composites the tile's overlay, if it has one.
+        // that is not empty composites the tile's overlay, if it has one, and so does every run of
+        // a Wireframe frame, whose lines cross empty pixels.
         Composited composite_run(
             const ShadeFrame &f,
             const TileRadiance &radiance,
@@ -2222,8 +2447,9 @@ namespace render::cpu::RASTERMINAL_ISA
                 exposed = wide::select(covered, exposed, tinted ? through : wide::select(hit, through, behind));
                 t = wide::select(covered, t, real3(0.0f));
             }
-            const float *overlay = !empty && radiance.overlay != nullptr ? radiance.overlay + offset : nullptr;
-            return composite_values(f, exposed, t, tinted, covered, back, overlay);
+            const float *overlay =
+                (!empty || f.wire) && radiance.overlay != nullptr ? radiance.overlay + offset : nullptr;
+            return composite_values(f, exposed, t, tinted, back, overlay);
         }
     } // namespace
 
@@ -2247,6 +2473,8 @@ namespace render::cpu::RASTERMINAL_ISA
                                  f.environment != nullptr;
             const real3 empty_radiance = real3(0.0f) * f.exposure;
             const bool tinted = radiance.tg != nullptr;
+            // Empty runs carry the Wireframe overlay too, in a tile a segment reaches.
+            const bool wired = f.wire && radiance.overlay != nullptr;
             [[maybe_unused]] const bool transparent = bg.mode == BackgroundMode::Transparent;
             real3 solid(0.0f);
             if (bg.mode == BackgroundMode::Color)
@@ -2300,13 +2528,12 @@ namespace render::cpu::RASTERMINAL_ISA
                     if constexpr (Direct)
                     {
                         i32x8 run;
-                        if (empty && !sampled && f.output.noise == nullptr)
+                        if (empty && !sampled && !wired && f.output.noise == nullptr)
                         {
                             if (!have_empty)
                             {
                                 cached_empty = encode_composited(
-                                    f, x0, y,
-                                    composite_values(f, empty_radiance, real3(1.0f), false, covered, back, nullptr)
+                                    f, x0, y, composite_values(f, empty_radiance, real3(1.0f), false, back, nullptr)
                                 );
                                 have_empty = true;
                             }
@@ -2337,12 +2564,11 @@ namespace render::cpu::RASTERMINAL_ISA
                     else
                     {
                         Composited c;
-                        if (empty && !sampled)
+                        if (empty && !sampled && !wired)
                         {
                             if (!have_empty)
                             {
-                                cached_empty =
-                                    composite_values(f, empty_radiance, real3(1.0f), false, covered, back, nullptr);
+                                cached_empty = composite_values(f, empty_radiance, real3(1.0f), false, back, nullptr);
                                 have_empty = true;
                             }
                             c = cached_empty;

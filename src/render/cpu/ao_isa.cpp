@@ -5,12 +5,14 @@
 // reciprocal and a sample's horizon cosine divides the dot product rather than the offset, so the
 // last bits differ from the GPU backend's, which divides each component.
 
+#include "src/platform/compiler.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/raster.h"
 #include "src/render/cpu/shading.h"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -73,6 +75,49 @@ namespace render::cpu::RASTERMINAL_ISA
                     l.normal[c][k][lane] = t.normal[k][c];
                 }
                 l.geometric[k][lane] = t.geometric[k];
+            }
+        }
+
+        // A point or segment pixel's impostor normal (tasks/5-common.md 3.8) at every corner of lane
+        // `lane`, and as its geometric normal, with constant edge functions that weigh corner 0
+        // alone, so the interpolated normal is that one exactly; `cached` keeps the element last
+        // rebuilt by key. Out of line, so the triangle loop compiles as it does
+        // without elements.
+        RASTERMINAL_NOINLINE void put_element(
+            const ShadeFrame &f,
+            uint64_t key,
+            float px,
+            float py,
+            NormalLanes &l,
+            size_t lane,
+            reconstruct::Element &cached,
+            uint64_t &cached_key
+        ) noexcept
+        {
+            if (cached_key != key)
+            {
+                const ShadeInstance &in = f.instances[key >> 32U];
+                uint32_t v[2];
+                reconstruct::element_vertices(
+                    in.element, in.indices, static_cast<uint32_t>(key) & ~ELEMENT_PRIMITIVE, v
+                );
+                reconstruct::element_of(
+                    f, in.clip_rows, in.element, in.half, in.positions[v[0]], in.positions[v[1]], cached
+                );
+                cached_key = key;
+            }
+            float n[3];
+            reconstruct::element_normal(f, cached, px, py, n);
+            for (size_t k = 0; k < 3; ++k)
+            {
+                l.edge[k][0][lane] = 0.0f;
+                l.edge[k][1][lane] = 0.0f;
+                l.edge[k][2][lane] = k == 0 ? 1.0f : 0.0f;
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    l.normal[c][k][lane] = n[c];
+                }
+                l.geometric[k][lane] = n[k];
             }
         }
 
@@ -185,6 +230,8 @@ namespace render::cpu::RASTERMINAL_ISA
         lane_keys.fill(~uint64_t{ 0 });
         NormalTriangle cached{};
         uint64_t cached_key = ~uint64_t{ 0 };
+        reconstruct::Element element;
+        uint64_t element_key = ~uint64_t{ 0 };
         const uint32_t rows = rows_of(ao, job);
         const m32x8 smooth_shading = i32x8(frame.flat_shading ? 0 : -1) != 0;
         for (uint32_t row = 0; row < rows; ++row)
@@ -209,6 +256,16 @@ namespace render::cpu::RASTERMINAL_ISA
                     const uint64_t key = (uint64_t{ instance } << 32U) | primitive;
                     if (lane_keys[i] == key)
                     {
+                        continue;
+                    }
+                    if ((primitive & ELEMENT_PRIMITIVE) != 0)
+                    {
+                        // Keyed without the bit, so the next run's pixel sets the lane up again.
+                        put_element(
+                            frame, key, static_cast<float>(job.x + column + i) + 0.5f, static_cast<float>(y) + 0.5f,
+                            lanes, i, element, element_key
+                        );
+                        lane_keys[i] = key & ~uint64_t{ ELEMENT_PRIMITIVE };
                         continue;
                     }
                     if (key != cached_key)

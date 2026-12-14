@@ -2,10 +2,12 @@
 // (shade_isa.cpp) and the AO normal prepass (ao_isa.cpp) run, so a masked pixel's opacity reads
 // the barycentrics, derivatives and texels shading would, and AO the normals shading has: a
 // triangle of a draw-instance from its clip-space vertices, material slots sampled through it,
-// and the resolved opacity of PLAN 5.4.2.
+// and the resolved opacity of PLAN 5.4.2. Points and segments too, which the raster covers and
+// the other passes rebuild in the same arithmetic.
 //
 // Include inside a per-ISA level namespace after simd/simd.h, shared_math.h and texture_sample.h,
-// and after shading.h outside it. No include guard: each per-ISA source includes it once.
+// and after shading.h, <algorithm>, <cmath>, <iterator> and <utility> outside it. No include
+// guard: each per-ISA source includes it once.
 
 namespace reconstruct
 {
@@ -258,5 +260,437 @@ namespace reconstruct
             source = channel_of(sample_slot(slot, slot_coords(slot, bc, u, v), false, nullptr), slot.channel);
         }
         return wide::resolved_opacity(f32x8(m.opacity), source, bc.at(alpha));
+    }
+
+    // Points and segments (tasks/5-common.md 3.8 and 3.9), which the raster, shading, the AO
+    // prepass and the Wireframe pass rebuild from their vertices in every tile they reach.
+
+    // Pixels to 1/256 pixel as the front end snaps triangle vertices (front_end_isa.cpp): half away
+    // from zero, within +-32767 pixels.
+    inline i32x8 snap(const f32x8 &pixels) noexcept
+    {
+        constexpr float limit = 32767.0f;
+        const f32x8 v = simd::max(simd::min(pixels, limit), -limit) * static_cast<float>(SUBPIXEL_ONE);
+        const i32x8 whole = simd::trunc_to_i32(v);
+        const f32x8 rest = v - simd::to_f32(whole);
+        return whole + simd::select(rest >= 0.5f, i32x8(1), i32x8(0)) - simd::select(rest <= -0.5f, i32x8(1), i32x8(0));
+    }
+
+    // Division by SUBPIXEL_ONE rounding toward negative infinity: C++20 shifts signed values
+    // arithmetically.
+    template <class T> T floor_div_subpixel(T value) noexcept
+    {
+        static_assert(SUBPIXEL_ONE == 256);
+        return value >> 8; // NOLINT(hicpp-signed-bitwise)
+    }
+
+    // A convex quad as the raster covers two triangles that split it: pixel (x, y) is covered when
+    // c[k] + a[k] x + b[k] y >= 0 for all four edges, with TriangleSetup's units and top-left rule.
+    // The bounds are the pixels whose centers its snapped corners' bounds hold, within the frame.
+    struct Quad
+    {
+        int32_t a[4] = {};
+        int32_t b[4] = {};
+        int64_t c[4] = {};
+        int32_t min_x = 0;
+        int32_t min_y = 0;
+        int32_t max_x = -1;
+        int32_t max_y = -1;
+    };
+
+    // The quad through corners (x, y) in render pixels, in order with its inside on the left of
+    // each edge (+y down), where the edge functions are positive. Snapped corners that enclose no
+    // area leave no pixel center where all four hold. False when its bounds hold no pixel center of
+    // the frame.
+    inline bool quad_of(const float (&x)[4], const float (&y)[4], int32_t width, int32_t height, Quad &q) noexcept
+    {
+        alignas(32) const float corners[8] = { x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3] };
+        alignas(32) int32_t snapped[8];
+        simd::store(snapped, snap(simd::load(corners)));
+        const int32_t sx[4] = { snapped[0], snapped[1], snapped[2], snapped[3] };
+        const int32_t sy[4] = { snapped[4], snapped[5], snapped[6], snapped[7] };
+        for (size_t k = 0; k < 4; ++k)
+        {
+            const size_t to = (k + 1) % 4;
+            const int64_t dx = int64_t{ sx[to] } - sx[k];
+            const int64_t dy = int64_t{ sy[to] } - sy[k];
+            // Not a top-left edge, as flags: an edge's direction is random from one segment to the
+            // next, which a branch on it would mispredict.
+            const auto exclusive = static_cast<int64_t>(
+                static_cast<unsigned>(dy > 0) | (static_cast<unsigned>(dy == 0) & static_cast<unsigned>(dx <= 0))
+            );
+            const int64_t at_origin = (dy * sx[k]) - (dx * sy[k]);
+            q.a[k] = static_cast<int32_t>(-dy);
+            q.b[k] = static_cast<int32_t>(dx);
+            q.c[k] = floor_div_subpixel(at_origin + ((dx - dy) * SUBPIXEL_HALF) - exclusive);
+        }
+        const auto [left, right] = std::minmax({ sx[0], sx[1], sx[2], sx[3] });
+        const auto [top, bottom] = std::minmax({ sy[0], sy[1], sy[2], sy[3] });
+        q.min_x = std::max(floor_div_subpixel(left - SUBPIXEL_HALF + SUBPIXEL_ONE - 1), 0);
+        q.max_x = std::min(floor_div_subpixel(right - SUBPIXEL_HALF), width - 1);
+        q.min_y = std::max(floor_div_subpixel(top - SUBPIXEL_HALF + SUBPIXEL_ONE - 1), 0);
+        q.max_y = std::min(floor_div_subpixel(bottom - SUBPIXEL_HALF), height - 1);
+        return q.min_x <= q.max_x && q.min_y <= q.max_y;
+    }
+
+    // The square quad_of builds from corners (x - half, y - half), (x + half, y - half),
+    // (x + half, y + half), (x - half, y + half): its top and left edges are the top-left ones, so
+    // it covers the pixels with l <= 256 x + 128 < r and t <= 256 y + 128 < b. The bounds hold
+    // exactly those, and the edge functions stay 0, which covers every pixel within them.
+    inline bool square_of(float x, float y, float half, int32_t width, int32_t height, Quad &q) noexcept
+    {
+        alignas(32) const float corners[8] = { x - half, x + half, y - half, y + half, 0.0f, 0.0f, 0.0f, 0.0f };
+        alignas(32) int32_t snapped[8];
+        simd::store(snapped, snap(simd::load(corners)));
+        if (snapped[0] == snapped[1] || snapped[2] == snapped[3])
+        {
+            return false;
+        }
+        q = Quad{};
+        q.min_x = std::max(floor_div_subpixel(snapped[0] - SUBPIXEL_HALF + SUBPIXEL_ONE - 1), 0);
+        q.max_x = std::min(floor_div_subpixel(snapped[1] - SUBPIXEL_HALF - 1), width - 1);
+        q.min_y = std::max(floor_div_subpixel(snapped[2] - SUBPIXEL_HALF + SUBPIXEL_ONE - 1), 0);
+        q.max_y = std::min(floor_div_subpixel(snapped[3] - SUBPIXEL_HALF - 1), height - 1);
+        return q.min_x <= q.max_x && q.min_y <= q.max_y;
+    }
+
+    // A quad's edge functions over successive rows of eight-pixel groups from pixel (x, y) on. Each
+    // row's values start from int64 ones clamped to +-2^30, which keeps every sign while the steps
+    // to the other lanes and groups of a tile, below 32 |a[k]| < 2^29, stay within int32.
+    class QuadRows
+    {
+      public:
+        QuadRows(const Quad &q, int32_t x, int32_t y) noexcept
+        {
+            for (size_t k = 0; k < 4; ++k)
+            {
+                m_edge[k] = q.c[k] + (int64_t{ q.a[k] } * x) + (int64_t{ q.b[k] } * y);
+                m_a[k] = q.a[k];
+                m_b[k] = q.b[k];
+            }
+        }
+
+        // Loads the current row's values at pixels x + lane and moves to the next row.
+        void next(const i32x8 &lanes) noexcept
+        {
+            constexpr int64_t bound = 1'073'741'824;
+            for (size_t k = 0; k < 4; ++k)
+            {
+                m_row[k] = i32x8(static_cast<int32_t>(std::clamp(m_edge[k], -bound, bound))) + (lanes * m_a[k]);
+                m_edge[k] += m_b[k];
+            }
+        }
+
+        // The lanes of the loaded row's pixels x + offset + lane that the quad covers.
+        [[nodiscard]] simd::m32x8 covers(int32_t offset) const noexcept
+        {
+            i32x8 sign_bits(0);
+            for (size_t k = 0; k < 4; ++k)
+            {
+                sign_bits = sign_bits | (m_row[k] + i32x8(offset * m_a[k]));
+            }
+            return sign_bits >= 0;
+        }
+
+      private:
+        int64_t m_edge[4] = {};
+        int32_t m_a[4] = {};
+        int32_t m_b[4] = {};
+        i32x8 m_row[4] = { i32x8(0), i32x8(0), i32x8(0), i32x8(0) };
+    };
+
+    // One point or segment. Segment ends are clipped to the near plane and the guard band, as
+    // triangles are, then projected.
+    struct Element
+    {
+        ElementKind kind = ElementKind::CirclePoints;
+        // Render pixels, +y down: a point's center, or the ends of the clipped segment.
+        float x[2] = {};
+        float y[2] = {};
+        float depth[2] = {}; // reverse-Z
+        // Segments: the clipped ends' clip w and their places on the whole segment, 0 at its first
+        // vertex and 1 at its second.
+        float w[2] = {};
+        float along[2] = {};
+        // Segments: (b - a) / |b - a|^2, whose dot product with p - a places pixel p along it, and
+        // the unit normal (nx, ny), whose dot product with p - a is p's signed distance to its line.
+        float step_x = 0.0f;
+        float step_y = 0.0f;
+        float nx = 0.0f;
+        float ny = 0.0f;
+        // Points: the center's clip z and w.
+        float clip_z = 0.0f;
+        float clip_w = 0.0f;
+        float half = 0.5f; // render pixels: half the side or the width
+        Quad quad;
+    };
+
+    // The vertices of element `element` of a draw whose primitive has `indices`: a point's vertex
+    // twice, a segment's ends, or for Wire the edge from corner i of triangle element / 3 to corner
+    // i + 1, with i = element % 3.
+    inline void element_vertices(ElementKind kind, const uint32_t *indices, uint32_t element, uint32_t (&v)[2]) noexcept
+    {
+        switch (kind)
+        {
+        case ElementKind::Triangles:
+        case ElementKind::CirclePoints:
+        case ElementKind::SpherePoints:
+            v[0] = v[1] = element;
+            return;
+        case ElementKind::Lines:
+            v[0] = indices[size_t{ element } * 2];
+            v[1] = indices[(size_t{ element } * 2) + 1];
+            return;
+        case ElementKind::Wire:
+            break;
+        }
+        const size_t first = size_t{ element } - (element % 3);
+        v[0] = indices[element];
+        v[1] = indices[first + ((element + 1) % 3)];
+    }
+
+    // The element of `kind` from local vertices `p0` and `p1` through clip rows `rows`, with `half`
+    // the half side or width. False when it is dropped. Leaves the quad to element_quad.
+    inline bool element_of(
+        const ShadeFrame &f,
+        const float (&rows)[4][4],
+        ElementKind kind,
+        float half,
+        const vec3 &p0,
+        const vec3 &p1,
+        Element &e
+    ) noexcept
+    {
+        e.kind = kind;
+        e.half = half;
+        const auto width = static_cast<float>(f.width);
+        const auto height = static_cast<float>(f.height);
+        const float a[4] = { affine(rows[0], p0), affine(rows[1], p0), affine(rows[2], p0), affine(rows[3], p0) };
+        if (kind == ElementKind::CirclePoints || kind == ElementKind::SpherePoints)
+        {
+            const float depth = a[2] / a[3];
+            if (!(a[3] > 0.0f) || !(depth >= 0.0f) || !(depth <= 1.0f))
+            {
+                return false;
+            }
+            const float x = ((a[0] / a[3] * 0.5f) + 0.5f) * width;
+            const float y = (0.5f - (a[1] / a[3] * 0.5f)) * height;
+            if (!std::isfinite(x) || !std::isfinite(y))
+            {
+                return false;
+            }
+            e.x[0] = e.x[1] = x;
+            e.y[0] = e.y[1] = y;
+            e.depth[0] = e.depth[1] = depth;
+            e.clip_z = a[2];
+            e.clip_w = a[3];
+            return true;
+        }
+        const float b[4] = { affine(rows[0], p1), affine(rows[1], p1), affine(rows[2], p1), affine(rows[3], p1) };
+        const float guard_x = 1.0f + ((2.0f * GUARD_PIXELS) / width);
+        const float guard_y = 1.0f + ((2.0f * GUARD_PIXELS) / height);
+        const auto distances = [guard_x, guard_y](const float(&v)[4], float(&d)[5])
+        {
+            d[0] = v[3] - v[2];
+            d[1] = (guard_x * v[3]) - v[0];
+            d[2] = (guard_x * v[3]) + v[0];
+            d[3] = (guard_y * v[3]) - v[1];
+            d[4] = (guard_y * v[3]) + v[1];
+        };
+        float da[5];
+        float db[5];
+        distances(a, da);
+        distances(b, db);
+        float first = 0.0f;
+        float last = 1.0f;
+        for (size_t k = 0; k < 5; ++k)
+        {
+            if (!(da[k] >= 0.0f) && !(db[k] >= 0.0f))
+            {
+                return false;
+            }
+            if (!(da[k] >= 0.0f))
+            {
+                first = std::max(first, da[k] / (da[k] - db[k]));
+            }
+            else if (!(db[k] >= 0.0f))
+            {
+                last = std::min(last, da[k] / (da[k] - db[k]));
+            }
+        }
+        if (!(first <= last))
+        {
+            return false;
+        }
+        e.along[0] = first;
+        e.along[1] = last;
+        for (size_t end = 0; end < 2; ++end)
+        {
+            const float t = e.along[end];
+            float v[4];
+            for (size_t r = 0; r < 4; ++r)
+            {
+                v[r] = a[r] + ((b[r] - a[r]) * t);
+            }
+            const float inverse_w = 1.0f / v[3];
+            e.x[end] = ((v[0] * inverse_w * 0.5f) + 0.5f) * width;
+            e.y[end] = (0.5f - (v[1] * inverse_w * 0.5f)) * height;
+            e.depth[end] = v[2] * inverse_w;
+            e.w[end] = v[3];
+        }
+        const float dx = e.x[1] - e.x[0];
+        const float dy = e.y[1] - e.y[0];
+        const float squared = (dx * dx) + (dy * dy);
+        if (!(squared > 0.0f) || !std::isfinite(squared))
+        {
+            return false;
+        }
+        const float inverse_squared = 1.0f / squared;
+        const float inverse_length = std::sqrt(inverse_squared);
+        e.step_x = dx * inverse_squared;
+        e.step_y = dy * inverse_squared;
+        e.nx = -dy * inverse_length;
+        e.ny = dx * inverse_length;
+        return true;
+    }
+
+    // The quad of an element that element_of built; a Wire segment's reaches half a pixel past its
+    // half width. False when it covers no pixel center of the frame.
+    inline bool element_quad(const ShadeFrame &f, Element &e) noexcept
+    {
+        const auto width = static_cast<int32_t>(f.width);
+        const auto height = static_cast<int32_t>(f.height);
+        if (e.kind == ElementKind::CirclePoints || e.kind == ElementKind::SpherePoints)
+        {
+            return square_of(e.x[0], e.y[0], e.half, width, height, e.quad);
+        }
+        const float reach = e.kind == ElementKind::Wire ? e.half + 0.5f : e.half;
+        const float ox = e.nx * reach;
+        const float oy = e.ny * reach;
+        // Corners a + o, a - o, b - o, b + o, with o along the normal (nx, ny), have the inside on
+        // the left of each edge.
+        const float cx[4] = { e.x[0] + ox, e.x[0] - ox, e.x[1] - ox, e.x[1] + ox };
+        const float cy[4] = { e.y[0] + oy, e.y[0] - oy, e.y[1] - oy, e.y[1] + oy };
+        return quad_of(cx, cy, width, height, e.quad);
+    }
+
+    // Where pixel centers (px, py), in render pixels, project onto a segment: 0 at its clipped
+    // first end, 1 at its second, linear on screen. T is float or f32x8.
+    template <class T> T screen_along(const Element &e, const T &px, const T &py) noexcept
+    {
+        using std::max;
+        using std::min;
+        const T u = ((px - e.x[0]) * e.step_x) + ((py - e.y[0]) * e.step_y);
+        return min(max(u, T(0.0f)), T(1.0f));
+    }
+
+    // The place on the whole segment of screen place `u`, perspective-correct.
+    template <class T> T segment_along(const Element &e, const T &u) noexcept
+    {
+        const T first = u * e.w[0];
+        const T t = first / (((1.0f - u) * e.w[1]) + first);
+        return e.along[0] + (t * (e.along[1] - e.along[0]));
+    }
+
+    // A point's offset of pixel centers (px, py) from its center over its half side, on screen
+    // axes with y up.
+    template <class T> void sphere_offset(const Element &e, const T &px, const T &py, T &rx, T &ry) noexcept
+    {
+        const float inverse_half = 1.0f / e.half;
+        rx = (px - e.x[0]) * inverse_half;
+        ry = (e.y[0] - py) * inverse_half;
+    }
+
+    // The impostor normal at pixel center (px, py), camera-relative world and unit: toward the eye
+    // for circles and segments, and over a sphere point
+    // rho.x * right + rho.y * up + sqrt(1 - |rho|^2) * toward the eye.
+    inline void element_normal(const ShadeFrame &f, const Element &e, float px, float py, float (&n)[3]) noexcept
+    {
+        if (e.kind != ElementKind::SpherePoints)
+        {
+            n[0] = f.toward_eye[0];
+            n[1] = f.toward_eye[1];
+            n[2] = f.toward_eye[2];
+            return;
+        }
+        float rx = 0.0f;
+        float ry = 0.0f;
+        sphere_offset(e, px, py, rx, ry);
+        const float toward = std::sqrt(std::max(1.0f - ((rx * rx) + (ry * ry)), 0.0f));
+        for (size_t c = 0; c < 3; ++c)
+        {
+            n[c] = (rx * f.view_right[c]) + (ry * f.view_up[c]) + (toward * f.toward_eye[c]);
+        }
+    }
+
+    // The draw of element `element` of a pass from its `count` draws, from the one at `cursor` on:
+    // a tile's element entries come in submission order, so the cursor only moves forward.
+    inline const ElementDraw &
+    element_draw(const ElementDraw *draws, size_t count, size_t element, size_t &cursor) noexcept
+    {
+        const ElementDraw *d = draws + cursor;
+        if (element >= d->first + (size_t{ d->count } * d->instance_count))
+        {
+            d = std::prev(std::upper_bound(
+                d, draws + count, element, [](size_t e, const ElementDraw &draw) { return e < draw.first; }
+            ));
+            cursor = static_cast<size_t>(d - draws);
+        }
+        return *d;
+    }
+
+    // The draw-instance of element `local` of `draw`, counted from its first, and in `index` the
+    // element within that instance's.
+    inline uint32_t element_instance(const ElementDraw &draw, size_t local, uint32_t &index) noexcept
+    {
+        if (draw.instance_count == 1)
+        {
+            index = static_cast<uint32_t>(local);
+            return draw.first_instance;
+        }
+        index = static_cast<uint32_t>(local % draw.count);
+        return draw.first_instance + static_cast<uint32_t>(local / draw.count);
+    }
+
+    // The depth an element writes at pixel centers (px, py) it covers.
+    inline f32x8 element_depth(const ShadeFrame &f, const Element &e, const f32x8 &px, const f32x8 &py) noexcept
+    {
+        switch (e.kind)
+        {
+        case ElementKind::SpherePoints:
+        {
+            // The front of the sphere, `r` world units toward the eye from the center at the
+            // center's depth, r * sqrt(1 - |rho|^2) at the pixel; nearer than the near plane
+            // writes the near plane's depth.
+            f32x8 rx;
+            f32x8 ry;
+            sphere_offset(e, px, py, rx, ry);
+            const f32x8 rest = simd::max(1.0f - ((rx * rx) + (ry * ry)), f32x8(0.0f));
+            const f32x8 toward = simd::sqrt(rest) * (e.half * f.pixel_world * e.clip_w);
+            const f32x8 depth = (e.clip_z + (toward * f.toward_eye_z)) / (e.clip_w + (toward * f.toward_eye_w));
+            return simd::min(depth, f32x8(1.0f));
+        }
+        case ElementKind::Lines:
+        case ElementKind::Wire:
+            return e.depth[0] + (screen_along(e, px, py) * (e.depth[1] - e.depth[0]));
+        case ElementKind::Triangles:
+        case ElementKind::CirclePoints:
+            break;
+        }
+        return { e.depth[0] };
+    }
+
+    // The lanes of `quad`, which QuadRows::covers gave for pixel centers (px, py), that an element
+    // covers: all of them, or for points those within its half side of the center.
+    inline simd::m32x8
+    element_covers(const Element &e, const simd::m32x8 &quad, const f32x8 &px, const f32x8 &py) noexcept
+    {
+        if (e.kind != ElementKind::CirclePoints && e.kind != ElementKind::SpherePoints)
+        {
+            return quad;
+        }
+        const f32x8 dx = px - e.x[0];
+        const f32x8 dy = py - e.y[0];
+        return quad & (((dx * dx) + (dy * dy)) <= f32x8(e.half * e.half));
     }
 } // namespace reconstruct

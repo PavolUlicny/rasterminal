@@ -1,8 +1,10 @@
 #pragma once
 
-// What the CPU front end hands the tile raster (PLAN 5.3 and 5.10): set-up triangles binned into
-// TILE_SIZE tiles, the visibility targets of one tile they are drawn into, and the arena of
-// transparent fragments the tile's blend records leave (PLAN 5.5).
+// What the CPU front end hands the tile raster (PLAN 5.3 and 5.10): set-up triangles, points and
+// segments binned into TILE_SIZE tiles, the visibility targets of one tile they are drawn into, and
+// the arena of transparent fragments the tile's blend records leave (PLAN 5.5).
+
+#include "src/math/linalg.h"
 
 #include <array>
 #include <cstddef>
@@ -27,6 +29,12 @@ namespace render::cpu
     // triangle below (PLAN 5.5), which prep::MAX_PRIMITIVE_ELEMENTS keeps within the bits.
     inline constexpr uint32_t BLEND_MODE_SHIFT = 30;
     inline constexpr uint32_t PRIMITIVE_INDEX = (1U << BLEND_MODE_SHIFT) - 1;
+    // Id y of a point or line pixel holds its element index with this bit set, which tells shading
+    // and the AO prepass to reconstruct an impostor (tasks/5-common.md 3.8). Id queries clear it.
+    inline constexpr uint32_t ELEMENT_PRIMITIVE = 1U << 31U;
+    // Pixels a triangle or segment may reach past each side of the frame before clipping trims it.
+    // With the 16384 render limit, snapped coordinates stay within (16384 + 8192) * 256 < 2^23.
+    inline constexpr float GUARD_PIXELS = 8192.0f;
 
     // One triangle after clipping, snapping and setup, oriented so that its edge functions are
     // positive inside.
@@ -71,21 +79,58 @@ namespace render::cpu
         uint32_t primitive = 0; // id y
     };
 
-    // A bin entry with COMPACT_ENTRY set indexes `compact` with its ENTRY_INDEX bits, one without
-    // indexes `triangles`. MASKED_ENTRY marks a record of a masked draw (frame::DrawClass::Mask),
-    // whose pixels pass only where the material's opacity reaches its cutoff.
+    // A bin entry with COMPACT_ENTRY set indexes `compact` with its ENTRY_INDEX bits, one with
+    // ELEMENT_ENTRY names the element of its pass that many after the chunk's first (ElementDraw),
+    // and one with neither indexes `triangles`. MASKED_ENTRY marks a record of a masked draw
+    // (frame::DrawClass::Mask), whose pixels pass only where the material's opacity reaches its
+    // cutoff.
     inline constexpr uint32_t COMPACT_ENTRY = 1U << 31U;
     inline constexpr uint32_t MASKED_ENTRY = 1U << 30U;
-    inline constexpr uint32_t ENTRY_INDEX = MASKED_ENTRY - 1;
+    inline constexpr uint32_t ELEMENT_ENTRY = 1U << 29U;
+    inline constexpr uint32_t ENTRY_INDEX = ELEMENT_ENTRY - 1;
 
     // One front-end chunk's records and their bins: tile t holds entries[tile_start[t]] up to
-    // entries[tile_start[t + 1]], in the submission order of the triangles they came from.
+    // entries[tile_start[t + 1]], in the submission order of the triangles and elements they came
+    // from.
     struct BinChunk
     {
         const TriangleSetup *triangles = nullptr;
         const CompactRecord *compact = nullptr;
         const uint32_t *tile_start = nullptr;
         const uint32_t *entries = nullptr;
+        size_t first = 0; // the chunk's first triangle or element in its pass's submission order
+    };
+
+    // What a draw-instance draws: triangles, or points or line segments, which the raster draws as
+    // screen-aligned quads and shading reconstructs as impostors (tasks/5-common.md 3.8), or, for
+    // a Wireframe draw, the segments of its triangles' edges (3.9).
+    enum class ElementKind : uint8_t
+    {
+        Triangles,
+        CirclePoints,
+        SpherePoints,
+        Lines,
+        Wire,
+    };
+
+    // A point, line or Wireframe draw of a front-end pass, whose bin entries carry ELEMENT_ENTRY
+    // and need no record: the tile passes rebuild each element from these streams and the
+    // draw-instance's clip rows (ShadeInstance). Its elements follow its first one in the pass's
+    // submission order, `count` per instance and each instance's in turn: a point per vertex, a
+    // segment per index pair, or for Wire three per triangle, corner i drawing the edge to corner
+    // (i + 1) % 3 when bit i + 3 of its edge mask is set.
+    struct ElementDraw
+    {
+        size_t first = 0;
+        uint32_t count = 0;
+        uint32_t first_instance = 0;
+        uint32_t instance_count = 0;
+        ElementKind kind = ElementKind::CirclePoints;
+        // Render pixels: half a point's side or half a line's width.
+        float half = 0.5f;
+        const vec3 *positions = nullptr; // the deformed ones for a deformed Wire draw
+        const uint32_t *indices = nullptr;
+        const uint8_t *edge_masks = nullptr;
     };
 
     // One transparent fragment of a tile, 32 bytes.
@@ -127,8 +172,18 @@ namespace render::cpu
         float *depth = nullptr;
         uint32_t *instance = nullptr;
         uint32_t *primitive = nullptr;
-        // The frame's shading inputs, which masked records read; null when none is masked.
+        // The frame's shading inputs, which masked records and element entries read; null when the
+        // bins hold neither.
         const ShadeFrame *shade = nullptr;
+        // The draws of the chunks' element entries by first element, and the Wireframe style's
+        // segments and their draws (tasks/5-common.md 3.9), which shade_tile composites into the
+        // overlay; empty outside the frames that have them.
+        const ElementDraw *element_draws = nullptr;
+        size_t element_draw_count = 0;
+        const BinChunk *wire_chunks = nullptr;
+        size_t wire_chunk_count = 0;
+        const ElementDraw *wire_draws = nullptr;
+        size_t wire_draw_count = 0;
         // The final ambient occlusion codes of the tile's pixels (PLAN 5.7), laid out as the
         // targets, which shading reads; null when AO is off.
         const uint8_t *ao = nullptr;
