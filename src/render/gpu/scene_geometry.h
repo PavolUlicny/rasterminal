@@ -1,9 +1,12 @@
 #pragma once
 
-// A prepared scene's triangle geometry on the GPU: every primitive's vertex streams in
-// byte-address buffers, its indices in one 32-bit index buffer and its edge masks one byte per
-// triangle in another byte-address buffer, back to back in mesh order, with a table that tells the
-// shading pass where each primitive's streams start.
+// A prepared scene's geometry on the GPU: every primitive's vertex streams in byte-address
+// buffers, its triangle or segment indices in one 32-bit index buffer and a triangle list's edge
+// masks one byte per triangle in another byte-address buffer, back to back in mesh order, with a
+// table that tells the shading pass where each primitive's streams start. Point and line
+// primitives have positions, colors and UVs but no normals or tangents (their normal is the
+// impostor's, PLAN 5.4.1), so their vertices follow every triangle list's and the normal stream
+// ends with the triangle lists.
 
 #include "src/platform/progress.h"
 #include "src/prep/prepared_scene.h"
@@ -19,14 +22,15 @@ namespace render::gpu
     {
         uint32_t first_vertex = 0;
         uint32_t first_index = 0;
-        uint32_t index_count = 0;
+        uint32_t index_count = 0;  // triangle and segment lists
+        uint32_t vertex_count = 0; // a point list draws a point per vertex
     };
 
     // A primitive's entry in the primitive table, as shade.slang reads it. Offsets count
     // elements of their stream; NONE marks a stream the primitive lacks.
     struct PrimitiveRecord
     {
-        uint32_t first_vertex = 0; // positions and normals
+        uint32_t first_vertex = 0; // positions, and normals for triangle lists
         uint32_t first_index = 0;
         uint32_t first_edge = 0;    // the byte of the first triangle's edge mask
         uint32_t first_color = 0;   // colors, or NONE
@@ -50,8 +54,9 @@ namespace render::gpu
         SceneGeometry(SceneGeometry &&) = delete;
         SceneGeometry &operator=(SceneGeometry &&) = delete;
 
-        // Replaces the buffers with the scene's triangle primitives, advancing `progress` once
-        // per mebibyte written. Points and line primitives get an empty range.
+        // Replaces the buffers with the scene's primitives, advancing `progress` once per mebibyte
+        // written. Throws std::invalid_argument for streams of different lengths or a line list
+        // with an odd index count.
         void upload(const prep::PreparedScene &scene, platform::Progress &progress);
 
         // Progress units upload() advances for `scene`, and the bytes it allocates.

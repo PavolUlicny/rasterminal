@@ -38,9 +38,26 @@ namespace render::gpu
         static_assert(sizeof(PrimitiveRecord) == 32);
         constexpr uint64_t ADDRESSABLE = std::numeric_limits<uint32_t>::max();
 
-        bool drawn(const prep::PreparedPrimitive &primitive)
+        enum class Placed : uint8_t
         {
-            return primitive.topology == scene::Topology::Triangles && !primitive.indices.empty();
+            None,
+            Triangles,
+            Points,
+            Lines,
+        };
+
+        Placed placed_as(const prep::PreparedPrimitive &primitive)
+        {
+            switch (primitive.topology)
+            {
+            case scene::Topology::Triangles:
+                return primitive.indices.empty() ? Placed::None : Placed::Triangles;
+            case scene::Topology::Points:
+                return primitive.positions.empty() ? Placed::None : Placed::Points;
+            case scene::Topology::Lines:
+                return primitive.indices.empty() ? Placed::None : Placed::Lines;
+            }
+            return Placed::None;
         }
 
         // Streams are empty or have one element per vertex. Normals may be empty in scenes built
@@ -55,7 +72,12 @@ namespace render::gpu
             {
                 throw std::invalid_argument("a primitive's vertex streams differ in length");
             }
-            if (!primitive.edge_masks.empty() && primitive.edge_masks.size() * 3 != primitive.indices.size())
+            if (primitive.topology == scene::Topology::Lines && primitive.indices.size() % 2 != 0)
+            {
+                throw std::invalid_argument("a line primitive's indices are not pairs");
+            }
+            if (primitive.topology == scene::Topology::Triangles && !primitive.edge_masks.empty() &&
+                primitive.edge_masks.size() * 3 != primitive.indices.size())
             {
                 throw std::invalid_argument("a primitive's edge masks are not one per triangle");
             }
@@ -114,10 +136,13 @@ namespace render::gpu
             uint64_t m_reported = 0;
         };
 
-        // Element totals of every stream, and the bytes they take.
+        // Element totals of every stream, and the bytes they take. `vertices` counts the
+        // triangle lists' vertices, which have normals, and `impostor_vertices` the point and line
+        // lists', which follow them.
         struct Totals
         {
             uint64_t vertices = 0;
+            uint64_t impostor_vertices = 0;
             uint64_t indices = 0;
             uint64_t triangles = 0;
             uint64_t tangents = 0;
@@ -133,9 +158,9 @@ namespace render::gpu
 
             [[nodiscard]] uint64_t bytes() const
             {
-                return (vertices * POSITION_BYTES * 2) + (indices * INDEX_BYTES) + edge_bytes() +
-                       (tangents * TANGENT_BYTES) + (colors * COLOR_BYTES) + (uvs * UV_BYTES) + (uv_sets * 4) +
-                       (records * sizeof(PrimitiveRecord));
+                return ((vertices + impostor_vertices) * POSITION_BYTES) + (vertices * POSITION_BYTES) +
+                       (indices * INDEX_BYTES) + edge_bytes() + (tangents * TANGENT_BYTES) + (colors * COLOR_BYTES) +
+                       (uvs * UV_BYTES) + (uv_sets * 4) + (records * sizeof(PrimitiveRecord));
             }
         };
 
@@ -147,14 +172,25 @@ namespace render::gpu
                 t.records += mesh.primitives.size();
                 for (const prep::PreparedPrimitive &primitive : mesh.primitives)
                 {
-                    if (!drawn(primitive))
+                    const Placed placed = placed_as(primitive);
+                    if (placed == Placed::None)
                     {
                         continue;
                     }
-                    t.vertices += primitive.positions.size();
-                    t.indices += primitive.indices.size();
-                    t.triangles += primitive.indices.size() / 3;
-                    t.tangents += primitive.tangents.size();
+                    if (placed == Placed::Triangles)
+                    {
+                        t.vertices += primitive.positions.size();
+                        t.triangles += primitive.indices.size() / 3;
+                        t.tangents += primitive.tangents.size();
+                    }
+                    else
+                    {
+                        t.impostor_vertices += primitive.positions.size();
+                    }
+                    if (placed != Placed::Points)
+                    {
+                        t.indices += primitive.indices.size();
+                    }
                     t.colors += primitive.colors.size();
                     t.uv_sets += primitive.uvs.size();
                     for (const std::vector<vec2> &set : primitive.uvs)
@@ -201,6 +237,8 @@ namespace render::gpu
         std::vector<PrimitiveRecord> primitive_records;
         std::vector<uint32_t> first_uvs;
         Totals placed_total;
+        // Point and line vertices start after every triangle list's.
+        placed_total.impostor_vertices = totals_of(scene).vertices;
         // Indirect draws take the vertex offset as int32 and the first index as uint32, and the
         // shaders address every stream in 32 bits. Each stream is bound whole.
         const uint64_t limit = std::min(ADDRESSABLE, m_device->info().max_buffer_bytes);
@@ -209,8 +247,7 @@ namespace render::gpu
             if (std::ranges::any_of(sizes, [limit](uint64_t size) { return size > limit; }))
             {
                 throw std::runtime_error(
-                    "the scene has more triangle geometry than the GPU binds in one buffer (" + std::to_string(limit) +
-                    " bytes)"
+                    "the scene has more geometry than the GPU binds in one buffer (" + std::to_string(limit) + " bytes)"
                 );
             }
         };
@@ -221,12 +258,19 @@ namespace render::gpu
             {
                 PrimitiveRange placed;
                 PrimitiveRecord record{ .first_color = NONE, .first_tangent = NONE };
-                if (drawn(primitive))
+                const Placed kind = placed_as(primitive);
+                if (kind != Placed::None)
                 {
                     check_streams(primitive);
-                    placed.first_vertex = static_cast<uint32_t>(placed_total.vertices);
+                    const bool triangles = kind == Placed::Triangles;
+                    uint64_t &vertices = triangles ? placed_total.vertices : placed_total.impostor_vertices;
+                    placed.first_vertex = static_cast<uint32_t>(vertices);
                     placed.first_index = static_cast<uint32_t>(placed_total.indices);
-                    placed.index_count = static_cast<uint32_t>(primitive.indices.size());
+                    placed.vertex_count = static_cast<uint32_t>(primitive.positions.size());
+                    if (kind != Placed::Points)
+                    {
+                        placed.index_count = static_cast<uint32_t>(primitive.indices.size());
+                    }
                     record.first_vertex = placed.first_vertex;
                     record.first_index = placed.first_index;
                     record.first_edge = static_cast<uint32_t>(placed_total.triangles);
@@ -234,7 +278,7 @@ namespace render::gpu
                     {
                         record.first_color = static_cast<uint32_t>(placed_total.colors);
                     }
-                    if (!primitive.tangents.empty())
+                    if (triangles && !primitive.tangents.empty())
                     {
                         record.first_tangent = static_cast<uint32_t>(placed_total.tangents);
                     }
@@ -245,12 +289,15 @@ namespace render::gpu
                         first_uvs.push_back(set.empty() ? NONE : static_cast<uint32_t>(placed_total.uvs));
                         placed_total.uvs += set.size();
                     }
-                    placed_total.vertices += primitive.positions.size();
-                    placed_total.indices += primitive.indices.size();
-                    placed_total.triangles += primitive.indices.size() / 3;
-                    placed_total.tangents += primitive.tangents.size();
+                    vertices += primitive.positions.size();
+                    placed_total.indices += placed.index_count;
+                    if (triangles)
+                    {
+                        placed_total.triangles += primitive.indices.size() / 3;
+                        placed_total.tangents += primitive.tangents.size();
+                    }
                     placed_total.colors += primitive.colors.size();
-                    check_limit({ placed_total.vertices * POSITION_BYTES, placed_total.indices * INDEX_BYTES,
+                    check_limit({ placed_total.impostor_vertices * POSITION_BYTES, placed_total.indices * INDEX_BYTES,
                                   placed_total.tangents * TANGENT_BYTES, placed_total.colors * COLOR_BYTES,
                                   placed_total.uvs * UV_BYTES });
                 }
@@ -258,6 +305,8 @@ namespace render::gpu
                 primitive_records.push_back(record);
             }
         }
+        // impostor_vertices counted from the triangle lists' total; the totals count them apart.
+        placed_total.impostor_vertices -= placed_total.vertices;
         placed_total.uv_sets = first_uvs.size();
         placed_total.records = primitive_records.size();
         check_limit({ placed_total.records * sizeof(PrimitiveRecord), placed_total.uv_sets * 4 });
@@ -266,7 +315,8 @@ namespace render::gpu
             return m_device->create_buffer({ .size = size, .usage = { .storage = true, .index = index }, .name = name }
             );
         };
-        m_positions = storage(placed_total.vertices * POSITION_BYTES, "scene positions");
+        m_positions =
+            storage((placed_total.vertices + placed_total.impostor_vertices) * POSITION_BYTES, "scene positions");
         m_normals = storage(placed_total.vertices * POSITION_BYTES, "scene normals");
         m_tangents = storage(placed_total.tangents * TANGENT_BYTES, "scene tangents");
         m_colors = storage(placed_total.colors * COLOR_BYTES, "scene colors");
@@ -284,17 +334,18 @@ namespace render::gpu
             for (const prep::PreparedPrimitive &primitive : mesh.primitives)
             {
                 const PrimitiveRecord &record = primitive_records[next++];
-                if (!drawn(primitive))
+                const Placed kind = placed_as(primitive);
+                if (kind == Placed::None)
                 {
                     continue;
                 }
                 const uint64_t vertex_offset = uint64_t{ record.first_vertex } * POSITION_BYTES;
                 writer.write(m_positions, vertex_offset, std::as_bytes(std::span(primitive.positions)));
-                if (primitive.normals.empty())
+                if (kind == Placed::Triangles && primitive.normals.empty())
                 {
                     writer.zero(m_normals, vertex_offset, primitive.positions.size() * POSITION_BYTES);
                 }
-                else
+                else if (kind == Placed::Triangles)
                 {
                     writer.write(m_normals, vertex_offset, std::as_bytes(std::span(primitive.normals)));
                 }
@@ -320,9 +371,17 @@ namespace render::gpu
                         writer.write(m_uvs, uint64_t{ first } * UV_BYTES, std::as_bytes(std::span(primitive.uvs[set])));
                     }
                 }
+                if (kind == Placed::Points)
+                {
+                    continue;
+                }
                 writer.write(
                     m_indices, uint64_t{ record.first_index } * INDEX_BYTES, std::as_bytes(std::span(primitive.indices))
                 );
+                if (kind == Placed::Lines)
+                {
+                    continue;
+                }
                 if (primitive.edge_masks.empty())
                 {
                     writer.zero(m_edge_masks, record.first_edge, primitive.indices.size() / 3);
