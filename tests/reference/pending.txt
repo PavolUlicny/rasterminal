@@ -18,9 +18,3 @@ scene z_up 6.2 --up
 scene points 5.4 points
 
 variant style-wireframe 5.2 wireframe style
-variant inspect-base-color 5.3 inspection views
-variant inspect-normals 5.3 inspection views
-variant inspect-uv-checker 5.3 inspection views
-variant edges 5.2 edges
-variant back-faces-kept 5.2 back-face modes
-variant back-faces-highlighted 5.2 back-face modes
