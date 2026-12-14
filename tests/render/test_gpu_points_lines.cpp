@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <string>
@@ -1049,6 +1050,60 @@ TEST(gpu_points_lines, wireframe_deformed)
     const Pixels image = pixels_of(gpu.render(f));
     expect_wire(image, 26, ROW, 0.75, "moved edge");
     ASSERT_TRUE(image.black(21, ROW));
+}
+
+// The lines keep last frame's deformed positions and write an entry again only when it changed or
+// the frame lays the entries out differently, so each step here would draw a stale outline if the
+// skip trusted the wrong frame.
+TEST(gpu_points_lines, wireframe_deformed_frames)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    const prep::PreparedScene scene = square_scene();
+    upload(gpu, scene);
+    // The square's left edge moved right by `dx` pixels, at pixel x 21.25 + dx.
+    const auto shifted = [&](float dx, bool changed)
+    {
+        frame::Deformed d;
+        for (const vec3 &p : scene.meshes[0].primitives[0].positions)
+        {
+            d.positions.emplace_back(p.x + dx, p.y, p.z);
+        }
+        d.normals.assign(d.positions.size(), vec3{ 0.0f, 0.0f, 1.0f });
+        d.changed = changed;
+        return d;
+    };
+    const auto draw = [&](std::vector<frame::Deformed> deformed, std::initializer_list<uint32_t> entries,
+                          frame::Style style = frame::Style::Wireframe)
+    {
+        frame::FrameDesc f = wire_frame(1.0f);
+        f.look.style = style;
+        f.deformed = std::move(deformed);
+        for (const uint32_t entry : entries)
+        {
+            add_draw(f, 0, 0);
+            f.draws.back().deformed = entry;
+        }
+        return pixels_of(gpu.render(f));
+    };
+
+    Pixels image = draw({ shifted(5.0f, true) }, { 0 });
+    expect_wire(image, 26, ROW, 0.75, "first positions");
+    const Pixels moved = draw({ shifted(3.0f, true) }, { 0 });
+    expect_wire(moved, 24, ROW, 0.75, "changed positions");
+    ASSERT_TRUE(moved.black(26, ROW));
+    ASSERT_TRUE(draw({ shifted(3.0f, false) }, { 0 }).rgba == moved.rgba);
+    // A frame without lines frees the buffer, so the next one writes every entry.
+    (void)draw({ shifted(3.0f, false) }, { 0 }, frame::Style::Pbr);
+    ASSERT_TRUE(draw({ shifted(3.0f, false) }, { 0 }).rgba == moved.rgba);
+
+    image = draw({ shifted(3.0f, false), shifted(5.0f, true) }, { 0, 1 });
+    expect_wire(image, 24, ROW, 0.75, "first of two entries");
+    expect_wire(image, 26, ROW, 0.75, "second of two entries");
+    // Entry 1 now starts where entry 0 did.
+    image = draw({ shifted(3.0f, false), shifted(5.0f, false) }, { 1 });
+    expect_wire(image, 26, ROW, 0.75, "entry moved in the buffer");
+    ASSERT_TRUE(image.black(24, ROW));
 }
 
 // Edges from in front of the eye to behind it are clipped at the near plane: the triangle below

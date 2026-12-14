@@ -53,7 +53,8 @@ namespace render::gpu
         // the render size; otherwise frees them. Call after the visibility pass's prepare, which
         // checks the draws. Throws std::invalid_argument for a deformed entry the frame does not
         // have or whose positions are not one per vertex, and std::runtime_error for a primitive
-        // with more triangles than one draw's vertex count holds.
+        // with more triangles than one draw's vertex count holds or deformed positions that number
+        // more than 32-bit offsets reach.
         bool prepare(const frame::FrameDesc &frame, const WireInputs &inputs);
 
         // The prepared frame's raster pass.
@@ -65,7 +66,7 @@ namespace render::gpu
 
       private:
         void release();
-        void reserve(BufferHandle &buffer, uint64_t &capacity, uint64_t size, BufferUsage usage, const char *name);
+        bool reserve(BufferHandle &buffer, uint64_t &capacity, uint64_t size, BufferUsage usage, const char *name);
 
         Device *m_device;
         PipelineHandle m_pipeline; // created on the first Wireframe frame
@@ -85,6 +86,6 @@ namespace render::gpu
         std::vector<DrawCommand> m_command_list;
         std::vector<uint32_t> m_draw_list;
         std::vector<uint32_t> m_deformed_first; // per FrameDesc::deformed entry, its first position or NONE
-        std::vector<vec3> m_deformed_list;
+        std::vector<uint32_t> m_uploaded_first; // m_deformed_first of the positions m_deformed holds
     };
 } // namespace render::gpu
