@@ -415,6 +415,38 @@ namespace
     {
         expect_codes(image.at(x, y), scaled(WIRE, c), 1, what);
     }
+
+    // A mesh whose last two triangles are the outlined square, after `junk` triangles off to the left
+    // with every edge marked: the square's segments come after several build blocks and draw chunks.
+    prep::PreparedMesh junk_then_square(uint32_t junk)
+    {
+        std::vector<D3> at;
+        std::vector<uint32_t> indices;
+        std::vector<uint8_t> masks;
+        for (uint32_t t = 0; t < junk; ++t)
+        {
+            const double y = -20.0 + (0.01 * t);
+            for (const D3 &p : { D3{ -1000.0, y, -3.0 }, D3{ -999.0, y, -3.0 }, D3{ -1000.0, y + 1.0, -3.0 } })
+            {
+                indices.push_back(static_cast<uint32_t>(at.size()));
+                at.push_back(p);
+            }
+            masks.push_back(0b111111);
+        }
+        const auto first = static_cast<uint32_t>(at.size());
+        for (const D3 &p :
+             { D3{ -HALF, -HALF, -3.0 }, D3{ HALF, -HALF, -3.0 }, D3{ HALF, HALF, -3.0 }, D3{ -HALF, HALF, -3.0 } })
+        {
+            at.push_back(p);
+        }
+        for (const uint32_t i : { 0U, 1U, 2U, 0U, 2U, 3U })
+        {
+            indices.push_back(first + i);
+        }
+        masks.push_back(0b011011);
+        masks.push_back(0b110110);
+        return triangles(at, std::move(indices), std::move(masks));
+    }
 } // namespace
 
 // A circle point of side 5 on a pixel center covers the pixel centers within 2.5 pixels of it, and
@@ -1104,6 +1136,124 @@ TEST(gpu_points_lines, wireframe_deformed_frames)
     image = draw({ shifted(3.0f, false), shifted(5.0f, false) }, { 1 });
     expect_wire(image, 26, ROW, 0.75, "entry moved in the buffer");
     ASSERT_TRUE(image.black(24, ROW));
+}
+
+// Each instance and each draw counts its triangles from 0, so every copy reads its own edge masks:
+// none takes the diagonals of the mesh placed after the square, whose masks draw every edge.
+TEST(gpu_points_lines, wireframe_instances)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene = square_scene();
+    scene.meshes.push_back(triangles(
+        { D3{ -HALF, -HALF, -3.0 }, D3{ HALF, -HALF, -3.0 }, D3{ HALF, HALF, -3.0 }, D3{ -HALF, HALF, -3.0 } },
+        { 0, 1, 2, 0, 2, 3 }, { 0b111111, 0b111111 }
+    ));
+    upload(gpu, scene);
+    frame::FrameDesc f = wire_frame(1.0f);
+    add_draw(f, 0, 0);
+    f.instances.push_back(f.instances.back());
+    f.instance_nodes.push_back(0);
+    f.draws.back().instance_count = 2;
+    add_draw(f, 0, 0);
+    const Pixels image = pixels_of(gpu.render(f));
+    expect_wire(image, 21, ROW, 1.0 - std::pow(0.25, 3.0), "three copies of the outline");
+    for (const auto &[x, y] : std::array<std::array<uint32_t, 2>, 3>{ { { 32, 23 }, { 31, 24 }, { 26, 24 } } })
+    {
+        ASSERT_TRUE(image.black(x, y));
+    }
+}
+
+// The segment list places a primitive's blocks one after another and splits its draw into chunks
+// per instance; both instances of the square still draw its outline once each.
+TEST(gpu_points_lines, wireframe_segment_blocks)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene;
+    scene.meshes = { junk_then_square(3000) };
+    scene.materials = { unlit(WHITE) };
+    upload(gpu, scene);
+    frame::FrameDesc f = wire_frame(1.0f);
+    add_draw(f, 0, 0);
+    f.instances.push_back(f.instances.back());
+    f.instance_nodes.push_back(0);
+    f.draws.back().instance_count = 2;
+    const Pixels image = pixels_of(gpu.render(f));
+    expect_wire(image, 21, ROW, 1.0 - std::pow(0.25, 2.0), "two copies of the outline");
+    for (const auto &[x, y] : std::array<std::array<uint32_t, 2>, 3>{ { { 32, 23 }, { 31, 24 }, { 26, 24 } } })
+    {
+        ASSERT_TRUE(image.black(x, y));
+    }
+}
+
+// A primitive first drawn in a later frame joins the list after the earlier ones, which move to a
+// larger buffer, and the earlier ones keep drawing what they drew.
+TEST(gpu_points_lines, wireframe_segments_appended)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene;
+    // The small square's left edge falls at pixel x 50.75.
+    scene.meshes = { junk_then_square(3000), square(-3.0, 3.25, 22.0) };
+    scene.materials = { unlit(WHITE) };
+    upload(gpu, scene);
+    frame::FrameDesc small = wire_frame(1.0f);
+    add_draw(small, 1, 0);
+    const Pixels first = pixels_of(gpu.render(small));
+    expect_wire(first, 50, ROW, 0.75, "small square alone");
+    ASSERT_TRUE(first.black(21, ROW));
+
+    frame::FrameDesc both = wire_frame(1.0f);
+    add_draw(both, 0, 0);
+    add_draw(both, 1, 0);
+    const Pixels image = pixels_of(gpu.render(both));
+    expect_wire(image, 21, ROW, 0.75, "square drawn second");
+    expect_wire(image, 50, ROW, 0.75, "small square after the move");
+    ASSERT_TRUE(pixels_of(gpu.render(small)).rgba == first.rgba);
+}
+
+// A primitive without marked corners adds no segment: alone it leaves an empty frame, and the
+// list built after it still draws the square.
+TEST(gpu_points_lines, wireframe_unmarked)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene = square_scene();
+    scene.meshes.push_back(triangles(
+        { D3{ -HALF, -HALF, -3.0 }, D3{ HALF, -HALF, -3.0 }, D3{ HALF, HALF, -3.0 }, D3{ -HALF, HALF, -3.0 } },
+        { 0, 1, 2, 0, 2, 3 }, { 0b000111, 0b000111 }
+    ));
+    upload(gpu, scene);
+    frame::FrameDesc unmarked = wire_frame(1.0f);
+    add_draw(unmarked, 1, 0);
+    const Pixels empty = pixels_of(gpu.render(unmarked));
+    ASSERT_TRUE(std::ranges::all_of(empty.rgba, [](uint8_t c) { return c == 0 || c == 255; }));
+    ASSERT_TRUE(empty.black(21, ROW));
+    frame::FrameDesc f = wire_frame(1.0f);
+    add_draw(f, 1, 0);
+    add_draw(f, 0, 0);
+    expect_wire(pixels_of(gpu.render(f)), 21, ROW, 0.75, "square after an unmarked one");
+}
+
+// A new scene starts a new segment list: the same mesh index with other edge masks draws its own.
+TEST(gpu_points_lines, wireframe_new_scene)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    upload(gpu, square_scene());
+    frame::FrameDesc f = wire_frame(1.0f);
+    add_draw(f, 0, 0);
+    ASSERT_TRUE(pixels_of(gpu.render(f)).black(32, 23));
+    prep::PreparedScene scene;
+    scene.meshes = { triangles(
+        { D3{ -HALF, -HALF, -3.0 }, D3{ HALF, -HALF, -3.0 }, D3{ HALF, HALF, -3.0 }, D3{ -HALF, HALF, -3.0 } },
+        { 0, 1, 2, 0, 2, 3 }, { 0b111111, 0b111111 }
+    ) };
+    scene.materials = { unlit(WHITE) };
+    upload(gpu, scene);
+    // Pixel (32, 23)'s center lies on the diagonal, which both triangles now draw.
+    expect_wire(pixels_of(gpu.render(f)), 32, 23, 1.0, "diagonal of the new scene");
 }
 
 // Edges from in front of the eye to behind it are clipped at the near plane: the triangle below
