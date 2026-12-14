@@ -32,11 +32,8 @@ struct WireFrame
 
 // gpu::EDGE_MASKS_BINDING: a byte per triangle, read as the word holding it.
 [[vk::binding(26, 0)]] ByteAddressBuffer edge_masks;
-// gpu::WIRE_FRAME_BINDING, WIRE_DRAWS_BINDING and DEFORMED_POSITIONS_BINDING.
+// gpu::WIRE_FRAME_BINDING.
 [[vk::binding(27, 0)]] StructuredBuffer<WireFrame> wire_frames;
-// Per draw: its first position in deformed_positions, or NONE for the primitive's own.
-[[vk::binding(28, 0)]] StructuredBuffer<uint> wire_draws;
-[[vk::binding(29, 0)]] ByteAddressBuffer deformed_positions;
 // gpu::WIRE_SEGMENTS_BINDING: per drawn corner, its primitive-local triangle times 3 plus the
 // corner. The build passes bind their output there instead, and their jobs at WIRE_JOBS_BINDING.
 [[vk::binding(30, 0)]] StructuredBuffer<uint> segments;
@@ -78,11 +75,8 @@ WireVaryings wire_vertex(uint vertex: SV_VulkanVertexID, uint instance: SV_Vulka
     const uint first = record.first_index + (triangle * 3);
     const uint a = indices.Load((first + corner) * 4);
     const uint b = indices.Load((first + ((corner + 1) % 3)) * 4);
-    const uint deformed = wire_draws[d];
-    const float3 pa = deformed != NONE ? asfloat(deformed_positions.Load3((deformed + a) * 12))
-                                       : position_of(record.first_vertex + a);
-    const float3 pb = deformed != NONE ? asfloat(deformed_positions.Load3((deformed + b) * 12))
-                                       : position_of(record.first_vertex + b);
+    const float3 pa = position_of(record.first_vertex + a);
+    const float3 pb = position_of(record.first_vertex + b);
     const Instance t = instances[instance];
     const WireFrame f = wire_frames[0];
     const float4 ha = float4(transformed(t, pa), 1.0);

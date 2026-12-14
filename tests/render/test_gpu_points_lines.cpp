@@ -1084,9 +1084,9 @@ TEST(gpu_points_lines, wireframe_deformed)
     ASSERT_TRUE(image.black(21, ROW));
 }
 
-// The lines keep last frame's deformed positions and write an entry again only when it changed or
-// the frame lays the entries out differently, so each step here would draw a stale outline if the
-// skip trusted the wrong frame.
+// The lines read deformed positions the device keeps between frames, written again only when an
+// entry is new or changed, so each step here would draw a stale outline if the skip trusted the
+// wrong frame.
 TEST(gpu_points_lines, wireframe_deformed_frames)
 {
     const gpu_test::GpuBackend owned;
@@ -1125,14 +1125,14 @@ TEST(gpu_points_lines, wireframe_deformed_frames)
     expect_wire(moved, 24, ROW, 0.75, "changed positions");
     ASSERT_TRUE(moved.black(26, ROW));
     ASSERT_TRUE(draw({ shifted(3.0f, false) }, { 0 }).rgba == moved.rgba);
-    // A frame without lines frees the buffer, so the next one writes every entry.
+    // A frame without lines leaves the positions in place.
     (void)draw({ shifted(3.0f, false) }, { 0 }, frame::Style::Pbr);
     ASSERT_TRUE(draw({ shifted(3.0f, false) }, { 0 }).rgba == moved.rgba);
 
     image = draw({ shifted(3.0f, false), shifted(5.0f, true) }, { 0, 1 });
     expect_wire(image, 24, ROW, 0.75, "first of two entries");
     expect_wire(image, 26, ROW, 0.75, "second of two entries");
-    // Entry 1 now starts where entry 0 did.
+    // Entry 1 alone, unchanged since the frame before placed it.
     image = draw({ shifted(3.0f, false), shifted(5.0f, false) }, { 1 });
     expect_wire(image, 26, ROW, 0.75, "entry moved in the buffer");
     ASSERT_TRUE(image.black(24, ROW));

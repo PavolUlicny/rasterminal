@@ -8,7 +8,6 @@
 #include "src/render/gpu/scene_geometry.h"
 #include "src/render/gpu/shading.h"
 #include "src/render/gpu/visibility.h"
-#include "src/scene/types.h"
 
 #include "rasterminal_render_shaders.h"
 
@@ -96,14 +95,13 @@ namespace render::gpu
             return 0;
         }
         return (uint64_t{ m_width } * m_height * WIRE_BYTES_PER_PIXEL) + sizeof(WireFrame) + m_command_capacity +
-               m_draw_capacity + m_deformed_capacity + m_segment_capacity +
-               (uint64_t{ WIRE_CHUNK } * QUAD_PATTERN.size() * sizeof(uint32_t));
+               m_segment_capacity + (uint64_t{ WIRE_CHUNK } * QUAD_PATTERN.size() * sizeof(uint32_t));
     }
 
     void WireLines::release()
     {
         m_device->destroy(m_coverage);
-        for (const BufferHandle buffer : { m_quad_indices, m_frame, m_commands, m_draws, m_deformed, m_segments })
+        for (const BufferHandle buffer : { m_quad_indices, m_frame, m_commands, m_segments })
         {
             m_device->destroy(buffer);
         }
@@ -111,28 +109,22 @@ namespace render::gpu
         m_coverage = {};
         m_frame = {};
         m_commands = {};
-        m_draws = {};
-        m_deformed = {};
         m_segments = {};
         m_command_capacity = 0;
-        m_draw_capacity = 0;
-        m_deformed_capacity = 0;
         m_segment_capacity = 0;
         m_segment_count = 0;
         m_built.clear();
-        m_uploaded_first.clear();
         m_width = 0;
         m_height = 0;
     }
 
-    // Grows by doubling, so counts that creep up do not recreate every frame. Returns whether it
-    // created a new buffer, whose contents are undefined.
-    bool
+    // Grows by doubling, so counts that creep up do not recreate every frame.
+    void
     WireLines::reserve(BufferHandle &buffer, uint64_t &capacity, uint64_t size, BufferUsage usage, const char *name)
     {
         if (size <= capacity)
         {
-            return false;
+            return;
         }
         const uint64_t grown = std::max({ size, capacity * 2, FIRST_CAPACITY });
         m_device->destroy(buffer);
@@ -140,7 +132,6 @@ namespace render::gpu
         capacity = 0;
         buffer = m_device->create_buffer({ .size = grown, .usage = usage, .name = name });
         capacity = grown;
-        return true;
     }
 
     // Two executes: the count pass gives each block's segment count, the host places the blocks
@@ -291,9 +282,6 @@ namespace render::gpu
         m_command_list.clear();
         m_wire_draws.clear();
         m_unbuilt.clear();
-        m_draw_list.assign(std::max<size_t>(frame.draws.size(), 1), SceneGeometry::NONE);
-        m_deformed_first.assign(frame.deformed.size(), SceneGeometry::NONE);
-        uint64_t deformed_count = 0;
         if (frame.look.style == frame::Style::Wireframe)
         {
             for (size_t d = 0; d < frame.draws.size(); ++d)
@@ -311,25 +299,6 @@ namespace render::gpu
                 if (triangle_count == 0)
                 {
                     continue;
-                }
-                if (draw.deformed != scene::NONE)
-                {
-                    if (draw.deformed >= frame.deformed.size() ||
-                        frame.deformed[draw.deformed].positions.size() != placed.vertex_count)
-                    {
-                        throw std::invalid_argument("a draw's deformed positions are not one per vertex");
-                    }
-                    uint32_t &first = m_deformed_first[draw.deformed];
-                    if (first == SceneGeometry::NONE)
-                    {
-                        if (deformed_count + placed.vertex_count > std::numeric_limits<uint32_t>::max())
-                        {
-                            throw std::runtime_error("the deformed positions outgrow the GPU Wireframe lines' buffer");
-                        }
-                        first = static_cast<uint32_t>(deformed_count);
-                        deformed_count += placed.vertex_count;
-                    }
-                    m_draw_list[d] = first;
                 }
                 const uint32_t record = geometry.record_index(draw.mesh, draw.primitive);
                 if (record >= m_built.size())
@@ -462,12 +431,8 @@ namespace render::gpu
             reserve(m_commands, m_command_capacity, commands.size_bytes(), { .indirect = true }, "wire commands");
             m_device->write_buffer(m_commands, 0, std::as_bytes(commands));
         }
-        const std::span<const uint32_t> draws(m_draw_list);
-        reserve(m_draws, m_draw_capacity, draws.size_bytes(), { .storage = true }, "wire draws");
-        m_device->write_buffer(m_draws, 0, std::as_bytes(draws));
 
         m_reads = { { .buffer = m_frame, .usage = Usage::StorageRead },
-                    { .buffer = m_draws, .usage = Usage::StorageRead },
                     { .buffer = m_quad_indices, .usage = Usage::Index },
                     { .buffer = inputs.instances, .usage = Usage::StorageRead },
                     { .buffer = inputs.draws, .usage = Usage::StorageRead },
@@ -476,7 +441,6 @@ namespace render::gpu
                     { .buffer = geometry.indices(), .usage = Usage::StorageRead },
                     { .buffer = geometry.records(), .usage = Usage::StorageRead } };
         m_device->bind_storage_buffer(WIRE_FRAME_BINDING, m_frame);
-        m_device->bind_storage_buffer(WIRE_DRAWS_BINDING, m_draws);
         m_device->bind_storage_buffer(POSITIONS_BINDING, geometry.positions());
         m_device->bind_storage_buffer(INDICES_BINDING, geometry.indices());
         m_device->bind_storage_buffer(PRIMITIVES_BINDING, geometry.records());
@@ -485,30 +449,6 @@ namespace render::gpu
             m_device->bind_storage_buffer(WIRE_SEGMENTS_BINDING, m_segments);
             m_reads.push_back({ .buffer = m_segments, .usage = Usage::StorageRead });
         }
-        if (deformed_count > 0)
-        {
-            // The buffer keeps last frame's positions: an entry is written again only when it
-            // changed, moved, or the buffer is new.
-            const bool grown = reserve(
-                m_deformed, m_deformed_capacity, deformed_count * sizeof(vec3), { .storage = true },
-                "deformed positions"
-            );
-            const bool fresh = grown || m_uploaded_first != m_deformed_first;
-            for (size_t e = 0; e < m_deformed_first.size(); ++e)
-            {
-                const uint32_t first = m_deformed_first[e];
-                if (first != SceneGeometry::NONE && (fresh || frame.deformed[e].changed))
-                {
-                    m_device->write_buffer(
-                        m_deformed, uint64_t{ first } * sizeof(vec3),
-                        std::as_bytes(std::span(frame.deformed[e].positions))
-                    );
-                }
-            }
-            m_device->bind_storage_buffer(DEFORMED_POSITIONS_BINDING, m_deformed);
-            m_reads.push_back({ .buffer = m_deformed, .usage = Usage::StorageRead });
-        }
-        m_uploaded_first = m_deformed_first;
         return true;
     }
 
