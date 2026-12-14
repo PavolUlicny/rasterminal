@@ -873,6 +873,55 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
 
+    # With release events a held movement key moves the first-person camera frame after frame until
+    # its release.
+    def test_first_person_held_keys(self):
+        viewer = self.start("--graphics", "blocks", "--max-fps", "30", reply=KITTY_KEYS_REPLY)
+        viewer.wait_frame(image_frame)
+        mark = viewer.size()
+        viewer.send(b"\x1b[9u")
+        # Only the near plane moves, so the blocks may not change; the bar shows the mode.
+        viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
+        time.sleep(0.3)
+        mark = viewer.size()
+        viewer.send(b"\x1b[119;1:1;119u")
+        time.sleep(1.0)
+        self.assertGreaterEqual(len([f for f in viewer.frames(mark) if image_frame(f)]), 5)
+        viewer.send(b"\x1b[119;1:3u")
+        time.sleep(0.3)
+        mark = viewer.size()
+        time.sleep(0.7)
+        self.assertEqual(viewer.since(mark), b"")
+        viewer.send(b"\x1b[113;1;113u")
+        self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
+
+    # A double-click on the model moves the pivot there, which turns the view; on the background
+    # the bar says nothing was hit.
+    def test_double_click_pivot(self):
+        viewer = self.start("--graphics", "blocks")
+        viewer.wait_frame(image_frame)
+        time.sleep(0.3)
+        mark = viewer.size()
+        viewer.send(b"\x1b[<0;2;2M\x1b[<0;2;2m\x1b[<0;2;2M\x1b[<0;2;2m")
+        viewer.wait_for(lambda out: b"No surface under the cursor" in out, mark)
+        self.assertEqual([f for f in viewer.frames(mark) if image_frame(f)], [])
+        mark = viewer.size()
+        viewer.send(b"\x1b[<0;50;12M\x1b[<0;50;12m\x1b[<0;50;12M\x1b[<0;50;12m")
+        viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
+
+    # U turns the scene to +z up and frames it again.
+    def test_up_axis_key(self):
+        viewer = self.start("--graphics", "blocks")
+        first = viewer.wait_frame(image_frame)
+        time.sleep(0.3)
+        mark = viewer.size()
+        viewer.send(b"u")
+        frame = viewer.wait_frame(image_frame, mark)
+        self.assertNotEqual(frame, first)
+        viewer.wait_for(lambda out: b"Up axis: +z" in out, mark)
+        self.quit(viewer)
+
     # Job control around the whole viewer: the cases below stop, continue and end it in the ways a
     # shell and a terminal can. TOSTOP in the pty stops a background job that writes or changes
     # the modes, so a stray write shows as a stop report instead of the expected end.

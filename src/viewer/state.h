@@ -4,6 +4,7 @@
 // transient messages, and the frame input the next frame is drawn from. Knows no keys, escape
 // codes or pixels; the app maps input to actions and draws what this state says.
 
+#include "src/frame/frame_desc.h"
 #include "src/frame/frame_input.h"
 #include "src/math/dlinalg.h"
 #include "src/scene/scene.h"
@@ -32,6 +33,9 @@ namespace viewer
         bool viewport = false; // the image area changed size (the HUD was shown or hidden)
         bool hud = false;      // the HUD row alone
         bool help = false;     // the help screen opened or closed
+        // The up axis changed, which moves the scene's bounds: the app frames a new launch camera
+        // for them (State::relaunch).
+        bool reframe = false;
         bool quit = false;
 
         Changes &operator|=(const Changes &other) noexcept
@@ -40,6 +44,7 @@ namespace viewer
             viewport = viewport || other.viewport;
             hud = hud || other.hud;
             help = help || other.help;
+            reframe = reframe || other.reframe;
             quit = quit || other.quit;
             return *this;
         }
@@ -54,7 +59,13 @@ namespace viewer
         double x = 0.0; // the cursor, relative to the viewport center
         double y = 0.0;
         int32_t steps = 0; // wheel steps, positive up and right
+        // The surface under the cursor in the last frame (surface_point), for `set-pivot`.
+        std::optional<dvec3> surface;
     };
+
+    // The world point `depth` (Backend::depth_at) along the view ray through the cursor at x, y
+    // (Pointer's units) in the frame `view` describes; nothing when depth is not finite.
+    [[nodiscard]] std::optional<dvec3> surface_point(const frame::View &view, double x, double y, float depth);
 
     // Where the active scene camera is in the frame on screen, which the frame module evaluates
     // (it follows its node and any animation). World space.
@@ -102,6 +113,16 @@ namespace viewer
         // each update while one is active.
         void set_scene_pose(const ScenePose &pose) noexcept { m_scene_pose = pose; }
 
+        // A held first-person movement key went down or up (kitty release events). While any is
+        // down in first-person mode, frames follow each other and start_frame moves the camera.
+        void hold(Action action, bool down);
+        // Lets go of every held key, as when the terminal stops reporting them (suspend).
+        void release_all() noexcept { m_held = 0; }
+
+        // Replaces the launch camera, and the camera now, after the up axis changed. The active
+        // scene camera and first-person mode stay.
+        void relaunch(const LaunchCamera &camera);
+
         // Esc closes the help screen; it has no action of its own, since it closes nothing else.
         Changes close_help();
 
@@ -117,10 +138,11 @@ namespace viewer
         [[nodiscard]] bool hud_visible() const noexcept { return m_hud; }
         [[nodiscard]] bool fps_shown() const noexcept { return m_fps; }
         [[nodiscard]] bool help_open() const noexcept { return m_help; }
+        [[nodiscard]] bool first_person() const noexcept { return m_camera.first_person; }
 
         // Whether frames follow each other without input: a playing animation or a spinning
         // camera, paced by --max-fps.
-        [[nodiscard]] bool continuous() const noexcept { return m_spin || playing(); }
+        [[nodiscard]] bool continuous() const noexcept { return m_spin || playing() || walking(); }
 
         // The output size in pixels for the next frame.
         void set_output_size(uint32_t width, uint32_t height) noexcept;
@@ -133,6 +155,15 @@ namespace viewer
       private:
         // The camera actions' effect on m_camera, after leaving any scene camera.
         void move_camera(Action action, const Pointer &pointer);
+        // Their effect in first-person mode, where turns look around the eye and zooming sets the
+        // movement speed; false for an action that works as in orbit mode.
+        bool move_first_person(Action action, const Pointer &pointer);
+        // Moves the first-person eye by `seconds` of the movement actions in `held` (bits by
+        // MoveForward's offset).
+        void walk(uint32_t held, double seconds);
+        // Steps the scene cameras `step` places along C's order: the free camera, then each one.
+        void cycle_camera(int step);
+        [[nodiscard]] bool walking() const noexcept { return m_camera.first_person && m_held != 0; }
         void leave_scene_camera();
         // Puts m_camera into the frame input; true when the frame changes.
         bool commit_camera();
@@ -145,7 +176,7 @@ namespace viewer
         [[nodiscard]] double span() const noexcept;
         [[nodiscard]] bool playing() const noexcept { return m_playing && span() > 0.0; }
         // Whether the clock drives frames: spin or playback, while the help screen is closed.
-        [[nodiscard]] bool clock_running() const noexcept { return (m_spin || playing()) && !m_help; }
+        [[nodiscard]] bool clock_running() const noexcept { return (m_spin || playing() || walking()) && !m_help; }
 
         frame::FrameInput m_input;
         // The camera now, in the launch camera's terms; `reset` copies m_launch over it.
@@ -167,6 +198,9 @@ namespace viewer
         double m_all_span = 0.0;                    // ALL_ANIMATIONS'
         bool m_playing;
         double m_speed; // factor; negative plays backward
+
+        double m_walk_speed; // first-person movement, a factor of WALK_RATE
+        uint32_t m_held = 0; // held movement actions, one bit each from MoveForward
 
         // The headlight is on because nothing else lights the scene (viewer::automatic_headlight),
         // until `L` turns it off.

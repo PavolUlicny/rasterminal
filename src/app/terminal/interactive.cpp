@@ -20,6 +20,7 @@
 #include "src/platform/path.h"
 #include "src/platform/terminal_io.h"
 #include "src/platform/thread_pool.h"
+#include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
 #include "src/render/image.h"
 #include "src/scene/types.h"
@@ -41,6 +42,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -226,9 +228,11 @@ namespace app
                       presenter.traits().needs_cell_size || (session.capabilities().pixel_mouse && settings.input)
                   ),
                   m_presenter(presenter), m_cells(color_mode(settings, session.capabilities())), m_state(state),
-                  m_runtime(loaded.scene, &pool), m_pacer(settings.max_fps), m_help(help_entries(bindings)),
+                  m_settings(settings), m_runtime(loaded.scene, &pool), m_pacer(settings.max_fps),
+                  m_help(help_entries(bindings)),
                   m_supersample{ .asked = settings.supersample, .auto_budget = auto_budget, .note = {} }
             {
+                m_mapper.set_first_person(state.first_person());
             }
 
             // The size and layout the first frame renders at.
@@ -343,15 +347,18 @@ namespace app
                 case input::Result::Type::Action:
                     break;
                 }
-                if (result->phase == input::Phase::Stop)
-                {
-                    return true;
-                }
                 // make_bindings registers the actions in table order.
                 const auto action = static_cast<viewer::Action>(result->action);
+                if (result->phase == input::Phase::Start || result->phase == input::Phase::Stop)
+                {
+                    // The loop renders while the state is continuous, so a press needs no render.
+                    m_state.hold(action, result->phase == input::Phase::Start);
+                    return true;
+                }
                 viewer::Pointer pointer;
                 const viewer::Payload payload = viewer::info(action).payload;
-                if (payload == viewer::Payload::Drag || payload == viewer::Payload::Wheel)
+                if (payload == viewer::Payload::Drag || payload == viewer::Payload::Wheel ||
+                    payload == viewer::Payload::Point)
                 {
                     const std::optional<viewer::Pointer> converted = to_pointer(*result);
                     if (!converted)
@@ -359,14 +366,57 @@ namespace app
                         return true;
                     }
                     pointer = *converted;
+                    if (payload == viewer::Payload::Point)
+                    {
+                        pointer.surface = surface_under(pointer);
+                    }
                 }
                 const viewer::Changes changes = m_state.apply(action, now, pointer);
+                m_mapper.set_first_person(m_state.first_person());
                 apply(changes);
                 return !changes.quit;
             }
 
+            // The surface under the cursor in the frame on screen, if one is shown and was hit.
+            [[nodiscard]] std::optional<dvec3> surface_under(const viewer::Pointer &pointer) const
+            {
+                if (m_image == nullptr || m_render.width == 0)
+                {
+                    return std::nullopt;
+                }
+                const auto height = static_cast<double>(m_render.height);
+                const double x = std::floor((pointer.x * height) + (static_cast<double>(m_render.width) / 2.0));
+                const double y = std::floor((pointer.y * height) + (height / 2.0));
+                if (x < 0.0 || y < 0.0 || x >= static_cast<double>(m_render.width) || y >= height)
+                {
+                    return std::nullopt;
+                }
+                const float depth = m_loaded.backend->depth_at(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+                return viewer::surface_point(m_desc.view, pointer.x, pointer.y, depth);
+            }
+
+            // A new launch camera framing the scene's bounds about the new up axis.
+            void reframe()
+            {
+                viewer::Settings settings = m_settings;
+                settings.up = m_state.frame_input().up;
+                const prep::WorldBounds bounds = frame::world_bounds(m_loaded.scene, settings.up);
+                const double aspect = m_render.height == 0
+                                          ? 1.0
+                                          : static_cast<double>(m_render.width) / static_cast<double>(m_render.height);
+                const auto camera = viewer::launch_camera(settings, m_loaded.scene.metadata, bounds, aspect);
+                if (camera)
+                {
+                    m_state.relaunch(*camera);
+                }
+            }
+
             void apply(const viewer::Changes &changes)
             {
+                if (changes.reframe)
+                {
+                    reframe();
+                }
                 if (changes.viewport)
                 {
                     relayout();
@@ -418,6 +468,8 @@ namespace app
             void suspend()
             {
                 m_state.pause_clock();
+                // Releases that arrive while suspended are lost.
+                m_state.release_all();
                 m_session.suspend();
                 // The terminal dropped its queued input with the mode changes, so a sequence the
                 // reader holds the start of has lost its end; the next byte must not extend it.
@@ -637,6 +689,7 @@ namespace app
             output::Presenter &m_presenter;
             ui::TerminalCells m_cells;
             viewer::State &m_state;
+            const viewer::Settings &m_settings;
             frame::Runtime m_runtime;
             frame::FrameDesc m_desc;
             FpsCounter m_fps;

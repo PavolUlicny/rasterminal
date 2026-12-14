@@ -1,6 +1,7 @@
 #include "src/viewer/state.h"
 
 #include "src/frame/animation.h"
+#include "src/frame/frame_desc.h"
 #include "src/frame/frame_input.h"
 #include "src/frame/look.h"
 #include "src/math/camera.h"
@@ -38,25 +39,10 @@ namespace viewer
 
         // Every action the viewer cannot do yet, with the PLAN 10 task that wires it.
         constexpr std::array PENDING = {
-            // TODO(6.2): scene cameras, first-person mode, the double-click pivot and the up axis.
-            Pending{ Action::SetPivot, "6.2" },
-            Pending{ Action::NextCamera, "6.2" },
-            Pending{ Action::PreviousCamera, "6.2" },
-            Pending{ Action::CycleUp, "6.2" },
-            Pending{ Action::ToggleFirstPerson, "6.2" },
-            Pending{ Action::MoveForward, "6.2" },
-            Pending{ Action::MoveLeft, "6.2" },
-            Pending{ Action::MoveBack, "6.2" },
-            Pending{ Action::MoveRight, "6.2" },
-            Pending{ Action::MoveUp, "6.2" },
-            Pending{ Action::MoveDown, "6.2" },
             // TODO(6.3): files, reload, screenshots and material variants.
-            Pending{ Action::NextVariant, "6.3" },
-            Pending{ Action::PreviousVariant, "6.3" },
-            Pending{ Action::PreviousFile, "6.3" },
-            Pending{ Action::NextFile, "6.3" },
-            Pending{ Action::Reload, "6.3" },
-            Pending{ Action::Screenshot, "6.3" },
+            Pending{ Action::NextVariant, "6.3" },  Pending{ Action::PreviousVariant, "6.3" },
+            Pending{ Action::PreviousFile, "6.3" }, Pending{ Action::NextFile, "6.3" },
+            Pending{ Action::Reload, "6.3" },       Pending{ Action::Screenshot, "6.3" },
         };
         // B's order (CONTROLS.md).
         constexpr std::array BACKGROUNDS = { frame::Background::Gradient, frame::Background::Color,
@@ -78,6 +64,36 @@ namespace viewer
         constexpr double ARROW_PAN = 0.1;
         constexpr double KEY_ZOOM = 1.25;
         constexpr double WHEEL_ZOOM = 1.1;
+        // First-person movement in scene radii per second at speed factor 1: the scene's width in
+        // about four seconds.
+        constexpr double WALK_RATE = 0.5;
+        // A movement key without release events moves this long per press or repeat, about one
+        // repeat interval.
+        constexpr double WALK_STEP_SECONDS = 1.0 / 30.0;
+        constexpr double SLOWEST_WALK = 1.0 / 1024.0;
+        constexpr double FASTEST_WALK = 1024.0;
+
+        // The movement actions' bit in State::m_held, or 0 for any other action.
+        uint32_t move_bit(Action action)
+        {
+            const auto first = static_cast<uint32_t>(Action::MoveForward);
+            const auto index = static_cast<uint32_t>(action);
+            return index >= first && index <= static_cast<uint32_t>(Action::MoveDown) ? 1U << (index - first) : 0U;
+        }
+
+        // Turns the first-person view around the eye, which stays put.
+        void look_around(Orbit &o, double dyaw, double dpitch)
+        {
+            FirstPerson f = to_first_person(o);
+            look(f, dyaw, dpitch);
+            o = to_orbit(f, o.distance);
+        }
+
+        std::string_view axis_name(scene::Axis axis)
+        {
+            return axis == scene::Axis::PosZ ? "+z" : "+y";
+        }
+
         // `,` and `.` step the animation by one frame at this rate (PLAN 4.6).
         constexpr double STEP_SECONDS = 1.0 / 30.0;
         // `<` and `>` halve and double the speed within these magnitudes.
@@ -173,6 +189,32 @@ namespace viewer
         }
     } // namespace
 
+    std::optional<dvec3> surface_point(const frame::View &view, double x, double y, float depth)
+    {
+        if (!std::isfinite(depth))
+        {
+            return std::nullopt;
+        }
+        // inverse_view's columns are the camera's axes in world space.
+        const auto axis = [&view](size_t column)
+        {
+            const auto at = [&](size_t row) { return static_cast<double>(view.inverse_view.m[column][row]); };
+            return dvec3{ at(0), at(1), at(2) };
+        };
+        const dvec3 right = axis(0);
+        const dvec3 up = axis(1);
+        const dvec3 forward = -axis(2);
+        // The projection's [1][1] is 1 / tan(yfov / 2) or 1 / ymag: one unit of y on screen, a
+        // half viewport height, covers its inverse in camera space at unit depth or in all.
+        const double half = 1.0 / static_cast<double>(view.projection.m[1][1]);
+        const dvec3 across = (right * (2.0 * x * half)) - (up * (2.0 * y * half));
+        if (view.projection_kind == scene::Projection::Orthographic)
+        {
+            return view.eye + across + (forward * static_cast<double>(depth));
+        }
+        return view.eye + (normalize(forward + across) * static_cast<double>(depth));
+    }
+
     std::string_view pending_task(Action action) noexcept
     {
         // Through a span: a std::array iterator is a pointer only in some standard libraries.
@@ -191,7 +233,7 @@ namespace viewer
         : m_input(input), m_camera(camera), m_launch(camera), m_scene_cameras(scene.cameras),
           m_background_color(settings.background_color), m_backgrounds(backgrounds), m_spin(settings.spin),
           m_spin_rate((settings.spin_direction == SpinDirection::Left ? 1.0 : -1.0) * settings.spin_speed * DEGREE),
-          m_playing(settings.play), m_speed(settings.animation_speed),
+          m_playing(settings.play), m_speed(settings.animation_speed), m_walk_speed(settings.first_person_speed),
           m_headlight_automatic(input.headlight && !settings.headlight), m_hud(settings.hud), m_fps(settings.show_fps),
           m_input_enabled(settings.input)
     {
@@ -305,19 +347,77 @@ namespace viewer
             changes.render = true;
             return changes;
         }
+        case Action::ToggleFirstPerson:
+            leave_scene_camera();
+            m_camera.first_person = !m_camera.first_person;
+            m_held = 0;
+            changes.render = commit_camera();
+            changes.hud = true;
+            return changes;
+        case Action::NextCamera:
+        case Action::PreviousCamera:
+            if (m_scene_cameras.empty())
+            {
+                show_message({ "This file has no cameras", MessageKind::Info }, now);
+                changes.hud = true;
+                return changes;
+            }
+            cycle_camera(action == Action::NextCamera ? 1 : -1);
+            changes.render = commit_camera();
+            return changes;
+        case Action::CycleUp:
+            m_input.up = m_input.up == scene::Axis::PosY ? scene::Axis::PosZ : scene::Axis::PosY;
+            show_message({ "Up axis: " + std::string(axis_name(m_input.up)), MessageKind::Info }, now);
+            changes.render = true;
+            changes.reframe = true;
+            return changes;
+        case Action::SetPivot:
+            if (m_camera.first_person)
+            {
+                return changes;
+            }
+            if (!pointer.surface)
+            {
+                show_message({ "No surface under the cursor", MessageKind::Info }, now);
+                changes.hud = true;
+                return changes;
+            }
+            {
+                leave_scene_camera();
+                const Pose p = pose(m_camera.orbit);
+                m_camera.orbit = exact_camera(p.position, *pointer.surface, rotate(p.orientation, { 0.0, 1.0, 0.0 }));
+            }
+            changes.render = commit_camera();
+            return changes;
         default:
             break;
+        }
+        if (move_bit(action) != 0)
+        {
+            // A press or repeat without release events; held keys come through hold().
+            if (m_camera.first_person)
+            {
+                walk(move_bit(action), WALK_STEP_SECONDS);
+                changes.render = commit_camera();
+            }
+            return changes;
         }
         if (is_camera_action(action))
         {
             if (action == Action::Reset)
             {
                 m_camera = m_launch;
+                m_held = 0;
             }
             else
             {
                 leave_scene_camera();
-                move_camera(action, pointer);
+                const double speed = m_walk_speed;
+                if (!m_camera.first_person || !move_first_person(action, pointer))
+                {
+                    move_camera(action, pointer);
+                }
+                changes.hud = speed != m_walk_speed;
             }
             changes.render = commit_camera();
             return changes;
@@ -344,6 +444,92 @@ namespace viewer
             changes.hud = true;
         }
         return changes;
+    }
+
+    void State::hold(Action action, bool down)
+    {
+        const uint32_t bit = move_bit(action);
+        const bool running = clock_running();
+        m_held = down ? (m_held | bit) : (m_held & ~bit);
+        if (running != clock_running())
+        {
+            m_clock_from.reset();
+        }
+    }
+
+    void State::relaunch(const LaunchCamera &camera)
+    {
+        m_launch = camera;
+        const bool first_person = m_camera.first_person;
+        const uint32_t scene_camera = m_camera.scene_camera;
+        m_camera = camera;
+        m_camera.first_person = first_person;
+        m_camera.scene_camera = scene_camera;
+        commit_camera();
+    }
+
+    void State::cycle_camera(int step)
+    {
+        // The free camera sits after the last scene camera in the ring.
+        const auto count = static_cast<int64_t>(m_scene_cameras.size());
+        const int64_t current = m_camera.scene_camera == scene::NONE ? count : m_camera.scene_camera;
+        const int64_t next = (current + step + count + 1) % (count + 1);
+        m_camera.scene_camera = next == count ? scene::NONE : static_cast<uint32_t>(next);
+        // The pose belongs to the camera shown before; the next frame brings the new one's.
+        m_scene_pose.reset();
+    }
+
+    bool State::move_first_person(Action action, const Pointer &pointer)
+    {
+        Orbit &o = m_camera.orbit;
+        switch (action)
+        {
+        case Action::OrbitLeft:
+            look_around(o, ARROW_TURN, 0.0);
+            return true;
+        case Action::OrbitRight:
+            look_around(o, -ARROW_TURN, 0.0);
+            return true;
+        case Action::OrbitUp:
+            look_around(o, 0.0, ARROW_TURN);
+            return true;
+        case Action::OrbitDown:
+            look_around(o, 0.0, -ARROW_TURN);
+            return true;
+        case Action::DragOrbit:
+        case Action::DragPan:
+            look_around(o, -pointer.dx * DRAG_TURN, -pointer.dy * DRAG_TURN);
+            return true;
+        case Action::WheelTurn:
+            look_around(o, -pointer.steps * WHEEL_TURN, 0.0);
+            return true;
+        case Action::ZoomIn:
+        case Action::ZoomOut:
+        case Action::WheelZoom:
+        {
+            double factor = action == Action::ZoomIn ? KEY_ZOOM : 1.0 / KEY_ZOOM;
+            if (action == Action::WheelZoom)
+            {
+                factor = std::pow(WHEEL_ZOOM, pointer.steps);
+            }
+            m_walk_speed = std::clamp(m_walk_speed * factor, SLOWEST_WALK, FASTEST_WALK);
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
+    void State::walk(uint32_t held, double seconds)
+    {
+        const auto has = [held](Action action) { return (held & move_bit(action)) != 0 ? 1.0 : 0.0; };
+        const dvec3 direction{ has(Action::MoveRight) - has(Action::MoveLeft),
+                               has(Action::MoveUp) - has(Action::MoveDown),
+                               has(Action::MoveForward) - has(Action::MoveBack) };
+        const double distance = WALK_RATE * m_camera.scene_radius * m_walk_speed * seconds;
+        FirstPerson f = to_first_person(m_camera.orbit);
+        move(f, direction * distance);
+        m_camera.orbit = to_orbit(f, m_camera.orbit.distance);
     }
 
     bool State::animate(Action action)
@@ -447,6 +633,11 @@ namespace viewer
                 spin(o, m_spin_rate * seconds);
                 // Hours of spin would otherwise grow the yaw until the step loses precision.
                 o.yaw = std::remainder(o.yaw, 2.0 * PI);
+                commit_camera();
+            }
+            if (walking())
+            {
+                walk(m_held, seconds);
                 commit_camera();
             }
             if (playing())
@@ -701,7 +892,9 @@ namespace viewer
         state.headlight_automatic = m_headlight_automatic;
         if (m_input.scene_camera < m_scene_cameras.size())
         {
-            state.scene_camera = m_scene_cameras[m_input.scene_camera].name;
+            const std::string &name = m_scene_cameras[m_input.scene_camera].name;
+            // Unnamed cameras are told apart by index, as unnamed animations are.
+            state.scene_camera = name.empty() ? '#' + std::to_string(m_input.scene_camera) : name;
         }
         const bool all = m_input.animation == frame::ALL_ANIMATIONS && !m_animation_names.empty();
         if (all || m_input.animation < m_animation_names.size())
@@ -714,6 +907,10 @@ namespace viewer
             animation.time = wrapped(m_input.time, animation.duration);
             animation.speed = m_speed;
             state.animation = std::move(animation);
+        }
+        if (m_camera.first_person)
+        {
+            state.first_person_speed = m_walk_speed;
         }
         state.orthographic =
             m_input.scene_camera == scene::NONE && m_input.camera.projection == scene::Projection::Orthographic;

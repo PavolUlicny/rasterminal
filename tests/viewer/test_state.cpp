@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -259,22 +260,30 @@ TEST(viewer_state, unavailable_actions_name_themselves)
 }
 
 // Every action is either wired here or has the task that wires it, so none does nothing silently.
-// The camera starts away from every standard view and framing, and the drag and wheel actions
-// get motion, so each camera action has something to change; reset follows an orbit.
+// The camera starts away from every standard view and framing, the drag and wheel actions get
+// motion and the pivot action a surface, and the scene has an animation and a camera, so each
+// action has something to change; reset follows an orbit and the movement keys work in
+// first-person mode.
 TEST(viewer_state, every_action_is_wired_or_pending)
 {
     viewer::LaunchCamera camera = framed_camera();
     camera.orbit.pivot = { 0.5, 0.0, 0.0 };
+    scene::Scene scene = animated_scene({ 2.0 });
+    scene.cameras.emplace_back();
     for (const viewer::ActionInfo &info : viewer::ACTIONS)
     {
-        viewer::State state(
-            viewer::Settings{}, frame::FrameInput{}, camera, animated_scene({ 2.0 }), viewer::KITTY_BACKGROUND
-        );
+        viewer::State state(viewer::Settings{}, frame::FrameInput{}, camera, scene, viewer::KITTY_BACKGROUND);
         if (info.action == viewer::Action::Reset)
         {
             state.apply(viewer::Action::OrbitLeft, Clock::now());
         }
-        const viewer::Pointer pointer{ .dx = 0.1, .dy = 0.1, .x = 0.2, .y = 0.1, .steps = 1 };
+        if (info.section == viewer::Section::FirstPerson)
+        {
+            state.apply(viewer::Action::ToggleFirstPerson, Clock::now());
+        }
+        const viewer::Pointer pointer{
+            .dx = 0.1, .dy = 0.1, .x = 0.2, .y = 0.1, .steps = 1, .surface = dvec3{ 0.2, 0.3, 0.1 }
+        };
         const viewer::Changes changes = state.apply(info.action, Clock::now(), pointer);
         const bool wired = changes.quit || changes.help || changes.render || state.fps_shown() || state.continuous();
         const bool pending = !viewer::pending_task(info.action).empty();
@@ -287,7 +296,6 @@ TEST(viewer_state, every_action_is_wired_or_pending)
             expect_text(message_text(state), std::string(info.name) + " is not available yet");
         }
     }
-    expect_text(std::string(viewer::pending_task(viewer::Action::SetPivot)), std::string("6.2"));
     expect_text(std::string(viewer::pending_task(viewer::Action::NextFile)), std::string("6.3"));
 }
 
@@ -1117,4 +1125,154 @@ TEST(viewer_state, spin_and_playback_share_the_clock)
     state.apply(viewer::Action::ToggleSpin, start + std::chrono::milliseconds(100));
     state.start_frame(start + std::chrono::milliseconds(200));
     ASSERT_NEAR(state.frame_input().time, 0.2, 1e-12);
+}
+
+// The cursor's ray meets the surface at depth_at's distance: along the ray for perspective,
+// along the view axis from the cursor's spot for orthographic.
+TEST(viewer_state, surface_point_follows_the_projection)
+{
+    frame::View view;
+    view.inverse_view = mat4::identity();
+    view.eye = { 0.0, 0.0, 5.0 };
+    const double half = std::tan(20.0 * DEGREE);
+    view.projection.m[1][1] = static_cast<float>(1.0 / half);
+    const std::optional<dvec3> center = viewer::surface_point(view, 0.0, 0.0, 5.0F);
+    ASSERT_TRUE(center.has_value());
+    assert_vec_near(center.value_or(dvec3{}), { 0.0, 0.0, 0.0 }, 1e-12);
+    // A quarter viewport height right and above the center.
+    const std::optional<dvec3> off = viewer::surface_point(view, 0.25, -0.25, 2.0F);
+    const dvec3 ray = normalize(dvec3{ 0.5 * half, 0.5 * half, -1.0 });
+    assert_vec_near(off.value_or(dvec3{}), view.eye + (ray * 2.0), 1e-6);
+    ASSERT_FALSE(viewer::surface_point(view, 0.0, 0.0, std::numeric_limits<float>::infinity()).has_value());
+
+    view.projection_kind = scene::Projection::Orthographic;
+    view.projection.m[1][1] = 1.0F / 1.5F;
+    const std::optional<dvec3> flat = viewer::surface_point(view, 0.25, 0.0, 3.0F);
+    assert_vec_near(flat.value_or(dvec3{}), { 0.75, 0.0, 2.0 }, 1e-6);
+}
+
+// The pivot moves to the clicked surface and the camera turns to it from where it stands; with no
+// surface the bar says so.
+TEST(viewer_state, double_click_moves_the_pivot)
+{
+    viewer::LaunchCamera camera = framed_camera();
+    viewer::State state = camera_state(camera);
+    const dvec3 eye = camera_of(state).position;
+    const dvec3 target{ 0.4, -0.2, 0.3 };
+    viewer::Pointer pointer;
+    pointer.surface = target;
+    ASSERT_TRUE(state.apply(viewer::Action::SetPivot, Clock::now(), pointer).render);
+    assert_vec_near(camera_of(state).position, eye, 1e-9);
+    assert_vec_near(forward(camera_of(state)), normalize(target - eye), 1e-9);
+    assert_screen_near(project(state, target), {}, 1e-9);
+
+    pointer.surface.reset();
+    ASSERT_FALSE(state.apply(viewer::Action::SetPivot, Clock::now(), pointer).render);
+    expect_text(message_text(state), std::string("No surface under the cursor"));
+}
+
+// First-person mode turns around the eye, moves along the view, and zoom keys set the speed.
+TEST(viewer_state, first_person_looks_and_moves)
+{
+    viewer::LaunchCamera camera = framed_camera();
+    camera.scene_radius = 2.0;
+    viewer::State state = camera_state(camera);
+    ASSERT_TRUE(state.apply(viewer::Action::ToggleFirstPerson, Clock::now()).render);
+    ASSERT_TRUE(state.first_person());
+    ASSERT_NEAR(state.hud(std::nullopt).first_person_speed.value_or(0.0), 1.0, 0.0);
+    const dvec3 eye = camera_of(state).position;
+    const dvec3 ahead = forward(camera_of(state));
+
+    state.apply(viewer::Action::OrbitLeft, Clock::now());
+    assert_vec_near(camera_of(state).position, eye, 1e-9);
+    // Looking left turns the view toward the camera's left.
+    ASSERT_TRUE(dot(forward(camera_of(state)), cross(ahead, up(camera_of(state)))) < 0.0);
+    state.apply(viewer::Action::OrbitRight, Clock::now());
+    assert_vec_near(forward(camera_of(state)), ahead, 1e-9);
+
+    // One step without release events: 1/30 s at half the scene's radius per second.
+    ASSERT_TRUE(state.apply(viewer::Action::MoveForward, Clock::now()).render);
+    assert_vec_near(camera_of(state).position, eye + (ahead * (0.5 * 2.0 / 30.0)), 1e-9);
+
+    const viewer::Changes faster = state.apply(viewer::Action::ZoomIn, Clock::now());
+    ASSERT_FALSE(faster.render);
+    ASSERT_TRUE(faster.hud);
+    ASSERT_NEAR(state.hud(std::nullopt).first_person_speed.value_or(0.0), 1.25, 1e-12);
+
+    ASSERT_TRUE(state.apply(viewer::Action::ToggleFirstPerson, Clock::now()).render);
+    ASSERT_FALSE(state.hud(std::nullopt).first_person_speed.has_value());
+}
+
+// Held keys move by the time between frames and stop on release; leaving the mode lets go.
+TEST(viewer_state, held_keys_walk_with_the_clock)
+{
+    viewer::LaunchCamera camera = framed_camera();
+    camera.first_person = true;
+    viewer::State state = camera_state(camera);
+    ASSERT_FALSE(state.continuous());
+    const dvec3 eye = camera_of(state).position;
+    const dvec3 ahead = forward(camera_of(state));
+    const Clock::time_point start{};
+    state.hold(viewer::Action::MoveForward, true);
+    state.hold(viewer::Action::MoveLeft, true);
+    state.hold(viewer::Action::MoveLeft, false);
+    ASSERT_TRUE(state.continuous());
+    state.start_frame(start);
+    state.start_frame(start + std::chrono::milliseconds(500));
+    assert_vec_near(camera_of(state).position, eye + (ahead * 0.25), 1e-9);
+    state.hold(viewer::Action::MoveForward, false);
+    ASSERT_FALSE(state.continuous());
+
+    state.hold(viewer::Action::MoveBack, true);
+    state.apply(viewer::Action::ToggleFirstPerson, Clock::now());
+    ASSERT_FALSE(state.continuous());
+}
+
+// C goes through the scene cameras and back to the free camera, which kept its pose.
+TEST(viewer_state, cameras_cycle_through_the_free_camera)
+{
+    scene::Camera first;
+    first.name = "first";
+    // The second has no name, so the bar gives its index.
+    scene::Camera second;
+    viewer::State state(
+        viewer::Settings{}, frame::FrameInput{}, framed_camera(), with_cameras({ first, second }),
+        viewer::KITTY_BACKGROUND
+    );
+    const dvec3 eye = camera_of(state).position;
+    ASSERT_TRUE(state.apply(viewer::Action::NextCamera, Clock::now()).render);
+    expect_text(state.hud(std::nullopt).scene_camera.value_or("(none)"), std::string("first"));
+    state.apply(viewer::Action::NextCamera, Clock::now());
+    ASSERT_EQ(state.frame_input().scene_camera, 1U);
+    expect_text(state.hud(std::nullopt).scene_camera.value_or("(none)"), std::string("#1"));
+    state.apply(viewer::Action::NextCamera, Clock::now());
+    ASSERT_EQ(state.frame_input().scene_camera, scene::NONE);
+    assert_vec_near(camera_of(state).position, eye, 0.0);
+    state.apply(viewer::Action::PreviousCamera, Clock::now());
+    ASSERT_EQ(state.frame_input().scene_camera, 1U);
+
+    viewer::State none = launched();
+    ASSERT_FALSE(none.apply(viewer::Action::NextCamera, Clock::now()).render);
+    expect_text(message_text(none), std::string("This file has no cameras"));
+}
+
+// U switches between +y and +z and asks the app to frame the scene again; the new launch camera
+// keeps first-person mode.
+TEST(viewer_state, up_axis_cycles_and_reframes)
+{
+    viewer::State state = launched();
+    const viewer::Changes changes = state.apply(viewer::Action::CycleUp, Clock::now());
+    ASSERT_TRUE(changes.reframe);
+    ASSERT_TRUE(changes.render);
+    ASSERT_TRUE(state.frame_input().up == scene::Axis::PosZ);
+    expect_text(message_text(state), std::string("Up axis: +z"));
+    state.apply(viewer::Action::ToggleFirstPerson, Clock::now());
+    viewer::LaunchCamera relaunched = framed_camera();
+    relaunched.orbit.pivot = { 0.0, 3.0, 0.0 };
+    state.relaunch(relaunched);
+    ASSERT_TRUE(state.first_person());
+    state.apply(viewer::Action::Reset, Clock::now());
+    ASSERT_FALSE(state.first_person());
+    state.apply(viewer::Action::CycleUp, Clock::now());
+    ASSERT_TRUE(state.frame_input().up == scene::Axis::PosY);
 }
