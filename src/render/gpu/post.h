@@ -3,8 +3,8 @@
 // The post passes of PLAN 5.9 on the GPU: the composite of the transparent fragment lists in frames
 // with blend draws, tone mapping, the composite over the background and of the overlay, the
 // supersample average and the 8-bit encode of every output pixel, dithered when the look asks, from
-// the radiance target, which carries the overlay too, into the packed pixel image the readback
-// copies. With FXAA the encode goes to an output-size
+// the radiance target, which carries the overlay too, and the Wireframe lines' coverage, into the
+// packed pixel image the readback copies. With FXAA the encode goes to an output-size
 // plane that the FXAA pass filters, dithers and quantizes into the packed pixels. Post owns the
 // blue-noise texture at NOISE_SLOT and the FXAA planes, which exist only while FXAA is on.
 
@@ -55,7 +55,14 @@ namespace render::gpu
         const UploadedEnvironment *uploaded = nullptr;
         TextureHandle radiance;
         Overlay overlay = Overlay::None;
-        vec3 edge_color = { 0.0f, 0.0f, 0.0f }; // frame::Look::edge_color, for the Packed overlay
+        // frame::Look::edge_color for the Packed overlay, or wire_color in Wireframe frames.
+        vec3 overlay_color = { 0.0f, 0.0f, 0.0f };
+        // The Wireframe lines' coverage (WireLines::coverage), composited in overlay_color in frames
+        // without blend draws; none in frames without lines.
+        TextureHandle wire;
+        // Whether the shading pass wrote the radiance target. A Wireframe frame with nothing in the
+        // visibility raster skips it, and every pixel is empty.
+        bool shaded = true;
         TextureHandle pixels;
         // The transparent passes' fragment lists (Transparency::lists), for frames with blend
         // draws: the pass composites each render pixel's list over the radiance and empties it,
@@ -92,13 +99,14 @@ namespace render::gpu
         [[nodiscard]] uint64_t bytes() const;
 
       private:
-        // The post variant by supersample factor, FXAA, fragment lists and overlay, created on first
-        // use.
-        [[nodiscard]] PipelineHandle pipeline(uint32_t supersample, bool fxaa, bool lists, Overlay overlay);
+        // The post variant by supersample factor, FXAA, fragment lists, overlay, Wireframe lines and
+        // whether shading ran, created on first use.
+        [[nodiscard]] PipelineHandle
+        pipeline(uint32_t supersample, bool fxaa, bool lists, Overlay overlay, bool wire, bool shaded);
         void release_planes();
 
         Device *m_device;
-        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 3> m_pipelines{};
+        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 3 * 2 * 2> m_pipelines{};
         PipelineHandle m_fxaa;
         TextureHandle m_noise;
         TextureHandle m_plane;

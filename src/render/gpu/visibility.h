@@ -1,10 +1,12 @@
 #pragma once
 
 // The visibility raster of PLAN 5.3 on the GPU: depth and a 64-bit id per render pixel for the
-// frame's opaque and masked triangles and the ground catcher (PLAN 5.6.3), the frame's draw tables
-// and indirect commands that shading and the shadow maps read too, and the one-texel reads behind
-// Backend::id_at and depth_at. Blend draws are in the tables but not in the raster: transparency
-// draws them against the depth target (PLAN 5.5).
+// frame's opaque and masked triangles, its points and line segments as screen-aligned quads, and
+// the ground catcher (PLAN 5.6.3), the frame's draw tables and indirect commands that shading, the
+// shadow maps and the Wireframe lines read too, and the one-texel reads behind Backend::id_at and
+// depth_at. Blend draws are in the tables but not in the raster: transparency draws them against
+// the depth target (PLAN 5.5). The Wireframe style keeps every triangle draw and the ground out of
+// the raster (PLAN 5.8.1).
 
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
@@ -46,6 +48,26 @@ namespace render::gpu
     inline constexpr uint32_t NO_GEOMETRY = 0xFFFFFFFFU;
     inline constexpr uint32_t GROUND = 0xFFFFFFFEU;
 
+    // What a draw-table entry draws, in its flags above the mirror bit (surface.slang's DRAW_).
+    enum class DrawKind : uint8_t
+    {
+        Triangles,
+        Circles,
+        Spheres,
+        Lines,
+    };
+
+    // Vertices each point or segment draws as a quad (PLAN 5.3).
+    inline constexpr uint32_t QUAD_VERTICES = 6;
+    // VkDrawIndirectCommand: vertex count, instance count, first vertex, first instance.
+    struct DrawCommand
+    {
+        uint32_t vertex_count = 0;
+        uint32_t instance_count = 0;
+        uint32_t first_vertex = 0;
+        uint32_t first_instance = 0;
+    };
+
     // Rows x, y and w of the view's projection times view, which take camera-relative points to
     // the homogeneous 2D clip space the masked raster and shading reconstruct triangles in.
     [[nodiscard]] std::array<std::array<float, 4>, 3> clip_rows(const frame::View &view);
@@ -59,6 +81,9 @@ namespace render::gpu
 
     // Records indexed draws of `range` from the indirect commands in `commands`.
     void draw_commands(Commands &c, BufferHandle commands, CommandRange range);
+    // Records non-indexed draws of `range` from the DrawCommand records at byte `offset` of
+    // `commands`.
+    void draw_quads(Commands &c, BufferHandle commands, uint64_t offset, CommandRange range);
 
     // The prepared frame's opaque and masked draws, as the shadow map raster draws them. The
     // masked ones read `masked_reads` besides positions, instances and indices.
@@ -77,7 +102,7 @@ namespace render::gpu
     {
       public:
         // Creates the opaque raster pipelines for every cull mode and front face, and the probe.
-        // The masked ones are created on first use.
+        // The masked, point and line ones are created on first use.
         explicit Visibility(Device &device);
         ~Visibility();
 
@@ -90,14 +115,16 @@ namespace render::gpu
         // corner. Binds the id target and the depth slot when they are recreated.
         void grow(uint32_t width, uint32_t height);
 
-        // Writes the instance and draw tables, the indirect commands of `frame`'s opaque and
-        // masked draws and the ground catcher's plane, and keeps what id_at and depth_at need.
-        // Call after grow() with the frame's render size. Throws std::invalid_argument for a draw
-        // naming a material the scene does not have or instances past the frame's.
+        // Writes the instance and draw tables, the indirect commands of `frame`'s opaque, masked,
+        // point and line draws and the ground catcher's plane, and keeps what id_at and depth_at
+        // need. Call after grow() with the frame's render size. Throws std::invalid_argument for a
+        // draw naming a material the scene does not have or instances past the frame's.
         void prepare(const frame::FrameDesc &frame, const SceneGeometry &geometry, const SceneMaterials &materials);
 
         // The raster pass of the prepared frame.
         [[nodiscard]] Pass raster() const;
+        // Whether the prepared frame's raster draws anything.
+        [[nodiscard]] bool rasters() const { return !m_command_list.empty() || !m_quad_list.empty(); }
 
         // A frame of zero pixels: id_at and depth_at answer nothing.
         void clear_frame();
@@ -106,8 +133,9 @@ namespace render::gpu
         // Transparent draws test against it read-only.
         [[nodiscard]] TextureHandle depth_target() const { return m_depth; }
         // The prepared frame's tables, which shading reads too: the instance transforms, per draw
-        // its primitive record (SceneGeometry::NONE for draws neither the raster nor transparency
-        // draws), material and whether its instances mirror, and per instance its draw.
+        // its primitive record (SceneGeometry::NONE for draws neither the raster, transparency nor
+        // the Wireframe lines draw), material, kind with whether its instances mirror and point
+        // size or line width, and per instance its draw.
         [[nodiscard]] BufferHandle instance_buffer() const { return m_instances; }
         [[nodiscard]] BufferHandle draw_buffer() const { return m_draws; }
         [[nodiscard]] BufferHandle instance_draw_buffer() const { return m_instance_draws; }
@@ -141,12 +169,15 @@ namespace render::gpu
         void
         reserve_buffer(BufferHandle &buffer, uint64_t &capacity, uint64_t size, BufferUsage usage, const char *name);
         void create_pipeline(size_t key);
+        void create_quad_pipeline(size_t kind);
         [[nodiscard]] CommandRange commands_of(size_t first_key, size_t last_key) const;
 
         Device *m_device;
         // Index: masked * 4 + cull back * 2 + clockwise front face; masked pipelines stay null
         // until a frame draws with them.
         std::array<PipelineHandle, 8> m_pipelines;
+        // Circles, spheres and lines, created on the first frame that draws each.
+        std::array<PipelineHandle, 3> m_quad_pipelines;
         PipelineHandle m_ground_pipeline; // created on the first frame with the ground on
         PipelineHandle m_probe_pipeline;
 
@@ -177,12 +208,20 @@ namespace render::gpu
         // fragments behind opaque surfaces fail the depth test before their shader runs where the
         // driver allows it. The ground's command follows them when it is on.
         std::array<CommandRange, 8> m_groups{};
+        // Point and line commands per m_quad_pipelines entry, after the indexed ones in the same
+        // buffer at byte m_quad_offset.
+        std::array<CommandRange, 3> m_quad_groups{};
+        uint64_t m_quad_offset = 0;
+        bool m_lines = false; // the frame draws segments, which read the index buffer as storage
         bool m_ground_on = false;
         std::array<mat4, 2> m_raster_push{}; // view, then projection
         FrameQueries m_queries;              // the render size, and what id_at and depth_at need
         std::array<std::vector<Command>, 8> m_buckets;
         std::vector<Command> m_command_list;
+        std::array<std::vector<DrawCommand>, 3> m_quad_buckets;
+        std::vector<DrawCommand> m_quad_list;
         std::vector<std::array<uint32_t, 4>> m_draw_records;
+        std::vector<Access> m_quad_reads; // what point and line vertices read besides positions and instances
         std::vector<uint32_t> m_instance_draw_list;
     };
 } // namespace render::gpu

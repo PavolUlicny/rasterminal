@@ -1,6 +1,6 @@
-// The visibility raster of PLAN 5.3 for opaque and masked triangles and the ground catcher, the
-// depth-only shadow map raster of PLAN 5.6.2, and the one-texel probe behind Backend::id_at and
-// depth_at. Bindings and push constants match src/render/gpu/visibility.h, visibility.cpp and
+// The visibility raster of PLAN 5.3 for opaque and masked triangles, points, line segments and the
+// ground catcher, the depth-only shadow map raster of PLAN 5.6.2, and the one-texel probe behind
+// Backend::id_at and depth_at. Bindings and push constants match src/render/gpu/visibility.h, visibility.cpp and
 // shadows.cpp.
 
 typealias real = float;
@@ -74,6 +74,121 @@ Varyings visibility_vertex(uint vertex: SV_VulkanVertexID, uint instance: SV_Vul
 uint2 visibility_fragment(nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID) : SV_Target
 {
     return uint2(instance, primitive);
+}
+
+// A point or segment's quad. Points carry the projected center in render pixels and half the side
+// for the coverage test, and spheres the center's clip z and w and the world size of half the side
+// for their depth.
+struct ImpostorVaryings
+{
+    float4 position : SV_Position;
+    nointerpolation uint instance : INSTANCE;
+    nointerpolation uint element : ELEMENT;
+    nointerpolation float3 center : CENTER;
+    nointerpolation float3 sphere : SPHERE;
+};
+
+// Non-indexed draws of six vertices per point (PLAN 5.3, 5.4.1): a square of side draw.size around
+// the projected center, whose depth every corner carries. A center behind the eye or with depth
+// outside [0, 1] draws nothing.
+[shader("vertex")]
+ImpostorVaryings visibility_points(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID)
+{
+    const uint element = vertex / 6;
+    const Draw draw = draws[instance_draws[instance]];
+    const Primitive record = primitives[draw.primitive];
+    const float3 relative = transformed(instances[instance], position_of(record.first_vertex + element));
+    const float4 c = mul(raster_push.projection, mul(raster_push.view, float4(relative, 1.0)));
+    const float half_side = draw.size * 0.5;
+    ImpostorVaryings out;
+    out.position = NOWHERE;
+    out.instance = instance;
+    out.element = element;
+    out.center = float3(0.0, 0.0, 0.0);
+    out.sphere = float3(0.0, 0.0, 0.0);
+    const float depth = c.z / c.w;
+    if (!(c.w > 0.0 && depth >= 0.0 && depth <= 1.0 && half_side > 0.0))
+    {
+        return out;
+    }
+    const float2 size = clips[0].size;
+    const float2 center = pixel_of(c.xyw, size);
+    const float2 q = quad_corner(vertex % 6);
+    out.position = clip_at(center + (float2((2.0 * q.x) - 1.0, q.y) * half_side), size, c.z, c.w);
+    out.center = float3(center, half_side);
+    // A render pixel spans 2 w / (projection[0][0] width) world units at clip w.
+    out.sphere = float3(c.z, c.w, (2.0 * half_side * c.w) / (raster_push.projection[0][0] * size.x));
+    return out;
+}
+
+// Non-indexed draws of six vertices per segment: its quad clipped to the near plane.
+[shader("vertex")]
+ImpostorVaryings visibility_lines(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID)
+{
+    const uint element = vertex / 6;
+    const Draw draw = draws[instance_draws[instance]];
+    const Primitive record = primitives[draw.primitive];
+    const uint2 ends = indices.Load2((record.first_index + (element * 2)) * 4) + record.first_vertex;
+    const Instance t = instances[instance];
+    const float4 a = mul(raster_push.projection, mul(raster_push.view, float4(transformed(t, position_of(ends.x)), 1.0)));
+    const float4 b = mul(raster_push.projection, mul(raster_push.view, float4(transformed(t, position_of(ends.y)), 1.0)));
+    ImpostorVaryings out;
+    out.position = segment_corner(a, b, draw.size * 0.5, vertex % 6, clips[0].size).position;
+    out.instance = instance;
+    out.element = element;
+    out.center = float3(0.0, 0.0, 0.0);
+    out.sphere = float3(0.0, 0.0, 0.0);
+    return out;
+}
+
+[shader("fragment")]
+uint2 visibility_impostor(nointerpolation uint instance: INSTANCE, nointerpolation uint element: ELEMENT) : SV_Target
+{
+    return uint2(instance, element);
+}
+
+// A circle point covers the pixel centers within half its side of its center.
+[shader("fragment")]
+uint2 visibility_circle(
+    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, nointerpolation uint element: ELEMENT,
+    nointerpolation float3 center: CENTER) : SV_Target
+{
+    const float2 d = position.xy - center.xy;
+    if (dot(d, d) > center.z * center.z)
+    {
+        discard;
+    }
+    return uint2(instance, element);
+}
+
+struct SphereTarget
+{
+    uint2 id : SV_Target;
+    float depth : SV_Depth;
+};
+
+// A sphere point covers what a circle does and writes the depth of the sphere's front: the center
+// moved toward the eye along the view axis by its world radius times sqrt(1 - |rho|^2) (PLAN
+// 5.4.1). Writing depth turns off early depth testing for this pipeline only.
+[shader("fragment")]
+SphereTarget visibility_sphere(
+    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, nointerpolation uint element: ELEMENT,
+    nointerpolation float3 center: CENTER, nointerpolation float3 sphere: SPHERE)
+{
+    const float2 rho = (position.xy - center.xy) / center.z;
+    const float r2 = dot(rho, rho);
+    if (r2 > 1.0)
+    {
+        discard;
+    }
+    const float lift = sphere.z * sqrt(1.0 - r2);
+    const float z = sphere.x + (raster_push.projection[2][2] * lift);
+    const float w = sphere.y + (raster_push.projection[3][2] * lift);
+    SphereTarget out;
+    out.id = uint2(instance, element);
+    // The front can cross the near plane, past which depth would leave the target's range.
+    out.depth = min(z / w, 1.0);
+    return out;
 }
 
 // Whether a masked material covers the pixel center (PLAN 5.3): the resolved opacity there, from

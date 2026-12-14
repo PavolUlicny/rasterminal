@@ -58,6 +58,8 @@ namespace render::gpu
         constexpr uint32_t SUPERSAMPLE_CONSTANT = 0;
         constexpr uint32_t FXAA_CONSTANT = 1;
         constexpr uint32_t OVERLAY_CONSTANT = 2;
+        constexpr uint32_t WIRE_CONSTANT = 3;
+        constexpr uint32_t SHADED_CONSTANT = 4;
 
         constexpr uint32_t GROUP_SIZE = 8;  // post.slang's and fxaa.slang's numthreads per axis
         constexpr uint32_t NOISE_SIZE = 64; // post.slang's NOISE_SIZE
@@ -91,17 +93,20 @@ namespace render::gpu
         m_device->destroy(m_noise);
     }
 
-    PipelineHandle Post::pipeline(uint32_t supersample, bool fxaa, bool lists, Overlay overlay)
+    PipelineHandle Post::pipeline(uint32_t supersample, bool fxaa, bool lists, Overlay overlay, bool wire, bool shaded)
     {
         const auto kind = static_cast<uint32_t>(overlay);
-        const size_t key = ((((((size_t{ supersample } - 1) * 2) + (fxaa ? 1 : 0)) * 2) + (lists ? 1 : 0)) * 3) + kind;
+        size_t key = ((((((size_t{ supersample } - 1) * 2) + (fxaa ? 1 : 0)) * 2) + (lists ? 1 : 0)) * 3) + kind;
+        key = (((key * 2) + (wire ? 1 : 0)) * 2) + (shaded ? 1 : 0);
         PipelineHandle &made = m_pipelines.at(key);
         if (made.index == 0)
         {
-            const std::array<SpecConstant, 3> constants = {
+            const std::array<SpecConstant, 5> constants = {
                 SpecConstant{ .id = SUPERSAMPLE_CONSTANT, .value = supersample },
                 SpecConstant{ .id = FXAA_CONSTANT, .value = fxaa ? 1U : 0U },
-                SpecConstant{ .id = OVERLAY_CONSTANT, .value = kind }
+                SpecConstant{ .id = OVERLAY_CONSTANT, .value = kind },
+                SpecConstant{ .id = WIRE_CONSTANT, .value = wire ? 1U : 0U },
+                SpecConstant{ .id = SHADED_CONSTANT, .value = shaded ? 1U : 0U },
             };
             made = m_device->create_pipeline(ComputePipelineDesc{ .shader = lists ? shader(shaders::post_transparent)
                                                                                   : shader(shaders::post),
@@ -175,10 +180,10 @@ namespace render::gpu
         const bool cube = env.source == EnvironmentSource::Cube;
 
         PostPush push;
-        // post.slang's Push holds the edge color in these three w.
-        push.top = padded(background.top, frame.edge_color.x);
-        push.bottom = padded(background.bottom, frame.edge_color.y);
-        push.ray_origin = padded(background.ray_origin, frame.edge_color.z);
+        // post.slang's Push holds the overlay color in these three w.
+        push.top = padded(background.top, frame.overlay_color.x);
+        push.bottom = padded(background.bottom, frame.overlay_color.y);
+        push.ray_origin = padded(background.ray_origin, frame.overlay_color.z);
         push.ray_x = padded(background.ray_x, 0.0f);
         push.ray_y = padded(background.ray_y, 0.0f);
         push.width = frame.width;
@@ -198,7 +203,17 @@ namespace render::gpu
         push.first_row = lists ? frame.first_row / n : 0;
         push.rows = (lists ? frame.rows : frame.height) / n;
 
-        std::vector<Access> accesses = { { .texture = frame.radiance, .usage = Usage::StorageRead } };
+        // Wireframe frames have no blend draws, so only the plain entry point composites lines.
+        const bool wire = frame.wire.index != 0 && !lists;
+        std::vector<Access> accesses;
+        if (frame.shaded)
+        {
+            accesses.push_back({ .texture = frame.radiance, .usage = Usage::StorageRead });
+        }
+        if (wire)
+        {
+            accesses.push_back({ .texture = frame.wire, .usage = Usage::StorageRead });
+        }
         if (frame.fxaa)
         {
             accesses.push_back({ .texture = m_plane, .usage = Usage::StorageWrite });
@@ -220,7 +235,7 @@ namespace render::gpu
             accesses.push_back({ .texture = cube ? env.specular : env.background, .usage = Usage::Sampled });
         }
         accesses.insert(accesses.end(), frame.lists.begin(), frame.lists.end());
-        const PipelineHandle chosen = pipeline(n, frame.fxaa, lists, frame.overlay);
+        const PipelineHandle chosen = pipeline(n, frame.fxaa, lists, frame.overlay, wire, frame.shaded);
         return Pass{ .name = "post",
                      .accesses = std::move(accesses),
                      .record = [pipeline = chosen, push, columns = frame.width / n](Commands &c)

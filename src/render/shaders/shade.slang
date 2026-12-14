@@ -4,9 +4,10 @@
 // occluded by the frame's ambient occlusion (PLAN 5.7), passed through the material's shading
 // layers, and written with transmittance 0 (PLAN 5.9). The Solid and Unlit styles (PLAN 5.8.1)
 // replace the material and lighting. Empty pixels get L = 0 and T = 1, and ground catcher pixels
-// L = 0 and T = 1 - s (PLAN 5.6.3); the post pass draws the background there. Frames with an
-// inspection view, edges or the back-face highlight carry the overlay (PLAN 5.8.2, 5.9) in the
-// radiance target too, as shade() describes. transparent.slang shades its fragments with the same
+// L = 0 and T = 1 - s (PLAN 5.6.3); the post pass draws the background there. Point and segment
+// pixels are shaded from their impostor normal (PLAN 5.4.1). Frames with an inspection view, edges
+// or the back-face highlight carry the overlay (PLAN 5.8.2, 5.9) in the radiance target too, as
+// shade() describes. transparent.slang shades its fragments with the same
 // shade_triangle. Bindings and layouts match src/render/gpu/shading.h, shading.cpp, shadows.cpp,
 // ao.h, scene_geometry.h and scene_materials.h.
 
@@ -67,6 +68,9 @@ static const uint MATERIAL_GLOSSINESS_IN_SPECULAR = 4;
 [vk::constant_id(12)] const uint FRAME_INSPECT = 0;
 [vk::constant_id(13)] const bool FRAME_EDGES = false;
 [vk::constant_id(14)] const bool FRAME_BACK_FACES = false;
+// The frame draws points or lines (gpu::ShadeVariant). Only the opaque pass sets it: transparent
+// fragments are triangles.
+[vk::constant_id(15)] const bool FRAME_IMPOSTORS = false;
 static const uint STYLE_SOLID = 1;
 static const uint STYLE_UNLIT = 2;
 static const uint COLOR_MATERIAL = 0;
@@ -101,6 +105,7 @@ struct Frame
     float4 view[3];    // rows of the camera-relative to view space rotation
     float4 neutral;    // the Solid style's neutral albedo
     float4 edge;       // the edge color, and the line width in render pixels
+    float4 clip_depth; // row z of projection times view
 };
 
 struct Light
@@ -469,7 +474,8 @@ Clip clip_of_frame(Frame f)
     return clip;
 }
 
-// Triangle `index` of a draw-instance reconstructed at a pixel (PLAN 5.4.1).
+// Triangle `index` of a draw-instance reconstructed at a pixel (PLAN 5.4.1), or a point or segment
+// in the same form (impostor_at).
 struct Triangle
 {
     uint index;
@@ -482,6 +488,8 @@ struct Triangle
     float3 p2;
     Corners c;
     float3 p; // the camera-relative point at the pixel
+    bool impostor; // a point or segment, whose shading normal is n
+    float3 n;
 };
 
 Triangle triangle_at(Frame f, uint instance_index, uint triangle, uint2 pixel)
@@ -499,7 +507,58 @@ Triangle triangle_at(Frame f, uint instance_index, uint triangle, uint2 pixel)
     t.c = corners_of(clip_of_frame(f), t.p0, t.p1, t.p2, pixel);
     t.c.vertex = vertex;
     t.p = (t.p0 * t.c.b.x) + (t.p1 * t.c.b.y) + (t.p2 * t.c.b.z);
+    t.impostor = false;
+    t.n = float3(0.0, 0.0, 0.0);
     return t;
+}
+
+// Point or segment `element` of a draw-instance at a pixel (PLAN 5.4.1), as a triangle whose
+// corners are its ends: barycentrics (1 - s, s, 0) at the parameter s along a segment, (1, 0, 0) on
+// a point, and zero derivatives, so textures read level 0. Its normal is the impostor's: toward the
+// eye for circles and segments, and for spheres rho.x right + rho.y up + sqrt(1 - |rho|^2) toward
+// the eye, from the view's axes. Points and segments have no vertex normals to read.
+Triangle impostor_at(Frame f, uint instance_index, uint element, uint2 pixel)
+{
+    Triangle t;
+    t.index = element;
+    t.draw = draws[instance_draws[instance_index]];
+    t.primitive = primitives[t.draw.primitive];
+    t.instance = instances[instance_index];
+    const uint kind = kind_of(t.draw);
+    const bool segment = kind == DRAW_LINES;
+    t.local = segment ? indices.Load2((t.primitive.first_index + (element * 2)) * 4).xyy : uint3(element, element, element);
+    const uint3 vertex = t.local + t.primitive.first_vertex;
+    t.p0 = transformed(t.instance, position_of(vertex.x));
+    t.p1 = segment ? transformed(t.instance, position_of(vertex.y)) : t.p0;
+    t.p2 = t.p1;
+    const Clip clip = clip_of_frame(f);
+    const float along = segment ? segment_param(clip, f.clip_depth, t.p0, t.p1, pixel) : 0.0;
+    t.c.vertex = vertex;
+    t.c.b = float3(1.0 - along, along, 0.0);
+    t.c.dbdx = float3(0.0, 0.0, 0.0);
+    t.c.dbdy = float3(0.0, 0.0, 0.0);
+    t.c.facing = 1.0;
+    t.p = lerp(t.p0, t.p1, along);
+    const float3 toward = f.view[2].xyz;
+    t.n = toward;
+    if (kind == DRAW_SPHERES)
+    {
+        const float2 rho = sphere_offset(pixel_of(clip_of(clip, t.p0), clip.size), t.draw.size * 0.5, pixel);
+        const float lift = sqrt(1.0 - min(dot(rho, rho), 1.0));
+        t.n = normalize((f.view[0].xyz * rho.x) + (f.view[1].xyz * rho.y) + (toward * lift));
+    }
+    t.impostor = true;
+    return t;
+}
+
+// The surface under a covered pixel: a triangle, or a point or segment in frames that draw them.
+Triangle surface_at(Frame f, uint instance_index, uint primitive, uint2 pixel)
+{
+    if (FRAME_IMPOSTORS && kind_of(draws[instance_draws[instance_index]]) != DRAW_TRIANGLES)
+    {
+        return impostor_at(f, instance_index, primitive, pixel);
+    }
+    return triangle_at(f, instance_index, primitive, pixel);
 }
 
 // The base color factor times its texture times the vertex color.
@@ -566,7 +625,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     if (lit && FRAME_STYLE == STYLE_SOLID)
     {
         out.opacity = opacity ? opacity_at(m, primitive, c, local) : 1.0;
-        const float3 n = facing_normal(vertex_normal(instance, vertex, c, p0, p1, p2), c);
+        const float3 n = t.impostor ? t.n : facing_normal(vertex_normal(instance, vertex, c, p0, p1, p2), c);
         out.color = solid_radiance(f, m, instance_index, n, p, ao);
         return out;
     }
@@ -578,12 +637,17 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         return out;
     }
 
-    const VertexNormal normal = vertex_normal(instance, vertex, c, p0, p1, p2);
     Surface s;
     // Shadow lookups offset the receiver along the normal before normal mapping.
-    const float3 surface_normal = facing_normal(normal, c);
+    float3 surface_normal = t.n;
+    s.n = t.n;
+    if (!t.impostor)
+    {
+        const VertexNormal normal = vertex_normal(instance, vertex, c, p0, p1, p2);
+        surface_normal = facing_normal(normal, c);
+        s.n = mapped_normal(t, m, normal, surface_normal);
+    }
     const float3 q = p + f.eye_from_anchor.xyz;
-    s.n = mapped_normal(t, m, normal, surface_normal);
     s.v = f.eye_direction.w > 0.5 ? f.eye_direction.xyz : normalize(-p);
 
     s.albedo = base_color.xyz;
@@ -727,6 +791,10 @@ float3 inspect_color(Triangle t)
     {
         return base_color_at(t, m).xyz;
     }
+    if (FRAME_INSPECT == INSPECT_NORMALS && t.impostor)
+    {
+        return normal_view_color(t.n);
+    }
     if (FRAME_INSPECT == INSPECT_NORMALS)
     {
         const VertexNormal normal = vertex_normal(t.instance, t.c.vertex, t.c, t.p0, t.p1, t.p2);
@@ -751,7 +819,7 @@ float3 inspect_color(Triangle t)
 // The eye sees the triangle's back as authored: the screen winding, undone for a mirroring draw.
 bool back_facing(Triangle t)
 {
-    return (t.draw.flip_winding != 0 ? -t.c.facing : t.c.facing) < 0.0;
+    return (mirrored(t.draw) ? -t.c.facing : t.c.facing) < 0.0;
 }
 
 // The coverage of the triangle's real edges at the pixel (PLAN 5.8.2): bit i of its edge mask marks
@@ -787,7 +855,8 @@ float4 over(float4 dst, float4 src)
 // Under an inspection view the pixel stores the composited overlay's display color with T = 0, in
 // place of radiance. Otherwise a covered pixel with overlay coverage stores its radiance with alpha
 // -(1 + q + 1024 b): q is the edge coverage times 1023, rounded, and b is 1 on a back face with the
-// highlight on. Every such value is an integer of at most 2048, exact in half precision.
+// highlight on. Every such value is an integer of at most 2048, exact in half precision. Points and
+// segments take no edges and no highlight (PLAN 5.4.1).
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void shade(uint3 id: SV_DispatchThreadID)
@@ -809,15 +878,15 @@ void shade(uint3 id: SV_DispatchThreadID)
         radiance[id.xy] = float4(0.0, 0.0, 0.0, 1.0 - ground_shadow_at(f, clip_of_frame(f), id.xy, hit.y, ao));
         return;
     }
+    const Triangle t = surface_at(f, hit.x, hit.y, id.xy);
     if (!writes_overlay())
     {
-        const Shaded shaded = shade_triangle(f, hit.x, hit.y, id.xy, true, false, ao);
+        const Shaded shaded = shade_surface(f, t, hit.x, true, false, ao);
         radiance[id.xy] = float4(min(shaded.color, HALF_MAX), 0.0);
         return;
     }
-    const Triangle t = triangle_at(f, hit.x, hit.y, id.xy);
-    const bool tinted = FRAME_BACK_FACES && back_facing(t);
-    const float e = FRAME_EDGES ? edge_coverage(f, t) : 0.0;
+    const bool tinted = FRAME_BACK_FACES && !t.impostor && back_facing(t);
+    const float e = FRAME_EDGES && !t.impostor ? edge_coverage(f, t) : 0.0;
     if (FRAME_INSPECT != 0)
     {
         // The view, the highlight and the edges composite in that order (PLAN 5.9).

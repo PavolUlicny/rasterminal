@@ -23,6 +23,7 @@
 #include "src/render/gpu/shadows.h"
 #include "src/render/gpu/transparency.h"
 #include "src/render/gpu/visibility.h"
+#include "src/render/gpu/wire_lines.h"
 #include "src/render/image.h"
 
 #include <algorithm>
@@ -47,7 +48,8 @@ namespace render
     namespace
     {
         // Per render pixel: D32 depth, RG32 ids and RGBA16F radiance. Scenes with blend draws add
-        // gpu::TRANSPARENCY_BYTES_PER_PIXEL and frames with ambient occlusion gpu::AO_BYTES_PER_PIXEL.
+        // gpu::TRANSPARENCY_BYTES_PER_PIXEL, frames with ambient occlusion gpu::AO_BYTES_PER_PIXEL
+        // and Wireframe frames gpu::WIRE_BYTES_PER_PIXEL.
         constexpr uint32_t RENDER_BYTES_PER_PIXEL = 20;
         // Per output pixel: the packed pixel image and its readback copy, four bytes each, and
         // gpu::FXAA_BYTES_PER_PIXEL while FXAA is on.
@@ -75,7 +77,8 @@ namespace render
             )
                 : m_device(std::move(device)), m_geometry(*m_device), m_materials(*m_device), m_environments(*m_device),
                   m_visibility(*m_device), m_shadows(*m_device), m_ao(*m_device, ao), m_shading(*m_device),
-                  m_transparency(*m_device, transparency.pool_limit), m_post(*m_device), m_report(transparency.report)
+                  m_transparency(*m_device, transparency.pool_limit), m_wire(*m_device), m_post(*m_device),
+                  m_report(transparency.report)
             {
             }
 
@@ -193,14 +196,16 @@ namespace render
                 m_visibility.prepare(frame, m_geometry, m_materials);
                 // Shadow maps and AO run only when something reads them. PBR surfaces read both,
                 // and so does the ground catcher; the Solid style's studio lighting reads AO. An
-                // inspection view lights no surface. The Wireframe style draws as PBR until task
-                // 5.4a gives it lines.
+                // inspection view lights no surface. The Wireframe style has no surfaces and no
+                // ground: its points and lines shade as Unlit, its triangles draw as lines only.
                 const frame::Look &look = frame.look;
+                const bool wireframe = look.style == frame::Style::Wireframe;
                 const bool surfaces = look.inspect == frame::Inspect::None;
-                const bool lit = surfaces && (look.style == frame::Style::Pbr || look.style == frame::Style::Wireframe);
+                const bool lit = surfaces && look.style == frame::Style::Pbr;
                 const bool studio = surfaces && look.style == frame::Style::Solid &&
                                     look.solid_lighting == frame::SolidLighting::Studio;
-                const bool shadows = lit || frame.ground.on;
+                const bool ground = frame.ground.on && !wireframe;
+                const bool shadows = lit || ground;
                 if (shadows || frame.shadow_maps.empty())
                 {
                     // Without maps this frees the cached ones.
@@ -212,7 +217,7 @@ namespace render
                     m_shadows.release();
                 }
                 const bool ao = m_ao.prepare(
-                    frame, { .needed = lit || studio || frame.ground.on,
+                    frame, { .needed = lit || studio || ground,
                              .geometry = &m_geometry,
                              .instances = m_visibility.instance_buffer(),
                              .draws = m_visibility.draw_buffer(),
@@ -233,13 +238,25 @@ namespace render
                              .ao = ao ? m_ao.result() : gpu::TextureHandle{} }
                 );
 
-                const bool blend = m_transparency.prepare(
+                const bool blend = !wireframe && m_transparency.prepare(
+                                                     frame, { .geometry = &m_geometry,
+                                                              .variant = m_shading.variant(),
+                                                              .reads = m_shading.reads(),
+                                                              .instances = m_visibility.instance_buffer(),
+                                                              .depth = m_visibility.depth_target() }
+                                                 );
+                const bool lines = m_wire.prepare(
                     frame, { .geometry = &m_geometry,
-                             .variant = m_shading.variant(),
-                             .reads = m_shading.reads(),
                              .instances = m_visibility.instance_buffer(),
-                             .depth = m_visibility.depth_target() }
+                             .draws = m_visibility.draw_buffer(),
+                             .instance_draws = m_visibility.instance_draw_buffer() }
                 );
+                // A Wireframe frame without points or lines has nothing to shade, and nothing to pick.
+                const bool shaded = !wireframe || m_visibility.rasters();
+                if (!shaded)
+                {
+                    m_visibility.clear_frame();
+                }
 
                 const uint32_t chosen = frame.look.environment;
                 const gpu::UploadedEnvironment &env = m_environments.at(chosen);
@@ -256,7 +273,9 @@ namespace render
                     .uploaded = &env,
                     .radiance = m_shading.radiance(),
                     .overlay = m_shading.overlay(),
-                    .edge_color = frame.look.edge_color,
+                    .overlay_color = wireframe ? frame.look.wire_color : frame.look.edge_color,
+                    .wire = lines ? m_wire.coverage() : gpu::TextureHandle{},
+                    .shaded = shaded,
                     .pixels = m_pixels,
                     .lists = blend ? std::span<const gpu::Access>(lists) : std::span<const gpu::Access>(),
                     .first_row = 0,
@@ -287,12 +306,19 @@ namespace render
                 {
                     m_shadows.append_passes(m_passes);
                 }
-                m_passes.push_back(m_visibility.raster());
-                if (ao)
+                if (shaded)
                 {
-                    m_ao.append_passes(m_passes);
+                    m_passes.push_back(m_visibility.raster());
+                    if (ao)
+                    {
+                        m_ao.append_passes(m_passes);
+                    }
+                    m_shading.append_passes(m_passes);
                 }
-                m_shading.append_passes(m_passes);
+                if (lines)
+                {
+                    m_passes.push_back(m_wire.pass());
+                }
                 gpu::PoolReport report{ .growths = m_growths };
                 if (!blend)
                 {
@@ -347,6 +373,7 @@ namespace render
                          .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL +
                                                    (m_blend_scene ? gpu::TRANSPARENCY_BYTES_PER_PIXEL : 0) +
                                                    (m_ao.bytes() > 0 ? gpu::AO_BYTES_PER_PIXEL : 0) +
+                                                   (m_wire.bytes() > 0 ? gpu::WIRE_BYTES_PER_PIXEL : 0) +
                                                    (m_post.bytes() > 0 ? gpu::FXAA_BYTES_PER_PIXEL : 0),
                          .max_supersample = gpu::MAX_SUPERSAMPLE };
             }
@@ -366,7 +393,7 @@ namespace render
             {
                 return (uint64_t{ m_render_capacity_width } * m_render_capacity_height * RENDER_BYTES_PER_PIXEL) +
                        (uint64_t{ m_capacity_width } * m_capacity_height * OUTPUT_BYTES_PER_PIXEL) + m_post.bytes() +
-                       m_transparency.bytes() + m_ao.bytes();
+                       m_transparency.bytes() + m_ao.bytes() + m_wire.bytes();
             }
 
             // The render pixel at the center of output pixel (x, y)'s block in the last frame.
@@ -530,6 +557,7 @@ namespace render
             gpu::Ao m_ao;
             gpu::Shading m_shading;
             gpu::Transparency m_transparency;
+            gpu::WireLines m_wire;
             gpu::Post m_post;
             gpu::PoolReport *m_report;
             bool m_blend_scene = false; // a material of the uploaded scene is blend class

@@ -89,7 +89,8 @@ uint code_of(float value)
 }
 
 // The view-space normal of the covered pixel's surface before normal mapping, facing the eye as
-// shading turns it: the triangle's geometric normal with flat shading.
+// shading turns it: the triangle's geometric normal with flat shading, and a point or segment's
+// impostor normal (PLAN 5.4.1).
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void ao_prepass(uint3 id: SV_DispatchThreadID)
@@ -106,18 +107,36 @@ void ao_prepass(uint3 id: SV_DispatchThreadID)
         return;
     }
     float3 n = float3(f.view[0].y, f.view[1].y, f.view[2].y); // the up axis
-    if (hit.x != GROUND)
+    Clip clip;
+    clip.rows = f.clip;
+    clip.size = float2(f.size.xy);
+    const bool ground_pixel = hit.x == GROUND;
+    Draw draw = {};
+    uint kind = DRAW_TRIANGLES;
+    if (!ground_pixel)
     {
-        const Draw draw = draws[instance_draws[hit.x]];
+        draw = draws[instance_draws[hit.x]];
+        kind = kind_of(draw);
+    }
+    if (kind == DRAW_SPHERES)
+    {
+        const Primitive primitive = primitives[draw.primitive];
+        const float3 center = transformed(instances[hit.x], position_of(primitive.first_vertex + hit.y));
+        const float2 rho = sphere_offset(pixel_of(clip_of(clip, center), clip.size), draw.size * 0.5, id.xy);
+        n = normalize(float3(rho, sqrt(1.0 - min(dot(rho, rho), 1.0))));
+    }
+    else if (kind != DRAW_TRIANGLES)
+    {
+        n = float3(0.0, 0.0, 1.0);
+    }
+    else if (!ground_pixel)
+    {
         const Primitive primitive = primitives[draw.primitive];
         const Instance instance = instances[hit.x];
         const uint3 vertex = indices.Load3((primitive.first_index + (hit.y * 3)) * 4) + primitive.first_vertex;
         const float3 p0 = transformed(instance, position_of(vertex.x));
         const float3 p1 = transformed(instance, position_of(vertex.y));
         const float3 p2 = transformed(instance, position_of(vertex.z));
-        Clip clip;
-        clip.rows = f.clip;
-        clip.size = float2(f.size.xy);
         const Corners c = corners_of(clip, p0, p1, p2, id.xy);
         const float3 r0 = instance.rows[0].xyz;
         const float3 r1 = instance.rows[1].xyz;

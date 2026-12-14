@@ -8,8 +8,10 @@
 // The Solid and Unlit styles replace the material and lighting (PLAN 5.8.1); the Solid style's
 // matcap image is made once, by a compute pass on the first frame that reads it, and kept. Frames
 // with an inspection view, edges or the back-face highlight also write the overlay (PLAN 5.8.2,
-// 5.9), which the radiance target carries as gpu::Overlay says. Transparent fragments run the same
-// material and lighting code with this pass's tables and its variant without AO and the overlay.
+// 5.9), which the radiance target carries as gpu::Overlay says. Points and segments shade from
+// their impostor normal (PLAN 5.4.1), and are all the Wireframe style shades, as Unlit does.
+// Transparent fragments run the same material and lighting code with this pass's tables and its
+// variant without AO, the overlay and points.
 
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
@@ -60,13 +62,14 @@ namespace render::gpu
         frame::Inspect inspect = frame::Inspect::None;
         bool edges = false;
         bool back_faces = false; // the back-face highlight
+        bool impostors = false;  // the frame draws points or lines; the opaque pass's only
 
         bool operator==(const ShadeVariant &) const = default;
     };
 
     // The specialization constants of shade.slang's SCENE_, FRAME_, SOLID_ and FLAT_SHADING values
-    // for `variant`, but for those only the opaque pass sets: FRAME_AO, FRAME_INSPECT, FRAME_EDGES
-    // and FRAME_BACK_FACES.
+    // for `variant`, but for those only the opaque pass sets: FRAME_AO, FRAME_INSPECT, FRAME_EDGES,
+    // FRAME_BACK_FACES and FRAME_IMPOSTORS.
     inline constexpr size_t SHADE_CONSTANTS = 11;
     [[nodiscard]] std::array<SpecConstant, SHADE_CONSTANTS> shade_constants(const ShadeVariant &variant);
 
@@ -121,7 +124,7 @@ namespace render::gpu
             }
             return m_variant.edges || m_variant.back_faces ? Overlay::Packed : Overlay::None;
         }
-        // The prepared frame's variant without AO and the overlay, which transparent fragments run,
+        // The prepared frame's variant without AO, the overlay and points, which transparent fragments run,
         // and what a pixel's material and lighting read: the tables, the maps and the environment,
         // without the targets.
         [[nodiscard]] ShadeVariant variant() const
@@ -131,6 +134,7 @@ namespace render::gpu
             fragments.inspect = frame::Inspect::None;
             fragments.edges = false;
             fragments.back_faces = false;
+            fragments.impostors = false;
             return fragments;
         }
         [[nodiscard]] const std::vector<Access> &reads() const { return m_reads; }

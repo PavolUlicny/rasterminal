@@ -9,7 +9,9 @@
 // blend draws run post_transparent, which first composites each render pixel's fragment list over
 // the opaque result (PLAN 5.9); frames without keep the plain entry point. Frames with an overlay
 // composite it over each render pixel's result before the average; exposure and tone mapping never
-// touch it. Shading carries the overlay in the radiance target (shade.slang's shade()).
+// touch it. Shading carries the overlay in the radiance target (shade.slang's shade()). Wireframe
+// frames composite their lines' coverage in the line color last, and when they shade nothing,
+// every render pixel is empty and the radiance target is not read.
 
 typealias real = float;
 typealias real2 = float2;
@@ -47,11 +49,15 @@ static const float HALF_MAX = 65504.0;
 [vk::constant_id(0)] const uint SUPERSAMPLE = 1;
 [vk::constant_id(1)] const bool FXAA = false;
 [vk::constant_id(2)] const uint OVERLAY = 0;
+// The frame's Wireframe lines (gpu::WireLines), and whether its shading pass ran.
+[vk::constant_id(3)] const bool WIRE = false;
+[vk::constant_id(4)] const bool SHADED = true;
 static const uint OVERLAY_PACKED = 1;
 static const uint OVERLAY_VIEW = 2;
 
 // The layout of PostPush in src/render/gpu/post.cpp. It fills the 128 bytes every device offers,
-// so the edge color, a linear display value, takes the w of top, bottom and ray_origin.
+// so the edge color, or the Wireframe line color, a linear display value, takes the w of top,
+// bottom and ray_origin.
 struct Push
 {
     float4 top; // sRGB
@@ -80,6 +86,8 @@ struct Push
 [[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
 [[vk::binding(38, 0)]] [format("r32ui")] RWTexture2D<uint> plane;
 [[vk::binding(39, 0)]] [format("r8ui")] RWTexture2D<uint> alpha_plane;
+// gpu::WIRE_BINDING: the Wireframe lines' coverage.
+[[vk::binding(41, 0)]] [format("r16f")] RWTexture2D<float> wire;
 // Flat and cube textures share the bindless table (see shade.slang).
 [[vk::binding(0, 1)]] Texture2D<float4> textures[];
 [[vk::binding(0, 1)]] TextureCube<float4> cubes[];
@@ -230,10 +238,27 @@ float4 with_overlay(float4 composited, float alpha, float dim)
     return (composited * (1.0 - o.w)) + o;
 }
 
+// The Wireframe lines' coverage a in the line color over a composite, as with_overlay composites:
+// D (1 - a) + c, or P (1 - a) + c with coverage alpha (1 - a) + a.
+float4 with_wire(float4 composited, uint2 pixel)
+{
+    if (!WIRE)
+    {
+        return composited;
+    }
+    const float a = wire[pixel];
+    const float3 line = float3(push.top.w, push.bottom.w, push.ray_origin.w);
+    return (composited * (1.0 - a)) + float4(line * a, a);
+}
+
 // A render pixel's composite without blend draws, where T is gray and held in the radiance
 // target's alpha alone. Under an inspection view a covered pixel (T = 0) holds its display color.
-float4 opaque_sample(uint2 pixel)
+float4 opaque_composite(uint2 pixel)
 {
+    if (!SHADED)
+    {
+        return composite(pixel, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0), 1.0);
+    }
     const float4 lt = radiance[pixel];
     if (OVERLAY == OVERLAY_VIEW && lt.w == 0.0)
     {
@@ -242,6 +267,11 @@ float4 opaque_sample(uint2 pixel)
     const float t = transmittance(lt.w);
     const float4 d = composite(pixel, lt.xyz * push.exposure, float3(t, t, t), t);
     return OVERLAY == OVERLAY_PACKED ? with_overlay(d, lt.w, 1.0) : d;
+}
+
+float4 opaque_sample(uint2 pixel)
+{
+    return with_wire(opaque_composite(pixel), pixel);
 }
 
 // A render pixel's composite with blend draws: its fragment list composites over the opaque L and

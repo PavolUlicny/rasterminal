@@ -1,6 +1,8 @@
 // The surface reconstruction of PLAN 5.4.1 that the visibility raster's masked draws and shading
 // both run, so a masked pixel's opacity reads the barycentrics, derivatives and texels shading
 // would: a triangle of a draw-instance from its id, and the material slots sampled through it.
+// Points and segments are drawn as screen-aligned quads (PLAN 5.3) by the visibility raster and
+// the Wireframe lines, and reconstructed by shading and the AO prepass with the functions here.
 // Bindings and layouts match src/render/gpu/visibility.h, scene_geometry.h and
 // scene_materials.h.
 
@@ -33,13 +35,29 @@ struct Primitive
     uint unused;
 };
 
+// gpu::DrawKind, a draw's flags above the mirror bit.
+static const uint DRAW_TRIANGLES = 0;
+static const uint DRAW_CIRCLES = 1;
+static const uint DRAW_SPHERES = 2;
+static const uint DRAW_LINES = 3;
+
 struct Draw
 {
     uint primitive;
     uint material;
-    uint flip_winding; // 1 when the instances' transforms mirror, frame::Draw::flip_winding
-    uint unused;
+    uint flags; // bit 0 set when the instances' transforms mirror (frame::Draw::flip_winding), then DRAW_
+    float size; // points and lines: the side or width in render pixels
 };
+
+bool mirrored(Draw draw)
+{
+    return (draw.flags & 1u) != 0;
+}
+
+uint kind_of(Draw draw)
+{
+    return draw.flags >> 1;
+}
 
 struct Slot
 {
@@ -248,4 +266,127 @@ float opacity_at(Material m, Primitive primitive, Corners c, uint3 local)
                        (color_of(primitive.first_color + local.z).w * c.b.z);
     }
     return resolved_opacity(m.opacity.x, source, vertex_alpha);
+}
+
+// The render-pixel position of homogeneous 2D clip point `c` (x, y, w), y down.
+float2 pixel_of(float3 c, float2 size)
+{
+    return float2(((c.x / c.z) * 0.5 + 0.5) * size.x, (0.5 - ((c.y / c.z) * 0.5)) * size.y);
+}
+
+// A sphere point's pixel center offset from its projected center `center`, in units of half its
+// side and with y up: rho of PLAN 5.4.1.
+float2 sphere_offset(float2 center, float half_side, uint2 pixel)
+{
+    const float2 d = (float2(pixel) + 0.5) - center;
+    return float2(d.x, -d.y) / half_side;
+}
+
+// Clips segment a b in clip space to the near plane, where reverse-Z depth z / w is 1, keeping in
+// `t` where the kept ends lie along the segment. False when no part is in front of the plane.
+bool clip_near(inout float4 a, inout float4 b, out float2 t)
+{
+    t = float2(0.0, 1.0);
+    const float da = a.w - a.z;
+    const float db = b.w - b.z;
+    if (da < 0.0 && db < 0.0)
+    {
+        return false;
+    }
+    if (da < 0.0)
+    {
+        t.x = da / (da - db);
+        a = lerp(a, b, t.x);
+    }
+    else if (db < 0.0)
+    {
+        t.y = da / (da - db);
+        b = lerp(a, b, t.y);
+    }
+    return true;
+}
+
+// Every corner of a quad that draws nothing.
+static const float4 NOWHERE = float4(0.0, 0.0, 0.0, 1.0);
+
+// Corner `corner` (0 to 5) of a quad's two triangles: x 0 at the start and 1 at the end, y -1 and
+// 1 on its two sides.
+float2 quad_corner(uint corner)
+{
+    const float along = corner == 1 || corner == 2 || corner == 4 ? 1.0 : 0.0;
+    const float across = corner == 2 || corner == 4 || corner == 5 ? 1.0 : -1.0;
+    return float2(along, across);
+}
+
+// The clip position of render pixel `p` at clip depth z and w.
+float4 clip_at(float2 p, float2 size, float z, float w)
+{
+    const float2 ndc = float2(((2.0 * p.x) / size.x) - 1.0, 1.0 - ((2.0 * p.y) / size.y));
+    return float4(ndc * w, z, w);
+}
+
+// A segment's quad corner, and the ends it was built from in render pixels.
+struct SegmentCorner
+{
+    float4 position;
+    float4 ends; // start x and y, end x and y
+};
+
+// Corner `corner` of the quad of segment a b (clip space) clipped to the near plane: `half_width`
+// render pixels either side of it on screen, with flat ends. Depth interpolates along it as the
+// screen position does, which is the perspective-correct depth at a pixel center's projection
+// onto it. A segment wholly behind the near plane, one that projects to a point and a width that
+// is not positive draw nothing.
+SegmentCorner segment_corner(float4 a, float4 b, float half_width, uint corner, float2 size)
+{
+    SegmentCorner out;
+    out.position = NOWHERE;
+    out.ends = float4(0.0, 0.0, 0.0, 0.0);
+    float2 kept;
+    if (!(half_width > 0.0) || !clip_near(a, b, kept))
+    {
+        return out;
+    }
+    const float2 pa = pixel_of(a.xyw, size);
+    const float2 pb = pixel_of(b.xyw, size);
+    const float2 along = pb - pa;
+    const float length2 = dot(along, along);
+    if (!(length2 > 0.0))
+    {
+        return out;
+    }
+    const float2 across = float2(-along.y, along.x) * (half_width * rsqrt(length2));
+    const float2 q = quad_corner(corner);
+    const float4 end = q.x > 0.5 ? b : a;
+    out.position = clip_at((q.x > 0.5 ? pb : pa) + (across * q.y), size, end.z, end.w);
+    out.ends = float4(pa, pb);
+    return out;
+}
+
+// The homogeneous 2D clip position (x, y, w) and depth row result z of a camera-relative point:
+// clip space in x, y, z, w order.
+float4 clip4_of(Clip clip, float4 depth_row, float3 p)
+{
+    const float4 h = float4(p, 1.0);
+    return float4(dot(clip.rows[0], h), dot(clip.rows[1], h), dot(depth_row, h), dot(clip.rows[2], h));
+}
+
+// Where along segment p0 p1 (camera-relative) the pixel center's projection onto its clipped quad
+// lies, from 0 at p0 to 1 at p1: the screen parameter made perspective-correct (PLAN 5.4.1).
+// `depth_row` is the z row of projection times view.
+float segment_param(Clip clip, float4 depth_row, float3 p0, float3 p1, uint2 pixel)
+{
+    float4 a = clip4_of(clip, depth_row, p0);
+    float4 b = clip4_of(clip, depth_row, p1);
+    float2 kept;
+    if (!clip_near(a, b, kept))
+    {
+        return 0.0;
+    }
+    const float2 pa = pixel_of(a.xyw, clip.size);
+    const float2 pb = pixel_of(b.xyw, clip.size);
+    const float2 along = pb - pa;
+    const float u = saturate(dot((float2(pixel) + 0.5) - pa, along) / max(dot(along, along), 1e-30));
+    const float s = (u * a.w) / ((u * a.w) + ((1.0 - u) * b.w));
+    return lerp(kept.x, kept.y, s);
 }

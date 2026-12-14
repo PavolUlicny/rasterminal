@@ -50,8 +50,9 @@ namespace render::gpu
             std::array<float4, 3> view{};      // rows of the camera-relative to view space rotation
             float4 neutral{};                  // render::SOLID_NEUTRAL
             float4 edge{};                     // frame::Look::edge_color, and the line width in render pixels
+            float4 clip_depth{};               // row z of projection times view
         };
-        static_assert(sizeof(ShadeFrame) == 624);
+        static_assert(sizeof(ShadeFrame) == 640);
 
         // matcap.slang's MatcapPush.
         struct MatcapPush
@@ -152,14 +153,15 @@ namespace render::gpu
             return found->second;
         }
         const std::array<SpecConstant, SHADE_CONSTANTS> shared = shade_constants(variant);
-        std::array<SpecConstant, SHADE_CONSTANTS + 4> constants{};
+        std::array<SpecConstant, SHADE_CONSTANTS + 5> constants{};
         std::ranges::copy(shared, constants.begin());
-        // shade.slang's FRAME_AO, FRAME_INSPECT, FRAME_EDGES and FRAME_BACK_FACES.
-        const std::array<SpecConstant, 4> opaque = { {
+        // shade.slang's FRAME_AO, FRAME_INSPECT, FRAME_EDGES, FRAME_BACK_FACES and FRAME_IMPOSTORS.
+        const std::array<SpecConstant, 5> opaque = { {
             { .id = 7, .value = variant.ao ? 1U : 0U },
             { .id = 12, .value = static_cast<uint32_t>(variant.inspect) },
             { .id = 13, .value = variant.edges ? 1U : 0U },
             { .id = 14, .value = variant.back_faces ? 1U : 0U },
+            { .id = 15, .value = variant.impostors ? 1U : 0U },
         } };
         std::ranges::copy(opaque, constants.begin() + SHADE_CONSTANTS);
         const PipelineHandle made = m_device->create_pipeline(ComputePipelineDesc{
@@ -257,12 +259,21 @@ namespace render::gpu
             throw std::invalid_argument("a light names a shadow map the frame does not have");
         }
         const uint32_t maps = inputs.shadows != nullptr ? inputs.shadows->count() : 0;
+        // The Wireframe style shades only points and lines, as Unlit does (PLAN 5.8.1).
+        const bool wireframe = look.style == frame::Style::Wireframe;
+        const bool ground = frame.ground.on && !wireframe;
+        const auto impostor = [](const frame::Draw &draw)
+        {
+            return (draw.draw_class == frame::DrawClass::Points || draw.draw_class == frame::DrawClass::Lines) &&
+                   draw.instance_count > 0;
+        };
         m_variant = { .features = materials.features(look.textures),
                       .shadows = maps > 0,
-                      .ground = frame.ground.on,
-                      .ao = inputs.ao.index != 0 };
+                      .ground = ground,
+                      .ao = inputs.ao.index != 0,
+                      .impostors = std::ranges::any_of(frame.draws, impostor) };
         // The Solid and Unlit styles read no material feature but the opacity, which every variant
-        // has. Wireframe draws as PBR until task 5.4a gives it lines.
+        // has.
         switch (look.style)
         {
         case frame::Style::Solid:
@@ -273,11 +284,11 @@ namespace render::gpu
             m_variant.flat_shading = look.flat_shading;
             break;
         case frame::Style::Unlit:
+        case frame::Style::Wireframe:
             m_variant.features = {};
             m_variant.style = frame::Style::Unlit;
             break;
         case frame::Style::Pbr:
-        case frame::Style::Wireframe:
             m_variant.flat_shading = look.flat_shading;
             break;
         }
@@ -293,8 +304,9 @@ namespace render::gpu
             m_variant.flat_shading = normals && look.flat_shading;
             m_variant.inspect = look.inspect;
         }
-        m_variant.edges = look.edges;
-        m_variant.back_faces = look.back_faces == frame::BackFaces::Highlighted;
+        // Edges and the highlight belong to triangles, which Wireframe frames do not shade.
+        m_variant.edges = look.edges && !wireframe;
+        m_variant.back_faces = look.back_faces == frame::BackFaces::Highlighted && !wireframe;
         m_pipeline = pipeline_for(m_variant);
         const bool solid = m_variant.style == frame::Style::Solid;
         const bool matcap = solid && m_variant.solid_lighting == frame::SolidLighting::Matcap;
@@ -309,16 +321,13 @@ namespace render::gpu
             write_node_colors(frame);
         }
 
-        // TODO(5.4a): points and lines.
-        const bool shades = std::ranges::any_of(
-            frame.draws,
-            [](const frame::Draw &draw)
-            {
-                return (draw.draw_class == frame::DrawClass::Opaque || draw.draw_class == frame::DrawClass::Mask ||
-                        draw.draw_class == frame::DrawClass::Blend) &&
-                       draw.instance_count > 0;
-            }
-        );
+        const auto surface = [](const frame::Draw &draw)
+        {
+            return (draw.draw_class == frame::DrawClass::Opaque || draw.draw_class == frame::DrawClass::Mask ||
+                    draw.draw_class == frame::DrawClass::Blend) &&
+                   draw.instance_count > 0;
+        };
+        const bool shades = m_variant.impostors || (!wireframe && std::ranges::any_of(frame.draws, surface));
 
         const uint32_t chosen = frame.look.environment;
         const UploadedEnvironment &env = inputs.environments->at(chosen);
@@ -359,18 +368,21 @@ namespace render::gpu
         }
         // The derived light's map is the frame's last (frame::FrameDesc::shadow_maps).
         values.shadows = { maps, frame.derived_light && maps > 0 ? maps - 1 : scene::NONE, 0, 0 };
+        // The matcap and the impostor normals read the view's axes.
+        for (size_t r = 0; r < 3; ++r)
+        {
+            values.view.at(r) = { view.view.m[0][r], view.view.m[1][r], view.view.m[2][r], 0.0f };
+        }
         if (solid)
         {
             const StudioRig rig = studio_rig(view);
             values.studio = { padded(rig.key), padded(rig.fill), padded(rig.rim), padded(rig.up) };
-            for (size_t r = 0; r < 3; ++r)
-            {
-                values.view.at(r) = { view.view.m[0][r], view.view.m[1][r], view.view.m[2][r], 0.0f };
-            }
             values.neutral = padded(SOLID_NEUTRAL);
         }
         // Line widths are in output pixels, so a supersampled render draws them that many times wider.
         values.edge = padded(look.edge_color, look.line_width * static_cast<float>(view.supersample));
+        const mat4 clip = view.projection * view.view;
+        values.clip_depth = { clip.m[0][2], clip.m[1][2], clip.m[2][2], clip.m[3][2] };
         m_device->write_buffer(m_frame, 0, std::as_bytes(std::span(&values, 1)));
 
         std::vector<LightRecord> lights;
@@ -432,7 +444,7 @@ namespace render::gpu
             m_device->bind_storage_buffer(EDGE_MASKS_BINDING, geometry.edge_masks());
             m_accesses.push_back({ .buffer = geometry.edge_masks(), .usage = Usage::StorageRead });
         }
-        if (frame.ground.on)
+        if (ground)
         {
             m_accesses.push_back({ .buffer = inputs.ground, .usage = Usage::StorageRead });
         }

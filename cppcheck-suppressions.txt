@@ -28,6 +28,7 @@ missingInclude:src/render/gpu/shading.cpp
 missingInclude:src/render/gpu/shadows.cpp
 missingInclude:src/render/gpu/transparency.cpp
 missingInclude:src/render/gpu/visibility.cpp
+missingInclude:src/render/gpu/wire_lines.cpp
 
 // MikkTSpace calls these through the function pointers in its interface struct.
 unusedFunction:src/prep/mikktspace.cpp

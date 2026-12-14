@@ -81,18 +81,14 @@ namespace render::gpu
             return words;
         }
 
-        // TODO(5.4a): points and lines.
+        // Whether the visibility raster draws anything: every draw class but blend does.
         bool rasters_anything(const frame::FrameDesc &frame)
         {
-            return frame.ground.on || std::ranges::any_of(
-                                          frame.draws,
-                                          [](const frame::Draw &draw)
-                                          {
-                                              return (draw.draw_class == frame::DrawClass::Opaque ||
-                                                      draw.draw_class == frame::DrawClass::Mask) &&
-                                                     draw.instance_count > 0;
-                                          }
-                                      );
+            return frame.ground.on ||
+                   std::ranges::any_of(
+                       frame.draws, [](const frame::Draw &draw)
+                       { return draw.draw_class != frame::DrawClass::Blend && draw.instance_count > 0; }
+                   );
         }
     } // namespace
 

@@ -728,7 +728,8 @@ if(RASTERMINAL_GPU)
     src/render/gpu/shading.cpp
     src/render/gpu/shadows.cpp
     src/render/gpu/transparency.cpp
-    src/render/gpu/visibility.cpp)
+    src/render/gpu/visibility.cpp
+    src/render/gpu/wire_lines.cpp)
   list(APPEND RASTERMINAL_RENDER_LIBS rasterminal_vulkan rasterminal_c)
   # VMA's implementation is vendored code: its warnings are not ours.
   set_source_files_properties(src/render/gpu/vulkan/vma.cpp
@@ -772,11 +773,18 @@ if(RASTERMINAL_GPU)
       visibility_vertex visibility.slang visibility_vertex vertex
       visibility_fragment visibility.slang visibility_fragment fragment
       visibility_masked visibility.slang visibility_masked fragment
+      visibility_points visibility.slang visibility_points vertex
+      visibility_lines visibility.slang visibility_lines vertex
+      visibility_impostor visibility.slang visibility_impostor fragment
+      visibility_circle visibility.slang visibility_circle fragment
+      visibility_sphere visibility.slang visibility_sphere fragment
       visibility_ground visibility.slang visibility_ground vertex
       visibility_probe visibility.slang visibility_probe compute
       shadow_map_vertex visibility.slang shadow_map_vertex vertex
       shadow_map_masked visibility.slang shadow_map_masked fragment
-      transparent_fragment transparent.slang transparent_fragment fragment)
+      transparent_fragment transparent.slang transparent_fragment fragment
+      wire_vertex wire_lines.slang wire_vertex vertex
+      wire_fragment wire_lines.slang wire_fragment fragment)
 endif()
 rasterminal_module(terminal
   SOURCES

@@ -1,6 +1,7 @@
 #include "src/render/gpu/visibility.h"
 
 #include "src/frame/frame_desc.h"
+#include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/render/backend.h"
 #include "src/render/gpu/layer.h"
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -50,6 +52,7 @@ namespace render::gpu
 
         static_assert(sizeof(frame::InstanceTransform) == 48);
         static_assert(sizeof(ClipRecord) == 64);
+        static_assert(sizeof(DrawCommand) == 16);
         constexpr uint64_t COMMAND_BYTES = 20;
         constexpr uint64_t DRAW_RECORD_BYTES = 16;
         constexpr uint64_t PROBE_BYTES = 16;
@@ -79,6 +82,17 @@ namespace render::gpu
         {
             c.draw_indexed_indirect(
                 commands, uint64_t{ range.first + done } * COMMAND_BYTES,
+                std::min(range.count - done, MAX_DRAWS_PER_CALL)
+            );
+        }
+    }
+
+    void draw_quads(Commands &c, BufferHandle commands, uint64_t offset, CommandRange range)
+    {
+        for (uint32_t done = 0; done < range.count; done += MAX_DRAWS_PER_CALL)
+        {
+            c.draw_indirect(
+                commands, offset + (uint64_t{ range.first + done } * sizeof(DrawCommand)),
                 std::min(range.count - done, MAX_DRAWS_PER_CALL)
             );
         }
@@ -171,6 +185,25 @@ namespace render::gpu
         m_pipelines.at(key) = m_device->create_pipeline(desc);
     }
 
+    // `kind` is DrawKind::Circles, Spheres or Lines less one. Quads face either way, so nothing is
+    // culled.
+    void Visibility::create_quad_pipeline(size_t kind)
+    {
+        static constexpr std::array<const char *, 3> names = { "visibility circles", "visibility spheres",
+                                                               "visibility lines" };
+        const bool lines = kind == 2;
+        const RasterPipelineDesc desc{
+            .vertex = lines ? shader(shaders::visibility_lines) : shader(shaders::visibility_points),
+            .fragment = kind == 0   ? shader(shaders::visibility_circle)
+                        : kind == 1 ? shader(shaders::visibility_sphere)
+                                    : shader(shaders::visibility_impostor),
+            .push_constant_bytes = sizeof(RasterPush),
+            .color_formats = { Format::RG32Uint },
+            .name = names.at(kind),
+        };
+        m_quad_pipelines.at(kind) = m_device->create_pipeline(desc);
+    }
+
     // Grows by doubling, so a scene whose instance count creeps up does not recreate every frame.
     void Visibility::reserve_buffer(
         BufferHandle &buffer, uint64_t &capacity, uint64_t size, BufferUsage usage, const char *name
@@ -243,6 +276,14 @@ namespace render::gpu
         {
             bucket.clear();
         }
+        for (std::vector<DrawCommand> &bucket : m_quad_buckets)
+        {
+            bucket.clear();
+        }
+        m_lines = false;
+        // The Wireframe style draws its triangles as lines only (PLAN 5.8.1): they keep their
+        // tables for the lines pass but stay out of the raster.
+        const bool wireframe = frame.look.style == frame::Style::Wireframe;
         // The table lists every draw, so the index in it is the frame's draw index.
         m_draw_records.clear();
         m_instance_draw_list.assign(instances.size(), 0);
@@ -251,14 +292,9 @@ namespace render::gpu
             const frame::Draw &draw = frame.draws[d];
             std::array<uint32_t, 4> &record = m_draw_records.emplace_back(std::array<uint32_t, 4>{
                 SceneGeometry::NONE, draw.material, draw.flip_winding ? 1U : 0U, 0 });
-            // TODO(5.4a): points and lines.
             // TODO(6.1a): deformed draws read their FrameDesc::deformed streams; they draw the rest
             // pose until then.
-            const bool masked = draw.draw_class == frame::DrawClass::Mask;
-            // Blend draws get their tables here for transparent fragments to shade with, and
-            // raster in the transparency passes.
-            const bool blended = draw.draw_class == frame::DrawClass::Blend;
-            if ((draw.draw_class != frame::DrawClass::Opaque && !masked && !blended) || draw.instance_count == 0)
+            if (draw.instance_count == 0)
             {
                 continue;
             }
@@ -276,7 +312,35 @@ namespace render::gpu
                 static_cast<uint32_t>(d)
             );
             const PrimitiveRange &placed = geometry.range(draw.mesh, draw.primitive);
-            if (placed.index_count == 0 || blended)
+            if (draw.draw_class == frame::DrawClass::Points || draw.draw_class == frame::DrawClass::Lines)
+            {
+                // Points and lines are opaque whatever their material (PLAN 5.4.1). Their sizes
+                // are output pixels, so a supersampled render draws them that many times larger.
+                const bool points = draw.draw_class == frame::DrawClass::Points;
+                const DrawKind kind = !points                                         ? DrawKind::Lines
+                                      : draw.point_shape == frame::PointShape::Sphere ? DrawKind::Spheres
+                                                                                      : DrawKind::Circles;
+                record[2] |= static_cast<uint32_t>(kind) << 1U;
+                record[3] = std::bit_cast<uint32_t>(draw.size * static_cast<float>(view.supersample));
+                // The stream limits keep six vertices per element within 32 bits: a point is a
+                // 12-byte position and a segment two 4-byte indices.
+                const uint32_t elements = points ? placed.vertex_count : placed.index_count / 2;
+                if (elements > 0)
+                {
+                    m_quad_buckets.at(static_cast<size_t>(kind) - 1)
+                        .push_back({ .vertex_count = elements * QUAD_VERTICES,
+                                     .instance_count = draw.instance_count,
+                                     .first_vertex = 0,
+                                     .first_instance = draw.first_instance });
+                    m_lines = m_lines || !points;
+                }
+                continue;
+            }
+            const bool masked = draw.draw_class == frame::DrawClass::Mask;
+            // Blend draws get their tables here for transparent fragments to shade with, and
+            // raster in the transparency passes.
+            const bool blended = draw.draw_class == frame::DrawClass::Blend;
+            if (placed.index_count == 0 || blended || wireframe)
             {
                 continue;
             }
@@ -301,7 +365,7 @@ namespace render::gpu
             m_groups.at(key) = { static_cast<uint32_t>(m_command_list.size()), static_cast<uint32_t>(bucket.size()) };
             m_command_list.insert(m_command_list.end(), bucket.begin(), bucket.end());
         }
-        m_ground_on = frame.ground.on;
+        m_ground_on = frame.ground.on && !wireframe;
         if (m_ground_on)
         {
             if (m_ground_pipeline.index == 0)
@@ -325,11 +389,27 @@ namespace render::gpu
                                        .vertex_offset = 0,
                                        .first_instance = 0 });
         }
+        m_quad_list.clear();
+        for (size_t kind = 0; kind < m_quad_buckets.size(); ++kind)
+        {
+            const std::vector<DrawCommand> &bucket = m_quad_buckets.at(kind);
+            if (!bucket.empty() && m_quad_pipelines.at(kind).index == 0)
+            {
+                create_quad_pipeline(kind);
+            }
+            m_quad_groups.at(kind) = { static_cast<uint32_t>(m_quad_list.size()),
+                                       static_cast<uint32_t>(bucket.size()) };
+            m_quad_list.insert(m_quad_list.end(), bucket.begin(), bucket.end());
+        }
         const std::span<const Command> commands(m_command_list);
+        const std::span<const DrawCommand> quads(m_quad_list);
+        m_quad_offset = commands.size_bytes();
         reserve_buffer(
-            m_commands, m_command_capacity, commands.size_bytes(), { .indirect = true }, "indirect commands"
+            m_commands, m_command_capacity, commands.size_bytes() + quads.size_bytes(), { .indirect = true },
+            "indirect commands"
         );
         m_device->write_buffer(m_commands, 0, std::as_bytes(commands));
+        m_device->write_buffer(m_commands, m_quad_offset, std::as_bytes(quads));
         const std::span<const std::array<uint32_t, 4>> draws(m_draw_records);
         reserve_buffer(m_draws, m_draw_capacity, draws.size_bytes(), { .storage = true }, "draws");
         m_device->write_buffer(m_draws, 0, std::as_bytes(draws));
@@ -350,7 +430,8 @@ namespace render::gpu
         }
 
         m_masked_reads.clear();
-        if (!any_masked)
+        m_quad_reads.clear();
+        if (!any_masked && m_quad_list.empty())
         {
             return;
         }
@@ -358,6 +439,25 @@ namespace render::gpu
                                .size = { static_cast<float>(view.render_width), static_cast<float>(view.render_height),
                                          0.0f, 0.0f } };
         m_device->write_buffer(m_clip, 0, std::as_bytes(std::span(&clip, 1)));
+        const std::array<Access, 3> tables = { { { .buffer = m_clip, .usage = Usage::StorageRead },
+                                                 { .buffer = m_draws, .usage = Usage::StorageRead },
+                                                 { .buffer = m_instance_draws, .usage = Usage::StorageRead } } };
+        if (!m_quad_list.empty())
+        {
+            // A point or line draw names an uploaded primitive, so its scene buffers exist.
+            m_device->bind_storage_buffer(PRIMITIVES_BINDING, geometry.records());
+            m_quad_reads.assign(tables.begin(), tables.end());
+            m_quad_reads.push_back({ .buffer = geometry.records(), .usage = Usage::StorageRead });
+            if (m_lines)
+            {
+                m_device->bind_storage_buffer(INDICES_BINDING, m_indices);
+                m_quad_reads.push_back({ .buffer = m_indices, .usage = Usage::StorageRead });
+            }
+        }
+        if (!any_masked)
+        {
+            return;
+        }
         // A masked draw names an uploaded primitive with indices and an uploaded material, so every
         // scene buffer here exists.
         const std::array<std::pair<uint32_t, BufferHandle>, 6> buffers = { {
@@ -368,9 +468,7 @@ namespace render::gpu
             { UV_SETS_BINDING, geometry.uv_sets() },
             { MATERIALS_BINDING, materials.records(frame.look.textures) },
         } };
-        m_masked_reads = { { .buffer = m_clip, .usage = Usage::StorageRead },
-                           { .buffer = m_draws, .usage = Usage::StorageRead },
-                           { .buffer = m_instance_draws, .usage = Usage::StorageRead } };
+        m_masked_reads.assign(tables.begin(), tables.end());
         for (const auto &[binding, buffer] : buffers)
         {
             m_device->bind_storage_buffer(binding, buffer);
@@ -410,26 +508,32 @@ namespace render::gpu
             .width = m_queries.width(),
             .height = m_queries.height(),
         };
-        if (m_command_list.empty())
+        if (!rasters())
         {
             return pass;
         }
         pass.accesses = { { .buffer = m_commands, .usage = Usage::Indirect } };
         const CommandRange scene = commands_of(0, m_groups.size());
-        if (scene.count > 0)
+        if (scene.count > 0 || !m_quad_list.empty())
         {
             pass.accesses.push_back({ .buffer = m_positions, .usage = Usage::StorageRead });
             pass.accesses.push_back({ .buffer = m_instances, .usage = Usage::StorageRead });
+        }
+        if (scene.count > 0)
+        {
             pass.accesses.push_back({ .buffer = m_indices, .usage = Usage::Index });
             pass.accesses.insert(pass.accesses.end(), m_masked_reads.begin(), m_masked_reads.end());
         }
+        pass.accesses.insert(pass.accesses.end(), m_quad_reads.begin(), m_quad_reads.end());
         if (m_ground_on)
         {
             pass.accesses.push_back({ .buffer = m_ground, .usage = Usage::StorageRead });
             pass.accesses.push_back({ .buffer = m_ground_indices, .usage = Usage::Index });
         }
-        pass.record = [pipelines = m_pipelines, groups = m_groups, push = m_raster_push, indices = m_indices,
-                       commands = m_commands, scene, ground = m_ground_on ? m_ground_pipeline : PipelineHandle{},
+        pass.record = [pipelines = m_pipelines, groups = m_groups, quad_pipelines = m_quad_pipelines,
+                       quad_groups = m_quad_groups, quad_offset = m_quad_offset, push = m_raster_push,
+                       indices = m_indices, commands = m_commands, scene,
+                       ground = m_ground_on ? m_ground_pipeline : PipelineHandle{},
                        ground_indices = m_ground_indices](Commands &c)
         {
             if (scene.count > 0)
@@ -446,6 +550,17 @@ namespace render::gpu
                 c.bind(pipelines.at(key));
                 c.push_constants(std::as_bytes(std::span(push)));
                 draw_commands(c, commands, group);
+            }
+            for (size_t kind = 0; kind < quad_pipelines.size(); ++kind)
+            {
+                const CommandRange &group = quad_groups.at(kind);
+                if (group.count == 0)
+                {
+                    continue;
+                }
+                c.bind(quad_pipelines.at(kind));
+                c.push_constants(std::as_bytes(std::span(push)));
+                draw_quads(c, commands, quad_offset, group);
             }
             // After the scene, so the plane's hidden pixels fail the depth test early.
             if (ground.index != 0)
