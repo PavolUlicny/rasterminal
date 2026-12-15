@@ -389,14 +389,51 @@ TEST(launch, input_resolves_animation_variant_and_size)
 // A file without animations starts at its rest pose whatever --animation's default says.
 TEST(launch, first_animation_of_a_file_without_any_is_none)
 {
-    const auto camera = viewer::launch_camera(viewer::Settings{}, scene::Scene{}, bounds_at({}, 1.0), 1.0);
+    viewer::Settings settings;
+    settings.play = true;
+    const auto camera = viewer::launch_camera(settings, scene::Scene{}, bounds_at({}, 1.0), 1.0);
     ASSERT_TRUE(camera.has_value());
     const auto input = viewer::launch_input(
-        viewer::Settings{}, scene::Scene{}, *camera, viewer::launch_look(viewer::Settings{}, viewer::KITTY_DEFAULTS), 8,
-        8
+        settings, scene::Scene{}, *camera, viewer::launch_look(settings, viewer::KITTY_DEFAULTS), 8, 8
     );
     ASSERT_TRUE(input.has_value());
     ASSERT_EQ(input->animation, scene::NONE);
+}
+
+// By default the file keeps its own pose; --play, --animation-time and an image sequence need an
+// animation and take the first, but not over --animation none.
+TEST(launch, the_default_animation_applies_only_when_asked)
+{
+    scene::Scene s;
+    s.animations.resize(2);
+    const auto animation_for = [&](const viewer::Settings &settings)
+    {
+        const auto camera = viewer::launch_camera(settings, s, bounds_at({}, 1.0), 1.0);
+        ASSERT_TRUE(camera.has_value());
+        const auto input =
+            viewer::launch_input(settings, s, *camera, viewer::launch_look(settings, viewer::KITTY_DEFAULTS), 8, 8);
+        ASSERT_TRUE(input.has_value());
+        return input.has_value() ? input->animation : scene::NONE;
+    };
+
+    viewer::Settings settings;
+    ASSERT_EQ(animation_for(settings), scene::NONE);
+    settings.output = "still.png";
+    ASSERT_EQ(animation_for(settings), scene::NONE);
+    settings.output = "-";
+    ASSERT_EQ(animation_for(settings), scene::NONE);
+    settings.output = "f{frame}.png";
+    ASSERT_EQ(animation_for(settings), 0U);
+
+    settings = {};
+    settings.animation_time = 0.0;
+    ASSERT_EQ(animation_for(settings), 0U);
+
+    settings = {};
+    settings.play = true;
+    ASSERT_EQ(animation_for(settings), 0U);
+    settings.animation = { .select = viewer::AnimationSelect::None, .item = {} };
+    ASSERT_EQ(animation_for(settings), scene::NONE);
 }
 
 // PLAN 5.4.4: with --environment none and no direct light in use, the image would be black.

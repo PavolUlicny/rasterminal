@@ -47,7 +47,7 @@ PointLightIntensityTest      sample   PointLightIntensityTest/glTF-Binary/PointL
 EnvironmentTest              sample   EnvironmentTest/glTF/EnvironmentTest.gltf                                c38d83e48ce1714e0dc9683ffbd8928da6bf2f11a7adeea50be5702bf055bfdb  -             parity,ci
 MaterialsVariantsShoe        sample   MaterialsVariantsShoe/glTF-Binary/MaterialsVariantsShoe.glb              e1d7cb190382111e5a5b37b51e9a7f007f7eb2ab1b6185e0188e8d0a0d1265a7  -             parity,ci
 Fox                          sample   Fox/glTF-Binary/Fox.glb                                                  d97044e701822bac5a62696459b27d7b375aada5de8574ed4362edbba94771f7  time=1.0      parity,perf,ci
-RecursiveSkeletons           sample   RecursiveSkeletons/glTF-Binary/RecursiveSkeletons.glb                    15fb11ee4d3b31735efe7dc776a31e8fa67568ea148a3315442970303675b641  -             parity,ci
+RecursiveSkeletons           sample   RecursiveSkeletons/glTF-Binary/RecursiveSkeletons.glb                    15fb11ee4d3b31735efe7dc776a31e8fa67568ea148a3315442970303675b641  time=0        parity,ci
 MorphPrimitivesTest          sample   MorphPrimitivesTest/glTF-Binary/MorphPrimitivesTest.glb                  2a5ed6470aca41edc813ef5b7eecf2af53264d8e0ab9e6f32156d54245ca18cf  -             parity,ci
 AnimatedMorphCube            sample   AnimatedMorphCube/glTF-Binary/AnimatedMorphCube.glb                      214ee56160a50dbf22543a1d66dbf860986e87f0efac3d89feac1359d0e6aeab  time=0.5      parity,ci
 Sponza                       sample   Sponza/glTF/Sponza.gltf                                                  646c10cbc8fab990ca29f363e90e2d65155f3a3569506852eb1434a9465b9501  -             variants,perf

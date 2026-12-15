@@ -291,6 +291,17 @@ namespace viewer
             return {};
         }
 
+        Error read_number(const Assignment &assignment, const std::optional<Range> &range, std::optional<double> &out)
+        {
+            double value = 0.0;
+            if (Error error = read_number(assignment, range, value))
+            {
+                return error;
+            }
+            out = value;
+            return {};
+        }
+
         std::optional<size_t> word_index(const Assignment &assignment)
         {
             const std::span<const std::string_view> words = assignment.option->words;

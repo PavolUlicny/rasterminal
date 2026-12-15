@@ -83,11 +83,13 @@ TEST(viewer_hud_content, default_state_shows_the_style_and_the_help_hint)
     expect_field(find(state, "? help"), "?", 39, 0, ui::Role::Dim, ui::Column::Right);
 }
 
-// With --no-input `?` does nothing, so the bar does not offer it.
-TEST(viewer_hud_content, the_help_hint_follows_its_flag)
+// The hint names the key bound to help; with --no-input or no key bound the bar does not offer it.
+TEST(viewer_hud_content, the_help_hint_names_its_key)
 {
     viewer::HudState state;
-    state.help_hint = false;
+    state.help_key = "F1";
+    expect_field(find(state, "F1 help"), "F1", 39, 0, ui::Role::Dim, ui::Column::Right);
+    state.help_key.clear();
     expect_texts(state, { "PBR" });
 }
 
@@ -177,6 +179,19 @@ TEST(viewer_hud_content, animation_spellings)
     find(state, "> walk 0.2/1.0s -1x");
     state.animation->speed = 0.25;
     find(state, "> walk 0.2/1.0s 0.25x");
+}
+
+// With no animation shown the bar counts them; the key hint goes with the keys.
+TEST(viewer_hud_content, unshown_animations_are_counted)
+{
+    viewer::HudState state;
+    state.unshown_animations = 3;
+    expect_field(find(state, "3 animations, Space plays"), "3 animations", 80, 10, ui::Role::Normal);
+    state.play_key = "p";
+    find(state, "3 animations, p plays");
+    state.unshown_animations = 1;
+    state.play_key.clear();
+    expect_field(find(state, "1 animation"), "", 80, 10, ui::Role::Normal);
 }
 
 // Up to three significant digits without trailing zeros; one decimal below 10 fps.

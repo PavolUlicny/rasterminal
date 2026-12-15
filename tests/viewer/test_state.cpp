@@ -50,11 +50,18 @@ namespace
         return scene;
     }
 
+    viewer::Settings playing()
+    {
+        viewer::Settings settings;
+        settings.play = true;
+        return settings;
+    }
+
     viewer::State animated(const std::vector<double> &ends, const viewer::Settings &settings = {})
     {
         frame::FrameInput input;
         input.animation = ends.empty() ? scene::NONE : 0;
-        input.time = settings.animation_time;
+        input.time = settings.animation_time.value_or(0.0);
         return { settings, input, viewer::LaunchCamera{}, animated_scene(ends), viewer::KITTY_BACKGROUND };
     }
 
@@ -190,10 +197,15 @@ TEST(viewer_state, starts_from_the_hud_options)
 
 TEST(viewer_state, the_help_hint_needs_input)
 {
-    ASSERT_TRUE(launched().hud(std::nullopt).help_hint);
+    viewer::State state = launched();
+    expect_text(state.hud(std::nullopt).help_key, std::string("?"));
+    state.set_hint_keys("F1", "p");
+    expect_text(state.hud(std::nullopt).help_key, std::string("F1"));
+    expect_text(state.hud(std::nullopt).play_key, std::string("p"));
     viewer::Settings settings;
     settings.input = false;
-    ASSERT_FALSE(launched(settings).hud(std::nullopt).help_hint);
+    ASSERT_TRUE(launched(settings).hud(std::nullopt).help_key.empty());
+    ASSERT_TRUE(launched(settings).hud(std::nullopt).play_key.empty());
 }
 
 // Hiding the HUD changes the image area, so the image renders again at the new size.
@@ -1045,7 +1057,7 @@ TEST(viewer_state, scene_camera_facing_away_pivots_at_the_radius)
 // end; a paused animation stays put.
 TEST(viewer_state, playback_follows_the_clock)
 {
-    viewer::Settings settings;
+    viewer::Settings settings = playing();
     settings.animation_speed = 2.0;
     viewer::State state = animated({ 1.5 }, settings);
     ASSERT_TRUE(state.continuous());
@@ -1072,7 +1084,7 @@ TEST(viewer_state, playback_follows_the_clock)
 // A negative speed plays backward through the start into the end of the range.
 TEST(viewer_state, negative_speed_plays_backward)
 {
-    viewer::Settings settings;
+    viewer::Settings settings = playing();
     settings.animation_speed = -1.0;
     settings.animation_time = 0.25;
     viewer::State state = animated({ 1.0 }, settings);
@@ -1113,7 +1125,7 @@ TEST(viewer_state, steps_and_speed)
 // Speed 0 holds the pose without drawing frames; > starts it at the slowest speed and < keeps it.
 TEST(viewer_state, speed_zero_holds_the_pose)
 {
-    viewer::Settings settings;
+    viewer::Settings settings = playing();
     settings.animation_speed = 0.0;
     viewer::State state = animated({ 1.0 }, settings);
     ASSERT_TRUE(animation_of(state).playing);
@@ -1126,28 +1138,129 @@ TEST(viewer_state, speed_zero_holds_the_pose)
     ASSERT_TRUE(state.continuous());
 }
 
-// { and } cycle the animations from the start of each; Space picks the first after --animation
-// none.
+// { and } step through each animation, then all at once, then none, each from its start. Play
+// carries between animations; none pauses, so the next one starts paused.
 TEST(viewer_state, animations_cycle)
 {
-    viewer::Settings settings;
+    viewer::Settings settings = playing();
     settings.animation_time = 0.5;
     viewer::State state = animated({ 1.0, 2.0, 3.0 }, settings);
+    state.apply(viewer::Action::NextAnimation, Clock::now());
+    ASSERT_EQ(state.frame_input().animation, 1U);
+    ASSERT_NEAR(state.frame_input().time, 0.0, 0.0);
+    expect_text(animation_of(state).name, std::string("clip1"));
+    ASSERT_TRUE(state.continuous());
+
+    state.apply(viewer::Action::NextAnimation, Clock::now());
+    state.apply(viewer::Action::NextAnimation, Clock::now());
+    ASSERT_EQ(state.frame_input().animation, frame::ALL_ANIMATIONS);
+    ASSERT_TRUE(state.continuous());
+    state.apply(viewer::Action::NextAnimation, Clock::now());
+    ASSERT_EQ(state.frame_input().animation, scene::NONE);
+    ASSERT_FALSE(state.continuous());
+    ASSERT_FALSE(state.hud(std::nullopt).animation.has_value());
+    ASSERT_EQ(state.hud(std::nullopt).unshown_animations.value_or(0), 3U);
+
+    state.apply(viewer::Action::NextAnimation, Clock::now());
+    ASSERT_EQ(state.frame_input().animation, 0U);
+    ASSERT_FALSE(state.continuous());
+    state.apply(viewer::Action::PreviousAnimation, Clock::now());
+    ASSERT_EQ(state.frame_input().animation, scene::NONE);
+    state.apply(viewer::Action::PreviousAnimation, Clock::now());
+    ASSERT_EQ(state.frame_input().animation, frame::ALL_ANIMATIONS);
     state.apply(viewer::Action::PreviousAnimation, Clock::now());
     ASSERT_EQ(state.frame_input().animation, 2U);
-    ASSERT_NEAR(state.frame_input().time, 0.0, 0.0);
-    expect_text(animation_of(state).name, std::string("clip2"));
+}
+
+// Animations that move the same property have no all-at-once stop; --animation all still stands
+// where none does.
+TEST(viewer_state, overlapping_animations_skip_all)
+{
+    scene::Scene scene = animated_scene({ 1.0, 2.0 });
+    for (scene::Animation &animation : scene.animations)
+    {
+        scene::AnimationChannel channel;
+        channel.sampler = 0;
+        channel.node = 0;
+        animation.channels.push_back(channel);
+    }
+    frame::FrameInput input;
+    input.animation = 1;
+    viewer::State state(viewer::Settings{}, input, viewer::LaunchCamera{}, scene, viewer::KITTY_BACKGROUND);
+    state.apply(viewer::Action::NextAnimation, Clock::now());
+    ASSERT_EQ(state.frame_input().animation, scene::NONE);
     state.apply(viewer::Action::NextAnimation, Clock::now());
     ASSERT_EQ(state.frame_input().animation, 0U);
 
-    settings.play = false;
+    input.animation = frame::ALL_ANIMATIONS;
+    viewer::State all(viewer::Settings{}, input, viewer::LaunchCamera{}, scene, viewer::KITTY_BACKGROUND);
+    all.apply(viewer::Action::NextAnimation, Clock::now());
+    ASSERT_EQ(all.frame_input().animation, 0U);
+    viewer::State back(viewer::Settings{}, input, viewer::LaunchCamera{}, scene, viewer::KITTY_BACKGROUND);
+    back.apply(viewer::Action::PreviousAnimation, Clock::now());
+    ASSERT_EQ(back.frame_input().animation, 1U);
+
+    // One animation has no all-at-once stop either.
+    input.animation = 0;
+    viewer::State one(
+        viewer::Settings{}, input, viewer::LaunchCamera{}, animated_scene({ 1.0 }), viewer::KITTY_BACKGROUND
+    );
+    one.apply(viewer::Action::NextAnimation, Clock::now());
+    ASSERT_EQ(one.frame_input().animation, scene::NONE);
+}
+
+// The file's own pose shows how many animations there are; Space plays the first.
+TEST(viewer_state, space_plays_the_first_animation_from_the_file_pose)
+{
+    viewer::State state(
+        viewer::Settings{}, frame::FrameInput{}, viewer::LaunchCamera{}, animated_scene({ 1.0 }),
+        viewer::KITTY_BACKGROUND
+    );
+    ASSERT_FALSE(state.hud(std::nullopt).animation.has_value());
+    ASSERT_EQ(state.hud(std::nullopt).unshown_animations.value_or(0), 1U);
+    ASSERT_FALSE(state.continuous());
+    state.apply(viewer::Action::TogglePlay, Clock::now());
+    ASSERT_EQ(state.frame_input().animation, 0U);
+    ASSERT_TRUE(state.continuous());
+    ASSERT_FALSE(state.hud(std::nullopt).unshown_animations.has_value());
+}
+
+// A new file starts playing or not as --play says; a reload keeps playing.
+TEST(viewer_state, a_new_file_starts_from_play)
+{
     frame::FrameInput input;
-    viewer::State rest(settings, input, viewer::LaunchCamera{}, animated_scene({ 1.0 }), viewer::KITTY_BACKGROUND);
-    ASSERT_FALSE(rest.hud(std::nullopt).animation.has_value());
-    ASSERT_FALSE(rest.continuous());
-    rest.apply(viewer::Action::TogglePlay, Clock::now());
-    ASSERT_EQ(rest.frame_input().animation, 0U);
-    ASSERT_TRUE(rest.continuous());
+    input.animation = 0;
+    const scene::Scene scene = animated_scene({ 1.0 });
+    viewer::State state(viewer::Settings{}, input, viewer::LaunchCamera{}, scene, viewer::KITTY_BACKGROUND);
+    state.apply(viewer::Action::TogglePlay, Clock::now());
+    ASSERT_TRUE(state.continuous());
+    state.replace_scene(scene, viewer::LaunchCamera{}, input, true);
+    ASSERT_TRUE(state.continuous());
+    state.replace_scene(scene, viewer::LaunchCamera{}, input, false);
+    ASSERT_FALSE(state.continuous());
+
+    viewer::State played(playing(), input, viewer::LaunchCamera{}, scene, viewer::KITTY_BACKGROUND);
+    played.apply(viewer::Action::TogglePlay, Clock::now());
+    ASSERT_FALSE(played.continuous());
+    played.replace_scene(scene, viewer::LaunchCamera{}, input, false);
+    ASSERT_TRUE(played.continuous());
+
+    // However the file's own pose comes about, under --play too, the next animation starts paused.
+    frame::FrameInput rest;
+    viewer::State none(playing(), rest, viewer::LaunchCamera{}, scene, viewer::KITTY_BACKGROUND);
+    none.apply(viewer::Action::NextAnimation, Clock::now());
+    ASSERT_EQ(none.frame_input().animation, 0U);
+    ASSERT_FALSE(none.continuous());
+    played.replace_scene(scene, viewer::LaunchCamera{}, rest, false);
+    played.apply(viewer::Action::NextAnimation, Clock::now());
+    ASSERT_FALSE(played.continuous());
+    // A reload that loses the animation shown falls back to the file's own pose.
+    played.apply(viewer::Action::TogglePlay, Clock::now());
+    ASSERT_TRUE(played.continuous());
+    played.replace_scene(animated_scene({}), viewer::LaunchCamera{}, rest, true);
+    played.replace_scene(scene, viewer::LaunchCamera{}, rest, true);
+    played.apply(viewer::Action::NextAnimation, Clock::now());
+    ASSERT_FALSE(played.continuous());
 }
 
 // --animation all plays every animation on one clock over their union.
@@ -1182,7 +1295,7 @@ TEST(viewer_state, animation_keys_without_animations)
 // Spin and playback share the frame clock: turning one off while the other runs keeps the count.
 TEST(viewer_state, spin_and_playback_share_the_clock)
 {
-    viewer::Settings settings;
+    viewer::Settings settings = playing();
     settings.spin = true;
     viewer::State state = animated({ 10.0 }, settings);
     const Clock::time_point start{};

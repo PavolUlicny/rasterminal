@@ -151,6 +151,12 @@ namespace viewer
 
         // What the bar says about a file loading in the background; nothing when none is.
         void set_loading(std::optional<std::string> text) { m_loading = std::move(text); }
+        // The keys bound to help and play, for the bar's hints; empty when unbound.
+        void set_hint_keys(std::string help, std::string play)
+        {
+            m_help_key = std::move(help);
+            m_play_key = std::move(play);
+        }
 
         [[nodiscard]] bool hud_visible() const noexcept { return m_hud; }
         [[nodiscard]] bool fps_shown() const noexcept { return m_fps; }
@@ -193,6 +199,11 @@ namespace viewer
         void cycle_background(int step);
         // The animation keys' effect; false when the file has no animations to act on.
         bool animate(Action action);
+        // Steps the animations `step` places along the order of `{` and `}`: each one, then all
+        // at once where m_all_offered, then none.
+        void cycle_animation(int step);
+        // Nothing plays in the file's own pose, so an animation chosen from there starts paused.
+        void pause_at_rest() noexcept;
         // The selected animation's playback range length in seconds, 0 for none.
         [[nodiscard]] double span() const noexcept;
         // A speed of 0 holds the pose, so it needs no frames.
@@ -222,8 +233,10 @@ namespace viewer
         std::vector<std::string> m_animation_names; // by index
         std::vector<double> m_animation_spans;      // playback range lengths, by index
         double m_all_span = 0.0;                    // ALL_ANIMATIONS'
+        bool m_all_offered = false;                 // the keys stop at ALL_ANIMATIONS
         bool m_playing;
-        double m_speed; // factor; negative plays backward
+        bool m_play_on_open; // --play, which a new file starts from
+        double m_speed;      // factor; negative plays backward
 
         double m_walk_speed; // first-person movement, a factor of WALK_RATE
         uint32_t m_held = 0; // held movement actions, one bit each from MoveForward
@@ -235,7 +248,9 @@ namespace viewer
         bool m_hud;
         bool m_fps;
         bool m_help = false;
-        bool m_input_enabled;              // --input: the keys, `?` among them, act
+        bool m_input_enabled; // --input: the keys, and so the hints, act
+        std::string m_help_key = "?";
+        std::string m_play_key = "Space";
         std::deque<HudMessage> m_messages; // the front one is shown
         std::optional<std::string> m_loading;
         Clock::time_point m_message_end;

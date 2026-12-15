@@ -120,13 +120,14 @@ TEST(viewer_command_line, defaults_match_options_md)
     ASSERT_TRUE(s.max_fps == 30u);
     ASSERT_TRUE(s.screenshot_file == "{model}_{n}.png");
     ASSERT_TRUE(s.up == scene::Axis::PosY);
-    ASSERT_TRUE(s.watch && s.input && s.hud && s.cull && s.textures && s.scene_lights && s.play);
-    ASSERT_FALSE(s.show_fps || s.edges || s.flat_shading || s.spin || s.first_person || s.bench_json);
+    ASSERT_TRUE(s.watch && s.input && s.hud && s.cull && s.textures && s.scene_lights);
+    ASSERT_FALSE(s.show_fps || s.edges || s.flat_shading || s.spin || s.first_person || s.bench_json || s.play);
     // Measured, auto and "the file's default" stay unset.
     ASSERT_FALSE(s.fxaa || s.ao || s.edge_color || s.background_color || s.supersample || s.sixel_colors);
     ASSERT_FALSE(s.threads || s.gpu || s.camera || s.variant || s.size || s.screenshot_size || s.bench);
+    ASSERT_FALSE(s.animation_time.has_value());
     ASSERT_TRUE(s.environment.source == viewer::EnvironmentSource::Default);
-    ASSERT_TRUE(s.animation.select == viewer::AnimationSelect::First);
+    ASSERT_TRUE(s.animation.select == viewer::AnimationSelect::Default);
     ASSERT_EQ(s.bench_size.width, 1920u);
     ASSERT_EQ(s.bench_size.height, 1080u);
     ASSERT_EQ(s.bench_warmup, 20u);
@@ -277,7 +278,7 @@ TEST(viewer_command_line, numbers)
     expect_error({ "--spin-speed", "-1" }, "--spin-speed: '-1' is not 0 or more");
     ASSERT_EQ(settings_of({ "--environment-intensity", "0" }).environment_intensity, 0.0);
     expect_error({ "--environment-intensity", "-0.5" }, "--environment-intensity: '-0.5' is not 0 or more");
-    ASSERT_EQ(settings_of({ "--animation-time", "0" }).animation_time, 0.0);
+    ASSERT_EQ(settings_of({ "--animation-time", "0" }).animation_time.value_or(-1.0), 0.0);
     expect_error({ "--animation-time", "-1" }, "--animation-time: '-1' is not 0 or more");
 
     // Unbounded numbers take any finite value; a value that starts with a dash is still a value.

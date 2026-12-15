@@ -213,11 +213,13 @@ namespace viewer
         : m_input(input), m_camera(camera), m_launch(camera), m_background_color(settings.background_color),
           m_backgrounds(backgrounds), m_spin(settings.spin),
           m_spin_rate((settings.spin_direction == SpinDirection::Left ? 1.0 : -1.0) * settings.spin_speed * DEGREE),
-          m_playing(settings.play), m_speed(settings.animation_speed), m_walk_speed(settings.first_person_speed),
-          m_headlight_automatic(input.headlight && !settings.headlight), m_headlight_option(settings.headlight),
-          m_hud(settings.hud), m_fps(settings.show_fps), m_input_enabled(settings.input)
+          m_playing(settings.play), m_play_on_open(settings.play), m_speed(settings.animation_speed),
+          m_walk_speed(settings.first_person_speed), m_headlight_automatic(input.headlight && !settings.headlight),
+          m_headlight_option(settings.headlight), m_hud(settings.hud), m_fps(settings.show_fps),
+          m_input_enabled(settings.input)
     {
         take_scene(scene);
+        pause_at_rest();
         commit_camera();
     }
 
@@ -235,6 +237,8 @@ namespace viewer
         }
         const frame::PlaybackRange all = frame::playback_range(scene, frame::ALL_ANIMATIONS);
         m_all_span = all.end - all.start;
+        // Where two animations move the same thing, all at once shows only the later one there.
+        m_all_offered = scene.animations.size() > 1 && frame::animations_independent(scene);
     }
 
     void State::replace_scene(
@@ -271,10 +275,12 @@ namespace viewer
             m_input.up = input.up;
             m_input.animation = input.animation;
             m_input.time = input.time;
+            m_playing = m_play_on_open;
             m_input.variant = input.variant;
             m_input.headlight = input.headlight;
             m_headlight_automatic = input.headlight && !m_headlight_option;
         }
+        pause_at_rest();
         commit_camera();
     }
 
@@ -621,19 +627,8 @@ namespace viewer
             break;
         case Action::PreviousAnimation:
         case Action::NextAnimation:
-        {
-            const bool next = action == Action::NextAnimation;
-            if (selected >= count)
-            {
-                selected = next ? 0 : count - 1;
-            }
-            else
-            {
-                selected = (selected + (next ? 1 : count - 1)) % count;
-            }
-            m_input.time = 0.0;
+            cycle_animation(action == Action::NextAnimation ? 1 : -1);
             break;
-        }
         case Action::Slower:
         case Action::Faster:
         {
@@ -652,6 +647,42 @@ namespace viewer
             break;
         }
         return true;
+    }
+
+    void State::cycle_animation(int step)
+    {
+        // --animation all can choose all at once where the keys skip it; it then stands at none's stop.
+        const auto count = static_cast<int64_t>(m_animation_names.size());
+        const int64_t all = m_all_offered ? count : -1;
+        const int64_t stops = count + (m_all_offered ? 2 : 1);
+        int64_t current = count + (m_all_offered ? 1 : 0); // none
+        if (m_input.animation == frame::ALL_ANIMATIONS)
+        {
+            current = count;
+        }
+        else if (m_input.animation < m_animation_names.size())
+        {
+            current = m_input.animation;
+        }
+        const int64_t next = (current + step + stops) % stops;
+        if (next < count)
+        {
+            m_input.animation = static_cast<uint32_t>(next);
+        }
+        else
+        {
+            m_input.animation = next == all ? frame::ALL_ANIMATIONS : scene::NONE;
+        }
+        m_input.time = 0.0;
+        pause_at_rest();
+    }
+
+    void State::pause_at_rest() noexcept
+    {
+        if (m_input.animation == scene::NONE)
+        {
+            m_playing = false;
+        }
     }
 
     double State::span() const noexcept
@@ -970,6 +1001,10 @@ namespace viewer
             animation.speed = m_speed;
             state.animation = std::move(animation);
         }
+        else if (!m_animation_names.empty())
+        {
+            state.unshown_animations = m_animation_names.size();
+        }
         if (m_camera.first_person)
         {
             state.first_person_speed = m_walk_speed;
@@ -985,7 +1020,16 @@ namespace viewer
         {
             state.fps = fps;
         }
-        state.help_hint = m_input_enabled;
+        if (m_input_enabled)
+        {
+            state.help_key = m_help_key;
+            state.play_key = m_play_key;
+        }
+        else
+        {
+            state.help_key.clear();
+            state.play_key.clear();
+        }
         return state;
     }
 } // namespace viewer

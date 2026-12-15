@@ -108,7 +108,8 @@ namespace viewer
 
     enum class AnimationSelect : uint8_t
     {
-        First, // the first animation, or none when the file has none
+        // None, unless --play, --animation-time or an image sequence asks for one: then the first.
+        Default,
         All,
         None,
         One, // `item`
@@ -116,7 +117,7 @@ namespace viewer
 
     struct AnimationChoice
     {
-        AnimationSelect select = AnimationSelect::First;
+        AnimationSelect select = AnimationSelect::Default;
         ItemRef item;
     };
 
@@ -198,9 +199,9 @@ namespace viewer
 
         // Animation
         AnimationChoice animation;
-        bool play = true;
+        bool play = false;
         double animation_speed = 1.0;
-        double animation_time = 0.0; // seconds
+        std::optional<double> animation_time; // seconds; unset: 0
 
         // Developer
         std::optional<uint32_t> bench; // measured frames; unset: no bench

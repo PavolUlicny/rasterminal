@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace viewer
@@ -194,6 +195,19 @@ namespace viewer
         {
             fields.push_back(animation_field(*state.animation));
         }
+        else if (state.unshown_animations)
+        {
+            const size_t count = *state.unshown_animations;
+            std::string text = std::to_string(count) + (count == 1 ? " animation" : " animations");
+            std::string short_text;
+            if (!state.play_key.empty())
+            {
+                short_text = text;
+                text += ", " + state.play_key + " plays";
+            }
+            fields.push_back({ std::move(text), std::move(short_text), ANIMATION_PRIORITY, 10, ui::Role::Normal,
+                               ui::Column::Left });
+        }
         if (state.scene_camera)
         {
             fields.push_back(named_field("Cam", *state.scene_camera, CAMERA_PRIORITY));
@@ -239,9 +253,10 @@ namespace viewer
             }
         }
 
-        if (state.help_hint)
+        if (!state.help_key.empty())
         {
-            fields.push_back({ "? help", "?", HELP_PRIORITY, 0, ui::Role::Dim, ui::Column::Right });
+            fields.push_back({ state.help_key + " help", state.help_key, HELP_PRIORITY, 0, ui::Role::Dim,
+                               ui::Column::Right });
         }
         if (state.fps)
         {

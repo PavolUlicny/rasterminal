@@ -11,6 +11,7 @@
 #include "src/prep/texture_mips.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
+#include "src/viewer/filename_template.h"
 #include "src/viewer/settings.h"
 
 #include <array>
@@ -28,6 +29,21 @@ namespace viewer
 {
     namespace
     {
+        // Without these the model keeps the file's own pose until a key plays or steps an animation.
+        bool wants_animation(const Settings &settings)
+        {
+            if (settings.play || settings.animation_time)
+            {
+                return true;
+            }
+            if (!settings.output)
+            {
+                return false;
+            }
+            const auto output = FilenameTemplate::parse(*settings.output);
+            return output && output->has_frame();
+        }
+
         double radians(double degrees)
         {
             return degrees * (std::numbers::pi / 180.0);
@@ -262,8 +278,8 @@ namespace viewer
         const AnimationChoice &animation = settings.animation;
         switch (animation.select)
         {
-        case AnimationSelect::First:
-            input.animation = scene.animations.empty() ? scene::NONE : 0;
+        case AnimationSelect::Default:
+            input.animation = !scene.animations.empty() && wants_animation(settings) ? 0 : scene::NONE;
             break;
         case AnimationSelect::All:
             input.animation = scene.animations.empty() ? scene::NONE : frame::ALL_ANIMATIONS;
@@ -285,7 +301,7 @@ namespace viewer
             break;
         }
         }
-        input.time = settings.animation_time;
+        input.time = settings.animation_time.value_or(0.0);
 
         if (settings.variant)
         {

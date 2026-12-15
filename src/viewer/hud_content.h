@@ -44,7 +44,8 @@ namespace viewer
         std::optional<HudMessage> message;
         std::optional<std::string> loading;       // a file loading in the background, and how far it is
         std::optional<double> first_person_speed; // set while first-person mode is on
-        std::optional<HudAnimation> animation;    // set when the file has animations
+        std::optional<HudAnimation> animation;    // set while an animation, or all, is shown
+        std::optional<size_t> unshown_animations; // the file's animations, set while none is shown
         std::optional<std::string> scene_camera;  // name of the active scene camera, if one is
         std::optional<std::string> variant;       // set when the file has variants
         frame::Look look;
@@ -52,7 +53,9 @@ namespace viewer
         bool headlight_automatic = false; // on because nothing else lights the scene
         bool orthographic = false;
         std::optional<double> fps; // set while the fps field is shown
-        bool help_hint = true;     // off with --no-input, where `?` does nothing
+        // The keys the hints name, as bound; an empty one drops its hint, as with --no-input.
+        std::string help_key = "?";
+        std::string play_key = "Space";
     };
 
     // In bar order. Text from the file and messages are sanitized; numbers do not follow the
