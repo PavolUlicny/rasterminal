@@ -165,6 +165,44 @@ TEST(frame_animation, playback_range_is_stated_or_runs_over_the_keys)
     ASSERT_EQ(frame::playback_range(s, 7).end, 0.0);
 }
 
+// Animations clash when two drive one property, a KHR_animation_pointer path to a node's
+// property included.
+TEST(frame_animation, independent_animations_drive_different_properties)
+{
+    const auto channel = [](uint32_t node, scene::AnimationPath path, std::string pointer = {})
+    {
+        scene::AnimationChannel c;
+        c.node = node;
+        c.path = path;
+        c.pointer = std::move(pointer);
+        return c;
+    };
+    const auto scene_of = [](std::vector<std::vector<scene::AnimationChannel>> channels)
+    {
+        scene::Scene s;
+        for (std::vector<scene::AnimationChannel> &list : channels)
+        {
+            s.animations.emplace_back().channels = std::move(list);
+        }
+        return s;
+    };
+    using enum scene::AnimationPath;
+    const std::string color = "/materials/0/pbrMetallicRoughness/baseColorFactor";
+    ASSERT_TRUE(frame::animations_independent(scene::Scene{}));
+    // One animation may drive a property through several channels.
+    ASSERT_TRUE(frame::animations_independent(scene_of({ { channel(0, Rotation), channel(0, Rotation) } })));
+    ASSERT_TRUE(frame::animations_independent(scene_of({ { channel(0, Translation), channel(1, Rotation) },
+                                                         { channel(0, Rotation), channel(1, Scale) } })));
+    ASSERT_FALSE(frame::animations_independent(scene_of({ { channel(0, Weights) }, { channel(0, Weights) } })));
+    ASSERT_FALSE(frame::animations_independent(
+        scene_of({ { channel(2, Translation) }, { channel(scene::NONE, Pointer, "/nodes/2/translation") } })
+    ));
+    ASSERT_TRUE(frame::animations_independent(scene_of({ { channel(scene::NONE, Pointer, color) },
+                                                         { channel(scene::NONE, Pointer, "/nodes/2/scale") } })));
+    ASSERT_FALSE(frame::animations_independent(scene_of({ { channel(scene::NONE, Pointer, color) },
+                                                          { channel(scene::NONE, Pointer, color) } })));
+}
+
 TEST(frame_animation, playback_time_loops_both_ways)
 {
     const frame::PlaybackRange range{ 1.0, 4.0 };

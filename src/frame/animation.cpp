@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <span>
 #include <string>
@@ -66,6 +67,29 @@ namespace frame
             all.end = std::max(all.end, r.end);
         }
         return all;
+    }
+
+    bool animations_independent(const scene::Scene &scene)
+    {
+        std::map<std::pair<uint32_t, scene::AnimationPath>, size_t> nodes;
+        std::map<std::string, size_t> pointers;
+        const auto claim = [](auto &owners, auto key, size_t animation)
+        { return owners.try_emplace(std::move(key), animation).first->second == animation; };
+        for (size_t a = 0; a < scene.animations.size(); ++a)
+        {
+            for (const scene::AnimationChannel &channel : scene.animations[a].channels)
+            {
+                uint32_t node = channel.node;
+                scene::AnimationPath path = channel.path;
+                const bool node_target =
+                    path != scene::AnimationPath::Pointer || scene::node_pointer(channel.pointer, node, path);
+                if (node_target ? !claim(nodes, std::pair{ node, path }, a) : !claim(pointers, channel.pointer, a))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 } // namespace frame
 

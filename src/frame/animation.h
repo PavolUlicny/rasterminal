@@ -26,6 +26,11 @@ namespace frame
     // ALL_ANIMATIONS gives the union of every animation's range; NONE or an index past the
     // animations gives an empty range at 0.
     [[nodiscard]] PlaybackRange playback_range(const scene::Scene &scene, uint32_t animation);
+
+    // Whether no two animations drive the same node property or pointer. Played together, each then
+    // moves its own parts as it would alone, a shorter one holding its last pose; where two
+    // overlap, the later one hides the other.
+    [[nodiscard]] bool animations_independent(const scene::Scene &scene);
 } // namespace frame
 
 namespace frame::detail
