@@ -177,7 +177,11 @@ namespace terminal
                 const bool ready = platform::begin_query_mode(console);
                 if (ready)
                 {
+                    // A termination signal during the query restores the mode and leaves the
+                    // alternate screen the query runs on.
+                    restore.arm(console, console_title, terminal.fds.out, platform::detail::QUERY_UNDO);
                     replies = platform::query_session_terminal(terminal.fds.in, terminal.fds.out);
+                    leave_query();
                 }
                 platform::end_query_mode(console);
                 // Ctrl+Z through the job-control handlers stopped the query early; ask again after
@@ -435,6 +439,25 @@ namespace terminal
             undo_count = 0;
             title_pushed = false;
             frame_cut = false;
+        }
+
+        // Like leave: Ctrl+S gives way so load errors print on the normal screen, and output that
+        // another program stopped keeps the rest for the next enter, the exit or a termination
+        // signal.
+        void leave_query()
+        {
+            platform::restart_terminal_output_for_cleanup(terminal.fds.out);
+            platform::OutputSpan span = { platform::detail::QUERY_UNDO, sizeof platform::detail::QUERY_UNDO - 1 };
+            platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 50);
+            unsent.assign(span.data, span.size);
+            if (unsent.empty())
+            {
+                restore.disarm();
+            }
+            else
+            {
+                restore.arm(console, console_title, terminal.fds.out, unsent);
+            }
         }
 
         // The rest of a stalled leave, outside the session, as the exit's last chance.

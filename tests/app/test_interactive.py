@@ -1088,7 +1088,9 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_for(lambda out: DSR in out, mark)
         viewer.send(PLAIN_REPLY)
         viewer.wait_frame(image_frame, mark)
-        self.assertNotIn(ALT_ENTER, viewer.since(0)[:mark])
+        # The query runs on the alternate screen and leaves it before the stop.
+        before = viewer.since(0)[:mark]
+        self.assertGreater(before.rfind(ALT_LEAVE), before.rfind(ALT_ENTER))
         self.quit(viewer)
 
     # Ctrl+Z and fg under a real interactive shell, which takes the terminal back in between and
@@ -1269,7 +1271,8 @@ class InteractiveTest(unittest.TestCase):
         out = viewer.wait_for(lambda out: LEAVE in out, mark)
         self.assertNotIn(ALT_ENTER, out)
 
-    # SIGTERM for a viewer stopped in its startup query: it dies without ever entering the terminal.
+    # SIGTERM for a viewer stopped in its startup query: it dies without ever entering the terminal,
+    # and the handler sends the query's leave that the stopped output held back.
     def test_terminate_while_stopped_in_the_startup_query(self):
         viewer = self.start(reply=None, input_flags=termios.IXON, local_flags=termios.TOSTOP)
         viewer.wait_for(lambda out: DSR in out)
@@ -1283,7 +1286,9 @@ class InteractiveTest(unittest.TestCase):
         viewer.command("term")
         self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
         self.assert_restored(viewer)
-        self.assertNotIn(ALT_ENTER, viewer.drained(0))
+        out = viewer.drained(0)
+        self.assertNotIn(ALT_LEAVE, out[:mark])
+        self.assertGreater(out.rfind(ALT_LEAVE), out.rfind(ALT_ENTER))
 
     # fg while another program holds the output stopped: the viewer waits to enter the terminal,
     # and SIGTERM still ends it with the modes restored.

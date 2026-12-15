@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -279,6 +280,15 @@ namespace
         return count;
     }
 
+    // The startup query leaves the alternate screen after the replies come, so it may still be in
+    // flight when the session's constructor returns. Returns where the output after it starts.
+    size_t after_query(const Responder &responder)
+    {
+        constexpr std::string_view leave = "\033[?1049l";
+        const std::string out = responder.wait_for_text(std::string(leave));
+        return out.find(leave) + leave.size();
+    }
+
     // Writes a frame and returns everything since `from` up to it, which proves no earlier call
     // left bytes still in flight.
     std::string until_marker(terminal::Session &session, const Responder &responder, size_t from, const char *marker)
@@ -375,9 +385,12 @@ TEST(session, query_reports_every_capability_and_changes_nothing)
     ASSERT_EQ(caps.cell.width, 10U);
     ASSERT_EQ(caps.cell.height, 20U);
 
-    // Load errors still print to the normal screen, so the query must not leave it.
-    const std::string query = responder.output();
-    ASSERT_TRUE(query.find("\033[?1049h") == NOT_FOUND);
+    // A terminal prints requests it does not know (Terminal.app shows the kitty APC payloads), so
+    // the query runs on the alternate screen; it returns to the normal screen, where load errors
+    // print, after the last reply.
+    const std::string query = responder.output().substr(0, after_query(responder));
+    ASSERT_EQ(query.find("\033[?1049h"), static_cast<size_t>(0));
+    ASSERT_TRUE(query.rfind("\033[?1049l") > query.find("\033[5n"));
     ASSERT_TRUE(query.find("\033[?2026$p") != NOT_FOUND);
     ASSERT_TRUE(query.find("\033[?1016$p") != NOT_FOUND);
     const size_t flags = query.find("\033[?u");
@@ -500,7 +513,7 @@ TEST(session, leave_undoes_every_escape_of_enter_in_reverse_order)
     Responder responder(pty.master.fd, full_reply());
     terminal::Session session(pty.slave.fd, pty.slave.fd);
     session.leave();
-    size_t from = responder.output().size();
+    size_t from = after_query(responder);
     ASSERT_TRUE(until_marker(session, responder, from, "nothing").empty());
 
     from = responder.output().size();
@@ -573,7 +586,7 @@ TEST(session, title_is_saved_once_set_twice_and_restored_on_leave)
     Pty pty;
     Responder responder(pty.master.fd, full_reply());
     terminal::Session session(pty.slave.fd, pty.slave.fd);
-    size_t from = responder.output().size();
+    size_t from = after_query(responder);
     session.set_title("first");
     ASSERT_TRUE(until_marker(session, responder, from, "waiting").empty());
 
@@ -603,7 +616,7 @@ TEST(session, write_wraps_frames_in_synchronized_output_only_when_supported)
         Responder responder(pty.master.fd, plain_reply(synchronized ? "\033[?2026;2$y" : ""));
         terminal::Session session(pty.slave.fd, pty.slave.fd);
         ASSERT_EQ(session.capabilities().synchronized_output, synchronized);
-        const size_t from = responder.output().size();
+        const size_t from = after_query(responder);
         ASSERT_EQ(session.write(""), terminal::WriteResult::Written);
         ASSERT_EQ(session.write("frame"), terminal::WriteResult::Written);
         const std::string expected = synchronized ? "\033[?2026hframe\033[?2026l" : "frame";
@@ -730,6 +743,46 @@ TEST(session, sigterm_restores_the_terminal_before_the_process_dies)
     ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
 }
 
+// The query waits for replies on the alternate screen, in raw mode; a terminal that never answers
+// leaves time for a SIGTERM there.
+TEST(session, sigterm_during_the_query_leaves_the_alternate_screen)
+{
+    Pty pty;
+    const termios before = mode_of(pty.master.fd);
+    const pid_t pid = fork_child();
+    if (pid == 0)
+    {
+        alarm(10);
+        if (std::signal(SIGTERM, SIG_DFL) == SIG_ERR || setsid() < 0)
+        {
+            _exit(100);
+        }
+        const int tty = open(pty.path.c_str(), O_RDWR);
+        if (tty < 0 || ioctl(tty, TIOCSCTTY, 0) != 0)
+        {
+            _exit(101);
+        }
+        try
+        {
+            const terminal::Session session;
+        }
+        catch (...)
+        {
+            _exit(102);
+        }
+        _exit(103);
+    }
+    ScopedChild child(pid);
+    Responder responder(pty.master.fd, full_reply(), false);
+    const size_t asked = responder.wait_for_text("\033[5n").find("\033[5n");
+    ASSERT_EQ(kill(pid, SIGTERM), 0);
+    const int status = wait_status(child, 0);
+    ASSERT_TRUE(WIFSIGNALED(status));
+    ASSERT_EQ(WTERMSIG(status), SIGTERM);
+    responder.wait_for_text("\033[?1049l", asked);
+    ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
+}
+
 TEST(session, suspend_restores_the_terminal_while_stopped_and_enters_again)
 {
     Pty pty;
@@ -769,11 +822,12 @@ TEST(session, suspend_restores_the_terminal_while_stopped_and_enters_again)
     ASSERT_EQ(read_signal(ready_read.fd), 'r');
     const int stopped = wait_status(child, WUNTRACED);
     ASSERT_TRUE(WIFSTOPPED(stopped));
-    std::string out = responder.wait_for_text("\033[?1049l");
-    ASSERT_TRUE(out.find("\033[<u") < out.find("\033[?1049l"));
+    const size_t entered = after_query(responder);
+    std::string out = responder.wait_for_text("\033[?1049l", entered);
+    ASSERT_TRUE(out.find("\033[<u", entered) < out.find("\033[?1049l", entered));
     ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
 
-    const size_t resumed = out.find("\033[?1049l") + 1;
+    const size_t resumed = out.find("\033[?1049l", entered) + 1;
     ASSERT_EQ(kill(pid, SIGCONT), 0);
     ASSERT_EQ(read_signal(ready_read.fd), 'c');
     const int status = wait_status(child, 0);

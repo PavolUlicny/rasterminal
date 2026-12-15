@@ -202,6 +202,8 @@ namespace platform
         inline constexpr char QUERY_PIXEL_MOUSE[] = "\033[?1016$p";
         // Sent before DA1: a terminal with the kitty keyboard protocol answers it first.
         inline constexpr char QUERY_KITTY_KEYBOARD[] = "\033[?u";
+        // ST ends a kitty APC split by cancellation, then the query leaves the alternate screen.
+        inline constexpr char QUERY_UNDO[] = "\033\\\033[?1049l";
 
         // A DECRPM body between "CSI ?" and the final y: "<mode>;<value>$".
         inline bool parse_mode_report(const char *buf, int from, int to, int &mode, int &value)
@@ -338,15 +340,18 @@ namespace platform
         }
     } // namespace detail
 
-    // The session's startup query on its own descriptors. It stays on the normal screen, since
-    // nothing it sends is visible; the caller holds the terminal in query mode around it.
+    // The session's startup query on its own descriptors; the caller holds the terminal in query
+    // mode around it and then sends detail::QUERY_UNDO. It runs on the alternate screen, which
+    // leaving discards: a terminal without kitty graphics (Terminal.app) prints the APC payloads
+    // and the DECRQM finals as text.
     inline SessionReplies query_session_terminal(int in_fd, int out_fd)
     {
         SessionReplies replies;
         char shm_name[64];
         const bool shm_probe = detail::open_shm_probe(shm_name, sizeof shm_name);
 
-        std::string query = kitty::QUERY;
+        std::string query = "\033[?1049h";
+        query += kitty::QUERY;
         // cppcheck-suppress knownConditionTrueFalse
         if (shm_probe)
         {
@@ -364,9 +369,6 @@ namespace platform
         const OutputStatus status = write_terminal_spans(out_fd, &span, 1, true);
         if (status != OutputStatus::Written)
         {
-            // End any protocol string split by cancellation.
-            OutputSpan end = { "\033\\", 2 };
-            write_terminal_cleanup(out_fd, &end, 1, 50);
             // cppcheck-suppress knownConditionTrueFalse
             if (shm_probe)
             {
