@@ -759,6 +759,18 @@ class InteractiveTest(unittest.TestCase):
         viewer.send(b"\x1b")
         self.quit(viewer)
 
+    # The bar's hints name the keys as bound.
+    def test_hints_name_bound_keys(self):
+        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        config = directory / "config"
+        config.write_text("key.help = /\nkey.toggle-play = p\n")
+        model = directory / "moving.gltf"
+        model.write_text(moving_triangle())
+        viewer = self.start("--graphics", "blocks", config=config, model=model)
+        viewer.wait_for(lambda out: b"1 animation, P plays" in out and b"/ help" in out)
+        self.quit(viewer)
+
     def test_no_input(self):
         viewer = self.start("--graphics", "blocks", "--no-input")
         frame = viewer.wait_frame(image_frame)
@@ -892,13 +904,20 @@ class InteractiveTest(unittest.TestCase):
         self.assertEqual(viewer.since(mark), b"")
         self.quit(viewer)
 
-    # A playing animation draws frames by itself; Space pauses it and `.` steps one frame.
+    # An animated file opens still, in its own pose, and the bar offers Space. A playing animation
+    # draws frames by itself; Space pauses it and `.` steps one frame.
     def test_playback(self):
         model = Path(tempfile.mkdtemp(prefix="interactive-test-")) / "moving.gltf"
         self.addCleanup(shutil.rmtree, model.parent, ignore_errors=True)
         model.write_text(moving_triangle())
         viewer = self.start("--graphics", "blocks", "--max-fps", "30", model=model)
         viewer.wait_frame(image_frame)
+        viewer.wait_for(lambda out: b"1 animation, Space plays" in out)
+        time.sleep(0.3)
+        mark = viewer.size()
+        time.sleep(1.0)
+        self.assertEqual(viewer.since(mark), b"")
+        viewer.send(b" ")
         time.sleep(1.0)
         mark = viewer.size()
         time.sleep(1.0)
@@ -910,6 +929,19 @@ class InteractiveTest(unittest.TestCase):
         self.assertEqual(viewer.since(mark), b"")
         viewer.send(b".")
         viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
+
+    # --play starts the animation at launch.
+    def test_play_flag(self):
+        model = Path(tempfile.mkdtemp(prefix="interactive-test-")) / "moving.gltf"
+        self.addCleanup(shutil.rmtree, model.parent, ignore_errors=True)
+        model.write_text(moving_triangle())
+        viewer = self.start("--graphics", "blocks", "--max-fps", "30", "--play", model=model)
+        viewer.wait_frame(image_frame)
+        time.sleep(0.5)
+        mark = viewer.size()
+        time.sleep(1.0)
+        self.assertGreaterEqual(len([f for f in viewer.frames(mark) if image_frame(f)]), 3)
         self.quit(viewer)
 
     # With release events a held movement key moves the first-person camera frame after frame until

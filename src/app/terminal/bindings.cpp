@@ -104,6 +104,16 @@ namespace app
         return keys;
     }
 
+    std::string first_key(const input::Bindings &bindings, std::string_view action)
+    {
+        const std::optional<input::ActionId> id = bindings.find(action);
+        if (!id || bindings.bindings(*id).empty())
+        {
+            return {};
+        }
+        return input::describe(bindings.bindings(*id).front());
+    }
+
     std::vector<ui::HelpEntry> help_entries(const input::Bindings &bindings)
     {
         std::vector<ui::HelpEntry> entries;

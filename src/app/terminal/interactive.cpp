@@ -188,6 +188,7 @@ namespace app
                   m_supersample{ .asked = settings.supersample, .auto_budget = auto_budget, .note = {} }
             {
                 m_mapper.set_first_person(state.first_person());
+                m_state.set_hint_keys(first_key(bindings, "help"), first_key(bindings, "toggle-play"));
                 if (settings.watch)
                 {
                     m_watch = viewer::FileWatch(m_files.front(), Clock::now());

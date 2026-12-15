@@ -21,6 +21,9 @@ namespace app
     // The keys bound to `action`, comma separated; empty when it has none.
     [[nodiscard]] std::string bound_keys(const input::Bindings &bindings, const viewer::ActionInfo &action);
 
+    // The first key bound to the action named `action`; empty when it has none.
+    [[nodiscard]] std::string first_key(const input::Bindings &bindings, std::string_view action);
+
     // The help screen's entries: each bound action with its keys by section, then the keys the
     // bindings cannot change.
     [[nodiscard]] std::vector<ui::HelpEntry> help_entries(const input::Bindings &bindings);
