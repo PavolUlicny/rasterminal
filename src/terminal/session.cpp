@@ -87,6 +87,13 @@ namespace terminal
             return a.width == b.width && a.height == b.height;
         }
 
+        // Whether `reply` is in a unit at least 1.5 times larger than the window's pixels.
+        bool in_points(CellMetrics reply, CellMetrics window)
+        {
+            return uint64_t{ reply.width } * 3 <= uint64_t{ window.width } * 2 &&
+                   uint64_t{ reply.height } * 3 <= uint64_t{ window.height } * 2;
+        }
+
         // The window's pixels per cell, zero when it reports no pixel size.
         CellMetrics window_cell(const platform::TerminalSize &measured)
         {
@@ -233,9 +240,12 @@ namespace terminal
             // window's pixels per cell stay as they were when it came. A font zoom changes those
             // before a new reply can arrive, and a terminal may never answer the request, so from
             // then the window's pixels per cell stand in. Without window pixels the last reply is
-            // all there is.
+            // all there is. Padding cannot make a reply a third smaller than the window's cell:
+            // such a reply is in points (iTerm2 3.7.10 and earlier on a Retina display), while
+            // the window and the images are in device pixels.
             const CellMetrics window = window_cell(measured);
-            const bool reply_holds = known(answered) && (!known(window) || same(window, answered_window));
+            const bool reply_holds =
+                known(answered) && (!known(window) || (same(window, answered_window) && !in_points(answered, window)));
             result.cell = reply_holds ? answered : window;
             return result;
         }

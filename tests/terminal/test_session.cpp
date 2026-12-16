@@ -475,6 +475,20 @@ TEST(session, a_cell_size_reply_holds_until_the_window_pixels_per_cell_change)
     expect_cell(session, 12, 24);
 }
 
+// iTerm2 3.7.10 on a Retina display answers in points, half its window's device pixels, which
+// its images are drawn in; padding never shrinks a reply that far.
+TEST(session, a_cell_size_reply_in_points_gives_way_to_the_window_pixels)
+{
+    Pty pty;
+    set_window(pty.slave.fd, 80, 24, 20, 40);
+    Responder responder(pty.master.fd, full_reply());
+    terminal::Session session(pty.slave.fd, pty.slave.fd);
+    expect_cell(session, 20, 40);
+    // Padding: a reply a little under the window's cell still holds.
+    session.set_cell_size({ 19, 38 });
+    expect_cell(session, 19, 38);
+}
+
 // Without window pixels nothing contradicts the last reply.
 TEST(session, without_window_pixels_the_last_reply_stays)
 {
