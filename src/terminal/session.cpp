@@ -179,6 +179,7 @@ namespace terminal
 
         void query()
         {
+            caps.multiplexer = platform::under_multiplexer();
             platform::SessionReplies replies;
             for (;;)
             {
@@ -188,7 +189,7 @@ namespace terminal
                     // A termination signal during the query restores the mode and leaves the
                     // alternate screen the query runs on.
                     restore.arm(console, console_title, terminal.fds.out, platform::detail::QUERY_UNDO);
-                    replies = platform::query_session_terminal(terminal.fds.in, terminal.fds.out);
+                    replies = platform::query_session_terminal(terminal.fds.in, terminal.fds.out, !caps.multiplexer);
                     leave_query();
                 }
                 platform::end_query_mode(console);

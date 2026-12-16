@@ -99,6 +99,22 @@ namespace app
             return output::auto_protocol(caps, cell);
         }
 
+        // A forced protocol the terminal did not answer for still runs, since some terminals show
+        // it without saying so, but the bar says why the screen may fill with text or stay blank.
+        std::optional<std::string> undetected_protocol(viewer::Graphics option, const terminal::Capabilities &caps)
+        {
+            if (option == viewer::Graphics::Kitty && !caps.kitty_graphics)
+            {
+                return caps.multiplexer ? "--graphics kitty: not passed through tmux or screen"
+                                        : "--graphics kitty: the terminal did not report kitty graphics";
+            }
+            if (option == viewer::Graphics::Sixel && !caps.sixel)
+            {
+                return "--graphics sixel: the terminal did not report sixel";
+            }
+            return std::nullopt;
+        }
+
         output::PresenterOptions presenter_options(const viewer::Settings &settings, const terminal::Capabilities &caps)
         {
             output::PresenterOptions options;
@@ -1254,6 +1270,10 @@ namespace app
                 if (loaded.fallback)
                 {
                     state.queue_message({ "CPU backend: " + *loaded.fallback, viewer::MessageKind::Warning }, now);
+                }
+                if (std::optional<std::string> note = undetected_protocol(settings.graphics, caps))
+                {
+                    state.queue_message({ std::move(*note), viewer::MessageKind::Warning }, now);
                 }
                 if (std::optional<viewer::HudMessage> warnings =
                         warnings_message(loaded.import_notes, loaded.scene, runtime))

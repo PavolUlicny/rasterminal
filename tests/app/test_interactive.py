@@ -310,7 +310,7 @@ class Viewer(Terminal):
     """rasterminal on a pty under the job shell."""
 
     def __init__(self, *args, reply=PLAIN_REPLY, cols=80, rows=24, cell=(10, 20), model=FIXTURE, config=None,
-                 **modes):
+                 env=None, **modes):
         super().__init__(reply, cols, rows, cell, **modes)
         report_r, report_w = os.pipe()
         command_r, command_w = os.pipe()
@@ -318,8 +318,11 @@ class Viewer(Terminal):
         self.reports = b""  # read from the pipe, not yet returned as a line
         self.commands = os.fdopen(command_w, "w")
         self.stderr = tempfile.TemporaryFile()
+        extra = env or {}
         env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
-        env.pop("RASTERMINAL_CPU_ISA", None)
+        for name in ("RASTERMINAL_CPU_ISA", "TMUX", "STY"):
+            env.pop(name, None)
+        env.update(extra)
         config_args = ["--no-config"] if config is None else ["--config", str(config)]
         command = [str(RASTERMINAL), *config_args, *map(str, args), str(model)]
         self.shell = subprocess.Popen([sys.executable, "-c", JOB_SHELL, str(report_w), str(command_r), *command],
@@ -503,6 +506,33 @@ class InteractiveTest(unittest.TestCase):
         frame = viewer.wait_frame(lambda f: b"\x1bP" in f and b"q" in f)
         self.assertNotIn(UPPER_HALF, frame)
         self.assertNotIn(b"\x1b_G", frame)
+        self.quit(viewer)
+
+    # tmux answers the query for itself, sixel included, whatever the terminal outside shows, and
+    # takes a kitty APC as the pane title: inside it auto draws blocks and sends no kitty query.
+    def test_multiplexer_takes_blocks(self):
+        for env in ({"TMUX": "/tmp/tmux-1000/default,1,0"}, {"STY": "1.pts-0"}, {"TERM": "tmux-256color"}):
+            with self.subTest(env=env):
+                viewer = self.start(reply=SIXEL_REPLY, env=env)
+                viewer.wait_frame(image_frame)
+                self.assertNotIn(b"\x1b_G", viewer.since(0))
+                self.assertNotIn(b"\x1bP", viewer.since(0))
+                self.quit(viewer)
+
+    # A forced protocol the terminal did not answer for still runs, with a warning on the bar.
+    def test_forced_protocol_without_its_reply_warns(self):
+        cases = ((("--graphics", "sixel"), KITTY_REPLY, b"did not report sixel", {}),
+                 (("--graphics", "kitty"), SIXEL_REPLY, b"did not report kitty graphics", {}),
+                 (("--graphics", "kitty"), SIXEL_REPLY, b"not passed through tmux", {"TMUX": "/tmp/t,1,0"}))
+        for args, reply, warning, env in cases:
+            with self.subTest(args=args, env=env):
+                viewer = self.start(*args, reply=reply, env=env)
+                viewer.wait_for(lambda out: warning in out)
+                self.quit(viewer)
+        viewer = self.start("--graphics", "kitty", reply=KITTY_REPLY)
+        viewer.wait_frame(kitty_frame)
+        time.sleep(0.3)
+        self.assertNotIn(b"--graphics", viewer.since(0))
         self.quit(viewer)
 
     # The GPU backend in the loop, on the device the environment selects (VK_DRIVER_FILES).

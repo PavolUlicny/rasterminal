@@ -343,15 +343,19 @@ namespace platform
     // The session's startup query on its own descriptors; the caller holds the terminal in query
     // mode around it and then sends detail::QUERY_UNDO. It runs on the alternate screen, which
     // leaving discards: a terminal without kitty graphics (Terminal.app) prints the APC payloads
-    // and the DECRQM finals as text.
-    inline SessionReplies query_session_terminal(int in_fd, int out_fd)
+    // and the DECRQM finals as text. Without `kitty_graphics` it leaves the kitty queries out,
+    // which tmux would take as the pane title.
+    inline SessionReplies query_session_terminal(int in_fd, int out_fd, bool kitty_graphics)
     {
         SessionReplies replies;
         char shm_name[64];
-        const bool shm_probe = detail::open_shm_probe(shm_name, sizeof shm_name);
+        const bool shm_probe = kitty_graphics && detail::open_shm_probe(shm_name, sizeof shm_name);
 
         std::string query = "\033[?1049h";
-        query += kitty::QUERY;
+        if (kitty_graphics)
+        {
+            query += kitty::QUERY;
+        }
         // cppcheck-suppress knownConditionTrueFalse
         if (shm_probe)
         {

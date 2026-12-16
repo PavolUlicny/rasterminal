@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -510,6 +511,19 @@ namespace platform
             }
         }
         return TermColor::Palette256;
+    }
+
+    // tmux or GNU screen, by their own variables or a TERM they set (which ssh carries).
+    inline bool under_multiplexer() noexcept
+    {
+        // Startup is single-threaded and the program never calls setenv.
+        const char *term = std::getenv("TERM"); // NOLINT(concurrency-mt-unsafe)
+        const char *tmux = std::getenv("TMUX"); // NOLINT(concurrency-mt-unsafe)
+        const char *sty = std::getenv("STY");   // NOLINT(concurrency-mt-unsafe)
+        const auto set = [](const char *value) { return value != nullptr && *value != '\0'; };
+        const auto starts = [term](std::string_view prefix)
+        { return term != nullptr && std::string_view(term).starts_with(prefix); };
+        return set(tmux) || set(sty) || starts("screen") || starts("tmux");
     }
 
     // Read the environment; unset TERM defaults to truecolor on Windows and 256 on POSIX.

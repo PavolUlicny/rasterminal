@@ -53,6 +53,10 @@ TEST(protocol, auto_takes_kitty_then_sixel_only_with_the_cell_size)
     ASSERT_TRUE(output::auto_protocol(sixel, cell) == output::Protocol::Sixel);
     ASSERT_TRUE(output::auto_protocol({}, cell) == output::Protocol::Blocks);
     ASSERT_TRUE(output::auto_protocol(both, { 8, 0 }) == output::Protocol::Blocks);
+    // tmux answers DA1 for itself, with sixel, whatever the terminal outside can show.
+    terminal::Capabilities multiplexed = sixel;
+    multiplexed.multiplexer = true;
+    ASSERT_TRUE(output::auto_protocol(multiplexed, cell) == output::Protocol::Blocks);
 }
 
 // Blocks and sixel composite over nothing, so the app must give them an opaque image; only

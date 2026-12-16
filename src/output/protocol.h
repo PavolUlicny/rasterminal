@@ -25,7 +25,7 @@ namespace output
     [[nodiscard]] std::string_view protocol_name(Protocol protocol);
 
     // The first protocol the terminal answered for, kitty before sixel, when it reports the cell
-    // size in pixels that both need; else blocks.
+    // size in pixels that both need; else blocks, as under a multiplexer.
     [[nodiscard]] Protocol auto_protocol(const terminal::Capabilities &caps, terminal::CellMetrics cell);
 
     struct PresenterOptions

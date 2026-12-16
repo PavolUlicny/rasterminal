@@ -31,6 +31,9 @@ namespace terminal
         bool kitty_keyboard = false;      // the flags reply arrived before DA1 (PLAN 7.3)
         bool pixel_mouse = false;         // SGR pixel reports, mode 1016
         bool truecolor = false;
+        // tmux or GNU screen. Pixel graphics through them are a later branch (DECISIONS 1,
+        // Multiplexers): the multiplexer answers for itself, not for the terminal outside it.
+        bool multiplexer = false;
         CellMetrics cell;
     };
 

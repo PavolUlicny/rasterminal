@@ -29,7 +29,7 @@ namespace output
 
     Protocol auto_protocol(const terminal::Capabilities &caps, terminal::CellMetrics cell)
     {
-        if (cell.width == 0 || cell.height == 0)
+        if (cell.width == 0 || cell.height == 0 || caps.multiplexer)
         {
             return Protocol::Blocks;
         }
