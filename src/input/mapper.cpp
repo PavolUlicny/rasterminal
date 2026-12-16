@@ -70,6 +70,11 @@ namespace input
             return feed_key(event.key);
         case terminal::InputEvent::Type::Mouse:
             return feed_mouse(event.mouse, now);
+        case terminal::InputEvent::Type::KeyboardFlags:
+            // Releases need event types (2), and every key as an escape code (8) so that a plain
+            // key shows the flags are not honored.
+            m_options.key_releases = (event.x & 10) == 10;
+            return std::nullopt;
         default:
             return std::nullopt;
         }
@@ -77,6 +82,10 @@ namespace input
 
     std::optional<Result> Mapper::feed_key(const terminal::KeyEvent &event)
     {
+        if (event.plain)
+        {
+            m_options.key_releases = false;
+        }
         // Without the kitty keyboard flags the terminal sends these as signals, which --no-input
         // does not stop; as keys they act the same.
         if (terminal::is_interrupt(event))

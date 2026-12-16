@@ -542,11 +542,15 @@ TEST(session, leave_undoes_every_escape_of_enter_in_reverse_order)
     const std::string left = until_marker(session, responder, from, "left");
     ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
 
-    const std::vector<std::string> applied = escapes(entered);
+    std::vector<std::string> applied = escapes(entered);
     const std::vector<std::string> undone = escapes(left);
     ASSERT_EQ(index_of(applied, "\033[?1049h"), static_cast<size_t>(0));
     // Kitty keyboard flags live on the alternate screen's own stack.
     ASSERT_TRUE(index_of(applied, "\033[>31u") > index_of(applied, "\033[?1049h"));
+    // The flags query after the push changes nothing to undo.
+    ASSERT_EQ(index_of(applied, "\033[?u"), index_of(applied, "\033[>31u") + 1);
+    applied.erase(applied.begin() + static_cast<std::ptrdiff_t>(index_of(applied, "\033[?u")));
+    ASSERT_TRUE(index_of(applied, "\033[?1004h") != NOT_FOUND);
     ASSERT_TRUE(index_of(undone, "\033[<u") < index_of(undone, "\033[?1049l"));
     ASSERT_TRUE(index_of(applied, "\033[?1016h") != NOT_FOUND);
 

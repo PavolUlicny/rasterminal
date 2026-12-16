@@ -32,6 +32,7 @@ namespace terminal
         // Flags 31: disambiguate, event types, alternate keys, all keys as escapes, associated text.
         constexpr Change KITTY_KEYBOARD = { "\033[>31u", "\033[<u" };
         constexpr Change HIDDEN_CURSOR = { "\033[?25l", "\033[?25h" };
+        constexpr Change FOCUS_EVENTS = { "\033[?1004h", "\033[?1004l" };
         // Encodings are set before reporting starts, so no report arrives in the default encoding.
         constexpr Change SGR_MOUSE = { "\033[?1006h", "\033[?1006l" };
         constexpr Change PIXEL_MOUSE = { "\033[?1016h", "\033[?1016l" };
@@ -387,8 +388,11 @@ namespace terminal
             if (caps.kitty_keyboard)
             {
                 apply(bytes, KITTY_KEYBOARD);
+                // The reply says which flags the terminal took (zellij takes only the first).
+                bytes += platform::detail::QUERY_KITTY_KEYBOARD;
             }
             apply(bytes, HIDDEN_CURSOR);
+            apply(bytes, FOCUS_EVENTS);
             if (with_mouse)
             {
                 apply(bytes, SGR_MOUSE);

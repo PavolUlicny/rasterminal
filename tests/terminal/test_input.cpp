@@ -294,7 +294,6 @@ TEST(parse_input, malformed_or_unknown_key_csi_consumed_to_final)
     expect_dropped_whole("\033[1;5;1A");                       // a third field
     expect_dropped_whole("\033[1;5:4A");                       // event type 4
     expect_dropped_whole("\033[1;5:0A");                       // event type 0
-    expect_dropped_whole("\033[?1u");                          // kitty flags reply
     expect_dropped_whole("\033[>1;2c");                        // secondary device attributes
     expect_dropped_whole("\033[1 A");                          // intermediate byte
     expect_dropped_whole("\033[1;5$A");                        // intermediate byte after the parameters
@@ -390,6 +389,48 @@ TEST(parse_input, sixel_register_body)
     ASSERT_FALSE(body("\033[1;0;16S", n));     // no private marker
     ASSERT_FALSE(body("\033[?1;0;1:6S", n));   // sub-parameter colon
     ASSERT_EQ(n, 7);
+}
+
+TEST(parse_input, keyboard_flags_report)
+{
+    const terminal::detail::ParseResult r = parse("\033[?31u");
+    ASSERT_EQ(r.kind, PK::Complete);
+    ASSERT_EQ(r.consumed, 6);
+    ASSERT_EQ(r.event.type, terminal::InputEvent::Type::KeyboardFlags);
+    ASSERT_EQ(r.event.x, 31);
+    expect_every_prefix_incomplete("\033[?31u");
+    ASSERT_EQ(parse("\033[?0u").event.x, 0);
+    expect_dropped_whole("\033[?u");        // the query echoed back
+    expect_dropped_whole("\033[?3;1u");     // a second parameter
+    expect_dropped_whole("\033[?1000001u"); // past the accumulation cap
+}
+
+TEST(parse_input, focus_reports)
+{
+    const terminal::detail::ParseResult r = parse("\033[O");
+    ASSERT_EQ(r.kind, PK::Complete);
+    ASSERT_EQ(r.consumed, 3);
+    ASSERT_EQ(r.event.type, terminal::InputEvent::Type::FocusOut);
+    expect_dropped_whole("\033[I");
+    expect_dropped_whole("\033[1O");
+}
+
+// A key from its own bytes is plain; from an escape sequence it is not, which is how the mapper
+// tells a terminal that accepted the kitty flags without sending keys their way.
+TEST(parse_input, keys_typed_as_their_bytes_are_plain)
+{
+    for (const char *bytes : { "w", "W", "\t", "\x01", "\xc3\xa9", "\033w" })
+    {
+        const terminal::detail::ParseResult r = parse(bytes);
+        ASSERT_EQ(r.event.type, terminal::InputEvent::Type::Key);
+        ASSERT_TRUE(r.event.key.plain);
+    }
+    for (const char *bytes : { "\033[119u", "\033[A", "\033OP", "\033[2~" })
+    {
+        const terminal::detail::ParseResult r = parse(bytes);
+        ASSERT_EQ(r.event.type, terminal::InputEvent::Type::Key);
+        ASSERT_FALSE(r.event.key.plain);
+    }
 }
 
 TEST(parse_input, device_attributes_reply_consumed_whole)

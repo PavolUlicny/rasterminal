@@ -41,7 +41,7 @@ ALT_LEAVE = b"\x1b[?1049l"
 UPPER_HALF = "▀".encode()
 DSR = b"\x1b[5n"
 CELL_SIZE_QUERY = b"\x1b[16t"
-KITTY_KEYS_PUSH = b"\x1b[>31u"
+KITTY_KEYS_PUSH = b"\x1b[>31u\x1b[?u"
 KITTY_KEYS_POP = b"\x1b[<u"
 
 # Synchronized output on, so each frame arrives between SYNC_BEGIN and SYNC_END.
@@ -60,13 +60,13 @@ KITTY_KEYS_REPLY = b"\x1b[?0u" + PLAIN_REPLY
 def leave_bytes(kitty_keys=False):
     """What the viewer sends to leave the terminal with synchronized output and the file name in
     the title: the resets for a frame cut short, then every mode it set undone in reverse."""
-    return (b"\x1b\\\x1b[?2026l\x1b[?7h\x1b[0m\x1b[23;0t\x1b[?1002l\x1b[?1006l\x1b[?25h"
+    return (b"\x1b\\\x1b[?2026l\x1b[?7h\x1b[0m\x1b[23;0t\x1b[?1002l\x1b[?1006l\x1b[?1004l\x1b[?25h"
             + (KITTY_KEYS_POP if kitty_keys else b"") + ALT_LEAVE)
 
 
 def enter_bytes(kitty_keys=False):
     return (ALT_ENTER + (KITTY_KEYS_PUSH if kitty_keys else b"")
-            + b"\x1b[?25l\x1b[?1006h\x1b[?1002h\x1b[22;0t\x1b]2;spot_wide.gltf\x1b\\")
+            + b"\x1b[?25l\x1b[?1004h\x1b[?1006h\x1b[?1002h\x1b[22;0t\x1b]2;spot_wide.gltf\x1b\\")
 
 
 LEAVE = leave_bytes()
@@ -962,6 +962,7 @@ class InteractiveTest(unittest.TestCase):
     def test_first_person_held_keys(self):
         viewer = self.start("--graphics", "blocks", "--max-fps", "30", reply=KITTY_KEYS_REPLY)
         viewer.wait_frame(image_frame)
+        viewer.send(b"\x1b[?31u")
         mark = viewer.size()
         viewer.send(b"\x1b[9u")
         # Only the near plane moves, so the blocks may not change; the bar shows the mode.
@@ -972,6 +973,45 @@ class InteractiveTest(unittest.TestCase):
         time.sleep(1.0)
         self.assertGreaterEqual(len([f for f in viewer.frames(mark) if image_frame(f)]), 5)
         viewer.send(b"\x1b[119;1:3u")
+        time.sleep(0.3)
+        mark = viewer.size()
+        time.sleep(0.7)
+        self.assertEqual(viewer.since(mark), b"")
+        viewer.send(b"\x1b[113;1;113u")
+        self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
+
+    # Terminals that answer the flags query but send keys without releases: zellij takes only the
+    # first flag, Neovim's terminal reports all of them and still sends plain bytes. A tap moves one
+    # step either way instead of starting a move that never ends.
+    def test_first_person_tap_without_releases(self):
+        for flags, tab, tap in ((b"1", b"\t", b"w"), (b"31", b"\x1b[9u", b"w")):
+            with self.subTest(flags=flags):
+                viewer = self.start("--graphics", "blocks", "--max-fps", "30", reply=KITTY_KEYS_REPLY)
+                viewer.wait_frame(image_frame)
+                viewer.send(b"\x1b[?" + flags + b"u")
+                mark = viewer.size()
+                viewer.send(tab)
+                viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
+                time.sleep(0.3)
+                viewer.send(tap)
+                time.sleep(0.5)
+                mark = viewer.size()
+                time.sleep(0.5)
+                self.assertEqual(viewer.since(mark), b"")
+                self.quit(viewer)
+
+    # A key let go in another window sends no release, so losing focus stops the move.
+    def test_first_person_stops_on_focus_out(self):
+        viewer = self.start("--graphics", "blocks", "--max-fps", "30", reply=KITTY_KEYS_REPLY)
+        viewer.wait_frame(image_frame)
+        viewer.send(b"\x1b[?31u")
+        mark = viewer.size()
+        viewer.send(b"\x1b[9u")
+        viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
+        time.sleep(0.3)
+        viewer.send(b"\x1b[119;1:1;119u")
+        time.sleep(0.5)
+        viewer.send(b"\x1b[O")
         time.sleep(0.3)
         mark = viewer.size()
         time.sleep(0.7)

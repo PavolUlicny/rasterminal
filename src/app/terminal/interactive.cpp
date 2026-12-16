@@ -175,9 +175,8 @@ namespace app
             )
                 : m_pool(pool), m_files(std::move(files)), m_loaded(loaded), m_scene(&loaded.scene),
                   m_backend(std::move(loaded.backend)), m_session(session), m_reader(session.input_reader()),
-                  m_mapper(
-                      bindings, { .key_releases = session.capabilities().kitty_keyboard, .no_input = !settings.input }
-                  ),
+                  // Releases wait for the flags reply to the session's push.
+                  m_mapper(bindings, { .key_releases = false, .no_input = !settings.input }),
                   // Pixel mouse reports reach the pointer conversion only with input on.
                   m_cell_size_used(
                       presenter.traits().needs_cell_size || (session.capabilities().pixel_mouse && settings.input)
@@ -339,6 +338,13 @@ namespace app
                     {
                         relayout();
                     }
+                    return true;
+                }
+                if (event.type == terminal::InputEvent::Type::FocusOut)
+                {
+                    // The terminal sends no release for a key let go in another window.
+                    m_state.release_all();
+                    m_mapper.release_all();
                     return true;
                 }
                 if (m_state.help_open() && event.type == terminal::InputEvent::Type::Key &&

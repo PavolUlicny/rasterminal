@@ -47,7 +47,8 @@ namespace input
     struct MapperOptions
     {
         // The terminal reports key releases (the kitty keyboard protocol), so held actions get
-        // start and stop instead of steps.
+        // start and stop instead of steps. A flags reply sets it again, and a plain key turns it
+        // off: some terminals accept the flags and still send keys the legacy way.
         bool key_releases = false;
         // --no-input: only the `quit` action's binding, Ctrl+C and Ctrl+Z produce anything.
         // Without job control (platform::JOB_CONTROL) Ctrl+Z produces nothing in either mode.

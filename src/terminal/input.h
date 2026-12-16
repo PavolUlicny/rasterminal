@@ -68,6 +68,9 @@ namespace terminal
         // The key at the same place on the PC-101 layout (kitty's alternate keys), for Ctrl chords
         // on non-Latin layouts.
         uint32_t base = NO_CODE_POINT;
+        // The bytes the key types, outside any escape sequence. A terminal that reports every
+        // key as an escape code (kitty flag 8) sends no key this way.
+        bool plain = false;
     };
 
     enum class MouseButton : uint8_t
@@ -115,13 +118,17 @@ namespace terminal
             CellSize,
             // XTSMGRAPHICS sixel limit; x/y carry maximum width/height.
             SixelGeometry,
+            // The kitty keyboard flags in effect; x carries them.
+            KeyboardFlags,
+            // The terminal's window lost focus (mode 1004).
+            FocusOut,
             // The input hung up or failed; no event follows.
             Closed,
         } type = Type::None;
 
         KeyEvent key;     // valid when type == Key
         MouseEvent mouse; // valid when type == Mouse
-        int x = 0, y = 0; // sizes for CellSize and SixelGeometry
+        int x = 0, y = 0; // sizes for CellSize and SixelGeometry, flags for KeyboardFlags
     };
 
     namespace detail
@@ -302,10 +309,15 @@ namespace terminal
         // dropped a byte at a time; a sequence cut short by the buffer end is Incomplete.
         inline ParseResult parse_legacy_key(const char *buf, int len)
         {
+            const auto plain = [](int consumed, KeyEvent key)
+            {
+                key.plain = true;
+                return parse_key(consumed, key);
+            };
             const auto lead = static_cast<unsigned char>(buf[0]);
             if (lead < 0x80)
             {
-                return parse_key(1, legacy_ascii_key(lead));
+                return plain(1, legacy_ascii_key(lead));
             }
             // RFC 3629: the second byte's range excludes overlong forms, surrogates and code
             // points above U+10FFFF.
@@ -353,7 +365,7 @@ namespace terminal
             {
                 return parse_drop(continuation + 1); // a C1 control
             }
-            return parse_key(continuation + 1, KeyEvent{ cp, 0, KeyKind::Press, cp });
+            return plain(continuation + 1, KeyEvent{ cp, 0, KeyKind::Press, cp });
         }
 
         // Legacy Alt: ESC, then the key's own bytes. When those do not form a key only the ESC is
@@ -775,6 +787,33 @@ namespace terminal
             return parse_complete(consumed, ev);
         }
 
+        // The kitty keyboard flags reply, `?<flags>`.
+        inline ParseResult parse_keyboard_flags_report(const char *buf, int fin)
+        {
+            const int consumed = fin + 1;
+            int flags = 0;
+            if (fin <= 3)
+            {
+                return parse_drop(consumed);
+            }
+            for (int i = 3; i < fin; i++)
+            {
+                if (buf[i] < '0' || buf[i] > '9')
+                {
+                    return parse_drop(consumed);
+                }
+                flags = (flags * 10) + (buf[i] - '0');
+                if (flags > MAX_CSI_PARAM_VALUE)
+                {
+                    return parse_drop(consumed); // bounds the multiply, like the SGR arm
+                }
+            }
+            InputEvent ev;
+            ev.type = InputEvent::Type::KeyboardFlags;
+            ev.x = flags;
+            return parse_complete(consumed, ev);
+        }
+
         // Find the end of an overlong sequence without decoding it. String payload ESCs
         // are not boundaries: swallowing interleaved input is safer than dispatching payload.
         inline int skip_scan(const char *buf, int len)
@@ -833,6 +872,21 @@ namespace terminal
             if (final_byte == 'S' && buf[2] == '?')
             {
                 return parse_sixel_geometry_report(buf, fin);
+            }
+            if (final_byte == 'u' && buf[2] == '?')
+            {
+                return parse_keyboard_flags_report(buf, fin);
+            }
+            // Focus reports (mode 1004); focus in needs nothing.
+            if (fin == 2 && final_byte == 'O')
+            {
+                InputEvent ev;
+                ev.type = InputEvent::Type::FocusOut;
+                return parse_complete(consumed, ev);
+            }
+            if (fin == 2 && final_byte == 'I')
+            {
+                return parse_drop(consumed);
             }
             KeyParams params;
             if (!parse_key_params(buf, 2, fin, params))

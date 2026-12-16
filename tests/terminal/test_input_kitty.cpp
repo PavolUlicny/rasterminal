@@ -203,7 +203,6 @@ TEST(parse_kitty, malformed_sequences_are_dropped_whole)
     expect_dropped_whole("\033[97;;55296u");         // surrogate text
     expect_dropped_whole("\033[1089::7;5u");         // control base key
     expect_dropped_whole("\033[97:1;2u");            // control shifted key
-    expect_dropped_whole("\033[?31u");               // the flags reply
     expect_dropped_whole("\033[>31u");               // a push echoed back
     expect_dropped_whole("\033[=31;1u");
 }

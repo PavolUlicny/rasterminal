@@ -250,6 +250,7 @@ namespace terminal
                     InputEvent ev;
                     ev.type = InputEvent::Type::Key;
                     ev.key.key = keys::ESC;
+                    ev.key.plain = true;
                     return ev;
                 }
                 // Skip stale payload-sized prefixes; discard stale key-sized prefixes.

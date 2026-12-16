@@ -307,6 +307,30 @@ TEST(input_mapper, held_keys_step_without_releases)
     expect(f, f.feed("e"), "move-up", Phase::Step);
 }
 
+// zellij takes only the first flag, so its keys come without releases.
+TEST(input_mapper, the_flags_reply_decides_releases)
+{
+    Fixture f;
+    f.mapper.set_first_person(true);
+    ASSERT_FALSE(f.feed("\033[?31u"));
+    expect(f, f.feed("\033[119;1;119u"), "move-forward", Phase::Start);
+    expect(f, f.feed("\033[119;1:3u"), "move-forward", Phase::Stop);
+    ASSERT_FALSE(f.feed("\033[?1u"));
+    expect(f, f.feed("w"), "move-forward", Phase::Step);
+    // Event types without every key as an escape code: a plain key could not show a lie.
+    ASSERT_FALSE(f.feed("\033[?3u"));
+    expect(f, f.feed("\033[119u"), "move-forward", Phase::Step);
+}
+
+// Neovim's terminal reports flags 31 and still sends a tap as its plain byte.
+TEST(input_mapper, a_plain_key_ends_release_events)
+{
+    Fixture f({ .key_releases = true });
+    f.mapper.set_first_person(true);
+    expect(f, f.feed("w"), "move-forward", Phase::Step);
+    expect(f, f.feed("\033[119;1;119u"), "move-forward", Phase::Step);
+}
+
 TEST(input_mapper, release_after_leaving_first_person_ends_the_move)
 {
     Fixture f({ .key_releases = true });
