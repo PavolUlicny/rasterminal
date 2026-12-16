@@ -63,8 +63,9 @@ namespace output
         encode(const render::Image &image, terminal::CellRect area, terminal::CellMetrics cell, std::string &out) = 0;
 
         // The terminal lost what was shown (resize, resume from suspend): the next encode sends
-        // a full image instead of a difference.
-        virtual void forget() = 0;
+        // a full image instead of a difference. `cut`: the last write stopped partway, which can
+        // leave the terminal inside an image transmission.
+        virtual void forget(bool cut) = 0;
 
         // Appends the bytes that remove what a screen clear leaves of the shown image, such as a
         // kitty image, which sits above the text. The next encode shows the image again.

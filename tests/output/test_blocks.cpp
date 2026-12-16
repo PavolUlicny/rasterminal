@@ -149,7 +149,7 @@ TEST(blocks, forget_repaints_every_cell)
         const auto p = blocks(mode);
         const TestImage img = two_by_four();
         const std::string first = encode(*p, img, TWO_BY_TWO_AREA);
-        p->forget();
+        p->forget(false);
         ASSERT_TRUE(encode(*p, img, TWO_BY_TWO_AREA) == first);
     }
 }

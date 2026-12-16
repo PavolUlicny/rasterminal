@@ -58,9 +58,9 @@ KITTY_KEYS_REPLY = b"\x1b[?0u" + PLAIN_REPLY
 
 
 def leave_bytes(kitty_keys=False):
-    """What the viewer sends to leave the terminal with synchronized output and the file name in
-    the title: the resets for a frame cut short, then every mode it set undone in reverse."""
-    return (b"\x1b\\\x1b[?2026l\x1b[?7h\x1b[0m\x1b[23;0t\x1b[?1002l\x1b[?1006l\x1b[?1004l\x1b[?25h"
+    """What the viewer sends to leave the terminal with the file name in the title: every mode it
+    set undone in reverse. A frame cut short, or a signal, puts its resets first."""
+    return (b"\x1b[23;0t\x1b[?1002l\x1b[?1006l\x1b[?1004l\x1b[?25h"
             + (KITTY_KEYS_POP if kitty_keys else b"") + ALT_LEAVE)
 
 

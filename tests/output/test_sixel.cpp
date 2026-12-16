@@ -311,7 +311,7 @@ TEST(sixel_presenter, every_frame_is_one_whole_image_at_a_fixed_place)
     const std::string first = encode(*p, img, area, cell);
     img.set(5, 40, 255, 0, 255);
     const std::string second = encode(*p, img, area, cell);
-    p->forget();
+    p->forget(false);
     const std::string third = encode(*p, img, area, cell);
     for (const std::string *out : { &first, &second, &third })
     {

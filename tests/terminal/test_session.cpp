@@ -554,14 +554,9 @@ TEST(session, leave_undoes_every_escape_of_enter_in_reverse_order)
     ASSERT_TRUE(index_of(undone, "\033[<u") < index_of(undone, "\033[?1049l"));
     ASSERT_TRUE(index_of(applied, "\033[?1016h") != NOT_FOUND);
 
-    ASSERT_TRUE(undone.size() >= applied.size());
-    const size_t resets = undone.size() - applied.size();
-    for (size_t i = 0; i < resets; i++)
-    {
-        // Only resets for a frame cut short may come before the undo escapes.
-        const std::string &reset = undone[i];
-        ASSERT_TRUE(reset == "\033\\" || reset == "\033[?2026l" || reset == "\033[?7h" || reset == "\033[0m");
-    }
+    // No frame was cut short, so no reset comes before the undo escapes (kitty logs a lone ST as a
+    // parse error).
+    ASSERT_EQ(undone.size(), applied.size());
     for (size_t i = 0; i < applied.size(); i++)
     {
         const std::string undo = undo_of(applied[i]);

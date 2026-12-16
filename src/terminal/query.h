@@ -203,7 +203,9 @@ namespace platform
         // Sent before DA1: a terminal with the kitty keyboard protocol answers it first.
         inline constexpr char QUERY_KITTY_KEYBOARD[] = "\033[?u";
         // ST ends a kitty APC split by cancellation, then the query leaves the alternate screen.
+        // QUERY_LEAVE is the same for a query that was written whole.
         inline constexpr char QUERY_UNDO[] = "\033\\\033[?1049l";
+        inline constexpr char QUERY_LEAVE[] = "\033[?1049l";
 
         // A DECRPM body between "CSI ?" and the final y: "<mode>;<value>$".
         inline bool parse_mode_report(const char *buf, int from, int to, int &mode, int &value)

@@ -118,7 +118,7 @@ namespace output
                 m_stats = { detail::elapsed_ms(start), out.size() - before };
             }
 
-            void forget() override { m_valid = false; }
+            void forget(bool /*cut*/) override { m_valid = false; }
 
             bool set_pixel_limit(PixelSize /*limit*/) override { return false; }
 

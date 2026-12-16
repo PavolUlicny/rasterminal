@@ -246,17 +246,21 @@ TEST(kitty_presenter, a_second_frame_replaces_the_staging_entirely)
     ASSERT_TRUE(sent_pixels(encode(*p, second), size_t{ 640 } * 480u * 3u) == image_bytes(second, 3));
 }
 
-TEST(kitty_presenter, forget_ends_the_transmission_and_deletes_the_image)
+TEST(kitty_presenter, forget_ends_a_cut_transmission_and_deletes_the_image)
 {
     const TestImage img = frame(16, 8, 7);
     const auto p = direct();
+    // Before anything was shown there is nothing to end or delete.
+    p->forget(false);
     const std::string first = encode(*p, img);
-    p->forget();
-    const std::string after = encode(*p, img);
+    ASSERT_TRUE(first.find(kitty::DELETE_IMAGE) == std::string::npos);
+    p->forget(true);
     const std::string cleanup = std::string(kitty::FINISH_TRANSMISSION) + kitty::DELETE_IMAGE;
-    ASSERT_TRUE(after == cleanup + first);
+    ASSERT_TRUE(encode(*p, img) == cleanup + first);
     // Only the first encode after forget() cleans up.
     ASSERT_TRUE(encode(*p, img) == first);
+    p->forget(false);
+    ASSERT_TRUE(encode(*p, img) == kitty::DELETE_IMAGE + first);
 }
 
 TEST(kitty_presenter, an_empty_area_deletes_the_shown_image_once)

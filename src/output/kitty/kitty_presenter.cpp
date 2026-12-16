@@ -118,7 +118,11 @@ namespace output
                 const render::Image &image, terminal::CellRect area, terminal::CellMetrics cell, std::string &out
             ) override;
 
-            void forget() override { m_forgotten = true; }
+            void forget(bool cut) override
+            {
+                m_forgotten = true;
+                m_cut = m_cut || cut;
+            }
 
             bool set_pixel_limit(PixelSize /*limit*/) override { return false; }
 
@@ -163,6 +167,7 @@ namespace output
             // An image this presenter sent may still be on screen.
             bool m_shown = false;
             bool m_forgotten = false;
+            bool m_cut = false;
             detail::ByteBuffer m_raw;
             detail::ByteBuffer m_z;
             // Chunked deflate: one output block per chunk, the bytes each produced and its
@@ -185,10 +190,17 @@ namespace output
             {
                 // A transmission cut short leaves the terminal waiting for more chunks, and
                 // Ghostty keeps partial uploads across deletes: finish it, then delete.
-                out += kitty::FINISH_TRANSMISSION;
-                out += kitty::DELETE_IMAGE;
+                if (m_cut)
+                {
+                    out += kitty::FINISH_TRANSMISSION;
+                }
+                if (m_cut || m_shown)
+                {
+                    out += kitty::DELETE_IMAGE;
+                }
                 m_shown = false;
                 m_forgotten = false;
+                m_cut = false;
             }
             if (area.cols == 0 || area.rows == 0 || image.width == 0 || image.height == 0)
             {

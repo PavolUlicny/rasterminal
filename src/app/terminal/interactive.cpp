@@ -276,6 +276,7 @@ namespace app
                 bool clear = false;   // the whole screen, then everything is drawn again
                 bool repaint = false; // the last image again, the terminal lost it
                 bool hud = false;
+                bool cut = false; // the last write stopped partway, perhaps inside an image
             };
 
             // A file loading on a thread of its own while the old scene stays on screen.
@@ -1017,7 +1018,8 @@ namespace app
                 if (m_need.clear)
                 {
                     m_out += terminal::CLEAR_SCREEN;
-                    m_presenter.forget();
+                    m_presenter.forget(m_need.cut);
+                    m_need.cut = false;
                 }
                 if (m_state.help_open())
                 {
@@ -1115,6 +1117,7 @@ namespace app
                     // The frame was cut short by a control request; draw it all again after it.
                     m_need.clear = true;
                     m_need.repaint = true;
+                    m_need.cut = true;
                     return true;
                 case terminal::WriteResult::Closed:
                     break;

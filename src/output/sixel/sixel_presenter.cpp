@@ -108,7 +108,7 @@ namespace output
             }
 
             // Every encode already sends a whole image.
-            void forget() override {}
+            void forget(bool /*cut*/) override {}
 
             bool set_pixel_limit(PixelSize limit) override
             {

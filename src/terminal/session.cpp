@@ -190,7 +190,7 @@ namespace terminal
                     // alternate screen the query runs on.
                     restore.arm(console, console_title, terminal.fds.out, platform::detail::QUERY_UNDO);
                     replies = platform::query_session_terminal(terminal.fds.in, terminal.fds.out, !caps.multiplexer);
-                    leave_query();
+                    leave_query(replies.graphics.interrupted || replies.graphics.failed);
                 }
                 platform::end_query_mode(console);
                 // Ctrl+Z through the job-control handlers stopped the query early; ask again after
@@ -264,10 +264,11 @@ namespace terminal
             undo.at(undo_count++) = change.undo;
         }
 
-        // The undo bytes for everything sent since enter(), newest first.
-        [[nodiscard]] std::string leave_bytes() const
+        // The undo bytes for everything sent since enter(), newest first, after the frame reset
+        // when the output may have stopped inside a frame.
+        [[nodiscard]] std::string leave_bytes(bool reset) const
         {
-            std::string bytes = frame_reset;
+            std::string bytes = reset ? frame_reset : std::string();
             for (size_t i = undo_count; i > 0; i--)
             {
                 bytes += undo.at(i - 1);
@@ -275,7 +276,8 @@ namespace terminal
             return bytes;
         }
 
-        void arm() const { restore.arm(console, console_title, terminal.fds.out, leave_bytes()); }
+        // A signal can arrive in the middle of any write.
+        void arm() const { restore.arm(console, console_title, terminal.fds.out, leave_bytes(true)); }
 
         // Appends the title escapes, or sets the console title where the console keeps one.
         void append_title(std::string &bytes, const std::string &text)
@@ -422,16 +424,18 @@ namespace terminal
             console_title.restore();
             if (!closed)
             {
-                const std::string bytes = leave_bytes();
+                std::string bytes = leave_bytes(frame_cut);
                 platform::restart_terminal_output_for_cleanup(terminal.fds.out);
                 platform::OutputSpan span = { bytes.data(), bytes.size() };
                 if (platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 50) == platform::OutputStatus::Stalled)
                 {
-                    // A stalled consumer still holds an abandoned frame. Drop it and send every
-                    // reset again, bounded so a dead terminal cannot hang the exit. On macOS the
-                    // flush also restarts output another program stopped with tcflow, since BSD
-                    // keeps one stop flag for that and for Ctrl+S.
+                    // A stalled consumer still holds an abandoned frame. Drop it, which can cut
+                    // the frame anywhere, and send every reset again, bounded so a dead terminal
+                    // cannot hang the exit. On macOS the flush also restarts output another
+                    // program stopped with tcflow, since BSD keeps one stop flag for that and for
+                    // Ctrl+S.
                     platform::discard_terminal_output(terminal.fds.out);
+                    bytes = leave_bytes(true);
                     span = { bytes.data(), bytes.size() };
                     platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 1000);
                 }
@@ -459,10 +463,11 @@ namespace terminal
         // Like leave: Ctrl+S gives way so load errors print on the normal screen, and output that
         // another program stopped keeps the rest for the next enter, the exit or a termination
         // signal.
-        void leave_query()
+        void leave_query(bool cut)
         {
             platform::restart_terminal_output_for_cleanup(terminal.fds.out);
-            platform::OutputSpan span = { platform::detail::QUERY_UNDO, sizeof platform::detail::QUERY_UNDO - 1 };
+            const std::string_view bytes = cut ? platform::detail::QUERY_UNDO : platform::detail::QUERY_LEAVE;
+            platform::OutputSpan span = { bytes.data(), bytes.size() };
             platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 50);
             unsent.assign(span.data, span.size);
             if (unsent.empty())
