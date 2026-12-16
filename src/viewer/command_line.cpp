@@ -591,6 +591,23 @@ namespace viewer
         {
             return v.x == 0.0 && v.y == 0.0 && v.z == 0.0;
         }
+
+        // A file name with no extension, or .png in any case.
+        bool png_name(std::string_view name)
+        {
+            const size_t slash = name.find_last_of("/\\");
+            const std::string_view file = slash == std::string_view::npos ? name : name.substr(slash + 1);
+            const size_t period = file.rfind('.');
+            if (period == std::string_view::npos || period == 0)
+            {
+                return true;
+            }
+            const std::string_view extension = file.substr(period + 1);
+            return extension.size() == 3 &&
+                   std::ranges::equal(
+                       extension, std::string_view("png"), [](char a, char b) { return a == b || a == b - 'a' + 'A'; }
+                   );
+        }
     } // namespace
 
     platform::Expected<CommandLine, std::string> read_command_line(std::span<const std::string_view> args)
@@ -721,7 +738,7 @@ namespace viewer
     std::optional<std::string> apply(Settings &settings, const Assignment &assignment)
     {
         const OptionInfo &info = *assignment.option;
-        if (info.kind == ValueKind::Command || !info.config)
+        if (info.kind == ValueKind::Command || info.option == Option::Config)
         {
             return assignment.name + " is not a setting";
         }
@@ -955,6 +972,10 @@ namespace viewer
 
     std::optional<std::string> validate(const Settings &settings, const CommandLine &line)
     {
+        if (line.formats && !line.help && !line.version && !line.files.empty())
+        {
+            return "--formats takes no file";
+        }
         if (line.help || line.version || line.formats)
         {
             return std::nullopt;
@@ -978,6 +999,11 @@ namespace viewer
             {
                 return "--output " + *settings.output + ": " + output.error();
             }
+            if (!png_name(*settings.output))
+            {
+                return "--output " + *settings.output +
+                       ": the image is a PNG, so the name ends in .png or has no extension";
+            }
             // A sequence renders until the animation passes its end, which a speed of 0 never does.
             if (output->has_frame() && !(settings.animation_speed != 0.0))
             {
@@ -988,6 +1014,11 @@ namespace viewer
         if (!screenshot)
         {
             return "--screenshot-file " + settings.screenshot_file + ": " + screenshot.error();
+        }
+        if (!png_name(settings.screenshot_file))
+        {
+            return "--screenshot-file " + settings.screenshot_file +
+                   ": the image is a PNG, so the name ends in .png or has no extension";
         }
         if (screenshot->has_frame())
         {

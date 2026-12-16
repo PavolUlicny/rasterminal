@@ -344,7 +344,8 @@ class HeadlessTest(unittest.TestCase):
 
     def test_rejected_outputs(self):
         for value, feature in ((str(self.tmp / "f{fram}.png"), "{fram} is not a template"),
-                               (str(self.tmp / "f{frame:0}.png"), "the width must be 1 to 9")):
+                               (str(self.tmp / "f{frame:0}.png"), "the width must be 1 to 9"),
+                               (str(self.tmp / "f.jpg"), "the image is a PNG")):
             proc = self.run_binary("--output", value, FIXTURE)
             self.assertEqual(proc.returncode, 2, value)
             self.assertIn(feature, proc.stderr.decode(errors="replace"))

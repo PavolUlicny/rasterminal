@@ -154,7 +154,7 @@ TEST(viewer_options, entries_follow_the_naming_rules)
     }
 }
 
-TEST(viewer_options, only_commands_and_config_stay_out_of_the_config_file)
+TEST(viewer_options, only_commands_config_and_output_stay_out_of_the_config_file)
 {
     std::set<std::string_view> outside;
     for (const viewer::OptionInfo &option : viewer::options())
@@ -168,7 +168,9 @@ TEST(viewer_options, only_commands_and_config_stay_out_of_the_config_file)
             ASSERT_FALSE(option.config);
         }
     }
-    const std::set<std::string_view> expected = { "help", "version", "formats", "info", "config", "no-config" };
+    const std::set<std::string_view> expected = {
+        "help", "version", "formats", "info", "config", "no-config", "output"
+    };
     ASSERT_TRUE(outside == expected);
 }
 

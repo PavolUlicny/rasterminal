@@ -591,10 +591,23 @@ TEST(viewer_command_line, validate_needs_the_whole_picture)
     ASSERT_TRUE(validation_error({ "--help" }).empty());
     ASSERT_TRUE(validation_error({ "--version" }).empty());
     ASSERT_TRUE(validation_error({ "--formats" }).empty());
+    // A file with --formats reads as asking whether it is supported, which the list does not answer.
+    ASSERT_TRUE(validation_error({ "--formats", "m.glb" }) == "--formats takes no file");
+    ASSERT_TRUE(validation_error({ "--help", "--formats", "m.glb" }).empty());
     ASSERT_TRUE(validation_error({ "m.glb" }).empty());
     ASSERT_TRUE(validation_error({ "a.glb", "b.glb" }).empty());
 
     ASSERT_TRUE(validation_error({ "-o", "x.png", "m.glb" }).empty());
+    ASSERT_TRUE(validation_error({ "-o", "dir.v2/X.PNG", "m.glb" }).empty());
+    ASSERT_TRUE(validation_error({ "-o", "frames/{frame}", "m.glb" }).empty());
+    ASSERT_TRUE(
+        validation_error({ "-o", "x.jpg", "m.glb" }) ==
+        "--output x.jpg: the image is a PNG, so the name ends in .png or has no extension"
+    );
+    ASSERT_TRUE(
+        validation_error({ "--screenshot-file", "{model}.webp", "m.glb" }) ==
+        "--screenshot-file {model}.webp: the image is a PNG, so the name ends in .png or has no extension"
+    );
     ASSERT_TRUE(validation_error({ "-o", "x.png", "a.glb", "b.glb" }) == "--output takes one file, but 2 were given");
     ASSERT_TRUE(
         validation_error({ "-o", "x.png", "--bench", "5", "m.glb" }) == "--output and --bench cannot be used together"

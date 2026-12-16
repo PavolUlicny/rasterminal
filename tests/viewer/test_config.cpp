@@ -148,6 +148,7 @@ TEST(viewer_config, rejects_unknown_keys_and_commands)
     expect_config_error("info = true\n", "test.conf:1: 'info' cannot be set in a config file");
     expect_config_error("config = other\n", "test.conf:1: 'config' cannot be set in a config file");
     expect_config_error("no-config = true\n", "test.conf:1: 'no-config' cannot be set in a config file");
+    expect_config_error("output = x.png\n", "test.conf:1: 'output' cannot be set in a config file");
     expect_config_error("threads 2\n", "test.conf:1: expected 'key = value'");
     expect_config_error(" = 2\n", "test.conf:1: no key before '='");
 }

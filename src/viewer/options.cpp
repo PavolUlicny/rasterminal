@@ -55,6 +55,8 @@ namespace viewer
                         "renders the animation as an image sequence. Names take the templates {model}, {n}, "
                         "{frame}, {frame:4} and {date}; {{ and }} write braces.",
                 .section = FILES,
+                // In a config file it would turn every launch into a headless render.
+                .config = false,
             },
             OptionInfo{
                 .option = Option::OutputFps,
