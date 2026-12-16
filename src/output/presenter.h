@@ -36,6 +36,8 @@ namespace output
         // The image reaches the terminal as 8-bit pixels without compression, so dithering it
         // costs no bytes (PLAN 5.9).
         bool dithers = false;
+        // set_pixel_limit can change the image's size.
+        bool pixel_limit = false;
         // Rows at the bottom of the terminal the image must stay off; the HUD's rows count
         // toward them.
         uint32_t reserved_rows = 0;

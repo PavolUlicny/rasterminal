@@ -996,7 +996,7 @@ namespace app
                     return false;
                 }
                 // A limit that followed the old window would keep the image at its size.
-                if (window && m_session.capabilities().sixel_max_width > 0 &&
+                if (window && m_presenter.traits().pixel_limit && m_session.capabilities().sixel_max_width > 0 &&
                     !written(m_session.request_sixel_geometry()))
                 {
                     return false;

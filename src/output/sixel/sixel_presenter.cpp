@@ -122,7 +122,10 @@ namespace output
             void withdraw(std::string & /*out*/) override {}
 
             // An image touching the bottom row scrolls the screen.
-            [[nodiscard]] Traits traits() const override { return { .needs_cell_size = true, .reserved_rows = 1 }; }
+            [[nodiscard]] Traits traits() const override
+            {
+                return { .needs_cell_size = true, .pixel_limit = true, .reserved_rows = 1 };
+            }
 
             [[nodiscard]] PixelSize pixels_per_cell(terminal::CellMetrics cell) const override
             {

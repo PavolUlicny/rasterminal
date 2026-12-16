@@ -695,6 +695,18 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_frame(lambda f: b'"1;1;1000;576' in f, mark)
         self.quit(viewer)
 
+    # tmux reports sixel for itself while the viewer draws blocks there, so a resize leaves the
+    # sixel limit alone.
+    def test_sixel_limit_only_for_sixel(self):
+        viewer = self.start("--graphics", "blocks", reply=SIXEL_REPLY.replace(b"1000;600S", b"400;200S"))
+        viewer.wait_frame(image_frame)
+        mark = viewer.size()
+        set_size(viewer.slave, 100, 30, 10, 20)
+        viewer.wait_frame(image_frame, mark)
+        time.sleep(0.3)
+        self.assertNotIn(b"\x1b[?2;1;0S", viewer.since(mark))
+        self.quit(viewer)
+
     # A terminal that does not answer: input and frames keep flowing, and the cell size follows the
     # window's pixels per cell instead of the stale answer from startup.
     def test_silent_terminal_after_resize(self):

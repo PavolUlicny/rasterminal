@@ -67,18 +67,21 @@ TEST(protocol, traits_follow_each_presenter)
     ASSERT_FALSE(blocks.keeps_alpha);
     ASSERT_FALSE(blocks.needs_cell_size);
     ASSERT_FALSE(blocks.dithers);
+    ASSERT_FALSE(blocks.pixel_limit);
     ASSERT_EQ(blocks.reserved_rows, 0u);
 
     const output::Traits sixel = presenter(output::Protocol::Sixel)->traits();
     ASSERT_FALSE(sixel.keeps_alpha);
     ASSERT_TRUE(sixel.needs_cell_size);
     ASSERT_FALSE(sixel.dithers);
+    ASSERT_TRUE(sixel.pixel_limit);
     ASSERT_EQ(sixel.reserved_rows, 1u);
 
     const output::Traits direct = presenter(output::Protocol::Kitty)->traits();
     ASSERT_TRUE(direct.keeps_alpha);
     ASSERT_TRUE(direct.needs_cell_size);
     ASSERT_FALSE(direct.dithers);
+    ASSERT_FALSE(direct.pixel_limit);
     ASSERT_EQ(direct.reserved_rows, 0u);
     ASSERT_TRUE(presenter(output::Protocol::Kitty, true)->traits().dithers);
 }
