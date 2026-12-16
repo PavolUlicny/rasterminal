@@ -70,6 +70,11 @@ namespace output
         // kitty image, which sits above the text. The next encode shows the image again.
         virtual void withdraw(std::string &out) = 0;
 
+        // The largest image the terminal takes (XTSMGRAPHICS), as asked again after a resize:
+        // WezTerm and iTerm2 answer with the window's size. Only sixel has such a limit. True
+        // when the limit changed and the image needs laying out again.
+        [[nodiscard]] virtual bool set_pixel_limit(PixelSize limit) = 0;
+
         [[nodiscard]] virtual Traits traits() const = 0;
 
         // The image pixels one cell covers, along each axis.

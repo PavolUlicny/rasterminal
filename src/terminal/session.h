@@ -81,6 +81,9 @@ namespace terminal
         // Asks for the cell size in pixels again, as the startup query does. The reply arrives
         // through the input reader as a CellSize event, which the caller passes to set_cell_size.
         WriteResult request_cell_size();
+        // Asks for the sixel size limit again, which some terminals tie to the window; the reply
+        // comes through the input reader as a SixelGeometry event.
+        WriteResult request_sixel_geometry();
         void set_cell_size(CellMetrics cell);
 
         // A reader of the session's input, told whether mouse reports will carry pixels.

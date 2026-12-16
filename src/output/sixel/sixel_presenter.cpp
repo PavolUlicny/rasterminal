@@ -110,6 +110,14 @@ namespace output
             // Every encode already sends a whole image.
             void forget() override {}
 
+            bool set_pixel_limit(PixelSize limit) override
+            {
+                const bool changed = limit.width != m_max_w || limit.height != m_max_h;
+                m_max_w = limit.width;
+                m_max_h = limit.height;
+                return changed;
+            }
+
             // A screen clear erases sixel pixels.
             void withdraw(std::string & /*out*/) override {}
 

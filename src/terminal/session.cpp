@@ -564,6 +564,11 @@ namespace terminal
         return m_state->send(platform::detail::QUERY_CELL_SIZE);
     }
 
+    WriteResult Session::request_sixel_geometry()
+    {
+        return m_state->send(platform::detail::QUERY_SIXEL_GEOMETRY);
+    }
+
     void Session::set_cell_size(CellMetrics cell)
     {
         m_state->set_cell_size(cell);

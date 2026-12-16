@@ -137,6 +137,19 @@ TEST(sixel_presenter, render_size_follows_the_sixel_geometry)
     ASSERT_EQ(thin.height, 8190u);
 }
 
+// WezTerm reports the window's size as the limit, so it changes when the window does. The same
+// answer again must not cost a relayout.
+TEST(sixel_presenter, a_new_pixel_limit_refits_the_image)
+{
+    const auto p = sixel_presenter(nullptr, 0, 300, 200);
+    ASSERT_FALSE(p->set_pixel_limit({ 300, 200 }));
+    ASSERT_TRUE(p->set_pixel_limit({ 600, 400 }));
+    const output::PixelSize grown = p->render_size({ 0, 0, 80, 23 }, { 8, 16 });
+    ASSERT_EQ(grown.width, 600u);
+    ASSERT_EQ(grown.height, 366u);
+    ASSERT_FALSE(p->set_pixel_limit({ 600, 400 }));
+}
+
 // A 120x60 image covers 12 of the area's 20 columns and 3 of its 10 rows, so 4 columns and 3
 // rows stay free before it.
 TEST(sixel_presenter, image_is_centered_in_the_area)

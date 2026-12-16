@@ -120,6 +120,8 @@ namespace output
 
             void forget() override { m_forgotten = true; }
 
+            bool set_pixel_limit(PixelSize /*limit*/) override { return false; }
+
             void withdraw(std::string &out) override
             {
                 if (m_shown)

@@ -635,6 +635,19 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_frame(lambda f: b'"1;1;660;414' in f, mark)
         self.quit(viewer)
 
+    # WezTerm and iTerm2 answer the sixel geometry with the window's size, so a window that grows
+    # asks again and the image follows.
+    def test_sixel_limit_after_resize(self):
+        geometry_query = b"\x1b[?2;1;0S"
+        viewer = self.start(reply=SIXEL_REPLY.replace(b"1000;600S", b"400;200S"))
+        viewer.wait_frame(lambda f: b'"1;1;400;198' in f)
+        mark = self.resize_and_answer(viewer, 100, 30, (10, 20), (10, 20))
+        viewer.wait_for(lambda out: geometry_query in out, mark)
+        viewer.send(b"\x1b[?2;0;1000;600S")
+        # 29 rows of 20 pixels above the HUD, cut to whole bands.
+        viewer.wait_frame(lambda f: b'"1;1;1000;576' in f, mark)
+        self.quit(viewer)
+
     # A terminal that does not answer: input and frames keep flowing, and the cell size follows the
     # window's pixels per cell instead of the stale answer from startup.
     def test_silent_terminal_after_resize(self):

@@ -333,6 +333,14 @@ namespace app
                     m_session.set_cell_size({ static_cast<uint32_t>(event.x), static_cast<uint32_t>(event.y) });
                     return true;
                 }
+                if (event.type == terminal::InputEvent::Type::SixelGeometry)
+                {
+                    if (m_presenter.set_pixel_limit({ static_cast<uint32_t>(event.x), static_cast<uint32_t>(event.y) }))
+                    {
+                        relayout();
+                    }
+                    return true;
+                }
                 if (m_state.help_open() && event.type == terminal::InputEvent::Type::Key &&
                     event.key.key == terminal::keys::ESC && event.key.kind != terminal::KeyKind::Release)
                 {
@@ -957,6 +965,12 @@ namespace app
                     return true;
                 }
                 if (window && m_cell_size_used && !written(m_session.request_cell_size()))
+                {
+                    return false;
+                }
+                // A limit that followed the old window would keep the image at its size.
+                if (window && m_session.capabilities().sixel_max_width > 0 &&
+                    !written(m_session.request_sixel_geometry()))
                 {
                     return false;
                 }

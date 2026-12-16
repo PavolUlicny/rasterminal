@@ -120,6 +120,8 @@ namespace output
 
             void forget() override { m_valid = false; }
 
+            bool set_pixel_limit(PixelSize /*limit*/) override { return false; }
+
             // A screen clear erases the cells.
             void withdraw(std::string & /*out*/) override {}
 
