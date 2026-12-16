@@ -214,16 +214,16 @@ TEST(input_bindings, ids_are_dense_in_registration_order)
 
 TEST(input_bindings, parses_key_names_in_any_case)
 {
-    const std::array<std::pair<std::string_view, uint32_t>, 9> names = { {
-        { "tab", keys::TAB },
-        { "esc", keys::ESC },
-        { "space", ' ' },
-        { "up", keys::UP },
-        { "down", keys::DOWN },
-        { "left", keys::LEFT },
-        { "right", keys::RIGHT },
-        { "pageup", keys::PAGE_UP },
-        { "pagedown", keys::PAGE_DOWN },
+    const std::array<std::pair<std::string_view, uint32_t>, 27> names = { {
+        { "tab", keys::TAB },     { "esc", keys::ESC },        { "space", ' ' },
+        { "up", keys::UP },       { "down", keys::DOWN },      { "left", keys::LEFT },
+        { "right", keys::RIGHT }, { "pageup", keys::PAGE_UP }, { "pagedown", keys::PAGE_DOWN },
+        { "home", keys::HOME },   { "end", keys::END },        { "insert", keys::INSERT },
+        { "delete", keys::DEL },  { "enter", keys::ENTER },    { "backspace", keys::BACKSPACE },
+        { "f1", keys::F1 },       { "f2", keys::F1 + 1 },      { "f3", keys::F1 + 2 },
+        { "f4", keys::F1 + 3 },   { "f5", keys::F1 + 4 },      { "f6", keys::F1 + 5 },
+        { "f7", keys::F1 + 6 },   { "f8", keys::F1 + 7 },      { "f9", keys::F1 + 8 },
+        { "f10", keys::F1 + 9 },  { "f11", keys::F1 + 10 },    { "f12", keys::F12 },
     } };
     for (const auto &[name, code] : names)
     {
@@ -231,7 +231,7 @@ TEST(input_bindings, parses_key_names_in_any_case)
         std::string upper(name);
         for (char &c : upper)
         {
-            c = static_cast<char>(c - 'a' + 'A');
+            c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
         }
         expect_key(upper, Key{ code });
     }
@@ -275,6 +275,10 @@ TEST(input_bindings, parses_characters)
 
 TEST(input_bindings, parses_none)
 {
+    // An empty value is the likely way to try unbinding.
+    const auto empty = input::parse_key_spec("");
+    ASSERT_FALSE(empty.has_value());
+    ASSERT_TRUE(empty.error() == "\"\": no key (none unbinds the action)");
     for (const std::string_view spec : { "none", "NONE", "None" })
     {
         const auto result = input::parse_key_spec(spec);
@@ -295,8 +299,8 @@ TEST(input_bindings, rejects_bad_specs)
              "ctrl+ctrl+a",
              "shift+shift+a",
              "ctrl-a",
-             "f1",
-             "enter",
+             "f0",
+             "f13",
              "page up",
              "\x01",
              "\x7F",
@@ -324,7 +328,7 @@ TEST(input_bindings, rejects_bad_specs)
 
 TEST(input_bindings, describes_each_binding_one_way)
 {
-    const std::array<std::pair<std::string_view, std::string_view>, 18> cases = { {
+    const std::array<std::pair<std::string_view, std::string_view>, 24> cases = { {
         { "m", "M" },
         { "M", "Shift+M" },
         { "ctrl+r", "Ctrl+R" },
@@ -339,6 +343,12 @@ TEST(input_bindings, describes_each_binding_one_way)
         { "down", "Down" },
         { "shift+left", "Shift+Left" },
         { "right", "Right" },
+        { "home", "Home" },
+        { "delete", "Del" },
+        { "insert", "Ins" },
+        { "shift+f5", "Shift+F5" },
+        { "ctrl+f12", "Ctrl+F12" },
+        { "backspace", "Backspace" },
         { "?", "?" },
         { "ctrl++", "Ctrl++" },
         { "1", "1" },

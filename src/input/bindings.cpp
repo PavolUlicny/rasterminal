@@ -39,6 +39,24 @@ namespace input
             NamedKey{ "right", terminal::keys::RIGHT, "Right" },
             NamedKey{ "pageup", terminal::keys::PAGE_UP, "PgUp" },
             NamedKey{ "pagedown", terminal::keys::PAGE_DOWN, "PgDn" },
+            NamedKey{ "home", terminal::keys::HOME, "Home" },
+            NamedKey{ "end", terminal::keys::END, "End" },
+            NamedKey{ "insert", terminal::keys::INSERT, "Ins" },
+            NamedKey{ "delete", terminal::keys::DEL, "Del" },
+            NamedKey{ "enter", terminal::keys::ENTER, "Enter" },
+            NamedKey{ "backspace", terminal::keys::BACKSPACE, "Backspace" },
+            NamedKey{ "f1", terminal::keys::F1, "F1" },
+            NamedKey{ "f2", terminal::keys::F1 + 1, "F2" },
+            NamedKey{ "f3", terminal::keys::F1 + 2, "F3" },
+            NamedKey{ "f4", terminal::keys::F1 + 3, "F4" },
+            NamedKey{ "f5", terminal::keys::F1 + 4, "F5" },
+            NamedKey{ "f6", terminal::keys::F1 + 5, "F6" },
+            NamedKey{ "f7", terminal::keys::F1 + 6, "F7" },
+            NamedKey{ "f8", terminal::keys::F1 + 7, "F8" },
+            NamedKey{ "f9", terminal::keys::F1 + 8, "F9" },
+            NamedKey{ "f10", terminal::keys::F1 + 9, "F10" },
+            NamedKey{ "f11", terminal::keys::F1 + 10, "F11" },
+            NamedKey{ "f12", terminal::keys::F12, "F12" },
         };
 
         const NamedKey *named_key(uint32_t code)
@@ -217,6 +235,10 @@ namespace input
             }
         }
 
+        if (rest.empty())
+        {
+            return Unexpected{ quoted(spec) + ": no key (none unbinds the action)" };
+        }
         if (equals_ignoring_case(rest, "none"))
         {
             if (key.ctrl || key.shift)

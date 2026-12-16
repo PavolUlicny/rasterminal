@@ -61,8 +61,9 @@ namespace input
     using Binding = std::variant<Key, MouseGesture>;
 
     // The `key.<action> = <key>` syntax: a character, or tab, esc, space, up, down, left, right,
-    // pageup or pagedown, after optional `ctrl+` and `shift+` prefixes; names and prefixes ignore
-    // case. Empty means `none`. Shift applies only to ASCII letters and the named keys other than
+    // pageup, pagedown, home, end, insert, delete, enter, backspace or f1 to f12, after optional
+    // `ctrl+` and `shift+` prefixes; names and prefixes ignore case. `none` gives no key, which
+    // unbinds the action. Shift applies only to ASCII letters and the named keys other than
     // space: on other characters it changes the character the terminal reports instead.
     [[nodiscard]] platform::Expected<std::optional<Key>, std::string> parse_key_spec(std::string_view spec);
 
