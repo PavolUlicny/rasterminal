@@ -12,7 +12,9 @@
 #undef near
 #undef far
 #else
+#include <atomic>
 #include <cerrno>
+#include <cstdio>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -21,6 +23,48 @@
 namespace platform
 {
 #ifndef _WIN32
+    namespace detail
+    {
+        // The names of the objects this process created, for a termination signal to unlink: the
+        // terminal unlinks a frame only once it reads it. Slots fill once and never change, so a
+        // handler reads every slot below the count. The kitty ring and the startup probe use five.
+        inline constexpr size_t SHM_NAME_SLOTS = 8;
+        inline constexpr size_t SHM_NAME_SIZE = 64;
+        // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): read by signal handlers
+        inline char shm_names[SHM_NAME_SLOTS][SHM_NAME_SIZE] = {};
+        inline std::atomic<size_t> shm_name_count{ 0 };
+        // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
+
+        inline void remember_shm_name(const char *name) noexcept
+        {
+            const size_t count = shm_name_count.load(std::memory_order_acquire);
+            for (size_t i = 0; i < count; i++)
+            {
+                if (std::strcmp(shm_names[i], name) == 0)
+                {
+                    return;
+                }
+            }
+            if (count == SHM_NAME_SLOTS || std::strlen(name) >= SHM_NAME_SIZE)
+            {
+                return;
+            }
+            std::snprintf(shm_names[count], SHM_NAME_SIZE, "%s", name);
+            shm_name_count.store(count + 1, std::memory_order_release);
+        }
+    } // namespace detail
+
+    // For termination handlers. shm_unlink is not on POSIX's async-signal-safe list, but glibc
+    // builds the path on the stack and calls unlink, and macOS and FreeBSD make it a system call.
+    inline void unlink_remembered_shm() noexcept
+    {
+        const size_t count = detail::shm_name_count.load(std::memory_order_acquire);
+        for (size_t i = 0; i < count; i++)
+        {
+            shm_unlink(detail::shm_names[i]);
+        }
+    }
+
     // Linux writes to fd; other POSIX systems fill map. Copies do not duplicate handles.
     struct ShmFrame
     {
@@ -35,6 +79,7 @@ namespace platform
     inline ShmFrame shm_frame_open(const char *name, size_t size)
     {
         ShmFrame f;
+        detail::remember_shm_name(name);
         shm_unlink(name);
         const int fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
         if (fd < 0)

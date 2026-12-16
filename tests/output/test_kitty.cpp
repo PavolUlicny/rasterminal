@@ -2,6 +2,7 @@
 
 #include "src/output/kitty/kitty.h"
 #include "src/output/presenter.h"
+#include "src/platform/shared_memory.h"
 #include "src/platform/thread_pool.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/session.h"
@@ -310,6 +311,27 @@ TEST(kitty_presenter, shared_memory_names_rotate)
     for (size_t i = 0; i < names.size(); i++)
     {
         ASSERT_TRUE(names[i] == prefix + std::to_string(i % 4));
+    }
+}
+
+// SIGTERM and SIGHUP end the process from a handler, past the presenter's destructor, and a
+// terminal that has not read a frame yet leaves its object for the handler to unlink.
+TEST(kitty_presenter, a_termination_handler_can_unlink_every_frame)
+{
+    const TestImage img = frame(8, 4, 10);
+    const auto p = output::make_kitty_presenter(shm_caps(), nullptr);
+    for (int i = 0; i < 4; i++)
+    {
+        (void)encode(*p, img);
+    }
+    if (read_shm_slot(0, 4).empty())
+    {
+        SKIP("no POSIX shared memory");
+    }
+    platform::unlink_remembered_shm();
+    for (unsigned slot = 0; slot < 4; slot++)
+    {
+        ASSERT_TRUE(read_shm_slot(slot, 4).empty());
     }
 }
 #endif

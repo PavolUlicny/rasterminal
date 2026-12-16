@@ -1,5 +1,6 @@
 #pragma once
 
+#include "src/platform/shared_memory.h"
 #include "src/platform/terminal_io.h"
 
 #include <algorithm>
@@ -923,9 +924,13 @@ namespace platform
             }
         }
 
-        // Async-signal-safe: only atomics, tcsetattr, write, poll, sigaction and raise.
+        // Async-signal-safe: only atomics, tcsetattr, write, poll, shm_unlink (see
+        // unlink_remembered_shm), sigaction and raise.
         inline void restore_terminal_on_signal(int number) noexcept
         {
+            // The handler returns after raise, and an unlink of a name already removed sets errno;
+            // a successful raise leaves it alone.
+            const int saved_errno = errno;
             const int slot = terminal_restore_slot.exchange(-1);
             if (slot >= 0)
             {
@@ -944,12 +949,14 @@ namespace platform
                     tcsetattr(restore.tty_fd, TCSANOW, &restore.mode);
                 }
             }
+            unlink_remembered_shm();
             struct sigaction action = {};
             action.sa_handler = SIG_DFL;
             sigemptyset(&action.sa_mask);
             sigaction(number, &action, nullptr);
             // The signal stays blocked until this handler returns, then the default action runs.
             // A fault re-executes its instruction and arrives again by itself.
+            errno = saved_errno;
             std::raise(number);
         }
 #endif
