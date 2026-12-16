@@ -4359,13 +4359,30 @@ TEST(gltf_scene, unused_vertices_are_kept)
     ASSERT_EQ(primitive.indices.size(), size_t{ 3 });
 }
 
+// The message names what is wrong with the file, not the parser's result code.
 TEST(gltf_scene, unreadable_files_are_rejected)
 {
-    ASSERT_FALSE(import_json("empty", "").ok);
+    const auto expect_error = [](const importer::ImportResult &result, const std::string &error)
+    {
+        ASSERT_FALSE(result.ok);
+        if (result.error != error)
+        {
+            ASSERT_FAIL("error \"" + result.error + "\", not \"" + error + "\"");
+        }
+    };
+    const std::string not_gltf = "not a glTF file: it starts with neither the binary glTF header nor a JSON object";
+    expect_error(import_json("empty", ""), "the file is empty");
     const GltfFile empty_glb("empty.glb", {});
-    ASSERT_FALSE(import_path(empty_glb.path()).ok);
+    expect_error(import_path(empty_glb.path()), "the file is empty");
     const GltfFile corrupt("corrupt_header.glb", std::vector<uint8_t>(8, 0xFFu));
-    ASSERT_FALSE(import_path(corrupt.path()).ok);
+    expect_error(import_path(corrupt.path()), not_gltf);
+    expect_error(import_json("text", "hello\n"), not_gltf);
+    expect_error(import_json("cut", " { \"asset\": "), "the glTF JSON did not parse: malformed JSON");
+    // Importers may ignore a byte order mark, so the file reads as if it had none.
+    const std::string old_version = R"({"asset":{"version":"1.0"}})";
+    const std::string version_error = import_json("old_version", old_version).error;
+    ASSERT_TRUE(version_error.find("1.0") != std::string::npos);
+    expect_error(import_json("bom", "\xEF\xBB\xBF" + old_version), version_error);
 }
 
 TEST(gltf_scene, indexed_partial_triangle_is_rejected)

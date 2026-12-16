@@ -12,6 +12,7 @@
 #include <numeric>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,6 +30,31 @@ namespace importer::gltf
         constexpr uint32_t glb_version = 2;
         constexpr uint32_t chunk_json = 0x4E4F534Au; // "JSON"
         constexpr uint32_t chunk_bin = 0x004E4942u;  // "BIN" followed by a zero byte
+
+        constexpr bool json_space(uint8_t c) noexcept
+        {
+            return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+        }
+
+        std::string parse_failure(cgltf_result result)
+        {
+            switch (result)
+            {
+            case cgltf_result_data_too_short:
+                return "the data ends early";
+            case cgltf_result_invalid_json:
+                return "malformed JSON";
+            case cgltf_result_invalid_gltf:
+                return "the JSON is not a glTF document";
+            case cgltf_result_legacy_gltf:
+                return "glTF 1.0 is not supported";
+            case cgltf_result_out_of_memory:
+                return "out of memory";
+            default:
+                break;
+            }
+            return "cgltf result " + std::to_string(static_cast<int>(result));
+        }
 
         [[nodiscard]] bool is_glb(const std::vector<uint8_t> &file) noexcept
         {
@@ -452,6 +478,11 @@ namespace importer::gltf
             ctx.fail("could not read the file");
             return false;
         }
+        if (file_.empty())
+        {
+            ctx.fail("the file is empty");
+            return false;
+        }
 
         GlbBin bin;
         const uint8_t *json = file_.data();
@@ -471,6 +502,14 @@ namespace importer::gltf
             bin.present = chunks.has_bin;
             bin.data = chunks.has_bin ? file_.data() + chunks.bin_offset : nullptr;
             bin.size = chunks.bin_size;
+        }
+
+        // The spec lets importers ignore a byte order mark, which exporters must not write.
+        constexpr std::array<uint8_t, 3> BOM = { 0xEF, 0xBB, 0xBF };
+        if (json_size >= BOM.size() && std::equal(BOM.begin(), BOM.end(), json))
+        {
+            json += BOM.size();
+            json_size -= BOM.size();
         }
 
         uint8_t *const json_bytes = file_.data() + (json - file_.data());
@@ -499,7 +538,16 @@ namespace importer::gltf
         const cgltf_result result = cgltf_parse(&options, json, json_size, &data_);
         if (result != cgltf_result_success)
         {
-            ctx.fail("glTF JSON did not parse (cgltf result " + std::to_string(static_cast<int>(result)) + ")");
+            const std::span<const uint8_t> text(json, json_size);
+            const auto first = std::ranges::find_if_not(text, [](uint8_t c) { return json_space(c); });
+            if (!bin.glb && (first == text.end() || *first != '{'))
+            {
+                ctx.fail("not a glTF file: it starts with neither the binary glTF header nor a JSON object");
+            }
+            else
+            {
+                ctx.fail("the glTF JSON did not parse: " + parse_failure(result));
+            }
             return false;
         }
 
