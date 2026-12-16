@@ -179,8 +179,9 @@ namespace terminal
 
         void query()
         {
-            caps.multiplexer = platform::under_multiplexer();
+            const platform::Multiplexer multiplexer = platform::multiplexer_from_environment();
             platform::SessionReplies replies;
+            replies.multiplexer = multiplexer != platform::Multiplexer::No;
             for (;;)
             {
                 const bool ready = platform::begin_query_mode(console);
@@ -189,7 +190,7 @@ namespace terminal
                     // A termination signal during the query restores the mode and leaves the
                     // alternate screen the query runs on.
                     restore.arm(console, console_title, terminal.fds.out, platform::detail::QUERY_UNDO);
-                    replies = platform::query_session_terminal(terminal.fds.in, terminal.fds.out, !caps.multiplexer);
+                    replies = platform::query_session_terminal(terminal.fds.in, terminal.fds.out, multiplexer);
                     leave_query(replies.graphics.interrupted || replies.graphics.failed);
                 }
                 platform::end_query_mode(console);
@@ -213,6 +214,7 @@ namespace terminal
             caps.sixel_max_height = positive(graphics.sixel_max_h);
             caps.synchronized_output = replies.synchronized_output;
             caps.kitty_keyboard = replies.kitty_keyboard;
+            caps.multiplexer = replies.multiplexer;
             caps.pixel_mouse = replies.pixel_mouse;
             caps.truecolor = platform::detect_term_color() == platform::TermColor::TrueColor;
             if (graphics.cell_w > 0 && graphics.cell_h > 0)

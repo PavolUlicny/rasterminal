@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 
 namespace platform
 {
@@ -193,6 +194,8 @@ namespace platform
         bool synchronized_output = false;
         bool kitty_keyboard = false;
         bool pixel_mouse = false;
+        // tmux or GNU screen (DECISIONS 1, Multiplexers).
+        bool multiplexer = false;
     };
 
     namespace detail
@@ -202,6 +205,8 @@ namespace platform
         inline constexpr char QUERY_PIXEL_MOUSE[] = "\033[?1016$p";
         // Sent before DA1: a terminal with the kitty keyboard protocol answers it first.
         inline constexpr char QUERY_KITTY_KEYBOARD[] = "\033[?u";
+        // XTVERSION; tmux answers it for itself, GNU screen not at all.
+        inline constexpr char QUERY_VERSION[] = "\033[>q";
         // ST ends a kitty APC split by cancellation, then the query leaves the alternate screen.
         // QUERY_LEAVE is the same for a query that was written whole.
         inline constexpr char QUERY_UNDO[] = "\033\\\033[?1049l";
@@ -340,21 +345,75 @@ namespace platform
                 i = fin + 1;
             }
         }
+        // The text of an XTVERSION reply, "DCS > | text ST", once it is complete in `buf`.
+        inline void scan_version_reply(const char *buf, int len, bool &seen, std::string &version)
+        {
+            const std::string_view text(buf, static_cast<size_t>(len));
+            const size_t start = text.find("\033P>|");
+            if (seen || start == std::string_view::npos)
+            {
+                return;
+            }
+            const size_t end = text.find("\033\\", start + 4);
+            if (end != std::string_view::npos)
+            {
+                seen = true;
+                version = text.substr(start + 4, end - start - 4);
+            }
+        }
     } // namespace detail
 
     // The session's startup query on its own descriptors; the caller holds the terminal in query
-    // mode around it and then sends detail::QUERY_UNDO. It runs on the alternate screen, which
-    // leaving discards: a terminal without kitty graphics (Terminal.app) prints the APC payloads
-    // and the DECRQM finals as text. Without `kitty_graphics` it leaves the kitty queries out,
-    // which tmux would take as the pane title.
-    inline SessionReplies query_session_terminal(int in_fd, int out_fd, bool kitty_graphics)
+    // mode around it and then sends detail::QUERY_UNDO, or detail::QUERY_LEAVE when the query
+    // was written whole. It runs on the alternate screen, which leaving discards: a terminal
+    // without kitty graphics (Terminal.app) prints the APC payloads and the DECRQM finals as
+    // text. Under a multiplexer it leaves the kitty queries out, which tmux would take as the
+    // pane title, so when the environment leaves that open it first asks XTVERSION; no reply
+    // counts as a multiplexer, since screen and tmux before 3.2 send none.
+    inline SessionReplies query_session_terminal(int in_fd, int out_fd, Multiplexer multiplexer)
     {
         SessionReplies replies;
-        char shm_name[64];
-        const bool shm_probe = kitty_graphics && detail::open_shm_probe(shm_name, sizeof shm_name);
+        const auto read_reply = [in_fd](char *out, int cap, int timeout_ms)
+        { return detail::read_query_fd(in_fd, out, cap, timeout_ms); };
+        const auto send_query = [out_fd, &replies](const std::string &bytes)
+        {
+            OutputSpan span = { bytes.data(), bytes.size() };
+            const OutputStatus status = write_terminal_spans(out_fd, &span, 1, true);
+            replies.graphics.interrupted = status == OutputStatus::Canceled;
+            replies.graphics.failed = status != OutputStatus::Written && !replies.graphics.interrupted;
+            return status == OutputStatus::Written;
+        };
 
         std::string query = "\033[?1049h";
-        if (kitty_graphics)
+        replies.multiplexer = multiplexer != Multiplexer::No;
+        if (multiplexer == Multiplexer::Maybe)
+        {
+            query += detail::QUERY_VERSION;
+            query += "\033[5n";
+            if (!send_query(query))
+            {
+                return replies;
+            }
+            // Late replies to anything else must not count as the main query's.
+            TermGraphics ignored;
+            bool seen = false;
+            std::string version;
+            detail::collect_query_replies(
+                read_reply, ignored,
+                [&seen, &version](const char *buf, int len) { detail::scan_version_reply(buf, len, seen, version); }
+            );
+            if (ignored.interrupted)
+            {
+                replies.graphics.interrupted = true;
+                return replies;
+            }
+            replies.multiplexer = !seen || version.starts_with("tmux");
+            query.clear();
+        }
+
+        char shm_name[64];
+        const bool shm_probe = !replies.multiplexer && detail::open_shm_probe(shm_name, sizeof shm_name);
+        if (!replies.multiplexer)
         {
             query += kitty::QUERY;
         }
@@ -371,24 +430,19 @@ namespace platform
         query += detail::QUERY_SIXEL_GEOMETRY;
         query += detail::QUERY_SIXEL_REGISTERS;
         query += "\033[5n";
-        OutputSpan span = { query.data(), query.size() };
-        const OutputStatus status = write_terminal_spans(out_fd, &span, 1, true);
-        if (status != OutputStatus::Written)
+        if (!send_query(query))
         {
             // cppcheck-suppress knownConditionTrueFalse
             if (shm_probe)
             {
                 shm_frame_remove(shm_name);
             }
-            replies.graphics.interrupted = status == OutputStatus::Canceled;
-            replies.graphics.failed = !replies.graphics.interrupted;
             return replies;
         }
 
         bool da1_seen = false;
         detail::collect_query_replies(
-            [in_fd](char *out, int cap, int timeout_ms) { return detail::read_query_fd(in_fd, out, cap, timeout_ms); },
-            replies.graphics, [&replies, &da1_seen](const char *buf, int len)
+            read_reply, replies.graphics, [&replies, &da1_seen](const char *buf, int len)
             { detail::scan_session_replies(buf, len, replies, da1_seen); }
         );
         // cppcheck-suppress knownConditionTrueFalse

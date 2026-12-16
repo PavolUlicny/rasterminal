@@ -886,3 +886,19 @@ TEST(platform, job_control_preserves_ignored_continue_through_cleanup)
 }
 
 #endif
+
+TEST(platform, version_reply_is_read_once_complete)
+{
+    bool seen = false;
+    std::string version;
+    const std::string reply = "\033[?62c\033P>|tmux 3.4\033\\\033[0n";
+    platform::detail::scan_version_reply(reply.data(), static_cast<int>(reply.size()) - 6, seen, version);
+    ASSERT_FALSE(seen);
+    platform::detail::scan_version_reply(reply.data(), static_cast<int>(reply.size()), seen, version);
+    ASSERT_TRUE(seen);
+    ASSERT_TRUE(version == "tmux 3.4");
+    const std::string none = "\033[0n";
+    seen = false;
+    platform::detail::scan_version_reply(none.data(), static_cast<int>(none.size()), seen, version);
+    ASSERT_FALSE(seen);
+}

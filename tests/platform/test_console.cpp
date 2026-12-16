@@ -1918,3 +1918,27 @@ TEST(platform, detect_term_color_reads_env)
     ASSERT_EQ(platform::detect_term_color(), P256);
 #endif
 }
+
+// A TERM that names the multiplexer settles it; its variables alone may be inherited.
+TEST(platform, multiplexer_from_environment)
+{
+    using platform::Multiplexer;
+    ScopedEnv term_guard("TERM");
+    ScopedEnv tmux_guard("TMUX");
+    ScopedEnv sty_guard("STY");
+    unset_env("TMUX");
+    unset_env("STY");
+    set_env("TERM", "xterm-kitty");
+    ASSERT_TRUE(platform::multiplexer_from_environment() == Multiplexer::No);
+    set_env("TMUX", "/tmp/fake-tmux,1,0");
+    ASSERT_TRUE(platform::multiplexer_from_environment() == Multiplexer::Maybe);
+    unset_env("TMUX");
+    set_env("STY", "1234.pts-0.host");
+    ASSERT_TRUE(platform::multiplexer_from_environment() == Multiplexer::Maybe);
+    unset_env("STY");
+    for (const char *term : { "screen", "screen.xterm-256color", "tmux-256color", "tmux-direct" })
+    {
+        set_env("TERM", term);
+        ASSERT_TRUE(platform::multiplexer_from_environment() == Multiplexer::Yes);
+    }
+}

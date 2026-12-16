@@ -513,8 +513,17 @@ namespace platform
         return TermColor::Palette256;
     }
 
-    // tmux or GNU screen, by their own variables or a TERM they set (which ssh carries).
-    inline bool under_multiplexer() noexcept
+    enum class Multiplexer : std::uint8_t
+    {
+        No,
+        Maybe,
+        Yes,
+    };
+
+    // tmux or GNU screen by a TERM they set, which ssh carries. Their own variables only make it
+    // likely: a terminal window started from inside one inherits them, and some users set an
+    // xterm TERM inside tmux.
+    inline Multiplexer multiplexer_from_environment() noexcept
     {
         // Startup is single-threaded and the program never calls setenv.
         const char *term = std::getenv("TERM"); // NOLINT(concurrency-mt-unsafe)
@@ -523,7 +532,11 @@ namespace platform
         const auto set = [](const char *value) { return value != nullptr && *value != '\0'; };
         const auto starts = [term](std::string_view prefix)
         { return term != nullptr && std::string_view(term).starts_with(prefix); };
-        return set(tmux) || set(sty) || starts("screen") || starts("tmux");
+        if (starts("screen") || starts("tmux"))
+        {
+            return Multiplexer::Yes;
+        }
+        return set(tmux) || set(sty) ? Multiplexer::Maybe : Multiplexer::No;
     }
 
     // Read the environment; unset TERM defaults to truecolor on Windows and 256 on POSIX.

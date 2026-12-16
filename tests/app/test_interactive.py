@@ -54,6 +54,9 @@ KITTY_PIXEL_MOUSE_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[?1016;2$y" + PL
 SIXEL_REPLY = b"\x1b[6;20;10t\x1b[?2026;2$y\x1b[?62;4;22c\x1b[?2;0;1000;600S\x1b[?1;0;256S\x1b[0n"
 # The kitty keyboard flags reply before DA1, so the viewer pushes its flags and keys arrive as CSI u.
 KITTY_KEYS_REPLY = b"\x1b[?0u" + PLAIN_REPLY
+# XTVERSION, which the viewer asks first when TMUX or STY is set but TERM names neither.
+VERSION_QUERY = b"\x1b[>q"
+TMUX_VERSION_REPLY = b"\x1bP>|tmux 3.4\x1b\\\x1b[0n"
 
 
 
@@ -153,7 +156,7 @@ def cpu_seconds(pid):
 
 class Terminal:
     """A pty whose output a thread collects, answering the viewer's startup query once with
-    `reply` (None leaves it to the test). `local_flags` are added to the pty's c_lflag and
+    `reply`, or each query in turn with a list of replies (None leaves it to the test). `local_flags` are added to the pty's c_lflag and
     `input_flags` to its c_iflag. The reader stops reading once `pause_at` has arrived, as a
     terminal that stopped reading would."""
 
@@ -168,12 +171,12 @@ class Terminal:
         self.probe = os.open(os.ttyname(self.slave), os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
         self.initial_modes = self.modes()
         self.initial_flags = fcntl.fcntl(self.slave, fcntl.F_GETFL)
-        self.reply = reply
+        self.replies = [] if reply is None else list(reply) if isinstance(reply, list) else [reply]
+        self.queries = 0
         self.output = bytearray()
         # (output length after a read, monotonic time of that read)
         self.arrivals = []
         self.lock = threading.Lock()
-        self.answered = reply is None
         self.stop = False
         # Cleared, the reader leaves the output in the pty.
         self.reading = threading.Event()
@@ -196,13 +199,15 @@ class Terminal:
             with self.lock:
                 self.output += data
                 self.arrivals.append((len(self.output), time.monotonic()))
-                answer = not self.answered and DSR in self.output
-                self.answered = self.answered or answer
+                answers = []
+                while self.replies and self.output.count(DSR) > self.queries:
+                    self.queries += 1
+                    answers.append(self.replies.pop(0))
                 if self.pause_at is not None and self.pause_at in self.output:
                     self.pause_at = None
                     self.reading.clear()
-            if answer:
-                os.write(self.master, self.reply)
+            for answer in answers:
+                os.write(self.master, answer)
 
     def size(self):
         with self.lock:
@@ -511,19 +516,31 @@ class InteractiveTest(unittest.TestCase):
     # tmux answers the query for itself, sixel included, whatever the terminal outside shows, and
     # takes a kitty APC as the pane title: inside it auto draws blocks and sends no kitty query.
     def test_multiplexer_takes_blocks(self):
-        for env in ({"TMUX": "/tmp/tmux-1000/default,1,0"}, {"STY": "1.pts-0"}, {"TERM": "tmux-256color"}):
+        tmux = {"TMUX": "/tmp/tmux-1000/default,1,0"}
+        cases = ((tmux, [TMUX_VERSION_REPLY, SIXEL_REPLY]),
+                 ({"STY": "1.pts-0"}, [b"\x1b[0n", SIXEL_REPLY]),
+                 ({**tmux, "TERM": "tmux-256color"}, SIXEL_REPLY))
+        for env, reply in cases:
             with self.subTest(env=env):
-                viewer = self.start(reply=SIXEL_REPLY, env=env)
+                viewer = self.start(reply=reply, env=env)
                 viewer.wait_frame(image_frame)
                 self.assertNotIn(b"\x1b_G", viewer.since(0))
                 self.assertNotIn(b"\x1bP", viewer.since(0))
+                self.assertEqual(VERSION_QUERY in viewer.since(0), "TERM" not in env)
                 self.quit(viewer)
+
+    # A terminal window started from inside tmux inherits TMUX, but answers XTVERSION itself.
+    def test_inherited_multiplexer_variable(self):
+        viewer = self.start(reply=[b"\x1bP>|kitty(0.40.1)\x1b\\\x1b[0n", KITTY_REPLY], env={"TMUX": "/tmp/t,1,0"})
+        viewer.wait_frame(kitty_frame)
+        self.quit(viewer)
 
     # A forced protocol the terminal did not answer for still runs, with a warning on the bar.
     def test_forced_protocol_without_its_reply_warns(self):
         cases = ((("--graphics", "sixel"), KITTY_REPLY, b"did not report sixel", {}),
                  (("--graphics", "kitty"), SIXEL_REPLY, b"did not report kitty graphics", {}),
-                 (("--graphics", "kitty"), SIXEL_REPLY, b"not passed through tmux", {"TMUX": "/tmp/t,1,0"}))
+                 (("--graphics", "kitty"), [TMUX_VERSION_REPLY, SIXEL_REPLY], b"not passed through tmux",
+                  {"TMUX": "/tmp/t,1,0"}))
         for args, reply, warning, env in cases:
             with self.subTest(args=args, env=env):
                 viewer = self.start(*args, reply=reply, env=env)
