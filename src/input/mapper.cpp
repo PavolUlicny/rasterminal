@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <utility>
 
 namespace input
 {
@@ -73,18 +74,35 @@ namespace input
         case terminal::InputEvent::Type::KeyboardFlags:
             // Releases need event types (2), and every key as an escape code (8) so that a plain
             // key shows the flags are not honored.
-            m_options.key_releases = (event.x & 10) == 10;
+            trust_releases((static_cast<unsigned>(event.x) & 10U) == 10U, m_release_arrived);
             return std::nullopt;
         default:
             return std::nullopt;
         }
     }
 
+    bool Mapper::take_lost_holds() noexcept
+    {
+        return std::exchange(m_holds_lost, false);
+    }
+
+    void Mapper::trust_releases(bool reported, bool arrived) noexcept
+    {
+        const bool trusted = key_releases();
+        m_releases_reported = reported;
+        m_release_arrived = arrived;
+        if (trusted && !key_releases() && !m_held.empty())
+        {
+            m_held.clear();
+            m_holds_lost = true;
+        }
+    }
+
     std::optional<Result> Mapper::feed_key(const terminal::KeyEvent &event)
     {
-        if (event.plain)
+        if (event.plain || event.kind == terminal::KeyKind::Release)
         {
-            m_options.key_releases = false;
+            trust_releases(m_releases_reported, !event.plain);
         }
         // Without the kitty keyboard flags the terminal sends these as signals, which --no-input
         // does not stop; as keys they act the same.
@@ -141,14 +159,12 @@ namespace input
         case ActionKind::Trigger:
             return action_result(*id, Phase::Fire);
         case ActionKind::Held:
-            if (!m_options.key_releases)
+            if (!key_releases())
             {
                 return action_result(*id, Phase::Step);
             }
-            if (event.kind == terminal::KeyKind::Repeat)
-            {
-                return std::nullopt;
-            }
+            // A repeat starts the hold too: its press came before releases were trusted, or
+            // before release_all.
             m_held.push_back({ event.key, *id });
             return action_result(*id, Phase::Start);
         default:

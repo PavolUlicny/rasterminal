@@ -92,9 +92,11 @@ namespace terminal
         // A reader of the session's input, told whether mouse reports will carry pixels.
         [[nodiscard]] InputReader input_reader() const noexcept;
 
-        // Alternate screen, raw mode, hidden cursor, mouse reporting, and the kitty keyboard
-        // flags pushed after the alternate screen is entered (kitty keyboard keeps one stack per
-        // screen). A second call does nothing. Throws std::runtime_error when raw mode fails.
+        // Alternate screen, raw mode, hidden cursor, focus and mouse reporting, and the kitty
+        // keyboard flags pushed after the alternate screen is entered (kitty keyboard keeps one
+        // stack per screen), then asked for: the reply comes through the input reader as a
+        // KeyboardFlags event. A second call does nothing. Throws std::runtime_error when raw
+        // mode fails.
         void enter(bool mouse);
         // Undoes what enter() and set_title() sent, in reverse order. Safe without enter().
         void leave();

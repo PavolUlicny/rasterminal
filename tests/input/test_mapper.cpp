@@ -65,6 +65,13 @@ namespace
 
         std::optional<Result> feed(std::string_view bytes, Time now = T0) { return mapper.feed(decode(bytes), now); }
 
+        // The kitty keyboard flags reply with event types, then a release that pairs with nothing.
+        void confirm_releases()
+        {
+            ASSERT_FALSE(feed("\033[?31u"));
+            ASSERT_FALSE(feed("\033[102;1:3u"));
+        }
+
         // The action a key sequence fires, empty for none.
         std::string fires(std::string_view bytes)
         {
@@ -245,7 +252,8 @@ TEST(input_mapper, first_person_shadows_the_orbit_layer)
 
 TEST(input_mapper, no_input_keeps_quit_only)
 {
-    Fixture f({ .key_releases = true, .no_input = true });
+    Fixture f({ .no_input = true });
+    f.confirm_releases();
     expect_fires(f, "q", "quit");
     expect_fires(f, "\033[113;1;113u", "quit");
     expect_fires(f, "f", "");
@@ -265,7 +273,11 @@ TEST(input_mapper, no_input_keeps_interrupt_and_suspend)
 {
     for (const bool key_releases : { false, true })
     {
-        Fixture f({ .key_releases = key_releases, .no_input = true });
+        Fixture f({ .no_input = true });
+        if (key_releases)
+        {
+            f.confirm_releases();
+        }
         expect_type(f.feed("\x03"), Result::Type::Quit);
         expect_type(f.feed("\033[99;5u"), Result::Type::Quit);
         expect_suspend(f, "\x1a");
@@ -276,7 +288,8 @@ TEST(input_mapper, no_input_keeps_interrupt_and_suspend)
 
 TEST(input_mapper, held_keys_start_and_stop_with_releases)
 {
-    Fixture f({ .key_releases = true });
+    Fixture f;
+    f.confirm_releases();
     f.mapper.set_first_person(true);
     expect(f, f.feed("\033[119;1;119u"), "move-forward", Phase::Start);
     ASSERT_FALSE(f.feed("\033[119;1:2;119u"));
@@ -312,28 +325,50 @@ TEST(input_mapper, the_flags_reply_decides_releases)
 {
     Fixture f;
     f.mapper.set_first_person(true);
-    ASSERT_FALSE(f.feed("\033[?31u"));
+    f.confirm_releases();
     expect(f, f.feed("\033[119;1;119u"), "move-forward", Phase::Start);
     expect(f, f.feed("\033[119;1:3u"), "move-forward", Phase::Stop);
     ASSERT_FALSE(f.feed("\033[?1u"));
-    expect(f, f.feed("w"), "move-forward", Phase::Step);
+    expect(f, f.feed("\033[119u"), "move-forward", Phase::Step);
     // Event types without every key as an escape code: a plain key could not show a lie.
     ASSERT_FALSE(f.feed("\033[?3u"));
     expect(f, f.feed("\033[119u"), "move-forward", Phase::Step);
 }
 
-// Neovim's terminal reports flags 31 and still sends a tap as its plain byte.
-TEST(input_mapper, a_plain_key_ends_release_events)
+// Neovim's terminal reports flags 31 and never sends a release, even for keys it encodes.
+TEST(input_mapper, releases_wait_for_one_to_arrive)
 {
-    Fixture f({ .key_releases = true });
+    Fixture f;
     f.mapper.set_first_person(true);
-    expect(f, f.feed("w"), "move-forward", Phase::Step);
+    ASSERT_FALSE(f.feed("\033[?31u"));
     expect(f, f.feed("\033[119;1;119u"), "move-forward", Phase::Step);
+    expect(f, f.feed("\033[119;1:2;119u"), "move-forward", Phase::Step);
+    // A key held from before the first release starts its hold on the next repeat.
+    ASSERT_FALSE(f.feed("\033[102;1:3u"));
+    expect(f, f.feed("\033[119;1:2;119u"), "move-forward", Phase::Start);
+    expect(f, f.feed("\033[119;1:3u"), "move-forward", Phase::Stop);
+}
+
+// Neovim's terminal sends a tap as its plain byte, and so does a paste where releases work.
+TEST(input_mapper, a_plain_key_suspends_release_events)
+{
+    Fixture f;
+    f.mapper.set_first_person(true);
+    f.confirm_releases();
+    expect(f, f.feed("\033[119;1;119u"), "move-forward", Phase::Start);
+    ASSERT_FALSE(f.mapper.take_lost_holds());
+    expect(f, f.feed("e"), "move-up", Phase::Step);
+    ASSERT_TRUE(f.mapper.take_lost_holds());
+    ASSERT_FALSE(f.mapper.take_lost_holds());
+    expect(f, f.feed("\033[119;1;119u"), "move-forward", Phase::Step);
+    ASSERT_FALSE(f.feed("\033[119;1:3u"));
+    expect(f, f.feed("\033[119;1;119u"), "move-forward", Phase::Start);
 }
 
 TEST(input_mapper, release_after_leaving_first_person_ends_the_move)
 {
-    Fixture f({ .key_releases = true });
+    Fixture f;
+    f.confirm_releases();
     f.mapper.set_first_person(true);
     expect(f, f.feed("\033[115;1;115u"), "move-back", Phase::Start);
     f.mapper.set_first_person(false);
@@ -347,7 +382,8 @@ TEST(input_mapper, release_after_leaving_first_person_ends_the_move)
 // the resume would otherwise read as the old hold's repeat and never start.
 TEST(input_mapper, release_all_forgets_held_keys)
 {
-    Fixture f({ .key_releases = true });
+    Fixture f;
+    f.confirm_releases();
     f.mapper.set_first_person(true);
     expect(f, f.feed("\033[119;1;119u"), "move-forward", Phase::Start);
     f.mapper.release_all();

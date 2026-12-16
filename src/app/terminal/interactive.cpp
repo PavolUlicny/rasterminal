@@ -192,7 +192,7 @@ namespace app
                 : m_pool(pool), m_files(std::move(files)), m_loaded(loaded), m_scene(&loaded.scene),
                   m_backend(std::move(loaded.backend)), m_session(session), m_reader(session.input_reader()),
                   // Releases wait for the flags reply to the session's push.
-                  m_mapper(bindings, { .key_releases = false, .no_input = !settings.input }),
+                  m_mapper(bindings, { .no_input = !settings.input }),
                   // Pixel mouse reports reach the pointer conversion only with input on.
                   m_cell_size_used(
                       presenter.traits().needs_cell_size || (session.capabilities().pixel_mouse && settings.input)
@@ -379,6 +379,10 @@ namespace app
                     }
                 }
                 const std::optional<input::Result> result = m_mapper.feed(event, now);
+                if (m_mapper.take_lost_holds())
+                {
+                    m_state.release_all();
+                }
                 if (!result)
                 {
                     return true;

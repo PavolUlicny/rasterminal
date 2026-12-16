@@ -46,10 +46,6 @@ namespace input
 
     struct MapperOptions
     {
-        // The terminal reports key releases (the kitty keyboard protocol), so held actions get
-        // start and stop instead of steps. A flags reply sets it again, and a plain key turns it
-        // off: some terminals accept the flags and still send keys the legacy way.
-        bool key_releases = false;
         // --no-input: only the `quit` action's binding, Ctrl+C and Ctrl+Z produce anything.
         // Without job control (platform::JOB_CONTROL) Ctrl+Z produces nothing in either mode.
         bool no_input = false;
@@ -74,6 +70,9 @@ namespace input
             m_held.clear();
             m_drag = {};
         }
+        // Whether the mapper stopped trusting releases and dropped its held keys since the last
+        // call; the caller ends their holds, since no Stop will come for them.
+        [[nodiscard]] bool take_lost_holds() noexcept;
 
       private:
         struct HeldKey
@@ -102,11 +101,20 @@ namespace input
         std::optional<Result> feed_key(const terminal::KeyEvent &event);
         std::optional<Result> feed_mouse(const terminal::MouseEvent &event, std::chrono::steady_clock::time_point now);
         [[nodiscard]] std::optional<ActionId> resolve(const terminal::KeyEvent &event) const;
+        [[nodiscard]] bool key_releases() const noexcept { return m_releases_reported && m_release_arrived; }
+        void trust_releases(bool reported, bool arrived) noexcept;
 
         const Bindings *m_bindings;
         MapperOptions m_options;
         std::optional<ActionId> m_quit;
         bool m_first_person = false;
+        // Held actions get start and stop instead of steps only while the flags reply asked for
+        // releases and a release has arrived since the last plain key. Some terminals, such as
+        // Neovim's, accept the flags and still send keys the legacy way, and a paste or an IME
+        // commit arrives as plain text even where releases work.
+        bool m_releases_reported = false;
+        bool m_release_arrived = false;
+        bool m_holds_lost = false;
         std::vector<HeldKey> m_held;
         // Left, middle and right.
         std::array<DragAnchor, 3> m_drag{};

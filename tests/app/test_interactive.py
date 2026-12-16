@@ -994,7 +994,7 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_frame(image_frame)
         viewer.send(b"\x1b[?31u")
         mark = viewer.size()
-        viewer.send(b"\x1b[9u")
+        viewer.send(b"\x1b[9u\x1b[9;1:3u")
         # Only the near plane moves, so the blocks may not change; the bar shows the mode.
         viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
         time.sleep(0.3)
@@ -1011,16 +1011,22 @@ class InteractiveTest(unittest.TestCase):
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
 
     # Terminals that answer the flags query but send keys without releases: zellij takes only the
-    # first flag, Neovim's terminal reports all of them and still sends plain bytes. A tap moves one
-    # step either way instead of starting a move that never ends.
+    # first flag, Neovim's terminal reports all of them and sends no release, and a paste comes as
+    # plain bytes even where releases work. A tap moves one step instead of starting a move that
+    # never ends.
     def test_first_person_tap_without_releases(self):
-        for flags, tab, tap in ((b"1", b"\t", b"w"), (b"31", b"\x1b[9u", b"w")):
-            with self.subTest(flags=flags):
+        cases = (
+            (b"1", b"\x1b[9;1:3u", b"\x1b[119u"),
+            (b"31", b"", b"\x1b[119u"),
+            (b"31", b"\x1b[9;1:3u", b"w"),
+        )
+        for flags, release, tap in cases:
+            with self.subTest(flags=flags, release=release, tap=tap):
                 viewer = self.start("--graphics", "blocks", "--max-fps", "30", reply=KITTY_KEYS_REPLY)
                 viewer.wait_frame(image_frame)
                 viewer.send(b"\x1b[?" + flags + b"u")
                 mark = viewer.size()
-                viewer.send(tab)
+                viewer.send(b"\x1b[9u" + release)
                 viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
                 time.sleep(0.3)
                 viewer.send(tap)
@@ -1030,13 +1036,33 @@ class InteractiveTest(unittest.TestCase):
                 self.assertEqual(viewer.since(mark), b"")
                 self.quit(viewer)
 
+    # A paste arrives as plain bytes, after which a release may never come; the move must not
+    # outlive it.
+    def test_first_person_plain_key_ends_the_move(self):
+        viewer = self.start("--graphics", "blocks", "--max-fps", "30", reply=KITTY_KEYS_REPLY)
+        viewer.wait_frame(image_frame)
+        viewer.send(b"\x1b[?31u")
+        mark = viewer.size()
+        viewer.send(b"\x1b[9u\x1b[9;1:3u")
+        viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
+        time.sleep(0.3)
+        viewer.send(b"\x1b[119;1:1;119u")
+        time.sleep(0.5)
+        viewer.send(b"e")
+        time.sleep(0.3)
+        mark = viewer.size()
+        time.sleep(0.7)
+        self.assertEqual(viewer.since(mark), b"")
+        viewer.send(b"\x1b[113;1;113u")
+        self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
+
     # A key let go in another window sends no release, so losing focus stops the move.
     def test_first_person_stops_on_focus_out(self):
         viewer = self.start("--graphics", "blocks", "--max-fps", "30", reply=KITTY_KEYS_REPLY)
         viewer.wait_frame(image_frame)
         viewer.send(b"\x1b[?31u")
         mark = viewer.size()
-        viewer.send(b"\x1b[9u")
+        viewer.send(b"\x1b[9u\x1b[9;1:3u")
         viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
         time.sleep(0.3)
         viewer.send(b"\x1b[119;1:1;119u")
