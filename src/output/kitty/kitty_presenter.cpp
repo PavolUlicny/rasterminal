@@ -126,15 +126,7 @@ namespace output
 
             bool set_pixel_limit(PixelSize /*limit*/) override { return false; }
 
-            void withdraw(std::string &out) override
-            {
-                if (m_shown)
-                {
-                    out += kitty::FINISH_TRANSMISSION;
-                    out += kitty::DELETE_IMAGE;
-                    m_shown = false;
-                }
-            }
+            void withdraw(std::string &out) override { remove_image(out); }
 
             // Shared memory sends RGBA as the image holds it, so dithering costs nothing there.
             // Direct transmission deflates it, and blue-noise dithering about doubled those bytes
@@ -152,6 +144,21 @@ namespace output
             [[nodiscard]] const EncodeStats &stats() const override { return m_stats; }
 
           private:
+            void remove_image(std::string &out)
+            {
+                // A transmission cut short leaves the terminal waiting for more chunks, and
+                // Ghostty keeps partial uploads across deletes: finish it, then delete.
+                if (m_cut)
+                {
+                    out += kitty::FINISH_TRANSMISSION;
+                }
+                if (m_cut || m_shown)
+                {
+                    out += kitty::DELETE_IMAGE;
+                }
+                m_shown = false;
+                m_cut = false;
+            }
             bool transmit_shm(const render::Image &image, terminal::CellRect area, std::string &out);
             void transmit_direct(const render::Image &image, terminal::CellRect area, std::string &out);
             // The payload for direct transmission as contiguous rows: the image itself when its
@@ -188,19 +195,8 @@ namespace output
             const size_t before = out.size();
             if (m_forgotten)
             {
-                // A transmission cut short leaves the terminal waiting for more chunks, and
-                // Ghostty keeps partial uploads across deletes: finish it, then delete.
-                if (m_cut)
-                {
-                    out += kitty::FINISH_TRANSMISSION;
-                }
-                if (m_cut || m_shown)
-                {
-                    out += kitty::DELETE_IMAGE;
-                }
-                m_shown = false;
+                remove_image(out);
                 m_forgotten = false;
-                m_cut = false;
             }
             if (area.cols == 0 || area.rows == 0 || image.width == 0 || image.height == 0)
             {

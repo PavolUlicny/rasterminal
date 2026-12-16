@@ -263,6 +263,26 @@ TEST(kitty_presenter, forget_ends_a_cut_transmission_and_deletes_the_image)
     ASSERT_TRUE(encode(*p, img) == kitty::DELETE_IMAGE + first);
 }
 
+TEST(kitty_presenter, withdraw_ends_a_transmission_only_after_a_cut)
+{
+    const TestImage img = frame(16, 8, 7);
+    const auto p = direct();
+    std::string out;
+    p->withdraw(out);
+    ASSERT_TRUE(out.empty());
+    (void)encode(*p, img);
+    p->withdraw(out);
+    ASSERT_TRUE(out == kitty::DELETE_IMAGE);
+    out.clear();
+    p->withdraw(out);
+    ASSERT_TRUE(out.empty());
+    p->forget(true);
+    p->withdraw(out);
+    ASSERT_TRUE(out == std::string(kitty::FINISH_TRANSMISSION) + kitty::DELETE_IMAGE);
+    // The withdraw did the cleanup, but the next frame is still a full image.
+    ASSERT_TRUE(encode(*p, img).find(kitty::DELETE_IMAGE) == std::string::npos);
+}
+
 TEST(kitty_presenter, an_empty_area_deletes_the_shown_image_once)
 {
     const TestImage img = frame(16, 8, 8);

@@ -107,7 +107,7 @@ namespace terminal
         WriteResult write(std::string_view bytes);
 
         // Ctrl+Z: leave, raise SIGTSTP, and enter again on SIGCONT. The caller then calls
-        // forget() on its presenter, since the terminal lost the image.
+        // forget(false) on its presenter, since the terminal lost the image.
         void suspend();
 
         // The file name in the window title; the previous title comes back on leave(). Control

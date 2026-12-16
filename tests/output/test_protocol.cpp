@@ -108,7 +108,7 @@ TEST(protocol, only_kitty_withdraws_a_shown_image)
     const auto kitty = presenter(output::Protocol::Kitty);
     ASSERT_TRUE(withdrawn(*kitty).empty());
     (void)encode(*kitty, TestImage(24, 12), cell);
-    ASSERT_TRUE(withdrawn(*kitty) == std::string(kitty::FINISH_TRANSMISSION) + kitty::DELETE_IMAGE);
+    ASSERT_TRUE(withdrawn(*kitty) == kitty::DELETE_IMAGE);
     ASSERT_TRUE(withdrawn(*kitty).empty());
 
     for (const output::Protocol protocol : { output::Protocol::Blocks, output::Protocol::Sixel })
