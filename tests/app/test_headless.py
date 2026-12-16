@@ -60,8 +60,8 @@ def collada_chain(levels, library=""):
 """
 
 
-def moving_triangle():
-    """A glTF triangle whose node moves 1 unit along +x over 1 s."""
+def moving_triangle(animations=1):
+    """A glTF triangle whose node moves 1 unit along +x over 1 s, in each of `animations`."""
     data = struct.pack("<9f", -0.5, -0.5, 0, 0.5, -0.5, 0, 0, 0.5, 0)
     data += struct.pack("<2f", 0, 1)
     data += struct.pack("<6f", -0.5, 0, 0, 0.5, 0, 0)
@@ -81,7 +81,7 @@ def moving_triangle():
                       {"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
                       {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC3"}],
         "animations": [{"channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
-                        "samplers": [{"input": 1, "output": 2}]}],
+                        "samplers": [{"input": 1, "output": 2}]}] * animations,
     }
     return json.dumps(gltf)
 
@@ -341,6 +341,17 @@ class HeadlessTest(unittest.TestCase):
         report, _ = self.bench("--bench-graphics", "kitty", size="1280x720", backend=gpu)
         software = report["device"].startswith("llvmpipe")
         self.assertEqual(report["supersample"], 1 if software else 4, report["device"])
+
+    # The animation key skips "all" when two animations move the same thing; the option plays it
+    # and says so.
+    def test_overlapping_animations_all_notes(self):
+        for count, noted in ((2, True), (1, False)):
+            model = self.tmp / f"moving{count}.gltf"
+            model.write_text(moving_triangle(count))
+            proc = self.run_binary("--output", self.tmp / f"all{count}.png", "--animation", "all", "--backend", "cpu",
+                                   "--size", "16x8", model)
+            self.assert_ok(proc)
+            self.assertEqual(b"move the same parts" in proc.stderr, noted, proc.stderr)
 
     def test_rejected_outputs(self):
         for value, feature in ((str(self.tmp / "f{fram}.png"), "{fram} is not a template"),

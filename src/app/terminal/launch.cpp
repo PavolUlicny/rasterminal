@@ -2,6 +2,8 @@
 
 #include "src/app/terminal/startup.h"
 #include "src/app/terminal/supersample.h"
+#include "src/frame/animation.h"
+#include "src/frame/frame_input.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
 #include "src/import/import.h"
@@ -83,6 +85,11 @@ namespace app
             std::fprintf(err, "note: %s\n", supersample->note->c_str());
         }
         input->supersample = supersample->factor;
+        // The animation key skips "all" for such files; the option plays what it was asked.
+        if (input->animation == frame::ALL_ANIMATIONS && !frame::animations_independent(loaded.scene.metadata))
+        {
+            std::fprintf(err, "note: --animation all: some animations move the same parts, where the last one wins\n");
+        }
         return Launch{ .camera = *camera, .input = *input };
     }
 } // namespace app
