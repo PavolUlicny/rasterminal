@@ -91,7 +91,7 @@ namespace app
         first_look.dither = true; // PNG output dithers (PLAN 5.9)
 
         ProgressLine line(stderr, platform::is_tty(2));
-        auto started = start(settings, file, first_look, pool, line, 0);
+        auto started = start(settings, file, pool, line, 0);
         if (!started)
         {
             return fail(started.error());
@@ -161,7 +161,7 @@ namespace app
                     );
                     runtime.reset();
                     loaded.reset();
-                    auto again = start(settings, file, first_look, pool, line, losses);
+                    auto again = start(settings, file, pool, line, losses);
                     if (!again)
                     {
                         return fail(again.error());

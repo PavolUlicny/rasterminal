@@ -1,7 +1,6 @@
 #pragma once
 
 #include "src/app/terminal/progress_line.h"
-#include "src/frame/look.h"
 #include "src/import/diagnostics.h"
 #include "src/platform/expected.h"
 #include "src/prep/prepared_scene.h"
@@ -52,8 +51,8 @@ namespace app
         double ms = 0.0;
     };
 
-    // The device --gpu and --gpu-validation ask for, with pipelines for `first_look`.
-    [[nodiscard]] render::GpuOptions gpu_options(const viewer::Settings &settings, const frame::Look &first_look);
+    // The device --gpu and --gpu-validation ask for.
+    [[nodiscard]] render::GpuOptions gpu_options(const viewer::Settings &settings);
 
     // The device job's work, run on a thread of its own with platform::WORKER_STACK_BYTES. An
     // exception becomes the fallback reason.
@@ -78,9 +77,8 @@ namespace app
 
     // PLAN 4.2 steps 2 to 4: the load job (import, then preparation, on `pool`) and, for
     // --backend auto and gpu, the device job on its own thread, then the fallback and the upload.
-    // A GPU upload that throws falls back to the CPU as a failed device job does. `first_look` is
-    // the launch look the device job builds pipelines for. Progress goes to `line` while the jobs
-    // run, and the line is clear on return. Errors are the whole message to print after
+    // Where a failed device job falls back to the CPU, so does a GPU upload that throws. Progress
+    // goes to `line` while the jobs run, and the line is clear on return. Errors are the whole message to print after
     // "rasterminal: ", possibly several lines; a device job still running when the load fails is
     // waited for first.
     //
@@ -90,7 +88,6 @@ namespace app
     [[nodiscard]] platform::Expected<std::unique_ptr<Loaded>, std::string> start(
         const viewer::Settings &settings,
         const std::string &file,
-        const frame::Look &first_look,
         platform::ThreadPool &pool,
         ProgressLine &line,
         uint32_t losses

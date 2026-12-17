@@ -1038,6 +1038,7 @@ namespace app
                 frame::FrameDesc desc;
                 m_runtime->update(input, desc);
                 const render::Image &image = m_backend->render(desc);
+                note_truncation(now);
                 m_image = nullptr;
                 m_need.render = true;
 
@@ -1222,6 +1223,12 @@ namespace app
                 m_pacer.started(now);
                 update();
                 m_image = &m_backend->render(m_desc);
+                note_truncation(now);
+            }
+
+            // After a frame, the screen's or a screenshot's.
+            void note_truncation(Clock::time_point now)
+            {
                 if (m_backend->stats().truncated && !m_truncation_shown)
                 {
                     m_truncation_shown = true;
@@ -1426,8 +1433,7 @@ namespace app
                 settings, launched->input, launched->camera, loaded.scene.metadata, defaults.backgrounds
             );
             Loop loop(
-                settings, files, loaded, pool, *session, *presenter, bindings, state, chosen,
-                gpu_options(settings, first_look)
+                settings, files, loaded, pool, *session, *presenter, bindings, state, chosen, gpu_options(settings)
             );
             std::string error;
             try
@@ -1477,7 +1483,7 @@ namespace app
         // The presenter's defaults replace these once the session picks it.
         const frame::Look first_look = viewer::launch_look(settings, viewer::KITTY_DEFAULTS);
         ProgressLine line(stderr, platform::is_tty(2));
-        auto loaded = start(settings, files.front(), first_look, pool, line, 0);
+        auto loaded = start(settings, files.front(), pool, line, 0);
         if (!loaded)
         {
             return fail(loaded.error());

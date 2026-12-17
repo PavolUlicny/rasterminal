@@ -391,7 +391,7 @@ namespace app
         }
 
         ProgressLine line(stderr, platform::is_tty(2));
-        auto loaded = start(settings, file, first_look, pool, line, 0);
+        auto loaded = start(settings, file, pool, line, 0);
         if (!loaded)
         {
             return fail(loaded.error());

@@ -1,7 +1,6 @@
 #include "src/app/terminal/startup.h"
 
 #include "src/app/terminal/progress_line.h"
-#include "src/frame/look.h"
 #include "src/import/context.h"
 #include "src/import/diagnostics.h"
 #include "src/import/decode/image_decode.h"
@@ -221,10 +220,16 @@ namespace app
             return result;
         }
 
-        // The reason, then every device found with its --gpu index.
+        // The reason, then every device found with its --gpu index. Without devices the reason
+        // says why there are none.
         std::string device_error(const render::FallbackReason &reason)
         {
-            return "no GPU backend: " + reason.message + "\nrasterminal: " + render::device_listing(reason.devices);
+            std::string text = "no GPU backend: " + reason.message;
+            if (!reason.devices.empty())
+            {
+                text += "\nrasterminal: " + render::device_listing(reason.devices);
+            }
+            return text;
         }
 
         template <class T> void wait(std::future<T> &job, const platform::Progress &progress, ProgressLine &line)
@@ -262,7 +267,7 @@ namespace app
         }
     } // namespace
 
-    render::GpuOptions gpu_options(const viewer::Settings &settings, const frame::Look &first_look)
+    render::GpuOptions gpu_options(const viewer::Settings &settings)
     {
         render::GpuOptions options;
         if (settings.gpu)
@@ -343,7 +348,6 @@ namespace app
     platform::Expected<std::unique_ptr<Loaded>, std::string> start(
         const viewer::Settings &settings,
         const std::string &file,
-        const frame::Look &first_look,
         platform::ThreadPool &pool,
         ProgressLine &line,
         uint32_t losses
@@ -356,8 +360,7 @@ namespace app
         if (settings.backend != viewer::Backend::Cpu && losses < 2)
         {
             device_job.emplace(
-                platform::WORKER_STACK_BYTES,
-                [options = gpu_options(settings, first_look)] { return create_device(options); }
+                platform::WORKER_STACK_BYTES, [options = gpu_options(settings)] { return create_device(options); }
             );
         }
         platform::StackJob<LoadResult> load_job(
@@ -406,7 +409,7 @@ namespace app
         {
             if (device)
             {
-                if (gpu_required)
+                if (gpu_required || (device->backend.error().unmatched && losses == 0))
                 {
                     return platform::Unexpected{ device_error(device->backend.error()) };
                 }
