@@ -396,6 +396,11 @@ namespace app
         {
             return fail(loaded.error());
         }
+        if (!(*loaded)->lost.empty())
+        {
+            // As for a loss while rendering: the upload and device times span two backends.
+            return fail("--bench: " + (*loaded)->lost.front());
+        }
         const uint64_t auto_budget = settings.bench_graphics
                                          ? sample_budget(protocol(*settings.bench_graphics), (*loaded)->backend->info())
                                          : BENCH_SAMPLE_BUDGET;

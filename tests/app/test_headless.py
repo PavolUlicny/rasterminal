@@ -474,14 +474,16 @@ class HeadlessTest(unittest.TestCase):
         self.assertEqual(err.count("note: the GPU device was lost"), 1, err)
         self.assertEqual(frames, plain_gpu)
 
-    # Times from two devices do not compare, so a loss ends the bench.
+    # Times from two devices do not compare, so a loss ends the bench, also one during the upload.
     def test_bench_stops_on_device_loss(self):
-        proc = self.run_binary("--backend", "gpu", "--gpu", gpu_device(), "--bench", "5", "--bench-warmup", "1",
-                               "--bench-size", "16x8", FIXTURE, env={"RASTERMINAL_GPU_LOSE_AFTER": "2"})
-        self.skip_without_gpu(proc)
-        self.assertEqual(proc.returncode, 1)
-        self.assertEqual(proc.stdout, b"")
-        self.assertIn(b"rasterminal: --bench: the GPU device was lost", proc.stderr)
+        for hook, value in (("RASTERMINAL_GPU_LOSE_AFTER", "2"), ("RASTERMINAL_GPU_LOSE_AFTER_UPLOADS", "0")):
+            with self.subTest(hook=hook):
+                proc = self.run_binary("--backend", "gpu", "--gpu", gpu_device(), "--bench", "5", "--bench-warmup",
+                                       "1", "--bench-size", "16x8", FIXTURE, env={hook: value})
+                self.skip_without_gpu(proc)
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(proc.stdout, b"")
+                self.assertIn(f"rasterminal: --bench: the GPU device was lost ({hook})".encode(), proc.stderr)
 
     # A scene the GPU cannot hold falls back to the CPU under auto, with the reason, and is an
     # error under gpu. A budget of 1 byte holds no scene.
@@ -517,7 +519,7 @@ class HeadlessTest(unittest.TestCase):
         self.skip_without_gpu(proc)
         self.assert_ok(proc)
         err = proc.stderr.decode(errors="replace")
-        lost = "note: the GPU device was lost (RASTERMINAL_GPU_LOSE_AFTER_UPLOADS); uploading the scene again to "
+        lost = "note: the GPU device was lost (RASTERMINAL_GPU_LOSE_AFTER_UPLOADS); continuing on "
         self.assertEqual(err.count(lost + "a new GPU device"), 1, err)
         self.assertEqual(err.count(lost + "the CPU backend"), 1, err)
         self.assertNotIn("using the CPU backend", err)

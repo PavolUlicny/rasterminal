@@ -170,6 +170,13 @@ namespace app
             return platform::path_utf8(platform::utf8_path(path).filename());
         }
 
+        // The bar's message for a lost GPU device: `going` is what the scene does next, on a new
+        // device or the CPU.
+        std::string loss_message(std::string_view going, bool to_gpu)
+        {
+            return "GPU device lost; " + std::string(going) + " on " + (to_gpu ? "a new device" : "the CPU");
+        }
+
         // How often a background load's progress is read, which is also how soon its end is
         // noticed.
         constexpr std::chrono::milliseconds LOAD_POLL{ 100 };
@@ -250,7 +257,7 @@ namespace app
                     }
                     catch (const render::DeviceLost &)
                     {
-                        lose_device("reloading", now);
+                        m_state.show_message({ lose_device("reloading"), viewer::MessageKind::Warning }, now);
                         // A load running or queued installs into the next backend; without one the
                         // file on screen loads again.
                         if (!m_queued && (!m_load || m_load->progress.cancelled()))
@@ -357,9 +364,9 @@ namespace app
 
             // PLAN 5.11.1: the lost backend goes at once, with the image it held, and nothing
             // renders until a load installs into the next one. The first loss starts a new
-            // device; later ones leave the install a CPU backend to make. `going` says what the
-            // scene does next, before "on <the next backend>".
-            void lose_device(std::string_view going, Clock::time_point now)
+            // device; later ones leave the install a CPU backend to make. Returns the bar's
+            // message, which `going` begins.
+            [[nodiscard]] std::string lose_device(std::string_view going)
             {
                 m_image = nullptr;
                 m_backend.reset();
@@ -367,22 +374,19 @@ namespace app
                 // No frame moves the camera for a held key until the install.
                 m_state.release_all();
                 m_mapper.release_all();
-                std::string text = "GPU device lost; " + std::string(going) + " on ";
                 if (m_losses == 1)
                 {
                     m_device_job = std::make_unique<DeviceJob>(
                         platform::WORKER_STACK_BYTES, [options = m_gpu] { return create_device(options); }
                     );
-                    text += "a new device";
                 }
                 else
                 {
                     m_cpu_reason = "the GPU device was lost twice";
-                    text += "the CPU";
                 }
-                m_state.show_message({ std::move(text), viewer::MessageKind::Warning }, now);
                 m_need.clear = true;
                 m_need.render = true;
+                return loss_message(going, m_losses == 1);
             }
 
             // The backend after a loss or a failed GPU upload: the device job's, once it ends,
@@ -415,11 +419,12 @@ namespace app
             }
 
             // Uploads `scene`, making a backend first when there is none; true when it made one.
-            // A loss during the upload counts as the next loss. A GPU that cannot hold the scene
+            // A loss during the upload counts as the next loss, and `lost` gets its message. A GPU
+            // that cannot hold the scene
             // gives way to the CPU as at startup: with --backend auto, or after a loss. Upload only
             // reads the scene, so the CPU backend takes the same one. Other errors end the loop,
             // since the backend may have dropped the old scene already.
-            bool upload(const prep::PreparedScene &scene, Clock::time_point now)
+            bool upload(const prep::PreparedScene &scene, std::vector<std::string> &lost)
             {
                 bool made = false;
                 for (;;)
@@ -437,7 +442,7 @@ namespace app
                     }
                     catch (const render::DeviceLost &)
                     {
-                        lose_device("continuing", now);
+                        lost.push_back(lose_device("continuing"));
                     }
                     catch (const std::exception &e)
                     {
@@ -944,6 +949,7 @@ namespace app
             }
 
             // Uploads the loaded scene and puts it on screen in place of the old one.
+            // `now` is before the upload, which may block on a device job.
             void install(std::unique_ptr<prep::PreparedScene> scene, const Load &load, Clock::time_point now)
             {
                 const std::string name = file_name(m_files[load.file]);
@@ -953,9 +959,11 @@ namespace app
                     m_state.show_message({ name + ": " + launched.error(), viewer::MessageKind::Error }, now);
                     return;
                 }
-                const uint32_t losses = m_losses;
-                const bool new_backend = upload(*scene, now);
+                std::vector<std::string> lost;
+                const bool new_backend = upload(*scene, lost);
                 m_backend->release_uploaded(*scene);
+                // The messages below start their time once the upload is done.
+                now = Clock::now();
                 m_image = nullptr;
                 m_runtime.reset();
                 m_truncation_shown = false;
@@ -974,18 +982,27 @@ namespace app
                 m_mapper.set_first_person(m_state.first_person());
                 // The runtime's notes come with its first update.
                 update();
-                if (load.reload)
+                // The first replaces what the bar showed before the load; later ones queue.
+                bool replaced = false;
+                const auto post = [&](viewer::HudMessage message)
                 {
-                    // After the loss the upload showed, which no frame has drawn yet.
-                    viewer::HudMessage reloaded{ "Reloaded " + name, viewer::MessageKind::Info };
-                    if (m_losses != losses)
+                    if (replaced)
                     {
-                        m_state.queue_message(std::move(reloaded), now);
+                        m_state.queue_message(std::move(message), now);
                     }
                     else
                     {
-                        m_state.show_message(std::move(reloaded), now);
+                        m_state.show_message(std::move(message), now);
+                        replaced = true;
                     }
+                };
+                for (std::string &text : lost)
+                {
+                    post({ std::move(text), viewer::MessageKind::Warning });
+                }
+                if (load.reload)
+                {
+                    post({ "Reloaded " + name, viewer::MessageKind::Info });
                 }
                 if (m_cpu_reason)
                 {
@@ -1445,6 +1462,12 @@ namespace app
             viewer::State state(
                 settings, launched->input, launched->camera, loaded.scene.metadata, defaults.backgrounds
             );
+            // Read before the loop takes the backend.
+            std::vector<std::string> lost;
+            for (size_t i = 0; i < loaded.lost.size(); ++i)
+            {
+                lost.push_back(loss_message("continuing", lost_to_gpu(loaded, i)));
+            }
             Loop loop(
                 settings, files, loaded, pool, *session, *presenter, bindings, state, chosen, gpu_options(settings)
             );
@@ -1455,9 +1478,9 @@ namespace app
                 const frame::Runtime &runtime = loop.prepare();
                 print_notes(runtime.notes(), stderr);
                 const Clock::time_point now = Clock::now();
-                for (const std::string &lost : loaded.lost)
+                for (std::string &text : lost)
                 {
-                    state.queue_message({ lost, viewer::MessageKind::Warning }, now);
+                    state.queue_message({ std::move(text), viewer::MessageKind::Warning }, now);
                 }
                 if (loaded.fallback)
                 {

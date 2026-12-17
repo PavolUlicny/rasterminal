@@ -253,6 +253,11 @@ namespace app
         }
     } // namespace
 
+    bool lost_to_gpu(const Loaded &loaded, size_t i)
+    {
+        return i + 1 < loaded.lost.size() || loaded.backend->info().kind == render::BackendKind::Gpu;
+    }
+
     render::GpuOptions gpu_options(const viewer::Settings &settings)
     {
         render::GpuOptions options;
@@ -427,10 +432,7 @@ namespace app
                 // As for a loss while rendering (PLAN 5.11.1): a new device, then the CPU.
                 out->backend.reset();
                 ++out->losses;
-                out->lost.push_back(
-                    std::string(e.what()) + "; uploading the scene again to " +
-                    (out->losses < 2 ? "a new GPU device" : "the CPU backend")
-                );
+                out->lost.emplace_back(e.what());
                 if (out->losses < 2)
                 {
                     DeviceResult made = create_device(gpu_options(settings));

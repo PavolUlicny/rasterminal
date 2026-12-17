@@ -41,12 +41,16 @@ namespace app
         importer::Diagnostics import_notes;
         // Why the CPU backend runs though --backend asked for a GPU, when it fell back.
         std::optional<std::string> fallback;
-        // GPU devices lost so far: start's `losses` and those lost during its upload, which `lost`
-        // has a note for each of.
+        // GPU devices lost so far: start's `losses` and those lost during its upload. `lost` has
+        // why each of the latter was lost, in order.
         uint32_t losses = 0;
         std::vector<std::string> lost;
         StartupTimes times;
     };
+
+    // Whether the upload went on to a new GPU device after `loaded.lost[i]`, rather than to the
+    // CPU backend.
+    [[nodiscard]] bool lost_to_gpu(const Loaded &loaded, size_t i);
 
     // The device job's result (PLAN 4.2 step 3).
     struct DeviceResult

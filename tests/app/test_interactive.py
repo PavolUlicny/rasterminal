@@ -572,11 +572,15 @@ class InteractiveTest(unittest.TestCase):
         self.assertNotIn("VUID", viewer.error_text())
         self.quit(viewer)
 
-    def start_gpu(self, *args, lose_after, **kwargs):
-        """The viewer on the GPU with RASTERMINAL_GPU_LOSE_AFTER, once it has drawn its first
-        frame; skips without a device."""
+    def start_gpu(self, *args, lose_after=None, lose_after_uploads=None, **kwargs):
+        """The viewer on the GPU with the RASTERMINAL_GPU_LOSE_AFTER hooks given, once it has drawn
+        its first frame; skips without a device."""
         device = os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
-        env = {"RASTERMINAL_GPU_LOSE_AFTER": str(lose_after)}
+        env = {}
+        if lose_after is not None:
+            env["RASTERMINAL_GPU_LOSE_AFTER"] = str(lose_after)
+        if lose_after_uploads is not None:
+            env["RASTERMINAL_GPU_LOSE_AFTER_UPLOADS"] = str(lose_after_uploads)
         viewer = Viewer("--backend", "gpu", "--gpu", device, "--graphics", "blocks", *args, cols=160, env=env,
                         **kwargs)
         self.addCleanup(viewer.close)
@@ -708,46 +712,22 @@ class InteractiveTest(unittest.TestCase):
     # the hook loses every backend's first upload, so the second device is lost too and the CPU
     # draws.
     def test_device_loss_during_the_startup_upload(self):
-        device = os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
-        viewer = Viewer("--backend", "gpu", "--gpu", device, "--graphics", "blocks", cols=160,
-                        env={"RASTERMINAL_GPU_LOSE_AFTER_UPLOADS": "0"})
-        self.addCleanup(viewer.close)
-        start = time.monotonic()
-        while not viewer.frames() and viewer.shell.poll() is None and time.monotonic() - start < TIMEOUT:
-            time.sleep(0.05)
-        if not viewer.frames():
-            result = viewer.finish()
-            reason = viewer.error_text()
-            if result == "exit 1" and "no GPU backend" in reason and not gpu_required():
-                self.skipTest(reason.strip())
-            self.fail(f"{result}: {reason}")
-        viewer.wait_frame(image_frame)
-        viewer.wait_for(lambda out: b"uploading the scene again to a new GPU device" in out)
-        viewer.wait_for(lambda out: b"uploading the scene again to the CPU backend" in out)
+        viewer = self.start_gpu(lose_after_uploads=0)
+        viewer.wait_for(lambda out: b"GPU device lost; continuing on a new device" in out)
+        viewer.wait_for(lambda out: b"GPU device lost; continuing on the CPU" in out)
         self.quit(viewer)
 
     # A device lost during an install's upload: the install goes on to the next backend rather
-    # than loading the file again. Each backend completes one upload, so the reload's upload loses
-    # the first device and the new one takes the scene.
+    # than loading the file again, and the bar shows the loss before "Reloaded". Each backend
+    # completes one upload, so the reload's upload loses the first device and the new one takes
+    # the scene.
     def test_device_loss_during_a_reload_upload(self):
-        device = os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
-        viewer = Viewer("--backend", "gpu", "--gpu", device, "--graphics", "blocks", cols=160,
-                        env={"RASTERMINAL_GPU_LOSE_AFTER_UPLOADS": "1"})
-        self.addCleanup(viewer.close)
-        start = time.monotonic()
-        while not viewer.frames() and viewer.shell.poll() is None and time.monotonic() - start < TIMEOUT:
-            time.sleep(0.05)
-        if not viewer.frames():
-            result = viewer.finish()
-            reason = viewer.error_text()
-            if result == "exit 1" and "no GPU backend" in reason and not gpu_required():
-                self.skipTest(reason.strip())
-            self.fail(f"{result}: {reason}")
-        viewer.wait_frame(image_frame)
+        viewer = self.start_gpu(lose_after_uploads=1)
         mark = viewer.size()
         viewer.send(b"\x12")
         viewer.wait_for(lambda out: b"GPU device lost; continuing on a new device" in out, mark)
-        viewer.wait_for(lambda out: b"Reloaded spot_wide.gltf" in out, mark)
+        lost = viewer.since(mark).index(b"GPU device lost; continuing on a new device")
+        viewer.wait_for(lambda out: b"Reloaded spot_wide.gltf" in out, mark + lost)
         viewer.wait_frame(image_frame, mark)
         time.sleep(0.3)
         self.assertNotIn(b"CPU backend", viewer.since(0))
