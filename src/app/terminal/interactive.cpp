@@ -204,8 +204,8 @@ namespace app
                 render::GpuOptions gpu
             )
                 : m_pool(pool), m_files(std::move(files)), m_loaded(loaded), m_scene(&loaded.scene),
-                  m_backend(std::move(loaded.backend)), m_gpu(std::move(gpu)), m_protocol(protocol), m_session(session),
-                  m_reader(session.input_reader()),
+                  m_backend(std::move(loaded.backend)), m_gpu(std::move(gpu)), m_protocol(protocol),
+                  m_losses(loaded.losses), m_session(session), m_reader(session.input_reader()),
                   // Releases wait for the flags reply to the session's push.
                   m_mapper(bindings, { .no_input = !settings.input }),
                   // Pixel mouse reports reach the pointer conversion only with input on.
@@ -219,7 +219,6 @@ namespace app
                                  .auto_budget = sample_budget(protocol, m_backend->info()),
                                  .note = {} }
             {
-                m_losses = loaded.losses;
                 m_mapper.set_first_person(state.first_person());
                 m_state.set_hint_keys(first_key(bindings, "help"), first_key(bindings, "toggle-play"));
                 if (settings.watch)
@@ -1359,11 +1358,11 @@ namespace app
             std::unique_ptr<render::Backend> m_backend;
             // The GPU backend after a first loss, which the next install waits for.
             std::unique_ptr<DeviceJob> m_device_job;
-            uint32_t m_losses = 0; // GPU devices lost in this session
             // Why the next install makes a CPU backend, for the HUD once it is on screen.
             std::optional<std::string> m_cpu_reason;
             render::GpuOptions m_gpu;
             output::Protocol m_protocol;
+            uint32_t m_losses; // GPU devices lost in this session
             std::unique_ptr<Load> m_load;
             std::optional<FileRequest> m_queued; // asked for while m_load runs, which it replaces
             Clock::time_point m_load_poll;
@@ -1371,13 +1370,13 @@ namespace app
             terminal::Session &m_session;
             terminal::InputReader m_reader;
             input::Mapper m_mapper;
-            bool m_cell_size_used; // the presenter or the pointer conversion reads the cell size
+            bool m_cell_size_used;           // the presenter or the pointer conversion reads the cell size
+            bool m_truncation_shown = false; // TRUNCATED_NOTE, once per scene
             output::Presenter &m_presenter;
             ui::TerminalCells m_cells;
             viewer::State &m_state;
             const viewer::Settings &m_settings;
             std::unique_ptr<frame::Runtime> m_runtime; // reads *m_scene
-            bool m_truncation_shown = false;           // TRUNCATED_NOTE, once per scene
             frame::FrameDesc m_desc;
             FpsCounter m_fps;
             FramePacer m_pacer;
@@ -1464,6 +1463,7 @@ namespace app
             );
             // Read before the loop takes the backend.
             std::vector<std::string> lost;
+            lost.reserve(loaded.lost.size());
             for (size_t i = 0; i < loaded.lost.size(); ++i)
             {
                 lost.push_back(loss_message("continuing", lost_to_gpu(loaded, i)));
