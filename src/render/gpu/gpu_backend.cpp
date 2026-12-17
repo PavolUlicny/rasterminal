@@ -9,6 +9,7 @@
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
+#include "src/frame/shadows.h"
 #include "src/platform/progress.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
@@ -61,9 +62,43 @@ namespace render
         // What Limits states per render pixel. An output pixel's bytes count as a render pixel's,
         // which bounds them at every factor.
         constexpr uint32_t TARGET_BYTES_PER_PIXEL = RENDER_BYTES_PER_PIXEL + OUTPUT_BYTES_PER_PIXEL;
+        // The upload does not know the first frame's look, so its reserve counts every target a
+        // look can add.
+        constexpr uint32_t RESERVE_BYTES_PER_PIXEL =
+            TARGET_BYTES_PER_PIXEL + gpu::AO_BYTES_PER_PIXEL + gpu::FXAA_BYTES_PER_PIXEL + gpu::WIRE_BYTES_PER_PIXEL;
+        // Every shadow map slot at the largest map: a D32 orthographic map outweighs a cube's six
+        // faces and a perspective map.
+        static_assert(
+            frame::ORTHOGRAPHIC_MAP_SIZE * frame::ORTHOGRAPHIC_MAP_SIZE >=
+            6 * frame::CUBE_FACE_SIZE * frame::CUBE_FACE_SIZE
+        );
+        constexpr uint64_t SHADOW_RESERVE_BYTES = uint64_t{ gpu::SHADOW_MAP_SLOTS } * frame::ORTHOGRAPHIC_MAP_SIZE *
+                                                  frame::ORTHOGRAPHIC_MAP_SIZE * sizeof(float);
         constexpr const char *READBACK_PASS = "readback";
 
         using Clock = std::chrono::steady_clock;
+
+        // The RASTERMINAL_GPU_LOSE_AFTER* hooks: the frames and uploads a backend completes before
+        // it acts lost.
+        struct LossHooks
+        {
+            std::optional<uint64_t> frames;
+            std::optional<uint64_t> uploads;
+        };
+
+        // Counts one call against `left`, throwing the hook's loss when none are left.
+        void spend(std::optional<uint64_t> &left, const char *hook)
+        {
+            if (!left)
+            {
+                return;
+            }
+            if (*left == 0)
+            {
+                throw DeviceLost(std::string("the GPU device was lost (") + hook + ")");
+            }
+            --*left;
+        }
 
         // Assigning {} to a vector keeps its buffer; a swap with an empty one frees it.
         template <class T> void release(std::vector<T> &values)
@@ -74,17 +109,16 @@ namespace render
         class GpuBackend final : public Backend
         {
           public:
-            // With `lose_after`, the backend renders that many frames and then acts lost.
             GpuBackend(
                 std::unique_ptr<gpu::Device> device,
                 const gpu::TransparencyOptions &transparency,
                 const gpu::AoOptions &ao,
-                std::optional<uint64_t> lose_after
+                const LossHooks &losses
             )
                 : m_device(std::move(device)), m_geometry(*m_device), m_materials(*m_device), m_environments(*m_device),
                   m_visibility(*m_device), m_shadows(*m_device), m_ao(*m_device, ao), m_shading(*m_device),
                   m_transparency(*m_device, transparency.pool_limit), m_wire(*m_device), m_post(*m_device),
-                  m_report(transparency.report), m_lose_after(lose_after)
+                  m_report(transparency.report), m_loss_hooks(losses)
             {
             }
 
@@ -98,7 +132,13 @@ namespace render
             // Geometry, materials with their textures, and the environments.
             void upload(const prep::PreparedScene &scene, platform::Progress &progress) override
             {
-                guarded([&] { upload_scene(scene, progress); });
+                guarded(
+                    [&]
+                    {
+                        spend(m_loss_hooks.uploads, "RASTERMINAL_GPU_LOSE_AFTER_UPLOADS");
+                        upload_scene(scene, progress);
+                    }
+                );
             }
 
             void release_uploaded(prep::PreparedScene &scene) override
@@ -137,14 +177,7 @@ namespace render
                 guarded(
                     [&]
                     {
-                        if (m_lose_after)
-                        {
-                            if (*m_lose_after == 0)
-                            {
-                                throw DeviceLost("the GPU device was lost (RASTERMINAL_GPU_LOSE_AFTER)");
-                            }
-                            --*m_lose_after;
-                        }
+                        spend(m_loss_hooks.frames, "RASTERMINAL_GPU_LOSE_AFTER");
                         render_frame(frame);
                     }
                 );
@@ -430,10 +463,10 @@ namespace render
 
             // The levels each material texture uploads, and the notes when they are fewer than
             // prepared (PLAN 5.11.1). Textures fit what the budget leaves after the geometry, the
-            // environments and a reserve for render targets: the current ones, or a 1920 by 1080
-            // frame at factor 1 with this scene's bytes per pixel when that is more, so the first
-            // frame and a default screenshot fit. Call once the upload has released the targets
-            // that depend on the scene.
+            // environments and a reserve for render targets: the shadow maps, and the current
+            // targets or a 1920 by 1080 frame at factor 1 with every look's targets, whichever is
+            // more, so the first frame and a default screenshot fit. Call once the upload has
+            // released the shadow maps and the targets that depend on the scene.
             gpu::TexturePlan plan_textures(const prep::PreparedScene &scene)
             {
                 constexpr uint64_t mebibyte = uint64_t{ 1 } << 20U;
@@ -441,7 +474,9 @@ namespace render
                 const gpu::DeviceInfo &device = m_device->info();
                 const uint64_t geometry = gpu::SceneGeometry::bytes_needed(scene);
                 const uint64_t environments = gpu::Environments::bytes_needed(scene);
-                const uint64_t reserve = std::max(target_bytes(), reserve_pixels * limits().target_bytes_per_pixel);
+                const uint64_t per_pixel =
+                    RESERVE_BYTES_PER_PIXEL + (m_blend_scene ? gpu::TRANSPARENCY_BYTES_PER_PIXEL : 0);
+                const uint64_t reserve = std::max(target_bytes(), reserve_pixels * per_pixel) + SHADOW_RESERVE_BYTES;
                 const uint64_t fixed = geometry + environments + reserve;
                 const uint64_t budget = device.memory_budget;
                 const uint64_t available = budget > fixed ? budget - fixed : 0;
@@ -685,8 +720,8 @@ namespace render
             uint32_t m_capacity_height = 0;
             uint32_t m_render_capacity_width = 0; // the largest render size, which the targets keep
             uint32_t m_render_capacity_height = 0;
-            uint32_t m_supersample = 1;           // of the last frame
-            std::optional<uint64_t> m_lose_after; // frames left before RASTERMINAL_GPU_LOSE_AFTER loses the device
+            uint32_t m_supersample = 1; // of the last frame
+            LossHooks m_loss_hooks;     // what is left of them
             // Why the device is lost; the const pixel queries find losses too.
             mutable std::optional<std::string> m_lost;
             std::vector<gpu::Pass> m_passes;
@@ -704,12 +739,11 @@ namespace render
             return request;
         }
 
-        // With `lose_after`, the backend renders that many frames and then acts lost.
         platform::Expected<std::unique_ptr<Backend>, FallbackReason> make_backend(
             const gpu::DeviceRequest &request,
             const gpu::TransparencyOptions &transparency,
             const gpu::AoOptions &ao,
-            std::optional<uint64_t> lose_after
+            const LossHooks &losses
         )
         {
             platform::Expected<std::unique_ptr<gpu::Device>, gpu::DeviceError> device =
@@ -724,7 +758,7 @@ namespace render
             try
             {
                 return std::unique_ptr<Backend>(
-                    std::make_unique<GpuBackend>(std::move(*device), transparency, ao, lose_after)
+                    std::make_unique<GpuBackend>(std::move(*device), transparency, ao, losses)
                 );
             }
             catch (const std::exception &e)
@@ -765,7 +799,7 @@ namespace render
     platform::Expected<std::unique_ptr<Backend>, FallbackReason>
     gpu::create_gpu_backend(const GpuOptions &options, const TransparencyOptions &transparency, const AoOptions &ao)
     {
-        return make_backend(request_of(options), transparency, ao, std::nullopt);
+        return make_backend(request_of(options), transparency, ao, {});
     }
 
     // The test hooks (CONTRIBUTING.md) apply only here, to the backends the program makes.
@@ -774,7 +808,8 @@ namespace render
         const auto budget = hook("RASTERMINAL_GPU_MEMORY_BUDGET", 1);
         const auto pool = hook("RASTERMINAL_GPU_POOL_LIMIT", 1);
         const auto lose_after = hook("RASTERMINAL_GPU_LOSE_AFTER", 0);
-        for (const auto *parsed : { &budget, &pool, &lose_after })
+        const auto lose_after_uploads = hook("RASTERMINAL_GPU_LOSE_AFTER_UPLOADS", 0);
+        for (const auto *parsed : { &budget, &pool, &lose_after, &lose_after_uploads })
         {
             if (!*parsed)
             {
@@ -785,7 +820,9 @@ namespace render
         request.memory_budget = budget->value_or(0);
         gpu::TransparencyOptions transparency;
         transparency.pool_limit = pool->value_or(0);
-        return make_backend(request, transparency, {}, *lose_after);
+        return make_backend(
+            request, transparency, {}, LossHooks{ .frames = *lose_after, .uploads = *lose_after_uploads }
+        );
     }
 #else
     platform::Expected<std::unique_ptr<Backend>, FallbackReason> create_gpu_backend(const GpuOptions & /*options*/)

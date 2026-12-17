@@ -5,6 +5,7 @@
 #include "src/prep/texture_mips.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_materials.h"
+#include "src/render/gpu/vulkan/device.h"
 
 #include "rasterminal_tests_shaders.h"
 
@@ -393,4 +394,38 @@ TEST(gpu_layer, rgba16_unorm_samples_keep_sixteen_bits)
         }
     }
     gpu.expect_clean();
+}
+
+// The backend tells a lost device from other failures by this type alone (render::DeviceLost).
+TEST(gpu_layer, check_result_reports_a_lost_device_as_device_lost_error)
+{
+    bool lost = false;
+    try
+    {
+        render::gpu::vulkan::check_result(VK_ERROR_DEVICE_LOST, "vkQueueSubmit");
+    }
+    catch (const render::gpu::DeviceLostError &e)
+    {
+        lost = std::string(e.what()).find("vkQueueSubmit") != std::string::npos;
+    }
+    ASSERT_TRUE(lost);
+
+    std::string message;
+    try
+    {
+        render::gpu::vulkan::check_result(VK_ERROR_OUT_OF_DEVICE_MEMORY, "vkAllocateMemory");
+    }
+    catch (const render::gpu::DeviceLostError &)
+    {
+        ASSERT_FAIL("an out-of-memory result was reported as a lost device");
+    }
+    catch (const std::runtime_error &e)
+    {
+        message = e.what();
+    }
+    if (message != "vkAllocateMemory failed (VK_ERROR_OUT_OF_DEVICE_MEMORY)")
+    {
+        ASSERT_FAIL("unexpected message '" + message + "'");
+    }
+    render::gpu::vulkan::check_result(VK_SUCCESS, "vkDeviceWaitIdle");
 }
