@@ -32,6 +32,10 @@ except ImportError:  # Windows, where a thread's default stack is 1 MiB and no l
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "tests/fixtures/spot_wide.gltf"
 LAVAPIPE = Path("/usr/share/vulkan/icd.d/lvp_icd.json")
+# The TSan run hides the Vulkan drivers with a missing VK_DRIVER_FILES: a driver is uninstrumented
+# code TSan reports races in. Tests that point the loader at lavapipe skip there too.
+HIDDEN_DRIVERS = os.environ.get("VK_DRIVER_FILES", "") != "" and not Path(os.environ["VK_DRIVER_FILES"]).exists()
+USE_LAVAPIPE = LAVAPIPE.exists() and not HIDDEN_DRIVERS
 TIMEOUT = 300
 
 RASTERMINAL = None
@@ -352,7 +356,7 @@ class HeadlessTest(unittest.TestCase):
         self.assertFalse(path.exists())
 
     # Auto never picks a CPU-type device, so lavapipe alone lists it without using it.
-    @unittest.skipUnless(LAVAPIPE.exists(), "lavapipe is not installed")
+    @unittest.skipUnless(USE_LAVAPIPE, "lavapipe is not installed, or the run hides Vulkan drivers")
     def test_gpu_backend_lists_the_devices_it_found(self):
         proc, _ = self.output("lvp.png", "--backend", "gpu", "--size", "8x8", env={"VK_DRIVER_FILES": str(LAVAPIPE)})
         err = proc.stderr.decode(errors="replace")
@@ -373,7 +377,7 @@ class HeadlessTest(unittest.TestCase):
 
     # A --gpu that names no device is a mistake in the options, which auto does not hide behind
     # the CPU; a named device the build cannot use still falls back.
-    @unittest.skipUnless(LAVAPIPE.exists(), "lavapipe is not installed")
+    @unittest.skipUnless(USE_LAVAPIPE, "lavapipe is not installed, or the run hides Vulkan drivers")
     def test_auto_backend_rejects_a_gpu_naming_no_device(self):
         env = {"VK_DRIVER_FILES": str(LAVAPIPE)}
         for selector, reason in (("7", "no Vulkan device has index 7"),

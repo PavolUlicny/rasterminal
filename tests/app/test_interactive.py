@@ -26,7 +26,7 @@ import time
 import unittest
 from pathlib import Path
 
-from test_headless import LAVAPIPE, moving_triangle, read_png, triangle_soup
+from test_headless import moving_triangle, read_png, triangle_soup
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "tests/fixtures/spot_wide.gltf"
