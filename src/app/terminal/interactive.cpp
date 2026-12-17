@@ -62,6 +62,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -211,6 +212,7 @@ namespace app
                                  .auto_budget = sample_budget(protocol, m_backend->info()),
                                  .note = {} }
             {
+                m_losses = loaded.losses;
                 m_mapper.set_first_person(state.first_person());
                 m_state.set_hint_keys(first_key(bindings, "help"), first_key(bindings, "toggle-play"));
                 if (settings.watch)
@@ -248,7 +250,7 @@ namespace app
                     }
                     catch (const render::DeviceLost &)
                     {
-                        lose_device(now);
+                        lose_device("reloading", now);
                         // A load running or queued installs into the next backend; without one the
                         // file on screen loads again.
                         if (!m_queued && (!m_load || m_load->progress.cancelled()))
@@ -355,8 +357,9 @@ namespace app
 
             // PLAN 5.11.1: the lost backend goes at once, with the image it held, and nothing
             // renders until a load installs into the next one. The first loss starts a new
-            // device; later ones leave the install a CPU backend to make.
-            void lose_device(Clock::time_point now)
+            // device; later ones leave the install a CPU backend to make. `going` says what the
+            // scene does next, before "on <the next backend>".
+            void lose_device(std::string_view going, Clock::time_point now)
             {
                 m_image = nullptr;
                 m_backend.reset();
@@ -364,7 +367,7 @@ namespace app
                 // No frame moves the camera for a held key until the install.
                 m_state.release_all();
                 m_mapper.release_all();
-                std::string text = "GPU device lost; reloading on ";
+                std::string text = "GPU device lost; " + std::string(going) + " on ";
                 if (m_losses == 1)
                 {
                     m_device_job = std::make_unique<DeviceJob>(
@@ -434,7 +437,7 @@ namespace app
                     }
                     catch (const render::DeviceLost &)
                     {
-                        lose_device(now);
+                        lose_device("continuing", now);
                     }
                     catch (const std::exception &e)
                     {
@@ -950,6 +953,7 @@ namespace app
                     m_state.show_message({ name + ": " + launched.error(), viewer::MessageKind::Error }, now);
                     return;
                 }
+                const uint32_t losses = m_losses;
                 const bool new_backend = upload(*scene, now);
                 m_backend->release_uploaded(*scene);
                 m_image = nullptr;
@@ -972,7 +976,16 @@ namespace app
                 update();
                 if (load.reload)
                 {
-                    m_state.show_message({ "Reloaded " + name, viewer::MessageKind::Info }, now);
+                    // After the loss the upload showed, which no frame has drawn yet.
+                    viewer::HudMessage reloaded{ "Reloaded " + name, viewer::MessageKind::Info };
+                    if (m_losses != losses)
+                    {
+                        m_state.queue_message(std::move(reloaded), now);
+                    }
+                    else
+                    {
+                        m_state.show_message(std::move(reloaded), now);
+                    }
                 }
                 if (m_cpu_reason)
                 {
@@ -1442,6 +1455,10 @@ namespace app
                 const frame::Runtime &runtime = loop.prepare();
                 print_notes(runtime.notes(), stderr);
                 const Clock::time_point now = Clock::now();
+                for (const std::string &lost : loaded.lost)
+                {
+                    state.queue_message({ lost, viewer::MessageKind::Warning }, now);
+                }
                 if (loaded.fallback)
                 {
                     state.queue_message({ "CPU backend: " + *loaded.fallback, viewer::MessageKind::Warning }, now);

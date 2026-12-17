@@ -134,12 +134,13 @@ namespace app
         try
         {
             bool truncated = false;
-            uint32_t losses = 0;
+            uint32_t losses = loaded->losses;
+            bool reloaded = false; // the runtime notes print once, before the first frame
             for (uint64_t f = 0; f < sequence.count;)
             {
                 input.time = sequence.time(f);
                 runtime->update(input, desc);
-                if (f == 0 && losses == 0)
+                if (f == 0 && !reloaded)
                 {
                     print_notes(runtime->notes(), stderr);
                 }
@@ -167,19 +168,16 @@ namespace app
                         return fail(again.error());
                     }
                     loaded = std::move(*again);
-                    if (loaded->fallback && losses == 1)
-                    {
-                        note("using the CPU backend: " + *loaded->fallback);
-                    }
-                    print_notes(loaded->backend->upload_notes(), stderr);
-                    const auto supersample = choose_supersample(
-                        settings.supersample, PNG_SAMPLE_BUDGET, size.width, size.height, loaded->backend->limits()
-                    );
+                    losses = loaded->losses;
+                    reloaded = true;
+                    print_backend_notes(*loaded, stderr);
+                    const auto supersample =
+                        fit_supersample(settings, PNG_SAMPLE_BUDGET, size.width, size.height, *loaded->backend, stderr);
                     if (!supersample)
                     {
                         return fail(supersample.error());
                     }
-                    input.supersample = supersample->factor;
+                    input.supersample = *supersample;
                     runtime = std::make_unique<frame::Runtime>(loaded->scene, &pool);
                     continue;
                 }

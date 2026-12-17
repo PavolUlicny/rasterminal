@@ -44,6 +44,38 @@ namespace app
         }
     }
 
+    void print_backend_notes(const Loaded &loaded, std::FILE *err)
+    {
+        print_notes(loaded.lost, err);
+        // After two losses the last loss note already names the CPU backend.
+        if (loaded.fallback && loaded.losses < 2)
+        {
+            std::fprintf(err, "note: using the CPU backend: %s\n", loaded.fallback->c_str());
+        }
+        print_notes(loaded.backend->upload_notes(), err);
+    }
+
+    platform::Expected<uint32_t, std::string> fit_supersample(
+        const viewer::Settings &settings,
+        uint64_t auto_budget,
+        uint32_t width,
+        uint32_t height,
+        const render::Backend &backend,
+        std::FILE *err
+    )
+    {
+        const auto supersample = choose_supersample(settings.supersample, auto_budget, width, height, backend.limits());
+        if (!supersample)
+        {
+            return platform::Unexpected{ supersample.error() };
+        }
+        if (supersample->note)
+        {
+            std::fprintf(err, "note: %s\n", supersample->note->c_str());
+        }
+        return supersample->factor;
+    }
+
     platform::Expected<Launch, std::string> launch(
         const viewer::Settings &settings,
         const Loaded &loaded,
@@ -54,13 +86,9 @@ namespace app
         std::FILE *err
     )
     {
-        if (loaded.fallback)
-        {
-            std::fprintf(err, "rasterminal: using the CPU backend: %s\n", loaded.fallback->c_str());
-        }
         importer::print_diagnostics(loaded.import_notes, err);
         print_notes(loaded.scene.notes, err);
-        print_notes(loaded.backend->upload_notes(), err);
+        print_backend_notes(loaded, err);
 
         // The prepared scene has no bounds of its own: the frame module places it for --up.
         const prep::WorldBounds bounds = frame::world_bounds(loaded.scene, settings.up);
@@ -75,17 +103,12 @@ namespace app
         {
             return platform::Unexpected{ std::move(input.error()) };
         }
-        const auto supersample =
-            choose_supersample(settings.supersample, auto_budget, width, height, loaded.backend->limits());
+        const auto supersample = fit_supersample(settings, auto_budget, width, height, *loaded.backend, err);
         if (!supersample)
         {
             return platform::Unexpected{ supersample.error() };
         }
-        if (supersample->note)
-        {
-            std::fprintf(err, "note: %s\n", supersample->note->c_str());
-        }
-        input->supersample = supersample->factor;
+        input->supersample = *supersample;
         // The animation key skips "all" for such files; the option plays what it was asked.
         if (input->animation == frame::ALL_ANIMATIONS && !frame::animations_independent(loaded.scene.metadata))
         {

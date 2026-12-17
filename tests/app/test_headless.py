@@ -9,6 +9,7 @@ RASTERMINAL_REQUIRE_GPU=1.
 """
 
 import argparse
+import array
 import base64
 import json
 import math
@@ -125,38 +126,25 @@ def textured_quad(image_uri):
     return json.dumps(gltf)
 
 
-def png_bytes(width, height):
-    """An 8-bit RGB PNG of one color."""
-    rows = b"".join(b"\x00" + b"\x80\x40\x20" * width for _ in range(height))
-
-    def chunk(kind, body):
-        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
-
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
-
-
-def wide_texture_triangle(width):
-    """A glTF triangle whose base color texture is `width` pixels wide and one high."""
-    data = struct.pack("<9f", -0.5, -0.5, 0, 0.5, -0.5, 0, 0, 0.5, 0) + struct.pack("<6f", 0, 0, 1, 0, 0, 1)
+def triangle_soup(count, bin_name):
+    """A glTF of `count` separate triangles in a row along +x, with its buffer in the file
+    `bin_name` beside it; returns the glTF and the buffer's bytes."""
+    data = array.array("f")
+    for i in range(count):
+        x = i * 0.001
+        data.extend((x, 0, 0, x + 0.001, 0, 0, x, 0.001, 0))
     gltf = {
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0}],
-        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "material": 0}]}],
-        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
-        "textures": [{"source": 0}],
-        "images": [{"uri": "data:image/png;base64," + base64.b64encode(png_bytes(width, 1)).decode()}],
-        "buffers": [{"byteLength": len(data),
-                     "uri": "data:application/octet-stream;base64," + base64.b64encode(data).decode()}],
-        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36},
-                        {"buffer": 0, "byteOffset": 36, "byteLength": 24}],
-        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
-                       "min": [-0.5, -0.5, 0], "max": [0.5, 0.5, 0]},
-                      {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "buffers": [{"byteLength": len(data) * 4, "uri": bin_name}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(data) * 4}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": count * 3, "type": "VEC3",
+                       "min": [0, 0, 0], "max": [count * 0.001, 0.001, 0]}],
     }
-    return json.dumps(gltf)
+    return json.dumps(gltf), data.tobytes()
 
 
 def read_png(path):
@@ -377,7 +365,7 @@ class HeadlessTest(unittest.TestCase):
                                  env={"VK_DRIVER_FILES": str(self.tmp / "missing_icd.json")})
         self.assert_ok(proc)
         err = proc.stderr.decode(errors="replace")
-        self.assertEqual(err.count("rasterminal: using the CPU backend: "), 1, err)
+        self.assertEqual(err.count("note: using the CPU backend: "), 1, err)
         cpu, cpu_path = self.output("cpu.png", "--backend", "cpu", "--size", "64x48")
         self.assert_ok(cpu)
         self.assertEqual(path.read_bytes(), cpu_path.read_bytes())
@@ -496,29 +484,46 @@ class HeadlessTest(unittest.TestCase):
         self.assertIn(b"rasterminal: --bench: the GPU device was lost", proc.stderr)
 
     # A scene the GPU cannot hold falls back to the CPU under auto, with the reason, and is an
-    # error under gpu. lavapipe's textures stop at 16384 pixels, and the CPU backend takes 32768.
-    # RASTERMINAL_GPU_MEMORY_BUDGET=1 leaves no room for the geometry where the budget hook exists.
-    @unittest.skipUnless(LAVAPIPE.exists(), "lavapipe is not installed")
+    # error under gpu. A budget of 1 byte holds no scene.
     def test_upload_falls_back_to_the_cpu(self):
-        model = self.tmp / "wide.gltf"
-        model.write_text(wide_texture_triangle(32768))
-        env = {"VK_DRIVER_FILES": str(LAVAPIPE), "RASTERMINAL_GPU_MEMORY_BUDGET": "1"}
-        args = ("--gpu", "llvmpipe", "--size", "32x24")
+        model = self.tmp / "moving.gltf"
+        model.write_text(moving_triangle())
+        env = {"RASTERMINAL_GPU_MEMORY_BUDGET": "1"}
+        args = ("--gpu", gpu_device(), "--size", "32x24")
+        gpu = self.tmp / "gpu.png"
+        proc = self.run_binary("--output", gpu, "--backend", "gpu", *args, model, env=env)
+        self.skip_without_gpu(proc)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(b"rasterminal: upload: the scene needs ", proc.stderr)
+        self.assertFalse(gpu.exists())
         auto = self.tmp / "auto.png"
         proc = self.run_binary("--output", auto, "--backend", "auto", *args, model, env=env)
-        err = proc.stderr.decode(errors="replace")
-        if "this build has no GPU backend" in err:
-            self.skipTest("built without RASTERMINAL_GPU")
         self.assert_ok(proc)
-        self.assertEqual(err.count("rasterminal: using the CPU backend: "), 1, err)
+        err = proc.stderr.decode(errors="replace")
+        self.assertEqual(err.count("note: using the CPU backend: the scene needs "), 1, err)
         cpu = self.tmp / "cpu.png"
         self.assert_ok(self.run_binary("--output", cpu, "--backend", "cpu", "--size", "32x24", model))
         self.assertEqual(auto.read_bytes(), cpu.read_bytes())
-        gpu = self.tmp / "gpu.png"
-        proc = self.run_binary("--output", gpu, "--backend", "gpu", *args, model, env=env)
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn(b"rasterminal: upload: ", proc.stderr)
-        self.assertFalse(gpu.exists())
+
+    # A device lost during the startup upload counts as a loss: the upload goes to a new device,
+    # and after a second loss to the CPU, whose frame matches a plain run. At 0 the hook loses
+    # every backend's first upload.
+    def test_output_recovers_from_device_loss_during_the_upload(self):
+        model = self.tmp / "moving.gltf"
+        model.write_text(moving_triangle())
+        path = self.tmp / "lost.png"
+        proc = self.run_binary("--output", path, "--backend", "gpu", "--gpu", gpu_device(), "--size", "32x24", model,
+                               env={"RASTERMINAL_GPU_LOSE_AFTER_UPLOADS": "0"})
+        self.skip_without_gpu(proc)
+        self.assert_ok(proc)
+        err = proc.stderr.decode(errors="replace")
+        lost = "note: the GPU device was lost (RASTERMINAL_GPU_LOSE_AFTER_UPLOADS); uploading the scene again to "
+        self.assertEqual(err.count(lost + "a new GPU device"), 1, err)
+        self.assertEqual(err.count(lost + "the CPU backend"), 1, err)
+        self.assertNotIn("using the CPU backend", err)
+        plain = self.tmp / "plain.png"
+        self.assert_ok(self.run_binary("--output", plain, "--backend", "cpu", "--size", "32x24", model))
+        self.assertEqual(path.read_bytes(), plain.read_bytes())
 
     # The animation key skips "all" when two animations move the same thing; the option plays it
     # and says so.

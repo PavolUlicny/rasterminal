@@ -26,7 +26,7 @@ import time
 import unittest
 from pathlib import Path
 
-from test_headless import LAVAPIPE, moving_triangle, read_png, wide_texture_triangle
+from test_headless import LAVAPIPE, moving_triangle, read_png, triangle_soup
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "tests/fixtures/spot_wide.gltf"
@@ -649,34 +649,108 @@ class InteractiveTest(unittest.TestCase):
         self.quit(viewer)
 
     # Quitting while the new device is made and the file loads again restores the terminal first
-    # and waits for both.
+    # and waits for both. The file is large enough that its reload outlasts the quit, which the
+    # missing "Reloaded" shows.
     def test_quit_during_device_loss_recovery(self):
-        viewer = self.start_gpu(lose_after=1)
+        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        gltf, data = triangle_soup(400_000, "soup.bin")
+        (directory / "soup.gltf").write_text(gltf)
+        (directory / "soup.bin").write_bytes(data)
+        viewer = self.start_gpu(lose_after=1, model=directory / "soup.gltf")
         mark = viewer.size()
         viewer.send(TURN)
         viewer.wait_for(lambda out: b"GPU device lost" in out, mark)
         self.quit(viewer)
+        self.assertNotIn(b"Reloaded", viewer.since(mark))
 
-    # Under --backend auto, a file the GPU cannot hold goes to a CPU backend that the bar names;
-    # lavapipe's textures stop at 16384 pixels, and the CPU backend takes 32768.
-    @unittest.skipUnless(LAVAPIPE.exists(), "lavapipe is not installed")
+    # The MiB of GPU memory `model` needs on `device` with its textures at their smallest, from the
+    # error a budget of 1 byte gives; each of its parts rounds up.
+    def scene_need(self, model, device):
+        proc = subprocess.run([str(RASTERMINAL), "--no-config", "--output", str(model.with_suffix(".png")),
+                               "--backend", "gpu", "--gpu", device, "--size", "16x8", str(model)],
+                              env=dict(os.environ, RASTERMINAL_GPU_MEMORY_BUDGET="1"), capture_output=True,
+                              timeout=TIMEOUT)
+        err = proc.stderr.decode(errors="replace")
+        if b"no GPU backend" in proc.stderr and not gpu_required():
+            self.skipTest(err.strip())
+        need = re.search(r"the scene needs (\d+) MiB", err)
+        self.assertIsNotNone(need, err)
+        return int(need.group(1))
+
+    # Under --backend auto, a file the GPU cannot hold goes to a CPU backend that the bar names. The
+    # budget is a's need rounded up, which b's extra geometry exceeds by more than the rounding of
+    # the four parts.
     def test_upload_falls_back_to_the_cpu(self):
         directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
         self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
         (directory / "a.gltf").write_text(moving_triangle())
-        (directory / "b.gltf").write_text(wide_texture_triangle(32768))
-        env = {"VK_DRIVER_FILES": str(LAVAPIPE), "RASTERMINAL_GPU_MEMORY_BUDGET": "1"}
-        viewer = Viewer("--backend", "auto", "--gpu", "llvmpipe", "--graphics", "blocks", "--animation", "none",
+        gltf, data = triangle_soup(400_000, "b.bin")
+        (directory / "b.gltf").write_text(gltf)
+        (directory / "b.bin").write_bytes(data)
+        device = os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
+        budget = self.scene_need(directory / "a.gltf", device)
+        self.assertGreater(self.scene_need(directory / "b.gltf", device), budget + 4)
+        env = {"RASTERMINAL_GPU_MEMORY_BUDGET": str(budget << 20)}
+        viewer = Viewer("--backend", "auto", "--gpu", device, "--graphics", "blocks", "--animation", "none",
                         cols=160, env=env, model=directory)
         self.addCleanup(viewer.close)
         viewer.wait_frame(image_frame)
-        if b"CPU backend" in viewer.since(0):
-            self.skipTest("no GPU backend on lavapipe: " + viewer.error_text())
+        self.assertNotIn(b"CPU backend", viewer.since(0))
         mark = viewer.size()
         viewer.send(b"]")
         viewer.wait_for(lambda out: b"\x1b]2;b.gltf" in out, mark)
-        viewer.wait_for(lambda out: b"CPU backend: a 32768 by 1 texture" in out, mark)
+        viewer.wait_for(lambda out: b"CPU backend: the scene needs" in out, mark)
         viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
+
+    # A device lost during the startup upload goes on to a new device, and the bar says so. At 0
+    # the hook loses every backend's first upload, so the second device is lost too and the CPU
+    # draws.
+    def test_device_loss_during_the_startup_upload(self):
+        device = os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
+        viewer = Viewer("--backend", "gpu", "--gpu", device, "--graphics", "blocks", cols=160,
+                        env={"RASTERMINAL_GPU_LOSE_AFTER_UPLOADS": "0"})
+        self.addCleanup(viewer.close)
+        start = time.monotonic()
+        while not viewer.frames() and viewer.shell.poll() is None and time.monotonic() - start < TIMEOUT:
+            time.sleep(0.05)
+        if not viewer.frames():
+            result = viewer.finish()
+            reason = viewer.error_text()
+            if result == "exit 1" and "no GPU backend" in reason and not gpu_required():
+                self.skipTest(reason.strip())
+            self.fail(f"{result}: {reason}")
+        viewer.wait_frame(image_frame)
+        viewer.wait_for(lambda out: b"uploading the scene again to a new GPU device" in out)
+        viewer.wait_for(lambda out: b"uploading the scene again to the CPU backend" in out)
+        self.quit(viewer)
+
+    # A device lost during an install's upload: the install goes on to the next backend rather
+    # than loading the file again. Each backend completes one upload, so the reload's upload loses
+    # the first device and the new one takes the scene.
+    def test_device_loss_during_a_reload_upload(self):
+        device = os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
+        viewer = Viewer("--backend", "gpu", "--gpu", device, "--graphics", "blocks", cols=160,
+                        env={"RASTERMINAL_GPU_LOSE_AFTER_UPLOADS": "1"})
+        self.addCleanup(viewer.close)
+        start = time.monotonic()
+        while not viewer.frames() and viewer.shell.poll() is None and time.monotonic() - start < TIMEOUT:
+            time.sleep(0.05)
+        if not viewer.frames():
+            result = viewer.finish()
+            reason = viewer.error_text()
+            if result == "exit 1" and "no GPU backend" in reason and not gpu_required():
+                self.skipTest(reason.strip())
+            self.fail(f"{result}: {reason}")
+        viewer.wait_frame(image_frame)
+        mark = viewer.size()
+        viewer.send(b"\x12")
+        viewer.wait_for(lambda out: b"GPU device lost; continuing on a new device" in out, mark)
+        viewer.wait_for(lambda out: b"Reloaded spot_wide.gltf" in out, mark)
+        viewer.wait_frame(image_frame, mark)
+        time.sleep(0.3)
+        self.assertNotIn(b"CPU backend", viewer.since(0))
         self.quit(viewer)
 
     # Blocks and sixel composite over nothing, so --transparent-background leaves their image

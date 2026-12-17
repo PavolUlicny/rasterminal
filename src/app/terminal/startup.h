@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace platform
 {
@@ -40,6 +41,10 @@ namespace app
         importer::Diagnostics import_notes;
         // Why the CPU backend runs though --backend asked for a GPU, when it fell back.
         std::optional<std::string> fallback;
+        // GPU devices lost so far: start's `losses` and those lost during its upload, which `lost`
+        // has a note for each of.
+        uint32_t losses = 0;
+        std::vector<std::string> lost;
         StartupTimes times;
     };
 
@@ -78,13 +83,14 @@ namespace app
     // PLAN 4.2 steps 2 to 4: the load job (import, then preparation, on `pool`) and, for
     // --backend auto and gpu, the device job on its own thread, then the fallback and the upload.
     // Where a failed device job falls back to the CPU, so does a GPU upload that throws. Progress
-    // goes to `line` while the jobs run, and the line is clear on return. Errors are the whole message to print after
-    // "rasterminal: ", possibly several lines; a device job still running when the load fails is
-    // waited for first.
+    // goes to `line` while the jobs run, and the line is clear on return. Errors are the whole
+    // message to print after "rasterminal: ", possibly several lines; a device job still running
+    // when the load fails is waited for first.
     //
     // `losses` counts the GPU devices lost so far (PLAN 5.11.1). After one the device job runs
     // again, and any GPU failure falls back to the CPU even with --backend gpu, since the run is
-    // already under way; after two the CPU backend runs.
+    // already under way; after two the CPU backend runs. A device lost during the upload counts
+    // too: the upload goes on to a new device, made on this thread, or to the CPU.
     [[nodiscard]] platform::Expected<std::unique_ptr<Loaded>, std::string> start(
         const viewer::Settings &settings,
         const std::string &file,

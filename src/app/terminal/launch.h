@@ -23,10 +23,10 @@ namespace app
         frame::FrameInput input; // supersample fitted to the backend
     };
 
-    // Between startup and the first frame: prints the fallback line and the load notes to `err`,
-    // then builds the launch camera and frame input for a width x height output and fits the
-    // supersample factor to the backend (`auto_budget` for --supersample auto), printing its note
-    // when the factor is reduced. Errors are the message to print after "rasterminal: ".
+    // Between startup and the first frame: prints the load and backend notes to `err`, then
+    // builds the launch camera and frame input for a width x height output and fits the
+    // supersample factor to the backend (fit_supersample). Errors are the message to print after
+    // "rasterminal: ".
     [[nodiscard]] platform::Expected<Launch, std::string> launch(
         const viewer::Settings &settings,
         const Loaded &loaded,
@@ -42,6 +42,21 @@ namespace app
 
     // "note: <message>" per line, as the import notes print.
     void print_notes(std::span<const std::string> notes, std::FILE *err);
+
+    // The notes on the backend `loaded` holds: the devices its upload lost, why the CPU backend
+    // runs, unless it runs because two devices were lost, and the upload's own notes.
+    void print_backend_notes(const Loaded &loaded, std::FILE *err);
+
+    // The supersample factor for a width x height output on `backend` (`auto_budget` for
+    // --supersample auto), printing its note to `err` when the factor is reduced.
+    [[nodiscard]] platform::Expected<uint32_t, std::string> fit_supersample(
+        const viewer::Settings &settings,
+        uint64_t auto_budget,
+        uint32_t width,
+        uint32_t height,
+        const render::Backend &backend,
+        std::FILE *err
+    );
 
     // Shown once per scene, and printed once per --output run, after a frame whose transparency
     // dropped fragments (render::FrameStats::truncated).

@@ -251,20 +251,6 @@ namespace app
             loaded.backend = std::move(*cpu);
             return std::nullopt;
         }
-
-        // The upload's error, if it throws.
-        std::optional<std::string> upload(Loaded &loaded, platform::Progress &progress)
-        {
-            try
-            {
-                loaded.backend->upload(loaded.scene, progress);
-            }
-            catch (const std::exception &e)
-            {
-                return e.what();
-            }
-            return std::nullopt;
-        }
     } // namespace
 
     render::GpuOptions gpu_options(const viewer::Settings &settings)
@@ -425,23 +411,54 @@ namespace app
             }
         }
 
+        // Upload only reads the scene, so a backend that replaces a failed one takes the same
+        // scene. The failed backend goes first, with whatever device memory it holds.
+        out->losses = losses;
         const Clock::time_point upload_start = Clock::now();
-        std::optional<std::string> error = upload(*out, progress);
-        if (error && out->backend->info().kind == render::BackendKind::Gpu && !gpu_required)
+        for (;;)
         {
-            // Upload only reads the scene, so the CPU backend takes the same one. The GPU backend
-            // goes first, with whatever device memory it holds.
-            out->backend.reset();
-            out->fallback = std::move(*error);
-            if (std::optional<std::string> cpu_error = use_cpu(*out, pool))
+            try
             {
-                return platform::Unexpected{ std::move(*cpu_error) };
+                out->backend->upload(out->scene, progress);
+                break;
             }
-            error = upload(*out, progress);
-        }
-        if (error)
-        {
-            return platform::Unexpected{ "upload: " + *error };
+            catch (const render::DeviceLost &e)
+            {
+                // As for a loss while rendering (PLAN 5.11.1): a new device, then the CPU.
+                out->backend.reset();
+                ++out->losses;
+                out->lost.push_back(
+                    std::string(e.what()) + "; uploading the scene again to " +
+                    (out->losses < 2 ? "a new GPU device" : "the CPU backend")
+                );
+                if (out->losses < 2)
+                {
+                    DeviceResult made = create_device(gpu_options(settings));
+                    if (made.backend)
+                    {
+                        out->backend = std::move(*made.backend);
+                        continue;
+                    }
+                    out->fallback = std::move(made.backend.error().message);
+                }
+                else
+                {
+                    out->fallback = "the GPU device was lost twice";
+                }
+            }
+            catch (const std::exception &e)
+            {
+                if (out->backend->info().kind != render::BackendKind::Gpu || (gpu_required && out->losses == 0))
+                {
+                    return platform::Unexpected{ std::string("upload: ") + e.what() };
+                }
+                out->backend.reset();
+                out->fallback = e.what();
+            }
+            if (std::optional<std::string> error = use_cpu(*out, pool))
+            {
+                return platform::Unexpected{ std::move(*error) };
+            }
         }
         out->times.upload = ms_since(upload_start);
         out->backend->release_uploaded(out->scene);
