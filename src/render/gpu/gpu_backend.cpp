@@ -42,6 +42,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 #endif
 
@@ -73,15 +74,17 @@ namespace render
         class GpuBackend final : public Backend
         {
           public:
+            // With `lose_after`, the backend renders that many frames and then acts lost.
             GpuBackend(
                 std::unique_ptr<gpu::Device> device,
                 const gpu::TransparencyOptions &transparency,
-                const gpu::AoOptions &ao
+                const gpu::AoOptions &ao,
+                std::optional<uint64_t> lose_after
             )
                 : m_device(std::move(device)), m_geometry(*m_device), m_materials(*m_device), m_environments(*m_device),
                   m_visibility(*m_device), m_shadows(*m_device), m_ao(*m_device, ao), m_shading(*m_device),
                   m_transparency(*m_device, transparency.pool_limit), m_wire(*m_device), m_post(*m_device),
-                  m_report(transparency.report)
+                  m_report(transparency.report), m_lose_after(lose_after)
             {
             }
 
@@ -95,30 +98,7 @@ namespace render
             // Geometry, materials with their textures, and the environments.
             void upload(const prep::PreparedScene &scene, platform::Progress &progress) override
             {
-                if (scene.upload_data_dropped)
-                {
-                    throw std::logic_error("the scene's upload data was already dropped");
-                }
-                m_visibility.clear_frame();
-                m_shadows.release();
-                m_transparency.release();
-                m_wire.release();
-                m_growths = 0;
-                m_needed = 0;
-                m_blend_scene = std::ranges::any_of(
-                    scene.materials, [](const prep::Material &m) { return m.alpha_class == prep::AlphaClass::Blend; }
-                );
-                m_upload_notes.clear();
-                const gpu::TexturePlan plan = plan_textures(scene);
-                // One unit per mebibyte of geometry and of uploaded texels, and one for the
-                // environments.
-                progress.begin(
-                    "upload", gpu::SceneGeometry::progress_units(scene) + gpu::SceneMaterials::progress_units(plan) + 1
-                );
-                m_geometry.upload(scene, progress);
-                m_materials.upload(scene, plan, gpu::Environments::slots_used(scene), progress);
-                m_environments.upload(scene);
-                progress.advance();
+                guarded([&] { upload_scene(scene, progress); });
             }
 
             void release_uploaded(prep::PreparedScene &scene) override
@@ -154,6 +134,104 @@ namespace render
 
             const Image &render(const frame::FrameDesc &frame) override
             {
+                guarded(
+                    [&]
+                    {
+                        if (m_lose_after)
+                        {
+                            if (*m_lose_after == 0)
+                            {
+                                throw DeviceLost("the GPU device was lost (RASTERMINAL_GPU_LOSE_AFTER)");
+                            }
+                            --*m_lose_after;
+                        }
+                        render_frame(frame);
+                    }
+                );
+                return m_image;
+            }
+
+            [[nodiscard]] std::optional<Hit> id_at(uint32_t x, uint32_t y) const override
+            {
+                return guarded(
+                    [&]() -> std::optional<Hit>
+                    {
+                        const std::optional<std::array<uint32_t, 2>> at = sample_at(x, y);
+                        return at ? m_visibility.id_at((*at)[0], (*at)[1]) : std::nullopt;
+                    }
+                );
+            }
+
+            [[nodiscard]] float depth_at(uint32_t x, uint32_t y) const override
+            {
+                return guarded(
+                    [&]
+                    {
+                        const std::optional<std::array<uint32_t, 2>> at = sample_at(x, y);
+                        return at ? m_visibility.depth_at((*at)[0], (*at)[1]) : std::numeric_limits<float>::infinity();
+                    }
+                );
+            }
+
+            [[nodiscard]] Limits limits() const override
+            {
+                const gpu::DeviceInfo &device = m_device->info();
+                const uint64_t used = target_bytes() + m_geometry.bytes() + m_materials.bytes() +
+                                      m_environments.bytes() + m_shadows.bytes();
+                return { .max_dimension = device.max_texture_size,
+                         .target_budget = device.memory_budget > used ? device.memory_budget - used : 0,
+                         .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL +
+                                                   (m_blend_scene ? gpu::TRANSPARENCY_BYTES_PER_PIXEL : 0) +
+                                                   (m_ao.bytes() > 0 ? gpu::AO_BYTES_PER_PIXEL : 0) +
+                                                   (m_wire.bytes() > 0 ? gpu::WIRE_BYTES_PER_PIXEL : 0) +
+                                                   (m_post.bytes() > 0 ? gpu::FXAA_BYTES_PER_PIXEL : 0),
+                         .max_supersample = gpu::MAX_SUPERSAMPLE };
+            }
+
+            [[nodiscard]] Info info() const override
+            {
+                return { .kind = BackendKind::Gpu,
+                         .device = m_device->info().name,
+                         .threads = 0,
+                         .software = m_device->info().type == gpu::DeviceType::Cpu };
+            }
+
+            [[nodiscard]] const FrameStats &stats() const override { return m_stats; }
+
+            [[nodiscard]] std::span<const std::string> upload_notes() const override { return m_upload_notes; }
+
+          private:
+            void upload_scene(const prep::PreparedScene &scene, platform::Progress &progress)
+            {
+                if (scene.upload_data_dropped)
+                {
+                    throw std::logic_error("the scene's upload data was already dropped");
+                }
+                m_visibility.clear_frame();
+                m_shadows.release();
+                m_transparency.release();
+                m_wire.release();
+                m_growths = 0;
+                m_needed = 0;
+                m_blend_scene = std::ranges::any_of(
+                    scene.materials, [](const prep::Material &m) { return m.alpha_class == prep::AlphaClass::Blend; }
+                );
+                m_upload_notes.clear();
+                const gpu::TexturePlan plan = plan_textures(scene);
+                // One unit per mebibyte of geometry and of uploaded texels, and one for the
+                // environments.
+                progress.begin(
+                    "upload", gpu::SceneGeometry::progress_units(scene) + gpu::SceneMaterials::progress_units(plan) + 1
+                );
+                m_geometry.upload(scene, progress);
+                m_materials.upload(scene, plan, gpu::Environments::slots_used(scene), progress);
+                m_environments.upload(scene);
+                progress.advance();
+            }
+
+            // Fills m_image and m_stats.
+            void render_frame(const frame::FrameDesc &frame)
+            {
                 const Clock::time_point start = Clock::now();
                 const frame::View &view = frame.view;
                 const uint32_t n = view.supersample;
@@ -181,7 +259,7 @@ namespace render
                     m_image = Image{};
                     m_stats = FrameStats{};
                     m_visibility.clear_frame();
-                    return m_image;
+                    return;
                 }
                 m_supersample = n;
                 grow_targets(width, height);
@@ -348,49 +426,8 @@ namespace render
                 m_image.has_alpha = post.background.mode == BackgroundMode::Transparent;
 
                 m_stats.render_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-                return m_image;
             }
 
-            [[nodiscard]] std::optional<Hit> id_at(uint32_t x, uint32_t y) const override
-            {
-                const std::optional<std::array<uint32_t, 2>> at = sample_at(x, y);
-                return at ? m_visibility.id_at((*at)[0], (*at)[1]) : std::nullopt;
-            }
-
-            [[nodiscard]] float depth_at(uint32_t x, uint32_t y) const override
-            {
-                const std::optional<std::array<uint32_t, 2>> at = sample_at(x, y);
-                return at ? m_visibility.depth_at((*at)[0], (*at)[1]) : std::numeric_limits<float>::infinity();
-            }
-
-            [[nodiscard]] Limits limits() const override
-            {
-                const gpu::DeviceInfo &device = m_device->info();
-                const uint64_t used = target_bytes() + m_geometry.bytes() + m_materials.bytes() +
-                                      m_environments.bytes() + m_shadows.bytes();
-                return { .max_dimension = device.max_texture_size,
-                         .target_budget = device.memory_budget > used ? device.memory_budget - used : 0,
-                         .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL +
-                                                   (m_blend_scene ? gpu::TRANSPARENCY_BYTES_PER_PIXEL : 0) +
-                                                   (m_ao.bytes() > 0 ? gpu::AO_BYTES_PER_PIXEL : 0) +
-                                                   (m_wire.bytes() > 0 ? gpu::WIRE_BYTES_PER_PIXEL : 0) +
-                                                   (m_post.bytes() > 0 ? gpu::FXAA_BYTES_PER_PIXEL : 0),
-                         .max_supersample = gpu::MAX_SUPERSAMPLE };
-            }
-
-            [[nodiscard]] Info info() const override
-            {
-                return { .kind = BackendKind::Gpu,
-                         .device = m_device->info().name,
-                         .threads = 0,
-                         .software = m_device->info().type == gpu::DeviceType::Cpu };
-            }
-
-            [[nodiscard]] const FrameStats &stats() const override { return m_stats; }
-
-            [[nodiscard]] std::span<const std::string> upload_notes() const override { return m_upload_notes; }
-
-          private:
             // The levels each material texture uploads, and the notes when they are fewer than
             // prepared (PLAN 5.11.1). Textures fit what the budget leaves after the geometry, the
             // environments and a reserve for render targets: the current ones, or a 1920 by 1080
@@ -442,6 +479,30 @@ namespace render
                     );
                 }
                 return plan;
+            }
+
+            // Runs `body`, reporting a loss the layer found as DeviceLost. A loss is final: every
+            // later call throws it again without touching the device.
+            template <class F> std::invoke_result_t<F> guarded(F &&body) const
+            {
+                if (m_lost)
+                {
+                    throw DeviceLost(*m_lost);
+                }
+                try
+                {
+                    return std::forward<F>(body)();
+                }
+                catch (const DeviceLost &e)
+                {
+                    m_lost = e.what();
+                    throw;
+                }
+                catch (const gpu::DeviceLostError &e)
+                {
+                    m_lost = e.what();
+                    throw DeviceLost(e.what());
+                }
             }
 
             [[nodiscard]] uint64_t target_bytes() const
@@ -624,7 +685,10 @@ namespace render
             uint32_t m_capacity_height = 0;
             uint32_t m_render_capacity_width = 0; // the largest render size, which the targets keep
             uint32_t m_render_capacity_height = 0;
-            uint32_t m_supersample = 1; // of the last frame
+            uint32_t m_supersample = 1;           // of the last frame
+            std::optional<uint64_t> m_lose_after; // frames left before RASTERMINAL_GPU_LOSE_AFTER loses the device
+            // Why the device is lost; the const pixel queries find losses too.
+            mutable std::optional<std::string> m_lost;
             std::vector<gpu::Pass> m_passes;
             Image m_image;
             FrameStats m_stats;
@@ -640,8 +704,12 @@ namespace render
             return request;
         }
 
+        // With `lose_after`, the backend renders that many frames and then acts lost.
         platform::Expected<std::unique_ptr<Backend>, FallbackReason> make_backend(
-            const gpu::DeviceRequest &request, const gpu::TransparencyOptions &transparency, const gpu::AoOptions &ao
+            const gpu::DeviceRequest &request,
+            const gpu::TransparencyOptions &transparency,
+            const gpu::AoOptions &ao,
+            std::optional<uint64_t> lose_after
         )
         {
             platform::Expected<std::unique_ptr<gpu::Device>, gpu::DeviceError> device =
@@ -654,7 +722,9 @@ namespace render
             const std::string name = (*device)->info().name;
             try
             {
-                return std::unique_ptr<Backend>(std::make_unique<GpuBackend>(std::move(*device), transparency, ao));
+                return std::unique_ptr<Backend>(
+                    std::make_unique<GpuBackend>(std::move(*device), transparency, ao, lose_after)
+                );
             }
             catch (const std::exception &e)
             {
@@ -662,42 +732,26 @@ namespace render
             }
         }
 
-        // A test hook's byte count: a positive decimal integer, or a message naming the variable
-        // and its value. Unset is 0.
-        platform::Expected<uint64_t, std::string> byte_hook(const char *name)
+        // A test hook's value as a decimal integer of at least `least`, unset when the variable is
+        // unset or empty (Windows cannot tell the two apart), or a message naming the variable
+        // and its value.
+        platform::Expected<std::optional<uint64_t>, std::string> hook(const char *name, uint64_t least)
         {
-            const char *value = std::getenv(name); // NOLINT(concurrency-mt-unsafe): the program never sets it
-            if (value == nullptr)
+            // Read when the backend is created, and no thread changes the environment.
+            const char *value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+            if (value == nullptr || *value == '\0')
             {
-                return uint64_t{ 0 };
+                return std::optional<uint64_t>{};
             }
             const std::string_view text(value);
-            uint64_t bytes = 0;
-            const std::from_chars_result parsed = std::from_chars(text.data(), text.data() + text.size(), bytes);
-            if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || bytes == 0)
+            uint64_t number = 0;
+            const std::from_chars_result parsed = std::from_chars(text.data(), text.data() + text.size(), number);
+            if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || number < least)
             {
-                return platform::Unexpected{ std::string(name) + "=" + value + " is not a positive byte count" };
+                return platform::Unexpected{ std::string(name) + "=" + value + " is not " +
+                                             (least == 0 ? "a whole number" : "a positive whole number") };
             }
-            return bytes;
-        }
-
-        // RASTERMINAL_GPU_MEMORY_BUDGET and RASTERMINAL_GPU_POOL_LIMIT (CONTRIBUTING.md).
-        std::optional<std::string>
-        apply_memory_hooks(gpu::DeviceRequest &request, gpu::TransparencyOptions &transparency)
-        {
-            const platform::Expected<uint64_t, std::string> budget = byte_hook("RASTERMINAL_GPU_MEMORY_BUDGET");
-            if (!budget)
-            {
-                return budget.error();
-            }
-            const platform::Expected<uint64_t, std::string> pool = byte_hook("RASTERMINAL_GPU_POOL_LIMIT");
-            if (!pool)
-            {
-                return pool.error();
-            }
-            request.memory_budget = *budget;
-            transparency.pool_limit = *pool;
-            return std::nullopt;
+            return std::optional<uint64_t>{ number };
         }
     } // namespace
 
@@ -710,18 +764,27 @@ namespace render
     platform::Expected<std::unique_ptr<Backend>, FallbackReason>
     gpu::create_gpu_backend(const GpuOptions &options, const TransparencyOptions &transparency, const AoOptions &ao)
     {
-        return make_backend(request_of(options), transparency, ao);
+        return make_backend(request_of(options), transparency, ao, std::nullopt);
     }
 
+    // The test hooks (CONTRIBUTING.md) apply only here, to the backends the program makes.
     platform::Expected<std::unique_ptr<Backend>, FallbackReason> create_gpu_backend(const GpuOptions &options)
     {
-        gpu::DeviceRequest request = request_of(options);
-        gpu::TransparencyOptions transparency;
-        if (std::optional<std::string> error = apply_memory_hooks(request, transparency))
+        const auto budget = hook("RASTERMINAL_GPU_MEMORY_BUDGET", 1);
+        const auto pool = hook("RASTERMINAL_GPU_POOL_LIMIT", 1);
+        const auto lose_after = hook("RASTERMINAL_GPU_LOSE_AFTER", 0);
+        for (const auto *parsed : { &budget, &pool, &lose_after })
         {
-            return platform::Unexpected{ FallbackReason{ .message = std::move(*error), .devices = {} } };
+            if (!*parsed)
+            {
+                return platform::Unexpected{ FallbackReason{ .message = parsed->error(), .devices = {} } };
+            }
         }
-        return make_backend(request, transparency, {});
+        gpu::DeviceRequest request = request_of(options);
+        request.memory_budget = budget->value_or(0);
+        gpu::TransparencyOptions transparency;
+        transparency.pool_limit = pool->value_or(0);
+        return make_backend(request, transparency, {}, *lose_after);
     }
 #else
     platform::Expected<std::unique_ptr<Backend>, FallbackReason> create_gpu_backend(const GpuOptions & /*options*/)

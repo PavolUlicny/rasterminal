@@ -113,6 +113,10 @@ namespace render::gpu::vulkan
 
     void check_result(VkResult result, const char *call)
     {
+        if (result == VK_ERROR_DEVICE_LOST)
+        {
+            throw DeviceLostError(std::string(call) + ": the GPU device was lost");
+        }
         if (result != VK_SUCCESS)
         {
             throw std::runtime_error(std::string(call) + " failed (" + std::to_string(result) + ")");
@@ -816,7 +820,7 @@ namespace render::gpu::vulkan
         {
             if (!m_uploads.empty() && !execute({}))
             {
-                throw std::runtime_error("the GPU device was lost during an upload");
+                throw DeviceLostError("the GPU device was lost during an upload");
             }
             ensure_staging(bytes.size());
             offset = 0;

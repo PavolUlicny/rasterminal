@@ -24,7 +24,8 @@ namespace render::gpu::vulkan
 
     [[nodiscard]] FormatInfo format_info(Format format);
 
-    // Throws std::runtime_error naming the call unless `result` is VK_SUCCESS.
+    // Throws std::runtime_error naming the call unless `result` is VK_SUCCESS, DeviceLostError
+    // for VK_ERROR_DEVICE_LOST.
     void check_result(VkResult result, const char *call);
 
     [[nodiscard]] inline uint32_t level_size(uint32_t size, uint32_t level)

@@ -52,6 +52,7 @@ namespace
 
     constexpr float YFOV = 1.0f;
     constexpr const char *ISA_VAR = "RASTERMINAL_CPU_ISA";
+    constexpr const char *LOSE_VAR = "RASTERMINAL_GPU_LOSE_AFTER";
 
     // The test binary is single-threaded here, so environment mutation is safe.
     void set_env(const char *name, const char *value)
@@ -960,6 +961,56 @@ TEST(backends, cpu_isa_env_rejected)
         render::create_cpu_backend(pool, render::CpuOptions{});
     ASSERT_FALSE(made.has_value());
     ASSERT_TRUE(made.error().find("RASTERMINAL_CPU_ISA=bogus") != std::string::npos);
+}
+
+TEST(backends, gpu_lose_after_env_rejected)
+{
+    const ScopedEnv restore(LOSE_VAR);
+    for (const char *value : { "x", "-1", "2x", " 2", "99999999999999999999999" })
+    {
+        set_env(LOSE_VAR, value);
+        const auto made = render::create_gpu_backend(render::GpuOptions{});
+        ASSERT_FALSE(made.has_value());
+        // A build without the GPU backend has nothing to lose, so it does not read the hook.
+        if (made.error().message.starts_with("this build has no GPU backend"))
+        {
+            gpu_test::no_gpu(made.error().message);
+        }
+        ASSERT_TRUE(made.error().message == std::string(LOSE_VAR) + "=" + value + " is not a whole number");
+    }
+}
+
+// A loss is final: the backend throws it from every later call that would touch the device, and
+// still tears down cleanly (gpu_test::GpuBackend fails on validation messages from teardown).
+TEST(backends, gpu_lost_by_the_hook)
+{
+    const ScopedEnv restore(LOSE_VAR);
+    set_env(LOSE_VAR, "2");
+    const gpu_test::GpuBackend gpu;
+    const prep::PreparedScene scene;
+    platform::Progress progress;
+    gpu->upload(scene, progress);
+    const frame::FrameDesc frame = frame_of(8, 8, look_of(frame::Background::Gradient));
+    (void)gpu->render(frame);
+    (void)gpu->render(frame);
+    const auto lost = [](const auto &call)
+    {
+        try
+        {
+            call();
+        }
+        catch (const render::DeviceLost &)
+        {
+            return true;
+        }
+        return false;
+    };
+    ASSERT_TRUE(lost([&] { (void)gpu->render(frame); }));
+    ASSERT_TRUE(lost([&] { (void)gpu->render(frame); }));
+    ASSERT_TRUE(lost([&] { gpu->upload(scene, progress); }));
+    ASSERT_TRUE(lost([&] { (void)gpu->id_at(1, 1); }));
+    ASSERT_TRUE(lost([&] { (void)gpu->depth_at(1, 1); }));
+    ASSERT_TRUE(gpu->info().kind == render::BackendKind::Gpu);
 }
 
 // Half the physical memory, but no more than a 32-bit process can hold beside its code and stacks.

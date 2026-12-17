@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -97,6 +98,14 @@ namespace render::gpu
     {
         std::string message;
         std::vector<std::string> devices;
+    };
+
+    // A call failed with VK_ERROR_DEVICE_LOST, or an upload found the device lost. The backend
+    // reports it as render::DeviceLost; nothing may use the device afterwards.
+    class DeviceLostError : public std::runtime_error
+    {
+      public:
+        using std::runtime_error::runtime_error;
     };
 
     // The roles a buffer can take. Storage buffers are bound in set 0. A readback buffer is

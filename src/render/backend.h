@@ -90,8 +90,10 @@ namespace render
         bool truncated = false;
     };
 
-    // The GPU device stopped working (VK_ERROR_DEVICE_LOST). The app reloads the scene into a new
-    // device, or into the CPU backend after a second loss (PLAN 5.11.1).
+    // The GPU device stopped working (VK_ERROR_DEVICE_LOST). The backend that threw it throws it
+    // again from every later upload, render, id_at and depth_at, and is safe to destroy. The app
+    // reloads the scene into a new device, or into the CPU backend after a second loss (PLAN
+    // 5.11.1).
     class DeviceLost : public std::runtime_error
     {
       public:
@@ -125,7 +127,7 @@ namespace render
 
         // About the last frame rendered since the last upload, in output pixels: before one,
         // nothing is hit. depth_at is the distance from the eye along the view ray in world
-        // units, infinity where nothing was hit.
+        // units, infinity where nothing was hit. Both throw DeviceLost.
         [[nodiscard]] virtual std::optional<Hit> id_at(uint32_t x, uint32_t y) const = 0;
         [[nodiscard]] virtual float depth_at(uint32_t x, uint32_t y) const = 0;
 
@@ -184,7 +186,8 @@ namespace render
     [[nodiscard]] std::string device_listing(const std::vector<std::string> &devices);
 
     // Safe to call on the device job's thread while the load job runs (PLAN 4.2). Fails without
-    // RASTERMINAL_GPU in the build, with the build option named in the reason.
+    // RASTERMINAL_GPU in the build, with the build option named in the reason, and for a test hook
+    // variable that does not parse (CONTRIBUTING.md), naming it and its value.
     [[nodiscard]] platform::Expected<std::unique_ptr<Backend>, FallbackReason>
     create_gpu_backend(const GpuOptions &options);
 } // namespace render

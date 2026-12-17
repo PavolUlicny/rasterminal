@@ -27,16 +27,17 @@ AppleClang and MSVC are supported. Third-party code is vendored under `vendor/`.
 
 ### Test environment variables
 
-The test suite and the scripts under `tests/` and `tools/` set or read these. The memory budget
-and pool limit are hooks for paths a real GPU does not reach on demand: only
-`render::create_gpu_backend` reads them, and a value that is not a positive byte count makes the
-GPU backend unavailable, with the variable and value named.
+The tests and the scripts under `tests/` and `tools/` set or read these. The `RASTERMINAL_GPU_*`
+hooks reach paths a real GPU does not take on demand. Only `render::create_gpu_backend` reads
+them, and a value it cannot parse makes the GPU backend unavailable, naming the variable and the
+value.
 
 | Variable | Effect |
 | --- | --- |
-| `RASTERMINAL_CPU_ISA=baseline` | The CPU backend uses its baseline kernels instead of the best level the CPU supports. |
-| `RASTERMINAL_GPU_DEVICE=N` | The device the GPU tests use, as `--gpu` selects it. Default `0`. |
-| `RASTERMINAL_REQUIRE_GPU=1` | GPU tests fail instead of skipping when no device is available. |
+| `RASTERMINAL_CPU_ISA=baseline` | The CPU backend runs its baseline kernels instead of the best level the CPU supports. |
+| `RASTERMINAL_GPU_DEVICE=N` | The device the GPU tests use, as `--gpu` takes it. Default `0`. |
+| `RASTERMINAL_REQUIRE_GPU=1` | GPU tests fail instead of skipping when no device is found. |
+| `RASTERMINAL_GPU_LOSE_AFTER=N` | Each GPU backend renders N frames, then acts as if the device was lost: its next render, and every render, upload and pixel query after it, reports the loss. The device itself is not harmed. |
 | `RASTERMINAL_GPU_MEMORY_BUDGET=BYTES` | The GPU memory budget, in place of the driver's when smaller. Textures shrink to fit it. |
 | `RASTERMINAL_GPU_POOL_LIMIT=BYTES` | Caps the GPU transparency pool, so frames with many transparent layers render in strips. |
 
