@@ -26,6 +26,7 @@
 #include "src/render/gpu/visibility.h"
 #include "src/render/gpu/wire_lines.h"
 #include "src/render/image.h"
+#include "src/scene/scene.h"
 
 #include <algorithm>
 #include <array>
@@ -36,7 +37,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <ratio>
 #include <span>
@@ -66,14 +69,42 @@ namespace render
         // look can add.
         constexpr uint32_t RESERVE_BYTES_PER_PIXEL =
             TARGET_BYTES_PER_PIXEL + gpu::AO_BYTES_PER_PIXEL + gpu::FXAA_BYTES_PER_PIXEL + gpu::WIRE_BYTES_PER_PIXEL;
-        // Every shadow map slot at the largest map: a D32 orthographic map outweighs a cube's six
-        // faces and a perspective map.
-        static_assert(
-            frame::ORTHOGRAPHIC_MAP_SIZE * frame::ORTHOGRAPHIC_MAP_SIZE >=
-            6 * frame::CUBE_FACE_SIZE * frame::CUBE_FACE_SIZE
-        );
-        constexpr uint64_t SHADOW_RESERVE_BYTES = uint64_t{ gpu::SHADOW_MAP_SLOTS } * frame::ORTHOGRAPHIC_MAP_SIZE *
-                                                  frame::ORTHOGRAPHIC_MAP_SIZE * sizeof(float);
+        // The most a frame's shadow maps take (frame::Runtime::fill_shadows): the largest maps of
+        // the lights that cast, at most MAX_SHADOW_CASTERS of them, or the derived light's
+        // orthographic map, whichever is more, since scene lights can be turned off. D32 depth; a
+        // spot takes a perspective or a cube map.
+        uint64_t shadow_bytes(const prep::PreparedScene &scene)
+        {
+            constexpr uint64_t orthographic =
+                uint64_t{ frame::ORTHOGRAPHIC_MAP_SIZE } * frame::ORTHOGRAPHIC_MAP_SIZE * sizeof(float);
+            constexpr uint64_t cube = uint64_t{ 6 } * frame::CUBE_FACE_SIZE * frame::CUBE_FACE_SIZE * sizeof(float);
+            constexpr uint64_t perspective =
+                uint64_t{ frame::PERSPECTIVE_MAP_SIZE } * frame::PERSPECTIVE_MAP_SIZE * sizeof(float);
+            const scene::Scene &meta = scene.metadata;
+            std::vector<uint64_t> maps;
+            for (const scene::Node &node : meta.nodes)
+            {
+                if (node.light >= meta.lights.size())
+                {
+                    continue;
+                }
+                const scene::Light &light = meta.lights[node.light];
+                if (!light.casts_shadows || light.type == scene::LightType::Ambient)
+                {
+                    continue;
+                }
+                maps.push_back(
+                    light.type == scene::LightType::Directional ? orthographic : std::max(cube, perspective)
+                );
+            }
+            const size_t kept = std::min<size_t>(maps.size(), frame::MAX_SHADOW_CASTERS);
+            std::ranges::partial_sort(maps, maps.begin() + static_cast<std::ptrdiff_t>(kept), std::greater{});
+            return std::max(
+                std::accumulate(maps.begin(), maps.begin() + static_cast<std::ptrdiff_t>(kept), uint64_t{ 0 }),
+                orthographic
+            );
+        }
+
         constexpr const char *READBACK_PASS = "readback";
 
         using Clock = std::chrono::steady_clock;
@@ -97,7 +128,7 @@ namespace render
             {
                 throw DeviceLost(std::string("the GPU device was lost (") + hook + ")");
             }
-            --*left;
+            left = *left - 1;
         }
 
         // Assigning {} to a vector keeps its buffer; a swap with an empty one frees it.
@@ -476,7 +507,7 @@ namespace render
                 const uint64_t environments = gpu::Environments::bytes_needed(scene);
                 const uint64_t per_pixel =
                     RESERVE_BYTES_PER_PIXEL + (m_blend_scene ? gpu::TRANSPARENCY_BYTES_PER_PIXEL : 0);
-                const uint64_t reserve = std::max(target_bytes(), reserve_pixels * per_pixel) + SHADOW_RESERVE_BYTES;
+                const uint64_t reserve = std::max(target_bytes(), reserve_pixels * per_pixel) + shadow_bytes(scene);
                 const uint64_t fixed = geometry + environments + reserve;
                 const uint64_t budget = device.memory_budget;
                 const uint64_t available = budget > fixed ? budget - fixed : 0;

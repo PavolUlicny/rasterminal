@@ -12,7 +12,6 @@
 #include "src/prep/texture_mips.h"
 #include "src/render/backend.h"
 #include "src/render/gpu/ao.h"
-#include "src/render/gpu/environments.h"
 #include "src/render/gpu/post.h"
 #include "src/render/gpu/wire_lines.h"
 #include "src/render/image.h"
@@ -43,12 +42,13 @@ namespace
     constexpr const char *BUDGET_VAR = "RASTERMINAL_GPU_MEMORY_BUDGET";
     constexpr const char *POOL_VAR = "RASTERMINAL_GPU_POOL_LIMIT";
     // The upload's reserve for render targets: a 1920 by 1080 frame at factor 1 with every target
-    // a look can add, and every shadow map slot at the orthographic size.
+    // a look can add, and the shadow maps. These scenes have no lights, which leaves the derived
+    // light's orthographic map.
     constexpr uint64_t RESERVE_PIXELS = uint64_t{ 1920 } * 1080;
     constexpr uint64_t LOOK_BYTES_PER_PIXEL = uint64_t{ render::gpu::AO_BYTES_PER_PIXEL } +
                                               render::gpu::FXAA_BYTES_PER_PIXEL + render::gpu::WIRE_BYTES_PER_PIXEL;
-    constexpr uint64_t SHADOW_RESERVE = uint64_t{ render::gpu::SHADOW_MAP_SLOTS } * frame::ORTHOGRAPHIC_MAP_SIZE *
-                                        frame::ORTHOGRAPHIC_MAP_SIZE * sizeof(float);
+    constexpr uint64_t SHADOW_RESERVE =
+        uint64_t{ frame::ORTHOGRAPHIC_MAP_SIZE } * frame::ORTHOGRAPHIC_MAP_SIZE * sizeof(float);
 
     // The test binary is single-threaded here, so environment mutation is safe.
     void set_env(const char *name, const char *value)
