@@ -121,7 +121,8 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertIn(["--no-config", "--output", output, "--size", "4x4", "--backend", "gpu", "--gpu", "0",
                        "--no-fxaa", "--supersample", "1", "--max-anisotropy", "1", "--style", "unlit", model],
                       [c["args"] for c in calls])
-        self.assertEqual(len(calls), 4)
+        # Two renders of each set and the GPU's strips probe.
+        self.assertEqual(len(calls), 5)
 
     def test_failed_render_fails_its_rows_and_the_run_continues(self):
         # Pending, so a failed render still fails the reference row.
@@ -138,7 +139,8 @@ class ParityRunnerTest(unittest.TestCase):
         ])
         self.assertIn("fake: device lost", report["rows"][0]["error"])
         self.assertIn("fake: device lost", (self.out / "report.md").read_text())
-        self.assertEqual(sum(1 for c in calls if c["args"][-1].endswith("points.ply")), 2)
+        # Two renders and the GPU's strips probe.
+        self.assertEqual(sum(1 for c in calls if c["args"][-1].endswith("points.ply")), 3)
 
     def test_scene_cameras_render_once_each(self):
         self.place("Cameras")
@@ -221,7 +223,45 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(self.summary(report), [("points", "", "cpu/gpu0", "pass"),
                                                 ("points", "", "cpu/reference", "pending")])
         self.assertIn("points: no reference until task 5.4 (points)", report["notes"])
-        self.assertEqual(len(calls), 2)
+        self.assertIn("points on gpu0: no transparent fragments, strips not checked", report["notes"])
+        self.assertEqual(len(calls), 3)
+
+    def strips_run(self, config, *extra):
+        self.pend("scene blend_stack 4.3 strips")
+        return self.run_parity({"nodes": 300, **config}, "--scene", "blend_stack", "--backends", "cpu,gpu:0", *extra)
+
+    # The frame's 300 nodes cap the pool at 100: the capped render and its bench run with that
+    # many bytes.
+    def test_strips_check_renders_with_the_pool_capped(self):
+        proc, report, calls = self.strips_run({})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(("blend_stack", "", "gpu0/gpu0-strips", "pass"), self.summary(report))
+        capped = [c for c in calls if c["pool"] is not None]
+        self.assertEqual([c["pool"] for c in capped], [str(100 * parity.NODE_BYTES)] * 2)
+        self.assertEqual(sorted("--output" in c["args"] for c in capped), [False, True])
+        self.assertTrue((self.out / "renders/blend_stack.gpu0-strips.png").is_file())
+
+    def test_strips_check_fails(self):
+        cases = (
+            ("image", {"rules": [{"pooled": True, "pixels": [[0, [0, 0, 0, 255]]]}]}, None),
+            ("no strips", {"strips": 0}, "the capped pool rendered without strips"),
+            ("truncated bench", {"truncated_frames": 1}, "a strip of one row overflowed the capped pool"),
+            ("truncated note", {"rules": [{"pooled": True, "stderr": "note: " + parity.TRUNCATED_NOTE}]},
+             "a strip of one row overflowed the capped pool"),
+        )
+        for name, config, error in cases:
+            with self.subTest(name):
+                proc, report, _ = self.strips_run(config)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertEqual(self.summary(report)[0], ("blend_stack", "", "gpu0/gpu0-strips", "fail"))
+                if error:
+                    self.assertEqual(report["rows"][0]["error"], error)
+
+    def test_no_strips_check(self):
+        proc, report, calls = self.strips_run({}, "--no-strips-check")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(any("--bench" in c["args"] for c in calls))
+        self.assertNotIn("gpu0/gpu0-strips", [r["pair"] for r in report["rows"]])
 
     def test_pending_scene_with_reference_is_stale(self):
         self.pend("scene points 5.4 points")

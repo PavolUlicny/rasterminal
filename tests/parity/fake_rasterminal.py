@@ -3,14 +3,18 @@
 
 Reads a JSON config named by $FAKE_RASTERMINAL_CONFIG:
 
-  {"log": PATH, "cameras": N, "level": NAME, "rules": [{"when": [[ARG, ...], ...], "model": TEXT,
-   "exit": CODE, "stderr": TEXT, "pixels": [[INDEX, [R, G, B, A]], ...]}, ...]}
+  {"log": PATH, "cameras": N, "level": NAME, "nodes": N, "strips": N, "truncated_frames": N,
+   "rules": [{"when": [[ARG, ...], ...], "model": TEXT, "pooled": BOOL, "exit": CODE, "stderr": TEXT,
+   "pixels": [[INDEX, [R, G, B, A]], ...]}, ...]}
 
-Each run appends its arguments and RASTERMINAL_CPU_ISA as one JSON line to the log. `--info`
-prints `Cameras: N`. `--bench-json` prints the CPU backend's bench JSON with `level` (default
-avx2) as its device. `--output PATH --size WxH` writes a mid-grey opaque PNG, changed by every
-rule whose `when` sequences all appear in the arguments in order and whose `model` text is in
-the last argument. A matching rule with `exit` prints `stderr` and exits with that code instead.
+Each run appends its arguments, RASTERMINAL_CPU_ISA and RASTERMINAL_GPU_POOL_LIMIT as one JSON
+line to the log. `--info` prints `Cameras: N`. `--bench-json` prints a bench JSON with `level`
+(default avx2) as the CPU backend's device; with `--backend gpu` it reports `nodes` (default 0)
+transparent nodes, and with the pool limit set `strips` (default 2) strips and `truncated_frames`
+(default 0). `--output PATH --size WxH` writes a mid-grey opaque PNG, changed by every rule whose
+`when` sequences all appear in the arguments in order, whose `model` text is in the last argument
+and, with `pooled`, only when the pool limit is set or, with `pooled` false, only when it is not.
+A matching rule prints its `stderr`, and with `exit` exits with that code instead.
 """
 
 import json
@@ -47,22 +51,29 @@ def main():
     args = sys.argv[1:]
     with open(os.environ["FAKE_RASTERMINAL_CONFIG"]) as f:
         config = json.load(f)
+    pool = os.environ.get("RASTERMINAL_GPU_POOL_LIMIT")
     with open(config["log"], "a") as f:
-        f.write(json.dumps({"args": args, "isa": os.environ.get("RASTERMINAL_CPU_ISA")}) + "\n")
+        f.write(json.dumps({"args": args, "isa": os.environ.get("RASTERMINAL_CPU_ISA"), "pool": pool}) + "\n")
 
     if "--info" in args:
         print(f"Cameras: {config.get('cameras', 0)}")
         return 0
     if "--bench-json" in args:
-        print(json.dumps({"backend": "cpu", "device": config.get("level", "avx2"), "threads": 1},
-                         separators=(",", ":")))
+        report = {"backend": "cpu", "device": config.get("level", "avx2"), "threads": 1}
+        if contains(args, ["--backend", "gpu"]):
+            report = {"backend": "gpu", "device": "fake", "threads": 0, "transparent_nodes": config.get("nodes", 0),
+                      "strips": config.get("strips", 2) if pool else 0,
+                      "truncated_frames": config.get("truncated_frames", 0) if pool else 0}
+        print(json.dumps(report, separators=(",", ":")))
         return 0
 
     rules = [r for r in config.get("rules", [])
-             if all(contains(args, seq) for seq in r.get("when", [])) and r.get("model", "") in args[-1]]
+             if all(contains(args, seq) for seq in r.get("when", [])) and r.get("model", "") in args[-1]
+             and r.get("pooled", pool is not None) == (pool is not None)]
     for rule in rules:
+        if "stderr" in rule:
+            print(rule["stderr"], file=sys.stderr)
         if "exit" in rule:
-            print(rule.get("stderr", ""), file=sys.stderr)
             return rule["exit"]
     width, height = (int(v) for v in value_of(args, "--size").split("x"))
     pixels = [GREY] * (width * height)

@@ -5,7 +5,7 @@
             [--set parity|ci] [--scene NAME ...] [--variant NAME ...]
             [--backends cpu,gpu:0,gpu:1] [--size 320x240] [--cache DIR]
             [--references DIR] [--update-references [--force]]
-            [--threads-check] [--baseline-check] [-j N]
+            [--threads-check] [--baseline-check] [--no-strips-check] [-j N]
 
 Scenes come from tests/scenes/manifest.txt and resolve as tools/fetch_scenes.py resolves them.
 The base render runs on every selected scene and each variant on the `variants` scenes plus the
@@ -15,6 +15,12 @@ difference images to DIR/diff, and the results to DIR/report.md and DIR/report.j
 
 Every render passes --max-anisotropy 1: anisotropic filtering is implementation-defined (PLAN
 5.13), so it stays out of these comparisons and task 4.1 checks it separately.
+
+The strips check runs on every GPU unless --no-strips-check turns it off. A one-frame bench of
+each base render reads the transparent nodes the frame needs; when there are any, the base
+renders again with RASTERMINAL_GPU_POOL_LIMIT at a third of them, which makes the transparent
+passes run in strips (PLAN 5.5). The image must equal the plain one, and a bench with the same
+cap must report strips and no truncated frame.
 
 A missing reference fails, unless pending.txt in the reference directory lists the scene as
 pending; its renders still run parity. A pending variant does not render at all. A reference
@@ -41,6 +47,13 @@ import fetch_scenes  # noqa: E402
 REPO = fetch_scenes.REPO
 RENDER_TIMEOUT = 120
 STDERR_TAIL_LINES = 20
+POOL_HOOK = "RASTERMINAL_GPU_POOL_LIMIT"
+# gpu::NODE_BYTES. Another node size moves the cap to another share of the frame's nodes, still
+# below all of them.
+NODE_BYTES = 24
+STRIPS_SHARE = 3
+# The start of the note --output prints for a frame that dropped transparent fragments.
+TRUNCATED_NOTE = "some transparent layers were dropped"
 
 
 @dataclass(frozen=True)
@@ -184,6 +197,13 @@ def render_command(rasterminal, out_path, size, backend, scene_args, variant_fla
     return cmd
 
 
+def bench_command(rasterminal, size, backend, scene_args, model):
+    """One frame of --bench with the render_command flags that change what the frame draws."""
+    return [str(rasterminal), "--no-config", "--bench", "1", "--bench-warmup", "0", "--bench-json",
+            "--bench-size", size, *backend.flags, "--no-fxaa", "--supersample", "1", "--max-anisotropy", "1",
+            *scene_args, str(model)]
+
+
 def tail(text):
     lines = text.strip().splitlines()
     return "\n".join(lines[-STDERR_TAIL_LINES:])
@@ -195,26 +215,78 @@ class Render:
     cmd: list
     env: dict = None
     error: str = None  # set when the render failed
+    stderr: str = ""
+
+
+def run_command(cmd, env):
+    """The finished process, or an error message."""
+    merged = os.environ.copy()
+    merged.update(env or {})
+    try:
+        return subprocess.run(cmd, env=merged, capture_output=True, text=True, errors="replace",
+                              timeout=RENDER_TIMEOUT), None
+    except subprocess.TimeoutExpired as e:
+        stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        return None, f"timed out after {RENDER_TIMEOUT} s\n{tail(stderr)}".strip()
+    except OSError as e:
+        return None, f"cannot run: {e}"
 
 
 def run_render(render):
     render.path.unlink(missing_ok=True)
-    env = os.environ.copy()
-    env.update(render.env or {})
-    try:
-        proc = subprocess.run(render.cmd, env=env, capture_output=True, text=True, errors="replace",
-                              timeout=RENDER_TIMEOUT)
-    except subprocess.TimeoutExpired as e:
-        stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
-        render.error = f"timed out after {RENDER_TIMEOUT} s\n{tail(stderr)}".strip()
+    proc, render.error = run_command(render.cmd, render.env)
+    if proc is None:
         return
-    except OSError as e:
-        render.error = f"cannot run: {e}"
-        return
+    render.stderr = proc.stderr
     if proc.returncode != 0:
         render.error = f"exit {proc.returncode}\n{tail(proc.stderr)}".strip()
     elif not render.path.is_file():
         render.error = f"exit 0 but no image written\n{tail(proc.stderr)}".strip()
+
+
+@dataclass
+class Bench:
+    cmd: list
+    env: dict = None
+    report: dict = None  # the bench JSON
+    error: str = None
+
+
+def run_bench(bench):
+    proc, bench.error = run_command(bench.cmd, bench.env)
+    if proc is None:
+        return
+    lines = proc.stdout.strip().splitlines()
+    if proc.returncode != 0 or not lines:
+        bench.error = f"bench exit {proc.returncode}\n{tail(proc.stderr)}".strip()
+        return
+    try:
+        bench.report = json.loads(lines[-1])
+    except json.JSONDecodeError:
+        bench.error = f"unreadable bench output: {lines[-1]}"
+
+
+@dataclass
+class StripsProbe:
+    """A GPU base render, and the bench that reads how many transparent nodes its frame needs."""
+    key: str  # as in file names
+    scene: str
+    backend: Backend
+    scene_args: list
+    model: Path
+    base: Render
+    bench: Bench
+
+
+def strips_failure(bench, render):
+    """Why a capped render does not prove the strip path, or None."""
+    if bench.error:
+        return bench.error
+    if bench.report.get("strips", 0) == 0:
+        return "the capped pool rendered without strips"
+    if bench.report.get("truncated_frames", 0) > 0 or TRUNCATED_NOTE in render.stderr:
+        return "a strip of one row overflowed the capped pool"
+    return None
 
 
 @dataclass
@@ -228,6 +300,7 @@ class Comparison:
     limits: str = None  # parity, reference, or None to require identical images
     diff: Path = None
     pending: Pending = None  # the entry that says `reference` must not exist yet
+    strips: Bench = None  # the capped bench that must report strips, for a strips pair
     stats: dict = field(default_factory=dict)
     result: str = ""
     error: str = ""
@@ -238,6 +311,11 @@ class Comparison:
         for r in (self.a, self.b):
             if r is not None and r.error:
                 self.result, self.error = "render failed", f"{r.path.name}: {r.error}"
+                return
+        if self.strips is not None:
+            failure = strips_failure(self.strips, self.b)
+            if failure:
+                self.result, self.error = "fail", failure
                 return
         if self.pending is not None:
             if self.reference.is_file():
@@ -327,6 +405,7 @@ def plan(args, backends, scenes, variants, pending, out):
     cpu_backend = next(b for b in backends if b.tag == "cpu")
     renders = []
     comparisons = []
+    probes = []
     scene_pending = None  # the entry of the scene being planned
 
     def add_render(name, backend, scene_args, variant_flags, model, threads=None, env=None):
@@ -348,6 +427,10 @@ def plan(args, backends, scenes, variants, pending, out):
             comparisons.append(Comparison(scene_key, variant_name, f"cpu/{backend.tag}", cpu, r,
                                           limits=SCENE_PARITY_LIMITS.get(scene_key.split(".")[0], "parity"),
                                           diff=diff_dir / f"{key}.{backend.tag}.png"))
+            if args.strips_check and not variant:
+                probes.append(StripsProbe(key, scene_key, backend, scene_args, model, r,
+                                          Bench(bench_command(args.rasterminal, args.size, backend, scene_args,
+                                                              model))))
         comparisons.append(Comparison(scene_key, variant_name, "cpu/reference", cpu,
                                       reference=args.references / f"{key}.png", limits="reference",
                                       diff=diff_dir / f"{key}.reference.png", pending=scene_pending))
@@ -382,7 +465,33 @@ def plan(args, backends, scenes, variants, pending, out):
             scene_args = base_args + ([] if camera is None else ["--camera", str(camera)])
             for variant in [None, *scene_variants]:
                 add_set(key, variant, scene_args, model)
-    return renders, comparisons
+    return renders, comparisons, probes
+
+
+def plan_strips(args, probes, out):
+    """The capped renders, their benches and comparisons for the probes whose frame has
+    transparent nodes, and a note for each probe without any."""
+    renders, benches, comparisons, notes = [], [], [], []
+    for p in probes:
+        pair = f"{p.backend.tag}/{p.backend.tag}-strips"
+        name = f"{p.key}.{p.backend.tag}-strips"
+        if p.bench.error:
+            failed = Render(out / "renders" / f"{name}.bench", [], error=p.bench.error)
+            comparisons.append(Comparison(p.scene, "", pair, failed))
+            continue
+        nodes = p.bench.report.get("transparent_nodes", 0)
+        if nodes == 0:
+            notes.append(f"{p.key} on {p.backend.tag}: no transparent fragments, strips not checked")
+            continue
+        env = {POOL_HOOK: str(max(nodes * NODE_BYTES // STRIPS_SHARE, 1))}
+        path = out / "renders" / f"{name}.png"
+        r = Render(path, render_command(args.rasterminal, path, args.size, p.backend, p.scene_args, [], p.model), env)
+        bench = Bench(bench_command(args.rasterminal, args.size, p.backend, p.scene_args, p.model), env)
+        renders.append(r)
+        benches.append(bench)
+        comparisons.append(Comparison(p.scene, "", pair, p.base, r, diff=out / "diff" / f"{name}.png",
+                                      strips=bench))
+    return renders, benches, comparisons, notes
 
 
 def stale_pending(pending, references, planned):
@@ -487,6 +596,8 @@ def parse_args(argv):
                    help="also render the CPU base images with -j 1, 3 and 16 and require identical images")
     p.add_argument("--baseline-check", action="store_true",
                    help="also render the CPU base images with RASTERMINAL_CPU_ISA=baseline")
+    p.add_argument("--no-strips-check", action="store_false", dest="strips_check",
+                   help="skip rendering the GPU base images again with the transparency pool capped")
     p.add_argument("-j", type=int, default=1, dest="jobs", help="renders run at once (default 1)")
     args = p.parse_args(argv)
     if args.force and not args.update_references:
@@ -523,10 +634,16 @@ def main(argv=None):
     out = args.out
     (out / "renders").mkdir(parents=True, exist_ok=True)
     (out / "diff").mkdir(parents=True, exist_ok=True)
-    renders, comparisons = plan(args, backends, scenes, variants, pending, out)
+    renders, comparisons, probes = plan(args, backends, scenes, variants, pending, out)
     comparisons += stale_pending(pending, args.references, {c.reference for c in comparisons})
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         list(pool.map(run_render, renders))
+        list(pool.map(run_bench, [p.bench for p in probes]))
+        strip_renders, strip_benches, strip_comparisons, strip_notes = plan_strips(args, probes, out)
+        list(pool.map(run_render, strip_renders))
+        list(pool.map(run_bench, strip_benches))
+        comparisons += strip_comparisons
+        notes += strip_notes
         list(pool.map(lambda c: c.run(args.compare), comparisons))
 
     written = []
