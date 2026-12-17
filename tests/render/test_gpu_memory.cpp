@@ -1,0 +1,454 @@
+#include "tests/test.h"
+
+#include "src/frame/frame_desc.h"
+#include "src/frame/look.h"
+#include "src/math/linalg.h"
+#include "src/math/projection.h"
+#include "src/platform/expected.h"
+#include "src/platform/progress.h"
+#include "src/prep/material.h"
+#include "src/prep/prepared_scene.h"
+#include "src/prep/texture_mips.h"
+#include "src/render/backend.h"
+#include "src/render/image.h"
+#include "tests/render/gpu_test.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    constexpr uint32_t WIDTH = 64;
+    constexpr uint32_t HEIGHT = 48;
+    constexpr float YFOV = 1.0f;
+    constexpr float ZNEAR = 0.01f;
+    constexpr uint64_t MEBIBYTE = uint64_t{ 1 } << 20U;
+    constexpr uint64_t GIBIBYTE = uint64_t{ 1 } << 30U;
+    constexpr const char *BUDGET_VAR = "RASTERMINAL_GPU_MEMORY_BUDGET";
+    constexpr const char *POOL_VAR = "RASTERMINAL_GPU_POOL_LIMIT";
+    // The upload's reserve for render targets: a 1920 by 1080 frame at factor 1.
+    constexpr uint64_t RESERVE_PIXELS = uint64_t{ 1920 } * 1080;
+
+    // The test binary is single-threaded here, so environment mutation is safe.
+    void set_env(const char *name, const char *value)
+    {
+#ifdef _WIN32
+        _putenv_s(name, value);
+#else
+        setenv(name, value, 1); // NOLINT(concurrency-mt-unsafe)
+#endif
+    }
+
+    void unset_env(const char *name)
+    {
+#ifdef _WIN32
+        _putenv_s(name, "");
+#else
+        unsetenv(name); // NOLINT(concurrency-mt-unsafe)
+#endif
+    }
+
+    // Sets the variable for the scope and restores it even after a failed assertion.
+    class ScopedEnv
+    {
+      public:
+        ScopedEnv(const char *name, const std::string &value) : m_name(name)
+        {
+            const char *v = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+            m_was_set = v != nullptr;
+            m_saved = m_was_set ? v : "";
+            set_env(name, value.c_str());
+        }
+        ~ScopedEnv() { restore(); }
+        ScopedEnv(const ScopedEnv &) = delete;
+        ScopedEnv &operator=(const ScopedEnv &) = delete;
+        ScopedEnv(ScopedEnv &&) = delete;
+        ScopedEnv &operator=(ScopedEnv &&) = delete;
+
+        void restore()
+        {
+            if (m_restored)
+            {
+                return;
+            }
+            m_restored = true;
+            if (m_was_set)
+            {
+                set_env(m_name, m_saved.c_str());
+            }
+            else
+            {
+                unset_env(m_name);
+            }
+        }
+
+      private:
+        const char *m_name;
+        bool m_was_set = false;
+        bool m_restored = false;
+        std::string m_saved;
+    };
+
+    // A backend made with RASTERMINAL_GPU_MEMORY_BUDGET at `budget` bytes. The variable is set
+    // only while the backend is made.
+    class BudgetBackend
+    {
+      public:
+        explicit BudgetBackend(uint64_t budget) : m_hook(BUDGET_VAR, std::to_string(budget)) { m_hook.restore(); }
+
+        render::Backend &operator*() const { return *m_backend; }
+        render::Backend *operator->() const { return &*m_backend; }
+
+      private:
+        ScopedEnv m_hook;
+        gpu_test::GpuBackend m_backend;
+    };
+
+    void upload(render::Backend &backend, const prep::PreparedScene &scene)
+    {
+        platform::Progress progress;
+        backend.upload(scene, progress);
+    }
+
+    // Device bytes of everything but the render targets, from a backend made with a budget of
+    // `budget` before its first frame, which has none.
+    uint64_t used_bytes(const render::Backend &backend, uint64_t budget)
+    {
+        return budget - backend.limits().target_budget;
+    }
+
+    std::vector<uint8_t> pixels_of(const render::Image &image)
+    {
+        std::vector<uint8_t> out;
+        for (uint32_t y = 0; y < image.height; ++y)
+        {
+            const uint8_t *row = image.row(y);
+            out.insert(out.end(), row, row + (size_t{ image.width } * 4));
+        }
+        return out;
+    }
+
+    std::array<uint8_t, 4> pixel_at(const std::vector<uint8_t> &pixels, uint32_t x, uint32_t y)
+    {
+        const size_t i = ((size_t{ y } * WIDTH) + x) * 4;
+        return { pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3] };
+    }
+
+    // The eye at the origin looking down -Z over a black background, without tone mapping.
+    frame::FrameDesc frame_of()
+    {
+        frame::FrameDesc f;
+        f.look.background = frame::Background::Color;
+        f.look.background_colors = { vec3{ 0.0f, 0.0f, 0.0f }, vec3{ 0.0f, 0.0f, 0.0f } };
+        f.look.tone_mapper = frame::ToneMapper::None;
+        frame::View &v = f.view;
+        v.projection = perspective_reverse_z(YFOV, static_cast<float>(WIDTH) / static_cast<float>(HEIGHT), ZNEAR);
+        const std::optional<mat4> inverse_projection = inverse(v.projection);
+        ASSERT_TRUE(inverse_projection.has_value());
+        v.inverse_projection = *inverse_projection;
+        v.view = mat4::identity();
+        v.inverse_view = mat4::identity();
+        v.znear = ZNEAR;
+        v.render_width = WIDTH;
+        v.render_height = HEIGHT;
+        v.output_width = WIDTH;
+        v.output_height = HEIGHT;
+        return f;
+    }
+
+    void add_draw(frame::FrameDesc &f, uint32_t mesh, uint32_t material, frame::DrawClass draw_class)
+    {
+        frame::Draw draw;
+        draw.mesh = mesh;
+        draw.material = material;
+        draw.draw_class = draw_class;
+        draw.first_instance = static_cast<uint32_t>(f.instances.size());
+        draw.instance_count = 1;
+        f.draws.push_back(draw);
+        frame::InstanceTransform t;
+        t.rows = { vec4{ 1.0f, 0.0f, 0.0f, 0.0f }, vec4{ 0.0f, 1.0f, 0.0f, 0.0f }, vec4{ 0.0f, 0.0f, 1.0f, 0.0f } };
+        f.instances.push_back(t);
+        f.instance_nodes.push_back(0);
+    }
+
+    // A square in the plane z = -1 facing +Z, `half` wide each way around (cx, 0), with UVs from
+    // (0, 0) to (uv, uv).
+    prep::PreparedMesh square(float cx, float half, float uv)
+    {
+        prep::PreparedPrimitive p;
+        p.positions = { { cx - half, -half, -1.0f },
+                        { cx + half, -half, -1.0f },
+                        { cx + half, half, -1.0f },
+                        { cx - half, half, -1.0f } };
+        p.normals.assign(4, vec3{ 0.0f, 0.0f, 1.0f });
+        p.uvs = { { { 0.0f, 0.0f }, { uv, 0.0f }, { uv, uv }, { 0.0f, uv } } };
+        p.vertex_count = 4;
+        p.indices = { 0, 1, 2, 0, 2, 3 };
+        prep::PreparedMesh mesh;
+        mesh.primitives.push_back(std::move(p));
+        return mesh;
+    }
+
+    // Level k of an RGBA8 sRGB image, every texel colors[k % 3].
+    constexpr std::array<std::array<uint8_t, 4>, 3> LEVEL_COLORS = {
+        { { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 } }
+    };
+
+    prep::PreparedImage level_colored(uint32_t width, uint32_t height)
+    {
+        prep::PreparedImage image;
+        image.srgb = true;
+        prep::lay_out_levels(image, width, height);
+        for (size_t k = 0; k < image.levels.size(); ++k)
+        {
+            const prep::MipLevel &level = image.levels[k];
+            for (size_t t = 0; t < size_t{ level.width } * level.height; ++t)
+            {
+                std::memcpy(image.texels.data() + level.offset + (t * 4), LEVEL_COLORS.at(k % 3).data(), 4);
+            }
+        }
+        return image;
+    }
+
+    // One texture `image` on two unlit squares: the left one shows the whole image over about
+    // 18 pixels, so it samples a level well below the top; the right one shows a 64th of each side
+    // magnified, so it samples level 0 of what was uploaded.
+    prep::PreparedScene textured(prep::PreparedImage image)
+    {
+        prep::PreparedScene scene;
+        scene.meshes = { square(-0.25f, 0.2f, 1.0f), square(0.25f, 0.2f, 1.0f / 64.0f) };
+        scene.images.push_back(std::move(image));
+        scene.samplers.push_back({ .mag = prep::Filter::Linear,
+                                   .min = prep::Filter::Linear,
+                                   .mip = prep::Filter::Nearest,
+                                   .wrap_u = prep::Wrap::ClampToEdge,
+                                   .wrap_v = prep::Wrap::ClampToEdge,
+                                   .anisotropy = 1.0f });
+        scene.textures.push_back({ .image = 0, .sampler = 0 });
+        prep::Material m;
+        m.unlit = true;
+        m.base_color = { 1.0f, 1.0f, 1.0f, 1.0f };
+        m.base_color_texture.texture = 0;
+        scene.materials.push_back(m);
+        return scene;
+    }
+
+    frame::FrameDesc textured_frame()
+    {
+        frame::FrameDesc f = frame_of();
+        add_draw(f, 0, 0, frame::DrawClass::Opaque);
+        add_draw(f, 1, 0, frame::DrawClass::Opaque);
+        return f;
+    }
+
+    constexpr uint32_t LEFT_X = WIDTH / 4;
+    constexpr uint32_t RIGHT_X = WIDTH - (WIDTH / 4);
+    constexpr uint32_t MIDDLE_Y = HEIGHT / 2;
+
+    // The channel that dominates a pixel: 0 red, 1 green, 2 blue.
+    size_t dominant(const std::array<uint8_t, 4> &p)
+    {
+        return p[1] > p[0] && p[1] > p[2] ? 1 : (p[2] > p[0] && p[2] > p[1] ? 2 : 0);
+    }
+
+    // What the unconstrained backend needs for `scene` with its textures whole: the used bytes
+    // and the reserve, read from a backend made with a budget of a gibibyte.
+    uint64_t whole_need(const prep::PreparedScene &scene)
+    {
+        const BudgetBackend probe(GIBIBYTE);
+        upload(*probe, scene);
+        ASSERT_TRUE(probe->upload_notes().empty());
+        const render::Limits limits = probe->limits();
+        return used_bytes(*probe, GIBIBYTE) + (RESERVE_PIXELS * limits.target_bytes_per_pixel);
+    }
+
+    bool contains(std::span<const std::string> notes, const std::string &text)
+    {
+        return std::ranges::any_of(
+            notes, [&](const std::string &note) { return note.find(text) != std::string::npos; }
+        );
+    }
+
+    // An error from create_gpu_backend with `name` set to `value`, before any device is made.
+    void expect_hook_rejected(const char *name, const char *value)
+    {
+        const ScopedEnv hook(name, value);
+        render::GpuOptions options;
+        options.device = gpu_test::device_selector();
+        const platform::Expected<std::unique_ptr<render::Backend>, render::FallbackReason> made =
+            render::create_gpu_backend(options);
+        ASSERT_FALSE(made.has_value());
+        const std::string want = std::string(name) + "=" + value;
+        if (made.error().message.find(want) == std::string::npos)
+        {
+            ASSERT_FAIL("'" + made.error().message + "' does not name " + want);
+        }
+    }
+} // namespace
+
+TEST(gpu_memory, hooks_rejected)
+{
+    for (const char *name : { BUDGET_VAR, POOL_VAR })
+    {
+        for (const char *value : { "bogus", "0", "64k", "-1", "1e9", "99999999999999999999999" })
+        {
+            expect_hook_rejected(name, value);
+        }
+    }
+}
+
+// The budget hook lowers what the device states, so the targets' budget follows.
+TEST(gpu_memory, budget_hook)
+{
+    const prep::PreparedScene scene = textured(level_colored(64, 64));
+    const BudgetBackend gpu(GIBIBYTE);
+    upload(*gpu, scene);
+    const uint64_t used = used_bytes(*gpu, GIBIBYTE);
+    ASSERT_TRUE(used > 0 && used < MEBIBYTE);
+}
+
+// A texture whose whole chain misses the budget by two mebibytes drops its top level, a quarter
+// of its texels, and the note says so. The minified square samples the same level of the
+// original chain as before, so it looks the same; the magnified one shows level 1's color where
+// level 0's was.
+TEST(gpu_memory, one_halving)
+{
+    const prep::PreparedScene scene = textured(level_colored(1024, 1024));
+    const uint64_t need = whole_need(scene);
+    std::vector<uint8_t> whole;
+    {
+        const gpu_test::GpuBackend gpu;
+        upload(*gpu, scene);
+        whole = pixels_of(gpu->render(textured_frame()));
+    }
+    const uint64_t budget = need - (2 * MEBIBYTE);
+    const BudgetBackend gpu(budget);
+    upload(*gpu, scene);
+    const std::span<const std::string> notes = gpu->upload_notes();
+    ASSERT_EQ(notes.size(), size_t{ 1 });
+    ASSERT_TRUE(contains(notes, "textures at 1/2 size to fit the GPU memory budget"));
+    // Level 0 of 1024 by 1024 RGBA8 is four mebibytes.
+    const uint64_t used = used_bytes(*gpu, budget);
+    const BudgetBackend reference(GIBIBYTE);
+    upload(*reference, scene);
+    ASSERT_EQ(used_bytes(*reference, GIBIBYTE) - used, 4 * MEBIBYTE);
+    const std::vector<uint8_t> halved = pixels_of(gpu->render(textured_frame()));
+    ASSERT_TRUE(pixel_at(halved, LEFT_X, MIDDLE_Y) == pixel_at(whole, LEFT_X, MIDDLE_Y));
+    ASSERT_EQ(dominant(pixel_at(whole, RIGHT_X, MIDDLE_Y)), size_t{ 0 });
+    ASSERT_EQ(dominant(pixel_at(halved, RIGHT_X, MIDDLE_Y)), size_t{ 1 });
+}
+
+// A scene that fits with two mebibytes to spare uploads its textures whole, without a note, and
+// renders the image it renders without a budget.
+TEST(gpu_memory, fits)
+{
+    const prep::PreparedScene scene = textured(level_colored(1024, 1024));
+    const uint64_t need = whole_need(scene);
+    std::vector<uint8_t> whole;
+    {
+        const gpu_test::GpuBackend gpu;
+        upload(*gpu, scene);
+        ASSERT_TRUE(gpu->upload_notes().empty());
+        whole = pixels_of(gpu->render(textured_frame()));
+    }
+    const BudgetBackend gpu(need + (2 * MEBIBYTE));
+    upload(*gpu, scene);
+    ASSERT_TRUE(gpu->upload_notes().empty());
+    ASSERT_TRUE(pixels_of(gpu->render(textured_frame())) == whole);
+}
+
+// Below what the geometry, the reserve and 1 by 1 textures need, the upload fails and says how
+// much each part needs.
+TEST(gpu_memory, floor)
+{
+    const prep::PreparedScene scene = textured(level_colored(1024, 1024));
+    const BudgetBackend gpu(MEBIBYTE);
+    try
+    {
+        upload(*gpu, scene);
+    }
+    catch (const std::runtime_error &e)
+    {
+        const std::string message = e.what();
+        for (const char *part : { "geometry", "environments", "materials", "render targets", "budget is 1 MiB" })
+        {
+            if (message.find(part) == std::string::npos)
+            {
+                ASSERT_FAIL("'" + message + "' does not name " + part);
+            }
+        }
+        return;
+    }
+    ASSERT_FAIL("the upload fit a mebibyte");
+}
+
+// A texture twice as wide as the GPU's largest image uploads from level 1, which matches a
+// texture of that level's size exactly: the same bytes and the same image.
+TEST(gpu_memory, oversized)
+{
+    uint32_t limit = 0;
+    {
+        const gpu_test::GpuBackend gpu;
+        limit = gpu->limits().max_dimension;
+    }
+    const prep::PreparedScene wide = textured(level_colored(limit * 2, 1));
+    prep::PreparedScene fitting = textured(level_colored(limit, 1));
+    // The colors of the wide chain's levels from 1 on.
+    for (size_t k = 0; k < fitting.images[0].levels.size(); ++k)
+    {
+        const prep::MipLevel &level = fitting.images[0].levels[k];
+        for (size_t t = 0; t < level.width; ++t)
+        {
+            std::memcpy(
+                fitting.images[0].texels.data() + level.offset + (t * 4), LEVEL_COLORS.at((k + 1) % 3).data(), 4
+            );
+        }
+    }
+    const BudgetBackend gpu(GIBIBYTE);
+    upload(*gpu, wide);
+    const std::span<const std::string> notes = gpu->upload_notes();
+    ASSERT_EQ(notes.size(), size_t{ 1 });
+    ASSERT_TRUE(contains(notes, "a texture larger than the GPU's limit of " + std::to_string(limit)));
+    const BudgetBackend reference(GIBIBYTE);
+    upload(*reference, fitting);
+    ASSERT_TRUE(reference->upload_notes().empty());
+    ASSERT_EQ(used_bytes(*gpu, GIBIBYTE), used_bytes(*reference, GIBIBYTE));
+    ASSERT_TRUE(pixels_of(gpu->render(textured_frame())) == pixels_of(reference->render(textured_frame())));
+}
+
+// The pool hook caps the transparency pool, so a frame of eight full-frame glass layers runs in
+// strips, and the frame's stats say so.
+TEST(gpu_memory, pool_hook)
+{
+    prep::PreparedScene scene;
+    frame::FrameDesc f = frame_of();
+    for (uint32_t i = 0; i < 8; ++i)
+    {
+        scene.meshes.push_back(square(0.0f, 2.0f, 1.0f));
+        prep::Material glass;
+        glass.unlit = true;
+        glass.alpha_class = prep::AlphaClass::Blend;
+        glass.base_color = { 1.0f, 0.5f, 0.25f, 0.25f };
+        scene.materials.push_back(glass);
+        add_draw(f, i, i, frame::DrawClass::Blend);
+    }
+    const ScopedEnv hook(POOL_VAR, std::to_string(uint64_t{ 4096 } * 24));
+    const gpu_test::GpuBackend gpu;
+    upload(*gpu, scene);
+    static_cast<void>(gpu->render(f));
+    const render::FrameStats &stats = gpu->stats();
+    ASSERT_EQ(stats.transparent_nodes, uint64_t{ WIDTH } * HEIGHT * 8);
+    ASSERT_TRUE(stats.strips > 1);
+    ASSERT_FALSE(stats.truncated);
+}

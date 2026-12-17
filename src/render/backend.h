@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -80,6 +81,13 @@ namespace render
         double render_ms = 0.0;
         double readback_ms = 0.0; // 0 on the CPU backend
         std::vector<PassTime> passes;
+        // The GPU transparency pool (PLAN 5.5); 0 and false on the CPU backend. Strips is 0 when
+        // the transparent passes ran over the whole frame. Truncated means a strip of one row
+        // overflowed the capped pool and the frame dropped fragments.
+        uint32_t strips = 0;
+        uint32_t pool_growths = 0;
+        uint64_t transparent_nodes = 0; // the fragments' nodes, over all strips
+        bool truncated = false;
     };
 
     // The GPU device stopped working (VK_ERROR_DEVICE_LOST). The app reloads the scene into a new
@@ -124,6 +132,9 @@ namespace render
         [[nodiscard]] virtual Limits limits() const = 0;
         [[nodiscard]] virtual Info info() const = 0;
         [[nodiscard]] virtual const FrameStats &stats() const = 0;
+        // What the last upload changed to fit the device, such as textures at a smaller size.
+        // The app shows them with the scene's load notes.
+        [[nodiscard]] virtual std::span<const std::string> upload_notes() const = 0;
 
       protected:
         Backend() = default;

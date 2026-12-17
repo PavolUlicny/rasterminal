@@ -33,6 +33,7 @@
 #include <numeric>
 #include <optional>
 #include <ratio>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -466,6 +467,8 @@ namespace render
             }
 
             [[nodiscard]] const FrameStats &stats() const override { return m_stats; }
+
+            [[nodiscard]] std::span<const std::string> upload_notes() const override { return {}; }
 
           private:
             // A frame with ambient occlusion in three passes over the tiles, since a pixel's AO

@@ -48,7 +48,7 @@ namespace render::gpu
     // least 32 and at most the height.
     [[nodiscard]] uint32_t strip_rows(uint32_t height, uint64_t capacity, uint64_t needed);
 
-    // The node pool after the last frame, for tests and the bench.
+    // The node pool after the last frame, for tests; render::FrameStats carries the frame's part.
     struct PoolReport
     {
         uint64_t capacity = 0; // nodes
@@ -58,15 +58,14 @@ namespace render::gpu
         uint32_t growths = 0; // since the scene was uploaded
         uint32_t strips = 0;  // the last frame's strips; 0 when it rendered whole
         // A strip of the fewest rows (one block of supersampled rows) overflowed the capped pool,
-        // so the last frame dropped fragments. PLAN 5.5 asks for a note then, which
-        // render::Backend has no way to carry yet.
+        // so the last frame dropped fragments.
         bool truncated = false;
     };
 
     struct TransparencyOptions
     {
         // Caps the pool, in bytes, below a quarter of the device memory budget; 0 keeps that
-        // quarter. Tests set it to force strips on small frames.
+        // quarter. Tests and RASTERMINAL_GPU_POOL_LIMIT set it to force strips on small frames.
         uint64_t pool_limit = 0;
         PoolReport *report = nullptr; // written after each frame when set
     };

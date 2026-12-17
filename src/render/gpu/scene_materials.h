@@ -108,6 +108,18 @@ namespace render::gpu
     // RGBA16Unorm linearly; everything else becomes RGBA16F.
     [[nodiscard]] Format texture_format(const prep::PreparedImage &image, const DeviceInfo &info);
 
+    // The levels each material image uploads (PLAN 5.11.1). Image i uploads its levels from
+    // first_levels[i] on: the levels above its first that fits max_texture_size, or `dropped`
+    // levels when that is more, but never past its last level.
+    struct TexturePlan
+    {
+        std::vector<uint32_t> first_levels;
+        uint32_t dropped = 0;   // levels every image skips for the memory budget
+        uint32_t oversized = 0; // images whose level 0 is larger than max_texture_size
+        uint64_t texel_bytes = 0;
+        uint64_t table_bytes = 0; // the records and tables
+    };
+
     class SceneMaterials
     {
       public:
@@ -119,15 +131,21 @@ namespace render::gpu
         SceneMaterials(SceneMaterials &&) = delete;
         SceneMaterials &operator=(SceneMaterials &&) = delete;
 
-        // Replaces the textures, samplers, records and tables with the scene's. Image views take
-        // slots from `first_slot`. Throws std::runtime_error when the device has too few slots or
-        // a texture or table is larger than it supports, and std::invalid_argument for references
-        // preparation never makes. Advances `progress` once per mebibyte of texels.
-        void upload(const prep::PreparedScene &scene, uint32_t first_slot, platform::Progress &progress);
+        // Replaces the textures, samplers, records and tables with the scene's, each image with
+        // the levels `plan` names. Image views take slots from `first_slot`. Throws
+        // std::runtime_error when the device has too few slots or a table is larger than it
+        // supports, and std::invalid_argument for references preparation never makes and a plan
+        // for another scene. Advances `progress` once per mebibyte of uploaded texels.
+        void upload(
+            const prep::PreparedScene &scene, const TexturePlan &plan, uint32_t first_slot, platform::Progress &progress
+        );
 
-        [[nodiscard]] static uint64_t progress_units(const prep::PreparedScene &scene);
-        // Device bytes of the scene's textures, records and tables.
-        [[nodiscard]] static uint64_t bytes_needed(const prep::PreparedScene &scene);
+        // The plan with the fewest dropped levels whose texels and tables take at most `available`
+        // bytes, or the one with every image at its last level when none does. Throws
+        // std::runtime_error for an image whose last level is larger than `max_texture_size`.
+        [[nodiscard]] static TexturePlan
+        plan(const prep::PreparedScene &scene, uint32_t max_texture_size, uint64_t available);
+        [[nodiscard]] static uint64_t progress_units(const TexturePlan &plan);
 
         // The records for frames with frame::Look::textures `textures`, and the features they use.
         // Layer blocks find their textures through the texture table, so frames with textures off

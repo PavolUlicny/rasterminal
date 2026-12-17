@@ -61,21 +61,35 @@ namespace render::gpu
             return format == prep::TexelFormat::RGBA8 ? 4 : 8;
         }
 
-        uint64_t image_bytes(const prep::PreparedImage &image)
+        // Device bytes of the image's levels from `first` on.
+        uint64_t image_bytes(const prep::PreparedImage &image, uint32_t first)
         {
             const uint64_t texel = device_texel_bytes(image.format) * image.layers;
+            const std::span<const prep::MipLevel> levels = std::span(image.levels).subspan(first);
             return std::accumulate(
-                image.levels.begin(), image.levels.end(), uint64_t{ 0 },
-                [texel](uint64_t sum, const prep::MipLevel &level)
+                levels.begin(), levels.end(), uint64_t{ 0 }, [texel](uint64_t sum, const prep::MipLevel &level)
                 { return sum + (uint64_t{ level.width } * level.height * texel); }
             );
         }
 
-        uint64_t all_image_bytes(const prep::PreparedScene &scene)
+        // The first level whose sides are at most `max_texture_size`.
+        uint32_t first_fitting(const prep::PreparedImage &image, uint32_t max_texture_size)
         {
-            return std::accumulate(
-                scene.images.begin(), scene.images.end(), uint64_t{ 0 },
-                [](uint64_t sum, const prep::PreparedImage &image) { return sum + image_bytes(image); }
+            for (uint32_t l = 0; l < image.levels.size(); ++l)
+            {
+                if (image.levels[l].width <= max_texture_size && image.levels[l].height <= max_texture_size)
+                {
+                    return l;
+                }
+            }
+            if (image.levels.empty())
+            {
+                return 0;
+            }
+            const prep::MipLevel &top = image.levels[0];
+            throw std::runtime_error(
+                "a " + std::to_string(top.width) + " by " + std::to_string(top.height) +
+                " texture has no level within the GPU's limit of " + std::to_string(max_texture_size)
             );
         }
 
@@ -387,14 +401,40 @@ namespace render::gpu
         m_bytes = 0;
     }
 
-    uint64_t SceneMaterials::progress_units(const prep::PreparedScene &scene)
+    uint64_t SceneMaterials::progress_units(const TexturePlan &plan)
     {
-        return (all_image_bytes(scene) + MEBIBYTE - 1) / MEBIBYTE;
+        return (plan.texel_bytes + MEBIBYTE - 1) / MEBIBYTE;
     }
 
-    uint64_t SceneMaterials::bytes_needed(const prep::PreparedScene &scene)
+    TexturePlan SceneMaterials::plan(const prep::PreparedScene &scene, uint32_t max_texture_size, uint64_t available)
     {
-        return table_bytes(scene) + all_image_bytes(scene);
+        TexturePlan out;
+        out.table_bytes = table_bytes(scene);
+        std::vector<uint32_t> fitting(scene.images.size());
+        size_t most_levels = 0;
+        for (size_t i = 0; i < scene.images.size(); ++i)
+        {
+            fitting[i] = first_fitting(scene.images[i], max_texture_size);
+            out.oversized += fitting[i] > 0 ? 1U : 0U;
+            most_levels = std::max(most_levels, scene.images[i].levels.size());
+        }
+        out.first_levels.resize(scene.images.size());
+        for (uint32_t dropped = 0;; ++dropped)
+        {
+            out.dropped = dropped;
+            out.texel_bytes = 0;
+            for (size_t i = 0; i < scene.images.size(); ++i)
+            {
+                const prep::PreparedImage &image = scene.images[i];
+                const auto last = static_cast<uint32_t>(std::max<size_t>(image.levels.size(), 1) - 1);
+                out.first_levels[i] = std::min(std::max(fitting[i], dropped), last);
+                out.texel_bytes += image_bytes(image, out.first_levels[i]);
+            }
+            if (out.texel_bytes + out.table_bytes <= available || size_t{ dropped } + 1 >= most_levels)
+            {
+                return out;
+            }
+        }
     }
 
     SamplerHandle SceneMaterials::sampler_for(const prep::Sampler &sampler)
@@ -432,8 +472,14 @@ namespace render::gpu
         return buffer;
     }
 
-    void SceneMaterials::upload(const prep::PreparedScene &scene, uint32_t first_slot, platform::Progress &progress)
+    void SceneMaterials::upload(
+        const prep::PreparedScene &scene, const TexturePlan &plan, uint32_t first_slot, platform::Progress &progress
+    )
     {
+        if (plan.first_levels.size() != scene.images.size())
+        {
+            throw std::invalid_argument("a texture plan for a different number of images");
+        }
         release();
         const DeviceInfo &info = m_device->info();
         const uint64_t views = std::accumulate(
@@ -459,21 +505,15 @@ namespace render::gpu
         uint64_t reported = 0;
         std::vector<uint16_t> scratch;
         uint32_t next_slot = first_slot;
-        for (const prep::PreparedImage &image : scene.images)
+        for (size_t i = 0; i < scene.images.size(); ++i)
         {
-            if (image.levels.empty() || image.layers != 1)
+            const prep::PreparedImage &image = scene.images[i];
+            const uint32_t first = plan.first_levels[i];
+            if (image.levels.empty() || image.layers != 1 || first >= image.levels.size())
             {
                 throw std::invalid_argument("a material image needs one layer and at least one level");
             }
-            const prep::MipLevel &top = image.levels[0];
-            // TODO(7.1): drop top mips until the texture fits instead of failing (PLAN 5.11.1).
-            if (top.width > info.max_texture_size || top.height > info.max_texture_size)
-            {
-                throw std::runtime_error(
-                    "a " + std::to_string(top.width) + " by " + std::to_string(top.height) +
-                    " texture is larger than the GPU's limit of " + std::to_string(info.max_texture_size)
-                );
-            }
+            const prep::MipLevel &top = image.levels[first];
             const bool rgba8 = image.format == prep::TexelFormat::RGBA8;
             const bool both = rgba8 && image.srgb && image.linear;
             const Format format = texture_format(image, info);
@@ -481,20 +521,20 @@ namespace render::gpu
                 m_device->create_texture({ .format = format,
                                            .width = top.width,
                                            .height = top.height,
-                                           .levels = static_cast<uint32_t>(image.levels.size()),
+                                           .levels = static_cast<uint32_t>(image.levels.size()) - first,
                                            .usage = { .sampled = true },
                                            .both_views = both,
                                            .name = "material texture" });
             m_textures.push_back(texture);
-            for (uint32_t l = 0; l < image.levels.size(); ++l)
+            for (uint32_t l = first; l < image.levels.size(); ++l)
             {
                 const std::span<const std::byte> texels = device_texels(image, image.levels[l], format, scratch);
-                m_device->write_texture(texture, l, 0, texels);
+                m_device->write_texture(texture, l - first, 0, texels);
                 written += texels.size();
                 progress.advance((written / MEBIBYTE) - reported);
                 reported = written / MEBIBYTE;
             }
-            m_bytes += image_bytes(image);
+            m_bytes += image_bytes(image, first);
 
             // Only RGBA8 has an sRGB format; preparation decoded every other image that is read as
             // sRGB, so its one view serves both kinds of slot.
@@ -515,7 +555,7 @@ namespace render::gpu
             }
             m_image_slots.push_back(slots);
         }
-        progress.advance(progress_units(scene) - reported);
+        progress.advance(progress_units(plan) - reported);
 
         for (size_t i = 0; i < scene.samplers.size(); ++i)
         {

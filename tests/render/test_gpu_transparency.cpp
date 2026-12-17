@@ -707,6 +707,40 @@ TEST(gpu_transparency, truncated_row)
     ASSERT_EQ(report.strips, HEIGHT);
 }
 
+// The frame's stats carry the pool's report to the app: growths in that frame only, strips and
+// truncation.
+TEST(gpu_transparency, frame_stats)
+{
+    const prep::PreparedScene scene = stack();
+    const frame::FrameDesc f = stack_frame(scene);
+    const uint64_t needed = uint64_t{ WIDTH } * HEIGHT * 6;
+    {
+        const GpuBackend owned;
+        upload(*owned, scene);
+        static_cast<void>(owned->render(f));
+        const render::FrameStats &stats = owned->stats();
+        ASSERT_EQ(stats.pool_growths, 1U);
+        ASSERT_EQ(stats.strips, 0U);
+        ASSERT_EQ(stats.transparent_nodes, needed);
+        ASSERT_FALSE(stats.truncated);
+        static_cast<void>(owned->render(f));
+        ASSERT_EQ(owned->stats().pool_growths, 0U);
+    }
+    {
+        const GpuBackend owned({ .pool_limit = 4096 * render::gpu::NODE_BYTES });
+        upload(*owned, scene);
+        static_cast<void>(owned->render(f));
+        ASSERT_EQ(owned->stats().strips, HEIGHT / 8);
+        ASSERT_EQ(owned->stats().transparent_nodes, needed);
+        ASSERT_FALSE(owned->stats().truncated);
+    }
+    const GpuBackend owned({ .pool_limit = 100 * render::gpu::NODE_BYTES });
+    upload(*owned, scene);
+    static_cast<void>(owned->render(f));
+    ASSERT_TRUE(owned->stats().truncated);
+    ASSERT_EQ(owned->stats().strips, HEIGHT);
+}
+
 // Multiply glass over a colored background: each channel of T reaches the display.
 TEST(gpu_transparency, transmittance)
 {

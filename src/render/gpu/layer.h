@@ -86,6 +86,9 @@ namespace render::gpu
         // Receives validation messages, from any thread; null writes them to stderr. Messages also
         // arrive when the validation layer was enabled from the environment.
         std::function<void(std::string_view)> on_message;
+        // Lowers DeviceInfo::memory_budget to this many bytes when nonzero and smaller
+        // (RASTERMINAL_GPU_MEMORY_BUDGET).
+        uint64_t memory_budget = 0;
     };
 
     // Why no device was created: the missing baseline feature, a selector matching nothing, or no

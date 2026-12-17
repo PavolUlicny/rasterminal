@@ -25,6 +25,21 @@ You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang,
 AppleClang and MSVC are supported. Third-party code is vendored under `vendor/`. See the README's
 [build section](README.md#build) for other configurations and platforms.
 
+### Test environment variables
+
+The test suite and the scripts under `tests/` and `tools/` set or read these. The memory budget
+and pool limit are hooks for paths a real GPU does not reach on demand: only
+`render::create_gpu_backend` reads them, and a value that is not a positive byte count makes the
+GPU backend unavailable, with the variable and value named.
+
+| Variable | Effect |
+| --- | --- |
+| `RASTERMINAL_CPU_ISA=baseline` | The CPU backend uses its baseline kernels instead of the best level the CPU supports. |
+| `RASTERMINAL_GPU_DEVICE=N` | The device the GPU tests use, as `--gpu` selects it. Default `0`. |
+| `RASTERMINAL_REQUIRE_GPU=1` | GPU tests fail instead of skipping when no device is available. |
+| `RASTERMINAL_GPU_MEMORY_BUDGET=BYTES` | The GPU memory budget, in place of the driver's when smaller. Textures shrink to fit it. |
+| `RASTERMINAL_GPU_POOL_LIMIT=BYTES` | Caps the GPU transparency pool, so frames with many transparent layers render in strips. |
+
 ### Code organization
 
 Each directory under `src/` is a module, built as its own library by a `rasterminal_module()`

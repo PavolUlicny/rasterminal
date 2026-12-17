@@ -28,10 +28,12 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <limits>
 #include <optional>
@@ -39,6 +41,7 @@
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #endif
 
@@ -105,26 +108,15 @@ namespace render
                 m_blend_scene = std::ranges::any_of(
                     scene.materials, [](const prep::Material &m) { return m.alpha_class == prep::AlphaClass::Blend; }
                 );
-                // TODO(7.1): drop the top mip of every texture until the scene fits (PLAN 5.11.1).
-                const uint64_t needed = gpu::SceneGeometry::bytes_needed(scene) +
-                                        gpu::SceneMaterials::bytes_needed(scene) +
-                                        gpu::Environments::bytes_needed(scene);
-                const uint64_t budget = m_device->info().memory_budget;
-                const uint64_t available = budget > target_bytes() ? budget - target_bytes() : 0;
-                if (needed > available)
-                {
-                    constexpr uint64_t mebibyte = uint64_t{ 1 } << 20U;
-                    throw std::runtime_error(
-                        "the scene needs " + std::to_string(needed / mebibyte) + " MiB of GPU memory and " +
-                        std::to_string(available / mebibyte) + " MiB are available"
-                    );
-                }
-                // One unit per mebibyte of geometry and of texels, and one for the environments.
+                m_upload_notes.clear();
+                const gpu::TexturePlan plan = plan_textures(scene);
+                // One unit per mebibyte of geometry and of uploaded texels, and one for the
+                // environments.
                 progress.begin(
-                    "upload", gpu::SceneGeometry::progress_units(scene) + gpu::SceneMaterials::progress_units(scene) + 1
+                    "upload", gpu::SceneGeometry::progress_units(scene) + gpu::SceneMaterials::progress_units(plan) + 1
                 );
                 m_geometry.upload(scene, progress);
-                m_materials.upload(scene, gpu::Environments::slots_used(scene), progress);
+                m_materials.upload(scene, plan, gpu::Environments::slots_used(scene), progress);
                 m_environments.upload(scene);
                 progress.advance();
             }
@@ -336,6 +328,10 @@ namespace render
                 }
                 m_shading.executed();
                 m_ao.report(ao);
+                m_stats.strips = report.strips;
+                m_stats.pool_growths = report.growths - m_growths;
+                m_stats.transparent_nodes = blend ? m_needed : 0;
+                m_stats.truncated = report.truncated;
                 m_growths = report.growths;
                 if (m_report != nullptr)
                 {
@@ -392,7 +388,62 @@ namespace render
 
             [[nodiscard]] const FrameStats &stats() const override { return m_stats; }
 
+            [[nodiscard]] std::span<const std::string> upload_notes() const override { return m_upload_notes; }
+
           private:
+            // The levels each material texture uploads, and the notes when they are fewer than
+            // prepared (PLAN 5.11.1). Textures fit what the budget leaves after the geometry, the
+            // environments and a reserve for render targets: the current ones, or a 1920 by 1080
+            // frame at factor 1 with this scene's bytes per pixel when that is more, so the first
+            // frame and a default screenshot fit. Call once the upload has released the targets
+            // that depend on the scene.
+            gpu::TexturePlan plan_textures(const prep::PreparedScene &scene)
+            {
+                constexpr uint64_t mebibyte = uint64_t{ 1 } << 20U;
+                constexpr uint64_t reserve_pixels = uint64_t{ 1920 } * 1080;
+                const gpu::DeviceInfo &device = m_device->info();
+                const uint64_t geometry = gpu::SceneGeometry::bytes_needed(scene);
+                const uint64_t environments = gpu::Environments::bytes_needed(scene);
+                const uint64_t reserve = std::max(target_bytes(), reserve_pixels * limits().target_bytes_per_pixel);
+                const uint64_t fixed = geometry + environments + reserve;
+                const uint64_t budget = device.memory_budget;
+                const uint64_t available = budget > fixed ? budget - fixed : 0;
+                gpu::TexturePlan plan = gpu::SceneMaterials::plan(scene, device.max_texture_size, available);
+                const uint64_t materials = plan.texel_bytes + plan.table_bytes;
+                if (materials > available)
+                {
+                    // Each part rounds up, and the total is their sum, so the message adds up.
+                    const auto mib = [](uint64_t bytes) { return (bytes + mebibyte - 1) / mebibyte; };
+                    const std::array<uint64_t, 4> parts = { mib(geometry), mib(environments), mib(materials),
+                                                            mib(reserve) };
+                    throw std::runtime_error(
+                        "the scene needs " + std::to_string(parts[0] + parts[1] + parts[2] + parts[3]) +
+                        " MiB of GPU memory with its textures at their smallest (geometry " + std::to_string(parts[0]) +
+                        " MiB, environments " + std::to_string(parts[1]) + " MiB, materials " +
+                        std::to_string(parts[2]) + " MiB, render targets " + std::to_string(parts[3]) +
+                        " MiB) and the GPU memory budget is " + std::to_string(budget / mebibyte) + " MiB"
+                    );
+                }
+                if (plan.oversized > 0)
+                {
+                    const std::string limit = std::to_string(device.max_texture_size);
+                    m_upload_notes.push_back(
+                        plan.oversized == 1
+                            ? "a texture larger than the GPU's limit of " + limit + " texels loads at a smaller size"
+                            : std::to_string(plan.oversized) + " textures larger than the GPU's limit of " + limit +
+                                  " texels load at a smaller size"
+                    );
+                }
+                if (plan.dropped > 0)
+                {
+                    m_upload_notes.push_back(
+                        "textures at 1/" + std::to_string(uint64_t{ 1 } << std::min(plan.dropped, 63U)) +
+                        " size to fit the GPU memory budget (" + std::to_string(budget / mebibyte) + " MiB)"
+                    );
+                }
+                return plan;
+            }
+
             [[nodiscard]] uint64_t target_bytes() const
             {
                 return (uint64_t{ m_render_capacity_width } * m_render_capacity_height * RENDER_BYTES_PER_PIXEL) +
@@ -577,7 +628,77 @@ namespace render
             std::vector<gpu::Pass> m_passes;
             Image m_image;
             FrameStats m_stats;
+            std::vector<std::string> m_upload_notes;
         };
+
+        gpu::DeviceRequest request_of(const GpuOptions &options)
+        {
+            gpu::DeviceRequest request;
+            request.selector = options.device;
+            request.validation = options.validation;
+            request.on_message = options.on_message;
+            return request;
+        }
+
+        platform::Expected<std::unique_ptr<Backend>, FallbackReason> make_backend(
+            const gpu::DeviceRequest &request, const gpu::TransparencyOptions &transparency, const gpu::AoOptions &ao
+        )
+        {
+            platform::Expected<std::unique_ptr<gpu::Device>, gpu::DeviceError> device =
+                gpu::create_vulkan_device(request);
+            if (!device)
+            {
+                return platform::Unexpected{ FallbackReason{ .message = std::move(device.error().message),
+                                                             .devices = std::move(device.error().devices) } };
+            }
+            const std::string name = (*device)->info().name;
+            try
+            {
+                return std::unique_ptr<Backend>(std::make_unique<GpuBackend>(std::move(*device), transparency, ao));
+            }
+            catch (const std::exception &e)
+            {
+                return platform::Unexpected{ FallbackReason{ .message = name + ": " + e.what(), .devices = { name } } };
+            }
+        }
+
+        // A test hook's byte count: a positive decimal integer, or a message naming the variable
+        // and its value. Unset is 0.
+        platform::Expected<uint64_t, std::string> byte_hook(const char *name)
+        {
+            const char *value = std::getenv(name); // NOLINT(concurrency-mt-unsafe): the program never sets it
+            if (value == nullptr)
+            {
+                return uint64_t{ 0 };
+            }
+            const std::string_view text(value);
+            uint64_t bytes = 0;
+            const std::from_chars_result parsed = std::from_chars(text.data(), text.data() + text.size(), bytes);
+            if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || bytes == 0)
+            {
+                return platform::Unexpected{ std::string(name) + "=" + value + " is not a positive byte count" };
+            }
+            return bytes;
+        }
+
+        // RASTERMINAL_GPU_MEMORY_BUDGET and RASTERMINAL_GPU_POOL_LIMIT (CONTRIBUTING.md).
+        std::optional<std::string>
+        apply_memory_hooks(gpu::DeviceRequest &request, gpu::TransparencyOptions &transparency)
+        {
+            const platform::Expected<uint64_t, std::string> budget = byte_hook("RASTERMINAL_GPU_MEMORY_BUDGET");
+            if (!budget)
+            {
+                return budget.error();
+            }
+            const platform::Expected<uint64_t, std::string> pool = byte_hook("RASTERMINAL_GPU_POOL_LIMIT");
+            if (!pool)
+            {
+                return pool.error();
+            }
+            request.memory_budget = *budget;
+            transparency.pool_limit = *pool;
+            return std::nullopt;
+        }
     } // namespace
 
     platform::Expected<std::unique_ptr<Backend>, FallbackReason>
@@ -589,30 +710,18 @@ namespace render
     platform::Expected<std::unique_ptr<Backend>, FallbackReason>
     gpu::create_gpu_backend(const GpuOptions &options, const TransparencyOptions &transparency, const AoOptions &ao)
     {
-        gpu::DeviceRequest request;
-        request.selector = options.device;
-        request.validation = options.validation;
-        request.on_message = options.on_message;
-        platform::Expected<std::unique_ptr<gpu::Device>, gpu::DeviceError> device = gpu::create_vulkan_device(request);
-        if (!device)
-        {
-            return platform::Unexpected{ FallbackReason{ .message = std::move(device.error().message),
-                                                         .devices = std::move(device.error().devices) } };
-        }
-        const std::string name = (*device)->info().name;
-        try
-        {
-            return std::unique_ptr<Backend>(std::make_unique<GpuBackend>(std::move(*device), transparency, ao));
-        }
-        catch (const std::exception &e)
-        {
-            return platform::Unexpected{ FallbackReason{ .message = name + ": " + e.what(), .devices = { name } } };
-        }
+        return make_backend(request_of(options), transparency, ao);
     }
 
     platform::Expected<std::unique_ptr<Backend>, FallbackReason> create_gpu_backend(const GpuOptions &options)
     {
-        return gpu::create_gpu_backend(options, {});
+        gpu::DeviceRequest request = request_of(options);
+        gpu::TransparencyOptions transparency;
+        if (std::optional<std::string> error = apply_memory_hooks(request, transparency))
+        {
+            return platform::Unexpected{ FallbackReason{ .message = std::move(*error), .devices = {} } };
+        }
+        return make_backend(request, transparency, {});
     }
 #else
     platform::Expected<std::unique_ptr<Backend>, FallbackReason> create_gpu_backend(const GpuOptions & /*options*/)

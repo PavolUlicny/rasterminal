@@ -157,6 +157,10 @@ namespace render::gpu::vulkan
             return platform::Unexpected{ DeviceError{ devices[*chosen].candidate.name + ": " + failure,
                                                       std::move(names) } };
         }
+        if (request.memory_budget != 0)
+        {
+            device->m_info.memory_budget = std::min(device->m_info.memory_budget, request.memory_budget);
+        }
         return std::unique_ptr<Device>(std::move(device));
     }
 
