@@ -202,8 +202,9 @@ namespace viewer
                 .default_text = "auto",
                 .value_name = "GPU",
                 .help = "Which GPU to use when several exist: an index in the system's order, or part of its name. "
-                        "auto takes the first hardware device and never a CPU-type Vulkan device. A value that names "
-                        "no device is an error, with --backend auto too.",
+                        "auto takes the first hardware device and never a CPU-type Vulkan device. With --backend auto "
+                        "too, a value that names none of the devices found is an error, but finding no device at all "
+                        "still falls back to the CPU.",
                 .section = OUTPUT,
             },
             OptionInfo{
