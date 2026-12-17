@@ -9,6 +9,7 @@
 #include "src/viewer/settings.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -38,10 +39,25 @@ namespace app
         prep::PreparedScene scene;
         std::unique_ptr<render::Backend> backend; // declared after `scene`, destroyed before it
         importer::Diagnostics import_notes;
-        // Why --backend auto runs on the CPU, when it fell back.
+        // Why the CPU backend runs though --backend asked for a GPU, when it fell back.
         std::optional<std::string> fallback;
         StartupTimes times;
     };
+
+    // The device job's result (PLAN 4.2 step 3).
+    struct DeviceResult
+    {
+        platform::Expected<std::unique_ptr<render::Backend>, render::FallbackReason> backend =
+            platform::Unexpected{ render::FallbackReason{} };
+        double ms = 0.0;
+    };
+
+    // The device --gpu and --gpu-validation ask for, with pipelines for `first_look`.
+    [[nodiscard]] render::GpuOptions gpu_options(const viewer::Settings &settings, const frame::Look &first_look);
+
+    // The device job's work, run on a thread of its own with platform::WORKER_STACK_BYTES. An
+    // exception becomes the fallback reason.
+    [[nodiscard]] DeviceResult create_device(const render::GpuOptions &options);
 
     // PLAN 4.2 step 2, the load job: imports `file` and prepares it on `pool`. Once import
     // succeeds, the environment the settings choose decodes and prepares on a thread of its own
@@ -62,15 +78,21 @@ namespace app
 
     // PLAN 4.2 steps 2 to 4: the load job (import, then preparation, on `pool`) and, for
     // --backend auto and gpu, the device job on its own thread, then the fallback and the upload.
-    // `first_look` is the launch look the device job builds pipelines for. Progress goes to `line`
-    // while the jobs run, and the line is clear on return. Errors are the whole message to print
-    // after "rasterminal: ", possibly several lines; a device job still running when the load
-    // fails is waited for first.
+    // A GPU upload that throws falls back to the CPU as a failed device job does. `first_look` is
+    // the launch look the device job builds pipelines for. Progress goes to `line` while the jobs
+    // run, and the line is clear on return. Errors are the whole message to print after
+    // "rasterminal: ", possibly several lines; a device job still running when the load fails is
+    // waited for first.
+    //
+    // `losses` counts the GPU devices lost so far (PLAN 5.11.1). After one the device job runs
+    // again, and any GPU failure falls back to the CPU even with --backend gpu, since the run is
+    // already under way; after two the CPU backend runs.
     [[nodiscard]] platform::Expected<std::unique_ptr<Loaded>, std::string> start(
         const viewer::Settings &settings,
         const std::string &file,
         const frame::Look &first_look,
         platform::ThreadPool &pool,
-        ProgressLine &line
+        ProgressLine &line,
+        uint32_t losses
     );
 } // namespace app

@@ -13,6 +13,7 @@
 #include "src/platform/progress.h"
 #include "src/platform/terminal_io.h"
 #include "src/platform/thread_pool.h"
+#include "src/render/backend.h"
 #include "src/render/image.h"
 #include "src/viewer/filename_template.h"
 #include "src/viewer/launch.h"
@@ -24,7 +25,9 @@
 #include <cstdio>
 #include <ctime>
 #include <exception>
+#include <memory>
 #include <string>
+#include <utility>
 
 namespace app
 {
@@ -39,6 +42,11 @@ namespace app
         {
             std::fprintf(stderr, "rasterminal: %s\n", message.c_str());
             return 1;
+        }
+
+        void note(const std::string &message)
+        {
+            std::fprintf(stderr, "note: %s\n", message.c_str());
         }
     } // namespace
 
@@ -83,12 +91,13 @@ namespace app
         first_look.dither = true; // PNG output dithers (PLAN 5.9)
 
         ProgressLine line(stderr, platform::is_tty(2));
-        auto loaded = start(settings, file, first_look, pool, line);
-        if (!loaded)
+        auto started = start(settings, file, first_look, pool, line, 0);
+        if (!started)
         {
-            return fail(loaded.error());
+            return fail(started.error());
         }
-        auto launched = launch(settings, **loaded, first_look, PNG_SAMPLE_BUDGET, size.width, size.height, stderr);
+        std::unique_ptr<Loaded> loaded = std::move(*started);
+        auto launched = launch(settings, *loaded, first_look, PNG_SAMPLE_BUDGET, size.width, size.height, stderr);
         if (!launched)
         {
             return fail(launched.error());
@@ -98,7 +107,7 @@ namespace app
         FrameSequence sequence{ .start = input.time, .step = 0.0, .count = 1 };
         if (name.has_frame())
         {
-            const frame::PlaybackRange range = frame::playback_range((*loaded)->scene.metadata, input.animation);
+            const frame::PlaybackRange range = frame::playback_range(loaded->scene.metadata, input.animation);
             sequence = output_sequence(
                 input.time, settings.animation_speed / static_cast<double>(settings.output_fps), range.end - range.start
             );
@@ -118,29 +127,68 @@ namespace app
             fields.n = name.first_unused(fields, sequence.count, viewer::name_taken);
         }
 
-        frame::Runtime runtime((*loaded)->scene, &pool);
+        auto runtime = std::make_unique<frame::Runtime>(loaded->scene, &pool);
         frame::FrameDesc desc;
         platform::Progress progress;
         progress.begin("frame", sequence.count);
         try
         {
             bool truncated = false;
-            for (uint64_t f = 0; f < sequence.count; ++f)
+            uint32_t losses = 0;
+            for (uint64_t f = 0; f < sequence.count;)
             {
                 input.time = sequence.time(f);
-                runtime.update(input, desc);
-                if (f == 0)
+                runtime->update(input, desc);
+                if (f == 0 && losses == 0)
                 {
-                    print_notes(runtime.notes(), stderr);
+                    print_notes(runtime->notes(), stderr);
                 }
-                const render::Image &image = (*loaded)->backend->render(desc);
-                if (!truncated && (*loaded)->backend->stats().truncated)
+                const render::Image *rendered = nullptr;
+                try
+                {
+                    rendered = &loaded->backend->render(desc);
+                }
+                catch (const render::DeviceLost &e)
+                {
+                    // PLAN 5.11.1: the scene loads again into the next backend, which renders this
+                    // frame and the rest. The old runtime, scene and backend go first, so no two
+                    // scenes or backends are held at once.
+                    ++losses;
+                    line.clear();
+                    note(
+                        std::string(e.what()) + "; loading the scene again on " +
+                        (losses == 1 ? "a new GPU device" : "the CPU backend")
+                    );
+                    runtime.reset();
+                    loaded.reset();
+                    auto again = start(settings, file, first_look, pool, line, losses);
+                    if (!again)
+                    {
+                        return fail(again.error());
+                    }
+                    loaded = std::move(*again);
+                    if (loaded->fallback && losses == 1)
+                    {
+                        note("using the CPU backend: " + *loaded->fallback);
+                    }
+                    print_notes(loaded->backend->upload_notes(), stderr);
+                    const auto supersample = choose_supersample(
+                        settings.supersample, PNG_SAMPLE_BUDGET, size.width, size.height, loaded->backend->limits()
+                    );
+                    if (!supersample)
+                    {
+                        return fail(supersample.error());
+                    }
+                    input.supersample = supersample->factor;
+                    runtime = std::make_unique<frame::Runtime>(loaded->scene, &pool);
+                    continue;
+                }
+                const render::Image &image = *rendered;
+                if (!truncated && loaded->backend->stats().truncated)
                 {
                     truncated = true;
                     line.clear();
-                    std::fprintf(
-                        stderr, "note: %.*s\n", static_cast<int>(TRUNCATED_NOTE.size()), TRUNCATED_NOTE.data()
-                    );
+                    note(std::string(TRUNCATED_NOTE));
                 }
                 fields.frame = f;
                 const std::string target = name.expand(fields);
@@ -157,6 +205,7 @@ namespace app
                     progress.advance();
                     line.update(progress.snapshot(), ProgressLine::Clock::now());
                 }
+                ++f;
             }
         }
         catch (const std::exception &e)

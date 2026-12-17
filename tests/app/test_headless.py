@@ -125,6 +125,40 @@ def textured_quad(image_uri):
     return json.dumps(gltf)
 
 
+def png_bytes(width, height):
+    """An 8-bit RGB PNG of one color."""
+    rows = b"".join(b"\x00" + b"\x80\x40\x20" * width for _ in range(height))
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+def wide_texture_triangle(width):
+    """A glTF triangle whose base color texture is `width` pixels wide and one high."""
+    data = struct.pack("<9f", -0.5, -0.5, 0, 0.5, -0.5, 0, 0, 0.5, 0) + struct.pack("<6f", 0, 0, 1, 0, 0, 1)
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}],
+        "images": [{"uri": "data:image/png;base64," + base64.b64encode(png_bytes(width, 1)).decode()}],
+        "buffers": [{"byteLength": len(data),
+                     "uri": "data:application/octet-stream;base64," + base64.b64encode(data).decode()}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                        {"buffer": 0, "byteOffset": 36, "byteLength": 24}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [-0.5, -0.5, 0], "max": [0.5, 0.5, 0]},
+                      {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"}],
+    }
+    return json.dumps(gltf)
+
+
 def read_png(path):
     """(width, height, channels, rows): 8-bit RGB or RGBA, rows unfiltered."""
     data = Path(path).read_bytes()
@@ -404,6 +438,69 @@ class HeadlessTest(unittest.TestCase):
         report, _ = self.bench("--bench-graphics", "kitty", size="1280x720", backend=gpu)
         software = report["device"].startswith("llvmpipe")
         self.assertEqual(report["supersample"], 1 if software else 4, report["device"])
+
+    # A lost device reloads the scene into the next backend, which renders the frame that was lost
+    # and the rest of the sequence. With the hook at 1 each GPU renders one frame: the first loss
+    # gets a new GPU, the second the CPU, so each frame matches a plain run on its backend's kind.
+    # At 2 the new GPU renders the last two frames.
+    def test_output_recovers_from_device_loss(self):
+        model = self.tmp / "moving.gltf"
+        model.write_text(moving_triangle())
+        common = ["--output-fps", "4", "--size", "32x24", model]
+        gpu = ("--backend", "gpu", "--gpu", gpu_device())
+
+        def sequence(name, *backend, env=None):
+            out = self.tmp / name
+            out.mkdir()
+            proc = self.run_binary("--output", out / "{frame}.png", *backend, *common, env=env)
+            self.skip_without_gpu(proc)
+            self.assert_ok(proc)
+            return proc.stderr.decode(errors="replace"), [(out / f"{f}.png").read_bytes() for f in range(4)]
+
+        _, plain_gpu = sequence("gpu", *gpu)
+        _, plain_cpu = sequence("cpu", "--backend", "cpu")
+        err, frames = sequence("lose1", *gpu, env={"RASTERMINAL_GPU_LOSE_AFTER": "1"})
+        self.assertEqual(err.count("note: the GPU device was lost (RASTERMINAL_GPU_LOSE_AFTER)"), 2, err)
+        self.assertIn("loading the scene again on a new GPU device", err)
+        self.assertIn("loading the scene again on the CPU backend", err)
+        self.assertEqual(frames, plain_gpu[:2] + plain_cpu[2:])
+        err, frames = sequence("lose2", *gpu, env={"RASTERMINAL_GPU_LOSE_AFTER": "2"})
+        self.assertEqual(err.count("note: the GPU device was lost"), 1, err)
+        self.assertEqual(frames, plain_gpu)
+
+    # Times from two devices do not compare, so a loss ends the bench.
+    def test_bench_stops_on_device_loss(self):
+        proc = self.run_binary("--backend", "gpu", "--gpu", gpu_device(), "--bench", "5", "--bench-warmup", "1",
+                               "--bench-size", "16x8", FIXTURE, env={"RASTERMINAL_GPU_LOSE_AFTER": "2"})
+        self.skip_without_gpu(proc)
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stdout, b"")
+        self.assertIn(b"rasterminal: --bench: the GPU device was lost", proc.stderr)
+
+    # A scene the GPU cannot hold falls back to the CPU under auto, with the reason, and is an
+    # error under gpu. lavapipe's textures stop at 16384 pixels, and the CPU backend takes 32768.
+    # RASTERMINAL_GPU_MEMORY_BUDGET=1 leaves no room for the geometry where the budget hook exists.
+    @unittest.skipUnless(LAVAPIPE.exists(), "lavapipe is not installed")
+    def test_upload_falls_back_to_the_cpu(self):
+        model = self.tmp / "wide.gltf"
+        model.write_text(wide_texture_triangle(32768))
+        env = {"VK_DRIVER_FILES": str(LAVAPIPE), "RASTERMINAL_GPU_MEMORY_BUDGET": "1"}
+        args = ("--gpu", "llvmpipe", "--size", "32x24")
+        auto = self.tmp / "auto.png"
+        proc = self.run_binary("--output", auto, "--backend", "auto", *args, model, env=env)
+        err = proc.stderr.decode(errors="replace")
+        if "this build has no GPU backend" in err:
+            self.skipTest("built without RASTERMINAL_GPU")
+        self.assert_ok(proc)
+        self.assertEqual(err.count("rasterminal: using the CPU backend: "), 1, err)
+        cpu = self.tmp / "cpu.png"
+        self.assert_ok(self.run_binary("--output", cpu, "--backend", "cpu", "--size", "32x24", model))
+        self.assertEqual(auto.read_bytes(), cpu.read_bytes())
+        gpu = self.tmp / "gpu.png"
+        proc = self.run_binary("--output", gpu, "--backend", "gpu", *args, model, env=env)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(b"rasterminal: upload: ", proc.stderr)
+        self.assertFalse(gpu.exists())
 
     # The animation key skips "all" when two animations move the same thing; the option plays it
     # and says so.

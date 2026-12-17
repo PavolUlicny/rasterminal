@@ -391,7 +391,7 @@ namespace app
         }
 
         ProgressLine line(stderr, platform::is_tty(2));
-        auto loaded = start(settings, file, first_look, pool, line);
+        auto loaded = start(settings, file, first_look, pool, line, 0);
         if (!loaded)
         {
             return fail(loaded.error());
@@ -494,6 +494,11 @@ namespace app
                     report.bytes.push_back(static_cast<double>(encode_stats.bytes));
                 }
             }
+        }
+        catch (const render::DeviceLost &e)
+        {
+            // No recovery: times from two devices, or from a device and the CPU, do not compare.
+            return fail(std::string("--bench: ") + e.what());
         }
         catch (const std::exception &e)
         {

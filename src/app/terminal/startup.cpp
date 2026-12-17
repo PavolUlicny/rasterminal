@@ -56,13 +56,6 @@ namespace app
             double ms = 0.0;
         };
 
-        struct DeviceResult
-        {
-            platform::Expected<std::unique_ptr<render::Backend>, render::FallbackReason> backend =
-                platform::Unexpected{ render::FallbackReason{} };
-            double ms = 0.0;
-        };
-
         platform::Expected<std::optional<scene::Image>, std::string>
         environment_image(const viewer::EnvironmentChoice &choice)
         {
@@ -228,25 +221,6 @@ namespace app
             return result;
         }
 
-        render::GpuOptions gpu_options(const viewer::Settings &settings, const frame::Look &first_look)
-        {
-            render::GpuOptions options;
-            if (settings.gpu)
-            {
-                if (const auto *index = std::get_if<uint32_t>(&*settings.gpu))
-                {
-                    options.device = std::to_string(*index);
-                }
-                else
-                {
-                    options.device = std::get<std::string>(*settings.gpu);
-                }
-            }
-            options.validation = settings.gpu_validation;
-            options.look = first_look;
-            return options;
-        }
-
         // The reason, then every device found with its --gpu index.
         std::string device_error(const render::FallbackReason &reason)
         {
@@ -260,7 +234,68 @@ namespace app
                 line.update(progress.snapshot(), Clock::now());
             }
         }
+
+        // Puts a CPU backend in `loaded`; the error when there is none.
+        std::optional<std::string> use_cpu(Loaded &loaded, platform::ThreadPool &pool)
+        {
+            auto cpu = render::create_cpu_backend(pool, render::CpuOptions{});
+            if (!cpu)
+            {
+                return std::move(cpu.error());
+            }
+            loaded.backend = std::move(*cpu);
+            return std::nullopt;
+        }
+
+        // The upload's error, if it throws.
+        std::optional<std::string> upload(Loaded &loaded, platform::Progress &progress)
+        {
+            try
+            {
+                loaded.backend->upload(loaded.scene, progress);
+            }
+            catch (const std::exception &e)
+            {
+                return e.what();
+            }
+            return std::nullopt;
+        }
     } // namespace
+
+    render::GpuOptions gpu_options(const viewer::Settings &settings, const frame::Look &first_look)
+    {
+        render::GpuOptions options;
+        if (settings.gpu)
+        {
+            if (const auto *index = std::get_if<uint32_t>(&*settings.gpu))
+            {
+                options.device = std::to_string(*index);
+            }
+            else
+            {
+                options.device = std::get<std::string>(*settings.gpu);
+            }
+        }
+        options.validation = settings.gpu_validation;
+        options.look = first_look;
+        return options;
+    }
+
+    DeviceResult create_device(const render::GpuOptions &options)
+    {
+        const Clock::time_point began = Clock::now();
+        DeviceResult result;
+        try
+        {
+            result.backend = render::create_gpu_backend(options);
+        }
+        catch (const std::exception &e)
+        {
+            result.backend = platform::Unexpected{ render::FallbackReason{ .message = e.what() } };
+        }
+        result.ms = ms_since(began);
+        return result;
+    }
 
     platform::Expected<prep::PreparedScene, std::string> load_scene(
         const viewer::Settings &settings,
@@ -311,31 +346,19 @@ namespace app
         const std::string &file,
         const frame::Look &first_look,
         platform::ThreadPool &pool,
-        ProgressLine &line
+        ProgressLine &line,
+        uint32_t losses
     )
     {
         const Clock::time_point start_time = Clock::now();
         platform::Progress progress;
+        const bool gpu_required = settings.backend == viewer::Backend::Gpu && losses == 0;
         std::optional<platform::StackJob<DeviceResult>> device_job;
-        if (settings.backend != viewer::Backend::Cpu)
+        if (settings.backend != viewer::Backend::Cpu && losses < 2)
         {
             device_job.emplace(
                 platform::WORKER_STACK_BYTES,
-                [options = gpu_options(settings, first_look)]
-                {
-                    const Clock::time_point began = Clock::now();
-                    DeviceResult result;
-                    try
-                    {
-                        result.backend = render::create_gpu_backend(options);
-                    }
-                    catch (const std::exception &e)
-                    {
-                        result.backend = platform::Unexpected{ render::FallbackReason{ .message = e.what() } };
-                    }
-                    result.ms = ms_since(began);
-                    return result;
-                }
+                [options = gpu_options(settings, first_look)] { return create_device(options); }
             );
         }
         platform::StackJob<LoadResult> load_job(
@@ -384,28 +407,39 @@ namespace app
         {
             if (device)
             {
-                if (settings.backend == viewer::Backend::Gpu)
+                if (gpu_required)
                 {
                     return platform::Unexpected{ device_error(device->backend.error()) };
                 }
                 out->fallback = device->backend.error().message;
             }
-            auto cpu = render::create_cpu_backend(pool, render::CpuOptions{});
-            if (!cpu)
+            else if (losses >= 2)
             {
-                return platform::Unexpected{ std::move(cpu.error()) };
+                out->fallback = "the GPU device was lost twice";
             }
-            out->backend = std::move(*cpu);
+            if (std::optional<std::string> error = use_cpu(*out, pool))
+            {
+                return platform::Unexpected{ std::move(*error) };
+            }
         }
 
         const Clock::time_point upload_start = Clock::now();
-        try
+        std::optional<std::string> error = upload(*out, progress);
+        if (error && out->backend->info().kind == render::BackendKind::Gpu && !gpu_required)
         {
-            out->backend->upload(out->scene, progress);
+            // Upload only reads the scene, so the CPU backend takes the same one. The GPU backend
+            // goes first, with whatever device memory it holds.
+            out->backend.reset();
+            out->fallback = std::move(*error);
+            if (std::optional<std::string> cpu_error = use_cpu(*out, pool))
+            {
+                return platform::Unexpected{ std::move(*cpu_error) };
+            }
+            error = upload(*out, progress);
         }
-        catch (const std::exception &e)
+        if (error)
         {
-            return platform::Unexpected{ std::string("upload: ") + e.what() };
+            return platform::Unexpected{ "upload: " + *error };
         }
         out->times.upload = ms_since(upload_start);
         out->backend->release_uploaded(out->scene);

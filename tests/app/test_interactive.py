@@ -26,7 +26,7 @@ import time
 import unittest
 from pathlib import Path
 
-from test_headless import moving_triangle, read_png
+from test_headless import LAVAPIPE, moving_triangle, read_png, wide_texture_triangle
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "tests/fixtures/spot_wide.gltf"
@@ -57,6 +57,8 @@ KITTY_KEYS_REPLY = b"\x1b[?0u" + PLAIN_REPLY
 # XTVERSION, which the viewer asks first when TMUX or STY is set but TERM names neither.
 VERSION_QUERY = b"\x1b[>q"
 TMUX_VERSION_REPLY = b"\x1bP>|tmux 3.4\x1b\\\x1b[0n"
+# The left arrow, which turns the view and renders a frame.
+TURN = b"\x1b[D"
 
 
 
@@ -568,6 +570,113 @@ class InteractiveTest(unittest.TestCase):
             self.fail(f"{result}: {reason}")
         viewer.wait_frame(image_frame)
         self.assertNotIn("VUID", viewer.error_text())
+        self.quit(viewer)
+
+    def start_gpu(self, *args, lose_after, **kwargs):
+        """The viewer on the GPU with RASTERMINAL_GPU_LOSE_AFTER, once it has drawn its first
+        frame; skips without a device."""
+        device = os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
+        env = {"RASTERMINAL_GPU_LOSE_AFTER": str(lose_after)}
+        viewer = Viewer("--backend", "gpu", "--gpu", device, "--graphics", "blocks", *args, cols=160, env=env,
+                        **kwargs)
+        self.addCleanup(viewer.close)
+        start = time.monotonic()
+        while not viewer.frames() and viewer.shell.poll() is None and time.monotonic() - start < TIMEOUT:
+            time.sleep(0.05)
+        if not viewer.frames():
+            result = viewer.finish()
+            reason = viewer.error_text()
+            if result == "exit 1" and "no GPU backend" in reason and not gpu_required():
+                self.skipTest(reason.strip())
+            self.fail(f"{result}: {reason}")
+        viewer.wait_frame(image_frame)
+        return viewer
+
+    # The first loss reloads the file on screen into a new device, which draws it again. Each
+    # backend renders two frames before the hook loses it; turns render until the first loss.
+    def test_device_loss_reloads_on_a_new_device(self):
+        viewer = self.start_gpu(lose_after=2)
+        lost = b"GPU device lost; reloading on a new device"
+        for _ in range(3):
+            if lost in viewer.since(0):
+                break
+            mark = viewer.size()
+            viewer.send(TURN)
+            viewer.wait_frame(lambda f: True, mark)
+        mark = viewer.since(0).index(lost)
+        viewer.wait_for(lambda out: b"Reloaded spot_wide.gltf" in out, mark)
+        viewer.wait_frame(image_frame, mark)
+        mark = viewer.size()
+        viewer.send(TURN)
+        viewer.wait_frame(image_frame, mark)
+        time.sleep(0.3)
+        self.assertNotIn(b"reloading on the CPU", viewer.since(0))
+        self.assertNotIn(b"CPU backend", viewer.since(0))
+        self.quit(viewer)
+
+    # The second loss reloads into the CPU backend, which the bar names, and frames keep coming.
+    def test_second_device_loss_goes_to_the_cpu(self):
+        viewer = self.start_gpu("--spin", "--max-fps", "30", lose_after=1)
+        viewer.wait_for(lambda out: b"GPU device lost; reloading on a new device" in out)
+        viewer.wait_for(lambda out: b"GPU device lost; reloading on the CPU" in out)
+        viewer.wait_for(lambda out: b"CPU backend: the GPU device was lost twice" in out)
+        time.sleep(0.5)
+        mark = viewer.size()
+        time.sleep(1.0)
+        self.assertGreaterEqual(len([f for f in viewer.frames(mark) if image_frame(f)]), 5)
+        self.quit(viewer)
+
+    # A loss while another file loads leaves that load to install into the new backend, rather
+    # than reloading the file on screen.
+    def test_device_loss_during_a_load(self):
+        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        (directory / "a.gltf").write_text(moving_triangle())
+        turned = json.loads(moving_triangle())
+        turned["nodes"][0]["rotation"] = [0, 0, 0.7071068, 0.7071068]
+        (directory / "b.gltf").write_text(json.dumps(turned))
+        viewer = self.start_gpu("--animation", "none", lose_after=1, model=directory)
+        mark = viewer.size()
+        # One write: the file key starts the load and the turn renders, losing the device, in
+        # the same pass.
+        viewer.send(b"]" + TURN)
+        viewer.wait_for(lambda out: b"GPU device lost; reloading on a new device" in out, mark)
+        viewer.wait_for(lambda out: b"\x1b]2;b.gltf" in out, mark)
+        viewer.wait_frame(image_frame, mark)
+        time.sleep(0.3)
+        self.assertNotIn(b"Reloaded", viewer.since(mark))
+        self.assertNotIn(b"\x1b]2;a.gltf", viewer.since(mark))
+        self.quit(viewer)
+
+    # Quitting while the new device is made and the file loads again restores the terminal first
+    # and waits for both.
+    def test_quit_during_device_loss_recovery(self):
+        viewer = self.start_gpu(lose_after=1)
+        mark = viewer.size()
+        viewer.send(TURN)
+        viewer.wait_for(lambda out: b"GPU device lost" in out, mark)
+        self.quit(viewer)
+
+    # Under --backend auto, a file the GPU cannot hold goes to a CPU backend that the bar names;
+    # lavapipe's textures stop at 16384 pixels, and the CPU backend takes 32768.
+    @unittest.skipUnless(LAVAPIPE.exists(), "lavapipe is not installed")
+    def test_upload_falls_back_to_the_cpu(self):
+        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        (directory / "a.gltf").write_text(moving_triangle())
+        (directory / "b.gltf").write_text(wide_texture_triangle(32768))
+        env = {"VK_DRIVER_FILES": str(LAVAPIPE), "RASTERMINAL_GPU_MEMORY_BUDGET": "1"}
+        viewer = Viewer("--backend", "auto", "--gpu", "llvmpipe", "--graphics", "blocks", "--animation", "none",
+                        cols=160, env=env, model=directory)
+        self.addCleanup(viewer.close)
+        viewer.wait_frame(image_frame)
+        if b"CPU backend" in viewer.since(0):
+            self.skipTest("no GPU backend on lavapipe: " + viewer.error_text())
+        mark = viewer.size()
+        viewer.send(b"]")
+        viewer.wait_for(lambda out: b"\x1b]2;b.gltf" in out, mark)
+        viewer.wait_for(lambda out: b"CPU backend: a 32768 by 1 texture" in out, mark)
+        viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
 
     # Blocks and sixel composite over nothing, so --transparent-background leaves their image

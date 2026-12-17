@@ -181,7 +181,8 @@ namespace app
         {
           public:
             // `files` is the file list, the first of which is loaded. The loop takes the backend
-            // over, since the scenes it loads later must outlive it.
+            // over, since the scenes it loads later must outlive it. `protocol` is the presenter's,
+            // and `gpu` makes the device a loss replaces.
             Loop(
                 const viewer::Settings &settings,
                 std::vector<std::string> files,
@@ -191,10 +192,12 @@ namespace app
                 output::Presenter &presenter,
                 const input::Bindings &bindings,
                 viewer::State &state,
-                uint64_t auto_budget
+                output::Protocol protocol,
+                render::GpuOptions gpu
             )
                 : m_pool(pool), m_files(std::move(files)), m_loaded(loaded), m_scene(&loaded.scene),
-                  m_backend(std::move(loaded.backend)), m_session(session), m_reader(session.input_reader()),
+                  m_backend(std::move(loaded.backend)), m_gpu(std::move(gpu)), m_protocol(protocol), m_session(session),
+                  m_reader(session.input_reader()),
                   // Releases wait for the flags reply to the session's push.
                   m_mapper(bindings, { .no_input = !settings.input }),
                   // Pixel mouse reports reach the pointer conversion only with input on.
@@ -204,7 +207,9 @@ namespace app
                   m_presenter(presenter), m_cells(color_mode(settings, session.capabilities())), m_state(state),
                   m_settings(settings), m_runtime(std::make_unique<frame::Runtime>(loaded.scene, &pool)),
                   m_pacer(settings.max_fps), m_help(help_entries(bindings)),
-                  m_supersample{ .asked = settings.supersample, .auto_budget = auto_budget, .note = {} }
+                  m_supersample{ .asked = settings.supersample,
+                                 .auto_budget = sample_budget(protocol, m_backend->info()),
+                                 .note = {} }
             {
                 m_mapper.set_first_person(state.first_person());
                 m_state.set_hint_keys(first_key(bindings, "help"), first_key(bindings, "toggle-play"));
@@ -234,34 +239,22 @@ namespace app
                 for (;;)
                 {
                     const Clock::time_point now = Clock::now();
-                    if (!take_input(now) || platform::interrupt_requested())
+                    try
                     {
-                        return 0;
+                        if (!pass(now))
+                        {
+                            return 0;
+                        }
                     }
-                    if (platform::suspend_requested())
+                    catch (const render::DeviceLost &)
                     {
-                        suspend();
-                    }
-                    if (!follow_size())
-                    {
-                        return 0;
-                    }
-                    poll_load(now);
-                    if (!m_load && m_watch.changed(now))
-                    {
-                        request_file(m_file, true, now);
-                    }
-                    if (m_state.expire_messages(now))
-                    {
-                        m_need.hud = true;
-                    }
-                    if (m_fps.update(now) && m_state.fps_shown())
-                    {
-                        m_need.hud = true;
-                    }
-                    if (!draw(now))
-                    {
-                        return 0;
+                        lose_device(now);
+                        // A load running or queued installs into the next backend; without one the
+                        // file on screen loads again.
+                        if (!m_queued && (!m_load || m_load->progress.cancelled()))
+                        {
+                            request_file(m_file, true, now);
+                        }
                     }
                     wait(deadline());
                 }
@@ -326,6 +319,136 @@ namespace app
                 size_t file = 0;
                 bool reload = false;
             };
+
+            using DeviceJob = platform::StackJob<DeviceResult>;
+
+            // Input, a load's progress, then drawing; false on quit.
+            bool pass(Clock::time_point now)
+            {
+                if (!take_input(now) || platform::interrupt_requested())
+                {
+                    return false;
+                }
+                if (platform::suspend_requested())
+                {
+                    suspend();
+                }
+                if (!follow_size())
+                {
+                    return false;
+                }
+                poll_load(now);
+                if (!m_load && m_watch.changed(now))
+                {
+                    request_file(m_file, true, now);
+                }
+                if (m_state.expire_messages(now))
+                {
+                    m_need.hud = true;
+                }
+                if (m_fps.update(now) && m_state.fps_shown())
+                {
+                    m_need.hud = true;
+                }
+                return draw(now);
+            }
+
+            // PLAN 5.11.1: the lost backend goes at once, with the image it held, and nothing
+            // renders until a load installs into the next one. The first loss starts a new
+            // device; later ones leave the install a CPU backend to make.
+            void lose_device(Clock::time_point now)
+            {
+                m_image = nullptr;
+                m_backend.reset();
+                ++m_losses;
+                // No frame moves the camera for a held key until the install.
+                m_state.release_all();
+                m_mapper.release_all();
+                std::string text = "GPU device lost; reloading on ";
+                if (m_losses == 1)
+                {
+                    m_device_job = std::make_unique<DeviceJob>(
+                        platform::WORKER_STACK_BYTES, [options = m_gpu] { return create_device(options); }
+                    );
+                    text += "a new device";
+                }
+                else
+                {
+                    m_cpu_reason = "the GPU device was lost twice";
+                    text += "the CPU";
+                }
+                m_state.show_message({ std::move(text), viewer::MessageKind::Warning }, now);
+                m_need.clear = true;
+                m_need.render = true;
+            }
+
+            // The backend after a loss or a failed GPU upload: the device job's, once it ends,
+            // else a CPU backend. The auto supersample budget follows it.
+            void make_backend()
+            {
+                if (m_device_job)
+                {
+                    DeviceResult made = m_device_job->result().get();
+                    m_device_job.reset();
+                    if (made.backend)
+                    {
+                        m_backend = std::move(*made.backend);
+                    }
+                    else
+                    {
+                        m_cpu_reason = std::move(made.backend.error().message);
+                    }
+                }
+                if (!m_backend)
+                {
+                    auto cpu = render::create_cpu_backend(m_pool, render::CpuOptions{});
+                    if (!cpu)
+                    {
+                        throw std::runtime_error(cpu.error());
+                    }
+                    m_backend = std::move(*cpu);
+                }
+                m_supersample.auto_budget = sample_budget(m_protocol, m_backend->info());
+            }
+
+            // Uploads `scene`, making a backend first when there is none; true when it made one.
+            // A loss during the upload counts as the next loss. A GPU that cannot hold the scene
+            // gives way to the CPU as at startup: with --backend auto, or after a loss. Upload only
+            // reads the scene, so the CPU backend takes the same one. Other errors end the loop,
+            // since the backend may have dropped the old scene already.
+            bool upload(const prep::PreparedScene &scene, Clock::time_point now)
+            {
+                bool made = false;
+                for (;;)
+                {
+                    if (!m_backend)
+                    {
+                        make_backend();
+                        made = true;
+                    }
+                    platform::Progress progress;
+                    try
+                    {
+                        m_backend->upload(scene, progress);
+                        return made;
+                    }
+                    catch (const render::DeviceLost &)
+                    {
+                        lose_device(now);
+                    }
+                    catch (const std::exception &e)
+                    {
+                        if ((m_settings.backend == viewer::Backend::Gpu && m_losses == 0) ||
+                            m_backend->info().kind != render::BackendKind::Gpu)
+                        {
+                            throw;
+                        }
+                        m_image = nullptr;
+                        m_backend.reset();
+                        m_cpu_reason = e.what();
+                    }
+                }
+            }
 
             // Applies waiting input; false on quit.
             bool take_input(Clock::time_point now)
@@ -817,8 +940,7 @@ namespace app
                 return fallback;
             }
 
-            // Uploads the loaded scene and puts it on screen in place of the old one. An upload
-            // that throws has already dropped the old scene, so its error ends the loop.
+            // Uploads the loaded scene and puts it on screen in place of the old one.
             void install(std::unique_ptr<prep::PreparedScene> scene, const Load &load, Clock::time_point now)
             {
                 const std::string name = file_name(m_files[load.file]);
@@ -828,8 +950,7 @@ namespace app
                     m_state.show_message({ name + ": " + launched.error(), viewer::MessageKind::Error }, now);
                     return;
                 }
-                platform::Progress progress;
-                m_backend->upload(*scene, progress);
+                const bool new_backend = upload(*scene, now);
                 m_backend->release_uploaded(*scene);
                 m_image = nullptr;
                 m_runtime.reset();
@@ -853,6 +974,16 @@ namespace app
                 {
                     m_state.show_message({ "Reloaded " + name, viewer::MessageKind::Info }, now);
                 }
+                if (m_cpu_reason)
+                {
+                    m_state.queue_message({ "CPU backend: " + *m_cpu_reason, viewer::MessageKind::Warning }, now);
+                    m_cpu_reason.reset();
+                }
+                if (new_backend)
+                {
+                    // The backend's limits and budget may allow another factor.
+                    refit_supersample();
+                }
                 if (const std::optional<std::string> &note = launched->note)
                 {
                     m_state.queue_message({ *note, viewer::MessageKind::Warning }, now);
@@ -869,6 +1000,12 @@ namespace app
             // The next frame renders at the interactive size again.
             void screenshot(Clock::time_point now)
             {
+                if (!m_backend)
+                {
+                    m_state.show_message({ "Screenshot: no scene on screen", viewer::MessageKind::Error }, now);
+                    m_need.hud = true;
+                    return;
+                }
                 viewer::PixelSize size{ .width = 0, .height = SCREENSHOT_HEIGHT };
                 if (m_settings.screenshot_size)
                 {
@@ -966,7 +1103,7 @@ namespace app
             // shows when it differs from the last one.
             void refit_supersample()
             {
-                if (m_render.width == 0)
+                if (m_render.width == 0 || !m_backend)
                 {
                     return;
                 }
@@ -1047,7 +1184,7 @@ namespace app
                     m_need = { .render = m_need.render };
                     return write();
                 }
-                const bool due = m_state.continuous() && now >= m_pacer.next_start();
+                const bool due = m_backend && m_state.continuous() && now >= m_pacer.next_start();
                 if (m_need.render || due)
                 {
                     render(now);
@@ -1076,7 +1213,7 @@ namespace app
             void render(Clock::time_point now)
             {
                 m_state.start_frame(now);
-                if (m_render.width == 0)
+                if (m_render.width == 0 || !m_backend)
                 {
                     m_image = nullptr;
                     return;
@@ -1154,7 +1291,7 @@ namespace app
                         earlier(*fps);
                     }
                 }
-                if (m_state.continuous() && !m_state.help_open())
+                if (m_backend && m_state.continuous() && !m_state.help_open())
                 {
                     earlier(m_pacer.next_start());
                 }
@@ -1181,7 +1318,15 @@ namespace app
             prep::PreparedScene *m_scene;
             std::unique_ptr<prep::PreparedScene> m_owned;
             // Declared after the scenes, which it may render from in place until it is destroyed.
+            // Null from a device loss until the next install.
             std::unique_ptr<render::Backend> m_backend;
+            // The GPU backend after a first loss, which the next install waits for.
+            std::unique_ptr<DeviceJob> m_device_job;
+            uint32_t m_losses = 0; // GPU devices lost in this session
+            // Why the next install makes a CPU backend, for the HUD once it is on screen.
+            std::optional<std::string> m_cpu_reason;
+            render::GpuOptions m_gpu;
+            output::Protocol m_protocol;
             std::unique_ptr<Load> m_load;
             std::optional<FileRequest> m_queued; // asked for while m_load runs, which it replaces
             Clock::time_point m_load_poll;
@@ -1280,7 +1425,10 @@ namespace app
             viewer::State state(
                 settings, launched->input, launched->camera, loaded.scene.metadata, defaults.backgrounds
             );
-            Loop loop(settings, files, loaded, pool, *session, *presenter, bindings, state, auto_budget);
+            Loop loop(
+                settings, files, loaded, pool, *session, *presenter, bindings, state, chosen,
+                gpu_options(settings, first_look)
+            );
             std::string error;
             try
             {
@@ -1311,11 +1459,6 @@ namespace app
                 session.reset();
                 return status;
             }
-            catch (const render::DeviceLost &e)
-            {
-                // TODO(7.1): reload into a new device, or the CPU backend after a second loss.
-                error = std::string("the GPU device was lost: ") + e.what();
-            }
             catch (const std::exception &e)
             {
                 error = e.what();
@@ -1334,7 +1477,7 @@ namespace app
         // The presenter's defaults replace these once the session picks it.
         const frame::Look first_look = viewer::launch_look(settings, viewer::KITTY_DEFAULTS);
         ProgressLine line(stderr, platform::is_tty(2));
-        auto loaded = start(settings, files.front(), first_look, pool, line);
+        auto loaded = start(settings, files.front(), first_look, pool, line, 0);
         if (!loaded)
         {
             return fail(loaded.error());
