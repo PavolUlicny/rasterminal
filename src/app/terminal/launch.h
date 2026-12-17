@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace app
 {
@@ -41,4 +42,9 @@ namespace app
 
     // "note: <message>" per line, as the import notes print.
     void print_notes(std::span<const std::string> notes, std::FILE *err);
+
+    // Shown once per scene, and printed once per --output run, after a frame whose transparency
+    // dropped fragments (render::FrameStats::truncated).
+    inline constexpr std::string_view TRUNCATED_NOTE =
+        "some transparent layers were dropped: one row of the frame has more than the GPU memory holds";
 } // namespace app

@@ -124,6 +124,7 @@ namespace app
         progress.begin("frame", sequence.count);
         try
         {
+            bool truncated = false;
             for (uint64_t f = 0; f < sequence.count; ++f)
             {
                 input.time = sequence.time(f);
@@ -133,6 +134,14 @@ namespace app
                     print_notes(runtime.notes(), stderr);
                 }
                 const render::Image &image = (*loaded)->backend->render(desc);
+                if (!truncated && (*loaded)->backend->stats().truncated)
+                {
+                    truncated = true;
+                    line.clear();
+                    std::fprintf(
+                        stderr, "note: %.*s\n", static_cast<int>(TRUNCATED_NOTE.size()), TRUNCATED_NOTE.data()
+                    );
+                }
                 fields.frame = f;
                 const std::string target = name.expand(fields);
                 std::string error;

@@ -164,6 +164,12 @@ namespace app
             std::vector<Stage> stages;
             std::vector<Stage> passes; // FrameStats::passes, in the order the backend first reports them
             std::vector<double> bytes;
+            // The GPU transparency pool over every frame, warmup included: the most strips and
+            // nodes of a frame, the growths, and the frames that dropped fragments.
+            uint32_t strips = 0;
+            uint64_t transparent_nodes = 0;
+            uint32_t pool_growths = 0;
+            uint32_t truncated_frames = 0;
         };
 
         void print_text(const Report &report)
@@ -213,6 +219,12 @@ namespace app
             if (report.graphics)
             {
                 out += "  bytes     median " + fixed(summarize(report.bytes).median, 0) + "\n";
+            }
+            if (report.transparent_nodes > 0)
+            {
+                out += "  transparency  " + std::to_string(report.transparent_nodes) + " nodes, " +
+                       std::to_string(report.strips) + " strips, " + std::to_string(report.pool_growths) +
+                       " pool growths, " + std::to_string(report.truncated_frames) + " truncated frames\n";
             }
             std::fputs(out.c_str(), stderr);
         }
@@ -269,6 +281,10 @@ namespace app
             {
                 field("bytes", fixed(summarize(report.bytes).median, 0));
             }
+            field("strips", std::to_string(report.strips));
+            field("transparent_nodes", std::to_string(report.transparent_nodes));
+            field("pool_growths", std::to_string(report.pool_growths));
+            field("truncated_frames", std::to_string(report.truncated_frames));
             out += "}\n";
             std::fputs(out.c_str(), stdout);
             std::fflush(stdout);
@@ -444,6 +460,10 @@ namespace app
                 const render::Image &image = (*loaded)->backend->render(desc);
                 const double render_wall = ms_since(render_start);
                 const render::FrameStats &frame_stats = (*loaded)->backend->stats();
+                report.strips = std::max(report.strips, frame_stats.strips);
+                report.transparent_nodes = std::max(report.transparent_nodes, frame_stats.transparent_nodes);
+                report.pool_growths += frame_stats.pool_growths;
+                report.truncated_frames += frame_stats.truncated ? 1U : 0U;
 
                 double write_ms = 0.0;
                 if (encoder.presenter)

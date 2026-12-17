@@ -60,6 +60,7 @@ namespace app
         }
         importer::print_diagnostics(loaded.import_notes, err);
         print_notes(loaded.scene.notes, err);
+        print_notes(loaded.backend->upload_notes(), err);
 
         // The prepared scene has no bounds of its own: the frame module places it for --up.
         const prep::WorldBounds bounds = frame::world_bounds(loaded.scene, settings.up);

@@ -59,6 +59,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -133,19 +134,22 @@ namespace app
 
         // The load warnings as one message: the first, and how many more there are.
         std::optional<viewer::HudMessage> warnings_message(
-            const importer::Diagnostics &import_notes, const prep::PreparedScene &scene, const frame::Runtime &runtime
+            const importer::Diagnostics &import_notes,
+            const prep::PreparedScene &scene,
+            std::span<const std::string> upload_notes,
+            const frame::Runtime &runtime
         )
         {
-            const std::array<const std::vector<std::string> *, 3> lists = { &import_notes.messages(), &scene.notes,
-                                                                            &runtime.notes() };
+            const std::array<std::span<const std::string>, 4> lists = { import_notes.messages(), scene.notes,
+                                                                        upload_notes, runtime.notes() };
             size_t count = import_notes.dropped();
             const std::string *first = nullptr;
-            for (const std::vector<std::string> *list : lists)
+            for (const std::span<const std::string> list : lists)
             {
-                count += list->size();
-                if (first == nullptr && !list->empty())
+                count += list.size();
+                if (first == nullptr && !list.empty())
                 {
-                    first = &list->front();
+                    first = &list.front();
                 }
             }
             if (first == nullptr)
@@ -219,6 +223,8 @@ namespace app
                 update();
                 return *m_runtime;
             }
+
+            [[nodiscard]] std::span<const std::string> upload_notes() const { return m_backend->upload_notes(); }
 
             // Runs until quit; the status for a clean exit.
             int run()
@@ -827,6 +833,7 @@ namespace app
                 m_backend->release_uploaded(*scene);
                 m_image = nullptr;
                 m_runtime.reset();
+                m_truncation_shown = false;
                 m_owned = std::move(scene);
                 if (m_scene == &m_loaded.scene)
                 {
@@ -850,7 +857,8 @@ namespace app
                 {
                     m_state.queue_message({ *note, viewer::MessageKind::Warning }, now);
                 }
-                if (std::optional<viewer::HudMessage> warnings = warnings_message(load.notes, *m_scene, *m_runtime))
+                if (std::optional<viewer::HudMessage> warnings =
+                        warnings_message(load.notes, *m_scene, m_backend->upload_notes(), *m_runtime))
                 {
                     m_state.queue_message(std::move(*warnings), now);
                 }
@@ -1077,6 +1085,11 @@ namespace app
                 m_pacer.started(now);
                 update();
                 m_image = &m_backend->render(m_desc);
+                if (m_backend->stats().truncated && !m_truncation_shown)
+                {
+                    m_truncation_shown = true;
+                    m_state.queue_message({ std::string(TRUNCATED_NOTE), viewer::MessageKind::Warning }, now);
+                }
             }
 
             // The frame description for the state's input; a scene camera's pose goes back to
@@ -1182,6 +1195,7 @@ namespace app
             viewer::State &m_state;
             const viewer::Settings &m_settings;
             std::unique_ptr<frame::Runtime> m_runtime; // reads *m_scene
+            bool m_truncation_shown = false;           // TRUNCATED_NOTE, once per scene
             frame::FrameDesc m_desc;
             FpsCounter m_fps;
             FramePacer m_pacer;
@@ -1283,7 +1297,7 @@ namespace app
                     state.queue_message({ std::move(*note), viewer::MessageKind::Warning }, now);
                 }
                 if (std::optional<viewer::HudMessage> warnings =
-                        warnings_message(loaded.import_notes, loaded.scene, runtime))
+                        warnings_message(loaded.import_notes, loaded.scene, loop.upload_notes(), runtime))
                 {
                     state.queue_message(std::move(*warnings), now);
                 }

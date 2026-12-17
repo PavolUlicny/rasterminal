@@ -86,6 +86,45 @@ def moving_triangle(animations=1):
     return json.dumps(gltf)
 
 
+def two_color_png(path, size):
+    """A size by size RGB PNG, its top half one color and its bottom half another."""
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    top, bottom = b"\0" + bytes((200, 120, 40)) * size, b"\0" + bytes((40, 120, 200)) * size
+    raw = top * (size // 2) + bottom * (size - size // 2)
+    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+                           + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def textured_quad(image_uri):
+    """A glTF quad facing +Z with the image at `image_uri` as its base color texture."""
+    data = struct.pack("<12f", -1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0)
+    data += struct.pack("<8f", 0, 1, 1, 1, 1, 0, 0, 0)
+    data += struct.pack("<6H", 0, 1, 2, 0, 2, 3)
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2,
+                                    "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}],
+        "images": [{"uri": image_uri}],
+        "buffers": [{"byteLength": len(data),
+                     "uri": "data:application/octet-stream;base64," + base64.b64encode(data).decode()}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 48},
+                        {"buffer": 0, "byteOffset": 48, "byteLength": 32},
+                        {"buffer": 0, "byteOffset": 80, "byteLength": 12}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+                       "min": [-1, -1, 0], "max": [1, 1, 0]},
+                      {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2"},
+                      {"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"}],
+    }
+    return json.dumps(gltf)
+
+
 def read_png(path):
     """(width, height, channels, rows): 8-bit RGB or RGBA, rows unfiltered."""
     data = Path(path).read_bytes()
@@ -253,6 +292,30 @@ class HeadlessTest(unittest.TestCase):
         differing = sum(1 for g, c in zip(gpu_png[3], cpu_png[3]) for x in range(0, len(g), 3)
                         if max(abs(a - b) for a, b in zip(g[x:x + 3], c[x:x + 3])) > 1)
         self.assertLessEqual(differing, 16)
+
+    # Textures that miss the GPU memory budget load at a smaller size with a note (PLAN 5.11.1).
+    # The budget is 12 MiB above the sizes a failing upload names, each rounded up to a mebibyte:
+    # the 2048 by 2048 texture takes 21 MiB with its chain, and 5 MiB from level 1 on.
+    def test_gpu_memory_budget_note(self):
+        two_color_png(self.tmp / "texture.png", 2048)
+        model = self.tmp / "quad.gltf"
+        model.write_text(textured_quad("texture.png"))
+        args = ("--backend", "gpu", "--gpu", gpu_device(), "--size", "64x48", "--environment", "none", model)
+        probe = self.run_binary("--output", self.tmp / "probe.png", *args,
+                                env={"RASTERMINAL_GPU_MEMORY_BUDGET": str(1 << 20)})
+        self.skip_without_gpu(probe)
+        err = probe.stderr.decode(errors="replace")
+        self.assertEqual(probe.returncode, 1, err)
+        sizes = re.search(r"geometry (\d+) MiB, environments (\d+) MiB, materials \d+ MiB, render targets (\d+) MiB",
+                          err)
+        self.assertIsNotNone(sizes, err)
+        budget = (sum(map(int, sizes.groups())) + 12) << 20
+        path = self.tmp / "budget.png"
+        proc = self.run_binary("--output", path, *args, env={"RASTERMINAL_GPU_MEMORY_BUDGET": str(budget)})
+        self.assert_ok(proc)
+        self.assertIn(f"note: textures at 1/2 size to fit the GPU memory budget ({budget >> 20} MiB)",
+                      proc.stderr.decode(errors="replace"))
+        self.assertEqual(read_png(path)[:2], (64, 48))
 
     def test_gpu_backend_without_a_device_fails_with_the_reason(self):
         proc, path = self.output("none.png", "--backend", "gpu", "--size", "8x8",
