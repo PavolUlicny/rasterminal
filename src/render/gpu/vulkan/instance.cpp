@@ -245,7 +245,14 @@ namespace render::gpu::vulkan
             const VkResult created = vkCreateInstance(&info, nullptr, &shared.handle);
             if (created != VK_SUCCESS)
             {
-                return platform::Unexpected<std::string>{ "vkCreateInstance failed (" + std::to_string(created) + ")" };
+                // The loader returns this when it finds no driver, or none that takes the instance.
+                if (created == VK_ERROR_INCOMPATIBLE_DRIVER)
+                {
+                    return platform::Unexpected<std::string>{
+                        "no usable Vulkan driver found (vkCreateInstance: VK_ERROR_INCOMPATIBLE_DRIVER)"
+                    };
+                }
+                return platform::Unexpected<std::string>{ "vkCreateInstance failed (" + result_name(created) + ")" };
             }
             return shared;
         }

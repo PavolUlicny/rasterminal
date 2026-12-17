@@ -119,7 +119,7 @@ namespace render::gpu::vulkan
         }
         if (result != VK_SUCCESS)
         {
-            throw std::runtime_error(std::string(call) + " failed (" + std::to_string(result) + ")");
+            throw std::runtime_error(std::string(call) + " failed (" + result_name(result) + ")");
         }
     }
 
@@ -142,7 +142,9 @@ namespace render::gpu::vulkan
         const auto chosen = choose_device(candidates, request.selector);
         if (!chosen)
         {
-            return platform::Unexpected{ DeviceError{ chosen.error(), std::move(names) } };
+            return platform::Unexpected{ DeviceError{ .message = chosen.error().message,
+                                                      .devices = std::move(names),
+                                                      .unmatched = chosen.error().unmatched } };
         }
 
         std::unique_ptr<VulkanDevice> device(new VulkanDevice());
@@ -252,7 +254,7 @@ namespace render::gpu::vulkan
         if (created != VK_SUCCESS)
         {
             m_device = VK_NULL_HANDLE;
-            return "vkCreateDevice failed (" + std::to_string(created) + ")";
+            return "vkCreateDevice failed (" + result_name(created) + ")";
         }
         volkLoadDeviceTable(&m_vk, m_device);
         m_pipeline_barrier = physical.core13 ? m_vk.vkCmdPipelineBarrier2 : m_vk.vkCmdPipelineBarrier2KHR;

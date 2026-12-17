@@ -463,7 +463,7 @@ namespace render::gpu
         {
             throw std::runtime_error(
                 std::string("the scene's ") + name + " needs more than the GPU binds in one buffer (" +
-                std::to_string(limit) + " bytes)"
+                std::to_string(limit / MEBIBYTE) + " MiB)"
             );
         }
         const BufferHandle buffer =

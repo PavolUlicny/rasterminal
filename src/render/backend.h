@@ -167,10 +167,6 @@ namespace render
         // Receives validation messages, from any thread; empty writes them to stderr. Messages
         // also arrive when the validation layer was enabled from the environment.
         std::function<void(std::string_view)> on_message;
-        // The launch look. TODO(5.11.1): create its pipelines with the device and the other
-        // variants on first use; nothing reads it yet. The look the first frame draws depends on
-        // the presenter's traits, which the device job runs before.
-        frame::Look look;
     };
 
     // Why the GPU backend is not available: shown in the HUD when --backend auto falls back to
@@ -179,10 +175,13 @@ namespace render
     {
         std::string message;
         std::vector<std::string> devices; // every device found, in the --gpu index order
+        // --gpu names no device. This is a mistake in the options, not a missing capability, so
+        // --backend auto does not fall back over it.
+        bool unmatched = false;
     };
 
-    // `devices` from a FallbackReason as lines of text without a final newline: a heading and
-    // one indented line per device, or one line saying there are none.
+    // `devices` from a FallbackReason, which is not empty, as lines of text without a final
+    // newline: a heading and one indented line per device.
     [[nodiscard]] std::string device_listing(const std::vector<std::string> &devices);
 
     // Safe to call on the device job's thread while the load job runs (PLAN 4.2). Fails without

@@ -98,6 +98,7 @@ namespace render::gpu
     {
         std::string message;
         std::vector<std::string> devices;
+        bool unmatched = false; // DeviceRequest::selector names no device
     };
 
     // A call failed with VK_ERROR_DEVICE_LOST, or an upload found the device lost. The backend

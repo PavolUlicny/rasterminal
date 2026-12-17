@@ -717,7 +717,8 @@ namespace render
             if (!device)
             {
                 return platform::Unexpected{ FallbackReason{ .message = std::move(device.error().message),
-                                                             .devices = std::move(device.error().devices) } };
+                                                             .devices = std::move(device.error().devices),
+                                                             .unmatched = device.error().unmatched } };
             }
             const std::string name = (*device)->info().name;
             try
@@ -796,10 +797,6 @@ namespace render
 
     std::string device_listing(const std::vector<std::string> &devices)
     {
-        if (devices.empty())
-        {
-            return "no Vulkan devices found";
-        }
         std::string out = "Vulkan devices, by --gpu index:";
         for (const std::string &device : devices)
         {

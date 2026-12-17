@@ -36,7 +36,9 @@ TEST(gpu_selection, default_takes_the_first_usable_hardware_device_in_system_ord
 TEST(gpu_selection, default_never_takes_a_cpu_device)
 {
     const std::vector<Candidate> only_cpu = { { "llvmpipe", DeviceType::Cpu, "" } };
-    ASSERT_FALSE(choose_device(only_cpu, "").has_value());
+    const auto chosen = choose_device(only_cpu, "");
+    ASSERT_FALSE(chosen.has_value());
+    ASSERT_FALSE(chosen.error().unmatched);
 }
 
 TEST(gpu_selection, an_index_may_name_a_cpu_device)
@@ -46,12 +48,17 @@ TEST(gpu_selection, an_index_may_name_a_cpu_device)
     ASSERT_EQ(*chosen, size_t{ 0 });
 }
 
+// Only a selector that names nothing counts as unmatched: --backend auto falls back over an
+// unusable device but not over a mistaken --gpu.
 TEST(gpu_selection, an_index_out_of_range_or_unusable_is_an_error)
 {
-    ASSERT_FALSE(choose_device(laptop(), "4").has_value());
+    const auto missing = choose_device(laptop(), "4");
+    ASSERT_FALSE(missing.has_value());
+    ASSERT_TRUE(missing.error().unmatched);
     const auto unusable = choose_device(laptop(), "1");
     ASSERT_FALSE(unusable.has_value());
-    ASSERT_TRUE(unusable.error().find("descriptorBindingPartiallyBound") != std::string::npos);
+    ASSERT_FALSE(unusable.error().unmatched);
+    ASSERT_TRUE(unusable.error().message.find("descriptorBindingPartiallyBound") != std::string::npos);
 }
 
 TEST(gpu_selection, a_name_matches_a_substring_without_regard_to_case)
@@ -70,8 +77,12 @@ TEST(gpu_selection, a_name_skips_unusable_matches)
     const auto chosen = choose_device(laptop(), "d");
     ASSERT_TRUE(chosen.has_value());
     ASSERT_EQ(*chosen, size_t{ 2 });
-    ASSERT_FALSE(choose_device(laptop(), "old").has_value());
-    ASSERT_FALSE(choose_device(laptop(), "intel").has_value());
+    const auto unusable = choose_device(laptop(), "old");
+    ASSERT_FALSE(unusable.has_value());
+    ASSERT_FALSE(unusable.error().unmatched);
+    const auto missing = choose_device(laptop(), "intel");
+    ASSERT_FALSE(missing.has_value());
+    ASSERT_TRUE(missing.error().unmatched);
 }
 
 TEST(gpu_selection, describe_names_the_index_type_and_what_is_missing)

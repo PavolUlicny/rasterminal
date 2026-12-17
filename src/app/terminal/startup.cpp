@@ -277,7 +277,6 @@ namespace app
             }
         }
         options.validation = settings.gpu_validation;
-        options.look = first_look;
         return options;
     }
 

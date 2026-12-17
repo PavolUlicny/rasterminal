@@ -52,12 +52,12 @@ namespace render::gpu::vulkan
         return text;
     }
 
-    platform::Expected<size_t, std::string>
+    platform::Expected<size_t, SelectionError>
     choose_device(std::span<const Candidate> candidates, std::string_view selector)
     {
         if (candidates.empty())
         {
-            return platform::Unexpected<std::string>{ "no Vulkan device found" };
+            return platform::Unexpected{ SelectionError{ .message = "no Vulkan device found" } };
         }
         if (selector.empty())
         {
@@ -68,7 +68,8 @@ namespace render::gpu::vulkan
                     return i;
                 }
             }
-            return platform::Unexpected<std::string>{ "no hardware GPU has the features the GPU backend needs" };
+            return platform::Unexpected{ SelectionError{
+                .message = "no hardware GPU has the features the GPU backend needs" } };
         }
 
         size_t index = 0;
@@ -79,12 +80,13 @@ namespace render::gpu::vulkan
         {
             if (index >= candidates.size())
             {
-                return platform::Unexpected<std::string>{ "no Vulkan device has index " + std::string(selector) };
+                return platform::Unexpected{ SelectionError{
+                    .message = "no Vulkan device has index " + std::string(selector), .unmatched = true } };
             }
             if (!candidates[index].missing.empty())
             {
-                return platform::Unexpected<std::string>{ candidates[index].name + " lacks " +
-                                                          candidates[index].missing };
+                return platform::Unexpected{ SelectionError{ .message = candidates[index].name + " lacks " +
+                                                                        candidates[index].missing } };
             }
             return index;
         }
@@ -107,8 +109,10 @@ namespace render::gpu::vulkan
         }
         if (first_match != nullptr)
         {
-            return platform::Unexpected<std::string>{ first_match->name + " lacks " + first_match->missing };
+            return platform::Unexpected{ SelectionError{ .message =
+                                                             first_match->name + " lacks " + first_match->missing } };
         }
-        return platform::Unexpected<std::string>{ "no Vulkan device name contains '" + std::string(selector) + "'" };
+        return platform::Unexpected{ SelectionError{
+            .message = "no Vulkan device name contains '" + std::string(selector) + "'", .unmatched = true } };
     }
 } // namespace render::gpu::vulkan

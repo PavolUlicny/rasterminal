@@ -257,7 +257,8 @@ namespace render::gpu
             if (std::ranges::any_of(sizes, [limit](uint64_t size) { return size > limit; }))
             {
                 throw std::runtime_error(
-                    "the scene has more geometry than the GPU binds in one buffer (" + std::to_string(limit) + " bytes)"
+                    "the scene has more geometry than the GPU binds in one buffer (" +
+                    std::to_string(limit / MEBIBYTE) + " MiB)"
                 );
             }
         };
@@ -540,7 +541,8 @@ namespace render::gpu
             total.tangents * TANGENT_BYTES > limit || record_bytes > limit)
         {
             throw std::runtime_error(
-                "the deformed streams outgrow what the GPU binds in one buffer (" + std::to_string(limit) + " bytes)"
+                "the deformed streams outgrow what the GPU binds in one buffer (" + std::to_string(limit / MEBIBYTE) +
+                " MiB)"
             );
         }
         struct Stream
