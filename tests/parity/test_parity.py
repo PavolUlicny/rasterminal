@@ -222,7 +222,7 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.summary(report), [("points", "", "cpu/gpu0", "pass"),
                                                 ("points", "", "cpu/reference", "pending")])
-        self.assertIn("points: no reference until task 5.4 (points)", report["notes"])
+        self.assertIn("points: no reference until 5.4 (points)", report["notes"])
         self.assertIn("points on gpu0: no transparent fragments, strips not checked", report["notes"])
         self.assertEqual(len(calls), 3)
 
@@ -269,7 +269,7 @@ class ParityRunnerTest(unittest.TestCase):
         proc, report, _ = self.run_parity({}, "--scene", "points", "--backends", "cpu")
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(self.summary(report), [("points", "", "cpu/reference", "stale pending")])
-        self.assertIn("pending.txt lists scene points for task 5.4", report["rows"][0]["error"])
+        self.assertIn("pending.txt lists scene points as waiting for 5.4", report["rows"][0]["error"])
 
     def test_stale_entry_fails_when_its_scene_is_not_selected(self):
         # A reference for a pending variant on a scene the run does not render.
@@ -289,7 +289,7 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual([r["variant"] for r in report["rows"]], ["", "tone-mapping-agx"])
         self.assertFalse(any("--style" in c["args"] for c in calls))
-        self.assertIn("variant style-unlit: not rendered until task 5.1 (Unlit style)", report["notes"])
+        self.assertIn("variant style-unlit: not rendered until 5.1 (Unlit style)", report["notes"])
 
     def test_update_references_skips_pending_scenes(self):
         self.pend("scene points 5.4 points")
@@ -300,7 +300,7 @@ class ParityRunnerTest(unittest.TestCase):
 
     def test_bad_pending_list_is_a_usage_error(self):
         for entries in (["scene NoSuchScene 4.2 nothing"], ["variant no-such-variant 4.2 nothing"],
-                        ["scene points 5.4"], ["scene points soon points"],
+                        ["scene points 5.4"], ["object points 5.4 points"],
                         ["scene points 5.4 points", "scene points 5.4 points"]):
             with self.subTest(entries=entries):
                 self.pend(*entries)
@@ -436,7 +436,7 @@ class VariantTableTest(unittest.TestCase):
         """Whether one variant holds every flag sequence in `pairs`."""
         return any(all(fake_rasterminal.contains(list(v.flags), list(p)) for p in pairs) for v in parity.VARIANTS)
 
-    def test_every_plan_item_has_a_variant(self):
+    def test_every_option_value_has_a_variant(self):
         # Each value of these options other than the default, which the base render shows. The
         # Solid modes count only with the Solid style.
         for option in ("style", "inspect", "tone-mapping", "background", "solid-lighting", "solid-color"):

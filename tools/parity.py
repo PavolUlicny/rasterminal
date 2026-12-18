@@ -114,7 +114,7 @@ class UsageError(Exception):
 class Pending:
     kind: str  # scene or variant
     name: str
-    task: str
+    work: str  # what completes it, such as an issue number
     reason: str
 
 
@@ -129,8 +129,8 @@ def read_pending(path, scenes):
         if not line or line.startswith("#"):
             continue
         fields = line.split(None, 3)
-        if len(fields) < 4 or fields[0] not in known or not re.fullmatch(r"\d+\.\d+[a-z]?", fields[2]):
-            raise UsageError(f"{path}:{number}: expected 'scene|variant NAME TASK REASON', got '{line}'")
+        if len(fields) < 4 or fields[0] not in known:
+            raise UsageError(f"{path}:{number}: expected 'scene|variant NAME WORK REASON', got '{line}'")
         entry = Pending(*fields)
         if entry.name not in known[entry.kind]:
             raise UsageError(f"{path}:{number}: no {entry.kind} named {entry.name}")
@@ -321,7 +321,7 @@ class Comparison:
             if self.reference.is_file():
                 p = self.pending
                 self.result = "stale pending"
-                self.error = f"{self.reference.name} exists, but pending.txt lists {p.kind} {p.name} for task {p.task}"
+                self.error = f"{self.reference.name} exists, but pending.txt lists {p.kind} {p.name} as waiting for {p.work}"
             else:
                 self.result = "pending"
             return
@@ -382,7 +382,7 @@ def select_variants(args, pending):
         if entry is None:
             available.append(v)
         else:
-            notes.append(f"variant {v.name}: not rendered until task {entry.task} ({entry.reason})")
+            notes.append(f"variant {v.name}: not rendered until {entry.work} ({entry.reason})")
     return available, notes
 
 
@@ -629,7 +629,7 @@ def main(argv=None):
     for scene in scenes:
         entry = pending.get(("scene", scene.name))
         if entry is not None:
-            pending_notes.append(f"{scene.name}: no reference until task {entry.task} ({entry.reason})")
+            pending_notes.append(f"{scene.name}: no reference until {entry.work} ({entry.reason})")
 
     out = args.out
     (out / "renders").mkdir(parents=True, exist_ok=True)

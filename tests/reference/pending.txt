@@ -1,8 +1,8 @@
 # Parity renders that have no reference image yet, read by tools/parity.py. Each entry names the
 # work that completes it, such as an issue number, and what it waits for.
 #
-#   scene NAME TASK REASON      renders and runs parity, but has no reference
-#   variant NAME TASK REASON    not rendered: the renderer ignores its options so far
+#   scene NAME WORK REASON      renders and runs parity, but has no reference
+#   variant NAME WORK REASON    not rendered: the renderer ignores its options so far
 #
 # A pending entry whose reference exists fails the run, so the change that adds the reference also
 # deletes the entry.
