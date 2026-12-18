@@ -202,11 +202,13 @@ namespace app
                 const input::Bindings &bindings,
                 viewer::State &state,
                 output::Protocol protocol,
-                render::GpuOptions gpu
+                render::GpuOptions gpu,
+                viewer::FileWatch watch
             )
                 : m_pool(pool), m_files(std::move(files)), m_loaded(loaded), m_scene(&loaded.scene),
                   m_backend(std::move(loaded.backend)), m_gpu(std::move(gpu)), m_protocol(protocol),
-                  m_losses(loaded.losses), m_session(session), m_reader(session.input_reader()),
+                  m_losses(loaded.losses), m_watch(std::move(watch)), m_session(session),
+                  m_reader(session.input_reader()),
                   // Releases wait for the flags reply to the session's push.
                   m_mapper(bindings, { .no_input = !settings.input }),
                   // Pixel mouse reports reach the pointer conversion only with input on.
@@ -222,10 +224,6 @@ namespace app
             {
                 m_mapper.set_first_person(state.first_person());
                 m_state.set_hint_keys(first_key(bindings, "help"), first_key(bindings, "toggle-play"));
-                if (settings.watch)
-                {
-                    m_watch = viewer::FileWatch(m_files.front(), Clock::now());
-                }
             }
 
             // The size and layout the first frame renders at.
@@ -1444,7 +1442,8 @@ namespace app
             Loaded &loaded,
             const frame::Look &first_look,
             platform::ThreadPool &pool,
-            const input::Bindings &bindings
+            const input::Bindings &bindings,
+            viewer::FileWatch watch
         )
         {
             std::optional<terminal::Session> session;
@@ -1502,7 +1501,8 @@ namespace app
                 lost.push_back(loss_message("continuing", lost_to_gpu(loaded, i)));
             }
             Loop loop(
-                settings, files, loaded, pool, *session, *presenter, bindings, state, chosen, gpu_options(settings)
+                settings, files, loaded, pool, *session, *presenter, bindings, state, chosen, gpu_options(settings),
+                std::move(watch)
             );
             std::string error;
             try
@@ -1560,6 +1560,8 @@ namespace app
         // cppcheck-suppress unusedVariable -- held for its constructor and destructor, which are empty off Windows.
         const platform::QuickEditGuard quick_edit;
         ProgressLine line(stderr, platform::is_tty(2));
+        // From the time the file had before the load, so a write during it reloads the file.
+        viewer::FileWatch watch = settings.watch ? viewer::FileWatch(files.front(), Clock::now()) : viewer::FileWatch{};
         auto loaded = start(settings, files.front(), pool, line, 0);
         if (!loaded)
         {
@@ -1580,7 +1582,7 @@ namespace app
             {
                 return fail("cannot install the signal handlers");
             }
-            status = run_session(settings, files, **loaded, first_look, pool, bindings);
+            status = run_session(settings, files, **loaded, first_look, pool, bindings, std::move(watch));
         }
         return platform::finish_termination(status);
     }
