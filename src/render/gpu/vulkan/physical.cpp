@@ -191,9 +191,9 @@ namespace render::gpu::vulkan
                 if ((queues[i].queueFlags & wanted) == wanted)
                 {
                     p.queue_family = i;
-                    p.timestamps = queues[i].timestampValidBits != 0 &&
-                                   props.limits.timestampComputeAndGraphics == VK_TRUE &&
-                                   props.limits.timestampPeriod > 0.0f;
+                    const bool timed =
+                        props.limits.timestampComputeAndGraphics == VK_TRUE && props.limits.timestampPeriod > 0.0f;
+                    p.timestamp_bits = timed ? queues[i].timestampValidBits : 0;
                     break;
                 }
             }

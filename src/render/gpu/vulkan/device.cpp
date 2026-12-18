@@ -176,6 +176,8 @@ namespace render::gpu::vulkan
         m_queue_family = physical.queue_family;
         m_limits = physical.limits;
         m_timestamp_period = physical.limits.timestampPeriod;
+        m_timestamp_mask =
+            physical.timestamp_bits >= 64 ? ~uint64_t{ 0 } : (uint64_t{ 1 } << physical.timestamp_bits) - 1;
 
         VkPhysicalDeviceVulkan13Features v13{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
@@ -296,7 +298,7 @@ namespace render::gpu::vulkan
         m_info.name = physical.candidate.name;
         m_info.type = physical.candidate.type;
         m_info.driver = physical.driver;
-        m_info.timestamps = physical.timestamps;
+        m_info.timestamps = physical.timestamp_bits != 0;
         m_info.memory_budget = memory_budget(m_allocator, m_physical);
         m_info.max_texture_size = m_limits.maxImageDimension2D;
         m_max_allocation = physical.max_allocation;
@@ -654,27 +656,42 @@ namespace render::gpu::vulkan
             check_result(m_vk.vkCreateImageView(m_device, &view, nullptr, &handle), "vkCreateImageView");
             return handle;
         };
-        // An sRGB view cannot carry the storage or target usage the image may have.
-        made.view = make_view(made.format, made.format == VK_FORMAT_R8G8B8A8_SRGB);
-        if (both)
-        {
-            made.srgb_view = make_view(VK_FORMAT_R8G8B8A8_SRGB, true);
-            made.linear_view = make_view(VK_FORMAT_R8G8B8A8_UNORM, true);
-        }
-        made.single_views.assign(static_cast<size_t>(made.desc.levels) * made.layers, VK_NULL_HANDLE);
-        made.levels.assign(made.desc.levels, ResourceState{});
-
         uint32_t index = 0;
-        if (!m_free_textures.empty())
+        try
         {
-            index = m_free_textures.back();
-            m_free_textures.pop_back();
-            m_textures[index] = std::move(made);
+            // An sRGB view cannot carry the storage or target usage the image may have.
+            made.view = make_view(made.format, made.format == VK_FORMAT_R8G8B8A8_SRGB);
+            if (both)
+            {
+                made.srgb_view = make_view(VK_FORMAT_R8G8B8A8_SRGB, true);
+                made.linear_view = make_view(VK_FORMAT_R8G8B8A8_UNORM, true);
+            }
+            made.single_views.assign(static_cast<size_t>(made.desc.levels) * made.layers, VK_NULL_HANDLE);
+            made.levels.assign(made.desc.levels, ResourceState{});
+
+            if (!m_free_textures.empty())
+            {
+                index = m_free_textures.back();
+                m_free_textures.pop_back();
+                m_textures[index] = std::move(made);
+            }
+            else
+            {
+                index = static_cast<uint32_t>(m_textures.size());
+                m_textures.push_back(std::move(made));
+            }
         }
-        else
+        catch (...)
         {
-            index = static_cast<uint32_t>(m_textures.size());
-            m_textures.push_back(std::move(made));
+            for (VkImageView view : { made.view, made.srgb_view, made.linear_view })
+            {
+                if (view != VK_NULL_HANDLE)
+                {
+                    m_vk.vkDestroyImageView(m_device, view, nullptr);
+                }
+            }
+            vmaDestroyImage(m_allocator, made.image, made.allocation);
+            throw;
         }
         return TextureHandle{ index };
     }

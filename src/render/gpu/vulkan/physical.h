@@ -21,7 +21,7 @@ namespace render::gpu::vulkan
         bool core13 = false; // dynamic rendering and synchronization2 are core
         bool memory_budget = false;
         bool portability_subset = false;
-        bool timestamps = false;
+        uint32_t timestamp_bits = 0; // valid bits of the queue's timestamps; 0 when passes cannot be timed
         VkPhysicalDeviceLimits limits{};
         uint64_t max_allocation = 0; // maxMemoryAllocationSize; left 0 below Vulkan 1.2, which the baseline rejects
     };

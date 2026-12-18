@@ -498,7 +498,8 @@ namespace render::gpu::vulkan
         m_timings.resize(timed_passes);
         for (size_t i = 0; i < timed_passes; i++)
         {
-            const uint64_t elapsed = ticks[i + 1] - ticks[i];
+            // The counter wraps at its valid bits, so the masked difference stays right across one wrap.
+            const uint64_t elapsed = (ticks[i + 1] - ticks[i]) & m_timestamp_mask;
             m_timings[i].ms = static_cast<double>(elapsed) * static_cast<double>(m_timestamp_period) * 1e-6;
         }
         return true;

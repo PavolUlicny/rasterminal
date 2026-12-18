@@ -176,6 +176,7 @@ namespace render::gpu::vulkan
         VkQueryPool m_queries = VK_NULL_HANDLE;
         uint32_t m_query_capacity = 0;
         float m_timestamp_period = 0.0f;
+        uint64_t m_timestamp_mask = 0;
         std::vector<PassTiming> m_timings;
         std::vector<BufferHandle> m_host_reads;
         // Scratch for one barrier batch, kept to reuse its capacity.
