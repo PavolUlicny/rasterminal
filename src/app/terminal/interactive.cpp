@@ -18,6 +18,7 @@
 #include "src/output/presenter.h"
 #include "src/output/protocol.h"
 #include "src/output/sixel/sixel.h"
+#include "src/platform/console.h"
 #include "src/platform/control.h"
 #include "src/platform/expected.h"
 #include "src/platform/path.h"
@@ -1526,6 +1527,10 @@ namespace app
         platform::ThreadPool pool(thread_count(settings));
         // The presenter's defaults replace these once the session picks it.
         const frame::Look first_look = viewer::launch_look(settings, viewer::KITTY_DEFAULTS);
+        // Before the load and the session: the session's console snapshot then has QuickEdit
+        // off, so this guard, restoring last, turns it back on.
+        // cppcheck-suppress unusedVariable -- held for its constructor and destructor, which are empty off Windows.
+        const platform::QuickEditGuard quick_edit;
         ProgressLine line(stderr, platform::is_tty(2));
         auto loaded = start(settings, files.front(), pool, line, 0);
         if (!loaded)

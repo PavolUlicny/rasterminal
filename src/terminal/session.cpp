@@ -369,10 +369,6 @@ namespace terminal
             {
                 return;
             }
-            if (with_mouse)
-            {
-                quick_edit.emplace();
-            }
             // Armed before raw mode goes on, so a termination signal from here on restores the
             // mode, with what a stalled leave still owes the terminal.
             restore.arm(console, console_title, terminal.fds.out, unsent);
@@ -382,7 +378,6 @@ namespace terminal
                 {
                     restore.disarm();
                 }
-                quick_edit.reset();
                 throw std::runtime_error("cannot set the terminal's input mode");
             }
             entered = true;
@@ -457,7 +452,6 @@ namespace terminal
                 // A termination signal while the terminal still waits for these sends them then.
                 restore.arm(console, console_title, terminal.fds.out, unsent);
             }
-            quick_edit.reset();
             entered = false;
             undo_count = 0;
             title_pushed = false;
@@ -537,7 +531,6 @@ namespace terminal
         platform::ConsoleStateGuard console;
         platform::TerminalRestore restore;
         platform::ConsoleTitle console_title;
-        std::optional<platform::QuickEditGuard> quick_edit;
         Capabilities caps;
         CellMetrics answered;        // the latest cell-size reply
         CellMetrics answered_window; // the window's pixels per cell when it came
