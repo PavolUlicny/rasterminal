@@ -9,43 +9,130 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+This release replaces the renderer. rasterminal now draws with a Vulkan GPU backend, or with a CPU backend that has the same features on machines without a usable GPU. Both shade physically based materials lit by a built-in studio environment, and both use the lights, cameras and animation stored in the file. The two backends draw the same image, apart from small differences in edge coverage, texture filtering and floating-point precision. Most options and keys changed, and the old names were removed without aliases. The Removed section maps each old option to its replacement.
+
 ### Added
 
-- `--sixel-colors auto|N|MIN-MAX` sets the sixel palette size. A range lets each scene take a size within it; `auto`, the default, is 24 to 64 colors.
-- `--supersample auto|N` renders at N times the output size, from 1 to 4, and averages it down, which smooths edges and fine texture detail. `auto`, the default, is the largest factor whose samples per frame fit the budget measured for this output and backend, so it follows the window size: at 1280x720, 1 for kitty and sixel on the CPU backend and 4 on a GPU; blocks get 4 up to 157276 pixels on the CPU backend, such as 400 columns by 180 rows, and up to 568615 on a GPU. A software Vulkan device such as lavapipe uses the CPU budgets. PNG output renders one image, so its `auto` is 4. `--bench` renders at factor 1 without FXAA unless `--supersample`, `--fxaa` or `--bench-graphics` is given; with `--bench-graphics` it uses that output's defaults. When a factor would pass the renderer's size limit or memory budget, also after a terminal resize, rasterminal uses the largest one that fits and says so.
+#### Rendering
+
+- A GPU backend on Vulkan 1.2, with shaders written in Slang and compiled into the binary. rasterminal loads Vulkan at run time, so the same binary starts on machines without a Vulkan loader. The backend needs geometry shaders, descriptor indexing and multi-draw indirect, so Raspberry Pi 4 and 5, Mali, PowerVR and Intel Ivy Bridge to Broadwell GPUs on Linux use the CPU backend.
+- A CPU backend that rasterizes in tiles on every thread and shades eight pixels at a time. Release builds carry baseline and AVX2 kernels on x86-64 and NEON kernels on arm64, and pick the best one the CPU runs.
+- `--backend auto|gpu|cpu` chooses the backend. `auto`, the default, uses the first hardware GPU and falls back to the CPU backend with a note that says why. `--gpu` picks a device by index or by part of its name. Software Vulkan devices such as lavapipe run only when `--gpu` selects them.
+- When the GPU device is lost, rasterminal reloads the scene on a new device, then falls back to the CPU backend. Textures that do not fit the GPU's memory budget shrink to fit, with a note.
+- Physically based shading for glTF metallic-roughness and specular-glossiness materials, with normal, occlusion and emissive maps, `KHR_materials_emissive_strength`, `KHR_materials_ior` and unlit materials. Phong materials from OBJ, FBX and Assimp formats are converted to the same model. Lightmaps that Assimp formats such as Collada store multiply the lit surface.
+- Image-based lighting. The default environment is the Studio Kontrast 04 HDRI from Poly Haven, built into the binary. `--environment` loads an equirectangular `.hdr`, `.exr`, PNG or JPEG file, or `none`; `--environment-intensity` and `--environment-rotation` adjust it. glTF files with `EXT_lights_image_based` light the scene with their own environment.
+- The file's own point, spot and directional lights, from glTF `KHR_lights_punctual`, FBX and Assimp formats. `--no-scene-lights` ignores them. `--headlight` lights from the camera, and turns on by itself when nothing else lights the scene.
+- `--shadows` casts shadows from up to four of the file's lights, or from the brightest region of the environment when the file has no lights. `--ground` adds a ground plane under the model that catches shadows and ambient occlusion.
+- `--ao` turns on screen-space ambient occlusion (GTAO).
+- `--tone-mapping khronos-neutral|agx|aces|none` and `--exposure`. The default is Khronos PBR Neutral.
+- `--style pbr|solid|unlit|wireframe`. Solid ignores textures and lights the model with a fixed studio rig or a matcap (`--solid-lighting`), in the material's base color, a neutral gray or a random color per node (`--solid-color`).
+- `--inspect base-color|normals|uv-checker` shows a surface property instead of the lit image.
+- `--flat-shading`, `--edges` over any style with `--edge-color`, `--backface-highlight` and `--no-textures`.
+- Points and lines draw, as round discs or shaded spheres (`--point-shape`, `--point-size`) and lines of `--line-width` pixels.
+- Blended materials sort exactly per pixel on both backends, with additive and multiply blending. Opaque glTF materials with `KHR_materials_transmission` draw as blended, with a note, until transmission is supported.
+- `--background gradient|color|environment` and `--background-color`, which takes one color or two for a gradient. `--transparent-background` leaves the background transparent in PNG output and kitty graphics.
+- `--supersample auto|N` renders at N times the output size, from 1 to 4, and averages it down, which smooths edges and fine texture detail. `auto`, the default, is the largest factor whose samples per frame fit the budget measured for this output and backend, so it follows the window size: at 1280x720 it is 1 for kitty and sixel on the CPU backend and 4 on a GPU. Software Vulkan devices use the CPU budgets, and PNG output uses 4. When a factor would pass the backend's size limit or memory budget, also after a terminal resize, rasterminal uses the largest one that fits and says so.
 - `--fxaa` smooths edges with FXAA after the downsample. It is off by default: measured against 256 samples per pixel, it blurred more texture detail than it smoothed edges in most test scenes.
-- `--bench-graphics kitty|sixel|blocks` makes `--bench` also encode each frame for that backend and report the encode time and bytes per frame. Kitty uses direct transport, the path a remote session takes.
+- Mipmapped textures with anisotropic filtering up to 8x. `--max-anisotropy` lowers the limit.
+
+#### Viewer
+
+- Standard views with `--view` and the `1`, `3`, `7` and `9` keys, orthographic projection with `--projection` and `5`, `--fov`, and an exact camera with `--camera-position`, `--camera-target` and `--camera-up`.
+- The file's cameras: `--camera` and `C` and `Shift+C` switch between them and the free camera.
+- Panning with Shift and the arrow keys or a right or middle drag, zooming toward the cursor with the wheel, orbiting with horizontal scrolling, a double-click that moves the pivot to the surface under the cursor, and `F` to frame the whole scene.
+- `--up` sets the scene's up axis, and `U` switches between +Y and +Z.
+- Animation for glTF, FBX and Assimp formats, with skinning, morph targets and the node transforms of `KHR_animation_pointer`. `--animation`, `--play`, `--animation-speed` and `--animation-time` set it up; `Space` plays, `,` and `.` step, `{` and `}` choose the animation, and `<` and `>` change the speed. Animated files open paused in their own pose.
+- Material variants from `KHR_materials_variants`, chosen with `--variant` or `V` and `Shift+V`.
+- Several files, or a directory of them, open in one session; `[` and `]` or Page Up and Page Down switch between them. Files load in the background.
+- `--watch`, on by default, reloads a file when it changes on disk. `Ctrl+R` reloads it now.
+- `Ctrl+P` saves a screenshot, rendered offscreen without the HUD at `--screenshot-size`, to `--screenshot-file`.
+- `Tab` switches first-person mode on and off.
+- A config file, `rasterminal/config` in the platform's config directory, takes `key = value` lines for options and `key.<action> = <key>` lines that rebind keys. `--config` reads another file and `--no-config` ignores it.
+- A new HUD bar that shows the style, the active toggles and state the image cannot show, such as the animation time or the scene camera. `?` opens a help screen that lists every key, `H` hides the HUD, and `P` or `--show-fps` shows the frame rate. The file name goes to the window title.
+- A progress line on stderr, when it is a terminal, while a file loads.
+- `--info` prints a report of each file's nodes, meshes, materials, animations, cameras and lights. `--formats` lists the supported formats.
+
+#### Output
+
+- `--output PATH` renders a PNG headless and exits; `-` writes it to stdout, and `--size` sets its size. A name with `{frame}` renders an animation as an image sequence at `--output-fps`. Names take the templates `{model}`, `{n}`, `{frame}`, `{frame:4}` and `{date}`.
+- `--sixel-colors auto|N|MIN-MAX` sets the sixel palette size. A range lets each scene take a size within it; `auto`, the default, is 24 to 64 colors.
+- `--bench-graphics kitty|sixel|blocks` makes `--bench` also encode each frame for that protocol and report the encode time and bytes per frame. Kitty uses direct transport, the path a remote session takes.
+- `--bench-json` prints the bench report as JSON on stdout, and `--gpu-validation` runs the GPU backend under the Khronos validation layer.
+
+#### Loading
+
 - A native FBX loader built on ufbx replaces Assimp's FBX importer. More files open, including FBX 6 ASCII files, and FBX files load about three times faster. Hidden nodes are not drawn, faces marked as holes are left out, and LOD groups draw their most detailed level.
 - KTX2, WebP and DDS textures load in every model format, chosen by file content rather than extension. DDS support covers 2D textures with BC1 to BC7 block compression or uncompressed formats.
 - glTF files draw `EXT_mesh_gpu_instancing` instances, `KHR_materials_pbrSpecularGlossiness` materials and `MSFT_texture_dds` textures, hide nodes that `KHR_node_visibility` marks hidden, and draw the most detailed `MSFT_lod` level.
+- Normal maps without stored tangents get MikkTSpace tangents, the convention most bakers use.
 - OBJ materials use the PBR `Pr`, `Pm`, `map_Pr` and `map_Pm` statements.
 - Binary STL files with facet colors in the VisCAM/SolidView or Materialise Magics convention draw in those colors.
 - PLY faces stored as triangle strips load. A PLY file with several MeshLab `TextureFile` comments textures each face from the file its `texnumber` names; only the first texture was used before.
 
+#### Platforms
+
+- Release binaries for Linux arm64, next to Linux x86_64 and Windows x86_64.
+
 ### Changed
 
+- Models draw with physically based shading under the studio environment, Khronos PBR Neutral tone mapping and a gradient background. They used Blinn-Phong lighting on black.
+- `--ao` is screen-space ambient occlusion and is off by default. It was occlusion baked per vertex and on by default.
+- `--cull` culls back faces only of single-sided materials, as glTF specifies. OBJ, STL and most Assimp formats do not state sidedness, so their back faces draw. `K` cycles back faces through culled, shown and highlighted.
+- `--yaw` and `--pitch` take any angle and `--zoom` any factor above 0. All three apply after `--view`.
+- `--bench N` needs its frame count, renders at 1920x1080 by default, and reports the median, 95th percentile and maximum of each stage: render, readback, encode and write. `--bench` renders at supersampling factor 1 without FXAA unless `--supersample`, `--fxaa` or `--bench-graphics` is given; with `--bench-graphics` it uses that protocol's defaults.
+- `-j` and `--threads` need a count, from 1 to 1024.
+- The frame rate shows in the HUD only when asked for, with `P` or `--show-fps`.
+- `R` resets the camera to its launch state. It used to reset every setting.
+- Most keys changed. The full list is in `--help`, the `?` screen and `man rasterminal`:
+  - `M` and `Shift+M` cycle the styles; `1`, `2` and `3` no longer pick a shading mode.
+  - `O` toggles spinning; `Space` plays and pauses animation.
+  - The arrow keys orbit; `W`, `A`, `S` and `D` move only in first-person mode.
+  - `L` toggles the headlight, `C` switches cameras, `B` cycles the background fill and `S` toggles shadows.
+- On x86-64, the release binary chooses between baseline and AVX2 code at run time.
+- Building needs a C++20 compiler and, for the GPU backend, slangc 2026.22.1. `-DRASTERMINAL_GPU=OFF` builds without the GPU backend and without slangc, and 32-bit builds always do.
 - Linux release binaries run on glibc 2.28 and newer, as on RHEL 8, Debian 10 and Ubuntu 20.04. They needed the glibc of the machine that built them, a recent Ubuntu.
 - OBJ files load faster, because rasterminal now reads them with its own parser on every thread. An 850 MB OBJ file loads in 2.9 seconds instead of 8.1 on a 16-thread laptop.
 - Formats read through Assimp load about 1.6 times faster. rasterminal now computes their missing normals itself, so `--smooth-angle 180` is fully smooth instead of capped at Assimp's 175 degrees.
 - In every format, a texture missing from its stored path is also looked for by file name in the model's directory, and both lookups ignore letter case. A note names the file used.
-- Materials read through Assimp keep the specular color their file states. A material that states none no longer gets a default highlight.
 - glTF normal maps use the tangents the file stores, where it stores them, instead of tangents derived from the texture coordinates.
 - Malformed files fail with an error instead of loading partially. Examples are PLY faces with out-of-range indices, which were skipped, and glTF primitives with a gap in their `TEXCOORD_n` sets.
 - A glTF file whose `extensionsRequired` lists an extension rasterminal does not read fails to load.
 - PLY headers are limited to 1 MB, with lines up to 64 KB.
-- An MTL material with a PBR statement, such as `Pr` or `Pm`, draws with PBR shading, which does not use `map_Ks`.
 - rasterminal prints a `note:` line for each texture it cannot find or decode, and a load that fails while importing or preparing the model prints its reason before the summary line.
 - KTX2 cube maps and texture arrays with more than one layer no longer load as textures. rasterminal used their first face or layer.
-- `--bench` draws frames with `--bg` and `--wireframe-color`, as the viewer does. It used to ignore both and always draw on black with a white wireframe. Render times are unaffected, but `--bench-graphics` now encodes the frame a terminal would receive.
-- Sixel images use a palette fitted to each frame instead of the fixed 240-color xterm palette. Colors are much closer to the rendered image, especially in dark and muted scenes, and only the palette's registers are sent. Frames are about the same size on average, because a color pass may also paint pixels that a later pass covers, which merges runs. Muted, detailed scenes such as Sponza are still larger, typically by about a quarter and at most about two and a half times, so they reach xterm's default `maxStringParse` limit at smaller windows.
+- Sixel images use a palette fitted to each frame instead of the fixed 240-color xterm palette. Colors are much closer to the rendered image, especially in dark and muted scenes, and only the palette's registers are sent. Muted, detailed scenes can produce larger frames, which reach xterm's default `maxStringParse` limit at smaller windows.
 - The startup query asks for the terminal's sixel color register count, and the palette never uses more registers than the terminal reports.
 - Release builds no longer disable the compiler's stack-buffer and stack-clash protections.
 - On Windows, texture names inside model files are read as UTF-8, as current exporters write them. A non-ASCII texture name that an older tool saved in the system's ANSI code page no longer opens.
-- Controls that leave the image unchanged no longer redraw the model. Examples are changing first-person speed, cycling the wireframe color or lighting in a mode that ignores it, selecting the current shading mode, and zooming or looking past a limit. The HUD still updates.
-- On POSIX, Ctrl+C, Ctrl+Z and termination signals take effect after the current frame's wait, as on Windows. With a low `--fps` cap this can take up to one frame.
+
+### Removed
+
+Removed options are unknown-option errors. Where a replacement exists:
+
+| Removed | Use instead |
+| --- | --- |
+| `--shading wireframe`, `-s wireframe` | `--style wireframe` |
+| `--shading flat`, `-s flat` | `--flat-shading` |
+| `--shading phong`, `-s phong` | `--style pbr`, the default |
+| `--bg COLOR`, `-b COLOR` | `--background color --background-color '#rrggbb'` |
+| `--lighting`, `-l` | No direct replacement: light comes from `--environment`, the file's lights and `--headlight` |
+| `--wireframe-color`, `-w` | `--edge-color '#rrggbb'` |
+| `--texture`, `--no-texture` | `--textures`, `--no-textures` |
+| `--fps N`, `-f N` | `--max-fps N` |
+| bare `--fps`, bare `-f` | `--max-fps none` |
+| `-S` | `--spin` |
+| `-B N` | `--bench N` |
+| bare `--bench`, bare `-B` | `--bench 200` |
+| bare `-j`, bare `--threads` | Leave it out: the default is the hardware thread count |
+| `--color 24bit` | `--color truecolor` |
+
+- The lighting modes, the six wireframe colors and the black, gray and white background presets, with their keys.
+- The macOS release binary. macOS returns to the releases with a native Metal backend; until then, macOS builds from source.
 
 ### Fixed
 
+- Lights in FBX and Collada files that Blender 2.80 or newer exported light a scene as the same scene's glTF export does. rasterminal converts their watts to photometric units and applies the file's unit to their falloff.
+- A Collada spot light without an FCOLLADA or OpenCOLLADA outer angle ends at its falloff angle. It lit past 90 degrees.
 - On Windows, text that rasterminal prints to the console, such as model and mesh names with accents or Japanese characters, shows correctly. It was garbled unless the console already used UTF-8.
 - Concave polygons in OBJ and PLY files no longer cover area outside the polygon, also in large faces and in faces whose holes join the outline through zero-width bridges, as Maya writes them. PLY polygons were split into fans, and OBJ polygons were wrong in some concave cases.
 - OBJ and MTL lines that end in a backslash continue on the next line, as the format defines. A face or texture statement split this way used to fail to load or name the wrong file.
@@ -58,17 +145,13 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - PLY files that mix face sizes load. They failed before.
 - Binary PGM and PPM textures with 16-bit samples, or with a maxval below the format's maximum, decode correctly. 16-bit samples were read in the wrong byte order, and a lower maxval was not scaled up.
 - 3MF colors are read as sRGB, as the format defines, and 3MF textures apply their `wrap`, `mirror` and `clamp` tile styles.
-- On big-endian hosts such as s390x, PLY, STL and glTF files load correctly. Draco-compressed glTF meshes and Collada files with textured materials still do not load there.
-- Below 10 fps, from a low `--fps` cap or a slow machine, auto-rotation and keyboard camera controls run at their documented per-second rates. They used to slow down with the frame rate, so `--fps 5` spun at half the `--spin-speed`. A single key tap still moves as far as at higher frame rates.
 - On POSIX, quitting while the terminal or SSH link has stopped reading output no longer leaves the terminal on the alternate screen with the cursor hidden and mouse tracking or synchronized output still on. Exit discards the unsent frame and waits up to a second for each cleanup write.
-- Mouse motion reports in the same cell no longer corrupt the camera orientation after resuming from Ctrl+Z.
 - On Windows with long paths enabled, models and the files they reference open from paths of 260 characters or longer, such as deep OneDrive folders or nested extracted archives.
 - On Windows consoles that reject writes to the input queue, Ctrl+C no longer occasionally waits for a keypress before quitting.
-- On macOS, `man rasterminal` no longer warns that the page is not compatible with mandoc. Output from groff is unchanged.
+- On macOS, `man rasterminal` no longer warns that the page is not compatible with mandoc.
 - In a classic Windows console with QuickEdit on, clicking the window while a model loads no longer leaves the viewer blank until Esc is pressed. The viewer turns QuickEdit off from startup until exit, so Shift+drag no longer starts a selection that freezes the viewer. Edit > Mark in the window menu still selects text, and output pauses until the selection ends.
 - On Windows, keys pressed while a model loads are discarded when the viewer starts, as on POSIX. A `Q` pressed during a slow load no longer quits before the first frame.
 - On Windows, quitting with Ctrl+C or Ctrl+Break exits with status `0xC000013A` (`STATUS_CONTROL_C_EXIT`) instead of 0, so `rasterminal model.obj && next` no longer runs `next` after an interrupt. cmd and PowerShell report it as `-1073741510`.
-- Turning off backface culling no longer changes how double-sided surfaces are lit. Their back sides were lit as if they faced away from the viewer.
 - On Windows 10 version 1903 and later, models and their textures open from paths with non-ASCII characters, such as a user folder named `José`. Formats loaded through Assimp failed on any non-ASCII path, and the other formats failed on characters outside the system's ANSI code page.
 - On Windows builds made with MSVC, the frame cap no longer stops working after a few days of system uptime. The loop then stopped sleeping between frames and kept a CPU core busy, even with nothing to redraw.
 
