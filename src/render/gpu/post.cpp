@@ -216,6 +216,9 @@ namespace render::gpu
         }
         if (frame.fxaa)
         {
+            // The FXAA constant skips the shader's store to the pixels, but older validation layers
+            // (1.3.275, Ubuntu 24.04) count every image a shader names as written.
+            accesses.push_back({ .texture = frame.pixels, .usage = Usage::StorageWrite });
             accesses.push_back({ .texture = m_plane, .usage = Usage::StorageWrite });
             if (m_alpha.index != 0)
             {
