@@ -8,100 +8,77 @@
 ![Dependencies](https://img.shields.io/badge/dependencies-vendored-brightgreen)
 [![Last commit](https://img.shields.io/github/last-commit/PavolUlicny/rasterminal)](https://github.com/PavolUlicny/rasterminal/commits/main)
 
-**A 3D model viewer that renders entirely in your terminal.**
+**A 3D model viewer for the terminal.**
 
-rasterminal renders on the CPU in real time, with no GPU or display server. It runs on Linux, macOS and Windows, and works over SSH. Native loaders handle OBJ, PLY, STL, glTF and FBX; Assimp handles 40 other formats.
+rasterminal opens glTF, FBX, OBJ, PLY, STL and 40 more formats and draws them in the terminal with physically based shading, image-based lighting, shadows and animation. It renders on the GPU through Vulkan, or on the CPU when no usable GPU is present, and shows the image through kitty graphics, sixel or Unicode half-blocks. It needs no display server, so it works over SSH.
 
-![rasterminal spinning a model](assets/demo.gif)
+![rasterminal spinning a boombox, then turning on shadows, the Solid style and the normals view](assets/demo.gif)
 
-[Quick start](#quick-start) · [Downloads](#prebuilt-binaries) · [Build](#build) · [Usage](#usage) · [Controls](#controls) · [Formats](#supported-formats) · [Terminal support](#requirements)
+[Quick start](#quick-start) · [Downloads](#downloads) · [Build](#build-from-source) · [Usage](#usage) · [Controls](#controls) · [Terminals](#terminal-support) · [Formats](#supported-formats)
 
 ## Quick start
 
-Download a [prebuilt binary](#prebuilt-binaries), or build from source with CMake 3.22 or newer and a C++20 toolchain. Third-party libraries are included in the repository.
+Download a [release binary](#downloads), or [build from source](#build-from-source). Then fetch a sample model and open it:
 
 ```sh
-# Clone and build
-git clone https://github.com/PavolUlicny/rasterminal.git
-cd rasterminal
-cmake -B build
-cmake --build build -j
-
-# Download a model
-curl -fsSL -o Duck.glb \
-  https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/Duck/glTF-Binary/Duck.glb
-
-# Open it
-./build/rasterminal Duck.glb
+curl -fsSL -o BoomBox.glb \
+  https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/BoomBox/glTF-Binary/BoomBox.glb
+./rasterminal BoomBox.glb    # ./build/rasterminal after a source build
 ```
 
-Drag to orbit and scroll to zoom. Press `Space` to spin, `1` to `3` to switch shading modes, and `Q` to quit.
+Drag to orbit, scroll to zoom and press `?` for every key. `M` changes the style, `S` and `G` turn on shadows and the ground, `O` spins the model and `Q` quits.
 
-More models are available in the [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) repository.
+The [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) have many more models to try.
 
-## Gallery
+| PBR | Solid | Unlit | Wireframe |
+| --- | --- | --- | --- |
+| ![PBR style](assets/style-pbr.png) | ![Solid style](assets/style-solid.png) | ![Unlit style](assets/style-unlit.png) | ![Wireframe style](assets/style-wireframe.png) |
 
-| Wireframe | Flat | Phong |
-| --- | --- | --- |
-| ![wireframe shading](assets/shading-wireframe.png) | ![flat shading](assets/shading-flat.png) | ![phong shading](assets/shading-phong.png) |
+| Normals inspection view | Shadows, ground and ambient occlusion |
+| --- | --- |
+| ![normals inspection view](assets/inspect-normals.png) | ![shadows on the ground](assets/lighting.png) |
 
-## How it works
+The model credits are in [`assets/README.md`](assets/README.md).
 
-The renderer handles transforms, near-plane clipping, perspective-correct rasterization, depth testing and backface culling. Texture sampling, baked ambient occlusion and Blinn-Phong lighting give models their color and shading.
+## Downloads
 
-An exact per-pixel A-buffer composites transparent fragments, including intersecting and double-sided surfaces. A persistent worker pool shares rendering and frame encoding across CPU cores.
-
-At startup, rasterminal queries the terminal. It prefers kitty graphics, then sixel, then Unicode half-blocks:
-
-| Backend | Output | Notes |
-| --- | --- | --- |
-| Kitty | Native-resolution 24-bit image | Uses shared memory locally and compressed inline data over SSH |
-| Sixel | Native-resolution image with a palette fitted to each frame, 24 to 64 colors by default | Supported by terminals such as foot, mlterm, xterm with sixel enabled, and Windows Terminal 1.22 or later |
-| Half-blocks | Two vertical pixels per cell | Works in terminals with UTF-8 and ANSI color |
-
-Use `--graphics` to choose a backend. Kitty and sixel are unavailable under tmux and GNU screen because rasterminal does not implement protocol pass-through for those multiplexers.
-
-Busy sixel frames can exceed xterm's default `maxStringParse` limit. Muted, detailed scenes produce the largest frames and reach it first. If frames disappear, start xterm with:
-
-```sh
-xterm -xrm '*maxStringParse: 10000000'
-```
-
-## Prebuilt binaries
-
-Each [release](https://github.com/PavolUlicny/rasterminal/releases) includes portable binaries and SHA-256 checksums.
+Each [release](https://github.com/PavolUlicny/rasterminal/releases) has one executable per platform, with SHA-256 checksums. The shaders and the default environment are built into it.
 
 | Platform | Architecture | Archive |
 | --- | --- | --- |
-| Linux | x86_64 | `.tar.gz` |
-| macOS 13.3 or newer | arm64 | `.tar.gz` |
+| Linux | x86_64, arm64 | `.tar.gz` |
 | Windows | x86_64 | `.zip` |
 
 Linux binaries statically link libstdc++ and libgcc and need glibc 2.28 or newer, as on RHEL 8, Debian 10 and Ubuntu 20.04. Windows binaries statically link the C runtime.
 
-### Linux and macOS
-
-Download the archive for your platform. Replace `<version>` with its release tag, including the `v` prefix, and `<platform>` with `linux-x86_64` or `macos-arm64`:
+rasterminal loads Vulkan when it starts. Without a Vulkan loader, a driver or a GPU that has the features it needs, it renders on the CPU and says why. On Linux the loader is `libvulkan.so.1`, from a package such as `libvulkan1`; on Windows the GPU driver installs it.
 
 ```sh
-tar xzf rasterminal-<version>-<platform>.tar.gz
-cd rasterminal-<version>-<platform>
-chmod +x rasterminal
+tar xzf rasterminal-<version>-linux-<arch>.tar.gz
+cd rasterminal-<version>-linux-<arch>
 ./rasterminal <model>
 ```
 
-The macOS binary is not signed or notarized. If Gatekeeper blocks it, try to
-open it once, then go to **System Settings → Privacy & Security** and click
-**Open Anyway**. Verify the archive's SHA-256 checksum before overriding the
-warning. See [Apple's instructions](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
+On Windows, extract the `.zip` and run `rasterminal.exe` in Windows Terminal or another terminal with UTF-8 and ANSI escape support. Legacy `cmd.exe` is not supported. Paths of 260 characters or longer open only when [long paths are enabled](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation#enable-long-paths-in-windows-10-version-1607-and-later) in Windows.
 
-### Windows
+macOS has no release binary until rasterminal has a native Metal backend. Build it from source: the CPU backend runs everywhere, and the GPU backend runs through a Vulkan driver for Metal such as KosmicKrisp, which the LunarG Vulkan SDK for macOS includes and which needs Apple silicon and macOS 26 or newer. MoltenVK does not work, because it lacks geometry shaders.
 
-Extract the `.zip` and run `rasterminal.exe` in Windows Terminal or another terminal with UTF-8 and ANSI escape support. Legacy `cmd.exe` is unsupported. Before Windows 10 version 1903, models may fail to open from paths with non-ASCII characters. Paths of 260 characters or longer open only when [long paths are enabled](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation#enable-long-paths-in-windows-10-version-1607-and-later) in Windows.
+## Build from source
 
-## Build
+You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang, AppleClang and MSVC are supported. Every library is in the repository.
 
-Building requires CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang, AppleClang and MSVC are supported. Use a preset to configure, build and test:
+The GPU backend's shaders are written in [Slang](https://shader-slang.org/) and compiled at build time by slangc 2026.22.1, the only version the build accepts. `tools/install_slangc.sh` downloads that release for Linux, macOS or Windows (under Git Bash or MSYS2), checks its SHA-256, unpacks it and prints its `bin` directory. CMake finds slangc on `PATH`, under `$SLANG_DIR`, in `~/.local/opt/slang-2026.22.1`, or at `-DRASTERMINAL_SLANGC=/path/to/slangc`. Without slangc, configuring fails with a message that says where to get it; `-DRASTERMINAL_GPU=OFF` builds the CPU backend alone. 32-bit builds always leave out the GPU backend.
+
+```sh
+git clone https://github.com/PavolUlicny/rasterminal.git
+cd rasterminal
+tools/install_slangc.sh ~/.local/opt/slang-2026.22.1
+cmake -B build
+cmake --build build -j 8
+./build/rasterminal --version
+```
+
+Presets configure, build and test in one step each:
 
 ```sh
 cmake --preset release
@@ -109,37 +86,18 @@ cmake --build --preset release
 ctest --preset release
 ```
 
-Each preset has matching configure, build and test commands.
-
 | Preset | Configuration |
 | --- | --- |
 | `release` | Release build tuned for the build machine |
-| `portable` | Release build without `-march=native` or `/arch:AVX2` |
+| `portable` | Release build without `-march=native` or `/arch:AVX2`; on x86-64 it picks baseline or AVX2 kernels at run time |
 | `dist` | Portable release with static libstdc++ and libgcc on Linux |
 | `debug` | Debug build |
 | `reldbg` | Optimized build with debug symbols |
 | `clang` | Release build with Clang |
 
-Linux builds still link glibc dynamically, including with `dist`, so a binary needs a glibc at least as new as the one it was built against. `tools/build_release_linux.sh` builds the release binary and checks that it needs nothing newer than glibc 2.28; run it in the `manylinux_2_28` image, as the release workflow does.
+Linux builds link glibc dynamically, also with `dist`, so a binary needs a glibc at least as new as the one it was built against. `tools/build_release_linux.sh` builds the release binary in the `manylinux_2_28` image and checks that it needs nothing newer than glibc 2.28.
 
-### Manual configuration
-
-Without presets, configure the options directly:
-
-```sh
-# Machine-tuned release
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-
-# Portable release
-cmake -B build-portable -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON
-cmake --build build-portable -j
-
-# Build and run tests
-cmake --build build --target check -j
-```
-
-For MSVC, use Developer PowerShell or a command prompt initialized with `vcvars`:
+With MSVC, use Developer PowerShell or a prompt set up by `vcvars`:
 
 ```powershell
 cmake -B build-msvc
@@ -147,214 +105,178 @@ cmake --build build-msvc --config Release -j --target rasterminal rasterminal_te
 ctest --test-dir build-msvc -C Release --output-on-failure
 ```
 
-`RASTERMINAL_PORTABLE`, `RASTERMINAL_STATIC_LIBSTDCXX` and `RASTERMINAL_BUILD_TESTS` expose the same choices for custom builds. The test executable is excluded from the default build.
-
-### Install
-
-The install target writes the binary, man page, README, license and notices using the GNU directory layout. The default prefix is `/usr/local`.
+The install target writes the binary, the man page, this README, the license and the notices under the GNU directory layout, with `/usr/local` as the default prefix:
 
 ```sh
-cmake --build build -j
 sudo cmake --install build
 sudo cmake --build build --target uninstall
-```
-
-For a user-local install or a staged package:
-
-```sh
 cmake --install build --prefix ~/.local
-DESTDIR=/tmp/pkg cmake --install build
 ```
 
-`uninstall` removes the files listed in that build directory's `install_manifest.txt`. Pass the same `DESTDIR` used during installation.
+`uninstall` removes the files listed in the build directory's `install_manifest.txt`. Pass it the same `DESTDIR` as the install.
 
 ## Usage
 
 ```sh
-rasterminal [options] <model>
+rasterminal [OPTION]... FILE...
 ```
 
-String values are case-insensitive. Value flags accept `--flag value`, `--flag=value`, `-f value` or `-fvalue`. Boolean flags take no value. When both forms of a paired flag appear, the later one wins.
+`man rasterminal` and `rasterminal --help` list every option and key. rasterminal is a pre-1.0 project, so options and keys can still change between releases. Some common ones:
 
-### Appearance
+```sh
+# Styles and inspection views
+rasterminal --style solid --edges model.obj
+rasterminal --inspect normals model.glb
 
-| Flag | Short | Default | Description |
-| --- | --- | --- | --- |
-| `--shading` | `-s` | `phong` | `wireframe`, `flat`, `phong` |
-| `--bg` | `-b` | `black` | `black`, `gray`, `white` |
-| `--lighting` | `-l` | `dual` | `dual`, `single`, `flat` |
-| `--wireframe-color` | `-w` | `white` | `white`, `red`, `green`, `yellow`, `cyan`, `magenta` |
-| `--cull` / `--no-cull` | none | `on` | Backface culling initial state |
-| `--texture` / `--no-texture` | none | `on` | Texture rendering initial state |
-| `--ao` / `--no-ao` | none | `on` | Baked ambient occlusion |
-| `--supersample` | none | `auto` | Render at `N` times the output size, then downsample: `1` to `4`, or `auto`, the largest factor whose samples per frame fit the budget measured for this output and backend (at 1280x720: `1` for kitty and sixel on the CPU backend or a software Vulkan device, `4` on a GPU; PNG output: `4`). `--bench` without `--bench-graphics` renders at `1` without FXAA unless `--supersample` or `--fxaa` is given. A render past the backend's size limit or memory budget uses the largest factor that fits, with a note |
-| `--fxaa` / `--no-fxaa` | none | `off` | FXAA edge smoothing after the downsample |
-| `--smooth-angle` | none | `60` | Crease angle `[0, 180]` for computed normals; ignored for OBJ smoothing groups and FBX files, which smooth by their own rules |
+# Lighting
+rasterminal --shadows --ground --ao model.glb
+rasterminal --environment studio.hdr --environment-rotation 90 --tone-mapping agx model.glb
+rasterminal --environment none --headlight model.stl
 
-### Camera and motion
+# Camera
+rasterminal --view iso --zoom 1.5 model.glb
+rasterminal --camera 0 scene.gltf            # the file's first camera
+rasterminal --projection orthographic --view top part.stl
 
-| Flag | Short | Default | Description |
-| --- | --- | --- | --- |
-| `--yaw` | none | `0` | Initial yaw in degrees `[-180, 180]`; positive turns the model left |
-| `--pitch` | none | `-17.2` | Initial pitch in degrees `[-180, 180]`; negative looks down from above |
-| `--zoom` | none | `1` | Initial apparent-size multiplier `[0.2, 100]`; `2` appears twice as large |
-| `--spin` / `--no-spin` | `-S` | `off` | Auto-rotation initial state |
-| `--spin-speed` | none | `45` | Positive auto-rotation speed in degrees per second; applies whenever spinning is active |
-| `--spin-direction` | none | `left` | `left`, `right`; the direction the model's front face moves |
-| `--first-person` / `--no-first-person` | none | `off` | Free-flying camera with no gravity or collision |
-| `--first-person-speed` | none | `1` | Initial speed multiplier `[0.05, 20]`; requires `--first-person` |
+# Animation and material variants
+rasterminal --play --animation-speed 0.5 Fox.glb
+rasterminal --variant 1 MaterialsVariantsShoe.glb
 
-### Output and interaction
+# Several files, or a directory, cycled with [ and ]
+rasterminal models/
 
-| Flag | Short | Default | Description |
-| --- | --- | --- | --- |
-| `--graphics` | none | `auto` | `kitty`, `sixel`, `blocks`, `auto` |
-| `--color` | none | `auto` | `truecolor`/`24bit`, `256`, `auto` |
-| `--sixel-colors` | none | `auto` | Sixel palette size: `N`, or `MIN-MAX` to adapt to each scene, in `[2, 256]`; `auto` is `24-64`. Smaller draws faster, larger keeps more colors. Capped to the terminal's color registers; no effect on kitty or blocks |
-| `--threads [N]` | `-j [N]` | hardware concurrency | Worker threads for loading and rendering; bare `-j` uses the default, and `N` is clamped to the CPU thread count |
-| `--fps [N]` | `-f [N]` | `30` | Frame cap; bare `-f` uncaps |
-| `--hud` / `--no-hud` | none | `shown` | HUD status line |
-| `--input` / `--no-input` | none | `on` | Keyboard and mouse controls; `Q` and Ctrl+C always quit |
+# Headless PNG output and image sequences
+rasterminal -o boombox.png --size 1920x1080 BoomBox.glb
+rasterminal -o '{model}_{frame:4}.png' --output-fps 24 Fox.glb
+```
 
-### Benchmark and information
+Styles are PBR, Solid, Unlit and Wireframe. Solid ignores textures and lights the model with a studio rig or a matcap. The inspection views show the base color, the normals or a UV checker in place of the lit image.
 
-| Flag | Short | Default | Description |
-| --- | --- | --- | --- |
-| `--bench [N]` | `-B [N]` | `200` | Headless benchmark over N frames; prints a startup/runtime report to stderr and exits |
-| `--bench-size` | none | `200x120` | Bench framebuffer size in pixels as `WxH`; requires `--bench` |
-| `--bench-warmup` | none | `20` | Warmup frames discarded before measurement; requires `--bench` |
-| `--bench-graphics` | none | none | `kitty`, `sixel` or `blocks`: also encode each frame for that backend and report encode time and bytes per frame. The frames are discarded, and kitty uses direct transport. Blocks use truecolor unless `--color 256` is given, and sixel uses `--sixel-colors`. Each blocks cell is one pixel wide and two pixels tall, so to measure a 240-column, 62-row terminal, pass `--bench-size 240x124`. Requires `--bench` |
-| `--help` | `-h` | none | Print usage and exit |
-| `--version` | `-V` | none | Print version and exit |
+The default light is a studio environment built into the binary. The file's own lights are used too, and the headlight turns on when nothing else lights the scene. Shadows, the ground shadow catcher and ambient occlusion are off by default, because each costs frame time.
+
+`--output` renders without a terminal and exits. A name with `{frame}` renders the whole animation, one PNG per frame. `--watch`, on by default, reloads a file when it changes on disk, and `Ctrl+P` saves a screenshot without the HUD.
+
+### Config file
+
+rasterminal reads `rasterminal/config` from the platform's config directory: `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS and `%APPDATA%` on Windows. `--config FILE` reads another file and `--no-config` reads none. Each line is an option without its dashes, or a key binding:
+
+```ini
+style = solid
+shadows = true
+max-fps = 60
+key.screenshot = f12
+key.toggle-hud = none
+```
+
+Command-line options override the file. `rasterminal --help` names every action under the key it is bound to.
 
 ## Controls
 
 | Key | Action |
 | --- | --- |
-| `W` `A` `S` `D` / arrow keys | Orbit camera |
-| `+` / `-` | Zoom in / out |
-| Mouse drag | Orbit camera |
-| Scroll wheel | Zoom |
-| `1` `2` `3` | Wireframe / flat / Phong shading |
-| `L` | Cycle lighting: dual → single → flat |
-| `B` | Cycle background: black → gray → white |
-| `C` | Cycle wireframe color |
-| `T` | Toggle texture rendering |
-| `K` | Toggle backface culling |
-| `Space` | Toggle auto-rotation |
-| `R` | Reset to the launch state, including command-line settings and defaults |
-| `Q` / `Ctrl+C` | Quit |
+| Drag, arrow keys | Orbit |
+| Right or middle drag, Shift+arrow keys | Pan |
+| Scroll, `+`, `-` | Zoom |
+| Double-click | Move the pivot to the surface under the cursor |
+| `F`, `R` | Frame the scene, reset the camera |
+| `1` `3` `7` `9`, `5` | Front, right, top and opposite views; perspective or orthographic |
+| `M`, `I` | Next style, next inspection view |
+| `S`, `G`, `A`, `L` | Shadows, ground, ambient occlusion, headlight |
+| `E`, `N`, `K`, `T`, `B` | Edges, flat shading, back faces, textures, background |
+| `C`, `V` | Next camera, next material variant |
+| `Space`, `,` `.`, `{` `}` | Play or pause, step, change animation |
+| `O`, `Tab` | Spin, first-person mode |
+| `[` `]`, `Ctrl+R`, `Ctrl+P` | Previous or next file, reload, screenshot |
+| `?`, `H`, `P` | Help screen, hide the HUD, show fps |
+| `Q`, `Ctrl+C` | Quit |
 
-`--no-input` ignores the viewer's keyboard and mouse controls except `Q`. Ctrl+C still quits. The viewer keeps mouse tracking active, so dragging does not select terminal text.
+In first-person mode, `W` `A` `S` `D` move, `E` and `V` move up and down, the arrow keys and dragging look around, and scrolling changes the speed. Shift with a letter key reverses most cycles.
 
-On POSIX, Ctrl+Z restores the terminal and suspends the viewer, including with `--no-input`. Use `fg` to resume with a full redraw. A viewer resumed with `bg` stays idle until it returns to the foreground.
+On Linux and macOS, `Ctrl+Z` suspends the viewer and restores the terminal; `fg` resumes it. `--no-input` ignores every key and mouse control except `Q`, `Ctrl+C` and `Ctrl+Z`.
 
-### First-person controls
+## Terminal support
 
-`--first-person` replaces the turntable with a camera that can fly through geometry. Rendering controls, `R`, `Q` and `Space` keep their usual bindings.
+rasterminal asks the terminal what it supports when it starts, and picks the first of these that works:
 
-| Key | Action |
-| --- | --- |
-| `W` `A` `S` `D` | Move forward / left / back / right |
-| `E` / `V` | Move along world up / down |
-| Arrow keys | Look |
-| Mouse drag | Look |
-| `+` / `-`, scroll wheel | Movement speed |
+| Protocol | Image | Terminals |
+| --- | --- | --- |
+| Kitty graphics | Full resolution, 24-bit | kitty, Ghostty and other terminals with the kitty graphics protocol. Local sessions pass frames through shared memory, remote ones send compressed data. |
+| Sixel | Full resolution, a palette fitted to each frame, 24 to 64 colors by default | foot, mlterm, Windows Terminal 1.22 or later, and xterm started with sixel enabled, such as `xterm -ti vt340` |
+| Half-blocks | Two pixels per cell | Any terminal with UTF-8 and ANSI color |
 
-Distance is limited to the turntable's zoom range, and pitch stops at straight up or down. `R` restores the launch view and speed. Movement speed scales with model size.
+`--graphics` picks a protocol and `--color` overrides the color depth that rasterminal reads from `COLORTERM`, `TERM`, `TMUX` and `STY`. Under tmux and GNU screen it draws half-blocks, because it does not pass kitty or sixel graphics through a multiplexer.
 
-Terminals do not report key releases, so only the most recently pressed movement key repeats. Use mouse drag to look while moving.
+Busy sixel frames can pass xterm's default `maxStringParse` limit, and frames then disappear. Start xterm with `xterm -xrm '*maxStringParse: 10000000'`.
+
+The viewer needs a terminal on both stdin and stdout and mouse reporting for the mouse controls. `TERM=dumb` and Windows consoles without ANSI escape processing are rejected. `--output`, `--bench`, `--info`, `--formats`, `--help` and `--version` work with redirected streams.
 
 ## Supported formats
 
-### Native loaders
+`rasterminal --formats` lists every extension.
 
-| Format | Support |
-| --- | --- |
-| OBJ / MTL | Triangles and polygons of any size, smoothing groups; Phong and PBR materials with diffuse, normal or bump, emissive, roughness and metallic maps; specular maps in Phong materials |
-| PLY | ASCII and binary, little-endian and big-endian; polygons of any size and triangle strips, vertex and face colors, and the textures MeshLab `TextureFile` comments name; headers limited to 1 MB with lines up to 64 KB |
-| STL | ASCII and binary; VisCAM/SolidView and Materialise Magics facet colors; Z-up coordinates remapped to Y-up; ASCII lines limited to 64 KB |
-| glTF 2.0 / GLB | External and embedded data; PBR materials, vertex colors, double-sided materials and a second UV set, `TEXCOORD_1` |
-| FBX | Binary and ASCII; node hierarchy, polygons of any size, Phong and PBR materials, embedded textures; hidden nodes are not drawn, and LOD groups draw their most detailed level |
+| Format | Loader | What it reads |
+| --- | --- | --- |
+| glTF 2.0, GLB | native, on cgltf | PBR materials, textures, vertex colors, cameras, lights, animation, skins, morph targets, material variants, points and lines |
+| FBX | native, on ufbx | Binary and ASCII; node hierarchy, Phong and PBR materials, embedded textures, cameras, lights, animation, skins and blend shapes |
+| OBJ, MTL | native | Polygons of any size, smoothing groups, Phong and PBR materials with diffuse, normal or bump, emissive, roughness and metallic maps |
+| PLY | native | ASCII and binary of either byte order, polygons and triangle strips, vertex and face colors, MeshLab `TextureFile` textures, points |
+| STL | native | ASCII and binary, VisCAM/SolidView and Materialise Magics facet colors |
+| Collada, 3DS, Blender, X3D, 3MF, IFC, LightWave and 30 more | Assimp | Geometry, transforms, common materials and textures, cameras, lights, animation and lightmaps |
 
-The glTF loader supports these extensions:
+The glTF loader reads these extensions:
 
-| Extension | Support |
-| --- | --- |
-| `KHR_draco_mesh_compression` | Draco mesh compression, except on big-endian hosts |
-| `EXT_meshopt_compression`, `KHR_meshopt_compression` | meshopt compression |
-| `KHR_mesh_quantization` | Quantized vertex attributes |
-| `EXT_mesh_gpu_instancing` | Mesh instancing |
-| `KHR_texture_basisu` | KTX2 / Basis Universal textures |
-| `EXT_texture_webp` | WebP textures |
-| `MSFT_texture_dds` | DDS textures |
-| `KHR_texture_transform` | Texture transforms |
-| `KHR_materials_unlit` | Unlit materials |
-| `KHR_materials_pbrSpecularGlossiness` | Specular-glossiness materials; glossiness comes from the factor, not the texture |
-| `KHR_materials_emissive_strength` | Emission brighter than the base factor allows |
-| `KHR_materials_transmission` | Transmission factor, approximated with alpha blending |
-| `KHR_materials_volume` | Attenuation color tints the transmission approximation |
-| `KHR_node_visibility` | Hidden nodes are not drawn |
-| `MSFT_lod` | The most detailed level of a node is drawn; a file that requires material levels does not load |
+- Geometry: `KHR_draco_mesh_compression`, `EXT_meshopt_compression`, `KHR_meshopt_compression`, `KHR_mesh_quantization`, `EXT_mesh_gpu_instancing`, `MSFT_lod` (the most detailed level draws), `KHR_node_visibility`.
+- Textures: `KHR_texture_basisu`, `EXT_texture_webp`, `MSFT_texture_dds`, `KHR_texture_transform`.
+- Materials: `KHR_materials_unlit`, `KHR_materials_pbrSpecularGlossiness`, `KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_variants`, and `KHR_materials_transmission`, which draws as a blended surface.
+- Lights and animation: `KHR_lights_punctual`, `EXT_lights_image_based`, `KHR_animation_pointer` (node transforms).
 
-The loader also reads `KHR_materials_anisotropy`, `KHR_materials_clearcoat`, `KHR_materials_diffuse_transmission`, `KHR_materials_dispersion`, `KHR_materials_ior`, `KHR_materials_iridescence`, `KHR_materials_sheen`, `KHR_materials_specular`, `KHR_materials_volume_scatter`, `KHR_materials_variants`, `KHR_lights_punctual`, `EXT_lights_image_based`, `KHR_animation_pointer` and `KHR_gaussian_splatting`, so files that require them load, but the image does not change. A file whose `extensionsRequired` names any other extension does not load.
+Files that require `KHR_materials_anisotropy`, `_clearcoat`, `_diffuse_transmission`, `_dispersion`, `_iridescence`, `_sheen`, `_specular`, `_volume` or `_volume_scatter` load, and rasterminal notes that it ignores those layers. `KHR_gaussian_splatting` primitives draw as plain points. A file that requires any other extension does not load.
 
-Textures load by their content, whatever the model format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Radiance HDR, binary PGM and PPM, KTX2 (not HDR), WebP (not animated) and DDS. KTX2 and DDS cube maps and texture arrays with more than one layer do not load, and DDS textures are limited to 16384 pixels per side.
+Textures load by their content in every format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Radiance HDR, binary PGM and PPM, KTX2 (not HDR), WebP (not animated) and DDS. Environment images for `--environment` can be Radiance `.hdr`, OpenEXR, PNG, JPEG and the other formats `--formats` lists.
 
-The viewer draws a model's triangles in their rest pose. Animation, skinning and morph targets do not play, cameras and lights in the file are ignored, and points, lines and Gaussian splats are not drawn.
+## How it works
 
-OBJ, PLY, STL, glTF/GLB and FBX always use their native loaders. A parsing failure reports an error without retrying through Assimp.
+Loaders read each file into one scene description. A preparation step turns it into the form both backends draw: meshes with normals and MikkTSpace tangents, materials converted to one PBR model, mipmapped textures, and the environment filtered for image-based lighting. A scene runtime then poses the scene for each frame: it plays animations, skins and morphs meshes on the CPU, and picks the shadow-casting lights.
 
-### Assimp formats
+Two backends render that frame, and both use a visibility buffer: they first draw which triangle covers each pixel, then shade every pixel once.
 
-Assimp imports geometry, scene transforms, common materials and textures for these formats:
+- The GPU backend runs on Vulkan 1.2. Its shaders are written in Slang, compiled to SPIR-V at build time and built into the binary. It needs geometry shaders, descriptor indexing and multi-draw indirect, so Raspberry Pi 4 and 5, Mali, PowerVR and Intel Ivy Bridge to Broadwell GPUs on Linux use the CPU backend. Transparent surfaces go into per-pixel fragment lists that are sorted before blending.
+- The CPU backend bins triangles into tiles, rasterizes and shades them on every thread, eight pixels at a time, with AVX2 or NEON where the CPU has them. Transparent surfaces are sorted exactly per pixel, as on the GPU.
 
-- AMF, 3DS, AC, ASE, Assbin, B3D, Collada, DXF, HMP, IrrMesh, IQM, IRR
-- LWO/LWS, MD2/MD3/MD5/MDC/MDL, NFF/NDO/OFF, Ogre, OpenGEX, MS3D, COB
-- Blender, IFC, XGL, Q3D/Q3BSP, RAW, SIB, SMD, Terragen, Unreal 3D
-- DirectX X, X3D, 3MF, MMD
+The shading formulas are written once, in a subset of Slang that also compiles as C++, so both backends share the same BRDF, light, shadow, tone mapping and anti-aliasing math. Parity tests render a fixed set of scenes on both backends and compare the images. The two match apart from small differences in edge coverage, texture filtering and floating-point precision.
 
-The loader uses the first texture for each supported material role. BVH and CSM provide motion-capture data without model geometry and are unsupported. On big-endian hosts, Collada files with textured materials do not load.
-
-## Requirements
-
-Interactive mode requires UTF-8, ANSI color and terminal input on both stdin and stdout. Mouse reporting is needed for drag and wheel controls. `TERM=dumb` and Windows consoles without ANSI escape processing are rejected. `--bench`, `--help` and `--version` work with redirected streams.
-
-Color detection uses `COLORTERM`, `TERM`, `TMUX` and `STY`; `--color` overrides it. GNU screen defaults to 256 colors. Pixel graphics are optional and selected by a startup query, with kitty preferred over sixel. Stock xterm needs sixel enabled, for example with `xterm -ti vt340`.
-
-## Project status
-
-This is a pre-1.0 project. CLI flags and controls may change between releases.
+The finished image goes to the terminal through the chosen protocol, and the HUD draws as a row of text under it.
 
 ## Contributing
 
-Use the [issue forms](https://github.com/PavolUlicny/rasterminal/issues/new/choose) for bugs and feature requests. See [CONTRIBUTING.md](CONTRIBUTING.md) before sending code. Open an issue before starting anything larger than a small fix.
+Use the [issue forms](https://github.com/PavolUlicny/rasterminal/issues/new/choose) for bugs and feature requests, and open an issue before starting anything larger than a small fix. [CONTRIBUTING.md](CONTRIBUTING.md) explains the module layout, the rules for changing both backends together, and the tests.
 
 ## Third-party libraries
 
-All third-party libraries are included under [`vendor/`](vendor/). See the [vendor README](vendor/README.md) for source revisions and update instructions, and [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) for full license texts.
+Every library is vendored under [`vendor/`](vendor/). The [vendor README](vendor/README.md) has the source revisions and update steps, and [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) the license texts.
 
 | Library | Version | License | Use |
 | --- | --- | --- | --- |
 | [Assimp](https://github.com/assimp/assimp) | v6.0.5 | BSD-3-Clause plus bundled-component licenses | Import-only loader for formats without a native loader |
-| [cgltf](https://github.com/jkuhlmann/cgltf) | master, post-v1.15 | MIT | glTF / GLB parsing |
-| [stb_image](https://github.com/nothings/stb) | v2.30 | MIT / Unlicense | PNG, JPEG, BMP, TGA, GIF, PSD, HDR and PNM decoding |
-| [ufbx](https://github.com/ufbx/ufbx) | v0.23.1 | MIT / Unlicense | FBX parsing |
+| [cgltf](https://github.com/jkuhlmann/cgltf) | master, post-v1.15 | MIT | glTF and GLB parsing |
 | [jsmn](https://github.com/zserge/jsmn) | master, post-v1.1.0 | MIT | glTF extension JSON that cgltf does not parse |
+| [ufbx](https://github.com/ufbx/ufbx) | v0.23.1 | MIT / Unlicense | FBX parsing |
+| [stb_image](https://github.com/nothings/stb) | v2.30 | MIT / Unlicense | PNG, JPEG, BMP, TGA, GIF, PSD, HDR and PNM decoding |
+| [tinyexr](https://github.com/syoyo/tinyexr) | v3.4.0 | BSD-3-Clause | OpenEXR environment images |
 | [bcdec](https://github.com/iOrange/bcdec) | v0.985 | MIT / Unlicense | BC1 to BC7 decoding for DDS textures |
-| [meshoptimizer](https://github.com/zeux/meshoptimizer) | v1.1 | MIT | Vertex cache / overdraw / fetch optimization |
+| [basis_universal](https://github.com/BinomialLLC/basis_universal) | v2_50 | Apache-2.0 | KTX2 and Basis Universal texture transcoding |
+| [zstd](https://github.com/facebook/zstd) | bundled with basis_universal v2_50 | BSD-3-Clause | Zstd decompression for KTX2 UASTC payloads |
+| [libwebp](https://chromium.googlesource.com/webm/libwebp) | v1.6.0 | BSD-3-Clause + PATENTS | WebP texture decoding |
 | [draco](https://github.com/google/draco) | 1.5.9 | Apache-2.0 | Draco mesh decompression for `KHR_draco_mesh_compression` |
-| [basis_universal](https://github.com/BinomialLLC/basis_universal) | v2_50 | Apache-2.0 | KTX2 / Basis Universal texture transcoding |
-| [zstd](https://github.com/facebook/zstd) | bundled with basis_universal v2_50 | BSD-3 | Zstd decompression for KTX2 UASTC payloads |
-| [libwebp](https://chromium.googlesource.com/webm/libwebp) | v1.6.0 | BSD-3 + PATENTS | WebP texture decoding |
-| [miniz](https://github.com/richgel999/miniz) | 3.1.2 | MIT | zlib deflate for the kitty graphics direct transport; ZIP reading for 3MF and IFCZIP |
-| [tinyexr](https://github.com/syoyo/tinyexr) | v3.4.0 | BSD-3-Clause | OpenEXR environment maps |
-| [MikkTSpace](https://projects.blender.org/blender/blender/src/branch/main/intern/mikktspace), Blender's C++ port | Blender v5.3.0 | Apache-2.0 | Tangent generation for normal maps |
+| [meshoptimizer](https://github.com/zeux/meshoptimizer) | v1.1 | MIT | meshopt decompression and vertex cache optimization |
+| [MikkTSpace](https://projects.blender.org/blender/blender/src/branch/main/intern/mikktspace), Blender's C++ port | Blender v5.3.0 | Apache-2.0 | Tangents for normal maps |
+| [miniz](https://github.com/richgel999/miniz) | 3.1.2 | MIT | Deflate for kitty graphics and PNG output; ZIP reading for 3MF and IFCZIP |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | vulkan-sdk-1.4.363.0 | Apache-2.0 OR MIT | Vulkan API declarations |
+| [volk](https://github.com/zeux/volk) | vulkan-sdk-1.4.363.0 | MIT | Loads Vulkan at run time, so the binary starts without a Vulkan loader |
 | [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | v3.3.0 | MIT | GPU memory allocation |
-| [volk](https://github.com/zeux/volk) | vulkan-sdk-1.4.363.0 | MIT | Loads Vulkan at run time, so the binary runs without a Vulkan loader |
-| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | vulkan-sdk-1.4.363.0 | Apache-2.0 OR MIT | Vulkan API declarations for the GPU backend |
-| [Studio Kontrast 04](https://polyhaven.com/a/studio_kontrast_04), Poly Haven HDRI | 1k `.hdr` | CC0-1.0 | Default environment light, embedded from `assets/studio_kontrast_04_1k.hdr` |
+| [Studio Kontrast 04](https://polyhaven.com/a/studio_kontrast_04), Poly Haven HDRI | 1k `.hdr` | CC0-1.0 | Default environment light |
+| [Free blue noise textures](http://momentsingraphics.de/BlueNoise.html), Christoph Peters | 64x64 RGBA | CC0-1.0 | Dithering noise |
 
 ## License
 
-rasterminal uses the MIT License. Vendored libraries retain their own licenses. See [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).
+rasterminal is under the MIT License. Vendored libraries and assets keep their own licenses. See [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).
