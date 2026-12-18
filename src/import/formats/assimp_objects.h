@@ -47,15 +47,16 @@ namespace importer::assimp
     // other node as the last child of the node the source names. Malformed camera or light
     // data keeps a note; false only when the scene outgrows the node index range. Camera
     // angles are multiplied by `radians_per_angle_unit`, for formats that declare their own. A
-    // Collada camera that `collada.cameras` names reads its projection from the authored
+    // Collada camera that `collada_nodes.cameras` names reads its projection from the authored
     // optics, and an OpenGEX camera that `ogex_cameras` names from its object's parameters,
-    // since Assimp drops or misreads them; a spot light `collada.hard_spots` names ends at its
-    // falloff angle.
+    // since Assimp drops or misreads them; a spot light `collada_nodes.hard_spots` names ends at
+    // its falloff angle. `collada` is true for Collada files whatever their extension.
     [[nodiscard]] bool read_cameras_and_lights(
         const aiScene &source,
         const std::string &extension,
+        bool collada,
         double radians_per_angle_unit,
-        const ColladaNodes &collada,
+        const ColladaNodes &collada_nodes,
         const std::map<std::string, OgexCamera> &ogex_cameras,
         const NodeLookup &nodes,
         ImportContext &ctx,

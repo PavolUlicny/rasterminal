@@ -3109,23 +3109,28 @@ TEST(assimp_scene, blender_collada_lights_are_watts)
     const struct
     {
         const char *tool;
+        const char *suffix;
         scene::LightUnit unit;
     } cases[] = {
-        { "Blender 4.5.18 LTS commit date:2026-12-14, commit time:20:51, hash:4b433dc91dcc", scene::LightUnit::Watts },
-        { "Blender 2.79.0 commit date:2017-09-11, commit time:10:43, hash:5bd8ac9", scene::LightUnit::Relative },
-        { "Blender Foundation tools 3.0", scene::LightUnit::Relative },
+        { "Blender 4.5.18 LTS commit date:2026-12-14, commit time:20:51, hash:4b433dc91dcc", ".dae",
+          scene::LightUnit::Watts },
+        // Assimp reads Collada by its content, whatever the extension.
+        { "Blender 4.5.18 LTS", ".xml", scene::LightUnit::Watts },
+        { "Blender 2.79.0 commit date:2017-09-11, commit time:10:43, hash:5bd8ac9", ".dae",
+          scene::LightUnit::Relative },
+        { "Blender Foundation tools 3.0", ".dae", scene::LightUnit::Relative },
     };
     for (const auto &c : cases)
     {
         std::string document = kCameraLightCollada;
         const std::string tool = "rasterminal test";
         document.replace(document.find(tool), tool.size(), c.tool);
-        const scene::Scene scene = import_scene_ok("rasterminal_assimp_blender_light", document, ".dae");
+        const scene::Scene scene = import_scene_ok("rasterminal_assimp_blender_light", document, c.suffix);
         ASSERT_EQ(scene.lights.size(), size_t{ 1 });
         if (scene.lights[0].unit != c.unit ||
             scene.lights[0].attenuation.has_value() != (c.unit != scene::LightUnit::Watts))
         {
-            ASSERT_FAIL(std::string("wrong light unit or attenuation for authoring tool ") + c.tool);
+            ASSERT_FAIL(std::string("wrong light unit or attenuation for ") + c.tool + " in " + c.suffix);
         }
     }
 }
@@ -3143,6 +3148,91 @@ TEST(assimp_scene, collada_spot_without_outer_cone_ends_at_its_falloff_angle)
     ASSERT_EQ(scene.lights.size(), size_t{ 1 });
     ASSERT_NEAR(scene.lights[0].inner_cone, to_radians(60.0f), 1e-6f);
     ASSERT_NEAR(scene.lights[0].outer_cone, to_radians(60.0f), 1e-6f);
+}
+
+// Assimp guesses an outer cone only when the light states none of the outer angles, and names
+// a node by its sid when it has no id. The light library may follow the nodes. Blender writes
+// its spot blend as the falloff_exponent, which narrows the inner cone as its FBX export does.
+TEST(assimp_scene, collada_hard_spot_cases)
+{
+    const auto replace = [](std::string &document, const std::string &from, const std::string &to)
+    { document.replace(document.find(from), from.size(), to); };
+    const std::string outer = "<outer_cone>45</outer_cone>";
+    const auto hard_spot = [&](const std::string &tool, const std::string &exponent)
+    {
+        std::string document = kCameraLightCollada;
+        replace(document, outer, "");
+        replace(document, "<falloff_angle>30", "<falloff_angle>120");
+        replace(document, "<falloff_exponent>0", "<falloff_exponent>" + exponent);
+        replace(document, "rasterminal test", tool);
+        return document;
+    };
+    const struct
+    {
+        const char *what;
+        std::string document;
+        float inner_degrees;
+        bool hard;
+    } cases[] = {
+        { "penumbra_angle",
+          [&]
+          {
+              std::string d = hard_spot("rasterminal test", "0");
+              replace(d, "</spot>", "</spot><penumbra_angle>150</penumbra_angle>");
+              return d;
+          }(),
+          60.0f, false },
+        { "falloff",
+          [&]
+          {
+              std::string d = hard_spot("rasterminal test", "0");
+              replace(d, "</spot>", "</spot><falloff>150</falloff>");
+              return d;
+          }(),
+          60.0f, false },
+        { "decay_falloff",
+          [&]
+          {
+              std::string d = hard_spot("rasterminal test", "0");
+              replace(d, "</spot>", "</spot><decay_falloff>150</decay_falloff>");
+              return d;
+          }(),
+          60.0f, false },
+        { "sid",
+          [&]
+          {
+              std::string d = hard_spot("rasterminal test", "0");
+              replace(d, R"(<node id="lightnode")", R"(<node sid="lightnode")");
+              return d;
+          }(),
+          60.0f, true },
+        { "late library",
+          [&]
+          {
+              std::string d = hard_spot("rasterminal test", "0");
+              const size_t begin = d.find("  <library_lights>");
+              const std::string end_tag = "</library_lights>\n";
+              const size_t end = d.find(end_tag) + end_tag.size();
+              const std::string library = d.substr(begin, end - begin);
+              d.erase(begin, end - begin);
+              replace(d, "</COLLADA>", library + "</COLLADA>");
+              return d;
+          }(),
+          60.0f, true },
+        { "Blender blend", hard_spot("Blender 4.5.18 LTS", "0.15"), 51.0f, true },
+        { "blend of another tool", hard_spot("rasterminal test", "0.15"), 60.0f, true },
+    };
+    for (const auto &c : cases)
+    {
+        const scene::Scene scene = import_scene_ok("rasterminal_assimp_hard_spots", c.document, ".dae");
+        ASSERT_EQ(scene.lights.size(), size_t{ 1 });
+        const scene::Light &light = scene.lights[0];
+        const bool hard = std::abs(light.outer_cone - to_radians(60.0f)) < 1e-6f;
+        if (std::abs(light.inner_cone - to_radians(c.inner_degrees)) > 1e-5f || hard != c.hard)
+        {
+            ASSERT_FAIL(std::string("wrong cone for the ") + c.what + " case");
+        }
+    }
 }
 
 TEST(assimp_scene, camera_and_light_helpers)
@@ -3319,7 +3409,7 @@ TEST(assimp_scene, irrlicht_camera_angle_is_vertical)
     out.nodes.emplace_back().name = "Unstated";
     importer::ImportContext ctx;
     ASSERT_TRUE(importer::assimp::read_cameras_and_lights(
-        source, ".irr", 1.0, {}, {}, { { "Wide", 0 }, { "Unstated", 1 } }, ctx, out
+        source, ".irr", false, 1.0, {}, {}, { { "Wide", 0 }, { "Unstated", 1 } }, ctx, out
     ));
     ASSERT_EQ(out.cameras.size(), size_t{ 2 });
     ASSERT_NEAR(out.cameras[0].yfov, 0.5, 1e-6);

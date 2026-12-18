@@ -283,9 +283,10 @@ namespace importer::assimp
             }
         }
 
-        // Whether `light` is a spot that states none of the FCOLLADA and OpenCOLLADA outer angles,
-        // which Assimp reads anywhere in the light.
-        bool states_no_outer_cone(const pugi::xml_node &light)
+        // The falloff_exponent of a spot light that states none of the FCOLLADA and OpenCOLLADA
+        // outer angles, which Assimp reads anywhere in the light; 0 when it states none, as
+        // Collada defaults. Empty for other lights and an exponent that is not a number.
+        std::optional<double> hard_spot_exponent(const pugi::xml_node &light)
         {
             static constexpr std::array<std::string_view, 4> kOuterAngles = {
                 "outer_cone",
@@ -294,6 +295,7 @@ namespace importer::assimp
                 "decay_falloff",
             };
             bool spot = false;
+            std::optional<double> exponent = 0.0;
             std::vector<pugi::xml_node> pending{ light };
             while (!pending.empty())
             {
@@ -302,12 +304,16 @@ namespace importer::assimp
                 const std::string_view name = element.name();
                 if (std::ranges::find(kOuterAngles, name) != kOuterAngles.end())
                 {
-                    return false;
+                    return std::nullopt;
                 }
                 spot = spot || name == "spot";
+                if (name == "falloff_exponent")
+                {
+                    exponent = xml_number(element.text().as_string());
+                }
                 std::ranges::copy(element.children(), std::back_inserter(pending));
             }
-            return spot;
+            return spot ? exponent : std::nullopt;
         }
     } // namespace
 
@@ -321,7 +327,7 @@ namespace importer::assimp
         }
 
         std::map<std::string, ColladaCamera> library;                // camera id to optics
-        std::set<std::string> hard_spots;                            // light ids
+        std::map<std::string, double> hard_spots;                    // light id to falloff_exponent
         std::map<std::string, std::optional<std::string>> nodes;     // node name to camera id
         std::map<std::string, std::optional<std::string>> lights;    // node name to light id
         std::map<std::string, std::optional<std::string>> skeletons; // node name to skeleton root
@@ -370,9 +376,10 @@ namespace importer::assimp
                         for (const pugi::xml_node &light : document.first_child().children("light"))
                         {
                             const std::string id = light.attribute("id").as_string();
-                            if (!id.empty() && states_no_outer_cone(light))
+                            const std::optional<double> exponent = hard_spot_exponent(light);
+                            if (!id.empty() && exponent)
                             {
-                                hard_spots.insert(id);
+                                hard_spots[id] = *exponent;
                             }
                         }
                     }
@@ -407,9 +414,10 @@ namespace importer::assimp
         }
         for (const auto &[name, light_id] : lights)
         {
-            if (light_id && hard_spots.contains(*light_id))
+            const auto found = light_id ? hard_spots.find(*light_id) : hard_spots.end();
+            if (found != hard_spots.end())
             {
-                out.hard_spots.insert(name);
+                out.hard_spots.emplace(name, found->second);
             }
         }
         out.skeletons = std::move(skeletons);

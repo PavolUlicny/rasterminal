@@ -488,7 +488,8 @@ namespace importer::assimp
         void read_lights(
             const aiScene &source,
             const std::string &extension,
-            const std::set<std::string> &hard_spots,
+            bool collada,
+            const std::map<std::string, double> &hard_spots,
             const NodeLookup &nodes,
             ImportContext &ctx,
             scene::Scene &out,
@@ -496,8 +497,9 @@ namespace importer::assimp
         )
         {
             constexpr std::string_view blender = "Blender ";
-            const bool watts = extension == ".dae" && out.source.generator.starts_with(blender) &&
-                               blender_lights_are_watts(std::string_view(out.source.generator).substr(blender.size()));
+            const bool from_blender =
+                collada && out.source.generator.starts_with(blender) &&
+                blender_lights_are_watts(std::string_view(out.source.generator).substr(blender.size()));
             for (unsigned int i = 0; i < source.mNumLights && ok; ++i)
             {
                 const aiLight &light = *source.mLights[i];
@@ -509,10 +511,18 @@ namespace importer::assimp
                     continue;
                 }
                 const auto light_index = static_cast<uint32_t>(out.lights.size());
-                out.lights.push_back(read_light(light, extension, watts, ctx));
-                if (hard_spots.contains(name))
+                out.lights.push_back(read_light(light, extension, from_blender, ctx));
+                if (const auto hard = hard_spots.find(name); hard != hard_spots.end())
                 {
-                    out.lights.back().outer_cone = out.lights.back().inner_cone;
+                    // Blender writes its spot blend as the exponent; its FBX exporter narrows the
+                    // inner cone by the same share.
+                    scene::Light &spot = out.lights.back();
+                    spot.outer_cone = spot.inner_cone;
+                    if (from_blender)
+                    {
+                        spot.inner_cone =
+                            spot.outer_cone * static_cast<float>(1.0 - std::clamp(hard->second, 0.0, 1.0));
+                    }
                 }
 
                 uint32_t helper = scene::NONE;
@@ -862,8 +872,9 @@ namespace importer::assimp
     bool read_cameras_and_lights(
         const aiScene &source,
         const std::string &extension,
+        bool collada,
         double radians_per_angle_unit,
-        const ColladaNodes &collada,
+        const ColladaNodes &collada_nodes,
         const std::map<std::string, OgexCamera> &ogex_cameras,
         const NodeLookup &nodes,
         ImportContext &ctx,
@@ -871,10 +882,12 @@ namespace importer::assimp
     )
     {
         bool ok = true;
-        read_cameras(source, extension, radians_per_angle_unit, collada.cameras, ogex_cameras, nodes, ctx, out, ok);
+        read_cameras(
+            source, extension, radians_per_angle_unit, collada_nodes.cameras, ogex_cameras, nodes, ctx, out, ok
+        );
         if (ok)
         {
-            read_lights(source, extension, collada.hard_spots, nodes, ctx, out, ok);
+            read_lights(source, extension, collada, collada_nodes.hard_spots, nodes, ctx, out, ok);
         }
         return ok;
     }

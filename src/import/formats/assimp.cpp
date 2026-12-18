@@ -1240,7 +1240,8 @@ namespace importer
         const std::map<std::string, assimp::OgexCamera> ogex_cameras =
             extension == ".ogex" ? assimp::ogex_cameras(ctx.path) : std::map<std::string, assimp::OgexCamera>();
         if (!assimp::read_cameras_and_lights(
-                *source, extension, declared.radians_per_angle_unit, collada_nodes, ogex_cameras, nodes, ctx, out
+                *source, extension, collada, declared.radians_per_angle_unit, collada_nodes, ogex_cameras, nodes, ctx,
+                out
             ))
         {
             return false;
