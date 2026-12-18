@@ -35,7 +35,11 @@ to the backends still has to pass with the GPU backend before it merges.
 The GPU tests skip when no Vulkan device is present. Mesa's lavapipe driver runs them on any
 machine, and CI uses it: install it, point `VK_DRIVER_FILES` at its ICD file and set
 `RASTERMINAL_REQUIRE_GPU=1` so a missing device fails instead of skipping. Install the Khronos
-validation layer too; the GPU tests run under it and fail on any validation message.
+validation layer too and enable it with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`; the GPU
+tests fail on any message it sends. CI also sets `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` for
+its synchronization checks. Under ASan, pass `LSAN_OPTIONS=suppressions=tests/lsan-vulkan.supp`
+(an absolute path): the process keeps its Vulkan instance until exit, so the layer's state is
+still allocated then.
 
 ### Test environment variables
 
