@@ -882,6 +882,12 @@ rasterminal_module(viewer
 # suppression on the link step so project compilation still checks -Wmaybe-uninitialized.
 set(RASTERMINAL_EXE_LINK_OPTS
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>>:-Wno-maybe-uninitialized>)
+# A 32-bit Windows process gets 4 GiB of address space under WOW64 instead of 2 GiB.
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND RASTERMINAL_MSVC_STYLE)
+  list(APPEND RASTERMINAL_EXE_LINK_OPTS /LARGEADDRESSAWARE)
+elseif(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+  list(APPEND RASTERMINAL_EXE_LINK_OPTS -Wl,--large-address-aware)
+endif()
 
 # The app module is the executable. The tests compile the sources other than main again.
 set(RASTERMINAL_APP_SOURCES
