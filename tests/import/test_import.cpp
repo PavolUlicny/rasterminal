@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <new>
@@ -179,24 +178,6 @@ namespace
     const importer::FormatHandler INVALID_TABLE[] = {
         { "Invalid", { ".invalid" }, load_invalid_scene },
     };
-
-    std::string printed(const importer::Diagnostics &diagnostics)
-    {
-        std::FILE *file = std::tmpfile();
-        ASSERT_TRUE(file != nullptr);
-        importer::print_diagnostics(diagnostics, file);
-        std::fflush(file);
-        ASSERT_EQ(std::fseek(file, 0, SEEK_SET), 0);
-        std::string text;
-        char buffer[256];
-        size_t count = 0;
-        while ((count = std::fread(buffer, 1, sizeof(buffer), file)) > 0)
-        {
-            text.append(buffer, count);
-        }
-        std::fclose(file);
-        return text;
-    }
 } // namespace
 
 TEST(import, find_handler_matches_the_longest_suffix)
@@ -380,27 +361,6 @@ TEST(import, unsupported_extension)
     result = importer::import_scene("model.rasterminal_no_such_format", importer::ImportOptions{});
     ASSERT_FALSE(result.ok);
     ASSERT_TRUE(result.error == "Assimp does not read '.rasterminal_no_such_format' files");
-}
-
-TEST(import, print_diagnostics_format)
-{
-    importer::Diagnostics diagnostics;
-    diagnostics.note("a");
-    diagnostics.note("b");
-    ASSERT_TRUE(printed(diagnostics) == "note: a\nnote: b\n");
-
-    importer::Diagnostics many;
-    std::string expected;
-    for (int i = 0; i < 66; ++i)
-    {
-        many.note("n" + std::to_string(i));
-    }
-    for (size_t i = 0; i < importer::Diagnostics::MAX_MESSAGES; ++i)
-    {
-        expected += "note: n" + std::to_string(i) + "\n";
-    }
-    expected += "note: 2 more notes not shown\n";
-    ASSERT_TRUE(printed(many) == expected);
 }
 
 // ibl.gltf embeds its cube faces as PNG data, so every image goes through the decode loop.

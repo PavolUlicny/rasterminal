@@ -7,7 +7,6 @@
 #include "src/scene/scene.h"
 #include "src/scene/validate.h"
 
-#include <cstdio>
 #include <exception>
 #include <optional>
 #include <string>
@@ -112,17 +111,5 @@ namespace importer
     ImportResult import_scene(const std::string &path, const ImportOptions &options)
     {
         return import_scene(path, options, builtin_handlers());
-    }
-
-    void print_diagnostics(const Diagnostics &diagnostics, std::FILE *out)
-    {
-        for (const std::string &message : diagnostics.messages())
-        {
-            std::fprintf(out, "note: %s\n", message.c_str());
-        }
-        if (diagnostics.dropped() > 0)
-        {
-            std::fprintf(out, "note: %zu more notes not shown\n", diagnostics.dropped());
-        }
     }
 } // namespace importer

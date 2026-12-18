@@ -5,7 +5,6 @@
 #include "src/import/registry.h"
 #include "src/scene/scene.h"
 
-#include <cstdio>
 #include <string>
 
 namespace importer
@@ -24,8 +23,4 @@ namespace importer
     [[nodiscard]] ImportResult
     import_scene(const std::string &path, const ImportOptions &options, const HandlerTable &handlers);
     [[nodiscard]] ImportResult import_scene(const std::string &path, const ImportOptions &options);
-
-    // One "note: <message>" line per diagnostic, then "note: <n> more notes not shown" when
-    // some were dropped.
-    void print_diagnostics(const Diagnostics &diagnostics, std::FILE *out);
 } // namespace importer

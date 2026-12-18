@@ -6,11 +6,12 @@
 #include "src/frame/frame_input.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
-#include "src/import/import.h"
+#include "src/import/diagnostics.h"
 #include "src/output/protocol.h"
 #include "src/platform/expected.h"
 #include "src/prep/prepared_scene.h"
 #include "src/terminal/color.h"
+#include "src/terminal/text.h"
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
@@ -18,6 +19,7 @@
 #include <cstdio>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace app
@@ -36,11 +38,26 @@ namespace app
         return viewer::KITTY_DEFAULTS;
     }
 
+    void print_line(std::FILE *out, std::string_view prefix, std::string_view text)
+    {
+        const std::string clean = sanitize_lines(text);
+        std::fprintf(out, "%.*s%s\n", static_cast<int>(prefix.size()), prefix.data(), clean.c_str());
+    }
+
     void print_notes(std::span<const std::string> notes, std::FILE *err)
     {
         for (const std::string &note : notes)
         {
-            std::fprintf(err, "note: %s\n", note.c_str());
+            print_line(err, "note: ", note);
+        }
+    }
+
+    void print_import_notes(const importer::Diagnostics &notes, std::FILE *err)
+    {
+        print_notes(notes.messages(), err);
+        if (notes.dropped() > 0)
+        {
+            std::fprintf(err, "note: %zu more notes not shown\n", notes.dropped());
         }
     }
 
@@ -92,7 +109,7 @@ namespace app
         std::FILE *err
     )
     {
-        importer::print_diagnostics(loaded.import_notes, err);
+        print_import_notes(loaded.import_notes, err);
         print_notes(loaded.scene.notes, err);
         print_backend_notes(loaded, err);
 

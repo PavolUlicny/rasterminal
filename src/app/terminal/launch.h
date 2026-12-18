@@ -40,8 +40,16 @@ namespace app
     // The look defaults `protocol` shows with; `color` is the blocks presenter's mode.
     [[nodiscard]] viewer::PresenterDefaults presenter_defaults(output::Protocol protocol, ColorMode color);
 
-    // "note: <message>" per line, as the import notes print.
+    // `prefix`, then `text` with its controls other than line feeds replaced, then a newline.
+    // Messages carry names from model files, which must not reach the terminal as escape
+    // sequences.
+    void print_line(std::FILE *out, std::string_view prefix, std::string_view text);
+
+    // "note: <message>" per line.
     void print_notes(std::span<const std::string> notes, std::FILE *err);
+
+    // The import notes, then how many more were dropped.
+    void print_import_notes(const importer::Diagnostics &notes, std::FILE *err);
 
     // The notes on the backend `loaded` holds: the devices its upload lost, why the CPU backend
     // runs, unless it runs because two devices were lost, and the upload's own notes.

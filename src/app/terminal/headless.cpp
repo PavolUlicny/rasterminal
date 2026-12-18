@@ -40,13 +40,13 @@ namespace app
 
         int fail(const std::string &message)
         {
-            std::fprintf(stderr, "rasterminal: %s\n", message.c_str());
+            print_line(stderr, "rasterminal: ", message);
             return 1;
         }
 
         void note(const std::string &message)
         {
-            std::fprintf(stderr, "note: %s\n", message.c_str());
+            print_line(stderr, "note: ", message);
         }
     } // namespace
 
