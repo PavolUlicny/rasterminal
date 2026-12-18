@@ -18,7 +18,7 @@ This release replaces the renderer. rasterminal now draws with a Vulkan GPU back
 - A GPU backend on Vulkan 1.2, with shaders written in Slang and compiled into the binary. rasterminal loads Vulkan at run time, so the same binary starts on machines without a Vulkan loader. The backend needs geometry shaders, descriptor indexing and multi-draw indirect, so Raspberry Pi 4 and 5, Mali, PowerVR and Intel Ivy Bridge to Broadwell GPUs on Linux use the CPU backend.
 - A CPU backend that rasterizes in tiles on every thread and shades eight pixels at a time. Release builds carry baseline and AVX2 kernels on x86-64 and NEON kernels on arm64, and pick the best one the CPU runs.
 - `--backend auto|gpu|cpu` chooses the backend. `auto`, the default, uses the first hardware GPU and falls back to the CPU backend with a note that says why. `--gpu` picks a device by index or by part of its name. Software Vulkan devices such as lavapipe run only when `--gpu` selects them.
-- When the GPU device is lost, rasterminal reloads the scene on a new device, then falls back to the CPU backend. Textures that do not fit the GPU's memory budget shrink to fit, with a note.
+- When the GPU device is lost, rasterminal reloads the scene on a new device. After a second loss, or when no new device comes up, it continues on the CPU backend. Textures that do not fit the GPU's memory budget shrink to fit, with a note.
 - Physically based shading for glTF metallic-roughness and specular-glossiness materials, with normal, occlusion and emissive maps, `KHR_materials_emissive_strength`, `KHR_materials_ior` and unlit materials. Phong materials from OBJ, FBX and Assimp formats are converted to the same model. Lightmaps that Assimp formats such as Collada store multiply the lit surface.
 - Image-based lighting. The default environment is the Studio Kontrast 04 HDRI from Poly Haven, built into the binary. `--environment` loads an equirectangular `.hdr`, `.exr`, PNG or JPEG file, or `none`; `--environment-intensity` and `--environment-rotation` adjust it. glTF files with `EXT_lights_image_based` light the scene with their own environment.
 - The file's own point, spot and directional lights, from glTF `KHR_lights_punctual`, FBX and Assimp formats. `--no-scene-lights` ignores them. `--headlight` lights from the camera, and turns on by itself when nothing else lights the scene.
@@ -41,7 +41,7 @@ This release replaces the renderer. rasterminal now draws with a Vulkan GPU back
 - The file's cameras: `--camera` and `C` and `Shift+C` switch between them and the free camera.
 - Panning with Shift and the arrow keys or a right or middle drag, zooming toward the cursor with the wheel, orbiting with horizontal scrolling, a double-click that moves the pivot to the surface under the cursor, and `F` to frame the whole scene.
 - `--up` sets the scene's up axis, and `U` switches between +Y and +Z.
-- Animation for glTF, FBX and Assimp formats, with skinning, morph targets and the node transforms of `KHR_animation_pointer`. `--animation`, `--play`, `--animation-speed` and `--animation-time` set it up; `Space` plays, `,` and `.` step, `{` and `}` choose the animation, and `<` and `>` change the speed. Animated files open paused in their own pose.
+- Animation for glTF, FBX and Assimp formats, with skinning, morph targets and the node transforms and morph weights of `KHR_animation_pointer`. `--animation`, `--play`, `--animation-speed` and `--animation-time` set it up; `Space` plays, `,` and `.` step, `{` and `}` choose the animation, and `<` and `>` change the speed. Animated files open paused in their own pose.
 - Material variants from `KHR_materials_variants`, chosen with `--variant` or `V` and `Shift+V`.
 - Several files, or a directory of them, open in one session; `[` and `]` or Page Up and Page Down switch between them. Files load in the background.
 - `--watch`, on by default, reloads a file when it changes on disk. `Ctrl+R` reloads it now.
@@ -83,6 +83,7 @@ This release replaces the renderer. rasterminal now draws with a Vulkan GPU back
 - `-j` and `--threads` need a count, from 1 to 1024.
 - The frame rate shows in the HUD only when asked for, with `P` or `--show-fps`.
 - `R` resets the camera to its launch state. It used to reset every setting.
+- On Linux and macOS the viewer opens the controlling terminal itself, so it runs with stdin or stdout redirected, and `TERM=dumb` gets 256 colors instead of an error. Without a controlling terminal it exits with an error.
 - Most keys changed. The full list is in `--help`, the `?` screen and `man rasterminal`:
   - `M` and `Shift+M` cycle the styles; `1`, `2` and `3` no longer pick a shading mode.
   - `O` toggles spinning; `Space` plays and pauses animation.

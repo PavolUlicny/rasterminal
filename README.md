@@ -192,7 +192,7 @@ Command-line options override the file. `rasterminal --help` names every action 
 
 In first-person mode, `W` `A` `S` `D` move, `E` and `V` move up and down, the arrow keys and dragging look around, and scrolling changes the speed. Shift with a letter key reverses most cycles.
 
-On Linux and macOS, `Ctrl+Z` suspends the viewer and restores the terminal; `fg` resumes it. `--no-input` ignores every key and mouse control except `Q`, `Ctrl+C` and `Ctrl+Z`.
+On Linux and macOS, `Ctrl+Z` suspends the viewer and restores the terminal; `fg` resumes it. `--no-input` ignores every key and mouse control except the quit key, `Q` unless rebound, and `Ctrl+C` and `Ctrl+Z`.
 
 ## Terminal support
 
@@ -208,7 +208,7 @@ rasterminal asks the terminal what it supports when it starts, and picks the fir
 
 Busy sixel frames can pass xterm's default `maxStringParse` limit, and frames then disappear. Start xterm with `xterm -xrm '*maxStringParse: 10000000'`.
 
-The viewer needs a terminal on both stdin and stdout and mouse reporting for the mouse controls. `TERM=dumb` and Windows consoles without ANSI escape processing are rejected. `--output`, `--bench`, `--info`, `--formats`, `--help` and `--version` work with redirected streams.
+On Linux and macOS the viewer draws on the controlling terminal, so stdin and stdout can be redirected. On Windows both must be the console, and the console must process ANSI escapes. The mouse controls need a terminal that reports the mouse. `--output`, `--bench`, `--info`, `--formats`, `--help` and `--version` run without a terminal.
 
 ## Supported formats
 
@@ -228,7 +228,7 @@ The glTF loader reads these extensions:
 - Geometry: `KHR_draco_mesh_compression`, `EXT_meshopt_compression`, `KHR_meshopt_compression`, `KHR_mesh_quantization`, `EXT_mesh_gpu_instancing`, `MSFT_lod` (the most detailed level draws), `KHR_node_visibility`.
 - Textures: `KHR_texture_basisu`, `EXT_texture_webp`, `MSFT_texture_dds`, `KHR_texture_transform`.
 - Materials: `KHR_materials_unlit`, `KHR_materials_pbrSpecularGlossiness`, `KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_variants`, and `KHR_materials_transmission`, which draws as a blended surface.
-- Lights and animation: `KHR_lights_punctual`, `EXT_lights_image_based`, `KHR_animation_pointer` (node transforms).
+- Lights and animation: `KHR_lights_punctual`, `EXT_lights_image_based`, `KHR_animation_pointer` (node transforms and morph weights).
 
 Files that require `KHR_materials_anisotropy`, `_clearcoat`, `_diffuse_transmission`, `_dispersion`, `_iridescence`, `_sheen`, `_specular`, `_volume` or `_volume_scatter` load, and rasterminal notes that it ignores those layers. `KHR_gaussian_splatting` primitives draw as plain points. A file that requires any other extension does not load.
 
