@@ -1077,7 +1077,11 @@ if(RASTERMINAL_BUILD_TESTS)
     rasterminal_render
     rasterminal_warnings
     rasterminal_test_opts)
-  target_link_options(rasterminal_tests PRIVATE ${RASTERMINAL_EXE_LINK_OPTS})
+  # The CPU transparency test replaces operator new and delete with malloc and free. Inlined by
+  # LTO into other tests' vector destructors, GCC 13 loses the allocation and warns that free gets
+  # an offset into it; a pragma does not reach the link.
+  target_link_options(rasterminal_tests PRIVATE ${RASTERMINAL_EXE_LINK_OPTS}
+    $<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object>)
   rasterminal_enable_ipo(rasterminal_tests)
   rasterminal_cpu_isa(rasterminal_tests SOURCES tests/render/cpu/simd_checks_isa.cpp)
   # Their references and comparisons need IEEE results, NaN and signed zeros included. MSVC gets
