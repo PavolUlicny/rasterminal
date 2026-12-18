@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <set>
 #include <string>
 #include <string_view>
@@ -245,4 +248,30 @@ TEST(help, lists_every_option_by_section_within_80_columns)
         }
     }
     ASSERT_TRUE(flat.find(" Ctrl+P Save a screenshot") != std::string::npos);
+}
+
+// The OPTIONS and KEYS sections of the man page come from the tables. When they differ, the test
+// writes the page with the block regenerated, ready to copy over man/rasterminal.1.
+TEST(help, man_page_matches_the_tables)
+{
+    std::ifstream in("man/rasterminal.1", std::ios::binary);
+    ASSERT_TRUE(in.good());
+    const std::string page{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+    const std::string begin = ".\\\" generated: begin\n";
+    const std::string end = ".\\\" generated: end\n";
+    const size_t first = page.find(begin);
+    const size_t last = page.find(end);
+    ASSERT_TRUE(first != std::string::npos && last != std::string::npos && first < last);
+    const size_t start = first + begin.size();
+    const std::string block = app::man_reference();
+    if (page.compare(start, last - start, block) != 0)
+    {
+        const std::filesystem::path fresh = std::filesystem::temp_directory_path() / "rasterminal.1";
+        std::ofstream out(fresh, std::ios::binary);
+        out << page.substr(0, start) << block << page.substr(last);
+        out.close();
+        ASSERT_FAIL(
+            "man/rasterminal.1 differs from the option and key tables; the regenerated page is " + fresh.string()
+        );
+    }
 }

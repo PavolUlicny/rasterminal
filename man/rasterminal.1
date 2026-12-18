@@ -1,5 +1,7 @@
 .\" Manual page for rasterminal.
-.\" Kept in sync by hand with src/args.cpp's --help text; update both together.
+.\" The OPTIONS and KEYS sections between the generated markers come from the
+.\" option and binding tables. A unit test fails when they differ and writes the
+.\" regenerated page.
 .\" The .TH version tracks src/version.h; its date is the release date.
 .TH RASTERMINAL 1 "2026-09-08" "rasterminal 0.1.0-alpha.2" "User Commands"
 .\" ASCII fallbacks for the accented author name: groff's -Tascii table drops
@@ -13,619 +15,758 @@
 .if '\*[.T]'ascii' .fchar \[u00FD] y
 .if '\*[.T]'latin1' .fchar \[u010D] c
 .SH NAME
-rasterminal \- render a 3D model in the terminal
+rasterminal \- view 3D models in the terminal
 .SH SYNOPSIS
 .B rasterminal
-[\fIoptions\fR]
-.I model
+[\fIOPTION\fR]... \fIFILE\fR...
+.br
+.B rasterminal
+.B \-\-output
+.I PATH
+[\fIOPTION\fR]... \fIFILE\fR
+.br
+.B rasterminal
+.B \-\-info
+[\fIOPTION\fR]... \fIFILE\fR...
 .SH DESCRIPTION
 .B rasterminal
-renders 3D models in the terminal. It uses native-resolution kitty or sixel
-images where supported and Unicode half-blocks elsewhere. The backend is
-detected at startup and can be selected with
-.BR \-\-graphics .
-The
-.B \-\-color
-option controls 24-bit or 256-color text output.
+loads 3D models and shows them in the terminal, with physically based
+materials, image-based lighting, the file's own lights and cameras, shadows and
+animation. It renders on the GPU through Vulkan or on the CPU, and draws the
+image through the kitty graphics protocol, sixel graphics or Unicode half-block
+characters, whichever the terminal supports.
 .PP
-The model operand is required except with
-.B \-\-help
-or
-.BR \-\-version .
-A lone
-.B \-
-is treated as a positional operand, not stdin.
+Each
+.I FILE
+is a model, or a directory whose supported models load in name order. The
+viewer shows the first and steps through the rest with the file keys. It reloads
+a file when it changes on disk, unless
+.B \-\-no\-watch
+is given.
 .PP
-Interactive mode requires terminals on standard input and standard output. If
-either is piped or redirected,
-.B rasterminal
-exits without writing escape sequences. The headless
+On POSIX systems the viewer draws on the controlling terminal, so standard
+input and output may be redirected, and it fails without one. On Windows both
+must be the console, and the console must process ANSI escape sequences.
+.B \-\-output
+renders one image or an image sequence to PNG without a terminal,
+.B \-\-info
+prints what a file holds, and
 .B \-\-bench
-mode works with redirected streams.
-.SH SUPPORTED FORMATS
-.TP
-.B .obj
-Wavefront OBJ with optional .mtl files for Phong and PBR materials with
-diffuse, normal or bump, emissive, roughness and metallic maps, plus specular
-maps in Phong materials.
-Polygons of any size and smoothing groups.
-.TP
-.B .ply
-ASCII or binary, little-endian or big-endian. Polygons of any size and
-triangle strips, vertex and face colors, and the textures MeshLab
-.B TextureFile
-comments name. Headers are limited to 1 MB, with lines up to 64 KB.
-.TP
-.B .stl
-ASCII or binary, with VisCAM/SolidView and Materialise Magics facet colors.
-Z\-up coordinates are remapped to Y\-up. ASCII lines are limited to 64 KB.
-.TP
-.B .gltf, .glb
-glTF 2.0 with PBR materials, textures, node transforms and mesh instancing.
-Draco-compressed meshes do not load on big-endian hosts.
-.TP
-.B .fbx
-Binary or ASCII FBX with its node hierarchy, Phong and PBR materials and
-embedded textures. Hidden nodes are not drawn, and LOD groups draw their most
-detailed level.
-.TP
-.B Other formats through Assimp
-AMF, 3DS, AC, ASE, Assbin, B3D, Collada, DXF, HMP, IrrMesh, IQM, IRR,
-LWO/LWS, MD2/MD3/MD5/MDC/MDL, NFF/NDO/OFF, Ogre, OpenGEX, MS3D, COB,
-Blender, IFC, XGL, Q3D/Q3BSP, RAW, SIB, SMD, Terragen, Unreal 3D,
-DirectX X, X3D, 3MF and MMD.
-BVH and CSM are motion-capture formats that provide no model geometry, so
-.B rasterminal
-does not support them.
-The Assimp loader imports geometry, scene transforms and common materials and
-textures, using the first texture for each supported material role. On
-big-endian hosts, Collada files with textured materials do not load.
+measures rendering speed. All three run headless.
 .PP
-Textures load by their content in any model format: PNG, JPEG, BMP, TGA, GIF
-(first frame), PSD, Radiance HDR, binary PGM and PPM, KTX2 (not HDR), WebP
-(not animated) and DDS. KTX2 and DDS cube maps and texture arrays with more
-than one layer do not load,
-and DDS textures are limited to 16384 pixels per side.
-The viewer draws a model's triangles in their rest pose. Animation, skinning
-and morph targets do not play, cameras and lights in the file are ignored, and
-points, lines and Gaussian splats are not drawn.
-OBJ, PLY, STL, glTF/GLB and FBX always use their native loaders. A parsing
-failure reports an error without retrying through Assimp.
+.B \-\-formats
+lists the model and environment image formats by extension. glTF, FBX, OBJ,
+PLY and STL have loaders of their own, and Assimp reads the rest.
+.\" generated: begin
 .SH OPTIONS
-.SS Initial state
+.SS Files and modes
 .TP
-.BR \-s ", " \-\-shading " " \fImode\fR
-Initial shading mode:
-.BR wireframe | flat | phong .
-Default:
-.BR phong .
+\fB\-o\fR, \fB\-\-\%output\fR \fIPATH\fR
+Render one image headless and exit. With \-, the PNG goes to stdout. A name with
+{frame} renders the animation as an image sequence. Names take the templates
+{model}, {n}, {frame}, {frame:4} and {date}; {{ and }} write braces.
 .TP
-.BR \-b ", " \-\-bg " " \fIcolor\fR
-Initial background color:
-.BR black | gray | white .
-.B grey
-is also accepted. Default:
-.BR black .
+\fB\-\-\%output\-fps\fR \fIN\fR
+Frames per second of an image sequence, from 1 to 1000. Default: 30.
 .TP
-.BR \-l ", " \-\-lighting " " \fImode\fR
-Initial lighting mode:
-.BR dual | single | flat .
-Default:
-.BR dual .
+\fB\-\-\%size\fR \fIWxH\fR
+Output size in pixels, each side from 1 to 16384. Default: the terminal size,
+1920x1080 with \-\-output.
 .TP
-.BR \-w ", " \-\-wireframe\-color " " \fIcolor\fR
-Initial wireframe edge color:
-.BR white | red | green | yellow | cyan | magenta .
-Default:
-.BR white .
+\fB\-\-\%info\fR
+Print the scene report (nodes, meshes, materials, animations, cameras, lights,
+warnings) and exit.
 .TP
-.BI \-\-yaw " DEG"
-Initial camera yaw in degrees, in
-.BR [\-180,\ 180] ;
-positive turns the model left on screen, the direction selected by
-.B \-\-spin\-direction
-.BR left .
-Also sets the
-.B \-\-bench
-camera. Default:
-.BR 0 .
+\fB\-\-\%formats\fR
+List the supported formats and exit.
 .TP
-.BI \-\-pitch " DEG"
-Initial camera pitch in degrees, in
-.BR [\-180,\ 180] ;
-negative looks down from above,
-.B \-90
-is top\-down, and values past \(+-90 view the model upside down. Under
-.B \-\-first\-person
-the value is clamped just inside straight up or down. Also sets the
-.B \-\-bench
-camera. Default:
-.BR \-17.2 .
+\fB\-\-\%screenshot\-file\fR \fIPATH\fR
+Where the screenshot key saves, relative to the working directory. Takes the
+templates of \-\-output. Default: {model}_{n}.png.
 .TP
-.BI \-\-zoom " FACTOR"
-Initial zoom as an apparent\-size multiplier of the auto\-fit framing, in
-.BR [0.2,\ 100] :
-.B 2
-appears twice as large and
-.B 0.2
-starts fully zoomed out. Under
-.B \-\-first\-person
-this sets the starting distance. Also sets the
-.B \-\-bench
-camera. Default:
-.BR 1 .
+\fB\-\-\%screenshot\-size\fR \fIWxH\fR
+Screenshot size. Screenshots render offscreen, without the HUD. Default: the
+view's aspect at 1080 pixels high.
 .TP
-.BI \-\-first\-person\-speed " FACTOR"
-Initial movement speed as a multiplier of the model\-scaled default, in
-.BR [0.05,\ 20] ,
-the range used by
-.BR +/\- " and the wheel."
-Requires
-.BR \-\-first\-person .
-Default:
-.BR 1 .
+\fB\-\-\%up\fR \fIAXIS\fR
+The scene's up axis. Values: +y, \-y, +x, \-x, +z, \-z. Default: +y.
 .TP
-.BR \-\-cull ", " \-\-no\-cull
-Enable or disable backface culling initially; the later flag wins. Default:
-.BR \-\-cull .
+\fB\-\-\fR[\fBno\-\fR]\fB\%watch\fR
+Reload when the file changes on disk. Default: on.
 .TP
-.BR \-\-texture ", " \-\-no\-texture
-Enable or disable texture rendering initially; the later flag wins. Default:
-.BR \-\-texture .
+\fB\-\-\%config\fR \fIPATH\fR
+Config file to read. Default: the platform config directory.
 .TP
-.BR \-S ", " \-\-spin ", " \-\-no\-spin
-Enable or disable auto-rotation initially; the later flag wins. Default:
-.BR \-\-no\-spin .
-.SS Rendering and loading
+\fB\-\-\%no\-config\fR
+Ignore every config file.
 .TP
-.BR \-j ", " \-\-threads " " [\fIN\fR]
-Worker threads. Bare
-.B \-j
-uses the default;
-.BI \-j " N"
-uses
-.IR N ,
-clamped to the CPU thread count. By default, model loading and every rendering
-backend use the hardware concurrency reported by the system.
+\fB\-\-\fR[\fBno\-\fR]\fB\%input\fR
+Take keyboard and mouse input. Default: on.
 .TP
-.BR \-f ", " \-\-fps " " [\fIN\fR]
-Frame cap. Bare
-.B \-f
-is uncapped;
-.BI \-f " N"
-caps at
-.I N
-fps. Default:
-.BR 30 .
+\fB\-j\fR, \fB\-\-\%threads\fR \fIN\fR
+CPU workers, from 1 to 1024. Default: the hardware threads.
 .TP
-.BR \-B ", " \-\-bench " " [\fIN\fR]
-Run a headless benchmark over
-.I N
-frames after warmup. Report startup and runtime timing, fps and throughput to
-standard error, then exit. Default:
-.B 200
-measured frames. The benchmark does not read terminal input or send terminal
-control sequences. Frames are drawn with the same shading, lighting,
-background and wireframe color options as the viewer.
+\fB\-h\fR, \fB\-\-\%help\fR
+Print this help and exit.
 .TP
-.BI \-\-bench\-size " WxH"
-Benchmark framebuffer size in pixels. Default:
-.BR 200x120 .
-Requires
-.BR \-\-bench .
+\fB\-V\fR, \fB\-\-\%version\fR
+Print the version and exit.
+.SS Rendering backend and terminal output
 .TP
-.BI \-\-bench\-warmup " N"
-Warmup frames to discard before measurement. Default:
-.BR 20 .
-Use
-.B 0
-to skip warmup. Requires
-.BR \-\-bench .
+\fB\-\-\%backend\fR \fIBACKEND\fR
+Rendering backend. auto falls back to the CPU and says why. Values: auto, gpu,
+cpu. Default: auto.
 .TP
-.BI \-\-bench\-graphics " backend"
-Also encode each measured frame for
-.BR kitty ", " sixel " or " blocks ,
-and add the encode time and bytes per frame to the report. The encoded frames
-are discarded. Kitty uses direct transport, the path a remote session takes.
-Blocks use truecolor unless
-.B \-\-color 256
-is given, and sixel uses
-.BR \-\-sixel\-colors .
-Each blocks cell is one pixel wide and two pixels tall, so to measure a
-terminal of 240 columns and 62 rows, pass
-.BR "\-\-bench\-size 240x124" .
-Without this option, only rendering is measured. Requires
-.BR \-\-bench .
+\fB\-\-\%gpu\fR \fIGPU\fR
+Which GPU to use when several exist: an index in the system's order, or part of
+its name. auto takes the first hardware device and never a CPU-type Vulkan
+device. With \-\-backend auto too, a value that names none of the devices found
+is an error, but finding no device at all still falls back to the CPU. Default:
+auto.
 .TP
-.BI \-\-supersample " N"
-Render at
-.I N
-times the output size in each direction, then average each
-.IR N x N
-block into one output pixel:
-.B 1
-to
-.BR 4 ,
-or
-.BR auto .
-Default:
-.BR auto ,
-the largest factor whose samples per frame (width times height times
-.IR N \(ha2)
-fit the budget measured for this output and backend, checked again whenever the
-terminal is resized. At 1280x720, kitty and sixel get
-.B 1
-on the CPU backend and on a software Vulkan device such as lavapipe, and
-.B 4
-on a GPU. Blocks get
-.B 4
-up to 157276 pixels on the CPU backend, such as 400 columns by 180 rows, and
-up to 568615 on a GPU. PNG output renders one
-image and always asks for
-.BR 4 .
-.B \-\-bench
-without
-.B \-\-bench\-graphics
-renders at factor
-.B 1
-without FXAA, unless
-.B \-\-supersample
-or
-.B \-\-fxaa
-is given. When the render at
-.I N
-would pass the rendering backend's size limit or memory budget, the largest
-factor that fits is used and a note says why; this is checked again whenever the
-terminal is resized.
+\fB\-\-\%graphics\fR \fIPROTOCOL\fR
+Terminal graphics protocol. Values: auto, kitty, sixel, blocks. Default: auto.
 .TP
-.BR \-\-fxaa ", " \-\-no\-fxaa
-Enable or disable FXAA edge smoothing, applied after the supersample average;
-the later flag wins. Default:
-.BR \-\-no\-fxaa .
+\fB\-\-\%color\fR \fIDEPTH\fR
+Terminal color depth. Values: auto, truecolor, 256. Default: auto.
 .TP
-.BI \-\-smooth\-angle " DEG"
-Crease angle in degrees, in
-.BR [0,\ 180] ,
-used to compute missing normals. Adjacent faces smooth below the angle and form
-a hard edge above it. Default
-.BR 60 ;
-.B 0
-is faceted,
-.B 180
-is fully smooth. Ignored when an OBJ file defines smoothing groups, and for
-FBX files, which smooth by their own rules.
+\fB\-\-\%sixel\-colors\fR \fIN|MIN-MAX\fR
+Sixel palette size: auto, N colors, or an adaptive range MIN-MAX, each from 2 to
+256. Default: auto.
 .TP
-.BI \-\-color " mode"
-Color output:
-.B truecolor
-and its alias
-.B 24bit
-force 24-bit output,
-.B 256
-forces 256-color output, and
-.B auto
-detects the terminal from the environment. The default is
-.BR auto .
-See
-.B ENVIRONMENT
-for the detection order.
-Forcing a color mode does not bypass the
-.B TERM=dumb
-rejection or the requirement for ANSI escape support on Windows.
-Kitty images remain 24-bit and sixel images use their own fitted palette, so
-this option affects only the HUD under those backends.
+\fB\-\-\%max\-fps\fR \fIN\fR
+Frame rate limit, from 1 to 1000, or none. Default: 30.
 .TP
-.BI \-\-graphics " mode"
-Rendering backend.
-.B kitty
-draws native-resolution images through the kitty graphics protocol,
-.B sixel
-draws native-resolution images through sixel graphics,
-.B blocks
-draws Unicode half-block cells, and
-.B auto
-prefers kitty, then sixel, then blocks. The default is
-.BR auto .
-.IP
-A sixel image is drawn at native resolution with a palette fitted to each
-frame; see
-.BR \-\-sixel\-colors .
-It uses whole 6-pixel bands and leaves the last terminal row clear to prevent
-scrolling, even under
-.BR \-\-no\-hud .
-It honors the terminal's advertised image limit and centers a limited image when
-the cell size is known. xterm defaults to 1000x1000 pixels and discards larger
-images. Its
-.B maxStringParse
-resource defaults to 600000 and drops larger sixel payloads. Muted, detailed
-scenes produce the largest frames and reach this limit at smaller windows than
-other scenes. Raise it with
-.BR "xterm \-xrm '*maxStringParse: 10000000'" .
-.IP
-Forcing
-.B kitty
-or
-.B sixel
-requires successful detection. Both modes are unavailable under tmux and GNU
-screen.
+\fB\-\-\fR[\fBno\-\fR]\fB\%hud\fR
+Show the HUD. Default: on.
 .TP
-.BI \-\-sixel\-colors " range"
-Size of the sixel palette.
-.I N
-fixes it at N colors, and
-.IR MIN \- MAX
-lets each scene take a size within that range: scenes with few colors stay at
-the bottom of the range, and colorful ones step up. Values are in [2, 256].
-.B auto
-is 24-64 and is the default.
-A smaller palette draws faster in the terminal; a larger one keeps more
-distinct colors. Both bounds are capped to the number of color registers the
-terminal reports. The option has no effect on kitty or blocks output.
+\fB\-\-\fR[\fBno\-\fR]\fB\%show\-fps\fR
+Show frames per second in the HUD. Default: off.
 .TP
-.BI \-\-spin\-speed " DEG/S"
-Auto-rotation speed in degrees per second. It applies to
-.B \-\-spin
-and the Space toggle. The value must be positive. Use
-.B \-\-spin\-direction
-to select direction.
-Default
-.BR 45 .
+\fB\-\-\fR[\fBno\-\fR]\fB\%fxaa\fR
+Smooth edges with FXAA. Default: off.
 .TP
-.BI \-\-spin\-direction " dir"
-Auto-rotation direction:
-.B left
-or
-.BR right ,
-the way the model's front face moves on screen. Default
-.BR left .
-.SS Session settings
+\fB\-\-\%supersample\fR \fIN\fR
+Render at N times the output size, then downsample: 1 to 4, or auto, the largest
+factor whose samples per frame fit the budget measured for this output and
+backend. Default: auto.
 .TP
-.BR \-\-ao ", " \-\-no\-ao
-Enable or disable baked ambient occlusion; the later flag wins. Default:
-.BR \-\-ao .
+\fB\-\-\fR[\fBno\-\fR]\fB\%transparent\-background\fR
+Leave the background transparent in PNG output and kitty graphics. Default: off.
+.SS Look
 .TP
-.BR \-\-hud ", " \-\-no\-hud
-Show or hide the HUD status line; the later flag wins. Default:
-.BR \-\-hud .
+\fB\-\-\%style\fR \fISTYLE\fR
+How surfaces are drawn. Values: pbr, solid, unlit, wireframe. Default: pbr.
 .TP
-.BR \-\-input ", " \-\-no\-input
-Enable or disable the keyboard and mouse controls; the later flag wins. Default:
-.BR \-\-input .
-Under
-.B \-\-no\-input
-every binding in
-.B CONTROLS
-is ignored except
-.BR Q ,
-which still quits, as does Ctrl+C. Input is still read and cannot accumulate in
-the terminal. The viewer keeps mouse tracking active, so dragging does not
-select text. Auto-rotation, terminal resizing and
-.B \-\-bench
-are unaffected.
+\fB\-\-\%solid\-lighting\fR \fILIGHTING\fR
+Lighting of the solid style. Values: studio, matcap. Default: studio.
 .TP
-.BR \-\-first\-person ", " \-\-no\-first\-person
-Use a free\-flying first\-person camera instead of the turntable; the later flag
-wins. Default:
-.BR \-\-no\-first\-person .
-The camera has no gravity or collision and can pass through geometry.
-WASD moves, the arrows and a mouse drag look,
-.BR E " and " V
-move along world up, and
-.BR +/\- " and the wheel"
-set movement speed. Speed scales with model size. Pitch stops at straight up or
-down, and distance is limited to the orbit zoom range. Auto\-rotation turns the
-view from the camera's current position. The launch pose comes from
-.BR \-\-yaw ", " \-\-pitch " and " \-\-zoom .
-.B \-\-bench
-ignores this mode.
-.PP
-.B \-\-spin\-direction
-describes model movement in turntable mode and view movement under
-.B \-\-first\-person
-mode.
-.SS Help and version
+\fB\-\-\%solid\-color\fR \fISOURCE\fR
+Surface color of the solid style. Values: material, neutral, random. Default:
+material.
 .TP
-.BR \-h ", " \-\-help
-Print usage and exit.
+\fB\-\-\%inspect\fR \fIVIEW\fR
+Inspection view. Values: none, base-color, normals, uv-checker. Default: none.
 .TP
-.BR \-V ", " \-\-version
-Print version and license information and exit.
-.SH OPTION SYNTAX
-A long flag accepts its value after a space or
-.RB ' = ' .
-For example,
-.B \-\-shading flat
-and
-.B \-\-shading=flat
-are equivalent. Short flags accept a space or compact form, as in
-.B \-s flat
-and
-.BR \-sflat .
-String values are case-insensitive.
-.PP
-Boolean flags take no value:
-.B \-\-cull=on
-is an error, not a synonym for
-.BR \-\-cull .
-For paired flags such as
-.B \-\-cull
-and
-.BR \-\-no\-cull ,
-the later one wins.
-.PP
-No-argument short options may be clustered behind one
-.RB ' \- '
-with at most one value-taking option last.
-For example,
-.B \-Sj4
-means
-.BR \-S " " \-j4 .
-A bare
-.B \-\-
-terminates option parsing. The following token is the model path, even if it
-begins with
-.RB ' \- '.
-Only one model operand is accepted.
-.SH CONTROLS
-While rendering:
+\fB\-\-\fR[\fBno\-\fR]\fB\%flat\-shading\fR
+Faceted normals. Default: off.
 .TP
-.B 1\-3
-Select wireframe, flat or Phong shading, respectively.
+\fB\-\-\fR[\fBno\-\fR]\fB\%edges\fR
+Draw edges over the style. Default: off.
 .TP
-.B Space
-Toggle spin.
+\fB\-\-\%edge\-color\fR \fICOLOR\fR
+Color of edges and of the wireframe style's lines, as #rrggbb or r,g,b. Default:
+#000000, #e0e0e0 for the wireframe style.
 .TP
-.B WASD, arrows, mouse drag
-Orbit the camera.
+\fB\-\-\fR[\fBno\-\fR]\fB\%cull\fR
+Cull back faces of single-sided materials, as glTF specifies. Formats that do
+not state sidedness (OBJ, STL, most assimp formats) count as double-sided, so
+open meshes keep their back faces. \-\-no\-cull never culls. Default: on.
 .TP
-.B +/\-, scroll
-Zoom.
+\fB\-\-\fR[\fBno\-\fR]\fB\%backface\-highlight\fR
+Highlight back faces. Default: off.
 .TP
-.B B
-Cycle background.
+\fB\-\-\fR[\fBno\-\fR]\fB\%textures\fR
+Draw textures. Default: on.
 .TP
-.B L
-Cycle lighting.
+\fB\-\-\%smooth\-angle\fR \fIDEGREES\fR
+Crease angle for generated normals, from 0 to 180. Default: 60.
 .TP
-.B R
-Reset the camera and runtime settings to the launch state, including
-command-line settings and defaults.
+\fB\-\-\%point\-size\fR \fIPIXELS\fR
+Point size, above 0 and at most 64. Default: 3.
 .TP
-.B C
-Cycle wireframe color.
+\fB\-\-\%point\-shape\fR \fISHAPE\fR
+Flat discs, or shaded spheres that write sphere depth. Values: circle, sphere.
+Default: circle.
 .TP
-.B K
-Toggle backface culling.
+\fB\-\-\%line\-width\fR \fIPIXELS\fR
+Line width, above 0 and at most 16. Default: 1.
 .TP
-.B T
-Toggle textures.
+\fB\-\-\%variant\fR \fIVARIANT\fR
+Material variant, by name or index. Default: the file's default.
+.SS Lighting
 .TP
-.BR Q ", " Ctrl+C
+\fB\-\-\%environment\fR \fIPATH\fR
+Environment light: default, none, or an equirectangular .hdr, .exr, PNG or JPEG
+file. Default: default.
+.TP
+\fB\-\-\%environment\-intensity\fR \fIFACTOR\fR
+Environment brightness, 0 or more. Default: 1.
+.TP
+\fB\-\-\%environment\-rotation\fR \fIDEGREES\fR
+Environment rotation around the up axis. Default: 0.
+.TP
+\fB\-\-\fR[\fBno\-\fR]\fB\%scene\-lights\fR
+Use the file's own lights. Default: on.
+.TP
+\fB\-\-\fR[\fBno\-\fR]\fB\%headlight\fR
+Light from the camera. Default: off.
+.TP
+\fB\-\-\fR[\fBno\-\fR]\fB\%shadows\fR
+Cast shadows. Default: off.
+.TP
+\fB\-\-\fR[\fBno\-\fR]\fB\%ground\fR
+Catch shadows on a ground under the model. Default: off.
+.TP
+\fB\-\-\fR[\fBno\-\fR]\fB\%ao\fR
+Screen-space ambient occlusion. Default: off.
+.TP
+\fB\-\-\%exposure\fR \fIEV\fR
+Exposure in EV. Default: 0.
+.TP
+\fB\-\-\%tone\-mapping\fR \fIOPERATOR\fR
+Tone mapping operator. Values: khronos-neutral, agx, aces, none. Default:
+khronos-neutral.
+.TP
+\fB\-\-\%background\fR \fIFILL\fR
+What fills the background. Values: color, gradient, environment. Default:
+gradient.
+.TP
+\fB\-\-\%background\-color\fR \fICOLOR[/COLOR]\fR
+Background color as #rrggbb or r,g,b. Two colors separated by / make a gradient,
+top then bottom. Default: measured.
+.SS Camera
+.TP
+\fB\-\-\%camera\fR \fICAMERA\fR
+auto frames the model; a name or index picks a scene camera. Default: auto.
+.TP
+\fB\-\-\%view\fR \fIVIEW\fR
+Standard view. Values: front, back, left, right, top, bottom, iso. Default:
+front.
+.TP
+\fB\-\-\%yaw\fR \fIDEGREES\fR
+Turn around the up axis, applied after \-\-view. Default: 0.
+.TP
+\fB\-\-\%pitch\fR \fIDEGREES\fR
+Tilt up or down, applied after \-\-view. Default: \-17.2.
+.TP
+\fB\-\-\%zoom\fR \fIFACTOR\fR
+Zoom, above 0, applied after \-\-view. Default: 1.
+.TP
+\fB\-\-\%camera\-position\fR \fIX,Y,Z\fR
+Exact camera position, applied after all of the above.
+.TP
+\fB\-\-\%camera\-target\fR \fIX,Y,Z\fR
+Point the exact camera looks at. Needs \-\-camera\-position.
+.TP
+\fB\-\-\%camera\-up\fR \fIX,Y,Z\fR
+Up direction of the exact camera. Needs \-\-camera\-position.
+.TP
+\fB\-\-\%projection\fR \fIPROJECTION\fR
+Camera projection. Values: perspective, orthographic. Default: perspective.
+.TP
+\fB\-\-\%fov\fR \fIDEGREES\fR
+Vertical field of view, from 1 to 179. Default: 40.
+.TP
+\fB\-\-\fR[\fBno\-\fR]\fB\%first\-person\fR
+Start in first-person mode. Default: off.
+.TP
+\fB\-\-\%first\-person\-speed\fR \fIFACTOR\fR
+First-person movement speed, above 0. Default: 1.
+.TP
+\fB\-\-\fR[\fBno\-\fR]\fB\%spin\fR
+Turn the model like a turntable. Default: off.
+.TP
+\fB\-\-\%spin\-speed\fR \fIDEGREES\fR
+Spin speed in degrees per second, 0 or more. Default: 45.
+.TP
+\fB\-\-\%spin\-direction\fR \fIDIRECTION\fR
+Spin direction. Values: left, right. Default: left.
+.SS Animation
+.TP
+\fB\-\-\%animation\fR \fIANIMATION\fR
+Animation to show: a name, an index, all or none. None keeps the file's own
+pose. Default: none, or the first with \-\-play, \-\-animation\-time or an image
+sequence.
+.TP
+\fB\-\-\fR[\fBno\-\fR]\fB\%play\fR
+Start playing. Default: off.
+.TP
+\fB\-\-\%animation\-speed\fR \fIFACTOR\fR
+Playback speed. Negative plays backward. Default: 1.
+.TP
+\fB\-\-\%animation\-time\fR \fISECONDS\fR
+Start time, 0 or more. With \-\-output, the frame rendered, or the first of a
+sequence. Default: 0.
+.SS Developer options
+.TP
+\fB\-\-\%bench\fR \fIN\fR
+Render N measured frames headless, 1 or more, and report the median, p95 and max
+of each stage. 200 is the usual count.
+.TP
+\fB\-\-\%bench\-size\fR \fIWxH\fR
+Bench render size. Default: 1920x1080.
+.TP
+\fB\-\-\%bench\-warmup\fR \fIN\fR
+Frames run before measuring, 0 or more. Default: 20.
+.TP
+\fB\-\-\%bench\-graphics\fR \fIPROTOCOL\fR
+Also encode each frame for this terminal graphics protocol. Values: kitty,
+sixel, blocks.
+.TP
+\fB\-\-\fR[\fBno\-\fR]\fB\%bench\-json\fR
+Machine-readable bench report on stdout. Default: off.
+.TP
+\fB\-\-\fR[\fBno\-\fR]\fB\%gpu\-validation\fR
+Khronos validation layer with synchronization validation. Messages go to stderr.
+Default: off.
+.TP
+\fB\-\-\%max\-anisotropy\fR \fIN\fR
+Cap anisotropic texture filtering at N (1 turns it off). Default: 8.
+.SH KEYS
+Lines \fBkey.\fR\fIaction\fR \fB=\fR \fIkey\fR in the configuration file
+rebind these keys; see \fBCONFIGURATION\fR.
+.SS Camera
+.TP
+\fBLeft\fR
+Orbit left (first-person: look left). Action: \fB\%orbit\-left\fR.
+.TP
+\fBRight\fR
+Orbit right (first-person: look right). Action: \fB\%orbit\-right\fR.
+.TP
+\fBUp\fR
+Orbit up (first-person: look up). Action: \fB\%orbit\-up\fR.
+.TP
+\fBDown\fR
+Orbit down (first-person: look down). Action: \fB\%orbit\-down\fR.
+.TP
+\fBShift+Left\fR
+Pan left. Action: \fB\%pan\-left\fR.
+.TP
+\fBShift+Right\fR
+Pan right. Action: \fB\%pan\-right\fR.
+.TP
+\fBShift+Up\fR
+Pan up. Action: \fB\%pan\-up\fR.
+.TP
+\fBShift+Down\fR
+Pan down. Action: \fB\%pan\-down\fR.
+.TP
+\fB+, =\fR
+Zoom in (first-person: faster). Action: \fB\%zoom\-in\fR.
+.TP
+\fB\-\fR
+Zoom out (first-person: slower). Action: \fB\%zoom\-out\fR.
+.TP
+\fBLeft drag\fR
+Orbit around the pivot (first-person: look). Action: \fB\%drag\-orbit\fR.
+.TP
+\fBRight drag, Middle drag\fR
+Pan (first-person: look). Action: \fB\%drag\-pan\fR.
+.TP
+\fBScroll\fR
+Zoom toward the cursor (first-person: movement speed). Action:
+\fB\%wheel\-zoom\fR.
+.TP
+\fBHorizontal scroll\fR
+Orbit around the up axis (first-person: turn). Action: \fB\%wheel\-turn\fR.
+.TP
+\fBDouble-click\fR
+Move the pivot to the surface under the cursor. Action: \fB\%set\-pivot\fR.
+.TP
+\fBF\fR
+Frame the whole scene. Action: \fB\%frame\fR.
+.TP
+\fBR\fR
+Reset the camera to the launch state. Action: \fB\%reset\fR.
+.TP
+\fB1\fR
+Front view. Action: \fB\%view\-front\fR.
+.TP
+\fB3\fR
+Right view. Action: \fB\%view\-right\fR.
+.TP
+\fB7\fR
+Top view. Action: \fB\%view\-top\fR.
+.TP
+\fB9\fR
+Flip to the opposite view. Action: \fB\%view\-opposite\fR.
+.TP
+\fB5\fR
+Toggle perspective and orthographic. Action: \fB\%toggle\-projection\fR.
+.TP
+\fBC\fR
+Next camera: the free camera, then each scene camera. Action:
+\fB\%next\-camera\fR.
+.TP
+\fBShift+C\fR
+Previous camera. Action: \fB\%previous\-camera\fR.
+.TP
+\fBO\fR
+Toggle spin (turntable). Action: \fB\%toggle\-spin\fR.
+.TP
+\fBU\fR
+Switch the up axis between +y and +z. Action: \fB\%cycle\-up\fR.
+.TP
+\fBTab\fR
+Toggle first-person mode. Action: \fB\%toggle\-first\-person\fR.
+.SS First person
+.TP
+\fBW\fR
+Move forward. Action: \fB\%move\-forward\fR.
+.TP
+\fBA\fR
+Move left. Action: \fB\%move\-left\fR.
+.TP
+\fBS\fR
+Move back. Action: \fB\%move\-back\fR.
+.TP
+\fBD\fR
+Move right. Action: \fB\%move\-right\fR.
+.TP
+\fBE\fR
+Move up. Action: \fB\%move\-up\fR.
+.TP
+\fBV\fR
+Move down. Action: \fB\%move\-down\fR.
+.SS Look
+.TP
+\fBM\fR
+Next style: PBR, Solid, Unlit, Wireframe. Action: \fB\%next\-style\fR.
+.TP
+\fBShift+M\fR
+Previous style. Action: \fB\%previous\-style\fR.
+.TP
+\fBI\fR
+Next inspection view: none, base color, normals, UV checker. Action:
+\fB\%next\-inspection\fR.
+.TP
+\fBShift+I\fR
+Previous inspection view. Action: \fB\%previous\-inspection\fR.
+.TP
+\fBE\fR
+Toggle edges. Action: \fB\%toggle\-edges\fR.
+.TP
+\fBN\fR
+Toggle flat shading. Action: \fB\%toggle\-flat\-shading\fR.
+.TP
+\fBK\fR
+Back faces: culled, shown, highlighted. Action: \fB\%cycle\-back\-faces\fR.
+.TP
+\fBT\fR
+Toggle textures. Action: \fB\%toggle\-textures\fR.
+.TP
+\fBV\fR
+Next material variant. Action: \fB\%next\-variant\fR.
+.TP
+\fBShift+V\fR
+Previous material variant. Action: \fB\%previous\-variant\fR.
+.TP
+\fBB\fR
+Next background: gradient, color, environment. Action: \fB\%next\-background\fR.
+.TP
+\fBShift+B\fR
+Previous background. Action: \fB\%previous\-background\fR.
+.SS Lighting
+.TP
+\fBS\fR
+Toggle shadows. Action: \fB\%toggle\-shadows\fR.
+.TP
+\fBG\fR
+Toggle the ground shadow catcher. Action: \fB\%toggle\-ground\fR.
+.TP
+\fBA\fR
+Toggle ambient occlusion. Action: \fB\%toggle\-ao\fR.
+.TP
+\fBL\fR
+Toggle the headlight. Action: \fB\%toggle\-headlight\fR.
+.SS Animation
+.TP
+\fBSpace\fR
+Play or pause; with no animation shown, plays the first. Action:
+\fB\%toggle\-play\fR.
+.TP
+\fB,\fR
+Step one frame back (pauses). Action: \fB\%step\-back\fR.
+.TP
+\fB.\fR
+Step one frame forward (pauses). Action: \fB\%step\-forward\fR.
+.TP
+\fB{\fR
+Previous animation. Action: \fB\%previous\-animation\fR.
+.TP
+\fB}\fR
+Next animation: each one, then all at once when they move different parts, then
+none. Action: \fB\%next\-animation\fR.
+.TP
+\fB<\fR
+Play slower. Action: \fB\%slower\fR.
+.TP
+\fB>\fR
+Play faster. Action: \fB\%faster\fR.
+.SS Files
+.TP
+\fB[, PgUp\fR
+Previous file. Action: \fB\%previous\-file\fR.
+.TP
+\fB], PgDn\fR
+Next file. Action: \fB\%next\-file\fR.
+.TP
+\fBCtrl+R\fR
+Reload the file now. Action: \fB\%reload\fR.
+.TP
+\fBCtrl+P\fR
+Save a screenshot at \-\-screenshot\-size, without the HUD. Action:
+\fB\%screenshot\fR.
+.SS Interface
+.TP
+\fB?\fR
+Show or close this help. Action: \fB\%help\fR.
+.TP
+\fBH\fR
+Hide or show the HUD. Action: \fB\%toggle\-hud\fR.
+.TP
+\fBP\fR
+Show or hide fps. Action: \fB\%toggle\-fps\fR.
+.TP
+\fBQ\fR
+Quit. Action: \fB\%quit\fR.
+.TP
+\fBCtrl+C\fR
 Quit.
+.\" generated: end
 .PP
-Under
-.B \-\-first\-person
-the camera bindings change: WASD moves instead of orbiting, the arrows and a
-mouse drag look,
-.BR E " and " V
-move up and down, and
-.BR +/\- " and the wheel"
-set the movement speed instead of zooming. Everything else in the list is
-unchanged. Terminals do not report key releases, so only the most recently
-pressed movement key repeats. Use mouse drag to look while moving.
+Terminals without the kitty keyboard protocol report no key releases, so there
+a held movement key moves at the terminal's key repeat rate, and only the key
+pressed last repeats. The
+.B ?
+key shows these bindings in the viewer.
 .PP
-Under
+With
 .B \-\-no\-input
-only the quit controls remain active:
-.BR Q " and " Ctrl+C .
+the viewer ignores every key except the quit keys,
+.B Q
+unless rebound, and Ctrl+C. Mouse tracking stays on, so a drag does not
+select text and the wheel does not scroll the terminal.
 .PP
-On POSIX, Ctrl+Z restores the terminal and suspends the viewer, even with
+On POSIX systems, Ctrl+Z restores the terminal and suspends the viewer, also
+with
 .BR \-\-no\-input .
 Use
 .B fg
 to resume with a full redraw. A viewer resumed with
 .B bg
 stays idle until it returns to the foreground.
+.SH OPTION SYNTAX
+A long option takes its value after a space or an equals sign:
+.B \-\-style wireframe
+and
+.B \-\-style=wireframe
+are the same. A short option takes it after a space or attached, as in
+.B \-j 4
+and
+.BR \-j4 .
+The argument after an option that takes a value is its value even when it
+starts with a dash, as in
+.BR "\-\-pitch \-30" .
+Words such as
+.B wireframe
+are case-sensitive.
+.PP
+A switch takes no value. Its
+.B \-\-no\-
+form turns it off, and the later of the two wins. Short options do not combine:
+.B \-hV
+is an error, not
+.BR "\-h \-V" .
+.PP
+.B \-\-
+ends the options, so every argument after it is a file. A lone
+.B \-
+is a file name.
+.SH CONFIGURATION
+.B rasterminal
+reads a configuration file before the command line, which overrides it:
+.TP
+.I \%$XDG_CONFIG_HOME/rasterminal/config
+when
+.B XDG_CONFIG_HOME
+is an absolute path, else
+.IR \%$HOME/.config/rasterminal/config ;
+.I "\%$HOME/Library/Application Support/rasterminal/config"
+on macOS.
+.TP
+.I \%%APPDATA%\erasterminal\econfig
+on Windows.
+.PP
+.B \-\-config
+reads another file instead, and
+.B \-\-no\-config
+reads none. A missing default file is not an error.
+.PP
+Each line is
+.IB key " = " value\fR.
+A key is the long name of an option, without the dashes; a switch takes
+.B true
+or
+.BR false .
+Lines that start with
+.B #
+and blank lines are ignored. The commands
+.BR \-\-help ,
+.BR \-\-version ,
+.BR \-\-formats ,
+.B \-\-info
+and
+.B \-\-config
+itself cannot be set there.
+.PP
+A line
+.BI key. action " = " key
+binds a key to the action named in
+.BR KEYS .
+The key is a character, or one of
+.BR tab ,
+.BR esc ,
+.BR space ,
+.BR up ,
+.BR down ,
+.BR left ,
+.BR right ,
+.BR pageup ,
+.BR pagedown ,
+.BR home ,
+.BR end ,
+.BR insert ,
+.BR delete ,
+.BR enter ,
+.B backspace
+and
+.B f1
+to
+.BR f12 ,
+after optional
+.B ctrl+
+and
+.B shift+
+prefixes, in any case.
+.B shift+
+applies to letters and named keys; on other characters, bind the character the
+terminal sends instead.
+.B none
+unbinds the action. Lines for an action replace its default keys, and several
+lines give it several keys. For example:
+.PP
+.RS
+.nf
+style = solid
+shadows = true
+key.toggle\-shadows = x
+key.quit = ctrl+q
+.fi
+.RE
 .SH EXIT STATUS
 .TP
 .B 0
-Success, including
-.BR \-\-help " and " \-\-version .
+Success.
 .TP
 .B 1
-Usage error, model load failure or terminal setup failure in interactive mode.
-Terminal errors include redirected input or output,
-.BR TERM=dumb ,
-a Windows console without ANSI escape support, or failure to detect a forced
-.B \-\-graphics kitty
-or
-.B \-\-graphics sixel
-backend.
+A file failed to load or render, or the terminal could not be used.
+.TP
+.B 2
+A usage error: an unknown option, a bad value, or an error in the configuration
+file.
 .TP
 .BI 128+ N
-On POSIX, termination by signal
+On POSIX systems, the viewer was ended by signal
 .IR N .
-.B rasterminal
-restores the terminal and then re-raises SIGHUP, SIGINT, SIGQUIT, or SIGTERM.
-Shells typically report these as 128 plus the signal number, including 130 for
-SIGINT and 143 for SIGTERM.
+After SIGHUP, SIGINT, SIGQUIT or SIGTERM it restores the terminal and raises the
+signal again, so shells report 128 plus the signal number, such as 130 for
+SIGINT.
 .TP
 .B 0xC000013A
-On Windows, quit by Ctrl+C or Ctrl+Break.
-This is
+On Windows, the viewer was ended by Ctrl+C or Ctrl+Break. This is
 .BR STATUS_CONTROL_C_EXIT ,
-the status Windows gives any console program that Ctrl+C ends.
-cmd and PowerShell report it as \-1073741510.
+which cmd and PowerShell show as \-1073741510.
 .SH ENVIRONMENT
-.B rasterminal
-reads these variables in interactive mode to choose color output and detect
-terminal multiplexers. The headless
-.B \-\-bench
-mode reads none of them.
-.PP
-With
-.BR "\-\-color auto" ,
-the first matching rule wins:
-.B TERM=dumb
-is rejected; GNU screen uses 256 colors;
-.B COLORTERM
-truecolor hints select 24-bit output; recognized
-.B TERM
-hints and terminal names select 24-bit output; everything else uses 256 colors.
-Native Windows consoles default to 24-bit when
-.B TERM
-is unset or empty and no earlier rule applies.
 .TP
 .B COLORTERM
 .B truecolor
 or
 .B 24bit
-selects 24-bit output except inside GNU screen.
+selects 24-bit color for
+.BR "\-\-color auto" ,
+except inside GNU screen.
 .TP
 .B TERM
-.B dumb
-is always rejected. A
-.B \-direct
-terminfo name, a name containing
+A name that contains
+.BR \-direct ,
 .B truecolor
 or
 .BR 24bit ,
-or a known truecolor terminal name selects 24-bit output. Recognized terminals
-are kitty, WezTerm, Alacritty, Ghostty, foot and Contour. These names also allow
-24-bit output over SSH when
+or that names kitty, WezTerm, Alacritty, Ghostty, foot or Contour, selects
+24-bit color, which keeps it over SSH when
 .B COLORTERM
-is not forwarded.
-.TP
-.B TMUX
-A non-empty value exempts a screen-family
-.B TERM
-from the GNU screen floor, unless
-.B STY
-marks a screen session. The graphics query is skipped whenever
-.B TMUX
-is set, even to an empty value, or
-.B TERM
-starts with screen or tmux. Under a multiplexer,
+is not passed on. Other names get 256 colors. A name that starts with
+.B screen
+or
+.B tmux
+marks a terminal multiplexer, under which
 .B \-\-graphics auto
-uses half-blocks and a forced pixel backend is an error.
+draws half-blocks.
+.B screen
+names also get 256 colors unless
+.B TMUX
+is set. On Windows, an unset
+.B TERM
+gets 24-bit color.
 .TP
+.BR TMUX ", " STY
+Set by tmux and GNU screen. A terminal window started from inside one inherits
+them, so when
+.B TERM
+names neither, the viewer asks the terminal for its name and treats it as a
+multiplexer only when tmux answers or nothing does.
 .B STY
-A non-empty value marks GNU screen and forces the 256-color default.
-.PP
-.B \-\-color
-overrides color detection but not the
-.B TERM=dumb
-rejection.
+caps color at 256.
+.TP
+.BR XDG_CONFIG_HOME ", " HOME
+Locate the configuration file; see
+.BR CONFIGURATION .
+.TP
+.B RASTERMINAL_CPU_ISA
+.B baseline
+makes the CPU backend use its baseline kernels instead of the widest vector
+instructions the processor supports. Any other non-empty value is an error.
 .SH EXAMPLES
 .TP
-Render a model with default settings:
+View a model:
 .B rasterminal model.glb
 .TP
-Start in wireframe with a white background, spinning:
-.B rasterminal \-s wireframe \-b white \-S model.obj
+View every model in a directory, spinning, with shadows on a ground:
+.B rasterminal \-\-spin \-\-shadows \-\-ground models/
 .TP
-Benchmark 500 frames headlessly at a fixed size:
-.B rasterminal \-\-bench 500 \-\-bench\-size 400x240 model.stl
+Show the normals from above:
+.B rasterminal \-\-inspect normals \-\-view top model.obj
+.TP
+Render a 1920x1080 PNG:
+.B rasterminal \-o render.png model.fbx
+.TP
+Render the first animation as an image sequence:
+.B rasterminal \-o \(aqframe_{frame:4}.png\(aq \-\-size 1280x720 model.glb
+.TP
+Measure 200 frames on the CPU backend:
+.B rasterminal \-\-bench 200 \-\-backend cpu model.glb
 .SH AUTHOR
 Written by Pavol Uli\[u010D]n\[u00FD].
 .SH REPORTING BUGS
