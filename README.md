@@ -158,7 +158,7 @@ The default light is a studio environment built into the binary. The file's own 
 
 ### Config file
 
-rasterminal reads `rasterminal/config` from the platform's config directory: `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS and `%APPDATA%` on Windows. `--config FILE` reads another file and `--no-config` reads none. Each line is an option without its dashes, or a key binding:
+rasterminal reads `rasterminal/config` from the platform's config directory. On Windows that is `%APPDATA%`. Elsewhere it is `$XDG_CONFIG_HOME` when that is an absolute path, otherwise `~/Library/Application Support` on macOS and `~/.config` on Linux and the BSDs. `--config FILE` reads another file and `--no-config` reads none. Each line is an option without its dashes, or a key binding:
 
 ```ini
 style = solid
