@@ -1,9 +1,12 @@
 #!/bin/sh
-# Run a release binary the way a first user would, including a headless render of a cube.
-#   tools/smoke_release.sh BINARY
+# Run a release binary the way a first user would: a headless bench and a PNG render of a cube on
+# the CPU backend and, when GPU is given, on the Vulkan device whose name contains it, such as
+# llvmpipe for lavapipe.
+#   tools/smoke_release.sh BINARY [GPU]
 set -eu
 
 binary=$1
+gpu=${2:-}
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 
@@ -25,4 +28,15 @@ f 2 6 7 3
 f 4 3 7 8
 f 1 2 6 5
 OBJ
-"$binary" --bench 5 --bench-warmup 1 "$dir/cube.obj"
+
+render() {
+  "$binary" --bench 5 --bench-warmup 1 --bench-size 320x240 "$@" "$dir/cube.obj"
+  rm -f "$dir/cube.png"
+  "$binary" --output "$dir/cube.png" --size 320x240 "$@" "$dir/cube.obj"
+  test -s "$dir/cube.png"
+}
+
+render --backend cpu
+if [ -n "$gpu" ]; then
+  render --backend gpu --gpu "$gpu"
+fi

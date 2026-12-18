@@ -33,95 +33,65 @@ jobs:
           fi
           echo "OK: $TAG_NAME matches src/version.h"
 
-  build:
-    name: Build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  # Windows builds with portable code generation and the static CRT, so the executable needs no
+  # VC++ redistributable. macOS has no release artifact until it has a Metal backend.
+  build-windows:
+    name: Build (windows x86_64)
+    runs-on: windows-latest
     needs: check
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            artifact: rasterminal-${{ github.ref_name }}-macos-arm64
-          - os: windows-latest
-            artifact: rasterminal-${{ github.ref_name }}-windows-x86_64
+    env:
+      ARTIFACT: rasterminal-${{ github.ref_name }}-windows-x86_64
 
     steps:
       - uses: actions/checkout@v6
 
       - uses: ./.github/actions/slangc
 
-      # Use build/ on every platform so verification and packaging share one artifact path.
-      # The test target is EXCLUDE_FROM_ALL and is not part of release archives.
-      - name: Build (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON
-          cmake --build build -j"$(getconf _NPROCESSORS_ONLN)"
-
-      # Use portable code generation and the static CRT so the executable needs no VC++ redistributable.
-      - name: Build (Windows)
-        if: runner.os == 'Windows'
+      - name: Build
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
           cmake --build build --config Release -j
 
-      - name: Smoke test (macOS)
-        if: runner.os == 'macOS'
-        run: tools/smoke_release.sh build/rasterminal
-
-      - name: Smoke test (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          ./build/Release/rasterminal.exe --version
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          ./build/Release/rasterminal.exe --help
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Smoke test
+        shell: bash
+        run: tools/smoke_release.sh build/Release/rasterminal.exe
 
       # Vendor licenses require THIRD_PARTY_NOTICES beside the executable.
-      - name: Package (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          set -euo pipefail
-          stage="${{ matrix.artifact }}"
-          mkdir "$stage"
-          cp build/rasterminal LICENSE THIRD_PARTY_NOTICES README.md "$stage"/
-          tar czf "$stage.tar.gz" "$stage"
-
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
+      - name: Package
         shell: pwsh
         run: |
-          $stage = "${{ matrix.artifact }}"
-          New-Item -ItemType Directory -Path $stage | Out-Null
-          Copy-Item build/Release/rasterminal.exe, LICENSE, THIRD_PARTY_NOTICES, README.md -Destination $stage
-          Compress-Archive -Path $stage -DestinationPath "$stage.zip"
+          New-Item -ItemType Directory -Path $env:ARTIFACT | Out-Null
+          Copy-Item build/Release/rasterminal.exe, LICENSE, THIRD_PARTY_NOTICES, README.md -Destination $env:ARTIFACT
+          Compress-Archive -Path $env:ARTIFACT -DestinationPath "$env:ARTIFACT.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact }}
-          path: |
-            ${{ matrix.artifact }}.tar.gz
-            ${{ matrix.artifact }}.zip
+          name: ${{ env.ARTIFACT }}
+          path: ${{ env.ARTIFACT }}.zip
           if-no-files-found: error
           retention-days: 1
 
   # The image's glibc 2.28 is the oldest the binary runs on (RHEL 8, Debian 10, Ubuntu 20.04);
-  # ci.yml builds in the same image on every push, so a tag cannot be the first to find a break.
+  # ci.yml builds in the same images on every push, so a tag cannot be the first to find a break.
   build-linux:
-    name: Build (linux manylinux_2_28)
-    runs-on: ubuntu-latest
+    name: Build (linux ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     needs: check
     timeout-minutes: 45
-    container: quay.io/pypa/manylinux_2_28_x86_64:2026.12.08-1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, image: x86_64, runner: ubuntu-latest }
+          - { arch: arm64, image: aarch64, runner: ubuntu-24.04-arm }
+    container: quay.io/pypa/manylinux_2_28_${{ matrix.image }}:2026.12.08-1
     defaults:
       run:
         shell: bash
     env:
-      ARTIFACT: rasterminal-${{ github.ref_name }}-linux-x86_64
+      ARTIFACT: rasterminal-${{ github.ref_name }}-linux-${{ matrix.arch }}
 
     steps:
       - uses: actions/checkout@v6
@@ -131,9 +101,15 @@ jobs:
       - name: Build and check the system requirements
         run: tools/build_release_linux.sh
 
-      - name: Smoke test
-        run: tools/smoke_release.sh build/rasterminal
+      - name: Install lavapipe
+        run: |
+          dnf install -y -q mesa-vulkan-drivers vulkan-loader
+          echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)" >> "$GITHUB_ENV"
 
+      - name: Smoke test
+        run: tools/smoke_release.sh build/rasterminal llvmpipe
+
+      # Vendor licenses require THIRD_PARTY_NOTICES beside the executable.
       - name: Package
         run: |
           set -euo pipefail
@@ -152,7 +128,7 @@ jobs:
   publish:
     name: Publish release
     runs-on: ubuntu-latest
-    needs: [build, build-linux]
+    needs: [build-windows, build-linux]
     timeout-minutes: 10
     permissions:
       contents: write
