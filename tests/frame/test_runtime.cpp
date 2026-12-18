@@ -1021,6 +1021,87 @@ TEST(frame, lights_come_from_nodes_then_the_headlight)
     ASSERT_TRUE(out.dirty.lights);
 }
 
+// Blender exports a 1 W point light as 683 / 4 pi cd to glTF and as 1 W to FBX, here in a file in
+// centimetres, so watts take that factor and quadratic falloff 100^2. Relative intensities and
+// stated attenuation terms keep the file's scale.
+TEST(frame, light_units_convert_to_photometric_metres)
+{
+    prep::PreparedScene s = scene_with_meshes(0);
+    s.metadata.source.meters_per_unit = 0.01;
+    const auto light_of = [](scene::LightType type, scene::LightUnit unit, scene::LightDecay decay)
+    {
+        scene::Light light;
+        light.type = type;
+        light.unit = unit;
+        light.decay = decay;
+        light.intensity = 2.0f;
+        return light;
+    };
+    using enum scene::LightType;
+    using enum scene::LightDecay;
+    scene::Light attenuated = light_of(Point, scene::LightUnit::Watts, Quadratic);
+    attenuated.attenuation = vec3{ 1.0f, 0.0f, 1.0f };
+    s.metadata.lights = {
+        light_of(Point, scene::LightUnit::Watts, Quadratic),
+        light_of(Spot, scene::LightUnit::Watts, Quadratic),
+        light_of(Area, scene::LightUnit::Watts, Quadratic),
+        light_of(Directional, scene::LightUnit::Watts, Quadratic),
+        light_of(Ambient, scene::LightUnit::Watts, Quadratic),
+        light_of(Point, scene::LightUnit::Watts, Cubic),
+        light_of(Point, scene::LightUnit::Watts, Linear),
+        light_of(Point, scene::LightUnit::Watts, None),
+        attenuated,
+        light_of(Point, scene::LightUnit::Photometric, Quadratic),
+        light_of(Point, scene::LightUnit::Relative, Quadratic),
+        light_of(Directional, scene::LightUnit::Relative, Quadratic),
+    };
+    for (uint32_t i = 0; i < s.metadata.lights.size(); ++i)
+    {
+        scene::Node node;
+        node.light = i;
+        add_node(s, node);
+    }
+
+    const double point = 683.0 / (4.0 * PI);
+    const std::array<double, 12> expected = {
+        2.0 * point * 1e4,
+        2.0 * point * 1e4,
+        2.0 * (683.0 / PI) * 1e4,
+        2.0 * 683.0,
+        2.0 * 683.0,
+        2.0 * point * 1e6,
+        2.0 * point * 1e2,
+        2.0 * point,
+        2.0 * point,
+        2.0 * 1e4,
+        2.0,
+        2.0,
+    };
+    frame::FrameInput input = input_at({ 0.0, 0.0, 10.0 });
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(input, out);
+    ASSERT_EQ(out.lights.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i)
+    {
+        ASSERT_NEAR(out.lights[i].radiance.x, expected[i], expected[i] * 1e-6);
+    }
+
+    // A file without a stated unit keeps its distances.
+    s.metadata.source.meters_per_unit = 0.0;
+    frame::Runtime unitless(s);
+    unitless.update(input, out);
+    ASSERT_NEAR(out.lights[0].radiance.x, 2.0 * point, 2.0 * point * 1e-6);
+
+    // Cubic falloff in a file of 1e-30 m units scales by 1e90, past float.
+    s.metadata.source.meters_per_unit = 1e-30;
+    s.metadata.lights[5].color = vec3{ 1.0f, 0.0f, 1.0f };
+    frame::Runtime tiny(s);
+    tiny.update(input, out);
+    ASSERT_EQ(out.lights[5].radiance.x, std::numeric_limits<float>::max());
+    ASSERT_EQ(out.lights[5].radiance.y, 0.0f);
+}
+
 TEST(frame, dirty_flags_follow_the_inputs)
 {
     prep::PreparedScene s = scene_with_meshes(1);

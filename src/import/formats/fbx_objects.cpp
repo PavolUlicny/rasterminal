@@ -1,5 +1,6 @@
 #include "src/import/formats/fbx_objects.h"
 
+#include "src/import/blender.h"
 #include "src/import/context.h"
 #include "src/import/diagnostics.h"
 #include "src/import/formats/fbx_props.h"
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <numbers>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "ufbx.h"
@@ -66,7 +68,7 @@ namespace importer::fbx
             }
         }
 
-        void read_light(const ufbx_light &light, scene::Light &out, ImportContext &ctx)
+        void read_light(const ufbx_light &light, bool watts, scene::Light &out, ImportContext &ctx)
         {
             out.name = text(light.name);
             out.extras.properties = properties(light.props, true);
@@ -114,9 +116,10 @@ namespace importer::fbx
 
             out.color = { static_cast<float>(light.color.x), static_cast<float>(light.color.y),
                           static_cast<float>(light.color.z) };
-            // ufbx already divides FBX's percent intensity by 100.
+            // ufbx already divides FBX's percent intensity by 100, which leaves Blender's lights
+            // in watts.
             out.intensity = static_cast<float>(light.intensity);
-            out.unit = scene::LightUnit::Relative;
+            out.unit = watts ? scene::LightUnit::Watts : scene::LightUnit::Relative;
             // FBX states full cone angles in degrees; the scene stores radians from the axis.
             out.inner_cone = static_cast<float>(light.inner_angle * (kPi / 360.0));
             out.outer_cone = static_cast<float>(light.outer_angle * (kPi / 360.0));
@@ -225,6 +228,20 @@ namespace importer::fbx
             }
             target.lod = std::move(lod);
         }
+
+        // Blender's binary exporter writes the creator
+        // "Blender (stable FBX IO) - <Blender version> - <exporter version>". Its ASCII exporter
+        // is older than 2.80, which made light energy watts.
+        bool states_watts(const ufbx_scene &fbx)
+        {
+            if (fbx.metadata.exporter != UFBX_EXPORTER_BLENDER_BINARY)
+            {
+                return false;
+            }
+            const std::string creator = text(fbx.metadata.creator);
+            const size_t dash = creator.find(" - ");
+            return dash != std::string::npos && blender_lights_are_watts(std::string_view(creator).substr(dash + 3));
+        }
     } // namespace
 
     void read_cameras_and_lights(const ufbx_scene &fbx, ImportContext &ctx, scene::Scene &out)
@@ -236,11 +253,12 @@ namespace importer::fbx
             read_camera(camera, out.cameras[camera.typed_id]);
         }
 
+        const bool watts = states_watts(fbx);
         out.lights.resize(fbx.lights.count);
         for (size_t i = 0; i < fbx.lights.count; i++)
         {
             const ufbx_light &light = *fbx.lights.data[i];
-            read_light(light, out.lights[light.typed_id], ctx);
+            read_light(light, watts, out.lights[light.typed_id], ctx);
         }
     }
 

@@ -25,7 +25,6 @@
 #include <numbers>
 #include <span>
 #include <string>
-#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -37,30 +36,61 @@ namespace frame
         constexpr double INF = std::numeric_limits<double>::infinity();
         constexpr double AO_RADIUS_SHARE = 0.02;
 
-        struct UnitScale
+        double decay_power(scene::LightDecay decay)
         {
-            std::string_view format; // scene::SourceInfo::format
-            float scale;
-        };
-
-        // Relative light intensities into the renderer's units, per source format. Every factor
-        // stays 1 until task 4.2a calibrates them against one Blender scene exported to each
-        // format (DECISIONS 1, Light unit calibration). Photometric formats such as glTF need no
-        // row.
-        constexpr std::array UNIT_SCALES = {
-            UnitScale{ "FBX", 1.0f },
-            UnitScale{ "Assimp", 1.0f },
-        };
-
-        float unit_scale(const scene::Light &light, std::string_view format)
-        {
-            if (light.unit == scene::LightUnit::Photometric)
+            switch (decay)
             {
-                return 1.0f;
+            case scene::LightDecay::None:
+                return 0.0;
+            case scene::LightDecay::Linear:
+                return 1.0;
+            case scene::LightDecay::Quadratic:
+                return 2.0;
+            case scene::LightDecay::Cubic:
+                return 3.0;
             }
-            const std::span<const UnitScale> rows(UNIT_SCALES);
-            const auto row = std::ranges::find_if(rows, [&](const UnitScale &r) { return r.format == format; });
-            return row != rows.end() ? row->scale : 1.0f;
+            return 2.0;
+        }
+
+        // Lumens per watt of 555 nm light, the factor Blender's glTF exporter converts with.
+        constexpr double LUMENS_PER_WATT = 683.0;
+
+        // The factor from a light's intensity to the renderer's photometric units, in which
+        // distances are world units. Relative intensities keep the file's scale. Watts convert as
+        // Blender's glTF exporter converts them, so its FBX and glTF exports of a scene light it
+        // alike: a point or spot light spreads its power over the sphere, and an area light,
+        // which renders as a hemisphere spot, gets the on-axis intensity of a Lambertian emitter,
+        // power / pi. Falloff in physical units runs in metres, so a file in other units divides
+        // by meters_per_unit once per power of distance; attenuation terms the file states are
+        // in its own units already.
+        double unit_scale(const scene::Light &light, double meters_per_unit)
+        {
+            if (light.unit == scene::LightUnit::Relative)
+            {
+                return 1.0;
+            }
+            const bool distant = light.type == scene::LightType::Directional || light.type == scene::LightType::Ambient;
+            double scale = 1.0;
+            if (light.unit == scene::LightUnit::Watts)
+            {
+                if (distant)
+                {
+                    scale = LUMENS_PER_WATT;
+                }
+                else if (light.type == scene::LightType::Area)
+                {
+                    scale = LUMENS_PER_WATT / std::numbers::pi;
+                }
+                else
+                {
+                    scale = LUMENS_PER_WATT / (4.0 * std::numbers::pi);
+                }
+            }
+            if (!distant && !light.attenuation.has_value() && meters_per_unit > 0.0)
+            {
+                scale /= std::pow(meters_per_unit, decay_power(light.decay));
+            }
+            return scale;
         }
 
         prep::WorldBounds world_bounds_of(const dbox &box)
@@ -711,7 +741,12 @@ namespace frame
             {
                 const scene::Light &source = meta.lights[node.light];
                 Light light;
-                light.radiance = source.color * (source.intensity * unit_scale(source, meta.source.format));
+                // A file in very small units can scale past float; the cap keeps a zero channel 0.
+                const double intensity =
+                    static_cast<double>(source.intensity) * unit_scale(source, meta.source.meters_per_unit);
+                light.radiance =
+                    source.color *
+                    static_cast<float>(std::min(intensity, static_cast<double>(std::numeric_limits<float>::max())));
                 light.position = to_vec3(node.position - eye.position);
                 light.direction = to_vec3(node.direction);
                 light.range = source.range;

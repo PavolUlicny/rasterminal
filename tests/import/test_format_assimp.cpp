@@ -3102,6 +3102,34 @@ TEST(assimp_scene, node_animation)
     ASSERT_NEAR(scale.values[0], 1.0f, 1e-6f);
 }
 
+// Blender 2.80 on exports a light's watts as its Collada color with constant attenuation, which
+// Blender's importer ignores: its lights always fall off with the square of distance.
+TEST(assimp_scene, blender_collada_lights_are_watts)
+{
+    const struct
+    {
+        const char *tool;
+        scene::LightUnit unit;
+    } cases[] = {
+        { "Blender 4.5.18 LTS commit date:2026-12-14, commit time:20:51, hash:4b433dc91dcc", scene::LightUnit::Watts },
+        { "Blender 2.79.0 commit date:2017-09-11, commit time:10:43, hash:5bd8ac9", scene::LightUnit::Relative },
+        { "Blender Foundation tools 3.0", scene::LightUnit::Relative },
+    };
+    for (const auto &c : cases)
+    {
+        std::string document = kCameraLightCollada;
+        const std::string tool = "rasterminal test";
+        document.replace(document.find(tool), tool.size(), c.tool);
+        const scene::Scene scene = import_scene_ok("rasterminal_assimp_blender_light", document, ".dae");
+        ASSERT_EQ(scene.lights.size(), size_t{ 1 });
+        if (scene.lights[0].unit != c.unit ||
+            scene.lights[0].attenuation.has_value() != (c.unit != scene::LightUnit::Watts))
+        {
+            ASSERT_FAIL(std::string("wrong light unit or attenuation for authoring tool ") + c.tool);
+        }
+    }
+}
+
 TEST(assimp_scene, camera_and_light_helpers)
 {
     const scene::Scene scene = import_scene_ok("rasterminal_assimp_camlight", kCameraLightCollada, ".dae");

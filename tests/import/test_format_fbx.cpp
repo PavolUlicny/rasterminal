@@ -3293,6 +3293,39 @@ TEST(fbx_scene, lights)
     ASSERT_NEAR(model.nodes[helper].local.trs.rotation.w, 0.7071067811865476, 1e-12);
 }
 
+// Blender's light energy is watts from 2.80 on, and its binary exporter names Blender's version
+// before its own. The ASCII exporter is older than 2.80.
+TEST(fbx_scene, blender_lights_are_watts)
+{
+    const struct
+    {
+        const char *creator;
+        scene::LightUnit unit;
+    } cases[] = {
+        { "Blender (stable FBX IO) - 4.5.18 LTS - 5.13.1", scene::LightUnit::Watts },
+        { "Blender (stable FBX IO) - 2.80 (sub 75) - 4.14.15", scene::LightUnit::Watts },
+        { "Blender (stable FBX IO) - 3.0.0 - 4.36.3", scene::LightUnit::Watts },
+        { "Blender (stable FBX IO) - 2.79 (sub 0) - 3.7.13", scene::LightUnit::Relative },
+        { "Blender version 2.62 (sub 0)", scene::LightUnit::Relative },
+        { "FBX SDK/FBX Plugins version 2020.3", scene::LightUnit::Relative },
+    };
+    for (const auto &c : cases)
+    {
+        std::string document = fbx_document(kLightObjects, kLightConnections);
+        const std::string creator = "\"rasterminal test\"";
+        document.replace(document.find(creator), creator.size(), std::string("\"") + c.creator + "\"");
+        const FbxFile file("blender_lights.fbx", document);
+        const importer::ImportResult result = importer::import_scene(
+            file.path(), importer::ImportOptions{}, importer::HandlerTable{ FBX_TABLE, std::size(FBX_TABLE) }
+        );
+        ASSERT_TRUE(result.ok);
+        if (result.scene.lights[0].unit != c.unit)
+        {
+            ASSERT_FAIL(std::string("wrong light unit for creator ") + c.creator);
+        }
+    }
+}
+
 TEST(fbx_scene, light_attenuation)
 {
     std::string objects = kLightObjects;

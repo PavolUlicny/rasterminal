@@ -1,5 +1,6 @@
 #include "src/import/formats/assimp_objects.h"
 
+#include "src/import/blender.h"
 #include "src/import/context.h"
 #include "src/import/formats/assimp_geometry.h"
 #include "src/import/formats/assimp_collada_scan.h"
@@ -29,6 +30,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -369,7 +371,7 @@ namespace importer::assimp
             return camera;
         }
 
-        scene::Light read_light(const aiLight &source, const std::string &extension, ImportContext &ctx)
+        scene::Light read_light(const aiLight &source, const std::string &extension, bool watts, ImportContext &ctx)
         {
             scene::Light light;
             light.name = source.mName.C_Str();
@@ -400,7 +402,14 @@ namespace importer::assimp
             const aiColor3D &color =
                 source.mType == aiLightSource_AMBIENT ? source.mColorAmbient : source.mColorDiffuse;
             light.color = { color.r, color.g, color.b };
-            if (light.type == scene::LightType::Point || light.type == scene::LightType::Spot)
+            // Blender's Collada exporter writes the light's power as its color and constant
+            // attenuation, but Blender's lights always fall off with the square of distance and
+            // its importer ignores the attenuation terms.
+            if (watts)
+            {
+                light.unit = scene::LightUnit::Watts;
+            }
+            else if (light.type == scene::LightType::Point || light.type == scene::LightType::Spot)
             {
                 light.attenuation = { source.mAttenuationConstant, source.mAttenuationLinear,
                                       source.mAttenuationQuadratic };
@@ -485,6 +494,9 @@ namespace importer::assimp
             bool &ok
         )
         {
+            constexpr std::string_view blender = "Blender ";
+            const bool watts = extension == ".dae" && out.source.generator.starts_with(blender) &&
+                               blender_lights_are_watts(std::string_view(out.source.generator).substr(blender.size()));
             for (unsigned int i = 0; i < source.mNumLights && ok; ++i)
             {
                 const aiLight &light = *source.mLights[i];
@@ -496,7 +508,7 @@ namespace importer::assimp
                     continue;
                 }
                 const auto light_index = static_cast<uint32_t>(out.lights.size());
-                out.lights.push_back(read_light(light, extension, ctx));
+                out.lights.push_back(read_light(light, extension, watts, ctx));
 
                 uint32_t helper = scene::NONE;
                 if (!append_helper_node(out, found->second, name, helper))

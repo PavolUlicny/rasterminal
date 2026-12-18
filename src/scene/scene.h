@@ -207,11 +207,16 @@ namespace scene
     };
 
     // Photometric: glTF's units, lux for directional lights and candela for the rest.
+    // Watts: Blender's light power, watts for point, spot and area lights and watts per square
+    // metre for directional ones, as its FBX and Collada exporters write them.
     // Relative: the format's own scale, such as FBX percent intensity divided by 100.
+    // Photometric and watt falloff runs in metres: SourceInfo::meters_per_unit converts the
+    // distances of a file in other units.
     enum class LightUnit : uint8_t
     {
         Relative,
         Photometric,
+        Watts,
     };
 
     enum class LightDecay : uint8_t
