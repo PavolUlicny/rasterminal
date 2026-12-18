@@ -13,13 +13,29 @@ permissions:
   contents: read
 
 jobs:
-  # ci.yml skips tag pushes, so the tagged commit must already have passed branch or PR CI.
   check:
-    name: Verify tag matches version.h
+    name: Verify the tag and CI
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
+
+      # ci.yml skips tag pushes, so the tagged commit must already have passed a branch or PR run.
+      # Pushing the commit and its tag together fails here; rerun this workflow once CI passes.
+      - name: CI passed on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" \
+            --status success --json databaseId --jq length)
+          if [ "$passed" -eq 0 ]; then
+            echo "ERROR: no successful ci.yml run for $GITHUB_SHA"
+            exit 1
+          fi
 
       - name: Tag == v<RASTERMINAL_VERSION>
         env:
