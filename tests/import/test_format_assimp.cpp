@@ -3130,6 +3130,21 @@ TEST(assimp_scene, blender_collada_lights_are_watts)
     }
 }
 
+// Collada ends a spot light at falloff_angle. Without an FCOLLADA or OpenCOLLADA outer angle,
+// Assimp adds acos(0.1) to it for the default falloff_exponent of 0, which would light past 90
+// degrees from the axis here.
+TEST(assimp_scene, collada_spot_without_outer_cone_ends_at_its_falloff_angle)
+{
+    std::string document = kCameraLightCollada;
+    const std::string extra = "<outer_cone>45</outer_cone>";
+    document.replace(document.find(extra), extra.size(), "");
+    document.replace(document.find("<falloff_angle>30"), std::string("<falloff_angle>30").size(), "<falloff_angle>120");
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_hard_spot", document, ".dae");
+    ASSERT_EQ(scene.lights.size(), size_t{ 1 });
+    ASSERT_NEAR(scene.lights[0].inner_cone, to_radians(60.0f), 1e-6f);
+    ASSERT_NEAR(scene.lights[0].outer_cone, to_radians(60.0f), 1e-6f);
+}
+
 TEST(assimp_scene, camera_and_light_helpers)
 {
     const scene::Scene scene = import_scene_ok("rasterminal_assimp_camlight", kCameraLightCollada, ".dae");

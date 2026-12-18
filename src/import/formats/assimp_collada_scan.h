@@ -43,6 +43,9 @@ namespace importer::assimp
     struct ColladaNodes
     {
         std::map<std::string, ColladaCamera> cameras; // the optics of the camera it instances
+        // Nodes whose spot light states no outer cone. Collada ends the light at falloff_angle,
+        // where Assimp adds a cone it guesses from falloff_exponent.
+        std::set<std::string> hard_spots;
         // The node its <instance_controller> elements name as <skeleton>, by its id, which
         // Assimp gives the node as its name. nullopt when an instance names none or the roots
         // its instances name differ, which the scene's one root per skin cannot hold.

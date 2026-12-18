@@ -488,6 +488,7 @@ namespace importer::assimp
         void read_lights(
             const aiScene &source,
             const std::string &extension,
+            const std::set<std::string> &hard_spots,
             const NodeLookup &nodes,
             ImportContext &ctx,
             scene::Scene &out,
@@ -509,6 +510,10 @@ namespace importer::assimp
                 }
                 const auto light_index = static_cast<uint32_t>(out.lights.size());
                 out.lights.push_back(read_light(light, extension, watts, ctx));
+                if (hard_spots.contains(name))
+                {
+                    out.lights.back().outer_cone = out.lights.back().inner_cone;
+                }
 
                 uint32_t helper = scene::NONE;
                 if (!append_helper_node(out, found->second, name, helper))
@@ -858,7 +863,7 @@ namespace importer::assimp
         const aiScene &source,
         const std::string &extension,
         double radians_per_angle_unit,
-        const std::map<std::string, ColladaCamera> &collada_cameras,
+        const ColladaNodes &collada,
         const std::map<std::string, OgexCamera> &ogex_cameras,
         const NodeLookup &nodes,
         ImportContext &ctx,
@@ -866,10 +871,10 @@ namespace importer::assimp
     )
     {
         bool ok = true;
-        read_cameras(source, extension, radians_per_angle_unit, collada_cameras, ogex_cameras, nodes, ctx, out, ok);
+        read_cameras(source, extension, radians_per_angle_unit, collada.cameras, ogex_cameras, nodes, ctx, out, ok);
         if (ok)
         {
-            read_lights(source, extension, nodes, ctx, out, ok);
+            read_lights(source, extension, collada.hard_spots, nodes, ctx, out, ok);
         }
         return ok;
     }

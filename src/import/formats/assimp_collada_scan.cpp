@@ -200,13 +200,14 @@ namespace importer::assimp
             return url;
         }
 
-        // Records the camera each node in the subtree instances and the skeleton root its
-        // controllers name, by the name Assimp gives the node. A node that names different
-        // ones makes its name ambiguous (nullopt), and so does a controller instance that
-        // names no root.
+        // Records the camera and the light each node in the subtree instances and the skeleton
+        // root its controllers name, by the name Assimp gives the node. A node that names
+        // different ones makes its name ambiguous (nullopt), and so does a controller instance
+        // that names no root.
         void collect_collada_nodes(
             const pugi::xml_node &root,
-            std::map<std::string, std::optional<std::string>> &instanced,
+            std::map<std::string, std::optional<std::string>> &instanced_cameras,
+            std::map<std::string, std::optional<std::string>> &instanced_lights,
             std::map<std::string, std::optional<std::string>> &skeletons
         )
         {
@@ -235,12 +236,16 @@ namespace importer::assimp
                         }
                         return std::make_pair(value, distinct);
                     };
-                    std::vector<std::string> cameras;
-                    const auto instances = element.children("instance_camera");
-                    std::ranges::transform(
-                        instances, std::back_inserter(cameras), [](const pugi::xml_node &instance)
-                        { return std::string(instance.attribute("url").as_string()); }
-                    );
+                    const auto urls = [&element](const char *instance_name)
+                    {
+                        std::vector<std::string> values;
+                        std::ranges::transform(
+                            element.children(instance_name), std::back_inserter(values),
+                            [](const pugi::xml_node &instance)
+                            { return std::string(instance.attribute("url").as_string()); }
+                        );
+                        return values;
+                    };
                     std::vector<std::string> roots;
                     bool controller = false;
                     bool unstated = false;
@@ -257,8 +262,10 @@ namespace importer::assimp
                             roots.push_back(std::move(url));
                         }
                     }
-                    const auto [camera, distinct_cameras] = single(cameras);
-                    record_collada_node_value(instanced, name, camera, distinct_cameras);
+                    const auto [camera, distinct_cameras] = single(urls("instance_camera"));
+                    record_collada_node_value(instanced_cameras, name, camera, distinct_cameras);
+                    const auto [light, distinct_lights] = single(urls("instance_light"));
+                    record_collada_node_value(instanced_lights, name, light, distinct_lights);
                     if (controller && !name.empty())
                     {
                         const auto [skeleton, distinct_roots] = single(roots);
@@ -275,6 +282,33 @@ namespace importer::assimp
                 std::ranges::copy(children, std::back_inserter(pending));
             }
         }
+
+        // Whether `light` is a spot that states none of the FCOLLADA and OpenCOLLADA outer angles,
+        // which Assimp reads anywhere in the light.
+        bool states_no_outer_cone(const pugi::xml_node &light)
+        {
+            static constexpr std::array<std::string_view, 4> kOuterAngles = {
+                "outer_cone",
+                "penumbra_angle",
+                "falloff",
+                "decay_falloff",
+            };
+            bool spot = false;
+            std::vector<pugi::xml_node> pending{ light };
+            while (!pending.empty())
+            {
+                const pugi::xml_node element = pending.back();
+                pending.pop_back();
+                const std::string_view name = element.name();
+                if (std::ranges::find(kOuterAngles, name) != kOuterAngles.end())
+                {
+                    return false;
+                }
+                spot = spot || name == "spot";
+                std::ranges::copy(element.children(), std::back_inserter(pending));
+            }
+            return spot;
+        }
     } // namespace
 
     ColladaNodes collada_nodes(const std::string &path)
@@ -287,7 +321,9 @@ namespace importer::assimp
         }
 
         std::map<std::string, ColladaCamera> library;                // camera id to optics
+        std::set<std::string> hard_spots;                            // light ids
         std::map<std::string, std::optional<std::string>> nodes;     // node name to camera id
+        std::map<std::string, std::optional<std::string>> lights;    // node name to light id
         std::map<std::string, std::optional<std::string>> skeletons; // node name to skeleton root
         // Assimp reads nodes from <library_visual_scenes> and <library_nodes> only. Both are
         // captured wherever they appear, since a camera library may come after the nodes.
@@ -307,8 +343,9 @@ namespace importer::assimp
             }
             const bool empty = tag[tag.size() - 2] == '/';
             const bool camera_library = opens_element(tag, "library_cameras");
+            const bool light_library = opens_element(tag, "library_lights");
             const bool node = !node_libraries.empty() && opens_element(tag, "node");
-            if (camera_library || node)
+            if (camera_library || light_library || node)
             {
                 // The element parses on its own; a node brings its nested nodes with it.
                 std::string element;
@@ -328,9 +365,20 @@ namespace importer::assimp
                             }
                         }
                     }
+                    else if (light_library)
+                    {
+                        for (const pugi::xml_node &light : document.first_child().children("light"))
+                        {
+                            const std::string id = light.attribute("id").as_string();
+                            if (!id.empty() && states_no_outer_cone(light))
+                            {
+                                hard_spots.insert(id);
+                            }
+                        }
+                    }
                     else
                     {
-                        collect_collada_nodes(document.first_child(), nodes, skeletons);
+                        collect_collada_nodes(document.first_child(), nodes, lights, skeletons);
                     }
                 }
                 continue;
@@ -355,6 +403,13 @@ namespace importer::assimp
             if (found != library.end())
             {
                 out.cameras.emplace(name, found->second);
+            }
+        }
+        for (const auto &[name, light_id] : lights)
+        {
+            if (light_id && hard_spots.contains(*light_id))
+            {
+                out.hard_spots.insert(name);
             }
         }
         out.skeletons = std::move(skeletons);
