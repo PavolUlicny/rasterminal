@@ -68,9 +68,5 @@ constexpr Color quant256_palette_entry(int j) noexcept
     return { v, v, v };
 }
 
-// The HUD bar's colors.
-inline constexpr Color HUD_BAR_BG = { 18, 18, 18 };
-inline constexpr Color HUD_BAR_FG = { 220, 220, 220 };
-
 // Append a truecolor or palette foreground SGR.
 void append_fg_sgr(std::string &out, Color c, ColorMode mode);

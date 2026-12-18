@@ -67,13 +67,8 @@ TEST(color, quantize_256_cube_exact)
 
 TEST(color, quantize_256_grey_ramp_exact)
 {
-    // Exact ramp values map to 232+k; 160 instead maps to ramp 158. Indices 233 and
-    // 253 also pin the HUD bar's background and foreground.
+    // Exact ramp values map to 232+k; 160 instead maps to ramp 158.
     ASSERT_EQ(static_cast<int>(quantize_256({ 8, 8, 8 })), 232);
-    // Through the shared constants, not their literal values, so this fails if the bar's
-    // colours move rather than only if the quantizer does.
-    ASSERT_EQ(static_cast<int>(quantize_256(HUD_BAR_BG)), 233);
-    ASSERT_EQ(static_cast<int>(quantize_256(HUD_BAR_FG)), 253);
     ASSERT_EQ(static_cast<int>(quantize_256({ 238, 238, 238 })), 255);
     ASSERT_EQ(static_cast<int>(quantize_256({ 160, 160, 160 })), 247);
 }
