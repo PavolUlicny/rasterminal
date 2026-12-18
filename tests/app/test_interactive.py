@@ -652,6 +652,21 @@ class InteractiveTest(unittest.TestCase):
         self.assertNotIn(b"\x1b]2;a.gltf", viewer.since(mark))
         self.quit(viewer)
 
+    # A loss while a broken file loads: that load installs nothing, so the file on screen loads
+    # again into the new device once it fails.
+    def test_device_loss_during_a_failing_load(self):
+        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        (directory / "a.gltf").write_text(moving_triangle())
+        (directory / "b.gltf").write_text("{")
+        viewer = self.start_gpu("--animation", "none", lose_after=1, model=directory)
+        mark = viewer.size()
+        viewer.send(b"]" + TURN)
+        viewer.wait_for(lambda out: b"GPU device lost; reloading on a new device" in out, mark)
+        viewer.wait_for(lambda out: b"Reloaded a.gltf" in out, mark)
+        viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
+
     # Quitting while the new device is made and the file loads again restores the terminal first
     # and waits for both. The file is large enough that its reload outlasts the quit, which the
     # missing "Reloaded" shows.

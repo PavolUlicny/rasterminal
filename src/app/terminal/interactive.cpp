@@ -859,6 +859,7 @@ namespace app
                     m_load.reset();
                     m_state.set_loading(std::nullopt);
                     m_need.hud = true;
+                    reload_after_loss(now);
                     return;
                 }
                 if (!m_load->uploading)
@@ -894,9 +895,31 @@ namespace app
                 if (!scene)
                 {
                     m_state.show_message({ std::move(error), viewer::MessageKind::Error }, now);
+                    give_up(*load, now);
                     return;
                 }
                 install(std::move(scene), *load, now);
+            }
+
+            // A device loss during a load leaves the load to install into the next backend. The
+            // scene on screen was released after its upload, so when the load ends without one,
+            // only loading that file again draws anything.
+            void reload_after_loss(Clock::time_point now)
+            {
+                if (!m_backend && !m_load)
+                {
+                    request_file(m_file, true, now);
+                }
+            }
+
+            // After a load that failed. A failed reload of the file on screen is not retried, so a
+            // file broken on disk cannot reload forever.
+            void give_up(const Load &load, Clock::time_point now)
+            {
+                if (load.file != m_file || !load.reload)
+                {
+                    reload_after_loss(now);
+                }
             }
 
             struct SceneLaunch
@@ -961,6 +984,7 @@ namespace app
                 if (!launched)
                 {
                     m_state.show_message({ name + ": " + launched.error(), viewer::MessageKind::Error }, now);
+                    give_up(load, now);
                     return;
                 }
                 std::vector<std::string> lost;
