@@ -668,15 +668,22 @@ class InteractiveTest(unittest.TestCase):
         self.quit(viewer)
 
     # Quitting while the new device is made and the file loads again restores the terminal first
-    # and waits for both. The file is large enough that its reload outlasts the quit, which the
-    # missing "Reloaded" shows.
+    # and waits for both. The file grows on disk once the viewer shows it, so only the reload is
+    # slow; it outlasts the quit even on an Apple M5, which the missing "Reloaded" shows.
     def test_quit_during_device_loss_recovery(self):
         directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
         self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
-        gltf, data = triangle_soup(400_000, "soup.bin")
-        (directory / "soup.gltf").write_text(gltf)
-        (directory / "soup.bin").write_bytes(data)
-        viewer = self.start_gpu(lose_after=1, model=directory / "soup.gltf")
+
+        def write_soup(count):
+            gltf, data = triangle_soup(count, "soup.bin")
+            (directory / "soup.gltf").write_text(gltf)
+            (directory / "soup.bin").write_bytes(data)
+
+        write_soup(100)
+        # Without --no-watch the rewrite starts a reload of its own, which the loss would leave
+        # to finish instead of reloading.
+        viewer = self.start_gpu("--no-watch", lose_after=1, model=directory / "soup.gltf")
+        write_soup(2_000_000)
         mark = viewer.size()
         viewer.send(TURN)
         viewer.wait_for(lambda out: b"GPU device lost" in out, mark)
