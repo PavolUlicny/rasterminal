@@ -325,6 +325,23 @@ jobs:
           tar tzf "$stage.tar.gz"
           test "$(tar tzf "$stage.tar.gz" | grep -c '[^/]$')" -eq 4
 
+      # release.yml's Windows smoke test and packaging, as its build job runs them.
+      - name: Smoke test (Windows release)
+        if: matrix.msvc_runtime
+        shell: bash
+        run: tools/smoke_release.sh build/Release/rasterminal.exe
+
+      - name: Package (Windows release)
+        if: matrix.msvc_runtime
+        shell: pwsh
+        run: |
+          $stage = "rasterminal-ci-windows-x86_64"
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item build/Release/rasterminal.exe, LICENSE, THIRD_PARTY_NOTICES, README.md -Destination $stage
+          Compress-Archive -Path $stage -DestinationPath "$stage.zip"
+          $files = (Get-ChildItem -Recurse -File $stage).Count
+          if ($files -ne 4) { throw "the package holds $files files, not 4" }
+
   # The Linux release build of release.yml, on every push, so a tag is never the first to run it.
   release-linux:
     name: release / linux ${{ matrix.arch }} manylinux_2_28
