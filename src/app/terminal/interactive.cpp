@@ -1109,7 +1109,10 @@ namespace app
                 fields.n = name->first_unused(fields, 1, viewer::name_taken);
                 const std::string target = name->expand(fields);
                 std::string error;
-                if (output::write_png(image, target, error))
+                const bool saved = output::write_png(image, target, error);
+                // A screenshot usually renders far more pixels than the screen.
+                m_backend->release_targets();
+                if (saved)
                 {
                     // The name leads, so a bar too narrow for the whole path cuts the directory.
                     const std::string directory = platform::path_utf8(platform::utf8_path(target).parent_path());
