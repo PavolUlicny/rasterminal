@@ -22,4 +22,18 @@ namespace app
         }
         return *m_previous + m_interval;
     }
+
+    void FramePacer::started(Clock::time_point start) noexcept
+    {
+        if (m_previous && m_interval != Clock::duration::zero())
+        {
+            const Clock::time_point scheduled = *m_previous + m_interval;
+            if (start >= scheduled && start - scheduled < m_interval)
+            {
+                m_previous = scheduled;
+                return;
+            }
+        }
+        m_previous = start;
+    }
 } // namespace app

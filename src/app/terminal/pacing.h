@@ -9,8 +9,8 @@ namespace app
     using Clock = std::chrono::steady_clock;
 
     // --max-fps while frames render continuously: a frame starts no sooner than 1 / max-fps
-    // after the previous one started. Steady-clock ticks are integers, so the wait never goes
-    // through a floating-point duration.
+    // after the previous one. Steady-clock ticks are integers, so the wait never goes through a
+    // floating-point duration.
     class FramePacer
     {
       public:
@@ -21,7 +21,10 @@ namespace app
         // nothing has rendered or there is no cap.
         [[nodiscard]] Clock::time_point next_start() const noexcept;
 
-        void started(Clock::time_point start) noexcept { m_previous = start; }
+        // A start less than an interval late counts as on time, so a late wakeup does not delay
+        // every later frame. An earlier start (input renders at once) or a later one (a slow
+        // frame, or motion after a pause) starts the schedule again.
+        void started(Clock::time_point start) noexcept;
 
       private:
         Clock::duration m_interval{};
