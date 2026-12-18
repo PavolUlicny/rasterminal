@@ -904,6 +904,39 @@ TEST(prep_geometry, morph_targets_and_joints_follow_vertex_splits)
     }
 }
 
+// The frame applies position, normal and tangent deltas only, so prep drops a shape's UV and
+// color deltas and says that the mesh's morphs leave them at rest.
+TEST(prep_geometry, morph_uv_and_color_deltas_are_noted_and_dropped)
+{
+    for (const bool uv : { true, false })
+    {
+        scene::Primitive p = cube();
+        scene::MorphTarget target;
+        target.shapes.emplace_back();
+        scene::MorphShape &shape = target.shapes[0];
+        shape.vertices = { 2 };
+        shape.positions = { { 1, 0, 0 } };
+        if (uv)
+        {
+            shape.uvs = { {}, { { 0.5f, 0.5f } } };
+        }
+        else
+        {
+            shape.colors = { { { 1, 0, 0, 0 } } };
+        }
+        p.targets = { target };
+        const prep::GeometryResult result = prepare(scene_of({ p }));
+        ASSERT_TRUE(
+            result.notes ==
+            std::vector<std::string>{ "mesh #0: morph targets move UVs or colors, which are not animated" }
+        );
+        const prep::PreparedPrimitive primitive = only(result);
+        const scene::MorphShape &out = primitive.targets.at(0).shapes.at(0);
+        ASSERT_EQ(out.positions.size(), out.vertices.size());
+        ASSERT_TRUE(out.uvs.empty() && out.colors.empty());
+    }
+}
+
 TEST(prep_geometry, same_result_for_any_pool)
 {
     scene::Scene s;

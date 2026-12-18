@@ -68,12 +68,14 @@ namespace prep
         constexpr uint8_t NOTE_UV_MISSING = 2;
         constexpr uint8_t NOTE_TANGENT_UV = 4;
         constexpr uint8_t NOTE_TANGENT_NO_UV = 8;
+        constexpr uint8_t NOTE_MORPH_UV_COLOR = 16;
 
-        constexpr std::array<const char *, 4> NOTE_TEXT = {
+        constexpr std::array<const char *, 5> NOTE_TEXT = {
             "materials read UV sets in different orders, the base material's order used",
             "a material reads a UV set the mesh does not have",
             "normal maps read different UV sets, tangents follow the base material's",
             "a normal map reads a UV set the mesh does not have, no tangents",
+            "morph targets move UVs or colors, which are not animated",
         };
 
         // The unit vector along v; zero when v is zero or not finite. Dividing by the largest
@@ -958,13 +960,12 @@ namespace prep
             return b;
         }
 
-        // Morph shapes follow the output vertices. UV deltas are reindexed like
-        // PreparedPrimitive::uvs and color deltas keep set 0, the only set prepared.
+        // Morph shapes follow the output vertices, without the UV and color deltas the frame
+        // does not apply.
         std::vector<scene::MorphTarget> remap_targets(
             const std::vector<scene::MorphTarget> &targets,
             std::span<const uint32_t> source, // per output vertex
-            size_t source_count,
-            std::span<const uint32_t> uv_sources
+            size_t source_count
         )
         {
             std::vector<scene::MorphTarget> out;
@@ -1002,18 +1003,6 @@ namespace prep
                     s.positions = gather(shape.positions, from);
                     s.normals = gather(shape.normals, from);
                     s.tangents = gather(shape.tangents, from);
-                    s.uvs.resize(uv_sources.size());
-                    for (size_t i = 0; i < uv_sources.size(); ++i)
-                    {
-                        if (uv_sources[i] != NONE && uv_sources[i] < shape.uvs.size())
-                        {
-                            s.uvs[i] = gather(shape.uvs[uv_sources[i]], from);
-                        }
-                    }
-                    if (!shape.colors.empty())
-                    {
-                        s.colors.push_back(gather(shape.colors.front(), from));
-                    }
                     t.shapes.push_back(std::move(s));
                 }
                 out.push_back(std::move(t));
@@ -1115,7 +1104,7 @@ namespace prep
                 );
             }
             out.bounds = bounds_of(out.positions);
-            out.targets = remap_targets(in.primitive->targets, source, v.count(), in.plan->sources);
+            out.targets = remap_targets(in.primitive->targets, source, v.count());
             out.joints.reserve(v.joints.size());
             for (const scene::JointSet &set : v.joints)
             {
@@ -1160,6 +1149,18 @@ namespace prep
             }
             const UvPlan plan = plan_uvs(primitive, reachable, materials);
             result.notes = plan.notes;
+            const auto moves_uvs_or_colors = [](const scene::MorphShape &shape)
+            {
+                return !shape.colors.empty() ||
+                       std::ranges::any_of(shape.uvs, [](const std::vector<vec2> &set) { return !set.empty(); });
+            };
+            for (const scene::MorphTarget &target : primitive.targets)
+            {
+                if (std::ranges::any_of(target.shapes, moves_uvs_or_colors))
+                {
+                    result.notes |= NOTE_MORPH_UV_COLOR;
+                }
+            }
 
             const size_t per_element = primitive.topology == scene::Topology::Points  ? 1
                                        : primitive.topology == scene::Topology::Lines ? 2

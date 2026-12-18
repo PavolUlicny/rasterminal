@@ -81,8 +81,8 @@ namespace prep
         std::vector<uint32_t> variant_materials;
 
         // Kept for the frame module, which deforms on the CPU: morph targets and joint sets as
-        // the scene stores them, remapped to this primitive's vertices. Morph UV deltas are
-        // indexed like `uvs`, and color deltas keep set 0 only, in the file's color space.
+        // the scene stores them, remapped to this primitive's vertices. Morph shapes keep no UV
+        // or color deltas.
         std::vector<scene::MorphTarget> targets;
         std::vector<scene::JointSet> joints;
 

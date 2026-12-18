@@ -387,8 +387,6 @@ namespace frame::detail
                 }
             }
 
-            // UV and color deltas (MorphShape::uvs, colors) would apply here. They are not
-            // applied, so morphed UVs and colors stay at the rest pose.
             for (const MorphTerm &term : source.terms)
             {
                 const scene::MorphShape &shape = *term.shape;
