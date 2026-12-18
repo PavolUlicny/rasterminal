@@ -191,6 +191,10 @@ namespace platform
             }
             SetConsoleMode(m_output, m_output_mode);
             SetConsoleOutputCP(m_output_cp);
+            if (m_input_cp != 0)
+            {
+                SetConsoleCP(m_input_cp);
+            }
 #else
             if (m_restore_pending && !restore_raw_mode())
             {
@@ -332,6 +336,7 @@ namespace platform
             m_input_mode = input_mode;
             m_output_mode = output_mode;
             m_output_cp = output_cp;
+            m_input_cp = GetConsoleCP();
             m_input_mode_pending = true;
             m_snapshot_complete = true;
         }
@@ -343,6 +348,8 @@ namespace platform
         bool m_input_mode_pending = false;
         bool m_input_cleanup_pending = false;
         UINT m_output_cp = 0;
+        // 0 when the console did not report it, which leaves it alone.
+        UINT m_input_cp = 0;
         detail::SetConsoleModeFn m_set_mode = SetConsoleMode;
         detail::DiscardPendingInputFn m_discard_pending_input = detail::discard_pending_standard_input;
 #else
@@ -622,6 +629,9 @@ namespace platform
         if (console_state != nullptr)
         {
             console_state->arm_input_restore();
+            // _getch encodes a key's character in the console's input code page, so a non-ASCII
+            // key comes as UTF-8 only under 65001. The guard restores the old one.
+            SetConsoleCP(65001);
         }
         // Drop typeahead as POSIX TCIFLUSH does, before a wake record can be queued.
         const bool discarded =
@@ -850,6 +860,7 @@ namespace platform
             DWORD input_mode = 0;
             DWORD output_mode = 0;
             UINT output_cp = 0;
+            UINT input_cp = 0;
             bool restore_modes = false;
             wchar_t title[ConsoleTitle::MAX_TITLE] = {};
             bool restore_title = false;
@@ -889,6 +900,10 @@ namespace platform
                     SetConsoleMode(restore.input, restore.input_mode);
                     SetConsoleMode(restore.output, restore.output_mode);
                     SetConsoleOutputCP(restore.output_cp);
+                    if (restore.input_cp != 0)
+                    {
+                        SetConsoleCP(restore.input_cp);
+                    }
                 }
                 if (restore.restore_title)
                 {
@@ -1063,6 +1078,7 @@ namespace platform
             slot.input_mode = console.m_input_mode;
             slot.output_mode = console.m_output_mode;
             slot.output_cp = console.m_output_cp;
+            slot.input_cp = console.m_input_cp;
             slot.restore_title = title.m_saved;
             const size_t kept = std::min(title.m_previous.size(), ConsoleTitle::MAX_TITLE - 1);
             std::wmemcpy(slot.title, title.m_previous.c_str(), kept);

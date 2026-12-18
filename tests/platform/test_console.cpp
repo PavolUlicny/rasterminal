@@ -916,6 +916,26 @@ TEST(platform, console_state_guard_rearms_input_restore_after_raw_mode_resumes)
     ASSERT_EQ(restored_input_mode, baseline_input_mode);
 }
 
+// _getch encodes keys in the input code page, so the session reads under UTF-8 and leaves the
+// console's own code page behind.
+TEST(platform, raw_mode_reads_utf8_and_restores_the_input_code_page)
+{
+    ScopedWindowsConsole console;
+    ASSERT_TRUE(console.valid);
+    const UINT saved = GetConsoleCP();
+    ASSERT_TRUE(IsValidCodePage(437) != 0);
+    ASSERT_TRUE(SetConsoleCP(437) != 0);
+    {
+        platform::ConsoleStateGuard guard;
+        ASSERT_TRUE(guard.valid());
+        ASSERT_TRUE(platform::enable_raw_mode(&guard));
+        ASSERT_EQ(GetConsoleCP(), static_cast<UINT>(65001));
+    }
+    const UINT restored = GetConsoleCP();
+    SetConsoleCP(saved);
+    ASSERT_EQ(restored, static_cast<UINT>(437));
+}
+
 TEST(platform, console_close_event_uses_default_handler)
 {
     platform::detail::interrupt_flag.store(false, std::memory_order_relaxed);
