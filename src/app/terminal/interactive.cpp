@@ -8,6 +8,7 @@
 #include "src/app/terminal/startup.h"
 #include "src/app/terminal/supersample.h"
 #include "src/frame/frame_desc.h"
+#include "src/frame/frame_input.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
 #include "src/import/diagnostics.h"
@@ -638,16 +639,14 @@ namespace app
                 return viewer::surface_point(m_desc.view, pointer.x, pointer.y, depth);
             }
 
-            // A new launch camera framing the scene's bounds about the new up axis.
+            // A new launch camera framing the scene's bounds about the new up axis, with the
+            // fallback the file got when it loaded.
             void reframe()
             {
-                viewer::Settings settings = m_settings;
-                settings.up = m_state.frame_input().up;
-                const prep::WorldBounds bounds = frame::world_bounds(*m_scene, settings.up);
-                const auto camera = viewer::launch_camera(settings, m_scene->metadata, bounds, aspect());
-                if (camera)
+                const auto launched = launch_scene(*m_scene, true);
+                if (launched)
                 {
-                    m_state.relaunch(*camera);
+                    m_state.relaunch(launched->camera);
                 }
             }
 
@@ -928,12 +927,12 @@ namespace app
             };
 
             // The launch camera and frame input for `scene` from the options, about the up axis on
-            // screen for a reload.
+            // screen when `screen_up`, as a reload and a reframe keep it.
             [[nodiscard]] platform::Expected<SceneLaunch, std::string>
-            launch_scene(const prep::PreparedScene &scene, bool reload) const
+            launch_scene(const prep::PreparedScene &scene, bool screen_up) const
             {
                 viewer::Settings settings = m_settings;
-                if (reload)
+                if (screen_up)
                 {
                     settings.up = m_state.frame_input().up;
                 }
