@@ -431,7 +431,7 @@ namespace viewer
                 .words = ENVIRONMENT_WORDS,
                 .default_text = "default",
                 .value_name = "PATH",
-                .help = "Environment light: default, none, or an equirectangular .hdr, .exr, PNG or JPEG file.",
+                .help = "Environment light: default, none, or an equirectangular image in a format --formats lists.",
                 .section = LIGHTING,
             },
             OptionInfo{
