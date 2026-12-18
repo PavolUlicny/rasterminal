@@ -268,12 +268,17 @@ namespace app
                 }
             }
 
-            // Removes an image that outlives the alternate screen in some terminals, as kitty's.
+            // Leaves the terminal, removing an image that outlives the alternate screen in some
+            // terminals, as kitty's, after finishing a transmission a cut write left open.
             void finish()
             {
                 m_out.clear();
+                if (m_need.cut)
+                {
+                    m_presenter.forget(true);
+                }
                 m_presenter.withdraw(m_out);
-                write();
+                m_session.leave(m_out);
             }
 
           private:
