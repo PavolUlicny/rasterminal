@@ -1,8 +1,8 @@
 #!/bin/sh
 # Download the pinned slangc release for this machine, check its SHA-256 and unpack it.
 #   tools/install_slangc.sh DIR
-# Unpacks into DIR and prints DIR/bin, the directory to put on PATH. The version must match
-# RASTERMINAL_SLANG_VERSION in cmake/slang.cmake.
+# Unpacks into DIR and prints DIR/bin, the directory to put on PATH, in Windows form on Windows.
+# The version must match RASTERMINAL_SLANG_VERSION in cmake/slang.cmake.
 set -eu
 
 version=2026.22.1
@@ -39,6 +39,14 @@ MINGW*-aarch64 | MSYS*-aarch64 | CYGWIN*-aarch64)
     ;;
 esac
 
+case "$asset" in
+linux-*)
+    if ldd --version 2>&1 | grep -q musl; then
+        echo "install_slangc.sh: this slangc is built for glibc; on musl it needs the gcompat and libstdc++ packages" >&2
+    fi
+    ;;
+esac
+
 file=slang-$version-$asset.tar.gz
 url=https://github.com/shader-slang/slang/releases/download/v$version/$file
 mkdir -p "$dir"
@@ -56,4 +64,9 @@ if [ "$actual" != "$sha" ]; then
 fi
 tar -xzf "$file"
 rm "$file"
-echo "$(pwd)/bin"
+bin=$(pwd)/bin
+# Windows programs, CMake and PowerShell among them, need the Windows form of the path.
+if command -v cygpath >/dev/null 2>&1; then
+    bin=$(cygpath -w "$bin")
+fi
+echo "$bin"

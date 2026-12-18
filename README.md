@@ -67,7 +67,7 @@ macOS has no release binary until rasterminal has a native Metal backend. Build 
 
 You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang, AppleClang and MSVC are supported. Every library is in the repository.
 
-The GPU backend's shaders are written in [Slang](https://shader-slang.org/) and compiled at build time by slangc 2026.22.1, the only version the build accepts. `tools/install_slangc.sh` downloads that release for Linux, macOS or Windows (under Git Bash or MSYS2), checks its SHA-256, unpacks it and prints its `bin` directory. CMake finds slangc on `PATH`, under `$SLANG_DIR`, in `~/.local/opt/slang-2026.22.1`, or at `-DRASTERMINAL_SLANGC=/path/to/slangc`. Without slangc, configuring fails with a message that says where to get it; `-DRASTERMINAL_GPU=OFF` builds the CPU backend alone. 32-bit builds always leave out the GPU backend.
+The GPU backend's shaders are written in [Slang](https://shader-slang.org/) and compiled at build time by slangc 2026.22.1, the only version the build accepts. `tools/install_slangc.sh` downloads that release for Linux, macOS or Windows (under Git Bash or MSYS2), checks its SHA-256, unpacks it and prints its `bin` directory. CMake finds slangc on `PATH`, under `$SLANG_DIR`, in `~/.local/opt/slang-2026.22.1` (`%USERPROFILE%\.local\opt\slang-2026.22.1` on Windows), or at `-DRASTERMINAL_SLANGC=/path/to/slangc`. On musl systems such as Alpine, the Linux slangc needs the `gcompat` and `libstdc++` packages. Without slangc, configuring fails with a message that says where to get it; `-DRASTERMINAL_GPU=OFF` builds the CPU backend alone. 32-bit builds always leave out the GPU backend.
 
 ```sh
 git clone https://github.com/PavolUlicny/rasterminal.git
@@ -97,7 +97,7 @@ ctest --preset release
 
 Linux builds link glibc dynamically, also with `dist`, so a binary needs a glibc at least as new as the one it was built against. `tools/build_release_linux.sh` builds the release binary in the `manylinux_2_28` image and checks that it needs nothing newer than glibc 2.28.
 
-With MSVC, use Developer PowerShell or a prompt set up by `vcvars`:
+With MSVC, use Developer PowerShell or a prompt set up by `vcvars`. `install_slangc.sh` prints the `bin` directory in Windows form; put it on `PATH` or pass `-DRASTERMINAL_SLANGC` if CMake does not find slangc in the default directory:
 
 ```powershell
 cmake -B build-msvc

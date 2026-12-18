@@ -6,10 +6,17 @@
 set(RASTERMINAL_SLANG_VERSION 2026.22.1)
 set(RASTERMINAL_SLANG_URL "https://github.com/shader-slang/slang/releases/tag/v${RASTERMINAL_SLANG_VERSION}")
 
+# PowerShell and cmd have no HOME, and Git Bash's ~ is USERPROFILE.
+set(slangc_hints "")
+foreach(home IN ITEMS "$ENV{HOME}" "$ENV{USERPROFILE}")
+  if(home)
+    list(APPEND slangc_hints "${home}/.local/opt/slang-${RASTERMINAL_SLANG_VERSION}")
+  endif()
+endforeach()
 find_program(RASTERMINAL_SLANGC slangc
   HINTS
     ENV SLANG_DIR
-    "$ENV{HOME}/.local/opt/slang-${RASTERMINAL_SLANG_VERSION}"
+    ${slangc_hints}
   PATH_SUFFIXES bin
   DOC "slangc ${RASTERMINAL_SLANG_VERSION}")
 string(CONCAT slangc_help
@@ -25,8 +32,11 @@ execute_process(COMMAND "${RASTERMINAL_SLANGC}" -v
   OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_STRIP_TRAILING_WHITESPACE
   RESULT_VARIABLE slangc_result)
 if(NOT slangc_result EQUAL 0 OR NOT slangc_version STREQUAL RASTERMINAL_SLANG_VERSION)
+  # A cached path is never searched again, so the next configure would find the same slangc.
+  set(slangc_found "${RASTERMINAL_SLANGC}")
+  unset(RASTERMINAL_SLANGC CACHE)
   message(FATAL_ERROR
-    "${RASTERMINAL_SLANGC} reports version \"${slangc_version}\", not ${RASTERMINAL_SLANG_VERSION}. "
+    "${slangc_found} reports version \"${slangc_version}\", not ${RASTERMINAL_SLANG_VERSION}. "
     "${slangc_help}")
 endif()
 message(STATUS "slangc ${slangc_version}: ${RASTERMINAL_SLANGC}")
