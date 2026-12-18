@@ -14,7 +14,6 @@
 
 #ifdef _WIN32
 #include "src/platform/control.h"
-#include "src/terminal/query.h"
 #include <atomic>
 #include <cstdint>
 #include <cwchar>
@@ -800,14 +799,14 @@ TEST(platform, is_tty_false_for_null_device)
 }
 
 #ifdef _WIN32
-TEST(platform, query_read_interrupt_skips_record_fallback)
+TEST(platform, input_slice_interrupt_skips_record_fallback)
 {
     query_record_read_call_count() = 0;
     platform::detail::interrupt_flag.store(true, std::memory_order_release);
-    const int interrupted = platform::detail::finish_query_read(INVALID_HANDLE_VALUE, 0, count_query_record_read);
+    const int interrupted = platform::detail::finish_input_slice(INVALID_HANDLE_VALUE, 0, count_query_record_read);
     platform::detail::interrupt_flag.store(false, std::memory_order_relaxed);
-    const int discarded = platform::detail::finish_query_read(INVALID_HANDLE_VALUE, 0, count_query_record_read);
-    const int bytes = platform::detail::finish_query_read(INVALID_HANDLE_VALUE, 2, count_query_record_read);
+    const int discarded = platform::detail::finish_input_slice(INVALID_HANDLE_VALUE, 0, count_query_record_read);
+    const int bytes = platform::detail::finish_input_slice(INVALID_HANDLE_VALUE, 2, count_query_record_read);
 
     ASSERT_EQ(interrupted, -1);
     ASSERT_EQ(discarded, 0);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <cstdint>
@@ -722,6 +723,138 @@ namespace platform
 #endif
     }
 
+    namespace detail
+    {
+#ifdef _WIN32
+        using ReadConsoleInputFn = BOOL(WINAPI *)(HANDLE, PINPUT_RECORD, DWORD, LPDWORD);
+
+        // What read_input_slice returns after reading `byte_count` bytes from the signaled
+        // console: a record that is no byte is discarded, since it would keep the handle signaled.
+        inline int finish_input_slice(HANDLE input, int byte_count, ReadConsoleInputFn read_input) noexcept
+        {
+            if (byte_count != 0)
+            {
+                return byte_count;
+            }
+            if (interrupt_requested())
+            {
+                return -1;
+            }
+            INPUT_RECORD record;
+            DWORD read = 0;
+            return read_input(input, &record, 1, &read) != 0 && read != 0 ? 0 : -1;
+        }
+
+        // The console API yields one byte at a time.
+        inline int read_console_bytes(char *out, int cap) noexcept
+        {
+            int n = 0;
+            while (n < cap && _kbhit())
+            {
+                if (!read_console_byte(out[n]))
+                {
+                    break;
+                }
+                n++;
+            }
+            return n;
+        }
+#else
+        // POSIX lets EWOULDBLOCK differ from EAGAIN; where they are equal GCC rejects testing both.
+        inline bool would_block(int error) noexcept
+        {
+#if EAGAIN == EWOULDBLOCK
+            return error == EAGAIN;
+#else
+            return error == EAGAIN || error == EWOULDBLOCK;
+#endif
+        }
+#endif
+    } // namespace detail
+
+    // The bytes waiting on terminal input fd, read without blocking: the count, 0 when none are
+    // waiting, -1 when the input hung up or failed. Windows reads the console instead of fd.
+    inline int read_waiting_input([[maybe_unused]] int fd, char *out, int cap) noexcept
+    {
+#ifdef _WIN32
+        return detail::read_console_bytes(out, cap);
+#else
+        // poll() first, so a blocking descriptor cannot stall the caller. At EOF it reports
+        // POLLHUP as ready and read() returns 0.
+        for (;;)
+        {
+            pollfd pfd = { fd, POLLIN, 0 };
+            const int ready = poll_descriptors(&pfd, 1, 0);
+            if (ready < 0 && errno == EINTR)
+            {
+                continue;
+            }
+            if (ready < 0 || (static_cast<unsigned>(pfd.revents) & static_cast<unsigned>(POLLNVAL)) != 0)
+            {
+                return -1;
+            }
+            if (ready == 0)
+            {
+                return 0;
+            }
+            const ssize_t got = read(fd, out, static_cast<size_t>(cap));
+            if (got > 0)
+            {
+                return static_cast<int>(got);
+            }
+            if (got == 0)
+            {
+                return -1;
+            }
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            // Another reader of the terminal can take the bytes between poll and read.
+            return detail::would_block(errno) ? 0 : -1;
+        }
+#endif
+    }
+
+    // Waits at most 50 ms, and at most timeout_ms, for input on fd, then reads what is there:
+    // the count, 0 to call again (nothing yet, or a signal ended the wait), -1 to stop. The short
+    // slices let the caller notice a control request that does not end a Windows wait. Windows
+    // waits on the console instead of fd.
+    inline int read_input_slice([[maybe_unused]] int fd, char *out, int cap, int timeout_ms) noexcept
+    {
+        constexpr int SLICE_MS = 50;
+#ifdef _WIN32
+        const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+        const DWORD rc = WaitForSingleObject(input, static_cast<DWORD>(std::min(timeout_ms, SLICE_MS)));
+        if (rc == WAIT_TIMEOUT)
+        {
+            return 0;
+        }
+        if (rc != WAIT_OBJECT_0)
+        {
+            return -1;
+        }
+        return detail::finish_input_slice(input, detail::read_console_bytes(out, cap), ReadConsoleInputW);
+#else
+        pollfd pfd = { fd, POLLIN, 0 };
+        const int ready = poll_descriptors(&pfd, 1, std::min(timeout_ms, SLICE_MS));
+        if (ready < 0)
+        {
+            return errno == EINTR ? 0 : -1;
+        }
+        if (ready == 0)
+        {
+            return 0;
+        }
+        const ssize_t got = read(fd, out, static_cast<size_t>(cap));
+        if (got < 0 && (errno == EINTR || errno == EAGAIN))
+        {
+            return 0;
+        }
+        return got <= 0 ? -1 : static_cast<int>(got);
+#endif
+    }
+
     // Threads created while the guard lives block every signal but the faults they raise
     // themselves. The kernel hands a process signal to any thread that does not block it, and
     // the handlers here and the suspend handoff count on the main thread taking them. The set
@@ -764,7 +897,7 @@ namespace platform
     };
 
     // Call after releasing terminal state; resume only in the foreground.
-    inline bool suspend_process([[maybe_unused]] int tty_fd = 0) noexcept
+    inline bool suspend_process([[maybe_unused]] int tty_fd) noexcept
     {
 #ifdef _WIN32
         return true;

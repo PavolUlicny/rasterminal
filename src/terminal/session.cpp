@@ -180,7 +180,7 @@ namespace terminal
         void query()
         {
             const platform::Multiplexer multiplexer = platform::multiplexer_from_environment();
-            platform::SessionReplies replies;
+            SessionReplies replies;
             replies.multiplexer = multiplexer != platform::Multiplexer::No;
             for (;;)
             {
@@ -189,8 +189,8 @@ namespace terminal
                 {
                     // A termination signal during the query restores the mode and leaves the
                     // alternate screen the query runs on.
-                    restore.arm(console, console_title, terminal.fds.out, platform::detail::QUERY_UNDO);
-                    replies = platform::query_session_terminal(terminal.fds.in, terminal.fds.out, multiplexer);
+                    restore.arm(console, console_title, terminal.fds.out, detail::QUERY_UNDO);
+                    replies = query_session_terminal(terminal.fds.in, terminal.fds.out, multiplexer);
                     leave_query(replies.graphics.interrupted || replies.graphics.failed);
                 }
                 platform::end_query_mode(console);
@@ -394,7 +394,7 @@ namespace terminal
             {
                 apply(bytes, KITTY_KEYBOARD);
                 // The reply says which flags the terminal took (zellij takes only the first).
-                bytes += platform::detail::QUERY_KITTY_KEYBOARD;
+                bytes += detail::QUERY_KITTY_KEYBOARD;
             }
             apply(bytes, HIDDEN_CURSOR);
             apply(bytes, FOCUS_EVENTS);
@@ -468,7 +468,7 @@ namespace terminal
         void leave_query(bool cut)
         {
             platform::restart_terminal_output_for_cleanup(terminal.fds.out);
-            const std::string_view bytes = cut ? platform::detail::QUERY_UNDO : platform::detail::QUERY_LEAVE;
+            const std::string_view bytes = cut ? detail::QUERY_UNDO : detail::QUERY_LEAVE;
             platform::OutputSpan span = { bytes.data(), bytes.size() };
             platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 50);
             unsent.assign(span.data, span.size);
@@ -573,12 +573,12 @@ namespace terminal
 
     WriteResult Session::request_cell_size()
     {
-        return m_state->send(platform::detail::QUERY_CELL_SIZE);
+        return m_state->send(detail::QUERY_CELL_SIZE);
     }
 
     WriteResult Session::request_sixel_geometry()
     {
-        return m_state->send(platform::detail::QUERY_SIXEL_GEOMETRY);
+        return m_state->send(detail::QUERY_SIXEL_GEOMETRY);
     }
 
     void Session::set_cell_size(CellMetrics cell)

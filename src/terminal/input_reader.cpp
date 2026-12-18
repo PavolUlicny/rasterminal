@@ -10,82 +10,10 @@
 #include <cstring>
 #include <optional>
 
-#ifndef _WIN32
-#include <cerrno>
-#include <poll.h> // IWYU pragma: keep, glibc declares poll in sys/poll.h, which musl warns about including
-#include <sys/types.h>
-#include <unistd.h>
-#endif
-
 namespace terminal
 {
     namespace
     {
-#ifndef _WIN32
-        // POSIX lets EWOULDBLOCK differ from EAGAIN; where they are equal GCC rejects testing both.
-        bool would_block(int error)
-        {
-#if EAGAIN == EWOULDBLOCK
-            return error == EAGAIN;
-#else
-            return error == EAGAIN || error == EWOULDBLOCK;
-#endif
-        }
-#endif
-
-        // Bytes read, 0 when none are waiting, or -1 when the input hung up or failed.
-        int read_available([[maybe_unused]] int fd, char *out, int cap)
-        {
-#ifdef _WIN32
-            // The console API only yields one byte at a time.
-            int n = 0;
-            while (n < cap && _kbhit())
-            {
-                if (!platform::detail::read_console_byte(out[n]))
-                {
-                    break;
-                }
-                n++;
-            }
-            return n;
-#else
-            // poll() first, so a blocking descriptor cannot stall the frame. At EOF it reports
-            // POLLHUP as ready and read() returns 0.
-            for (;;)
-            {
-                pollfd pfd = { fd, POLLIN, 0 };
-                const int ready = platform::poll_descriptors(&pfd, 1, 0);
-                if (ready < 0 && errno == EINTR)
-                {
-                    continue;
-                }
-                if (ready < 0 || (static_cast<unsigned>(pfd.revents) & static_cast<unsigned>(POLLNVAL)) != 0)
-                {
-                    return -1;
-                }
-                if (ready == 0)
-                {
-                    return 0;
-                }
-                const ssize_t got = read(fd, out, static_cast<size_t>(cap));
-                if (got > 0)
-                {
-                    return static_cast<int>(got);
-                }
-                if (got == 0)
-                {
-                    return -1;
-                }
-                if (errno == EINTR)
-                {
-                    continue;
-                }
-                // Another reader of the terminal can take the bytes between poll and read.
-                return would_block(errno) ? 0 : -1;
-            }
-#endif
-        }
-
         // Retain the introducer and any trailing ST-prefix ESC.
         void enter_skip(detail::Pending &p)
         {
@@ -219,7 +147,7 @@ namespace terminal
                 return InputEvent{};
             }
             p.refills++;
-            const int just_read = read_available(m_fd, p.buf + p.len, detail::MAX_PENDING - p.len);
+            const int just_read = platform::read_waiting_input(m_fd, p.buf + p.len, detail::MAX_PENDING - p.len);
             if (just_read < 0)
             {
                 p = detail::Pending{};

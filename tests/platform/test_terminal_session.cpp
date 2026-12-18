@@ -501,7 +501,7 @@ TEST(platform, raw_mode_restoration_in_background_preserves_signal_mask)
 TEST(platform, query_interruption_survives_canceled_suspend)
 {
     TermGraphics interrupted;
-    platform::detail::collect_query_replies(
+    terminal::detail::collect_query_replies(
         [](char *, int, int timeout_ms)
         {
             if (timeout_ms == 0)
@@ -519,7 +519,7 @@ TEST(platform, query_interruption_survives_canceled_suspend)
     ASSERT_FALSE(platform::control_requested());
 
     TermGraphics retried;
-    platform::detail::collect_query_replies(
+    terminal::detail::collect_query_replies(
         [](char *out, int cap, int timeout_ms)
         {
             if (timeout_ms == 0)
@@ -541,7 +541,7 @@ TEST(platform, query_interruption_survives_canceled_suspend)
 TEST(platform, query_continues_when_suspend_is_canceled_before_observation)
 {
     TermGraphics completed;
-    platform::detail::collect_query_replies(
+    terminal::detail::collect_query_replies(
         [](char *out, int cap, int timeout_ms)
         {
             if (timeout_ms == 0)
@@ -892,13 +892,13 @@ TEST(platform, version_reply_is_read_once_complete)
     bool seen = false;
     std::string version;
     const std::string reply = "\033[?62c\033P>|tmux 3.4\033\\\033[0n";
-    platform::detail::scan_version_reply(reply.data(), static_cast<int>(reply.size()) - 6, seen, version);
+    terminal::detail::scan_version_reply(reply.data(), static_cast<int>(reply.size()) - 6, seen, version);
     ASSERT_FALSE(seen);
-    platform::detail::scan_version_reply(reply.data(), static_cast<int>(reply.size()), seen, version);
+    terminal::detail::scan_version_reply(reply.data(), static_cast<int>(reply.size()), seen, version);
     ASSERT_TRUE(seen);
     ASSERT_TRUE(version == "tmux 3.4");
     const std::string none = "\033[0n";
     seen = false;
-    platform::detail::scan_version_reply(none.data(), static_cast<int>(none.size()), seen, version);
+    terminal::detail::scan_version_reply(none.data(), static_cast<int>(none.size()), seen, version);
     ASSERT_FALSE(seen);
 }

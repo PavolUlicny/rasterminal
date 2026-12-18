@@ -1,6 +1,5 @@
 #pragma once
 
-#include "src/platform/console.h"
 #include "src/platform/control.h"
 #include "src/platform/shared_memory.h"
 #include "src/platform/terminal_io.h"
@@ -8,14 +7,13 @@
 #include "src/terminal/input.h"
 #include "src/terminal/kitty_query.h"
 
-#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
 
-namespace platform
+namespace terminal
 {
     namespace detail
     {
@@ -26,100 +24,25 @@ namespace platform
         inline constexpr char QUERY_SIXEL_REGISTERS[] = "\033[?1;1;0S";
         constexpr int GRAPHICS_QUERY_TIMEOUT_MS = 1000;
 
-        // Bounded query read: positive bytes, zero to retry, negative to stop.
-#ifdef _WIN32
-        using ReadConsoleInputFn = BOOL(WINAPI *)(HANDLE, PINPUT_RECORD, DWORD, LPDWORD);
-
-        inline int finish_query_read(HANDLE input, int byte_count, ReadConsoleInputFn read_input)
-        {
-            if (byte_count != 0)
-            {
-                return byte_count;
-            }
-            if (interrupt_requested())
-            {
-                return -1;
-            }
-            // Discard non-byte console records that would keep the handle signaled.
-            INPUT_RECORD record;
-            DWORD read = 0;
-            return read_input(input, &record, 1, &read) != 0 && read != 0 ? 0 : -1;
-        }
-
-        // Console input belongs to the process, so a session's descriptor selects nothing.
-        inline int read_query_fd(int, char *out, int cap, int timeout_ms)
-        {
-            HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
-            // Slice Windows waits so another thread's Ctrl+C flag is noticed promptly.
-            constexpr DWORD SLICE_MS = 50;
-            const auto want = static_cast<DWORD>(timeout_ms);
-            const DWORD rc = WaitForSingleObject(hin, std::min(want, SLICE_MS));
-            if (rc == WAIT_TIMEOUT)
-            {
-                return 0;
-            }
-            if (rc != WAIT_OBJECT_0)
-            {
-                return -1;
-            }
-            int n = 0;
-            while (n < cap && _kbhit())
-            {
-                if (!read_console_byte(out[n]))
-                {
-                    break;
-                }
-                n++;
-            }
-            return finish_query_read(hin, n, ReadConsoleInputW);
-        }
-#else
-        inline int read_query_fd(int fd, char *out, int cap, int timeout_ms)
-        {
-            struct pollfd pfd = { fd, POLLIN, 0 };
-            const int pr = platform::poll_descriptors(&pfd, 1, std::min(timeout_ms, 50));
-            if (pr < 0 && errno == EINTR)
-            {
-                // The query loop records control requests before retrying. A
-                // canceled suspension can instead continue this same query.
-                return 0;
-            }
-            if (pr < 0)
-            {
-                return -1;
-            }
-            if (pr == 0)
-            {
-                return 0; // the caller's deadline check turns this into the timeout
-            }
-            const auto got = read(fd, out, static_cast<size_t>(cap));
-            if (got < 0 && (errno == EINTR || errno == EAGAIN))
-            {
-                return 0;
-            }
-            return (got <= 0) ? -1 : static_cast<int>(got);
-        }
-#endif
-
         // Probes kitty shm end-to-end with one pixel; real-frame capacity can still fall back.
         // A filled probe stays for the terminal; failed probes are reclaimed here.
         inline bool open_shm_probe(char *name, size_t size)
         {
-            std::snprintf(name, size, "/rasterminal-%lu-q", process_id());
+            std::snprintf(name, size, "/rasterminal-%lu-q", platform::process_id());
             // Windows stubs make both probes false in cppcheck's multi-config scan.
-            ShmFrame probe = shm_frame_open(name, 3);
+            platform::ShmFrame probe = platform::shm_frame_open(name, 3);
             // cppcheck-suppress knownConditionTrueFalse
             if (!probe.valid())
             {
                 return false;
             }
             const unsigned char white[3] = { 0xFF, 0xFF, 0xFF };
-            const bool filled = shm_frame_append(probe, white, sizeof white);
-            shm_frame_close(probe);
+            const bool filled = platform::shm_frame_append(probe, white, sizeof white);
+            platform::shm_frame_close(probe);
             // cppcheck-suppress knownConditionTrueFalse
             if (!filled)
             {
-                shm_frame_remove(name);
+                platform::shm_frame_remove(name);
             }
             return filled;
         }
@@ -136,7 +59,7 @@ namespace platform
             for (;;)
             {
                 // Check before each wait because Ctrl+C does not interrupt Windows waits.
-                if (control_requested())
+                if (platform::control_requested())
                 {
                     tg.interrupted = true;
                     break;
@@ -370,23 +293,23 @@ namespace platform
     // text. Under a multiplexer it leaves the kitty queries out, which tmux would take as the
     // pane title, so when the environment leaves that open it first asks XTVERSION; no reply
     // counts as a multiplexer, since screen and tmux before 3.2 send none.
-    inline SessionReplies query_session_terminal(int in_fd, int out_fd, Multiplexer multiplexer)
+    inline SessionReplies query_session_terminal(int in_fd, int out_fd, platform::Multiplexer multiplexer)
     {
         SessionReplies replies;
         const auto read_reply = [in_fd](char *out, int cap, int timeout_ms)
-        { return detail::read_query_fd(in_fd, out, cap, timeout_ms); };
+        { return platform::read_input_slice(in_fd, out, cap, timeout_ms); };
         const auto send_query = [out_fd, &replies](const std::string &bytes)
         {
-            OutputSpan span = { bytes.data(), bytes.size() };
-            const OutputStatus status = write_terminal_spans(out_fd, &span, 1, true);
-            replies.graphics.interrupted = status == OutputStatus::Canceled;
-            replies.graphics.failed = status != OutputStatus::Written && !replies.graphics.interrupted;
-            return status == OutputStatus::Written;
+            platform::OutputSpan span = { bytes.data(), bytes.size() };
+            const platform::OutputStatus status = platform::write_terminal_spans(out_fd, &span, 1, true);
+            replies.graphics.interrupted = status == platform::OutputStatus::Canceled;
+            replies.graphics.failed = status != platform::OutputStatus::Written && !replies.graphics.interrupted;
+            return status == platform::OutputStatus::Written;
         };
 
         std::string query = "\033[?1049h";
-        replies.multiplexer = multiplexer != Multiplexer::No;
-        if (multiplexer == Multiplexer::Maybe)
+        replies.multiplexer = multiplexer != platform::Multiplexer::No;
+        if (multiplexer == platform::Multiplexer::Maybe)
         {
             query += detail::QUERY_VERSION;
             query += "\033[5n";
@@ -435,7 +358,7 @@ namespace platform
             // cppcheck-suppress knownConditionTrueFalse
             if (shm_probe)
             {
-                shm_frame_remove(shm_name);
+                platform::shm_frame_remove(shm_name);
             }
             return replies;
         }
@@ -448,10 +371,10 @@ namespace platform
         // cppcheck-suppress knownConditionTrueFalse
         if (shm_probe)
         {
-            shm_frame_remove(shm_name);
+            platform::shm_frame_remove(shm_name);
         }
         replies.graphics.kitty_shm = replies.graphics.kitty_shm && replies.graphics.kitty;
         return replies;
     }
 
-} // namespace platform
+} // namespace terminal
