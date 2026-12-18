@@ -673,8 +673,7 @@ namespace frame
             const bool single_sided =
                 draw.material < m_scene->materials.size() && !m_scene->materials[draw.material].double_sided;
             draw.cull_back = surface && single_sided && look.back_faces == BackFaces::Culled;
-            // Inspection views never mix in lit glass (PLAN 5.8.2): blend draws join the visibility
-            // raster.
+            // Inspection views never mix in lit glass: blend draws join the visibility raster.
             if (draw.draw_class == DrawClass::Blend && look.inspect != Inspect::None)
             {
                 draw.draw_class = DrawClass::Opaque;
@@ -685,8 +684,8 @@ namespace frame
                                                               : 1.0f;
         }
 
-        // The subtraction in double is the camera-relative rendering of DECISIONS 2.5: a scene
-        // far from the origin keeps float precision near the eye.
+        // Subtracting the eye in double keeps float precision near the eye for a scene far from
+        // the origin.
         out.instances.resize(m_placements.size());
         for (size_t i = 0; i < m_placements.size(); ++i)
         {
@@ -733,8 +732,8 @@ namespace frame
                     light.outer_cone = source.outer_cone;
                     break;
                 case scene::LightType::Area:
-                    // PLAN 5.4.4: until area lights land, a point at the center lighting only its
-                    // front hemisphere.
+                    // Area lights are not modeled: a point at the center lights only its front
+                    // hemisphere.
                     light.type = LightType::Spot;
                     light.inner_cone = 0.0f;
                     light.outer_cone = std::numbers::pi_v<float> * 0.5f;

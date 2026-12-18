@@ -1023,7 +1023,7 @@ TEST(default_environment, prefilter_stays_near_a_1024_sample_reference)
 #endif
 }
 
-// Decode plus prepare of the default environment at 16 threads and at 1, where PLAN 0.2 allows
+// Decode plus prepare of the default environment at 16 threads and at 1, against a budget of
 // 30 ms at 16, the stage split, and each prefiltered level's error against a 1024-sample
 // reference. Prints only, and only with RASTERMINAL_TIMING set, since the medians take seconds.
 // Minimums print beside the medians: other load on a shared machine moves them less. CPU time is

@@ -1,6 +1,6 @@
 #pragma once
 
-// Texel encodings and mip chains of prepared images (PLAN 6.3).
+// Texel encodings and mip chains of prepared images.
 
 #include "src/platform/thread_pool.h"
 #include "src/prep/prepared_scene.h"

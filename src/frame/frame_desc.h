@@ -1,11 +1,11 @@
 #pragma once
 
-// The per-frame description (PLAN 4.5): the only thing a backend reads each frame besides the
-// scene it was given with upload. The frame module owns it and updates it in place, so arrays
-// keep their capacity from frame to frame.
+// The per-frame description: the only thing a backend reads each frame besides the scene it
+// was given with upload. The frame module owns it and updates it in place, so arrays keep
+// their capacity from frame to frame.
 //
 // Camera-relative: every position here is relative to the eye, in float, except the eye itself
-// and the shadow anchor, which are world-space doubles (PLAN 4.6).
+// and the shadow anchor, which are world-space doubles.
 
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
@@ -34,8 +34,8 @@ namespace frame
         uint32_t supersample = 1;
     };
 
-    // A row-major 3x4 affine transform in three rows of four floats, 48 bytes (PLAN 5.1): Slang
-    // pads a float3x4 to 64 bytes in a structured buffer.
+    // A row-major 3x4 affine transform in three rows of four floats, 48 bytes: Slang pads
+    // a float3x4 to 64 bytes in a structured buffer.
     struct InstanceTransform
     {
         std::array<vec4, 3> rows;
@@ -84,7 +84,7 @@ namespace frame
     {
         Directional,
         Point,
-        Spot, // area lights arrive as spots with a 90 degree outer cone (PLAN 5.4.4)
+        Spot, // area lights arrive as spots with a 90 degree outer cone
         Ambient,
     };
 
@@ -112,7 +112,7 @@ namespace frame
         Cube,         // point lights and wider spots, 512 per face
     };
 
-    // Matrices take anchor-relative positions (PLAN 5.6.2). A receiver's anchor-relative
+    // Matrices take anchor-relative positions. A receiver's anchor-relative
     // position is its camera-relative position plus FrameDesc::eye_from_anchor. Clip space is the
     // main view's (projection.h): texel row 0 at NDC y = +1 and reverse-Z depth, nearer the light
     // is larger. Orthographic maps cover the scene bounds' corners with a texel to spare on every
@@ -130,8 +130,8 @@ namespace frame
         uint32_t light = scene::NONE;        // FrameDesc::lights; NONE for the derived environment light
     };
 
-    // The ground shadow catcher (PLAN 5.6.3): a square perpendicular to +Y, which is up after
-    // --up, under the scene bounds' center at their lowest y.
+    // The ground shadow catcher: a square perpendicular to +Y, which is up after --up,
+    // under the scene bounds' center at their lowest y.
     struct GroundPlane
     {
         bool on = false;
@@ -165,7 +165,7 @@ namespace frame
         std::vector<Deformed> deformed;
 
         std::vector<Light> lights; // the file's lights in use, then the headlight when on
-        // The derived environment light casts shadows (PLAN 5.6.1): shadows are on, the file has
+        // The derived environment light casts shadows when shadows are on, the file has
         // no shadow casting light in use, and the environment's light_color is not black.
         bool derived_light = false;
         // The file's casting lights' maps, brightest first, then the derived light's.
@@ -173,7 +173,7 @@ namespace frame
         scene::dvec3 shadow_anchor;                  // the scene bounds' center
         vec3 eye_from_anchor = { 0.0f, 0.0f, 0.0f }; // eye - shadow_anchor
         GroundPlane ground;
-        // Ambient occlusion's world radius (PLAN 5.7): 2% of the scene bounds' diameter.
+        // Ambient occlusion's world radius: 2% of the scene bounds' diameter.
         float ao_radius = 0.0f;
 
         Look look;

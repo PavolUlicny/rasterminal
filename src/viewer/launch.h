@@ -84,12 +84,12 @@ namespace viewer
         double yfov = 0.0; // radians
         double ymag = 1.0; // orthographic half height
         bool first_person = false;
-        // The sphere the launch frames, for the near plane (PLAN 5.1) and framing again later.
+        // The sphere the launch frames, for the near plane and framing again later.
         dvec3 scene_center;
         double scene_radius = 1.0;
     };
 
-    // OPTIONS.md order: --camera (auto frames the sphere of `bounds`, which are the world bounds
+    // Applied in order: --camera (auto frames the sphere of `bounds`, which are the world bounds
     // after --up), then --view, then --yaw, --pitch and --zoom, then the exact --camera-position,
     // --camera-target (default: the framed pivot) and --camera-up (default +Y), which are world
     // coordinates after --up. A scene camera keeps its own pose and projection, so --view, --yaw,
@@ -109,12 +109,12 @@ namespace viewer
         const std::optional<BackgroundColor> &chosen, frame::Background mode, const BackgroundDefaults &defaults
     );
 
-    // Every Settings field Look holds, the provisional or presenter defaults where Settings
+    // Every Settings field Look holds, the defaults here or the presenter's where Settings
     // leaves one unset. `dither` stays off: the app sets it for the outputs that dither.
     [[nodiscard]] frame::Look launch_look(const Settings &settings, const PresenterDefaults &defaults);
 
-    // Whether the headlight turns on by itself (PLAN 5.4.4): with --environment none and no file
-    // light other than an ambient one in use, the image would be black without it.
+    // Whether the headlight turns on by itself: with --environment none and no file light
+    // other than an ambient one in use, the image would be black without it.
     [[nodiscard]] bool automatic_headlight(const Settings &settings, const scene::Scene &scene);
 
     // The first frame's input: camera, up axis, animation and variant resolved against the scene,

@@ -31,7 +31,7 @@ namespace frame
         Random,
     };
 
-    // Inspection views replace the shaded color (PLAN 5.8.2). Later views append here.
+    // Inspection views replace the shaded color.
     enum class Inspect : uint8_t
     {
         None,
@@ -69,7 +69,7 @@ namespace frame
     };
 
     // Colors here are linear display values in [0, 1], converted from the sRGB option values
-    // when parsed, except background_colors. Pixel sizes are output pixels (PLAN 5.1).
+    // when parsed, except background_colors. Pixel sizes are output pixels.
     struct Look
     {
         Style style = Style::Pbr;
@@ -95,7 +95,7 @@ namespace frame
 
         Background background = Background::Gradient;
         // Color: [0]; gradient: top, bottom. sRGB-encoded in [0, 1] as the user wrote them, since
-        // the gradient mixes them in sRGB (PLAN 5.9).
+        // the gradient mixes them in sRGB.
         std::array<vec3, 2> background_colors = {};
         float exposure = 0.0f; // EV
         ToneMapper tone_mapper = ToneMapper::KhronosNeutral;

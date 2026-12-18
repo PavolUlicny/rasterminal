@@ -1,8 +1,8 @@
 #pragma once
 
-// Every option's value, typed, with the OPTIONS.md defaults. Unset optionals are the states
-// OPTIONS.md names in words: auto, none, measured, the file's default. Later tasks fill the
-// measured ones per presenter; the app decides what the rest mean on this machine.
+// Every option's value, typed, with the defaults --help lists. Unset optionals are the states
+// --help names in words: auto, none, measured, the file's default. launch.h holds the measured
+// ones, some per presenter; the app decides what the rest mean on this machine.
 
 #include "src/frame/look.h"
 #include "src/math/dlinalg.h"
@@ -121,7 +121,7 @@ namespace viewer
         ItemRef item;
     };
 
-    // Fields follow OPTIONS.md's sections rather than size; a run holds one Settings.
+    // Fields follow the --help sections rather than size; a run holds one Settings.
     // NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding)
     struct Settings
     {

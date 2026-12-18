@@ -1,8 +1,8 @@
 #pragma once
 
-// Everything a user can do while viewing (CONTROLS.md), as names with help text. The viewer
-// knows no keys: the app registers each name with the input module, which resolves the default
-// and configured bindings (`key.<name> = <key>` in the config file) and reports events by id.
+// Everything a user can do while viewing, as names with help text. The viewer knows no keys:
+// the app registers each name with the input module, which resolves the default and configured
+// bindings (`key.<name> = <key>` in the config file) and reports events by id.
 
 #include <array>
 #include <cstddef>

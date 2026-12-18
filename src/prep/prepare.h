@@ -1,6 +1,6 @@
 #pragma once
 
-// One call from an imported scene to everything the backends draw (PLAN 4.2, startup step 2).
+// One call from an imported scene to everything the backends draw.
 
 #include "src/platform/expected.h"
 #include "src/prep/geometry.h"

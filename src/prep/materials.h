@@ -1,7 +1,7 @@
 #pragma once
 
-// Resolves every scene::Material into the backend record prep::Material (PLAN 6.2), and lists
-// what geometry and texture preparation need from the materials.
+// Resolves every scene::Material into the backend record prep::Material, and lists what
+// geometry and texture preparation need from the materials.
 
 #include "src/prep/material.h"
 #include "src/scene/scene.h"
@@ -43,14 +43,14 @@ namespace prep
         bool srgb = false;              // sampled as sRGB by some slot
         bool linear = false;            // sampled as linear data by some slot
         // Mask materials sampling this texture's alpha for coverage: their cutoffs, sorted and
-        // unique, so texture preparation can keep coverage per mip (PLAN 6.3). Empty when no mask
+        // unique, so texture preparation can keep coverage per mip. Empty when no mask
         // material uses it.
         std::vector<float> coverage_cutoffs;
     };
 
     // A UV set a material reads. Geometry preparation builds PreparedPrimitive::uvs from a
     // material's list per primitive: a name wins when the primitive has a set of that name,
-    // else the index (PLAN 6.2).
+    // else the index.
     struct UvSet
     {
         uint32_t index = 0;
@@ -70,7 +70,7 @@ namespace prep
         std::vector<std::string> notes;     // load notes, in material order, one per kind
     };
 
-    // Roughness for a Phong exponent of 0 or more (PLAN 6.2). Shininess maps go through it per
+    // Roughness for a Phong exponent of 0 or more. Shininess maps go through it per
     // texel, so a map and a constant exponent agree.
     [[nodiscard]] float phong_roughness(float exponent);
 

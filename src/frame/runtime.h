@@ -1,7 +1,7 @@
 #pragma once
 
-// The scene runtime (PLAN 4.6): per-scene state that turns a prepared scene and the viewer's
-// frame input into a frame description each frame.
+// The scene runtime: per-scene state that turns a prepared scene and the viewer's frame
+// input into a frame description each frame.
 
 #include "src/frame/animation.h"
 #include "src/frame/deform.h"

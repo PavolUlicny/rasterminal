@@ -1,7 +1,7 @@
 #pragma once
 
-// The options table (OPTIONS.md): one entry per option generates the command-line flag, the
-// config-file key, --help, the help screen and the man page section, so they cannot disagree.
+// The options table: one entry per option generates the command-line flag, the config-file
+// key, --help, the help screen and the man page section, so they cannot disagree.
 
 #include <cstdint>
 #include <span>
@@ -23,7 +23,7 @@ namespace viewer
         Vector, // X,Y,Z
     };
 
-    // --help sections, in OPTIONS.md order. Developer options print under their own heading.
+    // --help sections, in print order. Developer options print under their own heading.
     enum class OptionSection : uint8_t
     {
         Files,
@@ -142,7 +142,7 @@ namespace viewer
         bool config = true; // settable from the config file; false for commands and --config itself
     };
 
-    // Every option in OPTIONS.md order, which keeps each section together.
+    // Every option in --help order, which keeps each section together.
     [[nodiscard]] std::span<const OptionInfo> options() noexcept;
     // Exact matches only: no prefixes, and a switch's `no-` form is not an entry.
     [[nodiscard]] const OptionInfo *find_option(std::string_view long_name) noexcept;

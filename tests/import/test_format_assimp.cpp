@@ -3366,8 +3366,8 @@ TEST(assimp_scene, animated_sheared_node_keeps_its_channels)
     ));
 }
 
-// An animated node's matrix becomes a TRS, which has no bottom row, so a NaN there used to be
-// dropped instead of failing the file.
+// An animated node's matrix becomes a TRS, which has no bottom row, so a NaN there must fail
+// the file before the conversion drops it.
 TEST(assimp_scene, animated_node_with_a_non_finite_bottom_row_fails)
 {
     std::string x = kXNodeAnimation;
@@ -3967,7 +3967,7 @@ TEST(assimp_scene, x3d_solid_resolves_character_references)
 }
 
 // A Shape without Appearance is drawn unlit in white. Assimp gives its mesh material 0, which
-// here is the red Shape's, so its solid="false" used to be lost to the red material's.
+// here is the red Shape's, so its solid="false" must not be lost to the red material's.
 TEST(assimp_scene, x3d_shape_without_appearance_is_unlit_white_with_its_own_sides)
 {
     const std::string triangle =

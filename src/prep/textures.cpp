@@ -212,7 +212,7 @@ namespace prep
                 out.linear = job.linear;
                 break;
             case scene::PixelFormat::RGBA16:
-                // 16-bit formats have no sRGB view, so sRGB use decodes them here (PLAN 5.11.2).
+                // 16-bit formats have no sRGB view, so sRGB use decodes them here.
                 out.format = job.srgb ? TexelFormat::RGBA16F : TexelFormat::RGBA16;
                 break;
             case scene::PixelFormat::RGBA32F:

@@ -215,7 +215,7 @@ inline Orbit exact_camera(const dvec3 &position, const dvec3 &target, const dvec
     return o;
 }
 
-// PLAN 5.1: the near plane follows the pivot distance, floored by the scene size.
+// The near plane follows the pivot distance, floored by the scene size.
 inline double orbit_near(double distance, double scene_radius) noexcept
 {
     return std::max(0.001 * distance, 1e-5 * scene_radius);

@@ -1,7 +1,6 @@
 #pragma once
 
-// Order-2 spherical harmonics of environment radiance and the shadow light derived from them
-// (PLAN 5.6.1 and 6.4).
+// Order-2 spherical harmonics of environment radiance and the shadow light derived from them.
 
 #include "src/math/linalg.h"
 #include "src/prep/cube_map.h"

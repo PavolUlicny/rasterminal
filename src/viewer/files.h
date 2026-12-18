@@ -1,6 +1,6 @@
 #pragma once
 
-// The file list (PLAN 7.1): the paths given, each directory expanded to the files in it that a
+// The file list: the paths given, each directory expanded to the files in it that a
 // loader claims by extension. Watching a file for changes on disk.
 
 #include "src/platform/expected.h"

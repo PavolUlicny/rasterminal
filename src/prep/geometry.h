@@ -1,9 +1,8 @@
 #pragma once
 
-// Turns every scene::Mesh into a PreparedMesh (PLAN 6.1): generated normals, MikkTSpace
-// tangents, the UV sets materials read, color set 0, edge masks and lists, cache-ordered
-// indices over vertices in first-use order, bounds, and morph targets and joint sets remapped to
-// the output vertices.
+// Turns every scene::Mesh into a PreparedMesh: generated normals, MikkTSpace tangents, the UV
+// sets materials read, color set 0, edge masks and lists, cache-ordered indices over vertices in
+// first-use order, bounds, and morph targets and joint sets remapped to the output vertices.
 
 #include "src/math/linalg.h"
 #include "src/prep/materials.h"

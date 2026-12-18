@@ -79,7 +79,8 @@ namespace
         std::string_view action;
     };
 
-    // CONTROLS.md, table by table, written down separately from src/input/default_bindings.h.
+    // The default bindings, table by table, written down separately from
+    // src/input/default_bindings.h.
     constexpr std::array CONTROLS_KEYS = {
         KeyRow{ "left", Layer::Orbit, "orbit-left" },
         KeyRow{ "right", Layer::Orbit, "orbit-right" },
@@ -175,7 +176,7 @@ TEST(input_bindings, defaults_match_controls)
         expect_text(action_name(bindings, bindings.find(row.gesture)), row.action);
     }
 
-    // Nothing beyond CONTROLS.md is bound, and no key twice in one layer.
+    // Nothing beyond these rows is bound, and no key twice in one layer.
     std::set<std::tuple<Layer, uint32_t, bool, bool>> keys_seen;
     std::set<MouseGesture> gestures_seen;
     size_t count = 0;

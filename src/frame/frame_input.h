@@ -22,7 +22,7 @@ namespace frame
         scene::Projection projection = scene::Projection::Perspective;
         double yfov = 0.6981317; // perspective, radians
         double ymag = 1.0;       // orthographic half height, world units
-        double znear = 0.01;     // per PLAN 5.1 for the camera's mode
+        double znear = 0.01;     // orbit_near or first_person_near in camera.h, by mode
     };
 
     struct FrameInput

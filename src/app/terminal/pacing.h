@@ -8,9 +8,9 @@ namespace app
 {
     using Clock = std::chrono::steady_clock;
 
-    // --max-fps while frames render continuously (PLAN 4.2): a frame starts no sooner than
-    // 1 / max-fps after the previous one started. Steady-clock ticks are integers, so the wait
-    // never goes through a floating-point duration.
+    // --max-fps while frames render continuously: a frame starts no sooner than 1 / max-fps
+    // after the previous one started. Steady-clock ticks are integers, so the wait never goes
+    // through a floating-point duration.
     class FramePacer
     {
       public:

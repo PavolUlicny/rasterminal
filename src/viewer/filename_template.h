@@ -1,7 +1,7 @@
 #pragma once
 
-// Filename templates for --output and --screenshot-file (OPTIONS.md): {model}, {n}, {frame},
-// {frame:N} and {date}, with {{ and }} for literal braces.
+// Filename templates for --output and --screenshot-file: {model}, {n}, {frame}, {frame:N}
+// and {date}, with {{ and }} for literal braces.
 
 #include "src/platform/expected.h"
 

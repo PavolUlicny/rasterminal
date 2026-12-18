@@ -52,7 +52,7 @@ namespace app
     // CPU backend.
     [[nodiscard]] bool lost_to_gpu(const Loaded &loaded, size_t i);
 
-    // The device job's result (PLAN 4.2 step 3).
+    // The device job's result.
     struct DeviceResult
     {
         platform::Expected<std::unique_ptr<render::Backend>, render::FallbackReason> backend =
@@ -67,12 +67,12 @@ namespace app
     // exception becomes the fallback reason.
     [[nodiscard]] DeviceResult create_device(const render::GpuOptions &options);
 
-    // PLAN 4.2 step 2, the load job: imports `file` and prepares it on `pool`. Once import
-    // succeeds, the environment the settings choose decodes and prepares on a thread of its own
-    // beside the scene's preparation when the pool has more than one slot, and after it
-    // otherwise. `progress` sees every stage, the environment's last, and once it is cancelled
-    // the call returns "<file>: cancelled" with the environment stopped. Errors are the whole
-    // message, as start's; `notes` gets the import's notes either way.
+    // The load job: imports `file` and prepares it on `pool`. Once import succeeds, the
+    // environment the settings choose decodes and prepares on a thread of its own beside the
+    // scene's preparation when the pool has more than one slot, and after it otherwise.
+    // `progress` sees every stage, the environment's last, and once it is cancelled the call
+    // returns "<file>: cancelled" with the environment stopped. Errors are the whole message,
+    // as start's; `notes` gets the import's notes either way.
     [[nodiscard]] platform::Expected<prep::PreparedScene, std::string> load_scene(
         const viewer::Settings &settings,
         const std::string &file,
@@ -84,17 +84,17 @@ namespace app
     // The pool size: -j, else the hardware threads.
     [[nodiscard]] size_t thread_count(const viewer::Settings &settings);
 
-    // PLAN 4.2 steps 2 to 4: the load job (import, then preparation, on `pool`) and, for
-    // --backend auto and gpu, the device job on its own thread, then the fallback and the upload.
-    // Where a failed device job falls back to the CPU, so does a GPU upload that throws. Progress
-    // goes to `line` while the jobs run, and the line is clear on return. Errors are the whole
-    // message to print after "rasterminal: ", possibly several lines; a device job still running
-    // when the load fails is waited for first.
+    // The load job (import, then preparation, on `pool`) and, for --backend auto and gpu, the
+    // device job on its own thread, then the fallback and the upload. Where a failed device job
+    // falls back to the CPU, so does a GPU upload that throws. Progress goes to `line` while the
+    // jobs run, and the line is clear on return. Errors are the whole message to print after
+    // "rasterminal: ", possibly several lines; a device job still running when the load fails is
+    // waited for first.
     //
-    // `losses` counts the GPU devices lost so far (PLAN 5.11.1). After one the device job runs
-    // again, and any GPU failure falls back to the CPU even with --backend gpu, since the run is
-    // already under way; after two the CPU backend runs. A device lost during the upload counts
-    // too: the upload goes on to a new device, made on this thread, or to the CPU.
+    // `losses` counts the GPU devices lost so far. After one the device job runs again, and any
+    // GPU failure falls back to the CPU even with --backend gpu, since the run is already under
+    // way; after two the CPU backend runs. A device lost during the upload counts too: the
+    // upload goes on to a new device, made on this thread, or to the CPU.
     [[nodiscard]] platform::Expected<std::unique_ptr<Loaded>, std::string> start(
         const viewer::Settings &settings,
         const std::string &file,

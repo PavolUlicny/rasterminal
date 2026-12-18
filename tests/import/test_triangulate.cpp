@@ -563,8 +563,8 @@ TEST(triangulate, degenerate_polygon_fans)
     ASSERT_TRUE(triangulate(line) == expected);
 }
 
-// Far above the 4096 corners the old quadratic ear search could afford, past which it fanned
-// and covered area outside every concave polygon.
+// Far above the 4096 corners a quadratic ear search could afford. Falling back to a fan there
+// would cover area outside every concave polygon.
 TEST(triangulate, huge_polygons_keep_their_area)
 {
     constexpr size_t count = 50000;
@@ -588,8 +588,8 @@ TEST(triangulate, huge_polygons_keep_their_area)
 }
 
 // Each spike runs out and back along one line: (4, 0) -> (0, 4) -> (2, 2) and
-// (0, 10) -> (4, 10) -> (2, 10). The old triangulator let the spikes block or admit the
-// wrong ears and covered up to 56 instead of 16.
+// (0, 10) -> (4, 10) -> (2, 10). Spikes that block or admit the wrong ears cover up to 56
+// instead of 16.
 TEST(triangulate, zero_width_spikes)
 {
     const std::vector<vec3> spikes = {
@@ -612,7 +612,7 @@ TEST(triangulate, zero_width_spikes)
     }
 
     // Turned out of the axis-aligned plane, rounding bends each spike into a sliver that may
-    // cross itself; the old exact flat test then admitted ears across the fold (area 48).
+    // cross itself; an exact flat test would admit ears across the fold (area 48).
     for (int step = 0; step < 64; step++)
     {
         const quat turn = quat::from_axis_angle(

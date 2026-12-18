@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 
-// The color-difference metric of the parity and reference comparisons (PLAN 9.3).
+// The color-difference metric of the parity and reference comparisons.
 namespace parity
 {
     struct Rgba8View

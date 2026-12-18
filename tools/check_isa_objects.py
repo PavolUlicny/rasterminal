@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the CPU backend's per-ISA objects for code that could run before dispatch (PLAN 5.10).
+"""Check the CPU backend's per-ISA objects for code that could run before dispatch.
 
   check_isa_objects.py [--nm NM] [--objdump OBJDUMP] MANIFEST
   check_isa_objects.py --self-test [--cxx CXX] [--nm NM] [--objdump OBJDUMP]

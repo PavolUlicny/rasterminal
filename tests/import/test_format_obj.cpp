@@ -477,7 +477,7 @@ TEST(obj_scene, texture_options)
     ASSERT_EQ(scene.textures[bump.texture].sampler, scene::NONE);
 }
 
-// An explicit -imfchan m or l is no longer the slot's default: m reads alpha and l luminance.
+// An explicit -imfchan m or l replaces the slot's default: m reads alpha and l luminance.
 // z (depth) has no channel, so the map keeps the slot's default and the statement goes to the
 // material's extras.
 TEST(obj_scene, imfchan_is_explicit)

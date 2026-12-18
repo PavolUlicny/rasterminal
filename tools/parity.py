@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the parity scenes and variants on each backend and compare the images (PLAN 9.3).
+"""Render the parity scenes and variants on each backend and compare the images.
 
   parity.py --rasterminal BIN --compare BIN --out DIR
             [--set parity|ci] [--scene NAME ...] [--variant NAME ...]
@@ -13,13 +13,13 @@ extra scenes its table entry names. The CPU image is compared with each GPU imag
 parity limits and with its reference under the reference limits. Images go to DIR/renders,
 difference images to DIR/diff, and the results to DIR/report.md and DIR/report.json.
 
-Every render passes --max-anisotropy 1: anisotropic filtering is implementation-defined (PLAN
-5.13), so it stays out of these comparisons and task 4.1 checks it separately.
+Every render passes --max-anisotropy 1: anisotropic filtering is implementation-defined, so it
+stays out of these comparisons and tests/render/test_texture_sampling.cpp checks it separately.
 
 The strips check runs on every GPU unless --no-strips-check turns it off. A one-frame bench of
 each base render reads the transparent nodes the frame needs; when there are any, the base
 renders again with RASTERMINAL_GPU_POOL_LIMIT at a third of them, which makes the transparent
-passes run in strips (PLAN 5.5). The image must equal the plain one, and a bench with the same
+passes run in strips. The image must equal the plain one, and a bench with the same
 cap must report strips and no truncated frame.
 
 A missing reference fails, unless pending.txt in the reference directory lists the scene as
@@ -63,8 +63,8 @@ class Variant:
     extra_scenes: tuple = ()
 
 
-# Every variant of PLAN 9.4. Defaults that are settled in the options table (pbr, culling,
-# the gradient background, khronos-neutral, AO off) are the base render; Solid's modes are
+# Every variant. Defaults that are settled in the options table (pbr, culling, the
+# gradient background, khronos-neutral, AO off) are the base render; Solid's modes are
 # spelled out so each one appears here.
 VARIANTS = (
     Variant("style-solid", ("--style", "solid", "--solid-lighting", "studio", "--solid-color", "material")),

@@ -1,7 +1,6 @@
 #pragma once
 
-// Morph targets and skinning on the CPU (PLAN 4.6), into FrameDesc::deformed. Internal to
-// src/frame.
+// Morph targets and skinning on the CPU, into FrameDesc::deformed. Internal to src/frame.
 
 #include "src/frame/frame_desc.h"
 #include "src/math/dlinalg.h"

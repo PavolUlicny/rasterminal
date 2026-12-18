@@ -195,8 +195,8 @@ TEST(launch, orthographic_free_camera)
     expect_near(camera_now.position, pose(camera->orbit).position, 0.0);
 }
 
-// PLAN 5.1: the orbit camera's near plane follows the pivot distance; first person uses the
-// scene size alone.
+// The orbit camera's near plane follows the pivot distance; first person uses the scene
+// size alone.
 TEST(launch, near_plane_per_camera_mode)
 {
     viewer::Settings settings;
@@ -261,7 +261,7 @@ TEST(launch, look_takes_every_setting)
     ASSERT_EQ(look.exposure, -1.5f);
     ASSERT_EQ(look.tone_mapper, frame::ToneMapper::Agx);
     ASSERT_EQ(look.background, frame::Background::Gradient);
-    // Background colors stay sRGB, since the gradient mixes them in sRGB (PLAN 5.9).
+    // Background colors stay sRGB, since the gradient mixes them in sRGB.
     expect_vec(look.background_colors[0], encoded({ 10, 20, 30 }));
     expect_vec(look.background_colors[1], encoded({ 40, 50, 60 }));
     ASSERT_TRUE(look.fxaa);
@@ -315,7 +315,7 @@ TEST(launch, look_provisional_defaults)
     expect_vec(flat.background_colors[1], encoded({ 1, 2, 3 }));
 }
 
-// PLAN 7.3: highlighting draws back faces whatever --cull says.
+// Highlighting draws back faces whatever --cull says.
 TEST(launch, back_face_highlight_overrides_cull)
 {
     viewer::Settings settings;
@@ -436,7 +436,7 @@ TEST(launch, the_default_animation_applies_only_when_asked)
     ASSERT_EQ(animation_for(settings), scene::NONE);
 }
 
-// PLAN 5.4.4: with --environment none and no direct light in use, the image would be black.
+// With --environment none and no direct light in use, the image would be black.
 TEST(launch, the_headlight_turns_on_when_nothing_else_lights_the_scene)
 {
     scene::Scene s;

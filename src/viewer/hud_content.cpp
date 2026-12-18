@@ -29,7 +29,7 @@ namespace viewer
         constexpr uint32_t VARIANT_PRIORITY = 60;
         constexpr uint32_t INSPECTION_PRIORITY = 50;
         constexpr uint32_t STYLE_PRIORITY = 40;
-        // The help hint outranks the tags: the key set is new, and the hint is how people find it.
+        // The help hint outranks the tags: it is how people find the keys.
         constexpr uint32_t HELP_PRIORITY = 39;
         constexpr uint32_t TAG_PRIORITY = 38;
 

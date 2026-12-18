@@ -1,6 +1,6 @@
 #pragma once
 
-// Turns finished images into terminal output, one implementation per graphics mode (PLAN 4.3):
+// Turns finished images into terminal output, one implementation per graphics mode:
 // src/output/blocks, kitty and sixel. A presenter only appends bytes; the terminal session
 // writes them, so presenters never touch the terminal.
 
@@ -34,7 +34,7 @@ namespace output
         // render_size is empty without the cell's pixel size.
         bool needs_cell_size = false;
         // The image reaches the terminal as 8-bit pixels without compression, so dithering it
-        // costs no bytes (PLAN 5.9).
+        // costs no bytes.
         bool dithers = false;
         // set_pixel_limit can change the image's size.
         bool pixel_limit = false;
@@ -43,8 +43,8 @@ namespace output
         uint32_t reserved_rows = 0;
     };
 
-    // A later GUI window presents a GPU image without readback (DECISIONS 2.5). That path gets
-    // its own entry point when it is built; nothing here assumes Image is the only input.
+    // Nothing here assumes Image is the only input: a GUI window would present a GPU image
+    // without readback, through an entry point of its own.
     class Presenter
     {
       public:

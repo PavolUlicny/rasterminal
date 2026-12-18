@@ -8,11 +8,11 @@
 
 namespace app
 {
-    // PLAN 4.2 for a terminal: startup with the progress line for the first of `files`, then step
-    // 5 (query the terminal, choose the presenter, enter the alternate screen) and the loop until
-    // quit. The file keys load the others in the background. Errors print to stderr, after the
-    // terminal is restored. The status goes through platform::finish_termination, which re-raises
-    // a terminating signal the loop stopped for.
+    // Starts up with the progress line for the first of `files`, then queries the terminal,
+    // chooses the presenter, enters the alternate screen and runs the loop until quit. The file
+    // keys load the others in the background. Errors print to stderr, after the terminal is
+    // restored. The status goes through platform::finish_termination, which re-raises a
+    // terminating signal the loop stopped for.
     [[nodiscard]] int run_interactive(
         const viewer::Settings &settings, const std::vector<std::string> &files, const input::Bindings &bindings
     );

@@ -7,8 +7,8 @@
 #include <cstdint>
 #include <span>
 
-// Blender's port expects the includer to define these (DECISIONS 1, MikkTSpace port). This is the
-// only translation unit that includes it, so the names stay here.
+// Blender's port expects the includer to define these. This is the only translation unit
+// that includes it, so the names stay here.
 using uint = unsigned int;
 // NOLINTBEGIN(cppcoreguidelines-macro-usage): the port's headers use them as macros.
 #define LIKELY(x) (x)

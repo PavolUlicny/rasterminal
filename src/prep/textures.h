@@ -1,6 +1,6 @@
 #pragma once
 
-// Turns the textures materials sample into prepared images, samplers and textures (PLAN 6.3).
+// Turns the textures materials sample into prepared images, samplers and textures.
 
 #include "src/prep/materials.h"
 #include "src/prep/prepared_scene.h"

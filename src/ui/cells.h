@@ -1,8 +1,8 @@
 #pragma once
 
 // Text laid out in character cells, independent of escape codes: the HUD and the help screen
-// produce it, a renderer draws it (terminal cells now, a GUI overlay later). Widths count
-// cells, so double-width characters take two.
+// produce it, a renderer draws it as terminal cells. Widths count cells, so double-width
+// characters take two.
 
 #include <cstdint>
 #include <string>

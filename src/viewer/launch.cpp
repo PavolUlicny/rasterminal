@@ -138,7 +138,7 @@ namespace viewer
 
         frame::BackFaces back_faces(const Settings &settings)
         {
-            // PLAN 7.3: highlighting draws back faces whatever --cull says.
+            // Highlighting draws back faces whatever --cull says.
             if (settings.backface_highlight)
             {
                 return frame::BackFaces::Highlighted;

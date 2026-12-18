@@ -1,9 +1,9 @@
 #pragma once
 
-// Shadow caster choice and shadow map fitting (PLAN 5.6.1 and 5.6.2): pure functions of the
-// lights, the scene bounds and the shadow anchor, which is the bounds' center. Positions here are
-// world space relative to the anchor, in double, so a map depends on neither the eye nor float
-// rounding of camera-relative values.
+// Shadow caster choice and shadow map fitting: pure functions of the lights, the scene bounds and
+// the shadow anchor, which is the bounds' center. Positions here are world space relative to the
+// anchor, in double, so a map depends on neither the eye nor float rounding of camera-relative
+// values.
 
 #include "src/frame/frame_desc.h"
 #include "src/math/dlinalg.h"

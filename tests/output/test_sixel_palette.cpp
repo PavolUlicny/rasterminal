@@ -603,7 +603,7 @@ TEST(sixel_palette, small_colour_change_refits)
 }
 
 // Deliberate: a colour on one sample keeps its old entry until the next refit. Refitting on
-// single samples made tiny models refit almost every frame.
+// single samples would make tiny models refit almost every frame.
 TEST(sixel_palette, one_changed_sample_keeps_the_palette)
 {
     Frame f(160, 120, {});

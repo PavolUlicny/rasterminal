@@ -751,7 +751,7 @@ namespace importer::assimp
 
             int blend_func = 0;
             const bool has_blend_func = get_blend_func(source, blend_func);
-            // An additive surface's opacity weighs the color it adds (PLAN 5.9). For LightWave,
+            // An additive surface's opacity weighs the color it adds. For LightWave,
             // Assimp writes the ADTR amount to OPACITY: "the color of the surface is added to the
             // color of the scene elements behind it in a proportion controlled by the additive
             // value" (LWO2 file format, ADTR). LightWave also dims what lies behind by the

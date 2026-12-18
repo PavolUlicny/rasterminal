@@ -1,6 +1,6 @@
 #pragma once
 
-// The default bindings of CONTROLS.md, keyed by the viewer's action names. An action with
+// The default key and mouse bindings, keyed by the viewer's action names. An action with
 // several bindings has several entries. Ctrl+C and Ctrl+Z are not bindings: the mapper reports
 // them as quit and suspend whatever the table says.
 

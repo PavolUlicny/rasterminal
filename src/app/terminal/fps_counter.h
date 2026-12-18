@@ -6,9 +6,9 @@
 
 namespace app
 {
-    // PLAN 4.2: frames rendered per second over the last second, updated twice a second. Only
-    // rendered frames count, and an update happens only when a frame was rendered since the last
-    // one, so an idle viewer keeps showing the last value.
+    // Frames rendered per second over the last second, updated twice a second. Only rendered
+    // frames count, and an update happens only when a frame was rendered since the last one, so
+    // an idle viewer keeps showing the last value.
     class FpsCounter
     {
       public:

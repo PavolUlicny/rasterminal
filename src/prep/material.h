@@ -54,7 +54,7 @@ namespace prep
         Blend,
     };
 
-    // How a blend-class fragment combines with what lies behind it (PLAN 5.9).
+    // How a blend-class fragment combines with what lies behind it.
     enum class BlendMode : uint8_t
     {
         Blend,
@@ -71,8 +71,8 @@ namespace prep
         OpacityTexture // times `opacity_texture` through its channel
     };
 
-    // Optional shading layers (PLAN 5.4.5). The order here is the order their hooks run in, on
-    // both backends. A material's layer mask has bit `1 << layer`.
+    // Optional shading layers. The order here is the order their hooks run in, on both
+    // backends. A material's layer mask has bit `1 << layer`.
     enum class Layer : uint8_t
     {
         Lightmap,
@@ -136,7 +136,7 @@ namespace prep
         AlphaClass alpha_class = AlphaClass::Opaque;
         BlendMode blend_mode = BlendMode::Blend;
         OpacitySource opacity_source = OpacitySource::Factor;
-        bool double_sided = true; // unstated sidedness is double-sided (OPTIONS.md, --cull)
+        bool double_sided = true; // unstated sidedness is double-sided, see --cull
         bool unlit = false;
         // Specular-glossiness: base_color holds the diffuse color, `specular` is F0 and
         // roughness is 1 - glossiness; metallic stays 0.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Render the CPU reference images and replace those that changed (PLAN 9.3).
+# Render the CPU reference images and replace those that changed.
 #   tools/update_references.sh BUILD_DIR [parity.py options, such as --scene NAME or --force]
 # Uses BUILD_DIR's rasterminal and rasterminal_compare and builds nothing. The references are the
 # CPU backend's images at the avx2 level, so the build must be a portable Release build and the

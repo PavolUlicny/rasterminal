@@ -361,9 +361,9 @@ namespace app
                 return draw(now);
             }
 
-            // PLAN 5.11.1: the lost backend goes at once, with the image it held, and nothing
-            // renders until a load installs into the next one. The first loss starts a new
-            // device; later ones leave the install a CPU backend to make. Returns the bar's
+            // The lost backend goes at once, with the image it held, and nothing renders
+            // until a load installs into the next one. The first loss starts a new device;
+            // later ones leave the install a CPU backend to make. Returns the bar's
             // message, which `going` begins.
             [[nodiscard]] std::string lose_device(std::string_view going)
             {
@@ -419,10 +419,9 @@ namespace app
 
             // Uploads `scene`, making a backend first when there is none; true when it made one.
             // A loss during the upload counts as the next loss, and `lost` gets its message. A GPU
-            // that cannot hold the scene
-            // gives way to the CPU as at startup: with --backend auto, or after a loss. Upload only
-            // reads the scene, so the CPU backend takes the same one. Other errors end the loop,
-            // since the backend may have dropped the old scene already.
+            // that cannot hold the scene gives way to the CPU as at startup: with --backend auto,
+            // or after a loss. Upload only reads the scene, so the CPU backend takes the same one.
+            // Other errors end the loop, since the backend may have dropped the old scene already.
             bool upload(const prep::PreparedScene &scene, std::vector<std::string> &lost)
             {
                 bool made = false;

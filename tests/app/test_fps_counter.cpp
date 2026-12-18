@@ -32,7 +32,7 @@ TEST(fps_counter, counts_the_frames_of_the_last_second)
     ASSERT_NEAR(fps.value().value_or(0.0), 25.0, 1.0);
 }
 
-// PLAN 4.2: twice a second while frames come, so frames in between leave the value alone.
+// Twice a second while frames come, so frames in between leave the value alone.
 TEST(fps_counter, updates_twice_a_second)
 {
     app::FpsCounter fps;

@@ -429,7 +429,7 @@ namespace app
             }
             catch (const render::DeviceLost &e)
             {
-                // As for a loss while rendering (PLAN 5.11.1): a new device, then the CPU.
+                // As for a loss while rendering: a new device, then the CPU.
                 out->backend.reset();
                 ++out->losses;
                 out->lost.emplace_back(e.what());

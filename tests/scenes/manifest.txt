@@ -1,4 +1,4 @@
-# Fixed scene set (bench/renderer/PLAN.md 9.4, 9.5), read by tools/fetch_scenes.py.
+# Fixed scene set for parity and performance runs, read by tools/fetch_scenes.py.
 #
 # sample-assets names the glTF-Sample-Assets commit every `sample` path is relative to (under
 # Models/). `fixture` paths are under tests/fixtures, `bench` paths under bench/ (not tracked),

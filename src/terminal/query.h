@@ -194,7 +194,7 @@ namespace platform
         bool synchronized_output = false;
         bool kitty_keyboard = false;
         bool pixel_mouse = false;
-        // tmux or GNU screen (DECISIONS 1, Multiplexers).
+        // tmux or GNU screen.
         bool multiplexer = false;
     };
 

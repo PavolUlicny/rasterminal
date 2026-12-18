@@ -1,7 +1,7 @@
 #pragma once
 
-// Animation playback (PLAN 4.6): the clock, keyframe sampling and posing node transforms and
-// morph weights. The playback range is public for the viewer; the rest is internal to src/frame.
+// Animation playback: the clock, keyframe sampling and posing node transforms and morph weights.
+// The playback range is public for the viewer; the rest is internal to src/frame.
 
 #include "src/math/dlinalg.h"
 #include "src/prep/prepared_scene.h"
@@ -50,7 +50,7 @@ namespace frame::detail
 
     // Plays the scene's animations onto node transforms and morph weights. Channels that drive a
     // node's translation, rotation, scale or weights play, through KHR_animation_pointer too;
-    // other pointer channels do not yet.
+    // other pointer channels are ignored.
     class Animator
     {
       public:

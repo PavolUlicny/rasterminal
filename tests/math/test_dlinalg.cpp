@@ -54,7 +54,7 @@ TEST(dvec3, normalize_zero_stays_zero)
     assert_vec_near(normalize(dvec3{}), {}, 0.0);
 }
 
-// The aggregate defaults are part of the scene IR's contract: scene code brace-initializes them.
+// The aggregate defaults are part of the scene's contract: scene code brace-initializes them.
 TEST(dlinalg, defaults_are_identity)
 {
     const dquat q;

@@ -258,7 +258,7 @@ class HeadlessTest(unittest.TestCase):
         self.assertEqual(alphas[-1], 0)
         self.assertIn(255, alphas)
 
-    # The CPU backend's image does not depend on the thread count (PLAN 5.10). The environment
+    # The CPU backend's image does not depend on the thread count. The environment
     # background is the case whose rows the pool splits.
     def test_thread_count_does_not_change_the_image(self):
         common = ["--backend", "cpu", "--size", "320x200", "--background", "environment"]
@@ -304,9 +304,9 @@ class HeadlessTest(unittest.TestCase):
         self.skip_without_gpu(proc)
         return proc, path
 
-    # The backgrounds are byte-identical on both backends (task 3.1a). Shaded pixels may differ by
-    # one code from float rounding, and coverage of pixels on triangle edges may differ (PLAN
-    # 5.13), a few pixels of this image.
+    # The backgrounds are byte-identical on both backends. Shaded pixels may differ by one code
+    # from float rounding, and coverage of pixels on triangle edges may differ, a few pixels of
+    # this image.
     def test_gpu_png_matches_cpu(self):
         gpu, gpu_path = self.gpu_run("gpu.png", "--size", "64x48")
         self.assert_ok(gpu)
@@ -319,9 +319,9 @@ class HeadlessTest(unittest.TestCase):
                         if max(abs(a - b) for a, b in zip(g[x:x + 3], c[x:x + 3])) > 1)
         self.assertLessEqual(differing, 16)
 
-    # Textures that miss the GPU memory budget load at a smaller size with a note (PLAN 5.11.1).
-    # The budget is 12 MiB above the sizes a failing upload names, each rounded up to a mebibyte:
-    # the 2048 by 2048 texture takes 21 MiB with its chain, and 5 MiB from level 1 on.
+    # Textures that miss the GPU memory budget load at a smaller size with a note. The budget is
+    # 12 MiB above the sizes a failing upload names, each rounded up to a mebibyte: the 2048 by
+    # 2048 texture takes 21 MiB with its chain, and 5 MiB from level 1 on.
     def test_gpu_memory_budget_note(self):
         two_color_png(self.tmp / "texture.png", 2048)
         model = self.tmp / "quad.gltf"
@@ -402,8 +402,8 @@ class HeadlessTest(unittest.TestCase):
         self.assert_ok(proc)
         return json.loads(proc.stdout), proc.stderr.decode(errors="replace")
 
-    # bench/renderer/perf.py reads render_ms, render_p95_ms, load_ms, and with a presenter
-    # encode_ms and bytes; without one, encode_ms must be absent so it compares render times.
+    # Performance scripts read render_ms, render_p95_ms, load_ms, and with a presenter
+    # encode_ms and bytes; without one, encode_ms must be absent so they compare render times.
     def test_bench_json(self):
         report, text = self.bench()
         for key in ("render_ms", "render_p95_ms", "render_max_ms", "readback_ms", "update_ms", "load_ms",

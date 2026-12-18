@@ -1,9 +1,9 @@
 #pragma once
 
-// Everything both backends need from a loaded file, built once per load by preparation
-// (PLAN 6) and uploaded with render::Backend::upload. Backend-neutral: no GPU layout and no SIMD
-// layout beyond the tail of an RGBA8 image. The frame module reads the scene metadata every
-// frame to produce a frame::FrameDesc.
+// Everything both backends need from a loaded file, built once per load by preparation and
+// uploaded with render::Backend::upload. Backend-neutral: no GPU layout and no SIMD layout
+// beyond the tail of an RGBA8 image. The frame module reads the scene metadata every frame
+// to produce a frame::FrameDesc.
 
 #include "src/math/linalg.h"
 #include "src/prep/material.h"
@@ -47,7 +47,7 @@ namespace prep
     };
 
     // Primitives at most this many triangles (or points, or segments). The transparent node
-    // stores the primitive index in 30 bits beside a 2-bit blend mode (PLAN 5.5).
+    // stores the primitive index in 30 bits beside a 2-bit blend mode.
     inline constexpr uint32_t MAX_PRIMITIVE_ELEMENTS = 1u << 30u;
 
     // Separate arrays per stream. Positions are relative to the source scene::Mesh::origin, as
@@ -57,10 +57,10 @@ namespace prep
         scene::Topology topology = scene::Topology::Triangles;
         // positions.size() as preparation made it. Frame reads this, not the positions, to tell a
         // primitive with vertices, since after a GPU upload the app drops the positions of
-        // primitives frame does not deform (PLAN 4.2 step 4).
+        // primitives frame does not deform.
         size_t vertex_count = 0;
         std::vector<vec3> positions;
-        std::vector<vec3> normals; // generated where the file had none (PLAN 6.1)
+        std::vector<vec3> normals; // generated where the file had none
         // Filled when any material the primitive can use, through variants too, samples a
         // normal map; w is the handedness sign, bitangent = w * cross(normal, xyz).
         std::vector<vec4> tangents;
@@ -118,8 +118,8 @@ namespace prep
         size_t offset = 0; // bytes into PreparedImage::texels, layer 0; layers follow each other
     };
 
-    // A decoded image with its full mip chain (PLAN 6.3), level 0 first. Cube maps have six
-    // layers per level, +X -X +Y -Y +Z -Z.
+    // A decoded image with its full mip chain, level 0 first. Cube maps have six layers
+    // per level, +X -X +Y -Y +Z -Z.
     struct PreparedImage
     {
         TexelFormat format = TexelFormat::RGBA8;
@@ -154,7 +154,7 @@ namespace prep
         Filter mip = Filter::Linear;
         Wrap wrap_u = Wrap::Repeat;
         Wrap wrap_v = Wrap::Repeat;
-        float anisotropy = 8.0f; // 1 turns it off; at most 8 on both backends (PLAN 5.13)
+        float anisotropy = 8.0f; // 1 turns it off; at most 8 on both backends
     };
 
     // An image read through a sampler, as glTF textures are. Several textures may share an
@@ -165,7 +165,7 @@ namespace prep
         uint32_t sampler = 0;
     };
 
-    // A prepared environment (PLAN 6.4): the default one, a user's file, or a file's
+    // A prepared environment: the default one, a user's file, or a file's
     // EXT_lights_image_based.
     struct Environment
     {
@@ -177,8 +177,8 @@ namespace prep
         // the background from specular level 0.
         PreparedImage background;
         std::array<vec3, 9> irradiance = {}; // order-2 SH of the radiance, linear
-        // The derived shadow light (PLAN 5.6.1): direction toward the light, its color, and the
-        // SH of the irradiance with that light removed.
+        // The derived shadow light: direction toward the light, its color, and the SH of
+        // the irradiance with that light removed.
         vec3 light_direction = { 0.0f, 1.0f, 0.0f };
         vec3 light_color = { 0.0f, 0.0f, 0.0f };
         std::array<vec3, 9> ambient = {};
@@ -190,7 +190,7 @@ namespace prep
     struct PreparedScene
     {
         std::vector<PreparedMesh> meshes;
-        std::vector<Material> materials;   // [0] is the default material (DECISIONS 2.6)
+        std::vector<Material> materials;   // [0] is the default material
         std::vector<uint32_t> layer_table; // parameter blocks, see Material::layer_offset
         std::vector<PreparedImage> images;
         std::vector<Sampler> samplers;
@@ -210,8 +210,8 @@ namespace prep
 
         std::vector<std::string> notes; // load notes for the HUD and --info
 
-        // Set once the data an upload copied has been freed (PLAN 4.2 step 4). Backends refuse
-        // to upload such a scene: its environments keep their level layouts without texels.
+        // Set once the data an upload copied has been freed. Backends refuse to upload such
+        // a scene: its environments keep their level layouts without texels.
         bool upload_data_dropped = false;
     };
 } // namespace prep

@@ -464,9 +464,9 @@ namespace prep
             return kind == scene::SmoothingKind::Ids ? a == b : (a & b) != 0;
         }
 
-        // Area-weighted normals per corner (PLAN 6.1). A face's normal at a point is the sum of
-        // the area normals of the faces around that point it is not separated from, so faces that
-        // see the same neighbours get bit-identical sums.
+        // Area-weighted normals per corner. A face's normal at a point is the sum of the area
+        // normals of the faces around that point it is not separated from, so faces that see the
+        // same neighbours get bit-identical sums.
         CornerNormals smooth_normals(
             const NormalInput &in, std::span<const vec3> area, std::span<const vec3> units, platform::ThreadPool *pool
         )

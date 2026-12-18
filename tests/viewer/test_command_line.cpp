@@ -297,9 +297,8 @@ TEST(viewer_command_line, numbers)
     expect_error({ "--yaw" }, "--yaw: needs a value");
 }
 
-// The grammar of std::from_chars in its general format, which the parser held before and must
-// keep: no '+', whitespace or hexadecimal, infinity and NaN as words, and a nonzero value that
-// rounds to zero is out of range.
+// The grammar of std::from_chars in its general format: no '+', whitespace or hexadecimal,
+// infinity and NaN as words, and a nonzero value that rounds to zero is out of range.
 TEST(viewer_command_line, number_grammar)
 {
     const auto exposure = [](std::string_view text) { return settings_of({ "--exposure", text }).exposure; };
@@ -430,7 +429,7 @@ TEST(viewer_command_line, words)
     expect_error({ "--style", "flat" }, "--style: 'flat' is not one of pbr, solid, unlit, wireframe");
     expect_error({ "--style=PBR" }, "--style: 'PBR' is not one of pbr, solid, unlit, wireframe");
     expect_error({ "--up", "y" }, "--up: 'y' is not one of +y, -y, +x, -x, +z, -z");
-    // The 24bit spelling is gone.
+    // 24bit is not an alias of truecolor.
     expect_error({ "--color", "24bit" }, "--color: '24bit' is not one of auto, truecolor, 256");
     expect_error({ "--style" }, "--style: needs a value");
 }

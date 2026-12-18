@@ -8,9 +8,9 @@
 
 namespace app
 {
-    // The startup progress on one stderr line, rewritten in place (PLAN 4.2). Disabled when the
-    // stream is not a terminal, so redirected output stays clean. Plain carriage returns and
-    // spaces move and blank the line, which every console handles without escape sequences.
+    // The startup progress on one stderr line, rewritten in place. Disabled when the stream
+    // is not a terminal, so redirected output stays clean. Plain carriage returns and spaces
+    // move and blank the line, which every console handles without escape sequences.
     class ProgressLine
     {
       public:

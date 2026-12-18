@@ -200,7 +200,7 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertIn(("points", "", "cpu/cpu-baseline", "pass"), self.summary(report))
 
     def test_every_render_turns_anisotropic_filtering_off(self):
-        # The limits assume it: anisotropic filtering is implementation-defined (PLAN 5.13).
+        # The limits assume it: anisotropic filtering is implementation-defined.
         self.place("Cameras")
         self.pend("scene Cameras 6.2 scene cameras", "scene points 5.4 points")
         proc, _, calls = self.run_parity({"cameras": 2}, "--scene", "Cameras", "--scene", "points", "--backends",

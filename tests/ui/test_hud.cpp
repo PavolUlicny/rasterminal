@@ -74,7 +74,7 @@ namespace
     }
 } // namespace
 
-// The widths PLAN 7.4 names; these rows are what the phase 3 check-in shows.
+// The full bar and the narrow widths where fields drop out.
 TEST(ui_hud, full_state_at_each_breakpoint)
 {
     const std::vector<ui::Field> bar = full_bar();

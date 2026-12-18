@@ -1692,8 +1692,8 @@ TEST(fbx_scene, point_not_finite_is_named)
 }
 
 // ufbx folds pivots into the node transform and moves the geometric transform, and a scale
-// that a child ignoring parent scale needs, to helper nodes, so these used to surface as a
-// translation of the node or of a helper.
+// that a child ignoring parent scale needs, to helper nodes, so the error must name the
+// property rather than a translation of the node or of a helper.
 TEST(fbx_scene, transform_property_not_finite_is_named)
 {
     const struct
@@ -1745,7 +1745,7 @@ TEST(fbx_scene, transform_property_not_finite_is_named)
 }
 
 // The inverse bind matrix is derived from Transform, or from TransformLink when Transform is
-// all zero, so either one used to surface as skins[0].inverse_bind_matrices[0].
+// all zero, so the error must name the matrix rather than skins[0].inverse_bind_matrices[0].
 TEST(fbx_scene, cluster_matrix_not_finite_is_named)
 {
     const std::string identity = "a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1";
@@ -3359,7 +3359,7 @@ TEST(fbx_scene, lod_group)
     ASSERT_TRUE(has_note(below, "LOD group 'Lod': Thresholds|Level0 is negative, thresholds are empty"));
 
     // ufbx counts the third child as a level and reads the absent switch to it as 0, which
-    // used to be reported as out of order.
+    // must not be reported as out of order.
     std::string missing = kLodObjects;
     const size_t line = missing.find(level1);
     ASSERT_TRUE(line != std::string::npos);

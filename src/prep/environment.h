@@ -1,6 +1,6 @@
 #pragma once
 
-// Environments for image-based light and the split-sum BRDF table (PLAN 6.4).
+// Environments for image-based light and the split-sum BRDF table.
 
 #include "src/math/linalg.h"
 #include "src/platform/expected.h"

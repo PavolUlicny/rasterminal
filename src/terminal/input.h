@@ -136,7 +136,7 @@ namespace terminal
         // Lock state is not part of a chord.
         inline constexpr uint8_t LOCK_MODIFIERS = modifier_bit(Modifier::CapsLock) | modifier_bit(Modifier::NumLock);
 
-        // Ctrl plus one letter, matched on the base-layout key when the key is not ASCII (PLAN 7.3).
+        // Ctrl plus one letter, matched on the base-layout key when the key is not ASCII.
         constexpr bool is_ctrl_chord(const KeyEvent &event, uint32_t letter)
         {
             const uint32_t pressed = event.key < 0x80 ? event.key : event.base;

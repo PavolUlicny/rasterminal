@@ -51,8 +51,8 @@ namespace
 
 TEST(viewer_options, table_lists_options_md_in_order)
 {
-    // OPTIONS.md's option tables, top to bottom. Keep in step with that file: the table is the
-    // only list the program reads, so this is where a drift between them shows.
+    // Every option in --help order, written down separately from the table in
+    // src/viewer/options.cpp, so an option added, dropped or moved by mistake shows here.
     const std::array<std::string_view, 79> expected = {
         // Files and modes
         "output", "output-fps", "size", "info", "formats", "screenshot-file", "screenshot-size", "up", "watch",
@@ -141,7 +141,7 @@ TEST(viewer_options, entries_follow_the_naming_rules)
         }
         for (const std::string_view word : option.words)
         {
-            // --up's words are signed axes, which OPTIONS.md spells with the sign.
+            // --up's words are signed axes, spelled with the sign.
             const bool valid = option.option == viewer::Option::Up
                                    ? word.size() == 2 && (word[0] == '+' || word[0] == '-') &&
                                          std::string_view("xyz").find(word[1]) != std::string_view::npos

@@ -1,8 +1,8 @@
 #pragma once
 
-// The viewer state that actions change (PLAN 7.1): the camera, HUD and help visibility,
-// transient messages, and the frame input the next frame is drawn from. Knows no keys, escape
-// codes or pixels; the app maps input to actions and draws what this state says.
+// The viewer state that actions change: the camera, HUD and help visibility, transient
+// messages, and the frame input the next frame is drawn from. Knows no keys, escape codes or
+// pixels; the app maps input to actions and draws what this state says.
 
 #include "src/frame/frame_desc.h"
 #include "src/frame/frame_input.h"

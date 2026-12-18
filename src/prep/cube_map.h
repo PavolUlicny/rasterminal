@@ -1,6 +1,6 @@
 #pragma once
 
-// Float cube maps and equirectangular images for environment preparation (PLAN 6.4). Linear RGB,
+// Float cube maps and equirectangular images for environment preparation. Linear RGB,
 // full float range; only the stored PreparedImage is half float.
 
 #include "src/math/linalg.h"

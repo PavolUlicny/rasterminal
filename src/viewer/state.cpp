@@ -31,10 +31,10 @@ namespace viewer
 {
     namespace
     {
-        // B's order (CONTROLS.md).
+        // The order B steps through.
         constexpr std::array BACKGROUNDS = { frame::Background::Gradient, frame::Background::Color,
                                              frame::Background::Environment };
-        // M's, I's and K's orders (CONTROLS.md).
+        // The orders M, I and K step through.
         constexpr std::array STYLES = { frame::Style::Pbr, frame::Style::Solid, frame::Style::Unlit,
                                         frame::Style::Wireframe };
         constexpr std::array INSPECTIONS = { frame::Inspect::None, frame::Inspect::BaseColor, frame::Inspect::Normals,
@@ -81,7 +81,7 @@ namespace viewer
             return axis == scene::Axis::PosZ ? "+z" : "+y";
         }
 
-        // `,` and `.` step the animation by one frame at this rate (PLAN 4.6).
+        // `,` and `.` step the animation by one frame at this rate.
         constexpr double STEP_SECONDS = 1.0 / 30.0;
         // `<` and `>` halve and double the speed within these magnitudes.
         constexpr double SLOWEST = 1.0 / 64.0;

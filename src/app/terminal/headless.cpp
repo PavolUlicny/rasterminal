@@ -88,7 +88,7 @@ namespace app
         const viewer::FilenameTemplate &name = *parsed;
         platform::ThreadPool pool(thread_count(settings));
         frame::Look first_look = viewer::launch_look(settings, viewer::PNG_DEFAULTS);
-        first_look.dither = true; // PNG output dithers (PLAN 5.9)
+        first_look.dither = true; // PNG output dithers
 
         ProgressLine line(stderr, platform::is_tty(2));
         auto started = start(settings, file, pool, line, 0);
@@ -151,9 +151,9 @@ namespace app
                 }
                 catch (const render::DeviceLost &e)
                 {
-                    // PLAN 5.11.1: the scene loads again into the next backend, which renders this
-                    // frame and the rest. The old runtime, scene and backend go first, so no two
-                    // scenes or backends are held at once.
+                    // The scene loads again into the next backend, which renders this frame and
+                    // the rest. The old runtime, scene and backend go first, so no two scenes
+                    // or backends are held at once.
                     ++losses;
                     line.clear();
                     note(

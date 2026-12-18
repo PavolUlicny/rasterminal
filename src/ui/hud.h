@@ -1,8 +1,7 @@
 #pragma once
 
-// The HUD model (DECISIONS 1, HUD model and HUD content): fields with a priority and a minimum
-// width, laid out in columns for a width in cells. The app fills the fields from viewer state;
-// this module decides which fit.
+// The HUD model: fields with a priority and a minimum width, laid out in columns for a width
+// in cells. The app fills the fields from viewer state; this module decides which fit.
 
 #include "src/ui/cells.h"
 
