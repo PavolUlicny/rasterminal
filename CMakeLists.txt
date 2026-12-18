@@ -216,6 +216,10 @@ function(rasterminal_add_assimp)
   endif()
 endfunction()
 rasterminal_add_assimp()
+# A 64-bit time_t on 32-bit glibc 2.34 and later, for dates after January 2038; inert elsewhere.
+# glibc accepts it only with _FILE_OFFSET_BITS=64, which Assimp's zlib undefines, so it starts
+# after Assimp. No time_t crosses into Assimp.
+add_compile_definitions(_TIME_BITS=64)
 # Every miniz consumer must see the same API configuration. The project uses only direct
 # deflate and inflate, including mz_uncompress in tests.
 add_compile_definitions(MINIZ_NO_ZLIB_COMPATIBLE_NAMES MINIZ_NO_STDIO MINIZ_NO_ARCHIVE_APIS)

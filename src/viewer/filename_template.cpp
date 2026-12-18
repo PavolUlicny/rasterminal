@@ -157,6 +157,13 @@ namespace viewer
         }
     }
 
+    // glibc has a 64-bit time_t on 32-bit targets from 2.34, with _TIME_BITS=64. <ctime> brings
+    // the version macros, which no public header declares.
+    // NOLINTNEXTLINE(misc-include-cleaner)
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
+    static_assert(sizeof(std::time_t) == 8, "64-bit time_t required; build with -D_TIME_BITS=64");
+#endif
+
     std::string template_date(std::time_t time)
     {
         std::tm local{};
