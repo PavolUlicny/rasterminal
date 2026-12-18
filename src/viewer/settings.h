@@ -128,7 +128,7 @@ namespace viewer
         // Files and modes
         std::optional<std::string> output; // "-" is stdout
         uint32_t output_fps = 30;
-        std::optional<PixelSize> size; // unset: the terminal's size, 1920x1080 with --output
+        PixelSize size = { 1920, 1080 }; // of the --output image
         std::string screenshot_file = "{model}_{n}.png";
         std::optional<PixelSize> screenshot_size; // unset: the view's aspect at 1080 pixels high
         scene::Axis up = scene::Axis::PosY;

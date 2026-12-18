@@ -71,9 +71,9 @@ namespace viewer
                 .option = Option::Size,
                 .name = "size",
                 .kind = ValueKind::Size,
-                .default_text = "the terminal size, 1920x1080 with --output",
+                .default_text = "1920x1080",
                 .value_name = "WxH",
-                .help = "Output size in pixels, each side from 1 to 16384.",
+                .help = "Size of the --output image in pixels, each side from 1 to 16384.",
                 .section = FILES,
             },
             OptionInfo{

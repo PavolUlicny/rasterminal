@@ -124,7 +124,8 @@ TEST(viewer_command_line, defaults_match_options_md)
     ASSERT_FALSE(s.show_fps || s.edges || s.flat_shading || s.spin || s.first_person || s.bench_json || s.play);
     // Measured, auto and "the file's default" stay unset.
     ASSERT_FALSE(s.fxaa || s.ao || s.edge_color || s.background_color || s.supersample || s.sixel_colors);
-    ASSERT_FALSE(s.threads || s.gpu || s.camera || s.variant || s.size || s.screenshot_size || s.bench);
+    ASSERT_FALSE(s.threads || s.gpu || s.camera || s.variant || s.screenshot_size || s.bench);
+    ASSERT_TRUE(s.size.width == 1920u && s.size.height == 1080u);
     ASSERT_FALSE(s.animation_time.has_value());
     ASSERT_TRUE(s.environment.source == viewer::EnvironmentSource::Default);
     ASSERT_TRUE(s.animation.select == viewer::AnimationSelect::Default);
@@ -485,7 +486,7 @@ TEST(viewer_command_line, paths)
 TEST(viewer_command_line, sizes)
 {
     const auto size = settings_of({ "--size", "1x1" }).size;
-    ASSERT_TRUE(size && size->width == 1 && size->height == 1);
+    ASSERT_TRUE(size.width == 1 && size.height == 1);
     const auto large = settings_of({ "--screenshot-size=16384x16384" }).screenshot_size;
     ASSERT_TRUE(large && large->width == 16384 && large->height == 16384);
     const auto bench = settings_of({ "--bench-size", "640x480" }).bench_size;

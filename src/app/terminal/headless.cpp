@@ -33,7 +33,6 @@ namespace app
 {
     namespace
     {
-        constexpr viewer::PixelSize DEFAULT_OUTPUT_SIZE = { 1920, 1080 };
         // Over 90 hours at 30 fps: a longer sequence comes from a mistaken option, as a tiny
         // --animation-speed.
         constexpr uint64_t MAX_SEQUENCE_FRAMES = 10'000'000;
@@ -79,7 +78,7 @@ namespace app
 
     int render_output(const viewer::Settings &settings, const std::string &path, const std::string &file)
     {
-        const viewer::PixelSize size = settings.size.value_or(DEFAULT_OUTPUT_SIZE);
+        const viewer::PixelSize size = settings.size;
         auto parsed = viewer::FilenameTemplate::parse(path);
         if (!parsed)
         {
