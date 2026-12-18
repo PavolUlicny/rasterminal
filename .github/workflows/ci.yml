@@ -343,6 +343,46 @@ jobs:
           $files = (Get-ChildItem -Recurse -File $stage).Count
           if ($files -ne 4) { throw "the package holds $files files, not 4" }
 
+  # MinGW-w64 builds the PE target with the GNU flags and embeds the manifest through a resource
+  # script, which no MSVC job covers. UCRT64 links the same C runtime as MSVC, and -static leaves
+  # out the MinGW runtime DLLs. The GPU tests skip here: lavapipe runs them in the MSVC jobs.
+  mingw:
+    name: windows-latest mingw-w64 Release portable=ON
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/slangc
+
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ninja
+
+      - name: Put the toolchain on PATH
+        shell: bash
+        run: cygpath -w '${{ steps.msys2.outputs.msys2-location }}/ucrt64/bin' >> "$GITHUB_PATH"
+
+      - name: Configure
+        shell: bash
+        run: >
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON
+          -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_EXE_LINKER_FLAGS=-static
+
+      - name: Build
+        shell: bash
+        run: cmake --build build -j4 --target rasterminal rasterminal_tests
+
+      - name: Enable long paths
+        run: reg add HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v LongPathsEnabled /t REG_DWORD /d 1 /f
+
+      - name: Test
+        shell: bash
+        run: ctest --test-dir build --output-on-failure
+
   # The Linux release build of release.yml, on every push, so a tag is never the first to run it.
   release-linux:
     name: release / linux ${{ matrix.arch }} manylinux_2_28
