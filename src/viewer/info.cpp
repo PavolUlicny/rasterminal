@@ -4,6 +4,7 @@
 #include "src/import/diagnostics.h"
 #include "src/import/import.h"
 #include "src/import/resources.h"
+#include "src/platform/limits.h"
 #include "src/platform/stack_thread.h"
 #include "src/platform/thread_pool.h"
 #include "src/scene/image.h"
@@ -23,7 +24,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <thread>
 
 namespace viewer
 {
@@ -355,7 +355,7 @@ namespace viewer
 
     int print_info(std::span<const std::string> files, const Settings &settings, std::FILE *out, std::FILE *err)
     {
-        const size_t threads = settings.threads.value_or(std::max(std::thread::hardware_concurrency(), 1u));
+        const size_t threads = settings.threads.value_or(platform::cpu_limit());
         platform::ThreadPool pool(threads);
         importer::ImportOptions options;
         options.pool = &pool;

@@ -3,7 +3,7 @@
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/platform/expected.h"
-#include "src/platform/memory.h"
+#include "src/platform/limits.h"
 #include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/prepared_scene.h"
@@ -67,7 +67,7 @@ namespace render
         // `arena_bytes` when that is not 0.
         size_t arena_limit(size_t slots, uint64_t arena_bytes)
         {
-            uint64_t bytes = cpu::memory_budget(platform::physical_memory()) / 4 / std::max<size_t>(slots, 1);
+            uint64_t bytes = cpu::memory_budget(platform::memory_limit()) / 4 / std::max<size_t>(slots, 1);
             if (arena_bytes != 0)
             {
                 bytes = std::min(bytes, arena_bytes);
@@ -268,7 +268,7 @@ namespace render
                 m_shadows.clear();
                 m_queries.clear();
                 m_query_tile = NO_TILE;
-                m_shade.upload(scene, cpu::memory_budget(platform::physical_memory()), m_pool, progress);
+                m_shade.upload(scene, cpu::memory_budget(platform::memory_limit()), m_pool, progress);
                 m_scene = &scene;
             }
 
@@ -492,7 +492,7 @@ namespace render
             // environments take.
             [[nodiscard]] Limits limits() const override
             {
-                const uint64_t budget = cpu::memory_budget(platform::physical_memory());
+                const uint64_t budget = cpu::memory_budget(platform::memory_limit());
                 const uint64_t used = std::min(budget, m_shade.bytes());
                 return { .max_dimension = MAX_DIMENSION,
                          .target_budget = budget - used,
@@ -898,11 +898,10 @@ namespace render
         };
     } // namespace
 
-    // Half the physical memory: the scene, the presenter and the rest of the system keep the
-    // other half.
-    uint64_t cpu::memory_budget(uint64_t physical_memory, size_t pointer_bytes) noexcept
+    // Half the memory: the scene, the presenter and the rest of the system keep the other half.
+    uint64_t cpu::memory_budget(uint64_t memory, size_t pointer_bytes) noexcept
     {
-        const uint64_t half = (physical_memory != 0 ? physical_memory : FALLBACK_MEMORY) / 2;
+        const uint64_t half = (memory != 0 ? memory : FALLBACK_MEMORY) / 2;
         return pointer_bytes <= 4 ? std::min(half, ADDRESS_SPACE_BUDGET_32) : half;
     }
 

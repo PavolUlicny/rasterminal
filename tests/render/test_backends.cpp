@@ -5,7 +5,7 @@
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
 #include "src/platform/expected.h"
-#include "src/platform/memory.h"
+#include "src/platform/limits.h"
 #include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/cube_map.h"
@@ -1049,7 +1049,7 @@ TEST(backends, limits_and_info)
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     const render::Limits cpu_limits = cpu->limits();
     ASSERT_EQ(cpu_limits.max_dimension, 16384u);
-    const uint64_t memory = platform::physical_memory();
+    const uint64_t memory = platform::memory_limit();
     ASSERT_TRUE(memory > 0);
     ASSERT_EQ(cpu_limits.target_budget, render::cpu::memory_budget(memory));
     ASSERT_EQ(cpu_limits.target_bytes_per_pixel, 9u);

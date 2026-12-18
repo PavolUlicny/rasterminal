@@ -1,6 +1,7 @@
 #include "src/terminal/color.h"
 
 #include "src/platform/control.h"
+#include "src/platform/limits.h"
 #include "src/terminal/cielab.h"
 
 #include <algorithm>
@@ -80,7 +81,7 @@ namespace
 
         // Parallel construction measures about 7 ms versus 50 ms serial. On spawn failure,
         // join workers before the deterministic serial rescan.
-        const unsigned n_threads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+        const unsigned n_threads = static_cast<unsigned>(std::min<size_t>(platform::cpu_limit(), 8));
         bool serial = n_threads <= 1;
         std::vector<std::thread> workers;
         if (!serial)

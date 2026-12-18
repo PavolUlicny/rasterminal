@@ -8,6 +8,7 @@
 #include "src/import/import.h"
 #include "src/import/resources.h"
 #include "src/platform/expected.h"
+#include "src/platform/limits.h"
 #include "src/platform/progress.h"
 #include "src/platform/stack_thread.h"
 #include "src/platform/thread_pool.h"
@@ -18,7 +19,6 @@
 #include "src/scene/image.h"
 #include "src/viewer/settings.h"
 
-#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -28,7 +28,6 @@
 #include <optional>
 #include <ratio>
 #include <string>
-#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -333,7 +332,7 @@ namespace app
 
     size_t thread_count(const viewer::Settings &settings)
     {
-        return settings.threads.value_or(std::max(std::thread::hardware_concurrency(), 1U));
+        return settings.threads.value_or(platform::cpu_limit());
     }
 
     platform::Expected<std::unique_ptr<Loaded>, std::string> start(
