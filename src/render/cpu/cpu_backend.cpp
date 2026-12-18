@@ -59,6 +59,21 @@ namespace render
         // thread stacks and the scene share and fragment, so half of a larger machine's memory
         // passes the fit check and then fails to allocate.
         constexpr uint64_t ADDRESS_SPACE_BUDGET_32 = uint64_t{ 1 } << 30U;
+        // A transparent fragment and its index in the composite's order.
+        constexpr uint64_t FRAGMENT_BYTES = sizeof(cpu::Fragment) + sizeof(uint32_t);
+
+        // The fragments one slot's arena may hold: the slots' arenas together take at most a
+        // quarter of the memory budget, as the GPU's transparency pool does, and each at most
+        // `arena_bytes` when that is not 0.
+        size_t arena_limit(size_t slots, uint64_t arena_bytes)
+        {
+            uint64_t bytes = cpu::memory_budget(platform::physical_memory()) / 4 / std::max<size_t>(slots, 1);
+            if (arena_bytes != 0)
+            {
+                bytes = std::min(bytes, arena_bytes);
+            }
+            return static_cast<size_t>(std::max<uint64_t>(bytes / FRAGMENT_BYTES, 1));
+        }
 
         using Clock = std::chrono::steady_clock;
 
@@ -179,9 +194,11 @@ namespace render
             std::vector<float> radiance;
             TileTargets targets;
             // The transparent fragments of one tile and their order, sized to the most any tile
-            // has had since the scene was uploaded; empty while no frame had blend draws.
+            // has had since the scene was uploaded, up to the cap; empty while no frame had blend
+            // draws.
             std::vector<cpu::Fragment> fragments;
             std::vector<uint32_t> order;
+            bool truncated = false; // this frame dropped fragments of a row past the cap
             // The denoise's scratch (cpu::AO_HALO_FLOATS), while frames render with AO.
             std::vector<float> ao_halo;
             // The overlay's four planes of TILE_PIXELS (cpu::TileRadiance::overlay), while frames
@@ -197,6 +214,15 @@ namespace render
                 order.reserve(records);
                 order.resize(records);
             }
+
+            [[nodiscard]] cpu::FragmentArena arena(uint32_t row_begin, uint32_t row_end)
+            {
+                return { .fragments = fragments.data(),
+                         .order = order.data(),
+                         .capacity = fragments.size(),
+                         .row_begin = row_begin,
+                         .row_end = row_end };
+            }
         };
 #ifdef _MSC_VER
 #pragma warning(pop)
@@ -205,7 +231,8 @@ namespace render
         class CpuBackend final : public Backend
         {
           public:
-            CpuBackend(platform::ThreadPool &pool, const cpu::Kernels &kernels) : m_pool(pool), m_kernels(kernels)
+            CpuBackend(platform::ThreadPool &pool, const cpu::Kernels &kernels, uint64_t arena_bytes)
+                : m_pool(pool), m_kernels(kernels), m_arena_limit(arena_limit(pool.concurrency(), arena_bytes))
             {
                 m_kernels.fill_encode_table(m_encode_table.data());
                 static_assert(std::size(assets::blue_noise_rgba) == size_t{ cpu::NOISE_SIZE } * cpu::NOISE_SIZE * 4);
@@ -359,6 +386,7 @@ namespace render
                     slot.radiance.resize(size_t{ m_blended ? 6U : 4U } * cpu::TILE_PIXELS);
                     fit(slot.overlay, shade.overlay ? size_t{ 4 } * cpu::TILE_PIXELS : 0);
                     slot.ms = {};
+                    slot.truncated = false;
                 }
                 const bool ao = frame.look.ao && reads_ao(shade);
                 const bool occluded = ao && binned_any(chunks, tiles);
@@ -400,7 +428,8 @@ namespace render
                 if (m_blended)
                 {
                     // The pool hands tiles to slots in no fixed order, so every slot keeps the
-                    // largest arena any slot needed; otherwise the next frame could still grow one.
+                    // largest arena any slot needed, at most the cap; otherwise the next frame could
+                    // still grow one.
                     const size_t arena = std::ranges::max_element(
                                              m_slots, {}, [](const SlotScratch &s) { return s.fragments.size(); }
                     )->fragments.size();
@@ -671,18 +700,8 @@ namespace render
             // the radiance as it was.
             bool transparency(const cpu::ShadeFrame &shade, const cpu::TileJob &tile, SlotScratch &scratch) const
             {
-                cpu::FragmentArena arena{ .fragments = scratch.fragments.data(),
-                                          .order = scratch.order.data(),
-                                          .capacity = scratch.fragments.size() };
+                cpu::FragmentArena arena = scratch.arena(0, cpu::TILE_SIZE);
                 m_kernels.raster_blend_tile(tile, arena);
-                if (arena.count > arena.capacity)
-                {
-                    scratch.fit_arena(arena.count);
-                    arena = { .fragments = scratch.fragments.data(),
-                              .order = scratch.order.data(),
-                              .capacity = scratch.fragments.size() };
-                    m_kernels.raster_blend_tile(tile, arena);
-                }
                 if (arena.count == 0)
                 {
                     return false;
@@ -695,8 +714,55 @@ namespace render
                                                   .tg = planes + (size_t{ 4 } * cpu::TILE_PIXELS),
                                                   .tb = planes + (size_t{ 5 } * cpu::TILE_PIXELS),
                                                   .overlay = shade.overlay ? scratch.overlay.data() : nullptr };
-                m_kernels.shade_fragments(shade, tile, arena);
-                m_kernels.resolve_fragments(shade, tile, arena, radiance);
+                // Bands of rows still to composite, depth first. A band with more fragments than
+                // the cap splits in two; a single row keeps the fragments that fit.
+                struct Band
+                {
+                    uint32_t begin = 0;
+                    uint32_t end = 0;
+                };
+                std::array<Band, cpu::TILE_SIZE> bands{};
+                size_t pending = 0;
+                bands.at(pending++) = { .begin = 0, .end = cpu::TILE_SIZE };
+                bool rastered = true;
+                while (pending > 0)
+                {
+                    const Band band = bands.at(--pending);
+                    if (!rastered)
+                    {
+                        arena = scratch.arena(band.begin, band.end);
+                        m_kernels.raster_blend_tile(tile, arena);
+                    }
+                    rastered = false;
+                    if (arena.count > arena.capacity)
+                    {
+                        if (arena.count > m_arena_limit && band.end - band.begin > 1)
+                        {
+                            const uint32_t middle = band.begin + ((band.end - band.begin) / 2);
+                            bands.at(pending++) = { .begin = middle, .end = band.end };
+                            bands.at(pending++) = { .begin = band.begin, .end = middle };
+                            continue;
+                        }
+                        const size_t room = std::min(arena.count, m_arena_limit);
+                        if (room > arena.capacity)
+                        {
+                            scratch.fit_arena(room);
+                            arena = scratch.arena(band.begin, band.end);
+                            m_kernels.raster_blend_tile(tile, arena);
+                        }
+                        if (arena.count > arena.capacity)
+                        {
+                            scratch.truncated = true;
+                            arena.count = arena.capacity;
+                        }
+                    }
+                    if (arena.count > 0)
+                    {
+                        m_kernels.shade_fragments(shade, tile, arena);
+                    }
+                    // A band without fragments still sets its rows' transmittance planes.
+                    m_kernels.resolve_fragments(shade, tile, arena, radiance);
+                }
                 return true;
             }
 
@@ -755,6 +821,7 @@ namespace render
                 const double back_end = ms_between(mapped ? shadowed : binned, done);
                 const double share = total > 0.0 ? back_end / total : 0.0;
                 m_stats.render_ms = ms_between(start, done);
+                m_stats.truncated = std::ranges::any_of(m_slots, &SlotScratch::truncated);
                 m_stats.passes.clear();
                 m_stats.passes.push_back({ .pass = "front end", .ms = ms_between(start, binned) });
                 if (mapped)
@@ -775,6 +842,7 @@ namespace render
 
             platform::ThreadPool &m_pool;
             const cpu::Kernels &m_kernels;
+            size_t m_arena_limit; // fragments per slot
             const prep::PreparedScene *m_scene = nullptr;
             cpu::ShadeScene m_shade;
             cpu::ShadeFrameTables m_tables;
@@ -825,13 +893,19 @@ namespace render
     }
 
     platform::Expected<std::unique_ptr<Backend>, std::string>
-    create_cpu_backend(platform::ThreadPool &pool, const CpuOptions &options)
+    cpu::create_cpu_backend(platform::ThreadPool &pool, const CpuOptions &options, uint64_t arena_bytes)
     {
-        platform::Expected<const cpu::Kernels *, std::string> kernels = cpu::select_kernels(options.isa);
+        platform::Expected<const Kernels *, std::string> kernels = select_kernels(options.isa);
         if (!kernels)
         {
             return platform::Unexpected{ std::move(kernels.error()) };
         }
-        return std::unique_ptr<Backend>(std::make_unique<CpuBackend>(pool, **kernels));
+        return std::unique_ptr<Backend>(std::make_unique<CpuBackend>(pool, **kernels, arena_bytes));
+    }
+
+    platform::Expected<std::unique_ptr<Backend>, std::string>
+    create_cpu_backend(platform::ThreadPool &pool, const CpuOptions &options)
+    {
+        return cpu::create_cpu_backend(pool, options, 0);
     }
 } // namespace render

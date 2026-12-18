@@ -10,6 +10,7 @@
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
+#include "src/render/cpu/cpu_backend.h"
 #include "src/render/cpu/front_end.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
@@ -772,6 +773,55 @@ TEST(cpu_transparency, deep_pixel)
         upload(*cpu, scene);
         expect_display(pixel(cpu->render(f), 20, 20), e.on_black, "deep pixel over black");
         expect_display(pixel(cpu->render(on_white(f)), 20, 20), e.on_white, "deep pixel over white");
+    }
+}
+
+// Six full-frame layers give each tile row 192 fragments. A cap of 768 makes every tile composite
+// in bands of 4 rows, halving from the whole tile, and the image equals the uncapped one; the
+// partial bottom tiles take bands past the frame. A cap of 100 truncates every row.
+TEST(cpu_transparency, bands)
+{
+    constexpr uint32_t width = 64;
+    constexpr uint32_t height = 40;
+    constexpr uint32_t layers = 6;
+    prep::PreparedScene scene;
+    frame::FrameDesc f = frame_of(width, height);
+    for (uint32_t i = 0; i < layers; ++i)
+    {
+        scene.meshes.push_back(mesh_of(rect(width, height, 0, 0, width, height, 2.0 + (i * 0.1))));
+        const auto mode = static_cast<BlendMode>(i % 3);
+        scene.materials.push_back(glass({ 0.3f + (0.1f * static_cast<float>(i)), 0.6f, 0.9f }, 0.4f, mode));
+        add_draw(f, i, i, frame::DrawClass::Blend);
+    }
+    constexpr uint64_t fragment_bytes = sizeof(render::cpu::Fragment) + sizeof(uint32_t);
+    platform::ThreadPool pool(4);
+    for (const render::CpuIsa isa : { render::CpuIsa::Best, render::CpuIsa::Baseline })
+    {
+        const auto capped = [&pool, &scene, isa](uint64_t fragments)
+        {
+            platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
+                render::cpu::create_cpu_backend(pool, render::CpuOptions{ .isa = isa }, fragments * fragment_bytes);
+            if (!made)
+            {
+                ASSERT_FAIL(made.error());
+            }
+            upload(**made, scene);
+            return std::move(*made);
+        };
+        const std::unique_ptr<render::Backend> whole = cpu_backend(pool, isa);
+        upload(*whole, scene);
+        const std::vector<uint8_t> want = bytes_of(whole->render(f));
+        ASSERT_FALSE(whole->stats().truncated);
+
+        const std::unique_ptr<render::Backend> banded = capped(768);
+        for (int frame = 0; frame < 2; ++frame)
+        {
+            ASSERT_TRUE(bytes_of(banded->render(f)) == want);
+            ASSERT_FALSE(banded->stats().truncated);
+        }
+        const std::unique_ptr<render::Backend> truncated = capped(100);
+        static_cast<void>(truncated->render(f));
+        ASSERT_TRUE(truncated->stats().truncated);
     }
 }
 

@@ -61,5 +61,5 @@ namespace app
     // Shown once per scene, and printed once per --output run, after a frame whose transparency
     // dropped fragments (render::FrameStats::truncated).
     inline constexpr std::string_view TRUNCATED_NOTE =
-        "some transparent layers were dropped: one row of the frame has more than the GPU memory holds";
+        "some transparent layers were dropped: one row of the frame has more than fit in memory";
 } // namespace app

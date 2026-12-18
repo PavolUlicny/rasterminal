@@ -158,7 +158,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // Appends the fragments of record (instance, primitive) at the lanes `lanes` of a row of
-        // 8 pixels, from tile pixel `first` on, at depths `z`.
+        // 8 pixels, from tile pixel `first` on, at depths `z`, when the row is one of the arena's.
         void append(
             FragmentArena &arena,
             uint32_t instance,
@@ -168,6 +168,11 @@ namespace render::cpu::RASTERMINAL_ISA
             size_t first
         ) noexcept
         {
+            const size_t row = first / TILE_SIZE;
+            if (row < arena.row_begin || row >= arena.row_end)
+            {
+                return;
+            }
             alignas(32) std::array<float, 8> depth{};
             simd::store(depth.data(), z);
             for (; lanes != 0; lanes &= lanes - 1)

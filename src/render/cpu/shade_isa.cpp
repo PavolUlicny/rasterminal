@@ -2476,10 +2476,12 @@ namespace render::cpu::RASTERMINAL_ISA
         const ShadeFrame &frame, const TileJob &tile, const FragmentArena &arena, const TileRadiance &radiance
     ) noexcept
     {
-        const uint32_t end_y = tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y;
+        const uint32_t end_y =
+            std::min(arena.row_end, tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y);
         // Pixels without geometry hold no radiance from shade_tile (it skips their runs); they
-        // start at L = 0, T = 1 here, and every pixel gets the per-channel planes.
-        for (uint32_t row = 0; row < end_y; ++row)
+        // start at L = 0, T = 1 here, and every pixel of the arena's rows gets the per-channel
+        // planes.
+        for (uint32_t row = arena.row_begin; row < end_y; ++row)
         {
             for (uint32_t column = 0; column < TILE_SIZE; column += 8)
             {

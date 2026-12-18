@@ -145,16 +145,19 @@ namespace render::cpu
         float color[4] = {};
     };
 
-    // The fragments of one tile in storage the caller owns and grows: the raster fills
-    // `fragments` up to `capacity` and sets `count` to every fragment it found, so a count above
-    // the capacity asks for more room and a second raster. `order` has room for `capacity`
-    // indices, which the composite sorts.
+    // The fragments of one tile's rows from row_begin up to row_end, in storage the caller owns
+    // and grows: the raster fills `fragments` up to `capacity` and sets `count` to every fragment
+    // it found, so a count above the capacity asks for more room and a second raster. `order` has
+    // room for `capacity` indices, which the composite sorts. The composite resolves only those
+    // rows, so a tile can composite in bands of rows when its fragments outgrow a capped arena.
     struct FragmentArena
     {
         Fragment *fragments = nullptr;
         uint32_t *order = nullptr;
         size_t capacity = 0;
         size_t count = 0;
+        uint32_t row_begin = 0;
+        uint32_t row_end = TILE_SIZE;
     };
 
     // One tile of the visibility raster. The targets are the tile's TILE_PIXELS pixels, row-major

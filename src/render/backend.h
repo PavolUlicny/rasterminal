@@ -83,12 +83,13 @@ namespace render
         double render_ms = 0.0;
         double readback_ms = 0.0; // 0 on the CPU backend
         std::vector<PassTime> passes;
-        // The GPU transparency pool; 0 and false on the CPU backend. Strips is 0 when the
-        // transparent passes ran over the whole frame. Truncated means a strip of one row
-        // overflowed the capped pool and the frame dropped fragments.
+        // The GPU transparency pool; 0 on the CPU backend. Strips is 0 when the transparent
+        // passes ran over the whole frame.
         uint32_t strips = 0;
         uint32_t pool_growths = 0;
         uint64_t transparent_nodes = 0; // the fragments' nodes, over all strips
+        // One row's transparent fragments overflowed their capped storage, the GPU's pool or a
+        // CPU thread's arena, and the frame dropped some.
         bool truncated = false;
     };
 
