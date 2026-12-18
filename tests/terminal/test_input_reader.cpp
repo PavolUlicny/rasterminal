@@ -288,8 +288,6 @@ TEST(input_reader, stalled_partial_is_discarded_whole_not_dispatched)
     ASSERT_TRUE(in.push("\033[1"));
     ASSERT_EQ(next_type(in), Type::None);
     std::this_thread::sleep_for(std::chrono::milliseconds(terminal::detail::PARTIAL_TIMEOUT_MS * 2));
-
-    // Do not discard a partial on the same poll that extends it.
     ASSERT_EQ(next_type(in), Type::None);
 
     ASSERT_TRUE(in.push("q"));
