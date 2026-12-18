@@ -240,8 +240,11 @@ namespace platform
             }
 
             termios raw = m_input_mode;
+            // ICRNL would turn Enter into Ctrl+J. Under IEXTEN, macOS and the BSDs act on Ctrl+O
+            // (discard all output), Ctrl+V and Ctrl+Y even without ICANON. ISIG and IXON stay.
             // VMIN=0 and VTIME=0 make idle reads return without changing file flags.
-            raw.c_lflag &= ~static_cast<tcflag_t>(ECHO | ICANON);
+            raw.c_iflag &= ~static_cast<tcflag_t>(ICRNL);
+            raw.c_lflag &= ~static_cast<tcflag_t>(ECHO | ICANON | IEXTEN);
             raw.c_cc[VMIN] = 0;
             raw.c_cc[VTIME] = 0;
 
@@ -357,9 +360,11 @@ namespace platform
 
         static bool input_settings_match(const termios &actual, const termios &expected) noexcept
         {
-            return (actual.c_lflag & static_cast<tcflag_t>(ECHO | ICANON)) ==
-                       (expected.c_lflag & static_cast<tcflag_t>(ECHO | ICANON)) &&
-                   actual.c_cc[VMIN] == expected.c_cc[VMIN] && actual.c_cc[VTIME] == expected.c_cc[VTIME];
+            constexpr auto local = static_cast<tcflag_t>(ECHO | ICANON | IEXTEN);
+            constexpr auto input = static_cast<tcflag_t>(ICRNL);
+            return (actual.c_lflag & local) == (expected.c_lflag & local) &&
+                   (actual.c_iflag & input) == (expected.c_iflag & input) && actual.c_cc[VMIN] == expected.c_cc[VMIN] &&
+                   actual.c_cc[VTIME] == expected.c_cc[VTIME];
         }
 
         static tcflag_t persistent_local_flags(tcflag_t flags) noexcept

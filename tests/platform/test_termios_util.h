@@ -15,6 +15,7 @@ namespace platform_test
         None,
         Echo,
         Canonical,
+        Extended,
         MinimumBytes,
         Timeout,
         InputFlags,
@@ -53,7 +54,8 @@ namespace platform_test
     inline void reset_termios_calls()
     {
         termios_calls() = {};
-        termios_calls().captured.c_lflag = static_cast<tcflag_t>(ECHO | ICANON | ISIG);
+        termios_calls().captured.c_iflag = static_cast<tcflag_t>(ICRNL);
+        termios_calls().captured.c_lflag = static_cast<tcflag_t>(ECHO | ICANON | IEXTEN | ISIG);
         termios_calls().captured.c_cc[VMIN] = 1;
         termios_calls().captured.c_cc[VTIME] = 7;
         termios_calls().current = termios_calls().captured;
@@ -111,6 +113,10 @@ namespace platform_test
             case PartialTermiosField::Canonical:
                 calls.current.c_lflag = (calls.current.c_lflag & ~static_cast<tcflag_t>(ICANON)) |
                                         (previous.c_lflag & static_cast<tcflag_t>(ICANON));
+                break;
+            case PartialTermiosField::Extended:
+                calls.current.c_lflag = (calls.current.c_lflag & ~static_cast<tcflag_t>(IEXTEN)) |
+                                        (previous.c_lflag & static_cast<tcflag_t>(IEXTEN));
                 break;
             case PartialTermiosField::MinimumBytes:
                 calls.current.c_cc[VMIN] = previous.c_cc[VMIN];
@@ -191,6 +197,7 @@ namespace platform_test
         case PartialTermiosField::None:
         case PartialTermiosField::Echo:
         case PartialTermiosField::Canonical:
+        case PartialTermiosField::Extended:
         case PartialTermiosField::MinimumBytes:
         case PartialTermiosField::Timeout:
             return true;

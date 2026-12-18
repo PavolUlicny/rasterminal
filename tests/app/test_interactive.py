@@ -262,7 +262,8 @@ class Terminal:
 
     def raw(self):
         """Whether the viewer has the pty in its raw mode."""
-        return self.modes()[3] & (termios.ECHO | termios.ICANON) == 0
+        modes = self.modes()
+        return modes[0] & termios.ICRNL == 0 and modes[3] & (termios.ECHO | termios.ICANON | termios.IEXTEN) == 0
 
     def pause_output(self):
         """Stops the output as another program would with tcflow, then fills what macOS still

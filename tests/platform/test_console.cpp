@@ -1568,7 +1568,9 @@ TEST(platform, posix_raw_mode_rolls_back_failed_write)
     ASSERT_TRUE(guard.valid());
     ASSERT_FALSE(platform::enable_raw_mode(&guard));
     ASSERT_EQ(termios_calls().set_calls, 2);
-    ASSERT_TRUE((termios_calls().writes[0].c_lflag & static_cast<tcflag_t>(ECHO | ICANON)) == 0);
+    ASSERT_TRUE((termios_calls().writes[0].c_lflag & static_cast<tcflag_t>(ECHO | ICANON | IEXTEN)) == 0);
+    ASSERT_TRUE((termios_calls().writes[0].c_lflag & static_cast<tcflag_t>(ISIG)) != 0);
+    ASSERT_TRUE((termios_calls().writes[0].c_iflag & static_cast<tcflag_t>(ICRNL)) == 0);
     ASSERT_EQ(termios_calls().writes[0].c_cc[VMIN], static_cast<cc_t>(0));
     ASSERT_EQ(termios_calls().writes[0].c_cc[VTIME], static_cast<cc_t>(0));
     ASSERT_TRUE(termios_equal(termios_calls().writes[1], termios_calls().captured));
@@ -1578,10 +1580,8 @@ TEST(platform, posix_raw_mode_rolls_back_failed_write)
 TEST(platform, posix_raw_mode_rolls_back_partial_write)
 {
     static constexpr PartialTermiosField fields[] = {
-        PartialTermiosField::Echo,
-        PartialTermiosField::Canonical,
-        PartialTermiosField::MinimumBytes,
-        PartialTermiosField::Timeout,
+        PartialTermiosField::Echo,       PartialTermiosField::Canonical,    PartialTermiosField::Extended,
+        PartialTermiosField::InputFlags, PartialTermiosField::MinimumBytes, PartialTermiosField::Timeout,
     };
     for (const PartialTermiosField field : fields)
     {
@@ -1615,10 +1615,12 @@ TEST(platform, posix_raw_mode_rolls_back_failed_verification)
 TEST(platform, posix_raw_mode_retries_partial_restore)
 {
     static constexpr PartialTermiosField fields[] = {
-        PartialTermiosField::Echo,         PartialTermiosField::Canonical,   PartialTermiosField::MinimumBytes,
-        PartialTermiosField::Timeout,      PartialTermiosField::InputFlags,  PartialTermiosField::OutputFlags,
-        PartialTermiosField::ControlFlags, PartialTermiosField::SignalFlag,  PartialTermiosField::ControlCharacter,
-        PartialTermiosField::InputSpeed,   PartialTermiosField::OutputSpeed,
+        PartialTermiosField::Echo,        PartialTermiosField::Canonical,
+        PartialTermiosField::Extended,    PartialTermiosField::MinimumBytes,
+        PartialTermiosField::Timeout,     PartialTermiosField::InputFlags,
+        PartialTermiosField::OutputFlags, PartialTermiosField::ControlFlags,
+        PartialTermiosField::SignalFlag,  PartialTermiosField::ControlCharacter,
+        PartialTermiosField::InputSpeed,  PartialTermiosField::OutputSpeed,
     };
     for (const PartialTermiosField field : fields)
     {
