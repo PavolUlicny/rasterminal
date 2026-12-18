@@ -23,7 +23,19 @@ the suite.
 
 You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang,
 AppleClang and MSVC are supported. Third-party code is vendored under `vendor/`. See the README's
-[build section](README.md#build) for other configurations and platforms.
+[build section](README.md#build-from-source) for other configurations and platforms.
+
+The GPU backend needs slangc at exactly the version `cmake/slang.cmake` pins, because the SPIR-V
+it writes depends on the compiler version. `tools/install_slangc.sh DIR` downloads that release,
+checks its SHA-256 and prints the `bin` directory to put on `PATH`; CI and the release workflow
+install it the same way. Installed in `~/.local/opt/slang-<version>`, CMake finds it without
+`PATH`. Configure with `-DRASTERMINAL_GPU=OFF` to build and test the CPU backend alone. A change
+to the backends still has to pass with the GPU backend before it merges.
+
+The GPU tests skip when no Vulkan device is present. Mesa's lavapipe driver runs them on any
+machine, and CI uses it: install it, point `VK_DRIVER_FILES` at its ICD file and set
+`RASTERMINAL_REQUIRE_GPU=1` so a missing device fails instead of skipping. Install the Khronos
+validation layer too; the GPU tests run under it and fail on any validation message.
 
 ### Test environment variables
 
@@ -78,8 +90,8 @@ flags and without LTO. New work goes here:
   `src/output/protocol.cpp` makes it for.
 - A backend: a `render::Backend` in its own directory under `src/render/`, with its create
   function declared in `src/render/backend.h`.
-- A shading layer: a `prep::Layer` value with its parameter block and row in
-  `src/prep/material.h`, which lists the rest, and its hooks in both backends.
+- A rendering feature or a material layer: both backends at once, as
+  [the two backends](#the-two-backends) describes.
 
 Includes in `src/` and `tests/` are root-relative, such as
 `#include "src/render/backend.h"` and `#include "tests/foo.h"`. Do not use `../` paths or
@@ -99,11 +111,123 @@ Headers use `.h`.
 Loaders in `src/import/formats/` read a file into a `scene::Scene`, keeping what the format
 stores even when the viewer cannot draw it yet. A new format adds a row to
 `src/import/registry.cpp`; extensions no row claims go to Assimp. Read binary data with
-`src/import/byte_reader.h`, which states each value's byte order, so loaders also work on
-big-endian hosts.
+`src/import/byte_reader.h`, which states each value's byte order.
+
+Options live in one table in `src/viewer/options.cpp`, which gives each option its flag, its
+config-file key and its `--help` text. Key bindings live in `src/input/default_bindings.h`, by
+action name. A new option or key goes there and nowhere else.
 
 Keep implementation details near the code and user-facing behavior in the README,
 man page and CLI help.
+
+## The two backends
+
+### Lockstep
+
+The CPU backend in `src/render/cpu/` and the GPU backend in `src/render/gpu/` have the same
+features. A rendering feature lands on both in the same pull request, with a parity test that
+shows they agree, or it does not land. Neither backend is a fallback with fewer features.
+
+The images may differ only where the arithmetic is allowed to: coverage of pixels on triangle
+edges, texture filtering precision and the implementation-defined anisotropic filter, half-float
+storage on the GPU against float on the CPU, floating-point contraction and transcendental
+precision, and depth precision on nearly coplanar surfaces. Anything else is a bug in one of
+them.
+
+### Shared shading math
+
+Every formula both backends use lives once, in `src/render/shaders/shared/*.slang`, written in a
+subset that compiles both as Slang and as C++. The GPU shaders include these files directly, and
+the CPU backend includes them through `src/render/cpu/shared_math.h` inside each ISA level's
+namespace, once with scalar types and once with 8-wide SIMD types. The subset:
+
+- Types are the aliases `real`, `real2`, `real3`, `real4`, `mask`, `ivec`, `uvec`, `sint` and
+  `sreal`, which each including side defines. `float`, `int`, `uint`, `bool` and the other
+  built-in type names do not appear.
+- Every function is `inline`. Floating literals carry the `f` suffix.
+- Members are read one at a time by name (`.x`, not `.xy`). No matrices: a 3x3 product is three
+  `dot` calls with named row constants.
+- No `if`, `?:`, `while`, `switch` or jumps. A choice is `select(mask, a, b)`, and a loop is a
+  `for` over a `sint` counter with constant bounds.
+- No `inout` or `out` parameters, generics, textures, imports or namespaces, and no standard
+  functions beyond `dot`, `cross`, `normalize`, `length`, `sqrt`, `rsqrt`, `exp`, `exp2`, `log2`,
+  `pow`, `min`, `max`, `clamp`, `saturate`, `lerp`, `abs`, `sign`, `floor`, `frac` and
+  `smoothstep`.
+
+`tools/check_shared_math.py` enforces the subset, and CI runs it. A new file goes in the include
+lists of `src/render/cpu/shared_math.h` and `src/render/shaders/shared_math_check.slang`; a
+new function gets a `render::cpu::SharedFn` value and cases in
+`tests/render/cpu/shared_math_cases.h`, which check the scalar, 8-wide and GPU results against
+each other within a stated absolute and relative bound.
+
+A constant both backends use lives in one header, never in two places.
+
+### Adding a rendering feature
+
+1. Put its formulas in the shared math, with their test cases.
+2. Add its option to the options table and its key, if any, to the bindings. The viewer turns
+   them into the look in `src/frame/look.h`, which both backends read.
+3. Implement the GPU half: the shaders in `src/render/shaders/` and the host code in
+   `src/render/gpu/`. Only `src/render/gpu/vulkan/` calls Vulkan.
+4. Implement the CPU half in `src/render/cpu/`. Hot loops go in the `*_isa.cpp` files, which
+   build once per ISA level (baseline, AVX2, NEON). In optimized builds the test suite runs
+   `tools/check_isa_objects.py`, which fails when raised code leaks out of its level, and
+   `tools/check_simd_codegen.py`; CI also runs `tools/check_vectorized.py`, which fails when
+   a hot function stops vectorizing.
+5. Add unit tests for each backend under `tests/render/`, and a parity variant in the
+   `VARIANTS` table of `tools/parity.py` or a scene in `tests/scenes/manifest.txt`.
+6. Run the parity check on both backends and add the new reference images.
+
+### Adding a material layer
+
+Material features beyond the base PBR model, such as clearcoat or sheen, are layers. Each
+material record carries a mask of its layers and an offset into a per-scene table of their
+parameter blocks, and shading runs each present layer's hooks in a fixed order: a surface hook
+before lighting, a lobe hook per light and for the environment, and a result hook on the lit
+color. The lightmap is the first layer and the example to follow. A layer is:
+
+- a `prep::Layer` value, its parameter block, and its row in `prep::LAYERS` in
+  `src/prep/material.h`, in hook order;
+- its resolution from the scene material in `src/prep/materials.cpp`;
+- its formulas in `src/render/shaders/shared/`;
+- its GPU hooks in `src/render/shaders/layers/`, with a line in `layers.slang`;
+- its CPU hooks and row in `src/render/cpu/layers.h`, and its texture slots and block conversion
+  in `src/render/cpu/shading.h` and `src/render/cpu/shade_inputs.cpp`;
+- a parity scene that uses it.
+
+Static checks on both sides compare their tables with `prep::LAYERS`. The first layer with a
+surface or lobe hook also adds those call sites to `shade.slang` and to the CPU shading run,
+which so far call only result hooks.
+
+### Parity and reference images
+
+`tools/parity.py` renders every scene and variant in `tests/scenes/manifest.txt` on the CPU
+backend and on each GPU you name, and compares the images with `rasterminal_compare`, which
+builds with the tests. It measures the CIE76 color difference per pixel and checks its mean, its
+99th percentile and the share of pixels above 20. CPU against GPU must stay within mean 0.2,
+99th percentile 2.0 and 0.03% of pixels. The CPU image is also compared with the committed
+reference in `tests/reference/`, within mean 0.3, 99th percentile 3.0 and 0.05%, which catches a
+change both backends make together.
+
+```sh
+python3 tools/fetch_scenes.py --set ci
+python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
+  --set ci --backends cpu,gpu:0 --out parity
+```
+
+`tools/fetch_scenes.py` downloads the Khronos sample models at the commit the manifest pins and
+checks their SHA-256. The report goes to `parity/report.md`, with difference images under
+`parity/diff`. CI runs the `ci` set on lavapipe.
+
+The references are the CPU backend's images at the AVX2 level. `tools/update_references.sh
+BUILD_DIR` renders them again from a portable Release build on an AVX2 machine, refuses any other
+build, replaces the images that changed and prints `git status` for them. Look at every changed
+image before committing it: a reference update says the image was meant to change.
+
+A scene or variant that cannot have a reference yet goes in `tests/reference/pending.txt`,
+with the work that completes it. A pending scene still runs parity; a pending variant does not
+render. The run fails when a pending entry has a reference, so the change that adds the
+reference also removes the entry.
 
 ## Code style
 
@@ -123,7 +247,9 @@ a rule repository-wide. For example, the changelog allows repeated section headi
 under different releases.
 
 Run `clang-format -i` on every C or C++ source and header you change under `src/`
-or `tests/`, using clang-format 18 as CI does (`pip install clang-format==18.1.3`). Do not format `vendor/`. CI also runs clang-tidy, cppcheck, sanitizers and 32-bit builds.
+or `tests/`, using clang-format 18 as CI does (`pip install clang-format==18.1.3`). Format only `.cpp` and `.h` files,
+not `vendor/`, Slang shaders or scripts. CI also runs clang-tidy, cppcheck,
+sanitizers, 32-bit builds, `tools/check_layers.py` and `tools/check_shared_math.py`.
 
 ## Pull requests
 
