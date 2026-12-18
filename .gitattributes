@@ -18,3 +18,6 @@ tests/fixtures/** -text
 
 # A test compares the man page byte for byte with generated LF text, so Windows checkouts keep LF.
 man/rasterminal.1 text eol=lf
+
+# Shells without CR tolerance stop at the first line of a CRLF script.
+*.sh text eol=lf
