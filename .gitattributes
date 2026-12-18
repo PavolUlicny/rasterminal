@@ -15,3 +15,6 @@ vendor/draco/src/draco/draco_features.h diff merge
 
 # The fixtures must match their generator byte for byte, so checkouts keep their line endings.
 tests/fixtures/** -text
+
+# A test compares the man page byte for byte with generated LF text, so Windows checkouts keep LF.
+man/rasterminal.1 text eol=lf
