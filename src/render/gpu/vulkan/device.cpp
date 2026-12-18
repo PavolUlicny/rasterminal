@@ -244,8 +244,9 @@ namespace render::gpu::vulkan
             .enabledExtensionCount = static_cast<uint32_t>(extensions.size()),
             .ppEnabledExtensionNames = extensions.data(),
         };
-        // NVIDIA 580 on Linux fails about one creation in a hundred with a lost device (kernel
-        // Xid 32) when a process creates devices back to back, at most twice in a row so far.
+        // NVIDIA 580 on Linux sometimes fails creation with a lost device (kernel Xid 32), most
+        // often when one process creates devices back to back, and a retry succeeds. The same
+        // driver bug can also lose a device soon after creation succeeds, or hang inside this call.
         VkResult created = VK_ERROR_DEVICE_LOST;
         for (int attempt = 0; attempt < 3 && created == VK_ERROR_DEVICE_LOST; attempt++)
         {
