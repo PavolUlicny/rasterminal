@@ -14,6 +14,7 @@ import base64
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import struct
@@ -31,7 +32,23 @@ except ImportError:  # Windows, where a thread's default stack is 1 MiB and no l
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "tests/fixtures/spot_wide.gltf"
-LAVAPIPE = Path("/usr/share/vulkan/icd.d/lvp_icd.json")
+
+
+def find_lavapipe():
+    """The lavapipe manifest VK_DRIVER_FILES names, or the installed one for this architecture.
+    Fedora, Arch and Alpine keep the architecture in the file name, and multilib systems install
+    one per architecture."""
+    named = Path(os.environ.get("VK_DRIVER_FILES", ""))
+    if named.name.startswith("lvp_icd") and named.suffix == ".json" and named.exists():
+        return named
+    icd = Path("/usr/share/vulkan/icd.d")
+    for name in (f"lvp_icd.{platform.machine()}.json", "lvp_icd.json"):
+        if (icd / name).exists():
+            return icd / name
+    return icd / "lvp_icd.json"
+
+
+LAVAPIPE = find_lavapipe()
 # The TSan run hides the Vulkan drivers with a missing VK_DRIVER_FILES: a driver is uninstrumented
 # code TSan reports races in. Tests that point the loader at lavapipe skip there too.
 HIDDEN_DRIVERS = os.environ.get("VK_DRIVER_FILES", "") != "" and not Path(os.environ["VK_DRIVER_FILES"]).exists()
