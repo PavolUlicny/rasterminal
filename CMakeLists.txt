@@ -1147,7 +1147,11 @@ if(RASTERMINAL_BUILD_TESTS)
   # and no static initializers (tools/check_isa_objects.py). Optimized builds only: unoptimized ones
   # keep std:: helpers out of line in every object. The check reads ELF and Mach-O objects with
   # binutils or LLVM tools; MSVC raises no code outside intrinsics.
-  find_package(Python3 COMPONENTS Interpreter)
+  find_package(Python3 3.10 COMPONENTS Interpreter)
+  if(NOT Python3_FOUND)
+    message(WARNING "No Python 3.10 or newer: ctest leaves out the CPU ISA object checks and the "
+                    "parity, headless, launch flag and interactive suites.")
+  endif()
   if(Python3_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT WIN32)
     set(isa_manifest "")
     foreach(level IN LISTS RASTERMINAL_CPU_LEVELS)
@@ -1193,7 +1197,7 @@ if(RASTERMINAL_BUILD_TESTS)
   endif()
 
   # The runner's test checks its variant flags against the real binary's --help.
-  if(Python3_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.10)
+  if(Python3_FOUND)
     add_test(NAME parity_runner
              COMMAND Python3::Interpreter tests/parity/test_parity.py
                      --compare $<TARGET_FILE:rasterminal_compare> --rasterminal $<TARGET_FILE:rasterminal>
