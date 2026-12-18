@@ -225,7 +225,8 @@ checks their SHA-256. The report goes to `parity/report.md`, with difference ima
 
 The references are the CPU backend's images at the AVX2 level. `tools/update_references.sh
 BUILD_DIR` renders them again from a portable Release build on an AVX2 machine, refuses any other
-build, replaces the images that changed and prints `git status` for them. Look at every changed
+build, replaces the images that are missing or fail the reference limits (all of them with
+`--force`) and prints `git status` for them. Look at every changed
 image before committing it: a reference update says the image was meant to change.
 
 A scene or variant that cannot have a reference yet goes in `tests/reference/pending.txt`,
