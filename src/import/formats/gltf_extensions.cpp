@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -601,6 +602,11 @@ namespace importer::gltf
                 if (!json.number(intensity, value))
                 {
                     reason = "intensity is not a number";
+                    return false;
+                }
+                if (!(value >= 0.0) || value > static_cast<double>(std::numeric_limits<float>::max()))
+                {
+                    reason = "intensity is negative or too large";
                     return false;
                 }
                 out.intensity = static_cast<float>(value);

@@ -449,6 +449,13 @@ namespace importer::gltf
                 {
                     return std::string(sampler_path).append(" output: ").append(error);
                 }
+                for (size_t v = 0; v < sampler.values.size(); ++v)
+                {
+                    if (!std::isfinite(sampler.values[v]))
+                    {
+                        return sampler_path + " values[" + std::to_string(v) + "] is not finite";
+                    }
+                }
 
                 if (boolean[k] != 0)
                 {

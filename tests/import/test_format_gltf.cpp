@@ -2965,6 +2965,12 @@ TEST(gltf_scene, animation_rules_drop_only_the_animation)
           "LINEAR",
           translation,
           "animation 0: sampler 0 times[1] is not finite, skipped" },
+        { "anim_infinite_value",
+          { 0.0f, 1.0f },
+          { 0.0f, 0.0f, 0.0f, 0.0f, std::numeric_limits<float>::infinity(), 0.0f },
+          "LINEAR",
+          translation,
+          "animation 0: sampler 0 values[4] is not finite, skipped" },
         { "anim_cubic_one_key",
           { 0.0f },
           std::vector<float>(9, 0.0f),
@@ -4215,10 +4221,16 @@ TEST(gltf_scene, malformed_image_based_light)
                              coefficients +
                              R"(,"specularImageSize":2,"specularImages":[[0,0,0,0,0,7]]},)"
                              R"({"name":"good","irradianceCoefficients":)" +
+                             coefficients +
+                             R"(,"specularImageSize":2,"specularImages":[[0,0,0,0,0,0]]},)"
+                             R"({"name":"negative","intensity":-1,"irradianceCoefficients":)" +
+                             coefficients +
+                             R"(,"specularImageSize":2,"specularImages":[[0,0,0,0,0,0]]},)"
+                             R"({"name":"huge","intensity":1e300,"irradianceCoefficients":)" +
                              coefficients + R"(,"specularImageSize":2,"specularImages":[[0,0,0,0,0,0]]}]}}})";
     const importer::ImportResult result = import_json("malformed_image_based_light", json);
     ASSERT_TRUE(result.ok);
-    ASSERT_EQ(result.scene.image_based_lights.size(), size_t{ 4 });
+    ASSERT_EQ(result.scene.image_based_lights.size(), size_t{ 6 });
     ASSERT_TRUE(result.scene.image_based_lights[0].name == "eight_rows");
     ASSERT_TRUE(result.scene.image_based_lights[1].name == "five_faces");
     ASSERT_TRUE(result.scene.image_based_lights[2].name == "bad_index");
@@ -4229,6 +4241,8 @@ TEST(gltf_scene, malformed_image_based_light)
     ASSERT_TRUE(has_note(result, "image-based light 0: irradianceCoefficients is not 9 rows of 3 numbers, skipped"));
     ASSERT_TRUE(has_note(result, "image-based light 1: specularImages[0] does not have 6 faces, skipped"));
     ASSERT_TRUE(has_note(result, "image-based light 2: specularImages[0][5] is out of range, skipped"));
+    ASSERT_TRUE(has_note(result, "image-based light 4: intensity is negative or too large, skipped"));
+    ASSERT_TRUE(has_note(result, "image-based light 5: intensity is negative or too large, skipped"));
     ASSERT_EQ(result.scene.scenes[0].image_based_light, uint32_t{ 3 });
 
     // A skipped light keeps its slot, so the scene's index is in range but names nothing.

@@ -40,7 +40,7 @@ namespace importer::fbx
             {
                 out.znear = camera.near_plane;
             }
-            if (camera.far_plane > 0.0)
+            if (camera.far_plane > out.znear)
             {
                 out.zfar = camera.far_plane;
             }
@@ -48,9 +48,14 @@ namespace importer::fbx
             {
             case UFBX_PROJECTION_MODE_ORTHOGRAPHIC:
                 out.projection = scene::Projection::Orthographic;
-                // ufbx reports the full extent, so the half extents the scene stores are half.
-                out.xmag = camera.orthographic_size.x / 2.0;
-                out.ymag = camera.orthographic_size.y / 2.0;
+                // ufbx reports the full extent, so the half extents the scene stores are half. It
+                // scales the extent by OrthoZoom, which a file can set to 0 or below.
+                if (std::isfinite(camera.orthographic_size.x) && camera.orthographic_size.x > 0.0 &&
+                    std::isfinite(camera.orthographic_size.y) && camera.orthographic_size.y > 0.0)
+                {
+                    out.xmag = camera.orthographic_size.x / 2.0;
+                    out.ymag = camera.orthographic_size.y / 2.0;
+                }
                 break;
             case UFBX_PROJECTION_MODE_PERSPECTIVE:
             case UFBX_PROJECTION_MODE_FORCE_32BIT:

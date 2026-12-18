@@ -3209,6 +3209,28 @@ TEST(fbx_scene, orthographic_camera)
     ASSERT_EQ(model.nodes[2].camera, 0u);
 }
 
+// ufbx scales the extent by OrthoZoom, so a zoom of 0 or below gives no usable extent and the
+// scene keeps its default. A far plane before the near plane is dropped the same way.
+TEST(fbx_scene, orthographic_camera_without_extent_keeps_scene_defaults)
+{
+    for (const char *zoom : { "0", "-2" })
+    {
+        std::string objects = kOrthoObjects;
+        const std::string from = R"("OrthoZoom", "double", "Number", "",2)";
+        objects.replace(objects.find(from), from.size(), std::string(R"("OrthoZoom", "double", "Number", "",)") + zoom);
+        const std::string far = R"("FarPlane", "double", "Number", "",100)";
+        objects.replace(objects.find(far), far.size(), R"("FarPlane", "double", "Number", "",0.05)");
+        const scene::Scene model = import_fbx_ok("ortho_zoom", objects, kOrthoConnections);
+        ASSERT_EQ(model.cameras.size(), static_cast<size_t>(1));
+        const scene::Camera &camera = model.cameras[0];
+        ASSERT_TRUE(camera.projection == scene::Projection::Orthographic);
+        ASSERT_NEAR(camera.xmag, 1.0, 0.0);
+        ASSERT_NEAR(camera.ymag, 1.0, 0.0);
+        ASSERT_NEAR(camera.znear, 0.1, 1e-12);
+        ASSERT_TRUE(std::isinf(camera.zfar));
+    }
+}
+
 // A camera that authors no near or far plane and no field of view: ufbx reports 0 for all
 // three, which are degenerate frustum values, so the scene keeps its own defaults.
 TEST(fbx_scene, camera_without_authored_frustum_keeps_scene_defaults)
