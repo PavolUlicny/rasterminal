@@ -60,6 +60,8 @@ namespace render::gpu
         // Frees what Wireframe frames keep; call when the scene changes, since the segment list
         // follows its primitives.
         void release();
+        // Frees only the coverage target, which the next Wireframe frame creates at its size.
+        void release_coverage();
 
         // The prepared frame's raster pass.
         [[nodiscard]] Pass pass() const;

@@ -99,9 +99,11 @@ namespace render::gpu
         [[nodiscard]] TextureHandle result() const { return m_final; }
         [[nodiscard]] uint64_t bytes() const;
 
+        // Frees the targets and buffers; the next frame that runs AO creates them again.
+        void release();
+
       private:
         void create_targets(uint32_t width, uint32_t height);
-        void release();
 
         Device *m_device;
         AoOptions m_options;

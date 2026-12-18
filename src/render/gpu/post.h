@@ -97,13 +97,14 @@ namespace render::gpu
 
         // Device memory of the FXAA planes.
         [[nodiscard]] uint64_t bytes() const;
+        // Frees the FXAA planes; the next FXAA frame creates them again.
+        void release_planes();
 
       private:
         // The post variant by supersample factor, FXAA, fragment lists, overlay, Wireframe lines and
         // whether shading ran, created on first use.
         [[nodiscard]] PipelineHandle
         pipeline(uint32_t supersample, bool fxaa, bool lists, Overlay overlay, bool wire, bool shaded);
-        void release_planes();
 
         Device *m_device;
         std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 3 * 2 * 2> m_pipelines{};

@@ -952,6 +952,25 @@ TEST(backends, gpu_grows_its_targets)
     }
 }
 
+TEST(backends, release_targets_returns_the_memory)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    const frame::Look gradient = look_of(frame::Background::Gradient);
+    const uint64_t budget = gpu->limits().target_budget;
+    (void)gpu->render(frame_of(512, 256, gradient));
+    (void)cpu->render(frame_of(512, 256, gradient));
+    ASSERT_TRUE(gpu->limits().target_budget < budget);
+    gpu->release_targets();
+    cpu->release_targets();
+    ASSERT_EQ(gpu->limits().target_budget, budget);
+    const frame::FrameDesc frame = frame_of(40, 30, gradient);
+    const std::vector<uint8_t> expected = bytes_of(cpu->render(frame));
+    ASSERT_TRUE(bytes_of(gpu->render(frame)) == expected);
+    ASSERT_EQ(budget - gpu->limits().target_budget, uint64_t{ 40 } * 30 * 28);
+}
+
 TEST(backends, cpu_isa_env_rejected)
 {
     const ScopedEnv restore(ISA_VAR);

@@ -283,6 +283,20 @@ namespace render
                 scene.upload_data_dropped = true;
             }
 
+            void release_targets() override
+            {
+                m_front_end = cpu::FrontEnd{};
+                std::vector<SlotScratch>().swap(m_slots);
+                m_ao.release();
+                release(m_pixels);
+                release(m_encoded);
+                release(m_alpha);
+                release(m_seams);
+                m_image = Image{};
+                m_queries.clear();
+                m_query_tile = NO_TILE;
+            }
+
             const Image &render(const frame::FrameDesc &frame) override
             {
                 const Clock::time_point start = Clock::now();

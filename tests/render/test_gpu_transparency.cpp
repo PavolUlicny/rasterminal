@@ -637,6 +637,36 @@ TEST(gpu_transparency, growth_then_reuse)
     ASSERT_TRUE(pixels_of(gpu.render(smaller)) == fresh);
 }
 
+// release_targets drops the pool with the other targets after a larger frame: the next frame
+// starts from the starting pool again, grows it without strips, and equals a fresh backend's.
+TEST(gpu_transparency, release_targets_then_render)
+{
+    const prep::PreparedScene scene = stack();
+    const frame::FrameDesc f = stack_frame(scene);
+    frame::FrameDesc larger = f;
+    larger.view.render_width = WIDTH * 2;
+    larger.view.render_height = HEIGHT * 2;
+    larger.view.output_width = WIDTH * 2;
+    larger.view.output_height = HEIGHT * 2;
+    Pixels fresh;
+    {
+        const GpuBackend owned;
+        upload(*owned, scene);
+        fresh = pixels_of(owned->render(f));
+    }
+    render::gpu::PoolReport report;
+    const GpuBackend owned({ .report = &report });
+    render::Backend &gpu = *owned;
+    upload(gpu, scene);
+    static_cast<void>(gpu.render(larger));
+    ASSERT_TRUE(gpu.id_at(CX / 2, CY).has_value());
+    gpu.release_targets();
+    ASSERT_FALSE(gpu.id_at(CX / 2, CY).has_value());
+    ASSERT_TRUE(pixels_of(gpu.render(f)) == fresh);
+    ASSERT_EQ(report.strips, 0U);
+    ASSERT_EQ(report.growths, 2U);
+}
+
 // The post pass empties every list it composites: the next frame, with the glass moved to the
 // other half, shows none of the first frame's fragments.
 TEST(gpu_transparency, heads_reset)

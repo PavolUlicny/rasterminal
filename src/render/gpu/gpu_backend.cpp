@@ -215,6 +215,23 @@ namespace render
                 return m_image;
             }
 
+            void release_targets() override
+            {
+                release_output();
+                m_render_capacity_width = 0;
+                m_render_capacity_height = 0;
+                m_visibility.release_targets();
+                m_shading.release_target();
+                m_transparency.release();
+                // The large frame's count would exceed the next frame's starting pool and send it
+                // straight to strips.
+                m_needed = 0;
+                m_ao.release();
+                m_post.release_planes();
+                m_wire.release_coverage();
+                m_image = Image{};
+            }
+
             [[nodiscard]] std::optional<Hit> id_at(uint32_t x, uint32_t y) const override
             {
                 return guarded(
@@ -699,8 +716,8 @@ namespace render
                 m_needed = total;
             }
 
-            // The targets keep the largest size rendered so far; a smaller frame uses their
-            // top-left corner, with the capacity's row stride.
+            // The targets keep the largest size rendered since release_targets; a smaller frame
+            // uses their top-left corner, with the capacity's row stride.
             void grow_targets(uint32_t width, uint32_t height)
             {
                 if (width <= m_capacity_width && height <= m_capacity_height)
@@ -709,15 +726,7 @@ namespace render
                 }
                 const uint32_t new_width = std::max(width, m_capacity_width);
                 const uint32_t new_height = std::max(height, m_capacity_height);
-                if (m_pixels.index != 0)
-                {
-                    m_device->destroy(m_pixels);
-                    m_device->destroy(m_readback);
-                    m_pixels = {};
-                    m_readback = {};
-                    m_capacity_width = 0;
-                    m_capacity_height = 0;
-                }
+                release_output();
                 m_pixels = m_device->create_texture({ .format = gpu::Format::R32Uint,
                                                       .width = new_width,
                                                       .height = new_height,
@@ -728,6 +737,16 @@ namespace render
                                                        .name = "frame readback" });
                 m_capacity_width = new_width;
                 m_capacity_height = new_height;
+            }
+
+            void release_output()
+            {
+                m_device->destroy(m_pixels);
+                m_device->destroy(m_readback);
+                m_pixels = {};
+                m_readback = {};
+                m_capacity_width = 0;
+                m_capacity_height = 0;
             }
 
             std::unique_ptr<gpu::Device> m_device;

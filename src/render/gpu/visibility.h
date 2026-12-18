@@ -110,9 +110,11 @@ namespace render::gpu
         Visibility(Visibility &&) = delete;
         Visibility &operator=(Visibility &&) = delete;
 
-        // The targets keep the largest size rendered so far; a smaller frame uses their top-left
+        // The targets keep the largest size since release_targets; a smaller frame uses their top-left
         // corner. Binds the id target and the depth slot when they are recreated.
         void grow(uint32_t width, uint32_t height);
+        // Destroys the targets, which the next grow() creates at its size, and clears the frame.
+        void release_targets();
 
         // Writes the instance and draw tables, the indirect commands of `frame`'s opaque, masked,
         // point and line draws and the ground catcher's plane, and keeps what id_at and depth_at

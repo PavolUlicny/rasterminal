@@ -127,6 +127,12 @@ namespace render
         // DeviceLost.
         virtual const Image &render(const frame::FrameDesc &frame) = 0;
 
+        // Frees the storage sized to the frames rendered so far, which otherwise keeps the largest
+        // one's size, so that a large frame such as a screenshot's leaves no memory behind. The
+        // next render allocates again at its own size. Ends the last frame: its image is gone and
+        // nothing is hit.
+        virtual void release_targets() = 0;
+
         // About the last frame rendered since the last upload, in output pixels: before one,
         // nothing is hit. depth_at is the distance from the eye along the view ray in world
         // units, infinity where nothing was hit. A backend may answer from that frame's

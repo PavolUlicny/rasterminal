@@ -90,23 +90,27 @@ namespace render::gpu
 
     uint64_t WireLines::bytes() const
     {
-        if (m_coverage.index == 0)
+        uint64_t bytes =
+            (uint64_t{ m_width } * m_height * WIRE_BYTES_PER_PIXEL) + m_command_capacity + m_segment_capacity;
+        if (m_frame.index != 0)
         {
-            return 0;
+            bytes += sizeof(WireFrame);
         }
-        return (uint64_t{ m_width } * m_height * WIRE_BYTES_PER_PIXEL) + sizeof(WireFrame) + m_command_capacity +
-               m_segment_capacity + (uint64_t{ WIRE_CHUNK } * QUAD_PATTERN.size() * sizeof(uint32_t));
+        if (m_quad_indices.index != 0)
+        {
+            bytes += uint64_t{ WIRE_CHUNK } * QUAD_PATTERN.size() * sizeof(uint32_t);
+        }
+        return bytes;
     }
 
     void WireLines::release()
     {
-        m_device->destroy(m_coverage);
+        release_coverage();
         for (const BufferHandle buffer : { m_quad_indices, m_frame, m_commands, m_segments })
         {
             m_device->destroy(buffer);
         }
         m_quad_indices = {};
-        m_coverage = {};
         m_frame = {};
         m_commands = {};
         m_segments = {};
@@ -114,6 +118,12 @@ namespace render::gpu
         m_segment_capacity = 0;
         m_segment_count = 0;
         m_built.clear();
+    }
+
+    void WireLines::release_coverage()
+    {
+        m_device->destroy(m_coverage);
+        m_coverage = {};
         m_width = 0;
         m_height = 0;
     }
@@ -392,10 +402,7 @@ namespace render::gpu
         const frame::View &view = frame.view;
         if (view.render_width != m_width || view.render_height != m_height)
         {
-            m_device->destroy(m_coverage);
-            m_coverage = {};
-            m_width = 0;
-            m_height = 0;
+            release_coverage();
             m_coverage = m_device->create_texture({ .format = Format::R16Float,
                                                     .width = view.render_width,
                                                     .height = view.render_height,

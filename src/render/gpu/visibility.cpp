@@ -229,12 +229,7 @@ namespace render::gpu
         }
         const uint32_t new_width = std::max(width, m_capacity_width);
         const uint32_t new_height = std::max(height, m_capacity_height);
-        m_device->destroy(m_depth);
-        m_device->destroy(m_ids);
-        m_depth = {};
-        m_ids = {};
-        m_capacity_width = 0;
-        m_capacity_height = 0;
+        release_targets();
         m_depth = m_device->create_texture({ .format = Format::D32Float,
                                              .width = new_width,
                                              .height = new_height,
@@ -249,6 +244,17 @@ namespace render::gpu
         m_capacity_height = new_height;
         m_device->set_texture_slot(DEPTH_SLOT, m_depth, View::Default);
         m_device->bind_storage_image(ID_BINDING, m_ids, 0);
+    }
+
+    void Visibility::release_targets()
+    {
+        m_device->destroy(m_depth);
+        m_device->destroy(m_ids);
+        m_depth = {};
+        m_ids = {};
+        m_capacity_width = 0;
+        m_capacity_height = 0;
+        clear_frame();
     }
 
     void Visibility::clear_frame()

@@ -99,8 +99,10 @@ namespace render::gpu
         Shading(Shading &&) = delete;
         Shading &operator=(Shading &&) = delete;
 
-        // The radiance target keeps the largest size rendered so far, as the visibility targets do.
+        // The radiance target keeps the largest size since release_target, as the visibility targets do.
         void grow(uint32_t width, uint32_t height);
+        // Destroys the radiance target, which the next grow() creates at its size.
+        void release_target();
 
         // Writes the frame's tables and binds what the pass reads. Call after the visibility and
         // shadow passes' prepare, which check the draws and the maps. Throws

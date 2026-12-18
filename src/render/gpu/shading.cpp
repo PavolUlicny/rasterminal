@@ -193,10 +193,7 @@ namespace render::gpu
         }
         const uint32_t new_width = std::max(width, m_capacity_width);
         const uint32_t new_height = std::max(height, m_capacity_height);
-        m_device->destroy(m_radiance);
-        m_radiance = {};
-        m_capacity_width = 0;
-        m_capacity_height = 0;
+        release_target();
         m_radiance = m_device->create_texture({ .format = Format::RGBA16Float,
                                                 .width = new_width,
                                                 .height = new_height,
@@ -205,6 +202,14 @@ namespace render::gpu
         m_capacity_width = new_width;
         m_capacity_height = new_height;
         m_device->bind_storage_image(RADIANCE_BINDING, m_radiance, 0);
+    }
+
+    void Shading::release_target()
+    {
+        m_device->destroy(m_radiance);
+        m_radiance = {};
+        m_capacity_width = 0;
+        m_capacity_height = 0;
     }
 
     void Shading::prepare_matcap()
