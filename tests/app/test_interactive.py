@@ -787,8 +787,9 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_frame(image_frame)
         time.sleep(0.5)
         mark = viewer.size()
-        # macOS has no /proc; the byte count still shows that nothing renders.
-        proc = Path(f"/proc/{viewer.pid}/stat").exists()
+        # The stat format is Linux's (FreeBSD's optional procfs differs, macOS has none); the byte
+        # count still shows that nothing renders.
+        proc = sys.platform.startswith("linux")
         before = cpu_seconds(viewer.pid) if proc else 0.0
         time.sleep(2.0)
         if proc:
@@ -799,8 +800,8 @@ class InteractiveTest(unittest.TestCase):
 
     # The idle loop blocks until something happens instead of waking to look.
     def test_idle_wakeups(self):
-        if not Path("/proc/self/status").exists():
-            self.skipTest("no /proc")
+        if not sys.platform.startswith("linux"):
+            self.skipTest("context switch counts come from Linux's /proc")
         viewer = self.start("--graphics", "blocks")
         viewer.wait_frame(image_frame)
         time.sleep(0.5)
