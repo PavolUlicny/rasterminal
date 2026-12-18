@@ -356,6 +356,21 @@ set_property(SOURCE src/prep/environment.cpp src/prep/cube_map.cpp src/prep/brdf
   src/prep/spherical_harmonics.cpp APPEND PROPERTY COMPILE_OPTIONS
   $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
     ${RASTERMINAL_CLANG_CL_STRICT_FP})
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles(
+  "#if !(defined(__x86_64__) || defined(_M_X64)) || defined(_M_ARM64EC)\n#error\n#endif\nint main() { return 0; }"
+  RASTERMINAL_TARGET_X86_64)
+check_cxx_source_compiles(
+  "#if !(defined(__aarch64__) || defined(_M_ARM64))\n#error\n#endif\nint main() { return 0; }"
+  RASTERMINAL_TARGET_ARM64)
+
+# The machine-specific tier for MSVC-style compilers; /arch:AVX2 names no arm64 level.
+if(RASTERMINAL_MSVC_STYLE AND NOT RASTERMINAL_PORTABLE AND NOT RASTERMINAL_TARGET_ARM64)
+  set(RASTERMINAL_MSVC_NATIVE ON)
+else()
+  set(RASTERMINAL_MSVC_NATIVE OFF)
+endif()
+
 # Vendored C code gets the common speed flags but none of the aggressive C++ flags. ufbx needs
 # exact IEEE arithmetic for animation key times, so fast math is left out. The integer codecs
 # compile to identical code either way.
@@ -366,7 +381,7 @@ target_compile_options(rasterminal_c PRIVATE
   $<$<AND:$<CONFIG:Debug>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:-O0;-pipe>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/O2;/Gy>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:-march=native>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/arch:AVX2>)
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_NATIVE}>>:/arch:AVX2>)
 
 # Warning flags
 # Clang added -Wno-invalid-feature-combination in version 18. Probe it before use.
@@ -398,14 +413,6 @@ target_compile_options(rasterminal_warnings INTERFACE
   # clang-cl's /W4 is Clang's -Wall -Wextra. assimp's headers mark themselves system headers only
   # for compilers that define __GNUC__, which clang-cl does not.
   $<$<AND:$<CXX_COMPILER_ID:Clang>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:-Wno-missing-field-initializers;-Wno-deprecated-copy>)
-
-include(CheckCXXSourceCompiles)
-check_cxx_source_compiles(
-  "#if !(defined(__x86_64__) || defined(_M_X64)) || defined(_M_ARM64EC)\n#error\n#endif\nint main() { return 0; }"
-  RASTERMINAL_TARGET_X86_64)
-check_cxx_source_compiles(
-  "#if !(defined(__aarch64__) || defined(_M_ARM64))\n#error\n#endif\nint main() { return 0; }"
-  RASTERMINAL_TARGET_ARM64)
 
 # On x86-64 Apple targets, AppleClang 17 gives a frameless function whose frame needs a stack
 # probe compact unwind info that reads its frame size from the wrong bytes, and libunwind then
@@ -444,7 +451,7 @@ set(RASTERMINAL_RELEASE_OPTS
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/clang:-fno-finite-math-only;/clang:-fdenormal-fp-math=ieee>
   # Portable builds omit the machine-specific tier.
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-march=native>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/arch:AVX2>
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_NATIVE}>>:/arch:AVX2>
   $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O0>)
 
 add_library(rasterminal_release_opts INTERFACE)
@@ -888,7 +895,7 @@ if(RASTERMINAL_BUILD_TESTS)
     # As in the release options: clang-cl's fast math would otherwise assume no infinity or NaN.
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/clang:-fno-finite-math-only;/clang:-fdenormal-fp-math=ieee>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-march=native>
-    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/arch:AVX2>
+    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_NATIVE}>>:/arch:AVX2>
     $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O0>)
 
   add_library(rasterminal_test_opts INTERFACE)

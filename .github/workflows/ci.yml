@@ -164,11 +164,12 @@ jobs:
               toolset: ClangCL,
             }
           # No release ships for Windows on arm64, but the MSVC NEON code has no other coverage.
+          # Not portable, as a default build there is.
           - {
               os: windows-11-arm,
               label: msvc,
               build_type: Release,
-              portable: ON,
+              portable: OFF,
             }
           # Windows release artifacts link the static CRT so the executable needs no VC++
           # redistributable. Nothing else configures that runtime, and release.yml runs only
