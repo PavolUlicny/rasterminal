@@ -337,7 +337,7 @@ endif()
 # Signed BC4 and BC5 sign-extend through plain char, which is unsigned on ARM, PowerPC and
 # s390x Linux. MSVC's char is signed.
 set_property(SOURCE vendor/bcdec/bcdec_impl.c APPEND PROPERTY COMPILE_OPTIONS
-  $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-fsigned-char>)
+  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fsigned-char>)
 # The polygon triangulator decides by exact orientation signs which corners are collinear or
 # touch an ear. Fast math and fused multiply-adds change those signs and admit wrong ears in
 # polygons whose outlines touch themselves. The decimal parser's fast path is exact only as one
@@ -407,11 +407,11 @@ endif()
 # compile to identical code either way.
 target_compile_options(rasterminal_c PRIVATE
   $<IF:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,/w,-w>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:
     -O3;-funroll-loops;-ffunction-sections;-fdata-sections;-pipe>
-  $<$<AND:$<CONFIG:Debug>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:-O0;-pipe>
+  $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O0;-pipe>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/O2;/Gy>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<C_COMPILER_ID:GNU,Clang,AppleClang>>:-march=native>
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-march=native>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_NATIVE}>>:/arch:AVX2>)
 
 # Warning flags
