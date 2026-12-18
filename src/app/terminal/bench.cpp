@@ -226,6 +226,11 @@ namespace app
                        std::to_string(report.strips) + " strips, " + std::to_string(report.pool_growths) +
                        " pool growths, " + std::to_string(report.truncated_frames) + " truncated frames\n";
             }
+            else if (report.truncated_frames > 0)
+            {
+                // The CPU backend has no pool, but its arenas can still drop fragments.
+                out += "  transparency  " + std::to_string(report.truncated_frames) + " truncated frames\n";
+            }
             std::fputs(out.c_str(), stderr);
         }
 
