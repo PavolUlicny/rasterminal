@@ -800,13 +800,19 @@ jobs:
       - name: Build
         run: cmake --build build --config Debug -j"$(nproc)" --target rasterminal rasterminal_tests
 
+      # Pinned to commits and checked, so an upstream change cannot turn the job red.
       - name: Download models
         run: |
+          set -euo pipefail
           mkdir -p bench
-          BASE_KHRONOS="https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/Duck"
-          BASE_BUNNY="https://raw.githubusercontent.com/reprap-io/reprapio_stanford_bunny/master"
+          BASE_KHRONOS="https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/2bac6f8c57bf471df0d2a1e8a8ec023c7801dddf/Models/Duck"
+          BASE_BUNNY="https://raw.githubusercontent.com/reprap-io/reprapio_stanford_bunny/fd466db5079ed2f9a8ae3a4347f377902852545c"
           curl -fsSL "$BASE_KHRONOS/glTF-Binary/Duck.glb" -o bench/Duck.glb
           curl -fsSL "$BASE_BUNNY/bunny.stl"              -o bench/Stanford_Bunny.stl
+          sha256sum -c <<'EOF'
+          65bf938f54d6073e619e76e007820bbf980cdc3dc0daec0d94830ffc4ae54ab5  bench/Duck.glb
+          4ab90cab24cb3998c93f6b0d85f4d6daf267aa2d4b37e65d8470392127ee8c0f  bench/Stanford_Bunny.stl
+          EOF
 
       - name: Test
         env:
