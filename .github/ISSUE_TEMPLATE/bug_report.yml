@@ -15,7 +15,7 @@ body:
       label: Steps to reproduce
       description: Include the exact command and any keys or mouse actions needed to trigger it.
       placeholder: |
-        1. rasterminal --shading phong model.glb
+        1. rasterminal --style solid model.glb
         2. Press Space
         3. ...
     validations:
@@ -37,6 +37,14 @@ body:
         - Built from source
     validations:
       required: true
+  - type: input
+    id: backend
+    attributes:
+      label: Backend and device
+      description: Paste the `backend` line that `rasterminal --bench 1 model.glb` prints, with the same options as the bug.
+      placeholder: backend   gpu, NVIDIA GeForce RTX 4060, 16 threads
+    validations:
+      required: false
   - type: input
     id: os
     attributes:
