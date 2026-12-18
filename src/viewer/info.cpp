@@ -8,6 +8,7 @@
 #include "src/platform/thread_pool.h"
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
+#include "src/terminal/text.h"
 #include "src/viewer/settings.h"
 
 #include <algorithm>
@@ -39,25 +40,9 @@ namespace viewer
             return out;
         }
 
-        // Names and notes print as the file stores them, except control characters, which would
-        // break the report's lines.
-        std::string text_from_file(std::string_view text)
-        {
-            std::string out(text);
-            for (char &c : out)
-            {
-                const auto byte = static_cast<unsigned char>(c);
-                if (byte < 0x20 || byte == 0x7f)
-                {
-                    c = '?';
-                }
-            }
-            return out;
-        }
-
         std::string name_of(std::string_view name)
         {
-            return name.empty() ? "(unnamed)" : text_from_file(name);
+            return name.empty() ? "(unnamed)" : sanitize_controls(name);
         }
 
         // Three decimals at most, trailing zeros dropped. to_chars ignores the locale.
@@ -202,11 +187,11 @@ namespace viewer
             std::string out;
             if (!image.name.empty())
             {
-                out = text_from_file(image.name);
+                out = sanitize_controls(image.name);
             }
             else if (!image.uri.empty() && !importer::is_data_uri(image.uri))
             {
-                out = text_from_file(image.uri);
+                out = sanitize_controls(image.uri);
             }
             else
             {
@@ -274,16 +259,16 @@ namespace viewer
     std::string scene_report(const scene::Scene &scene, const importer::Diagnostics &notes)
     {
         std::string out = "Source: ";
-        out += scene.source.format.empty() ? "unknown" : text_from_file(scene.source.format);
+        out += scene.source.format.empty() ? "unknown" : sanitize_controls(scene.source.format);
         if (!scene.source.version.empty())
         {
             out += ' ';
-            out += text_from_file(scene.source.version);
+            out += sanitize_controls(scene.source.version);
         }
         out += '\n';
         if (!scene.source.generator.empty())
         {
-            out += "Generator: " + text_from_file(scene.source.generator) + '\n';
+            out += "Generator: " + sanitize_controls(scene.source.generator) + '\n';
         }
 
         append_list(
@@ -363,7 +348,7 @@ namespace viewer
         // notes are only counted.
         append_list(
             out, "Notes", notes.messages().size() + notes.dropped(), "",
-            [&](size_t i) { return text_from_file(notes.messages()[i]); }, Numbering::None
+            [&](size_t i) { return sanitize_controls(notes.messages()[i]); }, Numbering::None
         );
         return out;
     }
@@ -385,7 +370,8 @@ namespace viewer
             if (!result.ok)
             {
                 std::fflush(out);
-                std::fprintf(err, "rasterminal: %s: %s\n", path.c_str(), result.error.c_str());
+                const std::string message = sanitize_lines(path + ": " + result.error);
+                std::fprintf(err, "rasterminal: %s\n", message.c_str());
                 status = 1;
                 continue;
             }

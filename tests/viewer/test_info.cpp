@@ -139,7 +139,10 @@ TEST(viewer_info, report_lines_for_each_kind)
     s.default_scene = 1;
     s.nodes.resize(1);
     scene::Mesh mesh;
-    mesh.name = "wire\nframe";
+    // A newline, a C1 CSI and a bidi override, each byte printed as ?. The override is the point.
+    // NOLINTNEXTLINE(misc-misleading-bidirectional)
+    mesh.name = "wire\n\xc2\x9b\xe2\x80\xae"
+                "frame";
     scene::Primitive lines;
     lines.topology = scene::Topology::Lines;
     lines.vertices.positions.resize(4);
@@ -186,7 +189,7 @@ Scenes: 2
   #1 b: 0 root nodes (default)
 Nodes: 1
 Meshes: 1 (2 primitives, 0 triangles, 2 lines, 1 point, 5 vertices)
-  #0 wire?frame: 2 primitives, 0 triangles, 2 lines, 1 point, 5 vertices
+  #0 wire??????frame: 2 primitives, 0 triangles, 2 lines, 1 point, 5 vertices
 Materials: 0
 Textures: 0
 Images: 0
