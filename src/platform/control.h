@@ -705,7 +705,29 @@ namespace platform
             return true;
         }
         const DWORD timeout = timeout_ms < 0 ? INFINITE : static_cast<DWORD>(timeout_ms);
-        const DWORD result = WaitForSingleObject(input, timeout);
+        DWORD result = WAIT_FAILED;
+        // A timed wait ends on the system tick, 15.6 ms unless some process asks for less, which
+        // would hold --max-fps to whole ticks. A high-resolution timer (Windows 10 1803 and later)
+        // ends on time; older systems refuse the flag and keep the timed wait. Each waiting thread
+        // keeps its timer until exit.
+        thread_local const HANDLE timer =
+            CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        LARGE_INTEGER due = {};
+        // Negative is relative, in 100 ns units.
+        due.QuadPart = -static_cast<LONGLONG>(timeout_ms) * 10'000;
+        if (timeout_ms > 0 && timer != nullptr && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) != 0)
+        {
+            const HANDLE handles[2] = { input, timer };
+            result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+            if (result == WAIT_OBJECT_0 + 1)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            result = WaitForSingleObject(input, timeout);
+        }
         if (result == WAIT_TIMEOUT)
         {
             return false;
