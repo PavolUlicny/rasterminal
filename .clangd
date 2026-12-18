@@ -5,3 +5,35 @@ CompileFlags:
   # GCC release builds use an interprocedural optimization that Clang cannot parse.
   Remove:
     - -fipa-pta
+Diagnostics:
+  Includes:
+    # The Vulkan types come from the Khronos headers that vk.h reaches through volk, as clang-tidy's
+    # misc-include-cleaner.IgnoreHeaders says.
+    IgnoreHeader:
+      - src/render/gpu/vulkan/vk\.h
+---
+# The GPU backend's source compiles its Vulkan half only with RASTERMINAL_GPU.
+If:
+  PathMatch: src/render/gpu/gpu_backend\.cpp
+CompileFlags:
+  Add:
+    - -DRASTERMINAL_GPU
+---
+# Per-ISA sources compile once per CPU level; the editor reads them at the baseline level.
+If:
+  PathMatch: src/render/cpu/(.*_isa\.cpp|isa_begin\.h|isa_end\.h)|tests/render/cpu/.*_isa\.cpp
+CompileFlags:
+  Add:
+    - -DRASTERMINAL_ISA=baseline
+    - -DRASTERMINAL_ISA_BASELINE
+---
+# These headers compile only inside the level namespace a per-ISA source opens, which clangd cannot
+# rebuild when it opens one alone. The per-ISA sources that include them are checked instead.
+If:
+  PathMatch: src/render/cpu/(ao_isa|environment_sample|front_end_isa|layers|post_isa|raster_isa|reconstruct|shade_isa|shared_math|shared_math_body|texture_sample)\.h|src/render/cpu/simd/.*\.h
+CompileFlags:
+  # A fatal "too many errors" diagnostic ignores Suppress.
+  Add:
+    - -ferror-limit=0
+Diagnostics:
+  Suppress: '*'

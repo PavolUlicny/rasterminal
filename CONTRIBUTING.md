@@ -41,6 +41,13 @@ its synchronization checks. Under ASan, pass `LSAN_OPTIONS=suppressions=tests/ls
 (an absolute path): the process keeps its Vulkan instance until exit, so the layer's state is
 still allocated then.
 
+Editors running clangd need no compilation database: clangd reads `compile_flags.txt` and
+`.clangd`. The embedded shaders and assets are headers the build generates, which clangd finds in
+`build/generated/` once `build/` has been built, or after
+`cmake --build build --target rasterminal_generated` alone. A `build/compile_commands.json`
+(`CMAKE_EXPORT_COMPILE_COMMANDS`) replaces `compile_flags.txt` for clangd, so keep it current or
+leave it out.
+
 ### Test environment variables
 
 The tests and the scripts under `tests/` and `tools/` set or read these. The
