@@ -687,10 +687,39 @@ namespace frame
             source.origin = mesh.origin;
             source.skin = entry.skin != scene::NONE ? &m_skins[entry.skin].pose : nullptr;
             detail::deform(source, streams, m_pool);
+            const dvec3 offset = source.skin != nullptr ? source.skin->anchor : dvec3{};
+            entry.box = {};
+            for (const vec3 &p : streams.positions)
+            {
+                entry.box.extend(to_dvec3(p) + offset);
+            }
             entry.valid = true;
             any = true;
         }
         return any;
+    }
+
+    // Animation can carry geometry out of the rest box, and a shadow map fitted to the rest box
+    // would cut off what left it. The center and radius stay the rest pose's, so the shadow
+    // anchor does not move, and a scene at rest gets the rest bounds.
+    void Runtime::fit_posed_bounds()
+    {
+        dbox box{ m_bounds.min, m_bounds.max, false };
+        for (const Item &item : m_items)
+        {
+            if (item.deformed != scene::NONE && m_entries[item.deformed].skin != scene::NONE)
+            {
+                box.merge(m_entries[item.deformed].box);
+                continue;
+            }
+            const prep::Bounds &stored = m_scene->meshes[item.mesh].primitives[item.primitive].bounds;
+            const dbox local = item.deformed != scene::NONE ? m_entries[item.deformed].box
+                                                            : dbox{ to_dvec3(stored.min), to_dvec3(stored.max), false };
+            box.merge(transformed(local, detail::model_matrix(*m_scene, m_world, item.node, item.instance)));
+        }
+        m_posed_bounds = m_bounds;
+        m_posed_bounds.min = box.min;
+        m_posed_bounds.max = box.max;
     }
 
     void Runtime::fill_draws(const FrameInput &input, const dvec3 &eye, FrameDesc &out) const
@@ -843,7 +872,7 @@ namespace frame
         for (size_t c = 0; c < kept; ++c)
         {
             const uint32_t index = m_casters[c];
-            ShadowMap map = fit_shadow_map(m_shadow_lights[index], m_bounds);
+            ShadowMap map = fit_shadow_map(m_shadow_lights[index], m_posed_bounds);
             map.light = index;
             out.lights[index].shadow_map = static_cast<uint32_t>(out.shadow_maps.size());
             out.shadow_maps.push_back(map);
@@ -871,7 +900,7 @@ namespace frame
             environment_rotation,
             { static_cast<double>(toward.x), static_cast<double>(toward.y), static_cast<double>(toward.z) }
         ));
-        out.shadow_maps.push_back(fit_shadow_map({ LightType::Directional, {}, travel, 0.0 }, m_bounds));
+        out.shadow_maps.push_back(fit_shadow_map({ LightType::Directional, {}, travel, 0.0 }, m_posed_bounds));
         out.derived_light = true;
     }
 
@@ -942,6 +971,12 @@ namespace frame
         const dquat turn = from_axis_angle({ 0.0, 1.0, 0.0 }, static_cast<double>(input.look.environment_rotation));
         const dmat4 environment_rotation = to_dmat4(turn) * up * own;
         out.environment_rotation = to_mat4(environment_rotation);
+        m_posed_stale = m_posed_stale || moved || deformed || rebuild;
+        if (input.look.shadows && m_posed_stale)
+        {
+            fit_posed_bounds();
+            m_posed_stale = false;
+        }
         fill_shadows(input, environment_rotation, out);
         fill_ground(input, eye.position, out);
         out.ao_radius = static_cast<float>(AO_RADIUS_SHARE * 2.0 * m_bounds.radius);

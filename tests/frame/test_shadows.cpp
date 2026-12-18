@@ -548,6 +548,49 @@ TEST(shadows, maps_change_with_their_inputs)
     ASSERT_FALSE(out.dirty.shadow_casters_changed());
 }
 
+// Animation carries the triangle 20 units past its rest box. The map grows to hold it where the
+// pose puts it, about the same anchor, and at rest it is the rest pose's map.
+TEST(shadows, maps_follow_geometry_that_leaves_the_rest_bounds)
+{
+    prep::PreparedScene s = triangle_scene();
+    s.environments[0].light_color = { 1.0f, 1.0f, 1.0f };
+    s.environments[0].light_direction = normalize(vec3{ 0.3f, 1.0f, 0.2f });
+    frame::Runtime still(s);
+    frame::FrameDesc rest;
+    still.update(shadowed_input(), rest);
+
+    scene::Animation slide;
+    scene::AnimationSampler sampler;
+    // Two seconds long, as the clock wraps at the end: halfway is 20 units along.
+    sampler.times = { 0.0, 2.0 };
+    sampler.values = { 0.0f, 0.0f, 0.0f, 40.0f, 0.0f, 0.0f };
+    sampler.components = 3;
+    slide.samplers.push_back(sampler);
+    scene::AnimationChannel channel;
+    channel.sampler = 0;
+    channel.node = 0;
+    channel.path = scene::AnimationPath::Translation;
+    slide.channels.push_back(channel);
+    s.metadata.animations.push_back(slide);
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    frame::FrameInput input = shadowed_input();
+    input.animation = 0;
+    runtime.update(input, out);
+    ASSERT_TRUE(same_bits(rest.shadow_maps, out.shadow_maps));
+
+    input.time = 1.0;
+    runtime.update(input, out);
+    ASSERT_EQ(out.shadow_maps.size(), size_t{ 1 });
+    ASSERT_NEAR(out.shadow_anchor.x, 0.0, 0.0);
+    for (const dvec3 &corner : { dvec3{ 19.0, -1.0, 0.0 }, dvec3{ 21.0, -1.0, 0.0 }, dvec3{ 20.0, 1.0, 0.0 } })
+    {
+        const vec4 p = project(out.shadow_maps[0].view_projection[0], corner - out.shadow_anchor);
+        ASSERT_TRUE(std::abs(p.x) <= 1.0f && std::abs(p.y) <= 1.0f);
+        ASSERT_TRUE(p.z >= 0.0f && p.z <= 1.0f);
+    }
+}
+
 TEST(shadows, toggles_without_a_map_change_keep_the_maps)
 {
     prep::PreparedScene s = triangle_scene();

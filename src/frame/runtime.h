@@ -9,6 +9,7 @@
 #include "src/frame/frame_input.h"
 #include "src/frame/hierarchy.h"
 #include "src/frame/shadows.h"
+#include "src/math/bounds.h"
 #include "src/math/dlinalg.h"
 #include "src/prep/prepared_scene.h"
 #include "src/scene/scene.h"
@@ -79,6 +80,8 @@ namespace frame
             uint32_t skin = scene::NONE; // index into m_skins when skinned
             bool drawn = false;
             bool valid = false; // the streams in FrameDesc::deformed match the current inputs
+            // The streams' positions: in world space when skinned, else in the stored space.
+            dbox box;
         };
 
         struct SkinState
@@ -134,6 +137,7 @@ namespace frame
         void fill_draws(const FrameInput &input, const dvec3 &eye, FrameDesc &out) const;
         void fill_lights(const FrameInput &input, const Eye &eye, FrameDesc &out) const;
         void note_casters();
+        void fit_posed_bounds();
         void fill_shadows(const FrameInput &input, const dmat4 &environment_rotation, FrameDesc &out);
         void fill_ground(const FrameInput &input, const dvec3 &eye, FrameDesc &out) const;
 
@@ -149,6 +153,10 @@ namespace frame
         std::vector<dmat4> m_world;
         std::vector<dmat4> m_previous_world;
         prep::WorldBounds m_bounds;
+        // The rest bounds grown to the pose, which the shadow maps fit. Stale after anything
+        // moved until a frame with shadows fits it again.
+        prep::WorldBounds m_posed_bounds;
+        bool m_posed_stale = true;
         std::vector<uint32_t> m_camera_nodes; // per scene camera, the node carrying it
 
         std::vector<SkinState> m_skins;
