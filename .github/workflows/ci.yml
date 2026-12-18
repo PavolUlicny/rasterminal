@@ -366,13 +366,53 @@ jobs:
       - name: Build and check the system requirements
         run: tools/build_release_linux.sh
 
+      - name: Smoke test
+        run: tools/smoke_release.sh build/rasterminal
+
+      - name: Upload the binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: rasterminal-ci-linux-${{ matrix.arch }}
+          path: build/rasterminal
+          if-no-files-found: error
+          retention-days: 1
+
+  # The container's lavapipe (Mesa 23.1 on EL8) creates no instance, so the GPU smoke test runs the
+  # release binary on the runner, as a user's distribution would.
+  release-linux-gpu:
+    name: release / linux ${{ matrix.arch }} on lavapipe
+    needs: release-linux
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: rasterminal-ci-linux-${{ matrix.arch }}
+          path: release
+
       - name: Install lavapipe
         run: |
-          dnf install -y -q mesa-vulkan-drivers vulkan-loader
-          echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+          d=/usr/share/vulkan/icd.d
+          for icd in "$d/lvp_icd.$(uname -m).json" "$d/lvp_icd.json"; do
+            [ -e "$icd" ] && break
+          done
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
 
+      # Artifacts drop the executable bit.
       - name: Smoke test
-        run: tools/smoke_release.sh build/rasterminal llvmpipe
+        run: |
+          chmod +x release/rasterminal
+          tools/smoke_release.sh release/rasterminal llvmpipe
 
   # Run 32-bit binaries on 64-bit hosts through multilib or WOW64.
   cross32:

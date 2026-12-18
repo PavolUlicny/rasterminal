@@ -117,13 +117,8 @@ jobs:
       - name: Build and check the system requirements
         run: tools/build_release_linux.sh
 
-      - name: Install lavapipe
-        run: |
-          dnf install -y -q mesa-vulkan-drivers vulkan-loader
-          echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)" >> "$GITHUB_ENV"
-
       - name: Smoke test
-        run: tools/smoke_release.sh build/rasterminal llvmpipe
+        run: tools/smoke_release.sh build/rasterminal
 
       # Vendor licenses require THIRD_PARTY_NOTICES beside the executable.
       - name: Package
@@ -141,10 +136,48 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The container's lavapipe (Mesa 23.1 on EL8) creates no instance, so the GPU smoke test runs the
+  # packaged binary on the runner, as a user's distribution would.
+  smoke-linux-gpu:
+    name: Smoke test (linux ${{ matrix.arch }} on lavapipe)
+    runs-on: ${{ matrix.runner }}
+    needs: build-linux
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    env:
+      ARTIFACT: rasterminal-${{ github.ref_name }}-linux-${{ matrix.arch }}
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT }}
+
+      - name: Install lavapipe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+          d=/usr/share/vulkan/icd.d
+          for icd in "$d/lvp_icd.$(uname -m).json" "$d/lvp_icd.json"; do
+            [ -e "$icd" ] && break
+          done
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+
+      - name: Smoke test
+        run: |
+          tar xzf "$ARTIFACT.tar.gz"
+          tools/smoke_release.sh "$ARTIFACT/rasterminal" llvmpipe
+
   publish:
     name: Publish release
     runs-on: ubuntu-latest
-    needs: [build-windows, build-linux]
+    needs: [build-windows, build-linux, smoke-linux-gpu]
     timeout-minutes: 10
     permissions:
       contents: write
