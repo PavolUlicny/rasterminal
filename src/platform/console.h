@@ -605,9 +605,10 @@ namespace platform
         }
         HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
         DWORD mode = 0;
-        // Disable cooked input so VT escapes reach the byte reader. Window input queues a record on
-        // a resize, which ends wait_for_input.
-        constexpr DWORD added = ENABLE_PROCESSED_INPUT | ENABLE_WINDOW_INPUT;
+        // Disable cooked input so VT escapes reach the byte reader. Without VT input the console
+        // sends keys as scan codes and drops mouse reports and replies. Window input queues a
+        // record on a resize, which ends wait_for_input.
+        constexpr DWORD added = ENABLE_PROCESSED_INPUT | ENABLE_WINDOW_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT;
         constexpr DWORD removed = ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT;
         if (GetConsoleMode(hin, &mode) == 0 || SetConsoleMode(hin, (mode | added) & ~removed) == 0)
         {

@@ -614,7 +614,6 @@ namespace
             return 15;
         }
         platform::enable_raw_mode();
-        platform::enable_vt_input();
         DWORD active_input_mode = 0;
         if (GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &active_input_mode) == 0 ||
             (active_input_mode & ENABLE_PROCESSED_INPUT) == 0 || (active_input_mode & ENABLE_LINE_INPUT) != 0 ||
@@ -861,7 +860,6 @@ TEST(platform, console_state_guard_restores_exact_windows_state)
         ASSERT_TRUE(platform::init_console_output());
         ASSERT_TRUE(platform::init_console_output());
         platform::enable_raw_mode();
-        platform::enable_vt_input();
 
         DWORD changed_input_mode = 0;
         DWORD changed_output_mode = 0;
