@@ -724,9 +724,19 @@ namespace
         std::atomic_bool returned = false;
         bool read = true;
         char input_byte = 0;
+        // std::thread::native_handle is a pthread_t under the POSIX thread model, so the reader
+        // hands over a Windows handle to itself, as install_interrupt_handler does.
+        std::atomic<HANDLE> reader_thread = nullptr;
         std::thread reader(
             [&]()
             {
+                HANDLE self = nullptr;
+                if (DuplicateHandle(
+                        GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self, THREAD_TERMINATE, FALSE, 0
+                    ) != 0)
+                {
+                    reader_thread.store(self);
+                }
                 read = platform::detail::read_console_byte(input_byte);
                 returned.store(true, std::memory_order_release);
             }
@@ -740,7 +750,7 @@ namespace
         const bool active = platform::detail::console_input_read_active.load();
         // _getch has no documented error return; the interrupt flag rejects the byte.
         platform::detail::interrupt_flag.store(true);
-        const bool woke = active && platform::detail::wake_console_input(read_only_input.value, reader.native_handle());
+        const bool woke = active && platform::detail::wake_console_input(read_only_input.value, reader_thread.load());
 
         const ULONGLONG return_deadline = GetTickCount64() + 1000;
         while (!returned.load(std::memory_order_acquire) && GetTickCount64() < return_deadline)
@@ -754,6 +764,7 @@ namespace
             queue_console_bytes(console.input, rescue, 1);
         }
         reader.join();
+        const ScopedWindowsHandle reader_handle(reader_thread.load());
         platform::detail::interrupt_flag.store(false);
         platform::detail::console_input_read_active.store(false);
 
