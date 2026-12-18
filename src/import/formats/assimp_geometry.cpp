@@ -2,6 +2,7 @@
 
 #include "src/import/byte_reader.h"
 #include "src/import/context.h"
+#include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
@@ -237,11 +238,6 @@ namespace importer::assimp
                 return {};
             }
             return { v.x / magnitude, v.y / magnitude, v.z / magnitude };
-        }
-
-        scene::dvec3 to_dvec3(const vec3 &v)
-        {
-            return { static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z) };
         }
 
         // The frame a projection reads positions in: b, c and the axis a, right-handed.

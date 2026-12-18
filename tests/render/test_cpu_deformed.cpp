@@ -82,11 +82,6 @@ namespace
         return { static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z) };
     }
 
-    dvec3 to_double(const vec3 &v)
-    {
-        return { static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z) };
-    }
-
     // A camera at `eye` looking at `target` with +Y up, rendering `width` by `height` output
     // pixels at supersample factor `factor`.
     struct Shot
@@ -230,8 +225,8 @@ namespace
     {
         const prep::WorldBounds &bounds = world_bounds();
         frame::Light &l = f.lights.at(light);
-        const dvec3 at = f.view.eye + to_double(l.position) - bounds.center;
-        const frame::ShadowLight placed{ l.type, at, normalize(to_double(l.direction)),
+        const dvec3 at = f.view.eye + to_dvec3(l.position) - bounds.center;
+        const frame::ShadowLight placed{ l.type, at, normalize(to_dvec3(l.direction)),
                                          static_cast<double>(l.outer_cone) };
         frame::ShadowMap map = frame::fit_shadow_map(placed, bounds);
         map.light = light;

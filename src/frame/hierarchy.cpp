@@ -30,11 +30,6 @@ namespace frame::detail
             return from_trs(trs.translation, normalize(trs.rotation), trs.scale);
         }
 
-        dvec3 widen(const vec3 &v) noexcept
-        {
-            return { static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z) };
-        }
-
         // Parents before children, following world_parent.
         void sort_parents_first(Hierarchy &h)
         {
@@ -242,12 +237,12 @@ namespace frame::detail
         if (!deform_at_rest(node, mesh, primitive, nullptr))
         {
             const prep::Bounds &b = primitive.bounds;
-            return { widen(b.min), widen(b.max), false };
+            return { to_dvec3(b.min), to_dvec3(b.max), false };
         }
         dbox box;
         for (const vec3 &p : m_streams.positions)
         {
-            box.extend(widen(p));
+            box.extend(to_dvec3(p));
         }
         return box;
     }
@@ -266,7 +261,7 @@ namespace frame::detail
         dbox box;
         for (const vec3 &p : m_streams.positions)
         {
-            box.extend(widen(p) + m_pose.anchor);
+            box.extend(to_dvec3(p) + m_pose.anchor);
         }
         return box;
     }
@@ -306,7 +301,7 @@ namespace frame::detail
                 }
                 const prep::Bounds &b = primitive.bounds;
                 const dbox local = rest != nullptr ? rest->local_box(index, mesh, primitive)
-                                                   : dbox{ widen(b.min), widen(b.max), false };
+                                                   : dbox{ to_dvec3(b.min), to_dvec3(b.max), false };
                 for (size_t j = 0; j < count; ++j)
                 {
                     const dmat4 model =

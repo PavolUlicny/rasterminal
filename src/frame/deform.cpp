@@ -45,11 +45,6 @@ namespace frame::detail
             return { m[c * 3], m[(c * 3) + 1], m[(c * 3) + 2] };
         }
 
-        dvec3 widen(const vec3 &v) noexcept
-        {
-            return { static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z) };
-        }
-
         dvec3 linear_part(std::span<const double> m, const dvec3 &v) noexcept
         {
             return (column(m, 0) * v.x) + (column(m, 1) * v.y) + (column(m, 2) * v.z);
@@ -450,10 +445,10 @@ namespace frame::detail
             const Skinner skinner(*skin, primitive);
             for (size_t v = begin; v < end; ++v)
             {
-                const dvec3 p = widen(out.positions[v]) + source.origin;
-                const dvec3 n = out.normals.empty() ? dvec3{} : widen(out.normals[v]);
+                const dvec3 p = to_dvec3(out.positions[v]) + source.origin;
+                const dvec3 n = out.normals.empty() ? dvec3{} : to_dvec3(out.normals[v]);
                 const vec4 t4 = out.tangents.empty() ? vec4{} : out.tangents[v];
-                const dvec3 t = widen(vec3{ t4.x, t4.y, t4.z });
+                const dvec3 t = to_dvec3(vec3{ t4.x, t4.y, t4.z });
                 Skinned r = dual ? skinner.skin_dual(v, p, n, t) : skinner.skin_linear(v, p, n, t);
                 if (blended)
                 {

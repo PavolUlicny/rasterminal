@@ -94,11 +94,6 @@ namespace
         return { static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z) };
     }
 
-    dvec3 to_double(const vec3 &v)
-    {
-        return { static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z) };
-    }
-
     // A camera at `eye` looking at `target`, with +Y up unless it looks along y.
     struct Shot
     {
@@ -235,8 +230,8 @@ namespace
     void add_map(frame::FrameDesc &f, uint32_t light, const prep::WorldBounds &bounds)
     {
         frame::Light &l = f.lights.at(light);
-        const dvec3 at = f.view.eye + to_double(l.position) - bounds.center;
-        const frame::ShadowLight placed{ l.type, at, normalize(to_double(l.direction)),
+        const dvec3 at = f.view.eye + to_dvec3(l.position) - bounds.center;
+        const frame::ShadowLight placed{ l.type, at, normalize(to_dvec3(l.direction)),
                                          static_cast<double>(l.outer_cone) };
         frame::ShadowMap map = frame::fit_shadow_map(placed, bounds);
         map.light = light;
@@ -1065,7 +1060,7 @@ TEST(gpu_shadows, derived_light)
     const std::vector<uint8_t> dark = bytes_of(gpu.render(split));
     f.look.shadows = true;
     f.derived_light = true;
-    const dvec3 toward = normalize(to_double(sun.light_direction));
+    const dvec3 toward = normalize(to_dvec3(sun.light_direction));
     f.shadow_maps.push_back(
         frame::fit_shadow_map(frame::ShadowLight{ frame::LightType::Directional, {}, -toward, 0.0 }, world.bounds)
     );

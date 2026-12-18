@@ -240,6 +240,11 @@ constexpr dmat4 from_trs(const dvec3 &t, const dquat &r, const dvec3 &s) noexcep
     return m;
 }
 
+constexpr dvec3 to_dvec3(const vec3 &v) noexcept
+{
+    return { static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z) };
+}
+
 constexpr vec3 to_vec3(const dvec3 &v) noexcept
 {
     return { static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z) };
