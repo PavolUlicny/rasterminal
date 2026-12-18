@@ -65,7 +65,7 @@ macOS has no release binary until rasterminal has a native Metal backend. Build 
 
 ## Build from source
 
-You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang, AppleClang and MSVC are supported. Every library is in the repository.
+You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang, AppleClang, MSVC, clang-cl and MinGW-w64 are supported. macOS builds need macOS 13.3 or newer. Every library is in the repository.
 
 The GPU backend's shaders are written in [Slang](https://shader-slang.org/) and compiled at build time by slangc 2026.22.1, the only version the build accepts. `tools/install_slangc.sh` downloads that release for Linux, macOS or Windows (under Git Bash or MSYS2), checks its SHA-256, unpacks it and prints its `bin` directory. CMake finds slangc on `PATH`, under `$SLANG_DIR`, in `~/.local/opt/slang-2026.22.1` (`%USERPROFILE%\.local\opt\slang-2026.22.1` on Windows), or at `-DRASTERMINAL_SLANGC=/path/to/slangc`. On musl systems such as Alpine, the Linux slangc needs the `gcompat` and `libstdc++` packages. Without slangc, configuring fails with a message that says where to get it; `-DRASTERMINAL_GPU=OFF` builds the CPU backend alone. 32-bit builds always leave out the GPU backend.
 
@@ -104,6 +104,8 @@ cmake -B build-msvc
 cmake --build build-msvc --config Release -j --target rasterminal rasterminal_tests
 ctest --test-dir build-msvc -C Release --output-on-failure
 ```
+
+A MinGW-w64 build needs `libstdc++-6.dll`, `libgcc_s_seh-1.dll` (`libgcc_s_dw2-1.dll` for 32-bit) and `libwinpthread-1.dll` beside the binary, unless it links them in with `-DCMAKE_EXE_LINKER_FLAGS=-static`.
 
 The install target writes the binary, the man page, this README, the license and the notices under the GNU directory layout, with `/usr/local` as the default prefix:
 

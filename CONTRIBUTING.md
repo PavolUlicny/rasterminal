@@ -22,7 +22,7 @@ The default build omits the test binary. Building the `check` target compiles it
 the suite.
 
 You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang,
-AppleClang and MSVC are supported. Third-party code is vendored under `vendor/`. See the README's
+AppleClang, MSVC, clang-cl and MinGW-w64 are supported. Third-party code is vendored under `vendor/`. See the README's
 [build section](README.md#build-from-source) for other configurations and platforms.
 
 The GPU backend needs slangc at exactly the version `cmake/slang.cmake` pins, because the SPIR-V
@@ -34,7 +34,9 @@ to the backends still has to pass with the GPU backend before it merges.
 
 The GPU tests skip when no Vulkan device is present. Mesa's lavapipe driver runs them on any
 machine, and CI uses it: install it, point `VK_DRIVER_FILES` at its ICD file and set
-`RASTERMINAL_REQUIRE_GPU=1` so a missing device fails instead of skipping. Install the Khronos
+`RASTERMINAL_REQUIRE_GPU=1` so a missing device fails instead of skipping. The Vulkan loader
+ignores `VK_DRIVER_FILES` in an elevated Windows process; there, add the ICD file's path as a
+`REG_DWORD` value of 0 under `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`, as CI does. Install the Khronos
 validation layer too and enable it with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`; the GPU
 tests fail on any message it sends. CI also sets `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` for
 its synchronization checks. Under ASan, pass `LSAN_OPTIONS=suppressions=tests/lsan-vulkan.supp`
