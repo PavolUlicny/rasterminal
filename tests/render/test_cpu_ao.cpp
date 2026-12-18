@@ -847,7 +847,8 @@ TEST(cpu_ao, empty)
     }
 }
 
-// AO off renders as the base did, whatever an earlier frame of the backend did with AO on.
+// AO off renders as on a backend that never ran AO, whatever an earlier frame of the backend did
+// with AO on.
 TEST(cpu_ao, off)
 {
     prep::PreparedScene scene = scene_of({ mesh_of(corner(4.5f)) });

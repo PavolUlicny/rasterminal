@@ -55,7 +55,7 @@ namespace render::gpu
         }
         static_assert(shader_layers_match(), "layers.slang's block sizes or hook kinds differ from prep::LAYERS");
 
-        // RGBA8 keeps its bytes; every other format becomes RGBA16Unorm or RGBA16F (PLAN 5.11.2).
+        // RGBA8 keeps its bytes; every other format becomes RGBA16Unorm or RGBA16F.
         uint64_t device_texel_bytes(prep::TexelFormat format)
         {
             return format == prep::TexelFormat::RGBA8 ? 4 : 8;

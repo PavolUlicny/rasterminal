@@ -1,7 +1,7 @@
-// The standard functions of the shared-math subset (PLAN 5.12) and the vector aliases, written once
-// over the aliases. shared_math.h includes this into its scalar and wide namespaces after defining
-// the aliases and the lane primitives (select, min, max, abs, floor, sqrt, as_ivec, as_real,
-// to_real, trunc_to_ivec). No include guard: it is included twice.
+// The standard functions of the shared-math subset and the vector aliases, written once over the
+// aliases. shared_math.h includes this into its scalar and wide namespaces after defining the
+// aliases and the lane primitives (select, min, max, abs, floor, sqrt, as_ivec, as_real, to_real,
+// trunc_to_ivec). No include guard: it is included twice.
 
 inline real rsqrt(real x) noexcept
 {

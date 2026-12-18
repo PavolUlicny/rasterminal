@@ -1,7 +1,7 @@
-// The Solid style's lighting, the inspection views' colors and the coverage of edges and lines
-// (PLAN 5.8). Needs srgb.slang and brdf.slang before it.
+// The Solid style's lighting, the inspection views' colors and the coverage of edges and lines.
+// Needs srgb.slang and brdf.slang before it.
 
-// The studio rig (PLAN 5.8.1): white directional key, fill and rim lights fixed in view space
+// The studio rig: white directional key, fill and rim lights fixed in view space
 // (render::STUDIO_KEY, STUDIO_FILL and STUDIO_RIM hold the directions toward them) and a
 // hemispherical ambient term around the view's up, on a dielectric of roughness 0.5 and ior 1.5.
 // The key alone lights a neutral surface facing both it and the eye to about its own albedo.
@@ -13,7 +13,7 @@ static const sreal STUDIO_GROUND = 0.06f;
 static const sreal STUDIO_ALPHA = 0.25f;
 static const sreal STUDIO_F0 = 0.04f;
 
-// The back-face highlight (PLAN 5.8.2): sRGB #d04080 as a linear display value, at 60% coverage.
+// The back-face highlight: sRGB #d04080 as a linear display value, at 60% coverage.
 static const sreal BACK_FACE_TINT_R = 0.630757f;
 static const sreal BACK_FACE_TINT_G = 0.0512695f;
 static const sreal BACK_FACE_TINT_B = 0.215861f;
@@ -56,9 +56,9 @@ inline real2 studio_terms(real3 n, real3 v, real3 key, real3 fill, real3 rim, re
     return terms;
 }
 
-// The view-space normal a matcap texel shows (PLAN 5.8.1), from its center (u, v) in [0, 1] with v
-// down: the front of a unit sphere seen along -z, and outside the disc the normal at the nearest
-// point of its rim, so bilinear reads along the rim stay on the sphere's values.
+// The view-space normal a matcap texel shows, from its center (u, v) in [0, 1] with v down: the
+// front of a unit sphere seen along -z, and outside the disc the normal at the nearest point of its
+// rim, so bilinear reads along the rim stay on the sphere's values.
 inline real3 matcap_normal(real u, real v)
 {
     const real x = (2.0f * u) - 1.0f;
@@ -77,11 +77,11 @@ inline real2 matcap_uv(real3 n)
     return uv;
 }
 
-// The UV checker view (PLAN 5.8.2) at (u, v) on UV set 0, whose pixel footprint spans (wu, wv) in
-// UV units: 8 by 8 cells per unit square, box-filtered over the footprint with Inigo Quilez's
-// analytic form, so distant cells fade to their mean instead of aliasing. The light cells carry a
-// gradient over the unit square, blue at (0, 0), red at (1, 0), cyan at (0, 1) and yellow at
-// (1, 1); dark cells are 30% of it, and the cell at (0, 0) is light. Linear display value.
+// The UV checker view at (u, v) on UV set 0, whose pixel footprint spans (wu, wv) in UV units: 8 by
+// 8 cells per unit square, box-filtered over the footprint with Inigo Quilez's analytic form, so
+// distant cells fade to their mean instead of aliasing. The light cells carry a gradient over the
+// unit square, blue at (0, 0), red at (1, 0), cyan at (0, 1) and yellow at (1, 1); dark cells are
+// 30% of it, and the cell at (0, 0) is light. Linear display value.
 inline real3 uv_checker_color(real u, real v, real wu, real wv)
 {
     // The position within the pattern's period of two cells, exact for any float UV: the filter
@@ -103,8 +103,8 @@ inline real3 uv_checker_color(real u, real v, real wu, real wv)
     return color;
 }
 
-// The normals view (PLAN 5.8.2): unit world-space normal `n` as the linear display value whose
-// sRGB encoding is 0.5 n + 0.5, so the output's codes read as a normal map's.
+// The normals view: unit world-space normal `n` as the linear display value whose sRGB encoding is
+// 0.5 n + 0.5, so the output's codes read as a normal map's.
 inline real3 normal_view_color(real3 n)
 {
     const real3 color = real3(srgb_decode(saturate((0.5f * n.x) + 0.5f)), srgb_decode(saturate((0.5f * n.y) + 0.5f)),

@@ -1,12 +1,12 @@
 #pragma once
 
-// The Wireframe style's lines (PLAN 5.8.3) on the GPU: after shading, a raster pass draws every
-// triangle draw's marked edges as screen-aligned quads, with no depth test, into a coverage target
-// of its own that the post pass composites in the line color (PLAN 5.9). Compute passes first
-// compact the marked corners of each primitive a Wireframe frame draws into a segment list, from
-// the edge masks on the device, and the raster draws four vertices per segment. A deformed draw's
-// record names its entry's positions (SceneGeometry). The target, the segment list and the frame
-// record exist only while frames are Wireframe ones.
+// The Wireframe style's lines on the GPU: after shading, a raster pass draws every triangle draw's
+// marked edges as screen-aligned quads, with no depth test, into a coverage target of its own that
+// the post pass composites in the line color. Compute passes first compact the marked corners of
+// each primitive a Wireframe frame draws into a segment list, from the edge masks on the device,
+// and the raster draws four vertices per segment. A deformed draw's record names its entry's
+// positions (SceneGeometry). The target, the segment list and the frame record exist only while
+// frames are Wireframe ones.
 
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"

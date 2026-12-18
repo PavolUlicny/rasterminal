@@ -1,6 +1,5 @@
-// The per-pixel fragment lists of PLAN 5.5: transparent.slang's append fills them and post.slang
-// sorts and composites them. Bindings and layouts match src/render/gpu/transparency.h and
-// transparency.cpp.
+// The per-pixel fragment lists: transparent.slang's append fills them and post.slang sorts and
+// composites them. Bindings and layouts match src/render/gpu/transparency.h and transparency.cpp.
 
 // prep::BlendMode.
 static const uint MODE_BLEND = 0;
@@ -40,8 +39,8 @@ struct State
 [[vk::binding(21, 0)]] RWStructuredBuffer<uint> heads;
 [[vk::binding(22, 0)]] RWStructuredBuffer<State> states;
 
-// The sort order of PLAN 5.5: nearer first, then the lower draw-instance index, then the lower
-// primitive. Node indices name distinct fragments, so the order is total.
+// The sort order: nearer first, then the lower draw-instance index, then the lower primitive. Node
+// indices name distinct fragments, so the order is total.
 bool precedes(uint depth_a, uint a, uint depth_b, uint b)
 {
     if (depth_a != depth_b)
@@ -57,7 +56,7 @@ bool precedes(uint depth_a, uint a, uint depth_b, uint b)
     return (na.primitive & TRIANGLE_BITS) < (nb.primitive & TRIANGLE_BITS);
 }
 
-// The list from `head` composited front to back (PLAN 5.9): lf and tf of the fragments alone.
+// The list from `head` composited front to back: lf and tf of the fragments alone.
 void composite_list(uint head, out float3 lf, out float3 tf)
 {
     lf = float3(0.0, 0.0, 0.0);

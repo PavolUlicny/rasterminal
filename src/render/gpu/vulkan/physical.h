@@ -26,6 +26,6 @@ namespace render::gpu::vulkan
         uint64_t max_allocation = 0; // maxMemoryAllocationSize; left 0 below Vulkan 1.2, which the baseline rejects
     };
 
-    // Every device in the system's order, each checked against the baseline (PLAN 0.2).
+    // Every device in the system's order, each checked against the baseline.
     [[nodiscard]] std::vector<Physical> enumerate_devices(VkInstance instance, uint32_t instance_api);
 } // namespace render::gpu::vulkan

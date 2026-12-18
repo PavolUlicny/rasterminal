@@ -1,6 +1,6 @@
-// Tone mappers (PLAN 5.9): linear scene radiance with exposure applied in, linear display color in
-// [0, 1] out. Each follows its published source; its branches are written as select, and its
-// matrix products as three dot calls with the matrix rows written out.
+// Tone mappers: linear scene radiance with exposure applied in, linear display color in [0, 1] out.
+// Each follows its published source; its branches are written as select, and its matrix products as
+// three dot calls with the matrix rows written out.
 
 // Khronos PBR Neutral, from KhronosGroup/ToneMapping PBR_Neutral/pbrNeutral.glsl (main branch,
 // fetched 2026-12-07). Below the compression start it subtracts the 0.04 Fresnel offset and

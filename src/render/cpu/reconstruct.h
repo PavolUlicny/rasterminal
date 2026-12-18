@@ -1,9 +1,9 @@
-// The pixel reconstruction of PLAN 5.4.1 that the masked raster (raster_isa.cpp), shading
-// (shade_isa.cpp) and the AO normal prepass (ao_isa.cpp) run, so a masked pixel's opacity reads
-// the barycentrics, derivatives and texels shading would, and AO the normals shading has: a
-// triangle of a draw-instance from its clip-space vertices, material slots sampled through it,
-// and the resolved opacity of PLAN 5.4.2. Points and segments too, which the raster covers and
-// the other passes rebuild in the same arithmetic.
+// The pixel reconstruction that the masked raster (raster_isa.cpp), shading (shade_isa.cpp) and the
+// AO normal prepass (ao_isa.cpp) run, so a masked pixel's opacity reads the barycentrics,
+// derivatives and texels shading would, and AO the normals shading has: a triangle of a
+// draw-instance from its clip-space vertices, material slots sampled through it, and the material's
+// resolved opacity. Points and segments too, which the raster covers and the other passes rebuild
+// in the same arithmetic.
 //
 // Include inside a per-ISA level namespace after simd/simd.h, shared_math.h and texture_sample.h,
 // and after shading.h, <algorithm>, <cmath>, <iterator> and <utility> outside it. No include
@@ -262,8 +262,8 @@ namespace reconstruct
         return wide::resolved_opacity(f32x8(m.opacity), source, bc.at(alpha));
     }
 
-    // Points and segments (tasks/5-common.md 3.8 and 3.9), which the raster, shading, the AO
-    // prepass and the Wireframe pass rebuild from their vertices in every tile they reach.
+    // Points and segments, which the raster, shading, the AO prepass and the Wireframe pass rebuild
+    // from their vertices in every tile they reach.
 
     // Pixels to 1/256 pixel as the front end snaps triangle vertices (front_end_isa.cpp): half away
     // from zero, within +-32767 pixels.

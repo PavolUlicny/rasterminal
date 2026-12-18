@@ -1,12 +1,11 @@
 #pragma once
 
-// The visibility raster of PLAN 5.3 on the GPU: depth and a 64-bit id per render pixel for the
-// frame's opaque and masked triangles, its points and line segments as screen-aligned quads, and
-// the ground catcher (PLAN 5.6.3), the frame's draw tables and indirect commands that shading, the
-// shadow maps and the Wireframe lines read too, and the one-texel reads behind Backend::id_at and
-// depth_at. Blend draws are in the tables but not in the raster: transparency draws them against
-// the depth target (PLAN 5.5). The Wireframe style keeps every triangle draw and the ground out of
-// the raster (PLAN 5.8.1).
+// The visibility raster on the GPU: depth and a 64-bit id per render pixel for the frame's opaque
+// and masked triangles, its points and line segments as screen-aligned quads, and the ground
+// catcher, the frame's draw tables and indirect commands that shading, the shadow maps and the
+// Wireframe lines read too, and the one-texel reads behind Backend::id_at and depth_at. Blend draws
+// are in the tables but not in the raster: transparency draws them against the depth target. The
+// Wireframe style keeps every triangle draw and the ground out of the raster.
 
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
@@ -57,7 +56,7 @@ namespace render::gpu
         Lines,
     };
 
-    // Vertices each point or segment draws as a quad (PLAN 5.3).
+    // Vertices each point or segment draws as a quad.
     inline constexpr uint32_t QUAD_VERTICES = 6;
     // VkDrawIndirectCommand: vertex count, instance count, first vertex, first instance.
     struct DrawCommand

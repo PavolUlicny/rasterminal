@@ -1,9 +1,9 @@
-// The Wireframe style's lines (PLAN 5.8.3): every corner of a triangle whose edge mask has bit
-// corner + 3 set draws the edge to the next corner as a screen-aligned quad with flat ends, with no
-// depth test, and each covered pixel center blends the line's coverage into the coverage target
-// with premultiplied over. Every line shares one color, which the post pass applies, so the target
-// holds coverage alone. The drawn corners are first compacted into a segment list, in triangle and
-// corner order, so each segment costs four vertices. Bindings and layouts match
+// The Wireframe style's lines: every corner of a triangle whose edge mask has bit corner + 3 set
+// draws the edge to the next corner as a screen-aligned quad with flat ends, with no depth test,
+// and each covered pixel center blends the line's coverage into the coverage target with
+// premultiplied over. Every line shares one color, which the post pass applies, so the target holds
+// coverage alone. The drawn corners are first compacted into a segment list, in triangle and corner
+// order, so each segment costs four vertices. Bindings and layouts match
 // src/render/gpu/wire_lines.h and wire_lines.cpp.
 
 typealias real = float;

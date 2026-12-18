@@ -1,9 +1,9 @@
-// Ambient occlusion (PLAN 5.7): the per-slice horizon integral of GTAO as Intel's XeGTAO 1.30
-// (MIT) evaluates it, with its default constants, without its temporal noise, depth mips, thin
-// occluder heuristic or bent normals. The backends walk the slices and steps; these are the
-// formulas both evaluate. Angles never pass through sin or cos: a horizon is carried as its
-// cosine, and the integral expands cos(2h - n) with double-angle identities, so only the h term
-// takes an arc cosine. Needs brdf.slang before it.
+// Ambient occlusion: the per-slice horizon integral of GTAO as Intel's XeGTAO 1.30 (MIT) evaluates
+// it, with its default constants, without its temporal noise, depth mips, thin occluder heuristic
+// or bent normals. The backends walk the slices and steps; these are the formulas both evaluate.
+// Angles never pass through sin or cos: a horizon is carried as its cosine, and the integral
+// expands cos(2h - n) with double-angle identities, so only the h term takes an arc cosine. Needs
+// brdf.slang before it.
 
 // XeGTAO's default effect radius scale against the world radius, which offsets the screen-space
 // method's bias toward too little occlusion.
@@ -27,7 +27,7 @@ static const sreal AO_EDGE_DEPTH = 0.011f;
 
 // Arc cosine from [-1, 1] to [0, pi], Abramowitz and Stegun 4.4.45: sqrt(1 - |x|) times a cubic,
 // within 6.8e-5 of acos. XeGTAO's first-order version (0.009 off) is not enough here: the slice
-// integral below pairs h with exact cosines, so an error in h no longer cancels. Inputs past 1 in
+// integral below pairs h with exact cosines, so an error in h does not cancel. Inputs past 1 in
 // magnitude clamp, as a horizon cosine from a rounded dot product can.
 inline real ao_acos(real x)
 {
@@ -97,10 +97,10 @@ inline real ao_edge_weight(real plane_distance, real center_depth)
     return saturate(1.25f - (abs(plane_distance) / (AO_EDGE_DEPTH * center_depth)));
 }
 
-// The normal prepass stores a unit normal as two 16-bit signed integers (PLAN 5.2 step 3): its
-// octahedral coordinates, which the backends multiply by 32767 and convert to integers exactly,
-// since this rounds them to that grid. Values are in [-1, 1]; a normal with z below 0 folds into
-// the outer triangles, and 0 counts as positive there.
+// The normal prepass stores a unit normal as two 16-bit signed integers: its octahedral
+// coordinates, which the backends multiply by 32767 and convert to integers exactly, since this
+// rounds them to that grid. Values are in [-1, 1]; a normal with z below 0 folds into the outer
+// triangles, and 0 counts as positive there.
 inline real2 ao_oct_encode(real3 n)
 {
     const real one = 1.0f;

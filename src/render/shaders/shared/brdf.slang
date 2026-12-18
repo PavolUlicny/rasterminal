@@ -1,6 +1,6 @@
-// The glTF 2.0 metallic-roughness BRDF (glTF 2.0 specification, appendix B; PLAN 5.4.3): Lambert
-// diffuse, GGX distribution, height-correlated Smith visibility and Schlick Fresnel, mixed by
-// metallic. Roughness is perceptual; alpha is its square.
+// The glTF 2.0 metallic-roughness BRDF (glTF 2.0 specification, appendix B): Lambert diffuse, GGX
+// distribution, height-correlated Smith visibility and Schlick Fresnel, mixed by metallic.
+// Roughness is perceptual; alpha is its square.
 
 // The one pi of the shared files; the files after this one use it too. Slang has no std::numbers,
 // so the C++ side's suggestions to use it are suppressed here and at 1 / PI.
@@ -13,7 +13,7 @@ inline real f0_from_ior(real ior)
     return r * r;
 }
 
-// Roughness is at least 0.03 (alpha 9e-4), so the GGX lobe stays finite (PLAN 5.4.2).
+// Roughness is at least 0.03 (alpha 9e-4), so the GGX lobe stays finite.
 inline real alpha_of(real roughness)
 {
     const real r = max(roughness, 0.03f);

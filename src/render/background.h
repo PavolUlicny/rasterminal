@@ -1,7 +1,7 @@
 #pragma once
 
-// The per-frame values of the background (PLAN 5.9 with no geometry), computed once on the host
-// so the CPU and GPU backends start every pixel from the same floats.
+// The per-frame values of the background, which pixels without geometry show, computed once on the
+// host so the CPU and GPU backends start every pixel from the same floats.
 
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"

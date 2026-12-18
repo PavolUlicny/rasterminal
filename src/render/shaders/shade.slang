@@ -1,15 +1,14 @@
-// Opaque shading (PLAN 5.4), one thread per render pixel: the visibility buffer's surface is
-// reconstructed from its id, its material evaluated, its radiance lit by the frame's punctual
-// lights and the environment, shadowed by the frame's shadow maps (PLAN 5.6), its indirect light
-// occluded by the frame's ambient occlusion (PLAN 5.7), passed through the material's shading
-// layers, and written with transmittance 0 (PLAN 5.9). The Solid and Unlit styles (PLAN 5.8.1)
-// replace the material and lighting. Empty pixels get L = 0 and T = 1, and ground catcher pixels
-// L = 0 and T = 1 - s (PLAN 5.6.3); the post pass draws the background there. Point and segment
-// pixels are shaded from their impostor normal (PLAN 5.4.1). Frames with an inspection view, edges
-// or the back-face highlight carry the overlay (PLAN 5.8.2, 5.9) in the radiance target too, as
-// shade() describes. transparent.slang shades its fragments with the same
-// shade_triangle. Bindings and layouts match src/render/gpu/shading.h, shading.cpp, shadows.cpp,
-// ao.h, scene_geometry.h and scene_materials.h.
+// Opaque shading, one thread per render pixel: the visibility buffer's surface is reconstructed
+// from its id, its material evaluated, its radiance lit by the frame's punctual lights and the
+// environment, shadowed by the frame's shadow maps, its indirect light occluded by the frame's
+// ambient occlusion, passed through the material's shading layers, and written with
+// transmittance 0. The Solid and Unlit styles replace the material and lighting. Empty pixels get
+// L = 0 and T = 1, and ground catcher pixels L = 0 and T = 1 - s; the post pass draws the
+// background there. Point and segment pixels are shaded from their impostor normal. Frames with an
+// inspection view, edges or the back-face highlight carry the overlay in the radiance target too,
+// as shade() describes. transparent.slang shades its fragments with the same shade_triangle.
+// Bindings and layouts match src/render/gpu/shading.h, shading.cpp, shadows.cpp, ao.h,
+// scene_geometry.h and scene_materials.h.
 
 typealias real = float;
 typealias real2 = float2;
@@ -86,7 +85,7 @@ static const float SPECULAR_LEVELS = 6.0;
 static const uint TRILINEAR_CLAMP_SAMPLER = 2;
 // gpu::SHADOW_MAP_SAMPLER: nearest texels, depth 0 outside the map.
 static const uint SHADOW_MAP_SAMPLER = 3;
-// The largest half float: HDR values are clamped to it before any store (PLAN 5.1).
+// The largest half float: HDR values are clamped to it before any store.
 static const float HALF_MAX = 65504.0;
 
 struct Frame
@@ -212,7 +211,7 @@ Sh9 sh_of(float4 c[9])
 }
 
 // A punctual light at a camera-relative point: the unit direction toward it and the radiance
-// arriving with its falloff and cone (PLAN 5.4.4).
+// arriving with its falloff and cone.
 struct Incident
 {
     float3 l;
@@ -281,9 +280,9 @@ float4 lit_in(float4 texels, float receiver)
     return select(float4(receiver) >= texels, float4(1.0), float4(0.0));
 }
 
-// The filtered visibility of map `m` at anchor-relative `q` (PLAN 5.6.2): `n` the unit normal
-// before normal mapping, `n_dot_l` its cosine to the light. Texels outside the map read the
-// cleared depth 0, which compares lit.
+// The filtered visibility of map `m` at anchor-relative `q`: `n` the unit normal before normal
+// mapping, `n_dot_l` its cosine to the light. Texels outside the map read the cleared depth 0,
+// which compares lit.
 float shadow_visibility(ShadowMapRecord m, float3 q, float3 n, float n_dot_l)
 {
     const bool orthographic = m.info.x == MAP_ORTHOGRAPHIC;
@@ -337,9 +336,9 @@ float shadow_visibility(ShadowMapRecord m, float3 q, float3 n, float n_dot_l)
     return shadow_filter(r0, r1, r2, r3, fy);
 }
 
-// The ground catcher's shadow amount s at its triangle `triangle` under the pixel (PLAN 5.6.3):
-// every light and the environment weigh in with the luminance of their irradiance on the plane, the
-// indirect part times the pixel's ambient visibility `ao`.
+// The ground catcher's shadow amount s at its triangle `triangle` under the pixel: every light and
+// the environment weigh in with the luminance of their irradiance on the plane, the indirect part
+// times the pixel's ambient visibility `ao`.
 float ground_shadow_at(Frame f, Clip clip, uint2 pixel, uint triangle, float ao)
 {
     const float4 plane = ground[0];
@@ -433,8 +432,8 @@ float3 facing_normal(VertexNormal normal, Corners c)
     return normalize(normal.smooth ? normal.carried : normal.geometric) * c.facing;
 }
 
-// The Solid style's radiance (PLAN 5.8.1) at unit normal `n` on the eye's side, at camera-relative
-// `p`, with ambient visibility `ao`.
+// The Solid style's radiance at unit normal `n` on the eye's side, at camera-relative `p`, with
+// ambient visibility `ao`.
 float3 solid_radiance(Frame f, Material m, uint instance_index, float3 n, float3 p, float ao)
 {
     float3 albedo = f.neutral.xyz;
@@ -475,8 +474,8 @@ Clip clip_of_frame(Frame f)
     return clip;
 }
 
-// Triangle `index` of a draw-instance reconstructed at a pixel (PLAN 5.4.1), or a point or segment
-// in the same form (impostor_at).
+// Triangle `index` of a draw-instance reconstructed at a pixel, or a point or segment in the same
+// form (impostor_at).
 struct Triangle
 {
     uint index;
@@ -513,11 +512,11 @@ Triangle triangle_at(Frame f, uint instance_index, uint triangle, uint2 pixel)
     return t;
 }
 
-// Point or segment `element` of a draw-instance at a pixel (PLAN 5.4.1), as a triangle whose
-// corners are its ends: barycentrics (1 - s, s, 0) at the parameter s along a segment, (1, 0, 0) on
-// a point, and zero derivatives, so textures read level 0. Its normal is the impostor's: toward the
-// eye for circles and segments, and for spheres rho.x right + rho.y up + sqrt(1 - |rho|^2) toward
-// the eye, from the view's axes. Points and segments have no vertex normals to read.
+// Point or segment `element` of a draw-instance at a pixel, as a triangle whose corners are its
+// ends: barycentrics (1 - s, s, 0) at the parameter s along a segment, (1, 0, 0) on a point, and
+// zero derivatives, so textures read level 0. Its normal is the impostor's: toward the eye for
+// circles and segments, and for spheres rho.x right + rho.y up + sqrt(1 - |rho|^2) toward the eye,
+// from the view's axes. Points and segments have no vertex normals to read.
 Triangle impostor_at(Frame f, uint instance_index, uint element, uint2 pixel)
 {
     Triangle t;
@@ -606,9 +605,9 @@ float3 mapped_normal(Triangle t, Material m, VertexNormal normal, float3 n)
     return n;
 }
 
-// The reconstructed surface shaded as PLAN 5.4 and the frame's style say. Without `lit` it stops at
-// the base color, as multiply-mode fragments store it in every style (PLAN 5.9). `ao` is the
-// pixel's ambient visibility, read with FRAME_AO only.
+// The reconstructed surface shaded as its material, the frame's lights and the frame's style say.
+// Without `lit` it stops at the base color, as multiply-mode fragments store it in every style.
+// `ao` is the pixel's ambient visibility, read with FRAME_AO only.
 Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool opacity, float ao)
 {
     const Primitive primitive = t.primitive;
@@ -750,7 +749,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         float3 irradiance = sh_irradiance(sh_of(f.irradiance), turned);
         if (FRAME_SHADOWS && f.shadows.y != NONE)
         {
-            // The derived light's part of the diffuse environment term, shadowed (PLAN 5.6.1).
+            // The derived light's part of the diffuse environment term, shadowed.
             const ShadowMapRecord m = shadow_maps[f.shadows.y];
             const float vis = shadow_visibility(m, q, surface_normal, dot(surface_normal, -m.light.xyz));
             irradiance = split_irradiance(irradiance, sh_irradiance(sh_of(f.ambient), turned), vis);
@@ -783,8 +782,8 @@ bool writes_overlay()
     return FRAME_INSPECT != 0 || FRAME_EDGES || FRAME_BACK_FACES;
 }
 
-// The inspection view's color at the reconstructed surface (PLAN 5.8.2), a linear display value.
-// Each view of frame::Inspect has its case here.
+// The inspection view's color at the reconstructed surface, a linear display value. Each view of
+// frame::Inspect has its case here.
 float3 inspect_color(Triangle t)
 {
     const Material m = materials[t.draw.material];
@@ -824,8 +823,8 @@ bool back_facing(Triangle t)
     return (mirrored(t.draw) ? -t.c.facing : t.c.facing) < 0.0;
 }
 
-// The coverage of the triangle's real edges at the pixel (PLAN 5.8.2): bit i of its edge mask marks
-// the edge from corner i to corner (i + 1) % 3, where corner (i + 2) % 3's barycentric is 0.
+// The coverage of the triangle's real edges at the pixel: bit i of its edge mask marks the edge
+// from corner i to corner (i + 1) % 3, where corner (i + 2) % 3's barycentric is 0.
 float edge_coverage(Frame f, Triangle t)
 {
     const uint at = t.primitive.first_edge + t.index;
@@ -858,7 +857,7 @@ float4 over(float4 dst, float4 src)
 // place of radiance. Otherwise a covered pixel with overlay coverage stores its radiance with alpha
 // -(1 + q + 1024 b): q is the edge coverage times 1023, rounded, and b is 1 on a back face with the
 // highlight on. Every such value is an integer of at most 2048, exact in half precision. Points and
-// segments take no edges and no highlight (PLAN 5.4.1).
+// segments take no edges and no highlight.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void shade(uint3 id: SV_DispatchThreadID)
@@ -891,7 +890,7 @@ void shade(uint3 id: SV_DispatchThreadID)
     const float e = FRAME_EDGES && !t.impostor ? edge_coverage(f, t) : 0.0;
     if (FRAME_INSPECT != 0)
     {
-        // The view, the highlight and the edges composite in that order (PLAN 5.9).
+        // The view, the highlight and the edges composite in that order.
         float4 o = float4(inspect_color(t), 1.0);
         if (tinted)
         {

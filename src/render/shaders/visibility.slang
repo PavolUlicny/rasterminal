@@ -1,6 +1,6 @@
-// The visibility raster of PLAN 5.3 for opaque and masked triangles, points, line segments and the
-// ground catcher, the depth-only shadow map raster of PLAN 5.6.2, and the one-texel probe behind
-// Backend::id_at and depth_at. Bindings and push constants match src/render/gpu/visibility.h, visibility.cpp and
+// The visibility raster for opaque and masked triangles, points, line segments and the ground
+// catcher, the depth-only shadow map raster, and the one-texel probe behind Backend::id_at and
+// depth_at. Bindings and push constants match src/render/gpu/visibility.h, visibility.cpp and
 // shadows.cpp.
 
 typealias real = float;
@@ -88,9 +88,9 @@ struct ImpostorVaryings
     nointerpolation float3 sphere : SPHERE;
 };
 
-// Non-indexed draws of six vertices per point (PLAN 5.3, 5.4.1): a square of side draw.size around
-// the projected center, whose depth every corner carries. A center behind the eye or with depth
-// outside [0, 1] draws nothing.
+// Non-indexed draws of six vertices per point: a square of side draw.size around the projected
+// center, whose depth every corner carries. A center behind the eye or with depth outside [0, 1]
+// draws nothing.
 [shader("vertex")]
 ImpostorVaryings visibility_points(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID)
 {
@@ -168,8 +168,8 @@ struct SphereTarget
 };
 
 // A sphere point covers what a circle does and writes the depth of the sphere's front: the center
-// moved toward the eye along the view axis by its world radius times sqrt(1 - |rho|^2) (PLAN
-// 5.4.1). Writing depth turns off early depth testing for this pipeline only.
+// moved toward the eye along the view axis by its world radius times sqrt(1 - |rho|^2). Writing
+// depth turns off early depth testing for this pipeline only.
 [shader("fragment")]
 SphereTarget visibility_sphere(
     float4 position: SV_Position, nointerpolation uint instance: INSTANCE, nointerpolation uint element: ELEMENT,
@@ -191,10 +191,9 @@ SphereTarget visibility_sphere(
     return out;
 }
 
-// Whether a masked material covers the pixel center (PLAN 5.3): the resolved opacity there, from
-// the barycentrics and derivatives shading reconstructs, against the material's cutoff. NaN
-// opacity does not cover. `offset` moves the instance's camera-relative points into the space
-// `clip` takes.
+// Whether a masked material covers the pixel center: the resolved opacity there, from the
+// barycentrics and derivatives shading reconstructs, against the material's cutoff. NaN opacity
+// does not cover. `offset` moves the instance's camera-relative points into the space `clip` takes.
 bool masked_covers(Clip clip, float3 offset, uint instance, uint primitive, uint2 pixel)
 {
     const Draw draw = draws[instance_draws[instance]];

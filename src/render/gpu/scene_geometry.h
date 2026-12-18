@@ -5,8 +5,8 @@
 // masks one byte per triangle in another byte-address buffer, back to back in mesh order, with a
 // table that tells the shading pass where each primitive's streams start. Point and line
 // primitives have positions, colors and UVs but no normals or tangents (their normal is the
-// impostor's, PLAN 5.4.1), so their vertices follow every triangle list's and the normal stream
-// ends with the triangle lists.
+// impostor's), so their vertices follow every triangle list's and the normal stream ends with the
+// triangle lists.
 //
 // Deformed entries (frame::FrameDesc::deformed) get copies of their streams after the rest
 // elements of the position, normal and tangent buffers, and records after the primitives' in the

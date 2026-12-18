@@ -439,7 +439,7 @@ namespace
         }
     };
 
-    // The encoded word of an encoded color (tasks/4.7-aa-common.md 3.1).
+    // The encoded word of an encoded color.
     int32_t encoded_word(float r, float g, float b)
     {
         const auto field = [](float e, float top) { return static_cast<uint32_t>(std::floor((e * top) + 0.5f)); };
@@ -453,8 +453,8 @@ namespace
                  static_cast<float>(word >> 22U) / 1023.0f };
     }
 
-    // FXAA of tasks/4.7-aa-common.md 3.3 and 3.4 written out a pixel at a time, with the shared
-    // functions of the best level's scalar compilation, and what each pixel's evaluation took.
+    // The backends' FXAA written out a pixel at a time, with the shared functions of the best
+    // level's scalar compilation, and what each pixel's evaluation took.
     struct FxaaReference
     {
         uint32_t width;
@@ -690,8 +690,8 @@ TEST(cpu_aa, flat)
     }
 }
 
-// Each output pixel at factor 2 is the mean of its four samples in linear values, summed in
-// the order of tasks/4.7-aa-common.md 3.2, then encoded.
+// Each output pixel at factor 2 is the mean of its four samples in linear values, summed in rows,
+// left to right within a row, then encoded.
 TEST(cpu_aa, box_average)
 {
     const std::array<float, 3> light = { 0.9f, 0.62f, 0.47f };

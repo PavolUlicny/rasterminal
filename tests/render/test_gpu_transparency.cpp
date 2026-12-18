@@ -218,7 +218,7 @@ namespace
         f.instance_nodes.push_back(0);
     }
 
-    // A fragment as PLAN 5.9's recurrences read it.
+    // A fragment as the composite's front-to-back recurrences read it.
     struct Fragment
     {
         D3 color;
@@ -240,7 +240,7 @@ namespace
         D3 t;
     };
 
-    // PLAN 5.9 in double: `fragments` front to back over L and T.
+    // The composite's recurrences in double: `fragments` front to back over L and T.
     Composite composite(const std::vector<Fragment> &fragments, const D3 &l, const D3 &t)
     {
         D3 lf = { 0.0, 0.0, 0.0 };
@@ -305,7 +305,7 @@ TEST(gpu_transparency, pool_sizes)
 }
 
 // A blend quad fully behind an opaque one appends nothing: early fragment tests reject it before
-// its shader runs, so the counter stays 0 and no head pointer is set (PLAN 5.5).
+// its shader runs, so the counter stays 0 and no head pointer is set.
 TEST(gpu_transparency, early_depth_test)
 {
     render::gpu::PoolReport report;
@@ -328,7 +328,7 @@ TEST(gpu_transparency, early_depth_test)
 }
 
 // One fragment of each mode over a known opaque color (left half) and over the background (right
-// half), against PLAN 5.9's recurrences in double.
+// half), against the composite's recurrences in double.
 TEST(gpu_transparency, blend_modes)
 {
     const GpuBackend owned;
@@ -443,8 +443,8 @@ TEST(gpu_transparency, order)
     } while (std::ranges::next_permutation(layers).found);
 }
 
-// Coplanar fragments composite in draw-instance order, then primitive order (PLAN 5.5), whatever
-// order the draws or triangles were submitted in.
+// Coplanar fragments composite in draw-instance order, then primitive order, whatever order the
+// draws or triangles were submitted in.
 TEST(gpu_transparency, ties)
 {
     const GpuBackend owned;
@@ -760,7 +760,7 @@ TEST(gpu_transparency, transmittance)
     expect_codes(image.at(CX, CY), want, 1, "tinted background");
 }
 
-// With a transparent background, coverage is max(1 - mean(T), max(P)) (PLAN 5.9).
+// With a transparent background, coverage is max(1 - mean(T), max(P)).
 TEST(gpu_transparency, transparent_background)
 {
     const GpuBackend owned;

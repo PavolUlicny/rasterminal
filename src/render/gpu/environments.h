@@ -1,8 +1,8 @@
 #pragma once
 
-// A prepared scene's environments on the GPU (PLAN 6.4): each one's specular cube with its
-// prefiltered levels, its equirectangular background, and its SH irradiance, plus the split-sum
-// BRDF table. The fixed samplers that read them take the first sampler slots.
+// A prepared scene's environments on the GPU: each one's specular cube with its prefiltered levels,
+// its equirectangular background, and its SH irradiance, plus the split-sum BRDF table. The fixed
+// samplers that read them take the first sampler slots.
 
 #include "src/math/linalg.h"
 #include "src/prep/prepared_scene.h"

@@ -1,9 +1,9 @@
 #pragma once
 
-// The CPU backend's shadow maps (PLAN 5.6.2): their storage, kept per slot of
-// frame::FrameDesc::shadow_maps between frames while it stays valid, and the render of a map's
-// faces: the front end bins the casters for each face, and the depth-only tile raster draws them
-// on the pool straight into the map, in the tile layout ShadeShadowMap states.
+// The CPU backend's shadow maps: their storage, kept per slot of frame::FrameDesc::shadow_maps
+// between frames while it stays valid, and the render of a map's faces: the front end bins the
+// casters for each face, and the depth-only tile raster draws them on the pool straight into the
+// map, in the tile layout ShadeShadowMap states.
 
 #include "src/frame/frame_desc.h"
 #include "src/prep/prepared_scene.h"

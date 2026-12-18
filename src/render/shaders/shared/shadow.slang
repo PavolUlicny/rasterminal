@@ -1,6 +1,5 @@
-// Shadows and the ground shadow catcher (PLAN 5.6): the derived light's split of the diffuse
-// environment term, the comparison filter, the depth bias and normal offset, and the catcher's
-// shadow amount.
+// Shadows and the ground shadow catcher: the derived light's split of the diffuse environment term,
+// the comparison filter, the depth bias and normal offset, and the catcher's shadow amount.
 
 // Depth bias in texels of map depth, starting values for tuning on rendered scenes. One texel of
 // constant bias; a slope term of two texels, since the filter's 4x4 footprint reaches two texels
@@ -18,10 +17,10 @@ inline real3 split_irradiance(real3 full, real3 ambient, real vis)
     return ambient + (vis * (full - ambient));
 }
 
-// The comparison filter is the mean of 3x3 bilinear 2x2 comparisons one texel apart (PLAN 5.6.2).
-// Its weights separate over the 4x4 texel footprint: along each axis 1 - f, 1, 1, f, with f the
-// receiver's fractional texel position, so a row of four comparison results (1 lit, 0 shadowed)
-// reduces first and the GPU reads the footprint with four gathers.
+// The comparison filter is the mean of 3x3 bilinear 2x2 comparisons one texel apart. Its weights
+// separate over the 4x4 texel footprint: along each axis 1 - f, 1, 1, f, with f the receiver's
+// fractional texel position, so a row of four comparison results (1 lit, 0 shadowed) reduces first
+// and the GPU reads the footprint with four gathers.
 inline real shadow_row(real c0, real c1, real c2, real c3, real fx)
 {
     return ((1.0f - fx) * c0) + c1 + c2 + (fx * c3);

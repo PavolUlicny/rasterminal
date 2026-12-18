@@ -1,6 +1,6 @@
 #pragma once
 
-// The shared-math test cases (PLAN 5.12), in one place for both halves of the test: the CPU half
+// The shared-math test cases, in one place for both halves of the test: the CPU half
 // (test_shared_math.cpp) and the GPU half (test_gpu_shared_math.cpp, through
 // src/render/shaders/shared_math_check.slang) evaluate every function on the same inputs and
 // compare it with the same double reference, each within its own bounds. Include it in a source
@@ -1308,8 +1308,8 @@ namespace shared_math_cases
             return { clamp01(c[0]), clamp01(c[1]), clamp01(c[2]) };
         }
 
-        // Shading, from the formulas of task 3.2s and the sources the shared files name, with
-        // the clamps written as the callers' contract states them.
+        // Shading, from the sources the shared files name, with the clamps written as the callers'
+        // contract states them.
         constexpr double PI = std::numbers::pi;
 
         inline double f0_from_ior(double ior)
@@ -1440,9 +1440,8 @@ namespace shared_math_cases
             return t * t;
         }
 
-        // Material evaluation, from task 4.2s's formulas, the KHR_materials_pbrSpecularGlossiness
-        // README (c_diff, F0 and alpha), glTF 2.0's occlusionTexture.strength and MikkTSpace's
-        // per-pixel transform.
+        // Material evaluation, from the KHR_materials_pbrSpecularGlossiness README (c_diff, F0 and
+        // alpha), glTF 2.0's occlusionTexture.strength and MikkTSpace's per-pixel transform.
         inline double max_of(double a, double b, double c)
         {
             return std::max({ a, b, c });
@@ -1501,8 +1500,7 @@ namespace shared_math_cases
             return { v[0] / norm, v[1] / norm, v[2] / norm };
         }
 
-        // Shadows and the ground catcher (task 4.4s's formulas; the depth bias's tangent is
-        // tan(acos(n_dot_l)) here).
+        // Shadows and the ground catcher. The depth bias's tangent is tan(acos(n_dot_l)) here.
         inline double shadow_depth_bias(double n_dot_l, double texel_depth)
         {
             const double slope = std::min(std::tan(std::acos(clamp01(n_dot_l))), 2.0);

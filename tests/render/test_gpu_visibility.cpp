@@ -609,7 +609,7 @@ TEST(gpu_visibility, validation_messages_fail_backend_tests)
     ASSERT_TRUE(failed);
 }
 
-// Masked materials (PLAN 5.3): squares whose texture holds a hard-edged disc in alpha, drawn as
+// Masked materials: squares whose texture holds a hard-edged disc in alpha, drawn as
 // frame::DrawClass::Mask, so a pixel shows the square only inside the disc. The cases follow
 // cpu_masked in tests/render/test_cpu_visibility.cpp, but read coverage from the image: GPU id_at
 // reads back one pixel per call.

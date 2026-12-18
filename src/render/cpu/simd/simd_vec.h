@@ -257,7 +257,7 @@ namespace simd
     }
 
     // Rounds to nearest, ties to even (the default rounding mode, which the program never changes).
-    // cppcheck-suppress unusedFunction -- tests call it until the CPU kernels do.
+    // cppcheck-suppress unusedFunction -- only tests call it.
     inline i32x8 round_to_i32(const f32x8 &a) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2

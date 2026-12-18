@@ -1,10 +1,10 @@
 #pragma once
 
-// Ambient occlusion on the GPU (PLAN 5.7): after the visibility raster, a prepass writes each
-// covered pixel's view-space normal, the GTAO main pass its raw visibility from the depth target
-// and those normals, and a denoise pass the visibility shading reads. The targets, the frame
-// values and the noise table exist only while frames run AO; a frame without AO, or with nothing
-// in the raster, frees them.
+// Ambient occlusion on the GPU: after the visibility raster, a prepass writes each covered pixel's
+// view-space normal, the GTAO main pass its raw visibility from the depth target and those normals,
+// and a denoise pass the visibility shading reads. The targets, the frame values and the noise
+// table exist only while frames run AO; a frame without AO, or with nothing in the raster, frees
+// them.
 
 #include "src/frame/frame_desc.h"
 #include "src/platform/expected.h"
@@ -61,7 +61,7 @@ namespace render::gpu
     struct AoInputs
     {
         // Something in the frame reads AO: surfaces of the PBR style or the Solid style's studio
-        // lighting, or the ground catcher (PLAN 5.8.1).
+        // lighting, or the ground catcher.
         bool needed = true;
         const SceneGeometry *geometry = nullptr;
         BufferHandle instances;

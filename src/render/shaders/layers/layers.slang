@@ -1,10 +1,10 @@
-// The shading layer table (PLAN 5.4.5): each layer's hooks in prep::Layer order, by hook kind. A
-// hook runs under a test of the material's layer mask, which is uniform per material. Adding a
-// layer is its file, its block size in LAYER_WORDS (src/render/gpu/scene_materials.cpp checks the
-// sizes and hook kinds against prep::LAYERS), the values it samples in LayerValues and a line
-// under each kind of hook it has. Only result hooks have a call site: shade.slang gains the surface
-// and lobe ones with the first layer that has such a hook, since even an empty call in the light
-// loop raised NVIDIA's register count. Needs shade.slang's LayerInputs, Slot and sample_slot.
+// The shading layer table: each layer's hooks in prep::Layer order, by hook kind. A hook runs under
+// a test of the material's layer mask, which is uniform per material. Adding a layer is its file,
+// its block size in LAYER_WORDS (src/render/gpu/scene_materials.cpp checks the sizes and hook kinds
+// against prep::LAYERS), the values it samples in LayerValues and a line under each kind of hook it
+// has. Only result hooks have a call site: shade.slang gains the surface and lobe ones with the
+// first layer that has such a hook, since even an empty call in the light loop raised NVIDIA's
+// register count. Needs shade.slang's LayerInputs, Slot and sample_slot.
 
 bool has_layer(uint mask, uint layer)
 {

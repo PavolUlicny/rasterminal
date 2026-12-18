@@ -1,6 +1,6 @@
-// The Solid style's matcap image (PLAN 5.8.1), one thread per texel: shared/styles.slang's
-// studio_terms seen along -z at matcap_normal of the texel's center, row 0 at the top, rounded to
-// half precision. Bindings and layouts match src/render/gpu/shading.h and shading.cpp.
+// The Solid style's matcap image, one thread per texel: shared/styles.slang's studio_terms seen
+// along -z at matcap_normal of the texel's center, row 0 at the top, rounded to half precision.
+// Bindings and layouts match src/render/gpu/shading.h and shading.cpp.
 
 typealias real = float;
 typealias real2 = float2;

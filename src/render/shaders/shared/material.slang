@@ -1,5 +1,5 @@
-// Material evaluation (PLAN 5.4.2): the specular-glossiness BRDF and image lighting, tangent-space
-// normal mapping, occlusion strength and resolved opacity. Needs brdf.slang and ibl.slang before it.
+// Material evaluation: the specular-glossiness BRDF and image lighting, tangent-space normal
+// mapping, occlusion strength and resolved opacity. Needs brdf.slang and ibl.slang before it.
 
 // KHR_materials_pbrSpecularGlossiness: F0 is the specular color and the diffuse color loses
 // what the strongest specular channel reflects, c_diff = diffuse (1 - max(F0)). The glTF Sample

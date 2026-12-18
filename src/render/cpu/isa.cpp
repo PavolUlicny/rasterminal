@@ -122,7 +122,7 @@ namespace render::cpu
         return false;
     }
 
-    // cppcheck-suppress unusedFunction -- tests call it until the CPU backend does.
+    // cppcheck-suppress unusedFunction -- only tests call it, to run every compiled level.
     std::span<const Kernels *const> compiled_kernels() noexcept
     {
         return tables;

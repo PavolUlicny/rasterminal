@@ -1,7 +1,7 @@
-// Opens a per-ISA region (PLAN 5.10). A per-ISA source, compiled once per level by
-// rasterminal_cpu_isa() in CMakeLists.txt, includes every standard and project header it needs,
-// then this file, then opens `namespace render::cpu::RASTERMINAL_ISA` and includes the SIMD types
-// and the shared math inside it, and ends with isa_end.h.
+// Opens a per-ISA region. A per-ISA source, compiled once per level by rasterminal_cpu_isa() in
+// CMakeLists.txt, includes every standard and project header it needs, then this file, then opens
+// `namespace render::cpu::RASTERMINAL_ISA` and includes the SIMD types and the shared math inside
+// it, and ends with isa_end.h.
 //
 // Everything defined between this file and isa_end.h is compiled for the level's ISA, header
 // functions and template instantiations included. A header included in the region would put

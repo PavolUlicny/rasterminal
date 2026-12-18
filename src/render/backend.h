@@ -1,8 +1,10 @@
 #pragma once
 
-// The renderer behind one interface (PLAN 4.3). Two implementations, built in lockstep: the CPU
-// backend in src/render/cpu and the GPU backend in src/render/gpu. Both implement PLAN 5 exactly,
-// except where PLAN 5.13 allows them to differ.
+// The renderer behind one interface. Two implementations, built in lockstep: the CPU backend in
+// src/render/cpu and the GPU backend in src/render/gpu. Both render the same image except where
+// their arithmetic differs: coverage on triangle edges, texture filtering precision and anisotropic
+// filtering, the GPU's half-float targets and transparent nodes, FMA contraction and transcendental
+// precision, and depth precision on near-coplanar surfaces.
 
 #include "src/frame/frame_desc.h"
 #include "src/platform/expected.h"
@@ -54,7 +56,7 @@ namespace render
     {
         uint32_t max_dimension = 0; // largest render width or height
         // Bytes the render targets may use, and what they take per render pixel with the current
-        // look. The app picks the largest supersample factor that fits both (PLAN 5.9).
+        // look. The app picks the largest supersample factor that fits both.
         uint64_t target_budget = 0;
         uint32_t target_bytes_per_pixel = 0;
         uint32_t max_supersample = 1; // the largest FrameDesc::view supersample factor
@@ -81,8 +83,8 @@ namespace render
         double render_ms = 0.0;
         double readback_ms = 0.0; // 0 on the CPU backend
         std::vector<PassTime> passes;
-        // The GPU transparency pool (PLAN 5.5); 0 and false on the CPU backend. Strips is 0 when
-        // the transparent passes ran over the whole frame. Truncated means a strip of one row
+        // The GPU transparency pool; 0 and false on the CPU backend. Strips is 0 when the
+        // transparent passes ran over the whole frame. Truncated means a strip of one row
         // overflowed the capped pool and the frame dropped fragments.
         uint32_t strips = 0;
         uint32_t pool_growths = 0;
@@ -92,8 +94,7 @@ namespace render
 
     // The GPU device stopped working (VK_ERROR_DEVICE_LOST). The backend that threw it throws it
     // again from every later upload, render, id_at and depth_at, and is safe to destroy. The app
-    // reloads the scene into a new device, or into the CPU backend after a second loss (PLAN
-    // 5.11.1).
+    // reloads the scene into a new device, or into the CPU backend after a second loss.
     class DeviceLost : public std::runtime_error
     {
       public:
@@ -116,9 +117,9 @@ namespace render
         virtual void upload(const prep::PreparedScene &scene, platform::Progress &progress) = 0;
 
         // Frees what the last upload copied out of `scene`, that scene, and neither this backend
-        // nor frame reads afterwards (PLAN 4.2 step 4). Every primitive keeps its vertex count,
-        // bounds, materials, joint sets and morph targets; materials, environments without their
-        // texels, notes and the metadata stay.
+        // nor frame reads afterwards. Every primitive keeps its vertex count, bounds, materials,
+        // joint sets and morph targets; materials, environments without their texels, notes and the
+        // metadata stay.
         virtual void release_uploaded(prep::PreparedScene &scene) = 0;
 
         // Draws one frame at frame.view's render size, which is within limits(). Throws
@@ -184,7 +185,7 @@ namespace render
     // newline: a heading and one indented line per device.
     [[nodiscard]] std::string device_listing(const std::vector<std::string> &devices);
 
-    // Safe to call on the device job's thread while the load job runs (PLAN 4.2). Fails without
+    // Safe to call on the device job's thread while the load job runs. Fails without
     // RASTERMINAL_GPU in the build, with the build option named in the reason, and for a test hook
     // variable that does not parse (CONTRIBUTING.md), naming it and its value.
     [[nodiscard]] platform::Expected<std::unique_ptr<Backend>, FallbackReason>

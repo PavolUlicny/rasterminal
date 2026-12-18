@@ -1,6 +1,6 @@
-// Ambient occlusion on the CPU (PLAN 5.7): the normal prepass, the GTAO main pass and the
-// denoise, compiled once per CPU level like raster_isa.cpp; kernels_isa.cpp's table exports them.
-// Each pass runs 8 pixels of a row per vector. The formulas are the shared ones in
+// Ambient occlusion on the CPU: the normal prepass, the GTAO main pass and the denoise, compiled
+// once per CPU level like raster_isa.cpp; kernels_isa.cpp's table exports them. Each pass runs 8
+// pixels of a row per vector. The formulas are the shared ones in
 // src/render/shaders/shared/ao.slang. To save divisions, positions divide by w through its
 // reciprocal and a sample's horizon cosine divides the dot product rather than the offset, so the
 // last bits differ from the GPU backend's, which divides each component.
@@ -78,11 +78,10 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        // A point or segment pixel's impostor normal (tasks/5-common.md 3.8) at every corner of lane
-        // `lane`, and as its geometric normal, with constant edge functions that weigh corner 0
-        // alone, so the interpolated normal is that one exactly; `cached` keeps the element last
-        // rebuilt by key. Out of line, so the triangle loop compiles as it does
-        // without elements.
+        // A point or segment pixel's impostor normal at every corner of lane `lane`, and as its
+        // geometric normal, with constant edge functions that weigh corner 0 alone, so the
+        // interpolated normal is that one exactly; `cached` keeps the element last rebuilt by key.
+        // Out of line, so the triangle loop compiles as it does without elements.
         RASTERMINAL_NOINLINE void put_element(
             const ShadeFrame &f,
             uint64_t key,

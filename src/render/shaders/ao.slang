@@ -1,9 +1,9 @@
-// Ambient occlusion on the GPU (PLAN 5.7): the normal prepass, the GTAO main pass and the
-// depth-aware denoise, one thread per render pixel each, evaluating shared/ao.slang's formulas in
-// the order the CPU backend does. Pixels without a stored depth have no surface: they hold no
-// position, take no AO and are written 255. Every fetch is a texel load at an integer coordinate,
-// and every stored integer is rounded here, never by a format conversion. Bindings and layouts
-// match src/render/gpu/ao.h and ao.cpp.
+// Ambient occlusion on the GPU: the normal prepass, the GTAO main pass and the depth-aware denoise,
+// one thread per render pixel each, evaluating shared/ao.slang's formulas in the order the CPU
+// backend does. Pixels without a stored depth have no surface: they hold no position, take no AO
+// and are written 255. Every fetch is a texel load at an integer coordinate, and every stored
+// integer is rounded here, never by a format conversion. Bindings and layouts match
+// src/render/gpu/ao.h and ao.cpp.
 
 typealias real = float;
 typealias real2 = float2;
@@ -90,7 +90,7 @@ uint code_of(float value)
 
 // The view-space normal of the covered pixel's surface before normal mapping, facing the eye as
 // shading turns it: the triangle's geometric normal with flat shading, and a point or segment's
-// impostor normal (PLAN 5.4.1).
+// impostor normal.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void ao_prepass(uint3 id: SV_DispatchThreadID)

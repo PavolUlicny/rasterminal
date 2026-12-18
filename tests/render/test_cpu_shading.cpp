@@ -2239,8 +2239,8 @@ TEST(cpu_shading, gpu_agreement)
 {
     const gpu_test::GpuBackend gpu;
     prep::PreparedScene scene = busy_scene();
-    // Anisotropic filtering is implementation-defined (PLAN 5.13): on the plane's grazing footprint
-    // the GPU drivers disagree with each other by more than the limits.
+    // Anisotropic filtering is implementation-defined: on the plane's grazing footprint the GPU
+    // drivers disagree with each other by more than the limits.
     scene.samplers[0].anisotropy = 1.0f;
     platform::ThreadPool pool(8);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
@@ -3038,9 +3038,9 @@ namespace
         );
     }
 
-    // Each material model and map of PLAN 5.4.2 and the lightmap layer: a normal-mapped and
-    // occluded metallic-roughness material, a specular-glossiness one with its packed map, an unlit
-    // one, a lightmapped and normal-mapped one, and a plain one.
+    // Each material model and map, and the lightmap layer: a normal-mapped and occluded
+    // metallic-roughness material, a specular-glossiness one with its packed map, an unlit one, a
+    // lightmapped and normal-mapped one, and a plain one.
     void add_feature_materials(prep::PreparedScene &scene)
     {
         prep::Material mapped_material = material({ 0.9f, 0.8f, 0.7f }, 0.2f, 0.5f);
@@ -3948,9 +3948,9 @@ TEST(cpu_shading, ao_gpu_agreement)
     }
 }
 
-// Supersampling and FXAA against the GPU backend (tasks/4.7-aa-common.md 4): a turned square and
-// the material scene at factors 1 to 3 with FXAA off and on, within the limits gpu_agreement
-// explains for the material scene and the parity limits for the square.
+// Supersampling and FXAA against the GPU backend: a turned square and the material scene at factors
+// 1 to 3 with FXAA off and on, within the limits gpu_agreement explains for the material scene and
+// the parity limits for the square.
 TEST(cpu_shading, aa_gpu_agreement)
 {
     const gpu_test::GpuBackend gpu;

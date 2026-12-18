@@ -1,8 +1,7 @@
 #pragma once
 
-// The host-side values of the styles and views of PLAN 5.8, computed once so the CPU and GPU
-// backends shade from the same floats. The per-pixel formulas are in
-// src/render/shaders/shared/styles.slang.
+// The host-side values of the styles and views, computed once so the CPU and GPU backends shade
+// from the same floats. The per-pixel formulas are in src/render/shaders/shared/styles.slang.
 
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"

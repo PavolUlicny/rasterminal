@@ -1,9 +1,9 @@
 #pragma once
 
-// The thin layer between the GPU backend and a graphics API (PLAN 5.11.1): Vulkan in
-// src/render/gpu/vulkan now, Metal later. Nothing here names an API type. Pass code declares
-// what each pass reads and writes; the layer derives every barrier, layout transition and the
-// host read of the readback buffer from those declarations, and pass code never issues one.
+// The thin layer between the GPU backend and a graphics API: Vulkan, in src/render/gpu/vulkan, is
+// its only implementation. Nothing here names an API type. Pass code declares what each pass reads
+// and writes; the layer derives every barrier, layout transition and the host read of the readback
+// buffer from those declarations, and pass code never issues one.
 //
 // Threading: a Device is used from one thread at a time. Resource creation, writes and slot
 // updates happen between execute calls; execute returns after the GPU finished the frame.
@@ -55,7 +55,7 @@ namespace render::gpu
         Discrete,
         Integrated,
         Virtual,
-        Cpu, // lavapipe, SwiftShader: never picked unless named (OPTIONS.md, --gpu)
+        Cpu, // lavapipe, SwiftShader: never picked unless --gpu names it
         Other,
     };
 
@@ -170,7 +170,7 @@ namespace render::gpu
         uint32_t layers = 1; // Array only
         TextureUsage usage;
         // RGBA8 only: the image also gets an sRGB view (RGBA8Unorm) or a linear one (RGBA8Srgb),
-        // created so drivers keep compression (PLAN 5.11.2).
+        // created so drivers keep compression.
         bool both_views = false;
         const char *name = "";
     };
@@ -208,7 +208,7 @@ namespace render::gpu
         bool compare = false; // depth comparison (greater, for reverse-Z shadow maps)
     };
 
-    // A shader entry point from the embedded blobs: SPIR-V for Vulkan, a Metal library later.
+    // A shader entry point from the embedded blobs: SPIR-V for Vulkan.
     struct Shader
     {
         std::span<const std::byte> code;
@@ -242,8 +242,8 @@ namespace render::gpu
     };
 
     // Raster pipelines draw triangle lists only: points and lines are expanded into quads by the
-    // vertex shader (PLAN 5.3). Vertices are pulled from storage buffers, so there is no vertex
-    // input state. Depth uses reverse-Z: the test is GREATER.
+    // vertex shader. Vertices are pulled from storage buffers, so there is no vertex input state.
+    // Depth uses reverse-Z: the test is GREATER.
     struct RasterPipelineDesc
     {
         Shader vertex;
@@ -256,7 +256,7 @@ namespace render::gpu
         bool depth_write = true;
         std::vector<Format> color_formats;
         std::optional<Format> depth_format = Format::D32Float; // none: the passes have no depth target
-        bool premultiplied_over = false;                       // fixed-function blend for the overlay lines (PLAN 5.9)
+        bool premultiplied_over = false;                       // fixed-function blend for the overlay lines
         float depth_bias_slope = 0.0f;                         // shadow maps
         float depth_bias_constant = 0.0f;
         const char *name = "";
@@ -346,12 +346,12 @@ namespace render::gpu
         virtual void dispatch(uint32_t x, uint32_t y, uint32_t z) = 0;
         virtual void bind_index_buffer(BufferHandle buffer, uint64_t offset) = 0; // uint32 indices
         // Indirect draws read `count` packed argument records at `offset`; their firstInstance
-        // indexes the instance table and shaders read SV_VulkanInstanceID (PLAN 5.11.2).
+        // indexes the instance table and shaders read SV_VulkanInstanceID.
         virtual void draw_indexed_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) = 0;
         // The same for non-indexed draws, whose records are VkDrawIndirectCommand's four words.
         virtual void draw_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) = 0;
         // Restricts raster passes to rows and columns of the targets; transparency renders in
-        // strips when its node pool overflows (PLAN 5.5).
+        // strips when its node pool overflows.
         virtual void set_scissor(uint32_t x, uint32_t y, uint32_t width, uint32_t height) = 0;
         virtual void fill_buffer(BufferHandle buffer, uint64_t offset, uint64_t size, uint32_t value) = 0;
         virtual void copy_buffer(
@@ -426,8 +426,9 @@ namespace render::gpu
         Device() = default;
     };
 
-    // Loads the Vulkan loader through volk, picks a device per `request` and checks the baseline
-    // (PLAN 0.2). Defined in src/render/gpu/vulkan.
+    // Loads the Vulkan loader through volk, picks a device per `request` and checks it against the
+    // baseline vulkan/physical.cpp lists: Vulkan 1.2, a graphics and compute queue, and the
+    // required extensions and features. Defined in src/render/gpu/vulkan.
     [[nodiscard]] platform::Expected<std::unique_ptr<Device>, DeviceError>
     create_vulkan_device(const DeviceRequest &request);
 } // namespace render::gpu

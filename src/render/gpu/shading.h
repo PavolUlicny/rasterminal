@@ -1,17 +1,16 @@
 #pragma once
 
-// The opaque shading pass of PLAN 5.4 on the GPU: one compute thread per render pixel
-// reconstructs the visibility buffer's surface, evaluates its material and lights it with the
-// frame's punctual lights and the environment, shadowed by the frame's shadow maps, and writes HDR
-// radiance L with transmittance T in alpha (PLAN 5.9), or the ground catcher's T (PLAN 5.6.3),
-// with the indirect light occluded by the frame's ambient occlusion when it runs (PLAN 5.7).
-// The Solid and Unlit styles replace the material and lighting (PLAN 5.8.1); the Solid style's
-// matcap image is made once, by a compute pass on the first frame that reads it, and kept. Frames
-// with an inspection view, edges or the back-face highlight also write the overlay (PLAN 5.8.2,
-// 5.9), which the radiance target carries as gpu::Overlay says. Points and segments shade from
-// their impostor normal (PLAN 5.4.1), and are all the Wireframe style shades, as Unlit does.
-// Transparent fragments run the same material and lighting code with this pass's tables and its
-// variant without AO, the overlay and points.
+// The opaque shading pass on the GPU: one compute thread per render pixel reconstructs the
+// visibility buffer's surface, evaluates its material and lights it with the frame's punctual
+// lights and the environment, shadowed by the frame's shadow maps, and writes HDR radiance L with
+// transmittance T in alpha, or the ground catcher's T, with the indirect light occluded by the
+// frame's ambient occlusion when it runs. The Solid and Unlit styles replace the material and
+// lighting; the Solid style's matcap image is made once, by a compute pass on the first frame that
+// reads it, and kept. Frames with an inspection view, edges or the back-face highlight also write
+// the overlay, which the radiance target carries as gpu::Overlay says. Points and segments shade
+// from their impostor normal, and are all the Wireframe style shades, as Unlit does. Transparent
+// fragments run the same material and lighting code with this pass's tables and its variant without
+// AO, the overlay and points.
 
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
@@ -47,8 +46,8 @@ namespace render::gpu
 
     // A shading pipeline: the scene's material features, whether the frame has shadow maps, the
     // ground catcher and ambient occlusion, its style, and what it writes to the overlay. Each
-    // compiles in only when used (PLAN 5.11.2). Shading::prepare keeps only what the style and the
-    // view read, so one image never compiles twice.
+    // compiles in only when used. Shading::prepare keeps only what the style and the view read, so
+    // one image never compiles twice.
     struct ShadeVariant
     {
         ShadeFeatures features;

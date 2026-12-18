@@ -1,9 +1,8 @@
 #pragma once
 
-// The shared shading math (PLAN 5.12) on the CPU: the aliases the shared files are written in, the
-// standard functions of the subset, and the shared files themselves, compiled twice: over float in
-// `scalar` and over the SIMD types in `wide`. Include it inside a per-ISA region after
-// simd/simd.h.
+// The shared shading math on the CPU: the aliases the shared files are written in, the standard
+// functions of the subset, and the shared files themselves, compiled twice: over float in `scalar`
+// and over the SIMD types in `wide`. Include it inside a per-ISA region after simd/simd.h.
 //
 // Both namespaces compile the same text (shared_math_body.h and the shared files) on lane
 // primitives with the same semantics, and per-ISA objects compile without fast math or

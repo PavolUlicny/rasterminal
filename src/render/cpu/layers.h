@@ -1,8 +1,8 @@
 #pragma once
 
-// The CPU side of the shading layers (PLAN 5.4.5): each prep::Layer's hooks, and the table that
-// runs them in prep::LAYERS order. shade_isa.cpp includes it inside its level's anonymous
-// namespace, after the sampling helpers and the run types the hooks read.
+// The CPU side of the shading layers: each prep::Layer's hooks, and the table that runs them in
+// prep::LAYERS order. shade_isa.cpp includes it inside its level's anonymous namespace, after the
+// sampling helpers and the run types the hooks read.
 //
 // shade_tile compiles a run with no hooks or with every layer's (ALL_LAYERS), chosen per tile from
 // the materials its pixels show, so the instantiations stay two however many layers there are; in

@@ -1,8 +1,8 @@
 #pragma once
 
-// Barrier derivation (PLAN 5.11.1): every access a pass declares becomes a sync point, and each
-// resource (each mip level of a texture) carries the state that decides whether the next access
-// needs a barrier. Nothing else in the layer issues barriers.
+// Barrier derivation: every access a pass declares becomes a sync point, and each resource (each
+// mip level of a texture) carries the state that decides whether the next access needs a barrier.
+// Nothing else in the layer issues barriers.
 
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/vulkan/vk.h"

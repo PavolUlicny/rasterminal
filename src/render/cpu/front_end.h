@@ -1,13 +1,13 @@
 #pragma once
 
-// The CPU backend's front end (PLAN 5.10): transforms the frame's opaque, masked and blended
-// triangles, clips them, snaps and sets them up, and bins them into TILE_SIZE tiles for the tile
-// raster, for the frame's view or for a face of a shadow map. Blended triangles have bins of their
-// own, and so do the Wireframe style's segments (tasks/5-common.md 3.9).
-// Chunks of triangles in submission order run in parallel; each transforms the vertices of a block
-// of its triangles into per-thread scratch and sets the block up 8 triangles at a time while the
-// scratch is in cache, through the level's kernels (front_end_isa.cpp). Points and segments bin 8
-// at a time through bin_elements without a record (ElementDraw): the tile passes rebuild them.
+// The CPU backend's front end: transforms the frame's opaque, masked and blended triangles, clips
+// them, snaps and sets them up, and bins them into TILE_SIZE tiles for the tile raster, for the
+// frame's view or for a face of a shadow map. Blended triangles have bins of their own, and so do
+// the Wireframe style's segments. Chunks of triangles in submission order run in parallel; each
+// transforms the vertices of a block of its triangles into per-thread scratch and sets the block up
+// 8 triangles at a time while the scratch is in cache, through the level's kernels
+// (front_end_isa.cpp). Points and segments bin 8 at a time through bin_elements without a record
+// (ElementDraw): the tile passes rebuild them.
 
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
@@ -28,7 +28,7 @@ namespace platform
 namespace render::cpu
 {
     // The ground catcher's corners, camera-relative, and its two triangles, counterclockwise seen
-    // from +Y (PLAN 5.6.3).
+    // from +Y.
     [[nodiscard]] std::array<vec3, 4> ground_corners(const frame::GroundPlane &ground);
     inline constexpr std::array<uint32_t, 6> GROUND_INDICES = { 0, 1, 2, 0, 2, 3 };
 

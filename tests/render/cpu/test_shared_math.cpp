@@ -394,10 +394,10 @@ TEST(shared_math, range_window_and_spot_cone_meet_their_edges_exactly)
 
 TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_at_metallic_0)
 {
-    // PLAN 5.4.2 maps specular-glossiness onto the dielectric half of the metallic-roughness
-    // model. With F0 = f0_from_ior(ior) on every channel and the diffuse color chosen so that
-    // c_diff = diffuse (1 - F0) is the base color, nothing else differs, bit for bit. ior 1 and 3
-    // give F0 0 and 0.25, which f0_from_ior computes exactly.
+    // Material evaluation maps specular-glossiness onto the dielectric half of the
+    // metallic-roughness model. With F0 = f0_from_ior(ior) on every channel and the diffuse color
+    // chosen so that c_diff = diffuse (1 - F0) is the base color, nothing else differs, bit for
+    // bit. ior 1 and 3 give F0 0 and 0.25, which f0_from_ior computes exactly.
     const auto &all = shared_math_cases::cases();
     const auto case_of = [&all](SharedFn fn) { return *std::ranges::find(all, fn, &shared_math_cases::Case::fn); };
     const std::vector<Input> direct_in = shared_math_cases::inputs(case_of(SharedFn::BrdfDirect));

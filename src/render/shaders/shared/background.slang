@@ -1,4 +1,4 @@
-// Background and display encoding (PLAN 5.9). Needs srgb.slang before it.
+// Background and display encoding. Needs srgb.slang before it.
 
 // A solid background color: the option's sRGB value decoded to a linear display value.
 inline real3 background_color(real3 srgb)
@@ -29,7 +29,7 @@ inline real unorm8_code(real encoded)
     return floor((saturate(encoded) * 255.0f) + 0.5f);
 }
 
-// An encoded value's 8-bit code dithered by a blue-noise texel's 8-bit value `noise` (PLAN 5.9):
+// An encoded value's 8-bit code dithered by a blue-noise texel's 8-bit value `noise`:
 // round(255 encoded + n - 0.5) with n = (noise + 0.5) / 256, written as one floor. n stays inside
 // (0, 1), so the code moves at most one step and black and white stay exact; over the 256 texel
 // values the mean code is 255 encoded within 1/512.

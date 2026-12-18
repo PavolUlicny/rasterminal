@@ -1,8 +1,8 @@
 #pragma once
 
-// The ambient occlusion pass's per-pixel noise and slice directions (PLAN 5.7), computed once on
-// the host so the CPU and GPU backends walk the same slices. The noise is a fixed 4x4 pattern, which
-// the denoiser's 5x5 kernel (weights 0.5, 1, 1, 1, 0.5 per axis) averages out exactly; the formulas
+// The ambient occlusion pass's per-pixel noise and slice directions, computed once on the host so
+// the CPU and GPU backends walk the same slices. The noise is a fixed 4x4 pattern, which the
+// denoiser's 5x5 kernel (weights 0.5, 1, 1, 1, 0.5 per axis) averages out exactly; the formulas
 // both backends evaluate per pixel are in src/render/shaders/shared/ao.slang.
 
 #include <array>

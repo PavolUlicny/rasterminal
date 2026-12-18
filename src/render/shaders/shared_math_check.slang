@@ -1,7 +1,7 @@
-// Compiles every shared shading-math file as Slang (PLAN 5.12): the build runs slangc on this
-// entry point and keeps nothing. It also evaluates one shared function per dispatch, chosen by
-// push.function in the order of render::cpu::SharedFn, so the GPU half of the shared-math test
-// can run the cases of tests/render/cpu/shared_math_cases.h through it. Arguments and results use
+// Compiles every shared shading-math file as Slang: the build runs slangc on this entry point and
+// keeps nothing. It also evaluates one shared function per dispatch, chosen by push.function in the
+// order of render::cpu::SharedFn, so the GPU half of the shared-math test can run the cases of
+// tests/render/cpu/shared_math_cases.h through it. Arguments and results use
 // render::cpu::SharedArrays' channel layout, interleaved: element i's channel k is
 // inputs[i * INPUTS + k] and outputs[i].x to .z.
 

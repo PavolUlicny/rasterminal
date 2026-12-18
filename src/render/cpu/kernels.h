@@ -1,7 +1,7 @@
 #pragma once
 
-// The table of kernels each CPU ISA level exports (PLAN 5.10). Every entry is compiled for its
-// level, so code reaches it only through the table select_kernels (isa.h) chose.
+// The table of kernels each CPU ISA level exports. Every entry is compiled for its level, so code
+// reaches it only through the table select_kernels (isa.h) chose.
 
 #include "src/math/linalg.h"
 #include "src/render/cpu/isa.h"
@@ -254,10 +254,10 @@ namespace render::cpu
         void(RASTERMINAL_KERNEL_CALL *shade_fragments)(
             const ShadeFrame &frame, const TileJob &job, FragmentArena &arena
         ) noexcept = nullptr;
-        // The transparent resolve (PLAN 5.5 and 5.9): composites each pixel's shaded fragments
-        // front to back over what shade_tile wrote, in the order of depth, then instance, then
-        // primitive, and writes L and the per-channel T of every pixel of the tile to `radiance`,
-        // whose tg and tb are set. Pixels without geometry start at L = 0, T = 1.
+        // The transparent resolve: composites each pixel's shaded fragments front to back over what
+        // shade_tile wrote, in the order of depth, then instance, then primitive, and writes L and
+        // the per-channel T of every pixel of the tile to `radiance`, whose tg and tb are set.
+        // Pixels without geometry start at L = 0, T = 1.
         void(RASTERMINAL_KERNEL_CALL *resolve_fragments)(
             const ShadeFrame &frame, const TileJob &job, const FragmentArena &arena, const TileRadiance &radiance
         ) noexcept = nullptr;
@@ -272,23 +272,21 @@ namespace render::cpu
             const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
         ) noexcept = nullptr;
         // Averages the blocks of composite_tile's samples that lie inside the tile into
-        // frame.output (tasks/4.7-aa-common.md 3.2): the pixels without FXAA, the encoded planes
-        // with it. At SEAM_FACTOR it copies the samples of the blocks across the tile's edges to
-        // the seam planes.
+        // frame.output: the pixels without FXAA, the encoded planes with it. At SEAM_FACTOR it
+        // copies the samples of the blocks across the tile's edges to the seam planes.
         void(RASTERMINAL_KERNEL_CALL *average_tile)(
             const ShadeFrame &frame, const TileJob &job, const TileRadiance &samples
         ) noexcept = nullptr;
         // Averages the blocks of seam column `seam`, or seam row with `row`, into the output as
         // average_tile does, from the seam planes every tile's average_tile filled.
         void(RASTERMINAL_KERNEL_CALL *average_seam)(const Output &output, uint32_t seam, bool row) noexcept = nullptr;
-        // FXAA (tasks/4.7-aa-common.md 3.3 to 3.5) of the output tile of TILE_SIZE pixels at
-        // (x, y), in output pixels, from the encoded planes every block's average filled, into
-        // output.pixels.
+        // FXAA of the output tile of TILE_SIZE pixels at (x, y), in output pixels, from the encoded
+        // planes every block's average filled, into output.pixels.
         void(RASTERMINAL_KERNEL_CALL *fxaa_tile)(const Output &output, uint32_t x, uint32_t y) noexcept = nullptr;
-        // Ambient occlusion (PLAN 5.7), each over the tile's rows inside the frame. The prepass
-        // copies the depth raster_tile left in `job` to the depth plane and writes the view-space
-        // normal of each covered pixel to the normal plane, from its triangle in `frame` as
-        // shading reconstructs it, before normal mapping.
+        // Ambient occlusion, each over the tile's rows inside the frame. The prepass copies the
+        // depth raster_tile left in `job` to the depth plane and writes the view-space normal of
+        // each covered pixel to the normal plane, from its triangle in `frame` as shading
+        // reconstructs it, before normal mapping.
         void(RASTERMINAL_KERNEL_CALL *ao_prepass_tile)(
             const ShadeFrame &frame, const AoFrame &ao, const TileJob &job
         ) noexcept = nullptr;

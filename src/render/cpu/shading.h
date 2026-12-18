@@ -1,9 +1,9 @@
 #pragma once
 
-// What the CPU shading and composite kernels read (PLAN 5.4 and 5.9): plain arrays and records
-// that shade_inputs.cpp builds at upload (textures, materials, environments) and per frame
-// (instances, lights), outside the per-ISA objects, so the kernels only read memory. Pointers
-// stay valid until the next upload or frame that rebuilds them.
+// What the CPU shading and composite kernels read: plain arrays and records that shade_inputs.cpp
+// builds at upload (textures, materials, environments) and per frame (instances, lights), outside
+// the per-ISA objects, so the kernels only read memory. Pointers stay valid until the next upload
+// or frame that rebuilds them.
 
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
@@ -79,8 +79,8 @@ namespace render::cpu
     static_assert(WORD_RG_TABLE.bucket_bits < 16 && WORD_B_TABLE.bucket_bits < 16);
     static_assert(ENCODE_BUCKETS == (13 * 128) + 1 && WORD_RG_TABLE.buckets() == (16 * 1024) + 1);
 
-    // The blue-noise texture dithering reads (PLAN 5.9), NOISE_SIZE texels square, repeated
-    // across the output image from its top-left pixel.
+    // The blue-noise texture dithering reads, NOISE_SIZE texels square, repeated across the output
+    // image from its top-left pixel.
     inline constexpr uint32_t NOISE_SIZE = 64;
 
     // The largest supersample factor (render pixels per output pixel along each axis).
@@ -110,9 +110,8 @@ namespace render::cpu
         return seam + (seam / (SEAM_FACTOR - 1)) + 1;
     }
 
-    // Where the composite's samples end up (PLAN 5.9; tasks/4.7-aa-common.md 3.1 and 3.2): the
-    // render is `supersample` times the output per axis, and each output pixel averages its block
-    // of supersample x supersample render samples.
+    // Where the composite's samples end up: the render is `supersample` times the output per axis,
+    // and each output pixel averages its block of supersample x supersample render samples.
     struct Output
     {
         uint32_t supersample = 1;
@@ -271,10 +270,10 @@ namespace render::cpu
         uint32_t shadow_map = scene::NONE; // ShadeFrame::shadow_maps
     };
 
-    // A shadow map as the shading lookup reads it (PLAN 5.6.2). Each face holds size x size
-    // reverse-Z depths in tiles of 32 x 32 texels, the tiles row-major and each tile's texels
-    // row-major, as the tile raster writes them; texel (x, y) covers the map pixel center
-    // (x + 0.5, y + 0.5) with row 0 at NDC y = +1. Faces follow frame::ShadowMap's order.
+    // A shadow map as the shading lookup reads it. Each face holds size x size reverse-Z depths in
+    // tiles of 32 x 32 texels, the tiles row-major and each tile's texels row-major, as the tile
+    // raster writes them; texel (x, y) covers the map pixel center (x + 0.5, y + 0.5) with row 0 at
+    // NDC y = +1. Faces follow frame::ShadowMap's order.
     struct ShadeShadowMap
     {
         const float *depth = nullptr;
@@ -310,7 +309,7 @@ namespace render::cpu
         float ambient[9][3] = {}; // prep::Environment::ambient
     };
 
-    // How shade_tile and shade_fragments shade surfaces (PLAN 5.8.1), each a compiled variant.
+    // How shade_tile and shade_fragments shade surfaces, each a compiled variant.
     enum class ShadeStyle : uint8_t
     {
         Pbr,
@@ -343,8 +342,8 @@ namespace render::cpu
         float toward_eye[3] = { 0.0f, 0.0f, 1.0f };
         float view_right[3] = { 1.0f, 0.0f, 0.0f };
         float view_up[3] = { 0.0f, 1.0f, 0.0f };
-        // Sphere points (tasks/5-common.md 3.8): the clip z and w of a unit step toward the eye,
-        // and the world size of one render pixel at clip w 1.
+        // Sphere points: the clip z and w of a unit step toward the eye, and the world size of one
+        // render pixel at clip w 1.
         float toward_eye_z = 0.0f;
         float toward_eye_w = 0.0f;
         float pixel_world = 0.0f;
@@ -352,13 +351,13 @@ namespace render::cpu
         float ndc_x = 0.0f;
         float ndc_y = 0.0f;
         ShadeStyle style = ShadeStyle::Pbr;
-        // The overlay (PLAN 5.9): display colors over the composite, which tiles keep in
+        // The overlay: display colors over the composite, which tiles keep in
         // TileRadiance::overlay. A frame has one when an inspection view, the back-face highlight
         // or edges are on, or in the Wireframe style. A view replaces the shading of triangle
         // pixels, whatever the style.
         bool overlay = false;
-        // The Wireframe style (tasks/5-common.md 3.9): no surfaces, and TileJob::wire_chunks' lines
-        // composited into the overlay in `wire_color`, a linear display value.
+        // The Wireframe style: no surfaces, and TileJob::wire_chunks' lines composited into the
+        // overlay in `wire_color`, a linear display value.
         bool wire = false;
         float wire_color[3] = {};
         frame::Inspect inspect = frame::Inspect::None;
@@ -366,7 +365,7 @@ namespace render::cpu
         bool edges = false;
         float edge_color[3] = {};     // linear display value
         float edge_half_width = 0.5f; // render pixels: half the look's line width times the factor
-        // Surfaces take their triangle's geometric normal (PLAN 5.8.2).
+        // Surfaces take their triangle's geometric normal.
         bool flat_shading = false;
         // The Solid style: render::studio_rig's key, fill and rim directions and up, the
         // camera-relative world to view space rotation (row-major), and per draw-instance its
@@ -377,8 +376,8 @@ namespace render::cpu
         // Solid matcap: render::MATCAP_SIZE rows of as many (x, y) texel pairs, the top row first,
         // rounded to half precision.
         const float *matcap = nullptr;
-        // Shadows (PLAN 5.6): the frame's maps, frame::FrameDesc::eye_from_anchor, and the map of
-        // the derived environment light, which splits the diffuse environment term.
+        // Shadows: the frame's maps, frame::FrameDesc::eye_from_anchor, and the map of the derived
+        // environment light, which splits the diffuse environment term.
         const ShadeShadowMap *shadow_maps = nullptr;
         size_t shadow_map_count = 0;
         float eye_from_anchor[3] = {};
@@ -395,11 +394,11 @@ namespace render::cpu
         Output output;
     };
 
-    // A tile's HDR radiance and transmittance between shading and composite (PLAN 5.9), float32
-    // planes of TILE_PIXELS row-major with a stride of TILE_SIZE. The transmittance is per channel
-    // in tr, tg and tb for tiles with transparent fragments. Other tiles leave tg and tb null and
-    // keep the gray T of opaque shading in tr alone, which spares the planes and their traffic in
-    // scenes without blend draws.
+    // A tile's HDR radiance and transmittance between shading and composite, float32 planes of
+    // TILE_PIXELS row-major with a stride of TILE_SIZE. The transmittance is per channel in tr, tg
+    // and tb for tiles with transparent fragments. Other tiles leave tg and tb null and keep the
+    // gray T of opaque shading in tr alone, which spares the planes and their traffic in scenes
+    // without blend draws.
     struct TileRadiance
     {
         float *r = nullptr;
@@ -413,14 +412,14 @@ namespace render::cpu
         float *overlay = nullptr;
     };
 
-    // The AO planes (PLAN 5.7) hold full rows of tiles, with AO_MARGIN columns on both sides that
-    // never hold a surface, so the denoiser reads its 5 x 5 neighbors without a column check.
+    // The AO planes hold full rows of tiles, with AO_MARGIN columns on both sides that never hold a
+    // surface, so the denoiser reads its 5 x 5 neighbors without a column check.
     inline constexpr uint32_t AO_MARGIN = 8;
     // The most slices the AO kernels walk.
     inline constexpr uint32_t AO_MAX_SLICES = 4;
 
-    // What the AO kernels read and write in one frame (PLAN 5.7). MSVC warns that the tables'
-    // alignment for vector loads pads the struct, which costs nothing here.
+    // What the AO kernels read and write in one frame. MSVC warns that the tables' alignment for
+    // vector loads pads the struct, which costs nothing here.
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4324)

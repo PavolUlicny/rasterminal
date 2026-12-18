@@ -10,8 +10,7 @@
 
 #include <type_traits>
 
-// The interfaces exist before their implementations (phase 1), so this file is where every one
-// of them first compiles. Each stays a pure interface or a non-copyable owner.
+// Each interface stays a pure interface or a non-copyable owner.
 static_assert(std::is_abstract_v<render::Backend> && !std::is_copy_constructible_v<render::Backend>);
 static_assert(std::is_abstract_v<render::gpu::Device> && std::is_abstract_v<render::gpu::Commands>);
 static_assert(std::is_abstract_v<output::Presenter> && std::is_abstract_v<ui::CellRenderer>);
@@ -21,7 +20,7 @@ static_assert(std::is_aggregate_v<ui::Field>);
 
 TEST(interfaces, instance_transform_is_three_rows_of_four_floats)
 {
-    // Uploaded as is into a structured buffer of 48-byte records (PLAN 5.1).
+    // Uploaded as is into a structured buffer of 48-byte records.
     ASSERT_EQ(sizeof(frame::InstanceTransform), size_t{ 48 });
     ASSERT_TRUE(std::is_trivially_copyable_v<frame::InstanceTransform>);
 }

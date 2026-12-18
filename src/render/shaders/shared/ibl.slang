@@ -1,7 +1,7 @@
-// Image-based lighting (PLAN 5.4.3): split-sum specular with multiple-scattering energy
-// compensation and Lambert diffuse, after Fdez-Aguera, "A Multiple-Scattering Microfacet Model for
-// Real-Time Image-based Lighting", JCGT 8(1), 2019, equations 16 to 18 and Listing 2's diffuse
-// term. Needs brdf.slang before it.
+// Image-based lighting: split-sum specular with multiple-scattering energy compensation and Lambert
+// diffuse, after Fdez-Aguera, "A Multiple-Scattering Microfacet Model for Real-Time Image-based
+// Lighting", JCGT 8(1), 2019, equations 16 to 18 and Listing 2's diffuse term. Needs brdf.slang
+// before it.
 
 // Single-scattering albedo times Fresnel (equation 16), F fa + fb, for one channel, with the
 // roughness-dependent Fresnel of the paper's listings and the Khronos glTF Sample Viewer

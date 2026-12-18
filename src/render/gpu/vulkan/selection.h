@@ -1,7 +1,6 @@
 #pragma once
 
-// Which device --gpu picks (OPTIONS.md): kept apart from the Vulkan calls so the rules are
-// tested without a GPU.
+// Which device --gpu picks: kept apart from the Vulkan calls so the rules are tested without a GPU.
 
 #include "src/platform/expected.h"
 #include "src/render/gpu/layer.h"

@@ -1,4 +1,4 @@
-// The lightmap layer (PLAN 5.4.5): baked lighting that modifies the lit result.
+// The lightmap layer: baked lighting that modifies the lit result.
 
 // The lit radiance, emission included, times the lightmap texel's linear RGB. Emission is inside
 // the product as in Assimp's viewer (assimp_view's material shader multiplies its whole output by

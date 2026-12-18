@@ -1,8 +1,8 @@
 #pragma once
 
-// What the CPU front end hands the tile raster (PLAN 5.3 and 5.10): set-up triangles, points and
-// segments binned into TILE_SIZE tiles, the visibility targets of one tile they are drawn into, and
-// the arena of transparent fragments the tile's blend records leave (PLAN 5.5).
+// What the CPU front end hands the tile raster: set-up triangles, points and segments binned into
+// TILE_SIZE tiles, the visibility targets of one tile they are drawn into, and the arena of
+// transparent fragments the tile's blend records leave.
 
 #include "src/math/linalg.h"
 
@@ -18,19 +18,19 @@ namespace render::cpu
     inline constexpr uint32_t TILE_PIXELS = TILE_SIZE * TILE_SIZE;
     inline constexpr uint32_t BLOCK_SIZE = 8;
     inline constexpr uint32_t TILE_BLOCKS = (TILE_SIZE / BLOCK_SIZE) * (TILE_SIZE / BLOCK_SIZE);
-    // Vertices snap to 1/256 pixel (PLAN 5.1): one pixel, and its center's offset from its corner.
+    // Vertices snap to 1/256 pixel: one pixel, and its center's offset from its corner.
     inline constexpr int32_t SUBPIXEL_ONE = 256;
     inline constexpr int32_t SUBPIXEL_HALF = SUBPIXEL_ONE / 2;
     // Id x of a pixel no geometry covers.
     inline constexpr uint32_t NO_GEOMETRY = 0xFFFFFFFFU;
-    // Id x of the ground shadow catcher's pixels (PLAN 5.6.3); id y is its triangle, 0 or 1.
+    // Id x of the ground shadow catcher's pixels; id y is its triangle, 0 or 1.
     inline constexpr uint32_t GROUND_INSTANCE = 0xFFFFFFFEU;
-    // A blend record's primitive holds its draw's prep::BlendMode from this bit up and its
-    // triangle below (PLAN 5.5), which prep::MAX_PRIMITIVE_ELEMENTS keeps within the bits.
+    // A blend record's primitive holds its draw's prep::BlendMode from this bit up and its triangle
+    // below, which prep::MAX_PRIMITIVE_ELEMENTS keeps within the bits.
     inline constexpr uint32_t BLEND_MODE_SHIFT = 30;
     inline constexpr uint32_t PRIMITIVE_INDEX = (1U << BLEND_MODE_SHIFT) - 1;
     // Id y of a point or line pixel holds its element index with this bit set, which tells shading
-    // and the AO prepass to reconstruct an impostor (tasks/5-common.md 3.8). Id queries clear it.
+    // and the AO prepass to reconstruct an impostor. Id queries clear it.
     inline constexpr uint32_t ELEMENT_PRIMITIVE = 1U << 31U;
     // Pixels a triangle or segment may reach past each side of the frame before clipping trims it.
     // With the 16384 render limit, snapped coordinates stay within (16384 + 8192) * 256 < 2^23.
@@ -102,8 +102,8 @@ namespace render::cpu
     };
 
     // What a draw-instance draws: triangles, or points or line segments, which the raster draws as
-    // screen-aligned quads and shading reconstructs as impostors (tasks/5-common.md 3.8), or, for
-    // a Wireframe draw, the segments of its triangles' edges (3.9).
+    // screen-aligned quads and shading reconstructs as impostors, or, for a Wireframe draw, the
+    // segments of its triangles' edges.
     enum class ElementKind : uint8_t
     {
         Triangles,
@@ -176,16 +176,16 @@ namespace render::cpu
         // bins hold neither.
         const ShadeFrame *shade = nullptr;
         // The draws of the chunks' element entries by first element, and the Wireframe style's
-        // segments and their draws (tasks/5-common.md 3.9), which shade_tile composites into the
-        // overlay; empty outside the frames that have them.
+        // segments and their draws, which shade_tile composites into the overlay; empty outside the
+        // frames that have them.
         const ElementDraw *element_draws = nullptr;
         size_t element_draw_count = 0;
         const BinChunk *wire_chunks = nullptr;
         size_t wire_chunk_count = 0;
         const ElementDraw *wire_draws = nullptr;
         size_t wire_draw_count = 0;
-        // The final ambient occlusion codes of the tile's pixels (PLAN 5.7), laid out as the
-        // targets, which shading reads; null when AO is off.
+        // The final ambient occlusion codes of the tile's pixels, laid out as the targets, which
+        // shading reads; null when AO is off.
         const uint8_t *ao = nullptr;
     };
 } // namespace render::cpu

@@ -1,7 +1,7 @@
-// Transparency on the GPU (PLAN 5.5): blend-class fragments, shaded by shade.slang's
-// shade_triangle, append nodes to per-pixel linked lists, which post.slang's post_transparent
-// sorts and composites. Bindings and layouts match src/render/gpu/transparency.h and
-// transparency.cpp; the raster's vertex shader is visibility.slang's.
+// Transparency on the GPU: blend-class fragments, shaded by shade.slang's shade_triangle, append
+// nodes to per-pixel linked lists, which post.slang's post_transparent sorts and composites.
+// Bindings and layouts match src/render/gpu/transparency.h and transparency.cpp; the raster's
+// vertex shader is visibility.slang's.
 
 #include "shade.slang"
 #include "transparent_lists.slang"

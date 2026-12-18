@@ -1,4 +1,4 @@
-// The front end's per-vertex and per-triangle passes (PLAN 5.10), compiled once per CPU level like
+// The front end's per-vertex and per-triangle passes, compiled once per CPU level like
 // kernels_isa.cpp, whose table exports them.
 //
 // These objects compile without fast math and without contraction (CMakeLists.txt), so every level

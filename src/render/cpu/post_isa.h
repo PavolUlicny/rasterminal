@@ -1,9 +1,8 @@
 #pragma once
 
-// The post kernels of post_isa.cpp, and the encode and dither shade_isa.cpp's composite shares
-// with them (tasks/4.7-aa-common.md 3.1 to 3.5). Include it inside a per-ISA source's level
-// namespace after shared_math.h, raster.h, shading.h and isa.h; kernels_isa.cpp exports the
-// kernels through that level's table.
+// The post kernels of post_isa.cpp, and the encode and dither shade_isa.cpp's composite shares with
+// them. Include it inside a per-ISA source's level namespace after shared_math.h, raster.h,
+// shading.h and isa.h; kernels_isa.cpp exports the kernels through that level's table.
 
 void RASTERMINAL_KERNEL_CALL
 average_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &samples) noexcept;

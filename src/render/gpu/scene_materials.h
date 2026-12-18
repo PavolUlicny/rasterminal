@@ -2,8 +2,8 @@
 
 // A prepared scene's materials and their textures on the GPU: one bindless slot per image view
 // (an RGBA8 image read both as sRGB and linear takes two), one sampler slot per prepared
-// sampler, the material records shade.slang reads, a second set of them without textures for
-// frames with textures off (PLAN 5.8.2), the per-texture slot table and the scene's layer table.
+// sampler, the material records shade.slang reads, a second set of them without textures for frames
+// with textures off, the per-texture slot table and the scene's layer table.
 
 #include "src/platform/progress.h"
 #include "src/prep/prepared_scene.h"
@@ -60,8 +60,8 @@ namespace render::gpu
     };
 
     // Which material features a scene's records use: the shading pass compiles a variant without
-    // the code of the rest (PLAN 5.11.2), since their branches cost registers on every pixel even
-    // when no material takes them.
+    // the code of the rest, since their branches cost registers on every pixel even when no
+    // material takes them.
     struct ShadeFeatures
     {
         bool unlit = false;
@@ -103,14 +103,14 @@ namespace render::gpu
     [[nodiscard]] std::vector<TextureRecord>
     texture_records(const prep::PreparedScene &scene, std::span<const ImageSlots> images);
 
-    // The device format of a material image (PLAN 5.11.2). RGBA8 keeps its bytes, in an sRGB
-    // format when only sRGB reads need it. RGBA16 keeps its bits where the device filters
-    // RGBA16Unorm linearly; everything else becomes RGBA16F.
+    // The device format of a material image. RGBA8 keeps its bytes, in an sRGB format when only
+    // sRGB reads need it. RGBA16 keeps its bits where the device filters RGBA16Unorm linearly;
+    // everything else becomes RGBA16F.
     [[nodiscard]] Format texture_format(const prep::PreparedImage &image, const DeviceInfo &info);
 
-    // The levels each material image uploads (PLAN 5.11.1). Image i uploads its levels from
-    // first_levels[i] on: the levels above its first that fits max_texture_size, or `dropped`
-    // levels when that is more, but never past its last level.
+    // The levels each material image uploads. Image i uploads its levels from first_levels[i] on:
+    // the levels above its first that fits max_texture_size, or `dropped` levels when that is more,
+    // but never past its last level.
     struct TexturePlan
     {
         std::vector<uint32_t> first_levels;

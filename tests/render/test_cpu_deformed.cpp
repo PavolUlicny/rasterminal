@@ -397,7 +397,7 @@ namespace
         image.texels.resize(image.texels.size() + prep::RGBA8_TAIL_BYTES);
         scene.images.push_back(std::move(image));
         prep::Sampler sampler;
-        // Anisotropic filtering is implementation-defined (PLAN 5.13).
+        // Anisotropic filtering is implementation-defined.
         sampler.anisotropy = 1.0f;
         scene.samplers.push_back(sampler);
         scene.textures.push_back({ static_cast<uint32_t>(scene.images.size() - 1),

@@ -426,7 +426,7 @@ namespace render
             [[nodiscard]] std::optional<Hit> id_at(uint32_t x, uint32_t y) const override
             {
                 const std::optional<size_t> at = target_index(x, y);
-                // The ground catcher is background to the queries (PLAN 5.6.3).
+                // The ground catcher is background to the queries.
                 if (!at || m_query.instance.at(*at) == cpu::GROUND_INSTANCE)
                 {
                     return std::nullopt;
@@ -700,8 +700,8 @@ namespace render
                 return true;
             }
 
-            // The render sample at the center of output pixel coordinate v's block
-            // (tasks/4.7-aa-common.md 3.6), past every render size when v is outside.
+            // The render sample at the center of output pixel coordinate v's block, past every
+            // render size when v is outside.
             [[nodiscard]] uint32_t sample_of(uint32_t v) const
             {
                 const uint64_t sample = (uint64_t{ v } * m_factor) + (m_factor / 2);

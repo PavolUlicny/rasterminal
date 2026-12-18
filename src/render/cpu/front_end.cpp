@@ -337,7 +337,7 @@ namespace render::cpu
         }
 
         // How far an element's tiles reach past a point's center or a segment's ends on each axis.
-        // A Wireframe quad reaches half a pixel past its line's half width (tasks/5-common.md 3.9).
+        // A Wireframe quad reaches half a pixel past its line's half width.
         float element_reach(ElementKind kind, float half) noexcept
         {
             return half + (kind == ElementKind::Wire ? 0.5f : 0.0f) + ELEMENT_MARGIN;
@@ -600,8 +600,7 @@ namespace render::cpu
         for (const Job &job : m_jobs)
         {
             const bool element = job.kind != ElementKind::Triangles;
-            // Blend materials cast no shadows (PLAN 5.5), nor do points and lines
-            // (tasks/5-common.md 3.8).
+            // Blend materials cast no shadows, nor do points and lines.
             if (job.primitive == nullptr || (shadow && (job.blend || element)))
             {
                 continue;
@@ -609,7 +608,7 @@ namespace render::cpu
             Pass &pass = job.kind == ElementKind::Wire ? m_wire : (job.blend ? m_blend : m_opaque);
             pass.jobs.push_back(job);
             pass.jobs.back().first = pass.elements;
-            // A shadow map holds both faces of every caster (PLAN 5.6.2).
+            // A shadow map holds both faces of every caster.
             pass.jobs.back().cull_back = job.cull_back && !shadow;
             if (element)
             {
@@ -633,7 +632,7 @@ namespace render::cpu
         const std::array<vec3, 4> corners = ground_corners(frame.ground);
         m_ground.positions.assign(corners.begin(), corners.end());
         m_ground.indices.assign(GROUND_INDICES.begin(), GROUND_INDICES.end());
-        // Culled from below, where the plane is not drawn (PLAN 5.6.3).
+        // Culled from below, where the plane is not drawn.
         m_opaque.jobs.push_back({ .primitive = &m_ground,
                                   .positions = m_ground.positions.data(),
                                   .first_instance = 0,

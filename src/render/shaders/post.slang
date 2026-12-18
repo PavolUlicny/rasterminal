@@ -1,17 +1,17 @@
-// The post pass of PLAN 5.9, one thread per output pixel: tone map the exposed radiance of each
-// render pixel of its SUPERSAMPLE by SUPERSAMPLE block, composite it over the background, average
-// the block, and sRGB encode the mean. Without FXAA the pass quantizes to packed RGBA8 (R in the
-// low byte) in an R32 storage image the backend copies to the readback buffer; with it, the pass
-// stores the encoded color in fxaa.slang's plane instead. Packing here rather than storing to an
-// RGBA8 image keeps the rounding the shared one, which the CPU backend uses too; the hardware's
-// float to unorm conversion may round either way. With dithering on, each color channel takes the
-// blue-noise texel under the output pixel, from the texture repeated across the image. Frames with
-// blend draws run post_transparent, which first composites each render pixel's fragment list over
-// the opaque result (PLAN 5.9); frames without keep the plain entry point. Frames with an overlay
-// composite it over each render pixel's result before the average; exposure and tone mapping never
-// touch it. Shading carries the overlay in the radiance target (shade.slang's shade()). Wireframe
-// frames composite their lines' coverage in the line color last, and when they shade nothing,
-// every render pixel is empty and the radiance target is not read.
+// The post pass, one thread per output pixel: tone map the exposed radiance of each render pixel of
+// its SUPERSAMPLE by SUPERSAMPLE block, composite it over the background, average the block, and
+// sRGB encode the mean. Without FXAA the pass quantizes to packed RGBA8 (R in the low byte) in an
+// R32 storage image the backend copies to the readback buffer; with it, the pass stores the encoded
+// color in fxaa.slang's plane instead. Packing here rather than storing to an RGBA8 image keeps the
+// rounding the shared one, which the CPU backend uses too; the hardware's float to unorm conversion
+// may round either way. With dithering on, each color channel takes the blue-noise texel under the
+// output pixel, from the texture repeated across the image. Frames with blend draws run
+// post_transparent, which first composites each render pixel's fragment list over the opaque
+// result; frames without keep the plain entry point. Frames with an overlay composite it over each
+// render pixel's result before the average; exposure and tone mapping never touch it. Shading
+// carries the overlay in the radiance target (shade.slang's shade()). Wireframe frames composite
+// their lines' coverage in the line color last, and when they shade nothing, every render pixel is
+// empty and the radiance target is not read.
 
 typealias real = float;
 typealias real2 = float2;
@@ -284,7 +284,7 @@ float4 transparent_sample(uint2 pixel)
     float3 t = float3(opaque_t, opaque_t, opaque_t);
     const uint at = (pixel.y * states[0].stride) + pixel.x;
     const uint head = heads[at];
-    // Glass in front dims the overlay by its mean transmittance (PLAN 5.9).
+    // Glass in front dims the overlay by its mean transmittance.
     float dim = 1.0;
     if (head != LIST_END)
     {

@@ -505,7 +505,7 @@ namespace
 // A plane facing the camera with nothing near it is open everywhere. In orthographic views every
 // slice integrates to 1. In perspective the view vector tilts away from the plane's normal off the
 // axis while the slices stay spread evenly in screen angle, so the sum falls short there: the
-// spec's algorithm gives 255 up to 20 degrees from the axis and 239 at two slices at this image's
+// shared AO formulas give 255 up to 20 degrees from the axis and 239 at two slices at this image's
 // corners, 42 degrees out.
 TEST(gpu_ao, open_plane)
 {

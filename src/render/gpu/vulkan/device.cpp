@@ -605,7 +605,7 @@ namespace render::gpu::vulkan
 
         const bool both = desc.both_views && (desc.format == Format::RGBA8Unorm || desc.format == Format::RGBA8Srgb);
         const std::array<VkFormat, 2> view_formats = { VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB };
-        // Listing both formats lets drivers keep the image compressed (PLAN 5.11.2).
+        // Listing both formats lets drivers keep the image compressed.
         const VkImageFormatListCreateInfo format_list{
             .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
             .viewFormatCount = static_cast<uint32_t>(view_formats.size()),

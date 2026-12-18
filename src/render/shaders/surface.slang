@@ -1,10 +1,9 @@
-// The surface reconstruction of PLAN 5.4.1 that the visibility raster's masked draws and shading
-// both run, so a masked pixel's opacity reads the barycentrics, derivatives and texels shading
-// would: a triangle of a draw-instance from its id, and the material slots sampled through it.
-// Points and segments are drawn as screen-aligned quads (PLAN 5.3) by the visibility raster and
-// the Wireframe lines, and reconstructed by shading and the AO prepass with the functions here.
-// Bindings and layouts match src/render/gpu/visibility.h, scene_geometry.h and
-// scene_materials.h.
+// The surface reconstruction that the visibility raster's masked draws and shading both run, so a
+// masked pixel's opacity reads the barycentrics, derivatives and texels shading would: a triangle
+// of a draw-instance from its id, and the material slots sampled through it. Points and segments
+// are drawn as screen-aligned quads by the visibility raster and the Wireframe lines, and
+// reconstructed by shading and the AO prepass with the functions here. Bindings and layouts match
+// src/render/gpu/visibility.h, scene_geometry.h and scene_materials.h.
 
 // SceneGeometry::NONE, and a MaterialSlot without a texture.
 static const uint NONE = 0xFFFFFFFF;
@@ -109,7 +108,7 @@ struct Clip
 [[vk::binding(1, 1)]] SamplerState samplers[];
 
 // A triangle's corners and the pixel's perspective-correct barycentrics with their derivatives
-// along the pixel x and y axes (PLAN 5.4.1).
+// along the pixel x and y axes.
 struct Corners
 {
     uint3 vertex; // indices into the vertex streams
@@ -249,8 +248,8 @@ float4 color_of(uint index)
     return float4(unorm) / 65535.0;
 }
 
-// The material's resolved opacity at the pixel (PLAN 5.4.2), `local` the triangle's corners
-// within the primitive. Needs shared/material.slang.
+// The material's resolved opacity at the pixel, `local` the triangle's corners within the
+// primitive. Needs shared/material.slang.
 float opacity_at(Material m, Primitive primitive, Corners c, uint3 local)
 {
     float source = 1.0;
@@ -274,8 +273,8 @@ float2 pixel_of(float3 c, float2 size)
     return float2(((c.x / c.z) * 0.5 + 0.5) * size.x, (0.5 - ((c.y / c.z) * 0.5)) * size.y);
 }
 
-// A sphere point's pixel center offset from its projected center `center`, in units of half its
-// side and with y up: rho of PLAN 5.4.1.
+// A sphere point's pixel center offset rho from its projected center `center`, in units of half its
+// side and with y up.
 float2 sphere_offset(float2 center, float half_side, uint2 pixel)
 {
     const float2 d = (float2(pixel) + 0.5) - center;
@@ -372,8 +371,8 @@ float4 clip4_of(Clip clip, float4 depth_row, float3 p)
 }
 
 // Where along segment p0 p1 (camera-relative) the pixel center's projection onto its clipped quad
-// lies, from 0 at p0 to 1 at p1: the screen parameter made perspective-correct (PLAN 5.4.1).
-// `depth_row` is the z row of projection times view.
+// lies, from 0 at p0 to 1 at p1: the screen parameter made perspective-correct. `depth_row` is the
+// z row of projection times view.
 float segment_param(Clip clip, float4 depth_row, float3 p0, float3 p1, uint2 pixel)
 {
     float4 a = clip4_of(clip, depth_row, p0);

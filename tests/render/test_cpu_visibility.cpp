@@ -1122,9 +1122,8 @@ TEST(cpu_visibility, gpu_agreement)
     }
     frames.push_back(std::move(dense));
 
-    // The ids on a grid of pixel centers: equal except where a triangle edge passes a center,
-    // whose coverage may differ (PLAN 5.13). GPU id_at reads back one pixel per call, so a grid
-    // keeps the test fast.
+    // The ids on a grid of pixel centers: equal except where a triangle edge passes a center, whose
+    // coverage may differ. GPU id_at reads back one pixel per call, so a grid keeps the test fast.
     constexpr uint32_t step = 7;
     for (const frame::FrameDesc &f : frames)
     {
@@ -2111,7 +2110,7 @@ TEST(cpu_visibility, queries_match_a_full_frame_raster)
     }
 }
 
-// Masked materials (PLAN 5.3): squares whose texture holds a hard-edged disc in alpha, drawn as
+// Masked materials: squares whose texture holds a hard-edged disc in alpha, drawn as
 // frame::DrawClass::Mask, so a pixel shows the square only inside the disc.
 namespace
 {

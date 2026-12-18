@@ -320,7 +320,7 @@ namespace render::cpu
         }
 
         // The shading variant of a look. The Wireframe style shades only points and lines, as Unlit
-        // does (tasks/5-common.md 3.9).
+        // does.
         ShadeStyle shade_style(const frame::Look &look)
         {
             switch (look.style)
@@ -425,7 +425,7 @@ namespace render::cpu
             s.material = &material;
             if (draw.draw_class == frame::DrawClass::Points || draw.draw_class == frame::DrawClass::Lines)
             {
-                // Edges and the back-face highlight do not apply (tasks/5-common.md 3.8).
+                // Edges and the back-face highlight do not apply.
                 const bool sphere = draw.point_shape == frame::PointShape::Sphere;
                 s.element = draw.draw_class == frame::DrawClass::Lines
                                 ? ElementKind::Lines
@@ -536,8 +536,8 @@ namespace render::cpu
             return out;
         }
 
-        // The derived environment light's travel (PLAN 5.6.1): opposite the environment's light
-        // direction turned into the world by `rotation`, as frame fits its map.
+        // The derived environment light's travel: opposite the environment's light direction turned
+        // into the world by `rotation`, as frame fits its map.
         vec3 derived_travel(const prep::Environment &environment, const mat4 &rotation)
         {
             const vec3 &d = environment.light_direction;
@@ -1004,7 +1004,7 @@ namespace render::cpu
         out.background = background;
         out.exposure = static_cast<float>(std::exp2(static_cast<double>(look.exposure)));
 
-        // The Wireframe style draws no ground (tasks/5-common.md 3.9), and the front end bins none.
+        // The Wireframe style draws no ground, and the front end bins none.
         if (frame.ground.on && !out.wire)
         {
             m_ground_corners = ground_corners(frame.ground);

@@ -1,8 +1,8 @@
 #pragma once
 
-// CPU ISA levels and the choice between them (PLAN 5.10). The hot code is compiled once per level
-// into render::cpu::<level>, each level exporting one table of kernels (kernels.h); this picks the
-// table the CPU can run.
+// CPU ISA levels and the choice between them. The hot code is compiled once per level into
+// render::cpu::<level>, each level exporting one table of kernels (kernels.h); this picks the table
+// the CPU can run.
 
 #include "src/platform/expected.h"
 

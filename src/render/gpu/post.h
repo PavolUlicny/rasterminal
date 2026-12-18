@@ -1,12 +1,12 @@
 #pragma once
 
-// The post passes of PLAN 5.9 on the GPU: the composite of the transparent fragment lists in frames
-// with blend draws, tone mapping, the composite over the background and of the overlay, the
-// supersample average and the 8-bit encode of every output pixel, dithered when the look asks, from
-// the radiance target, which carries the overlay too, and the Wireframe lines' coverage, into the
-// packed pixel image the readback copies. With FXAA the encode goes to an output-size
-// plane that the FXAA pass filters, dithers and quantizes into the packed pixels. Post owns the
-// blue-noise texture at NOISE_SLOT and the FXAA planes, which exist only while FXAA is on.
+// The post passes on the GPU: the composite of the transparent fragment lists in frames with blend
+// draws, tone mapping, the composite over the background and of the overlay, the supersample
+// average and the 8-bit encode of every output pixel, dithered when the look asks, from the
+// radiance target, which carries the overlay too, and the Wireframe lines' coverage, into the
+// packed pixel image the readback copies. With FXAA the encode goes to an output-size plane that
+// the FXAA pass filters, dithers and quantizes into the packed pixels. Post owns the blue-noise
+// texture at NOISE_SLOT and the FXAA planes, which exist only while FXAA is on.
 
 #include "src/math/linalg.h"
 #include "src/render/background.h"

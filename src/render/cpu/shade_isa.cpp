@@ -1,6 +1,6 @@
-// Opaque shading and the composite of one tile (PLAN 5.4 and 5.9), compiled once per CPU level
-// like raster_isa.cpp; kernels_isa.cpp's table exports them. Every per-pixel value is computed 8
-// lanes at a time from that lane's own triangle, so a pixel never depends on its neighbors.
+// Opaque shading and the composite of one tile, compiled once per CPU level like raster_isa.cpp;
+// kernels_isa.cpp's table exports them. Every per-pixel value is computed 8 lanes at a time from
+// that lane's own triangle, so a pixel never depends on its neighbors.
 
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
@@ -73,7 +73,7 @@ namespace render::cpu::RASTERMINAL_ISA
 #define RASTERMINAL_NOCLONE
 #endif
 
-        // The largest half float: HDR values are clamped to it before any store (PLAN 5.1).
+        // The largest half float: HDR values are clamped to it before any store.
         constexpr float MAX_HALF = 65504.0f;
 
         // The last point or segment an element lane rebuilt (put_elements), by its lane key.
@@ -86,7 +86,7 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // One triangle of a draw-instance, set up once for every pixel showing it: vertex
         // attributes in camera-relative world space and the homogeneous edge functions of its
-        // clip-space vertices (PLAN 5.4.1).
+        // clip-space vertices.
         struct Triangle
         {
             float edge[3][3]; // reconstruct::clip_edges
@@ -294,8 +294,8 @@ namespace render::cpu::RASTERMINAL_ISA
             return reconstruct::slot_coords(slot, bc, u, v);
         }
 
-        // The base color of PLAN 5.4.2, which unlit materials show: the factor times the base color
-        // texture times the vertex color.
+        // The base color, which unlit materials show: the factor times the base color texture times
+        // the vertex color.
         real3 base_color_of(const ShadeMaterial &m, const Barycentrics &bc, const Lanes &l, const float *srgb) noexcept
         {
             real3 color(m.base_color[0], m.base_color[1], m.base_color[2]);
@@ -309,7 +309,7 @@ namespace render::cpu::RASTERMINAL_ISA
             return color * real3(at(bc, l.color[0]), at(bc, l.color[1]), at(bc, l.color[2]));
         }
 
-        // The material inputs of PLAN 5.4.2.
+        // The surface parameters material evaluation gives each lane.
         struct Surface
         {
             real3 base_color; // the diffuse color of specular-glossiness
@@ -532,10 +532,10 @@ namespace render::cpu::RASTERMINAL_ISA
             return wide::saturate(orthographic ? z : z / clip_row(rows, 3, q));
         }
 
-        // The filtered visibility of `map` at the lanes' receivers (PLAN 5.6.2): `p` camera-relative,
-        // `n` the unit normal before normal mapping, `n_dot_l` its dot product with the unit
-        // direction toward the light. Every lane reads its 4x4 footprint by gathers; texels outside
-        // the map read the cleared depth 0, which compares lit.
+        // The filtered visibility of `map` at the lanes' receivers: `p` camera-relative, `n` the
+        // unit normal before normal mapping, `n_dot_l` its dot product with the unit direction
+        // toward the light. Every lane reads its 4x4 footprint by gathers; texels outside the map
+        // read the cleared depth 0, which compares lit.
         f32x8 shadow_visibility(
             const ShadeFrame &f, const ShadeShadowMap &map, const real3 &p, const real3 &n, const f32x8 &n_dot_l
         ) noexcept
@@ -614,7 +614,7 @@ namespace render::cpu::RASTERMINAL_ISA
             );
         }
 
-        // The unit direction toward a punctual light and its falloff at `p` (PLAN 5.4.4).
+        // The unit direction toward a punctual light and its falloff at `p`.
         struct Incident
         {
             real3 l;
@@ -650,10 +650,10 @@ namespace render::cpu::RASTERMINAL_ISA
             return out;
         }
 
-        // The frame's punctual lights (PLAN 5.4.4), each light with a shadow map scaled by its
-        // visibility at `p` from `surface_normal`, the normal before normal mapping. Ambient lights
-        // light the diffuse albedo; they are indirect light, so the surface's occlusion weights them
-        // as it weights image light.
+        // The frame's punctual lights, each light with a shadow map scaled by its visibility at `p`
+        // from `surface_normal`, the normal before normal mapping. Ambient lights light the diffuse
+        // albedo; they are indirect light, so the surface's occlusion weights them as it weights
+        // image light.
         real3 direct_light(
             const ShadeFrame &f,
             const Surface &s,
@@ -738,10 +738,10 @@ namespace render::cpu::RASTERMINAL_ISA
                      broadcast(coefficients[6]), broadcast(coefficients[7]), broadcast(coefficients[8]) };
         }
 
-        // Split-sum specular and SH diffuse from the frame's environment (PLAN 5.4.3), weighted by
-        // the surface's occlusion. With the derived light's map, the diffuse term is the ambient part's
-        // plus the light's part times its visibility at `p` from `surface_normal`, the normal
-        // before normal mapping (PLAN 5.6.1).
+        // Split-sum specular and SH diffuse from the frame's environment, weighted by the surface's
+        // occlusion. With the derived light's map, the diffuse term is the ambient part's plus the
+        // light's part times its visibility at `p` from `surface_normal`, the normal before normal
+        // mapping.
         real3 image_light(
             const ShadeFrame &f,
             const Surface &s,
@@ -800,9 +800,9 @@ namespace render::cpu::RASTERMINAL_ISA
 
 #include "src/render/cpu/layers.h"
 
-        // Eight lanes to shade: each lane's ids, eight entries from `instance` and `primitive`,
-        // its pixel center in NDC, and its ambient occlusion as eight final codes (PLAN 5.7), or
-        // null where AO is off or for transparent fragments, which take visibility 1.
+        // Eight lanes to shade: each lane's ids, eight entries from `instance` and `primitive`, its
+        // pixel center in NDC, and its ambient occlusion as eight final codes, or null where AO is
+        // off or for transparent fragments, which take visibility 1.
         struct Run
         {
             f32x8 px;
@@ -877,13 +877,12 @@ namespace render::cpu::RASTERMINAL_ISA
         };
 
         // Puts the point or segment of each `elements` lane of `run`, whose keys are `keys`, into
-        // `lanes` as an impostor (tasks/5-common.md 3.8): constant edge functions, which give the
-        // pixel's barycentrics with zero derivatives, and the impostor normal at every corner, and
-        // with `attributes` the vertices' positions and colors and the coordinates of the `slots`
-        // its material samples. Corners 0 and 1 are the element's vertices and corner 2 repeats
-        // vertex 1. The lane's key keeps the element's index without ELEMENT_PRIMITIVE, so the next
-        // run's pixel sets the lane up again. Out of line, so the triangle loops compile as they do
-        // without elements.
+        // `lanes` as an impostor: constant edge functions, which give the pixel's barycentrics with
+        // zero derivatives, and the impostor normal at every corner, and with `attributes` the
+        // vertices' positions and colors and the coordinates of the `slots` its material samples.
+        // Corners 0 and 1 are the element's vertices and corner 2 repeats vertex 1. The lane's key
+        // keeps the element's index without ELEMENT_PRIMITIVE, so the next run's pixel sets the
+        // lane up again. Out of line, so the triangle loops compile as they do without elements.
         RASTERMINAL_NOINLINE void put_elements(
             const ShadeFrame &f,
             const Run &run,
@@ -1227,8 +1226,8 @@ namespace render::cpu::RASTERMINAL_ISA
             return { channel(0), channel(1) };
         }
 
-        // The Solid radiance (PLAN 5.8.1) of the lanes load_lanes put into `lanes`, their albedo
-        // from ShadeFrame::solid_colors. Inlined by force, as normals_of is.
+        // The Solid radiance of the lanes load_lanes put into `lanes`, their albedo from
+        // ShadeFrame::solid_colors. Inlined by force, as normals_of is.
         template <ShadeStyle Style, bool Flat>
         RASTERMINAL_ALWAYS_INLINE real3 solid_radiance(
             const ShadeFrame &f,
@@ -1267,9 +1266,9 @@ namespace render::cpu::RASTERMINAL_ISA
             return (albedo * t.x) + real3(t.y, t.y, t.y);
         }
 
-        // The radiance of the covered lanes of `run` in the Solid and Unlit styles (PLAN 5.8.1),
-        // which read only the normal, the albedo and AO, or the base color. Transparent fragments
-        // (`Fragments`) also take their opacity, and multiply lanes their base color.
+        // The radiance of the covered lanes of `run` in the Solid and Unlit styles, which read only
+        // the normal, the albedo and AO, or the base color. Transparent fragments (`Fragments`)
+        // also take their opacity, and multiply lanes their base color.
         template <ShadeStyle Style, bool Flat, bool Fragments>
         real3 shade_styled(
             const ShadeFrame &f,
@@ -1390,11 +1389,11 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        // The display color of inspection view `View` (PLAN 5.8.2) at the covered lanes of `run`,
-        // a linear value: every view's case is here. The base color and the normal are the ones
-        // PBR evaluates, through its out-of-line evaluate: views that inlined their own texture
-        // reads and triangle setup pushed GCC past its inline-unit-growth limit, which left parts
-        // of PBR shading out of line. Inlined by force, as normals_of is.
+        // The display color of inspection view `View` at the covered lanes of `run`, a linear
+        // value: every view's case is here. The base color and the normal are the ones PBR
+        // evaluates, through its out-of-line evaluate: views that inlined their own texture reads
+        // and triangle setup pushed GCC past its inline-unit-growth limit, which left parts of PBR
+        // shading out of line. Inlined by force, as normals_of is.
         template <frame::Inspect View, bool Flat>
         RASTERMINAL_ALWAYS_INLINE real3 view_color(
             const ShadeFrame &f,
@@ -1491,12 +1490,12 @@ namespace render::cpu::RASTERMINAL_ISA
             return color;
         }
 
-        // The overlay of the `drawn` lanes of `run` (tasks/5-common.md 3.6), composited with `over`
-        // from (0, 0) and stored into TileRadiance::overlay's planes at `offset`: the inspection
-        // view's colors `view` at full coverage when not null, then the back-face highlight on
-        // back-facing lanes and edges as the frame has them. Other lanes get (0, 0). `lanes` holds
-        // the edge functions of the run's triangles, whose keys are in `lane_keys`. Out of line, so
-        // every variant shares one copy.
+        // The overlay of the `drawn` lanes of `run`, composited with `over` from (0, 0) and stored
+        // into TileRadiance::overlay's planes at `offset`: the inspection view's colors `view` at
+        // full coverage when not null, then the back-face highlight on back-facing lanes and edges
+        // as the frame has them. Other lanes get (0, 0). `lanes` holds the edge functions of the
+        // run's triangles, whose keys are in `lane_keys`. Out of line, so every variant shares one
+        // copy.
         RASTERMINAL_NOINLINE void put_overlay(
             const ShadeFrame &f,
             const Run &run,
@@ -1580,9 +1579,8 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // The ground catcher's transmittance 1 - s at the run at render pixel (x0, y), whose ids
-        // start at `offset` (PLAN 5.6.3): every light and the environment weigh in with the
-        // luminance of their irradiance on the plane, and ambient occlusion `ao` darkens the
-        // indirect share.
+        // start at `offset`: every light and the environment weigh in with the luminance of their
+        // irradiance on the plane, and ambient occlusion `ao` darkens the indirect share.
         f32x8 ground_transmittance(
             const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y, const f32x8 &ao
         ) noexcept
@@ -1794,7 +1792,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     f32x8 t = simd::select(hit, f32x8(0.0f), f32x8(1.0f));
                     if (ground != 0)
                     {
-                        // The catcher writes no radiance (PLAN 5.9).
+                        // The catcher writes no radiance.
                         l = wide::select(on_ground, real3(0.0f), l);
                         const f32x8 ao = tile.ao != nullptr ? ao_of(tile.ao + offset) : f32x8(1.0f);
                         t = simd::select(
@@ -1895,10 +1893,10 @@ namespace render::cpu::RASTERMINAL_ISA
             shade_fragment_runs<Style, Flat>(frame, tile, arena);
         }
 
-        // The tile's overlay planes (tasks/5-common.md 3.6), in a pass of their own so that the
-        // style variants compile as they do for frames without an overlay. With an inspection
-        // view `View` this pass shades the tile instead of the style: triangle pixels take the
-        // view's color in the overlay and no radiance, and the ground its transmittance.
+        // The tile's overlay planes, in a pass of their own so that the style variants compile as
+        // they do for frames without an overlay. With an inspection view `View` this pass shades
+        // the tile instead of the style: triangle pixels take the view's color in the overlay and
+        // no radiance, and the ground its transmittance.
         template <frame::Inspect View, bool Flat>
         RASTERMINAL_NOINLINE void
         overlay_rows(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
@@ -2250,12 +2248,12 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        // The Wireframe style's overlay (tasks/5-common.md 3.9): from (0, 0), each segment the tile's
-        // wire bins hold composites (wire_color * c, c) with `over` in bin order, c being
-        // line_coverage at a covered pixel center's distance to the segment's line. With one color
-        // for every segment, `over` keeps the color at wire_color times the coverage, so the
-        // segments composite coverage alone and the color planes follow from it, which changes
-        // only rounding. Runs of up to eight entries of one draw-instance are set up together.
+        // The Wireframe style's overlay: from (0, 0), each segment the tile's wire bins hold
+        // composites (wire_color * c, c) with `over` in bin order, c being line_coverage at a
+        // covered pixel center's distance to the segment's line. With one color for every segment,
+        // `over` keeps the color at wire_color times the coverage, so the segments composite
+        // coverage alone and the color planes follow from it, which changes only rounding. Runs of
+        // up to eight entries of one draw-instance are set up together.
         RASTERMINAL_NOINLINE void
         wire_rows(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
         {
@@ -2327,10 +2325,9 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    // An inspection view, or else the style and flat shading, pick the variant per tile (PLAN
-    // 5.10), and edges and the back-face highlight add the overlay pass, or the Wireframe style its
-    // lines. Unlit and the base color and UV checker views have no flat variant, as they read no
-    // shading normal.
+    // An inspection view, or else the style and flat shading, pick the variant per tile, and edges
+    // and the back-face highlight add the overlay pass, or the Wireframe style its lines. Unlit and
+    // the base color and UV checker views have no flat variant, as they read no shading normal.
     void RASTERMINAL_KERNEL_CALL
     shade_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
@@ -2450,9 +2447,9 @@ namespace render::cpu::RASTERMINAL_ISA
 
     namespace
     {
-        // The composite order of PLAN 5.5: nearer first (reverse-Z depth, larger is nearer), then
-        // the lower draw-instance index, then the lower primitive index. No two fragments of a
-        // pixel have the same instance and primitive, so the order is total.
+        // The composite order: nearer first (reverse-Z depth, larger is nearer), then the lower
+        // draw-instance index, then the lower primitive index. No two fragments of a pixel have the
+        // same instance and primitive, so the order is total.
         bool composites_before(const Fragment &a, const Fragment &b) noexcept
         {
             if (a.depth != b.depth)
@@ -2471,8 +2468,10 @@ namespace render::cpu::RASTERMINAL_ISA
         constexpr uint32_t INSERTION_SORT = 16;
     } // namespace
 
-    // PLAN 5.9's front-to-back recurrences over the opaque result. There is no early exit on
-    // opacity, so every fragment counts whatever the depth of the pixel's list.
+    // The front-to-back recurrences over the opaque result: from Lf = 0 and Tf = 1, a blend
+    // fragment adds Tf a c to Lf and scales Tf by 1 - a, an additive one adds Tf a c, and a
+    // multiply one scales Tf by lerp(1, c, a); then L = Lf + Tf L and T = Tf T. There is no early
+    // exit on opacity, so every fragment counts whatever the depth of the pixel's list.
     void RASTERMINAL_KERNEL_CALL resolve_fragments(
         const ShadeFrame &frame, const TileJob &tile, const FragmentArena &arena, const TileRadiance &radiance
     ) noexcept
@@ -2572,7 +2571,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     break;
                 }
             }
-            // Glass in front dims the overlay opaque shading wrote (PLAN 5.9).
+            // Glass in front dims the overlay opaque shading wrote.
             if (radiance.overlay != nullptr)
             {
                 const float mean_tf = (tf[0] + tf[1] + tf[2]) * (1.0f / 3.0f);
@@ -2595,7 +2594,7 @@ namespace render::cpu::RASTERMINAL_ISA
     namespace
     {
         // One run's composited samples: display color D, or with a transparent background the
-        // premultiplied color P and the coverage alpha (PLAN 5.9).
+        // premultiplied color P and the coverage alpha.
         struct Composited
         {
             real3 color;
@@ -2721,8 +2720,8 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     sky = environment::sample_cube(*f.environment, d, f32x8(0.0f));
                 }
-                // The ground catcher's L = 0 and T = 1 - s let the environment through as L = sky (1 - s)
-                // and T = 0 (PLAN 5.9), and so does glass with its L and T.
+                // The ground catcher's L = 0 and T = 1 - s let the environment through as L = sky
+                // (1 - s) and T = 0, and so does glass with its L and T.
                 const real3 behind = sky * bg.scale;
                 const real3 through = exposed + (behind * t);
                 exposed = wide::select(covered, exposed, tinted ? through : wide::select(hit, through, behind));
@@ -2736,15 +2735,15 @@ namespace render::cpu::RASTERMINAL_ISA
 
     namespace
     {
-        // The composite of PLAN 5.9. In a gray tile a run without geometry holds no radiance
-        // (shade_tile skips it): it is black with full transmittance. Outside the environment
-        // background every such run of a row gives the same samples, computed once per row by the
-        // same composite_values, and without dithering the same pixels. A tinted tile has radiance
-        // and per-channel T in every run. Direct encodes the pixels, or FXAA's words, to the
-        // output; otherwise the samples go back to the radiance planes. Both instantiations stay out of line, so the
-        // direct loop carries none of the sample path and tools/check_vectorized.py finds each. As
-        // one loop, or with both inlined into composite_tile, the direct composite ran 6 to 15%
-        // slower.
+        // The composite over the background. In a gray tile a run without geometry holds no
+        // radiance (shade_tile skips it): it is black with full transmittance. Outside the
+        // environment background every such run of a row gives the same samples, computed once per
+        // row by the same composite_values, and without dithering the same pixels. A tinted tile
+        // has radiance and per-channel T in every run. Direct encodes the pixels, or FXAA's words,
+        // to the output; otherwise the samples go back to the radiance planes. Both instantiations
+        // stay out of line, so the direct loop carries none of the sample path and
+        // tools/check_vectorized.py finds each. As one loop, or with both inlined into
+        // composite_tile, the direct composite ran 6 to 15% slower.
         template <bool Direct>
         RASTERMINAL_NOINLINE void
         composite(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept

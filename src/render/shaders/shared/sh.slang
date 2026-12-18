@@ -1,4 +1,4 @@
-// Diffuse irradiance from order-2 spherical harmonics (PLAN 5.4.3 and 6.4), in prep's convention
+// Diffuse irradiance from order-2 spherical harmonics, in prep's convention
 // (src/prep/spherical_harmonics.h). Needs brdf.slang before it.
 
 // Radiance coefficients as prep stores them: real SH without the Condon-Shortley phase, in the

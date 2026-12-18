@@ -36,10 +36,10 @@
 #pragma fp_contract(off)
 #endif
 
-// Mip selection and anisotropic filtering on both backends (PLAN 5.13), on a textured floor seen
-// in perspective: the level of detail grows with distance, and the footprint stretches along the
-// view. Pixels read the texture through an ambient light of 1 and no tone mapping, so a pixel's
-// linear value is the filtered texel.
+// Mip selection and anisotropic filtering on both backends, on a textured floor seen in
+// perspective: the level of detail grows with distance, and the footprint stretches along the view.
+// Pixels read the texture through an ambient light of 1 and no tone mapping, so a pixel's linear
+// value is the filtered texel.
 namespace
 {
     namespace ref = shared_math_cases::reference;
@@ -870,9 +870,9 @@ TEST(texture_sampling, anisotropy_approaches_ground_truth_on_gpu)
     check_anisotropy(*gpu);
 }
 
-// 8x anisotropic filtering is implementation-defined (PLAN 5.13): the limits are the spread the
-// three local drivers show against each other on parity scenes (DECISIONS 4.7). The stripes run
-// between codes 64 and 192: at full contrast RADV and NVIDIA already differ by mean 1.16.
+// 8x anisotropic filtering is implementation-defined: the limits are the spread the three local
+// drivers show against each other on parity scenes. The stripes run between codes 64 and 192: at
+// full contrast RADV and NVIDIA already differ by mean 1.16.
 TEST(texture_sampling, anisotropy_agrees_loosely)
 {
     const gpu_test::GpuBackend gpu;

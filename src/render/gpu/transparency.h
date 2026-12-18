@@ -1,12 +1,12 @@
 #pragma once
 
-// Transparency on the GPU (PLAN 5.5): the frame's blend-class draws raster against the opaque
-// depth without writing it, and each fragment, shaded by the opaque pass's function, appends a
-// node to its pixel's list in a pool; the post pass sorts every list and composites it front to
-// back over the opaque radiance with per-channel transmittance (PLAN 5.9), and empties it. The
-// pool and the head pointers exist only once a frame has blend draws, and are freed with the
-// scene. The backend reads the node count after each frame's fence, grows the pool and renders
-// again, or renders the transparent passes in horizontal strips past the pool's cap.
+// Transparency on the GPU: the frame's blend-class draws raster against the opaque depth without
+// writing it, and each fragment, shaded by the opaque pass's function, appends a node to its
+// pixel's list in a pool; the post pass sorts every list and composites it front to back over the
+// opaque radiance with per-channel transmittance, and empties it. The pool and the head pointers
+// exist only once a frame has blend draws, and are freed with the scene. The backend reads the node
+// count after each frame's fence, grows the pool and renders again, or renders the transparent
+// passes in horizontal strips past the pool's cap.
 
 #include "src/frame/frame_desc.h"
 #include "src/platform/expected.h"
@@ -31,8 +31,8 @@ namespace render::gpu
     inline constexpr uint32_t HEADS_BINDING = 21;
     inline constexpr uint32_t STATE_BINDING = 22;
 
-    // transparent.slang's Node (PLAN 5.5): depth bits, next, color as four halves in two words,
-    // draw-instance index, primitive index with the blend mode in its top two bits.
+    // transparent.slang's Node: depth bits, next, color as four halves in two words, draw-instance
+    // index, primitive index with the blend mode in its top two bits.
     inline constexpr uint64_t NODE_BYTES = 24;
     // Per render pixel while the scene has blend draws: the head pointer and the pool's starting
     // node per four pixels.

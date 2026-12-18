@@ -1,9 +1,9 @@
 // Texture sampling for the CPU shading kernel, 8 lanes at a time, with the rules of the Vulkan
-// specification's "Image Operations" chapter that the GPU samples with (PLAN 5.13): level of
-// detail from the scale factors of the coordinate derivatives, magnification below or at level 0
-// of detail, nearest or linear mip selection, its anisotropic example of N probes along the major
-// axis (each a full trilinear sample here, as PLAN 5.13 states), and the wrap modes on integer
-// texel coordinates. The four TexelFormats are specializations of TexelFetch.
+// specification's "Image Operations" chapter that the GPU samples with: level of detail from the
+// scale factors of the coordinate derivatives, magnification below or at level 0 of detail, nearest
+// or linear mip selection, its anisotropic example of N probes along the major axis (each a full
+// trilinear sample here), and the wrap modes on integer texel coordinates. The four TexelFormats
+// are specializations of TexelFetch.
 //
 // Include inside a per-ISA level namespace after simd/simd.h and shared_math.h, and after
 // shading.h outside it. No include guard: each per-ISA source includes it once.

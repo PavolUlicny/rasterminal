@@ -1,9 +1,9 @@
 #pragma once
 
-// The shadow maps of PLAN 5.6.2 on the GPU: per slot of FrameDesc::shadow_maps a depth image, a 2D
-// array of one layer or of six cube faces in +X -X +Y -Y +Z -Z order, rendered from the visibility
-// pass's opaque and masked draws without culling, kept while the frame leaves it valid, and the
-// per-map records shading looks the maps up with.
+// The shadow maps on the GPU: per slot of FrameDesc::shadow_maps a depth image, a 2D array of one
+// layer or of six cube faces in +X -X +Y -Y +Z -Z order, rendered from the visibility pass's opaque
+// and masked draws without culling, kept while the frame leaves it valid, and the per-map records
+// shading looks the maps up with.
 
 #include "src/frame/frame_desc.h"
 #include "src/render/gpu/environments.h"

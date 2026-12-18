@@ -1,4 +1,4 @@
-// Punctual light attenuation and spot cones (PLAN 5.4.4). Distances are in world units.
+// Punctual light attenuation and spot cones. Distances are in world units.
 
 // The smooth window of KHR_lights_punctual's recommendation, clamp(1 - (distance / range)^4, 0, 1),
 // and 1 for range <= 0, which the backends pass for an unbounded light. The ratio is capped at 1

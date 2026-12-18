@@ -375,7 +375,7 @@ namespace
         return { { dbl(m.base_color.x), dbl(m.base_color.y), dbl(m.base_color.z) }, dbl(m.base_color.w), m.blend_mode };
     }
 
-    // PLAN 5.9's recurrences over `layers`, nearest first, in front of L and T.
+    // The backends' front-to-back recurrences over `layers`, nearest first, in front of L and T.
     void composite(const std::vector<Layer> &layers, DVec &l, DVec &t)
     {
         DVec lf{};

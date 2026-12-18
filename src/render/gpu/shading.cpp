@@ -259,7 +259,7 @@ namespace render::gpu
             throw std::invalid_argument("a light names a shadow map the frame does not have");
         }
         const uint32_t maps = inputs.shadows != nullptr ? inputs.shadows->count() : 0;
-        // The Wireframe style shades only points and lines, as Unlit does (PLAN 5.8.1).
+        // The Wireframe style shades only points and lines, as Unlit does.
         const bool wireframe = look.style == frame::Style::Wireframe;
         const bool ground = frame.ground.on && !wireframe;
         const auto impostor = [](const frame::Draw &draw)

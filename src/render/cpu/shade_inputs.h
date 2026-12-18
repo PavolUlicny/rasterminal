@@ -73,8 +73,8 @@ namespace render::cpu
         [[nodiscard]] uint64_t bytes() const { return m_bytes; }
 
         [[nodiscard]] const std::vector<ShadeMaterial> &materials() const { return m_materials; }
-        // The materials with every texture slot empty (PLAN 5.8.2, textures off), once
-        // build_untextured has run; upload frees them.
+        // The materials with every texture slot empty, which frames with textures off shade with,
+        // once build_untextured has run; upload frees them.
         [[nodiscard]] const std::vector<ShadeMaterial> &untextured_materials() const { return m_untextured; }
         void build_untextured();
         // Null for an index past the scene's environments.

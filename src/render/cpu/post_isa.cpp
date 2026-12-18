@@ -1,8 +1,8 @@
-// The output passes (PLAN 5.9 and 5.10; tasks/4.7-aa-common.md 3.2 to 3.5): each tile's block
-// average after its composite, then after every tile the blocks across tile edges and FXAA with the
-// dither and quantize. Compiled once per CPU level like shade_isa.cpp, and apart from it so these
-// kernels do not shift GCC's inlining in shade_tile; kernels_isa.cpp's table exports them. Each
-// pass runs 8 output pixels per vector, FXAA along a row.
+// The output passes: each tile's block average after its composite, then after every tile the
+// blocks across tile edges and FXAA with the dither and quantize. Compiled once per CPU level like
+// shade_isa.cpp, and apart from it so these kernels do not shift GCC's inlining in shade_tile;
+// kernels_isa.cpp's table exports them. Each pass runs 8 output pixels per vector, FXAA along a
+// row.
 
 #include "src/render/background.h"
 #include "src/render/cpu/isa.h"
@@ -55,18 +55,18 @@ namespace render::cpu::RASTERMINAL_ISA
             return simd::gather(noise, ((y & 63) << 6) | (x & 63));
         }
 
-        // An averaged block's encoded output (3.1, 3.2): FXAA off, its RGBA8 pixel; on, its encoded
-        // word, with its alpha code beside it.
+        // An averaged block's encoded output: FXAA off, its RGBA8 pixel; on, its encoded word, with
+        // its alpha code beside it.
         struct Finished
         {
             simd::i32x8 word;
             simd::i32x8 alpha;
         };
 
-        // Finishes the blocks of output pixels (x, y) from the sums of their samples in 3.2's order:
-        // display color, or premultiplied color and coverage when transparent.
-        // Inlined by force: the call per run of 8 pixels, with its vector arguments through memory,
-        // costs a third of the N = 1 average.
+        // Finishes the blocks of output pixels (x, y) from the sums of their samples, added row by
+        // row and left to right within a row: display color, or premultiplied color and coverage
+        // when transparent. Inlined by force: the call per run of 8 pixels, with its vector
+        // arguments through memory, costs a third of the N = 1 average.
         RASTERMINAL_POST_INLINE Finished finish_blocks(
             const Output &o,
             const wide::real3 &sum,
@@ -178,7 +178,7 @@ namespace render::cpu::RASTERMINAL_ISA
             return (x * s.high) + (x * s.low);
         }
 
-        // Encoded color from an encoded word (3.1).
+        // Encoded color from an encoded word.
         real3 decode(const i32x8 &word) noexcept
         {
             return { field_value(word & 0x7ff, RG_SCALE), field_value((word >> 11) & 0x7ff, RG_SCALE),
@@ -396,7 +396,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // FXAA on the lanes of `edge`, the run at column q of row r of `lumas`' tile whose range is
-        // not 0 (3.4), from their neighbors' lumas l; other lanes keep `center`.
+        // not 0, from their neighbors' lumas l; other lanes keep `center`.
         real3 fxaa_run(
             const Output &o,
             LumaTile &lumas,
@@ -435,8 +435,9 @@ namespace render::cpu::RASTERMINAL_ISA
             // toward positive x or y with `positive`, and half a texel across it toward `side`. A
             // lane still searching has made every step so far, so the lanes the result is kept for
             // share the reach, which is a whole number and a half: the fetch is the mean of four
-            // texels in 3.3's order, two columns of the same rows for a lane on a horizontal edge
-            // and two rows of the same columns on a vertical one, loaded for the whole run.
+            // texels, the row with the smaller y first and each row in increasing x, two columns of
+            // the same rows for a lane on a horizontal edge and two rows of the same columns on a
+            // vertical one, loaded for the whole run.
             const m32x8 north = side < i32x8(0);
             const auto end_at = [&](float reach, bool positive, const m32x8 &searching)
             {
@@ -643,9 +644,9 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // The blocks of output rows [by0, by1) and columns [bx0, bx1), which lie inside the tile, 8
-        // output pixels of a row at a time, each summed in the order of tasks/4.7-aa-common.md 3.2.
-        // Inlined by force so average_tile holds the vector work on every compiler: GCC on arm64
-        // keeps every factor's copy out of line.
+        // output pixels of a row at a time, each block's samples summed row by row and left to
+        // right within a row. Inlined by force so average_tile holds the vector work on every
+        // compiler: GCC on arm64 keeps every factor's copy out of line.
         template <uint32_t N>
         RASTERMINAL_POST_INLINE void average_blocks(
             const ShadeFrame &f,
@@ -1019,7 +1020,7 @@ namespace render::cpu::RASTERMINAL_ISA
     }
 
     // FXAA over the output tile at (x, y) from Output::encoded, which every block's average has
-    // filled, then the dither and quantize (3.5) into Output::pixels.
+    // filled, then the dither and quantize into Output::pixels.
     void RASTERMINAL_KERNEL_CALL fxaa_tile(const Output &o, uint32_t tile_x, uint32_t tile_y) noexcept
     {
         LumaTile lumas;

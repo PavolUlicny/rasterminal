@@ -287,7 +287,8 @@ namespace
         return x > left && x < right && y < bottom && y > 10.3 + ((x - left) / 4.0);
     }
 
-    // Common 3.4 on the host in float, over an image of encoded colors; what each branch decided.
+    // The backends' FXAA on the host in float, over an image of encoded colors; what each branch
+    // decided.
     namespace fxaa
     {
         constexpr std::array<float, 5> STEPS = { 1.0f, 1.5f, 2.0f, 4.0f, 12.0f };
@@ -627,9 +628,9 @@ TEST(gpu_aa, transparent_average)
     }
 }
 
-// A hard black and white edge rising one pixel in four, and the quad's vertical and long
-// horizontal sides: the GPU's codes equal common 3.4 evaluated on the host, and pixels taking
-// each branch are among them.
+// A hard black and white edge rising one pixel in four, and the quad's vertical and long horizontal
+// sides: the GPU's codes equal the host FXAA in namespace fxaa, and pixels taking each branch are
+// among them.
 TEST(gpu_aa, fxaa_edge)
 {
     const GpuBackend owned;

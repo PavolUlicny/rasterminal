@@ -286,7 +286,7 @@ namespace
         return { b0, b1, 1.0 - b0 - b1 };
     }
 
-    // The direct reflection of shared/brdf.slang with the callers' clamps (task 3.2s).
+    // The direct reflection of shared/brdf.slang with the callers' clamps.
     D3 brdf(const D3 &base_color, double metallic, double roughness, double ior, const D3 &n, const D3 &v, const D3 &l)
     {
         const D3 h = unit(add(l, v));
@@ -681,7 +681,7 @@ namespace
         return { decoded(code[0]), decoded(code[1]), decoded(code[2]) };
     }
 
-    // normal_mapped of shared/material.slang (task 4.2s).
+    // normal_mapped of shared/material.slang.
     D3 mapped_normal(const D3 &n, const D3 &t, double w, const D3 &texel, double scale)
     {
         std::array<double, render::cpu::SHARED_INPUTS> x{};
@@ -730,10 +730,10 @@ namespace
     }
 } // namespace
 
-// Barycentrics, UVs and normals come from the id alone (PLAN 5.4.1). A gradient texture whose
-// bilinear filter maps UV (u, v) in [0.25, 0.75] to the color (2u - 0.5, 2v - 0.5, 0) shows the
-// interpolated UVs as emission; a white diffuse surface under a light from the eye shows the
-// interpolated normal. The triangle leans away from the eye, so affine interpolation would fail.
+// Barycentrics, UVs and normals come from the id alone. A gradient texture whose bilinear filter
+// maps UV (u, v) in [0.25, 0.75] to the color (2u - 0.5, 2v - 0.5, 0) shows the interpolated UVs as
+// emission; a white diffuse surface under a light from the eye shows the interpolated normal. The
+// triangle leans away from the eye, so affine interpolation would fail.
 TEST(gpu_shading, reconstruction)
 {
     const gpu_test::GpuBackend owned;
@@ -848,8 +848,8 @@ TEST(gpu_shading, directional_light)
     }
 }
 
-// Point lights with a range window, with the decay kinds and with an attenuation triple, and a
-// spot whose cone edge crosses the image (PLAN 5.4.4).
+// Point lights with a range window, with the decay kinds and with an attenuation triple, and a spot
+// whose cone edge crosses the image.
 TEST(gpu_shading, point_and_spot)
 {
     const gpu_test::GpuBackend owned;
@@ -1293,8 +1293,8 @@ TEST(gpu_shading, normal_matrix)
     }
 }
 
-// Tone mapping, exposure and the composite over each background (PLAN 5.9): an emissive square
-// on the left half, nothing on the right half, against host values.
+// Tone mapping, exposure and the composite over each background: an emissive square on the left
+// half, nothing on the right half, against host values.
 TEST(gpu_shading, post)
 {
     const gpu_test::GpuBackend owned;

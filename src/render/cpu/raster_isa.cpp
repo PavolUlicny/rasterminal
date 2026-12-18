@@ -1,5 +1,5 @@
-// The visibility raster of one tile (PLAN 5.3 and 5.10), compiled once per CPU level like
-// kernels_isa.cpp, whose table exports it.
+// The visibility raster of one tile, compiled once per CPU level like kernels_isa.cpp, whose table
+// exports it.
 
 #include "src/math/linalg.h"
 #include "src/platform/compiler.h"

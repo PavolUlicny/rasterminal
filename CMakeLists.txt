@@ -499,12 +499,12 @@ function(rasterminal_enable_ipo target)
   endif()
 endfunction()
 
-# CPU ISA levels (PLAN 5.10). The CPU backend's hot sources compile once per level into
-# render::cpu::<level>, every copy at the baseline flags; a level raises the ISA only inside its
-# namespace (src/render/cpu/isa_begin.h), and src/render/cpu/isa.cpp picks a level at run time.
-# Developer builds (-march=native, RASTERMINAL_PORTABLE off) compile one variant, native, at the
-# global flags: the compiler already targets this machine, so dispatch has nothing to choose and
-# more variants would only add compile time. Shipped builds compile every level of the target.
+# CPU ISA levels. The CPU backend's hot sources compile once per level into render::cpu::<level>,
+# every copy at the baseline flags; a level raises the ISA only inside its namespace
+# (src/render/cpu/isa_begin.h), and src/render/cpu/isa.cpp picks a level at run time. Developer
+# builds (-march=native, RASTERMINAL_PORTABLE off) compile one variant, native, at the global flags:
+# the compiler already targets this machine, so dispatch has nothing to choose and more variants
+# would only add compile time. Shipped builds compile every level of the target.
 if(NOT RASTERMINAL_PORTABLE)
   set(RASTERMINAL_CPU_LEVELS native)
 elseif(RASTERMINAL_TARGET_X86_64)
@@ -685,7 +685,7 @@ rasterminal_module(prep
     src/prep/prepare.cpp
   USES scene platform math
   LIBS rasterminal_meshoptimizer)
-# The default environment (PLAN 8.2), read by src/import/environment.cpp.
+# The default environment, read by src/import/environment.cpp.
 rasterminal_embed(rasterminal_import NAME assets NAMESPACE assets
   ITEMS "default_environment_hdr|${PROJECT_SOURCE_DIR}/assets/studio_kontrast_04_1k.hdr|u8")
 # Only src/prep/mikktspace.cpp includes the MikkTSpace port.
@@ -741,7 +741,7 @@ rasterminal_module(render
   SOURCES ${RASTERMINAL_RENDER_SOURCES}
   USES frame prep scene platform math
   LIBS ${RASTERMINAL_RENDER_LIBS})
-# The dithering noise (PLAN 8.2), which each backend keeps its own copy of.
+# The dithering noise, which each backend keeps its own copy of.
 rasterminal_embed(rasterminal_render NAME assets NAMESPACE assets
   ITEMS "blue_noise_rgba|${PROJECT_SOURCE_DIR}/assets/blue_noise_64_rgba.bin|u8")
 rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp src/render/cpu/front_end_isa.cpp
@@ -753,7 +753,7 @@ rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp sr
 set_property(SOURCE src/render/cpu/front_end.cpp APPEND PROPERTY COMPILE_OPTIONS
   $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off;-fno-lto>
     ${RASTERMINAL_CLANG_CL_STRICT_FP})
-# The shared shading math compiles as Slang too (PLAN 5.12); its C++ half is in kernels_isa.cpp.
+# The shared shading math compiles as Slang too; its C++ half is in kernels_isa.cpp.
 if(RASTERMINAL_GPU)
   rasterminal_check_shaders(rasterminal_render SHADERS shared_math_check.slang evaluate compute)
   # The bindless table is one array of sampled images holding flat and cube textures, so shaders
@@ -1084,8 +1084,8 @@ if(RASTERMINAL_BUILD_TESTS)
         shadow_probe shadow_probe.slang probe compute)
   endif()
 
-  # The parity image comparison (PLAN 9.3), run by tools/parity.py. It builds with the tests so
-  # the parity runner's test finds it.
+  # The parity image comparison, run by tools/parity.py. It builds with the tests so the parity
+  # runner's test finds it.
   add_executable(rasterminal_compare EXCLUDE_FROM_ALL
     tests/parity/compare_main.cpp
     tests/parity/image_diff.cpp

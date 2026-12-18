@@ -493,11 +493,11 @@ namespace render
             }
 
             // The levels each material texture uploads, and the notes when they are fewer than
-            // prepared (PLAN 5.11.1). Textures fit what the budget leaves after the geometry, the
-            // environments and a reserve for render targets: the shadow maps, and the current
-            // targets or a 1920 by 1080 frame at factor 1 with every look's targets, whichever is
-            // more, so the first frame and a default screenshot fit. Call once the upload has
-            // released the shadow maps and the targets that depend on the scene.
+            // prepared. Textures fit what the budget leaves after the geometry, the environments
+            // and a reserve for render targets: the shadow maps, and the current targets or a 1920
+            // by 1080 frame at factor 1 with every look's targets, whichever is more, so the first
+            // frame and a default screenshot fit. Call once the upload has released the shadow maps
+            // and the targets that depend on the scene.
             gpu::TexturePlan plan_textures(const prep::PreparedScene &scene)
             {
                 constexpr uint64_t mebibyte = uint64_t{ 1 } << 20U;
@@ -627,10 +627,10 @@ namespace render
             }
 
             // Runs m_passes, which hold the frame's opaque passes, then the transparent ones, post
-            // and `output` (PLAN 5.5). The node count is read after each fence. A frame that needed
-            // more nodes than the pool holds grows the pool and renders the transparent passes and
-            // post again over the same radiance; past the pool's cap they run in strips of rows,
-            // each with its own fence and count.
+            // and `output`. The node count is read after each fence. A frame that needed more nodes
+            // than the pool holds grows the pool and renders the transparent passes and post again
+            // over the same radiance; past the pool's cap they run in strips of rows, each with its
+            // own fence and count.
             void
             render_transparent(const gpu::PostFrame &post, std::span<const gpu::Pass> output, gpu::PoolReport &report)
             {

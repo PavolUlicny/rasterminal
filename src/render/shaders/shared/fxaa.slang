@@ -1,7 +1,6 @@
-// FXAA (PLAN 5.9): the quality algorithm of NVIDIA's FXAA 3.11 at preset 12 with its default
-// tuning, on sRGB-encoded color. The backends fetch the lumas and walk the edge ends; these are the
-// decisions and weights both evaluate. Neighbors are named as the image runs, north being the row
-// above.
+// FXAA: the quality algorithm of NVIDIA's FXAA 3.11 at preset 12 with its default tuning, on
+// sRGB-encoded color. The backends fetch the lumas and walk the edge ends; these are the decisions
+// and weights both evaluate. Neighbors are named as the image runs, north being the row above.
 
 // The local contrast below which a pixel is left alone, as a share of its brightest neighbor's
 // luma, and the floor that keeps dark regions from filtering.

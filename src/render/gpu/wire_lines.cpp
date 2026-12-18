@@ -356,7 +356,7 @@ namespace render::gpu
             m_device->write_buffer(m_quad_indices, 0, std::as_bytes(std::span(pattern)));
         }
 
-        // Commands keep 5.8.3's order, every segment of an instance before the next instance's,
+        // Commands keep the draws' order, every segment of an instance before the next instance's,
         // so a draw split into chunks takes them per instance.
         for (const uint32_t d : m_wire_draws)
         {

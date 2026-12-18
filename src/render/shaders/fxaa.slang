@@ -1,6 +1,6 @@
-// FXAA (PLAN 5.9), one thread per output pixel, over the encoded colors post.slang stores in the
-// plane: the decisions and weights of shared/fxaa.slang, then the dither and quantize post.slang
-// does without FXAA, into the packed pixel image the backend copies to the readback buffer.
+// FXAA, one thread per output pixel, over the encoded colors post.slang stores in the plane: the
+// decisions and weights of shared/fxaa.slang, then the dither and quantize post.slang does without
+// FXAA, into the packed pixel image the backend copies to the readback buffer.
 //
 // The plane holds an encoded straight color per pixel as 11, 11 and 10 bits from the low end,
 // scaled by 2047, 2047 and 1023; both backends store and read it with the same integers, so

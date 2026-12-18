@@ -281,8 +281,8 @@ namespace render::gpu
             bucket.clear();
         }
         m_lines = false;
-        // The Wireframe style draws its triangles as lines only (PLAN 5.8.1): they keep their
-        // tables for the lines pass but stay out of the raster.
+        // The Wireframe style draws its triangles as lines only: they keep their tables for the
+        // lines pass but stay out of the raster.
         const bool wireframe = frame.look.style == frame::Style::Wireframe;
         // The table lists every draw, so the index in it is the frame's draw index.
         m_draw_records.clear();
@@ -312,8 +312,8 @@ namespace render::gpu
             const PrimitiveRange &placed = geometry.draw_range(draw);
             if (draw.draw_class == frame::DrawClass::Points || draw.draw_class == frame::DrawClass::Lines)
             {
-                // Points and lines are opaque whatever their material (PLAN 5.4.1). Their sizes
-                // are output pixels, so a supersampled render draws them that many times larger.
+                // Points and lines are opaque whatever their material. Their sizes are output
+                // pixels, so a supersampled render draws them that many times larger.
                 const bool points = draw.draw_class == frame::DrawClass::Points;
                 const DrawKind kind = !points                                         ? DrawKind::Lines
                                       : draw.point_shape == frame::PointShape::Sphere ? DrawKind::Spheres
