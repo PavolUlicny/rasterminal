@@ -20,6 +20,13 @@ namespace
     }
 } // namespace
 
+TEST(text, sanitize_lines_keeps_line_feeds)
+{
+    ASSERT_TRUE(sanitize_lines("a\x1b]0;x\x07\nb\r\n") == "a?]0;x?\nb?\n");
+    ASSERT_TRUE(sanitize_lines("").empty());
+    ASSERT_TRUE(sanitize_lines("\n\n") == "\n\n");
+}
+
 TEST(text, sanitize_controls_replaces_c0_and_del)
 {
     ASSERT_TRUE(sanitize_controls("a\x1b[31mb") == "a?[31mb");

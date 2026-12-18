@@ -189,3 +189,22 @@ inline std::string sanitize_controls(std::string_view text)
     }
     return out;
 }
+
+// sanitize_controls for each line, keeping the line feeds between them.
+inline std::string sanitize_lines(std::string_view text)
+{
+    std::string out;
+    out.reserve(text.size());
+    for (size_t start = 0;;)
+    {
+        const size_t end = text.find('\n', start);
+        out +=
+            sanitize_controls(text.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start));
+        if (end == std::string_view::npos)
+        {
+            return out;
+        }
+        out += '\n';
+        start = end + 1;
+    }
+}
