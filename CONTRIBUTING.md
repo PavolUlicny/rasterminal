@@ -58,6 +58,7 @@ value.
 | `RASTERMINAL_GPU_LOSE_AFTER_UPLOADS=N` | As `RASTERMINAL_GPU_LOSE_AFTER`, but each GPU backend completes N scene uploads and acts lost from the next. |
 | `RASTERMINAL_GPU_MEMORY_BUDGET=BYTES` | The GPU memory budget, in place of the driver's when smaller. Textures shrink to fit it. |
 | `RASTERMINAL_GPU_POOL_LIMIT=BYTES` | Caps the GPU transparency pool, so frames with many transparent layers render in strips. |
+| `RASTERMINAL_LOCAL_MODELS=DIR` | Where `tools/fetch_scenes.py` and `tools/parity.py` find the manifest's `local` scenes. Without it those scenes are left out. |
 
 ### Code organization
 
