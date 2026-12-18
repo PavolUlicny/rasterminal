@@ -8,8 +8,9 @@
 
 namespace output
 {
-    // An 8-bit PNG: RGBA when the image has alpha, else RGB. Empty for an empty image or when the
-    // encoder cannot allocate.
+    // An 8-bit PNG: RGBA when the image has alpha, else RGB. Empty for an empty image, one whose
+    // rows take more than 2 GiB (INT_MAX bytes with a filter byte each), or when the encoder
+    // cannot allocate.
     [[nodiscard]] std::vector<uint8_t> encode_png(const render::Image &image);
 
     // Writes the PNG to `path` (UTF-8) through a temporary file in the same directory that is

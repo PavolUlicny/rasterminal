@@ -132,6 +132,21 @@ TEST(png, empty_image_is_an_error)
     ASSERT_FALSE(error.empty());
 }
 
+// miniz offsets rows in int, so 32768x16384 RGBA, just past INT_MAX bytes of rows, is refused
+// before any pixel is read; the null pixels would crash otherwise.
+TEST(png, rows_past_int_max_are_an_error)
+{
+    render::Image image;
+    image.width = 32768;
+    image.height = 16384;
+    image.stride = size_t{ image.width } * 4;
+    image.has_alpha = true;
+    ASSERT_TRUE(output::encode_png(image).empty());
+    std::string error;
+    ASSERT_FALSE(output::write_png(image, "-", error));
+    ASSERT_TRUE(error.find("more than 2 GiB") != std::string::npos);
+}
+
 TEST(png, write_replaces_the_target)
 {
     const TempDir dir("replace");

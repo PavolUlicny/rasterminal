@@ -23,9 +23,20 @@
 
 namespace output
 {
+    namespace
+    {
+        // miniz's writer sizes its buffer and offsets each row in int, so the rows with their
+        // filter bytes must fit in INT_MAX bytes.
+        bool fits_miniz(const render::Image &image)
+        {
+            const uint64_t row = (uint64_t{ image.width } * (image.has_alpha ? 4U : 3U)) + 1;
+            return row * image.height <= INT_MAX;
+        }
+    } // namespace
+
     std::vector<uint8_t> encode_png(const render::Image &image)
     {
-        if (image.width == 0 || image.height == 0 || image.width > INT_MAX / 4u || image.height > INT_MAX)
+        if (image.width == 0 || image.height == 0 || !fits_miniz(image))
         {
             return {};
         }
@@ -81,8 +92,19 @@ namespace output
             const std::vector<uint8_t> png = encode_png(image);
             if (png.empty())
             {
-                error = image.width == 0 || image.height == 0 ? "cannot write an empty image"
-                                                              : "cannot encode the PNG: out of memory";
+                if (image.width == 0 || image.height == 0)
+                {
+                    error = "cannot write an empty image";
+                }
+                else if (!fits_miniz(image))
+                {
+                    error = "cannot encode a PNG of " + std::to_string(image.width) + "x" +
+                            std::to_string(image.height) + ": its rows take more than 2 GiB";
+                }
+                else
+                {
+                    error = "cannot encode the PNG: out of memory";
+                }
                 return false;
             }
             if (path == "-")
