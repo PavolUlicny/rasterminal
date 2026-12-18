@@ -707,6 +707,8 @@ namespace viewer
                 .help = "Render N measured frames headless, 1 or more, and report the median, p95 and max of each "
                         "stage. 200 is the usual count.",
                 .section = DEVELOPER,
+                // In a config file it would turn every launch into a benchmark.
+                .config = false,
             },
             OptionInfo{
                 .option = Option::BenchSize,
