@@ -1,9 +1,8 @@
 # Parity renders that have no reference image yet, read by tools/parity.py. Each entry names the
-# task that completes it (bench/renderer/PLAN.md section 10) and what it waits for; a task in
-# parentheses is an earlier one the entry also needs.
+# work that completes it, such as an issue number, and what it waits for.
 #
 #   scene NAME TASK REASON      renders and runs parity, but has no reference
 #   variant NAME TASK REASON    not rendered: the renderer ignores its options so far
 #
-# A pending entry whose reference exists fails the run, so the task that adds the reference also
+# A pending entry whose reference exists fails the run, so the change that adds the reference also
 # deletes the entry.
