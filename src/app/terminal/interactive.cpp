@@ -1090,12 +1090,13 @@ namespace app
                 input.look.background_colors = viewer::background_colors(
                     m_settings.background_color, input.look.background, viewer::PNG_DEFAULTS.backgrounds
                 );
-                frame::FrameDesc desc;
-                m_runtime->update(input, desc);
-                const render::Image &image = m_backend->render(desc);
-                note_truncation(now);
+                // The runtime tracks changes against the description it filled last, so the
+                // screenshot reuses the screen's, which the next frame fills again.
                 m_image = nullptr;
                 m_need.render = true;
+                m_runtime->update(input, m_desc);
+                const render::Image &image = m_backend->render(m_desc);
+                note_truncation(now);
 
                 const auto name = viewer::FilenameTemplate::parse(m_settings.screenshot_file);
                 if (!name)
