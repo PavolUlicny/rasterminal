@@ -364,11 +364,42 @@ check_cxx_source_compiles(
   "#if !(defined(__aarch64__) || defined(_M_ARM64))\n#error\n#endif\nint main() { return 0; }"
   RASTERMINAL_TARGET_ARM64)
 
-# The machine-specific tier for MSVC-style compilers; /arch:AVX2 names no arm64 level.
-if(RASTERMINAL_MSVC_STYLE AND NOT RASTERMINAL_PORTABLE AND NOT RASTERMINAL_TARGET_ARM64)
-  set(RASTERMINAL_MSVC_NATIVE ON)
-else()
-  set(RASTERMINAL_MSVC_NATIVE OFF)
+# MSVC-style compilers have no -march=native, so their machine-specific tier is /arch:AVX2 where
+# the build machine has AVX2 and the extensions Haswell brought with it; elsewhere, and when cross
+# compiling, they build the portable levels. /arch:AVX2 names no arm64 level.
+set(RASTERMINAL_MSVC_NATIVE OFF)
+if(RASTERMINAL_MSVC_STYLE AND NOT RASTERMINAL_PORTABLE AND NOT RASTERMINAL_TARGET_ARM64 AND
+   NOT CMAKE_CROSSCOMPILING)
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/avx2_probe.cpp" [=[
+#include <intrin.h>
+int main()
+{
+    int r[4];
+    __cpuid(r, 0);
+    if (r[0] < 7)
+        return 1;
+    __cpuid(r, 1);
+    // SSE3, SSSE3, FMA, SSE4.1, SSE4.2, MOVBE, POPCNT, OSXSAVE, AVX, F16C
+    const int leaf1 = 1 | 1 << 9 | 1 << 12 | 1 << 19 | 1 << 20 | 1 << 22 | 1 << 23 | 1 << 27 | 1 << 28 | 1 << 29;
+    if ((r[2] & leaf1) != leaf1 || (_xgetbv(0) & 6) != 6)
+        return 1;
+    __cpuidex(r, 7, 0);
+    // BMI1, AVX2, BMI2
+    const int leaf7 = 1 << 3 | 1 << 5 | 1 << 8;
+    if ((r[1] & leaf7) != leaf7)
+        return 1;
+    __cpuid(r, 0x80000001);
+    // LZCNT
+    return (r[2] & 1 << 5) != 0 ? 0 : 1;
+}
+]=])
+  try_run(avx2_probe_run avx2_probe_compiled "${CMAKE_CURRENT_BINARY_DIR}/avx2_probe"
+    "${CMAKE_CURRENT_BINARY_DIR}/avx2_probe.cpp")
+  if(avx2_probe_compiled AND avx2_probe_run EQUAL 0)
+    set(RASTERMINAL_MSVC_NATIVE ON)
+  else()
+    message(STATUS "The build machine lacks AVX2, so the CPU backend picks its level at run time")
+  endif()
 endif()
 
 # Vendored C code gets the common speed flags but none of the aggressive C++ flags. ufbx needs
@@ -512,7 +543,7 @@ endfunction()
 # builds (-march=native, RASTERMINAL_PORTABLE off) compile one variant, native, at the global flags:
 # the compiler already targets this machine, so dispatch has nothing to choose and more variants
 # would only add compile time. Shipped builds compile every level of the target.
-if(NOT RASTERMINAL_PORTABLE)
+if(NOT RASTERMINAL_PORTABLE AND (RASTERMINAL_GNU_STYLE OR RASTERMINAL_MSVC_NATIVE OR RASTERMINAL_TARGET_ARM64))
   set(RASTERMINAL_CPU_LEVELS native)
 elseif(RASTERMINAL_TARGET_X86_64)
   set(RASTERMINAL_CPU_LEVELS baseline avx2)
