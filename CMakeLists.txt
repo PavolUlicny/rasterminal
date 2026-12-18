@@ -471,8 +471,11 @@ set(RASTERMINAL_RELEASE_OPTS
     -O3;-funroll-loops;-ffast-math;-fno-finite-math-only;
     -ffunction-sections;-fdata-sections;
     ${RASTERMINAL_FRAME_POINTER_OPT};-fstrict-aliasing;
-    -fmerge-all-constants;-fvisibility=hidden;-fvisibility-inlines-hidden;
-    -fno-asynchronous-unwind-tables;-pipe>
+    -fmerge-all-constants;-fvisibility=hidden;-fvisibility-inlines-hidden;-pipe>
+  # 64-bit Windows exceptions are SEH, which reads the unwind tables. Without them GCC falls back
+  # to setjmp/longjmp exceptions, which the MinGW and Cygwin runtimes do not provide.
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>,$<NOT:$<PLATFORM_ID:Windows,CYGWIN,MSYS>>>:
+    -fno-asynchronous-unwind-tables>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>>:
     -fno-plt;-fno-semantic-interposition;
     -fgcse-sm;-fgcse-las;-fipa-pta;-Wno-alloc-size-larger-than>
