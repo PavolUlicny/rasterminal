@@ -4,6 +4,8 @@
 *.lo
 *.o
 *.obj
+# OBJ models, not object files.
+!tests/fixtures/**/*.obj
 
 # Downloaded models
 bench/
