@@ -49,6 +49,23 @@ jobs:
           fi
           echo "OK: $TAG_NAME matches src/version.h"
 
+      # Here rather than in publish, so a missing entry fails before the builds.
+      - name: Extract release notes from CHANGELOG
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          awk -v tag="## [$TAG_NAME]" \
+            'index($0,tag)==1{found=1;next} found && (/^## \[/ || /^\[[^]]+\]: /){exit} found' \
+            CHANGELOG.md > release_notes.md
+          [ -s release_notes.md ] || { echo "ERROR: No changelog entry for $TAG_NAME"; exit 1; }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: release_notes.md
+          if-no-files-found: error
+
   # Windows builds with portable code generation and the static CRT, so the executable needs no
   # VC++ redistributable. macOS has no release artifact until it has a Metal backend.
   build-windows:
@@ -184,16 +201,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
-
-      - name: Extract release notes from CHANGELOG
-        env:
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          awk -v tag="## [$TAG_NAME]" \
-            'index($0,tag)==1{found=1;next} found && (/^## \[/ || /^\[[^]]+\]: /){exit} found' \
-            CHANGELOG.md > release_notes.md
-          [ -s release_notes.md ] || { echo "ERROR: No changelog entry for $TAG_NAME"; exit 1; }
 
       - name: Download artifacts
         uses: actions/download-artifact@v7
