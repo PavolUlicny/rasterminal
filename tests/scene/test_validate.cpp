@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <string>
 
 namespace
@@ -708,6 +709,14 @@ TEST(validate, animation_samplers_are_checked)
     expect_error(s, "animations[0].samplers[0].times[0]");
 
     s = valid_scene();
+    s.animations[0].samplers[0].values[4] = std::numeric_limits<float>::quiet_NaN();
+    expect_error(s, "animations[0].samplers[0].values[4]");
+
+    s = valid_scene();
+    s.animations[0].samplers[0].values[1] = -std::numeric_limits<float>::infinity();
+    expect_error(s, "animations[0].samplers[0].values[1]");
+
+    s = valid_scene();
     s.animations[0].samplers[0].values.resize(5);
     expect_error(s, "animations[0].samplers[0].values");
 
@@ -722,6 +731,48 @@ TEST(validate, animation_samplers_are_checked)
     s.animations[0].samplers[0].times.clear();
     s.animations[0].samplers[0].values.clear();
     ASSERT_TRUE(scene::validate(s).empty());
+}
+
+TEST(validate, cameras_are_checked)
+{
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    scene::Scene s = valid_scene();
+    for (const double yfov : { 0.0, std::numbers::pi, inf })
+    {
+        s.cameras[0].yfov = yfov;
+        expect_error(s, "cameras[0].yfov");
+    }
+
+    s = valid_scene();
+    s.cameras[0].aspect_ratio = -1.0;
+    expect_error(s, "cameras[0].aspect_ratio");
+
+    s = valid_scene();
+    s.cameras[0].znear = 2.0;
+    s.cameras[0].zfar = 1.0;
+    expect_error(s, "cameras[0]");
+
+    s = valid_scene();
+    s.cameras[0].projection = scene::Projection::Orthographic;
+    s.cameras[0].znear = 0.0;
+    s.cameras[0].xmag = -2.0;
+    ASSERT_TRUE(scene::validate(s).empty());
+    s.cameras[0].ymag = 0.0;
+    expect_error(s, "cameras[0]");
+    s.cameras[0].ymag = inf;
+    expect_error(s, "cameras[0]");
+}
+
+TEST(validate, image_based_light_intensity_is_checked)
+{
+    scene::Scene s = valid_scene();
+    s.image_based_lights.resize(1);
+    ASSERT_TRUE(scene::validate(s).empty());
+    for (const float intensity : { -1.0f, std::numeric_limits<float>::infinity() })
+    {
+        s.image_based_lights[0].intensity = intensity;
+        expect_error(s, "image_based_lights[0].intensity");
+    }
 }
 
 TEST(validate, animation_playback_ranges_are_paired)

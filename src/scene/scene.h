@@ -275,7 +275,7 @@ namespace scene
     struct AnimationSampler
     {
         std::vector<double> times; // seconds, strictly increasing
-        std::vector<float> values;
+        std::vector<float> values; // finite
         uint32_t components = 1;
         Interpolation interpolation = Interpolation::Linear;
         Extras extras;

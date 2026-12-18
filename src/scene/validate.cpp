@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <string>
@@ -109,7 +110,7 @@ namespace scene
             {
                 (void)(check_scenes() && check_nodes() && check_hierarchy() && check_lod_levels() && check_meshes() &&
                        check_materials() && check_textures() && check_images() && check_skins() && check_bindings() &&
-                       check_animations() && check_image_based_lights());
+                       check_animations() && check_cameras() && check_image_based_lights());
                 return error_;
             }
 
@@ -187,6 +188,7 @@ namespace scene
             bool check_skins();
             bool check_bindings();
             bool check_animations();
+            bool check_cameras();
             bool check_image_based_lights();
         };
 
@@ -1258,6 +1260,13 @@ namespace scene
                                                   std::to_string(per_key)
                         );
                     }
+                    for (size_t v = 0; v < sampler.values.size(); ++v)
+                    {
+                        if (!std::isfinite(sampler.values[v]))
+                        {
+                            return fail(at(field(".values"), v), "not finite");
+                        }
+                    }
                 }
 
                 for (size_t c = 0; c < animation.channels.size(); ++c)
@@ -1355,11 +1364,48 @@ namespace scene
             return true;
         }
 
+        bool Checker::check_cameras()
+        {
+            for (size_t i = 0; i < s_.cameras.size(); ++i)
+            {
+                const Camera &camera = s_.cameras[i];
+                const std::string path = at("cameras", i);
+                if (camera.projection == Projection::Perspective)
+                {
+                    if (!std::isfinite(camera.yfov) || camera.yfov <= 0.0 || camera.yfov >= std::numbers::pi)
+                    {
+                        return fail(path + ".yfov", "outside (0, pi)");
+                    }
+                    if (!std::isfinite(camera.aspect_ratio) || camera.aspect_ratio < 0.0)
+                    {
+                        return fail(path + ".aspect_ratio", "negative or not finite");
+                    }
+                }
+                // A negative magnification mirrors the view, which glTF allows.
+                else if (!std::isfinite(camera.xmag) || !std::isfinite(camera.ymag) || camera.xmag == 0.0 ||
+                         camera.ymag == 0.0)
+                {
+                    return fail(path, "orthographic magnification zero or not finite");
+                }
+                // zfar may be infinite, but not NaN.
+                if (!std::isfinite(camera.znear) || camera.znear < 0.0 || std::isnan(camera.zfar) ||
+                    camera.zfar <= camera.znear)
+                {
+                    return fail(path, "clip planes out of order");
+                }
+            }
+            return true;
+        }
+
         bool Checker::check_image_based_lights()
         {
             for (size_t i = 0; i < s_.image_based_lights.size(); ++i)
             {
                 const ImageBasedLight &light = s_.image_based_lights[i];
+                if (!std::isfinite(light.intensity) || light.intensity < 0.0f)
+                {
+                    return fail(at("image_based_lights", i) + ".intensity", "negative or not finite");
+                }
                 for (size_t j = 0; j < light.specular_images.size(); ++j)
                 {
                     for (size_t f = 0; f < light.specular_images[j].size(); ++f)
