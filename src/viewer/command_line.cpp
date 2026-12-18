@@ -732,6 +732,12 @@ namespace viewer
             }
             line.assignments.push_back({ .option = info, .value = std::string(value), .negated = false, .name = name });
         }
+        // A file with --formats reads as asking whether it is supported, which the list does not
+        // answer. Checked here because main answers --formats before validate runs.
+        if (line.formats && !line.help && !line.version && !line.files.empty())
+        {
+            return Unexpected{ "--formats takes no file" };
+        }
         return line;
     }
 
@@ -972,10 +978,6 @@ namespace viewer
 
     std::optional<std::string> validate(const Settings &settings, const CommandLine &line)
     {
-        if (line.formats && !line.help && !line.version && !line.files.empty())
-        {
-            return "--formats takes no file";
-        }
         if (line.help || line.version || line.formats)
         {
             return std::nullopt;

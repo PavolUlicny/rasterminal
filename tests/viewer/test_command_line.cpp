@@ -147,6 +147,8 @@ TEST(viewer_command_line, switches)
     ASSERT_TRUE(settings_of({ "--transparent-background" }).transparent_background);
     expect_error({ "--watch=yes" }, "--watch: takes no value");
     expect_error({ "--no-watch=" }, "--no-watch: takes no value");
+    // A file with --formats reads as asking whether it is supported, which the list does not answer.
+    expect_error({ "--formats", "m.glb" }, "--formats takes no file");
     // Only switches have a no- form.
     expect_error({ "--no-fov" }, "unknown option '--no-fov'");
     expect_error({ "--no-help" }, "unknown option '--no-help'");
@@ -590,8 +592,6 @@ TEST(viewer_command_line, validate_needs_the_whole_picture)
     ASSERT_TRUE(validation_error({ "--help" }).empty());
     ASSERT_TRUE(validation_error({ "--version" }).empty());
     ASSERT_TRUE(validation_error({ "--formats" }).empty());
-    // A file with --formats reads as asking whether it is supported, which the list does not answer.
-    ASSERT_TRUE(validation_error({ "--formats", "m.glb" }) == "--formats takes no file");
     ASSERT_TRUE(validation_error({ "--help", "--formats", "m.glb" }).empty());
     ASSERT_TRUE(validation_error({ "m.glb" }).empty());
     ASSERT_TRUE(validation_error({ "a.glb", "b.glb" }).empty());

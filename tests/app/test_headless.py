@@ -561,6 +561,17 @@ class HeadlessTest(unittest.TestCase):
         self.assertIn("--screenshot-file", proc.stderr.decode(errors="replace"))
         self.assertEqual(list(self.tmp.iterdir()), [])
 
+    # A file with --formats is a usage error from the binary too, which answers --formats before
+    # it reads the config.
+    def test_formats_takes_no_file(self):
+        proc = self.run_binary("--formats")
+        self.assert_ok(proc)
+        self.assertIn(b"Models", proc.stdout)
+        proc = self.run_binary("--formats", FIXTURE)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--formats takes no file", proc.stderr.decode(errors="replace"))
+        self.assertEqual(proc.stdout, b"")
+
     # A directory stands for the models in it, so --output takes one holding a single model and
     # rejects one holding more, or none.
     def test_directories(self):
