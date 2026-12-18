@@ -6,15 +6,8 @@ unusedFunction:src/math/linalg.h
 unusedFunction:src/math/dlinalg.h
 // The import test reads Resources::directory() to check what import_scene gives a loader.
 unusedFunction:src/import/resources.h
-// Later tasks call these; tests call them meanwhile. Run cppcheck single-threaded to see
-// whether a line still matches.
-// Task 4.4 (shadows): Runtime::bounds, the shadow map's anchor.
+// The runtime tests read Runtime::bounds to check the bounds the shadow anchor uses.
 unusedFunction:src/frame/runtime.h
-// Task 6.2 (first-person mode): the camera's look and mode switches and Mapper::set_first_person.
-unusedFunction:src/math/camera.h
-unusedFunction:src/input/mapper.h
-// Task 4.2 (the lightmap layer): layer_block.
-unusedFunction:src/prep/material.h
 // Tests check environment preparation and the shared SH evaluation against irradiance_at.
 unusedFunction:src/prep/spherical_harmonics.cpp
 
