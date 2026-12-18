@@ -43,20 +43,6 @@ namespace viewer
         bool reload = false;
         bool screenshot = false;
         bool quit = false;
-
-        Changes &operator|=(const Changes &other) noexcept
-        {
-            render = render || other.render;
-            viewport = viewport || other.viewport;
-            hud = hud || other.hud;
-            help = help || other.help;
-            reframe = reframe || other.reframe;
-            file_step = other.file_step != 0 ? other.file_step : file_step;
-            reload = reload || other.reload;
-            screenshot = screenshot || other.screenshot;
-            quit = quit || other.quit;
-            return *this;
-        }
     };
 
     // Mouse input in fractions of the image viewport's height, so one unit is the same distance
