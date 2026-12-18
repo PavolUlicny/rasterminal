@@ -1154,6 +1154,17 @@ class InteractiveTest(unittest.TestCase):
         self.assertEqual(viewer.since(mark), b"")
         self.quit(viewer)
 
+    # With the HUD on the only row there is no image to render, so spin writes nothing and the
+    # loop sleeps rather than redrawing the bar.
+    def test_spin_without_room_for_the_image_is_idle(self):
+        viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30", rows=1)
+        viewer.wait_for(lambda out: ALT_ENTER in out)
+        time.sleep(1.0)
+        mark = viewer.size()
+        time.sleep(1.0)
+        self.assertEqual(viewer.since(mark), b"")
+        self.quit(viewer)
+
     # An animated file opens still, in its own pose, and the bar offers Space. A playing animation
     # draws frames by itself; Space pauses it and `.` steps one frame.
     def test_playback(self):

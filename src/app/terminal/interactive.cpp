@@ -1243,7 +1243,7 @@ namespace app
                     m_need = { .render = m_need.render };
                     return write();
                 }
-                const bool due = m_backend && m_state.continuous() && now >= m_pacer.next_start();
+                const bool due = paced() && now >= m_pacer.next_start();
                 if (m_need.render || due)
                 {
                     render(now);
@@ -1268,6 +1268,10 @@ namespace app
                 m_need = {};
                 return write();
             }
+
+            // Frames follow the pacer while the state moves and the viewport has room for them; an
+            // empty viewport renders nothing, which would leave the pacer's start in the past.
+            [[nodiscard]] bool paced() const { return m_backend && m_render.width != 0 && m_state.continuous(); }
 
             void render(Clock::time_point now)
             {
@@ -1356,7 +1360,7 @@ namespace app
                         earlier(*fps);
                     }
                 }
-                if (m_backend && m_state.continuous() && !m_state.help_open())
+                if (paced() && !m_state.help_open())
                 {
                     earlier(m_pacer.next_start());
                 }
