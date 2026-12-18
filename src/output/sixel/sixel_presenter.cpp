@@ -16,7 +16,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -99,7 +98,7 @@ namespace output
                         out, area.row + 1 + offset(image.height, area.rows, cell.height),
                         area.col + 1 + offset(image.width, area.cols, cell.width)
                     );
-                    m_palette.update(image, 0, std::nullopt);
+                    m_palette.update(image);
                     map(image);
                     encode_frame(image, out);
                 }

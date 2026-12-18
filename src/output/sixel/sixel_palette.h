@@ -12,7 +12,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -128,11 +127,10 @@ namespace sixel
         // early once no cell changes cluster, since every further pass would repeat it.
         void lloyd(const Cells &cells, LabEntries &centroids, int passes);
 
-        // Give each pin an entry, in priority order: an entry already equal to it, else a new
-        // entry while there are fewer than `budget`, else the nearest entry no earlier pin
-        // holds. Pins are percent-rounded colours, at most `budget` of them. Returns each
+        // Give a percent-rounded pin an entry: one already equal to it, else a new entry while
+        // there are fewer than `budget`, else the nearest entry, which it replaces. Returns the
         // pin's entry index.
-        std::vector<int> place_pins(std::vector<Color> &entries, const std::vector<Color> &pins, int budget);
+        int place_pin(std::vector<Color> &entries, Color pin, int budget);
 
         // Table value for a cell centre: the nearest entry in bits 0..7 and up to 3 others within
         // its distance + 1 dE, closest first, in bits 8..31. A missing alternate repeats the
@@ -166,11 +164,11 @@ namespace sixel
         FittedPalette &operator=(FittedPalette &&) = delete;
         ~FittedPalette();
 
-        // Sample the frame and refit when the current palette falls behind a fresh fit, a new pin
-        // has no exact entry, or an adaptive range must step up. `required` must be an exact
-        // entry whether or not the sample saw it. Returns true when it installed a new palette.
-        // Calling thread only, before any map_rows call for this frame.
-        bool update(const render::Image &image, uint32_t clear_rgb, std::optional<uint32_t> required);
+        // Sample the frame and refit when the current palette falls behind a fresh fit, black
+        // becomes common without an exact entry, or an adaptive range must step up. Returns true
+        // when it installed a new palette. Calling thread only, before any map_rows call for this
+        // frame.
+        bool update(const render::Image &image);
 
         // Map rows [y0, y1) of the frame to register numbers in `out`, the frame-sized plane.
         // Safe concurrently on disjoint row ranges.
@@ -203,7 +201,7 @@ namespace sixel
             std::vector<float> distances;
         };
 
-        void collect_pins(uint32_t clear_rgb, std::optional<uint32_t> required);
+        void collect_pin();
         // Fit at ladder step `step` from the Wu snapshot for that size.
         void fit(std::size_t step, Fit &out);
         // Pick the smallest ladder size whose fit passes the threshold and install it.
@@ -214,7 +212,6 @@ namespace sixel
         // A colour cell common enough to matter that the current palette shows far worse than
         // the fresh fit. Needs both distance lists from this frame.
         [[nodiscard]] bool has_stale_colour() const noexcept;
-        [[nodiscard]] bool has_exact_entry(Color pin) const noexcept;
         [[nodiscard]] uint32_t fill(std::size_t cell) const noexcept;
 
         std::vector<int> m_ladder;
@@ -235,10 +232,10 @@ namespace sixel
         std::vector<std::vector<std::array<float, 3>>> m_snapshots;
         std::size_t m_snapshot_count = 0;
 
-        // Pins of the current frame as source colours, highest priority first, and of the last.
-        std::vector<Color> m_pins;
-        std::vector<Color> m_prev_pins;
-        // Samples of this frame equal to none of its pins.
+        // Black is pinned to an exact entry while it covers PIN_COVERAGE_PCT of the sample.
+        bool m_pinned = false;
+        bool m_was_pinned = false;
+        // Samples of this frame other than the pinned black.
         std::size_t m_unpinned = 0;
 
         std::vector<Color> m_entries;
@@ -249,8 +246,8 @@ namespace sixel
         Fit m_fresh;
         Fit m_trial;
 
-        // Cells currently holding a pinned value, so a pin that goes away can be refilled.
-        std::vector<std::size_t> m_pinned_cells;
+        // The table holds black's cell as a pinned value, so a lapsed pin can be refilled.
+        bool m_pinned_cell = false;
         // Lazily filled 64^3 table; see detail::table_entry for the value layout.
         std::unique_ptr<std::atomic<uint32_t>[]> m_table;
     };

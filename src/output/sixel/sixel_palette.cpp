@@ -13,8 +13,6 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
-#include <optional>
-#include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,8 +21,9 @@ namespace
 {
     // Lloyd passes after Wu. Five matched ten in measured quality at half the cost.
     constexpr int LLOYD_PASSES = 5;
-    // A pin forms when this share of the sample, in percent, equals the colour exactly.
+    // Black is pinned when this share of the sample, in percent, is exactly black.
     constexpr std::size_t PIN_COVERAGE_PCT = 1;
+    constexpr Color BLACK{ 0, 0, 0 };
     // Keep the current palette while its error is within 5% of a fresh fit's, or within
     // 0.05 dE when the fresh fit is nearly exact.
     constexpr double KEEP_RATIO = 1.05;
@@ -52,11 +51,6 @@ namespace
     {
         return static_cast<uint32_t>(px[0]) | (static_cast<uint32_t>(px[1]) << 8u) |
                (static_cast<uint32_t>(px[2]) << 16u);
-    }
-
-    constexpr Color unpack(uint32_t rgb) noexcept
-    {
-        return { static_cast<uint8_t>(rgb), static_cast<uint8_t>(rgb >> 8u), static_cast<uint8_t>(rgb >> 16u) };
     }
 
     float squared_distance(const sixel::detail::LabEntries &e, int j, float L, float a, float b) noexcept
@@ -516,49 +510,36 @@ namespace sixel
             }
         }
 
-        std::vector<int> place_pins(std::vector<Color> &entries, const std::vector<Color> &pins, int budget)
+        int place_pin(std::vector<Color> &entries, Color pin, int budget)
         {
-            std::vector<int> pin_entries;
-            pin_entries.reserve(pins.size());
-            for (const Color pin : pins)
+            const auto same = std::ranges::find(entries, pin);
+            if (same != entries.end())
             {
-                const auto same = std::ranges::find(entries, pin);
-                if (same != entries.end())
-                {
-                    pin_entries.push_back(static_cast<int>(same - entries.begin()));
-                    continue;
-                }
-                if (static_cast<int>(entries.size()) < budget)
-                {
-                    entries.push_back(pin);
-                    pin_entries.push_back(static_cast<int>(entries.size()) - 1);
-                    continue;
-                }
-                const Lab target = cielab_from_srgb8(pin);
-                int nearest = -1;
-                float nearest_d = std::numeric_limits<float>::max();
-                for (std::size_t j = 0; j < entries.size(); j++)
-                {
-                    if (std::ranges::find(pin_entries, static_cast<int>(j)) != pin_entries.end())
-                    {
-                        continue;
-                    }
-                    const Lab lab = cielab_from_srgb8(entries[j]);
-                    const float dl = lab.L - target.L;
-                    const float da = lab.a - target.a;
-                    const float db = lab.b - target.b;
-                    const float d = (dl * dl) + (da * da) + (db * db);
-                    if (d < nearest_d)
-                    {
-                        nearest_d = d;
-                        nearest = static_cast<int>(j);
-                    }
-                }
-                // The caller passes at most `budget` pins, so an unheld entry always remains.
-                entries[static_cast<std::size_t>(nearest)] = pin;
-                pin_entries.push_back(nearest);
+                return static_cast<int>(same - entries.begin());
             }
-            return pin_entries;
+            if (static_cast<int>(entries.size()) < budget)
+            {
+                entries.push_back(pin);
+                return static_cast<int>(entries.size()) - 1;
+            }
+            const Lab target = cielab_from_srgb8(pin);
+            std::size_t nearest = 0;
+            float nearest_d = std::numeric_limits<float>::max();
+            for (std::size_t j = 0; j < entries.size(); j++)
+            {
+                const Lab lab = cielab_from_srgb8(entries[j]);
+                const float dl = lab.L - target.L;
+                const float da = lab.a - target.a;
+                const float db = lab.b - target.b;
+                const float d = (dl * dl) + (da * da) + (db * db);
+                if (d < nearest_d)
+                {
+                    nearest_d = d;
+                    nearest = j;
+                }
+            }
+            entries[nearest] = pin;
+            return static_cast<int>(nearest);
         }
 
         uint32_t table_entry(Lab cell, const LabEntries &entries) noexcept
@@ -646,37 +627,12 @@ namespace sixel
 
     FittedPalette::~FittedPalette() = default;
 
-    void FittedPalette::collect_pins(uint32_t clear_rgb, std::optional<uint32_t> required)
+    void FittedPalette::collect_pin()
     {
-        m_prev_pins.swap(m_pins);
-        m_pins.clear();
-        std::size_t pinned = 0;
-        const auto add = [this, &pinned](uint32_t rgb, std::size_t samples)
-        {
-            const Color c = unpack(rgb);
-            if (std::ranges::find(m_pins, c) == m_pins.end())
-            {
-                m_pins.push_back(c);
-                pinned += samples;
-            }
-        };
-        const auto samples_of = [this](uint32_t rgb)
-        { return static_cast<std::size_t>(std::count(m_sample.begin(), m_sample.end(), rgb)); };
-        if (required)
-        {
-            const uint32_t rgb = *required & 0x00FFFFFFu;
-            add(rgb, samples_of(rgb));
-        }
-        // Count after `required` so a colour pinned for both reasons keeps the higher priority.
-        for (const uint32_t rgb : { clear_rgb & 0x00FFFFFFu, 0u })
-        {
-            const std::size_t n = samples_of(rgb);
-            if (n * 100u >= m_sample.size() * PIN_COVERAGE_PCT)
-            {
-                add(rgb, n);
-            }
-        }
-        m_unpinned = m_sample.size() - pinned;
+        m_was_pinned = m_pinned;
+        const auto black = static_cast<std::size_t>(std::count(m_sample.begin(), m_sample.end(), 0u));
+        m_pinned = black * 100u >= m_sample.size() * PIN_COVERAGE_PCT;
+        m_unpinned = m_sample.size() - (m_pinned ? black : 0);
     }
 
     void FittedPalette::fit(std::size_t step, Fit &out)
@@ -714,14 +670,12 @@ namespace sixel
                 palette.push_back(c);
             }
         }
-        // At most `size` pins, highest priority first, so each finds an entry no earlier pin holds.
-        std::vector<Color> rounded_pins(std::min(m_pins.size(), static_cast<std::size_t>(size)));
-        std::transform(
-            m_pins.begin(), m_pins.begin() + static_cast<std::ptrdiff_t>(rounded_pins.size()), rounded_pins.begin(),
-            detail::percent_round_trip
-        );
-        // The table pins cells from the current pin set each frame, so the indices are not kept.
-        (void)detail::place_pins(palette, rounded_pins, size);
+        if (m_pinned)
+        {
+            // The table pins black's cell from the installed entries each frame, so the index is
+            // not kept.
+            (void)detail::place_pin(palette, BLACK, size);
+        }
         lab.set(palette);
         out.error = detail::mean_error(m_cells, lab, &out.distances);
         // Pinned samples sit on exact entries and add almost nothing to the error, so dividing by
@@ -744,11 +698,6 @@ namespace sixel
             }
         }
         return false;
-    }
-
-    bool FittedPalette::has_exact_entry(Color pin) const noexcept
-    {
-        return std::ranges::find(m_entries, detail::percent_round_trip(pin)) != m_entries.end();
     }
 
     void FittedPalette::choose_size(int current)
@@ -789,33 +738,28 @@ namespace sixel
         {
             m_table[i].store(detail::EMPTY_ENTRY, std::memory_order_relaxed);
         }
-        m_pinned_cells.clear();
+        m_pinned_cell = false;
     }
 
     void FittedPalette::pin_table_cells()
     {
-        for (const std::size_t cell : m_pinned_cells)
+        const std::size_t cell = quant256_idx(BLACK);
+        if (m_pinned_cell)
         {
             m_table[cell].store(detail::EMPTY_ENTRY, std::memory_order_relaxed);
+            m_pinned_cell = false;
         }
-        m_pinned_cells.clear();
-        // Lowest priority first, so an earlier pin sharing a 6-bit cell overwrites a later one.
-        for (const auto &pin : std::views::reverse(m_pins))
+        const auto entry = std::ranges::find(m_entries, BLACK);
+        if (m_pinned && entry != m_entries.end())
         {
-            const auto entry = std::ranges::find(m_entries, detail::percent_round_trip(pin));
-            if (entry == m_entries.end())
-            {
-                continue;
-            }
-            const std::size_t cell = quant256_idx(pin);
             m_table[cell].store(
                 detail::pinned_entry(static_cast<int>(entry - m_entries.begin())), std::memory_order_relaxed
             );
-            m_pinned_cells.push_back(cell);
+            m_pinned_cell = true;
         }
     }
 
-    bool FittedPalette::update(const render::Image &image, uint32_t clear_rgb, std::optional<uint32_t> required)
+    bool FittedPalette::update(const render::Image &image)
     {
         if (image.width == 0 || image.height == 0)
         {
@@ -835,7 +779,7 @@ namespace sixel
         m_hist.add_all(m_sample);
         m_cells.assign(m_hist);
         m_wu.build(m_hist);
-        collect_pins(clear_rgb, required);
+        collect_pin();
         m_snapshot_count = 0;
 
         if (m_entries.empty())
@@ -854,18 +798,10 @@ namespace sixel
         bool refit = current > std::max(KEEP_RATIO * fresh, fresh + KEEP_SLACK) || has_stale_colour();
         if (!refit)
         {
-            // A new pin without an exact entry refits now, so a background or wireframe colour
-            // change is exact on its first frame. A returning pin whose entry survived changes
-            // nothing, so coverage hovering at the threshold cannot refit every frame.
-            for (const Color pin : m_pins)
-            {
-                const bool is_new = std::ranges::find(m_prev_pins, pin) == m_prev_pins.end();
-                if (is_new && !has_exact_entry(pin))
-                {
-                    refit = true;
-                    break;
-                }
-            }
+            // A new pin without an exact entry refits now, so black is exact on its first common
+            // frame. A returning pin whose entry survived changes nothing, so coverage hovering
+            // at the threshold cannot refit every frame.
+            refit = m_pinned && !m_was_pinned && std::ranges::find(m_entries, BLACK) == m_entries.end();
         }
         // Without this, a scene that slowly gains colours keeps its size for as long as the
         // current palette tracks a fresh fit of the same size.

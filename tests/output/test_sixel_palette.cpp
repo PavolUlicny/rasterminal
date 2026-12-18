@@ -11,7 +11,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <ranges>
 #include <thread>
 #include <vector>
@@ -93,14 +92,9 @@ namespace
         }
     };
 
-    bool update(FittedPalette &p, const Frame &f, Color clear = {}, std::optional<Color> required = std::nullopt)
+    bool update(FittedPalette &p, const Frame &f)
     {
-        std::optional<uint32_t> req;
-        if (required)
-        {
-            req = pack(*required);
-        }
-        return p.update(f.view(), pack(clear), req);
+        return p.update(f.view());
     }
 
     std::vector<unsigned char> map(const FittedPalette &p, const Frame &f)
@@ -142,9 +136,9 @@ namespace
     }
 
     // The mapping rule written out per pixel without the table: the nearest entry and up to
-    // 3 alternates from detail::table_entry, pinned cells holding their pin alone, and the
-    // left neighbour's register kept when it is an alternate.
-    std::vector<unsigned char> reference_map(const FittedPalette &p, const Frame &f, const std::vector<Color> &pins)
+    // 3 alternates from detail::table_entry, black's cell holding an exact black entry alone when
+    // `black_pinned`, and the left neighbour's register kept when it is an alternate.
+    std::vector<unsigned char> reference_map(const FittedPalette &p, const Frame &f, bool black_pinned)
     {
         sixel::detail::LabEntries lab;
         lab.set(p.entries());
@@ -159,14 +153,11 @@ namespace
                 const Color c = f.get(i);
                 const std::size_t cell = quant256_idx(c);
                 uint32_t e = sixel::detail::table_entry(sixel::detail::cell_centre_lab(cell), lab);
-                for (auto pin : std::views::reverse(pins))
+                const auto &entries = p.entries();
+                const auto black = std::ranges::find(entries, Color{ 0, 0, 0 });
+                if (black_pinned && quant256_idx(Color{ 0, 0, 0 }) == cell && black != entries.end())
                 {
-                    const auto &entries = p.entries();
-                    const auto j = std::ranges::find(entries, sixel::detail::percent_round_trip(pin));
-                    if (quant256_idx(pin) == cell && j != entries.end())
-                    {
-                        e = sixel::detail::pinned_entry(static_cast<int>(j - entries.begin()));
-                    }
+                    e = sixel::detail::pinned_entry(static_cast<int>(black - entries.begin()));
                 }
                 const bool keep = prev == ((e >> 8u) & 0xFFu) || prev == ((e >> 16u) & 0xFFu) || prev == (e >> 24u);
                 prev = keep ? prev : (e & 0xFFu);
@@ -327,154 +318,56 @@ TEST(sixel_palette, colours_sharing_a_cell_merge)
     ASSERT_NEAR(means[0][0], 83.5f, 1e-4f);
 }
 
-TEST(sixel_palette, background_over_one_percent_is_exact)
+TEST(sixel_palette, black_over_one_percent_is_exact)
 {
-    // 128 gray goes out as 50% and the palette models the terminal showing 128.
-    const Color gray{ 128, 128, 128 };
-    ASSERT_TRUE(sixel::detail::percent_round_trip(gray) == gray);
+    const Color black{ 0, 0, 0 };
     Frame f = shaded_frame(100, 100, 7);
     for (int y = 0; y < 2; y++)
     {
         for (int x = 0; x < 100; x++)
         {
-            f.set(x, y, gray);
+            f.set(x, y, black);
         }
     }
     FittedPalette p(fixed(24));
-    update(p, f, gray);
-    ASSERT_TRUE(has_entry(p, gray));
+    update(p, f);
+    ASSERT_TRUE(has_entry(p, black));
     const auto plane = map(p, f);
     for (std::size_t i = 0; i < f.size(); i++)
     {
-        if (f.get(i) == gray)
+        if (f.get(i) == black)
         {
-            ASSERT_TRUE(p.entries()[plane[i]] == gray);
+            ASSERT_TRUE(p.entries()[plane[i]] == black);
         }
     }
 
-    // At 0.5% nothing forces it, and a smooth gradient leaves no entry at exactly 128.
+    // At 0.5% nothing forces it, and a smooth gradient leaves no entry at exactly black.
     Frame half = shaded_frame(100, 100, 7);
     for (int x = 0; x < 50; x++)
     {
-        half.set(x, 0, gray);
+        half.set(x, 0, black);
     }
     FittedPalette q(fixed(24));
-    update(q, half, gray);
-    ASSERT_FALSE(has_entry(q, gray));
+    update(q, half);
+    ASSERT_FALSE(has_entry(q, black));
 }
 
-TEST(sixel_palette, pins_never_displace_each_other)
+TEST(sixel_palette, place_pin_reuses_appends_or_replaces)
 {
-    // Budget 2 with two pins and a dominant third colour: replacing entries independently
-    // could hand both pins the same entry and lose black.
-    Frame f(100, 100, { 200, 30, 30 });
-    for (int x = 0; x < 100; x++)
-    {
-        f.set(x, 0, { 0, 0, 0 });
-        f.set(x, 1, { 0, 0, 0 });
-        f.set(x, 2, { 128, 128, 128 });
-        f.set(x, 3, { 128, 128, 128 });
-    }
-    FittedPalette p(fixed(2));
-    update(p, f, { 128, 128, 128 });
-    ASSERT_EQ(p.entry_count(), 2);
-    ASSERT_TRUE(has_entry(p, { 0, 0, 0 }));
-    ASSERT_TRUE(has_entry(p, { 128, 128, 128 }));
-}
-
-TEST(sixel_palette, place_pins_appends_replaces_and_prioritises)
-{
-    // Fewer entries than pins: the pins are appended.
-    std::vector<Color> entries = { { 200, 0, 0 } };
-    std::vector<int> held = sixel::detail::place_pins(entries, { { 0, 0, 0 }, { 128, 128, 128 } }, 3);
-    ASSERT_EQ(entries.size(), 3u);
-    ASSERT_EQ(held[0], 1);
-    ASSERT_EQ(held[1], 2);
-
-    // An equal entry is reused rather than duplicated.
-    entries = { { 0, 0, 0 }, { 200, 0, 0 } };
-    held = sixel::detail::place_pins(entries, { { 0, 0, 0 } }, 2);
+    const Color black{ 0, 0, 0 };
+    std::vector<Color> entries = { { 200, 0, 0 }, black };
+    ASSERT_EQ(sixel::detail::place_pin(entries, black, 2), 1);
     ASSERT_EQ(entries.size(), 2u);
-    ASSERT_EQ(held[0], 0);
 
-    // At the budget, each pin takes the nearest entry no earlier pin holds.
-    entries = { { 10, 10, 10 }, { 250, 250, 250 } };
-    held = sixel::detail::place_pins(entries, { { 0, 0, 0 }, { 20, 20, 20 } }, 2);
-    ASSERT_EQ(held[0], 0);
-    ASSERT_EQ(held[1], 1);
-    ASSERT_TRUE(entries[0] == Color(0, 0, 0));
-    ASSERT_TRUE(entries[1] == Color(20, 20, 20));
-}
+    entries = { { 200, 0, 0 } };
+    ASSERT_EQ(sixel::detail::place_pin(entries, black, 2), 1);
+    ASSERT_EQ(entries.size(), 2u);
 
-TEST(sixel_palette, more_pins_than_budget_keeps_the_first)
-{
-    // Required, then the clear colour, then black: budget 2 drops black.
-    Frame f(100, 100, { 0, 0, 0 });
-    for (int y = 0; y < 50; y++)
-    {
-        for (int x = 0; x < 100; x++)
-        {
-            f.set(x, y, { 128, 128, 128 });
-        }
-    }
-    FittedPalette p(fixed(2));
-    update(p, f, { 128, 128, 128 }, Color{ 220, 80, 80 });
-    ASSERT_EQ(p.entry_count(), 2);
-    ASSERT_TRUE(has_entry(p, { 220, 80, 80 }));
-    ASSERT_TRUE(has_entry(p, { 128, 128, 128 }));
-}
-
-TEST(sixel_palette, earlier_pin_owns_a_shared_cell)
-{
-    // {3,3,3} and black share a 6-bit cell but stay distinct after the percent round trip.
-    // As the required colour, {3,3,3} outranks black, so black pixels show as {3,3,3}.
-    const Color dark{ 3, 3, 3 };
-    ASSERT_TRUE(quant256_idx(dark) == quant256_idx(Color{ 0, 0, 0 }));
-    ASSERT_TRUE(sixel::detail::percent_round_trip(dark) == dark);
-    Frame f(100, 100, { 0, 0, 0 });
-    for (int y = 50; y < 100; y++)
-    {
-        for (int x = 0; x < 100; x++)
-        {
-            f.set(x, y, { 200, 200, 0 });
-        }
-    }
-    FittedPalette p(fixed(24));
-    update(p, f, { 0, 0, 0 }, dark);
-    ASSERT_TRUE(has_entry(p, { 0, 0, 0 }));
-    ASSERT_TRUE(has_entry(p, dark));
-    const auto plane = map(p, f);
-    ASSERT_TRUE(p.entries()[plane[0]] == dark);
-}
-
-TEST(sixel_palette, required_colour_survives_pixels_the_sampler_misses)
-{
-    // A thin wireframe fragment between sampled positions never reaches the fit. Pinning the
-    // wireframe colour covers it.
-    const Color line{ 200, 200, 200 };
-    Frame f(640, 600, { 0, 0, 0 });
-    int x = 0;
-    for (;; x++)
-    {
-        f.set(x, 100, line);
-        const std::vector<uint32_t> sample = sample_of(f);
-        if (std::ranges::find(sample, pack(line)) == sample.end())
-        {
-            break;
-        }
-        f.set(x, 100, { 0, 0, 0 });
-    }
-    FittedPalette pinned(fixed(24));
-    update(pinned, f, { 0, 0, 0 }, line);
-    const auto plane = map(pinned, f);
-    ASSERT_TRUE(
-        pinned.entries()[plane[(std::size_t{ 100 } * 640u) + static_cast<std::size_t>(x)]] ==
-        sixel::detail::percent_round_trip(line)
-    );
-
-    FittedPalette unpinned(fixed(24));
-    update(unpinned, f);
-    ASSERT_FALSE(has_entry(unpinned, line));
+    // At the budget the nearest entry gives way.
+    entries = { { 250, 250, 250 }, { 10, 10, 10 } };
+    ASSERT_EQ(sixel::detail::place_pin(entries, black, 2), 1);
+    ASSERT_TRUE(entries[1] == black);
+    ASSERT_TRUE(entries[0] == Color(250, 250, 250));
 }
 
 // Patterns whose period divides the stride, at strides 2, 4 and 8. A grid with a fixed row
@@ -512,25 +405,6 @@ TEST(sixel_palette, periodic_patterns_reach_the_fit)
             ASSERT_TRUE(has_entry(p, b));
         }
     }
-}
-
-TEST(sixel_palette, wireframe_colour_change_refits_on_its_frame)
-{
-    Frame f(320, 240, { 0, 0, 0 });
-    const auto draw = [&f](Color c)
-    {
-        for (int i = 0; i < 300; i++)
-        {
-            f.set(10 + i, 50 + (i / 10), c);
-        }
-    };
-    FittedPalette p(fixed(24));
-    draw({ 200, 200, 200 });
-    update(p, f, { 0, 0, 0 }, Color{ 200, 200, 200 });
-    draw({ 220, 80, 80 });
-    ASSERT_TRUE(update(p, f, { 0, 0, 0 }, Color{ 220, 80, 80 }));
-    const auto plane = map(p, f);
-    ASSERT_TRUE(p.entries()[plane[(50u * 320u) + 10u]] == sixel::detail::percent_round_trip({ 220, 80, 80 }));
 }
 
 TEST(sixel_palette, cielab_round_trips_and_clips)
@@ -614,10 +488,13 @@ TEST(sixel_palette, one_changed_sample_keeps_the_palette)
     ASSERT_FALSE(update(p, f));
 }
 
-TEST(sixel_palette, clear_colour_change_refits_in_the_same_call)
+TEST(sixel_palette, black_becoming_common_refits_in_the_same_call)
 {
-    // A background toggle: the new clear colour covers most of the frame.
+    // A background switched to black: it covers most of the frame from the next frame on.
     Frame f = shaded_frame(200, 150, 5);
+    FittedPalette p(fixed(24));
+    update(p, f);
+    ASSERT_FALSE(has_entry(p, { 0, 0, 0 }));
     for (int y = 0; y < 150; y++)
     {
         for (int x = 0; x < 100; x++)
@@ -625,64 +502,65 @@ TEST(sixel_palette, clear_colour_change_refits_in_the_same_call)
             f.set(x, y, { 0, 0, 0 });
         }
     }
-    FittedPalette p(fixed(24));
-    update(p, f, { 0, 0, 0 });
-    for (int y = 0; y < 150; y++)
-    {
-        for (int x = 0; x < 100; x++)
-        {
-            f.set(x, y, { 240, 240, 240 });
-        }
-    }
-    ASSERT_TRUE(update(p, f, { 240, 240, 240 }));
+    ASSERT_TRUE(update(p, f));
     const auto plane = map(p, f);
-    ASSERT_TRUE(p.entries()[plane[0]] == sixel::detail::percent_round_trip({ 240, 240, 240 }));
+    ASSERT_TRUE(p.entries()[plane[0]] == Color(0, 0, 0));
 }
 
 TEST(sixel_palette, new_pin_with_an_exact_entry_keeps_the_palette)
 {
-    Frame f(200, 150, { 0, 0, 0 });
-    for (int y = 0; y < 75; y++)
+    // Black below the pin threshold still gets an exact entry from a two-colour fit, so the pin
+    // forming later has nothing to change.
+    Frame f(200, 150, { 255, 255, 255 });
+    for (int x = 0; x < 100; x++)
     {
-        for (int x = 0; x < 200; x++)
-        {
-            f.set(x, y, { 255, 255, 255 });
-        }
+        f.set(x, 0, { 0, 0, 0 });
     }
     FittedPalette p(fixed(24));
     update(p, f);
-    ASSERT_FALSE(update(p, f, { 0, 0, 0 }, Color{ 255, 255, 255 }));
-
-    // A pin without an entry refits at once and becomes exact.
-    ASSERT_TRUE(update(p, f, { 0, 0, 0 }, Color{ 220, 80, 80 }));
-    ASSERT_TRUE(has_entry(p, { 220, 80, 80 }));
+    ASSERT_TRUE(has_entry(p, { 0, 0, 0 }));
+    for (int y = 0; y < 15; y++)
+    {
+        for (int x = 0; x < 200; x++)
+        {
+            f.set(x, y, { 0, 0, 0 });
+        }
+    }
+    ASSERT_FALSE(update(p, f));
 }
 
-TEST(sixel_palette, background_hovering_at_one_percent_refits_once)
+TEST(sixel_palette, black_hovering_at_one_percent_refits_once)
 {
-    // A gray strip on sampled pixels covering 0.9% or 1.1% of the sample, alternately, so the
-    // gray pin forms and lapses every frame.
-    const Color gray{ 128, 128, 128 };
+    // A black strip on sampled pixels covering 0.9% or 1.1% of the sample, alternately, so the
+    // pin forms and lapses every frame.
+    const Color black{ 0, 0, 0 };
     const int w = 300;
     const int h = 200;
     std::vector<std::size_t> sampled;
     (void)sixel::detail::sample_positions(w, h, sampled);
     ASSERT_EQ(sampled.size(), 15000u);
 
+    const auto strip_frame = [&](std::size_t strip)
+    {
+        Frame g = shaded_frame(w, h, 11);
+        for (std::size_t i = 0; i < strip; i++)
+        {
+            g.set_index(sampled[i], black);
+        }
+        return g;
+    };
+    // The first frame pins black, so the loop sees only the pin lapsing and forming again.
     FittedPalette p(fixed(24));
-    update(p, shaded_frame(w, h, 11), gray);
+    update(p, strip_frame(165));
+    ASSERT_TRUE(has_entry(p, black));
     int refits = 0;
     for (int frame = 0; frame < 20; frame++)
     {
-        Frame g = shaded_frame(w, h, 11);
         const std::size_t strip = frame % 2 == 0 ? 135 : 165;
-        for (std::size_t i = 0; i < strip; i++)
-        {
-            g.set_index(sampled[i], gray);
-        }
+        const Frame g = strip_frame(strip);
         const std::vector<uint32_t> sample = sample_of(g);
-        ASSERT_EQ(static_cast<std::size_t>(std::count(sample.begin(), sample.end(), pack(gray))), strip);
-        refits += update(p, g, gray) ? 1 : 0;
+        ASSERT_EQ(static_cast<std::size_t>(std::count(sample.begin(), sample.end(), pack(black))), strip);
+        refits += update(p, g) ? 1 : 0;
     }
     ASSERT_TRUE(refits <= 1);
 }
@@ -818,7 +696,7 @@ TEST(sixel_palette, mapping_matches_the_reference_rule)
             f.set(x, 4, { 0, 0, 0 });
         }
         update(p, f);
-        ASSERT_TRUE(map(p, f) == reference_map(p, f, { { 0, 0, 0 } }));
+        ASSERT_TRUE(map(p, f) == reference_map(p, f, true));
     }
 }
 

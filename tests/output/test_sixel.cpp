@@ -17,7 +17,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -213,7 +212,7 @@ TEST(sixel_presenter, bands_decode_to_the_fitted_palette)
 
     // The frame is exactly the palette's mapping of the image, defined register for register.
     sixel::FittedPalette reference(sixel::ColorRange{});
-    (void)reference.update(img.view(), 0, std::nullopt);
+    (void)reference.update(img.view());
     std::vector<unsigned char> plane(size_t{ 160 } * 125u);
     reference.map_rows(img.view(), 0, 125, plane.data());
     ASSERT_EQ(defined_count(f), reference.entry_count());
