@@ -165,7 +165,7 @@ namespace terminal
         {
             try
             {
-                leave();
+                leave({});
             }
             catch (...) // NOLINT(bugprone-empty-catch): leave allocates its byte string; nothing is left to do here
             {
@@ -268,9 +268,11 @@ namespace terminal
 
         // The undo bytes for everything sent since enter(), newest first, after the frame reset
         // when the output may have stopped inside a frame.
-        [[nodiscard]] std::string leave_bytes(bool reset) const
+        // `first` goes after the frame reset, ahead of the undo bytes.
+        [[nodiscard]] std::string leave_bytes(bool reset, std::string_view first = {}) const
         {
             std::string bytes = reset ? frame_reset : std::string();
+            bytes += first;
             for (size_t i = undo_count; i > 0; i--)
             {
                 bytes += undo.at(i - 1);
@@ -416,7 +418,7 @@ namespace terminal
             send(bytes);
         }
 
-        void leave()
+        void leave(std::string_view first)
         {
             if (!entered)
             {
@@ -426,7 +428,7 @@ namespace terminal
             console_title.restore();
             if (!closed)
             {
-                std::string bytes = leave_bytes(frame_cut);
+                std::string bytes = leave_bytes(frame_cut, first);
                 platform::restart_terminal_output_for_cleanup(terminal.fds.out);
                 platform::OutputSpan span = { bytes.data(), bytes.size() };
                 if (platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 50) == platform::OutputStatus::Stalled)
@@ -437,7 +439,7 @@ namespace terminal
                     // program stopped with tcflow, since BSD keeps one stop flag for that and for
                     // Ctrl+S.
                     platform::discard_terminal_output(terminal.fds.out);
-                    bytes = leave_bytes(true);
+                    bytes = leave_bytes(true, first);
                     span = { bytes.data(), bytes.size() };
                     platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 1000);
                 }
@@ -503,7 +505,7 @@ namespace terminal
         {
             const bool was_entered = entered;
             const bool with_mouse = mouse;
-            leave();
+            leave({});
             platform::stop_for_job_control(terminal.fds.in);
             // A termination request that ended the stop ends the program, which leaves the
             // terminal to the shell instead of taking it back, from the background perhaps.
@@ -596,9 +598,9 @@ namespace terminal
         m_state->enter(mouse);
     }
 
-    void Session::leave()
+    void Session::leave(std::string_view first)
     {
-        m_state->leave();
+        m_state->leave(first);
     }
 
     WriteResult Session::write(std::string_view bytes)

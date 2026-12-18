@@ -1,5 +1,6 @@
 #include "tests/test.h"
 #include "src/terminal/session.h"
+#include "src/platform/control.h"
 
 // The session runs on a pseudo-terminal pair here; Windows consoles have no equivalent.
 #ifndef _WIN32
@@ -518,6 +519,26 @@ TEST(session, request_cell_size_sends_the_startup_request)
     ASSERT_TRUE(until_marker(session, responder, from, "asked") == "\033[16t");
     session.set_cell_size({ 12, 24 });
     expect_cell(session, 12, 24);
+}
+
+// The Ctrl+C that ends the viewer stays set while it exits, and must not cancel the image removal
+// leave sends ahead of the undo bytes.
+TEST(session, leave_sends_its_bytes_under_a_pending_interrupt)
+{
+    Pty pty;
+    Responder responder(pty.master.fd, full_reply());
+    terminal::Session session(pty.slave.fd, pty.slave.fd);
+    size_t from = after_query(responder);
+    session.enter(true);
+    until_marker(session, responder, from, "entered");
+    from = responder.output().size();
+    constexpr std::string_view remove = "\033_Ga=d\033\\";
+    platform::detail::interrupt_flag = 1;
+    session.leave(remove);
+    platform::detail::interrupt_flag = 0;
+    const std::string out = responder.wait_for_text("\033[?1049l", from);
+    const size_t removed = out.find(remove, from);
+    ASSERT_TRUE(removed != NOT_FOUND && removed < out.find("\033[?1049l", from));
 }
 
 TEST(session, leave_undoes_every_escape_of_enter_in_reverse_order)

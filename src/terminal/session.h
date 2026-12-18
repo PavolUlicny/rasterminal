@@ -98,8 +98,11 @@ namespace terminal
         // KeyboardFlags event. A second call does nothing. Throws std::runtime_error when raw
         // mode fails.
         void enter(bool mouse);
-        // Undoes what enter() and set_title() sent, in reverse order. Safe without enter().
-        void leave();
+        // Undoes what enter() and set_title() sent, in reverse order, after the bytes `first`,
+        // such as the removal of an image the alternate screen would leave behind. A control
+        // request does not cut these writes short, so the exit after Ctrl+C still sends them.
+        // Without enter() it sends only what an earlier stalled leave still owes.
+        void leave(std::string_view first = {});
 
         // Writes one frame's bytes inside a synchronized update when the terminal has one.
         // Retries short writes and waits out a stopped output (Ctrl+S) until it restarts or a
