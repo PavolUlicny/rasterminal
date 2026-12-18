@@ -164,8 +164,12 @@ namespace viewer
         [[nodiscard]] bool first_person() const noexcept { return m_camera.first_person; }
 
         // Whether frames follow each other without input: a playing animation, a spinning camera or
-        // a first-person walk, paced by --max-fps.
-        [[nodiscard]] bool continuous() const noexcept { return m_spin || playing() || walking(); }
+        // a first-person walk, paced by --max-fps. A spin at speed 0 holds the view, as a paused
+        // animation does.
+        [[nodiscard]] bool continuous() const noexcept
+        {
+            return (m_spin && m_spin_rate != 0.0) || playing() || walking();
+        }
 
         // The output size in pixels for the next frame.
         void set_output_size(uint32_t width, uint32_t height) noexcept;

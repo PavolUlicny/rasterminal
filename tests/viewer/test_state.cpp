@@ -919,6 +919,16 @@ TEST(viewer_state, spin_skips_paused_time)
     ASSERT_TRUE(state.continuous());
 }
 
+// A spin at speed 0 holds the view, so it asks for no frames.
+TEST(viewer_state, spin_at_speed_zero_is_not_continuous)
+{
+    viewer::Settings settings = spinning();
+    settings.spin_speed = 0.0;
+    const viewer::State state = camera_state(framed_camera(), settings);
+    ASSERT_FALSE(state.continuous());
+    ASSERT_TRUE(camera_state(framed_camera(), spinning()).continuous());
+}
+
 // An hour of 30 fps frames keeps the angle the clock says.
 TEST(viewer_state, spin_stays_accurate)
 {
