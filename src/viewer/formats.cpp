@@ -27,17 +27,18 @@ namespace viewer
             std::vector<std::string> extensions;
         };
 
-        // The equirectangular images importer::decode_image reads, in name order. Left out: KTX2
-        // and DDS, GPU containers that usually hold cube maps or block-compressed mip chains rather
-        // than one equirectangular image; GIF, whose 256-color palette bands a sky; PSD, an
-        // authoring format of which stb_image reads only the merged image; and Softimage PIC, a
-        // legacy render format.
+        // Every format importer::decode_image reads, in name order. It goes by the content, so the
+        // extensions only name the files.
         std::vector<Row> environment_rows()
         {
             return {
-                { "BMP", { ".bmp" } },     { "JPEG", { ".jpeg", ".jpg" } }, { "Netpbm", { ".pgm", ".pnm", ".ppm" } },
-                { "OpenEXR", { ".exr" } }, { "PNG", { ".png" } },           { "Radiance HDR", { ".hdr" } },
-                { "TGA", { ".tga" } },     { "WebP", { ".webp" } },
+                { "BMP", { ".bmp" } },           { "DDS", { ".dds" } },
+                { "GIF", { ".gif" } },           { "JPEG", { ".jpeg", ".jpg" } },
+                { "KTX2", { ".ktx2" } },         { "Netpbm", { ".pgm", ".pnm", ".ppm" } },
+                { "OpenEXR", { ".exr" } },       { "PNG", { ".png" } },
+                { "PSD", { ".psd" } },           { "Radiance HDR", { ".hdr" } },
+                { "Softimage PIC", { ".pic" } }, { "TGA", { ".tga" } },
+                { "WebP", { ".webp" } },
             };
         }
 

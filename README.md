@@ -232,7 +232,7 @@ The glTF loader reads these extensions:
 
 Files that require `KHR_materials_anisotropy`, `_clearcoat`, `_diffuse_transmission`, `_dispersion`, `_iridescence`, `_sheen`, `_specular`, `_volume` or `_volume_scatter` load, and rasterminal notes that it ignores those layers. `KHR_gaussian_splatting` primitives draw as plain points. A file that requires any other extension does not load.
 
-Textures load by their content in every format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Radiance HDR, binary PGM and PPM, KTX2 (not HDR), WebP (not animated) and DDS. Environment images for `--environment` can be Radiance `.hdr`, OpenEXR, PNG, JPEG and the other formats `--formats` lists.
+Textures load by their content in every format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Softimage PIC, Radiance HDR, OpenEXR, binary PGM and PPM, KTX2 (not HDR), WebP (not animated) and DDS (no cube maps or arrays). Environment images for `--environment` can be any of them; `--formats` lists them.
 
 ## How it works
 

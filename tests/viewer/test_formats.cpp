@@ -112,4 +112,6 @@ TEST(viewer_formats, fits_80_columns_and_lists_environment_images)
     ASSERT_TRUE(row_words(lines, "Radiance HDR") == (std::vector<std::string>{ ".hdr" }));
     ASSERT_TRUE(row_words(lines, "OpenEXR") == (std::vector<std::string>{ ".exr" }));
     ASSERT_TRUE(row_words(lines, "PNG") == (std::vector<std::string>{ ".png" }));
+    // The environment loader decodes through the texture decoder, so its GPU containers are listed too.
+    ASSERT_TRUE(row_words(lines, "KTX2") == (std::vector<std::string>{ ".ktx2" }));
 }
