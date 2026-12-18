@@ -1,7 +1,6 @@
 #include "tests/test.h"
 #include "src/app/terminal/bench.h"
 
-#include <string>
 #include <vector>
 
 TEST(bench, summary_median_p95_and_max)

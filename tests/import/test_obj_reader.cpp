@@ -5,7 +5,6 @@
 #include "src/import/formats/obj_text.h"
 #include "src/platform/thread_pool.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>

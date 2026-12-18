@@ -17,7 +17,6 @@
 #include "src/render/image.h"
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
-#include "src/scene/types.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
 
@@ -28,7 +27,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>

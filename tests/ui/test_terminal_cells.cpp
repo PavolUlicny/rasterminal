@@ -4,7 +4,6 @@
 #include "src/ui/terminal_cells.h"
 
 #include <cstddef>
-#include <cstdint>
 #include <string>
 #include <vector>
 

@@ -4,7 +4,6 @@
 #include "tests/test.h"
 #include "src/import/import.h"
 #include "src/math/linalg.h"
-#include "src/scene/image.h"
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
 

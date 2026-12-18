@@ -4,7 +4,6 @@
 #include "src/ui/hud.h"
 #include "src/viewer/hud_content.h"
 
-#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>

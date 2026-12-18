@@ -23,7 +23,6 @@
 #include <cstring>
 #include <functional>
 #include <future>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>

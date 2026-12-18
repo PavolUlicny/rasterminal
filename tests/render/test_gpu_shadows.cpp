@@ -18,7 +18,6 @@
 #include "src/render/gpu/shadows.h"
 #include "src/render/image.h"
 #include "src/scene/image.h"
-#include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "tests/render/gpu_test.h"
 

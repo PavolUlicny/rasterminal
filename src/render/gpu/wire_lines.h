@@ -9,10 +9,8 @@
 // frames are Wireframe ones.
 
 #include "src/frame/frame_desc.h"
-#include "src/math/linalg.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_geometry.h"
-#include "src/render/gpu/visibility.h"
 
 #include <cstdint>
 #include <vector>

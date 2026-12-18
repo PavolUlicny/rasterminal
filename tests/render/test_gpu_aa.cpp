@@ -11,7 +11,6 @@
 #include "src/render/backend.h"
 #include "src/render/gpu/transparency.h"
 #include "src/render/image.h"
-#include "src/scene/types.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
 
@@ -23,7 +22,6 @@
 #include <cstdio>
 #include <exception>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <numbers>
 #include <optional>

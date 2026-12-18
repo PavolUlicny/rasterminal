@@ -19,7 +19,6 @@
 #include "src/render/cpu/shadows.h"
 #include "src/render/image.h"
 #include "src/scene/image.h"
-#include "src/scene/scene.h"
 #include "src/scene/types.h"
 
 #include <algorithm>

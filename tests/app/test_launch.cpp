@@ -1,6 +1,5 @@
 #include "tests/test.h"
 #include "src/app/terminal/launch.h"
-#include "src/app/terminal/supersample.h"
 #include "src/import/diagnostics.h"
 #include "src/output/protocol.h"
 #include "src/terminal/color.h"

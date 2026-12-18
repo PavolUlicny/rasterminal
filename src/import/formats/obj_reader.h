@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <new>
+#include <new> // IWYU pragma: keep (placement new)
 #include <string>
 #include <string_view>
 #include <type_traits>

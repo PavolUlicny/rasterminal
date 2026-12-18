@@ -1,6 +1,5 @@
 #include "tests/test.h"
 #include "src/app/terminal/progress_line.h"
-#include "src/platform/progress.h"
 
 #include <chrono>
 #include <cstdio>

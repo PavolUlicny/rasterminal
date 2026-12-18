@@ -20,7 +20,6 @@
 #include "src/render/cpu/shading.h"
 #include "src/render/image.h"
 #include "src/scene/image.h"
-#include "src/scene/types.h"
 
 #include <algorithm>
 #include <array>

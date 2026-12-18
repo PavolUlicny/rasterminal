@@ -9,10 +9,8 @@
 #include "src/platform/thread_pool.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
-#include "src/prep/texture_mips.h"
 #include "src/render/backend.h"
 #include "src/render/image.h"
-#include "src/scene/types.h"
 #include "tests/render/cpu/shared_math_cases.h"
 
 #include <algorithm>
