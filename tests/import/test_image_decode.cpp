@@ -13,6 +13,7 @@
 #include <iterator>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <rasterminal_import_assets.h>
@@ -620,4 +621,16 @@ TEST(image_decode, malformed_radiance_fails)
     expect_failure(radiance_file(16384, (INT_MAX / 16 / 16384) + 1, rle));
     // 65536 by 65536 is 2^32 pixels, which a 32-bit size_t wraps to 0.
     expect_failure(radiance_file(65536, 65536, rle));
+
+    // Headers within the limits whose data is far too short, flat and run-length: the decoder
+    // reports the truncation before it allocates, so even a 32-bit build does not run out of
+    // memory first.
+    for (const auto &[width, height] : { std::pair<uint32_t, uint32_t>{ 7, 4'000'000 }, { 16384, 8191 } })
+    {
+        const std::vector<uint8_t> claim = radiance_file(width, height, rle);
+        scene::Image image;
+        std::string error;
+        ASSERT_FALSE(importer::decode_image(claim.data(), claim.size(), image, error));
+        ASSERT_TRUE(error == "Radiance HDR data truncated");
+    }
 }

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <new>
 #include <string>
 #include <utility>
@@ -146,7 +147,6 @@ namespace importer
                 error = "image too large";
                 return false;
             }
-            pixels.resize(shape.bytes);
 
             float *rgba = nullptr;
             int width = 0;
@@ -157,20 +157,18 @@ namespace importer
                 take_message(message, "tinyexr: EXR did not decode", error);
                 return false;
             }
-            const bool expected =
-                rgba != nullptr && std::cmp_equal(width, shape.width) && std::cmp_equal(height, shape.height);
-            if (expected)
-            {
-                std::memcpy(pixels.data(), rgba, shape.bytes);
-            }
             // tinyexr allocates the pixels with malloc and has no function to free them.
             // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, hicpp-no-malloc, cppcoreguidelines-owning-memory)
-            std::free(rgba);
-            if (!expected)
+            const auto release = [](float *p) { std::free(p); };
+            const std::unique_ptr<float, decltype(release)> owned(rgba, release);
+            if (rgba == nullptr || !std::cmp_equal(width, shape.width) || !std::cmp_equal(height, shape.height))
             {
                 error = "tinyexr: EXR did not decode";
                 return false;
             }
+            // Sized only now: a header alone can claim gigabytes that tinyexr then finds missing.
+            pixels.resize(shape.bytes);
+            std::memcpy(pixels.data(), rgba, shape.bytes);
             if (shape.channels == scene::SourceChannels::Gray)
             {
                 // tinyexr copies the one channel into alpha too; gray images are opaque (image.h).

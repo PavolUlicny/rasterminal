@@ -82,10 +82,10 @@ namespace
         return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exponent) << 10U) | mantissa);
     }
 
-    // A single-part, uncompressed scanline file in the layout the OpenEXR file format document
-    // gives: magic, version 2, the required attributes, one offset per scanline, then each line as
-    // y, byte count and the channels in name order. `channels` must already be sorted by name.
-    std::vector<uint8_t> exr_file(uint32_t width, uint32_t height, PixelType type, const std::vector<Channel> &channels)
+    // The magic, version 2 and the required attributes of a single-part, uncompressed scanline
+    // file, in the layout the OpenEXR file format document gives.
+    std::vector<uint8_t>
+    exr_header(uint32_t width, uint32_t height, PixelType type, const std::vector<Channel> &channels)
     {
         std::vector<uint8_t> out = { 0x76, 0x2f, 0x31, 0x01, 2, 0, 0, 0 };
         std::vector<uint8_t> list;
@@ -114,7 +114,14 @@ namespace
         attribute(out, "screenWindowCenter", "v2f", std::vector<uint8_t>(8, 0));
         attribute(out, "screenWindowWidth", "float", one);
         out.push_back(0);
+        return out;
+    }
 
+    // exr_header, one offset per scanline, then each line as y, byte count and the channels in
+    // name order. `channels` must already be sorted by name.
+    std::vector<uint8_t> exr_file(uint32_t width, uint32_t height, PixelType type, const std::vector<Channel> &channels)
+    {
+        std::vector<uint8_t> out = exr_header(width, height, type, channels);
         const size_t sample = type == PixelType::Half ? 2 : 4;
         const size_t line_bytes = size_t{ width } * channels.size() * sample;
         const size_t first_line = out.size() + (size_t{ height } * 8);
@@ -249,6 +256,21 @@ TEST(exr, corrupt_files_fail_with_a_message)
     const std::vector<uint8_t> header(file.begin(), file.begin() + 30);
     ASSERT_FALSE(importer::decode_image(header.data(), header.size(), image, error));
     ASSERT_TRUE(error.rfind("tinyexr: ", 0) == 0);
+
+    // A header claiming a million pixels square and no pixel data fails in tinyexr, before an image
+    // of that size is allocated. A 32-bit size_t cannot hold the image at all.
+    error.clear();
+    const std::vector<uint8_t> empty =
+        exr_header(1'000'000, 1'000'000, PixelType::Float, { { "B", {} }, { "G", {} }, { "R", {} } });
+    ASSERT_FALSE(importer::decode_image(empty.data(), empty.size(), image, error));
+    if constexpr (sizeof(size_t) >= 8)
+    {
+        ASSERT_TRUE(error.rfind("tinyexr: ", 0) == 0);
+    }
+    else
+    {
+        ASSERT_TRUE(error == "image too large");
+    }
 
     // No R, G and B: rejected before tinyexr reads the pixels.
     error.clear();

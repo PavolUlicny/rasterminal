@@ -392,6 +392,18 @@ namespace importer
                 return false;
             }
             const size_t pixels = size_t{ width } * height;
+            const auto remaining = [&] { return static_cast<size_t>(end - at); };
+            const auto marked = [&] { return remaining() >= 4 && at[0] == 2 && at[1] == 2 && (at[2] & 0x80U) == 0; };
+            const bool flat = width < 8 || width >= 32768 || !marked();
+            // The fewest bytes the data can take, checked before the image is allocated so that a
+            // short file cannot claim gigabytes first: 4 per flat pixel, or per run-length
+            // scanline its 4-byte mark and each channel in runs of at most 127, 2 bytes each.
+            const size_t least = flat ? pixels * 4 : size_t{ height } * (4 + (8 * ((size_t{ width } + 126) / 127)));
+            if (remaining() < least)
+            {
+                error = "Radiance HDR data truncated";
+                return false;
+            }
 
             std::vector<uint8_t> out = level_buffer(width, height, 4 * sizeof(float));
             out.resize(pixels * 4 * sizeof(float));
@@ -405,15 +417,8 @@ namespace importer
                 std::memcpy(texel, rgba.data(), sizeof(rgba));
                 texel += sizeof(rgba);
             };
-            const auto remaining = [&] { return static_cast<size_t>(end - at); };
-            const auto marked = [&] { return remaining() >= 4 && at[0] == 2 && at[1] == 2 && (at[2] & 0x80U) == 0; };
-            if (width < 8 || width >= 32768 || !marked())
+            if (flat)
             {
-                if (remaining() / 4 < pixels)
-                {
-                    error = "Radiance HDR data truncated";
-                    return false;
-                }
                 for (size_t i = 0; i < pixels; ++i, at += 4)
                 {
                     store(at[0], at[1], at[2], at[3]);
