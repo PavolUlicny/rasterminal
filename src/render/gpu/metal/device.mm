@@ -31,7 +31,11 @@ namespace render::gpu::metal
         // Buffer-to-texture copies need offsets that are multiples of the texel size; 16 covers
         // RGBA32Float.
         constexpr uint64_t STAGING_ALIGNMENT = 16;
-        constexpr uint64_t PLACEHOLDER_BYTES = 256;
+        // Validation rejects a bound buffer shorter than one element of the struct the shader
+        // reads from it, even where the shader reads none. The largest the shaders declare is
+        // shading's 640-byte frame record. Buffers smaller than this, and the placeholder, get
+        // this many bytes.
+        constexpr uint64_t MIN_BUFFER_BYTES = 4096;
         constexpr uint32_t MAX_TEXTURE_SIZE = 16384;
         // Apple GPUs allow up to 2048 layers in a 2D array texture.
         constexpr uint32_t MAX_TEXTURE_LAYERS = 2048;
@@ -263,7 +267,7 @@ namespace render::gpu::metal
         m_pipelines.emplace_back();
         m_texture_table = new_shared_buffer(uint64_t{ m_info.texture_slots } * sizeof(MTLResourceID), @"texture slots");
         m_sampler_table = new_shared_buffer(uint64_t{ m_info.sampler_slots } * sizeof(MTLResourceID), @"sampler slots");
-        m_placeholder = new_shared_buffer(PLACEHOLDER_BYTES, @"placeholder");
+        m_placeholder = new_shared_buffer(MIN_BUFFER_BYTES, @"placeholder");
         m_slot_textures.assign(m_info.texture_slots, 0);
         m_upload_fence = [device newFence];
         ensure_staging(MIN_STAGING_BYTES);
@@ -387,7 +391,7 @@ namespace render::gpu::metal
                     " bytes is larger than the GPU's largest of " + std::to_string(m_info.max_buffer_bytes)
                 );
             }
-            made.buffer = new_shared_buffer(made.size, label(desc.name));
+            made.buffer = new_shared_buffer(std::max(made.size, MIN_BUFFER_BYTES), label(desc.name));
 
             uint32_t index = 0;
             if (!m_free_buffers.empty())
