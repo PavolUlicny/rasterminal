@@ -9,13 +9,16 @@
 
 #include "rasterminal_tests_shaders.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -132,6 +135,48 @@ TEST(gpu_layer, writes_larger_than_the_staging_ring_arrive_whole)
     gpu.expect_clean();
 }
 
+// Only textures pass through the ring on Metal, where buffer writes land in place.
+TEST(gpu_layer, texture_writes_larger_than_the_staging_ring_arrive_whole)
+{
+    // Three 8 MiB levels overflow the 16 MiB ring, so the first are flushed before the last.
+    const Gpu gpu;
+    const uint32_t width = 2048;
+    const uint32_t height = 1024;
+    const size_t words = size_t{ width } * height;
+    const uint64_t part = words * sizeof(uint32_t);
+    std::vector<TextureHandle> textures;
+    for (uint32_t k = 0; k < 3; k++)
+    {
+        textures.push_back(gpu->create_texture(
+            { .width = width, .height = height, .usage = { .sampled = true, .transfer_src = true } }
+        ));
+        gpu->write_texture(textures.back(), 0, 0, bytes_of(std::vector<uint32_t>(words, k + 1)));
+    }
+    const BufferHandle readback = readback_buffer(*gpu, part * 3);
+    Pass copy{ .name = "copy",
+               .accesses = { { .buffer = readback, .usage = Usage::TransferDst } },
+               .record = [&](Commands &c)
+               {
+                   for (uint32_t k = 0; k < 3; k++)
+                   {
+                       c.copy_texture_to_buffer(textures[k], 0, readback, part * k);
+                   }
+               } };
+    for (const TextureHandle texture : textures)
+    {
+        copy.accesses.push_back({ .texture = texture, .usage = Usage::TransferSrc });
+    }
+    const std::array passes = { copy, host_read(readback) };
+    ASSERT_TRUE(gpu->execute(passes));
+    const auto all = read_words(*gpu, readback, words * 3);
+    for (uint32_t k = 0; k < 3; k++)
+    {
+        ASSERT_EQ(all[k * words], k + 1);
+        ASSERT_EQ(all[((k + 1) * words) - 1], k + 1);
+    }
+    gpu.expect_clean();
+}
+
 TEST(gpu_layer, writes_outside_a_resource_throw)
 {
     const Gpu gpu;
@@ -230,6 +275,7 @@ TEST(gpu_layer, raster_ndc_up_is_the_top_row)
     // The layer flips the viewport so +y in NDC is up, as in Metal (layer.h). The triangle
     // covers y >= 0, so the top half of the target is drawn and the bottom half keeps the clear.
     const Gpu gpu;
+    gpu_test::skip_without_raster(*gpu);
     const uint32_t size = 8;
     const TextureHandle target =
         gpu->create_texture({ .width = size, .height = size, .usage = { .color_target = true, .transfer_src = true } });
@@ -391,16 +437,19 @@ namespace
             .push_constant_bytes = 24,
         });
         kit.no_push = device.create_pipeline(ComputePipelineDesc{ .shader = test_shaders::layer_fill });
-        kit.draw = device.create_pipeline(RasterPipelineDesc{
-            .vertex = test_shaders::layer_upper_half,
-            .fragment = test_shaders::layer_solid,
-            .push_constant_bytes = 24,
-            .depth_test = false,
-            .depth_write = false,
-            .color_formats = { Format::RGBA8Unorm },
-            .depth_format = std::nullopt,
-        });
-        kit.depth = device.create_pipeline(RasterPipelineDesc{ .vertex = test_shaders::layer_upper_half });
+        if (gpu_test::runs_raster(device))
+        {
+            kit.draw = device.create_pipeline(RasterPipelineDesc{
+                .vertex = test_shaders::layer_upper_half,
+                .fragment = test_shaders::layer_solid,
+                .push_constant_bytes = 24,
+                .depth_test = false,
+                .depth_write = false,
+                .color_formats = { Format::RGBA8Unorm },
+                .depth_format = std::nullopt,
+            });
+            kit.depth = device.create_pipeline(RasterPipelineDesc{ .vertex = test_shaders::layer_upper_half });
+        }
         kit.storage =
             device.create_buffer({ .size = 64, .usage = { .storage = true, .index = true, .transfer_src = true } });
         device.bind_storage_buffer(0, kit.storage);
@@ -613,6 +662,12 @@ TEST(gpu_layer, commands_against_the_pass_rules_throw)
             const Gpu gpu;
             const RuleKit kit = rule_kit(*gpu);
             const std::vector<Pass> passes = rule.passes(kit);
+            const auto has_targets = [](const Pass &pass)
+            { return !pass.color_targets.empty() || pass.depth_target.has_value(); };
+            if (!gpu_test::runs_raster(*gpu) && std::ranges::any_of(passes, has_targets))
+            {
+                continue;
+            }
             bool threw = false;
             try
             {
@@ -762,4 +817,410 @@ TEST(gpu_layer, check_result_reports_a_lost_device_as_device_lost_error)
         ASSERT_FAIL("unexpected message '" + message + "'");
     }
     render::gpu::vulkan::check_result(VK_SUCCESS, "vkDeviceWaitIdle");
+}
+
+namespace
+{
+    // layer_fill's push constants: values[i] = i * multiplier + the bias constant, for i < count.
+    std::array<std::byte, 24> fill_push(uint32_t count, uint32_t multiplier)
+    {
+        std::array<std::byte, 24> push{};
+        const std::array<uint32_t, 2> words = { count, multiplier };
+        std::memcpy(push.data() + 16, words.data(), sizeof(words));
+        return push;
+    }
+
+    PipelineHandle fill_pipeline(Device &device)
+    {
+        return device.create_pipeline(ComputePipelineDesc{
+            .shader = test_shaders::layer_fill,
+            .push_constant_bytes = 24,
+        });
+    }
+
+    // A pass that writes values[i] = i * multiplier for i < count into `values`, bound at
+    // storage binding 0.
+    Pass fill_pass(PipelineHandle fill, BufferHandle values, uint32_t count, uint32_t multiplier)
+    {
+        return { .name = "fill",
+                 .accesses = { { .buffer = values, .usage = Usage::StorageWrite } },
+                 .record = [=](Commands &c)
+                 {
+                     c.bind(fill);
+                     c.push_constants(fill_push(count, multiplier));
+                     c.dispatch((count + 63) / 64, 1, 1);
+                 } };
+    }
+
+    // Large enough that a pass running ahead of the one it depends on reads stale words.
+    constexpr uint32_t CHAIN_WORDS = 1U << 20U;
+    // What buffers hold before the passes run, so stale data shows.
+    constexpr uint32_t STALE = 0xdeadbeefU;
+
+    BufferHandle stale_buffer(Device &device, uint64_t words, bool storage)
+    {
+        const BufferHandle buffer = device.create_buffer({ .size = words * sizeof(uint32_t),
+                                                           .usage = { .storage = storage, .transfer_src = true } });
+        device.write_buffer(buffer, 0, bytes_of(std::vector<uint32_t>(words, STALE)));
+        return buffer;
+    }
+
+    void expect_multiples(const std::vector<uint32_t> &values, uint32_t multiplier)
+    {
+        for (size_t i = 0; i < values.size(); i++)
+        {
+            if (values[i] != static_cast<uint32_t>(i) * multiplier)
+            {
+                ASSERT_FAIL(
+                    "word " + std::to_string(i) + " is " + std::to_string(values[i]) + ", want " +
+                    std::to_string(static_cast<uint32_t>(i) * multiplier)
+                );
+            }
+        }
+    }
+
+    // Samples texture slot 0 through sampler slot 0 at the centers of `width` texels of a one-row
+    // texture, and returns four floats per texel.
+    std::vector<float> sample_row(Device &device, PipelineHandle sample, TextureHandle texture, uint32_t width)
+    {
+        const uint64_t bytes = uint64_t{ width } * 16;
+        const BufferHandle values =
+            device.create_buffer({ .size = bytes, .usage = { .storage = true, .transfer_src = true } });
+        const BufferHandle readback = readback_buffer(device, bytes);
+        device.bind_storage_buffer(0, values);
+        const std::array passes = {
+            Pass{ .name = "sample",
+                  .accesses = { { .texture = texture, .usage = Usage::Sampled },
+                                { .buffer = values, .usage = Usage::StorageWrite } },
+                  .record =
+                      [=](Commands &c)
+                  {
+                      c.bind(sample);
+                      c.push_constants(fill_push(width, 0));
+                      c.dispatch((width + 63) / 64, 1, 1);
+                  } },
+            read_back(values, readback, bytes),
+            host_read(readback),
+        };
+        if (!device.execute(passes))
+        {
+            ASSERT_FAIL("the device was lost");
+        }
+        std::vector<float> texels(size_t{ width } * 4);
+        std::memcpy(texels.data(), device.mapped(readback).data(), bytes);
+        device.destroy(values);
+        device.destroy(readback);
+        return texels;
+    }
+} // namespace
+
+// Each view of an RGBA8 texture with both views reads the same bytes, decoded as sRGB or not.
+TEST(gpu_layer, both_views_of_a_texture_read_through_their_slots)
+{
+    const Gpu gpu;
+    const std::array<uint8_t, 4> bytes = { 128, 64, 255, 128 };
+    const TextureHandle texture = gpu->create_texture(
+        { .format = Format::RGBA8Unorm, .width = 1, .height = 1, .usage = { .sampled = true }, .both_views = true }
+    );
+    gpu->write_texture(texture, 0, 0, std::as_bytes(std::span(bytes)));
+    gpu->set_sampler_slot(
+        0, gpu->create_sampler({ .mag = render::gpu::Filter::Nearest,
+                                 .min = render::gpu::Filter::Nearest,
+                                 .mip = render::gpu::Filter::Nearest })
+    );
+    const PipelineHandle sample = gpu->create_pipeline(ComputePipelineDesc{
+        .shader = test_shaders::layer_sample_row,
+        .push_constant_bytes = 24,
+    });
+    const auto srgb_decode = [](double c) { return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4); };
+    for (const render::gpu::View view : { render::gpu::View::Srgb, render::gpu::View::Linear })
+    {
+        gpu->set_texture_slot(0, texture, view);
+        const std::vector<float> texel = sample_row(*gpu, sample, texture, 1);
+        for (size_t ch = 0; ch < 4; ch++)
+        {
+            const double encoded = bytes[ch] / 255.0;
+            // Alpha is never sRGB-encoded.
+            const double want = view == render::gpu::View::Srgb && ch < 3 ? srgb_decode(encoded) : encoded;
+            if (std::abs(static_cast<double>(texel[ch]) - want) > 1e-3)
+            {
+                ASSERT_FAIL(
+                    std::string(view == render::gpu::View::Srgb ? "sRGB" : "linear") + " channel " +
+                    std::to_string(ch) + " reads " + std::to_string(texel[ch]) + ", want " + std::to_string(want)
+                );
+            }
+        }
+    }
+    gpu.expect_clean();
+}
+
+// A pass switches between dispatches and transfers as its commands need, and each of them runs.
+TEST(gpu_layer, a_pass_mixes_dispatches_and_transfers)
+{
+    const Gpu gpu;
+    const PipelineHandle fill = fill_pipeline(*gpu);
+    const uint32_t count = 256;
+    const uint64_t bytes = uint64_t{ count } * sizeof(uint32_t);
+    const BufferHandle values = stale_buffer(*gpu, count, true);
+    const BufferHandle source =
+        gpu->create_buffer({ .size = bytes, .usage = { .storage = true, .transfer_src = true } });
+    std::vector<uint32_t> copied(count);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        copied[i] = (i * 2654435761U) ^ 0x5a5a5a5aU;
+    }
+    gpu->write_buffer(source, 0, bytes_of(copied));
+    const BufferHandle duplicate = stale_buffer(*gpu, count, false);
+    const BufferHandle filled = stale_buffer(*gpu, count, false);
+    gpu->bind_storage_buffer(0, values);
+    const BufferHandle readback = readback_buffer(*gpu, bytes * 3);
+    const std::array passes = {
+        Pass{ .name = "mixed",
+              .accesses = { { .buffer = values, .usage = Usage::StorageWrite },
+                            { .buffer = source, .usage = Usage::TransferSrc },
+                            { .buffer = duplicate, .usage = Usage::TransferDst },
+                            { .buffer = filled, .usage = Usage::TransferDst } },
+              .record =
+                  [&](Commands &c)
+              {
+                  // Bound before a transfer and dispatched after it.
+                  c.bind(fill);
+                  c.push_constants(fill_push(count, 5));
+                  c.copy_buffer(source, 0, duplicate, 0, bytes);
+                  c.dispatch(count / 64, 1, 1);
+                  c.fill_buffer(filled, 0, bytes, 0xc3);
+              } },
+        Pass{ .name = "read back",
+              .accesses = { { .buffer = values, .usage = Usage::TransferSrc },
+                            { .buffer = duplicate, .usage = Usage::TransferSrc },
+                            { .buffer = filled, .usage = Usage::TransferSrc },
+                            { .buffer = readback, .usage = Usage::TransferDst } },
+              .record =
+                  [&](Commands &c)
+              {
+                  c.copy_buffer(values, 0, readback, 0, bytes);
+                  c.copy_buffer(duplicate, 0, readback, bytes, bytes);
+                  c.copy_buffer(filled, 0, readback, bytes * 2, bytes);
+              } },
+        host_read(readback),
+    };
+    ASSERT_TRUE(gpu->execute(passes));
+    const auto all = read_words(*gpu, readback, size_t{ count } * 3);
+    expect_multiples(std::vector<uint32_t>(all.begin(), all.begin() + count), 5);
+    ASSERT_TRUE(std::vector<uint32_t>(all.begin() + count, all.end() - count) == copied);
+    for (size_t i = size_t{ count } * 2; i < all.size(); i++)
+    {
+        ASSERT_EQ(all[i], 0xc3c3c3c3U);
+    }
+    gpu.expect_clean();
+}
+
+// Each pass reads what the one before wrote, and the third overwrites what the second read, so a
+// pass that runs before the one it depends on leaves stale words in the result.
+TEST(gpu_layer, a_chain_of_five_passes_runs_in_order)
+{
+    const Gpu gpu;
+    const PipelineHandle fill = fill_pipeline(*gpu);
+    const uint64_t bytes = uint64_t{ CHAIN_WORDS } * sizeof(uint32_t);
+    const BufferHandle first = stale_buffer(*gpu, CHAIN_WORDS, true);
+    const BufferHandle second = stale_buffer(*gpu, CHAIN_WORDS, false);
+    const BufferHandle third = stale_buffer(*gpu, CHAIN_WORDS, false);
+    const BufferHandle readback = readback_buffer(*gpu, bytes);
+    gpu->bind_storage_buffer(0, first);
+    const auto copy = [](BufferHandle from, BufferHandle to)
+    {
+        return Pass{ .name = "copy",
+                     .accesses = { { .buffer = from, .usage = Usage::TransferSrc },
+                                   { .buffer = to, .usage = Usage::TransferDst } },
+                     .record = [=](Commands &c) { c.copy_buffer(from, 0, to, 0, bytes); } };
+    };
+    const std::array passes = {
+        fill_pass(fill, first, CHAIN_WORDS, 3),
+        copy(first, second),
+        Pass{ .name = "overwrite",
+              .accesses = { { .buffer = first, .usage = Usage::TransferDst } },
+              .record = [=](Commands &c) { c.fill_buffer(first, 0, bytes, 0); } },
+        copy(second, third),
+        copy(third, readback),
+        host_read(readback),
+    };
+    ASSERT_TRUE(gpu->execute(passes));
+    expect_multiples(read_words(*gpu, readback, CHAIN_WORDS), 3);
+    gpu.expect_clean();
+}
+
+// A pass that declares a write but records nothing does not stand between the writer before it
+// and the reader after it.
+TEST(gpu_layer, an_empty_pass_declaring_a_write_keeps_the_writer_visible)
+{
+    const Gpu gpu;
+    const PipelineHandle fill = fill_pipeline(*gpu);
+    const uint64_t bytes = uint64_t{ CHAIN_WORDS } * sizeof(uint32_t);
+    const BufferHandle values = stale_buffer(*gpu, CHAIN_WORDS, true);
+    const BufferHandle readback = readback_buffer(*gpu, bytes);
+    gpu->bind_storage_buffer(0, values);
+    const std::array passes = {
+        fill_pass(fill, values, CHAIN_WORDS, 7),
+        Pass{ .name = "declares a write", .accesses = { { .buffer = values, .usage = Usage::StorageWrite } } },
+        read_back(values, readback, bytes),
+        host_read(readback),
+    };
+    ASSERT_TRUE(gpu->execute(passes));
+    expect_multiples(read_words(*gpu, readback, CHAIN_WORDS), 7);
+    gpu.expect_clean();
+}
+
+// Texels written before an execute reach the pass of that execute that samples them.
+TEST(gpu_layer, uploads_are_sampled_in_the_same_execute)
+{
+    const Gpu gpu;
+    const uint32_t width = 4096;
+    const TextureHandle texture =
+        gpu->create_texture({ .format = Format::RGBA32Float, .width = width, .height = 1, .usage = { .sampled = true } }
+        );
+    gpu->set_texture_slot(0, texture, render::gpu::View::Default);
+    gpu->set_sampler_slot(
+        0, gpu->create_sampler({ .mag = render::gpu::Filter::Nearest,
+                                 .min = render::gpu::Filter::Nearest,
+                                 .mip = render::gpu::Filter::Nearest })
+    );
+    const PipelineHandle sample = gpu->create_pipeline(ComputePipelineDesc{
+        .shader = test_shaders::layer_sample_row,
+        .push_constant_bytes = 24,
+    });
+    // Twice, so the second upload replaces texels an earlier execute sampled.
+    for (const float offset : { 1.0f, 0.5f })
+    {
+        std::vector<float> texels(size_t{ width } * 4);
+        for (size_t i = 0; i < texels.size(); i++)
+        {
+            texels[i] = static_cast<float>(i) + offset;
+        }
+        gpu->write_texture(texture, 0, 0, bytes_of(texels));
+        if (sample_row(*gpu, sample, texture, width) != texels)
+        {
+            ASSERT_FAIL("the sampled texels differ from those written at offset " + std::to_string(offset));
+        }
+    }
+    gpu.expect_clean();
+}
+
+// One time per pass, none negative, adding up to no more than the frame took. Metal times encoders,
+// so a pass that records nothing takes exactly nothing; elsewhere it costs whatever the queue does
+// between timestamps, over 0.1 ms on lavapipe under ASan. KosmicKrisp reads 0 for the timestamp
+// after the last pass, which a wrapped difference turned into days.
+TEST(gpu_layer, timings_follow_the_passes)
+{
+    const Gpu gpu;
+    if (!gpu->info().timestamps)
+    {
+        SKIP("the device has no timestamps");
+    }
+    const PipelineHandle fill = fill_pipeline(*gpu);
+    const uint64_t bytes = uint64_t{ CHAIN_WORDS } * sizeof(uint32_t);
+    const BufferHandle values = stale_buffer(*gpu, CHAIN_WORDS, true);
+    const BufferHandle readback = readback_buffer(*gpu, bytes);
+    gpu->bind_storage_buffer(0, values);
+    const std::array passes = {
+        fill_pass(fill, values, CHAIN_WORDS, 3),
+        Pass{ .name = "nothing", .accesses = { { .buffer = values, .usage = Usage::StorageRead } } },
+        read_back(values, readback, bytes),
+        host_read(readback),
+    };
+    for (int round = 0; round < 3; round++)
+    {
+        const auto start = std::chrono::steady_clock::now();
+        ASSERT_TRUE(gpu->execute(passes));
+        const double wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        const auto timings = gpu->timings();
+        ASSERT_EQ(timings.size(), passes.size());
+        double sum = 0.0;
+        for (size_t i = 0; i < timings.size(); i++)
+        {
+            ASSERT_TRUE(std::string_view(timings[i].pass) == passes[i].name);
+            ASSERT_TRUE(timings[i].ms >= 0.0);
+            sum += timings[i].ms;
+        }
+        if (gpu->info().api == "Metal")
+        {
+            ASSERT_EQ(timings[1].ms, 0.0);
+        }
+        if (sum > wall)
+        {
+            std::string times;
+            for (const render::gpu::PassTiming &timing : timings)
+            {
+                times += " " + std::to_string(timing.ms);
+            }
+            ASSERT_FAIL(
+                "the passes took" + times + " ms, " + std::to_string(sum) + " in all, of a " + std::to_string(wall) +
+                " ms execute"
+            );
+        }
+    }
+    gpu.expect_clean();
+}
+
+// A binding that names a destroyed buffer must not reach the buffer that takes its handle next,
+// nor anything else. The pipeline uses the binding in code that does not run, which Metal's
+// validation still requires to be bound.
+TEST(gpu_layer, a_binding_to_a_destroyed_buffer_reaches_no_later_buffer)
+{
+    const Gpu gpu;
+    const PipelineHandle fill = fill_pipeline(*gpu);
+    const uint32_t count = 64;
+    const uint64_t bytes = uint64_t{ count } * sizeof(uint32_t);
+    const BufferHandle old_values = gpu->create_buffer({ .size = bytes, .usage = { .storage = true } });
+    gpu->bind_storage_buffer(0, old_values);
+    gpu->destroy(old_values);
+    const Pass fill_nothing{ .name = "fill nothing",
+                             .record = [&](Commands &c)
+                             {
+                                 c.bind(fill);
+                                 c.push_constants(fill_push(0, 1));
+                                 c.dispatch(1, 1, 1);
+                             } };
+    ASSERT_TRUE(gpu->execute(std::span(&fill_nothing, 1)));
+
+    const BufferHandle values = stale_buffer(*gpu, count, true);
+    ASSERT_EQ(values.index, old_values.index);
+    const BufferHandle readback = readback_buffer(*gpu, bytes);
+    const std::array passes = { fill_nothing, read_back(values, readback, bytes), host_read(readback) };
+    ASSERT_TRUE(gpu->execute(passes));
+    ASSERT_TRUE(read_words(*gpu, readback, count) == std::vector<uint32_t>(count, STALE));
+    gpu.expect_clean();
+}
+
+// The AO report copies R8 rows of odd width to offsets that are not a multiple of 4.
+TEST(gpu_layer, odd_width_r8_levels_copy_to_any_offset)
+{
+    const Gpu gpu;
+    const std::vector<uint8_t> texels = { 1, 2, 3, 4, 5, 6 };
+    const TextureHandle texture = gpu->create_texture(
+        { .format = Format::R8Uint, .width = 3, .height = 2, .usage = { .sampled = true, .transfer_src = true } }
+    );
+    gpu->write_texture(texture, 0, 0, bytes_of(texels));
+    const BufferHandle readback = readback_buffer(*gpu, 32);
+    const std::array passes = {
+        Pass{ .name = "copy",
+              .accesses = { { .texture = texture, .usage = Usage::TransferSrc },
+                            { .buffer = readback, .usage = Usage::TransferDst } },
+              .record =
+                  [=](Commands &c)
+              {
+                  c.copy_texture_to_buffer(texture, 0, readback, 7);
+                  c.copy_texture_to_buffer(texture, 0, readback, 17);
+              } },
+        host_read(readback),
+    };
+    ASSERT_TRUE(gpu->execute(passes));
+    const auto mapped = gpu->mapped(readback);
+    for (const size_t offset : { size_t{ 7 }, size_t{ 17 } })
+    {
+        for (size_t i = 0; i < texels.size(); i++)
+        {
+            ASSERT_EQ(static_cast<uint8_t>(mapped[offset + i]), texels[i]);
+        }
+    }
+    gpu.expect_clean();
 }
