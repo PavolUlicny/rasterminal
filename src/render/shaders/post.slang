@@ -46,7 +46,16 @@ static const uint NOISE_SIZE = 64;
 static const float HALF_MAX = 65504.0;
 // The variant (gpu::Post): the supersample factor, whether FXAA follows, and the frame's
 // gpu::Overlay.
+#ifdef FIXED_SUPERSAMPLE
+// MSL cannot size post_transparent's shared memory by a function constant, so Metal builds it once
+// per factor. slangc rejects a loop it can see runs no times, so at a factor of 1 the sums over the
+// samples after the first are left out.
+static const uint SUPERSAMPLE = FIXED_SUPERSAMPLE;
+#define LATER_SAMPLES (FIXED_SUPERSAMPLE > 1)
+#else
 [vk::constant_id(0)] const uint SUPERSAMPLE = 1;
+#define LATER_SAMPLES 1
+#endif
 [vk::constant_id(1)] const bool FXAA = false;
 [vk::constant_id(2)] const uint OVERLAY = 0;
 // The frame's Wireframe lines (gpu::WireLines), and whether its shading pass ran.
@@ -314,10 +323,12 @@ void post(uint3 id: SV_DispatchThreadID)
         return;
     }
     float4 sum = opaque_sample(sample_of(id.xy, 0));
+#if LATER_SAMPLES
     for (uint k = 1; k < SUPERSAMPLE * SUPERSAMPLE; ++k)
     {
         sum += opaque_sample(sample_of(id.xy, k));
     }
+#endif
     finish(id.xy, sum);
 }
 
@@ -372,10 +383,12 @@ void post_transparent(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, ui
             // sample_of's order.
             const uint row = block.y - (band * BAND);
             float4 sum = composites[row][block.x];
+#if LATER_SAMPLES
             for (uint k = 1; k < SUPERSAMPLE * SUPERSAMPLE; ++k)
             {
                 sum += composites[row + (k / SUPERSAMPLE)][block.x + (k % SUPERSAMPLE)];
             }
+#endif
             finish(uint2(id.x, push.first_row + id.y), sum);
         }
     }
