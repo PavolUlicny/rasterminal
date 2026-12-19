@@ -112,20 +112,21 @@ jobs:
               build_type: Debug,
               portable: OFF,
             }
+          # Named rather than macos-latest, so an image change cannot change the GPU under test.
           - {
-              os: macos-latest,
+              os: macos-26,
               label: appleclang,
               build_type: Release,
               portable: OFF,
             }
           - {
-              os: macos-latest,
+              os: macos-26,
               label: appleclang,
               build_type: Release,
               portable: ON,
             }
           - {
-              os: macos-latest,
+              os: macos-26,
               label: appleclang,
               build_type: Debug,
               portable: OFF,
@@ -228,11 +229,22 @@ jobs:
           ./vulkaninfo.exe --summary
           echo "RASTERMINAL_REQUIRE_GPU=1" >> "$GITHUB_ENV"
 
+      # GPU tests run on the runner's paravirtual Apple GPU under Metal's API validation, which aborts
+      # on any error. Its shader validation stays off: on that device it reports every bindless
+      # sample as a texture usage mismatch and reads zeros. Real hardware runs it outside CI.
+      - name: Metal validation
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        run: |
+          echo "MTL_DEBUG_LAYER=1" >> "$GITHUB_ENV"
+          echo "MTL_DEBUG_LAYER_ERROR_MODE=assert" >> "$GITHUB_ENV"
+          echo "RASTERMINAL_REQUIRE_GPU=1" >> "$GITHUB_ENV"
+
       - name: Configure
         run: >
           cmake -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           -DRASTERMINAL_PORTABLE=${{ matrix.portable }}
           -DRASTERMINAL_STATIC_LIBSTDCXX=${{ matrix.static_libstdcxx || 'OFF' }}
+          ${{ runner.os == 'macOS' && runner.arch == 'ARM64' && '-DRASTERMINAL_REQUIRE_METALLIB=ON' || '' }}
           ${{ matrix.cc  && format('-DCMAKE_C_COMPILER={0}',   matrix.cc)  || '' }} ${{ matrix.cxx
           && format('-DCMAKE_CXX_COMPILER={0}', matrix.cxx) || '' }} ${{ matrix.msvc_runtime
           && format('-DCMAKE_MSVC_RUNTIME_LIBRARY={0}', matrix.msvc_runtime) || '' }} ${{ matrix.toolset
@@ -342,6 +354,37 @@ jobs:
           Compress-Archive -Path $stage -DestinationPath "$stage.zip"
           $files = (Get-ChildItem -Recurse -File $stage).Count
           if ($files -ne 4) { throw "the package holds $files files, not 4" }
+
+      # release.yml's macOS smoke test and packaging, as its build job runs them.
+      - name: Smoke test and package (macOS release)
+        if: >-
+          runner.os == 'macOS' && runner.arch == 'ARM64'
+          && matrix.build_type == 'Release' && matrix.portable == 'ON'
+        run: |
+          set -euo pipefail
+          tools/smoke_release.sh build/rasterminal metal
+          stage=rasterminal-ci-macos-arm64
+          mkdir "$stage"
+          cp build/rasterminal LICENSE THIRD_PARTY_NOTICES README.md "$stage"/
+          tar --no-mac-metadata --no-xattrs -czf "$stage.tar.gz" "$stage"
+          tar tzf "$stage.tar.gz"
+          test "$(tar tzf "$stage.tar.gz" | grep -c '[^/]$')" -eq 4
+
+      # The release build kind, for the tests and parity on a real Apple GPU, since the runner's GPU
+      # is paravirtual.
+      - name: Upload the Metal release binaries
+        if: >-
+          runner.os == 'macOS' && runner.arch == 'ARM64'
+          && matrix.build_type == 'Release' && matrix.portable == 'ON'
+        uses: actions/upload-artifact@v7
+        with:
+          name: metal-release-binaries
+          path: |
+            build/rasterminal
+            build/rasterminal_tests
+            build/rasterminal_compare
+          if-no-files-found: error
+          retention-days: 3
 
   # MinGW-w64 builds the PE target with the GNU flags and embeds the manifest through a resource
   # script, which no MSVC job covers. UCRT64 links the same C runtime as MSVC, and -static leaves

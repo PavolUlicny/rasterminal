@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run a release binary the way a first user would: a headless bench and a PNG render of a cube on
-# the CPU backend and, when GPU is given, on the Vulkan device whose name contains it, such as
-# llvmpipe for lavapipe.
+# the CPU backend and, when GPU is given, on the device that --gpu GPU selects, such as llvmpipe
+# for lavapipe or metal for the first Metal device.
 #   tools/smoke_release.sh BINARY [GPU]
 set -eu
 
