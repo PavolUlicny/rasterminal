@@ -10,7 +10,7 @@
 
 **A 3D model viewer for the terminal.**
 
-rasterminal opens glTF, FBX, OBJ, PLY, STL and 40 more formats and draws them in the terminal with physically based shading, image-based lighting, shadows and animation. It renders on the GPU through Vulkan, or on the CPU when no usable GPU is present, and shows the image through kitty graphics, sixel or Unicode half-blocks. It needs no display server, so it works over SSH.
+rasterminal opens glTF, FBX, OBJ, PLY, STL and 40 more formats and draws them in the terminal with physically based shading, image-based lighting, shadows and animation. It renders on the GPU through Metal on Macs with Apple silicon and through Vulkan elsewhere, or on the CPU when no usable GPU is present, and shows the image through kitty graphics, sixel or Unicode half-blocks. It needs no display server, so it works over SSH.
 
 ![rasterminal spinning a boombox, then turning on shadows, the Solid style and the normals view](assets/demo.gif)
 
@@ -47,25 +47,36 @@ Each [release](https://github.com/PavolUlicny/rasterminal/releases) has one exec
 | Platform | Architecture | Archive |
 | --- | --- | --- |
 | Linux | x86_64, arm64 | `.tar.gz` |
+| macOS | arm64 | `.tar.gz` |
 | Windows | x86_64 | `.zip` |
 
-Linux binaries statically link libstdc++ and libgcc and need glibc 2.28 or newer, as on RHEL 8, Debian 10 and Ubuntu 20.04. Windows binaries statically link the C runtime.
+Linux binaries statically link libstdc++ and libgcc and need glibc 2.28 or newer, as on RHEL 8, Debian 10 and Ubuntu 20.04. The macOS binary needs Apple silicon and macOS 13.3 or newer. Windows binaries statically link the C runtime.
 
-rasterminal loads Vulkan when it starts. Without a Vulkan loader, a driver or a GPU that has the features it needs, it renders on the CPU and says why. On Linux the loader is `libvulkan.so.1`, from a package such as `libvulkan1`; on Windows the GPU driver installs it.
+The macOS binary's GPU backend draws with Metal, which needs nothing installed. Elsewhere rasterminal loads Vulkan when it starts. Without a Vulkan loader, a driver or a GPU that has the features it needs, it renders on the CPU and says why. On Linux the loader is `libvulkan.so.1`, from a package such as `libvulkan1`; on Windows the GPU driver installs it.
+
+Replace `<platform>` with `linux-x86_64`, `linux-arm64` or `macos-arm64`:
 
 ```sh
-tar xzf rasterminal-<version>-linux-<arch>.tar.gz
-cd rasterminal-<version>-linux-<arch>
+tar xzf rasterminal-<version>-<platform>.tar.gz
+cd rasterminal-<version>-<platform>
 ./rasterminal <model>
+```
+
+The macOS binary is not signed or notarized. If macOS refuses to run it because it was downloaded, check the archive against the release's `checksums.txt`, then remove the quarantine attribute:
+
+```sh
+xattr -d com.apple.quarantine rasterminal
 ```
 
 On Windows, extract the `.zip` and run `rasterminal.exe` in Windows Terminal or another terminal with UTF-8 and ANSI escape support. Legacy `cmd.exe` is not supported. Paths of 260 characters or longer open only when [long paths are enabled](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation#enable-long-paths-in-windows-10-version-1607-and-later) in Windows.
 
-macOS has no release binary until rasterminal has a native Metal backend. Build it from source: the CPU backend runs everywhere, and the GPU backend runs through a Vulkan driver for Metal such as KosmicKrisp, which the LunarG Vulkan SDK for macOS includes and which needs Apple silicon and macOS 26 or newer. MoltenVK does not work, because it lacks geometry shaders.
+Intel Macs have no release binary. A source build runs there, on the CPU backend: the GPU backend needs Vulkan on an Intel Mac, and MoltenVK lacks the geometry shaders it uses. On Apple silicon, `--gpu vulkan` uses a Vulkan driver in place of Metal, such as KosmicKrisp, which the LunarG Vulkan SDK for macOS includes and which needs macOS 26 or newer.
 
 ## Build from source
 
 You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang, AppleClang, MSVC, clang-cl and MinGW-w64 are supported. macOS builds need macOS 13.3 or newer. Every library is in the repository.
+
+On Apple silicon the build compiles the Metal shaders with Xcode's `metal` compiler when it works; Xcode 26 and later install it with `xcodebuild -downloadComponent MetalToolchain`. Without it the build embeds the shader source instead, which macOS compiles when rasterminal first uses each shader, so the first start, and the first after a macOS update, takes longer. Universal macOS builds need `-DRASTERMINAL_GPU=OFF`.
 
 The GPU backend's shaders are written in [Slang](https://shader-slang.org/) and compiled at build time by slangc 2026.22.1, the only version the build accepts. `tools/install_slangc.sh` downloads that release for Linux, macOS or Windows (under Git Bash or MSYS2), checks its SHA-256, unpacks it and prints its `bin` directory. CMake finds slangc on `PATH`, under `$SLANG_DIR`, in `~/.local/opt/slang-2026.22.1` (`%USERPROFILE%\.local\opt\slang-2026.22.1` on Windows), or at `-DRASTERMINAL_SLANGC=/path/to/slangc`. On musl systems such as Alpine, the Linux slangc needs the `gcompat` and `libstdc++` packages. Without slangc, configuring fails with a message that says where to get it; `-DRASTERMINAL_GPU=OFF` builds the CPU backend alone. 32-bit builds always leave out the GPU backend.
 
@@ -242,7 +253,7 @@ Loaders read each file into one scene description. A preparation step turns it i
 
 Two backends render that frame, and both use a visibility buffer: they first draw which triangle covers each pixel, then shade every pixel once.
 
-- The GPU backend runs on Vulkan 1.2. Its shaders are written in Slang, compiled to SPIR-V at build time and built into the binary. It needs geometry shaders, descriptor indexing and multi-draw indirect, so Raspberry Pi 4 and 5, Mali, PowerVR and Intel Ivy Bridge to Broadwell GPUs on Linux use the CPU backend. Transparent surfaces go into per-pixel fragment lists that are sorted before blending.
+- The GPU backend runs on Metal on Macs with Apple silicon and on Vulkan 1.2. Its shaders are written in Slang, compiled at build time to SPIR-V for Vulkan and to Metal libraries for Metal, and built into the binary. On Vulkan it needs geometry shaders, descriptor indexing and multi-draw indirect, so Raspberry Pi 4 and 5, Mali, PowerVR and Intel Ivy Bridge to Broadwell GPUs on Linux use the CPU backend. On Metal it needs macOS 13.3 or newer. When a Mac has both, the device list puts the Metal device before the Vulkan one, and `--gpu` picks a device by index, by part of its name, or by API with `metal` or `vulkan`. Transparent surfaces go into per-pixel fragment lists that are sorted before blending.
 - The CPU backend bins triangles into tiles, rasterizes and shades them on every thread, eight pixels at a time, with AVX2 or NEON where the CPU has them. Transparent surfaces are sorted exactly per pixel, as on the GPU.
 
 The shading formulas are written once, in a subset of Slang that also compiles as C++, so both backends share the same BRDF, light, shadow, tone mapping and anti-aliasing math. Parity tests render a fixed set of scenes on both backends and compare the images. The two match apart from small differences in edge coverage, texture filtering and floating-point precision.

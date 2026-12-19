@@ -35,11 +35,19 @@ to the backends still has to pass with the GPU backend before it merges.
 Every build with slangc also compiles each shader to MSL and checks its Metal binding table and
 buffer layouts against the SPIR-V (`cmake/shader_tables.cmake`), so a shader change that breaks
 Metal fails on every platform. Pass code names the generated `render::gpu::Shader` constants
-(`shaders::post`), which carry the Metal data in macOS arm64 builds. Those builds compile the MSL
-to metallibs when configure finds Apple's Metal compiler working, and embed the MSL otherwise;
-`-DRASTERMINAL_REQUIRE_METALLIB=ON` makes a missing compiler a configure error.
+(`shaders::post`), which carry the Metal data in macOS arm64 builds.
 
-The GPU tests skip when no Vulkan device is present. Mesa's lavapipe driver runs them on any
+On macOS the GPU backend runs on Metal in arm64 builds only. An x86_64 build's GPU backend is
+Vulkan alone, and a universal build with the GPU backend fails at configure. arm64 builds compile
+the MSL to metallibs when configure finds Xcode's `metal` compiler working; Xcode 26 and later
+install it as a separate component (`xcodebuild -downloadComponent MetalToolchain`). Without it
+the build embeds the MSL, which the device compiles on first use, so the first start after a
+shader change or a macOS update is slower. `-DRASTERMINAL_REQUIRE_METALLIB=ON`, which CI and
+the release set, makes a missing compiler a configure error. Configure caches the result: after
+installing or removing the compiler, `cmake -U RASTERMINAL_METALLIB build` clears it and
+configures again.
+
+The GPU tests skip when no GPU device is present. Mesa's lavapipe driver runs them on any
 machine, and CI uses it: install it, point `VK_DRIVER_FILES` at its ICD file and set
 `RASTERMINAL_REQUIRE_GPU=1` so a missing device fails instead of skipping. The Vulkan loader
 ignores `VK_DRIVER_FILES` in an elevated Windows process; there, add the ICD file's path as a
@@ -49,6 +57,25 @@ tests fail on any message it sends. CI also sets `VK_KHRONOS_VALIDATION_VALIDATE
 its synchronization checks. Under ASan, pass `LSAN_OPTIONS=suppressions=tests/lsan-vulkan.supp`
 (an absolute path): the process keeps its Vulkan instance until exit, so the layer's state is
 still allocated then.
+
+On a Mac with Apple silicon the GPU tests run on the Metal device, first in the device list.
+Metal has no message callback: its validation layers read the environment when the first device
+is created, and the tests fail only when a layer aborts the process. Set `MTL_DEBUG_LAYER=1` and
+`MTL_DEBUG_LAYER_ERROR_MODE=assert` for API validation, and `MTL_SHADER_VALIDATION=1`,
+`MTL_SHADER_VALIDATION_TEXTURE_USAGE=1`, `MTL_SHADER_VALIDATION_ABORT_ON_FAULT=1` and
+`MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1` for shader validation. The texture usage check is the
+one that reports a texture a shader read without the device making it resident. On macOS 15 and
+later the device keeps every resource in a residency set, so run the tests a second time with
+`RASTERMINAL_GPU_METAL_RESIDENCY=fallback` to cover the path older systems take. CI runs API
+validation alone: the hosted runners' GPU is paravirtual, has no residency sets or timestamps, and
+its shader validation reports every bindless texture read as a usage mismatch. To run the tests
+on Vulkan on a Mac, install a Vulkan loader and KosmicKrisp, point `VK_DRIVER_FILES` at
+KosmicKrisp's ICD file and set `RASTERMINAL_GPU_DEVICE=vulkan`, or set
+`RASTERMINAL_GPU_HIDE_METAL=1` so the list holds Vulkan devices alone, as on other systems.
+
+Sanitizer builds take their flags from `CFLAGS`, `CXXFLAGS` and `LDFLAGS` at configure time, as
+CI's sanitizer jobs pass them. On macOS arm64, put them in `OBJCXXFLAGS` too: CMake compiles the
+Metal layer as Objective-C++, which reads neither the C nor the C++ flags.
 
 Editors running clangd need no compilation database: clangd reads `compile_flags.txt` and
 `.clangd`. The embedded shaders and assets are headers the build generates, which clangd finds in
@@ -104,7 +131,10 @@ header-only dependency links nothing. CI runs it.
 | `app` | The executable, in `src/app/terminal/` | every module |
 
 Within `render`, the CPU backend in `src/render/cpu/` and the GPU backend in `src/render/gpu/`
-include nothing from each other, and only `src/render/gpu/vulkan/` sees the Vulkan API.
+include nothing from each other. Only `src/render/gpu/vulkan/` sees the Vulkan API, and only
+`src/render/gpu/metal/` sees Metal and Apple's other frameworks; `tools/check_layers.py` checks
+both. The rest of the GPU backend reaches either API through `src/render/gpu/layer.h`, apart from
+device selection, which lists and creates devices through each API's `create.h`.
 
 `CMakeLists.txt` lists files explicitly: add a source to its module's `SOURCES` and a test to
 `rasterminal_tests`. Vendored C files go in the `rasterminal_c` library, built with C-only
@@ -129,7 +159,10 @@ In `src/`, only `src/platform/` includes OS headers (`<windows.h>`, `<unistd.h>`
 pragmas and inlining attributes, stays next to the code that uses it. So do C library
 extensions that differ by platform, such as the locale-aware number parsers in
 `src/import/numbers.cpp`, and workarounds for a vendored library's platform gaps, such
-as the Windows lock around libwebp in `src/import/decode/webp.cpp`.
+as the Windows lock around libwebp in `src/import/decode/webp.cpp`. Graphics API code that exists
+for one OS stays in that API's directory, such as the Metal layer and the Vulkan loader search on
+macOS. The app's `main` branches on macOS arm64 too, to set Metal's validation variables before
+any thread starts.
 
 Headers use `.h`.
 
@@ -193,7 +226,9 @@ A constant both backends use lives in one header, never in two places.
 2. Add its option to the options table and its key, if any, to the bindings. The viewer turns
    them into the look in `src/frame/look.h`, which both backends read.
 3. Implement the GPU half: the shaders in `src/render/shaders/` and the host code in
-   `src/render/gpu/`. Only `src/render/gpu/vulkan/` calls Vulkan.
+   `src/render/gpu/`. Only `src/render/gpu/vulkan/` calls Vulkan and only
+   `src/render/gpu/metal/` calls Metal; the passes record through `src/render/gpu/layer.h`, so
+   they run on both.
 4. Implement the CPU half in `src/render/cpu/`. Hot loops go in the `*_isa.cpp` files, which
    build once per ISA level (baseline, AVX2, NEON). In optimized builds the test suite runs
    `tools/check_isa_objects.py`, which fails when raised code leaks out of its level, and

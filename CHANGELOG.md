@@ -9,15 +9,15 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-This release replaces the renderer. rasterminal now draws with a Vulkan GPU backend, or with a CPU backend that has the same features on machines without a usable GPU. Both shade physically based materials lit by a built-in studio environment, and both use the lights, cameras and animation stored in the file. The two backends draw the same image, apart from small differences in edge coverage, texture filtering and floating-point precision. Most options and keys changed, and the old names were removed without aliases. The Removed section maps each old option to its replacement.
+This release replaces the renderer. rasterminal now draws with a GPU backend on Vulkan and Metal, or with a CPU backend that has the same features on machines without a usable GPU. Both shade physically based materials lit by a built-in studio environment, and both use the lights, cameras and animation stored in the file. The two backends draw the same image, apart from small differences in edge coverage, texture filtering and floating-point precision. Most options and keys changed, and the old names were removed without aliases. The Removed section maps each old option to its replacement.
 
 ### Added
 
 #### Rendering
 
-- A GPU backend on Vulkan 1.2, with shaders written in Slang and compiled into the binary. rasterminal loads Vulkan at run time, so the same binary starts on machines without a Vulkan loader. The backend needs geometry shaders, descriptor indexing and multi-draw indirect, so Raspberry Pi 4 and 5, Mali, PowerVR and Intel Ivy Bridge to Broadwell GPUs on Linux use the CPU backend.
+- A GPU backend on Vulkan 1.2 and, on Macs with Apple silicon, on Metal, with shaders written in Slang and compiled into the binary. rasterminal loads Vulkan at run time, so the same binary starts on machines without a Vulkan loader. On Vulkan the backend needs geometry shaders, descriptor indexing and multi-draw indirect, so Raspberry Pi 4 and 5, Mali, PowerVR and Intel Ivy Bridge to Broadwell GPUs on Linux use the CPU backend. On Metal it needs Apple silicon and macOS 13.3 or newer, so Intel Macs use the CPU backend.
 - A CPU backend that rasterizes in tiles on every thread and shades eight pixels at a time. Release builds carry baseline and AVX2 kernels on x86-64 and NEON kernels on arm64, and pick the best one the CPU runs.
-- `--backend auto|gpu|cpu` chooses the backend. `auto`, the default, uses the first hardware GPU and falls back to the CPU backend with a note that says why. `--gpu` picks a device by index or by part of its name. Software Vulkan devices such as lavapipe run only when `--gpu` selects them.
+- `--backend auto|gpu|cpu` chooses the backend. `auto`, the default, uses the first hardware GPU and falls back to the CPU backend with a note that says why. `--gpu` picks a device by index into one list of every API's devices, Metal's first, by part of its name, or by API with `metal` or `vulkan`. Software Vulkan devices such as lavapipe run only when `--gpu` selects them.
 - When the GPU device is lost, rasterminal reloads the scene on a new device. After a second loss, or when no new device comes up, it continues on the CPU backend. Textures that do not fit the GPU's memory budget shrink to fit, with a note.
 - Physically based shading for glTF metallic-roughness and specular-glossiness materials, with normal, occlusion and emissive maps, `KHR_materials_emissive_strength`, `KHR_materials_ior` and unlit materials. Phong materials from OBJ, FBX and Assimp formats are converted to the same model. Lightmaps that Assimp formats such as Collada store multiply the lit surface.
 - Image-based lighting. The default environment is the Studio Kontrast 04 HDRI from Poly Haven, built into the binary. `--environment` loads an equirectangular image in any format `--formats` lists, or `none`; `--environment-intensity` and `--environment-rotation` adjust it. glTF files with `EXT_lights_image_based` light the scene with their own environment.
@@ -57,7 +57,7 @@ This release replaces the renderer. rasterminal now draws with a Vulkan GPU back
 - `--output PATH` renders a PNG headless and exits; `-` writes it to stdout, and `--size` sets its size. A name with `{frame}` renders an animation as an image sequence at `--output-fps`. Names take the templates `{model}`, `{n}`, `{frame}`, `{frame:4}` and `{date}`.
 - `--sixel-colors auto|N|MIN-MAX` sets the sixel palette size. A range lets each scene take a size within it; `auto`, the default, is 24 to 64 colors.
 - `--bench-graphics kitty|sixel|blocks` makes `--bench` also encode each frame for that protocol and report the encode time and bytes per frame. Kitty uses direct transport, the path a remote session takes.
-- `--bench-json` prints the bench report as JSON on stdout, and `--gpu-validation` runs the GPU backend under the Khronos validation layer.
+- `--bench-json` prints the bench report as JSON on stdout, and `--gpu-validation` runs the GPU backend under the Khronos validation layer on Vulkan, or under Metal's API and shader validation.
 
 #### Loading
 
@@ -71,7 +71,7 @@ This release replaces the renderer. rasterminal now draws with a Vulkan GPU back
 
 #### Platforms
 
-- Release binaries for Linux arm64, next to Linux x86_64 and Windows x86_64.
+- Release binaries for Linux arm64, next to Linux x86_64, macOS arm64 and Windows x86_64.
 
 ### Changed
 
@@ -128,7 +128,6 @@ Removed options are unknown-option errors. Where a replacement exists:
 | `--color 24bit` | `--color truecolor` |
 
 - The lighting modes, the six wireframe colors and the black, gray and white background presets, with their keys.
-- The macOS release binary. macOS returns to the releases with a native Metal backend; until then, macOS builds from source.
 
 ### Fixed
 

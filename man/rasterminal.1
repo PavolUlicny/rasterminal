@@ -32,9 +32,10 @@ rasterminal \- view 3D models in the terminal
 .B rasterminal
 loads 3D models and shows them in the terminal, with physically based
 materials, image-based lighting, the file's own lights and cameras, shadows and
-animation. It renders on the GPU through Vulkan or on the CPU, and draws the
-image through the kitty graphics protocol, sixel graphics or Unicode half-block
-characters, whichever the terminal supports.
+animation. It renders on the GPU, through Metal on Macs with Apple silicon and
+through Vulkan elsewhere, or on the CPU, and draws the image through the kitty
+graphics protocol, sixel graphics or Unicode half-block characters, whichever the
+terminal supports.
 .PP
 Each
 .I FILE
