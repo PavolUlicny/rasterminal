@@ -384,6 +384,11 @@ if(RASTERMINAL_GPU AND APPLE)
     rasterminal_check_metallib()
   endif()
 endif()
+# The Metal layer is Objective-C++. CMake gives that language only CMAKE_OBJCXX_FLAGS, not the C++
+# flags, so sanitizer and other flags for the whole build need both.
+if(RASTERMINAL_METAL)
+  enable_language(OBJCXX)
+endif()
 
 # MSVC-style compilers have no -march=native, so their machine-specific tier is /arch:AVX2 where
 # the build machine has AVX2 and the extensions Haswell brought with it; elsewhere, and when cross
@@ -788,13 +793,22 @@ if(RASTERMINAL_GPU)
     src/render/gpu/scene_geometry.cpp
     src/render/gpu/scene_materials.cpp
     src/render/gpu/selection.cpp
-    src/render/gpu/metal/stub.cpp
     src/render/gpu/shading.cpp
     src/render/gpu/shadows.cpp
     src/render/gpu/transparency.cpp
     src/render/gpu/visibility.cpp
     src/render/gpu/wire_lines.cpp)
   list(APPEND RASTERMINAL_RENDER_LIBS rasterminal_vulkan rasterminal_c)
+  if(RASTERMINAL_METAL)
+    list(APPEND RASTERMINAL_RENDER_SOURCES
+      src/render/gpu/metal/device.mm
+      src/render/gpu/metal/formats.mm
+      src/render/gpu/metal/passes.mm
+      src/render/gpu/metal/pipelines.mm)
+    list(APPEND RASTERMINAL_RENDER_LIBS "-framework Metal" "-framework Foundation")
+  else()
+    list(APPEND RASTERMINAL_RENDER_SOURCES src/render/gpu/metal/stub.cpp)
+  endif()
   # VMA's implementation is vendored code: its warnings are not ours.
   set_source_files_properties(src/render/gpu/vulkan/vma.cpp
     PROPERTIES COMPILE_OPTIONS "$<IF:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,/w,-w>")
@@ -805,6 +819,8 @@ rasterminal_module(render
   SOURCES ${RASTERMINAL_RENDER_SOURCES}
   USES frame prep scene platform math
   LIBS ${RASTERMINAL_RENDER_LIBS})
+# CMake has no property for automatic reference counting.
+target_compile_options(rasterminal_render PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 # The dithering noise, which each backend keeps its own copy of.
 rasterminal_embed(rasterminal_render NAME assets NAMESPACE assets
   ITEMS "blue_noise_rgba|${PROJECT_SOURCE_DIR}/assets/blue_noise_64_rgba.bin|u8")

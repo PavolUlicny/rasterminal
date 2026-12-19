@@ -11,14 +11,15 @@ Diagnostics:
 ---
 # Prevent clangd from treating standalone headers as Objective-C++.
 If:
-  PathExclude: .*\.mm
+  PathExclude: .*\.mm|src/render/gpu/metal/device\.h
 CompileFlags:
   Add:
     - -xc++
 ---
 # The Metal backend's sources are Objective-C++ with ARC, which CMake adds only for that language.
+# Its device header declares Objective-C types and is included only by those sources.
 If:
-  PathMatch: .*\.mm
+  PathMatch: .*\.mm|src/render/gpu/metal/device\.h
 CompileFlags:
   Add:
     - -xobjective-c++
