@@ -104,8 +104,7 @@ struct Clip
 [[vk::binding(11, 0)]] StructuredBuffer<Material> materials;
 // gpu::GROUND_BINDING: frame::GroundPlane's center and half extent.
 [[vk::binding(18, 0)]] StructuredBuffer<float4> ground;
-[[vk::binding(0, 1)]] Texture2D<float4> textures[];
-[[vk::binding(1, 1)]] SamplerState samplers[];
+#include "bindless.slang"
 
 // A triangle's corners and the pixel's perspective-correct barycentrics with their derivatives
 // along the pixel x and y axes.
@@ -220,8 +219,8 @@ float4 sample_slot(Primitive primitive, Corners c, Slot slot)
         return float4(1.0, 1.0, 1.0, 1.0);
     }
     const Uv t = uv_of(primitive, c, slot);
-    return textures[NonUniformResourceIndex(slot.info.x)].SampleGrad(
-        samplers[NonUniformResourceIndex(slot.info.y)], t.uv, t.ddx, t.ddy);
+    return bindless_texture(NonUniformResourceIndex(slot.info.x)).SampleGrad(
+        bindless_sampler(NonUniformResourceIndex(slot.info.y)), t.uv, t.ddx, t.ddy);
 }
 
 float channel_of(float4 texel, uint channel)

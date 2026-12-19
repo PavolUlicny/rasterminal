@@ -40,7 +40,7 @@ struct Push
 [[vk::binding(32, 0)]] [format("r32ui")] RWTexture2D<uint> pixels;
 [[vk::binding(38, 0)]] [format("r32ui")] RWTexture2D<uint> plane;
 [[vk::binding(39, 0)]] [format("r8ui")] RWTexture2D<uint> alpha_plane;
-[[vk::binding(0, 1)]] Texture2D<float4> textures[];
+#include "bindless.slang"
 
 float3 color_at(int2 p)
 {
@@ -167,7 +167,7 @@ void fxaa(uint3 id: SV_DispatchThreadID)
     else
     {
         // As post.slang reads the noise.
-        const float4 texel = textures[NOISE_SLOT].Load(int3(int2(id.xy % NOISE_SIZE), 0));
+        const float4 texel = bindless_texture(NOISE_SLOT).Load(int3(int2(id.xy % NOISE_SIZE), 0));
         const float3 noise = floor((texel.xyz * 255.0) + 0.5);
         codes = float3(dither_code(c.x, noise.x), dither_code(c.y, noise.y), dither_code(c.z, noise.z));
     }

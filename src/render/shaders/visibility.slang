@@ -263,11 +263,11 @@ void shadow_map_masked(
 // Writes the id and the stored depth of one texel: id x, id y, depth bits.
 [shader("compute")]
 [numthreads(1, 1, 1)]
-void visibility_probe([[vk::binding(0, 1)]] uniform Texture2D<float> textures[])
+void visibility_probe()
 {
     const uint2 pixel = uint2(probe_push.x, probe_push.y);
     const uint2 id = ids[pixel];
     probe_out[0] = id.x;
     probe_out[1] = id.y;
-    probe_out[2] = asuint(textures[probe_push.depth_slot].Load(int3(int2(pixel), 0)));
+    probe_out[2] = asuint(bindless_depth(probe_push.depth_slot).Load(int3(int2(pixel), 0)));
 }

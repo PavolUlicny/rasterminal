@@ -54,7 +54,7 @@ struct AoFrame
 
 float stored_depth(int2 q)
 {
-    return textures[DEPTH_SLOT].Load(int3(q, 0)).x;
+    return bindless_texture(DEPTH_SLOT).Load(int3(q, 0)).x;
 }
 
 // The view-space position of pixel `q` with stored depth `depth`, at its center.

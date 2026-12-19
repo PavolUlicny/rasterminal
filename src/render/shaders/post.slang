@@ -88,10 +88,7 @@ struct Push
 [[vk::binding(39, 0)]] [format("r8ui")] RWTexture2D<uint> alpha_plane;
 // gpu::WIRE_BINDING: the Wireframe lines' coverage.
 [[vk::binding(41, 0)]] [format("r16f")] RWTexture2D<float> wire;
-// Flat and cube textures share the bindless table (see shade.slang).
-[[vk::binding(0, 1)]] Texture2D<float4> textures[];
-[[vk::binding(0, 1)]] TextureCube<float4> cubes[];
-[[vk::binding(1, 1)]] SamplerState samplers[];
+#include "bindless.slang"
 
 float3 tonemap(float3 c)
 {
@@ -119,7 +116,7 @@ uint pack(uint2 out, float3 e, uint a)
     else
     {
         // The texture is RGBA8 unorm: scaling back by 255 and rounding gives the texel's bytes.
-        const float4 texel = textures[NOISE_SLOT].Load(int3(int2(out % NOISE_SIZE), 0));
+        const float4 texel = bindless_texture(NOISE_SLOT).Load(int3(int2(out % NOISE_SIZE), 0));
         const float3 noise = floor((texel.xyz * 255.0) + 0.5);
         codes = float3(dither_code(e.x, noise.x), dither_code(e.y, noise.y), dither_code(e.z, noise.z));
     }
@@ -133,7 +130,7 @@ float3 environment(uint2 pixel)
     const float3 ray = push.ray_origin.xyz + (push.ray_x.xyz * center.x) + (push.ray_y.xyz * center.y);
     if (push.source == SOURCE_CUBE)
     {
-        return cubes[push.texture].SampleLevel(samplers[push.sampler], ray, 0.0).xyz;
+        return bindless_cube(push.texture).SampleLevel(bindless_sampler(push.sampler), ray, 0.0).xyz;
     }
     if (push.source == SOURCE_EQUIRECT)
     {
@@ -141,7 +138,7 @@ float3 environment(uint2 pixel)
         const float3 d = normalize(ray);
         const float pi = 3.14159265358979;
         const float2 uv = float2(0.5 + (atan2(d.z, d.x) * (0.5 / pi)), acos(clamp(d.y, -1.0, 1.0)) / pi);
-        return textures[push.texture].SampleLevel(samplers[push.sampler], uv, 0.0).xyz;
+        return bindless_texture(push.texture).SampleLevel(bindless_sampler(push.sampler), uv, 0.0).xyz;
     }
     return float3(0.0, 0.0, 0.0);
 }

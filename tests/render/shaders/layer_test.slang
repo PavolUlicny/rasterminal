@@ -37,8 +37,7 @@ float4 solid() : SV_Target
     return push.color;
 }
 
-[[vk::binding(0, 1)]] Texture2D<float4> textures[];
-[[vk::binding(1, 1)]] SamplerState samplers[];
+#include "bindless.slang"
 
 // Samples texture slot 0 through sampler slot 0 at the centers of a one-row texture's `count`
 // texels, four words of float bits per texel.
@@ -48,7 +47,7 @@ void sample_row(uint3 id: SV_DispatchThreadID)
 {
     if (id.x < push.count)
     {
-        const float4 texel = textures[0].SampleLevel(samplers[0], float2((id.x + 0.5) / push.count, 0.5), 0.0);
+        const float4 texel = bindless_texture(0).SampleLevel(bindless_sampler(0), float2((id.x + 0.5) / push.count, 0.5), 0.0);
         values[(id.x * 4) + 0] = asuint(texel.x);
         values[(id.x * 4) + 1] = asuint(texel.y);
         values[(id.x * 4) + 2] = asuint(texel.z);

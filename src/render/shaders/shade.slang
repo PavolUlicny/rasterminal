@@ -142,11 +142,6 @@ struct ShadowMapRecord
 [[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
 // gpu::AO_BINDING: the denoised visibility as 8-bit codes.
 [[vk::binding(37, 0)]] [format("r8ui")] RWTexture2D<uint> ao_codes;
-// The bindless table holds flat and cube textures in one array of sampled images, so it is
-// declared once per kind, here and in surface.slang; the build allows the overlap
-// (CMakeLists.txt).
-[[vk::binding(0, 1)]] TextureCube<float4> cubes[];
-[[vk::binding(0, 1)]] Texture2DArray<float> map_textures[];
 
 // The material at the pixel, as lighting and the layer hooks read it.
 struct Surface
@@ -318,11 +313,11 @@ float shadow_visibility(ShadowMapRecord m, float3 q, float3 n, float n_dot_l)
     const float fy = (v - 0.5) - floor(v - 0.5);
     const float layer = float(face);
     const uint slot = m.info.z;
-    const SamplerState nearest = samplers[SHADOW_MAP_SAMPLER];
-    const float4 top_left = lit_in(map_textures[slot].GatherRed(nearest, float3((x0 + 1.0) / size, (y0 + 1.0) / size, layer)), receiver);
-    const float4 top_right = lit_in(map_textures[slot].GatherRed(nearest, float3((x0 + 3.0) / size, (y0 + 1.0) / size, layer)), receiver);
-    const float4 bottom_left = lit_in(map_textures[slot].GatherRed(nearest, float3((x0 + 1.0) / size, (y0 + 3.0) / size, layer)), receiver);
-    const float4 bottom_right = lit_in(map_textures[slot].GatherRed(nearest, float3((x0 + 3.0) / size, (y0 + 3.0) / size, layer)), receiver);
+    const SamplerState nearest = bindless_sampler(SHADOW_MAP_SAMPLER);
+    const float4 top_left = lit_in(bindless_map(slot).GatherRed(nearest, float3((x0 + 1.0) / size, (y0 + 1.0) / size, layer)), receiver);
+    const float4 top_right = lit_in(bindless_map(slot).GatherRed(nearest, float3((x0 + 3.0) / size, (y0 + 1.0) / size, layer)), receiver);
+    const float4 bottom_left = lit_in(bindless_map(slot).GatherRed(nearest, float3((x0 + 1.0) / size, (y0 + 3.0) / size, layer)), receiver);
+    const float4 bottom_right = lit_in(bindless_map(slot).GatherRed(nearest, float3((x0 + 3.0) / size, (y0 + 3.0) / size, layer)), receiver);
     // A footprint lit everywhere is exactly lit, as without the map: the filter's weights can
     // round a last bit away from 1.
     if (all((top_left + top_right + bottom_left + bottom_right) == float4(4.0)))
@@ -449,7 +444,7 @@ float3 solid_radiance(Frame f, Material m, uint instance_index, float3 n, float3
     if (SOLID_MATCAP)
     {
         const float3 n_view = float3(dot(f.view[0].xyz, n), dot(f.view[1].xyz, n), dot(f.view[2].xyz, n));
-        terms = textures[f.slots.w].SampleLevel(samplers[TRILINEAR_CLAMP_SAMPLER], matcap_uv(n_view), 0.0).xy;
+        terms = bindless_texture(f.slots.w).SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), matcap_uv(n_view), 0.0).xy;
     }
     else
     {
@@ -740,11 +735,11 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         const float clamped = max(s.roughness, 0.03);
         const float n_dot_v = clamp(dot(s.n, s.v), 1e-4, 1.0);
         const float3 reflection = to_environment(f, reflect(-s.v, s.n));
-        const float3 prefiltered = cubes[f.slots.x]
-                                       .SampleLevel(samplers[TRILINEAR_CLAMP_SAMPLER], reflection,
+        const float3 prefiltered = bindless_cube(f.slots.x)
+                                       .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), reflection,
                                                     clamped * (SPECULAR_LEVELS - 1.0))
                                        .xyz;
-        const float2 table = textures[f.slots.y].SampleLevel(samplers[TRILINEAR_CLAMP_SAMPLER], float2(n_dot_v, clamped), 0.0).xy;
+        const float2 table = bindless_texture(f.slots.y).SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), float2(n_dot_v, clamped), 0.0).xy;
         const float3 turned = to_environment(f, s.n);
         float3 irradiance = sh_irradiance(sh_of(f.irradiance), turned);
         if (FRAME_SHADOWS && f.shadows.y != NONE)
