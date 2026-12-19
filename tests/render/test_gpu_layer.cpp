@@ -15,8 +15,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 using gpu_test::bytes_of;
@@ -297,6 +300,337 @@ TEST(gpu_layer, timings_name_every_pass)
     ASSERT_TRUE(std::string_view(gpu->timings()[0].pass) == "clear");
     ASSERT_TRUE(gpu->timings()[1].ms >= 0.0);
     gpu.expect_clean();
+}
+
+TEST(gpu_layer, fill_buffer_sets_every_byte_of_its_range)
+{
+    const Gpu gpu;
+    const BufferHandle storage = gpu->create_buffer({ .size = 32, .usage = { .storage = true, .transfer_src = true } });
+    std::vector<uint8_t> bytes(32);
+    for (size_t i = 0; i < bytes.size(); i++)
+    {
+        bytes[i] = static_cast<uint8_t>(i + 1);
+    }
+    gpu->write_buffer(storage, 0, bytes_of(bytes));
+    const BufferHandle readback = readback_buffer(*gpu, 32);
+    const std::array passes = {
+        Pass{ .name = "fill",
+              .accesses = { { .buffer = storage, .usage = Usage::TransferDst } },
+              .record = [=](Commands &c) { c.fill_buffer(storage, 4, 16, 0xAB); } },
+        read_back(storage, readback, 32),
+        host_read(readback),
+    };
+    ASSERT_TRUE(gpu->execute(passes));
+    const auto mapped = gpu->mapped(readback);
+    for (size_t i = 0; i < bytes.size(); i++)
+    {
+        const uint8_t want = i >= 4 && i < 20 ? 0xAB : bytes[i];
+        ASSERT_EQ(static_cast<uint8_t>(mapped[i]), want);
+    }
+    gpu.expect_clean();
+}
+
+TEST(gpu_layer, a_dispatch_with_a_zero_dimension_is_a_no_op)
+{
+    const Gpu gpu;
+    const PipelineHandle fill = gpu->create_pipeline(ComputePipelineDesc{
+        .shader = test_shaders::layer_fill,
+        .push_constant_bytes = 24,
+    });
+    const uint32_t count = 64;
+    const BufferHandle values =
+        gpu->create_buffer({ .size = count * sizeof(uint32_t), .usage = { .storage = true, .transfer_src = true } });
+    const std::vector<uint32_t> before(count, 0x12345678U);
+    gpu->write_buffer(values, 0, bytes_of(before));
+    const BufferHandle readback = readback_buffer(*gpu, count * sizeof(uint32_t));
+    gpu->bind_storage_buffer(0, values);
+    std::array<std::byte, 24> push{};
+    const std::array<uint32_t, 2> words = { count, 3 };
+    std::memcpy(push.data() + 16, words.data(), sizeof(words));
+    const std::array passes = {
+        Pass{ .name = "fill nothing",
+              .accesses = { { .buffer = values, .usage = Usage::StorageWrite } },
+              .record =
+                  [&](Commands &c)
+              {
+                  c.bind(fill);
+                  c.push_constants(push);
+                  c.dispatch(0, 1, 1);
+                  c.dispatch(1, 0, 1);
+                  c.dispatch(1, 1, 0);
+              } },
+        read_back(values, readback, count * sizeof(uint32_t)),
+        host_read(readback),
+    };
+    ASSERT_TRUE(gpu->execute(passes));
+    ASSERT_TRUE(read_words(*gpu, readback, count) == before);
+    gpu.expect_clean();
+}
+
+namespace
+{
+    // What the command rule cases record with, on one device.
+    struct RuleKit
+    {
+        PipelineHandle fill;     // compute, 24 bytes of push constants
+        PipelineHandle draw;     // raster into `target`, 24 bytes of push constants
+        PipelineHandle depth;    // raster, writes depth only
+        PipelineHandle no_push;  // compute without push constants
+        BufferHandle storage;    // 64 bytes, also bound at storage binding 0
+        BufferHandle indices;    // three indices
+        BufferHandle arguments;  // one indexed draw record
+        TextureHandle target;    // 8x8 RGBA8
+        TextureHandle depth_map; // 8x8 D32
+    };
+
+    RuleKit rule_kit(Device &device)
+    {
+        RuleKit kit;
+        kit.fill = device.create_pipeline(ComputePipelineDesc{
+            .shader = test_shaders::layer_fill,
+            .push_constant_bytes = 24,
+        });
+        kit.no_push = device.create_pipeline(ComputePipelineDesc{ .shader = test_shaders::layer_fill });
+        kit.draw = device.create_pipeline(RasterPipelineDesc{
+            .vertex = test_shaders::layer_upper_half,
+            .fragment = test_shaders::layer_solid,
+            .push_constant_bytes = 24,
+            .depth_test = false,
+            .depth_write = false,
+            .color_formats = { Format::RGBA8Unorm },
+            .depth_format = std::nullopt,
+        });
+        kit.depth = device.create_pipeline(RasterPipelineDesc{ .vertex = test_shaders::layer_upper_half });
+        kit.storage =
+            device.create_buffer({ .size = 64, .usage = { .storage = true, .index = true, .transfer_src = true } });
+        device.bind_storage_buffer(0, kit.storage);
+        kit.indices = device.create_buffer({ .size = 12, .usage = { .index = true } });
+        device.write_buffer(kit.indices, 0, bytes_of(std::vector<uint32_t>{ 0, 1, 2 }));
+        kit.arguments = device.create_buffer({ .size = 20, .usage = { .indirect = true } });
+        device.write_buffer(kit.arguments, 0, bytes_of(std::vector<uint32_t>{ 3, 1, 0, 0, 0 }));
+        kit.target =
+            device.create_texture({ .width = 8, .height = 8, .usage = { .color_target = true, .transfer_src = true } });
+        kit.depth_map = device.create_texture(
+            { .format = Format::D32Float, .width = 8, .height = 8, .usage = { .depth_target = true } }
+        );
+        return kit;
+    }
+
+    Pass compute_pass(const RuleKit &kit, std::function<void(Commands &)> record)
+    {
+        return { .name = "compute",
+                 .accesses = { { .buffer = kit.storage, .usage = Usage::StorageReadWrite } },
+                 .record = std::move(record) };
+    }
+
+    Pass raster_pass(const RuleKit &kit, std::function<void(Commands &)> record)
+    {
+        return { .name = "raster",
+                 .accesses = { { .buffer = kit.indices, .usage = Usage::Index },
+                               { .buffer = kit.arguments, .usage = Usage::Indirect } },
+                 .color_targets = { { .texture = kit.target } },
+                 .record = std::move(record) };
+    }
+
+    struct RuleCase
+    {
+        const char *name;
+        std::function<std::vector<Pass>(const RuleKit &)> passes;
+    };
+
+    // Whether a fresh device still runs a compute frame and reads its result back.
+    void expect_a_frame_renders()
+    {
+        const Gpu gpu;
+        const RuleKit kit = rule_kit(*gpu);
+        const BufferHandle readback = readback_buffer(*gpu, 64);
+        std::array<std::byte, 24> push{};
+        const std::array<uint32_t, 2> words = { 16, 2 };
+        std::memcpy(push.data() + 16, words.data(), sizeof(words));
+        const std::array passes = {
+            compute_pass(
+                kit,
+                [&](Commands &c)
+                {
+                    c.bind(kit.fill);
+                    c.push_constants(push);
+                    c.dispatch(1, 1, 1);
+                }
+            ),
+            read_back(kit.storage, readback, 64),
+            host_read(readback),
+        };
+        ASSERT_TRUE(gpu->execute(passes));
+        const auto result = read_words(*gpu, readback, 16);
+        for (uint32_t i = 0; i < 16; i++)
+        {
+            ASSERT_EQ(result[i], i * 2);
+        }
+        gpu.expect_clean();
+    }
+} // namespace
+
+// Commands that break layer.h's pass-kind and order rules throw before reaching the API. The
+// recorder ends its render scope on the way out, so validation sees nothing; the device then
+// reports itself lost, and a new one works.
+TEST(gpu_layer, commands_against_the_pass_rules_throw)
+{
+    const std::array<std::byte, 24> push{};
+    const auto single = [](Pass pass) { return std::vector<Pass>{ std::move(pass) }; };
+    const std::vector<RuleCase> cases = {
+        { "draw_indirect in a compute pass", [&](const RuleKit &k)
+          { return single(compute_pass(k, [=](Commands &c) { c.draw_indirect(k.arguments, 0, 1); })); } },
+        { "draw_indexed_indirect in a compute pass", [&](const RuleKit &k)
+          { return single(compute_pass(k, [=](Commands &c) { c.draw_indexed_indirect(k.arguments, 0, 1); })); } },
+        { "set_scissor in a compute pass",
+          [&](const RuleKit &k) { return single(compute_pass(k, [](Commands &c) { c.set_scissor(0, 0, 1, 1); })); } },
+        { "dispatch in a raster pass",
+          [&](const RuleKit &k)
+          {
+              return single(raster_pass(
+                  k,
+                  [=](Commands &c)
+                  {
+                      c.bind(k.draw);
+                      c.push_constants(push);
+                      c.dispatch(1, 1, 1);
+                  }
+              ));
+          } },
+        { "fill_buffer in a raster pass", [&](const RuleKit &k)
+          { return single(raster_pass(k, [=](Commands &c) { c.fill_buffer(k.storage, 0, 4, 0); })); } },
+        { "copy_buffer in a raster pass", [&](const RuleKit &k)
+          { return single(raster_pass(k, [=](Commands &c) { c.copy_buffer(k.storage, 0, k.storage, 4, 4); })); } },
+        { "copy_texture_to_buffer in a raster pass",
+          [&](const RuleKit &k) {
+              return single(raster_pass(k, [=](Commands &c) { c.copy_texture_to_buffer(k.target, 0, k.storage, 0); }));
+          } },
+        { "push_constants before a bind",
+          [&](const RuleKit &k) { return single(compute_pass(k, [=](Commands &c) { c.push_constants(push); })); } },
+        { "dispatch before a bind",
+          [&](const RuleKit &k) { return single(compute_pass(k, [](Commands &c) { c.dispatch(1, 1, 1); })); } },
+        { "a draw before a bind", [&](const RuleKit &k)
+          { return single(raster_pass(k, [=](Commands &c) { c.draw_indirect(k.arguments, 0, 1); })); } },
+        { "a bind in an earlier pass",
+          [&](const RuleKit &k)
+          {
+              return std::vector<Pass>{
+                  compute_pass(k, [=](Commands &c) { c.bind(k.no_push); }),
+                  compute_pass(k, [](Commands &c) { c.dispatch(1, 1, 1); }),
+              };
+          } },
+        { "dispatch with push constants owed",
+          [&](const RuleKit &k)
+          {
+              return single(compute_pass(
+                  k,
+                  [=](Commands &c)
+                  {
+                      c.bind(k.fill);
+                      c.dispatch(1, 1, 1);
+                  }
+              ));
+          } },
+        { "dispatch after a bind discarded the push constants",
+          [&](const RuleKit &k)
+          {
+              return single(compute_pass(
+                  k,
+                  [=](Commands &c)
+                  {
+                      c.bind(k.fill);
+                      c.push_constants(push);
+                      c.bind(k.fill);
+                      c.dispatch(1, 1, 1);
+                  }
+              ));
+          } },
+        { "a draw with push constants owed",
+          [&](const RuleKit &k)
+          {
+              return single(raster_pass(
+                  k,
+                  [=](Commands &c)
+                  {
+                      c.bind(k.draw);
+                      c.draw_indirect(k.arguments, 0, 1);
+                  }
+              ));
+          } },
+        { "an indexed draw without bind_index_buffer",
+          [&](const RuleKit &k)
+          {
+              return single(raster_pass(
+                  k,
+                  [=](Commands &c)
+                  {
+                      c.bind(k.draw);
+                      c.push_constants(push);
+                      c.draw_indexed_indirect(k.arguments, 0, 1);
+                  }
+              ));
+          } },
+        { "an indexed draw after bind_index_buffer in an earlier pass",
+          [&](const RuleKit &k)
+          {
+              return std::vector<Pass>{
+                  raster_pass(k, [=](Commands &c) { c.bind_index_buffer(k.indices, 0); }),
+                  raster_pass(
+                      k,
+                      [=](Commands &c)
+                      {
+                          c.bind(k.draw);
+                          c.push_constants(push);
+                          c.draw_indexed_indirect(k.arguments, 0, 1);
+                      }
+                  ),
+              };
+          } },
+        { "copy_texture_to_buffer at an offset inside a texel",
+          [&](const RuleKit &k)
+          {
+              return single(Pass{ .name = "copy",
+                                  .accesses = { { .texture = k.target, .usage = Usage::TransferSrc },
+                                                { .buffer = k.storage, .usage = Usage::TransferDst } },
+                                  .record = [=](Commands &c) { c.copy_texture_to_buffer(k.target, 0, k.storage, 2); } }
+              );
+          } },
+        { "fill_buffer at an unaligned offset", [&](const RuleKit &k)
+          { return single(compute_pass(k, [=](Commands &c) { c.fill_buffer(k.storage, 2, 4, 0); })); } },
+        { "fill_buffer of an unaligned size", [&](const RuleKit &k)
+          { return single(compute_pass(k, [=](Commands &c) { c.fill_buffer(k.storage, 0, 6, 0); })); } },
+        { "a depth-writing bind on read-only depth",
+          [&](const RuleKit &k)
+          {
+              return single(Pass{ .name = "read-only depth",
+                                  .depth_target = render::gpu::DepthTarget{ .texture = k.depth_map, .read_only = true },
+                                  .record = [=](Commands &c) { c.bind(k.depth); } });
+          } },
+    };
+    for (const RuleCase &rule : cases)
+    {
+        {
+            const Gpu gpu;
+            const RuleKit kit = rule_kit(*gpu);
+            const std::vector<Pass> passes = rule.passes(kit);
+            bool threw = false;
+            try
+            {
+                (void)gpu->execute(passes);
+            }
+            catch (const std::invalid_argument &)
+            {
+                threw = true;
+            }
+            if (!threw)
+            {
+                ASSERT_FAIL(std::string(rule.name) + " did not throw");
+            }
+            gpu.expect_clean();
+            ASSERT_TRUE(!gpu->execute(single(compute_pass(kit, [](Commands &) {}))));
+        }
+        expect_a_frame_renders();
+    }
 }
 
 TEST(gpu_layer, rgba16_textures_stay_unorm_where_the_device_filters_them)
