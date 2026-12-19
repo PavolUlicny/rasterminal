@@ -28,7 +28,7 @@ struct MatcapPush
 [[vk::push_constant]] ConstantBuffer<MatcapPush> matcap_push;
 
 // gpu::MATCAP_BINDING
-[[vk::binding(40, 0)]] [format("rg16f")] RWTexture2D<float2> matcap;
+[[vk::binding(40, 0)]] [format("rg16f")] WTexture2D<float2> matcap;
 
 // The half float nearest `x`, ties to even, as a float: the store into the image is then exact, so
 // no driver's conversion rounding reaches the texels the CPU backend rounds the same way. `x` is
@@ -67,5 +67,5 @@ void matcap_fill(uint3 id: SV_DispatchThreadID)
     const float3 n = matcap_normal((float(id.x) + 0.5) * scale, (float(id.y) + 0.5) * scale);
     const float2 t = studio_terms(n, float3(0.0, 0.0, 1.0), matcap_push.key.xyz, matcap_push.fill.xyz,
                                   matcap_push.rim.xyz, float3(0.0, 1.0, 0.0), 1.0);
-    matcap[id.xy] = float2(half_rounded(t.x), half_rounded(t.y));
+    matcap.Store(id.xy, float2(half_rounded(t.x), half_rounded(t.y)));
 }
