@@ -6,7 +6,6 @@
 #include "src/render/gpu/vulkan/create.h"
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <charconv>
 #include <cstddef>
@@ -26,7 +25,7 @@ namespace render::gpu
 {
     namespace
     {
-        constexpr std::array APIS = { Api::Metal, Api::Vulkan };
+        constexpr Api APIS[] = { Api::Metal, Api::Vulkan };
 
         const char *type_name(DeviceType type)
         {
@@ -62,7 +61,7 @@ namespace render::gpu
                 APIS, [selector](Api api)
                 { return std::ranges::equal(selector, std::string_view(api_name(api)), same_folded); }
             );
-            if (found == APIS.end())
+            if (found == std::end(APIS))
             {
                 return std::nullopt;
             }
