@@ -760,7 +760,6 @@ if(RASTERMINAL_GPU)
   list(APPEND RASTERMINAL_RENDER_SOURCES
     src/render/gpu/vulkan/vma.cpp
     src/render/gpu/vulkan/instance.cpp
-    src/render/gpu/vulkan/selection.cpp
     src/render/gpu/vulkan/physical.cpp
     src/render/gpu/vulkan/barriers.cpp
     src/render/gpu/vulkan/device.cpp
@@ -771,6 +770,7 @@ if(RASTERMINAL_GPU)
     src/render/gpu/post.cpp
     src/render/gpu/scene_geometry.cpp
     src/render/gpu/scene_materials.cpp
+    src/render/gpu/selection.cpp
     src/render/gpu/shading.cpp
     src/render/gpu/shadows.cpp
     src/render/gpu/transparency.cpp

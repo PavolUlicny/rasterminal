@@ -10,7 +10,7 @@
 #include <string>
 #include <string_view>
 
-namespace render::gpu::vulkan
+namespace render::gpu
 {
     struct Candidate
     {
@@ -36,4 +36,4 @@ namespace render::gpu::vulkan
 
     // "1: llvmpipe (LLVM 20.1.2, 256 bits) (cpu)", with the missing requirement when there is one.
     [[nodiscard]] std::string describe(const Candidate &candidate, size_t index);
-} // namespace render::gpu::vulkan
+} // namespace render::gpu

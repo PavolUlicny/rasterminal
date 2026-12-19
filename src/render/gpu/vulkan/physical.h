@@ -1,6 +1,6 @@
 #pragma once
 
-#include "src/render/gpu/vulkan/selection.h"
+#include "src/render/gpu/selection.h"
 #include "src/render/gpu/vulkan/vk.h"
 
 #include <cstdint>

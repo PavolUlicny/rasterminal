@@ -1,4 +1,4 @@
-#include "src/render/gpu/vulkan/selection.h"
+#include "src/render/gpu/selection.h"
 
 #include "src/platform/expected.h"
 #include "src/render/gpu/layer.h"
@@ -12,7 +12,7 @@
 #include <string_view>
 #include <system_error>
 
-namespace render::gpu::vulkan
+namespace render::gpu
 {
     namespace
     {
@@ -115,4 +115,4 @@ namespace render::gpu::vulkan
         return platform::Unexpected{ SelectionError{
             .message = "no Vulkan device name contains '" + std::string(selector) + "'", .unmatched = true } };
     }
-} // namespace render::gpu::vulkan
+} // namespace render::gpu

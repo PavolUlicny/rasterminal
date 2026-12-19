@@ -4,7 +4,7 @@
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/vulkan/instance.h"
 #include "src/render/gpu/vulkan/physical.h"
-#include "src/render/gpu/vulkan/selection.h"
+#include "src/render/gpu/selection.h"
 #include "src/render/gpu/vulkan/vk.h"
 
 #include <algorithm>

@@ -1,13 +1,13 @@
 #include "tests/test.h"
-#include "src/render/gpu/vulkan/selection.h"
+#include "src/render/gpu/selection.h"
 
 #include <string>
 #include <vector>
 
 using render::gpu::DeviceType;
-using render::gpu::vulkan::Candidate;
-using render::gpu::vulkan::choose_device;
-using render::gpu::vulkan::describe;
+using render::gpu::Candidate;
+using render::gpu::choose_device;
+using render::gpu::describe;
 
 namespace
 {
