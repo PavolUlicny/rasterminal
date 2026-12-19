@@ -588,6 +588,12 @@ namespace render::gpu::vulkan
         m_timings.resize(timed_passes);
         for (size_t i = 0; i < timed_passes; i++)
         {
+            // KosmicKrisp reads 0 for the timestamp after the last pass; such a pass takes 0 ms
+            // rather than a wrapped difference.
+            if (ticks[i] == 0 || ticks[i + 1] == 0)
+            {
+                continue;
+            }
             // The counter wraps at its valid bits, so the masked difference stays right across one wrap.
             const uint64_t elapsed = (ticks[i + 1] - ticks[i]) & m_timestamp_mask;
             m_timings[i].ms = static_cast<double>(elapsed) * static_cast<double>(m_timestamp_period) * 1e-6;
