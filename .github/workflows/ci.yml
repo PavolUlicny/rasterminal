@@ -705,7 +705,7 @@ jobs:
 
       - name: Run clang-format
         run: >
-          find src tests \( -name '*.cpp' -o -name '*.h' \)
+          find src tests \( -name '*.cpp' -o -name '*.h' -o -name '*.mm' \)
           | xargs -r "$RUNNER_TEMP/clang-format/bin/clang-format" --dry-run --Werror
 
   clang-tidy:

@@ -1,7 +1,4 @@
 CompileFlags:
-  # Prevent clangd from treating standalone headers as Objective-C++.
-  Add:
-    - -xc++
   # GCC release builds use an interprocedural optimization that Clang cannot parse.
   Remove:
     - -fipa-pta
@@ -11,6 +8,21 @@ Diagnostics:
     # misc-include-cleaner.IgnoreHeaders says.
     IgnoreHeader:
       - src/render/gpu/vulkan/vk\.h
+---
+# Prevent clangd from treating standalone headers as Objective-C++.
+If:
+  PathExclude: .*\.mm
+CompileFlags:
+  Add:
+    - -xc++
+---
+# The Metal backend's sources are Objective-C++ with ARC, which CMake adds only for that language.
+If:
+  PathMatch: .*\.mm
+CompileFlags:
+  Add:
+    - -xobjective-c++
+    - -fobjc-arc
 ---
 # The GPU backend's source compiles its Vulkan half only with RASTERMINAL_GPU.
 If:

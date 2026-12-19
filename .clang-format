@@ -1,6 +1,6 @@
 ---
+# Options for every language; the sections at the end name the languages.
 BasedOnStyle: LLVM
-Language: Cpp
 
 BreakBeforeBraces: Allman
 
@@ -50,3 +50,8 @@ FixNamespaceComments: true
 BinPackParameters: false
 
 InsertBraces: true
+---
+Language: Cpp
+---
+# The Metal backend's Objective-C++ sources (.mm) use the same style.
+Language: ObjC

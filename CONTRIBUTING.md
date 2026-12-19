@@ -261,9 +261,9 @@ explaining why it is needed. Prefer line- or file-specific exceptions over disab
 a rule repository-wide. For example, the changelog allows repeated section headings
 under different releases.
 
-Run `clang-format -i` on every C or C++ source and header you change under `src/`
-or `tests/`, using clang-format 18 as CI does (`pip install clang-format==18.1.3`). Format only `.cpp` and `.h` files,
-not `vendor/`, Slang shaders or scripts. CI also runs clang-tidy, cppcheck,
+Run `clang-format -i` on every C++ or Objective-C++ source and header you change under `src/`
+or `tests/`, using clang-format 18 as CI does (`pip install clang-format==18.1.3`). Format only `.cpp`, `.h` and `.mm`
+files, not `vendor/`, Slang shaders or scripts. CI also runs clang-tidy, cppcheck,
 sanitizers, 32-bit builds, `tools/check_layers.py` and `tools/check_shared_math.py`.
 
 ## Pull requests
