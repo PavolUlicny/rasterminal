@@ -839,11 +839,12 @@ namespace
     }
 
     // A pass that writes values[i] = i * multiplier for i < count into `values`, bound at
-    // storage binding 0.
+    // storage binding 0. The shader only writes, but the binding is read-write, and validation
+    // layer 1.3.275 (CI's arm runners) counts such a binding as read as well.
     Pass fill_pass(PipelineHandle fill, BufferHandle values, uint32_t count, uint32_t multiplier)
     {
         return { .name = "fill",
-                 .accesses = { { .buffer = values, .usage = Usage::StorageWrite } },
+                 .accesses = { { .buffer = values, .usage = Usage::StorageReadWrite } },
                  .record = [=](Commands &c)
                  {
                      c.bind(fill);
@@ -974,9 +975,10 @@ TEST(gpu_layer, a_pass_mixes_dispatches_and_transfers)
     const BufferHandle filled = stale_buffer(*gpu, count, false);
     gpu->bind_storage_buffer(0, values);
     const BufferHandle readback = readback_buffer(*gpu, bytes * 3);
+    // `values` is read-write for the reason fill_pass gives.
     const std::array passes = {
         Pass{ .name = "mixed",
-              .accesses = { { .buffer = values, .usage = Usage::StorageWrite },
+              .accesses = { { .buffer = values, .usage = Usage::StorageReadWrite },
                             { .buffer = source, .usage = Usage::TransferSrc },
                             { .buffer = duplicate, .usage = Usage::TransferDst },
                             { .buffer = filled, .usage = Usage::TransferDst } },
