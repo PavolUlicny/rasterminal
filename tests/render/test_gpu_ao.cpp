@@ -405,7 +405,10 @@ namespace
             add_draw(f, mesh, 0);
         }
         (void)gpu.render(f);
-        ASSERT_TRUE(ran_ao(gpu));
+        if (gpu_test::names_passes(gpu))
+        {
+            ASSERT_TRUE(ran_ao(gpu));
+        }
         ASSERT_EQ(report.width, WIDTH);
         ASSERT_EQ(report.height, HEIGHT);
         return report.final;
@@ -495,7 +498,10 @@ namespace
             add_draw(f, mesh, 0);
         }
         (void)gpu.render(f);
-        ASSERT_TRUE(ran_ao(gpu));
+        if (gpu_test::names_passes(gpu))
+        {
+            ASSERT_TRUE(ran_ao(gpu));
+        }
         return report.final;
     }
 
@@ -548,7 +554,10 @@ TEST(gpu_ao, tilted_plane)
     frame::FrameDesc f = frame_of({ { 0.0, 0.0, 4.0 }, { 0.0, 0.0, 0.0 } }, 0.2);
     add_draw(f, 0, 0);
     (void)gpu.render(f);
-    ASSERT_TRUE(ran_ao(gpu));
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(ran_ao(gpu));
+    }
     ASSERT_TRUE(std::ranges::all_of(report.final, [](uint8_t code) { return code >= 250; }));
 }
 
@@ -597,7 +606,10 @@ TEST(gpu_ao, radius)
             add_draw(f, mesh, 0);
         }
         (void)gpu.render(f);
-        ASSERT_TRUE(ran_ao(gpu));
+        if (gpu_test::names_passes(gpu))
+        {
+            ASSERT_TRUE(ran_ao(gpu));
+        }
         return report.final;
     };
     const std::vector<uint8_t> alone = floor_ao(std::nullopt);
@@ -654,7 +666,10 @@ TEST(gpu_ao, pattern)
     add_draw(f, 0, 0);
     add_draw(f, 1, 0);
     (void)gpu.render(f);
-    ASSERT_TRUE(ran_ao(gpu));
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(ran_ao(gpu));
+    }
 
     // The middle columns, away from the borders.
     constexpr uint32_t first = (WIDTH / 2) - 16;
@@ -754,7 +769,10 @@ TEST(gpu_ao, empty)
     const std::vector<uint8_t> without = bytes_of(gpu.render(off));
     const uint64_t budget = gpu.limits().target_budget;
     const std::vector<uint8_t> with = bytes_of(gpu.render(f));
-    ASSERT_TRUE(ran_ao(gpu));
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(ran_ao(gpu));
+    }
     const std::array<uint8_t, 4> background = { without[0], without[1], without[2], without[3] };
     uint32_t empty = 0;
     for (size_t i = 0; i < with.size(); i += 4)
@@ -852,7 +870,10 @@ TEST(gpu_ao, min_with_occlusion)
     add_draw(f, 0, 0);
     add_draw(f, 1, 0);
     const std::vector<uint8_t> pixels = bytes_of(gpu.render(f));
-    ASSERT_TRUE(ran_ao(gpu));
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(ran_ao(gpu));
+    }
     const double occlusion = 128.0 / 255.0;
     const auto encode = [](double linear)
     {
@@ -901,7 +922,10 @@ TEST(gpu_ao, ground)
     f.ground.center = to_float(-shot.eye);
     f.ground.half_extent = 20.0f;
     const std::vector<uint8_t> pixels = bytes_of(gpu.render(f));
-    ASSERT_TRUE(ran_ao(gpu));
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(ran_ao(gpu));
+    }
     const auto encode = [](double linear)
     {
         const double s = linear <= 0.0031308 ? linear * 12.92 : (1.055 * std::pow(linear, 1.0 / 2.4)) - 0.055;
@@ -963,7 +987,10 @@ TEST(gpu_ao, transparent_fragments)
     frame::FrameDesc off = f;
     off.look.ao = false;
     const std::vector<uint8_t> with = bytes_of(gpu.render(f));
-    ASSERT_TRUE(ran_ao(gpu));
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(ran_ao(gpu));
+    }
     const std::vector<uint8_t> without = bytes_of(gpu.render(off));
     uint32_t sheet_pixels = 0;
     for (uint32_t y = 0; y < HEIGHT; ++y)

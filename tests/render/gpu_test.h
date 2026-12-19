@@ -139,6 +139,15 @@ namespace gpu_test
         int m_uncaught = std::uncaught_exceptions();
     };
 
+    // Whether the backend's last frame named the passes it ran. GPU frames name them only through
+    // timestamps (render::FrameStats), which Apple's paravirtual GPU on CI's macOS runners lacks, so
+    // a check that a pass ran holds only where this is true. One that a pass did not run holds
+    // either way.
+    inline bool names_passes(const render::Backend &backend)
+    {
+        return !backend.stats().passes.empty();
+    }
+
     template <class T> std::span<const std::byte> bytes_of(const std::vector<T> &values)
     {
         return std::as_bytes(std::span(values));

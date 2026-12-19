@@ -622,7 +622,10 @@ TEST(gpu_overlay, glass_dims_the_overlay)
         frame::FrameDesc f = edged_frame(static_cast<float>(width));
         add_draw(f, 1, 1, frame::DrawClass::Blend);
         const Pixels image = pixels_of(gpu.render(f));
-        ASSERT_TRUE(ran_transparent(gpu));
+        if (gpu_test::names_passes(gpu))
+        {
+            ASSERT_TRUE(ran_transparent(gpu));
+        }
         const D3 behind = mix(SURFACE, tint, 0.5);
         expect_codes(image.at(DIAGONAL - 5, ROW), behind, 1, "glass over the surface");
         const double e = coverage(EDGE_DISTANCE[0], width) * 0.5;
@@ -745,6 +748,10 @@ TEST(gpu_overlay, views_skip_lighting_passes)
             f.ground = { .on = true, .center = { 0.0f, -2.0f, -4.0f }, .half_extent = 10.0f };
         }
         static_cast<void>(gpu.render(f));
+        if (!gpu_test::names_passes(gpu))
+        {
+            SKIP("the device has no timestamps, so frames name no passes");
+        }
         ASSERT_TRUE(ran(gpu, "shade"));
         ASSERT_EQ(ran(gpu, "shadow maps"), ground);
         ASSERT_EQ(ran(gpu, "ao main"), ground);

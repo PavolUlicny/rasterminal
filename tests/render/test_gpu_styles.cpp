@@ -647,7 +647,10 @@ TEST(gpu_styles, solid_matcap)
     f.look.solid_lighting = frame::SolidLighting::Matcap;
     add_draw(f, 0, 0);
     const Pixels image = pixels_of(gpu.render(f));
-    ASSERT_TRUE(ran(gpu, "matcap"));
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(ran(gpu, "matcap"));
+    }
 
     const auto texel = [](uint32_t i, uint32_t j)
     {
@@ -935,13 +938,22 @@ TEST(gpu_styles, textures_off_shadows)
     const uint32_t spot = pixel_x(1.0);
     const uint32_t shade = pixel_x(1.7);
     const Pixels on = pixels_of(gpu.render(frame_with(true)));
-    ASSERT_TRUE(ran(gpu, "shadow maps"));
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(ran(gpu, "shadow maps"));
+    }
     ASSERT_TRUE(on.at(spot, height / 2)[0] > on.at(shade, height / 2)[0] + 40);
     const Pixels off = pixels_of(gpu.render(frame_with(false)));
-    ASSERT_TRUE(ran(gpu, "shadow maps"));
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(ran(gpu, "shadow maps"));
+    }
     ASSERT_TRUE(off.at(spot, height / 2) == off.at(shade, height / 2));
     const Pixels again = pixels_of(gpu.render(frame_with(true)));
-    ASSERT_TRUE(ran(gpu, "shadow maps"));
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(ran(gpu, "shadow maps"));
+    }
     ASSERT_TRUE(again.rgba == on.rgba);
 }
 
@@ -996,6 +1008,10 @@ TEST(gpu_styles, passes_skipped)
     {
         const Case &c = cases.at(k);
         static_cast<void>(gpu.render(frame_with(c.style, c.lighting, c.ground, true)));
+        if (!gpu_test::names_passes(gpu))
+        {
+            SKIP("the device has no timestamps, so frames name no passes");
+        }
         ASSERT_TRUE(ran(gpu, "shade"));
         if (ran(gpu, "shadow maps") != c.shadows || ran(gpu, "ao main") != c.ao)
         {

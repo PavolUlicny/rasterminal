@@ -515,7 +515,10 @@ TEST(gpu_shadows, umbra)
     f.look.shadows = true;
     add_map(f, 0, world.bounds);
     const std::vector<uint8_t> shadowed = bytes_of(gpu.render(f));
-    ASSERT_TRUE(rendered_maps(gpu));
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(rendered_maps(gpu));
+    }
 
     const double texel = texel_of(f.shadow_maps[0]);
     size_t inside = 0;
@@ -1116,7 +1119,12 @@ TEST(gpu_shadows, caching)
         static_cast<void>(gpu.render(frame));
         return rendered_maps(gpu);
     };
-    ASSERT_TRUE(renders(f));
+    const bool first = renders(f);
+    if (!gpu_test::names_passes(gpu))
+    {
+        SKIP("the device has no timestamps, so frames name no passes");
+    }
+    ASSERT_TRUE(first);
     ASSERT_FALSE(renders(f));
     f = frame_at({ 1.0, 4.0, 4.5 });
     ASSERT_FALSE(renders(f));

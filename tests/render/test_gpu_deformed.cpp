@@ -521,7 +521,10 @@ TEST(gpu_deformed, shadows_and_ao_follow)
     upload(gpu, scene);
     frame::FrameDesc f = frame_with({ first });
     Result r = render(f);
-    ASSERT_TRUE(r.maps);
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(r.maps);
+    }
     ASSERT_TRUE(r.image == first_rest.image);
     ASSERT_TRUE(r.ao == first_rest.ao);
 
@@ -531,7 +534,10 @@ TEST(gpu_deformed, shadows_and_ao_follow)
 
     f = frame_with({ second });
     r = render(f);
-    ASSERT_TRUE(r.maps);
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(r.maps);
+    }
     ASSERT_TRUE(r.image == second_rest.image);
     ASSERT_TRUE(r.ao == second_rest.ao);
 

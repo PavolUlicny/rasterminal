@@ -886,7 +886,10 @@ TEST(gpu_points_lines, points_cast_no_shadows)
         return f;
     };
     const Pixels with_point = pixels_of(gpu.render(frame_with(true)));
-    ASSERT_TRUE(ran(gpu, "shadow maps"));
+    if (gpu_test::names_passes(gpu))
+    {
+        ASSERT_TRUE(ran(gpu, "shadow maps"));
+    }
     const Pixel lit = with_point.at(14, 40);
     ASSERT_TRUE(with_point.at(38, 23) == lit);
     const Pixels with_square = pixels_of(gpu.render(frame_with(false)));
@@ -1042,8 +1045,11 @@ TEST(gpu_points_lines, wireframe_passes)
             add_points(f, 1, 0, 5.0f, frame::PointShape::Sphere);
         }
         const Pixels image = pixels_of(gpu.render(f));
-        ASSERT_TRUE(ran(gpu, "wire lines"));
-        ASSERT_EQ(ran(gpu, "shade"), with_points);
+        if (gpu_test::names_passes(gpu))
+        {
+            ASSERT_TRUE(ran(gpu, "wire lines"));
+            ASSERT_EQ(ran(gpu, "shade"), with_points);
+        }
         ASSERT_FALSE(ran(gpu, "shadow maps"));
         ASSERT_FALSE(ran(gpu, "ao main"));
         ASSERT_FALSE(ran_transparent(gpu));
