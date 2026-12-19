@@ -49,7 +49,13 @@ struct ProbePush
 // gpu::CLIP_BINDING: the masked fragments' clip space.
 [[vk::binding(17, 0)]] StructuredBuffer<Clip> clips;
 // gpu::ID_BINDING
+#ifdef RASTERMINAL_METAL
+// Metal has no read-write rg32ui texture, and Slang no read-only storage image type (Slang #8768),
+// so on Metal the shader reads the ids as a sampled texture.
+[[vk::binding(33, 0)]] Texture2D<uint2> ids;
+#else
 [[vk::binding(33, 0)]] [format("rg32ui")] RWTexture2D<uint2> ids;
+#endif
 
 struct Varyings
 {

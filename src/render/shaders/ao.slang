@@ -47,7 +47,13 @@ struct AoFrame
 [[vk::binding(23, 0)]] StructuredBuffer<AoFrame> ao_frames;
 [[vk::binding(24, 0)]] ByteAddressBuffer ao_table;
 // gpu::ID_BINDING, AO_NORMAL_BINDING, AO_RAW_BINDING and AO_BINDING.
+#ifdef RASTERMINAL_METAL
+// Metal has no read-write rg32ui texture, and Slang no read-only storage image type (Slang #8768),
+// so on Metal the shader reads the ids as a sampled texture.
+[[vk::binding(33, 0)]] Texture2D<uint2> ids;
+#else
 [[vk::binding(33, 0)]] [format("rg32ui")] RWTexture2D<uint2> ids;
+#endif
 [[vk::binding(35, 0)]] [format("r32ui")] RWTexture2D<uint> ao_normals;
 [[vk::binding(36, 0)]] [format("r8ui")] RWTexture2D<uint> ao_raw;
 [[vk::binding(37, 0)]] [format("r8ui")] RWTexture2D<uint> ao_final;

@@ -138,7 +138,13 @@ struct ShadowMapRecord
 // gpu::EDGE_MASKS_BINDING: a byte per triangle, read as the word holding it.
 [[vk::binding(26, 0)]] ByteAddressBuffer edge_masks;
 // gpu::ID_BINDING and gpu::RADIANCE_BINDING.
+#ifdef RASTERMINAL_METAL
+// Metal has no read-write rg32ui texture, and Slang no read-only storage image type (Slang #8768),
+// so on Metal the shader reads the ids as a sampled texture.
+[[vk::binding(33, 0)]] Texture2D<uint2> ids;
+#else
 [[vk::binding(33, 0)]] [format("rg32ui")] RWTexture2D<uint2> ids;
+#endif
 [[vk::binding(34, 0)]] [format("rgba16f")] RWTexture2D<float4> radiance;
 // gpu::AO_BINDING: the denoised visibility as 8-bit codes.
 [[vk::binding(37, 0)]] [format("r8ui")] RWTexture2D<uint> ao_codes;
