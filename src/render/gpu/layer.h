@@ -62,6 +62,7 @@ namespace render::gpu
     struct DeviceInfo
     {
         std::string name;
+        std::string api; // "Metal" or "Vulkan"
         DeviceType type = DeviceType::Other;
         std::string driver;            // driver name and version as the driver reports them
         bool timestamps = false;       // per-pass timing is available
@@ -82,7 +83,7 @@ namespace render::gpu
 
     struct DeviceRequest
     {
-        std::string selector; // --gpu: index or name substring; empty for the first hardware device
+        std::string selector; // --gpu: index, name substring or API name; empty for the first hardware device
         bool validation = false;
         // Receives validation messages, from any thread; null writes them to stderr. Messages also
         // arrive when the validation layer was enabled from the environment.
@@ -90,10 +91,13 @@ namespace render::gpu
         // Lowers DeviceInfo::memory_budget to this many bytes when nonzero and smaller
         // (RASTERMINAL_GPU_MEMORY_BUDGET).
         uint64_t memory_budget = 0;
+        bool hide_metal = false;               // RASTERMINAL_GPU_HIDE_METAL=1: list no Metal device
+        bool metal_residency_fallback = false; // RASTERMINAL_GPU_METAL_RESIDENCY=fallback: no residency set
     };
 
     // Why no device was created: the missing baseline feature, a selector matching nothing, or no
-    // loader. `devices` lists every device found, named as in DeviceInfo.
+    // loader. `devices` lists every device found, of every API, as describe in selection.h writes
+    // them.
     struct DeviceError
     {
         std::string message;
@@ -426,9 +430,7 @@ namespace render::gpu
         Device() = default;
     };
 
-    // Loads the Vulkan loader through volk, picks a device per `request` and checks it against the
-    // baseline vulkan/physical.cpp lists: Vulkan 1.2, a graphics and compute queue, and the
-    // required extensions and features. Defined in src/render/gpu/vulkan.
-    [[nodiscard]] platform::Expected<std::unique_ptr<Device>, DeviceError>
-    create_vulkan_device(const DeviceRequest &request);
+    // Lists the devices of every graphics API, Metal's first, and creates the one `request`
+    // selects. Defined in src/render/gpu/selection.cpp, with the selection rules.
+    [[nodiscard]] platform::Expected<std::unique_ptr<Device>, DeviceError> create_device(const DeviceRequest &request);
 } // namespace render::gpu

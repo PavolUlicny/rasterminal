@@ -998,6 +998,27 @@ TEST(backends, gpu_lose_after_env_rejected)
     }
 }
 
+TEST(backends, gpu_device_hooks_rejected)
+{
+    const std::pair<const char *, const char *> bad[] = {
+        { "RASTERMINAL_GPU_HIDE_METAL", "2" },
+        { "RASTERMINAL_GPU_METAL_RESIDENCY", "yes" },
+    };
+    for (const auto &[name, value] : bad)
+    {
+        const ScopedEnv restore(name);
+        set_env(name, value);
+        const auto made = render::create_gpu_backend(render::GpuOptions{});
+        ASSERT_FALSE(made.has_value());
+        // A build without the GPU backend lists no device, so it does not read the hooks.
+        if (made.error().message.starts_with("this build has no GPU backend"))
+        {
+            gpu_test::no_gpu(made.error().message);
+        }
+        ASSERT_TRUE(made.error().message.starts_with(std::string(name) + "=" + value + " is not "));
+    }
+}
+
 // A loss is final: the backend throws it from every later call that would touch the device, and
 // still tears down cleanly (gpu_test::GpuBackend fails on validation messages from teardown).
 TEST(backends, gpu_lost_by_the_hook)

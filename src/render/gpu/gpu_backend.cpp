@@ -20,6 +20,7 @@
 #include "src/render/gpu/post.h"
 #include "src/render/gpu/scene_geometry.h"
 #include "src/render/gpu/scene_materials.h"
+#include "src/render/gpu/selection.h"
 #include "src/render/gpu/shading.h"
 #include "src/render/gpu/shadows.h"
 #include "src/render/gpu/transparency.h"
@@ -272,7 +273,7 @@ namespace render
             [[nodiscard]] Info info() const override
             {
                 return { .kind = BackendKind::Gpu,
-                         .device = m_device->info().name,
+                         .device = m_device->info().name + " (" + m_device->info().api + ")",
                          .threads = 0,
                          .software = m_device->info().type == gpu::DeviceType::Cpu };
             }
@@ -790,14 +791,17 @@ namespace render
         }
 
         platform::Expected<std::unique_ptr<Backend>, FallbackReason> make_backend(
-            const gpu::DeviceRequest &request,
+            gpu::DeviceRequest request,
             const gpu::TransparencyOptions &transparency,
             const gpu::AoOptions &ao,
             const LossHooks &losses
         )
         {
-            platform::Expected<std::unique_ptr<gpu::Device>, gpu::DeviceError> device =
-                gpu::create_vulkan_device(request);
+            if (std::optional<std::string> hook_error = gpu::apply_device_hooks(request))
+            {
+                return platform::Unexpected{ FallbackReason{ .message = std::move(*hook_error), .devices = {} } };
+            }
+            platform::Expected<std::unique_ptr<gpu::Device>, gpu::DeviceError> device = gpu::create_device(request);
             if (!device)
             {
                 return platform::Unexpected{ FallbackReason{ .message = std::move(device.error().message),
@@ -852,7 +856,9 @@ namespace render
         return make_backend(request_of(options), transparency, ao, {});
     }
 
-    // The test hooks (CONTRIBUTING.md) apply only here, to the backends the program makes.
+    // The memory, pool and loss test hooks (CONTRIBUTING.md) apply only here, to the backends the
+    // program makes. The device hooks, RASTERMINAL_GPU_HIDE_METAL and
+    // RASTERMINAL_GPU_METAL_RESIDENCY, apply to every overload through make_backend.
     platform::Expected<std::unique_ptr<Backend>, FallbackReason> create_gpu_backend(const GpuOptions &options)
     {
         const auto budget = hook("RASTERMINAL_GPU_MEMORY_BUDGET", 1);
@@ -884,7 +890,7 @@ namespace render
 
     std::string device_listing(const std::vector<std::string> &devices)
     {
-        std::string out = "Vulkan devices, by --gpu index:";
+        std::string out = "GPU devices, by --gpu index:";
         for (const std::string &device : devices)
         {
             out += "\n  " + device;

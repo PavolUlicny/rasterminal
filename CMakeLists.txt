@@ -134,9 +134,9 @@ endfunction()
 
 # The GPU backend (Vulkan) needs slangc at build time and exists only on 64-bit targets.
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-  option(RASTERMINAL_GPU "Build the Vulkan GPU backend (needs slangc)" ON)
+  option(RASTERMINAL_GPU "Build the GPU backend (needs slangc)" ON)
 else()
-  set(RASTERMINAL_GPU OFF CACHE BOOL "Build the Vulkan GPU backend (needs slangc)" FORCE)
+  set(RASTERMINAL_GPU OFF CACHE BOOL "Build the GPU backend (needs slangc)" FORCE)
 endif()
 if(RASTERMINAL_GPU)
   include(cmake/slang.cmake)
@@ -771,6 +771,7 @@ if(RASTERMINAL_GPU)
     src/render/gpu/scene_geometry.cpp
     src/render/gpu/scene_materials.cpp
     src/render/gpu/selection.cpp
+    src/render/gpu/metal/stub.cpp
     src/render/gpu/shading.cpp
     src/render/gpu/shadows.cpp
     src/render/gpu/transparency.cpp

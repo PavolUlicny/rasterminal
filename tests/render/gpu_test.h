@@ -2,7 +2,11 @@
 
 // A GPU device or backend for tests. Without one the test skips, unless RASTERMINAL_REQUIRE_GPU=1
 // makes that a failure. RASTERMINAL_GPU_DEVICE selects the device as --gpu does; the default is
-// device 0, since test runs restrict the drivers with VK_DRIVER_FILES.
+// device 0, since test runs restrict the Vulkan drivers with VK_DRIVER_FILES and, to test Vulkan
+// on a Mac, hide the Metal devices with RASTERMINAL_GPU_HIDE_METAL=1.
+//
+// Metal reports no validation messages, so the message checks here pass vacuously on a Metal
+// device; there the environment sets Metal's validation layers to abort on a message instead.
 //
 // GpuBackend is defined inline: builds without the GPU backend compile the backend tests but not
 // gpu_test.cpp.

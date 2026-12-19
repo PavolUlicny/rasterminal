@@ -362,7 +362,8 @@ class HeadlessTest(unittest.TestCase):
 
     def test_gpu_backend_without_a_device_fails_with_the_reason(self):
         proc, path = self.output("none.png", "--backend", "gpu", "--size", "8x8",
-                                 env={"VK_DRIVER_FILES": str(self.tmp / "missing_icd.json")})
+                                 env={"VK_DRIVER_FILES": str(self.tmp / "missing_icd.json"),
+                                      "RASTERMINAL_GPU_HIDE_METAL": "1"})
         self.assertEqual(proc.returncode, 1)
         err = proc.stderr.decode(errors="replace")
         self.assertIn("rasterminal: no GPU backend: ", err)
@@ -370,23 +371,25 @@ class HeadlessTest(unittest.TestCase):
         # without one), or no driver. The Windows loader can still find a software driver the
         # environment does not hide; it is never picked, and the list names it.
         reasons = ("this build has no GPU backend", "no Vulkan loader found", "Vulkan driver",
-                   "Vulkan devices, by --gpu index:")
+                   "GPU devices, by --gpu index:")
         self.assertTrue(any(reason in err for reason in reasons), err)
         self.assertFalse(path.exists())
 
     # Auto never picks a CPU-type device, so lavapipe alone lists it without using it.
     @unittest.skipUnless(USE_LAVAPIPE, "lavapipe is not installed, or the run hides Vulkan drivers")
     def test_gpu_backend_lists_the_devices_it_found(self):
-        proc, _ = self.output("lvp.png", "--backend", "gpu", "--size", "8x8", env={"VK_DRIVER_FILES": str(LAVAPIPE)})
+        proc, _ = self.output("lvp.png", "--backend", "gpu", "--size", "8x8",
+                              env={"VK_DRIVER_FILES": str(LAVAPIPE), "RASTERMINAL_GPU_HIDE_METAL": "1"})
         err = proc.stderr.decode(errors="replace")
         if "this build has no GPU backend" in err:
             self.skipTest("built without RASTERMINAL_GPU")
         self.assertEqual(proc.returncode, 1, err)
-        self.assertIn("Vulkan devices, by --gpu index:\n  0: llvmpipe", err)
+        self.assertIn("GPU devices, by --gpu index:\n  0: llvmpipe", err)
 
     def test_auto_backend_falls_back_to_the_cpu(self):
         proc, path = self.output("auto.png", "--backend", "auto", "--size", "64x48",
-                                 env={"VK_DRIVER_FILES": str(self.tmp / "missing_icd.json")})
+                                 env={"VK_DRIVER_FILES": str(self.tmp / "missing_icd.json"),
+                                      "RASTERMINAL_GPU_HIDE_METAL": "1"})
         self.assert_ok(proc)
         err = proc.stderr.decode(errors="replace")
         self.assertEqual(err.count("note: using the CPU backend: "), 1, err)
@@ -398,16 +401,16 @@ class HeadlessTest(unittest.TestCase):
     # the CPU; a named device the build cannot use still falls back.
     @unittest.skipUnless(USE_LAVAPIPE, "lavapipe is not installed, or the run hides Vulkan drivers")
     def test_auto_backend_rejects_a_gpu_naming_no_device(self):
-        env = {"VK_DRIVER_FILES": str(LAVAPIPE)}
-        for selector, reason in (("7", "no Vulkan device has index 7"),
-                                 ("nosuchgpu", "no Vulkan device name contains 'nosuchgpu'")):
+        env = {"VK_DRIVER_FILES": str(LAVAPIPE), "RASTERMINAL_GPU_HIDE_METAL": "1"}
+        for selector, reason in (("7", "no GPU device has index 7"),
+                                 ("nosuchgpu", "no GPU device name contains 'nosuchgpu'")):
             proc, path = self.output("none.png", "--backend", "auto", "--gpu", selector, "--size", "8x8", env=env)
             err = proc.stderr.decode(errors="replace")
             if "this build has no GPU backend" in err:
                 self.skipTest("built without RASTERMINAL_GPU")
             self.assertEqual(proc.returncode, 1, err)
             self.assertIn("rasterminal: no GPU backend: " + reason, err)
-            self.assertIn("Vulkan devices, by --gpu index:\n  0: llvmpipe", err)
+            self.assertIn("GPU devices, by --gpu index:\n  0: llvmpipe", err)
             self.assertFalse(path.exists())
         proc, path = self.output("lvp.png", "--backend", "auto", "--gpu", "llvmpipe", "--size", "8x8", env=env)
         self.assert_ok(proc)

@@ -2,9 +2,10 @@
 
 #include "src/platform/expected.h"
 #include "src/render/gpu/layer.h"
+#include "src/render/gpu/selection.h"
+#include "src/render/gpu/vulkan/create.h"
 #include "src/render/gpu/vulkan/instance.h"
 #include "src/render/gpu/vulkan/physical.h"
-#include "src/render/gpu/selection.h"
 #include "src/render/gpu/vulkan/vk.h"
 
 #include <algorithm>
@@ -123,28 +124,19 @@ namespace render::gpu::vulkan
         }
     }
 
-    platform::Expected<std::unique_ptr<Device>, DeviceError> VulkanDevice::create(const DeviceRequest &request)
+    platform::Expected<std::unique_ptr<Device>, DeviceError>
+    VulkanDevice::create(size_t index, const Candidate &listed, const DeviceRequest &request)
     {
         auto instance = Instance::create(request.validation, request.on_message);
         if (!instance)
         {
-            return platform::Unexpected{ DeviceError{ std::move(instance.error()), {} } };
+            return platform::Unexpected{ DeviceError{ .message = std::move(instance.error()), .devices = {} } };
         }
         const std::vector<Physical> devices = enumerate_devices((*instance)->handle(), (*instance)->api_version());
-        std::vector<Candidate> candidates;
-        std::vector<std::string> names;
-        candidates.reserve(devices.size());
-        for (size_t i = 0; i < devices.size(); i++)
+        if (index >= devices.size() || devices[index].candidate.name != listed.name)
         {
-            candidates.push_back(devices[i].candidate);
-            names.push_back(describe(devices[i].candidate, i));
-        }
-        const auto chosen = choose_device(candidates, request.selector);
-        if (!chosen)
-        {
-            return platform::Unexpected{ DeviceError{ .message = chosen.error().message,
-                                                      .devices = std::move(names),
-                                                      .unmatched = chosen.error().unmatched } };
+            return platform::Unexpected{ DeviceError{
+                .message = listed.name + ": the Vulkan devices changed while one was chosen", .devices = {} } };
         }
 
         std::unique_ptr<VulkanDevice> device(new VulkanDevice());
@@ -152,7 +144,7 @@ namespace render::gpu::vulkan
         std::string failure;
         try
         {
-            failure = device->setup(devices[*chosen]);
+            failure = device->setup(devices[index]);
         }
         catch (const std::runtime_error &error)
         {
@@ -160,8 +152,7 @@ namespace render::gpu::vulkan
         }
         if (!failure.empty())
         {
-            return platform::Unexpected{ DeviceError{ devices[*chosen].candidate.name + ": " + failure,
-                                                      std::move(names) } };
+            return platform::Unexpected{ DeviceError{ .message = listed.name + ": " + failure, .devices = {} } };
         }
         if (request.memory_budget != 0)
         {
@@ -296,6 +287,7 @@ namespace render::gpu::vulkan
         check_result(m_vk.vkCreateFence(m_device, &fence, nullptr, &m_fence), "vkCreateFence");
 
         m_info.name = physical.candidate.name;
+        m_info.api = api_name(Api::Vulkan);
         m_info.type = physical.candidate.type;
         m_info.driver = physical.driver;
         m_info.timestamps = physical.timestamp_bits != 0;
@@ -986,12 +978,26 @@ namespace render::gpu::vulkan
         }
         return { b.mapped, static_cast<size_t>(b.size) };
     }
-} // namespace render::gpu::vulkan
 
-namespace render::gpu
-{
-    platform::Expected<std::unique_ptr<Device>, DeviceError> create_vulkan_device(const DeviceRequest &request)
+    platform::Expected<std::vector<Candidate>, std::string> list_vulkan_candidates(bool validation)
     {
-        return vulkan::VulkanDevice::create(request);
+        auto instance = Instance::create(validation, nullptr);
+        if (!instance)
+        {
+            return platform::Unexpected{ std::move(instance.error()) };
+        }
+        std::vector<Candidate> candidates;
+        for (const Physical &physical : enumerate_devices((*instance)->handle(), (*instance)->api_version()))
+        {
+            candidates.push_back(physical.candidate);
+            candidates.back().api = Api::Vulkan;
+        }
+        return candidates;
     }
-} // namespace render::gpu
+
+    platform::Expected<std::unique_ptr<Device>, DeviceError>
+    create_vulkan_device(size_t index, const Candidate &listed, const DeviceRequest &request)
+    {
+        return VulkanDevice::create(index, listed, request);
+    }
+} // namespace render::gpu::vulkan

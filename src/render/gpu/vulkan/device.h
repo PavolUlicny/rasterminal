@@ -1,6 +1,7 @@
 #pragma once
 
 #include "src/render/gpu/layer.h"
+#include "src/render/gpu/selection.h"
 #include "src/render/gpu/vulkan/barriers.h"
 #include "src/render/gpu/vulkan/instance.h"
 #include "src/render/gpu/vulkan/physical.h"
@@ -36,8 +37,9 @@ namespace render::gpu::vulkan
     class VulkanDevice final : public Device
     {
       public:
+        // The device at `index` among enumerate_devices's, which must still be `listed`.
         [[nodiscard]] static platform::Expected<std::unique_ptr<Device>, DeviceError>
-        create(const DeviceRequest &request);
+        create(size_t index, const Candidate &listed, const DeviceRequest &request);
         ~VulkanDevice() override;
 
         VulkanDevice(const VulkanDevice &) = delete;
