@@ -50,10 +50,32 @@ namespace render::gpu::metal
             return false;
         }
 
-        // Every pass reaching a recorder has no targets.
-        [[noreturn]] void require_raster(const char *command)
+        bool integer_format(Format format)
         {
-            throw std::invalid_argument(std::string(command) + ": only in a pass with targets");
+            return format == Format::R8Uint || format == Format::R32Uint || format == Format::RG32Uint;
+        }
+
+        // Doubles hold every 32-bit integer exactly.
+        template <class T> MTLClearColor clear_color(const std::array<T, 4> &clear)
+        {
+            return MTLClearColorMake(
+                static_cast<double>(clear[0]), static_cast<double>(clear[1]), static_cast<double>(clear[2]),
+                static_cast<double>(clear[3])
+            );
+        }
+
+        MTLLoadAction load_action(LoadOp load)
+        {
+            switch (load)
+            {
+            case LoadOp::Load:
+                return MTLLoadActionLoad;
+            case LoadOp::Clear:
+                return MTLLoadActionClear;
+            case LoadOp::DontCare:
+                break;
+            }
+            return MTLLoadActionDontCare;
         }
 
         bool valid_sample(uint64_t sample)
@@ -63,18 +85,31 @@ namespace render::gpu::metal
         }
     } // namespace
 
-    // What a pass's record function calls. A pass without targets records into compute and blit
-    // encoders opened on demand, switching when a command needs the other kind. The first encoder
-    // of the pass waits for the passes it depends on, each later one for the encoder before it, and
-    // every one updates the pass's fence when it ends. A command against layer.h's rules throws
-    // before it reaches Metal.
+    // What a pass's record function calls. A pass with targets records into one render encoder,
+    // opened before `record` runs since its clears are work even when nothing is drawn. Any other
+    // pass records into compute and blit encoders opened on demand, switching when a command needs
+    // the other kind. The first encoder of the pass waits for the passes it depends on, each later
+    // one for the encoder before it, and every one updates the pass's fence when it ends. A command
+    // against layer.h's rules throws before it reaches Metal.
     class Recorder final : public Commands
     {
       public:
-        Recorder(MetalDevice &device, id<MTLCommandBuffer> commands, const Pass &pass, uint32_t index)
-            : m_device(&device), m_commands(commands), m_pass(&pass), m_index(index), m_fence(device.m_fences[index])
+        Recorder(
+            MetalDevice &device,
+            id<MTLCommandBuffer> commands,
+            const Pass &pass,
+            uint32_t index,
+            std::span<const Access> accesses
+        )
+            : m_device(&device), m_commands(commands), m_pass(&pass), m_index(index), m_fence(device.m_fences[index]),
+              m_raster(!pass.color_targets.empty() || pass.depth_target.has_value()),
+              m_depth_read_only(pass.depth_target && pass.depth_target->read_only)
         {
-            device.collect_waits(pass, index, m_waits);
+            device.collect_waits(accesses, index, m_waits);
+            if (m_raster)
+            {
+                open_render();
+            }
         }
 
         ~Recorder() override = default;
@@ -83,18 +118,35 @@ namespace render::gpu::metal
         Recorder(Recorder &&) = delete;
         Recorder &operator=(Recorder &&) = delete;
 
-        // Bound state reaches an encoder before its first dispatch, so an encoder opened after a
-        // blit gets it again.
+        // In a pass without targets, bound state reaches an encoder before its first dispatch, so
+        // an encoder opened after a blit gets it again. The one render encoder takes it at once.
         void bind(PipelineHandle pipeline) override
         {
             if (pipeline.index == 0 || pipeline.index >= m_device->m_pipelines.size())
             {
                 throw std::invalid_argument("bind: not a pipeline");
             }
+            const MetalDevice::Pipeline &bound = m_device->m_pipelines[pipeline.index];
+            if ((bound.render != nil) != m_raster)
+            {
+                throw std::invalid_argument(
+                    "bind: a raster pipeline needs a pass with targets, and a compute one a pass without"
+                );
+            }
+            // The render pass stores its depth attachment, so the writes would land.
+            if (bound.writes_depth && m_depth_read_only)
+            {
+                throw std::invalid_argument("bind: a pipeline that writes depth in a pass with read-only depth");
+            }
             m_pipeline = pipeline.index;
-            m_push_owed = m_device->m_pipelines[pipeline.index].push_constant_bytes != 0;
+            m_push_owed = bound.push_constant_bytes != 0;
             m_push_given = false;
+            m_push_dirty = false;
             m_pipeline_dirty = true;
+            if (m_raster)
+            {
+                apply_render();
+            }
         }
 
         void push_constants(std::span<const std::byte> bytes) override
@@ -110,10 +162,15 @@ namespace render::gpu::metal
             m_push_owed = false;
             m_push_given = true;
             m_push_dirty = true;
+            if (m_raster)
+            {
+                apply_render();
+            }
         }
 
         void dispatch(uint32_t x, uint32_t y, uint32_t z) override
         {
+            require_compute("dispatch");
             require_ready("dispatch");
             // Validation rejects a dispatch with a zero dimension.
             if (x == 0 || y == 0 || z == 0)
@@ -126,25 +183,62 @@ namespace render::gpu::metal
                     threadsPerThreadgroup:m_device->m_pipelines[m_pipeline].threads];
         }
 
-        void bind_index_buffer(BufferHandle buffer, uint64_t /*offset*/) override { (void)m_device->buffer(buffer); }
+        void bind_index_buffer(BufferHandle buffer, uint64_t offset) override
+        {
+            m_index_buffer = m_device->buffer(buffer).buffer;
+            m_index_offset = offset;
+        }
 
-        void draw_indexed_indirect(BufferHandle /*arguments*/, uint64_t /*offset*/, uint32_t /*count*/) override
+        // Metal's indirect records have Vulkan's layout, and [[instance_id]] includes the base
+        // instance as SV_VulkanInstanceID does. One Metal draw per record.
+        void draw_indexed_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) override
         {
             require_raster("draw_indexed_indirect");
+            require_ready("draw_indexed_indirect");
+            if (m_index_buffer == nil)
+            {
+                throw std::invalid_argument("draw_indexed_indirect: no bind_index_buffer earlier in the pass");
+            }
+            const id<MTLBuffer> records = m_device->buffer(arguments).buffer;
+            for (uint32_t i = 0; i < count; i++)
+            {
+                [m_render drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                      indexType:MTLIndexTypeUInt32
+                                    indexBuffer:m_index_buffer
+                              indexBufferOffset:m_index_offset
+                                 indirectBuffer:records
+                           indirectBufferOffset:offset + (uint64_t{ i } * INDEXED_RECORD_BYTES)];
+            }
         }
 
-        void draw_indirect(BufferHandle /*arguments*/, uint64_t /*offset*/, uint32_t /*count*/) override
+        void draw_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) override
         {
             require_raster("draw_indirect");
+            require_ready("draw_indirect");
+            const id<MTLBuffer> records = m_device->buffer(arguments).buffer;
+            for (uint32_t i = 0; i < count; i++)
+            {
+                [m_render drawPrimitives:MTLPrimitiveTypeTriangle
+                          indirectBuffer:records
+                    indirectBufferOffset:offset + (uint64_t{ i } * RECORD_BYTES)];
+            }
         }
 
-        void set_scissor(uint32_t /*x*/, uint32_t /*y*/, uint32_t /*width*/, uint32_t /*height*/) override
+        // Validation rejects a scissor reaching past the attachments, which Vulkan allows.
+        void set_scissor(uint32_t x, uint32_t y, uint32_t width, uint32_t height) override
         {
             require_raster("set_scissor");
+            const uint32_t left = std::min(x, m_target_width);
+            const uint32_t top = std::min(y, m_target_height);
+            [m_render setScissorRect:MTLScissorRect{ .x = left,
+                                                     .y = top,
+                                                     .width = std::min(width, m_target_width - left),
+                                                     .height = std::min(height, m_target_height - top) }];
         }
 
         void fill_buffer(BufferHandle buffer, uint64_t offset, uint64_t size, uint8_t value) override
         {
+            require_compute("fill_buffer");
             if (offset % 4 != 0 || size % 4 != 0)
             {
                 throw std::invalid_argument("fill_buffer: offset and size must be multiples of 4");
@@ -157,6 +251,7 @@ namespace render::gpu::metal
             BufferHandle source, uint64_t source_offset, BufferHandle target, uint64_t target_offset, uint64_t size
         ) override
         {
+            require_compute("copy_buffer");
             const id<MTLBuffer> from = m_device->buffer(source).buffer;
             const id<MTLBuffer> to = m_device->buffer(target).buffer;
             [blit() copyFromBuffer:from
@@ -169,6 +264,7 @@ namespace render::gpu::metal
         void
         copy_texture_to_buffer(TextureHandle texture, uint32_t level, BufferHandle buffer, uint64_t offset) override
         {
+            require_compute("copy_texture_to_buffer");
             const MetalDevice::Texture &t = m_device->texture(texture);
             const uint32_t bytes = format_info(t.desc.format).bytes;
             if (offset % bytes != 0)
@@ -216,9 +312,34 @@ namespace render::gpu::metal
                 [m_blit endEncoding];
                 m_blit = nil;
             }
+            if (m_render != nil)
+            {
+                [m_render endEncoding];
+                m_render = nil;
+            }
         }
 
       private:
+        // Pass code knows what every argument record holds; these are the sizes Vulkan reads.
+        static constexpr uint32_t INDEXED_RECORD_BYTES = 20;
+        static constexpr uint32_t RECORD_BYTES = 16;
+
+        void require_raster(const char *command) const
+        {
+            if (!m_raster)
+            {
+                throw std::invalid_argument(std::string(command) + ": only in a pass with targets");
+            }
+        }
+
+        void require_compute(const char *command) const
+        {
+            if (m_raster)
+            {
+                throw std::invalid_argument(std::string(command) + ": only in a pass without targets");
+            }
+        }
+
         void require_bind(const char *command) const
         {
             if (m_pipeline == 0)
@@ -227,7 +348,7 @@ namespace render::gpu::metal
             }
         }
 
-        // A dispatch: after a bind, with the push constants its pipeline declares.
+        // A draw or dispatch: after a bind, with the push constants its pipeline declares.
         void require_ready(const char *command) const
         {
             require_bind(command);
@@ -274,6 +395,95 @@ namespace render::gpu::metal
                 [m_blit endEncoding];
                 m_blit = nil;
             }
+            if (m_render != nil)
+            {
+                [m_render updateFence:m_fence afterStages:MTLRenderStageFragment];
+                [m_render endEncoding];
+                m_render = nil;
+            }
+        }
+
+        // The render pass of the pass's targets. Metal clears and stores whole attachments
+        // whatever the area, which is why texels outside it are undefined after the pass
+        // (layer.h). The area sets the viewport and the scissor.
+        void open_render()
+        {
+            MTLRenderPassDescriptor *const descriptor = [MTLRenderPassDescriptor renderPassDescriptor];
+            m_target_width = UINT32_MAX;
+            m_target_height = UINT32_MAX;
+            const auto fit = [this](uint32_t width, uint32_t height)
+            {
+                m_target_width = std::min(m_target_width, width);
+                m_target_height = std::min(m_target_height, height);
+            };
+            for (size_t i = 0; i < m_pass->color_targets.size(); i++)
+            {
+                const ColorTarget &target = m_pass->color_targets[i];
+                const MetalDevice::Texture &t = m_device->texture(target.texture);
+                if (target.level >= t.desc.levels)
+                {
+                    throw std::invalid_argument(std::string("pass ") + m_pass->name + ": no such target level");
+                }
+                MTLRenderPassColorAttachmentDescriptor *const color = descriptor.colorAttachments[i];
+                color.texture = t.texture;
+                color.level = target.level;
+                color.loadAction = load_action(target.load);
+                color.storeAction = MTLStoreActionStore;
+                color.clearColor =
+                    integer_format(t.desc.format) ? clear_color(target.clear_uint) : clear_color(target.clear);
+                fit(level_size(t.desc.width, target.level), level_size(t.desc.height, target.level));
+            }
+            if (const std::optional<DepthTarget> &target = m_pass->depth_target)
+            {
+                const MetalDevice::Texture &t = m_device->texture(target->texture);
+                if (target->layer >= t.layers)
+                {
+                    throw std::invalid_argument(std::string("pass ") + m_pass->name + ": no such depth layer");
+                }
+                MTLRenderPassDepthAttachmentDescriptor *const depth = descriptor.depthAttachment;
+                depth.texture = t.texture;
+                depth.slice = target->layer;
+                // Read-only depth keeps its contents, whatever the target's load says.
+                depth.loadAction = target->read_only ? MTLLoadActionLoad : load_action(target->load);
+                depth.storeAction = MTLStoreActionStore;
+                depth.clearDepth = static_cast<double>(target->clear);
+                fit(t.desc.width, t.desc.height);
+            }
+            uint32_t width = m_target_width;
+            uint32_t height = m_target_height;
+            if (m_pass->width != 0 || m_pass->height != 0)
+            {
+                if (m_pass->width == 0 || m_pass->height == 0 || m_pass->width > width || m_pass->height > height)
+                {
+                    throw std::invalid_argument(std::string("pass ") + m_pass->name + ": area outside its targets");
+                }
+                width = m_pass->width;
+                height = m_pass->height;
+            }
+            m_device->sample(descriptor.sampleBufferAttachments, m_index);
+            m_render = [m_commands renderCommandEncoderWithDescriptor:descriptor];
+            if (m_render == nil)
+            {
+                throw std::runtime_error("renderCommandEncoderWithDescriptor failed");
+            }
+            m_render.label = label(m_pass->name);
+            // Fragment work and the attachment loads follow the vertex stage.
+            if (m_device->m_uploaded)
+            {
+                [m_render waitForFence:m_device->m_upload_fence beforeStages:MTLRenderStageVertex];
+            }
+            for (const uint32_t pass : m_waits)
+            {
+                [m_render waitForFence:m_device->m_fences[pass] beforeStages:MTLRenderStageVertex];
+            }
+            m_opened = true;
+            [m_render setViewport:MTLViewport{ .originX = 0.0,
+                                               .originY = 0.0,
+                                               .width = static_cast<double>(width),
+                                               .height = static_cast<double>(height),
+                                               .znear = 0.0,
+                                               .zfar = 1.0 }];
+            [m_render setScissorRect:MTLScissorRect{ .x = 0, .y = 0, .width = width, .height = height }];
         }
 
         id<MTLComputeCommandEncoder> compute()
@@ -316,6 +526,12 @@ namespace render::gpu::metal
             return m_blit;
         }
 
+        // Textures reached only through the table read as zeros unless resident.
+        [[nodiscard]] bool needs_use_resources(const MetalDevice::Pipeline &pipeline) const
+        {
+            return pipeline.reads_textures && m_device->m_residency_set == nil && !m_textures_used;
+        }
+
         // Binds every argument of the bound pipeline's table from the device's set 0 and set 1
         // state, then the push constants.
         void apply(id<MTLComputeCommandEncoder> encoder)
@@ -324,12 +540,12 @@ namespace render::gpu::metal
             if (m_pipeline_dirty)
             {
                 [encoder setComputePipelineState:pipeline.state];
-                for (const MetalBinding &row : pipeline.bindings)
-                {
-                    bind_row(encoder, row);
-                }
-                // Textures reached only through the table read as zeros unless resident.
-                if (pipeline.reads_textures && m_device->m_residency_set == nil && !m_textures_used)
+                bind_rows(
+                    pipeline.bindings,
+                    [&](id<MTLBuffer> buffer, uint32_t index) { [encoder setBuffer:buffer offset:0 atIndex:index]; },
+                    [&](id<MTLTexture> texture, uint32_t index) { [encoder setTexture:texture atIndex:index]; }
+                );
+                if (needs_use_resources(pipeline))
                 {
                     const auto textures = m_device->slot_textures();
                     if (!textures.empty())
@@ -347,43 +563,97 @@ namespace render::gpu::metal
             }
         }
 
+        // The same for the render encoder, each function's table on its own stage, with the
+        // pipeline's per-encoder state.
+        void apply_render()
+        {
+            const MetalDevice::Pipeline &pipeline = m_device->m_pipelines[m_pipeline];
+            const id<MTLRenderCommandEncoder> encoder = m_render;
+            if (m_pipeline_dirty)
+            {
+                [encoder setRenderPipelineState:pipeline.render];
+                [encoder setDepthStencilState:pipeline.depth];
+                [encoder setCullMode:pipeline.cull];
+                [encoder setFrontFacingWinding:pipeline.winding];
+                [encoder setDepthBias:pipeline.depth_bias_constant slopeScale:pipeline.depth_bias_slope clamp:0.0f];
+                bind_rows(
+                    pipeline.bindings, [&](id<MTLBuffer> buffer, uint32_t index)
+                    { [encoder setVertexBuffer:buffer offset:0 atIndex:index]; },
+                    [&](id<MTLTexture> texture, uint32_t index) { [encoder setVertexTexture:texture atIndex:index]; }
+                );
+                bind_rows(
+                    pipeline.fragment_bindings, [&](id<MTLBuffer> buffer, uint32_t index)
+                    { [encoder setFragmentBuffer:buffer offset:0 atIndex:index]; },
+                    [&](id<MTLTexture> texture, uint32_t index) { [encoder setFragmentTexture:texture atIndex:index]; }
+                );
+                if (needs_use_resources(pipeline))
+                {
+                    const auto textures = m_device->slot_textures();
+                    if (!textures.empty())
+                    {
+                        [encoder useResources:textures.data()
+                                        count:textures.size()
+                                        usage:MTLResourceUsageRead
+                                       stages:MTLRenderStageVertex | MTLRenderStageFragment];
+                    }
+                    m_textures_used = true;
+                }
+                m_pipeline_dirty = false;
+            }
+            if (m_push_dirty)
+            {
+                if (pipeline.push_index)
+                {
+                    [encoder setVertexBytes:m_push.data() length:m_push.size() atIndex:*pipeline.push_index];
+                }
+                if (pipeline.fragment_push_index)
+                {
+                    [encoder setFragmentBytes:m_push.data() length:m_push.size() atIndex:*pipeline.fragment_push_index];
+                }
+                m_push_dirty = false;
+            }
+        }
+
         // An empty buffer argument gets the placeholder, since validation rejects an unbound buffer
         // the shader uses; an empty texture argument may stay unbound.
-        void bind_row(id<MTLComputeCommandEncoder> encoder, const MetalBinding &row)
+        template <class SetBuffer, class SetTexture>
+        void bind_rows(std::span<const MetalBinding> rows, const SetBuffer &set_buffer, const SetTexture &set_texture)
         {
-            switch (row.role)
+            for (const MetalBinding &row : rows)
             {
-            case MetalRole::StorageBuffer:
-            {
-                const uint32_t bound = m_device->m_storage_buffers.at(row.binding);
-                const id<MTLBuffer> buffer = bound != 0 ? m_device->m_buffers[bound].buffer : m_device->m_placeholder;
-                [encoder setBuffer:buffer offset:0 atIndex:row.index];
-                break;
-            }
-            case MetalRole::StorageImage:
-            {
-                const MetalDevice::StorageImage &image =
-                    m_device->m_storage_images.at(row.binding - FIRST_STORAGE_IMAGE_BINDING);
-                if (image.texture != 0)
+                switch (row.role)
                 {
-                    const id<MTLTexture> view =
-                        MetalDevice::single_view(m_device->m_textures[image.texture], image.level, 0);
-                    [encoder setTexture:view atIndex:row.index];
-                }
-                break;
-            }
-            case MetalRole::TextureTable:
-                [encoder setBuffer:m_device->m_texture_table offset:0 atIndex:row.index];
-                break;
-            case MetalRole::SamplerTable:
-                [encoder setBuffer:m_device->m_sampler_table offset:0 atIndex:row.index];
-                break;
-            case MetalRole::PushConstants:
-                if (!m_push_given)
+                case MetalRole::StorageBuffer:
                 {
-                    [encoder setBuffer:m_device->m_placeholder offset:0 atIndex:row.index];
+                    const uint32_t bound = m_device->m_storage_buffers.at(row.binding);
+                    set_buffer(bound != 0 ? m_device->m_buffers[bound].buffer : m_device->m_placeholder, row.index);
+                    break;
                 }
-                break;
+                case MetalRole::StorageImage:
+                {
+                    const MetalDevice::StorageImage &image =
+                        m_device->m_storage_images.at(row.binding - FIRST_STORAGE_IMAGE_BINDING);
+                    if (image.texture != 0)
+                    {
+                        set_texture(
+                            MetalDevice::single_view(m_device->m_textures[image.texture], image.level, 0), row.index
+                        );
+                    }
+                    break;
+                }
+                case MetalRole::TextureTable:
+                    set_buffer(m_device->m_texture_table, row.index);
+                    break;
+                case MetalRole::SamplerTable:
+                    set_buffer(m_device->m_sampler_table, row.index);
+                    break;
+                case MetalRole::PushConstants:
+                    if (!m_push_given)
+                    {
+                        set_buffer(m_device->m_placeholder, row.index);
+                    }
+                    break;
+                }
             }
         }
 
@@ -392,9 +662,15 @@ namespace render::gpu::metal
         const Pass *m_pass;
         uint32_t m_index;
         id<MTLFence> m_fence;
+        bool m_raster;
+        bool m_depth_read_only;
         std::vector<uint32_t> m_waits;
         id<MTLComputeCommandEncoder> m_compute = nil;
         id<MTLBlitCommandEncoder> m_blit = nil;
+        id<MTLRenderCommandEncoder> m_render = nil;
+        // The smallest target's size, which bounds the scissor.
+        uint32_t m_target_width = 0;
+        uint32_t m_target_height = 0;
         bool m_opened = false;
         uint32_t m_pipeline = 0; // 0 until a bind
         bool m_pipeline_dirty = false;
@@ -403,6 +679,8 @@ namespace render::gpu::metal
         bool m_push_dirty = false;
         bool m_textures_used = false; // made resident on the open encoder
         std::array<std::byte, MAX_PUSH_CONSTANT_BYTES> m_push{};
+        id<MTLBuffer> m_index_buffer = nil; // from bind_index_buffer in this pass
+        uint64_t m_index_offset = 0;
     };
 
     AccessState &MetalDevice::current(AccessState &state) const
@@ -416,9 +694,9 @@ namespace render::gpu::metal
         return state;
     }
 
-    template <class Visit> void MetalDevice::for_each_state(const Pass &pass, const Visit &visit)
+    template <class Visit> void MetalDevice::for_each_state(std::span<const Access> accesses, const Visit &visit)
     {
-        for (const Access &access : pass.accesses)
+        for (const Access &access : accesses)
         {
             if (access.buffer.index != 0)
             {
@@ -434,7 +712,7 @@ namespace render::gpu::metal
         }
     }
 
-    void MetalDevice::collect_waits(const Pass &pass, uint32_t index, std::vector<uint32_t> &waits)
+    void MetalDevice::collect_waits(std::span<const Access> accesses, uint32_t index, std::vector<uint32_t> &waits)
     {
         waits.clear();
         const auto add = [&](uint32_t other)
@@ -456,13 +734,13 @@ namespace render::gpu::metal
                 std::ranges::for_each(now.readers, add);
             }
         };
-        for_each_state(pass, visit);
+        for_each_state(accesses, visit);
     }
 
     // The pass's fence now stands for what it declared. Only a pass that opened an encoder updated
     // its fence, and a fence nothing updated does not wait, so the others leave the state as it
     // was.
-    void MetalDevice::record_done(const Pass &pass, uint32_t index)
+    void MetalDevice::record_done(std::span<const Access> accesses, uint32_t index)
     {
         const auto visit = [&](const Access &access, AccessState &state)
         {
@@ -477,7 +755,7 @@ namespace render::gpu::metal
                 now.readers.push_back(index);
             }
         };
-        for_each_state(pass, visit);
+        for_each_state(accesses, visit);
     }
 
     // One blit encoder copies every texture write into place; every pass of the execute waits for
@@ -523,11 +801,20 @@ namespace render::gpu::metal
 
     void MetalDevice::record_pass(id<MTLCommandBuffer> commands, const Pass &pass, uint32_t index)
     {
-        if (!pass.color_targets.empty() || pass.depth_target)
+        // A raster pass's targets are accesses too.
+        std::vector<Access> accesses = pass.accesses;
+        for (const ColorTarget &target : pass.color_targets)
         {
-            throw std::logic_error("raster passes are not implemented on Metal yet");
+            accesses.push_back({ .texture = target.texture, .usage = Usage::ColorTarget, .level = target.level });
         }
-        Recorder recorder(*this, commands, pass, index);
+        if (pass.depth_target)
+        {
+            accesses.push_back({
+                .texture = pass.depth_target->texture,
+                .usage = pass.depth_target->read_only ? Usage::DepthReadOnly : Usage::DepthTarget,
+            });
+        }
+        Recorder recorder(*this, commands, pass, index, accesses);
         if (pass.record)
         {
             try
@@ -542,7 +829,7 @@ namespace render::gpu::metal
         }
         if (recorder.finish())
         {
-            record_done(pass, index);
+            record_done(accesses, index);
         }
     }
 
@@ -628,6 +915,21 @@ namespace render::gpu::metal
             attachment.sampleBuffer = samples->first;
             attachment.startOfEncoderSampleIndex = samples->second;
             attachment.endOfEncoderSampleIndex = samples->second + 1;
+        }
+    }
+
+    // A render encoder's samples are the start of its vertex stage and the end of its fragment
+    // stage.
+    void MetalDevice::sample(MTLRenderPassSampleBufferAttachmentDescriptorArray *attachments, size_t pass)
+    {
+        if (const auto samples = next_samples(pass))
+        {
+            MTLRenderPassSampleBufferAttachmentDescriptor *const attachment = attachments[0];
+            attachment.sampleBuffer = samples->first;
+            attachment.startOfVertexSampleIndex = samples->second;
+            attachment.endOfVertexSampleIndex = MTLCounterDontSample;
+            attachment.startOfFragmentSampleIndex = MTLCounterDontSample;
+            attachment.endOfFragmentSampleIndex = samples->second + 1;
         }
     }
 

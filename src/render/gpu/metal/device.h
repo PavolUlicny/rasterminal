@@ -116,14 +116,26 @@ namespace render::gpu::metal
             std::vector<uint32_t> slots; // texture slots that name it
         };
 
+        // A compute pipeline, or a raster one with the state Metal sets per render encoder.
         struct Pipeline
         {
             id<MTLComputePipelineState> state = nil;
+            id<MTLRenderPipelineState> render = nil;
+            // The compute or vertex function's arguments, then the fragment function's.
             std::span<const MetalBinding> bindings;
+            std::span<const MetalBinding> fragment_bindings;
             MTLSize threads{};
             uint32_t push_constant_bytes = 0;
-            std::optional<uint32_t> push_index; // the [[buffer]] the shader reads push constants from
-            bool reads_textures = false;        // through the texture table
+            // The [[buffer]] each function reads push constants from.
+            std::optional<uint32_t> push_index;
+            std::optional<uint32_t> fragment_push_index;
+            bool reads_textures = false; // through the texture table, in any function
+            id<MTLDepthStencilState> depth = nil;
+            MTLCullMode cull = MTLCullModeNone;
+            MTLWinding winding = MTLWindingCounterClockwise;
+            float depth_bias_constant = 0.0f;
+            float depth_bias_slope = 0.0f;
+            bool writes_depth = false;
         };
 
         // A texture write waiting for the next execute: bytes in the staging ring at `offset`.
@@ -158,6 +170,7 @@ namespace render::gpu::metal
         [[nodiscard]] id<MTLBuffer> new_shared_buffer(uint64_t size, NSString *name);
         static id<MTLTexture> single_view(Texture &tex, uint32_t level, uint32_t layer);
         [[nodiscard]] id<MTLLibrary> library(const MetalLibrary &source);
+        [[nodiscard]] id<MTLFunction> function(const MetalShader &shader, std::span<const SpecConstant> constants);
         void make_resident(id<MTLResource> resource);
         void evict(id<MTLResource> resource);
         void commit_residency();
@@ -167,17 +180,18 @@ namespace render::gpu::metal
 
         // Execute's parts, in passes.mm.
         [[nodiscard]] AccessState &current(AccessState &state) const;
-        // Calls `visit` with each access of the pass and the state of the buffer or each texture
-        // level it names.
-        template <class Visit> void for_each_state(const Pass &pass, const Visit &visit);
-        void collect_waits(const Pass &pass, uint32_t index, std::vector<uint32_t> &waits);
-        void record_done(const Pass &pass, uint32_t index);
+        // Calls `visit` with each access and the state of the buffer or each texture level it
+        // names.
+        template <class Visit> void for_each_state(std::span<const Access> accesses, const Visit &visit);
+        void collect_waits(std::span<const Access> accesses, uint32_t index, std::vector<uint32_t> &waits);
+        void record_done(std::span<const Access> accesses, uint32_t index);
         void record_uploads(id<MTLCommandBuffer> commands);
         void record_pass(id<MTLCommandBuffer> commands, const Pass &pass, uint32_t index);
         // Attaches the next pair of timestamp samples to an encoder's descriptor, if the device
         // has them.
         void sample(MTLComputePassSampleBufferAttachmentDescriptorArray *attachments, std::optional<size_t> pass);
         void sample(MTLBlitPassSampleBufferAttachmentDescriptorArray *attachments, std::optional<size_t> pass);
+        void sample(MTLRenderPassSampleBufferAttachmentDescriptorArray *attachments, size_t pass);
         [[nodiscard]] std::optional<std::pair<id<MTLCounterSampleBuffer>, uint32_t>>
         next_samples(std::optional<size_t> pass);
         void read_timings(std::span<const Pass> passes);
