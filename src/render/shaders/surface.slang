@@ -90,6 +90,7 @@ struct Clip
 {
     float4 rows[3];
     float2 size;
+    float2 pad; // to std430's 64-byte stride, which Metal's natural alignment would make 56
 };
 
 [[vk::binding(0, 0)]] ByteAddressBuffer positions; // float3 per vertex, relative to the mesh origin
