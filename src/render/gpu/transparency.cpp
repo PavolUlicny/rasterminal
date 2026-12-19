@@ -43,6 +43,9 @@ namespace render::gpu
         static_assert(sizeof(IndexedCommand) == 20);
 
         constexpr uint32_t NO_NODE = 0xFFFFFFFFU;
+        // Fills set bytes, and NO_NODE is this byte in every position.
+        constexpr uint8_t NO_NODE_BYTE = 0xFF;
+        static_assert(NO_NODE == NO_NODE_BYTE * 0x01010101U);
         constexpr uint64_t FIRST_COMMAND_CAPACITY = 16;
         constexpr uint64_t MAX_NODES = COUNT_LIMIT - 1;
         constexpr uint32_t STRIP_ALIGNMENT = 32;
@@ -282,7 +285,7 @@ namespace render::gpu
             passes.push_back(Pass{ .name = "transparent clear",
                                    .accesses = { { .buffer = m_heads, .usage = Usage::TransferDst } },
                                    .record = [heads = m_heads, size = m_head_capacity * sizeof(uint32_t)](Commands &c)
-                                   { c.fill_buffer(heads, 0, size, NO_NODE); } });
+                                   { c.fill_buffer(heads, 0, size, NO_NODE_BYTE); } });
             m_heads_filled = true;
         }
 

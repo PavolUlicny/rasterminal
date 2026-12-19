@@ -109,7 +109,7 @@ namespace render::gpu::vulkan
             },
             .layout = m_layout,
         };
-        Pipeline made{ .bind_point = VK_PIPELINE_BIND_POINT_COMPUTE };
+        Pipeline made{ .bind_point = VK_PIPELINE_BIND_POINT_COMPUTE, .push_constant_bytes = desc.push_constant_bytes };
         check_result(
             m_vk.vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &create_info, nullptr, &made.pipeline),
             "vkCreateComputePipelines"
@@ -234,7 +234,11 @@ namespace render::gpu::vulkan
             .pDynamicState = &dynamic,
             .layout = m_layout,
         };
-        Pipeline made{ .bind_point = VK_PIPELINE_BIND_POINT_GRAPHICS };
+        Pipeline made{
+            .bind_point = VK_PIPELINE_BIND_POINT_GRAPHICS,
+            .push_constant_bytes = desc.push_constant_bytes,
+            .writes_depth = desc.depth_write && desc.depth_format.has_value(),
+        };
         check_result(
             m_vk.vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &create_info, nullptr, &made.pipeline),
             "vkCreateGraphicsPipelines"

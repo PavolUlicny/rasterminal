@@ -103,6 +103,8 @@ namespace render::gpu::vulkan
         {
             VkPipeline pipeline = VK_NULL_HANDLE;
             VkPipelineBindPoint bind_point = VK_PIPELINE_BIND_POINT_COMPUTE;
+            uint32_t push_constant_bytes = 0;
+            bool writes_depth = false;
         };
 
         // An upload waiting for the next submission: bytes in the staging ring at `offset`.

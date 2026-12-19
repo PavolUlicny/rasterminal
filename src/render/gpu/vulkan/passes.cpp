@@ -43,42 +43,60 @@ namespace render::gpu::vulkan
     } // namespace
 
     // What a pass's record function calls. Arguments name resources by handle, which the device
-    // resolves here; validation catches an access the pass did not declare.
+    // resolves here; validation catches an access the pass did not declare. A command against
+    // layer.h's rules throws before it reaches Vulkan.
     class Recorder final : public Commands
     {
       public:
-        Recorder(VulkanDevice &device, bool raster) : m_device(&device), m_raster(raster) {}
+        Recorder(VulkanDevice &device, bool raster, bool depth_read_only)
+            : m_device(&device), m_raster(raster), m_depth_read_only(depth_read_only)
+        {
+        }
 
         void bind(PipelineHandle pipeline) override
         {
             if (pipeline.index == 0 || pipeline.index >= m_device->m_pipelines.size())
             {
-                throw std::invalid_argument("not a pipeline");
+                throw std::invalid_argument("bind: not a pipeline");
             }
             const auto &bound = m_device->m_pipelines[pipeline.index];
             if ((bound.bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) != m_raster)
             {
                 throw std::invalid_argument(
-                    "a raster pipeline needs a pass with targets, and a compute one a pass without"
+                    "bind: a raster pipeline needs a pass with targets, and a compute one a pass without"
                 );
             }
+            if (bound.writes_depth && m_depth_read_only)
+            {
+                throw std::invalid_argument("bind: a pipeline that writes depth in a pass with read-only depth");
+            }
             m_device->m_vk.vkCmdBindPipeline(m_device->m_cmd, bound.bind_point, bound.pipeline);
+            m_bound = true;
+            m_push_owed = bound.push_constant_bytes != 0;
         }
 
         void push_constants(std::span<const std::byte> bytes) override
         {
+            require_bind("push_constants");
             if (bytes.size() > MAX_PUSH_CONSTANT_BYTES || bytes.size() % 4 != 0)
             {
-                throw std::invalid_argument("push constants: at most 128 bytes, in whole words");
+                throw std::invalid_argument("push_constants: at most 128 bytes, in whole words");
             }
             m_device->m_vk.vkCmdPushConstants(
                 m_device->m_cmd, m_device->m_layout, VK_SHADER_STAGE_ALL, 0, static_cast<uint32_t>(bytes.size()),
                 bytes.data()
             );
+            m_push_owed = false;
         }
 
         void dispatch(uint32_t x, uint32_t y, uint32_t z) override
         {
+            require_compute("dispatch");
+            require_ready("dispatch");
+            if (x == 0 || y == 0 || z == 0)
+            {
+                return;
+            }
             m_device->m_vk.vkCmdDispatch(m_device->m_cmd, x, y, z);
         }
 
@@ -87,10 +105,17 @@ namespace render::gpu::vulkan
             m_device->m_vk.vkCmdBindIndexBuffer(
                 m_device->m_cmd, m_device->buffer(buffer).buffer, offset, VK_INDEX_TYPE_UINT32
             );
+            m_indexed = true;
         }
 
         void draw_indexed_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) override
         {
+            require_raster("draw_indexed_indirect");
+            require_ready("draw_indexed_indirect");
+            if (!m_indexed)
+            {
+                throw std::invalid_argument("draw_indexed_indirect: no bind_index_buffer earlier in the pass");
+            }
             m_device->m_vk.vkCmdDrawIndexedIndirect(
                 m_device->m_cmd, m_device->buffer(arguments).buffer, offset, count, INDEXED_RECORD_BYTES
             );
@@ -98,6 +123,8 @@ namespace render::gpu::vulkan
 
         void draw_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) override
         {
+            require_raster("draw_indirect");
+            require_ready("draw_indirect");
             m_device->m_vk.vkCmdDrawIndirect(
                 m_device->m_cmd, m_device->buffer(arguments).buffer, offset, count, RECORD_BYTES
             );
@@ -105,19 +132,28 @@ namespace render::gpu::vulkan
 
         void set_scissor(uint32_t x, uint32_t y, uint32_t width, uint32_t height) override
         {
+            require_raster("set_scissor");
             const VkRect2D rect{ { static_cast<int32_t>(x), static_cast<int32_t>(y) }, { width, height } };
             m_device->m_vk.vkCmdSetScissor(m_device->m_cmd, 0, 1, &rect);
         }
 
-        void fill_buffer(BufferHandle buffer, uint64_t offset, uint64_t size, uint32_t value) override
+        void fill_buffer(BufferHandle buffer, uint64_t offset, uint64_t size, uint8_t value) override
         {
-            m_device->m_vk.vkCmdFillBuffer(m_device->m_cmd, m_device->buffer(buffer).buffer, offset, size, value);
+            require_compute("fill_buffer");
+            if (offset % 4 != 0 || size % 4 != 0)
+            {
+                throw std::invalid_argument("fill_buffer: offset and size must be multiples of 4");
+            }
+            // Vulkan fills whole words, so every byte of the word is the value.
+            const uint32_t word = uint32_t{ value } * 0x01010101U;
+            m_device->m_vk.vkCmdFillBuffer(m_device->m_cmd, m_device->buffer(buffer).buffer, offset, size, word);
         }
 
         void copy_buffer(
             BufferHandle source, uint64_t source_offset, BufferHandle target, uint64_t target_offset, uint64_t size
         ) override
         {
+            require_compute("copy_buffer");
             const VkBufferCopy region{ source_offset, target_offset, size };
             m_device->m_vk.vkCmdCopyBuffer(
                 m_device->m_cmd, m_device->buffer(source).buffer, m_device->buffer(target).buffer, 1, &region
@@ -127,7 +163,12 @@ namespace render::gpu::vulkan
         void
         copy_texture_to_buffer(TextureHandle texture, uint32_t level, BufferHandle buffer, uint64_t offset) override
         {
+            require_compute("copy_texture_to_buffer");
             const VulkanDevice::Texture &t = m_device->texture(texture);
+            if (offset % format_info(t.desc.format).bytes != 0)
+            {
+                throw std::invalid_argument("copy_texture_to_buffer: the offset is not a multiple of the texel size");
+            }
             const VkBufferImageCopy region{
                 .bufferOffset = offset,
                 .imageSubresource = { t.aspect, level, 0, 1 },
@@ -140,8 +181,48 @@ namespace render::gpu::vulkan
         }
 
       private:
+        void require_raster(const char *command) const
+        {
+            if (!m_raster)
+            {
+                throw std::invalid_argument(std::string(command) + ": only in a pass with targets");
+            }
+        }
+
+        void require_compute(const char *command) const
+        {
+            if (m_raster)
+            {
+                throw std::invalid_argument(std::string(command) + ": only in a pass without targets");
+            }
+        }
+
+        void require_bind(const char *command) const
+        {
+            if (!m_bound)
+            {
+                throw std::invalid_argument(std::string(command) + ": no bind earlier in the pass");
+            }
+        }
+
+        // A draw or dispatch: after a bind, with the push constants its pipeline declares.
+        void require_ready(const char *command) const
+        {
+            require_bind(command);
+            if (m_push_owed)
+            {
+                throw std::invalid_argument(
+                    std::string(command) + ": the bound pipeline's push constants were not set since its bind"
+                );
+            }
+        }
+
         VulkanDevice *m_device;
         bool m_raster;
+        bool m_depth_read_only;
+        bool m_bound = false;
+        bool m_push_owed = false;
+        bool m_indexed = false;
     };
 
     void VulkanDevice::barrier(std::span<const Access> accesses)
@@ -281,7 +362,7 @@ namespace render::gpu::vulkan
         }
         barrier(accesses);
 
-        Recorder recorder(*this, raster);
+        Recorder recorder(*this, raster, pass.depth_target && pass.depth_target->read_only);
         if (!raster)
         {
             if (pass.record)
@@ -363,7 +444,16 @@ namespace render::gpu::vulkan
         m_vk.vkCmdSetScissor(m_cmd, 0, 1, &scissor);
         if (pass.record)
         {
-            pass.record(recorder);
+            try
+            {
+                pass.record(recorder);
+            }
+            catch (...)
+            {
+                // Ending the command buffer inside a render scope is invalid; execute drops it.
+                m_end_rendering(m_cmd);
+                throw;
+            }
         }
         m_end_rendering(m_cmd);
     }

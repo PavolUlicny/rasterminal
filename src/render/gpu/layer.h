@@ -1,9 +1,9 @@
 #pragma once
 
-// The thin layer between the GPU backend and a graphics API: Vulkan, in src/render/gpu/vulkan, is
-// its only implementation. Nothing here names an API type. Pass code declares what each pass reads
-// and writes; the layer derives every barrier, layout transition and the host read of the readback
-// buffer from those declarations, and pass code never issues one.
+// The thin layer between the GPU backend and a graphics API: Vulkan and Metal, in
+// src/render/gpu/vulkan and metal. Nothing here names an API type. Pass code declares what each
+// pass reads and writes; the layer derives every barrier, layout transition and the host read of
+// the readback buffer from those declarations, and pass code never issues one.
 //
 // Threading: a Device is used from one thread at a time. Resource creation, writes and slot
 // updates happen between execute calls; execute returns after the GPU finished the frame.
@@ -69,8 +69,10 @@ namespace render::gpu
         bool timestamps = false;       // per-pass timing is available
         uint64_t memory_budget = 0;    // bytes, from VK_EXT_memory_budget or 80% of device-local memory
         uint32_t max_texture_size = 0; // largest width or height of a flat texture
-        uint64_t max_buffer_bytes = 0; // largest storage buffer a shader binds whole
-        uint32_t texture_slots = 0;    // capacity of the bindless texture table
+        // Largest storage buffer a shader binds whole, which also keeps byte offsets into it within
+        // 32 bits.
+        uint64_t max_buffer_bytes = 0;
+        uint32_t texture_slots = 0; // capacity of the bindless texture table
         uint32_t sampler_slots = 0;
         bool filters_rgba16_unorm = false; // RGBA16Unorm sampled images filter linearly
     };
@@ -81,6 +83,9 @@ namespace render::gpu
     inline constexpr uint32_t STORAGE_IMAGE_BINDINGS = 16;
     // Every pipeline shares one push constant range of this size, the minimum Vulkan guarantees.
     inline constexpr uint32_t MAX_PUSH_CONSTANT_BYTES = 128;
+    // Upper bounds on the set 1 tables; DeviceInfo has the capacity a device offers.
+    inline constexpr uint32_t MAX_TEXTURE_SLOTS = 1U << 16U;
+    inline constexpr uint32_t MAX_SAMPLER_SLOTS = 4096;
 
     struct DeviceRequest
     {
@@ -210,7 +215,6 @@ namespace render::gpu
         Wrap wrap_u = Wrap::Repeat;
         Wrap wrap_v = Wrap::Repeat;
         float anisotropy = 1.0f;
-        bool compare = false; // depth comparison (greater, for reverse-Z shadow maps)
     };
 
     // A shader entry point, one of the constants the build generates from the embedded shaders.
@@ -327,6 +331,7 @@ namespace render::gpu
 
     // One step of a frame. A pass with targets is a raster pass, recorded inside a render scope
     // over those targets; its targets count as accesses. Any other pass is compute or transfer.
+    // Texels of a raster pass's targets outside its area are undefined after the pass.
     struct Pass
     {
         const char *name = "";
@@ -342,28 +347,37 @@ namespace render::gpu
     };
 
     // What a pass's record function may do. No barriers and no target changes: those come from
-    // the declarations.
+    // the declarations. A command that breaks a rule below throws std::invalid_argument.
     class Commands
     {
       public:
         virtual ~Commands() = default;
 
+        // In either kind of pass. Push constants do not outlive a bind.
         virtual void bind(PipelineHandle pipeline) = 0;
+        // After a bind in the same pass, and before any draw or dispatch when the bound pipeline
+        // declares push constants.
         virtual void push_constants(std::span<const std::byte> bytes) = 0;
+        // After a bind, in a pass without targets. A zero dimension dispatches nothing.
         virtual void dispatch(uint32_t x, uint32_t y, uint32_t z) = 0;
         virtual void bind_index_buffer(BufferHandle buffer, uint64_t offset) = 0; // uint32 indices
-        // Indirect draws read `count` packed argument records at `offset`; their firstInstance
-        // indexes the instance table and shaders read SV_VulkanInstanceID.
+        // Draws come after a bind, in a raster pass. Indirect draws read `count` packed argument
+        // records at `offset`; their firstInstance indexes the instance table and shaders read
+        // SV_VulkanInstanceID. An indexed draw needs a bind_index_buffer earlier in the same pass.
         virtual void draw_indexed_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) = 0;
         // The same for non-indexed draws, whose records are VkDrawIndirectCommand's four words.
         virtual void draw_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) = 0;
-        // Restricts raster passes to rows and columns of the targets; transparency renders in
-        // strips when its node pool overflows.
+        // Raster passes only. Restricts drawing to rows and columns of the targets; transparency
+        // renders in strips when its node pool overflows.
         virtual void set_scissor(uint32_t x, uint32_t y, uint32_t width, uint32_t height) = 0;
-        virtual void fill_buffer(BufferHandle buffer, uint64_t offset, uint64_t size, uint32_t value) = 0;
+        // The transfers are for passes without targets. A fill sets every byte of the range to
+        // `value`; offset and size are multiples of 4, as Vulkan requires.
+        virtual void fill_buffer(BufferHandle buffer, uint64_t offset, uint64_t size, uint8_t value) = 0;
         virtual void copy_buffer(
             BufferHandle source, uint64_t source_offset, BufferHandle target, uint64_t target_offset, uint64_t size
         ) = 0;
+        // Writes the level's texels as tightly packed rows at `offset`, a multiple of the texel
+        // size.
         virtual void
         copy_texture_to_buffer(TextureHandle texture, uint32_t level, BufferHandle buffer, uint64_t offset) = 0;
 

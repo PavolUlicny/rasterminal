@@ -28,8 +28,6 @@ namespace render::gpu::vulkan
         constexpr uint64_t MIN_STAGING_BYTES = uint64_t{ 16 } << 20U;
         // Image copies need offsets that are multiples of the texel size; 16 covers RGBA32F.
         constexpr uint64_t STAGING_ALIGNMENT = 16;
-        constexpr uint32_t MAX_TEXTURE_SLOTS = 1U << 16U;
-        constexpr uint32_t MAX_SAMPLER_SLOTS = 4096;
 
         // The flag when `on`, else no flags.
         template <class Bit> VkFlags when(bool on, Bit bit)
@@ -734,9 +732,6 @@ namespace render::gpu::vulkan
             .addressModeW = wrap(desc.wrap_v),
             .anisotropyEnable = anisotropy > 1.0f ? VK_TRUE : VK_FALSE,
             .maxAnisotropy = anisotropy,
-            .compareEnable = desc.compare ? VK_TRUE : VK_FALSE,
-            // Reverse-Z: a sample is lit when it is at least as near as the stored depth.
-            .compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL,
             .maxLod = VK_LOD_CLAMP_NONE,
             .borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
         };
