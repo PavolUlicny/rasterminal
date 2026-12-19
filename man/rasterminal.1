@@ -118,11 +118,12 @@ Rendering backend. auto falls back to the CPU and says why. Values: auto, gpu,
 cpu. Default: auto.
 .TP
 \fB\-\-\%gpu\fR \fIGPU\fR
-Which GPU to use when several exist: an index in the system's order, or part of
-its name. auto takes the first hardware device and never a CPU-type Vulkan
-device. With \-\-backend auto too, a value that names none of the devices found
-is an error, but finding no device at all still falls back to the CPU. Default:
-auto.
+Which GPU to use when several exist: an index into the list of devices, part of
+a device's name, or metal or vulkan for the first device of that API. The list
+puts Metal's devices first. auto takes the first hardware device and never a
+CPU-type device. With \-\-backend auto too, a value that names none of the
+devices found is an error, but finding no device at all still falls back to the
+CPU. Default: auto.
 .TP
 \fB\-\-\%graphics\fR \fIPROTOCOL\fR
 Terminal graphics protocol. Values: auto, kitty, sixel, blocks. Default: auto.
@@ -328,8 +329,9 @@ sixel, blocks.
 Machine-readable bench report on stdout. Default: off.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%gpu\-validation\fR
-Khronos validation layer with synchronization validation. Messages go to stderr.
-Default: off.
+The graphics API's validation: the Khronos layer with synchronization validation
+on Vulkan, API and shader validation on Metal. Messages go to stderr. Default:
+off.
 .TP
 \fB\-\-\%max\-anisotropy\fR \fIN\fR
 Cap anisotropic texture filtering at N (1 turns it off). Default: 8.

@@ -56,7 +56,9 @@ The tests and the scripts under `tests/` and `tools/` set or read these. The
 `RASTERMINAL_GPU_LOSE_AFTER*`, `RASTERMINAL_GPU_MEMORY_BUDGET` and `RASTERMINAL_GPU_POOL_LIMIT`
 hooks reach paths a real GPU does not take on demand. Only `render::create_gpu_backend` reads
 them, and a value it cannot parse makes the GPU backend unavailable, naming the variable and the
-value.
+value. The device hooks, `RASTERMINAL_GPU_HIDE_METAL` and `RASTERMINAL_GPU_METAL_RESIDENCY`, apply
+wherever a GPU device is chosen: every `create_gpu_backend` overload and the tests' own devices
+read them and reject a value they cannot take in the same way.
 
 | Variable | Effect |
 | --- | --- |
@@ -67,6 +69,8 @@ value.
 | `RASTERMINAL_GPU_LOSE_AFTER_UPLOADS=N` | As `RASTERMINAL_GPU_LOSE_AFTER`, but each GPU backend completes N scene uploads and acts lost from the next. |
 | `RASTERMINAL_GPU_MEMORY_BUDGET=BYTES` | The GPU memory budget, in place of the driver's when smaller. Textures shrink to fit it. |
 | `RASTERMINAL_GPU_POOL_LIMIT=BYTES` | Caps the GPU transparency pool, so frames with many transparent layers render in strips. |
+| `RASTERMINAL_GPU_HIDE_METAL=1` | No Metal device is listed, so on a Mac too `VK_DRIVER_FILES` decides which devices the tests see. |
+| `RASTERMINAL_GPU_METAL_RESIDENCY=fallback` | The Metal device uses no residency set and makes each encoder's textures resident itself, as on systems without residency sets. |
 | `RASTERMINAL_LOCAL_MODELS=DIR` | Where `tools/fetch_scenes.py` and `tools/parity.py` find the manifest's `local` scenes. Without it those scenes are left out. |
 
 ### Code organization

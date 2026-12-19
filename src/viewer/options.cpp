@@ -201,8 +201,9 @@ namespace viewer
                 .words = AUTO_WORD,
                 .default_text = "auto",
                 .value_name = "GPU",
-                .help = "Which GPU to use when several exist: an index in the system's order, or part of its name. "
-                        "auto takes the first hardware device and never a CPU-type Vulkan device. With --backend auto "
+                .help = "Which GPU to use when several exist: an index into the list of devices, part of a device's "
+                        "name, or metal or vulkan for the first device of that API. The list puts Metal's devices "
+                        "first. auto takes the first hardware device and never a CPU-type device. With --backend auto "
                         "too, a value that names none of the devices found is an error, but finding no device at all "
                         "still falls back to the CPU.",
                 .section = OUTPUT,
@@ -748,7 +749,8 @@ namespace viewer
                 .option = Option::GpuValidation,
                 .name = "gpu-validation",
                 .default_text = "off",
-                .help = "Khronos validation layer with synchronization validation. Messages go to stderr.",
+                .help = "The graphics API's validation: the Khronos layer with synchronization validation on Vulkan, "
+                        "API and shader validation on Metal. Messages go to stderr.",
                 .section = DEVELOPER,
             },
             OptionInfo{
