@@ -1175,6 +1175,7 @@ if(RASTERMINAL_BUILD_TESTS)
         matcap_fill ../../../src/render/shaders/matcap.slang matcap_fill compute
         layer_fill layer_test.slang fill compute
         layer_sample_row layer_test.slang sample_row compute
+        layer_read_depth layer_test.slang read_depth compute
         layer_upper_half layer_test.slang upper_half vertex
         layer_solid layer_test.slang solid fragment
         shadow_probe shadow_probe.slang probe compute)

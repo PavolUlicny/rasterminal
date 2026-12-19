@@ -54,3 +54,15 @@ void sample_row(uint3 id: SV_DispatchThreadID)
         values[(id.x * 4) + 3] = asuint(texel.w);
     }
 }
+
+// Copies the depth texture in texture slot 0, `push.count` texels wide and `push.multiplier` rows
+// high, into values as float bits, row by row from the top.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void read_depth(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x < push.count * push.multiplier)
+    {
+        values[id.x] = asuint(bindless_depth(0).Load(int3(id.x % push.count, id.x / push.count, 0)));
+    }
+}

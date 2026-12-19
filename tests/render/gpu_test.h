@@ -44,16 +44,8 @@ namespace gpu_test
         return selector != nullptr ? selector : "0";
     }
 
-    // The Metal layer does not run raster passes yet, so the tests that need one skip on Metal
-    // even where a GPU is required.
-    inline constexpr std::string_view METAL_RASTER_PENDING = "raster passes are not implemented on Metal yet";
-
     [[noreturn]] inline void no_gpu(const std::string &reason)
     {
-        if (reason.find(METAL_RASTER_PENDING) != std::string::npos)
-        {
-            SKIP(reason);
-        }
         const char *require = std::getenv("RASTERMINAL_REQUIRE_GPU"); // NOLINT(concurrency-mt-unsafe)
         if (require != nullptr && std::string_view(require) == "1")
         {
@@ -146,20 +138,6 @@ namespace gpu_test
         std::unique_ptr<render::Backend> m_backend;
         int m_uncaught = std::uncaught_exceptions();
     };
-
-    // Whether the device runs raster passes; see METAL_RASTER_PENDING.
-    inline bool runs_raster(const render::gpu::Device &device)
-    {
-        return device.info().api != "Metal";
-    }
-
-    inline void skip_without_raster(const render::gpu::Device &device)
-    {
-        if (!runs_raster(device))
-        {
-            SKIP(std::string(METAL_RASTER_PENDING));
-        }
-    }
 
     template <class T> std::span<const std::byte> bytes_of(const std::vector<T> &values)
     {

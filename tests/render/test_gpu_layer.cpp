@@ -1,11 +1,16 @@
 #include "tests/render/gpu_test.h"
 #include "tests/test.h"
 
+#include "src/frame/frame_desc.h"
+#include "src/frame/look.h"
+#include "src/math/linalg.h"
+#include "src/math/projection.h"
 #include "src/prep/prepared_scene.h"
 #include "src/prep/texture_mips.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_materials.h"
 #include "src/render/gpu/vulkan/device.h"
+#include "src/render/image.h"
 
 #include "rasterminal_tests_shaders.h"
 
@@ -18,6 +23,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -275,7 +281,6 @@ TEST(gpu_layer, raster_ndc_up_is_the_top_row)
     // The layer flips the viewport so +y in NDC is up, as in Metal (layer.h). The triangle
     // covers y >= 0, so the top half of the target is drawn and the bottom half keeps the clear.
     const Gpu gpu;
-    gpu_test::skip_without_raster(*gpu);
     const uint32_t size = 8;
     const TextureHandle target =
         gpu->create_texture({ .width = size, .height = size, .usage = { .color_target = true, .transfer_src = true } });
@@ -437,19 +442,16 @@ namespace
             .push_constant_bytes = 24,
         });
         kit.no_push = device.create_pipeline(ComputePipelineDesc{ .shader = test_shaders::layer_fill });
-        if (gpu_test::runs_raster(device))
-        {
-            kit.draw = device.create_pipeline(RasterPipelineDesc{
-                .vertex = test_shaders::layer_upper_half,
-                .fragment = test_shaders::layer_solid,
-                .push_constant_bytes = 24,
-                .depth_test = false,
-                .depth_write = false,
-                .color_formats = { Format::RGBA8Unorm },
-                .depth_format = std::nullopt,
-            });
-            kit.depth = device.create_pipeline(RasterPipelineDesc{ .vertex = test_shaders::layer_upper_half });
-        }
+        kit.draw = device.create_pipeline(RasterPipelineDesc{
+            .vertex = test_shaders::layer_upper_half,
+            .fragment = test_shaders::layer_solid,
+            .push_constant_bytes = 24,
+            .depth_test = false,
+            .depth_write = false,
+            .color_formats = { Format::RGBA8Unorm },
+            .depth_format = std::nullopt,
+        });
+        kit.depth = device.create_pipeline(RasterPipelineDesc{ .vertex = test_shaders::layer_upper_half });
         kit.storage =
             device.create_buffer({ .size = 64, .usage = { .storage = true, .index = true, .transfer_src = true } });
         device.bind_storage_buffer(0, kit.storage);
@@ -662,12 +664,6 @@ TEST(gpu_layer, commands_against_the_pass_rules_throw)
             const Gpu gpu;
             const RuleKit kit = rule_kit(*gpu);
             const std::vector<Pass> passes = rule.passes(kit);
-            const auto has_targets = [](const Pass &pass)
-            { return !pass.color_targets.empty() || pass.depth_target.has_value(); };
-            if (!gpu_test::runs_raster(*gpu) && std::ranges::any_of(passes, has_targets))
-            {
-                continue;
-            }
             bool threw = false;
             try
             {
@@ -1225,4 +1221,268 @@ TEST(gpu_layer, odd_width_r8_levels_copy_to_any_offset)
         }
     }
     gpu.expect_clean();
+}
+
+namespace
+{
+    // An 8x8 depth texture that depth passes write and passes after them read.
+    TextureHandle depth_texture(Device &device)
+    {
+        return device.create_texture({ .format = Format::D32Float,
+                                       .width = 8,
+                                       .height = 8,
+                                       .usage = { .sampled = true, .depth_target = true, .transfer_src = true } });
+    }
+
+    // Writes depth 0.5 over the top half of `depth` and `clear` over the rest.
+    Pass depth_pass(PipelineHandle pipeline, TextureHandle depth, BufferHandle arguments, float clear)
+    {
+        return { .name = "depth",
+                 .accesses = { { .buffer = arguments, .usage = Usage::Indirect } },
+                 .depth_target = render::gpu::DepthTarget{ .texture = depth, .clear = clear },
+                 .record = [=](Commands &c)
+                 {
+                     c.bind(pipeline);
+                     c.draw_indirect(arguments, 0, 1);
+                 } };
+    }
+
+    // One non-indexed draw of layer_upper_half's triangle.
+    BufferHandle triangle_record(Device &device)
+    {
+        const BufferHandle arguments = device.create_buffer({ .size = 16, .usage = { .indirect = true } });
+        device.write_buffer(arguments, 0, bytes_of(std::vector<uint32_t>{ 3, 1, 0, 0 }));
+        return arguments;
+    }
+
+    // Depth 0.5 in the top half of an 8x8 texture and `below` in the bottom half, row by row.
+    void expect_half_depth(const std::vector<uint32_t> &words, float below)
+    {
+        for (size_t i = 0; i < words.size(); i++)
+        {
+            const float want = i < words.size() / 2 ? 0.5f : below;
+            const auto got = std::bit_cast<float>(words[i]);
+            if (got != want)
+            {
+                ASSERT_FAIL(
+                    "depth texel " + std::to_string(i) + " is " + std::to_string(got) + ", want " + std::to_string(want)
+                );
+            }
+        }
+    }
+} // namespace
+
+// The depth a raster pass stores reads back through a texture slot.
+TEST(gpu_layer, a_depth_target_reads_back_through_the_texture_table)
+{
+    const Gpu gpu;
+    const PipelineHandle depth_only =
+        gpu->create_pipeline(RasterPipelineDesc{ .vertex = test_shaders::layer_upper_half });
+    const PipelineHandle read = gpu->create_pipeline(ComputePipelineDesc{
+        .shader = test_shaders::layer_read_depth,
+        .push_constant_bytes = 24,
+    });
+    const TextureHandle depth = depth_texture(*gpu);
+    const BufferHandle arguments = triangle_record(*gpu);
+    gpu->set_texture_slot(0, depth, render::gpu::View::Default);
+    const uint32_t texels = 64;
+    const BufferHandle values = stale_buffer(*gpu, texels, true);
+    const BufferHandle readback = readback_buffer(*gpu, uint64_t{ texels } * 4);
+    gpu->bind_storage_buffer(0, values);
+    const std::array passes = {
+        depth_pass(depth_only, depth, arguments, 0.25f),
+        // `values` is read-write for the reason fill_pass gives.
+        Pass{ .name = "read depth",
+              .accesses = { { .texture = depth, .usage = Usage::Sampled },
+                            { .buffer = values, .usage = Usage::StorageReadWrite } },
+              .record =
+                  [=](Commands &c)
+              {
+                  c.bind(read);
+                  c.push_constants(fill_push(8, 8));
+                  c.dispatch(1, 1, 1);
+              } },
+        read_back(values, readback, uint64_t{ texels } * 4),
+        host_read(readback),
+    };
+    ASSERT_TRUE(gpu->execute(passes));
+    expect_half_depth(read_words(*gpu, readback, texels), 0.25f);
+    gpu.expect_clean();
+}
+
+// A pass over read-only depth keeps the depth it loads, though its target says Clear as
+// transparency's does: the depth stays as the pass before stored it, and the draw, at the depth
+// already there, fails the GREATER test where a cleared depth would have let it pass.
+TEST(gpu_layer, read_only_depth_loads_whatever_its_target_says)
+{
+    const Gpu gpu;
+    const PipelineHandle depth_only =
+        gpu->create_pipeline(RasterPipelineDesc{ .vertex = test_shaders::layer_upper_half });
+    const PipelineHandle tested = gpu->create_pipeline(RasterPipelineDesc{
+        .vertex = test_shaders::layer_upper_half,
+        .fragment = test_shaders::layer_solid,
+        .push_constant_bytes = 24,
+        .depth_write = false,
+        .color_formats = { Format::RGBA8Unorm },
+    });
+    const TextureHandle depth = depth_texture(*gpu);
+    const TextureHandle color =
+        gpu->create_texture({ .width = 8, .height = 8, .usage = { .color_target = true, .transfer_src = true } });
+    const BufferHandle arguments = triangle_record(*gpu);
+    const BufferHandle readback = readback_buffer(*gpu, 512);
+    const auto red = color_push(1.0f, 0.0f, 0.0f, 1.0f);
+    const std::array passes = {
+        depth_pass(depth_only, depth, arguments, 0.25f),
+        Pass{ .name = "over read-only depth",
+              .accesses = { { .buffer = arguments, .usage = Usage::Indirect } },
+              .color_targets = { { .texture = color, .clear = { 0.0f, 0.0f, 1.0f, 1.0f } } },
+              .depth_target =
+                  render::gpu::DepthTarget{
+                      .texture = depth, .load = render::gpu::LoadOp::Clear, .clear = 0.0f, .read_only = true },
+              .record =
+                  [=](Commands &c)
+              {
+                  c.bind(tested);
+                  c.push_constants(red);
+                  c.draw_indirect(arguments, 0, 1);
+              } },
+        Pass{ .name = "copy",
+              .accesses = { { .texture = depth, .usage = Usage::TransferSrc },
+                            { .texture = color, .usage = Usage::TransferSrc },
+                            { .buffer = readback, .usage = Usage::TransferDst } },
+              .record =
+                  [=](Commands &c)
+              {
+                  c.copy_texture_to_buffer(depth, 0, readback, 0);
+                  c.copy_texture_to_buffer(color, 0, readback, 256);
+              } },
+        host_read(readback),
+    };
+    ASSERT_TRUE(gpu->execute(passes));
+    const std::vector<uint32_t> words = read_words(*gpu, readback, 128);
+    expect_half_depth(std::vector<uint32_t>(words.begin(), words.begin() + 64), 0.25f);
+    const uint32_t blue = 0xffff0000U; // RGBA8 bytes r, g, b, a read as a little-endian word
+    for (size_t i = 64; i < words.size(); i++)
+    {
+        ASSERT_EQ(words[i], blue);
+    }
+    gpu.expect_clean();
+}
+
+// timings_follow_the_passes for raster passes: one that draws, one that only clears, and between
+// them one that records nothing.
+TEST(gpu_layer, raster_passes_are_timed)
+{
+    const Gpu gpu;
+    if (!gpu->info().timestamps)
+    {
+        SKIP("the device has no timestamps");
+    }
+    const PipelineHandle draw = gpu->create_pipeline(RasterPipelineDesc{
+        .vertex = test_shaders::layer_upper_half,
+        .fragment = test_shaders::layer_solid,
+        .push_constant_bytes = 24,
+        .depth_test = false,
+        .depth_write = false,
+        .color_formats = { Format::RGBA8Unorm },
+        .depth_format = std::nullopt,
+    });
+    const uint32_t size = 256;
+    const TextureHandle target =
+        gpu->create_texture({ .width = size, .height = size, .usage = { .color_target = true, .transfer_src = true } });
+    const BufferHandle arguments = triangle_record(*gpu);
+    const uint64_t bytes = uint64_t{ size } * size * 4;
+    const BufferHandle readback = readback_buffer(*gpu, bytes);
+    const auto push = color_push(1.0f, 0.0f, 0.0f, 1.0f);
+    const std::array passes = {
+        Pass{ .name = "draw",
+              .accesses = { { .buffer = arguments, .usage = Usage::Indirect } },
+              .color_targets = { { .texture = target } },
+              .record =
+                  [=](Commands &c)
+              {
+                  c.bind(draw);
+                  c.push_constants(push);
+                  c.draw_indirect(arguments, 0, 1);
+              } },
+        Pass{ .name = "nothing" },
+        Pass{ .name = "clear", .color_targets = { { .texture = target } } },
+        Pass{ .name = "copy",
+              .accesses = { { .texture = target, .usage = Usage::TransferSrc },
+                            { .buffer = readback, .usage = Usage::TransferDst } },
+              .record = [=](Commands &c) { c.copy_texture_to_buffer(target, 0, readback, 0); } },
+        host_read(readback),
+    };
+    for (int round = 0; round < 3; round++)
+    {
+        const auto start = std::chrono::steady_clock::now();
+        ASSERT_TRUE(gpu->execute(passes));
+        const double wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        const auto timings = gpu->timings();
+        ASSERT_EQ(timings.size(), passes.size());
+        double sum = 0.0;
+        for (size_t i = 0; i < timings.size(); i++)
+        {
+            ASSERT_TRUE(std::string_view(timings[i].pass) == passes[i].name);
+            ASSERT_TRUE(timings[i].ms >= 0.0);
+            sum += timings[i].ms;
+        }
+        if (gpu->info().api == "Metal")
+        {
+            ASSERT_EQ(timings[1].ms, 0.0);
+        }
+        if (sum > wall)
+        {
+            ASSERT_FAIL(
+                "the passes took " + std::to_string(sum) + " ms in all, of a " + std::to_string(wall) + " ms execute"
+            );
+        }
+    }
+    gpu.expect_clean();
+}
+
+// Before the first upload the backend leaves the scene's buffers unbound, and every pass of a
+// frame with the ground, AO and shadows on must still run: on Metal, under validation in abort
+// mode, every buffer a shader uses gets a binding.
+TEST(gpu_layer, a_frame_renders_before_any_upload)
+{
+    const gpu_test::GpuBackend owned;
+    const uint32_t width = 64;
+    const uint32_t height = 48;
+    frame::FrameDesc f;
+    f.look.ao = true;
+    f.look.shadows = true;
+    f.look.ground = true;
+    f.ground.on = true;
+    f.ground.center = { 0.0f, -1.0f, 0.0f };
+    f.ground.half_extent = 20.0f;
+    f.ao_radius = 0.1f;
+    frame::View &v = f.view;
+    v.projection = perspective_reverse_z(1.0f, static_cast<float>(width) / static_cast<float>(height), 0.01f);
+    const std::optional<mat4> inverse_projection = inverse(v.projection);
+    ASSERT_TRUE(inverse_projection.has_value());
+    v.inverse_projection = *inverse_projection;
+    v.view = mat4::identity();
+    v.inverse_view = mat4::identity();
+    v.render_width = width;
+    v.render_height = height;
+    v.output_width = width;
+    v.output_height = height;
+    std::vector<uint8_t> first;
+    for (int round = 0; round < 2; round++)
+    {
+        const render::Image &image = owned->render(f);
+        ASSERT_EQ(image.width, width);
+        ASSERT_EQ(image.height, height);
+        std::vector<uint8_t> pixels;
+        for (uint32_t y = 0; y < height; y++)
+        {
+            pixels.insert(pixels.end(), image.row(y), image.row(y) + (size_t{ width } * 4));
+        }
+        if (round == 0)
+        {
+            first = pixels;
+        }
+        ASSERT_TRUE(pixels == first);
+    }
 }
