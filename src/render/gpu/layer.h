@@ -9,6 +9,7 @@
 // updates happen between execute calls; execute returns after the GPU finished the frame.
 
 #include "src/platform/expected.h"
+#include "src/render/gpu/metal_shader.h"
 
 #include <array>
 #include <cstddef>
@@ -212,11 +213,13 @@ namespace render::gpu
         bool compare = false; // depth comparison (greater, for reverse-Z shadow maps)
     };
 
-    // A shader entry point from the embedded blobs: SPIR-V for Vulkan.
+    // A shader entry point, one of the constants the build generates from the embedded shaders.
     struct Shader
     {
-        std::span<const std::byte> code;
-        std::string_view entry;
+        std::span<const std::byte> code; // SPIR-V, for Vulkan
+        std::string_view entry;          // the entry point's name in `code`
+        // The Metal library and binding tables; null in builds without the Metal backend.
+        const MetalShader *metal = nullptr;
     };
 
     struct SpecConstant

@@ -578,7 +578,7 @@ TEST(gpu_styles, matcap_image)
         padded(render::STUDIO_KEY), padded(render::STUDIO_FILL), padded(render::STUDIO_RIM), { size, 0, 0, 0 }
     };
     const gpu::PipelineHandle pipeline = device->create_pipeline(gpu::ComputePipelineDesc{
-        .shader = gpu_test::shader(test_shaders::matcap_fill), .push_constant_bytes = sizeof(Push), .name = "matcap" });
+        .shader = test_shaders::matcap_fill, .push_constant_bytes = sizeof(Push), .name = "matcap" });
     const std::array<gpu::Pass, 3> passes = {
         gpu::Pass{ .name = "matcap",
                    .accesses = { { .texture = image, .usage = gpu::Usage::StorageWrite } },

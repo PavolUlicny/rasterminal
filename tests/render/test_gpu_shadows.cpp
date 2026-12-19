@@ -879,7 +879,7 @@ TEST(gpu_shadows, gather_order)
     device->bind_storage_buffer(20, inputs);
     device->bind_storage_buffer(21, out);
     const gpu::PipelineHandle probe =
-        device->create_pipeline(gpu::ComputePipelineDesc{ .shader = gpu_test::shader(test_shaders::shadow_probe) });
+        device->create_pipeline(gpu::ComputePipelineDesc{ .shader = test_shaders::shadow_probe });
     const auto count = static_cast<uint32_t>(receivers.size());
     const std::array passes = {
         gpu::Pass{ .name = "probe",

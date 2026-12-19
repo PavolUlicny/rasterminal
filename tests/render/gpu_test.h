@@ -143,9 +143,4 @@ namespace gpu_test
     {
         return std::as_bytes(std::span(values));
     }
-
-    template <size_t N> render::gpu::Shader shader(const uint32_t (&words)[N])
-    {
-        return { std::as_bytes(std::span(words)), "main" };
-    }
 } // namespace gpu_test

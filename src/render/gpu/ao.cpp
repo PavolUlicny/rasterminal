@@ -45,11 +45,6 @@ namespace render::gpu
         // Image copies into a buffer start on a multiple of four bytes.
         constexpr uint64_t COPY_ALIGNMENT = 4;
 
-        template <size_t N> Shader shader(const uint32_t (&words)[N])
-        {
-            return { std::as_bytes(std::span(words)), "main" };
-        }
-
         uint64_t final_offset(uint32_t width, uint32_t height)
         {
             const uint64_t raw = uint64_t{ width } * height;
@@ -182,7 +177,7 @@ namespace render::gpu
         {
             const std::array<SpecConstant, 1> flat = { { { .id = 2, .value = frame.look.flat_shading ? 1U : 0U } } };
             prepass = m_device->create_pipeline(ComputePipelineDesc{
-                .shader = shader(shaders::ao_prepass), .constants = flat, .name = "ao prepass" });
+                .shader = shaders::ao_prepass, .constants = flat, .name = "ao prepass" });
         }
         m_prepared = prepass;
         if (m_main.index == 0)
@@ -190,9 +185,9 @@ namespace render::gpu
             const std::array<SpecConstant, 2> counts = { { { .id = 0, .value = m_options.counts.slices },
                                                            { .id = 1, .value = m_options.counts.steps } } };
             m_main = m_device->create_pipeline(ComputePipelineDesc{
-                .shader = shader(shaders::ao_main), .constants = counts, .name = "ao main" });
-            m_denoise = m_device->create_pipeline(ComputePipelineDesc{ .shader = shader(shaders::ao_denoise),
-                                                                       .name = "ao denoise" });
+                .shader = shaders::ao_main, .constants = counts, .name = "ao main" });
+            m_denoise =
+                m_device->create_pipeline(ComputePipelineDesc{ .shader = shaders::ao_denoise, .name = "ao denoise" });
         }
         if (view.render_width != m_width || view.render_height != m_height)
         {

@@ -3,17 +3,14 @@
 # ITEMS_FILE holds one <symbol>|<file>|<u8 or u32> per line.
 # u32 items (SPIR-V) must be a multiple of four bytes and are read little-endian, the byte order
 # slangc writes. The header declares each array with its element count.
+#
+# Included without ITEMS_FILE, it only defines rasterminal_embed_array for other scripts.
 
 cmake_minimum_required(VERSION 3.22)
 
-set(decls "")
-set(defs "")
-file(STRINGS "${ITEMS_FILE}" items)
-foreach(item IN LISTS items)
-  string(REPLACE "|" ";" parts "${item}")
-  list(GET parts 0 symbol)
-  list(GET parts 1 file)
-  list(GET parts 2 kind)
+# rasterminal_embed_array(<symbol> <file> <u8 or u32> <type var> <count var> <body var>): the
+# element type, the element count and the initializer of `<file>` as an array.
+function(rasterminal_embed_array symbol file kind type_var count_var body_var)
   file(READ "${file}" hex HEX)
   string(LENGTH "${hex}" nhex)
   math(EXPR nbytes "${nhex} / 2")
@@ -40,6 +37,24 @@ foreach(item IN LISTS items)
   # CMake regular expressions have no {n} repetition, so the pattern spells it out.
   string(REPEAT "0x[0-9a-f]+u?," 16 sixteen)
   string(REGEX REPLACE "(${sixteen})" "\\1\n" body "${body}")
+  set(${type_var} "${type}" PARENT_SCOPE)
+  set(${count_var} "${count}" PARENT_SCOPE)
+  set(${body_var} "${body}" PARENT_SCOPE)
+endfunction()
+
+if(NOT DEFINED ITEMS_FILE)
+  return()
+endif()
+
+set(decls "")
+set(defs "")
+file(STRINGS "${ITEMS_FILE}" items)
+foreach(item IN LISTS items)
+  string(REPLACE "|" ";" parts "${item}")
+  list(GET parts 0 symbol)
+  list(GET parts 1 file)
+  list(GET parts 2 kind)
+  rasterminal_embed_array(${symbol} "${file}" ${kind} type count body)
   string(APPEND decls "    extern const ${type} ${symbol}[${count}];\n")
   string(APPEND defs "    alignas(16) const ${type} ${symbol}[${count}] = {\n${body}\n    };\n")
 endforeach()

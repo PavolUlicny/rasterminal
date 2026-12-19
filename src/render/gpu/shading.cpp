@@ -79,11 +79,6 @@ namespace render::gpu
         constexpr uint32_t GROUP_SIZE = 8; // shade.slang's and matcap.slang's numthreads per axis
         constexpr uint64_t FIRST_CAPACITY = 64;
 
-        template <size_t N> Shader shader(const uint32_t (&words)[N])
-        {
-            return { std::as_bytes(std::span(words)), "main" };
-        }
-
         float4 padded(const vec3 &v, float w = 0.0f)
         {
             return { v.x, v.y, v.z, w };
@@ -165,7 +160,7 @@ namespace render::gpu
         } };
         std::ranges::copy(opaque, constants.begin() + SHADE_CONSTANTS);
         const PipelineHandle made = m_device->create_pipeline(ComputePipelineDesc{
-            .shader = shader(shaders::shade), .constants = constants, .name = "shade" });
+            .shader = shaders::shade, .constants = constants, .name = "shade" });
         m_variants.emplace_back(variant, made);
         return made;
     }
@@ -227,7 +222,7 @@ namespace render::gpu
         m_device->set_texture_slot(MATCAP_SLOT, m_matcap, View::Default);
         m_device->bind_storage_image(MATCAP_BINDING, m_matcap, 0);
         m_matcap_pipeline = m_device->create_pipeline(ComputePipelineDesc{
-            .shader = shader(shaders::matcap_fill), .push_constant_bytes = sizeof(MatcapPush), .name = "matcap" });
+            .shader = shaders::matcap_fill, .push_constant_bytes = sizeof(MatcapPush), .name = "matcap" });
     }
 
     void Shading::write_node_colors(const frame::FrameDesc &frame)

@@ -32,6 +32,13 @@ install it the same way. Installed in `~/.local/opt/slang-<version>`, CMake find
 `PATH`. Configure with `-DRASTERMINAL_GPU=OFF` to build and test the CPU backend alone. A change
 to the backends still has to pass with the GPU backend before it merges.
 
+Every build with slangc also compiles each shader to MSL and checks its Metal binding table and
+buffer layouts against the SPIR-V (`cmake/shader_tables.cmake`), so a shader change that breaks
+Metal fails on every platform. Pass code names the generated `render::gpu::Shader` constants
+(`shaders::post`), which carry the Metal data in macOS arm64 builds. Those builds compile the MSL
+to metallibs when configure finds Apple's Metal compiler working, and embed the MSL otherwise;
+`-DRASTERMINAL_REQUIRE_METALLIB=ON` makes a missing compiler a configure error.
+
 The GPU tests skip when no Vulkan device is present. Mesa's lavapipe driver runs them on any
 machine, and CI uses it: install it, point `VK_DRIVER_FILES` at its ICD file and set
 `RASTERMINAL_REQUIRE_GPU=1` so a missing device fails instead of skipping. The Vulkan loader

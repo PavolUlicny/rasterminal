@@ -68,7 +68,7 @@ TEST(gpu_shared_math, every_function_is_within_its_bound_of_the_double_reference
 {
     const Gpu gpu;
     const PipelineHandle pipeline = gpu->create_pipeline(ComputePipelineDesc{
-        .shader = gpu_test::shader(test_shaders::shared_math_check),
+        .shader = test_shaders::shared_math_check,
         .constants = {},
         .push_constant_bytes = 8,
     });

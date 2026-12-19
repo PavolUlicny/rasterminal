@@ -187,7 +187,7 @@ TEST(gpu_layer, compute_reads_push_and_specialization_constants)
     const Gpu gpu;
     const std::array constants = { SpecConstant{ .id = 0, .value = 7 } };
     const PipelineHandle fill = gpu->create_pipeline(ComputePipelineDesc{
-        .shader = gpu_test::shader(test_shaders::layer_fill),
+        .shader = test_shaders::layer_fill,
         .constants = constants,
         .push_constant_bytes = 24,
     });
@@ -231,8 +231,8 @@ TEST(gpu_layer, raster_ndc_up_is_the_top_row)
     const TextureHandle target =
         gpu->create_texture({ .width = size, .height = size, .usage = { .color_target = true, .transfer_src = true } });
     const PipelineHandle draw = gpu->create_pipeline(RasterPipelineDesc{
-        .vertex = gpu_test::shader(test_shaders::layer_upper_half),
-        .fragment = gpu_test::shader(test_shaders::layer_solid),
+        .vertex = test_shaders::layer_upper_half,
+        .fragment = test_shaders::layer_solid,
         .push_constant_bytes = 24,
         .depth_test = false,
         .depth_write = false,
@@ -356,7 +356,7 @@ TEST(gpu_layer, rgba16_unorm_samples_keep_sixteen_bits)
     gpu->set_texture_slot(0, texture, render::gpu::View::Default);
     gpu->set_sampler_slot(0, gpu->create_sampler({ .mip = render::gpu::Filter::Nearest }));
     const PipelineHandle sample = gpu->create_pipeline(ComputePipelineDesc{
-        .shader = gpu_test::shader(test_shaders::layer_sample_row),
+        .shader = test_shaders::layer_sample_row,
         .push_constant_bytes = 24,
     });
     const uint64_t bytes = uint64_t{ width } * 16;

@@ -42,11 +42,6 @@ namespace render::gpu
         };
         static_assert(sizeof(MapPush) == 80);
 
-        template <size_t N> Shader shader(const uint32_t (&words)[N])
-        {
-            return { std::as_bytes(std::span(words)), "main" };
-        }
-
         uint32_t faces_of(frame::ShadowMapKind kind)
         {
             return kind == frame::ShadowMapKind::Cube ? 6 : 1;
@@ -206,13 +201,13 @@ namespace render::gpu
         if (rendering && m_opaque.index == 0)
         {
             RasterPipelineDesc desc{
-                .vertex = shader(shaders::shadow_map_vertex),
+                .vertex = shaders::shadow_map_vertex,
                 .push_constant_bytes = sizeof(MapPush),
                 .cull = CullMode::None,
                 .name = "shadow map",
             };
             m_opaque = m_device->create_pipeline(desc);
-            desc.fragment = shader(shaders::shadow_map_masked);
+            desc.fragment = shaders::shadow_map_masked;
             desc.name = "shadow map masked";
             m_masked = m_device->create_pipeline(desc);
         }

@@ -54,11 +54,6 @@ namespace render::gpu
         // build_block continues in y.
         constexpr uint32_t MAX_GROUPS = 65535;
 
-        template <size_t N> Shader shader(const uint32_t (&words)[N])
-        {
-            return { std::as_bytes(std::span(words)), "main" };
-        }
-
         // A buffer that lives for one build.
         class Scratch
         {
@@ -334,8 +329,8 @@ namespace render::gpu
         if (m_pipeline.index == 0)
         {
             m_pipeline = m_device->create_pipeline(RasterPipelineDesc{
-                .vertex = shader(shaders::wire_vertex),
-                .fragment = shader(shaders::wire_fragment),
+                .vertex = shaders::wire_vertex,
+                .fragment = shaders::wire_fragment,
                 .depth_test = false,
                 .depth_write = false,
                 .color_formats = { Format::R16Float },
@@ -344,9 +339,9 @@ namespace render::gpu
                 .name = "wire lines",
             });
             m_count_pipeline = m_device->create_pipeline(ComputePipelineDesc{
-                .shader = shader(shaders::wire_count), .push_constant_bytes = sizeof(uint32_t), .name = "wire count" });
+                .shader = shaders::wire_count, .push_constant_bytes = sizeof(uint32_t), .name = "wire count" });
             m_write_pipeline = m_device->create_pipeline(ComputePipelineDesc{
-                .shader = shader(shaders::wire_write), .push_constant_bytes = sizeof(uint32_t), .name = "wire write" });
+                .shader = shaders::wire_write, .push_constant_bytes = sizeof(uint32_t), .name = "wire write" });
         }
         if (!m_unbuilt.empty())
         {

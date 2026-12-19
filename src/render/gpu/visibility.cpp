@@ -62,11 +62,6 @@ namespace render::gpu
         // multiDrawIndirect guarantees at least this many draws per call.
         constexpr uint32_t MAX_DRAWS_PER_CALL = 65535;
 
-        template <size_t N> Shader shader(const uint32_t (&words)[N])
-        {
-            return { std::as_bytes(std::span(words)), "main" };
-        }
-
         constexpr size_t MASKED = 4;
 
         constexpr size_t pipeline_key(bool masked, bool cull_back, bool clockwise)
@@ -119,7 +114,7 @@ namespace render::gpu
             create_pipeline(key);
         }
         m_probe_pipeline = m_device->create_pipeline(ComputePipelineDesc{
-            .shader = shader(shaders::visibility_probe), .push_constant_bytes = sizeof(ProbePush), .name = "probe" });
+            .shader = shaders::visibility_probe, .push_constant_bytes = sizeof(ProbePush), .name = "probe" });
 
         m_probe = m_device->create_buffer(
             { .size = PROBE_BYTES, .usage = { .storage = true, .transfer_src = true }, .name = "probe" }
@@ -174,8 +169,8 @@ namespace render::gpu
         };
         const bool masked = key >= MASKED;
         const RasterPipelineDesc desc{
-            .vertex = shader(shaders::visibility_vertex),
-            .fragment = masked ? shader(shaders::visibility_masked) : shader(shaders::visibility_fragment),
+            .vertex = shaders::visibility_vertex,
+            .fragment = masked ? shaders::visibility_masked : shaders::visibility_fragment,
             .push_constant_bytes = sizeof(RasterPush),
             .cull = (key & 2U) != 0 ? CullMode::Back : CullMode::None,
             .front_face = (key & 1U) != 0 ? FrontFace::Clockwise : FrontFace::CounterClockwise,
@@ -193,10 +188,10 @@ namespace render::gpu
                                                                "visibility lines" };
         const bool lines = kind == 2;
         const RasterPipelineDesc desc{
-            .vertex = lines ? shader(shaders::visibility_lines) : shader(shaders::visibility_points),
-            .fragment = kind == 0   ? shader(shaders::visibility_circle)
-                        : kind == 1 ? shader(shaders::visibility_sphere)
-                                    : shader(shaders::visibility_impostor),
+            .vertex = lines ? shaders::visibility_lines : shaders::visibility_points,
+            .fragment = kind == 0   ? shaders::visibility_circle
+                        : kind == 1 ? shaders::visibility_sphere
+                                    : shaders::visibility_impostor,
             .push_constant_bytes = sizeof(RasterPush),
             .color_formats = { Format::RG32Uint },
             .name = names.at(kind),
@@ -375,8 +370,8 @@ namespace render::gpu
             if (m_ground_pipeline.index == 0)
             {
                 m_ground_pipeline = m_device->create_pipeline(RasterPipelineDesc{
-                    .vertex = shader(shaders::visibility_ground),
-                    .fragment = shader(shaders::visibility_fragment),
+                    .vertex = shaders::visibility_ground,
+                    .fragment = shaders::visibility_fragment,
                     .push_constant_bytes = sizeof(RasterPush),
                     .cull = CullMode::Back,
                     .front_face = FrontFace::CounterClockwise,

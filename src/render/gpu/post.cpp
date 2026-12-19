@@ -65,11 +65,6 @@ namespace render::gpu
         constexpr uint32_t NOISE_SIZE = 64; // post.slang's NOISE_SIZE
         static_assert(std::size(assets::blue_noise_rgba) == size_t{ NOISE_SIZE } * NOISE_SIZE * 4);
 
-        template <size_t N> Shader shader(const uint32_t (&words)[N])
-        {
-            return { std::as_bytes(std::span(words)), "main" };
-        }
-
         std::array<float, 4> padded(const vec3 &v, float w)
         {
             return { v.x, v.y, v.z, w };
@@ -108,8 +103,8 @@ namespace render::gpu
                 SpecConstant{ .id = WIRE_CONSTANT, .value = wire ? 1U : 0U },
                 SpecConstant{ .id = SHADED_CONSTANT, .value = shaded ? 1U : 0U },
             };
-            made = m_device->create_pipeline(ComputePipelineDesc{ .shader = lists ? shader(shaders::post_transparent)
-                                                                                  : shader(shaders::post),
+            made = m_device->create_pipeline(ComputePipelineDesc{ .shader =
+                                                                      lists ? shaders::post_transparent : shaders::post,
                                                                   .constants = constants,
                                                                   .push_constant_bytes = sizeof(PostPush),
                                                                   .name = lists ? "post transparent" : "post" });
@@ -256,7 +251,7 @@ namespace render::gpu
         if (m_fxaa.index == 0)
         {
             m_fxaa = m_device->create_pipeline(ComputePipelineDesc{
-                .shader = shader(shaders::fxaa), .push_constant_bytes = sizeof(FxaaPush), .name = "fxaa" });
+                .shader = shaders::fxaa, .push_constant_bytes = sizeof(FxaaPush), .name = "fxaa" });
         }
         const FxaaPush push{ .width = m_plane_width,
                              .height = m_plane_height,

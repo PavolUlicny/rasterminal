@@ -368,6 +368,23 @@ check_cxx_source_compiles(
   "#if !(defined(__aarch64__) || defined(_M_ARM64))\n#error\n#endif\nint main() { return 0; }"
   RASTERMINAL_TARGET_ARM64)
 
+# The GPU backend has a Metal implementation in macOS arm64 builds. The checks above see neither
+# architecture in a universal build, which would leave its arm64 half without Metal.
+set(RASTERMINAL_METAL OFF)
+if(RASTERMINAL_GPU AND APPLE)
+  list(LENGTH CMAKE_OSX_ARCHITECTURES architectures)
+  if(architectures GREATER 1)
+    message(FATAL_ERROR
+      "Universal builds (CMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}) cannot build the GPU "
+      "backend, whose Metal half is arm64 only. Build each architecture separately, or pass "
+      "-DRASTERMINAL_GPU=OFF.")
+  endif()
+  if(RASTERMINAL_TARGET_ARM64)
+    set(RASTERMINAL_METAL ON)
+    rasterminal_check_metallib()
+  endif()
+endif()
+
 # MSVC-style compilers have no -march=native, so their machine-specific tier is /arch:AVX2 where
 # the build machine has AVX2 and the extensions Haswell brought with it; elsewhere, and when cross
 # compiling, they build the portable levels. /arch:AVX2 names no arm64 level.
@@ -807,7 +824,10 @@ if(RASTERMINAL_GPU)
   # declare it once per texture kind at the same binding, which Vulkan allows for one descriptor
   # type and slangc warns about (39001).
   list(APPEND RASTERMINAL_SLANGC_FLAGS -warnings-disable 39001)
+  # post_transparent's variants are the supersample factors 1 to gpu::MAX_SUPERSAMPLE
+  # (src/render/gpu/post.h); the list follows that constant.
   rasterminal_embed_shaders(rasterminal_render NAMESPACE shaders
+    VARIANT post_transparent 0 FIXED_SUPERSAMPLE 1 2 3 4
     SHADERS
       ao_prepass ao.slang ao_prepass compute
       ao_main ao.slang ao_main compute
@@ -1133,6 +1153,7 @@ if(RASTERMINAL_BUILD_TESTS)
       COMPILE_OPTIONS $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
       ${RASTERMINAL_CLANG_CL_STRICT_FP})
     rasterminal_embed_shaders(rasterminal_tests NAMESPACE test_shaders DIR tests/render/shaders
+      MSL_COPIES shared_math_check
       SHADERS
         shared_math_check ../../../src/render/shaders/shared_math_check.slang evaluate compute
         matcap_fill ../../../src/render/shaders/matcap.slang matcap_fill compute
@@ -1163,6 +1184,16 @@ if(RASTERMINAL_BUILD_TESTS)
   add_test(NAME rasterminal_tests
            COMMAND rasterminal_tests
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  # Shaders that the Metal table script (cmake/shader_tables.cmake) must reject, and one it must
+  # accept, compiled with the build's flags.
+  if(RASTERMINAL_GPU)
+    string(REPLACE ";" "\\;" spirv_flags "${RASTERMINAL_SLANGC_SPIRV};${RASTERMINAL_SLANGC_FLAGS}")
+    string(REPLACE ";" "\\;" metal_flags "${RASTERMINAL_SLANGC_METAL};${RASTERMINAL_SLANGC_FLAGS}")
+    add_test(NAME metal_tables
+             COMMAND ${CMAKE_COMMAND} "-DSLANGC=${RASTERMINAL_SLANGC}" "-DSPIRV_FLAGS=${spirv_flags}"
+                     "-DMETAL_FLAGS=${metal_flags}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/metal_tables"
+                     -P "${PROJECT_SOURCE_DIR}/tests/render/shaders/metal_tables/check.cmake")
+  endif()
 
   # The per-ISA objects of both binaries must hold no raised code that baseline code could reach
   # and no static initializers (tools/check_isa_objects.py). Optimized builds only: unoptimized ones

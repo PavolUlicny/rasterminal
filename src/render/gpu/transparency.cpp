@@ -47,11 +47,6 @@ namespace render::gpu
         constexpr uint64_t MAX_NODES = COUNT_LIMIT - 1;
         constexpr uint32_t STRIP_ALIGNMENT = 32;
 
-        template <size_t N> Shader shader(const uint32_t (&words)[N])
-        {
-            return { std::as_bytes(std::span(words)), "main" };
-        }
-
         constexpr size_t group_key(bool cull_back, bool clockwise)
         {
             return (cull_back ? 2U : 0U) + (clockwise ? 1U : 0U);
@@ -139,8 +134,8 @@ namespace render::gpu
         };
         const std::array<SpecConstant, SHADE_CONSTANTS> constants = shade_constants(variant);
         const PipelineHandle made = m_device->create_pipeline(RasterPipelineDesc{
-            .vertex = shader(shaders::visibility_vertex),
-            .fragment = shader(shaders::transparent_fragment),
+            .vertex = shaders::visibility_vertex,
+            .fragment = shaders::transparent_fragment,
             .constants = constants,
             .push_constant_bytes = sizeof(RasterPush),
             .cull = (key & 2U) != 0 ? CullMode::Back : CullMode::None,
