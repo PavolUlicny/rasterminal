@@ -20,6 +20,10 @@
 #include <string_view>
 #include <vector>
 
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <cstdlib>
+#endif
+
 namespace
 {
     constexpr int USAGE_ERROR = 2;
@@ -28,6 +32,31 @@ namespace
     {
         std::fprintf(stderr, "rasterminal: %s\nTry 'rasterminal --help'.\n", message.c_str());
         return USAGE_ERROR;
+    }
+
+    // Metal has no validation switch of its own: its layers read the environment when the first
+    // device is created, and Metal's messages go to stderr. Only here, before any thread starts,
+    // since setenv races getenv on other threads. A variable already set wins.
+    void enable_metal_validation([[maybe_unused]] bool on)
+    {
+#if defined(__APPLE__) && defined(__aarch64__)
+        if (!on)
+        {
+            return;
+        }
+        const char *const variables[][2] = {
+            { "MTL_DEBUG_LAYER", "1" },
+            { "MTL_DEBUG_LAYER_ERROR_MODE", "nslog" },
+            { "MTL_SHADER_VALIDATION", "1" },
+            { "MTL_SHADER_VALIDATION_TEXTURE_USAGE", "1" },
+            { "MTL_SHADER_VALIDATION_REPORT_TO_STDERR", "1" },
+        };
+        for (const auto &variable : variables)
+        {
+            // macOS declares setenv in <_stdlib.h>, a private header that <cstdlib> includes.
+            setenv(variable[0], variable[1], 0); // NOLINT(concurrency-mt-unsafe,misc-include-cleaner)
+        }
+#endif
     }
 } // namespace
 
@@ -72,6 +101,7 @@ int main(int argc, char *argv[])
     {
         return usage_error(*error);
     }
+    enable_metal_validation(settings->gpu_validation);
     // A bad binding in the config fails every mode, as a bad option value does.
     const auto bindings = app::make_bindings(*config);
     if (!bindings)
