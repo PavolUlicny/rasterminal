@@ -127,6 +127,9 @@ namespace render::gpu::vulkan
         [[nodiscard]] const Buffer &buffer(BufferHandle handle) const;
         [[nodiscard]] Texture &texture(TextureHandle handle);
         VkImageView single_view(Texture &texture, uint32_t level, uint32_t layer);
+        // Free the GPU objects and empty the record, leaving the index to the caller.
+        void release(Buffer &buffer) noexcept;
+        void release(Texture &texture) noexcept;
         uint64_t stage(std::span<const std::byte> bytes);
         void ensure_staging(uint64_t size);
         void record_uploads();

@@ -429,13 +429,13 @@ namespace render::gpu::vulkan
             return;
         }
         m_vk.vkDeviceWaitIdle(m_device);
-        for (size_t i = 1; i < m_buffers.size(); i++)
+        for (Buffer &b : m_buffers)
         {
-            destroy(BufferHandle{ static_cast<uint32_t>(i) });
+            release(b);
         }
-        for (size_t i = 1; i < m_textures.size(); i++)
+        for (Texture &t : m_textures)
         {
-            destroy(TextureHandle{ static_cast<uint32_t>(i) });
+            release(t);
         }
         for (VkSampler sampler : m_samplers)
         {
@@ -751,9 +751,7 @@ namespace render::gpu::vulkan
         {
             return;
         }
-        Buffer &b = m_buffers[handle.index];
-        vmaDestroyBuffer(m_allocator, b.buffer, b.allocation);
-        b = Buffer{};
+        release(m_buffers[handle.index]);
         m_free_buffers.push_back(handle.index);
     }
 
@@ -763,7 +761,26 @@ namespace render::gpu::vulkan
         {
             return;
         }
-        Texture &t = m_textures[handle.index];
+        release(m_textures[handle.index]);
+        m_free_textures.push_back(handle.index);
+    }
+
+    void VulkanDevice::release(Buffer &b) noexcept
+    {
+        if (b.buffer == VK_NULL_HANDLE)
+        {
+            return;
+        }
+        vmaDestroyBuffer(m_allocator, b.buffer, b.allocation);
+        b = Buffer{};
+    }
+
+    void VulkanDevice::release(Texture &t) noexcept
+    {
+        if (t.image == VK_NULL_HANDLE)
+        {
+            return;
+        }
         for (VkImageView view : t.single_views)
         {
             if (view != VK_NULL_HANDLE)
@@ -780,7 +797,6 @@ namespace render::gpu::vulkan
         }
         vmaDestroyImage(m_allocator, t.image, t.allocation);
         t = Texture{};
-        m_free_textures.push_back(handle.index);
     }
 
     void VulkanDevice::ensure_staging(uint64_t size)
