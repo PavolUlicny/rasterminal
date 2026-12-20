@@ -73,6 +73,13 @@ on Vulkan on a Mac, install a Vulkan loader and KosmicKrisp, point `VK_DRIVER_FI
 KosmicKrisp's ICD file and set `RASTERMINAL_GPU_DEVICE=vulkan`, or set
 `RASTERMINAL_GPU_HIDE_METAL=1` so the list holds Vulkan devices alone, as on other systems.
 
+Metal also tracks hazards on the paravirtual device, which renders some frames wrong without it,
+so CI catches no missing fence wait. On an M5 the tests catch a missing wait between compute or
+blit passes, which hangs the GPU or leaves stale words, but not one before a render pass or
+between the encoders of one pass: the M5 starts neither before the earlier work ends, fence or
+not. A change to the fences in `src/render/gpu/metal/passes.mm` needs a careful read against the
+pass declarations as well as a run on Apple silicon.
+
 Sanitizer builds take their flags from `CFLAGS`, `CXXFLAGS` and `LDFLAGS` at configure time, as
 CI's sanitizer jobs pass them. On macOS arm64, put them in `OBJCXXFLAGS` too: CMake compiles the
 Metal layer as Objective-C++, which reads neither the C nor the C++ flags.
