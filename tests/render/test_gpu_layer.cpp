@@ -1530,11 +1530,14 @@ TEST(gpu_layer, render_passes_draw_what_dynamic_rendering_draws)
     const auto frame = [](bool render_passes)
     {
         const Gpu gpu(render_passes);
-        const auto *vulkan = dynamic_cast<const render::gpu::vulkan::VulkanDevice *>(&*gpu);
-        if (vulkan == nullptr)
+        if (gpu->info().api != "Vulkan")
         {
             SKIP("render passes are Vulkan's");
         }
+        // The api names the type. MSVC-style Release builds compile without RTTI, where
+        // dynamic_cast faults.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+        const auto *vulkan = static_cast<const render::gpu::vulkan::VulkanDevice *>(&*gpu);
         if (render_passes)
         {
             ASSERT_TRUE(vulkan->uses_render_passes());
