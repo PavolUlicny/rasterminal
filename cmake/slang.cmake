@@ -53,7 +53,7 @@ set(RASTERMINAL_SLANGC_FLAGS
 # in the device's shader cache.
 set(RASTERMINAL_SLANGC_METAL -target metal -DRASTERMINAL_METAL -line-directive-mode none)
 # Relaxed math with fast functions in place of Apple's default fast math, which may also assume
-# no infinity or NaN. The device's run-time compile of MSL asks for the same
+# no infinity or NaN. The device's run-time compile of MSL asks for the same on macOS 15 and later
 # (src/render/gpu/metal/pipelines.mm).
 set(RASTERMINAL_METAL_FLAGS
   -std=metal3.0 -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}

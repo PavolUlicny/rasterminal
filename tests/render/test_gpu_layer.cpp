@@ -1111,7 +1111,8 @@ TEST(gpu_layer, a_chain_of_five_passes_runs_in_order)
 
 // A pass whose commands switch between compute and blit encoders on Metal finishes all of its
 // work before the pass after it, not only the encoder that ended it. The large write comes first
-// in one case and last in the other.
+// in one case and last in the other. The M5 orders these encoders even without the fence wait
+// that guarantees it, so only a GPU that overlaps them can catch its loss.
 TEST(gpu_layer, a_pass_that_switches_encoders_finishes_all_its_work_before_the_next)
 {
     const Gpu gpu;
