@@ -102,6 +102,8 @@ namespace render::gpu
         uint64_t memory_budget = 0;
         bool hide_metal = false;               // RASTERMINAL_GPU_HIDE_METAL=1: list no Metal device
         bool metal_residency_fallback = false; // RASTERMINAL_GPU_METAL_RESIDENCY=fallback: no residency set
+        // RASTERMINAL_GPU_VULKAN_RENDER_PASSES=1: render passes even where dynamic rendering exists
+        bool vulkan_render_passes = false;
     };
 
     // Why no device was created: the missing baseline feature, a selector matching nothing, or no
@@ -343,7 +345,8 @@ namespace render::gpu
         std::vector<ColorTarget> color_targets;
         std::optional<DepthTarget> depth_target;
         // The area drawn, from the targets' top-left corner, which sets the render area, the
-        // viewport and the scissor. 0 by 0 is the whole target. Targets that outgrow the frame
+        // viewport and the scissor. 0 by 0 is the whole of the smallest target; a larger area
+        // throws std::invalid_argument from execute. Targets that outgrow the frame
         // keep their size, and drawing into the corner keeps NDC mapped to the frame's pixels.
         uint32_t width = 0;
         uint32_t height = 0;

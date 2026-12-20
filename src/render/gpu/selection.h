@@ -75,7 +75,8 @@ namespace render::gpu
         const std::function<Listing()> &list_vulkan
     );
 
-    // Reads RASTERMINAL_GPU_HIDE_METAL and RASTERMINAL_GPU_METAL_RESIDENCY (CONTRIBUTING.md) into
-    // `request`. The error names the variable and the value it cannot take.
+    // Reads RASTERMINAL_GPU_HIDE_METAL, RASTERMINAL_GPU_METAL_RESIDENCY and
+    // RASTERMINAL_GPU_VULKAN_RENDER_PASSES (CONTRIBUTING.md) into `request`. The error names the
+    // variable and the value it cannot take.
     [[nodiscard]] std::optional<std::string> apply_device_hooks(DeviceRequest &request);
 } // namespace render::gpu

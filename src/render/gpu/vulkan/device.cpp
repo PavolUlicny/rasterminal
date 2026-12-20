@@ -142,7 +142,7 @@ namespace render::gpu::vulkan
         std::string failure;
         try
         {
-            failure = device->setup(devices[index]);
+            failure = device->setup(devices[index], request.vulkan_render_passes);
         }
         catch (const std::runtime_error &error)
         {
@@ -159,9 +159,14 @@ namespace render::gpu::vulkan
         return std::unique_ptr<Device>(std::move(device));
     }
 
-    std::string VulkanDevice::setup(const Physical &physical)
+    std::string VulkanDevice::setup(const Physical &physical, bool force_render_passes)
     {
         m_physical = physical.handle;
+        if (force_render_passes && !physical.separate_depth_layouts)
+        {
+            return "RASTERMINAL_GPU_VULKAN_RENDER_PASSES needs separateDepthStencilLayouts";
+        }
+        m_render_passes = force_render_passes || !physical.dynamic_rendering;
         m_queue_family = physical.queue_family;
         m_limits = physical.limits;
         m_timestamp_period = physical.limits.timestampPeriod;
@@ -171,7 +176,7 @@ namespace render::gpu::vulkan
         VkPhysicalDeviceVulkan13Features v13{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
             .synchronization2 = VK_TRUE,
-            .dynamicRendering = VK_TRUE,
+            .dynamicRendering = m_render_passes ? VK_FALSE : VK_TRUE,
         };
         VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamic{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
@@ -179,7 +184,7 @@ namespace render::gpu::vulkan
         };
         VkPhysicalDeviceSynchronization2FeaturesKHR sync2{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR,
-            .pNext = &dynamic,
+            .pNext = m_render_passes ? nullptr : &dynamic,
             .synchronization2 = VK_TRUE,
         };
         VkPhysicalDeviceVulkan12Features v12{
@@ -188,6 +193,8 @@ namespace render::gpu::vulkan
             .shaderSampledImageArrayNonUniformIndexing = VK_TRUE,
             .descriptorBindingPartiallyBound = VK_TRUE,
             .runtimeDescriptorArray = VK_TRUE,
+            // Render-pass attachments take the depth-only layouts the barriers use.
+            .separateDepthStencilLayouts = m_render_passes ? VK_TRUE : VK_FALSE,
         };
         // slangc reads SV_VertexID and SV_InstanceID through the draw parameters.
         VkPhysicalDeviceVulkan11Features v11{
@@ -207,8 +214,11 @@ namespace render::gpu::vulkan
         std::vector<const char *> extensions;
         if (!physical.core13)
         {
-            extensions.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
             extensions.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+            if (!m_render_passes)
+            {
+                extensions.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+            }
         }
         if (physical.memory_budget)
         {
@@ -250,8 +260,11 @@ namespace render::gpu::vulkan
         }
         volkLoadDeviceTable(&m_vk, m_device);
         m_pipeline_barrier = physical.core13 ? m_vk.vkCmdPipelineBarrier2 : m_vk.vkCmdPipelineBarrier2KHR;
-        m_begin_rendering = physical.core13 ? m_vk.vkCmdBeginRendering : m_vk.vkCmdBeginRenderingKHR;
-        m_end_rendering = physical.core13 ? m_vk.vkCmdEndRendering : m_vk.vkCmdEndRenderingKHR;
+        if (!m_render_passes)
+        {
+            m_begin_rendering = physical.core13 ? m_vk.vkCmdBeginRendering : m_vk.vkCmdBeginRenderingKHR;
+            m_end_rendering = physical.core13 ? m_vk.vkCmdEndRendering : m_vk.vkCmdEndRenderingKHR;
+        }
         m_write_timestamp = physical.core13 ? m_vk.vkCmdWriteTimestamp2 : m_vk.vkCmdWriteTimestamp2KHR;
         m_vk.vkGetDeviceQueue(m_device, m_queue_family, 0, &m_queue);
 
@@ -450,6 +463,14 @@ namespace render::gpu::vulkan
             {
                 m_vk.vkDestroyPipeline(m_device, pipeline.pipeline, nullptr);
             }
+        }
+        for (const Framebuffer &f : m_framebuffers)
+        {
+            m_vk.vkDestroyFramebuffer(m_device, f.framebuffer, nullptr);
+        }
+        for (const auto &[key, pass] : m_render_pass_cache)
+        {
+            m_vk.vkDestroyRenderPass(m_device, pass, nullptr);
         }
         if (m_staging != VK_NULL_HANDLE)
         {
@@ -781,6 +802,24 @@ namespace render::gpu::vulkan
         {
             return;
         }
+        const auto uses_texture = [&t](const Framebuffer &f)
+        {
+            return std::ranges::any_of(
+                f.views, [&t](VkImageView v) { return std::ranges::find(t.single_views, v) != t.single_views.end(); }
+            );
+        };
+        std::erase_if(
+            m_framebuffers,
+            [&](const Framebuffer &f)
+            {
+                if (!uses_texture(f))
+                {
+                    return false;
+                }
+                m_vk.vkDestroyFramebuffer(m_device, f.framebuffer, nullptr);
+                return true;
+            }
+        );
         for (VkImageView view : t.single_views)
         {
             if (view != VK_NULL_HANDLE)

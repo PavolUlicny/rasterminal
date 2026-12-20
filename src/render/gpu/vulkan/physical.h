@@ -19,6 +19,10 @@ namespace render::gpu::vulkan
         uint32_t api_version = 0; // the device's version capped at the instance's
         uint32_t queue_family = UINT32_MAX;
         bool core13 = false; // dynamic rendering and synchronization2 are core
+        // Raster passes use dynamic rendering, else render passes and framebuffers, whose
+        // attachments need separate depth layouts.
+        bool dynamic_rendering = false;
+        bool separate_depth_layouts = false;
         bool memory_budget = false;
         bool portability_subset = false;
         uint32_t timestamp_bits = 0; // valid bits of the queue's timestamps; 0 when passes cannot be timed

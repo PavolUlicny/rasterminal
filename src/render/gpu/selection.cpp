@@ -315,8 +315,14 @@ namespace render::gpu
         {
             return residency_fallback.error();
         }
+        const auto render_passes = switch_hook("RASTERMINAL_GPU_VULKAN_RENDER_PASSES", "1");
+        if (!render_passes)
+        {
+            return render_passes.error();
+        }
         request.hide_metal = *hide_metal;
         request.metal_residency_fallback = *residency_fallback;
+        request.vulkan_render_passes = *render_passes;
         return std::nullopt;
     }
 

@@ -53,9 +53,10 @@ namespace render::gpu::vulkan
             );
         }
 
-        // The first baseline requirement the device lacks, or an empty string. Order follows how
-        // useful the name is to a user: version, queue, extensions, then features.
-        std::string check_baseline(const Physical &p, const std::vector<VkExtensionProperties> &extensions)
+        // The first baseline requirement the device lacks, or an empty string, and whether it has
+        // dynamic rendering. Order follows how useful the name is to a user: version, queue,
+        // extensions, then features.
+        std::string check_baseline(Physical &p, const std::vector<VkExtensionProperties> &extensions)
         {
             if (p.api_version < VK_API_VERSION_1_2)
             {
@@ -65,17 +66,11 @@ namespace render::gpu::vulkan
             {
                 return "a queue for graphics and compute";
             }
-            if (!p.core13)
+            if (!p.core13 && !has(extensions, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME))
             {
-                for (const char *name :
-                     { VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME })
-                {
-                    if (!has(extensions, name))
-                    {
-                        return name;
-                    }
-                }
+                return VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME;
             }
+            const bool dynamic_extension = p.core13 || has(extensions, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
 
             VkPhysicalDeviceVulkan13Features v13{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
             VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamic{
@@ -93,7 +88,7 @@ namespace render::gpu::vulkan
             }
             else
             {
-                sync2.pNext = &dynamic;
+                sync2.pNext = dynamic_extension ? &dynamic : nullptr;
                 v12.pNext = &sync2;
             }
             VkPhysicalDeviceFeatures2 features{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &v11 };
@@ -112,7 +107,6 @@ namespace render::gpu::vulkan
                 { v12.runtimeDescriptorArray, "runtimeDescriptorArray" },
                 { v12.shaderSampledImageArrayNonUniformIndexing, "shaderSampledImageArrayNonUniformIndexing" },
                 { v12.descriptorBindingPartiallyBound, "descriptorBindingPartiallyBound" },
-                { p.core13 ? v13.dynamicRendering : dynamic.dynamicRendering, "dynamicRendering" },
                 { p.core13 ? v13.synchronization2 : sync2.synchronization2, "synchronization2" },
             };
             for (const auto &[supported, name] : required)
@@ -121,6 +115,12 @@ namespace render::gpu::vulkan
                 {
                     return name;
                 }
+            }
+            p.dynamic_rendering = (p.core13 ? v13.dynamicRendering : dynamic.dynamicRendering) == VK_TRUE;
+            p.separate_depth_layouts = v12.separateDepthStencilLayouts == VK_TRUE;
+            if (!p.dynamic_rendering && !p.separate_depth_layouts)
+            {
+                return "dynamicRendering";
             }
 
             VkFormatProperties depth{};

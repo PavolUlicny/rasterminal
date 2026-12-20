@@ -78,7 +78,10 @@ namespace gpu_test
     class Gpu
     {
       public:
-        Gpu();
+        Gpu() : Gpu(false) {}
+        // `vulkan_render_passes` makes a Vulkan device use render passes, as the
+        // RASTERMINAL_GPU_VULKAN_RENDER_PASSES hook does.
+        explicit Gpu(bool vulkan_render_passes);
         ~Gpu();
         Gpu(const Gpu &) = delete;
         Gpu &operator=(const Gpu &) = delete;

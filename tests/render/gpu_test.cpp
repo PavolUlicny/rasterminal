@@ -10,7 +10,7 @@
 
 namespace gpu_test
 {
-    Gpu::Gpu() : m_messages(std::make_shared<Messages>())
+    Gpu::Gpu(bool vulkan_render_passes) : m_messages(std::make_shared<Messages>())
     {
         render::gpu::DeviceRequest request;
         request.selector = device_selector();
@@ -19,6 +19,7 @@ namespace gpu_test
         {
             no_gpu("no GPU device: " + *hook_error);
         }
+        request.vulkan_render_passes = request.vulkan_render_passes || vulkan_render_passes;
         auto created = render::gpu::create_device(request);
         if (!created)
         {

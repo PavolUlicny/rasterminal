@@ -13,6 +13,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace render::gpu::vulkan
@@ -70,6 +71,10 @@ namespace render::gpu::vulkan
         [[nodiscard]] std::span<const std::byte> mapped(BufferHandle readback) const override;
         [[nodiscard]] std::span<const PassTiming> timings() const override { return m_timings; }
 
+        // Raster passes record inside render passes and framebuffers instead of dynamic rendering.
+        // cppcheck-suppress unusedFunction -- tests read it.
+        [[nodiscard]] bool uses_render_passes() const { return m_render_passes; }
+
       private:
         friend class Recorder;
 
@@ -107,6 +112,35 @@ namespace render::gpu::vulkan
             bool writes_depth = false;
         };
 
+        // What a render pass is made from.
+        struct RenderPassKey
+        {
+            std::vector<VkFormat> colors;
+            std::vector<VkAttachmentLoadOp> color_loads;
+            VkFormat depth = VK_FORMAT_UNDEFINED;
+            VkAttachmentLoadOp depth_load = VK_ATTACHMENT_LOAD_OP_LOAD;
+            bool depth_read_only = false;
+            bool operator==(const RenderPassKey &) const = default;
+
+            // The pass pipelines and framebuffers are made for: compatibility ignores load ops,
+            // store ops and layouts, so it stands for every pass with these formats.
+            static RenderPassKey compatible(std::vector<VkFormat> colors, VkFormat depth)
+            {
+                const size_t count = colors.size();
+                return { .colors = std::move(colors),
+                         .color_loads = std::vector(count, VK_ATTACHMENT_LOAD_OP_LOAD),
+                         .depth = depth };
+            }
+        };
+
+        struct Framebuffer
+        {
+            VkRenderPass pass = VK_NULL_HANDLE;
+            std::vector<VkImageView> views;
+            VkExtent2D size{};
+            VkFramebuffer framebuffer = VK_NULL_HANDLE;
+        };
+
         // An upload waiting for the next submission: bytes in the staging ring at `offset`.
         struct Upload
         {
@@ -120,7 +154,7 @@ namespace render::gpu::vulkan
         };
 
         VulkanDevice() = default;
-        [[nodiscard]] std::string setup(const Physical &physical);
+        [[nodiscard]] std::string setup(const Physical &physical, bool force_render_passes);
         void setup_descriptors();
 
         [[nodiscard]] Buffer &buffer(BufferHandle handle);
@@ -135,6 +169,8 @@ namespace render::gpu::vulkan
         void record_uploads();
         void barrier(std::span<const Access> accesses);
         void record_pass(const Pass &pass);
+        VkRenderPass render_pass(const RenderPassKey &key);
+        VkFramebuffer framebuffer(VkRenderPass pass, std::span<const VkImageView> attachments, VkExtent2D size);
         [[nodiscard]] bool submit_and_wait(size_t passes);
         void name_object(VkObjectType type, uint64_t handle, const char *name);
 
@@ -156,6 +192,10 @@ namespace render::gpu::vulkan
         PFN_vkCmdWriteTimestamp2 m_write_timestamp = nullptr;
         DeviceInfo m_info;
         bool m_lost = false;
+        bool m_render_passes = false;
+        std::vector<std::pair<RenderPassKey, VkRenderPass>> m_render_pass_cache;
+        // A framebuffer names its views, so releasing a texture destroys those that use its views.
+        std::vector<Framebuffer> m_framebuffers;
 
         VkDescriptorSetLayout m_storage_layout = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_bindless_layout = VK_NULL_HANDLE;

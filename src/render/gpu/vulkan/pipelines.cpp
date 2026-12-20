@@ -221,7 +221,7 @@ namespace render::gpu::vulkan
         };
         const VkGraphicsPipelineCreateInfo create_info{
             .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-            .pNext = &rendering,
+            .pNext = m_render_passes ? nullptr : &rendering,
             .stageCount = static_cast<uint32_t>(stages.size()),
             .pStages = stages.data(),
             .pVertexInputState = &vertex_input,
@@ -233,6 +233,9 @@ namespace render::gpu::vulkan
             .pColorBlendState = &blend,
             .pDynamicState = &dynamic,
             .layout = m_layout,
+            .renderPass = m_render_passes
+                              ? render_pass(RenderPassKey::compatible(color_formats, rendering.depthAttachmentFormat))
+                              : VK_NULL_HANDLE,
         };
         Pipeline made{
             .bind_point = VK_PIPELINE_BIND_POINT_GRAPHICS,

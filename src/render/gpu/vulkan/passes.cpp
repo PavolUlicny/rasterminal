@@ -12,6 +12,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace render::gpu::vulkan
@@ -232,7 +233,13 @@ namespace render::gpu::vulkan
         m_image_barriers.clear();
         for (const Access &access : accesses)
         {
-            const SyncPoint point = sync_point(access.usage);
+            SyncPoint point = sync_point(access.usage);
+            if (m_render_passes && access.usage == Usage::DepthReadOnly)
+            {
+                // A render pass stores even a read-only depth target, which is a write.
+                point.access |= VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                point.write = true;
+            }
             if (access.buffer.index != 0)
             {
                 if (access.usage == Usage::HostRead)
@@ -374,7 +381,11 @@ namespace render::gpu::vulkan
 
         std::vector<VkRenderingAttachmentInfo> colors;
         colors.reserve(pass.color_targets.size());
-        VkExtent2D extent{};
+        RenderPassKey key;
+        // The smallest target bounds the area, as on Metal.
+        VkExtent2D targets{ UINT32_MAX, UINT32_MAX };
+        const auto fit = [&targets](uint32_t width, uint32_t height)
+        { targets = { std::min(targets.width, width), std::min(targets.height, height) }; };
         for (const ColorTarget &target : pass.color_targets)
         {
             Texture &t = texture(target.texture);
@@ -399,7 +410,9 @@ namespace render::gpu::vulkan
                 .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
                 .clearValue = clear,
             });
-            extent = { level_size(t.desc.width, target.level), level_size(t.desc.height, target.level) };
+            key.colors.push_back(t.format);
+            key.color_loads.push_back(colors.back().loadOp);
+            fit(level_size(t.desc.width, target.level), level_size(t.desc.height, target.level));
         }
         VkRenderingAttachmentInfo depth{ .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
         if (pass.depth_target)
@@ -413,30 +426,76 @@ namespace render::gpu::vulkan
             depth.imageView = single_view(t, 0, target.layer);
             depth.imageLayout =
                 target.read_only ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-            // A read-only target must keep its contents and must not count as a write.
+            // A read-only target keeps its contents. Dynamic rendering leaves it unstored, so it
+            // does not count as a write; render passes store it (render_pass).
             depth.loadOp = target.read_only ? VK_ATTACHMENT_LOAD_OP_LOAD : load_op(target.load);
             depth.storeOp = target.read_only ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
             depth.clearValue.depthStencil.depth = target.clear;
-            extent = { t.desc.width, t.desc.height };
+            key.depth = t.format;
+            key.depth_load = depth.loadOp;
+            key.depth_read_only = target.read_only;
+            fit(t.desc.width, t.desc.height);
         }
+        VkExtent2D extent = targets;
         if (pass.width != 0 || pass.height != 0)
         {
-            if (pass.width == 0 || pass.height == 0 || pass.width > extent.width || pass.height > extent.height)
+            if (pass.width == 0 || pass.height == 0 || pass.width > targets.width || pass.height > targets.height)
             {
                 throw std::invalid_argument(std::string("pass ") + pass.name + ": area outside its targets");
             }
             extent = { pass.width, pass.height };
         }
 
-        const VkRenderingInfo rendering{
-            .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-            .renderArea = { { 0, 0 }, extent },
-            .layerCount = 1,
-            .colorAttachmentCount = static_cast<uint32_t>(colors.size()),
-            .pColorAttachments = colors.data(),
-            .pDepthAttachment = pass.depth_target ? &depth : nullptr,
+        if (m_render_passes)
+        {
+            std::vector<VkImageView> views;
+            std::vector<VkClearValue> clears;
+            for (const VkRenderingAttachmentInfo &attachment : colors)
+            {
+                views.push_back(attachment.imageView);
+                clears.push_back(attachment.clearValue);
+            }
+            if (pass.depth_target)
+            {
+                views.push_back(depth.imageView);
+                clears.push_back(depth.clearValue);
+            }
+            // A framebuffer serves every render pass compatible with the one it was made for.
+            VkFramebuffer frame =
+                framebuffer(render_pass(RenderPassKey::compatible(key.colors, key.depth)), views, targets);
+            const VkRenderPassBeginInfo begin{
+                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                .renderPass = render_pass(key),
+                .framebuffer = frame,
+                .renderArea = { { 0, 0 }, extent },
+                .clearValueCount = static_cast<uint32_t>(clears.size()),
+                .pClearValues = clears.data(),
+            };
+            m_vk.vkCmdBeginRenderPass(m_cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        }
+        else
+        {
+            const VkRenderingInfo rendering{
+                .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+                .renderArea = { { 0, 0 }, extent },
+                .layerCount = 1,
+                .colorAttachmentCount = static_cast<uint32_t>(colors.size()),
+                .pColorAttachments = colors.data(),
+                .pDepthAttachment = pass.depth_target ? &depth : nullptr,
+            };
+            m_begin_rendering(m_cmd, &rendering);
+        }
+        const auto end = [this]
+        {
+            if (m_render_passes)
+            {
+                m_vk.vkCmdEndRenderPass(m_cmd);
+            }
+            else
+            {
+                m_end_rendering(m_cmd);
+            }
         };
-        m_begin_rendering(m_cmd, &rendering);
         // A negative height puts NDC +y at the top, as Metal does, so both backends share shaders
         // and winding.
         const VkViewport viewport{
@@ -459,11 +518,109 @@ namespace render::gpu::vulkan
             catch (...)
             {
                 // Ending the command buffer inside a render scope is invalid; execute drops it.
-                m_end_rendering(m_cmd);
+                end();
                 throw;
             }
         }
-        m_end_rendering(m_cmd);
+        end();
+    }
+
+    // Each attachment stays in the layout the barriers gave it, so the pass makes no layout
+    // transitions and needs no subpass dependencies: the barriers before it order everything.
+    VkRenderPass VulkanDevice::render_pass(const RenderPassKey &key)
+    {
+        const auto cached =
+            std::ranges::find(m_render_pass_cache, key, &decltype(m_render_pass_cache)::value_type::first);
+        if (cached != m_render_pass_cache.end())
+        {
+            return cached->second;
+        }
+        std::vector<VkAttachmentDescription> attachments;
+        std::vector<VkAttachmentReference> color_refs;
+        for (size_t i = 0; i < key.colors.size(); i++)
+        {
+            attachments.push_back({
+                .format = key.colors[i],
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .loadOp = key.color_loads[i],
+                .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                .initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            });
+            color_refs.push_back({ static_cast<uint32_t>(i), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL });
+        }
+        const VkImageLayout depth_layout =
+            key.depth_read_only ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        const VkAttachmentReference depth_ref{ static_cast<uint32_t>(attachments.size()), depth_layout };
+        const bool has_depth = key.depth != VK_FORMAT_UNDEFINED;
+        if (has_depth)
+        {
+            // The devices that need render passes lack VK_EXT_load_store_op_none, so even a
+            // read-only target is stored; barrier counts that as a write.
+            attachments.push_back({
+                .format = key.depth,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .loadOp = key.depth_load,
+                .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                .initialLayout = depth_layout,
+                .finalLayout = depth_layout,
+            });
+        }
+        const VkSubpassDescription subpass{
+            .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+            .colorAttachmentCount = static_cast<uint32_t>(color_refs.size()),
+            .pColorAttachments = color_refs.data(),
+            .pDepthStencilAttachment = has_depth ? &depth_ref : nullptr,
+        };
+        const VkRenderPassCreateInfo create_info{
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            .attachmentCount = static_cast<uint32_t>(attachments.size()),
+            .pAttachments = attachments.data(),
+            .subpassCount = 1,
+            .pSubpasses = &subpass,
+        };
+        std::pair<RenderPassKey, VkRenderPass> made{ key, VK_NULL_HANDLE };
+        m_render_pass_cache.reserve(m_render_pass_cache.size() + 1);
+        check_result(m_vk.vkCreateRenderPass(m_device, &create_info, nullptr, &made.second), "vkCreateRenderPass");
+        m_render_pass_cache.push_back(std::move(made));
+        return m_render_pass_cache.back().second;
+    }
+
+    VkFramebuffer
+    VulkanDevice::framebuffer(VkRenderPass pass, std::span<const VkImageView> attachments, VkExtent2D size)
+    {
+        const auto cached = std::ranges::find_if(
+            m_framebuffers,
+            [&](const Framebuffer &f)
+            {
+                return f.pass == pass && f.size.width == size.width && f.size.height == size.height &&
+                       std::ranges::equal(f.views, attachments);
+            }
+        );
+        if (cached != m_framebuffers.end())
+        {
+            return cached->framebuffer;
+        }
+        Framebuffer made{ .pass = pass, .views = { attachments.begin(), attachments.end() }, .size = size };
+        m_framebuffers.reserve(m_framebuffers.size() + 1);
+        const VkFramebufferCreateInfo create_info{
+            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            .renderPass = pass,
+            .attachmentCount = static_cast<uint32_t>(attachments.size()),
+            .pAttachments = attachments.data(),
+            .width = size.width,
+            .height = size.height,
+            .layers = 1,
+        };
+        check_result(
+            m_vk.vkCreateFramebuffer(m_device, &create_info, nullptr, &made.framebuffer), "vkCreateFramebuffer"
+        );
+        m_framebuffers.push_back(std::move(made));
+        return m_framebuffers.back().framebuffer;
     }
 
     bool VulkanDevice::execute(std::span<const Pass> passes)

@@ -338,6 +338,31 @@ TEST(gpu_layer, a_missing_target_level_or_layer_throws)
     ));
 }
 
+// Targets of different sizes bound the area by the smallest, so an area that fits the depth
+// target but not a lower color level throws before reaching the API.
+TEST(gpu_layer, an_area_beyond_the_smallest_target_throws)
+{
+    const Gpu gpu;
+    const TextureHandle color =
+        gpu->create_texture({ .width = 8, .height = 8, .levels = 2, .usage = { .color_target = true } });
+    const TextureHandle depth =
+        gpu->create_texture({ .format = Format::D32Float, .width = 8, .height = 8, .usage = { .depth_target = true } });
+    const std::array passes = { Pass{ .name = "past level 1",
+                                      .color_targets = { { .texture = color, .level = 1 } },
+                                      .depth_target = render::gpu::DepthTarget{ .texture = depth },
+                                      .width = 6,
+                                      .height = 6 } };
+    try
+    {
+        static_cast<void>(gpu->execute(passes));
+    }
+    catch (const std::invalid_argument &)
+    {
+        return;
+    }
+    ASSERT_FAIL("an area past the 4x4 level did not throw");
+}
+
 TEST(gpu_layer, raster_ndc_up_is_the_top_row)
 {
     // The layer flips the viewport so +y in NDC is up, as in Metal (layer.h). The triangle
@@ -1493,6 +1518,127 @@ TEST(gpu_layer, read_only_depth_loads_whatever_its_target_says)
         ASSERT_EQ(words[i], blue);
     }
     gpu.expect_clean();
+}
+
+// Vulkan devices without dynamic rendering record raster passes inside render passes, and the
+// same frame comes out byte for byte. The frame stores depth, draws over it read-only in a smaller
+// area, where the store a render pass makes must keep the depth, then draws into a lower level.
+// Every target is first cleared whole. layer.h leaves texels outside a pass's area undefined, but
+// Vulkan keeps loads and stores inside the render area, so on both paths they keep their values.
+TEST(gpu_layer, render_passes_draw_what_dynamic_rendering_draws)
+{
+    const auto frame = [](bool render_passes)
+    {
+        const Gpu gpu(render_passes);
+        const auto *vulkan = dynamic_cast<const render::gpu::vulkan::VulkanDevice *>(&*gpu);
+        if (vulkan == nullptr)
+        {
+            SKIP("render passes are Vulkan's");
+        }
+        if (render_passes)
+        {
+            ASSERT_TRUE(vulkan->uses_render_passes());
+        }
+        else if (vulkan->uses_render_passes())
+        {
+            SKIP("this device, or the render-pass hook, takes render passes for both frames");
+        }
+        const PipelineHandle depth_only =
+            gpu->create_pipeline(RasterPipelineDesc{ .vertex = test_shaders::layer_upper_half });
+        const PipelineHandle untested = gpu->create_pipeline(RasterPipelineDesc{
+            .vertex = test_shaders::layer_upper_half,
+            .fragment = test_shaders::layer_solid,
+            .push_constant_bytes = 24,
+            .depth_test = false,
+            .depth_write = false,
+            .color_formats = { Format::RGBA8Unorm },
+        });
+        const PipelineHandle flat = gpu->create_pipeline(RasterPipelineDesc{
+            .vertex = test_shaders::layer_upper_half,
+            .fragment = test_shaders::layer_solid,
+            .push_constant_bytes = 24,
+            .depth_test = false,
+            .depth_write = false,
+            .color_formats = { Format::RGBA8Unorm },
+            .depth_format = std::nullopt,
+        });
+        const TextureHandle depth = depth_texture(*gpu);
+        const TextureHandle color =
+            gpu->create_texture({ .width = 8, .height = 8, .usage = { .color_target = true, .transfer_src = true } });
+        const TextureHandle levels = gpu->create_texture(
+            { .width = 8, .height = 8, .levels = 2, .usage = { .color_target = true, .transfer_src = true } }
+        );
+        const BufferHandle arguments = triangle_record(*gpu);
+        const BufferHandle readback = readback_buffer(*gpu, 576);
+        const auto red = color_push(1.0f, 0.0f, 0.0f, 1.0f);
+        const auto green = color_push(0.0f, 1.0f, 0.0f, 1.0f);
+        const auto draw = [=](PipelineHandle pipeline, const std::array<std::byte, 24> &push)
+        {
+            return [=](Commands &c)
+            {
+                c.bind(pipeline);
+                c.push_constants(push);
+                c.draw_indirect(arguments, 0, 1);
+            };
+        };
+        const std::array passes = {
+            depth_pass(depth_only, depth, arguments, 0.25f),
+            Pass{ .name = "clear color",
+                  .color_targets = { { .texture = color, .clear = { 0.0f, 0.0f, 1.0f, 1.0f } } } },
+            Pass{ .name = "over read-only depth",
+                  .accesses = { { .buffer = arguments, .usage = Usage::Indirect } },
+                  .color_targets = { { .texture = color, .load = render::gpu::LoadOp::Load } },
+                  .depth_target = render::gpu::DepthTarget{ .texture = depth, .read_only = true },
+                  .width = 6,
+                  .height = 4,
+                  .record = draw(untested, red) },
+            Pass{ .name = "clear level 1",
+                  .color_targets = { { .texture = levels, .level = 1, .clear = { 1.0f, 1.0f, 1.0f, 1.0f } } } },
+            Pass{ .name = "draw into level 1",
+                  .accesses = { { .buffer = arguments, .usage = Usage::Indirect } },
+                  .color_targets = { { .texture = levels, .level = 1, .load = render::gpu::LoadOp::Load } },
+                  .width = 4,
+                  .height = 2,
+                  .record = draw(flat, green) },
+            Pass{ .name = "copy",
+                  .accesses = { { .texture = depth, .usage = Usage::TransferSrc },
+                                { .texture = color, .usage = Usage::TransferSrc },
+                                { .texture = levels, .usage = Usage::TransferSrc, .level = 1 },
+                                { .buffer = readback, .usage = Usage::TransferDst } },
+                  .record =
+                      [=](Commands &c)
+                  {
+                      c.copy_texture_to_buffer(depth, 0, readback, 0);
+                      c.copy_texture_to_buffer(color, 0, readback, 256);
+                      c.copy_texture_to_buffer(levels, 1, readback, 512);
+                  } },
+            host_read(readback),
+        };
+        ASSERT_TRUE(gpu->execute(passes));
+        gpu.expect_clean();
+        return read_words(*gpu, readback, 144);
+    };
+    const std::vector<uint32_t> through_passes = frame(true);
+    expect_half_depth(std::vector<uint32_t>(through_passes.begin(), through_passes.begin() + 64), 0.25f);
+    // RGBA8 bytes r, g, b, a read as little-endian words. The viewport follows the pass's area,
+    // so the triangle fills the top half of the 6x4 area: rows 0 and 1 of columns 0 to 5.
+    const uint32_t red = 0xff0000ffU;
+    const uint32_t blue = 0xffff0000U;
+    ASSERT_EQ(through_passes[64], red);
+    ASSERT_EQ(through_passes[64 + 8 + 5], red);
+    ASSERT_EQ(through_passes[64 + 6], blue);
+    ASSERT_EQ(through_passes[64 + (2 * 8)], blue);
+    // Level 1 is 4x4, and the top half of its 4x2 area is the first row.
+    ASSERT_EQ(through_passes[128 + 3], 0xff00ff00U);
+    ASSERT_EQ(through_passes[128 + 4], 0xffffffffU);
+    const std::vector<uint32_t> dynamic = frame(false);
+    for (size_t i = 0; i < dynamic.size(); i++)
+    {
+        if (through_passes[i] != dynamic[i])
+        {
+            ASSERT_FAIL("word " + std::to_string(i) + " differs between the two paths");
+        }
+    }
 }
 
 // timings_follow_the_passes for raster passes: one that draws, one that only clears, and between
