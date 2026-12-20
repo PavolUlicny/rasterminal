@@ -65,9 +65,11 @@ namespace render::gpu
         std::string name;
         std::string api; // "Metal" or "Vulkan"
         DeviceType type = DeviceType::Other;
-        std::string driver;            // driver name and version as the driver reports them
-        bool timestamps = false;       // per-pass timing is available
-        uint64_t memory_budget = 0;    // bytes, from VK_EXT_memory_budget or 80% of device-local memory
+        std::string driver;      // driver name and version as the driver reports them
+        bool timestamps = false; // per-pass timing is available
+        // Bytes: Vulkan reads VK_EXT_memory_budget or takes 80% of device-local memory, Metal takes
+        // the recommended working set.
+        uint64_t memory_budget = 0;
         uint32_t max_texture_size = 0; // largest width or height of a flat texture
         // Largest storage buffer a shader binds whole, which also keeps byte offsets into it within
         // 32 bits.
@@ -91,8 +93,9 @@ namespace render::gpu
     {
         std::string selector; // --gpu: index, name substring or API name; empty for the first hardware device
         bool validation = false;
-        // Receives validation messages, from any thread; null writes them to stderr. Messages also
-        // arrive when the validation layer was enabled from the environment.
+        // Receives Vulkan validation messages, from any thread; null writes them to stderr.
+        // Messages also arrive when the validation layer was enabled from the environment. Metal
+        // never calls it: its validation layers write to stderr, or abort in assert mode.
         std::function<void(std::string_view)> on_message;
         // Lowers DeviceInfo::memory_budget to this many bytes when nonzero and smaller
         // (RASTERMINAL_GPU_MEMORY_BUDGET).
@@ -111,8 +114,8 @@ namespace render::gpu
         bool unmatched = false; // DeviceRequest::selector names no device
     };
 
-    // A call failed with VK_ERROR_DEVICE_LOST, or an upload found the device lost. The backend
-    // reports it as render::DeviceLost; nothing may use the device afterwards.
+    // A Vulkan call failed with VK_ERROR_DEVICE_LOST, or an upload on either API found the device
+    // lost. The backend reports it as render::DeviceLost; nothing may use the device afterwards.
     class DeviceLostError : public std::runtime_error
     {
       public:

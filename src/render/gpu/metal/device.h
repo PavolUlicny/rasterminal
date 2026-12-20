@@ -3,9 +3,10 @@
 // The Metal layer's device, shared by the Objective-C++ sources beside it and included by nothing
 // else.
 //
-// Every buffer and texture is untracked: Metal orders nothing by itself, and execute derives the
-// fence waits between encoders from the passes' declarations. Every method that calls Metal drains
-// its own autorelease pool, since the backend runs on long-lived threads that have none.
+// Execute derives the fence waits between encoders from the passes' declarations. Those order
+// every access on Apple GPUs, so buffers and textures are untracked there; Apple's paravirtual
+// device tracks them as well (m_track_hazards). Every method that calls Metal drains its own
+// autorelease pool, since the backend runs on long-lived threads that have none.
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
