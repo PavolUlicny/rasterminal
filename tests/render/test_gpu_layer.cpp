@@ -1184,10 +1184,10 @@ TEST(gpu_layer, timings_follow_the_passes)
     gpu.expect_clean();
 }
 
-// A binding that names a destroyed buffer must not reach the buffer that takes its handle next,
-// nor anything else. The pipeline uses the binding in code that does not run, which Metal's
+// A binding may keep naming a destroyed buffer while no pass reads it (layer.h), also once a later
+// buffer takes its handle. The pipeline uses the binding in code that does not run, which Metal's
 // validation still requires to be bound.
-TEST(gpu_layer, a_binding_to_a_destroyed_buffer_reaches_no_later_buffer)
+TEST(gpu_layer, an_unread_binding_to_a_destroyed_buffer_is_harmless)
 {
     const Gpu gpu;
     const PipelineHandle fill = fill_pipeline(*gpu);
