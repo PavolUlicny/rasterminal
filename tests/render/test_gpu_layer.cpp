@@ -301,6 +301,43 @@ TEST(gpu_layer, compute_reads_push_and_specialization_constants)
     gpu.expect_clean();
 }
 
+// Each case gets its own device, since a throwing execute leaves the device lost.
+TEST(gpu_layer, a_missing_target_level_or_layer_throws)
+{
+    const auto throws = [](const std::function<Pass(Device &)> &make)
+    {
+        const Gpu gpu;
+        const std::array passes = { make(*gpu) };
+        try
+        {
+            static_cast<void>(gpu->execute(passes));
+        }
+        catch (const std::invalid_argument &)
+        {
+            return true;
+        }
+        return false;
+    };
+    ASSERT_TRUE(throws(
+        [](Device &device)
+        {
+            const TextureHandle color =
+                device.create_texture({ .width = 8, .height = 8, .usage = { .color_target = true } });
+            return Pass{ .name = "level 1 of one", .color_targets = { { .texture = color, .level = 1 } } };
+        }
+    ));
+    ASSERT_TRUE(throws(
+        [](Device &device)
+        {
+            const TextureHandle depth = device.create_texture(
+                { .format = Format::D32Float, .width = 8, .height = 8, .usage = { .depth_target = true } }
+            );
+            return Pass{ .name = "layer 1 of one",
+                         .depth_target = render::gpu::DepthTarget{ .texture = depth, .layer = 1 } };
+        }
+    ));
+}
+
 TEST(gpu_layer, raster_ndc_up_is_the_top_row)
 {
     // The layer flips the viewport so +y in NDC is up, as in Metal (layer.h). The triangle

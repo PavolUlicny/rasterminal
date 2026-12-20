@@ -378,6 +378,10 @@ namespace render::gpu::vulkan
         for (const ColorTarget &target : pass.color_targets)
         {
             Texture &t = texture(target.texture);
+            if (target.level >= t.desc.levels)
+            {
+                throw std::invalid_argument(std::string("pass ") + pass.name + ": no such target level");
+            }
             VkClearValue clear{};
             if (integer_format(t.desc.format))
             {
@@ -402,6 +406,10 @@ namespace render::gpu::vulkan
         {
             const DepthTarget &target = *pass.depth_target;
             Texture &t = texture(target.texture);
+            if (target.layer >= t.layers)
+            {
+                throw std::invalid_argument(std::string("pass ") + pass.name + ": no such depth layer");
+            }
             depth.imageView = single_view(t, 0, target.layer);
             depth.imageLayout =
                 target.read_only ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;

@@ -334,7 +334,8 @@ namespace render::gpu
 
     // One step of a frame. A pass with targets is a raster pass, recorded inside a render scope
     // over those targets; its targets count as accesses. Any other pass is compute or transfer.
-    // Texels of a raster pass's targets outside its area are undefined after the pass.
+    // Texels of a raster pass's targets outside its area are undefined after the pass. A target
+    // level or depth layer the texture lacks throws std::invalid_argument from execute.
     struct Pass
     {
         const char *name = "";
