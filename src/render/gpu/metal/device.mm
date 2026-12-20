@@ -492,6 +492,10 @@ namespace render::gpu::metal
 
     id<MTLTexture> MetalDevice::single_view(Texture &tex, uint32_t level, uint32_t layer)
     {
+        if (level >= tex.desc.levels || layer >= tex.layers)
+        {
+            throw std::out_of_range("texture level or layer");
+        }
         if (tex.desc.kind == TextureKind::Flat && tex.desc.levels == 1)
         {
             return tex.texture;

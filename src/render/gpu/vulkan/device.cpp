@@ -688,6 +688,10 @@ namespace render::gpu::vulkan
 
     VkImageView VulkanDevice::single_view(Texture &tex, uint32_t level, uint32_t layer)
     {
+        if (level >= tex.desc.levels || layer >= tex.layers)
+        {
+            throw std::out_of_range("texture level or layer");
+        }
         VkImageView &slot = tex.single_views.at((static_cast<size_t>(level) * tex.layers) + layer);
         if (slot == VK_NULL_HANDLE)
         {

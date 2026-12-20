@@ -215,6 +215,31 @@ TEST(gpu_layer, writes_outside_a_resource_throw)
     gpu.expect_clean();
 }
 
+// A single-level texture is its own level view on Metal, which must not let a binding name a
+// level past it.
+TEST(gpu_layer, binding_a_missing_level_throws)
+{
+    const Gpu gpu;
+    for (const uint32_t levels : { 1U, 2U })
+    {
+        const TextureHandle texture = gpu->create_texture(
+            { .format = Format::R32Uint, .width = 4, .height = 4, .levels = levels, .usage = { .storage = true } }
+        );
+        bool threw = false;
+        try
+        {
+            gpu->bind_storage_image(render::gpu::FIRST_STORAGE_IMAGE_BINDING, texture, levels);
+        }
+        catch (const std::out_of_range &)
+        {
+            threw = true;
+        }
+        ASSERT_TRUE(threw);
+        gpu->destroy(texture);
+    }
+    gpu.expect_clean();
+}
+
 TEST(gpu_layer, texture_levels_upload_and_copy_back)
 {
     const Gpu gpu;
