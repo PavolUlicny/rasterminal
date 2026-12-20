@@ -52,11 +52,12 @@ set(RASTERMINAL_SLANGC_FLAGS
 # included line, which would put build paths in the binary and give every checkout its own entries
 # in the device's shader cache.
 set(RASTERMINAL_SLANGC_METAL -target metal -DRASTERMINAL_METAL -line-directive-mode none)
-# Apple's compiler defaults to fast math, which changes transcendental results; the device's
-# run-time compile of MSL asks for the same precise math.
+# Relaxed math with fast functions in place of Apple's default fast math, which may also assume
+# no infinity or NaN. The device's run-time compile of MSL asks for the same
+# (src/render/gpu/metal/pipelines.mm).
 set(RASTERMINAL_METAL_FLAGS
   -std=metal3.0 -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}
-  -fmetal-math-mode=safe -fmetal-math-fp32-functions=precise)
+  -fmetal-math-mode=relaxed -fmetal-math-fp32-functions=fast)
 
 # rasterminal_check_metallib(): sets the cache entry RASTERMINAL_METALLIB to whether Apple's Metal
 # compiler builds a metallib. Xcode 26 installs the compiler as a separate component that xcrun

@@ -19,17 +19,19 @@ namespace render::gpu::metal
 {
     namespace
     {
-        // The run-time compile gives the same precise math as the metallib build: Metal's default
-        // fast math changes division and most transcendental functions, which the shaders and the
-        // exact-value tests assume IEEE.
+        // The run-time compile gives the metallib build's math (cmake/slang.cmake). Relaxed math
+        // with fast functions renders about twice as fast as precise math on an M5 and keeps
+        // every shared formula within its tested bound, as full fast math does too. Relaxed
+        // still honours infinity and NaN, which fast math may assume away. Before macOS 15 the
+        // only choices are fast and precise, and precise is the one whose semantics hold.
         MTLCompileOptions *compile_options()
         {
             MTLCompileOptions *const options = [[MTLCompileOptions alloc] init];
             options.languageVersion = MTLLanguageVersion3_0;
             if (@available(macOS 15.0, *))
             {
-                options.mathMode = MTLMathModeSafe;
-                options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+                options.mathMode = MTLMathModeRelaxed;
+                options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
             }
             else
             {
