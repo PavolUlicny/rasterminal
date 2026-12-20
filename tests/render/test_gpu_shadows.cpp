@@ -605,7 +605,8 @@ TEST(gpu_shadows, acne)
     ASSERT_TRUE(dirty < 0.15);
 }
 
-// A frame that shades from cached maps matches the frame that rendered them.
+// A frame that shades from cached maps matches the frame that rendered them. Where frames name
+// their passes, the second render must be the one that reused the maps.
 TEST(gpu_shadows, cached_maps_shade_alike)
 {
     prep::PreparedScene scene;
@@ -625,7 +626,10 @@ TEST(gpu_shadows, cached_maps_shade_alike)
         f.look.shadows = true;
         add_map(f, 0, bounds);
         const std::vector<uint8_t> rendering = bytes_of(gpu.render(f));
+        const bool named = gpu_test::names_passes(gpu);
+        ASSERT_TRUE(!named || rendered_maps(gpu));
         ASSERT_TRUE(bytes_of(gpu.render(f)) == rendering);
+        ASSERT_TRUE(!named || !rendered_maps(gpu));
     }
 }
 

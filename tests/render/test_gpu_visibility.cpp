@@ -612,6 +612,20 @@ TEST(gpu_visibility, validation_messages_fail_backend_tests)
     ASSERT_TRUE(failed);
 }
 
+// Checks that a pass ran hold only where frames name their passes (gpu_test::names_passes), so a
+// device with timestamps must name them, and one without must not claim to.
+TEST(gpu_visibility, frames_name_their_passes_where_the_device_has_timestamps)
+{
+    bool timestamps = false;
+    {
+        const gpu_test::Gpu device;
+        timestamps = device->info().timestamps;
+    }
+    const gpu_test::GpuBackend gpu;
+    (void)gpu->render(frame_of(8, 8));
+    ASSERT_EQ(gpu_test::names_passes(*gpu), timestamps);
+}
+
 // Masked materials: squares whose texture holds a hard-edged disc in alpha, drawn as
 // frame::DrawClass::Mask, so a pixel shows the square only inside the disc. The cases follow
 // cpu_masked in tests/render/test_cpu_visibility.cpp, but read coverage from the image: GPU id_at
