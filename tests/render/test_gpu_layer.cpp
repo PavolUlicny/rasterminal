@@ -1072,6 +1072,69 @@ TEST(gpu_layer, a_chain_of_five_passes_runs_in_order)
     gpu.expect_clean();
 }
 
+// A pass whose commands switch between compute and blit encoders on Metal finishes all of its
+// work before the pass after it, not only the encoder that ended it. The large write comes first
+// in one case and last in the other.
+TEST(gpu_layer, a_pass_that_switches_encoders_finishes_all_its_work_before_the_next)
+{
+    const Gpu gpu;
+    const PipelineHandle fill = fill_pipeline(*gpu);
+    const uint64_t bytes = uint64_t{ CHAIN_WORDS } * sizeof(uint32_t);
+    const BufferHandle values = stale_buffer(*gpu, CHAIN_WORDS, true);
+    const BufferHandle filled = stale_buffer(*gpu, CHAIN_WORDS, false);
+    const BufferHandle readback = readback_buffer(*gpu, bytes * 2);
+    gpu->bind_storage_buffer(0, values);
+    const auto dispatch = [=](Commands &c)
+    {
+        c.bind(fill);
+        c.push_constants(fill_push(CHAIN_WORDS, 5));
+        c.dispatch((CHAIN_WORDS + 63) / 64, 1, 1);
+    };
+    const std::vector<render::gpu::Access> writes = { { .buffer = values, .usage = Usage::StorageReadWrite },
+                                                      { .buffer = filled, .usage = Usage::TransferDst } };
+    for (const bool dispatch_first : { true, false })
+    {
+        const std::array passes = {
+            Pass{ .name = "dispatch and fill",
+                  .accesses = writes,
+                  .record =
+                      [=](Commands &c)
+                  {
+                      if (dispatch_first)
+                      {
+                          dispatch(c);
+                      }
+                      c.fill_buffer(filled, 0, bytes, 0x5a);
+                      if (!dispatch_first)
+                      {
+                          dispatch(c);
+                      }
+                  } },
+            Pass{ .name = "read back",
+                  .accesses = { { .buffer = values, .usage = Usage::TransferSrc },
+                                { .buffer = filled, .usage = Usage::TransferSrc },
+                                { .buffer = readback, .usage = Usage::TransferDst } },
+                  .record =
+                      [=](Commands &c)
+                  {
+                      c.copy_buffer(values, 0, readback, 0, bytes);
+                      c.copy_buffer(filled, 0, readback, bytes, bytes);
+                  } },
+            host_read(readback),
+        };
+        ASSERT_TRUE(gpu->execute(passes));
+        const std::vector<uint32_t> words = read_words(*gpu, readback, size_t{ CHAIN_WORDS } * 2);
+        expect_multiples({ words.begin(), words.begin() + CHAIN_WORDS }, 5);
+        ASSERT_TRUE(
+            std::ranges::all_of(words.begin() + CHAIN_WORDS, words.end(), [](uint32_t w) { return w == 0x5a5a5a5aU; })
+        );
+        // The next round must not see this one's results.
+        gpu->write_buffer(values, 0, bytes_of(std::vector<uint32_t>(CHAIN_WORDS, STALE)));
+        gpu->write_buffer(filled, 0, bytes_of(std::vector<uint32_t>(CHAIN_WORDS, STALE)));
+    }
+    gpu.expect_clean();
+}
+
 // A pass that declares a write but records nothing does not stand between the writer before it
 // and the reader after it.
 TEST(gpu_layer, an_empty_pass_declaring_a_write_keeps_the_writer_visible)
