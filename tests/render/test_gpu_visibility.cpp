@@ -585,6 +585,12 @@ TEST(gpu_visibility, validation_messages_fail_backend_tests)
     {
         const gpu_test::GpuBackend gpu;
         (void)gpu->render(frame_of(8, 8));
+        // An earlier test in the process may have loaded volk, but a Metal backend hears no
+        // Vulkan messages.
+        if (gpu->info().device.ends_with("(Metal)"))
+        {
+            SKIP("a Metal backend has no messenger");
+        }
         if (vkSubmitDebugUtilsMessageEXT == nullptr)
         {
             SKIP("the Vulkan loader has no VK_EXT_debug_utils");
