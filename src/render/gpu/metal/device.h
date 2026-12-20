@@ -202,6 +202,8 @@ namespace render::gpu::metal
         // An MTLResidencySet, which needs macOS 15; nil on the fallback path.
         id m_residency_set = nil;
         bool m_residency_dirty = false;
+        // Whether Metal tracks hazards on resources, only on Apple's paravirtual device (setup).
+        bool m_track_hazards = false;
         DeviceInfo m_info;
         bool m_lost = false;
 

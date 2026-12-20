@@ -605,6 +605,30 @@ TEST(gpu_shadows, acne)
     ASSERT_TRUE(dirty < 0.15);
 }
 
+// A frame that shades from cached maps matches the frame that rendered them.
+TEST(gpu_shadows, cached_maps_shade_alike)
+{
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(sphere(48, 96)));
+    scene.materials = { diffuse(0.8f) };
+    const prep::WorldBounds bounds = bounds_of({ -1.0, -1.0, -1.0 }, { 1.0, 1.0, 1.0 });
+    const Shot shot{ { 0.0, 0.0, 3.5 }, { 0.0, 0.0, 0.0 }, 200, 200 };
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    upload(gpu, scene);
+    for (const double degrees : { 30.0, 60.0, 80.0 })
+    {
+        const double a = degrees * PI / 180.0;
+        frame::FrameDesc f = frame_of(shot, bounds);
+        add_draw(f, 0, 0, {});
+        f.lights.push_back(directional(-normalize(dvec3{ std::sin(a), 0.3, std::cos(a) }), 2.0f));
+        f.look.shadows = true;
+        add_map(f, 0, bounds);
+        const std::vector<uint8_t> rendering = bytes_of(gpu.render(f));
+        ASSERT_TRUE(bytes_of(gpu.render(f)) == rendering);
+    }
+}
+
 namespace
 {
     // A closed room 8 by 4 by 4 about the origin, lit from inside.

@@ -39,7 +39,6 @@ namespace render::gpu::metal
         constexpr uint32_t MAX_TEXTURE_SIZE = 16384;
         // Apple GPUs allow up to 2048 layers in a 2D array texture.
         constexpr uint32_t MAX_TEXTURE_LAYERS = 2048;
-        constexpr MTLResourceOptions SHARED = MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked;
 
         uint64_t align_up(uint64_t value, uint64_t alignment)
         {
@@ -206,6 +205,11 @@ namespace render::gpu::metal
     void MetalDevice::setup(id<MTLDevice> device, const DeviceRequest &request)
     {
         m_device = device;
+        // The passes' fences order every access they declare, which is all Apple GPUs need. Apple's
+        // paravirtual device still renders some frames wrong with untracked resources, even with
+        // each pass in its own command buffer waited to completion, so there Metal tracks hazards
+        // as well.
+        m_track_hazards = [device.name isEqualToString:@"Apple Paravirtual device"];
         m_queue = [device newCommandQueue];
         if (m_queue == nil)
         {
@@ -296,7 +300,10 @@ namespace render::gpu::metal
 
     id<MTLBuffer> MetalDevice::new_shared_buffer(uint64_t size, NSString *name)
     {
-        const id<MTLBuffer> made = [m_device newBufferWithLength:size options:SHARED];
+        const MTLResourceOptions options =
+            MTLResourceStorageModeShared |
+            (m_track_hazards ? MTLResourceHazardTrackingModeTracked : MTLResourceHazardTrackingModeUntracked);
+        const id<MTLBuffer> made = [m_device newBufferWithLength:size options:options];
         if (made == nil)
         {
             throw std::runtime_error(
@@ -431,7 +438,8 @@ namespace render::gpu::metal
             descriptor.mipmapLevelCount = made.desc.levels;
             descriptor.arrayLength = desc.kind == TextureKind::Array ? made.layers : 1;
             descriptor.storageMode = MTLStorageModePrivate;
-            descriptor.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+            descriptor.hazardTrackingMode =
+                m_track_hazards ? MTLHazardTrackingModeTracked : MTLHazardTrackingModeUntracked;
             MTLTextureUsage usage = MTLTextureUsageUnknown;
             if (desc.usage.sampled)
             {
