@@ -168,6 +168,89 @@ def triangle_soup(count, bin_name):
     return json.dumps(gltf), data.tobytes()
 
 
+def fallback_scene():
+    """A glTF with a draw of every kind the GPU triangle paths take: an instanced box, a mirrored
+    one, a morphed one, a masked grid whose vertex alphas cut triangles apart, a blended grid whose
+    vertex colors are not planar across a quad (so shading the wrong triangle of a quad shows),
+    points and segments, all under a point light."""
+    data = bytearray()
+    views, accessors = [], []
+
+    def accessor(fmt, values, kind, minmax=False):
+        start = len(data)
+        data.extend(struct.pack("<" + fmt * len(values), *values))
+        views.append({"buffer": 0, "byteOffset": start, "byteLength": len(data) - start})
+        width = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[kind]
+        entry = {"bufferView": len(views) - 1, "componentType": 5125 if fmt == "I" else 5126,
+                 "count": len(values) // width, "type": kind}
+        if minmax:
+            entry["min"] = [min(values[i::3]) for i in range(3)]
+            entry["max"] = [max(values[i::3]) for i in range(3)]
+        accessors.append(entry)
+        return len(accessors) - 1
+
+    corners = [(x, y, z) for z in (-0.4, 0.4) for y in (-0.4, 0.4) for x in (-0.4, 0.4)]
+    box_positions = accessor("f", [c for corner in corners for c in corner], "VEC3", True)
+    box_indices = accessor("I", [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7,
+                                 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5], "SCALAR")
+    lift = accessor("f", [c for corner in corners for c in (0.0, 0.3 if corner[1] > 0 else 0.0, 0.0)],
+                    "VEC3", True)
+    grid = [(x * 0.4 - 0.6, y * 0.4 - 0.6, 0.0) for y in range(4) for x in range(4)]
+    grid_positions = accessor("f", [c for point in grid for c in point], "VEC3", True)
+    grid_colors = accessor("f", [c for i in range(16) for c in (1.0, 0.8, 0.2, float((i + i // 4) % 2))],
+                           "VEC4")
+    shades = accessor("f", [c for i in range(16) for c in ((i * 7 % 16) / 15, (i * 11 % 16) / 15, (i * 5 % 16) / 15, 1.0)],
+                      "VEC4")
+    grid_indices = accessor("I", [i for y in range(3) for x in range(3)
+                                  for i in (y * 4 + x, y * 4 + x + 1, y * 4 + x + 5,
+                                            y * 4 + x, y * 4 + x + 5, y * 4 + x + 4)], "SCALAR")
+    dots = accessor("f", [-0.3, 0.0, 0.0, 0.0, 0.2, 0.0, 0.3, 0.0, 0.1, 0.1, -0.2, 0.2], "VEC3", True)
+    segments = accessor("I", [0, 1, 1, 2, 2, 3], "SCALAR")
+
+    def material(color, **extra):
+        return {"pbrMetallicRoughness": {"baseColorFactor": color, "metallicFactor": 0.0}, **extra}
+
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": list(range(9))}],
+        "nodes": [
+            {"mesh": 0},
+            {"mesh": 0, "translation": [1.2, 0, 0]},
+            {"mesh": 0, "translation": [-1.2, 0, 0], "scale": [-1, 1, 1]},
+            {"mesh": 1, "translation": [0, 1.0, 0]},
+            {"mesh": 2, "translation": [0, 0.3, 1.0]},
+            {"mesh": 3, "translation": [0.7, 0.2, 1.3]},
+            {"mesh": 4, "translation": [-1.0, 1.0, 0.6]},
+            {"mesh": 5, "translation": [1.0, 1.0, 0.6]},
+            {"translation": [0.5, 2.5, 2.0], "extensions": {"KHR_lights_punctual": {"light": 0}}},
+        ],
+        "meshes": [
+            {"primitives": [{"attributes": {"POSITION": box_positions}, "indices": box_indices, "material": 0}]},
+            {"primitives": [{"attributes": {"POSITION": box_positions}, "indices": box_indices, "material": 0,
+                             "targets": [{"POSITION": lift}]}], "weights": [0.6]},
+            {"primitives": [{"attributes": {"POSITION": grid_positions, "COLOR_0": grid_colors},
+                             "indices": grid_indices, "material": 1}]},
+            {"primitives": [{"attributes": {"POSITION": grid_positions, "COLOR_0": shades}, "indices": grid_indices,
+                             "material": 2}]},
+            {"primitives": [{"attributes": {"POSITION": dots}, "mode": 0, "material": 0}]},
+            {"primitives": [{"attributes": {"POSITION": dots}, "indices": segments, "mode": 1, "material": 0}]},
+        ],
+        "materials": [
+            material([0.8, 0.3, 0.2, 1.0]),
+            material([1.0, 1.0, 1.0, 1.0], alphaMode="MASK", alphaCutoff=0.5, doubleSided=True),
+            material([1.0, 1.0, 1.0, 0.5], alphaMode="BLEND", doubleSided=True),
+        ],
+        "extensionsUsed": ["KHR_lights_punctual"],
+        "extensions": {"KHR_lights_punctual": {"lights": [{"type": "point", "intensity": 40}]}},
+        "buffers": [{"byteLength": len(data),
+                     "uri": "data:application/octet-stream;base64," + base64.b64encode(bytes(data)).decode()}],
+        "bufferViews": views,
+        "accessors": accessors,
+    }
+    return json.dumps(gltf)
+
+
 def read_png(path):
     """(width, height, channels, rows): 8-bit RGB or RGBA, rows unfiltered."""
     data = Path(path).read_bytes()
@@ -335,6 +418,24 @@ class HeadlessTest(unittest.TestCase):
         differing = sum(1 for g, c in zip(gpu_png[3], cpu_png[3]) for x in range(0, len(g), 3)
                         if max(abs(a - b) for a, b in zip(g[x:x + 3], c[x:x + 3])) > 1)
         self.assertLessEqual(differing, 16)
+
+    # RASTERMINAL_GPU_VULKAN_FALLBACKS draws every triangle the way a device without geometry
+    # shaders, multi-draw indirect or dynamic rendering does: the same bytes as the full paths.
+    # On Metal, or on a Vulkan device that already lacks those features, both runs take one path.
+    def test_gpu_fallbacks_match_the_full_paths(self):
+        model = self.tmp / "fallbacks.gltf"
+        model.write_text(fallback_scene())
+        for name, look in (("shaded", ("--shadows", "--ground", "--edges")), ("wireframe", ("--style", "wireframe"))):
+            images = []
+            for fallbacks in ("", "1"):
+                path = self.tmp / f"{name}{fallbacks}.png"
+                proc = self.run_binary("--output", path, "--backend", "gpu", "--gpu", gpu_device(), "--size", "96x72",
+                                       *look, model, env={"RASTERMINAL_GPU_VULKAN_FALLBACKS": fallbacks})
+                self.skip_without_gpu(proc)
+                self.assert_ok(proc)
+                self.assertNotIn(b"VUID", proc.stderr)
+                images.append(path.read_bytes())
+            self.assertEqual(images[0], images[1], name)
 
     # Textures that miss the GPU memory budget load at a smaller size with a note. The budget is
     # 12 MiB above the sizes a failing upload names, each rounded up to a mebibyte: the 2048 by

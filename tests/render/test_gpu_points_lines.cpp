@@ -855,6 +855,44 @@ TEST(gpu_points_lines, picking)
     ASSERT_NEAR(static_cast<double>(gpu.depth_at(32, 23)), 10.0 - 4.5, 1e-3);
 }
 
+// The ground's command follows the point and line commands in their buffer: with the ground on,
+// every point of a draw of several and every segment show as they do without it.
+TEST(gpu_points_lines, points_and_lines_beside_the_ground)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene;
+    scene.meshes = { points({ { -1.0, 0.5, -3.0 }, { 0.0, 0.5, -3.0 }, { 1.0, 0.5, -3.0 } }),
+                     lines({ { -1.0, -0.5, -3.0 }, { 1.0, -0.5, -3.0 }, { -1.0, 1.0, -3.0 }, { 1.0, 1.0, -3.0 } }) };
+    scene.materials = { unlit(WHITE) };
+    upload(gpu, scene);
+    const auto render = [&](bool ground)
+    {
+        frame::FrameDesc f = perspective_frame();
+        add_points(f, 0, 0, 5.0f, frame::PointShape::Circle);
+        add_lines(f, 1, 0, 2.0f);
+        f.ground.on = ground;
+        f.ground.center = { 0.0f, -2.0f, 0.0f };
+        f.ground.half_extent = 50.0f;
+        return pixels_of(gpu.render(f));
+    };
+    const Pixels without = render(false);
+    const Pixels with = render(true);
+    size_t drawn = 0;
+    for (uint32_t y = 0; y < HEIGHT; ++y)
+    {
+        for (uint32_t x = 0; x < WIDTH; ++x)
+        {
+            if (!without.black(x, y))
+            {
+                ++drawn;
+                ASSERT_TRUE(with.at(x, y) == without.at(x, y));
+            }
+        }
+    }
+    ASSERT_TRUE(drawn > 0);
+}
+
 // A point between a directional light and a lit plane leaves the plane lit where a square of the
 // same size shadows it.
 TEST(gpu_points_lines, points_cast_no_shadows)

@@ -1520,31 +1520,36 @@ TEST(gpu_layer, read_only_depth_loads_whatever_its_target_says)
     gpu.expect_clean();
 }
 
-// Vulkan devices without dynamic rendering record raster passes inside render passes, and the
-// same frame comes out byte for byte. The frame stores depth, draws over it read-only in a smaller
+// A Vulkan device's fallbacks draw the same frame byte for byte. Without dynamic rendering, raster
+// passes record inside render passes: the frame stores depth, draws over it read-only in a smaller
 // area, where the store a render pass makes must keep the depth, then draws into a lower level.
 // Every target is first cleared whole. layer.h leaves texels outside a pass's area undefined, but
 // Vulkan keeps loads and stores inside the render area, so on both paths they keep their values.
-TEST(gpu_layer, render_passes_draw_what_dynamic_rendering_draws)
+// Without multiDrawIndirect, a call of several indirect records becomes one draw per record; the
+// cell draws check each record's vertex and instance ids, indexed and not.
+TEST(gpu_layer, fallbacks_draw_what_the_full_paths_draw)
 {
-    const auto frame = [](bool render_passes)
+    const auto frame = [](bool fallbacks)
     {
-        const Gpu gpu(render::gpu::VulkanFallbacks{ .render_passes = render_passes });
+        const Gpu gpu(render::gpu::VulkanFallbacks{
+            .render_passes = fallbacks, .pulled_triangles = fallbacks, .single_draws = fallbacks });
         if (gpu->info().api != "Vulkan")
         {
-            SKIP("render passes are Vulkan's");
+            SKIP("the fallbacks are Vulkan's");
         }
         // The api names the type. MSVC-style Release builds compile without RTTI, where
         // dynamic_cast faults.
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
         const auto *vulkan = static_cast<const render::gpu::vulkan::VulkanDevice *>(&*gpu);
-        if (render_passes)
+        if (fallbacks)
         {
             ASSERT_TRUE(vulkan->uses_render_passes());
+            ASSERT_TRUE(vulkan->draws_per_call() == 1);
+            ASSERT_TRUE(gpu->info().pulled_triangles);
         }
-        else if (vulkan->uses_render_passes())
+        else if (vulkan->uses_render_passes() && vulkan->draws_per_call() == 1)
         {
-            SKIP("this device, or RASTERMINAL_GPU_VULKAN_FALLBACKS, takes render passes for both frames");
+            SKIP("this device, or RASTERMINAL_GPU_VULKAN_FALLBACKS, takes the fallbacks for both frames");
         }
         const PipelineHandle depth_only =
             gpu->create_pipeline(RasterPipelineDesc{ .vertex = test_shaders::layer_upper_half });
@@ -1572,9 +1577,48 @@ TEST(gpu_layer, render_passes_draw_what_dynamic_rendering_draws)
             { .width = 8, .height = 8, .levels = 2, .usage = { .color_target = true, .transfer_src = true } }
         );
         const BufferHandle arguments = triangle_record(*gpu);
-        const BufferHandle readback = readback_buffer(*gpu, 576);
+        const BufferHandle readback = readback_buffer(*gpu, 1088);
         const auto red = color_push(1.0f, 0.0f, 0.0f, 1.0f);
         const auto green = color_push(0.0f, 1.0f, 0.0f, 1.0f);
+
+        const PipelineHandle cell = gpu->create_pipeline(RasterPipelineDesc{
+            .vertex = test_shaders::layer_cell,
+            .fragment = test_shaders::layer_cell_id,
+            .push_constant_bytes = 24,
+            .depth_test = false,
+            .depth_write = false,
+            .color_formats = { Format::R32Uint },
+            .depth_format = std::nullopt,
+        });
+        const TextureHandle cells = gpu->create_texture({ .format = Format::R32Uint,
+                                                          .width = 8,
+                                                          .height = 8,
+                                                          .usage = { .color_target = true, .transfer_src = true } });
+        const TextureHandle indexed_cells =
+            gpu->create_texture({ .format = Format::R32Uint,
+                                  .width = 8,
+                                  .height = 8,
+                                  .usage = { .color_target = true, .transfer_src = true } });
+        // Vertex count, instance count, first vertex, first instance: cells (0, 0); (1, 1), (2, 1),
+        // (1, 2) and (2, 2); (5, 5).
+        const BufferHandle records = gpu->create_buffer({ .size = 48, .usage = { .indirect = true } });
+        gpu->write_buffer(records, 0, bytes_of(std::vector<uint32_t>{ 6, 1, 0, 0, 12, 2, 6, 1, 6, 1, 30, 5 }));
+        // Index count, instance count, first index, vertex offset, first instance: cells (0, 0); (3, 3)
+        // and (3, 4); (7, 7).
+        const BufferHandle indexed_records = gpu->create_buffer({ .size = 60, .usage = { .indirect = true } });
+        gpu->write_buffer(
+            indexed_records, 0, bytes_of(std::vector<uint32_t>{ 6, 1, 0, 0, 0, 6, 2, 0, 12, 3, 6, 1, 0, 28, 7 })
+        );
+        const BufferHandle quad = gpu->create_buffer({ .size = 24, .usage = { .index = true } });
+        gpu->write_buffer(quad, 0, bytes_of(std::vector<uint32_t>{ 0, 1, 2, 0, 2, 3 }));
+        const auto cell_push = [](uint32_t per_quad)
+        {
+            std::array<std::byte, 24> push{};
+            std::memcpy(&push[16], &per_quad, sizeof(per_quad));
+            return push;
+        };
+        const std::array<uint32_t, 4> no_cell = { 0xFFFFFFFFU, 0, 0, 0 };
+
         const auto draw = [=](PipelineHandle pipeline, const std::array<std::byte, 24> &push)
         {
             return [=](Commands &c)
@@ -1603,10 +1647,34 @@ TEST(gpu_layer, render_passes_draw_what_dynamic_rendering_draws)
                   .width = 4,
                   .height = 2,
                   .record = draw(flat, green) },
+            Pass{ .name = "cells",
+                  .accesses = { { .buffer = records, .usage = Usage::Indirect } },
+                  .color_targets = { { .texture = cells, .clear_uint = no_cell } },
+                  .record =
+                      [=](Commands &c)
+                  {
+                      c.bind(cell);
+                      c.push_constants(cell_push(6));
+                      c.draw_indirect(records, 0, 3);
+                  } },
+            Pass{ .name = "indexed cells",
+                  .accesses = { { .buffer = indexed_records, .usage = Usage::Indirect },
+                                { .buffer = quad, .usage = Usage::Index } },
+                  .color_targets = { { .texture = indexed_cells, .clear_uint = no_cell } },
+                  .record =
+                      [=](Commands &c)
+                  {
+                      c.bind(cell);
+                      c.push_constants(cell_push(4));
+                      c.bind_index_buffer(quad, 0);
+                      c.draw_indexed_indirect(indexed_records, 0, 3);
+                  } },
             Pass{ .name = "copy",
                   .accesses = { { .texture = depth, .usage = Usage::TransferSrc },
                                 { .texture = color, .usage = Usage::TransferSrc },
                                 { .texture = levels, .usage = Usage::TransferSrc, .level = 1 },
+                                { .texture = cells, .usage = Usage::TransferSrc },
+                                { .texture = indexed_cells, .usage = Usage::TransferSrc },
                                 { .buffer = readback, .usage = Usage::TransferDst } },
                   .record =
                       [=](Commands &c)
@@ -1614,12 +1682,14 @@ TEST(gpu_layer, render_passes_draw_what_dynamic_rendering_draws)
                       c.copy_texture_to_buffer(depth, 0, readback, 0);
                       c.copy_texture_to_buffer(color, 0, readback, 256);
                       c.copy_texture_to_buffer(levels, 1, readback, 512);
+                      c.copy_texture_to_buffer(cells, 0, readback, 576);
+                      c.copy_texture_to_buffer(indexed_cells, 0, readback, 832);
                   } },
             host_read(readback),
         };
         ASSERT_TRUE(gpu->execute(passes));
         gpu.expect_clean();
-        return read_words(*gpu, readback, 144);
+        return read_words(*gpu, readback, 272);
     };
     const std::vector<uint32_t> through_passes = frame(true);
     expect_half_depth(std::vector<uint32_t>(through_passes.begin(), through_passes.begin() + 64), 0.25f);
@@ -1634,12 +1704,28 @@ TEST(gpu_layer, render_passes_draw_what_dynamic_rendering_draws)
     // Level 1 is 4x4, and the top half of its 4x2 area is the first row.
     ASSERT_EQ(through_passes[128 + 3], 0xff00ff00U);
     ASSERT_EQ(through_passes[128 + 4], 0xffffffffU);
+    // Each listed cell holds its id, row * 256 + column, and every other cell the clear.
+    const auto expect_cells = [&](size_t first, const std::vector<std::pair<uint32_t, uint32_t>> &drawn)
+    {
+        for (uint32_t row = 0; row < 8; row++)
+        {
+            for (uint32_t column = 0; column < 8; column++)
+            {
+                const bool listed = std::ranges::find(drawn, std::pair{ column, row }) != drawn.end();
+                ASSERT_EQ(
+                    through_passes[first + (size_t{ row } * 8) + column], listed ? (row * 256) + column : 0xFFFFFFFFU
+                );
+            }
+        }
+    };
+    expect_cells(144, { { 0, 0 }, { 1, 1 }, { 2, 1 }, { 1, 2 }, { 2, 2 }, { 5, 5 } });
+    expect_cells(208, { { 0, 0 }, { 3, 3 }, { 3, 4 }, { 7, 7 } });
     const std::vector<uint32_t> dynamic = frame(false);
     for (size_t i = 0; i < dynamic.size(); i++)
     {
         if (through_passes[i] != dynamic[i])
         {
-            ASSERT_FAIL("word " + std::to_string(i) + " differs between the two paths");
+            ASSERT_FAIL("word " + std::to_string(i) + " differs between the fallbacks and the full paths");
         }
     }
 }

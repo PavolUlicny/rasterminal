@@ -1185,6 +1185,8 @@ if(RASTERMINAL_BUILD_TESTS)
         layer_read_depth layer_test.slang read_depth compute
         layer_upper_half layer_test.slang upper_half vertex
         layer_solid layer_test.slang solid fragment
+        layer_cell layer_test.slang cell vertex
+        layer_cell_id layer_test.slang cell_id fragment
         shadow_probe shadow_probe.slang probe compute)
   endif()
 

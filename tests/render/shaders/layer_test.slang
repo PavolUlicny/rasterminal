@@ -37,6 +37,37 @@ float4 solid() : SV_Target
     return push.color;
 }
 
+struct Cell
+{
+    float4 position : SV_Position;
+    nointerpolation uint id : ID;
+};
+
+static const uint QUAD_CORNERS[6] = { 0, 1, 2, 0, 2, 3 };
+
+// Covers pixel (vertex / push.count, instance) of an 8x8 target and gives it the id
+// instance * 256 + column. Non-indexed draws take six vertices a quad (push.count 6) and indexed
+// ones four (push.count 4) through indices of two triangles, so ids show which vertex and
+// instance ids each indirect record produced.
+[shader("vertex")]
+Cell cell(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID)
+{
+    const uint corner = push.count == 6 ? QUAD_CORNERS[vertex % 6] : vertex % 4;
+    const uint column = vertex / push.count;
+    const float2 offset = float2(corner == 1 || corner == 2 ? 1.0 : 0.0, corner >= 2 ? 1.0 : 0.0);
+    const float2 p = ((float2(column, instance) + offset) / 4.0) - 1.0;
+    Cell out;
+    out.position = float4(p.x, -p.y, 0.5, 1.0);
+    out.id = (instance * 256) + column;
+    return out;
+}
+
+[shader("fragment")]
+uint cell_id(nointerpolation uint id: ID) : SV_Target
+{
+    return id;
+}
+
 #include "bindless.slang"
 
 // Samples texture slot 0 through sampler slot 0 at the centers of a one-row texture's `count`
