@@ -686,9 +686,10 @@ namespace render
             // than the pool holds grows the pool and renders the transparent passes and post again
             // over the same radiance; past the pool's cap they run in strips of rows, each with its
             // own fence and count.
-            void
-            render_transparent(const gpu::PostFrame &post, std::span<const gpu::Pass> output, gpu::PoolReport &report)
+            void render_transparent(gpu::PostFrame post, std::span<const gpu::Pass> output, gpu::PoolReport &report)
             {
+                // Growing the pool replaces the buffers the lists name.
+                std::vector<gpu::Access> lists;
                 if (m_needed <= m_transparency.capacity())
                 {
                     for (;;)
@@ -704,6 +705,8 @@ namespace render
                         const uint64_t before = m_transparency.capacity();
                         const bool fits = m_transparency.grow_pool(m_needed);
                         report.growths += m_transparency.capacity() > before ? 1U : 0U;
+                        lists = m_transparency.lists();
+                        post.lists = lists;
                         if (!fits)
                         {
                             break;
