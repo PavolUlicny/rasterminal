@@ -645,7 +645,9 @@ TEST(prep_materials, volume_needs_thickness_and_transmission)
                                   .attenuation_color = { 0.25f, 0.5f, 1.5f } };
     scene::Material clear = glass("clear");
     clear.volume = scene::Volume{ .thickness = 1.0f };
+    // Shaped as FBX glass: a transmission depth without thickness, and no stated sidedness.
     scene::Material flat = glass("flat");
+    flat.sidedness = scene::Sidedness::Unstated;
     flat.volume = scene::Volume{ .thickness = 0.0f, .attenuation_distance = 3.0f };
     scene::Material plain_flat = glass("plain_flat");
     plain_flat.volume = scene::Volume{};
