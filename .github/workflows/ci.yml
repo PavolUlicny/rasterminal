@@ -275,14 +275,14 @@ jobs:
           RASTERMINAL_CPU_ISA: baseline
         run: ctest --test-dir build -C Release -R '^rasterminal_tests$' --output-on-failure
 
-      # lavapipe has dynamic rendering, so the render-pass path that devices without it take runs
-      # only when forced. The arm64 job checks it under that runner's older validation layer.
-      - name: Test with Vulkan render passes
+      # lavapipe has every feature the Vulkan fallbacks stand in for, so their paths run only when
+      # forced. The arm64 job checks them under that runner's older validation layer.
+      - name: Test with the Vulkan fallbacks
         if: >-
           runner.os == 'Linux' && matrix.label == 'gcc' && matrix.build_type == 'Release'
           && matrix.portable == 'ON'
         env:
-          RASTERMINAL_GPU_VULKAN_RENDER_PASSES: '1'
+          RASTERMINAL_GPU_VULKAN_FALLBACKS: '1'
         run: ctest --test-dir build -C Release -R '^(rasterminal_tests|headless)$' --output-on-failure
 
       # The references are this build's kind: portable Release at the avx2 level.
