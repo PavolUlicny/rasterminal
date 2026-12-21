@@ -10,8 +10,6 @@ unusedFunction:src/import/resources.h
 unusedFunction:src/frame/runtime.h
 // Tests check environment preparation and the shared SH evaluation against irradiance_at.
 unusedFunction:src/prep/spherical_harmonics.cpp
-// Only the backdrop tests call these until the backends build and sample the refraction backdrop.
-unusedFunction:src/render/backdrop.cpp
 
 // The build generates the embedded shader and asset headers, so cppcheck cannot find them.
 missingInclude:src/render/cpu/cpu_backend.cpp

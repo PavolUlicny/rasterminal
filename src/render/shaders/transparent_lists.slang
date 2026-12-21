@@ -81,12 +81,43 @@ bool precedes(uint depth_a, uint a, uint depth_b, uint b)
     return (na.primitive & TRIANGLE_BITS) < (nb.primitive & TRIANGLE_BITS);
 }
 
-// The list from `head` composited front to back: lf and tf of the fragments alone. `transmission`
-// is whether the scene has transmission nodes, whose extras exist only then.
-void composite_list(uint head, bool transmission, out float3 lf, out float3 tf)
+// Whether a transmission node with `extras` refracts, so the backdrop stands behind it: it covers
+// something and shifts the background by a sixteenth of a pixel or more, or blurs it at least as
+// much as roughness code `r_min` does. Integer and exact half comparisons, so every pass agrees.
+bool refracts(uint2 extras, uint r_min)
 {
-    lf = float3(0.0, 0.0, 0.0);
-    tf = float3(1.0, 1.0, 1.0);
+    const uint a_code = extras.x >> 24;
+    const uint r_code = (extras.x >> 16) & 0xFF;
+    const float2 offset = unpackHalf2x16ToFloat(extras.y);
+    return a_code > 0 && (max(abs(offset.x), abs(offset.y)) >= 1.0 / 16.0 || r_code >= r_min);
+}
+
+// How composite_list walks a list: every node; the nodes in front of the first refracting one,
+// which it returns; or the nodes behind that one, or every node when none refracts.
+static const uint WALK_ALL = 0;
+static const uint WALK_FRONT = 1;
+static const uint WALK_BEHIND = 2;
+
+struct ListComposite
+{
+    float3 lf; // what the walked fragments add
+    float3 tf; // and let through
+    uint refracting; // the first refracting node, LIST_END without one or under WALK_ALL
+    // The depth bits of the first node lf and tf hold, and whether there is one.
+    uint first_depth;
+    bool has_first;
+};
+
+// The list from `head` composited front to back, the fragments alone, as `walk` says.
+// `transmission` is whether the scene has transmission nodes, whose extras exist only then.
+ListComposite composite_list(uint head, bool transmission, uint walk, uint r_min)
+{
+    ListComposite out;
+    out.lf = float3(0.0, 0.0, 0.0);
+    out.tf = float3(1.0, 1.0, 1.0);
+    out.refracting = LIST_END;
+    out.first_depth = 0;
+    out.has_first = false;
     // The last fragment composited; a batch takes the nearest ones after it.
     bool resumed = false;
     uint last_depth = 0;
@@ -125,28 +156,53 @@ void composite_list(uint head, bool transmission, out float3 lf, out float3 tf)
         }
         for (uint k = 0; k < count; ++k)
         {
-            const Node node = nodes[entries[k].y];
-            if (transmission && (node.primitive >> MODE_SHIFT) == MODE_TRANSMISSION)
+            const uint index = entries[k].y;
+            const Node node = nodes[index];
+            const uint mode = node.primitive >> MODE_SHIFT;
+            if (transmission && mode == MODE_TRANSMISSION)
             {
-                const TransmissionLayer layer = transmission_layer(node, node_extras[entries[k].y]);
-                lf += tf * layer.a * layer.s;
-                tf *= (1.0 - layer.a) + (layer.a * layer.w);
+                const uint2 extras = node_extras[index];
+                if (walk != WALK_ALL && out.refracting == LIST_END && refracts(extras, r_min))
+                {
+                    out.refracting = index;
+                    if (walk == WALK_FRONT)
+                    {
+                        return out;
+                    }
+                    // What lies behind starts over.
+                    out.lf = float3(0.0, 0.0, 0.0);
+                    out.tf = float3(1.0, 1.0, 1.0);
+                    out.has_first = false;
+                    continue;
+                }
+                if (!out.has_first)
+                {
+                    out.first_depth = node.depth;
+                    out.has_first = true;
+                }
+                const TransmissionLayer layer = transmission_layer(node, extras);
+                out.lf += out.tf * layer.a * layer.s;
+                out.tf *= (1.0 - layer.a) + (layer.a * layer.w);
                 continue;
+            }
+            if (!out.has_first)
+            {
+                out.first_depth = node.depth;
+                out.has_first = true;
             }
             const float2 ba = unpackHalf2x16ToFloat(node.color_ba);
             const float3 c = float3(unpackHalf2x16ToFloat(node.color_rg), ba.x);
             const float a = ba.y;
-            const uint mode = node.primitive >> MODE_SHIFT;
             if (mode == MODE_MULTIPLY)
             {
-                tf *= lerp(float3(1.0, 1.0, 1.0), c, a);
+                out.tf *= lerp(float3(1.0, 1.0, 1.0), c, a);
             }
             else
             {
-                lf += tf * a * c;
+                out.lf += out.tf * a * c;
                 if (mode == MODE_BLEND)
                 {
-                    tf *= 1.0 - a;
+                    out.tf *= 1.0 - a;
                 }
             }
         }
@@ -159,4 +215,5 @@ void composite_list(uint head, bool transmission, out float3 lf, out float3 tf)
         last_depth = entries[BATCH - 1].x;
         last = entries[BATCH - 1].y;
     }
+    return out;
 }

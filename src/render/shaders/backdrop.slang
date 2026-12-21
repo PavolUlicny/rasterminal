@@ -2,9 +2,9 @@
 // formulas of shared/backdrop.slang, which goes before this file with the type aliases;
 // src/render/cpu/backdrop_isa.h holds the CPU's, which take the same steps in the same order.
 //
-// The including shader declares `backdrop_texels`, a StructuredBuffer<uint2> or
-// RWStructuredBuffer<uint2> of every level's texels, and defines
-// `BackdropLevel backdrop_level(uint k)`, which returns level k's place in it.
+// The including shader defines `uint2 backdrop_texel_words(uint index)`, which reads texel `index`
+// of the buffer holding every level, and `BackdropLevel backdrop_level(uint k)`, which returns
+// level k's place in it.
 
 // render::BackdropLevel (src/render/backdrop.h).
 struct BackdropLevel
@@ -23,7 +23,7 @@ struct BackdropTexel
 
 BackdropTexel backdrop_texel(BackdropLevel level, uint x, uint y)
 {
-    const uint2 words = backdrop_texels[level.offset + (y * level.stride) + x];
+    const uint2 words = backdrop_texel_words(level.offset + (y * level.stride) + x);
     BackdropTexel t;
     t.radiance = rgb9e5_unpack(words.x);
     t.transmittance = unorm10x3_unpack(words.y);

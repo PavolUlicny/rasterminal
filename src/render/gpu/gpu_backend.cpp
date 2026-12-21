@@ -18,6 +18,7 @@
 #include "src/render/gpu/environments.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/post.h"
+#include "src/render/gpu/refraction.h"
 #include "src/render/gpu/scene_geometry.h"
 #include "src/render/gpu/scene_materials.h"
 #include "src/render/gpu/selection.h"
@@ -150,7 +151,7 @@ namespace render
                 : m_device(std::move(device)), m_geometry(*m_device), m_materials(*m_device), m_environments(*m_device),
                   m_visibility(*m_device), m_shadows(*m_device), m_ao(*m_device, ao), m_shading(*m_device),
                   m_transparency(*m_device, transparency.pool_limit), m_wire(*m_device), m_post(*m_device),
-                  m_report(transparency.report), m_loss_hooks(losses)
+                  m_refraction(*m_device), m_report(transparency.report), m_loss_hooks(losses)
             {
             }
 
@@ -224,6 +225,7 @@ namespace render
                 m_visibility.release_targets();
                 m_shading.release_target();
                 m_transparency.release();
+                m_refraction.release();
                 // The large frame's count would exceed the next frame's starting pool and send it
                 // straight to strips.
                 m_needed = 0;
@@ -262,12 +264,13 @@ namespace render
                                       m_environments.bytes() + m_shadows.bytes();
                 return { .max_dimension = device.max_texture_size,
                          .target_budget = device.memory_budget > used ? device.memory_budget - used : 0,
-                         .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL +
-                                                   (m_blend_scene ? m_transparency.bytes_per_pixel() : 0) +
-                                                   (m_ao.bytes() > 0 ? gpu::AO_BYTES_PER_PIXEL : 0) +
-                                                   (m_wire.bytes() > 0 ? gpu::WIRE_BYTES_PER_PIXEL : 0) +
-                                                   (m_post.bytes() > 0 ? gpu::FXAA_BYTES_PER_PIXEL : 0),
-                         .max_supersample = gpu::MAX_SUPERSAMPLE };
+                         .target_bytes_per_pixel =
+                             TARGET_BYTES_PER_PIXEL + (m_blend_scene ? m_transparency.bytes_per_pixel() : 0) +
+                             m_refraction.bytes_per_pixel() + (m_ao.bytes() > 0 ? gpu::AO_BYTES_PER_PIXEL : 0) +
+                             (m_wire.bytes() > 0 ? gpu::WIRE_BYTES_PER_PIXEL : 0) +
+                             (m_post.bytes() > 0 ? gpu::FXAA_BYTES_PER_PIXEL : 0),
+                         .max_supersample = gpu::MAX_SUPERSAMPLE,
+                         .max_render_pixels = max_render_pixels() };
             }
 
             [[nodiscard]] Info info() const override
@@ -294,6 +297,8 @@ namespace render
                 m_transparency.release();
                 m_transmission_scene = scene.transmission.present;
                 m_transparency.set_transmission(m_transmission_scene);
+                m_refraction.release();
+                m_refraction.set_scene(scene.transmission);
                 m_wire.release();
                 m_growths = 0;
                 m_needed = 0;
@@ -403,6 +408,10 @@ namespace render
                                                               .instances = m_visibility.instance_buffer(),
                                                               .depth = m_visibility.depth_target() }
                                                  );
+                // A frame refracts only where PBR shades its glass; other styles composite every
+                // transmission node as a layer.
+                const bool refract =
+                    blend && lit && m_refraction.prepare(frame, m_render_capacity_width, m_render_capacity_height);
                 const bool lines = m_wire.prepare(
                     frame, { .geometry = &m_geometry,
                              .instances = m_visibility.instance_buffer(),
@@ -439,6 +448,8 @@ namespace render
                     .first_row = 0,
                     .rows = view.render_height,
                     .transmission = m_transmission_scene,
+                    .refract = refract,
+                    .backdrop = m_refraction.buffer(),
                 };
                 m_post.prepare(width, height, post.fxaa, post.background.mode == BackgroundMode::Transparent);
                 const gpu::TextureHandle pixels = m_pixels;
@@ -526,8 +537,9 @@ namespace render
                 const gpu::DeviceInfo &device = m_device->info();
                 const uint64_t geometry = gpu::SceneGeometry::bytes_needed(scene);
                 const uint64_t environments = gpu::Environments::bytes_needed(scene);
-                const uint64_t per_pixel =
-                    RESERVE_BYTES_PER_PIXEL + (m_blend_scene ? m_transparency.bytes_per_pixel() : 0);
+                const uint64_t per_pixel = RESERVE_BYTES_PER_PIXEL +
+                                           (m_blend_scene ? m_transparency.bytes_per_pixel() : 0) +
+                                           m_refraction.bytes_per_pixel();
                 const uint64_t reserve = std::max(target_bytes(), reserve_pixels * per_pixel) + shadow_bytes(scene);
                 const uint64_t fixed = geometry + environments + reserve;
                 const uint64_t budget = device.memory_budget;
@@ -596,7 +608,24 @@ namespace render
             {
                 return (uint64_t{ m_render_capacity_width } * m_render_capacity_height * RENDER_BYTES_PER_PIXEL) +
                        (uint64_t{ m_capacity_width } * m_capacity_height * OUTPUT_BYTES_PER_PIXEL) + m_post.bytes() +
-                       m_transparency.bytes() + m_ao.bytes() + m_wire.bytes();
+                       m_transparency.bytes() + m_refraction.bytes() + m_ao.bytes() + m_wire.bytes();
+            }
+
+            // The largest render whose per-pixel buffers fit the device's largest buffer: the head
+            // pointers in scenes with blend draws and the backdrop in scenes that can refract.
+            [[nodiscard]] uint64_t max_render_pixels() const
+            {
+                const uint64_t max_buffer = m_device->info().max_buffer_bytes;
+                uint64_t pixels = std::numeric_limits<uint64_t>::max();
+                if (m_blend_scene)
+                {
+                    pixels = max_buffer / sizeof(uint32_t);
+                }
+                if (m_refraction.bytes_per_pixel() > 0)
+                {
+                    pixels = std::min(pixels, gpu::Refraction::max_render_pixels(max_buffer));
+                }
+                return pixels;
             }
 
             // The render pixel at the center of output pixel (x, y)'s block in the last frame.
@@ -640,10 +669,15 @@ namespace render
             }
 
             // Adds the transparent passes over `post`'s rows and the post pass that composites
-            // and empties the lists they fill.
+            // and empties the lists they fill, with the backdrop between them in refracting frames.
             void append_transparent(const gpu::PostFrame &post)
             {
                 m_transparency.append_passes(m_passes, post.first_row, post.rows);
+                if (post.refract)
+                {
+                    m_passes.push_back(m_refraction.resolve_pass(post, m_visibility.depth_target()));
+                    m_refraction.append_mips(m_passes);
+                }
                 m_passes.push_back(m_post.pass(post));
             }
 
@@ -684,12 +718,20 @@ namespace render
             // that overflows and is retried with fewer rows leaves no list behind, and the strips
             // that follow draw its rows again. `output` joins the strip that reaches the last row.
             // Strips cover whole blocks of supersample rows, so each post writes whole output rows.
+            // A refracting frame's post samples the backdrop beyond its strip: a first sweep
+            // resolves every strip's backdrop, emptying the lists, then the mips run and a second
+            // sweep appends the same strips again for post.
             void render_strips(const gpu::PostFrame &post, std::span<const gpu::Pass> output, gpu::PoolReport &report)
             {
                 const uint64_t capacity = m_transparency.capacity();
                 const uint32_t height = post.height;
                 const uint32_t n = post.supersample;
                 const uint32_t base = std::max(gpu::strip_rows(height, capacity, m_needed) / n * n, n);
+                if (post.refract)
+                {
+                    m_refraction.set_empty_lists(true);
+                }
+                std::vector<std::array<uint32_t, 2>> strips;
                 uint64_t total = 0;
                 gpu::PostFrame strip = post;
                 for (uint32_t first = 0; first < height;)
@@ -699,10 +741,18 @@ namespace render
                     uint64_t needed = 0;
                     for (;;)
                     {
-                        append_transparent(strip);
-                        if (first + strip.rows == height)
+                        m_transparency.append_passes(m_passes, strip.first_row, strip.rows);
+                        if (post.refract)
                         {
-                            m_passes.insert(m_passes.end(), output.begin(), output.end());
+                            m_passes.push_back(m_refraction.resolve_pass(strip, m_visibility.depth_target()));
+                        }
+                        else
+                        {
+                            m_passes.push_back(m_post.pass(strip));
+                            if (first + strip.rows == height)
+                            {
+                                m_passes.insert(m_passes.end(), output.begin(), output.end());
+                            }
                         }
                         execute();
                         needed = m_transparency.counted();
@@ -714,10 +764,31 @@ namespace render
                     }
                     report.truncated = report.truncated || needed > capacity;
                     total += needed;
+                    strips.push_back({ strip.first_row, strip.rows });
                     first += strip.rows;
                     ++report.strips;
                 }
                 m_needed = total;
+                if (!post.refract)
+                {
+                    return;
+                }
+                m_refraction.append_mips(m_passes);
+                for (const auto &[first, rows] : strips)
+                {
+                    strip.first_row = first;
+                    strip.rows = rows;
+                    m_transparency.append_passes(m_passes, first, rows);
+                    m_passes.push_back(m_post.pass(strip));
+                    if (first + rows == height)
+                    {
+                        m_passes.insert(m_passes.end(), output.begin(), output.end());
+                    }
+                    execute();
+                    // The same fragments as the first sweep's, so a strip overflows again only
+                    // where a truncated one keeps a different subset.
+                    report.truncated = report.truncated || m_transparency.counted() > capacity;
+                }
             }
 
             // The targets keep the largest size rendered since release_targets; a smaller frame
@@ -764,6 +835,7 @@ namespace render
             gpu::Transparency m_transparency;
             gpu::WireLines m_wire;
             gpu::Post m_post;
+            gpu::Refraction m_refraction;
             gpu::PoolReport *m_report;
             bool m_blend_scene = false;        // a material of the uploaded scene is blend class
             bool m_transmission_scene = false; // and some of those are transmissive

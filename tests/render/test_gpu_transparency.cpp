@@ -9,11 +9,15 @@
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
+#include "src/scene/scene.h"
 #include "src/render/backend.h"
+#include "src/render/backdrop.h"
+#include "src/render/gpu/refraction.h"
 #include "src/render/gpu/transparency.h"
 #include "src/render/image.h"
 #include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
+#include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
 
 #include <algorithm>
@@ -23,8 +27,10 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1094,4 +1100,572 @@ TEST(gpu_transparency, transmission_extras)
         uint64_t{ render::gpu::transparency_bytes_per_pixel(true) - render::gpu::transparency_bytes_per_pixel(false) }
     );
     ASSERT_EQ(render::gpu::transparency_bytes_per_pixel(true), 4U + 8U);
+}
+
+namespace
+{
+    constexpr double IOR = 1.5;
+    constexpr D3 WHITE = { 1.0, 1.0, 1.0 };
+    constexpr D3 NEAR_COLOR = { 0.75, 0.5, 0.25 };
+
+    // `m`, made transmissive, with a volume of `thickness` behind its surface. Its volume block
+    // follows the transmission block in the layer table, as prep::Layer orders them.
+    prep::Material with_volume(
+        prep::Material m,
+        double thickness,
+        prep::PreparedScene &scene,
+        const std::array<float, 3> &attenuation_color = { 1.0f, 1.0f, 1.0f },
+        double attenuation_distance = 0.0
+    )
+    {
+        m = transmissive(m, 1.0, prep::AlphaClass::Opaque, scene);
+        m.layer_mask |= 1U << static_cast<uint32_t>(prep::Layer::Volume);
+        append_block(
+            scene.layer_table, prep::VolumeParams{ .thickness = static_cast<float>(thickness),
+                                                   .attenuation_distance = static_cast<float>(attenuation_distance),
+                                                   .attenuation_color = attenuation_color }
+        );
+        scene.transmission.volume = true;
+        return m;
+    }
+
+    // An eye at the origin looking down -Z over a `width` x `height` render: a pinhole whose half
+    // angles have tangents half_x and half_y, or an orthographic view half_x by half_y each way.
+    struct Eye
+    {
+        bool ortho = false;
+        double half_x = 0.0;
+        double half_y = 0.0;
+        uint32_t width = 0;
+        uint32_t height = 0;
+
+        // The origin and direction of the ray through render position (sx, sy), in pixels from
+        // the top left corner.
+        [[nodiscard]] std::array<D3, 2> ray(double sx, double sy) const
+        {
+            const double nx = (2.0 * sx / width) - 1.0;
+            const double ny = 1.0 - (2.0 * sy / height);
+            if (ortho)
+            {
+                return { D3{ nx * half_x, ny * half_y, 0.0 }, D3{ 0.0, 0.0, -1.0 } };
+            }
+            return { D3{ 0.0, 0.0, 0.0 }, D3{ nx * half_x, ny * half_y, -1.0 } };
+        }
+
+        // The render x position of point `p`.
+        [[nodiscard]] double screen_x(const D3 &p) const
+        {
+            const double nx = ortho ? p[0] / half_x : p[0] / (-p[2] * half_x);
+            return ((nx * 0.5) + 0.5) * width;
+        }
+
+        // The x at which the ray through render position (sx, sy) meets the plane z = `z`.
+        [[nodiscard]] double x_at(double sx, double sy, double z) const
+        {
+            const auto [o, r] = ray(sx, sy);
+            return o[0] + (r[0] * (z - o[2]) / r[2]);
+        }
+    };
+
+    Eye perspective_eye(uint32_t n)
+    {
+        const double tan_half = std::tan(static_cast<double>(YFOV) / 2.0);
+        return { false, tan_half * WIDTH / HEIGHT, tan_half, WIDTH * n, HEIGHT * n };
+    }
+
+    // The smooth glass plane through (0, 0, `z`) with unit normal `n`, `thickness` deep, as the
+    // render pixel (x, y) sees it: the render x position of the backdrop it shows, which is where
+    // its refracted ray leaves the volume, and the cosine of its view angle.
+    struct Refracted
+    {
+        double sample_x = 0.0;
+        double n_dot_v = 0.0;
+    };
+
+    Refracted refracted_at(const Eye &eye, double z, const D3 &n, double thickness, uint32_t x, uint32_t y)
+    {
+        const auto [o, r] = eye.ray(x + 0.5, y + 0.5);
+        const double t = ((n[2] * (z - o[2])) - (n[0] * o[0]) - (n[1] * o[1])) / ref::dot(r, n);
+        const D3 p = { o[0] + (r[0] * t), o[1] + (r[1] * t), o[2] + (r[2] * t) };
+        const double length = std::sqrt(ref::dot(r, r));
+        const D3 v = { -r[0] / length, -r[1] / length, -r[2] / length };
+        const D3 d = ref::refraction_direction(n, v, IOR);
+        const D3 exit = { p[0] + (d[0] * thickness), p[1] + (d[1] * thickness), p[2] + (d[2] * thickness) };
+        return { eye.screen_x(exit), ref::dot(n, v) };
+    }
+
+    // The background weight of a white, smooth dielectric seen at `n_dot_v`.
+    double remainder_at(const prep::PreparedImage &table, double n_dot_v)
+    {
+        const std::array<double, 2> t = render_test::table_at(table, n_dot_v, 0.03);
+        const double f0 = ref::f0_from_ior(IOR);
+        const double single = ref::fss_ess(f0, 0.03, n_dot_v, t[0], t[1]);
+        return 1.0 - single - ref::fms_ems(f0, single, t[0], t[1]);
+    }
+
+    bool has_pass(const render::Backend &backend, std::string_view name)
+    {
+        const std::vector<render::PassTime> &passes = backend.stats().passes;
+        return std::ranges::any_of(passes, [&](const render::PassTime &p) { return p.pass == name; });
+    }
+
+    // Opaque, unlit wall halves at z = `z` meeting at x = `split`: `left` and `right` colored.
+    void add_wall(prep::PreparedScene &scene, double z, double split, const D3 &left, const D3 &right)
+    {
+        scene.meshes.push_back(square(z, (split + 40.0) / 2.0, (split - 40.0) / 2.0));
+        scene.meshes.push_back(square(z, (40.0 - split) / 2.0, (split + 40.0) / 2.0));
+        scene.materials.push_back(unlit(left));
+        scene.materials.push_back(unlit(right));
+    }
+
+    void add_all(frame::FrameDesc &f, const prep::PreparedScene &scene)
+    {
+        for (uint32_t i = 0; i < scene.meshes.size(); ++i)
+        {
+            add_draw(f, i, i, class_of(scene.materials[i]));
+        }
+    }
+
+    // Checks each output pixel of row CY whose render samples all show one wall half clear of the
+    // split: its display value is the glass's own light, from `own`, plus each sample's weight
+    // times the half its refracted ray shows. Returns the pixels whose half the refraction changed.
+    uint32_t expect_refracted_row(
+        const Pixels &image,
+        const Pixels &own,
+        uint32_t n,
+        const std::function<Refracted(uint32_t, uint32_t)> &at,
+        double split_x,
+        const std::function<D3(double)> &weight,
+        const D3 &left,
+        const D3 &right
+    )
+    {
+        uint32_t changed = 0;
+        for (uint32_t ox = 0; ox < WIDTH; ++ox)
+        {
+            D3 sum = { 0.0, 0.0, 0.0 };
+            bool clear = true;
+            bool moved = false;
+            for (uint32_t j = 0; j < n && clear; ++j)
+            {
+                for (uint32_t i = 0; i < n && clear; ++i)
+                {
+                    const uint32_t x = (ox * n) + i;
+                    const uint32_t y = (CY * n) + j;
+                    const Refracted r = at(x, y);
+                    clear = std::abs(r.sample_x - split_x) > 1.5 && std::abs(x + 0.5 - split_x) > 1.5;
+                    const bool on_left = r.sample_x < split_x;
+                    moved = moved || on_left != (x + 0.5 < split_x);
+                    const D3 w = weight(r.n_dot_v);
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        sum.at(c) += w.at(c) * (on_left ? left : right).at(c) / (n * n);
+                    }
+                }
+            }
+            if (!clear)
+            {
+                continue;
+            }
+            const D3 base = decoded(own.at(ox, CY));
+            const D3 want = { base[0] + sum[0], base[1] + sum[1], base[2] + sum[2] };
+            expect_codes(image.at(ox, CY), want, 1, "refracted pixel " + std::to_string(ox));
+            changed += moved ? 1 : 0;
+        }
+        return changed;
+    }
+} // namespace
+
+// A smooth slab with a volume shows the backdrop where its refracted ray leaves, projected to the
+// screen. Off the axis the ray bends toward it, so pixels over one wall half show the other near
+// the split. The weight carries the volume's attenuation over the thickness, and a frame with the
+// wall black gives the glass's own light. Each supersample factor resolves the shifted samples.
+TEST(gpu_transparency, refraction_shift)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    constexpr double thickness = 3.0;
+    constexpr double distance = 6.0;
+    const std::array<float, 3> attenuation = { 0.5f, 0.75f, 1.0f };
+    const D3 left = { 0.25, 0.5, 0.75 };
+    const D3 right = { 0.75, 0.5, 0.25 };
+    platform::ThreadPool pool(1);
+    const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(&pool);
+    for (uint32_t n = 1; n <= 4; ++n)
+    {
+        const Eye eye = perspective_eye(n);
+        // The split sits at 0.8 of the width, where the samples move inward by several pixels.
+        const double split_x = 0.8 * eye.width;
+        const double split = eye.x_at(split_x, eye.height / 2.0, -4.0);
+        const auto scene_with = [&](const D3 &l, const D3 &r)
+        {
+            prep::PreparedScene scene;
+            add_wall(scene, -4.0, split, l, r);
+            scene.meshes.push_back(square(-2.0));
+            scene.materials.push_back(with_volume(dielectric(WHITE), thickness, scene, attenuation, distance));
+            scene.brdf_table = table;
+            return scene;
+        };
+        const auto render_wall = [&](const D3 &l, const D3 &r)
+        {
+            const prep::PreparedScene scene = scene_with(l, r);
+            upload(gpu, scene);
+            frame::FrameDesc f = frame_of(BACKGROUND);
+            f.view.supersample = n;
+            f.view.render_width = WIDTH * n;
+            f.view.render_height = HEIGHT * n;
+            add_all(f, scene);
+            return pixels_of(gpu.render(f));
+        };
+        const Pixels own = render_wall({ 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0 });
+        const Pixels image = render_wall(left, right);
+        ASSERT_TRUE(has_pass(gpu, "backdrop"));
+        const auto weight = [&](double n_dot_v)
+        {
+            const double r = remainder_at(*table, n_dot_v);
+            D3 w{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                w.at(c) = r * std::pow(static_cast<double>(attenuation.at(c)), thickness / distance);
+            }
+            return w;
+        };
+        const auto at = [&](uint32_t x, uint32_t y)
+        { return refracted_at(eye, -2.0, { 0.0, 0.0, 1.0 }, thickness, x, y); };
+        const uint32_t changed = expect_refracted_row(image, own, n, at, split_x, weight, left, right);
+        if (changed < 2)
+        {
+            ASSERT_FAIL("only " + std::to_string(changed) + " pixels changed halves at factor " + std::to_string(n));
+        }
+    }
+}
+
+// In an orthographic view a slab refracts only where it tilts: the ray bends toward the slab's
+// normal, sideways on the screen by the same amount everywhere on it.
+TEST(gpu_transparency, refraction_orthographic)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    constexpr double thickness = 3.0;
+    constexpr double tilt = 0.5;
+    constexpr double ymag = 2.0;
+    const D3 left = { 0.25, 0.5, 0.75 };
+    const D3 right = { 0.75, 0.5, 0.25 };
+    const Eye eye{ true, ymag * WIDTH / HEIGHT, ymag, WIDTH, HEIGHT };
+    const D3 normal = { std::sin(tilt), 0.0, std::cos(tilt) };
+    const double split_x = 0.5 * WIDTH;
+    platform::ThreadPool pool(1);
+    const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(&pool);
+    const auto render_wall = [&](const D3 &l, const D3 &r)
+    {
+        prep::PreparedScene scene;
+        add_wall(scene, -8.0, 0.0, l, r);
+        scene.meshes.push_back(square(0.0, 4.0));
+        scene.materials.push_back(with_volume(dielectric(WHITE), thickness, scene));
+        scene.brdf_table = table;
+        upload(gpu, scene);
+        frame::FrameDesc f = frame_of(BACKGROUND);
+        frame::View &v = f.view;
+        v.projection =
+            orthographic_reverse_z(static_cast<float>(ymag), static_cast<float>(WIDTH) / HEIGHT, 0.1f, 100.0f);
+        v.projection_kind = scene::Projection::Orthographic;
+        const std::optional<mat4> inverse_projection = inverse(v.projection);
+        ASSERT_TRUE(inverse_projection.has_value());
+        v.inverse_projection = *inverse_projection;
+        v.znear = 0.1f;
+        f.scene_diameter = 16.0f;
+        add_all(f, scene);
+        const auto c = static_cast<float>(std::cos(tilt));
+        const auto s = static_cast<float>(std::sin(tilt));
+        f.instances.back().rows = { vec4{ c, 0.0f, s, 0.0f }, vec4{ 0.0f, 1.0f, 0.0f, 0.0f },
+                                    vec4{ -s, 0.0f, c, -2.0f } };
+        return pixels_of(gpu.render(f));
+    };
+    const Pixels own = render_wall({ 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0 });
+    const Pixels image = render_wall(left, right);
+    const auto weight = [&](double n_dot_v)
+    {
+        const double r = remainder_at(*table, n_dot_v);
+        return D3{ r, r, r };
+    };
+    const auto at = [&](uint32_t x, uint32_t y) { return refracted_at(eye, -2.0, normal, thickness, x, y); };
+    const uint32_t changed = expect_refracted_row(image, own, 1, at, split_x, weight, left, right);
+    ASSERT_TRUE(changed >= 2);
+}
+
+// Content of the backdrop in front of the refracting node does not show through it at an offset:
+// where a pixel's refracted ray lands on an opaque quad nearer than the glass, the pixel shows the
+// wall behind it instead.
+TEST(gpu_transparency, refraction_depth_guard)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    constexpr double thickness = 3.0;
+    const Eye eye = perspective_eye(1);
+    // The near quad covers the screen left of `edge_x`, past which pixels shift onto it.
+    const double edge_x = 0.8 * WIDTH;
+    const double edge = eye.x_at(edge_x, HEIGHT / 2.0, -1.0);
+    platform::ThreadPool pool(1);
+    const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(&pool);
+    const auto render_wall = [&](const D3 &wall)
+    {
+        prep::PreparedScene scene;
+        scene.meshes.push_back(square(-4.0));
+        scene.materials.push_back(unlit(wall));
+        scene.meshes.push_back(square(-1.0, (edge + 40.0) / 2.0, (edge - 40.0) / 2.0));
+        scene.materials.push_back(unlit(NEAR_COLOR));
+        scene.meshes.push_back(square(-2.0));
+        scene.materials.push_back(with_volume(dielectric(WHITE), thickness, scene));
+        scene.brdf_table = table;
+        upload(gpu, scene);
+        frame::FrameDesc f = frame_of(BACKGROUND);
+        add_all(f, scene);
+        return pixels_of(gpu.render(f));
+    };
+    const D3 wall = { 0.25, 0.5, 0.75 };
+    const Pixels own = render_wall({ 0.0, 0.0, 0.0 });
+    const Pixels image = render_wall(wall);
+    uint32_t guarded = 0;
+    for (uint32_t x = 0; x < WIDTH; ++x)
+    {
+        const Refracted r = refracted_at(eye, -2.0, { 0.0, 0.0, 1.0 }, thickness, x, CY);
+        if (x + 0.5 < edge_x + 1.5 || r.sample_x > edge_x - 1.5)
+        {
+            continue;
+        }
+        const double w = remainder_at(*table, r.n_dot_v);
+        const D3 base = decoded(own.at(x, CY));
+        expect_codes(
+            image.at(x, CY), { base[0] + (w * wall[0]), base[1] + (w * wall[1]), base[2] + (w * wall[2]) }, 1,
+            "guarded pixel " + std::to_string(x)
+        );
+        ++guarded;
+    }
+    ASSERT_TRUE(guarded >= 2);
+}
+
+namespace
+{
+    // A refracting slab between blend layers over a two-colored wall: three nodes per pixel, with
+    // the backdrop holding the layer behind the slab.
+    prep::PreparedScene refracting_stack()
+    {
+        prep::PreparedScene scene;
+        add_wall(scene, -4.0, 0.5, { 0.25, 0.5, 0.75 }, { 0.75, 0.5, 0.25 });
+        scene.meshes.push_back(square(-3.0));
+        scene.materials.push_back(glass({ 1.0, 0.25, 0.25 }, 0.5, BlendMode::Blend));
+        scene.meshes.push_back(square(-2.0));
+        scene.materials.push_back(with_volume(dielectric({ 0.75, 1.0, 0.75 }, 0.6), 2.0, scene));
+        scene.meshes.push_back(square(-1.5));
+        scene.materials.push_back(glass({ 0.25, 0.25, 1.0 }, 0.25, BlendMode::Blend));
+        platform::ThreadPool pool(1);
+        scene.brdf_table = prep::brdf_table(&pool);
+        // Rough enough for level 2 at this width.
+        scene.transmission.max_blur = 0.6f;
+        return scene;
+    }
+
+    frame::FrameDesc refracting_frame(const prep::PreparedScene &scene)
+    {
+        frame::FrameDesc f = frame_of(BACKGROUND);
+        add_all(f, scene);
+        return f;
+    }
+} // namespace
+
+// A refracting frame over the starting pool grows it and renders again; capped below its nodes, it
+// renders in strips, resolving every strip's backdrop before any post samples it across strips.
+// Each image equals the grown pool's.
+TEST(gpu_transparency, refraction_growth_and_strips)
+{
+    const prep::PreparedScene scene = refracting_stack();
+    const frame::FrameDesc f = refracting_frame(scene);
+    Pixels whole;
+    {
+        render::gpu::PoolReport report;
+        const GpuBackend owned({ .report = &report });
+        upload(*owned, scene);
+        whole = pixels_of(owned->render(f));
+        ASSERT_EQ(report.growths, 1U);
+        ASSERT_TRUE(has_pass(*owned, "backdrop mips"));
+        ASSERT_TRUE(pixels_of(owned->render(f)) == whole);
+        ASSERT_EQ(report.growths, 1U);
+    }
+    render::gpu::PoolReport report;
+    // 3 nodes a pixel: 16-row strips need 3072 and are halved once.
+    const GpuBackend owned({ .pool_limit = 2048 * render::gpu::NODE_BYTES, .report = &report });
+    render::Backend &gpu = *owned;
+    upload(gpu, scene);
+    for (int frame = 0; frame < 2; ++frame)
+    {
+        const Pixels image = pixels_of(gpu.render(f));
+        ASSERT_TRUE(report.strips > 1U);
+        ASSERT_FALSE(report.truncated);
+        ASSERT_EQ(report.needed, uint64_t{ WIDTH } * HEIGHT * 3);
+        ASSERT_TRUE(image == whole);
+    }
+}
+
+// With nothing behind the glass, the backdrop is the background alone, so a refracting slab shows
+// what the same glass without a volume does at the mirrored pixel. Environment backgrounds enter
+// the backdrop exposed and scaled, the others join through the transmittance.
+TEST(gpu_transparency, refraction_backgrounds)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    platform::ThreadPool pool(1);
+    prep::PreparedScene scene;
+    scene.meshes = { square(-2.0, 10.0, -10.0), square(-2.0, 10.0, 10.0) };
+    scene.materials.push_back(with_volume(dielectric({ 1.0, 0.75, 0.5 }), 1.0, scene));
+    scene.materials.push_back(transmissive(dielectric({ 1.0, 0.75, 0.5 }), 1.0, prep::AlphaClass::Opaque, scene));
+    scene.brdf_table = prep::brdf_table(&pool);
+    scene.environments.push_back(render_test::uniform_environment(0.5f, pool));
+    upload(gpu, scene);
+    const std::array<frame::Background, 4> backgrounds = { frame::Background::Color, frame::Background::Gradient,
+                                                           frame::Background::Environment, frame::Background::Color };
+    for (size_t b = 0; b < backgrounds.size(); ++b)
+    {
+        frame::FrameDesc f = frame_of(BACKGROUND);
+        f.look.background = backgrounds.at(b);
+        f.look.background_colors = { vec3{ 0.25f, 0.5f, 0.75f }, vec3{ 0.75f, 0.5f, 0.25f } };
+        f.look.transparent_background = b == 3;
+        f.look.exposure = 1.0f;
+        add_all(f, scene);
+        const Pixels image = pixels_of(gpu.render(f));
+        ASSERT_TRUE(has_pass(gpu, "backdrop"));
+        for (const uint32_t y : { 2U, CY, HEIGHT - 3 })
+        {
+            for (const uint32_t x : { 4U, CX / 2 })
+            {
+                const Pixel volume = image.at(x, y);
+                const Pixel thin = image.at(WIDTH - 1 - x, y);
+                for (size_t c = 0; c < 4; ++c)
+                {
+                    if (std::abs(static_cast<int>(volume.at(c)) - static_cast<int>(thin.at(c))) > 1)
+                    {
+                        ASSERT_FAIL(
+                            "background " + std::to_string(b) + " at " + std::to_string(x) + "," + std::to_string(y) +
+                            " channel " + std::to_string(c) + ": " + std::to_string(volume.at(c)) + " against " +
+                            std::to_string(thin.at(c))
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+// An environment background enters the backdrop and refracts with the rest: with the sky split
+// where the wall was, pixels near the split show its other side. Reflections off the slab look
+// behind the eye, where the sky is all dark, so a frame under a dark sky gives the glass's own
+// light plus the dark sky it lets through.
+TEST(gpu_transparency, refraction_environment)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    constexpr double thickness = 3.0;
+    constexpr D3 dark = { 0.25, 0.25, 0.25 };
+    constexpr D3 bright = { 0.75, 0.5, 1.0 };
+    const Eye eye = perspective_eye(1);
+    const double split_x = 0.8 * WIDTH;
+    // The tangent of the split's angle from the view axis.
+    const double split = ((2.0 * split_x / WIDTH) - 1.0) * eye.half_x;
+    platform::ThreadPool pool(4);
+    const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(&pool);
+    const auto render_under = [&](const std::function<D3(const D3 &)> &sky)
+    {
+        prep::PreparedScene scene;
+        scene.meshes.push_back(square(-2.0));
+        scene.materials.push_back(with_volume(dielectric(WHITE), thickness, scene));
+        scene.brdf_table = table;
+        // Wide enough that the background blends across the split over a fraction of a pixel.
+        scene.environments.push_back(render_test::environment_of(sky, pool, 512));
+        upload(gpu, scene);
+        frame::FrameDesc f = frame_of();
+        f.look.background = frame::Background::Environment;
+        add_all(f, scene);
+        return pixels_of(gpu.render(f));
+    };
+    const Pixels own = render_under([&](const D3 &) { return dark; });
+    const Pixels image = render_under([&](const D3 &d) { return d[2] < 0.0 && d[0] > -d[2] * split ? bright : dark; });
+    const auto weight = [&](double n_dot_v)
+    {
+        const double r = remainder_at(*table, n_dot_v);
+        return D3{ r, r, r };
+    };
+    const auto at = [&](uint32_t x, uint32_t y) { return refracted_at(eye, -2.0, { 0.0, 0.0, 1.0 }, thickness, x, y); };
+    const D3 lift = { bright[0] - dark[0], bright[1] - dark[1], bright[2] - dark[2] };
+    const uint32_t changed = expect_refracted_row(image, own, 1, at, split_x, weight, { 0.0, 0.0, 0.0 }, lift);
+    ASSERT_TRUE(changed >= 2);
+}
+
+// Transmission that cannot refract costs nothing: no backdrop pass or memory. A volume adds the
+// backdrop's bytes per pixel and caps the render's pixels, and styles other than PBR skip it.
+// release_targets frees it with the other targets.
+TEST(gpu_transparency, refraction_cost)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    platform::ThreadPool pool(1);
+    prep::PreparedScene scene;
+    scene.meshes = { square(-2.0) };
+    scene.materials.push_back(transmissive(dielectric(WHITE), 1.0, prep::AlphaClass::Opaque, scene));
+    scene.brdf_table = prep::brdf_table(&pool);
+    upload(gpu, scene);
+    const render::Limits thin = gpu.limits();
+    frame::FrameDesc f = frame_of(BACKGROUND);
+    add_all(f, scene);
+    static_cast<void>(gpu.render(f));
+    ASSERT_FALSE(has_pass(gpu, "backdrop"));
+
+    prep::PreparedScene deep;
+    deep.meshes = scene.meshes;
+    deep.materials.push_back(with_volume(dielectric(WHITE), 1.0, deep));
+    deep.brdf_table = scene.brdf_table;
+    upload(gpu, deep);
+    const render::Limits limits = gpu.limits();
+    ASSERT_EQ(limits.target_bytes_per_pixel, thin.target_bytes_per_pixel + render::gpu::BACKDROP_BYTES_PER_PIXEL);
+    ASSERT_TRUE(limits.max_render_pixels < thin.max_render_pixels);
+    gpu.release_targets();
+    const uint64_t budget = gpu.limits().target_budget;
+    static_cast<void>(gpu.render(f));
+    ASSERT_TRUE(has_pass(gpu, "backdrop"));
+    ASSERT_FALSE(has_pass(gpu, "backdrop mips"));
+    ASSERT_TRUE(gpu.limits().target_budget < budget);
+    gpu.release_targets();
+    ASSERT_EQ(gpu.limits().target_budget, budget);
+
+    for (const frame::Style style : { frame::Style::Solid, frame::Style::Unlit })
+    {
+        frame::FrameDesc styled = f;
+        styled.look.style = style;
+        static_cast<void>(gpu.render(styled));
+        ASSERT_FALSE(has_pass(gpu, "backdrop"));
+    }
+}
+
+// Blur alone refracts from the smallest code whose level reaches BACKDROP_MIN_LOD: one code below
+// it, the scene builds no backdrop.
+TEST(gpu_transparency, refraction_blur_threshold)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    platform::ThreadPool pool(1);
+    const uint32_t r_min =
+        render::backdrop_r_min(render::backdrop_width_scale(WIDTH), render::backdrop_chain_top(WIDTH, HEIGHT));
+    ASSERT_TRUE(r_min < 256U);
+    for (const uint32_t code : { r_min - 1, r_min })
+    {
+        const double roughness = code / 255.0;
+        prep::PreparedScene scene;
+        scene.meshes = { square(-2.0) };
+        scene.materials.push_back(transmissive(dielectric(WHITE, roughness), 1.0, prep::AlphaClass::Opaque, scene));
+        scene.transmission.max_blur = static_cast<float>(roughness);
+        scene.brdf_table = prep::brdf_table(&pool);
+        upload(gpu, scene);
+        frame::FrameDesc f = frame_of(BACKGROUND);
+        add_all(f, scene);
+        static_cast<void>(gpu.render(f));
+        ASSERT_EQ(has_pass(gpu, "backdrop"), code == r_min);
+    }
 }

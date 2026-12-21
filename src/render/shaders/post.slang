@@ -31,7 +31,7 @@ typealias sreal = float;
 #include "shared/backdrop.slang"
 #include "transparent_lists.slang"
 
-// Match render::BackgroundMode, frame::ToneMapper and render::EnvironmentSource.
+// Match render::BackgroundMode and frame::ToneMapper.
 static const uint MODE_COLOR = 0;
 static const uint MODE_GRADIENT = 1;
 static const uint MODE_ENVIRONMENT = 2;
@@ -39,8 +39,6 @@ static const uint MODE_TRANSPARENT = 3;
 static const uint TONE_KHRONOS_NEUTRAL = 0;
 static const uint TONE_AGX = 1;
 static const uint TONE_ACES = 2;
-static const uint SOURCE_EQUIRECT = 1;
-static const uint SOURCE_CUBE = 2;
 // gpu::NOISE_SLOT, and the noise texture's size.
 static const uint NOISE_SLOT = 2;
 static const uint NOISE_SIZE = 64;
@@ -62,8 +60,10 @@ static const uint SUPERSAMPLE = FIXED_SUPERSAMPLE;
 // The frame's Wireframe lines (gpu::WireLines), and whether its shading pass ran.
 [vk::constant_id(3)] const bool WIRE = false;
 [vk::constant_id(4)] const bool SHADED = true;
-// Whether the scene has transmission nodes (gpu::Post's transmission).
+// Whether the scene has transmission nodes (gpu::Post's transmission), and whether the frame built
+// the backdrop that refracting nodes show.
 [vk::constant_id(5)] const bool TRANSMISSION = false;
+[vk::constant_id(6)] const bool REFRACT = false;
 static const uint OVERLAY_PACKED = 1;
 static const uint OVERLAY_VIEW = 2;
 
@@ -100,7 +100,11 @@ struct Push
 [[vk::binding(39, 0)]] [format("r8ui")] RWTexture2D<uint> alpha_plane;
 // gpu::WIRE_BINDING: the Wireframe lines' coverage.
 [[vk::binding(41, 0)]] [format("r16f")] RWTexture2D<float> wire;
+// gpu::BACKDROP_BINDING, in refracting frames.
+[[vk::binding(29, 0)]] ByteAddressBuffer backdrop;
 #include "bindless.slang"
+#include "environment_sample.slang"
+#include "backdrop_frame.slang"
 
 float3 tonemap(float3 c)
 {
@@ -140,19 +144,7 @@ float3 environment(uint2 pixel)
 {
     const float2 center = float2(pixel) + 0.5;
     const float3 ray = push.ray_origin.xyz + (push.ray_x.xyz * center.x) + (push.ray_y.xyz * center.y);
-    if (push.source == SOURCE_CUBE)
-    {
-        return bindless_cube(push.texture).SampleLevel(bindless_sampler(push.sampler), ray, 0.0).xyz;
-    }
-    if (push.source == SOURCE_EQUIRECT)
-    {
-        // prep::equirect_uv: +Y on the top row, +X at the horizontal center.
-        const float3 d = normalize(ray);
-        const float pi = 3.14159265358979;
-        const float2 uv = float2(0.5 + (atan2(d.z, d.x) * (0.5 / pi)), acos(clamp(d.y, -1.0, 1.0)) / pi);
-        return bindless_texture(push.texture).SampleLevel(bindless_sampler(push.sampler), uv, 0.0).xyz;
-    }
-    return float3(0.0, 0.0, 0.0);
+    return environment_along(ray, push.source, push.texture, push.sampler);
 }
 
 // Tone maps a render pixel's exposed radiance and composites it over the background through
@@ -283,27 +275,76 @@ float4 opaque_sample(uint2 pixel)
     return with_wire(opaque_composite(pixel), pixel);
 }
 
+// What a pixel's list leaves over the opaque result: the radiance and transmittance the background
+// joins through, and the mean transmittance of the glass in front, which dims the overlay.
+struct Covered
+{
+    float3 l;
+    float3 t;
+    float dim;
+};
+
+// The refracting node `j` over the backdrop, behind the fragments in front of it (`front`): j's
+// own light, then the backdrop at the pixel through what j does not cover and, through what it
+// covers, the backdrop at j's offset blurred by its roughness. The offset sample gives way to the
+// pixel's own where the backdrop's content there lies in front of j.
+Covered refracted(uint2 pixel, ListComposite front)
+{
+    const uint j = front.refracting;
+    const Node node = nodes[j];
+    const uint2 extras = node_extras[j];
+    const TransmissionLayer layer = transmission_layer(node, extras);
+    const BackdropFrame f = backdrop_frame();
+    const BackdropLevel base = backdrop_level(0);
+    const float roughness = float((extras.x >> 16) & 0xFF) * (1.0 / 255.0);
+    const float lod = backdrop_lod(roughness, f.width_scale, float(f.chain_top));
+    const float2 q = float2(pixel) + unpackHalf2x16ToFloat(extras.y);
+    const BackdropTexel here = backdrop_texel(base, pixel.x, pixel.y);
+    const BackdropTexel there = backdrop_sample(q, lod, f.built_top);
+    const uint2 nearest = uint2(clamp(floor(q + 0.5), float2(0.0, 0.0), float2(base.width - 1, base.height - 1)));
+    const float g =
+        depth_guard(asfloat(node.depth), backdrop_depth(f, nearest), f.terms, f.eps_scale, f.eps_offset);
+    const float3 shifted_l = lerp(here.radiance, there.radiance, g);
+    const float3 shifted_t = lerp(here.transmittance, there.transmittance, g);
+    const float a = layer.a;
+    Covered out;
+    out.l = front.lf + (front.tf * ((a * layer.s) + ((1.0 - a) * here.radiance) + (a * layer.w * shifted_l)));
+    out.t = front.tf * (((1.0 - a) * here.transmittance) + (a * layer.w * shifted_t));
+    const float3 through = front.tf * ((1.0 - a) + (a * layer.w));
+    out.dim = (through.x + through.y + through.z) / 3.0;
+    return out;
+}
+
 // A render pixel's composite with blend draws: its fragment list composites over the opaque L and
-// T first, with per-channel transmittance, and is emptied for the next append.
+// T first, with per-channel transmittance, and is emptied for the next append. In a refracting
+// frame the list stops at its first refracting node, behind which the backdrop stands.
 float4 transparent_sample(uint2 pixel)
 {
     const float4 lt = radiance[pixel];
-    float3 l = lt.xyz;
     const float opaque_t = transmittance(lt.w);
-    float3 t = float3(opaque_t, opaque_t, opaque_t);
+    Covered covered;
+    covered.l = lt.xyz;
+    covered.t = float3(opaque_t, opaque_t, opaque_t);
+    // Glass in front dims the overlay by its mean transmittance.
+    covered.dim = 1.0;
     const uint at = (pixel.y * states[0].stride) + pixel.x;
     const uint head = heads[at];
-    // Glass in front dims the overlay by its mean transmittance.
-    float dim = 1.0;
     if (head != LIST_END)
     {
-        float3 lf;
-        float3 tf;
-        composite_list(head, TRANSMISSION, lf, tf);
-        dim = (tf.x + tf.y + tf.z) / 3.0;
+        const ListComposite front =
+            composite_list(head, TRANSMISSION, REFRACT ? WALK_FRONT : WALK_ALL, REFRACT ? backdrop_frame().r_min : 0);
+        if (REFRACT && front.refracting != LIST_END)
+        {
+            covered = refracted(pixel, front);
+        }
+        else
+        {
+            covered.l = front.lf + (front.tf * covered.l);
+            covered.t = front.tf * covered.t;
+            covered.dim = (front.tf.x + front.tf.y + front.tf.z) / 3.0;
+        }
         // Additive layers can sum past the half range the stored radiance keeps to.
-        l = min(lf + (tf * l), HALF_MAX);
-        t = tf * t;
+        covered.l = min(covered.l, HALF_MAX);
         heads[at] = LIST_END;
     }
     // Views draw no blend fragments, so nothing dims or covers a view's color.
@@ -311,8 +352,9 @@ float4 transparent_sample(uint2 pixel)
     {
         return float4(lt.xyz, 1.0);
     }
-    const float4 d = composite(pixel, l * push.exposure, t, (t.x + t.y + t.z) / 3.0);
-    return OVERLAY == OVERLAY_PACKED ? with_overlay(d, lt.w, dim) : d;
+    const float3 t = covered.t;
+    const float4 d = composite(pixel, covered.l * push.exposure, t, (t.x + t.y + t.z) / 3.0);
+    return OVERLAY == OVERLAY_PACKED ? with_overlay(d, lt.w, covered.dim) : d;
 }
 
 // The first sample starts the sum, so at SUPERSAMPLE 1 the loop runs no times and the pass is the

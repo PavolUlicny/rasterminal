@@ -29,6 +29,11 @@ struct Push
 // Radiance then transmittance, two entries per query.
 [[vk::binding(3, 0)]] RWStructuredBuffer<float4> samples;
 
+uint2 backdrop_texel_words(uint index)
+{
+    return backdrop_texels[index];
+}
+
 #include "backdrop.slang"
 
 BackdropLevel backdrop_level(uint k)

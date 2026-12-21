@@ -791,6 +791,7 @@ if(RASTERMINAL_GPU)
     src/render/gpu/ao.cpp
     src/render/gpu/environments.cpp
     src/render/gpu/post.cpp
+    src/render/gpu/refraction.cpp
     src/render/gpu/scene_geometry.cpp
     src/render/gpu/scene_materials.cpp
     src/render/gpu/selection.cpp
@@ -854,6 +855,8 @@ if(RASTERMINAL_GPU)
       post post.slang post compute
       post_transparent post.slang post_transparent compute
       fxaa fxaa.slang fxaa compute
+      backdrop_resolve refraction.slang backdrop_resolve compute
+      backdrop_mip refraction.slang backdrop_mip compute
       visibility_vertex visibility.slang visibility_vertex vertex
       visibility_vertex_pulled visibility.slang visibility_vertex_pulled vertex
       visibility_fragment visibility.slang visibility_fragment fragment

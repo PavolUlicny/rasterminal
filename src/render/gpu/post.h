@@ -73,6 +73,10 @@ namespace render::gpu
         uint32_t rows = 0;
         // The lists may hold transmission nodes: the scene has transmissive materials.
         bool transmission = false;
+        // The frame built the refraction backdrop (Refraction) in `backdrop`, which refracting
+        // nodes show.
+        bool refract = false;
+        BufferHandle backdrop;
     };
 
     class Post
@@ -103,14 +107,21 @@ namespace render::gpu
         void release_planes();
 
       private:
-        // The post variant by supersample factor, FXAA, fragment lists, overlay, Wireframe lines and
-        // whether shading ran, created on first use.
+        // The post variant by supersample factor, FXAA, fragment lists, overlay, Wireframe lines,
+        // whether shading ran, transmission nodes and the backdrop, created on first use.
         [[nodiscard]] PipelineHandle pipeline(
-            uint32_t supersample, bool fxaa, bool lists, Overlay overlay, bool wire, bool shaded, bool transmission
+            uint32_t supersample,
+            bool fxaa,
+            bool lists,
+            Overlay overlay,
+            bool wire,
+            bool shaded,
+            bool transmission,
+            bool refract
         );
 
         Device *m_device;
-        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 3 * 2 * 2 * 2> m_pipelines{};
+        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 3 * 2 * 2 * 2 * 2> m_pipelines{};
         PipelineHandle m_fxaa;
         TextureHandle m_noise;
         TextureHandle m_plane;
