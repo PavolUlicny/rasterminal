@@ -983,6 +983,7 @@ namespace frame
         }
         fill_shadows(input, environment_rotation, out);
         fill_ground(input, eye.position, out);
+        out.scene_diameter = static_cast<float>(2.0 * m_bounds.radius);
         out.ao_radius = static_cast<float>(AO_RADIUS_SHARE * 2.0 * m_bounds.radius);
 
         Dirty &dirty = out.dirty;
