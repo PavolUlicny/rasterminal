@@ -17,6 +17,7 @@
 #include "src/render/image.h"
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
+#include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
 
@@ -598,34 +599,6 @@ namespace
         }
         return { ref::clamp01(c[0]), ref::clamp01(c[1]), ref::clamp01(c[2]) };
     }
-    // The split-sum table's (scale, bias) as the shader reads it: bilinear at (u, v) with clamped
-    // edges, texel centers at (i + 0.5) / size, row 0 at v = 0.
-    std::array<double, 2> table_at(const prep::PreparedImage &table, double u, double v)
-    {
-        const auto width = static_cast<int>(table.levels[0].width);
-        const auto height = static_cast<int>(table.levels[0].height);
-        const auto channel = [&](int x, int y, size_t c)
-        {
-            const size_t texel = (static_cast<size_t>(std::clamp(y, 0, height - 1)) * static_cast<size_t>(width)) +
-                                 static_cast<size_t>(std::clamp(x, 0, width - 1));
-            uint16_t half = 0;
-            std::memcpy(&half, table.texels.data() + (texel * 8) + (c * 2), sizeof(half));
-            return static_cast<double>(prep::half_to_float(half));
-        };
-        const double fx = (u * width) - 0.5;
-        const double fy = (v * height) - 0.5;
-        const int x0 = static_cast<int>(std::floor(fx));
-        const int y0 = static_cast<int>(std::floor(fy));
-        const double ax = fx - x0;
-        const double ay = fy - y0;
-        std::array<double, 2> out{};
-        for (size_t c = 0; c < 2; ++c)
-        {
-            out.at(c) = ((1.0 - ay) * (((1.0 - ax) * channel(x0, y0, c)) + (ax * channel(x0 + 1, y0, c)))) +
-                        (ay * (((1.0 - ax) * channel(x0, y0 + 1, c)) + (ax * channel(x0 + 1, y0 + 1, c))));
-        }
-        return out;
-    }
     // The same tangent at every vertex.
     Geometry with_tangents(Geometry g, const D3 &t, double w)
     {
@@ -1020,7 +993,7 @@ TEST(gpu_shading, environment)
             const double t = along - std::sqrt((along * along) - dot3(center, center) + 1.0);
             const D3 n = sub(scale(ray.direction, t), center);
             const double n_dot_v = std::clamp(-dot3(n, ray.direction), 1e-4, 1.0);
-            const std::array<double, 2> table = table_at(*scene.brdf_table, n_dot_v, roughness);
+            const std::array<double, 2> table = render_test::table_at(*scene.brdf_table, n_dot_v, roughness);
             std::array<double, render::cpu::SHARED_INPUTS> sh{};
             for (size_t k = 0; k < 9; ++k)
             {
@@ -1694,7 +1667,8 @@ TEST(gpu_shading, occlusion)
                     if (light == 0)
                     {
                         const double n_dot_v = std::clamp(dot3(n, v), 1e-4, 1.0);
-                        const std::array<double, 2> table = table_at(*scene.brdf_table, n_dot_v, roughness);
+                        const std::array<double, 2> table =
+                            render_test::table_at(*scene.brdf_table, n_dot_v, roughness);
                         const D3 irradiance = irradiance_at(scene.environments[0], n);
                         const std::array<double, render::cpu::SHARED_INPUTS> in = {
                             base_color[0], base_color[1], base_color[2], 0.0,           roughness,
@@ -1794,7 +1768,7 @@ TEST(gpu_shading, specular_glossiness)
                     {
                         const double clamped = std::max(roughness, 0.03);
                         const double n_dot_v = std::clamp(dot3(n, v), 1e-4, 1.0);
-                        const std::array<double, 2> table = table_at(*scene.brdf_table, n_dot_v, clamped);
+                        const std::array<double, 2> table = render_test::table_at(*scene.brdf_table, n_dot_v, clamped);
                         const D3 irradiance = irradiance_at(scene.environments[0], n);
                         const std::array<double, render::cpu::SHARED_INPUTS> in = {
                             diffuse[0], diffuse[1],    diffuse[2],    f0[0],        f0[1],    f0[2],
