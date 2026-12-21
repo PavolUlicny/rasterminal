@@ -941,6 +941,7 @@ set(RASTERMINAL_APP_SOURCES
   src/app/terminal/bindings.cpp
   src/app/terminal/help.cpp
   src/app/terminal/progress_line.cpp
+  src/app/terminal/gpu_messages.cpp
   src/app/terminal/supersample.cpp
   src/app/terminal/startup.cpp
   src/app/terminal/launch.cpp
@@ -1109,6 +1110,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/viewer/test_launch.cpp
     tests/viewer/test_state.cpp
     tests/app/test_progress_line.cpp
+    tests/app/test_gpu_messages.cpp
     tests/app/test_supersample.cpp
     tests/app/test_launch.cpp
     tests/app/test_output_sequence.cpp

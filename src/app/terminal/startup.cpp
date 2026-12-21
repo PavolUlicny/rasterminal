@@ -1,5 +1,6 @@
 #include "src/app/terminal/startup.h"
 
+#include "src/app/terminal/gpu_messages.h"
 #include "src/app/terminal/progress_line.h"
 #include "src/import/context.h"
 #include "src/import/diagnostics.h"
@@ -28,6 +29,7 @@
 #include <optional>
 #include <ratio>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -272,6 +274,7 @@ namespace app
             }
         }
         options.validation = settings.gpu_validation;
+        options.on_message = [](std::string_view text) { gpu_messages().add(text); };
         return options;
     }
 

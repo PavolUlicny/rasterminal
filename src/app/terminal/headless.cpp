@@ -1,6 +1,7 @@
 #include "src/app/terminal/headless.h"
 
 #include "src/app/terminal/launch.h"
+#include "src/app/terminal/gpu_messages.h"
 #include "src/app/terminal/progress_line.h"
 #include "src/app/terminal/startup.h"
 #include "src/app/terminal/supersample.h"
@@ -89,6 +90,7 @@ namespace app
         first_look.dither = true; // PNG output dithers
 
         ProgressLine line(stderr, platform::is_tty(2));
+        const AttachedLine attached(gpu_messages(), line);
         auto started = start(settings, file, pool, line, 0);
         if (!started)
         {

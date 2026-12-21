@@ -4,6 +4,7 @@
 #include "src/app/terminal/fps_counter.h"
 #include "src/app/terminal/launch.h"
 #include "src/app/terminal/pacing.h"
+#include "src/app/terminal/gpu_messages.h"
 #include "src/app/terminal/progress_line.h"
 #include "src/app/terminal/startup.h"
 #include "src/app/terminal/supersample.h"
@@ -359,6 +360,7 @@ namespace app
                 {
                     m_need.hud = true;
                 }
+                show_gpu_messages(now);
                 if (m_fps.update(now) && m_state.fps_shown())
                 {
                     m_need.hud = true;
@@ -1129,6 +1131,24 @@ namespace app
                 }
             }
 
+            // At most one bar message per MESSAGE_TIME, so a message every frame cannot grow the
+            // bar's queue; the news gathers in between. A message from another thread while the
+            // loop waits for input shows at the next wake, and a device loss's show_message drops a
+            // queued notice; both print at exit anyway.
+            void show_gpu_messages(Clock::time_point now)
+            {
+                if (now < m_gpu_news_after)
+                {
+                    return;
+                }
+                if (std::optional<viewer::HudMessage> message = news_message(gpu_messages().take_news()))
+                {
+                    m_state.queue_message(std::move(*message), now);
+                    m_gpu_news_after = now + viewer::MESSAGE_TIME;
+                    m_need.hud = true;
+                }
+            }
+
             void suspend()
             {
                 m_state.pause_clock();
@@ -1349,7 +1369,7 @@ namespace app
                 return false;
             }
 
-            // The earliest of the next message expiry, fps update and continuous frame.
+            // The earliest of the next message expiry, fps update, continuous frame and GPU notice.
             [[nodiscard]] std::optional<Clock::time_point> deadline() const
             {
                 std::optional<Clock::time_point> next = m_state.message_deadline();
@@ -1372,6 +1392,11 @@ namespace app
                 else if (const std::optional<Clock::time_point> poll = m_watch.next_poll())
                 {
                     earlier(*poll);
+                }
+                // A frame's messages arrive while it draws, after this pass took the news.
+                if (gpu_messages().pending())
+                {
+                    earlier(std::max(Clock::now(), m_gpu_news_after));
                 }
                 return next;
             }
@@ -1400,6 +1425,7 @@ namespace app
             std::unique_ptr<Load> m_load;
             std::optional<FileRequest> m_queued; // asked for while m_load runs, which it replaces
             Clock::time_point m_load_poll;
+            Clock::time_point m_gpu_news_after; // the earliest time for the next notice of GPU messages
             viewer::FileWatch m_watch;
             terminal::Session &m_session;
             terminal::InputReader m_reader;
@@ -1449,6 +1475,8 @@ namespace app
             viewer::FileWatch watch
         )
         {
+            // Declared before the session, so what it holds prints once the terminal is back.
+            HeldMessages held(gpu_messages());
             std::optional<terminal::Session> session;
             try
             {
@@ -1534,11 +1562,13 @@ namespace app
                 session->set_title(file_name(files.front()));
                 // Mouse reporting stays on with --no-input, so the wheel does not scroll the
                 // terminal or turn into arrow keys.
+                held.hold();
                 session->enter(true);
                 const int status = loop.run();
                 loop.finish();
                 // The terminal comes back before the loop waits for a load still running.
                 session.reset();
+                held.release();
                 return status;
             }
             catch (const std::exception &e)
@@ -1547,6 +1577,7 @@ namespace app
             }
             loop.finish();
             session.reset();
+            held.release();
             return fail(error);
         }
     } // namespace
@@ -1563,6 +1594,7 @@ namespace app
         // cppcheck-suppress unusedVariable -- held for its constructor and destructor, which are empty off Windows.
         const platform::QuickEditGuard quick_edit;
         ProgressLine line(stderr, platform::is_tty(2));
+        const AttachedLine attached(gpu_messages(), line);
         // From the time the file had before the load, so a write during it reloads the file.
         viewer::FileWatch watch = settings.watch ? viewer::FileWatch(files.front(), Clock::now()) : viewer::FileWatch{};
         auto loaded = start(settings, files.front(), pool, line, 0);

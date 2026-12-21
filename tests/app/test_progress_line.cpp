@@ -76,3 +76,31 @@ TEST(progress_line, clear_without_a_draw_writes_nothing)
     line.clear();
     expect_text(contents(file.get()), "");
 }
+
+// Another thread's message goes where the line was, and the next update draws the line below it.
+TEST(progress_line, print_takes_the_line_and_the_next_update_draws_it_again)
+{
+    const File file = temporary();
+    const Clock::time_point t0 = Clock::now();
+    {
+        app::ProgressLine line(file.get(), true);
+        line.print("before");
+        line.update({ .stage = "reading", .done = 0, .total = 0 }, t0);
+        line.print("during");
+        line.update({ .stage = "reading", .done = 0, .total = 0 }, t0);
+    }
+    const std::string drawn = "rasterminal: reading";
+    const std::string blank = "\r" + std::string(drawn.size(), ' ') + "\r";
+    expect_text(contents(file.get()), "before\n\r" + drawn + blank + "during\n\r" + drawn + blank);
+}
+
+TEST(progress_line, print_without_a_terminal_is_just_the_text)
+{
+    const File file = temporary();
+    {
+        app::ProgressLine line(file.get(), false);
+        line.update({ .stage = "reading", .done = 0, .total = 0 }, Clock::now());
+        line.print("message");
+    }
+    expect_text(contents(file.get()), "message\n");
+}
