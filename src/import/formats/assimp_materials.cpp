@@ -1377,7 +1377,8 @@ namespace importer::assimp
             material.roughness = values.roughness;
             material.emissive = values.emissive;
             material.emissive_strength = values.emissive_strength;
-            if (values.optical_density)
+            // Only glTF can author ior 0; elsewhere a non-positive value means unset.
+            if (values.optical_density && *values.optical_density > 0.0f)
             {
                 material.ior = *values.optical_density;
             }

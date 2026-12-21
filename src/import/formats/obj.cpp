@@ -263,7 +263,8 @@ namespace importer
                     phong.opacity = 1.0f - *source.tr;
                 }
                 phong.optical_density = source.ni;
-                if (source.ni)
+                // Exporters write Ni 0 for an unset index; only glTF can author ior 0.
+                if (source.ni && *source.ni > 0.0f)
                 {
                     material.ior = *source.ni;
                 }

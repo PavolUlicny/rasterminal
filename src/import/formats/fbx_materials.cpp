@@ -797,7 +797,11 @@ namespace importer::fbx
                 out.displacement_texture.scale = map_value(m.fbx.displacement_factor, 1.0f);
             }
             out.occlusion_texture = refs.read(m.pbr.ambient_occlusion);
-            out.ior = map_value(m.pbr.specular_ior, 1.5f);
+            // Only glTF can author ior 0; here a non-positive value means unset.
+            if (const float ior = map_value(m.pbr.specular_ior, 1.5f); ior > 0.0f)
+            {
+                out.ior = ior;
+            }
             out.diffuse_roughness = map_value(m.pbr.diffuse_roughness, 0.0f);
 
             // The bake reads Phong::opacity, so only the PBR models need an alpha mode.

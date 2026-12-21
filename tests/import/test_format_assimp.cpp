@@ -2361,6 +2361,24 @@ TEST(assimp_scene, twosided_and_refracti_are_stated_only_when_present)
     ASSERT_NEAR(out.materials[2].ior, 1.5f, 0.0f);
 }
 
+// Only glTF can author ior 0; an Assimp zero means unset.
+TEST(assimp_scene, zero_refracti_leaves_the_ior_unset)
+{
+    aiScene source;
+    source.mNumMaterials = 1;
+    source.mMaterials = new aiMaterial *[1];
+    source.mMaterials[0] = new aiMaterial();
+    const float ior = 0.0f;
+    source.mMaterials[0]->AddProperty(&ior, 1, AI_MATKEY_REFRACTI);
+
+    importer::ImportContext ctx;
+    scene::Scene out;
+    (void)importer::assimp::read_materials(source, ".3ds", false, ctx, out);
+
+    ASSERT_EQ(out.materials.size(), size_t{ 1 });
+    ASSERT_NEAR(out.materials[0].ior, 1.5f, 0.0f);
+}
+
 // An LWO-style layer: half strength, added, inverted and untiled, none of which a scene texture
 // holds. Its material also pairs a normal map with a height map, as Doom 3's MD5 materials do.
 TEST(assimp_scene, texture_state_the_scene_drops_is_noted)

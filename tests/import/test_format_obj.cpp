@@ -1665,6 +1665,21 @@ TEST(obj_scene, smoothing_directives_reach_every_face)
     ASSERT_EQ(across[1], uint32_t{ 1 });
 }
 
+// Exporters write Ni 0 for an unset index. Phong keeps the raw value, which prep filters; the
+// PBR index stays at its default, since only glTF can author ior 0.
+TEST(obj_scene, ni_zero_leaves_the_ior_unset)
+{
+    TmpFile mtl(tmp_path("obj_scene_ni0.mtl"), "newmtl m\nKd 1 1 1\nNi 0\n");
+    TmpFile obj(
+        tmp_path("obj_scene_ni0.obj"), "mtllib obj_scene_ni0.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl m\nf 1 2 3\n"
+    );
+    const scene::Scene scene = import_scene_or_fail(obj.path);
+    const scene::Material &material = only_material(scene);
+    ASSERT_TRUE(material.phong.has_value());
+    ASSERT_NEAR(material.phong.value_or(scene::Phong{}).optical_density.value_or(-1.0f), 0.0f, 0.0f);
+    ASSERT_NEAR(material.ior, 1.5f, 0.0f);
+}
+
 // MTL has no sidedness key, and Ni is optional.
 TEST(obj_scene, mtl_without_ni_states_no_sidedness_or_optical_density)
 {

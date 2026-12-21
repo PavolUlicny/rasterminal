@@ -2527,6 +2527,63 @@ TEST(fbx_scene, sidedness_is_stated_only_by_the_flag)
     ASSERT_EQ(model.materials[4].sidedness, scene::Sidedness::Unstated);
 }
 
+namespace
+{
+    // Physical materials with an unset (zero) and a real IOR; the second is glass with a
+    // transmission depth, which FBX has instead of a thickness.
+    constexpr const char *kIorObjects = R"FBX(	Material: 302, "Material::ZeroIor", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",1030429932
+			P: "3dsMax|ClassIDb", "int", "Integer", "",-559038463
+			P: "3dsMax|Parameters|trans_ior", "Float", "", "A",0
+		}
+	}
+	Material: 303, "Material::Glass", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",1030429932
+			P: "3dsMax|ClassIDb", "int", "Integer", "",-559038463
+			P: "3dsMax|Parameters|trans_ior", "Float", "", "A",1.33
+			P: "3dsMax|Parameters|transparency", "Float", "", "A",0.8
+			P: "3dsMax|Parameters|trans_color", "ColorAndAlpha", "", "A",0.5,0.6,0.7,1
+			P: "3dsMax|Parameters|trans_depth", "Float", "", "A",2
+		}
+	}
+)FBX";
+} // namespace
+
+// Only glTF can author ior 0; an FBX zero means unset.
+TEST(fbx_scene, zero_ior_is_unset)
+{
+    const std::string connections = std::string(kMaterialConnections) + "\tC: \"OO\",302,200\n\tC: \"OO\",303,200\n";
+    const scene::Scene model =
+        import_fbx_ok("ior", material_objects(kPlainTextureProperties, kIorObjects), connections);
+    ASSERT_EQ(model.materials.size(), static_cast<size_t>(4));
+    ASSERT_TRUE(model.materials[2].name == "ZeroIor");
+    ASSERT_NEAR(model.materials[2].ior, 1.5, 0.0);
+    ASSERT_TRUE(model.materials[3].name == "Glass");
+    ASSERT_NEAR(model.materials[3].ior, 1.33, 1e-6);
+}
+
+// Transmission depth is an attenuation distance with no thickness, so the volume stays thin.
+TEST(fbx_scene, transmission_depth_is_an_attenuation_distance)
+{
+    const std::string connections = std::string(kMaterialConnections) + "\tC: \"OO\",302,200\n\tC: \"OO\",303,200\n";
+    const scene::Scene model =
+        import_fbx_ok("glass", material_objects(kPlainTextureProperties, kIorObjects), connections);
+    const scene::Material &glass = model.materials[3];
+    ASSERT_TRUE(glass.transmission.has_value());
+    ASSERT_NEAR(glass.transmission->factor, 0.8, 1e-6);
+    ASSERT_TRUE(glass.volume.has_value());
+    ASSERT_NEAR(glass.volume->thickness, 0.0, 0.0);
+    ASSERT_NEAR(glass.volume->attenuation_distance, 2.0, 1e-6);
+    ASSERT_NEAR(glass.volume->attenuation_color.y, 0.6, 1e-6);
+    ASSERT_FALSE(model.materials[2].transmission.has_value());
+}
+
 // A map on a specular property the material leaves out still makes the block: the material
 // states no value, but the map replaces it anyway.
 TEST(fbx_scene, specular_map_without_values)
