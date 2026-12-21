@@ -20,6 +20,7 @@
 #include "src/render/cpu/shading.h"
 #include "src/render/image.h"
 #include "src/scene/image.h"
+#include "tests/render/environments.h"
 
 #include <algorithm>
 #include <array>
@@ -242,36 +243,14 @@ namespace
         return scene;
     }
 
-    // An environment of constant radiance `level` in every direction, so AO is the only variation
-    // of its light.
-    prep::Environment white_environment(float level)
-    {
-        constexpr uint32_t width = 32;
-        constexpr uint32_t height = width / 2;
-        scene::Image image;
-        image.format = scene::PixelFormat::RGBA32F;
-        scene::ImageLevel pixels;
-        pixels.width = width;
-        pixels.height = height;
-        pixels.pixels.resize(size_t{ width } * height * 16);
-        const std::array<float, 4> texel = { level, level, level, 1.0f };
-        for (size_t i = 0; i < size_t{ width } * height; ++i)
-        {
-            std::memcpy(pixels.pixels.data() + (i * 16), texel.data(), 16);
-        }
-        image.levels.push_back(std::move(pixels));
-        platform::ThreadPool pool(4);
-        platform::Expected<prep::Environment, std::string> env = prep::prepare_environment(image, &pool, nullptr);
-        if (!env)
-        {
-            ASSERT_FAIL("prepare_environment failed: " + env.error());
-        }
-        return std::move(*env);
-    }
-
     void light_by_environment(prep::PreparedScene &scene, frame::FrameDesc &f)
     {
-        static const prep::Environment env = white_environment(0.4f);
+        // Constant radiance, so AO is the only variation of its light.
+        static const prep::Environment env = []
+        {
+            platform::ThreadPool pool(4);
+            return render_test::uniform_environment(0.4f, pool);
+        }();
         static const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(nullptr);
         scene.environments = { env };
         scene.brdf_table = table;

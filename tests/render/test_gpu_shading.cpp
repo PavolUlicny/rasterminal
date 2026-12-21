@@ -19,6 +19,7 @@
 #include "src/scene/scene.h"
 #include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
+#include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
 
 #include <algorithm>
@@ -452,35 +453,6 @@ namespace
             }
         }
         return image;
-    }
-
-    // An equirectangular RGBA32F image of the radiance `sky(direction)` prepared as an environment,
-    // with prep's orientation (+Y on the top row, +X at the horizontal center).
-    prep::Environment environment_of(const std::function<D3(const D3 &)> &sky, platform::ThreadPool &pool)
-    {
-        constexpr uint32_t width = 128;
-        constexpr uint32_t height = 64;
-        scene::Image image;
-        image.format = scene::PixelFormat::RGBA32F;
-        image.levels.push_back({ width, height, std::vector<uint8_t>(size_t{ width } * height * 16) });
-        for (uint32_t y = 0; y < height; ++y)
-        {
-            for (uint32_t x = 0; x < width; ++x)
-            {
-                const double theta = PI * (y + 0.5) / height;
-                const double phi = 2.0 * PI * (((x + 0.5) / width) - 0.5);
-                const D3 c = sky({ std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi) });
-                const std::array<float, 4> texel = { static_cast<float>(c[0]), static_cast<float>(c[1]),
-                                                     static_cast<float>(c[2]), 1.0f };
-                std::memcpy(image.levels[0].pixels.data() + (((size_t{ y } * width) + x) * 16), texel.data(), 16);
-            }
-        }
-        platform::Expected<prep::Environment, std::string> prepared = prep::prepare_environment(image, &pool, nullptr);
-        if (!prepared)
-        {
-            ASSERT_FAIL(prepared.error());
-        }
-        return std::move(*prepared);
     }
 
     // Turns +X toward -Z by `radians` about +Y; column-major.
@@ -922,7 +894,9 @@ TEST(gpu_shading, environment)
     constexpr double radiance = 0.5;
     prep::PreparedScene scene;
     scene.meshes.push_back(mesh_of(sphere({ 0.0, 0.0, -4.0 }, 1.0)));
-    scene.environments.push_back(environment_of([](const D3 &) { return D3{ radiance, radiance, radiance }; }, pool));
+    scene.environments.push_back(
+        render_test::environment_of([](const D3 &) { return D3{ radiance, radiance, radiance }; }, pool)
+    );
     scene.brdf_table = prep::brdf_table(&pool);
     const std::array<std::array<double, 2>, 7> materials = {
         { { 1.0, 0.0 }, { 1.0, 0.25 }, { 1.0, 0.5 }, { 1.0, 0.75 }, { 1.0, 1.0 }, { 0.0, 0.5 }, { 0.0, 1.0 } }
@@ -1029,7 +1003,7 @@ TEST(gpu_shading, environment_rotation)
     const D3 center = { 0.0, 0.0, -4.0 };
     scene.meshes.push_back(mesh_of(sphere({ 0.0, 0.0, 0.0 }, 1.0)));
     // Warm from +X, cool from -Z, bright above: no rotation about Y leaves it unchanged.
-    scene.environments.push_back(environment_of(
+    scene.environments.push_back(render_test::environment_of(
         [](const D3 &d)
         {
             return D3{ 0.3 + (0.25 * std::max(d[0], 0.0)) + (0.4 * std::max(d[1], 0.0)),
@@ -1364,7 +1338,7 @@ TEST(gpu_shading, determinism)
     prep::PreparedScene scene;
     scene.meshes.push_back(mesh_of(sphere({ 0.0, 0.0, -4.0 }, 1.0)));
     scene.meshes.push_back(mesh_of(square(-6.0, 4.0, { -1.0, -1.0 }, { 2.0, 2.0 })));
-    scene.environments.push_back(environment_of(
+    scene.environments.push_back(render_test::environment_of(
         [](const D3 &d) { return D3{ 0.4 + (0.3 * d[0]), 0.4 + (0.3 * d[1]), 0.4 + (0.3 * d[2]) }; }, pool
     ));
     scene.brdf_table = prep::brdf_table(&pool);
@@ -1617,7 +1591,9 @@ TEST(gpu_shading, occlusion)
     const double occlusion = code[0] / 255.0;
     prep::PreparedScene scene;
     scene.meshes.push_back(mesh_of(square(-3.0, 10.0)));
-    scene.environments.push_back(environment_of([](const D3 &) { return D3{ radiance, radiance, radiance }; }, pool));
+    scene.environments.push_back(
+        render_test::environment_of([](const D3 &) { return D3{ radiance, radiance, radiance }; }, pool)
+    );
     scene.brdf_table = prep::brdf_table(&pool);
     scene.images.push_back(constant_image(code, false, true));
     scene.samplers.push_back(NEAREST_CLAMP);
@@ -1711,7 +1687,9 @@ TEST(gpu_shading, specular_glossiness)
     const Texel8 glossiness_code = { 0, 102, 0, 255 };
     prep::PreparedScene scene;
     scene.meshes.push_back(mesh_of(square(-3.0, 10.0)));
-    scene.environments.push_back(environment_of([](const D3 &) { return D3{ radiance, radiance, radiance }; }, pool));
+    scene.environments.push_back(
+        render_test::environment_of([](const D3 &) { return D3{ radiance, radiance, radiance }; }, pool)
+    );
     scene.brdf_table = prep::brdf_table(&pool);
     scene.images.push_back(constant_image(specular_code, true, true));
     scene.images.push_back(constant_image(glossiness_code, false, true));
@@ -1809,7 +1787,7 @@ TEST(gpu_shading, unlit)
     prep::PreparedMesh mesh = mesh_of(square(-3.0, 10.0));
     mesh.primitives[0].colors.assign(mesh.primitives[0].positions.size(), vertex_color);
     scene.meshes.push_back(std::move(mesh));
-    scene.environments.push_back(environment_of([](const D3 &) { return D3{ 0.5, 0.5, 0.5 }; }, pool));
+    scene.environments.push_back(render_test::environment_of([](const D3 &) { return D3{ 0.5, 0.5, 0.5 }; }, pool));
     scene.brdf_table = prep::brdf_table(&pool);
     scene.images.push_back(constant_image(code, true, false));
     scene.images.push_back(constant_image({ 20, 20, 20, 255 }, true, false));
@@ -1876,7 +1854,7 @@ TEST(gpu_shading, variants_follow_the_scene)
     {
         prep::PreparedScene scene;
         scene.meshes.push_back(mesh_of(square(-3.0, 10.0)));
-        scene.environments.push_back(environment_of([](const D3 &) { return D3{ 0.5, 0.5, 0.5 }; }, pool));
+        scene.environments.push_back(render_test::environment_of([](const D3 &) { return D3{ 0.5, 0.5, 0.5 }; }, pool));
         scene.brdf_table = prep::brdf_table(&pool);
         prep::Material m = lit_material(factor, 0.0, 0.5);
         m.unlit = unlit;

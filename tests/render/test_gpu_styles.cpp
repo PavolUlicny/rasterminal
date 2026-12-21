@@ -21,6 +21,7 @@
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "tests/render/cpu/shared_math_cases.h"
+#include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
 
 #include "rasterminal_tests_shaders.h"
@@ -341,27 +342,6 @@ namespace
         return l;
     }
 
-    // An environment of uniform radiance `radiance`.
-    prep::Environment uniform_environment(float radiance, platform::ThreadPool &pool)
-    {
-        constexpr uint32_t width = 64;
-        constexpr uint32_t height = 32;
-        scene::Image image;
-        image.format = scene::PixelFormat::RGBA32F;
-        image.levels.push_back({ width, height, std::vector<uint8_t>(size_t{ width } * height * 16) });
-        const std::array<float, 4> texel = { radiance, radiance, radiance, 1.0f };
-        for (size_t i = 0; i < size_t{ width } * height; ++i)
-        {
-            std::memcpy(image.levels[0].pixels.data() + (i * 16), texel.data(), 16);
-        }
-        platform::Expected<prep::Environment, std::string> prepared = prep::prepare_environment(image, &pool, nullptr);
-        if (!prepared)
-        {
-            ASSERT_FAIL(prepared.error());
-        }
-        return std::move(*prepared);
-    }
-
     prep::WorldBounds bounds_of(const D3 &lo, const D3 &hi)
     {
         prep::WorldBounds b;
@@ -482,7 +462,7 @@ TEST(gpu_styles, solid_ignores_lighting)
     platform::ThreadPool pool(4);
     prep::PreparedScene scene = textured_square_scene({ 0.9, 0.2, 0.1 });
     scene.meshes.push_back(square(-2.0, 0.5));
-    scene.environments.push_back(uniform_environment(3.0f, pool));
+    scene.environments.push_back(render_test::uniform_environment(3.0f, pool));
     scene.brdf_table = prep::brdf_table(&pool);
     upload(gpu, scene);
     for (const frame::SolidLighting lighting : { frame::SolidLighting::Studio, frame::SolidLighting::Matcap })
