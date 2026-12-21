@@ -37,6 +37,11 @@ namespace app
                 return "a " + size_text(w, h) + " render exceeds the backend's limit of " +
                        std::to_string(limits.max_dimension) + " pixels per axis";
             }
+            if (w * h > limits.max_render_pixels)
+            {
+                return "a " + size_text(w, h) + " render exceeds the backend's limit of " +
+                       std::to_string(limits.max_render_pixels) + " pixels per frame";
+            }
             const uint64_t bytes = w * h * limits.target_bytes_per_pixel;
             if (bytes > limits.target_budget)
             {

@@ -60,6 +60,9 @@ namespace render
         uint64_t target_budget = 0;
         uint32_t target_bytes_per_pixel = 0;
         uint32_t max_supersample = 1; // the largest FrameDesc::view supersample factor
+        // Largest render width times height, from buffers that hold a word or more per render
+        // pixel and must fit one device buffer.
+        uint64_t max_render_pixels = UINT64_MAX;
     };
 
     struct Info

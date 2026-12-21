@@ -18,7 +18,7 @@ namespace app
     };
 
     // The largest factor at or below `requested` for which a width * factor by height * factor
-    // render fits `limits`, in both its largest dimension and its target memory budget. Fails
+    // render fits `limits`: its largest dimension, its pixel count and its target memory budget. Fails
     // naming the limit when even factor 1 does not fit.
     [[nodiscard]] platform::Expected<SupersampleFit, std::string>
     fit_supersample(uint32_t requested, uint32_t width, uint32_t height, const render::Limits &limits);

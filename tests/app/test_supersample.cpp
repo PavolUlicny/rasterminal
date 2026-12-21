@@ -53,6 +53,17 @@ TEST(supersample, reduced_by_budget)
     expect_contains(fit->reduced_by, "budget");
 }
 
+TEST(supersample, reduced_by_pixel_count)
+{
+    // 1920 * 1080 * 9 is over 16 million pixels and 1920 * 1080 * 4 under.
+    render::Limits capped = limits(16384, PLENTY, 4);
+    capped.max_render_pixels = 16'000'000;
+    const auto fit = app::fit_supersample(4, 1920, 1080, capped);
+    ASSERT_TRUE(fit.has_value());
+    ASSERT_EQ(fit->factor, 2u);
+    expect_contains(fit->reduced_by, "16000000 pixels per frame");
+}
+
 TEST(supersample, error_at_factor_one)
 {
     auto fit = app::fit_supersample(1, 20000, 10, limits(16384, PLENTY, 4));
