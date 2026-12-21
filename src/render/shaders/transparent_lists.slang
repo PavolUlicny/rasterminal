@@ -1,10 +1,12 @@
 // The per-pixel fragment lists: transparent.slang's append fills them and post.slang sorts and
 // composites them. Bindings and layouts match src/render/gpu/transparency.h and transparency.cpp.
+// Needs shared/backdrop.slang before it, for transmission nodes' packed radiance.
 
 // prep::BlendMode.
 static const uint MODE_BLEND = 0;
 static const uint MODE_ADDITIVE = 1;
 static const uint MODE_MULTIPLY = 2;
+static const uint MODE_TRANSMISSION = 3;
 static const uint MODE_SHIFT = 30;
 static const uint TRIANGLE_BITS = (1u << MODE_SHIFT) - 1;
 static const uint LIST_END = 0xFFFFFFFF;
@@ -38,6 +40,29 @@ struct State
 [[vk::binding(20, 0)]] RWStructuredBuffer<Node> nodes;
 [[vk::binding(21, 0)]] RWStructuredBuffer<uint> heads;
 [[vk::binding(22, 0)]] RWStructuredBuffer<State> states;
+// gpu::NODE_EXTRAS_BINDING, in scenes with transmission: per node, what a transmission node keeps
+// beyond the node. Its color_rg holds the surface radiance S as RGB9E5 and color_ba the
+// background weight's red and green as halves; x here holds the weight's blue as a half in the low
+// bits, the blur's unorm8 code in bits 16 to 23 and the coverage's in bits 24 to 31, and y the
+// screen offset in render pixels as halves.
+[[vk::binding(28, 0)]] RWStructuredBuffer<uint2> node_extras;
+
+// A transmission node's radiance, background weight and coverage.
+struct TransmissionLayer
+{
+    float3 s;
+    float3 w;
+    float a;
+};
+
+TransmissionLayer transmission_layer(Node node, uint2 extras)
+{
+    TransmissionLayer layer;
+    layer.s = rgb9e5_unpack(node.color_rg);
+    layer.w = float3(unpackHalf2x16ToFloat(node.color_ba), unpackHalf2x16ToFloat(extras.x & 0xFFFF).x);
+    layer.a = float(extras.x >> 24) * (1.0 / 255.0);
+    return layer;
+}
 
 // The sort order: nearer first, then the lower draw-instance index, then the lower primitive. Node
 // indices name distinct fragments, so the order is total.
@@ -56,8 +81,9 @@ bool precedes(uint depth_a, uint a, uint depth_b, uint b)
     return (na.primitive & TRIANGLE_BITS) < (nb.primitive & TRIANGLE_BITS);
 }
 
-// The list from `head` composited front to back: lf and tf of the fragments alone.
-void composite_list(uint head, out float3 lf, out float3 tf)
+// The list from `head` composited front to back: lf and tf of the fragments alone. `transmission`
+// is whether the scene has transmission nodes, whose extras exist only then.
+void composite_list(uint head, bool transmission, out float3 lf, out float3 tf)
 {
     lf = float3(0.0, 0.0, 0.0);
     tf = float3(1.0, 1.0, 1.0);
@@ -100,6 +126,13 @@ void composite_list(uint head, out float3 lf, out float3 tf)
         for (uint k = 0; k < count; ++k)
         {
             const Node node = nodes[entries[k].y];
+            if (transmission && (node.primitive >> MODE_SHIFT) == MODE_TRANSMISSION)
+            {
+                const TransmissionLayer layer = transmission_layer(node, node_extras[entries[k].y]);
+                lf += tf * layer.a * layer.s;
+                tf *= (1.0 - layer.a) + (layer.a * layer.w);
+                continue;
+            }
             const float2 ba = unpackHalf2x16ToFloat(node.color_ba);
             const float3 c = float3(unpackHalf2x16ToFloat(node.color_rg), ba.x);
             const float a = ba.y;

@@ -36,6 +36,10 @@ namespace render::gpu
     inline constexpr uint32_t MATERIAL_SPECULAR_GLOSSINESS = 2U;
     // The glossiness is the alpha of the specular texel: one sample serves both slots.
     inline constexpr uint32_t MATERIAL_GLOSSINESS_IN_SPECULAR = 4U;
+    // A transmissive material's coverage when not opaque: masked by the alpha cutoff, or blended
+    // by the opacity (prep::Material::coverage).
+    inline constexpr uint32_t MATERIAL_COVERAGE_MASK = 8U;
+    inline constexpr uint32_t MATERIAL_COVERAGE_BLEND = 16U;
 
     // prep::Material as surface.slang reads it.
     struct MaterialRecord
@@ -151,9 +155,12 @@ namespace render::gpu
         // Layer blocks find their textures through the texture table, so frames with textures off
         // shade with a texture count of 0 instead.
         [[nodiscard]] BufferHandle records(bool textures) const { return textures ? m_records : m_untextured; }
-        [[nodiscard]] ShadeFeatures features(bool textures) const
+        // The features of the opaque and mask class materials, which the opaque pass shades, or
+        // with `blend` of the blend class ones, which transparent fragments shade. Variants switch
+        // materials at runtime, so each covers every material of its class, drawn or not.
+        [[nodiscard]] ShadeFeatures features(bool textures, bool blend) const
         {
-            return textures ? m_features : m_untextured_features;
+            return m_features.at((textures ? 0U : 2U) + (blend ? 1U : 0U));
         }
         [[nodiscard]] BufferHandle texture_table() const { return m_texture_table; }
         [[nodiscard]] BufferHandle layer_table() const { return m_layer_table; }
@@ -178,8 +185,7 @@ namespace render::gpu
         BufferHandle m_layer_table;
         uint32_t m_count = 0;
         uint32_t m_texture_count = 0;
-        ShadeFeatures m_features;
-        ShadeFeatures m_untextured_features;
+        std::array<ShadeFeatures, 4> m_features; // textured opaque, blend; untextured opaque, blend
         uint64_t m_bytes = 0;
     };
 } // namespace render::gpu

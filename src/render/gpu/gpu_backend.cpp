@@ -57,7 +57,7 @@ namespace render
     namespace
     {
         // Per render pixel: D32 depth, RG32 ids and RGBA16F radiance. Scenes with blend draws add
-        // gpu::TRANSPARENCY_BYTES_PER_PIXEL, frames with ambient occlusion gpu::AO_BYTES_PER_PIXEL
+        // gpu::transparency_bytes_per_pixel, frames with ambient occlusion gpu::AO_BYTES_PER_PIXEL
         // and Wireframe frames gpu::WIRE_BYTES_PER_PIXEL.
         constexpr uint32_t RENDER_BYTES_PER_PIXEL = 20;
         // Per output pixel: the packed pixel image and its readback copy, four bytes each, and
@@ -263,7 +263,7 @@ namespace render
                 return { .max_dimension = device.max_texture_size,
                          .target_budget = device.memory_budget > used ? device.memory_budget - used : 0,
                          .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL +
-                                                   (m_blend_scene ? gpu::TRANSPARENCY_BYTES_PER_PIXEL : 0) +
+                                                   (m_blend_scene ? m_transparency.bytes_per_pixel() : 0) +
                                                    (m_ao.bytes() > 0 ? gpu::AO_BYTES_PER_PIXEL : 0) +
                                                    (m_wire.bytes() > 0 ? gpu::WIRE_BYTES_PER_PIXEL : 0) +
                                                    (m_post.bytes() > 0 ? gpu::FXAA_BYTES_PER_PIXEL : 0),
@@ -292,6 +292,8 @@ namespace render
                 m_visibility.clear_frame();
                 m_shadows.release();
                 m_transparency.release();
+                m_transmission_scene = scene.transmission.present;
+                m_transparency.set_transmission(m_transmission_scene);
                 m_wire.release();
                 m_growths = 0;
                 m_needed = 0;
@@ -416,7 +418,7 @@ namespace render
 
                 const uint32_t chosen = frame.look.environment;
                 const gpu::UploadedEnvironment &env = m_environments.at(chosen);
-                const std::array<gpu::Access, 3> lists = m_transparency.lists();
+                const std::vector<gpu::Access> lists = m_transparency.lists();
                 const gpu::PostFrame post{
                     .background = background_of(frame, env.source, env.intensity),
                     .exposure = static_cast<float>(std::exp2(static_cast<double>(frame.look.exposure))),
@@ -436,6 +438,7 @@ namespace render
                     .lists = blend ? std::span<const gpu::Access>(lists) : std::span<const gpu::Access>(),
                     .first_row = 0,
                     .rows = view.render_height,
+                    .transmission = m_transmission_scene,
                 };
                 m_post.prepare(width, height, post.fxaa, post.background.mode == BackgroundMode::Transparent);
                 const gpu::TextureHandle pixels = m_pixels;
@@ -524,7 +527,7 @@ namespace render
                 const uint64_t geometry = gpu::SceneGeometry::bytes_needed(scene);
                 const uint64_t environments = gpu::Environments::bytes_needed(scene);
                 const uint64_t per_pixel =
-                    RESERVE_BYTES_PER_PIXEL + (m_blend_scene ? gpu::TRANSPARENCY_BYTES_PER_PIXEL : 0);
+                    RESERVE_BYTES_PER_PIXEL + (m_blend_scene ? m_transparency.bytes_per_pixel() : 0);
                 const uint64_t reserve = std::max(target_bytes(), reserve_pixels * per_pixel) + shadow_bytes(scene);
                 const uint64_t fixed = geometry + environments + reserve;
                 const uint64_t budget = device.memory_budget;
@@ -762,9 +765,10 @@ namespace render
             gpu::WireLines m_wire;
             gpu::Post m_post;
             gpu::PoolReport *m_report;
-            bool m_blend_scene = false; // a material of the uploaded scene is blend class
-            uint64_t m_needed = 0;      // nodes the last frame needed
-            uint32_t m_growths = 0;     // of the pool since the upload
+            bool m_blend_scene = false;        // a material of the uploaded scene is blend class
+            bool m_transmission_scene = false; // and some of those are transmissive
+            uint64_t m_needed = 0;             // nodes the last frame needed
+            uint32_t m_growths = 0;            // of the pool since the upload
             gpu::TextureHandle m_pixels;
             gpu::BufferHandle m_readback;
             uint32_t m_capacity_width = 0; // of the output-size images

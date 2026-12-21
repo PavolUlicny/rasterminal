@@ -131,6 +131,7 @@ namespace render::gpu
         [[nodiscard]] ShadeVariant variant() const
         {
             ShadeVariant fragments = m_variant;
+            fragments.features = m_fragment_features;
             fragments.ao = false;
             fragments.inspect = frame::Inspect::None;
             fragments.edges = false;
@@ -152,6 +153,8 @@ namespace render::gpu
         // The device keeps pipelines until it is destroyed, so a variant is created once.
         std::vector<std::pair<ShadeVariant, PipelineHandle>> m_variants;
         ShadeVariant m_variant;
+        // What transparent fragments of the prepared frame compile; variant() puts them in.
+        ShadeFeatures m_fragment_features;
         PipelineHandle m_pipeline;
         TextureHandle m_radiance;
         uint32_t m_capacity_width = 0;

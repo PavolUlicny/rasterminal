@@ -95,8 +95,10 @@ namespace render::gpu
     void Transparency::release()
     {
         m_device->destroy(m_pool);
+        m_device->destroy(m_extras);
         m_device->destroy(m_heads);
         m_pool = {};
+        m_extras = {};
         m_heads = {};
         m_capacity = 0;
         m_head_capacity = 0;
@@ -111,13 +113,16 @@ namespace render::gpu
         {
             limit = std::min(limit, m_pool_limit);
         }
-        limit = std::min(limit, info.max_buffer_bytes);
-        return std::max<uint64_t>(std::min(limit / NODE_BYTES, MAX_NODES), 1);
+        const uint64_t node = NODE_BYTES + (m_transmission ? NODE_EXTRAS_BYTES : 0);
+        // Each buffer stays within the device's largest; the cap counts both.
+        const uint64_t buffer_nodes = info.max_buffer_bytes / NODE_BYTES;
+        return std::max<uint64_t>(std::min({ limit / node, buffer_nodes, MAX_NODES }), 1);
     }
 
     uint64_t Transparency::bytes() const
     {
-        return (m_capacity * NODE_BYTES) + (m_head_capacity * sizeof(uint32_t)) + sizeof(State);
+        const uint64_t node = NODE_BYTES + (m_transmission ? NODE_EXTRAS_BYTES : 0);
+        return (m_capacity * node) + (m_head_capacity * sizeof(uint32_t)) + sizeof(State);
     }
 
     PipelineHandle Transparency::pipeline_for(const ShadeVariant &variant, size_t key)
@@ -155,11 +160,20 @@ namespace render::gpu
     void Transparency::create_pool(uint64_t nodes)
     {
         m_device->destroy(m_pool);
+        m_device->destroy(m_extras);
         m_pool = {};
+        m_extras = {};
         m_capacity = 0;
         m_pool = m_device->create_buffer(
             { .size = nodes * NODE_BYTES, .usage = { .storage = true }, .name = "transparent nodes" }
         );
+        if (m_transmission)
+        {
+            m_extras = m_device->create_buffer(
+                { .size = nodes * NODE_EXTRAS_BYTES, .usage = { .storage = true }, .name = "transparent node extras" }
+            );
+            m_device->bind_storage_buffer(NODE_EXTRAS_BINDING, m_extras);
+        }
         m_capacity = nodes;
         m_device->bind_storage_buffer(NODES_BINDING, m_pool);
     }
@@ -308,6 +322,10 @@ namespace render::gpu
         {
             append.accesses.push_back({ .buffer = m_indices, .usage = Usage::Index });
         }
+        if (m_transmission)
+        {
+            append.accesses.push_back({ .buffer = m_extras, .usage = Usage::StorageWrite });
+        }
         append.accesses.insert(append.accesses.end(), m_append_reads.begin(), m_append_reads.end());
         append.record = [pipelines = m_group_pipelines, groups = m_groups, push = m_raster_push, indices = m_indices,
                          commands = m_commands, width = m_width, pulled, first_row, rows](Commands &c)
@@ -339,11 +357,16 @@ namespace render::gpu
                                .accesses = { { .buffer = m_count, .usage = Usage::HostRead } } });
     }
 
-    std::array<Access, 3> Transparency::lists() const
+    std::vector<Access> Transparency::lists() const
     {
-        return { { { .buffer = m_state, .usage = Usage::StorageRead },
-                   { .buffer = m_heads, .usage = Usage::StorageReadWrite },
-                   { .buffer = m_pool, .usage = Usage::StorageRead } } };
+        std::vector<Access> out = { { .buffer = m_state, .usage = Usage::StorageRead },
+                                    { .buffer = m_heads, .usage = Usage::StorageReadWrite },
+                                    { .buffer = m_pool, .usage = Usage::StorageRead } };
+        if (m_transmission)
+        {
+            out.push_back({ .buffer = m_extras, .usage = Usage::StorageRead });
+        }
+        return out;
     }
 
     uint64_t Transparency::counted() const

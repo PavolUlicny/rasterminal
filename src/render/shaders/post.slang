@@ -28,6 +28,7 @@ typealias sreal = float;
 #include "shared/background.slang"
 #include "shared/brdf.slang"
 #include "shared/styles.slang"
+#include "shared/backdrop.slang"
 #include "transparent_lists.slang"
 
 // Match render::BackgroundMode, frame::ToneMapper and render::EnvironmentSource.
@@ -61,6 +62,8 @@ static const uint SUPERSAMPLE = FIXED_SUPERSAMPLE;
 // The frame's Wireframe lines (gpu::WireLines), and whether its shading pass ran.
 [vk::constant_id(3)] const bool WIRE = false;
 [vk::constant_id(4)] const bool SHADED = true;
+// Whether the scene has transmission nodes (gpu::Post's transmission).
+[vk::constant_id(5)] const bool TRANSMISSION = false;
 static const uint OVERLAY_PACKED = 1;
 static const uint OVERLAY_VIEW = 2;
 
@@ -296,7 +299,7 @@ float4 transparent_sample(uint2 pixel)
     {
         float3 lf;
         float3 tf;
-        composite_list(head, lf, tf);
+        composite_list(head, TRANSMISSION, lf, tf);
         dim = (tf.x + tf.y + tf.z) / 3.0;
         // Additive layers can sum past the half range the stored radiance keeps to.
         l = min(lf + (tf * l), HALF_MAX);

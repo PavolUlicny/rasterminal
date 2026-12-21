@@ -1,10 +1,10 @@
 // The shading layer table: each layer's hooks in prep::Layer order, by hook kind. A hook runs under
-// a test of the material's layer mask, which is uniform per material. Adding a layer is its file,
-// its block size in LAYER_WORDS (src/render/gpu/scene_materials.cpp checks the sizes and hook kinds
-// against prep::LAYERS), the values it samples in LayerValues and a line under each kind of hook it
-// has. Only result hooks have a call site: shade.slang gains the surface and lobe ones with the
-// first layer that has such a hook, since even an empty call in the light loop raised NVIDIA's
-// register count. Needs shade.slang's LayerInputs, Slot and sample_slot.
+// a test of the material's layer mask, which is uniform per material, and of SCENE_LAYERS, so a
+// pipeline whose materials lack a layer compiles none of its code: even an empty call in the light
+// loop raised NVIDIA's register count. Adding a layer is its file, its block size in LAYER_WORDS
+// (src/render/gpu/scene_materials.cpp checks the sizes and hook kinds against prep::LAYERS), the
+// values it samples in LayerValues and a line under each kind of hook it has. Needs shade.slang's
+// LayerInputs, Surface, Slot and sample_slot.
 
 bool has_layer(uint mask, uint layer)
 {
@@ -30,6 +30,8 @@ Slot layer_slot(LayerInputs in, uint at, bool srgb)
 }
 
 #include "layers/lightmap.slang"
+#include "layers/transmission.slang"
+#include "layers/volume.slang"
 
 // What the hooks read: the material's layer mask and what the layers sampled. Every texture read
 // happens in fetch_layers, before lighting, so no hook keeps the pixel's triangle live through
@@ -38,11 +40,16 @@ struct LayerValues
 {
     uint mask;
     float3 lightmap;
+    float transmission;
+    float thickness;
+    uint volume; // the volume's block
 };
 
 // prep::Layer values: a material has layer k when bit k of its mask is set.
 static const uint LAYER_LIGHTMAP = 0;
-static const uint LAYER_WORDS[1] = { LIGHTMAP_WORDS };
+static const uint LAYER_TRANSMISSION = 1;
+static const uint LAYER_VOLUME = 2;
+static const uint LAYER_WORDS[3] = { LIGHTMAP_WORDS, TRANSMISSION_WORDS, VOLUME_WORDS };
 
 // The first word of `layer`'s block: the blocks of the material's layers follow each other from
 // its offset in prep::Layer order, as prep::layer_block finds them.
@@ -61,11 +68,49 @@ LayerValues fetch_layers(LayerInputs in)
     LayerValues values;
     values.mask = in.mask;
     values.lightmap = float3(1.0, 1.0, 1.0);
+    values.transmission = 0.0;
+    values.thickness = 0.0;
+    values.volume = 0;
     if (has_layer(in.mask, LAYER_LIGHTMAP))
     {
         values.lightmap = lightmap_fetch(in, layer_block(in, LAYER_LIGHTMAP));
     }
+    if (has_layer(in.mask, LAYER_TRANSMISSION))
+    {
+        values.transmission = transmission_fetch(in, layer_block(in, LAYER_TRANSMISSION));
+    }
+    if (has_layer(in.mask, LAYER_VOLUME))
+    {
+        values.volume = layer_block(in, LAYER_VOLUME);
+        values.thickness = volume_fetch(in, values.volume);
+    }
     return values;
+}
+
+// Before lighting: may change the surface.
+void surface_hooks(LayerValues values, inout Surface s)
+{
+    if (has_layer(values.mask, LAYER_TRANSMISSION))
+    {
+        transmission_surface_hook(values.transmission, s);
+    }
+    if (has_layer(values.mask, LAYER_VOLUME))
+    {
+        volume_surface_hook(values.volume, values.thickness, s);
+    }
+}
+
+// Per punctual light: radiance added to the reflected. `shifted` is the unit direction toward the
+// light from the volume's far side, `incoming` the light's radiance at the surface, shadowed
+// toward the light.
+float3 lobe_hooks(LayerValues values, Surface s, float3 shifted, float3 incoming)
+{
+    float3 out = float3(0.0, 0.0, 0.0);
+    if (has_layer(values.mask, LAYER_TRANSMISSION))
+    {
+        out += transmission_lobe_hook(s, shifted, incoming);
+    }
+    return out;
 }
 
 // After lighting: may change the lit radiance, emission included.

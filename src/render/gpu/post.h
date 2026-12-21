@@ -71,6 +71,8 @@ namespace render::gpu
         std::span<const Access> lists;
         uint32_t first_row = 0;
         uint32_t rows = 0;
+        // The lists may hold transmission nodes: the scene has transmissive materials.
+        bool transmission = false;
     };
 
     class Post
@@ -103,11 +105,12 @@ namespace render::gpu
       private:
         // The post variant by supersample factor, FXAA, fragment lists, overlay, Wireframe lines and
         // whether shading ran, created on first use.
-        [[nodiscard]] PipelineHandle
-        pipeline(uint32_t supersample, bool fxaa, bool lists, Overlay overlay, bool wire, bool shaded);
+        [[nodiscard]] PipelineHandle pipeline(
+            uint32_t supersample, bool fxaa, bool lists, Overlay overlay, bool wire, bool shaded, bool transmission
+        );
 
         Device *m_device;
-        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 3 * 2 * 2> m_pipelines{};
+        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 3 * 2 * 2 * 2> m_pipelines{};
         PipelineHandle m_fxaa;
         TextureHandle m_noise;
         TextureHandle m_plane;

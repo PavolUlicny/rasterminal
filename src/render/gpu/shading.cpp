@@ -3,6 +3,7 @@
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
+#include "src/prep/material.h"
 #include "src/render/gpu/environments.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_geometry.h"
@@ -30,6 +31,9 @@ namespace render::gpu
 {
     namespace
     {
+        // The Solid and Unlit styles read transmission's factor alone, for the background's weight.
+        constexpr uint32_t TRANSMISSION_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
+
         using float4 = std::array<float, 4>;
 
         // The per-frame values of shade.slang's Frame.
@@ -267,7 +271,10 @@ namespace render::gpu
             return (draw.draw_class == frame::DrawClass::Points || draw.draw_class == frame::DrawClass::Lines) &&
                    draw.instance_count > 0;
         };
-        m_variant = { .features = materials.features(look.textures),
+        const ShadeFeatures opaque = materials.features(look.textures, false);
+        const ShadeFeatures blend = materials.features(look.textures, true);
+        m_fragment_features = blend;
+        m_variant = { .features = opaque,
                       .shadows = maps > 0,
                       .ground = ground,
                       .ao = inputs.ao.index != 0,
@@ -278,6 +285,7 @@ namespace render::gpu
         {
         case frame::Style::Solid:
             m_variant.features = {};
+            m_fragment_features = { .layers = blend.layers & TRANSMISSION_LAYER };
             m_variant.style = frame::Style::Solid;
             m_variant.solid_lighting = look.solid_lighting;
             m_variant.solid_color = look.solid_color;
@@ -286,6 +294,7 @@ namespace render::gpu
         case frame::Style::Unlit:
         case frame::Style::Wireframe:
             m_variant.features = {};
+            m_fragment_features = { .layers = blend.layers & TRANSMISSION_LAYER };
             m_variant.style = frame::Style::Unlit;
             break;
         case frame::Style::Pbr:
@@ -297,7 +306,9 @@ namespace render::gpu
         if (look.inspect != frame::Inspect::None)
         {
             const bool normals = look.inspect == frame::Inspect::Normals;
-            m_variant.features = { .normal_maps = normals && materials.features(look.textures).normal_maps };
+            // Blend materials join the visibility raster in these views.
+            m_variant.features = { .normal_maps = normals && (opaque.normal_maps || blend.normal_maps) };
+            m_fragment_features = {};
             m_variant.style = frame::Style::Pbr;
             m_variant.solid_lighting = frame::SolidLighting::Studio;
             m_variant.solid_color = frame::SolidColor::Material;
@@ -335,6 +346,12 @@ namespace render::gpu
         if (shades && env.specular.index != 0 && !has_table)
         {
             throw std::invalid_argument("the scene has image-based light but no BRDF table");
+        }
+        // Transmission's background weight reads the table with or without image light.
+        if (shades && (m_fragment_features.layers & TRANSMISSION_LAYER) != 0 && m_variant.style == frame::Style::Pbr &&
+            !has_table)
+        {
+            throw std::invalid_argument("the scene has transmission but no BRDF table");
         }
         const bool image_light = env.specular.index != 0 && has_table;
 
@@ -431,9 +448,14 @@ namespace render::gpu
         {
             m_reads.push_back({ .buffer = m_node_colors, .usage = Usage::StorageRead });
         }
+        const bool transmission =
+            (m_fragment_features.layers & TRANSMISSION_LAYER) != 0 && m_variant.style == frame::Style::Pbr;
         if (image_light)
         {
             m_reads.push_back({ .texture = env.specular, .usage = Usage::Sampled });
+        }
+        if (image_light || (transmission && has_table))
+        {
             m_reads.push_back({ .texture = inputs.environments->brdf_table(), .usage = Usage::Sampled });
         }
         m_accesses = { { .texture = inputs.ids, .usage = Usage::StorageRead },

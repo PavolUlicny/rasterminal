@@ -5,11 +5,14 @@
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
 #include "src/platform/progress.h"
+#include "src/platform/thread_pool.h"
+#include "src/prep/environment.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
 #include "src/render/gpu/transparency.h"
 #include "src/render/image.h"
+#include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
 
@@ -18,6 +21,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <optional>
@@ -224,6 +228,7 @@ namespace
         D3 color;
         double alpha = 0.0;
         BlendMode mode = BlendMode::Blend;
+        D3 weight = { 0.0, 0.0, 0.0 }; // the background's weight through a transmission fragment
     };
 
     Fragment fragment_of(const prep::Material &m)
@@ -249,6 +254,12 @@ namespace
         {
             for (size_t c = 0; c < 3; ++c)
             {
+                if (f.mode == BlendMode::Transmission)
+                {
+                    lf.at(c) += tf.at(c) * f.alpha * f.color.at(c);
+                    tf.at(c) *= (1.0 - f.alpha) + (f.alpha * f.weight.at(c));
+                    continue;
+                }
                 if (f.mode == BlendMode::Multiply)
                 {
                     tf.at(c) *= 1.0 + ((f.color.at(c) - 1.0) * f.alpha);
@@ -864,7 +875,223 @@ TEST(gpu_transparency, no_blend_draws)
 
     scene.materials.push_back(glass({ 1.0, 0.0, 0.0 }, 0.5, BlendMode::Blend));
     upload(gpu, scene);
-    ASSERT_EQ(gpu.limits().target_bytes_per_pixel, 28U + render::gpu::TRANSPARENCY_BYTES_PER_PIXEL);
+    ASSERT_EQ(gpu.limits().target_bytes_per_pixel, 28U + render::gpu::transparency_bytes_per_pixel(false));
     ASSERT_TRUE(pixels_of(gpu.render(f)) == base);
     ASSERT_EQ(report.capacity, uint64_t{ 0 });
+}
+
+namespace
+{
+    // A material's layer block as the layer table stores it.
+    template <class Params> void append_block(std::vector<uint32_t> &table, const Params &params)
+    {
+        const size_t at = table.size();
+        table.resize(at + prep::block_words<Params>());
+        std::memcpy(table.data() + at, &params, sizeof(Params));
+    }
+
+    // `m` letting `transmission` of the light through, covered as `coverage` says, with its block
+    // appended to `scene`'s layer table.
+    prep::Material
+    transmissive(prep::Material m, double transmission, prep::AlphaClass coverage, prep::PreparedScene &scene)
+    {
+        m.alpha_class = prep::AlphaClass::Blend;
+        m.blend_mode = BlendMode::Transmission;
+        m.coverage = coverage;
+        m.layer_mask |= 1U << static_cast<uint32_t>(prep::Layer::Transmission);
+        m.layer_offset = static_cast<uint32_t>(scene.layer_table.size());
+        append_block(scene.layer_table, prep::TransmissionParams{ .factor = static_cast<float>(transmission) });
+        scene.transmission.present = true;
+        return m;
+    }
+
+    // The node's coverage, stored as a unorm8 code.
+    double coverage_code(double a)
+    {
+        return std::floor((a * 255.0) + 0.5) / 255.0;
+    }
+
+    // A transmission fragment under the Unlit style: the base color c lets t through tinted by c
+    // and shows (1 - t) c.
+    Fragment unlit_transmission(const D3 &c, double t, double a)
+    {
+        return { { (1.0 - t) * c[0], (1.0 - t) * c[1], (1.0 - t) * c[2] },
+                 coverage_code(a),
+                 BlendMode::Transmission,
+                 { t * c[0], t * c[1], t * c[2] } };
+    }
+
+    // A dielectric with nothing but transmission, smooth or with `roughness`.
+    prep::Material dielectric(const D3 &color, double roughness = 0.0)
+    {
+        prep::Material m;
+        m.base_color = { static_cast<float>(color[0]), static_cast<float>(color[1]), static_cast<float>(color[2]),
+                         1.0f };
+        m.metallic = 0.0f;
+        m.roughness = static_cast<float>(roughness);
+        return m;
+    }
+
+    D3 decoded(const Pixel &p)
+    {
+        return { ref::srgb_decode(p[0] / 255.0), ref::srgb_decode(p[1] / 255.0), ref::srgb_decode(p[2] / 255.0) };
+    }
+} // namespace
+
+// Transmission layers composite exactly among blend fragments: each adds its coverage of S and
+// scales T by (1 - a) + a W, front to back with the others. The Unlit style makes S and W the
+// base color's shares, values the nodes store exactly.
+TEST(gpu_transparency, transmission_composite)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene;
+    scene.meshes = { square(-3.0), square(-2.5), square(-2.0), square(-1.5) };
+    const D3 near_color = { 0.25, 0.5, 0.75 };
+    const D3 far_color = { 1.0, 0.5, 0.25 };
+    const prep::Material front = glass({ 0.5, 0.25, 0.125 }, 0.5, BlendMode::Blend);
+    scene.materials = { unlit(OPAQUE_COLOR) };
+    scene.materials.push_back(transmissive(unlit(far_color, 0.5), 0.75, prep::AlphaClass::Blend, scene));
+    scene.materials.push_back(transmissive(unlit(near_color), 0.5, prep::AlphaClass::Opaque, scene));
+    scene.materials.push_back(front);
+    upload(gpu, scene);
+    frame::FrameDesc f = frame_of(BACKGROUND);
+    f.look.style = frame::Style::Unlit;
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        add_draw(f, i, i, class_of(scene.materials[i]));
+    }
+    const Pixels image = pixels_of(gpu.render(f));
+    const std::vector<Fragment> fragments = { fragment_of(front), unlit_transmission(near_color, 0.5, 1.0),
+                                              unlit_transmission(far_color, 0.75, 0.5) };
+    const D3 want = display(composite(fragments, OPAQUE_COLOR, { 0.0, 0.0, 0.0 }), BACKGROUND);
+    expect_codes(image.at(CX, CY), want, 1, "transmission among blend glass");
+
+    // Without the opaque square, the background shows through every layer.
+    frame::FrameDesc open = frame_of(BACKGROUND);
+    open.look.style = frame::Style::Unlit;
+    for (uint32_t i = 1; i < 4; ++i)
+    {
+        add_draw(open, i, i, class_of(scene.materials[i]));
+    }
+    const Pixels through = pixels_of(gpu.render(open));
+    const D3 want_through = display(composite(fragments, { 0.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0 }), BACKGROUND);
+    expect_codes(through.at(CX, CY), want_through, 1, "transmission over the background");
+}
+
+// A masked transmissive surface below its cutoff appends nothing; above it, it covers fully
+// whatever its opacity.
+TEST(gpu_transparency, transmission_mask_coverage)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene;
+    scene.meshes = { square(-2.0, 10.0, -10.0), square(-2.0, 10.0, 10.0) };
+    const D3 color = { 0.25, 0.5, 0.75 };
+    scene.materials.push_back(transmissive(unlit(color, 0.25), 0.5, prep::AlphaClass::Mask, scene));
+    scene.materials.push_back(transmissive(unlit(color, 0.75), 0.5, prep::AlphaClass::Mask, scene));
+    upload(gpu, scene);
+    frame::FrameDesc f = frame_of(BACKGROUND);
+    f.look.style = frame::Style::Unlit;
+    add_draw(f, 0, 0, frame::DrawClass::Blend);
+    add_draw(f, 1, 1, frame::DrawClass::Blend);
+    const Pixels image = pixels_of(gpu.render(f));
+    const D3 background = display(composite({}, { 0.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0 }), BACKGROUND);
+    expect_codes(image.at(CX / 2, CY), background, 1, "below the cutoff");
+    const D3 covered =
+        display(composite({ unlit_transmission(color, 0.5, 1.0) }, { 0.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0 }), BACKGROUND);
+    expect_codes(image.at(CX + (CX / 2), CY), covered, 1, "above the cutoff");
+}
+
+// The Solid style shows transmission as its own color over the background, unrefracted and
+// untinted with neutral color: (1 - t) times the opaque surface's color plus t times the background.
+TEST(gpu_transparency, transmission_solid_style)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene;
+    scene.meshes = { square(-2.0) };
+    const prep::Material surface = dielectric({ 0.25, 0.5, 0.75 }, 0.5);
+    scene.materials = { surface };
+    scene.materials.push_back(transmissive(surface, 0.5, prep::AlphaClass::Opaque, scene));
+    upload(gpu, scene);
+    frame::FrameDesc f = frame_of(BACKGROUND);
+    f.look.style = frame::Style::Solid;
+    f.look.solid_color = frame::SolidColor::Neutral;
+    add_draw(f, 0, 0, frame::DrawClass::Opaque);
+    const D3 solid = decoded(pixels_of(gpu.render(f)).at(CX, CY));
+    f.draws[0].material = 1;
+    f.draws[0].draw_class = frame::DrawClass::Blend;
+    const Pixels image = pixels_of(gpu.render(f));
+    D3 want{};
+    for (size_t c = 0; c < 3; ++c)
+    {
+        want.at(c) = (0.5 * solid.at(c)) + (0.5 * ref::srgb_decode(BACKGROUND.at(c)));
+    }
+    expect_codes(image.at(CX, CY), want, 1, "solid transmission");
+}
+
+// Under PBR the background's weight is the albedo times what the dielectric's specular lobes
+// leave, read from the BRDF table with or without image light; metals let nothing through. Two
+// backgrounds isolate the weight from the surface's own light.
+TEST(gpu_transparency, transmission_background_weight)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene;
+    scene.meshes = { square(-2.0, 10.0, -10.0), square(-2.0, 10.0, 10.0) };
+    const D3 albedo = { 1.0, 0.5, 0.25 };
+    prep::Material metal = dielectric(albedo);
+    metal.metallic = 1.0f;
+    scene.materials.push_back(transmissive(dielectric(albedo), 1.0, prep::AlphaClass::Opaque, scene));
+    scene.materials.push_back(transmissive(metal, 1.0, prep::AlphaClass::Opaque, scene));
+    platform::ThreadPool pool(1);
+    scene.brdf_table = prep::brdf_table(&pool);
+    upload(gpu, scene);
+    const auto render_over = [&](const D3 &background)
+    {
+        frame::FrameDesc f = frame_of(background);
+        add_draw(f, 0, 0, frame::DrawClass::Blend);
+        add_draw(f, 1, 1, frame::DrawClass::Blend);
+        return pixels_of(gpu.render(f));
+    };
+    const Pixels white = render_over({ 1.0, 1.0, 1.0 });
+    const Pixels black = render_over({ 0.0, 0.0, 0.0 });
+
+    const uint32_t x = CX / 2;
+    const double ndc_x = ((2.0 * (x + 0.5)) / WIDTH) - 1.0;
+    const double ndc_y = ((2.0 * (CY + 0.5)) / HEIGHT) - 1.0;
+    const double tan_half = std::tan(static_cast<double>(YFOV) / 2.0);
+    const D3 ray = { ndc_x * tan_half * WIDTH / HEIGHT, ndc_y * tan_half, -1.0 };
+    const double n_dot_v = 1.0 / std::sqrt((ray[0] * ray[0]) + (ray[1] * ray[1]) + 1.0);
+    const std::array<double, 2> table = render_test::table_at(*scene.brdf_table, n_dot_v, 0.03);
+    const double f0 = ref::f0_from_ior(1.5);
+    const double single = ref::fss_ess(f0, 0.03, n_dot_v, table[0], table[1]);
+    const double remainder = 1.0 - single - ref::fms_ems(f0, single, table[0], table[1]);
+    const D3 on_white = decoded(white.at(x, CY));
+    const D3 on_black = decoded(black.at(x, CY));
+    for (size_t c = 0; c < 3; ++c)
+    {
+        ASSERT_NEAR(on_white.at(c) - on_black.at(c), albedo.at(c) * remainder, 0.01);
+    }
+    ASSERT_TRUE(white.at(CX + (CX / 2), CY) == black.at(CX + (CX / 2), CY));
+}
+
+// Scenes with transmission keep each node's extras beside the pool.
+TEST(gpu_transparency, transmission_extras)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene;
+    scene.meshes = { square(-2.0) };
+    scene.materials = { glass({ 1.0, 0.0, 0.0 }, 0.5, BlendMode::Blend) };
+    upload(gpu, scene);
+    const uint64_t without = gpu.limits().target_bytes_per_pixel;
+    scene.materials.push_back(transmissive(unlit({ 0.5, 0.5, 0.5 }), 0.5, prep::AlphaClass::Opaque, scene));
+    upload(gpu, scene);
+    ASSERT_EQ(
+        gpu.limits().target_bytes_per_pixel - without,
+        uint64_t{ render::gpu::transparency_bytes_per_pixel(true) - render::gpu::transparency_bytes_per_pixel(false) }
+    );
+    ASSERT_EQ(render::gpu::transparency_bytes_per_pixel(true), 4U + 8U);
 }

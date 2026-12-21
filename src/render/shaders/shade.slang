@@ -22,6 +22,7 @@ typealias sreal = float;
 
 #include "shared/brdf.slang"
 #include "shared/ibl.slang"
+#include "shared/transmission.slang"
 #include "shared/sh.slang"
 #include "shared/lights.slang"
 #include "shared/material.slang"
@@ -161,6 +162,15 @@ struct Surface
     float occlusion; // the material's weight of indirect light
     float3 n;        // unit, on the eye's side
     float3 v;        // unit, toward the eye
+    // The share of the diffuse lobe left after the layers took theirs.
+    float diffuse_weight;
+    float transmission;
+    // The volume behind the surface: its thickness in mesh units, its attenuation distance (0 for
+    // infinity) and color, and the world length of the refracted ray through it.
+    float thickness;
+    float attenuation_distance;
+    float3 attenuation_color;
+    float path;
 };
 
 // What a layer hook reads besides the surface: the pixel's triangle for its texture slots, the
@@ -188,7 +198,9 @@ float3 reflected(Surface s, float3 l, float3 incoming)
     {
         return brdf_direct_specular(s.albedo, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h) * incoming;
     }
-    return brdf_direct(s.albedo, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h, 1.0) * incoming;
+    return brdf_direct(
+               s.albedo, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h, s.diffuse_weight) *
+           incoming;
 }
 
 float3 to_environment(Frame f, float3 d)
@@ -465,6 +477,11 @@ struct Shaded
 {
     float3 color;  // radiance, or the base color when unlit; unclamped
     float opacity; // the resolved opacity when asked for, else 1
+    // Transmissive surfaces only: the weight of the background seen through them, its offset in
+    // render pixels where they refract, and the roughness that blurs it.
+    float3 weight;
+    float2 offset;
+    float blur;
 };
 
 Clip clip_of_frame(Frame f)
@@ -606,6 +623,43 @@ float3 mapped_normal(Triangle t, Material m, VertexNormal normal, float3 n)
     return n;
 }
 
+LayerInputs layer_inputs(Frame f, Triangle t, Material m)
+{
+    LayerInputs layers;
+    layers.primitive = t.primitive;
+    layers.c = t.c;
+    layers.mask = m.flags.y & SCENE_LAYERS;
+    layers.offset = m.flags.z;
+    layers.texture_count = f.slots.z;
+    return layers;
+}
+
+// The transmission factor at the surface, 0 without the layer.
+float transmission_at(Frame f, Triangle t, Material m)
+{
+    const LayerInputs layers = layer_inputs(f, t, m);
+    if (!has_layer(layers.mask, LAYER_TRANSMISSION))
+    {
+        return 0.0;
+    }
+    return transmission_fetch(layers, layer_block(layers, LAYER_TRANSMISSION));
+}
+
+// The render-pixel offset from camera-relative point `p` to `p + ray` on screen: 0 when the ray's
+// end is at or behind the eye's plane, and kept within twice the render's larger side.
+float2 refraction_offset(Frame f, float3 p, float3 ray)
+{
+    const Clip clip = clip_of_frame(f);
+    const float3 entry = clip_of(clip, p);
+    const float3 exit = clip_of(clip, p + ray);
+    if (!(exit.z > entry.z * 1e-3))
+    {
+        return float2(0.0, 0.0);
+    }
+    const float limit = 2.0 * max(clip.size.x, clip.size.y);
+    return clamp(pixel_of(exit, clip.size) - pixel_of(entry, clip.size), -limit, limit);
+}
+
 // The reconstructed surface shaded as its material, the frame's lights and the frame's style say.
 // Without `lit` it stops at the base color, as multiply-mode fragments store it in every style.
 // `ao` is the pixel's ambient visibility, read with FRAME_AO only.
@@ -622,18 +676,33 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
 
     const Material m = materials[t.draw.material];
     Shaded out;
+    out.weight = float3(0.0, 0.0, 0.0);
+    out.offset = float2(0.0, 0.0);
+    out.blur = 0.0;
+    // The Solid and Unlit styles show transmission as the style's color over the background tinted
+    // by the albedo they show, unrefracted.
     if (lit && FRAME_STYLE == STYLE_SOLID)
     {
         out.opacity = opacity ? opacity_at(m, primitive, c, local) : 1.0;
         const float3 n =
             t.impostor ? t.n : facing_normal(vertex_normal(instance, local + primitive.first_normal, c, p0, p1, p2), c);
         out.color = solid_radiance(f, m, instance_index, n, p, ao);
+        const float transmission = transmission_at(f, t, m);
+        out.weight = transmission * (SOLID_COLOR == COLOR_MATERIAL ? m.base_color.xyz : float3(1.0, 1.0, 1.0));
+        out.color *= 1.0 - transmission;
         return out;
     }
     const float4 base_color = base_color_at(t, m);
     out.color = base_color.xyz;
     out.opacity = opacity ? opacity_at(m, primitive, c, local) : 1.0;
-    if (!lit || FRAME_STYLE == STYLE_UNLIT || (SCENE_UNLIT && (m.flags.x & MATERIAL_UNLIT) != 0))
+    if (lit && FRAME_STYLE == STYLE_UNLIT)
+    {
+        const float transmission = transmission_at(f, t, m);
+        out.weight = transmission * base_color.xyz;
+        out.color *= 1.0 - transmission;
+        return out;
+    }
+    if (!lit || (SCENE_UNLIT && (m.flags.x & MATERIAL_UNLIT) != 0))
     {
         return out;
     }
@@ -695,13 +764,26 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     }
     const float3 emissive = m.emissive_ior.xyz * sample_slot(primitive, c, m.emissive_texture).xyz;
 
-    LayerInputs layers;
-    layers.primitive = primitive;
-    layers.c = c;
-    layers.mask = m.flags.y & SCENE_LAYERS;
-    layers.offset = m.flags.z;
-    layers.texture_count = f.slots.z;
-    const LayerValues fetched = fetch_layers(layers);
+    const LayerValues fetched = fetch_layers(layer_inputs(f, t, m));
+    s.diffuse_weight = 1.0;
+    s.transmission = 0.0;
+    s.thickness = 0.0;
+    s.attenuation_distance = 0.0;
+    s.attenuation_color = float3(1.0, 1.0, 1.0);
+    s.path = 0.0;
+    surface_hooks(fetched, s);
+    const bool transmissive = has_layer(fetched.mask, LAYER_TRANSMISSION);
+    // The refracted ray through the volume to its far side, camera-relative; 0 on thin surfaces.
+    float3 ray = float3(0.0, 0.0, 0.0);
+    if (transmissive && has_layer(fetched.mask, LAYER_VOLUME))
+    {
+        const float3 r0 = instance.rows[0].xyz;
+        const float3 r1 = instance.rows[1].xyz;
+        const float3 r2 = instance.rows[2].xyz;
+        const float3 d = refraction_direction(s.n, s.v, s.ior);
+        s.path = world_thickness(s.thickness, cross(r1, r2), cross(r2, r0), cross(r0, r1), dot(r0, cross(r1, r2)), d);
+        ray = d * s.path;
+    }
 
     float3 direct = float3(0.0, 0.0, 0.0);
     float3 ambient = float3(0.0, 0.0, 0.0);
@@ -714,16 +796,44 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
             continue;
         }
         Incident in = incident(light, p, s.n);
+        // The light transmission lets through: it may arrive from behind the surface.
+        float3 through = in.radiance;
         const uint map = light.kind.w;
         if (FRAME_SHADOWS && map != NONE)
         {
             // A receiver facing away from the light is in its own shadow, and one the light does
             // not reach takes nothing from it either way.
             const float facing = dot(surface_normal, in.l);
-            const bool reached = facing > 0.0 && any(in.radiance > 0.0);
-            in.radiance *= reached ? shadow_visibility(shadow_maps[map], q, surface_normal, facing) : 0.0;
+            if (transmissive)
+            {
+                // Transmission's receiver faces the light, from whichever side it is on.
+                const float3 toward = facing < 0.0 ? -surface_normal : surface_normal;
+                const float vis = any(in.radiance > 0.0)
+                                      ? shadow_visibility(shadow_maps[map], q, toward, abs(facing))
+                                      : 0.0;
+                through = in.radiance * vis;
+                in.radiance *= facing > 0.0 ? vis : 0.0;
+            }
+            else
+            {
+                const bool reached = facing > 0.0 && any(in.radiance > 0.0);
+                in.radiance *= reached ? shadow_visibility(shadow_maps[map], q, surface_normal, facing) : 0.0;
+            }
         }
         direct += reflected(s, in.l, in.radiance);
+        if (transmissive)
+        {
+            // Point and spot lights shine through from the volume's far side; directional ones
+            // are at infinity, where the shift is nothing.
+            float3 shifted = in.l;
+            if (light.kind.x != LIGHT_DIRECTIONAL)
+            {
+                const float3 to_light = light.position.xyz - (p + ray);
+                const float length2 = dot(to_light, to_light);
+                shifted = length2 > 0.0 ? to_light * rsqrt(length2) : in.l;
+            }
+            direct += lobe_hooks(fetched, s, shifted, through);
+        }
     }
 
     // Ambient lights are indirect light: the occlusion weight applies to them as to the image light.
@@ -732,7 +842,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     const float occlusion = FRAME_AO ? min(s.occlusion, ao) : s.occlusion;
     const float3 diffuse =
         s.specular_glossiness ? specular_glossiness_diffuse(s.albedo, s.f0) : s.albedo * (1.0 - s.metallic);
-    direct += ambient * diffuse * occlusion;
+    direct += ambient * diffuse * (s.diffuse_weight * occlusion);
 
     float3 indirect = float3(0.0, 0.0, 0.0);
     if (f.counts.w != 0)
@@ -745,7 +855,9 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
                                        .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), reflection,
                                                     clamped * (SPECULAR_LEVELS - 1.0))
                                        .xyz;
-        const float2 table = bindless_texture(f.slots.y).SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), float2(n_dot_v, clamped), 0.0).xy;
+        const float2 table = bindless_texture(f.slots.y)
+                                 .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), float2(n_dot_v, clamped), 0.0)
+                                 .xy;
         const float3 turned = to_environment(f, s.n);
         float3 irradiance = sh_irradiance(sh_of(f.irradiance), turned);
         if (FRAME_SHADOWS && f.shadows.y != NONE)
@@ -762,11 +874,27 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         }
         else
         {
-            image = ibl_radiance(s.albedo, s.metallic, clamped, s.ior, n_dot_v, table.x, table.y, prefiltered, irradiance, 1.0);
+            image = ibl_radiance(s.albedo, s.metallic, clamped, s.ior, n_dot_v, table.x, table.y, prefiltered, irradiance,
+                                 s.diffuse_weight);
         }
         indirect = image * f.scales.x * occlusion;
     }
 
+    if (transmissive)
+    {
+        // The background's weight through the surface, read from the BRDF table with or without
+        // image light.
+        const float clamped = max(s.roughness, 0.03);
+        const float n_dot_v = clamp(dot(s.n, s.v), 1e-4, 1.0);
+        const float2 table = bindless_texture(f.slots.y)
+                                 .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), float2(n_dot_v, clamped), 0.0)
+                                 .xy;
+        const float3 tint = s.albedo * volume_attenuation(s.attenuation_color, s.attenuation_distance, s.path);
+        const float remainder = dielectric_remainder(clamped, s.ior, n_dot_v, table.x, table.y);
+        out.weight = saturate(tint * ((1.0 - s.metallic) * s.transmission * remainder * occlusion));
+        out.offset = refraction_offset(f, p, ray);
+        out.blur = apply_ior_to_roughness(s.roughness, s.ior);
+    }
     out.color = result_hooks(fetched, emissive + direct + indirect);
     return out;
 }

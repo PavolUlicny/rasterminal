@@ -310,6 +310,12 @@ namespace render::gpu
                                .specular_texture = slot(m.specular_texture, true),
                                .glossiness_texture = slot(m.glossiness_texture, false),
                                .opacity_texture = slot(opacity_slot(m), false) };
+        if (m.blend_mode == prep::BlendMode::Transmission)
+        {
+            record.flags[0] |= m.coverage == prep::AlphaClass::Mask    ? MATERIAL_COVERAGE_MASK
+                               : m.coverage == prep::AlphaClass::Blend ? MATERIAL_COVERAGE_BLEND
+                                                                       : 0U;
+        }
         if (m.specular_glossiness)
         {
             record.flags[0] |= MATERIAL_SPECULAR_GLOSSINESS;
@@ -576,11 +582,21 @@ namespace render::gpu
             [&](const prep::Material &m) { return material_record(scene, m, m_image_slots); }
         );
         m_count = static_cast<uint32_t>(packed.size());
-        m_features = shade_features(packed);
+        const auto by_class = [&](std::span<const MaterialRecord> records, size_t first)
+        {
+            std::array<std::vector<MaterialRecord>, 2> classes;
+            for (size_t i = 0; i < records.size(); ++i)
+            {
+                classes.at(scene.materials[i].alpha_class == prep::AlphaClass::Blend ? 1 : 0).push_back(records[i]);
+            }
+            m_features.at(first) = shade_features(classes[0]);
+            m_features.at(first + 1) = shade_features(classes[1]);
+        };
+        by_class(packed, 0);
         m_texture_count = static_cast<uint32_t>(textures.size());
         m_records = table(std::as_bytes(std::span(packed)), "materials");
         std::ranges::transform(packed, packed.begin(), untextured);
-        m_untextured_features = shade_features(packed);
+        by_class(packed, 2);
         m_untextured = table(std::as_bytes(std::span(packed)), "untextured materials");
         m_texture_table = table(std::as_bytes(std::span(textures)), "texture table");
         m_layer_table = table(std::as_bytes(std::span(scene.layer_table)), "layer table");
