@@ -139,7 +139,8 @@ namespace render::cpu
         Layers,
         // The first run: the fragments behind the pixel's first refracting one, or all of them
         // without one, over the opaque result, with the depth of the nearest one composited, or
-        // else the opaque depth, in TileRadiance::backdrop_depth.
+        // else the opaque depth, in TileRadiance::backdrop_depth, and the refracting one's depth,
+        // or else 0, in TileRadiance::refracting_depth.
         Backdrop,
         // The second run: the fragments in front of the first refracting one as layers, then that
         // one over ShadeFrame::backdrop; pixels without one as Layers.
@@ -290,7 +291,7 @@ namespace render::cpu
         // The transparent resolve: composites each pixel's shaded fragments front to back over what
         // shade_tile wrote, in the order of depth, then instance, then primitive, as `mode` says,
         // and writes L and the per-channel T of every pixel of the arena's rows to `radiance`, whose
-        // tg and tb are set, and in the Backdrop mode its backdrop_depth. Pixels without geometry
+        // tg and tb are set, and in the Backdrop mode its backdrop_depth and refracting_depth. Pixels without geometry
         // start at L = 0, T = 1. Returns whether a pixel has a refracting fragment, which only the
         // Backdrop and Refract modes look for.
         bool(RASTERMINAL_KERNEL_CALL *resolve_fragments)(

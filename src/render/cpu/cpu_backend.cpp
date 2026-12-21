@@ -62,8 +62,8 @@ namespace render
         // thread stacks and the scene share and fragment, so half of a larger machine's memory
         // passes the fit check and then fails to allocate.
         constexpr uint64_t ADDRESS_SPACE_BUDGET_32 = uint64_t{ 1 } << 30U;
-        // A transparent fragment and its index in the composite's order, and in scenes with
-        // transmission its extras.
+        // A transparent fragment and its index in the composite's order. Scenes with transmission
+        // add its extras (arena_limit).
         constexpr uint64_t FRAGMENT_BYTES = sizeof(cpu::Fragment) + sizeof(uint32_t);
         // Rows of a backdrop level one mip range fills.
         constexpr size_t MIP_ROWS = 8;
@@ -752,26 +752,20 @@ namespace render
                 {
                     return false;
                 }
-                // The capacity chain is at least as tall as the frame's, so the frame's levels fit it.
-                const uint32_t levels = plan.built_top + 1;
-                const uint32_t width = std::max(view.render_width, m_backdrop_width);
-                const uint32_t height = std::max(view.render_height, m_backdrop_height);
-                const uint32_t room = std::max(levels, m_backdrop_levels);
-                if (width != m_backdrop_width || height != m_backdrop_height || room != m_backdrop_levels)
+                const uint32_t width = view.render_width;
+                const uint32_t height = view.render_height;
+                const BackdropLayout layout = backdrop_layout(width, height, width, height, plan.built_top + 1);
+                const auto texels = static_cast<size_t>(layout.texels) * 2;
+                const size_t pixels = size_t{ width } * height;
+                if (texels > m_backdrop_texels.capacity() || pixels > m_backdrop_depth.capacity())
                 {
                     // Freed first: the old contents need not survive, and holding both would add the
-                    // old buffer to the peak.
+                    // old buffers to the peak.
                     release_backdrop();
-                    const BackdropLayout capacity = backdrop_layout(width, height, width, height, room);
-                    fit(m_backdrop_texels, static_cast<size_t>(capacity.texels) * 2);
-                    fit(m_backdrop_depth, size_t{ width } * height);
-                    fit(m_refracting_depth, size_t{ width } * height);
-                    m_backdrop_width = width;
-                    m_backdrop_height = height;
-                    m_backdrop_levels = room;
                 }
-                const BackdropLayout layout =
-                    backdrop_layout(view.render_width, view.render_height, width, height, levels);
+                fit(m_backdrop_texels, texels);
+                fit(m_backdrop_depth, pixels);
+                fit(m_refracting_depth, pixels);
                 m_backdrop = cpu::Backdrop{ .texels = m_backdrop_texels.data(),
                                             .depth = m_backdrop_depth.data(),
                                             .refracting_depth = m_refracting_depth.data(),
@@ -794,9 +788,6 @@ namespace render
                 release(m_refracting_depth);
                 release(m_tile_refracts);
                 release(m_refracting);
-                m_backdrop_width = 0;
-                m_backdrop_height = 0;
-                m_backdrop_levels = 0;
                 m_backdrop = {};
             }
 
@@ -914,8 +905,9 @@ namespace render
             // The tile's transparent fragments, rastered against the depth raster_tile left,
             // shaded and resolved as `resolve` says over the radiance shade_tile wrote, which then
             // holds per-channel transmittance in planes 3 to 5, and in the backdrop resolve the
-            // backdrop's depth in plane 6. False when the tile has none, which leaves the radiance
-            // as it was. Sets `refracting` when a pixel has a refracting fragment.
+            // backdrop's depth in plane 6 and the refracting fragment's in plane 7. False when the
+            // tile has none, which leaves the radiance as it was. Sets `refracting` when a pixel has
+            // a refracting fragment.
             bool transparency(
                 const cpu::ShadeFrame &shade,
                 const cpu::TileJob &tile,
@@ -1106,16 +1098,13 @@ namespace render
             std::array<int32_t, size_t{ cpu::NOISE_SIZE } * cpu::NOISE_SIZE> m_noise{};
             std::vector<SlotScratch> m_slots; // per pool slot
             bool m_blended = false;           // the last frame had blend draws
-            // The refraction backdrop (cpu::Backdrop) of refracting frames: every level's texels,
-            // then one depth per render pixel, sized to the largest render since release_targets
-            // and the most levels a frame built, as a capacity chain (backdrop_layout); empty in
-            // other scenes.
+            // The refraction backdrop (cpu::Backdrop) of refracting frames: every level's texels
+            // (backdrop_layout), the depth of each render pixel's nearest content behind its
+            // refracting fragment, and the refracting fragment's depth. They keep the largest
+            // frame's allocation since release_targets, and are empty in other scenes.
             std::vector<uint32_t> m_backdrop_texels;
             std::vector<float> m_backdrop_depth;
             std::vector<float> m_refracting_depth;
-            uint32_t m_backdrop_width = 0;
-            uint32_t m_backdrop_height = 0;
-            uint32_t m_backdrop_levels = 0;
             cpu::Backdrop m_backdrop; // the last refracting frame's
             bool m_refract = false;   // the last frame built the backdrop
             // Per tile of a refracting frame, whether a pixel has a refracting fragment, and those
