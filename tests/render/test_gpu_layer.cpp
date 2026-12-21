@@ -904,7 +904,7 @@ TEST(gpu_layer, check_result_reports_a_lost_device_as_device_lost_error)
 
 namespace
 {
-    // layer_fill's push constants: values[i] = i * multiplier + the bias constant, for i < count.
+    // layer_fill's push constants: values[i] = i * multiplier + the added constant, for i < count.
     std::array<std::byte, 24> fill_push(uint32_t count, uint32_t multiplier)
     {
         std::array<std::byte, 24> push{};

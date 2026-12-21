@@ -205,12 +205,12 @@ bool masked_covers(Clip clip, float3 offset, uint instance, uint primitive, uint
     const Draw draw = draws[instance_draws[instance]];
     const Primitive record = primitives[draw.primitive];
     const uint3 local = indices.Load3((record.first_index + (primitive * 3)) * 4);
-    const uint3 vertex = local + record.first_vertex;
+    const uint3 vertices = local + record.first_vertex;
     const Instance t = instances[instance];
-    Corners c = corners_of(clip, transformed(t, position_of(vertex.x)) + offset,
-                           transformed(t, position_of(vertex.y)) + offset,
-                           transformed(t, position_of(vertex.z)) + offset, pixel);
-    c.vertex = vertex;
+    Corners c = corners_of(clip, transformed(t, position_of(vertices.x)) + offset,
+                           transformed(t, position_of(vertices.y)) + offset,
+                           transformed(t, position_of(vertices.z)) + offset, pixel);
+    c.vertex = vertices;
 
     const Material m = materials[draw.material];
     return opacity_at(m, record, c, local) >= m.opacity.y;

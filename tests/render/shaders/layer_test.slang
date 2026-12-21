@@ -11,7 +11,7 @@ struct Push
 
 [[vk::push_constant]] ConstantBuffer<Push> push;
 [[vk::binding(0, 0)]] RWStructuredBuffer<uint> values;
-[[vk::constant_id(0)]] const uint bias = 0;
+[[vk::constant_id(0)]] const uint added = 0;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -19,7 +19,7 @@ void fill(uint3 id: SV_DispatchThreadID)
 {
     if (id.x < push.count)
     {
-        values[id.x] = id.x * push.multiplier + bias;
+        values[id.x] = id.x * push.multiplier + added;
     }
 }
 

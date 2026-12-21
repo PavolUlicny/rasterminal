@@ -140,11 +140,11 @@ void ao_prepass(uint3 id: SV_DispatchThreadID)
         const Primitive primitive = primitives[draw.primitive];
         const Instance instance = instances[hit.x];
         const uint3 local = indices.Load3((primitive.first_index + (hit.y * 3)) * 4);
-        const uint3 vertex = local + primitive.first_vertex;
+        const uint3 vertices = local + primitive.first_vertex;
         const uint3 normal = local + primitive.first_normal;
-        const float3 p0 = transformed(instance, position_of(vertex.x));
-        const float3 p1 = transformed(instance, position_of(vertex.y));
-        const float3 p2 = transformed(instance, position_of(vertex.z));
+        const float3 p0 = transformed(instance, position_of(vertices.x));
+        const float3 p1 = transformed(instance, position_of(vertices.y));
+        const float3 p2 = transformed(instance, position_of(vertices.z));
         const Corners c = corners_of(clip, p0, p1, p2, id.xy);
         const float3 r0 = instance.rows[0].xyz;
         const float3 r1 = instance.rows[1].xyz;
