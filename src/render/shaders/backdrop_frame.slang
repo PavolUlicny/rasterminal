@@ -1,5 +1,5 @@
 // The refraction backdrop's buffer (gpu::BACKDROP_BINDING): the per-frame block the host writes
-// (gpu::BackdropFrameBlock in src/render/gpu/backdrop.cpp), then every level's texels from byte
+// (gpu::BackdropBlock in src/render/gpu/refraction.h), then every level's texels from byte
 // BACKDROP_TEXELS, then one device depth per render pixel at the block's depth_base. The
 // including shader declares `backdrop`, a ByteAddressBuffer or RWByteAddressBuffer, and includes
 // shared/backdrop.slang first.

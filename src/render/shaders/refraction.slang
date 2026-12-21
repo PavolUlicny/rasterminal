@@ -1,4 +1,4 @@
-// The refraction backdrop's passes, in frames where a transmission node refracts (gpu::Backdrop).
+// The refraction backdrop's passes, in frames where a transmission node refracts (gpu::Refraction).
 // backdrop_resolve runs per render pixel after the transparent append: it composites the pixel's
 // list behind its first refracting node, or the whole list without one, over the opaque result,
 // and stores the texel and the depth of its nearest content at level 0. backdrop_mip fills one
@@ -22,7 +22,7 @@ typealias sreal = float;
 static const uint MODE_ENVIRONMENT = 2;
 static const float HALF_MAX = 65504.0;
 
-// The layout of BackdropPush in src/render/gpu/backdrop.cpp.
+// The layout of BackdropPush in src/render/gpu/refraction.cpp.
 struct Push
 {
     float4 ray_origin; // render::Background's ray through render pixel center (px, py)

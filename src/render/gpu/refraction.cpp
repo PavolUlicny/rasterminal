@@ -110,9 +110,17 @@ namespace render::gpu
         }
         // The capacity chain is at least as tall as the frame's, so the frame's levels fit it.
         const uint32_t levels = plan.built_top + 1;
-        const uint32_t width = std::max(capacity_width, m_capacity_width);
-        const uint32_t height = std::max(capacity_height, m_capacity_height);
-        const uint32_t room = std::max(levels, m_capacity_levels);
+        uint32_t width = std::max(capacity_width, m_capacity_width);
+        uint32_t height = std::max(capacity_height, m_capacity_height);
+        uint32_t room = std::max(levels, m_capacity_levels);
+        // The capacity's sides grow apart, so their product can pass the pixel limit every frame
+        // keeps to. Then the buffer holds the frame alone.
+        if (buffer_bytes(width, height, room) > std::min(m_device->info().max_buffer_bytes, MAX_OFFSET_BYTES))
+        {
+            width = view.render_width;
+            height = view.render_height;
+            room = levels;
+        }
         if (width != m_capacity_width || height != m_capacity_height || room != m_capacity_levels)
         {
             release();

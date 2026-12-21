@@ -69,8 +69,9 @@ namespace render::gpu
         [[nodiscard]] static uint64_t max_render_pixels(uint64_t max_buffer_bytes);
 
         // Whether a node of `frame` can refract at its render size, for a frame that shades blend
-        // draws in the PBR style. Then the buffer grows to the render capacity and the frame's
-        // block goes out with the next execute, the resolve keeping the lists.
+        // draws in the PBR style. Then the buffer grows to the render capacity, or to the frame's
+        // size where the capacity's would not fit one buffer, and the frame's block goes out with
+        // the next execute, the resolve keeping the lists.
         [[nodiscard]] bool prepare(const frame::FrameDesc &frame, uint32_t capacity_width, uint32_t capacity_height);
         // Strips empty each list in the resolve, since post walks them again from a new append.
         // Takes effect from the next resolve pass.

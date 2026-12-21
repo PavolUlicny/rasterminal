@@ -58,8 +58,9 @@ namespace render
     namespace
     {
         // Per render pixel: D32 depth, RG32 ids and RGBA16F radiance. Scenes with blend draws add
-        // gpu::transparency_bytes_per_pixel, frames with ambient occlusion gpu::AO_BYTES_PER_PIXEL
-        // and Wireframe frames gpu::WIRE_BYTES_PER_PIXEL.
+        // gpu::transparency_bytes_per_pixel, scenes that can refract BACKDROP_BYTES_PER_PIXEL,
+        // frames with ambient occlusion gpu::AO_BYTES_PER_PIXEL and Wireframe frames
+        // gpu::WIRE_BYTES_PER_PIXEL.
         constexpr uint32_t RENDER_BYTES_PER_PIXEL = 20;
         // Per output pixel: the packed pixel image and its readback copy, four bytes each, and
         // gpu::FXAA_BYTES_PER_PIXEL while FXAA is on.
