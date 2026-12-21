@@ -167,8 +167,10 @@ namespace render::cpu
     enum class LayerSlot : uint8_t
     {
         Lightmap,
+        Transmission,
+        Thickness,
     };
-    inline constexpr size_t LAYER_SLOTS = 1;
+    inline constexpr size_t LAYER_SLOTS = 3;
     inline constexpr size_t TEXTURE_SLOTS = CORE_SLOTS + LAYER_SLOTS;
 
     constexpr size_t slot_index(CoreSlot slot)
@@ -208,6 +210,16 @@ namespace render::cpu
         float alpha_cutoff = 0.5f;
         ShadeSlot opacity_slot;
         uint32_t layer_mask = 0; // prep::Material::layer_mask
+        // The transmission and volume layers' values, which their slots' channels scale: the
+        // transmission factor, the thickness in mesh units, the attenuation distance in world units
+        // (0 for infinity) and the attenuation color.
+        float transmission = 0.0f;
+        float thickness = 0.0f;
+        float attenuation_distance = 0.0f;
+        float attenuation_color[3] = { 1.0f, 1.0f, 1.0f };
+        // Under prep::BlendMode::Transmission, how the material covers (prep::Material::coverage);
+        // Opaque under the other modes.
+        prep::AlphaClass coverage = prep::AlphaClass::Opaque;
         bool unlit = false;
         bool specular_glossiness = false;
         // The metallic and roughness slots read the same texels (a packed map): one sample
@@ -350,6 +362,8 @@ namespace render::cpu
         // Render pixel to NDC: x' = (x + 0.5) * ndc_x - 1, y' = 1 - (y + 0.5) * ndc_y.
         float ndc_x = 0.0f;
         float ndc_y = 0.0f;
+        // Rows x, y and w of projection times view for camera-relative points, row-major.
+        float clip_rows[3][4] = {};
         ShadeStyle style = ShadeStyle::Pbr;
         // The overlay: display colors over the composite, which tiles keep in
         // TileRadiance::overlay. A frame has one when an inspection view, the back-face highlight
@@ -367,6 +381,8 @@ namespace render::cpu
         float edge_half_width = 0.5f; // render pixels: half the look's line width times the factor
         // Surfaces take their triangle's geometric normal.
         bool flat_shading = false;
+        // The Solid style's albedo is the material's base color factor.
+        bool material_colors = false;
         // The Solid style: render::studio_rig's key, fill and rim directions and up, the
         // camera-relative world to view space rotation (row-major), and per draw-instance its
         // albedo as three floats, which only Solid frames set.

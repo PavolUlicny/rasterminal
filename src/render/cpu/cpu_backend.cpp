@@ -6,6 +6,7 @@
 #include "src/platform/limits.h"
 #include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
+#include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/ao.h"
 #include "src/render/backend.h"
@@ -59,20 +60,22 @@ namespace render
         // thread stacks and the scene share and fragment, so half of a larger machine's memory
         // passes the fit check and then fails to allocate.
         constexpr uint64_t ADDRESS_SPACE_BUDGET_32 = uint64_t{ 1 } << 30U;
-        // A transparent fragment and its index in the composite's order.
+        // A transparent fragment and its index in the composite's order, and in scenes with
+        // transmission its extras.
         constexpr uint64_t FRAGMENT_BYTES = sizeof(cpu::Fragment) + sizeof(uint32_t);
 
         // The fragments one slot's arena may hold: the slots' arenas together take at most a
         // quarter of the memory budget, as the GPU's transparency pool does, and each at most
         // `arena_bytes` when that is not 0.
-        size_t arena_limit(size_t slots, uint64_t arena_bytes)
+        size_t arena_limit(size_t slots, uint64_t arena_bytes, bool transmission)
         {
             uint64_t bytes = cpu::memory_budget(platform::memory_limit()) / 4 / std::max<size_t>(slots, 1);
             if (arena_bytes != 0)
             {
                 bytes = std::min(bytes, arena_bytes);
             }
-            return static_cast<size_t>(std::max<uint64_t>(bytes / FRAGMENT_BYTES, 1));
+            const uint64_t fragment = FRAGMENT_BYTES + (transmission ? sizeof(cpu::FragmentExtras) : 0);
+            return static_cast<size_t>(std::max<uint64_t>(bytes / fragment, 1));
         }
 
         using Clock = std::chrono::steady_clock;
@@ -193,11 +196,12 @@ namespace render
             // Planes of TILE_PIXELS: r, g, b and tr, then tg and tb in frames with blend draws.
             std::vector<float> radiance;
             TileTargets targets;
-            // The transparent fragments of one tile and their order, sized to the most any tile
-            // has had since the scene was uploaded, up to the cap; empty while no frame had blend
-            // draws.
+            // The transparent fragments of one tile and their order, and in scenes with
+            // transmission their extras, sized to the most any tile has had since the scene was
+            // uploaded, up to the cap; empty while no frame had blend draws.
             std::vector<cpu::Fragment> fragments;
             std::vector<uint32_t> order;
+            std::vector<cpu::FragmentExtras> extras;
             bool truncated = false; // this frame dropped fragments of a row past the cap
             // The denoise's scratch (cpu::AO_HALO_FLOATS), while frames render with AO.
             std::vector<float> ao_halo;
@@ -207,12 +211,17 @@ namespace render
             std::array<double, PASS_NAMES.size()> ms{}; // this frame's, by pass
 
             // Exactly `records` long: resize alone may allocate up to twice what it is asked for.
-            void fit_arena(size_t records)
+            void fit_arena(size_t records, bool transmission)
             {
                 fragments.reserve(records);
                 fragments.resize(records);
                 order.reserve(records);
                 order.resize(records);
+                if (transmission)
+                {
+                    extras.reserve(records);
+                    extras.resize(records);
+                }
             }
 
             [[nodiscard]] cpu::FragmentArena arena(uint32_t row_begin, uint32_t row_end)
@@ -221,7 +230,8 @@ namespace render
                          .order = order.data(),
                          .capacity = fragments.size(),
                          .row_begin = row_begin,
-                         .row_end = row_end };
+                         .row_end = row_end,
+                         .extras = extras.empty() ? nullptr : extras.data() };
             }
         };
 #ifdef _MSC_VER
@@ -232,7 +242,8 @@ namespace render
         {
           public:
             CpuBackend(platform::ThreadPool &pool, const cpu::Kernels &kernels, uint64_t arena_bytes)
-                : m_pool(pool), m_kernels(kernels), m_arena_limit(arena_limit(pool.concurrency(), arena_bytes))
+                : m_pool(pool), m_kernels(kernels), m_arena_bytes(arena_bytes),
+                  m_arena_limit(arena_limit(pool.concurrency(), arena_bytes, false))
             {
                 m_kernels.fill_encode_table(m_encode_table.data());
                 static_assert(std::size(assets::blue_noise_rgba) == size_t{ cpu::NOISE_SIZE } * cpu::NOISE_SIZE * 4);
@@ -269,6 +280,11 @@ namespace render
                 m_queries.clear();
                 m_query_tile = NO_TILE;
                 m_shade.upload(scene, cpu::memory_budget(platform::memory_limit()), m_pool, progress);
+                m_transmission = std::ranges::any_of(
+                    scene.materials,
+                    [](const prep::Material &m) { return m.blend_mode == prep::BlendMode::Transmission; }
+                );
+                m_arena_limit = arena_limit(m_pool.concurrency(), m_arena_bytes, m_transmission);
                 m_scene = &scene;
             }
 
@@ -449,7 +465,7 @@ namespace render
                     )->fragments.size();
                     for (SlotScratch &slot : m_slots)
                     {
-                        slot.fit_arena(arena);
+                        slot.fit_arena(arena, m_transmission);
                     }
                 }
 
@@ -760,7 +776,7 @@ namespace render
                         const size_t room = std::min(arena.count, m_arena_limit);
                         if (room > arena.capacity)
                         {
-                            scratch.fit_arena(room);
+                            scratch.fit_arena(room, m_transmission);
                             arena = scratch.arena(band.begin, band.end);
                             m_kernels.raster_blend_tile(tile, arena);
                         }
@@ -856,7 +872,10 @@ namespace render
 
             platform::ThreadPool &m_pool;
             const cpu::Kernels &m_kernels;
-            size_t m_arena_limit; // fragments per slot
+            uint64_t m_arena_bytes; // create_cpu_backend's cap, 0 for none
+            size_t m_arena_limit;   // fragments per slot
+            // A material of the uploaded scene is transmissive, whose fragments keep extras.
+            bool m_transmission = false;
             const prep::PreparedScene *m_scene = nullptr;
             cpu::ShadeScene m_shade;
             cpu::ShadeFrameTables m_tables;

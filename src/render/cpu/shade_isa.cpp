@@ -439,6 +439,32 @@ namespace render::cpu::RASTERMINAL_ISA
             return { f32x8(v[0]), f32x8(v[1]), f32x8(v[2]) };
         }
 
+        // What the layers' surface hooks give the lanes beside Surface, which only the shade run
+        // with transmission reads. The defaults leave the surface as it is.
+        struct SurfaceLayers
+        {
+            f32x8 diffuse_weight = f32x8(1.0f); // the share of the diffuse lobe the layers left
+            f32x8 transmission = f32x8(0.0f);
+            // The volume behind the surface: its thickness in mesh units, its attenuation distance
+            // (0 for infinity) and color, and the world length of the refracted ray through it.
+            f32x8 thickness = f32x8(0.0f);
+            f32x8 attenuation_distance = f32x8(0.0f);
+            real3 attenuation_color = real3(1.0f);
+            f32x8 path = f32x8(0.0f);
+        };
+
+        SurfaceLayers merge(const m32x8 &m, const SurfaceLayers &a, const SurfaceLayers &b) noexcept
+        {
+            return { simd::select(m, a.diffuse_weight, b.diffuse_weight),
+                     simd::select(m, a.transmission, b.transmission),
+                     simd::select(m, a.thickness, b.thickness),
+                     simd::select(m, a.attenuation_distance, b.attenuation_distance),
+                     wide::select(m, a.attenuation_color, b.attenuation_color),
+                     simd::select(m, a.path, b.path) };
+        }
+
+#include "src/render/cpu/layers.h"
+
         // The material models among a run's lit lanes: the lanes of `Both` that take
         // specular-glossiness are in `glossy`.
         enum class Model : uint8_t
@@ -650,10 +676,47 @@ namespace render::cpu::RASTERMINAL_ISA
             return out;
         }
 
+        // The transmissive lanes of a run: what the surface hooks gave every lane, the layers of
+        // the lanes' materials, the lanes whose materials have transmission, and where the
+        // refracted ray leaves the volume behind them, camera-relative.
+        struct Transmitted
+        {
+            SurfaceLayers layers;
+            uint32_t layer_mask = 0;
+            m32x8 lanes;
+            real3 exit;
+        };
+
+        // The light `t`'s lanes let through from `light`, whose unit direction from the surface is
+        // `l` and whose radiance there is `incoming`, 0 on the other lanes. Point and spot lights
+        // shine through from the volume's far side; directional ones are at infinity, where the
+        // shift is nothing.
+        real3 transmitted(
+            const ShadeLight &light,
+            const real3 &l,
+            const Surface &s,
+            const real3 &v,
+            const Transmitted &t,
+            const real3 &incoming
+        ) noexcept
+        {
+            real3 shifted = l;
+            if (light.type != frame::LightType::Directional)
+            {
+                const real3 to_light = broadcast(light.position) - t.exit;
+                const f32x8 length2 = wide::dot(to_light, to_light);
+                shifted = wide::select(length2 > 0.0f, to_light * wide::rsqrt(length2), l);
+            }
+            const real3 through = LayerRows::lobe<ALL_LAYERS>(t.layer_mask, s, t.layers, v, shifted, incoming);
+            return wide::select(t.lanes, through, real3(0.0f));
+        }
+
         // The frame's punctual lights, each light with a shadow map scaled by its visibility at `p`
         // from `surface_normal`, the normal before normal mapping. Ambient lights light the diffuse
         // albedo; they are indirect light, so the surface's occlusion weights them as it weights
-        // image light.
+        // image light. With `Transmission` the diffuse lobes take `t`'s weights and its lanes the
+        // lobe hooks.
+        template <bool Transmission>
         real3 direct_light(
             const ShadeFrame &f,
             const Surface &s,
@@ -661,7 +724,8 @@ namespace render::cpu::RASTERMINAL_ISA
             const real3 &v,
             const real3 &p,
             const real3 &surface_normal,
-            const f32x8 &n_dot_v
+            const f32x8 &n_dot_v,
+            [[maybe_unused]] const Transmitted *t
         ) noexcept
         {
             const real3 &n = s.normal;
@@ -688,8 +752,13 @@ namespace render::cpu::RASTERMINAL_ISA
                 real3 reflected;
                 if (models.model != Model::SpecularGlossiness)
                 {
+                    f32x8 diffuse_weight(1.0f);
+                    if constexpr (Transmission)
+                    {
+                        diffuse_weight = t->layers.diffuse_weight;
+                    }
                     reflected = wide::brdf_direct(
-                        s.base_color, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h, f32x8(1.0f)
+                        s.base_color, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h, diffuse_weight
                     );
                 }
                 if (models.model != Model::MetallicRoughness)
@@ -701,11 +770,34 @@ namespace render::cpu::RASTERMINAL_ISA
                 if (light.shadow_map == scene::NONE)
                 {
                     sum = sum + (reflected * radiance * falloff);
+                    if constexpr (Transmission)
+                    {
+                        sum = sum + transmitted(light, in.l, s, v, *t, radiance * falloff);
+                    }
                     continue;
                 }
                 // Lanes facing away from the light are in their own shadow, and lanes it does not
                 // reach take no light from it either way.
                 const f32x8 facing = wide::dot(surface_normal, l);
+                if constexpr (Transmission)
+                {
+                    // Transmission's receiver faces the light, from whichever side it is on.
+                    const m32x8 &through = t->lanes;
+                    const real3 toward = wide::select(through & (facing < 0.0f), -surface_normal, surface_normal);
+                    const m32x8 reached = (falloff > 0.0f) & (through | (facing > 0.0f));
+                    f32x8 visibility(0.0f);
+                    if (simd::any(reached))
+                    {
+                        const f32x8 toward_facing = simd::select(through, simd::abs(facing), facing);
+                        visibility = simd::select(
+                            reached, shadow_visibility(f, f.shadow_maps[light.shadow_map], p, toward, toward_facing),
+                            f32x8(0.0f)
+                        );
+                    }
+                    sum = sum + (reflected * radiance * falloff * simd::select(facing > 0.0f, visibility, f32x8(0.0f)));
+                    sum = sum + transmitted(light, in.l, s, v, *t, radiance * falloff * visibility);
+                    continue;
+                }
                 const m32x8 reached = (facing > 0.0f) & (falloff > 0.0f);
                 f32x8 visibility(0.0f);
                 if (simd::any(reached))
@@ -719,7 +811,14 @@ namespace render::cpu::RASTERMINAL_ISA
             }
             if (ambient_lit)
             {
-                sum = sum + (ambient * diffuse_albedo(models, s) * s.occlusion);
+                if constexpr (Transmission)
+                {
+                    sum = sum + (ambient * diffuse_albedo(models, s) * (t->layers.diffuse_weight * s.occlusion));
+                }
+                else
+                {
+                    sum = sum + (ambient * diffuse_albedo(models, s) * s.occlusion);
+                }
             }
             return sum;
         }
@@ -741,7 +840,8 @@ namespace render::cpu::RASTERMINAL_ISA
         // Split-sum specular and SH diffuse from the frame's environment, weighted by the surface's
         // occlusion. With the derived light's map, the diffuse term is the ambient part's plus the
         // light's part times its visibility at `p` from `surface_normal`, the normal before normal
-        // mapping.
+        // mapping. With `Transmission` the diffuse lobe takes `t`'s weights.
+        template <bool Transmission>
         real3 image_light(
             const ShadeFrame &f,
             const Surface &s,
@@ -749,7 +849,8 @@ namespace render::cpu::RASTERMINAL_ISA
             const real3 &v,
             const real3 &p,
             const real3 &surface_normal,
-            const f32x8 &n_dot_v
+            const f32x8 &n_dot_v,
+            [[maybe_unused]] const Transmitted *t
         ) noexcept
         {
             const ShadeEnvironment &env = *f.environment;
@@ -778,9 +879,14 @@ namespace render::cpu::RASTERMINAL_ISA
             real3 light;
             if (models.model != Model::SpecularGlossiness)
             {
+                f32x8 diffuse_weight(1.0f);
+                if constexpr (Transmission)
+                {
+                    diffuse_weight = t->layers.diffuse_weight;
+                }
                 light = wide::ibl_radiance(
                     s.base_color, s.metallic, roughness, s.ior, n_dot_v, scale, bias, prefiltered * intensity,
-                    irradiance * intensity, f32x8(1.0f)
+                    irradiance * intensity, diffuse_weight
                 );
             }
             if (models.model != Model::MetallicRoughness)
@@ -797,8 +903,6 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             return (i32x8(static_cast<int32_t>(bits)) & simd::load(lane_bit)) != 0;
         }
-
-#include "src/render/cpu/layers.h"
 
         // Eight lanes to shade: each lane's ids, eight entries from `instance` and `primitive`, its
         // pixel center in NDC, and its ambient occlusion as eight final codes, or null where AO is
@@ -868,13 +972,76 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // What a run of transparent fragments asks of shade_run besides radiance: the lanes that
         // take their unlit base color (multiply), where their triangles' opacity inputs are kept,
-        // and where their resolved opacity goes. Empty for opaque pixels.
+        // and where their resolved opacity goes. In scenes with transmission, also the lanes of
+        // transmission fragments and where their background weight, screen offset in render
+        // pixels and blur roughness go; other lanes get 0. Empty for opaque pixels.
         struct FragmentOutputs
         {
             uint32_t base_only = 0;
             OpacityLanes *lanes = nullptr;
             f32x8 *opacity = nullptr;
+            uint32_t transmissive = 0;
+            real3 *weight = nullptr;
+            wide::real2 *offset = nullptr;
+            f32x8 *blur = nullptr;
         };
+
+        // The render-pixel position of homogeneous 2D clip point (x, y, w), y down.
+        wide::real2 pixel_of(const real3 &c, float width, float height) noexcept
+        {
+            return { (((c.x / c.z) * 0.5f) + 0.5f) * width, (0.5f - ((c.y / c.z) * 0.5f)) * height };
+        }
+
+        // The render-pixel offset from camera-relative point `p` to `p + ray` on screen, kept
+        // within twice the render's larger side. It is 0 where the end's clip w is not above a
+        // thousandth of the start's, so the end never projects from at or behind the eye.
+        wide::real2 refraction_offset(const ShadeFrame &f, const real3 &p, const real3 &ray) noexcept
+        {
+            const auto clip = [&f](const real3 &q)
+            {
+                const auto row = [&q](const float(&r)[4]) { return (q.x * r[0]) + (q.y * r[1]) + (q.z * r[2]) + r[3]; };
+                return real3(row(f.clip_rows[0]), row(f.clip_rows[1]), row(f.clip_rows[2]));
+            };
+            const real3 entry = clip(p);
+            const real3 exit = clip(p + ray);
+            const auto width = static_cast<float>(f.width);
+            const auto height = static_cast<float>(f.height);
+            const f32x8 limit(2.0f * std::max(width, height));
+            const wide::real2 a = pixel_of(entry, width, height);
+            const wide::real2 b = pixel_of(exit, width, height);
+            const m32x8 ahead = exit.z > (entry.z * 1e-3f);
+            return { simd::select(ahead, wide::clamp(b.x - a.x, -limit, limit), f32x8(0.0f)),
+                     simd::select(ahead, wide::clamp(b.y - a.y, -limit, limit), f32x8(0.0f)) };
+        }
+
+        // Per lane, the rows of its draw-instance's cofactor matrix and its determinant, which
+        // world_thickness reads.
+        struct InstanceFrames
+        {
+            real3 cofactor[3];
+            f32x8 determinant;
+        };
+
+        InstanceFrames instance_frames(const ShadeFrame &f, const std::array<uint64_t, 8> &lane_keys) noexcept
+        {
+            alignas(32) float rows[3][3][8];
+            alignas(32) float determinant[8];
+            for (size_t i = 0; i < 8; ++i)
+            {
+                const ShadeInstance &in = f.instances[lane_keys[i] >> 32U];
+                for (size_t r = 0; r < 3; ++r)
+                {
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        rows[r][c][i] = in.normal_rows[r][c];
+                    }
+                }
+                // The first row against the cofactor matrix's first, cross(row 1, row 2).
+                determinant[i] = ((in.rows[0][0] * in.normal_rows[0][0]) + (in.rows[0][1] * in.normal_rows[0][1])) +
+                                 (in.rows[0][2] * in.normal_rows[0][2]);
+            }
+            return { { lanes3(rows[0]), lanes3(rows[1]), lanes3(rows[2]) }, simd::load(determinant) };
+        }
 
         // Puts the point or segment of each `elements` lane of `run`, whose keys are `keys`, into
         // `lanes` as an impostor: constant edge functions, which give the pixel's barycentrics with
@@ -1094,10 +1261,10 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // The PBR radiance of the covered lanes of `run`. `Compiled` is the set of layers whose hooks
-        // the run has compiled in (layers.h). Transparent fragments shade through the same
-        // instantiations as opaque pixels, choosing their extra work at run time: a third
-        // instantiation made GCC inline less of the shading shade_tile calls, which slowed opaque
-        // scenes.
+        // the run has compiled in (layers.h). Transparent fragments shade through the
+        // instantiations opaque pixels take, choosing their extra work at run time, unless the
+        // scene has transmission: more instantiations that opaque tiles take made GCC inline less
+        // of the shading shade_tile calls, which slowed opaque scenes.
         template <uint32_t Compiled, bool Flat>
         real3 shade_run(
             const ShadeFrame &f,
@@ -1110,10 +1277,12 @@ namespace render::cpu::RASTERMINAL_ISA
             const FragmentOutputs &out
         ) noexcept
         {
+            constexpr bool transmission = (Compiled & TRANSMISSION_LAYERS) != 0;
             std::array<const ShadeMaterial *, 8> materials{};
             load_lanes<ALL_SLOTS, true>(f, run, covered, lanes, lane_keys, cached, cached_key, out.lanes, materials);
 
             const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
+            const LayerInputs in{ &bc, &lanes, f.srgb_table };
 
             const real3 p(at(bc, lanes.position[0]), at(bc, lanes.position[1]), at(bc, lanes.position[2]));
             const Normals normals = normals_of<Flat>(lanes, bc);
@@ -1127,6 +1296,11 @@ namespace render::cpu::RASTERMINAL_ISA
             std::array<const ShadeMaterial *, 8> group_material{};
             std::array<uint32_t, 8> group_lanes{};
             size_t groups = 0;
+            // The transmission instantiation's surface hooks: the lanes whose materials have
+            // transmission, and those with volume too.
+            Transmitted through{};
+            uint32_t transmissive = 0;
+            uint32_t volumes = 0;
             uint32_t pending = covered;
             while (pending != 0)
             {
@@ -1140,6 +1314,15 @@ namespace render::cpu::RASTERMINAL_ISA
                 surface = group == covered ? s : merge(lanes_of(group), s, surface);
                 glossy |= m->specular_glossiness ? group : 0u;
                 unlit |= m->unlit ? group : 0u;
+                if (transmission && (m->layer_mask & TRANSMISSION_LAYER) != 0 && !m->unlit)
+                {
+                    SurfaceLayers hooked;
+                    LayerRows::surface<Compiled>(*m, in, hooked);
+                    through.layers = group == covered ? hooked : merge(lanes_of(group), hooked, through.layers);
+                    through.layer_mask |= m->layer_mask;
+                    transmissive |= group;
+                    volumes |= (m->layer_mask & VOLUME_LAYER) != 0 ? group : 0u;
+                }
                 if (out.lanes != nullptr)
                 {
                     const f32x8 opacity = opacity_of(*m, bc, *out.lanes);
@@ -1171,14 +1354,67 @@ namespace render::cpu::RASTERMINAL_ISA
                 models.model = (glossy & lit) == lit ? Model::SpecularGlossiness : Model::Both;
                 models.glossy = lanes_of(glossy);
             }
-            real3 radiance = surface.emissive + direct_light(f, surface, models, v, p, n, n_dot_v);
-            if (f.image_light)
+            real3 radiance;
+            if (transmission && transmissive != 0)
             {
-                radiance = radiance + image_light(f, surface, models, v, p, n, n_dot_v);
+                through.lanes = lanes_of(transmissive);
+                // The refracted ray through the volume to its far side; 0 on thin surfaces.
+                real3 ray(0.0f);
+                if (volumes != 0)
+                {
+                    const InstanceFrames frames = instance_frames(f, lane_keys);
+                    const real3 d = wide::refraction_direction(surface.normal, v, surface.ior);
+                    through.layers.path = simd::select(
+                        lanes_of(volumes),
+                        wide::world_thickness(
+                            through.layers.thickness, frames.cofactor[0], frames.cofactor[1], frames.cofactor[2],
+                            frames.determinant, d
+                        ),
+                        f32x8(0.0f)
+                    );
+                    ray = d * through.layers.path;
+                }
+                through.exit = p + ray;
+                radiance = surface.emissive + direct_light<true>(f, surface, models, v, p, n, n_dot_v, &through);
+                if (f.image_light)
+                {
+                    radiance = radiance + image_light<true>(f, surface, models, v, p, n, n_dot_v, &through);
+                }
+                if (out.weight != nullptr)
+                {
+                    // The background's weight through the surface, read from the BRDF table
+                    // with or without image light.
+                    const f32x8 clamped = simd::max(surface.roughness, f32x8(0.03f));
+                    f32x8 scale;
+                    f32x8 bias;
+                    environment::brdf_lookup(f.brdf_table, f.brdf_size, n_dot_v, clamped, scale, bias);
+                    const real3 tint = surface.base_color * wide::volume_attenuation(
+                                                                through.layers.attenuation_color,
+                                                                through.layers.attenuation_distance, through.layers.path
+                                                            );
+                    const f32x8 remainder = wide::dielectric_remainder(clamped, surface.ior, n_dot_v, scale, bias);
+                    const real3 weight = wide::saturate(
+                        tint * ((1.0f - surface.metallic) * through.layers.transmission * remainder * surface.occlusion)
+                    );
+                    const wide::real2 offset = refraction_offset(f, p, ray);
+                    *out.weight = wide::select(through.lanes, weight, real3(0.0f));
+                    out.offset->x = simd::select(through.lanes, offset.x, f32x8(0.0f));
+                    out.offset->y = simd::select(through.lanes, offset.y, f32x8(0.0f));
+                    *out.blur = simd::select(
+                        through.lanes, wide::apply_ior_to_roughness(surface.roughness, surface.ior), f32x8(0.0f)
+                    );
+                }
+            }
+            else
+            {
+                radiance = surface.emissive + direct_light<false>(f, surface, models, v, p, n, n_dot_v, nullptr);
+                if (f.image_light)
+                {
+                    radiance = radiance + image_light<false>(f, surface, models, v, p, n, n_dot_v, nullptr);
+                }
             }
             if constexpr (Compiled != 0)
             {
-                const LayerInputs in{ &bc, &lanes, f.srgb_table };
                 for (size_t g = 0; g < groups; ++g)
                 {
                     const ShadeMaterial &m = *group_material[g];
@@ -1226,6 +1462,19 @@ namespace render::cpu::RASTERMINAL_ISA
             return { channel(0), channel(1) };
         }
 
+        // The Solid albedo of the lanes whose keys are `lane_keys` (ShadeFrame::solid_colors).
+        real3 solid_albedo(const ShadeFrame &f, const std::array<uint64_t, 8> &lane_keys) noexcept
+        {
+            alignas(32) std::array<int32_t, 8> first{};
+            for (size_t i = 0; i < first.size(); ++i)
+            {
+                first[i] = static_cast<int32_t>(lane_keys[i] >> 32U) * 3;
+            }
+            const i32x8 color = simd::load(first.data());
+            return { simd::gather(f.solid_colors, color), simd::gather(f.solid_colors, color + 1),
+                     simd::gather(f.solid_colors, color + 2) };
+        }
+
         // The Solid radiance of the lanes load_lanes put into `lanes`, their albedo from
         // ShadeFrame::solid_colors. Inlined by force, as normals_of is.
         template <ShadeStyle Style, bool Flat>
@@ -1238,16 +1487,7 @@ namespace render::cpu::RASTERMINAL_ISA
         ) noexcept
         {
             const real3 n = normals_of<Flat>(lanes, bc).unit;
-            alignas(32) std::array<int32_t, 8> first{};
-            for (size_t i = 0; i < first.size(); ++i)
-            {
-                first[i] = static_cast<int32_t>(lane_keys[i] >> 32U) * 3;
-            }
-            const i32x8 color = simd::load(first.data());
-            const real3 albedo(
-                simd::gather(f.solid_colors, color), simd::gather(f.solid_colors, color + 1),
-                simd::gather(f.solid_colors, color + 2)
-            );
+            const real3 albedo = solid_albedo(f, lane_keys);
             wide::real2 t;
             if constexpr (Style == ShadeStyle::SolidStudio)
             {
@@ -1268,7 +1508,10 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // The radiance of the covered lanes of `run` in the Solid and Unlit styles, which read only
         // the normal, the albedo and AO, or the base color. Transparent fragments (`Fragments`)
-        // also take their opacity, and multiply lanes their base color.
+        // also take their opacity, and multiply lanes their base color. Transmission fragments
+        // show the style's color over the background tinted by the albedo the style shows,
+        // unrefracted: (1 - t) times the color, and t times that albedo as the background's weight,
+        // white unless it is the material's.
         template <ShadeStyle Style, bool Flat, bool Fragments>
         real3 shade_styled(
             const ShadeFrame &f,
@@ -1283,8 +1526,9 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             constexpr bool unlit = Style == ShadeStyle::Unlit;
             constexpr bool base = unlit || Fragments;
+            constexpr uint32_t transmission_bit = 1u << slot_index(LayerSlot::Transmission);
             std::array<const ShadeMaterial *, 8> materials{};
-            load_lanes<base ? BASE_COLOR_BIT : 0u, base>(
+            load_lanes<base ? BASE_COLOR_BIT | (Fragments ? transmission_bit : 0u) : 0u, base>(
                 f, run, covered, lanes, lane_keys, cached, cached_key, Fragments ? out.lanes : nullptr, materials
             );
             const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
@@ -1311,10 +1555,31 @@ namespace render::cpu::RASTERMINAL_ISA
                             group == covered ? opacity : simd::select(lanes_of(group), opacity, *out.opacity);
                     }
                     const uint32_t taken = group & based;
+                    real3 b(0.0f);
                     if (taken != 0)
                     {
-                        const real3 b = base_color_of(*m, bc, lanes, f.srgb_table);
+                        b = base_color_of(*m, bc, lanes, f.srgb_table);
                         color = taken == covered ? b : wide::select(lanes_of(taken), b, color);
+                    }
+                    if constexpr (Fragments)
+                    {
+                        const uint32_t through = group & out.transmissive;
+                        if (out.weight != nullptr && through != 0 && (m->layer_mask & TRANSMISSION_LAYER) != 0)
+                        {
+                            const f32x8 t = TransmissionHooks::factor(*m, { &bc, &lanes, f.srgb_table });
+                            real3 albedo(1.0f);
+                            if constexpr (unlit)
+                            {
+                                albedo = b;
+                            }
+                            else if (f.material_colors)
+                            {
+                                albedo = solid_albedo(f, lane_keys);
+                            }
+                            const m32x8 on = lanes_of(through);
+                            *out.weight = wide::select(on, albedo * t, *out.weight);
+                            color = wide::select(on, color * (1.0f - t), color);
+                        }
                     }
                     pending &= ~group;
                 }
@@ -1658,15 +1923,14 @@ namespace render::cpu::RASTERMINAL_ISA
             return 1.0f - wide::ground_shadow(ao, indirect, direct, total);
         }
 
-        // The layers of the materials the tile's pixels show, without a look at the pixels when the
-        // frame's materials have none.
-        uint32_t tile_layers(const ShadeFrame &f, const TileJob &tile, uint32_t rows) noexcept
+        // Whether the tile's pixels show a material with a layer of OPAQUE_LAYERS, without a look
+        // at the pixels when the frame's materials have none.
+        bool tile_layered(const ShadeFrame &f, const TileJob &tile, uint32_t rows) noexcept
         {
-            if (f.layer_mask == 0)
+            if ((f.layer_mask & OPAQUE_LAYERS) == 0)
             {
-                return 0;
+                return false;
             }
-            uint32_t mask = 0;
             uint32_t last = NO_GEOMETRY;
             for (size_t i = 0; i < size_t{ rows } * TILE_SIZE; ++i)
             {
@@ -1674,14 +1938,13 @@ namespace render::cpu::RASTERMINAL_ISA
                 if (instance != last && instance != NO_GEOMETRY && instance != GROUND_INSTANCE)
                 {
                     last = instance;
-                    mask |= f.instances[instance].material->layer_mask;
-                    if (mask == f.layer_mask)
+                    if ((f.instances[instance].material->layer_mask & OPAQUE_LAYERS) != 0)
                     {
-                        break;
+                        return true;
                     }
                 }
             }
-            return mask;
+            return false;
         }
 
         // A display color and alpha codes to RGBA8 pixels, for a render at the output size, or to
@@ -1751,7 +2014,7 @@ namespace render::cpu::RASTERMINAL_ISA
             Triangle cached{};
             uint64_t cached_key = ~uint64_t{ 0 };
             // A PBR tile without layered materials runs the instantiation without hooks.
-            [[maybe_unused]] const bool layered = Style == ShadeStyle::Pbr && tile_layers(frame, tile, end_y) != 0;
+            [[maybe_unused]] const bool layered = Style == ShadeStyle::Pbr && tile_layered(frame, tile, end_y);
             for (uint32_t row = 0; row < end_y; ++row)
             {
                 for (uint32_t column = 0; column < TILE_SIZE; column += 8)
@@ -1775,7 +2038,7 @@ namespace render::cpu::RASTERMINAL_ISA
                         if constexpr (Style == ShadeStyle::Pbr)
                         {
                             l = layered
-                                    ? shade_run<ALL_LAYERS, Flat>(
+                                    ? shade_run<OPAQUE_LAYERS, Flat>(
                                           frame, run, drawn, lanes, lane_keys, cached, cached_key, {}
                                       )
                                     : shade_run<0, Flat>(frame, run, drawn, lanes, lane_keys, cached, cached_key, {});
@@ -1807,7 +2070,39 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        // shade_fragments in one shading variant, inlined by force as shade_rows is.
+        // An 8-bit code of `x` in [0, 1], as the GPU rounds it: NaN gives 0.
+        uint8_t unorm8_of(float x) noexcept
+        {
+            const float clamped = x > 0.0f ? std::min(x, 1.0f) : 0.0f;
+            return static_cast<uint8_t>(std::floor((clamped * 255.0f) + 0.5f));
+        }
+
+        // The half float nearest `x`, ties to even, for values within the half range; NaN gives 0.
+        uint16_t half_of(float x) noexcept
+        {
+            if (!(std::abs(x) <= 65504.0f))
+            {
+                return 0;
+            }
+            const auto bits = std::bit_cast<uint32_t>(x);
+            const auto sign = static_cast<uint16_t>((bits >> 16U) & 0x8000U);
+            uint32_t magnitude = bits & 0x7FFFFFFFU;
+            if (magnitude < 0x38800000U)
+            {
+                // Below the smallest normal half, 2^-14: adding 0.5 lines the float's mantissa up
+                // with the half's subnormal steps of 2^-24, and the addition rounds to even.
+                const float shifted = std::bit_cast<float>(magnitude) + 0.5f;
+                return static_cast<uint16_t>(sign | (std::bit_cast<uint32_t>(shifted) - 0x3F000000U));
+            }
+            // Rebias the exponent and round the 13 dropped mantissa bits to even.
+            const uint32_t odd = (magnitude >> 13U) & 1U;
+            magnitude += 0xC8000FFFU + odd;
+            return static_cast<uint16_t>(sign | (magnitude >> 13U));
+        }
+
+        // shade_fragments in one shading variant, inlined by force as shade_rows is. Transmission
+        // fragments store their coverage as an 8-bit code, and in scenes with transmission the PBR
+        // style shades with every layer's hooks.
         template <ShadeStyle Style, bool Flat>
         RASTERMINAL_ALWAYS_INLINE void
         shade_fragment_runs(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept
@@ -1818,6 +2113,7 @@ namespace render::cpu::RASTERMINAL_ISA
             Triangle cached{};
             uint64_t cached_key = ~uint64_t{ 0 };
             OpacityLanes opacity_lanes{};
+            const bool transmission = arena.extras != nullptr;
             const size_t count = arena.count;
             for (size_t first = 0; first < count; first += 8)
             {
@@ -1834,9 +2130,9 @@ namespace render::cpu::RASTERMINAL_ISA
                     primitive[l] = fragment.primitive & PRIMITIVE_INDEX;
                     x[l] = static_cast<int32_t>(tile.x + (fragment.pixel % TILE_SIZE));
                     y[l] = static_cast<int32_t>(tile.y + (fragment.pixel / TILE_SIZE));
-                    const bool multiply =
-                        fragment.primitive >> BLEND_MODE_SHIFT == static_cast<uint32_t>(prep::BlendMode::Multiply);
-                    out.base_only |= multiply ? 1u << l : 0u;
+                    const auto mode = static_cast<prep::BlendMode>(fragment.primitive >> BLEND_MODE_SHIFT);
+                    out.base_only |= mode == prep::BlendMode::Multiply ? 1u << l : 0u;
+                    out.transmissive |= mode == prep::BlendMode::Transmission ? 1u << l : 0u;
                 }
                 // NDC y as reconstruct::center_y computes it, per lane.
                 const Run run{ .px = reconstruct::center_x(simd::load(x.data()), frame.ndc_x),
@@ -1846,12 +2142,26 @@ namespace render::cpu::RASTERMINAL_ISA
                 const uint32_t covered = (1u << lanes_used) - 1;
                 f32x8 opacity(0.0f);
                 out.opacity = &opacity;
+                real3 weight(0.0f);
+                wide::real2 offset{ f32x8(0.0f), f32x8(0.0f) };
+                f32x8 blur(0.0f);
+                if (transmission)
+                {
+                    out.weight = &weight;
+                    out.offset = &offset;
+                    out.blur = &blur;
+                }
                 real3 color(0.0f);
                 if constexpr (Style == ShadeStyle::Pbr)
                 {
-                    // With every layer's hooks, which test each material's own mask, so one
-                    // instantiation serves frames with and without layers.
-                    color = shade_run<ALL_LAYERS, Flat>(frame, run, covered, lanes, lane_keys, cached, cached_key, out);
+                    // Hooks that test each material's own mask, so one instantiation serves frames
+                    // with and without those layers.
+                    color = transmission ? shade_run<ALL_LAYERS, Flat>(
+                                               frame, run, covered, lanes, lane_keys, cached, cached_key, out
+                                           )
+                                         : shade_run<OPAQUE_LAYERS, Flat>(
+                                               frame, run, covered, lanes, lane_keys, cached, cached_key, out
+                                           );
                 }
                 else
                 {
@@ -1872,6 +2182,42 @@ namespace render::cpu::RASTERMINAL_ISA
                     {
                         fragment.color[c] = channels[c][l];
                     }
+                }
+                if (!transmission || out.transmissive == 0)
+                {
+                    continue;
+                }
+                alignas(32) std::array<std::array<float, 8>, 6> extras{};
+                simd::store(extras[0].data(), weight.x);
+                simd::store(extras[1].data(), weight.y);
+                simd::store(extras[2].data(), weight.z);
+                simd::store(extras[3].data(), offset.x);
+                simd::store(extras[4].data(), offset.y);
+                simd::store(extras[5].data(), blur);
+                for (uint32_t through = out.transmissive; through != 0; through &= through - 1)
+                {
+                    const auto l = static_cast<size_t>(std::countr_zero(through));
+                    Fragment &fragment = arena.fragments[first + l];
+                    const ShadeMaterial &m = *frame.instances[fragment.instance].material;
+                    // The coverage of the material's mode; a masked fragment below its cutoff, or
+                    // with NaN opacity, covers nothing and composites as no fragment.
+                    float a = fragment.color[3];
+                    if (m.coverage == prep::AlphaClass::Mask)
+                    {
+                        a = a >= m.alpha_cutoff ? 1.0f : 0.0f;
+                    }
+                    else if (m.coverage == prep::AlphaClass::Opaque)
+                    {
+                        a = 1.0f;
+                    }
+                    fragment.color[3] = static_cast<float>(unorm8_of(a)) / 255.0f;
+                    FragmentExtras &e = arena.extras[first + l];
+                    e.weight[0] = extras[0][l];
+                    e.weight[1] = extras[1][l];
+                    e.weight[2] = extras[2][l];
+                    e.offset[0] = half_of(extras[3][l]);
+                    e.offset[1] = half_of(extras[4][l]);
+                    e.blur = unorm8_of(extras[5][l]);
                 }
             }
         }
@@ -2469,9 +2815,10 @@ namespace render::cpu::RASTERMINAL_ISA
     } // namespace
 
     // The front-to-back recurrences over the opaque result: from Lf = 0 and Tf = 1, a blend
-    // fragment adds Tf a c to Lf and scales Tf by 1 - a, an additive one adds Tf a c, and a
-    // multiply one scales Tf by lerp(1, c, a); then L = Lf + Tf L and T = Tf T. There is no early
-    // exit on opacity, so every fragment counts whatever the depth of the pixel's list.
+    // fragment adds Tf a c to Lf and scales Tf by 1 - a, an additive one adds Tf a c, a multiply
+    // one scales Tf by lerp(1, c, a), and a transmission one with radiance S and background weight
+    // W adds Tf a S and scales Tf by (1 - a) + a W; then L = Lf + Tf L and T = Tf T. There is no
+    // early exit on opacity, so every fragment counts whatever the depth of the pixel's list.
     void RASTERMINAL_KERNEL_CALL resolve_fragments(
         const ShadeFrame &frame, const TileJob &tile, const FragmentArena &arena, const TileRadiance &radiance
     ) noexcept
@@ -2572,8 +2919,15 @@ namespace render::cpu::RASTERMINAL_ISA
                     }
                     break;
                 case prep::BlendMode::Transmission:
-                    // TODO(transmission): the exact layer with the side array's background weight.
+                {
+                    const FragmentExtras &e = arena.extras[list[i]];
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        lf[c] += tf[c] * a * f.color[c];
+                        tf[c] *= (1.0f - a) + (a * e.weight[c]);
+                    }
                     break;
+                }
                 }
             }
             // Glass in front dims the overlay opaque shading wrote.

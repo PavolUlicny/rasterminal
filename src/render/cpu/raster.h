@@ -141,8 +141,20 @@ namespace render::cpu
         uint32_t primitive = 0; // with the blend mode, as TriangleSetup::primitive
         uint32_t pixel = 0;     // within the tile, row-major with a stride of TILE_SIZE
         // Written by shading: straight color and alpha. The color is the shaded radiance, or the
-        // unlit base color for multiply; alpha is the resolved opacity.
+        // unlit base color for multiply; alpha is the resolved opacity. A transmission fragment
+        // holds its surface radiance and its coverage, rounded to an 8-bit code as the GPU stores
+        // it, with the rest in FragmentExtras.
         float color[4] = {};
+    };
+
+    // What a transmission fragment keeps beside its Fragment, written by shading: the weight of the
+    // background seen through it, its screen offset in render pixels as half floats (x, then y),
+    // and the roughness that blurs what it refracts as an 8-bit code.
+    struct FragmentExtras
+    {
+        float weight[3] = {};
+        uint16_t offset[2] = {};
+        uint8_t blur = 0;
     };
 
     // The fragments of one tile's rows from row_begin up to row_end, in storage the caller owns
@@ -150,6 +162,8 @@ namespace render::cpu
     // it found, so a count above the capacity asks for more room and a second raster. `order` has
     // room for `capacity` indices, which the composite sorts. The composite resolves only those
     // rows, so a tile can composite in bands of rows when its fragments outgrow a capped arena.
+    // In scenes with transmission `extras` has room for `capacity` entries, one per fragment at the
+    // same index; it is null in other scenes, whose fragments have no transmission mode.
     struct FragmentArena
     {
         Fragment *fragments = nullptr;
@@ -158,6 +172,7 @@ namespace render::cpu
         size_t count = 0;
         uint32_t row_begin = 0;
         uint32_t row_end = TILE_SIZE;
+        FragmentExtras *extras = nullptr;
     };
 
     // One tile of the visibility raster. The targets are the tile's TILE_PIXELS pixels, row-major

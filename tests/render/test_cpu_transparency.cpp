@@ -7,6 +7,7 @@
 #include "src/platform/expected.h"
 #include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
+#include "src/prep/environment.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
@@ -18,6 +19,7 @@
 #include "src/render/image.h"
 #include "src/scene/scene.h"
 #include "tests/parity/image_diff.h"
+#include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
 
@@ -33,6 +35,7 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -60,8 +63,9 @@
 namespace
 {
     // Allocations through the global operator new while counting() is set, for the steady-state
-    // test. Every unaligned form is replaced, so each pairs with a delete that frees it here;
-    // aligned allocations go to the library's own operators and are not counted.
+    // test, and the bytes allocated and not yet freed. Every unaligned form is replaced, so each
+    // pairs with a delete that frees it here; aligned allocations go to the library's own operators
+    // and are not counted.
     std::atomic<bool> &counting() noexcept
     {
         static std::atomic<bool> on{ false };
@@ -74,14 +78,34 @@ namespace
         return count;
     }
 
+    std::atomic<size_t> &live_bytes() noexcept
+    {
+        static std::atomic<size_t> bytes{ 0 };
+        return bytes;
+    }
+
+    // Each block starts with its size, in a header as large as malloc's alignment so the caller's
+    // part keeps it.
+    constexpr size_t HEADER = alignof(std::max_align_t);
+
     void *counted(std::size_t size) noexcept
     {
         if (counting().load(std::memory_order_relaxed))
         {
             allocations().fetch_add(1, std::memory_order_relaxed);
         }
-        // malloc(0) may return null, which operator new may not.
-        return std::malloc(size != 0 ? size : 1); // NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc)
+        if (size > SIZE_MAX - HEADER)
+        {
+            return nullptr;
+        }
+        void *block = std::malloc(HEADER + size); // NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc)
+        if (block == nullptr)
+        {
+            return nullptr;
+        }
+        std::memcpy(block, &size, sizeof(size));
+        live_bytes().fetch_add(size, std::memory_order_relaxed);
+        return static_cast<unsigned char *>(block) + HEADER;
     }
 
     void *counted_or_throw(std::size_t size)
@@ -96,7 +120,15 @@ namespace
 
     void release(void *p) noexcept
     {
-        std::free(p); // NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc)
+        if (p == nullptr)
+        {
+            return;
+        }
+        void *block = static_cast<unsigned char *>(p) - HEADER;
+        size_t size = 0;
+        std::memcpy(&size, block, sizeof(size));
+        live_bytes().fetch_sub(size, std::memory_order_relaxed);
+        std::free(block); // NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc)
     }
 } // namespace
 
@@ -1063,6 +1095,494 @@ TEST(cpu_transparency, gpu_agreement)
         cases.emplace_back(layered_scene({ g, g, g }), on_white(f));
     }
     cases.emplace_back(layered_scene(layered_glasses()), on_white(layered_frame({ 2, 0, 1 })));
+    for (const auto &[scene, f] : cases)
+    {
+        upload(*cpu, scene);
+        upload(*gpu, scene);
+        const std::vector<uint8_t> on_cpu = bytes_of(cpu->render(f));
+        const std::vector<uint8_t> on_gpu = bytes_of(gpu->render(f));
+        const parity::DiffStats stats =
+            parity::compare({ WIDTH, HEIGHT, on_cpu.data() }, { WIDTH, HEIGHT, on_gpu.data() }, nullptr);
+        if (!parity::within(stats, parity::PARITY_LIMITS))
+        {
+            ASSERT_FAIL(
+                "mean " + std::to_string(stats.mean) + ", p99 " + std::to_string(stats.p99) + ", share " +
+                std::to_string(stats.share)
+            );
+        }
+    }
+}
+
+namespace
+{
+    // A material's layer block as the layer table stores it.
+    template <class Params> void append_block(std::vector<uint32_t> &table, const Params &params)
+    {
+        const size_t at = table.size();
+        table.resize(at + prep::block_words<Params>());
+        std::memcpy(table.data() + at, &params, sizeof(Params));
+    }
+
+    // `m` letting `transmission` of the light through, covered as `coverage` says, with its block
+    // appended to `scene`'s layer table.
+    prep::Material
+    transmissive(prep::Material m, float transmission, prep::AlphaClass coverage, prep::PreparedScene &scene)
+    {
+        m.alpha_class = prep::AlphaClass::Blend;
+        m.blend_mode = BlendMode::Transmission;
+        m.coverage = coverage;
+        m.layer_mask |= 1U << static_cast<uint32_t>(prep::Layer::Transmission);
+        m.layer_offset = static_cast<uint32_t>(scene.layer_table.size());
+        append_block(scene.layer_table, prep::TransmissionParams{ .factor = transmission });
+        scene.transmission.present = true;
+        return m;
+    }
+
+    // `m`, made transmissive, with `volume` behind it, whose block follows the transmission block.
+    prep::Material with_volume(prep::Material m, const prep::VolumeParams &volume, prep::PreparedScene &scene)
+    {
+        m.layer_mask |= 1U << static_cast<uint32_t>(prep::Layer::Volume);
+        append_block(scene.layer_table, volume);
+        scene.transmission.volume = true;
+        return m;
+    }
+
+    // A transmission layer under the Unlit style: the base color c lets t through tinted by c and
+    // shows (1 - t) c. The fragment keeps its coverage as an 8-bit code.
+    Layer unlit_transmission(const DVec &c, double t, double a)
+    {
+        return { { (1.0 - t) * c[0], (1.0 - t) * c[1], (1.0 - t) * c[2] },
+                 std::floor((a * 255.0) + 0.5) / 255.0,
+                 BlendMode::Transmission,
+                 { t * c[0], t * c[1], t * c[2] } };
+    }
+
+    // An opaque surface whose base color is its radiance.
+    prep::Material flat(vec3 color)
+    {
+        prep::Material m;
+        m.base_color = { color.x, color.y, color.z, 1.0f };
+        m.unlit = true;
+        return m;
+    }
+
+    prep::Material dielectric(vec3 color, float roughness)
+    {
+        prep::Material m;
+        m.base_color = { color.x, color.y, color.z, 1.0f };
+        m.metallic = 0.0f;
+        m.roughness = roughness;
+        return m;
+    }
+
+    frame::Light directional(vec3 travel, vec3 radiance)
+    {
+        frame::Light light;
+        light.type = frame::LightType::Directional;
+        light.direction = travel;
+        light.radiance = radiance;
+        return light;
+    }
+
+    DVec decoded(const Pixel &p)
+    {
+        return { ref::srgb_decode(p[0] / 255.0), ref::srgb_decode(p[1] / 255.0), ref::srgb_decode(p[2] / 255.0) };
+    }
+
+    constexpr DVec NEAR_COLOR = { 0.25, 0.5, 0.75 };
+    constexpr DVec FAR_COLOR = { 1.0, 0.5, 0.25 };
+
+    vec3 vec_of(const DVec &c)
+    {
+        return { static_cast<float>(c[0]), static_cast<float>(c[1]), static_cast<float>(c[2]) };
+    }
+
+    // An opaque surface of radiance BEHIND over the left half of the view at depth 6 and, over the
+    // middle, blend glass at depth 2 and transmissive surfaces at depths 3 and 4. The nearer
+    // transmissive surface covers fully whatever its opacity, the farther one by its opacity.
+    prep::PreparedScene transmission_scene()
+    {
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 0, 0, WIDTH / 2.0, HEIGHT, 6.0)));
+        scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 8, 8, 56, 40, 2.0)));
+        scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 4, 12, 60, 36, 3.0)));
+        scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 12, 4, 52, 44, 4.0)));
+        scene.materials = { flat(BEHIND), glass({ 0.5f, 0.25f, 0.125f }, 0.5f, BlendMode::Blend) };
+        scene.materials.push_back(
+            transmissive(glass(vec_of(NEAR_COLOR), 0.4f, BlendMode::Blend), 0.5f, prep::AlphaClass::Opaque, scene)
+        );
+        scene.materials.push_back(
+            transmissive(glass(vec_of(FAR_COLOR), 0.5f, BlendMode::Blend), 0.75f, prep::AlphaClass::Blend, scene)
+        );
+        return scene;
+    }
+
+    frame::FrameDesc transmission_frame(frame::Style style)
+    {
+        frame::FrameDesc f = frame_of(WIDTH, HEIGHT);
+        f.look.style = style;
+        add_draw(f, 0, 0, frame::DrawClass::Opaque);
+        for (uint32_t i = 1; i < 4; ++i)
+        {
+            add_draw(f, i, i, frame::DrawClass::Blend);
+        }
+        return f;
+    }
+} // namespace
+
+// Transmission layers composite exactly among blend fragments: each adds its coverage of S and
+// scales T by (1 - a) + a W, front to back with the others. The Unlit style makes S and W the
+// base color's shares.
+TEST(cpu_transparency, transmission_composite)
+{
+    const prep::PreparedScene scene = transmission_scene();
+    const frame::FrameDesc f = transmission_frame(frame::Style::Unlit);
+    const std::vector<Layer> layers = { layer_of(scene.materials[1]), unlit_transmission(NEAR_COLOR, 0.5, 1.0),
+                                        unlit_transmission(FAR_COLOR, 0.75, 0.5) };
+    const Expected e = expected(layers, { dbl(BEHIND.x), dbl(BEHIND.y), dbl(BEHIND.z) });
+    platform::ThreadPool pool(4);
+    for (const render::CpuIsa isa : { render::CpuIsa::Best, render::CpuIsa::Baseline })
+    {
+        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool, isa);
+        upload(*cpu, scene);
+        const std::vector<uint8_t> black = bytes_of(cpu->render(f));
+        const size_t at = ((size_t{ 24 } * WIDTH) + 44) * 4;
+        expect_display({ black[at], black[at + 1], black[at + 2], black[at + 3] }, e.on_black, "over black");
+        const render::Image &white = cpu->render(on_white(f));
+        expect_display(pixel(white, 20, 24), e.over_opaque, "over the opaque surface");
+        expect_display(pixel(white, 44, 24), e.on_white, "over white");
+    }
+}
+
+// A masked transmissive surface below its cutoff leaves the background as it is; above it, it
+// covers fully whatever its opacity.
+TEST(cpu_transparency, transmission_mask_coverage)
+{
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 0, 0, WIDTH / 2.0, HEIGHT, 3.0)));
+    scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, WIDTH / 2.0, 0, WIDTH, HEIGHT, 3.0)));
+    const vec3 color = vec_of(NEAR_COLOR);
+    scene.materials.push_back(transmissive(glass(color, 0.25f, BlendMode::Blend), 0.5f, prep::AlphaClass::Mask, scene));
+    scene.materials.push_back(transmissive(glass(color, 0.75f, BlendMode::Blend), 0.5f, prep::AlphaClass::Mask, scene));
+    frame::FrameDesc f = frame_of(WIDTH, HEIGHT);
+    f.look.style = frame::Style::Unlit;
+    add_draw(f, 0, 0, frame::DrawClass::Blend);
+    add_draw(f, 1, 1, frame::DrawClass::Blend);
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    const Expected e = expected({ unlit_transmission(NEAR_COLOR, 0.5, 1.0) }, {});
+    const std::vector<uint8_t> black = bytes_of(cpu->render(f));
+    const render::Image &white = cpu->render(on_white(f));
+    const auto black_at = [&black](uint32_t x, uint32_t y)
+    {
+        const size_t at = ((size_t{ y } * WIDTH) + x) * 4;
+        return Pixel{ black[at], black[at + 1], black[at + 2], black[at + 3] };
+    };
+    expect_display(black_at(16, 24), { 0.0, 0.0, 0.0 }, "below the cutoff over black");
+    expect_display(pixel(white, 16, 24), { 1.0, 1.0, 1.0 }, "below the cutoff over white");
+    expect_display(black_at(48, 24), e.on_black, "above the cutoff over black");
+    expect_display(pixel(white, 48, 24), e.on_white, "above the cutoff over white");
+}
+
+// The Solid style shows (1 - t) of the opaque surface's solid color and lets t of the background
+// through, unrefracted, tinted by the material's base color factor with material colors and
+// untinted with other colors.
+TEST(cpu_transparency, transmission_solid_style)
+{
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 8, 8, 56, 40, 3.0)));
+    const vec3 albedo = { 0.25f, 0.5f, 0.75f };
+    scene.materials = { dielectric(albedo, 0.5f) };
+    scene.materials.push_back(transmissive(dielectric(albedo, 0.5f), 0.4f, prep::AlphaClass::Opaque, scene));
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    for (const frame::SolidLighting lighting : { frame::SolidLighting::Studio, frame::SolidLighting::Matcap })
+    {
+        for (const frame::SolidColor colors : { frame::SolidColor::Material, frame::SolidColor::Neutral })
+        {
+            frame::FrameDesc f = frame_of(WIDTH, HEIGHT);
+            f.look.style = frame::Style::Solid;
+            f.look.solid_lighting = lighting;
+            f.look.solid_color = colors;
+            add_draw(f, 0, 0, frame::DrawClass::Opaque);
+            const DVec solid = decoded(pixel(cpu->render(f), 32, 24));
+            f.draws[0].material = 1;
+            f.draws[0].draw_class = frame::DrawClass::Blend;
+            const Pixel black = pixel(cpu->render(f), 32, 24);
+            const Pixel white = pixel(cpu->render(on_white(f)), 32, 24);
+            const DVec tint = colors == frame::SolidColor::Material
+                                  ? DVec{ dbl(albedo.x), dbl(albedo.y), dbl(albedo.z) }
+                                  : DVec{ 1.0, 1.0, 1.0 };
+            DVec want{};
+            DVec want_white{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                want.at(c) = 0.6 * solid.at(c);
+                want_white.at(c) = want.at(c) + (0.4 * tint.at(c));
+            }
+            const std::string where = "lighting " + std::to_string(static_cast<int>(lighting)) + ", colors " +
+                                      std::to_string(static_cast<int>(colors));
+            expect_display(black, want, where + " over black");
+            expect_display(white, want_white, where + " over white");
+        }
+    }
+}
+
+// Under PBR without an environment, a dielectric shows the light its reflection and its
+// transmission lobe take from a light in front and a light behind, with its diffuse lobe weighted
+// by 1 - t, and the background's weight is t times the albedo times what the specular lobes leave,
+// read from the BRDF table without image light. A metal lets nothing through.
+TEST(cpu_transparency, transmission_lit)
+{
+    constexpr float transmission = 0.6f;
+    constexpr float roughness = 0.5f;
+    const vec3 albedo = { 0.9f, 0.6f, 0.3f };
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 8, 8, 30, 40, 3.0)));
+    scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 34, 8, 56, 40, 3.0)));
+    prep::Material metal = dielectric(albedo, roughness);
+    metal.metallic = 1.0f;
+    scene.materials.push_back(transmissive(dielectric(albedo, roughness), transmission, prep::AlphaClass::Opaque, scene)
+    );
+    scene.materials.push_back(transmissive(metal, transmission, prep::AlphaClass::Opaque, scene));
+    platform::ThreadPool pool(4);
+    scene.brdf_table = prep::brdf_table(&pool);
+    const vec3 front_radiance = { 1.0f, 0.9f, 0.8f };
+    const vec3 back_radiance = { 0.3f, 0.4f, 0.5f };
+    frame::FrameDesc f = frame_of(WIDTH, HEIGHT);
+    f.lights = { directional({ 0.0f, 0.0f, -1.0f }, front_radiance), directional({ 0.0f, 0.0f, 1.0f }, back_radiance) };
+    add_draw(f, 0, 0, frame::DrawClass::Blend);
+    add_draw(f, 1, 1, frame::DrawClass::Blend);
+
+    constexpr uint32_t x = 20;
+    constexpr uint32_t y = 24;
+    const vec3 p = at_pixel(WIDTH, HEIGHT, x + 0.5, y + 0.5, 3.0);
+    const double length = std::sqrt(dbl((p.x * p.x) + (p.y * p.y) + (p.z * p.z)));
+    const DVec v = { -dbl(p.x) / length, -dbl(p.y) / length, -dbl(p.z) / length };
+    const DVec n = { 0.0, 0.0, 1.0 };
+    const double n_dot_v = v[2];
+    DVec surface{};
+    for (const frame::Light &light : f.lights)
+    {
+        const DVec l = { -dbl(light.direction.x), -dbl(light.direction.y), -dbl(light.direction.z) };
+        const DVec sum = { l[0] + v[0], l[1] + v[1], l[2] + v[2] };
+        const double inv = 1.0 / std::sqrt(ref::dot(sum, sum));
+        const DVec h = { sum[0] * inv, sum[1] * inv, sum[2] * inv };
+        const std::array<double, shared_math_cases::SHARED_INPUTS> reflected = {
+            dbl(albedo.x),           dbl(albedo.y),
+            dbl(albedo.z),           0.0,
+            dbl(roughness),          1.5,
+            clamp01(ref::dot(n, l)), n_dot_v,
+            clamp01(ref::dot(n, h)), clamp01(ref::dot(v, h)),
+            1.0 - dbl(transmission)
+        };
+        const std::array<double, shared_math_cases::SHARED_INPUTS> through = {
+            dbl(albedo.x), dbl(albedo.y),  dbl(albedo.z), dbl(transmission),
+            0.0,           dbl(roughness), 1.5,           n[0],
+            n[1],          n[2],           v[0],          v[1],
+            v[2],          l[0],           l[1],          l[2]
+        };
+        const DVec r = ref::brdf_direct(reflected);
+        const DVec t = ref::transmission_btdf(through);
+        const DVec radiance = { dbl(light.radiance.x), dbl(light.radiance.y), dbl(light.radiance.z) };
+        for (size_t c = 0; c < 3; ++c)
+        {
+            surface.at(c) += (r.at(c) + t.at(c)) * radiance.at(c);
+        }
+    }
+    const std::array<double, 2> table = render_test::table_at(*scene.brdf_table, n_dot_v, dbl(roughness));
+    const double f0 = ref::f0_from_ior(1.5);
+    const double single = ref::fss_ess(f0, dbl(roughness), n_dot_v, table[0], table[1]);
+    const double remainder = 1.0 - single - ref::fms_ems(f0, single, table[0], table[1]);
+    const DVec tint = { dbl(albedo.x), dbl(albedo.y), dbl(albedo.z) };
+    DVec through_white{};
+    for (size_t c = 0; c < 3; ++c)
+    {
+        through_white.at(c) = surface.at(c) + (dbl(transmission) * tint.at(c) * remainder);
+    }
+
+    for (const render::CpuIsa isa : { render::CpuIsa::Best, render::CpuIsa::Baseline })
+    {
+        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool, isa);
+        upload(*cpu, scene);
+        const std::vector<uint8_t> black = bytes_of(cpu->render(f));
+        const render::Image &white = cpu->render(on_white(f));
+        const size_t at = ((size_t{ y } * WIDTH) + x) * 4;
+        expect_display({ black[at], black[at + 1], black[at + 2], black[at + 3] }, surface, "dielectric over black");
+        expect_display(pixel(white, x, y), through_white, "dielectric over white");
+        const size_t metal_at = ((size_t{ y } * WIDTH) + 44) * 4;
+        ASSERT_TRUE(
+            pixel(white, 44, y) ==
+            (Pixel{ black[metal_at], black[metal_at + 1], black[metal_at + 2], black[metal_at + 3] })
+        );
+    }
+}
+
+// The weight of the background needs the BRDF table under PBR, and only there.
+TEST(cpu_transparency, transmission_needs_brdf_table)
+{
+    const prep::PreparedScene scene = transmission_scene();
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    bool threw = false;
+    try
+    {
+        static_cast<void>(cpu->render(transmission_frame(frame::Style::Pbr)));
+    }
+    catch (const std::invalid_argument &)
+    {
+        threw = true;
+    }
+    ASSERT_TRUE(threw);
+    static_cast<void>(cpu->render(transmission_frame(frame::Style::Unlit)));
+}
+
+// Fragments of scenes with transmission keep their extras in a side array, which the arenas grow
+// with them and keep between frames, and which goes with the scene.
+TEST(cpu_transparency, transmission_side_array)
+{
+#if RASTERMINAL_COUNTS_ALLOCATIONS
+    constexpr uint32_t width = 32;
+    constexpr uint32_t height = 32;
+    // One tile with a fragment at every pixel, so one slot's arena grows once, to TILE_PIXELS.
+    prep::PreparedScene plain;
+    plain.meshes.push_back(mesh_of(rect(width, height, 0, 0, width, height, 3.0)));
+    plain.materials = { glass({ 0.25f, 0.5f, 0.75f }, 0.5f, BlendMode::Blend) };
+    prep::PreparedScene through;
+    through.meshes = plain.meshes;
+    through.materials.push_back(transmissive(plain.materials[0], 0.5f, prep::AlphaClass::Opaque, through));
+    frame::FrameDesc f = frame_of(width, height);
+    f.look.style = frame::Style::Unlit;
+    add_draw(f, 0, 0, frame::DrawClass::Blend);
+    platform::ThreadPool pool(1);
+
+    // The bytes each of two frames leaves allocated, from a new backend with `first` uploaded, and
+    // the bytes the backend holds once `second` replaces it, before its first frame.
+    struct Measured
+    {
+        std::array<size_t, 2> frames{};
+        size_t kept = 0;
+    };
+    const auto measure = [&pool, &f](const prep::PreparedScene &first, const prep::PreparedScene &second)
+    {
+        Measured m;
+        const size_t before = live_bytes().load();
+        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+        upload(*cpu, first);
+        for (size_t &bytes : m.frames)
+        {
+            const size_t start = live_bytes().load();
+            static_cast<void>(cpu->render(f));
+            bytes = live_bytes().load() - start;
+        }
+        upload(*cpu, second);
+        m.kept = live_bytes().load() - before;
+        return m;
+    };
+    const Measured plain_only = measure(plain, plain);
+    const Measured with_extras = measure(through, plain);
+    ASSERT_EQ(
+        with_extras.frames[0] - plain_only.frames[0],
+        size_t{ render::cpu::TILE_PIXELS } * sizeof(render::cpu::FragmentExtras)
+    );
+    ASSERT_EQ(with_extras.frames[1], plain_only.frames[1]);
+    ASSERT_EQ(with_extras.kept, plain_only.kept);
+#else
+    SKIP("a sanitizer runtime defines the global operator new");
+#endif
+}
+
+// The arena cap counts each fragment's extras in scenes with transmission: four full-frame layers
+// give a tile row 128 fragments, which fit a cap of 128 plain fragments but not 128 with extras.
+TEST(cpu_transparency, transmission_arena_limit)
+{
+    constexpr uint32_t width = 32;
+    constexpr uint32_t height = 32;
+    constexpr uint32_t layers = 4;
+    prep::PreparedScene plain;
+    for (uint32_t i = 0; i < layers; ++i)
+    {
+        plain.meshes.push_back(mesh_of(rect(width, height, 0, 0, width, height, 2.0 + (i * 0.1))));
+        plain.materials.push_back(glass({ 0.3f + (0.1f * static_cast<float>(i)), 0.6f, 0.9f }, 0.4f, BlendMode::Blend));
+    }
+    prep::PreparedScene through;
+    through.meshes = plain.meshes;
+    for (const prep::Material &m : plain.materials)
+    {
+        through.materials.push_back(transmissive(m, 0.5f, prep::AlphaClass::Blend, through));
+    }
+    frame::FrameDesc f = frame_of(width, height);
+    f.look.style = frame::Style::Unlit;
+    for (uint32_t i = 0; i < layers; ++i)
+    {
+        add_draw(f, i, i, frame::DrawClass::Blend);
+    }
+    constexpr uint64_t row = uint64_t{ width } * layers;
+    constexpr uint64_t fragment_bytes = sizeof(render::cpu::Fragment) + sizeof(uint32_t);
+    platform::ThreadPool pool(4);
+    const auto render_capped = [&pool, &f](const prep::PreparedScene &scene, uint64_t arena_bytes, bool &truncated)
+    {
+        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
+            render::cpu::create_cpu_backend(pool, render::CpuOptions{}, arena_bytes);
+        if (!made)
+        {
+            ASSERT_FAIL(made.error());
+        }
+        upload(**made, scene);
+        std::vector<uint8_t> image = bytes_of((*made)->render(f));
+        truncated = (*made)->stats().truncated;
+        return image;
+    };
+    bool truncated = false;
+    static_cast<void>(render_capped(plain, row * fragment_bytes, truncated));
+    ASSERT_FALSE(truncated);
+    static_cast<void>(render_capped(through, row * fragment_bytes, truncated));
+    ASSERT_TRUE(truncated);
+    const std::vector<uint8_t> fits =
+        render_capped(through, row * (fragment_bytes + sizeof(render::cpu::FragmentExtras)), truncated);
+    ASSERT_FALSE(truncated);
+    ASSERT_TRUE(fits == render_capped(through, 0, truncated));
+}
+
+// Transmission scenes on the GPU backend, within the parity limits: the exact layers under each
+// style, and under PBR lit dielectrics with point lights on both sides, one with a volume.
+TEST(cpu_transparency, transmission_gpu_agreement)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(8);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    std::vector<std::pair<prep::PreparedScene, frame::FrameDesc>> cases;
+    for (const frame::Style style : { frame::Style::Unlit, frame::Style::Solid })
+    {
+        cases.emplace_back(transmission_scene(), on_white(transmission_frame(style)));
+    }
+
+    prep::PreparedScene lit;
+    lit.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 4, 4, 30, 44, 3.0)));
+    lit.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 34, 4, 60, 44, 3.0)));
+    lit.materials.push_back(transmissive(dielectric({ 0.9f, 0.6f, 0.3f }, 0.3f), 0.8f, prep::AlphaClass::Opaque, lit));
+    lit.materials.push_back(with_volume(
+        transmissive(dielectric({ 0.8f, 0.9f, 0.7f }, 0.2f), 0.9f, prep::AlphaClass::Opaque, lit),
+        prep::VolumeParams{
+            .thickness = 0.5f, .attenuation_distance = 1.0f, .attenuation_color = { 0.8f, 0.5f, 0.3f } },
+        lit
+    ));
+    lit.brdf_table = prep::brdf_table(&pool);
+    frame::FrameDesc lit_frame = on_white(frame_of(WIDTH, HEIGHT));
+    frame::Light front;
+    front.position = { 0.5f, 0.5f, -1.0f };
+    front.radiance = { 2.0f, 2.0f, 2.0f };
+    frame::Light back;
+    back.position = { -0.3f, 0.2f, -4.5f };
+    back.radiance = { 3.0f, 2.5f, 2.0f };
+    lit_frame.lights = { front, back };
+    add_draw(lit_frame, 0, 0, frame::DrawClass::Blend);
+    add_draw(lit_frame, 1, 1, frame::DrawClass::Blend);
+    cases.emplace_back(std::move(lit), lit_frame);
+
     for (const auto &[scene, f] : cases)
     {
         upload(*cpu, scene);

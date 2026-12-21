@@ -251,6 +251,16 @@ namespace render::cpu
             return material.glossiness_texture;
         }
 
+        // The parameter block of a layer `material` has, whose blocks lie within `table`.
+        template <class Params>
+        Params block_params(const prep::Material &material, std::span<const uint32_t> table, prep::Layer layer)
+        {
+            const std::span<const uint32_t> block = prep::layer_block(material, table, layer);
+            std::array<uint32_t, prep::block_words<Params>()> words{};
+            std::ranges::copy(block, words.begin());
+            return std::bit_cast<Params>(words);
+        }
+
         // Every texture slot of `material`, by slot_index: the core slots, then its layer blocks'
         // slots, absent where it lacks the layer. Throws std::out_of_range for a layer mask naming
         // a layer that does not exist or blocks that lie past the layer table.
@@ -278,16 +288,23 @@ namespace render::cpu
             }
             if (prep::has_layer(material, prep::Layer::Lightmap))
             {
-                const std::span<const uint32_t> block = prep::layer_block(material, table, prep::Layer::Lightmap);
-                std::array<uint32_t, prep::block_words<prep::LightmapParams>()> words{};
-                std::ranges::copy(block, words.begin());
-                const auto params = std::bit_cast<prep::LightmapParams>(words);
+                const auto params = block_params<prep::LightmapParams>(material, table, prep::Layer::Lightmap);
                 // The hook samples the slot unconditionally; prep adds the layer only for a texture.
                 if (!params.texture.present())
                 {
                     throw std::out_of_range("a material's lightmap block names no texture");
                 }
                 out.at(slot_index(LayerSlot::Lightmap)) = params.texture;
+            }
+            if (prep::has_layer(material, prep::Layer::Transmission))
+            {
+                out.at(slot_index(LayerSlot::Transmission)) =
+                    block_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission).texture;
+            }
+            if (prep::has_layer(material, prep::Layer::Volume))
+            {
+                out.at(slot_index(LayerSlot::Thickness)) =
+                    block_params<prep::VolumeParams>(material, table, prep::Layer::Volume).thickness_texture;
             }
             return out;
         }
@@ -765,6 +782,21 @@ namespace render::cpu
             out.opacity = material.base_color.w;
             out.alpha_cutoff = material.alpha_cutoff;
             out.layer_mask = material.layer_mask;
+            if (prep::has_layer(material, prep::Layer::Transmission))
+            {
+                out.transmission =
+                    block_params<prep::TransmissionParams>(material, scene.layer_table, prep::Layer::Transmission)
+                        .factor;
+            }
+            if (prep::has_layer(material, prep::Layer::Volume))
+            {
+                const auto volume = block_params<prep::VolumeParams>(material, scene.layer_table, prep::Layer::Volume);
+                out.thickness = volume.thickness;
+                out.attenuation_distance = volume.attenuation_distance;
+                std::ranges::copy(volume.attenuation_color, out.attenuation_color);
+            }
+            out.coverage =
+                material.blend_mode == prep::BlendMode::Transmission ? material.coverage : prep::AlphaClass::Opaque;
             out.unlit = material.unlit;
             out.specular_glossiness = material.specular_glossiness;
             const auto same_texels = [](const prep::TextureSlot &a, const prep::TextureSlot &b)
@@ -906,6 +938,7 @@ namespace render::cpu
         if (solid)
         {
             out.solid_colors = m_solid_colors.data();
+            out.material_colors = look.solid_color == frame::SolidColor::Material;
             const StudioRig rig = studio_rig(view);
             copy3(out.rig[0], rig.key);
             copy3(out.rig[1], rig.fill);
@@ -972,6 +1005,13 @@ namespace render::cpu
             throw std::invalid_argument("the scene has image-based light but no BRDF table");
         }
         out.image_light = specular && shade.brdf_size() > 0;
+        // Transmission's background weight reads the table with or without image light.
+        constexpr uint32_t transmission_layer = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
+        if (shades && out.style == ShadeStyle::Pbr && out.inspect == frame::Inspect::None &&
+            (out.layer_mask & transmission_layer) != 0 && shade.brdf_size() == 0)
+        {
+            throw std::invalid_argument("the scene has transmission but no BRDF table");
+        }
         for (size_t r = 0; r < 3; ++r)
         {
             for (size_t c = 0; c < 3; ++c)
@@ -1000,6 +1040,12 @@ namespace render::cpu
         out.height = view.render_height;
         out.ndc_x = out.width != 0 ? 2.0f / static_cast<float>(out.width) : 0.0f;
         out.ndc_y = out.height != 0 ? 2.0f / static_cast<float>(out.height) : 0.0f;
+        for (size_t c = 0; c < 4; ++c)
+        {
+            out.clip_rows[0][c] = clip_from_camera.m[c][0];
+            out.clip_rows[1][c] = clip_from_camera.m[c][1];
+            out.clip_rows[2][c] = clip_from_camera.m[c][3];
+        }
         out.background = background;
         out.exposure = static_cast<float>(std::exp2(static_cast<double>(look.exposure)));
 
