@@ -170,6 +170,7 @@ namespace prep
         out.meshes = std::move(geometry.meshes);
         out.materials = std::move(materials.materials);
         out.layer_table = std::move(materials.layer_table);
+        out.transmission = materials.transmission;
         out.images = std::move(textures.images);
         out.samplers = std::move(textures.samplers);
         out.textures = std::move(textures.textures);

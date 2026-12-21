@@ -729,9 +729,13 @@ namespace frame
         for (Draw &draw : out.draws)
         {
             const bool surface = draw.draw_class != DrawClass::Points && draw.draw_class != DrawClass::Lines;
-            const bool single_sided =
-                draw.material < m_scene->materials.size() && !m_scene->materials[draw.material].double_sided;
-            draw.cull_back = surface && single_sided && look.back_faces == BackFaces::Culled;
+            const prep::Material *material =
+                draw.material < m_scene->materials.size() ? &m_scene->materials[draw.material] : nullptr;
+            const bool single_sided = material != nullptr && !material->double_sided;
+            // A volume's back faces are the far side of its medium, which its thickness stands
+            // for, so no look shows them (KHR_materials_volume ignores doubleSided).
+            const bool volume = material != nullptr && prep::has_layer(*material, prep::Layer::Volume);
+            draw.cull_back = surface && single_sided && (look.back_faces == BackFaces::Culled || volume);
             // Inspection views never mix in lit glass: blend draws join the visibility raster.
             if (draw.draw_class == DrawClass::Blend && look.inspect != Inspect::None)
             {

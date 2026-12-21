@@ -33,8 +33,14 @@ namespace render::gpu
         // shade.slang reads a layer block's prep::TextureSlot as these words.
         static_assert(sizeof(prep::TextureSlot) == 40 && offsetof(prep::TextureSlot, uv_set) == 4);
         static_assert(offsetof(prep::TextureSlot, transform) == 8 && offsetof(prep::TextureSlot, channel) == 32);
-        // LAYER_WORDS in src/render/shaders/layers/layers.slang, in prep::Layer order.
-        constexpr std::array<uint32_t, 1> SHADER_LAYER_WORDS = { 10 };
+        // LAYER_WORDS in src/render/shaders/layers/layers.slang, and the hooks it calls, in
+        // prep::Layer order.
+        constexpr std::array<uint32_t, 3> SHADER_LAYER_WORDS = { 10, 11, 15 };
+        constexpr std::array<prep::Hooks, 3> SHADER_LAYER_HOOKS = {
+            prep::Hooks{ .result = true },
+            prep::Hooks{ .surface = true, .lobe = true },
+            prep::Hooks{ .surface = true },
+        };
 
         constexpr bool shader_layers_match()
         {
@@ -44,9 +50,10 @@ namespace render::gpu
             }
             for (size_t i = 0; i < SHADER_LAYER_WORDS.size(); ++i)
             {
-                // layers.slang calls result hooks only.
                 const prep::Hooks hooks = prep::LAYERS.at(i).hooks;
-                if (SHADER_LAYER_WORDS.at(i) != prep::LAYERS.at(i).words || hooks.surface || hooks.lobe)
+                const prep::Hooks shader = SHADER_LAYER_HOOKS.at(i);
+                if (SHADER_LAYER_WORDS.at(i) != prep::LAYERS.at(i).words || hooks.surface != shader.surface ||
+                    hooks.lobe != shader.lobe || hooks.result != shader.result)
                 {
                     return false;
                 }

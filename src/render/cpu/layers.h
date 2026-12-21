@@ -33,6 +33,19 @@ struct LightmapHooks
     }
 };
 
+// TODO(transmission): the CPU's surface and lobe hooks and their call sites in shade_run.
+struct TransmissionHooks
+{
+    static constexpr prep::Layer LAYER = prep::Layer::Transmission;
+    static constexpr prep::Hooks HOOKS{ .surface = true, .lobe = true };
+};
+
+struct VolumeHooks
+{
+    static constexpr prep::Layer LAYER = prep::Layer::Volume;
+    static constexpr prep::Hooks HOOKS{ .surface = true };
+};
+
 template <class... Row> struct LayerTable
 {
     static constexpr uint32_t ALL = ((1u << static_cast<uint32_t>(Row::LAYER)) | ...);
@@ -43,8 +56,9 @@ template <class... Row> struct LayerTable
         bool ok = sizeof...(Row) == prep::LAYERS.size();
         // A layer with surface or lobe hooks needs their call in shade_run first.
         ((ok = ok && i < prep::LAYERS.size() && prep::LAYERS.at(i).layer == Row::LAYER &&
-               prep::LAYERS.at(i).hooks.result == Row::HOOKS.result && !Row::HOOKS.surface && !Row::HOOKS.lobe &&
-               !prep::LAYERS.at(i).hooks.surface && !prep::LAYERS.at(i).hooks.lobe,
+               prep::LAYERS.at(i).hooks.result == Row::HOOKS.result &&
+               prep::LAYERS.at(i).hooks.surface == Row::HOOKS.surface &&
+               prep::LAYERS.at(i).hooks.lobe == Row::HOOKS.lobe,
           ++i),
          ...);
         return ok;
@@ -70,7 +84,7 @@ template <class... Row> struct LayerTable
 };
 
 // One row per prep::Layer, in its order.
-using LayerRows = LayerTable<LightmapHooks>;
+using LayerRows = LayerTable<LightmapHooks, TransmissionHooks, VolumeHooks>;
 static_assert(LayerRows::matches_prep(), "the CPU layer table must list prep::LAYERS in order");
 
 constexpr uint32_t ALL_LAYERS = LayerRows::ALL;

@@ -839,6 +839,35 @@ TEST(frame, draws_are_ordered_by_class_then_mesh_and_primitive)
     }
 }
 
+// A volume's back faces are the far side of its medium, so every look and view culls them.
+TEST(frame, volume_back_faces_cull_in_every_look)
+{
+    prep::PreparedScene s = scene_with_meshes(0);
+    prep::Material glass = material(prep::AlphaClass::Blend, false);
+    glass.blend_mode = prep::BlendMode::Transmission;
+    glass.layer_mask =
+        (1u << static_cast<uint32_t>(prep::Layer::Transmission)) | (1u << static_cast<uint32_t>(prep::Layer::Volume));
+    s.materials.push_back(glass);
+    prep::PreparedMesh mesh;
+    mesh.primitives = { triangle(1) };
+    s.meshes.push_back(mesh);
+    add_node(s, mesh_node(0));
+
+    frame::FrameInput input = input_at({ 0.0, 0.0, 10.0 });
+    for (const frame::BackFaces mode :
+         { frame::BackFaces::Culled, frame::BackFaces::Shown, frame::BackFaces::Highlighted })
+    {
+        input.look.back_faces = mode;
+        for (const frame::Inspect inspect : { frame::Inspect::None, frame::Inspect::Normals })
+        {
+            input.look.inspect = inspect;
+            const frame::FrameDesc desc = frame_of(s, input);
+            ASSERT_EQ(desc.draws.size(), size_t{ 1 });
+            ASSERT_TRUE(desc.draws[0].cull_back);
+        }
+    }
+}
+
 // An inspection view draws blend materials in the visibility raster, and turning views on or off
 // changes the shadow casters; moving between two views does not.
 TEST(frame, inspection_views_draw_blend_materials_as_opaque)

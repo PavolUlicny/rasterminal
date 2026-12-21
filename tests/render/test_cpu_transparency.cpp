@@ -368,6 +368,7 @@ namespace
         DVec color;
         double alpha = 0.0;
         BlendMode mode = BlendMode::Blend;
+        DVec weight{}; // Transmission: the background's weight through the surface
     };
 
     Layer layer_of(const prep::Material &m)
@@ -395,6 +396,10 @@ namespace
                     break;
                 case BlendMode::Multiply:
                     tf.at(c) *= 1.0 + (layer.alpha * (layer.color.at(c) - 1.0));
+                    break;
+                case BlendMode::Transmission:
+                    lf.at(c) += tf.at(c) * layer.alpha * layer.color.at(c);
+                    tf.at(c) *= 1.0 - layer.alpha + (layer.alpha * layer.weight.at(c));
                     break;
                 }
             }

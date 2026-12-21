@@ -68,6 +68,7 @@ namespace prep
         std::vector<std::vector<UvSet>> uv_sets;
         std::vector<uint8_t> normal_mapped; // per prepared material: geometry builds tangents
         std::vector<std::string> notes;     // load notes, in material order, one per kind
+        TransmissionFacts transmission;
     };
 
     // Roughness for a Phong exponent of 0 or more. Shininess maps go through it per

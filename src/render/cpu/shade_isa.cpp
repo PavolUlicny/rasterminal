@@ -2571,6 +2571,9 @@ namespace render::cpu::RASTERMINAL_ISA
                         tf[c] *= 1.0f + (a * (f.color[c] - 1.0f));
                     }
                     break;
+                case prep::BlendMode::Transmission:
+                    // TODO(transmission): the exact layer with the side array's background weight.
+                    break;
                 }
             }
             // Glass in front dims the overlay opaque shading wrote.

@@ -54,12 +54,15 @@ namespace prep
         Blend,
     };
 
-    // How a blend-class fragment combines with what lies behind it.
+    // How a blend-class fragment combines with what lies behind it. Transmission lets the
+    // background through tinted, and refracted where the material has volume or roughness
+    // (KHR_materials_transmission); its coverage is Material::coverage.
     enum class BlendMode : uint8_t
     {
         Blend,
         Additive,
         Multiply,
+        Transmission,
     };
 
     // Where opacity comes from: always `opacity` times one source, chosen by preparation from
@@ -76,6 +79,8 @@ namespace prep
     enum class Layer : uint8_t
     {
         Lightmap,
+        Transmission,
+        Volume,
     };
 
     // Which hooks a layer has. A layer may have several.
@@ -90,6 +95,23 @@ namespace prep
     struct LightmapParams
     {
         TextureSlot texture; // sRGB
+    };
+
+    // KHR_materials_transmission: the fraction of light the surface lets through.
+    struct TransmissionParams
+    {
+        TextureSlot texture; // channel R
+        float factor = 0.0f;
+    };
+
+    // KHR_materials_volume: the medium behind the surface, present only with a thickness above 0.
+    struct VolumeParams
+    {
+        TextureSlot thickness_texture; // channel G
+        float thickness = 0.0f;        // mesh units
+        // World units; 0 stands for infinity, which attenuates nothing.
+        float attenuation_distance = 0.0f;
+        std::array<float, 3> attenuation_color = { 1.0f, 1.0f, 1.0f }; // linear, in [0, 1]
     };
 
     struct LayerInfo
@@ -110,6 +132,9 @@ namespace prep
     // row here, and its hooks in src/render/shaders/layers/ and the CPU shading table.
     inline constexpr std::array LAYERS = {
         LayerInfo{ Layer::Lightmap, "lightmap", block_words<LightmapParams>(), Hooks{ .result = true } },
+        LayerInfo{ Layer::Transmission, "transmission", block_words<TransmissionParams>(),
+                   Hooks{ .surface = true, .lobe = true } },
+        LayerInfo{ Layer::Volume, "volume", block_words<VolumeParams>(), Hooks{ .surface = true } },
     };
 
     constexpr bool layers_in_order()
@@ -135,6 +160,9 @@ namespace prep
         float alpha_cutoff = 0.5f;
         AlphaClass alpha_class = AlphaClass::Opaque;
         BlendMode blend_mode = BlendMode::Blend;
+        // Under BlendMode::Transmission, how the authored alpha covers the surface: Opaque fully,
+        // Mask through alpha_cutoff, Blend by the opacity. alpha_class is then Blend.
+        AlphaClass coverage = AlphaClass::Opaque;
         OpacitySource opacity_source = OpacitySource::Factor;
         bool double_sided = true; // unstated sidedness is double-sided, see --cull
         bool unlit = false;
@@ -156,6 +184,19 @@ namespace prep
 
         uint32_t layer_mask = 0;
         uint32_t layer_offset = 0; // first word of this material's blocks in the layer table
+    };
+
+    // What the backends size and skip transmission work by, over every material of the scene
+    // (variants can switch any of them in).
+    struct TransmissionFacts
+    {
+        bool present = false; // some material has BlendMode::Transmission
+        bool volume = false;  // and some of those the Volume layer
+        // The largest backdrop blur, roughness * clamp(2 ior - 2, 0, 1), with the roughness
+        // before shading's floor and at its material's largest roughness texel.
+        float max_blur = 0.0f;
+
+        [[nodiscard]] bool can_refract() const noexcept { return volume || max_blur > 0.0f; }
     };
 
     [[nodiscard]] constexpr bool has_layer(const Material &material, Layer layer) noexcept

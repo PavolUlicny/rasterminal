@@ -192,6 +192,7 @@ namespace prep
         std::vector<PreparedMesh> meshes;
         std::vector<Material> materials;   // [0] is the default material
         std::vector<uint32_t> layer_table; // parameter blocks, see Material::layer_offset
+        TransmissionFacts transmission;
         std::vector<PreparedImage> images;
         std::vector<Sampler> samplers;
         std::vector<Texture> textures;

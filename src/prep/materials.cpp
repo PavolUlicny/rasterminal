@@ -221,6 +221,85 @@ namespace prep
             return *std::ranges::max_element(parts);
         }
 
+        float component_value(const uint8_t *texel, size_t component, scene::PixelFormat format)
+        {
+            switch (format)
+            {
+            case scene::PixelFormat::RGBA8:
+                return static_cast<float>(texel[component]) / static_cast<float>(UINT8_MAX);
+            case scene::PixelFormat::RGBA16:
+            {
+                uint16_t value = 0;
+                std::memcpy(&value, texel + (component * sizeof(value)), sizeof(value));
+                return static_cast<float>(value) / static_cast<float>(UINT16_MAX);
+            }
+            case scene::PixelFormat::RGBA32F:
+            {
+                float value = 0.0f;
+                std::memcpy(&value, texel + (component * sizeof(value)), sizeof(value));
+                // Checked first: MSVC's /fp:fast lets NaN pass the clamp.
+                return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : (value > 0.0f ? 1.0f : 0.0f);
+            }
+            }
+            return 1.0f;
+        }
+
+        // The largest value of `channel` over rows [first, last), clamped to [0, 1]. Luminance
+        // takes the largest of R, G and B, a bound on it whatever the weights.
+        float max_rows(const scene::Image &image, Channel channel, size_t first, size_t last)
+        {
+            const scene::ImageLevel &level = image.levels.front();
+            const size_t stride = texel_bytes(image.format);
+            const size_t row_bytes = static_cast<size_t>(level.width) * stride;
+            float out = 0.0f;
+            for (size_t y = first; y < last && out < 1.0f; ++y)
+            {
+                const uint8_t *row = level.pixels.data() + (y * row_bytes);
+                for (size_t x = 0; x < level.width; ++x)
+                {
+                    const uint8_t *texel = row + (x * stride);
+                    if (channel == Channel::Luminance)
+                    {
+                        for (size_t c = 0; c < 3; ++c)
+                        {
+                            out = std::max(out, component_value(texel, c, image.format));
+                        }
+                    }
+                    else
+                    {
+                        out = std::max(out, component_value(texel, static_cast<size_t>(channel), image.format));
+                    }
+                }
+            }
+            return out;
+        }
+
+        float max_texel(const scene::Image &image, Channel channel, platform::ThreadPool *pool)
+        {
+            if (image.levels.empty())
+            {
+                return 1.0f;
+            }
+            const scene::ImageLevel &level = image.levels.front();
+            const size_t row_bytes = static_cast<size_t>(level.width) * texel_bytes(image.format);
+            if (row_bytes == 0)
+            {
+                return 1.0f;
+            }
+            const size_t rows = std::min<size_t>(level.height, level.pixels.size() / row_bytes);
+            const size_t grain = std::max<size_t>(1, SCAN_CHUNK_TEXELS / level.width);
+            if (pool == nullptr || rows <= grain)
+            {
+                return max_rows(image, channel, 0, rows);
+            }
+            std::vector<float> parts((rows + grain - 1) / grain, 0.0f);
+            pool->parallel_for(
+                rows, grain,
+                [&](size_t begin, size_t end, size_t) { parts[begin / grain] = max_rows(image, channel, begin, end); }
+            );
+            return *std::ranges::max_element(parts);
+        }
+
         // What a slot needs from the texture it samples. Alpha reads the same through an sRGB
         // and a linear view, so it asks for neither.
         enum class View : uint8_t
@@ -500,9 +579,14 @@ namespace prep
 
                 if (material.model == scene::ShadingModel::MetallicRoughness)
                 {
-                    extensions(material, out);
+                    extensions(material, out, sets);
                 }
-                if (out.alpha_class == AlphaClass::Mask)
+                else if (material.transmission || material.volume)
+                {
+                    m_notes.add("transmission and volume need the metallic-roughness model, ignored", m_current);
+                }
+                if (out.alpha_class == AlphaClass::Mask ||
+                    (out.blend_mode == BlendMode::Transmission && out.coverage == AlphaClass::Mask))
                 {
                     add_coverage(out);
                 }
@@ -535,7 +619,24 @@ namespace prep
                         false, sets
                     );
                 }
-                out.ior = in_range(material.ior, 1.0f, 3.0f, defaults.ior, "ior", "[1, 3]");
+                out.ior = ior(material.ior);
+            }
+
+            // KHR_materials_ior allows 0, which only glTF can author (the importers treat it as
+            // unset elsewhere): F0 of 1, a mirror that transmits nothing.
+            float ior(float value)
+            {
+                value = finite(value, scene::Material{}.ior, "ior");
+                if (value == 0.0f)
+                {
+                    return 0.0f;
+                }
+                if (value < 1.0f)
+                {
+                    m_notes.add("ior below 1, clamped", m_current);
+                    return 1.0f;
+                }
+                return value;
             }
 
             // Returns the color texture, whose alpha is the opacity source.
@@ -556,7 +657,7 @@ namespace prep
                 const scene::TextureRef &packed = sg.specular_glossiness_texture;
                 out.specular_texture = scene_slot(packed, Channel::R, true, sets);
                 out.glossiness_texture = scene_slot(packed, resolve_channel(packed.channel, Channel::A), false, sets);
-                out.ior = in_range(material.ior, 1.0f, 3.0f, scene::Material{}.ior, "ior", "[1, 3]");
+                out.ior = ior(material.ior);
                 return sg.diffuse_texture;
             }
 
@@ -642,12 +743,22 @@ namespace prep
                 const TextureSlot lightmap = scene_slot(material.lightmap_texture, Channel::R, true, sets);
                 if (lightmap.present())
                 {
-                    const LightmapParams params{ lightmap };
-                    const auto words = std::bit_cast<std::array<uint32_t, block_words<LightmapParams>()>>(params);
-                    out.layer_mask |= 1u << static_cast<uint32_t>(Layer::Lightmap);
-                    out.layer_offset = static_cast<uint32_t>(m_out.layer_table.size());
-                    m_out.layer_table.insert(m_out.layer_table.end(), words.begin(), words.end());
+                    add_layer(out, Layer::Lightmap, LightmapParams{ lightmap });
                 }
+            }
+
+            // Blocks follow each other in Layer order from layer_offset, so a material adds its
+            // layers in that order.
+            template <class Params> void add_layer(Material &out, Layer layer, const Params &params)
+            {
+                const uint32_t bit = 1u << static_cast<uint32_t>(layer);
+                if (out.layer_mask == 0)
+                {
+                    out.layer_offset = static_cast<uint32_t>(m_out.layer_table.size());
+                }
+                out.layer_mask |= bit;
+                const auto words = std::bit_cast<std::array<uint32_t, block_words<Params>()>>(params);
+                m_out.layer_table.insert(m_out.layer_table.end(), words.begin(), words.end());
             }
 
             void classify_alpha(const scene::Material &material, const scene::TextureRef &color, Material &out)
@@ -767,32 +878,12 @@ namespace prep
                 }
             }
 
-            void extensions(const scene::Material &material, Material &out)
+            void extensions(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
             {
-                if (material.transmission)
-                {
-                    const float factor = unit(material.transmission->factor, 0.0f, "transmission");
-                    // Only an opaque material takes the blend stand-in: a cutout would lose its mask and an
-                    // already blended material keeps the opacity its author set.
-                    if (factor > 0.0f && out.alpha_class == AlphaClass::Opaque)
-                    {
-                        out.alpha_class = AlphaClass::Blend;
-                        out.blend_mode = BlendMode::Blend;
-                        out.opacity_source = OpacitySource::Factor;
-                        out.base_color.w = 1.0f - factor;
-                        m_notes.add(
-                            "transmission is not supported yet, drawn as blend with opacity 1 - transmission", m_current
-                        );
-                    }
-                    else if (factor > 0.0f)
-                    {
-                        m_notes.add("transmission is not supported yet, ignored", m_current);
-                    }
-                }
+                transmission(material, out, sets);
                 const std::pair<bool, const char *> ignored[] = {
                     { material.clearcoat.has_value(), "clearcoat" },
                     { material.sheen.has_value(), "sheen" },
-                    { material.volume.has_value(), "volume" },
                     { material.volume_scatter.has_value(), "volume scatter" },
                     { material.specular.has_value(), "specular" },
                     { material.iridescence.has_value(), "iridescence" },
@@ -812,6 +903,104 @@ namespace prep
                 }
             }
 
+            void transmission(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            {
+                const float factor =
+                    material.transmission ? unit(material.transmission->factor, 0.0f, "transmission") : 0.0f;
+                if (!material.transmission || factor <= 0.0f)
+                {
+                    if (material.volume)
+                    {
+                        m_notes.add("volume needs transmission, ignored", m_current);
+                    }
+                    return;
+                }
+                if (out.alpha_class == AlphaClass::Blend && out.blend_mode != BlendMode::Blend)
+                {
+                    m_notes.add("transmission with additive or multiply blending, transmission ignored", m_current);
+                    return;
+                }
+                out.coverage = out.alpha_class;
+                out.alpha_class = AlphaClass::Blend;
+                out.blend_mode = BlendMode::Transmission;
+                const scene::TextureRef &texture = material.transmission->texture;
+                add_layer(
+                    out, Layer::Transmission,
+                    TransmissionParams{ scene_slot(texture, resolve_channel(texture.channel, Channel::R), false, sets),
+                                        factor }
+                );
+                const bool volume = material.volume && add_volume(*material.volume, out, sets);
+
+                TransmissionFacts &facts = m_out.transmission;
+                facts.present = true;
+                facts.volume = facts.volume || volume;
+                float roughness = out.roughness;
+                if (out.roughness_texture.present())
+                {
+                    roughness *= max_texel_of(out.roughness_texture);
+                }
+                const float remap = std::clamp((2.0f * out.ior) - 2.0f, 0.0f, 1.0f);
+                facts.max_blur = std::max(facts.max_blur, roughness * remap);
+            }
+
+            // False when the volume has no thickness: the surface is then thin, and its
+            // attenuation has nothing to act over.
+            bool add_volume(const scene::Volume &volume, Material &out, std::vector<UvSet> &sets)
+            {
+                const scene::Volume defaults;
+                const float thickness = non_negative(volume.thickness, defaults.thickness, "thickness");
+                const vec3 color = unit3(volume.attenuation_color, defaults.attenuation_color, "attenuation color");
+                float distance = 0.0f;
+                const float authored = volume.attenuation_distance;
+                // Checked before any comparison: MSVC's /fp:fast lets NaN pass them.
+                const bool infinite = std::isinf(authored) && !std::signbit(authored);
+                if (!infinite)
+                {
+                    if (std::isnan(authored) || authored <= 0.0f)
+                    {
+                        m_notes.add("attenuation distance is not positive, infinity used", m_current);
+                    }
+                    else
+                    {
+                        distance = authored;
+                    }
+                }
+                if (thickness <= 0.0f)
+                {
+                    if (distance > 0.0f || color.x < 1.0f || color.y < 1.0f || color.z < 1.0f)
+                    {
+                        m_notes.add("attenuation without thickness has no effect", m_current);
+                    }
+                    return false;
+                }
+                const scene::TextureRef &texture = volume.thickness_texture;
+                add_layer(
+                    out, Layer::Volume,
+                    VolumeParams{ scene_slot(texture, resolve_channel(texture.channel, Channel::G), false, sets),
+                                  thickness,
+                                  distance,
+                                  { color.x, color.y, color.z } }
+                );
+                // A boundary of a closed medium: its back faces are the medium's far side, which the
+                // thickness already stands for.
+                out.double_sided = false;
+                return true;
+            }
+
+            float max_texel_of(const TextureSlot &slot)
+            {
+                const uint32_t image = m_out.textures[slot.texture].image;
+                const auto key = std::make_pair(image, static_cast<Channel>(slot.channel));
+                const auto found = m_max_texel.find(key);
+                if (found != m_max_texel.end())
+                {
+                    return found->second;
+                }
+                const float value = max_texel(m_scene->images[image], key.second, m_pool);
+                m_max_texel.emplace(key, value);
+                return value;
+            }
+
             const scene::Scene *m_scene;
             platform::ThreadPool *m_pool;
             MaterialResult m_out;
@@ -819,6 +1008,7 @@ namespace prep
             uint32_t m_current = 0;
             std::map<std::tuple<TextureUse::Source, uint32_t, uint32_t, float, float, Channel>, uint32_t> m_uses;
             std::map<std::pair<uint32_t, Channel>, Coverage> m_coverage;
+            std::map<std::pair<uint32_t, Channel>, float> m_max_texel;
         };
     } // namespace
 

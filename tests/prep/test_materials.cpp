@@ -536,29 +536,279 @@ TEST(prep_materials, specular_glossiness_unlit_and_lightmap)
     ASSERT_EQ(result.materials[1].layer_mask, 0u);
 }
 
-TEST(prep_materials, transmission_and_extension_notes)
+namespace
+{
+    template <class Params> Params block_of(const prep::MaterialResult &result, size_t material, prep::Layer layer)
+    {
+        const auto block = prep::layer_block(result.materials[material], result.layer_table, layer);
+        std::array<uint32_t, prep::block_words<Params>()> words{};
+        if (block.size() == words.size())
+        {
+            std::ranges::copy(block, words.begin());
+        }
+        return std::bit_cast<Params>(words);
+    }
+} // namespace
+
+// Transmission keeps each authored coverage mode, which the composite reads beside the blend
+// class every transmissive material takes.
+TEST(prep_materials, transmission_keeps_its_coverage)
 {
     scene::Scene s;
     s.source.format = "glTF";
     scene::Material glass = named("glass");
     glass.alpha_mode = scene::AlphaMode::Opaque;
     glass.transmission = scene::Transmission{ .factor = 0.25f, .texture = {} };
-    glass.clearcoat.emplace();
-    // Only opaque materials take the blend stand-in; the others keep their own alpha.
     scene::Material tinted = named("tinted");
     tinted.alpha_mode = scene::AlphaMode::Blend;
     tinted.base_color.w = 0.4f;
     tinted.transmission = scene::Transmission{ .factor = 0.5f, .texture = {} };
-    tinted.sheen.emplace();
-    tinted.clearcoat.emplace();
     const uint32_t cutout = add_texture(s, add_image(s, alpha_image({ 0, 255 })));
     scene::Material leaf = named("leaf");
     leaf.alpha_mode = scene::AlphaMode::Mask;
+    leaf.alpha_cutoff = 0.25f;
     leaf.base_color_texture = ref(cutout);
-    leaf.transmission = scene::Transmission{ .factor = 0.5f, .texture = {} };
+    const uint32_t amount = add_texture(s, add_image(s, grey_image({ 0, 255 })));
+    leaf.transmission = scene::Transmission{ .factor = 0.5f, .texture = ref(amount) };
+    // Factor 0 is no transmission, whatever the texture.
+    scene::Material off = named("off");
+    off.alpha_mode = scene::AlphaMode::Opaque;
+    off.transmission = scene::Transmission{ .factor = 0.0f, .texture = ref(amount) };
+    scene::Material glow = named("glow");
+    glow.alpha_mode = scene::AlphaMode::Additive;
+    glow.transmission = scene::Transmission{ .factor = 0.5f, .texture = {} };
+    s.materials = { glass, tinted, leaf, off, glow };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const auto &m = result.materials;
+    for (size_t i = 1; i <= 3; ++i)
+    {
+        ASSERT_TRUE(m[i].alpha_class == prep::AlphaClass::Blend);
+        ASSERT_TRUE(m[i].blend_mode == prep::BlendMode::Transmission);
+        ASSERT_TRUE(prep::has_layer(m[i], prep::Layer::Transmission));
+        ASSERT_FALSE(prep::has_layer(m[i], prep::Layer::Volume));
+        // Thin surfaces keep their authored sidedness.
+        ASSERT_TRUE(m[i].double_sided);
+    }
+    ASSERT_TRUE(m[1].coverage == prep::AlphaClass::Opaque);
+    ASSERT_NEAR(m[1].base_color.w, 1.0, 0.0);
+    ASSERT_TRUE(m[2].coverage == prep::AlphaClass::Blend);
+    ASSERT_NEAR(m[2].base_color.w, 0.4, 1e-7);
+    ASSERT_TRUE(m[3].coverage == prep::AlphaClass::Mask);
+    ASSERT_NEAR(m[3].alpha_cutoff, 0.25, 0.0);
+    // The mask's texture keeps coverage per mip as an opaque mask's does.
+    ASSERT_TRUE(result.textures[m[3].base_color_texture.texture].coverage_cutoffs == std::vector<float>{ 0.25f });
+
+    const auto glass_params = block_of<prep::TransmissionParams>(result, 1, prep::Layer::Transmission);
+    ASSERT_NEAR(glass_params.factor, 0.25, 0.0);
+    ASSERT_FALSE(glass_params.texture.present());
+    const auto leaf_params = block_of<prep::TransmissionParams>(result, 3, prep::Layer::Transmission);
+    ASSERT_NEAR(leaf_params.factor, 0.5, 0.0);
+    ASSERT_TRUE(leaf_params.texture.present());
+    ASSERT_EQ(leaf_params.texture.channel, static_cast<uint32_t>(prep::Channel::R));
+    ASSERT_TRUE(result.textures[leaf_params.texture.texture].linear);
+
+    ASSERT_TRUE(m[4].alpha_class == prep::AlphaClass::Opaque);
+    ASSERT_EQ(m[4].layer_mask, 0u);
+    ASSERT_TRUE(m[5].blend_mode == prep::BlendMode::Additive);
+    ASSERT_EQ(m[5].layer_mask, 0u);
+
+    ASSERT_TRUE(result.transmission.present);
+    ASSERT_FALSE(result.transmission.volume);
+    const std::vector<std::string> expected = {
+        "material 'glow': transmission with additive or multiply blending, transmission ignored",
+    };
+    expect_notes(result, expected);
+}
+
+// A volume counts only with a thickness above 0 and under transmission; its boundary is
+// single-sided whatever the material states.
+TEST(prep_materials, volume_needs_thickness_and_transmission)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    scene::Scene s;
+    s.source.format = "glTF";
+    const uint32_t thickness_map = add_texture(s, add_image(s, grey_image({ 255 })));
+    const auto glass = [](const char *name)
+    {
+        scene::Material m = named(name);
+        m.alpha_mode = scene::AlphaMode::Opaque;
+        m.sidedness = scene::Sidedness::Double;
+        m.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
+        return m;
+    };
+    scene::Material solid = glass("solid");
+    solid.volume = scene::Volume{ .thickness = 2.0f,
+                                  .thickness_texture = ref(thickness_map),
+                                  .attenuation_distance = 0.5f,
+                                  .attenuation_color = { 0.25f, 0.5f, 1.5f } };
+    scene::Material clear = glass("clear");
+    clear.volume = scene::Volume{ .thickness = 1.0f };
+    scene::Material flat = glass("flat");
+    flat.volume = scene::Volume{ .thickness = 0.0f, .attenuation_distance = 3.0f };
+    scene::Material plain_flat = glass("plain_flat");
+    plain_flat.volume = scene::Volume{};
+    scene::Material lone = named("lone");
+    lone.volume = scene::Volume{ .thickness = 1.0f };
+    scene::Material negative = glass("negative");
+    negative.volume = scene::Volume{ .thickness = 1.0f, .attenuation_distance = -1.0f };
+    scene::Material undefined = glass("undefined");
+    undefined.volume = scene::Volume{ .thickness = 1.0f, .attenuation_distance = nan };
+    scene::Material below = glass("below");
+    below.volume = scene::Volume{ .thickness = 1.0f, .attenuation_distance = -inf };
+    s.materials = { solid, clear, flat, plain_flat, lone, negative, undefined, below };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const auto &m = result.materials;
+    ASSERT_TRUE(prep::has_layer(m[1], prep::Layer::Volume));
+    ASSERT_FALSE(m[1].double_sided);
+    const auto solid_params = block_of<prep::VolumeParams>(result, 1, prep::Layer::Volume);
+    ASSERT_NEAR(solid_params.thickness, 2.0, 0.0);
+    ASSERT_TRUE(solid_params.thickness_texture.present());
+    ASSERT_EQ(solid_params.thickness_texture.channel, static_cast<uint32_t>(prep::Channel::G));
+    ASSERT_NEAR(solid_params.attenuation_distance, 0.5, 0.0);
+    ASSERT_NEAR(solid_params.attenuation_color[0], 0.25, 0.0);
+    ASSERT_NEAR(solid_params.attenuation_color[2], 1.0, 0.0);
+    // The transmission block comes first, then the volume's.
+    ASSERT_TRUE(
+        prep::layer_block(m[1], result.layer_table, prep::Layer::Volume).data() ==
+        result.layer_table.data() + m[1].layer_offset + prep::block_words<prep::TransmissionParams>()
+    );
+
+    // Infinity is the default, stored as 0.
+    ASSERT_NEAR(block_of<prep::VolumeParams>(result, 2, prep::Layer::Volume).attenuation_distance, 0.0, 0.0);
+    for (const size_t thin : { size_t{ 3 }, size_t{ 4 } })
+    {
+        ASSERT_TRUE(prep::has_layer(m[thin], prep::Layer::Transmission));
+        ASSERT_FALSE(prep::has_layer(m[thin], prep::Layer::Volume));
+        ASSERT_TRUE(m[thin].double_sided);
+    }
+    ASSERT_EQ(m[5].layer_mask, 0u);
+    ASSERT_TRUE(m[5].alpha_class == prep::AlphaClass::Opaque);
+    for (const size_t i : { size_t{ 6 }, size_t{ 7 }, size_t{ 8 } })
+    {
+        ASSERT_TRUE(prep::has_layer(m[i], prep::Layer::Volume));
+        ASSERT_NEAR(block_of<prep::VolumeParams>(result, i, prep::Layer::Volume).attenuation_distance, 0.0, 0.0);
+    }
+
+    ASSERT_TRUE(result.transmission.volume);
+    ASSERT_TRUE(result.transmission.can_refract());
+    const std::vector<std::string> expected = {
+        "material 'solid': attenuation color outside [0, 1], clamped",
+        "material 'flat': attenuation without thickness has no effect",
+        "material 'lone': volume needs transmission, ignored",
+        "materials 'negative', 'undefined', 'below': attenuation distance is not positive, infinity used",
+    };
+    expect_notes(result, expected);
+}
+
+TEST(prep_materials, transmission_needs_metallic_roughness)
+{
+    scene::Scene s;
+    s.source.format = "glTF";
+    scene::Material unlit = named("unlit");
+    unlit.model = scene::ShadingModel::Unlit;
+    unlit.alpha_mode = scene::AlphaMode::Opaque;
+    unlit.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
+    scene::Material sg = named("sg");
+    sg.model = scene::ShadingModel::SpecularGlossiness;
+    sg.specular_glossiness.emplace();
+    sg.alpha_mode = scene::AlphaMode::Opaque;
+    sg.volume = scene::Volume{ .thickness = 1.0f };
+    s.materials = { unlit, sg };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    for (size_t i = 1; i <= 2; ++i)
+    {
+        ASSERT_TRUE(result.materials[i].alpha_class == prep::AlphaClass::Opaque);
+        ASSERT_EQ(result.materials[i].layer_mask, 0u);
+    }
+    ASSERT_FALSE(result.transmission.present);
+    const std::vector<std::string> expected = {
+        "materials 'unlit', 'sg': transmission and volume need the metallic-roughness model, ignored",
+    };
+    expect_notes(result, expected);
+}
+
+// The backdrop is sized by the blurriest transmissive surface: roughness at its largest texel,
+// before shading's floor, times the IOR remap clamp(2 ior - 2, 0, 1).
+TEST(prep_materials, max_blur_over_transmissive_materials)
+{
+    scene::Scene s;
+    s.source.format = "glTF";
+    const auto glass = [](const char *name, float roughness, float ior)
+    {
+        scene::Material m = named(name);
+        m.alpha_mode = scene::AlphaMode::Opaque;
+        m.roughness = roughness;
+        m.ior = ior;
+        m.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
+        return m;
+    };
+    // G holds roughness; its largest texel is 102 / 255 = 0.4.
+    scene::Image packed;
+    packed.source_channels = scene::SourceChannels::RGB;
+    scene::ImageLevel level;
+    level.width = 3;
+    level.height = 1;
+    level.pixels = { 255, 0, 255, 255, 255, 102, 255, 255, 255, 51, 255, 255 };
+    packed.levels.push_back(std::move(level));
+    const uint32_t mr = add_texture(s, add_image(s, std::move(packed)));
+    scene::Material textured = glass("textured", 0.5f, 1.5f);
+    textured.metallic_roughness_texture = ref(mr);
+    scene::Material remapped = glass("remapped", 0.3f, 1.25f);
+    scene::Material opaque = named("opaque");
+    opaque.alpha_mode = scene::AlphaMode::Opaque;
+    opaque.roughness = 1.0f;
+
+    s.materials = { textured, remapped, opaque };
+    ASSERT_NEAR(prep::prepare_materials(s, nullptr).transmission.max_blur, 0.2, 1e-6);
+    s.materials = { remapped, opaque };
+    ASSERT_NEAR(prep::prepare_materials(s, nullptr).transmission.max_blur, 0.15, 1e-6);
+    ASSERT_TRUE(prep::prepare_materials(s, nullptr).transmission.can_refract());
+    // Smooth thin glass, and glass at IOR 1, refract nothing.
+    s.materials = { glass("smooth", 0.0f, 1.5f), glass("matched", 1.0f, 1.0f), opaque };
+    const prep::TransmissionFacts none = prep::prepare_materials(s, nullptr).transmission;
+    ASSERT_TRUE(none.present);
+    ASSERT_NEAR(none.max_blur, 0.0, 0.0);
+    ASSERT_FALSE(none.can_refract());
+    s.materials = { opaque };
+    ASSERT_FALSE(prep::prepare_materials(s, nullptr).transmission.present);
+}
+
+// KHR_materials_ior allows 0 (F0 of 1); other values below 1 have no meaning and clamp.
+TEST(prep_materials, ior_zero_is_kept)
+{
+    scene::Scene s;
+    s.source.format = "glTF";
+    scene::Material zero = named("zero");
+    zero.ior = 0.0f;
+    scene::Material negative = named("negative");
+    negative.ior = -2.0f;
+    scene::Material dense = named("dense");
+    dense.ior = 10.0f;
+    s.materials = { zero, negative, dense };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    ASSERT_NEAR(result.materials[1].ior, 0.0, 0.0);
+    ASSERT_NEAR(result.materials[2].ior, 1.0, 0.0);
+    ASSERT_NEAR(result.materials[3].ior, 10.0, 0.0);
+    const std::vector<std::string> expected = { "material 'negative': ior below 1, clamped" };
+    expect_notes(result, expected);
+}
+
+TEST(prep_materials, unsupported_extension_notes)
+{
+    scene::Scene s;
+    s.source.format = "glTF";
+    scene::Material coated = named("coated");
+    coated.alpha_mode = scene::AlphaMode::Opaque;
+    coated.clearcoat.emplace();
+    coated.sheen.emplace();
     scene::Material fancy;
     fancy.alpha_mode = scene::AlphaMode::Opaque;
-    fancy.volume.emplace();
+    fancy.clearcoat.emplace();
     fancy.volume_scatter.emplace();
     fancy.specular.emplace();
     fancy.iridescence.emplace();
@@ -568,32 +818,21 @@ TEST(prep_materials, transmission_and_extension_notes)
     fancy.dispersion = 0.1f;
     fancy.diffuse_roughness = 0.2f;
     fancy.thin_walled = true;
-    s.materials = { glass, tinted, leaf, fancy };
+    s.materials = { coated, fancy };
 
     const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
-    ASSERT_TRUE(result.materials[1].alpha_class == prep::AlphaClass::Blend);
-    ASSERT_TRUE(result.materials[1].opacity_source == prep::OpacitySource::Factor);
-    ASSERT_NEAR(result.materials[1].base_color.w, 0.75, 1e-7);
-    ASSERT_NEAR(result.materials[2].base_color.w, 0.4, 1e-7);
-    ASSERT_TRUE(result.materials[3].alpha_class == prep::AlphaClass::Mask);
-    ASSERT_NEAR(result.materials[3].base_color.w, 1.0, 1e-7);
-    ASSERT_FALSE(result.textures[result.materials[3].base_color_texture.texture].coverage_cutoffs.empty());
-
     const std::vector<std::string> expected = {
-        "material 'glass': transmission is not supported yet, drawn as blend with opacity 1 - transmission",
-        "materials 'glass', 'tinted': clearcoat is not supported yet, ignored",
-        "materials 'tinted', 'leaf': transmission is not supported yet, ignored",
-        "material 'tinted': sheen is not supported yet, ignored",
-        "material #3: volume is not supported yet, ignored",
-        "material #3: volume scatter is not supported yet, ignored",
-        "material #3: specular is not supported yet, ignored",
-        "material #3: iridescence is not supported yet, ignored",
-        "material #3: anisotropy is not supported yet, ignored",
-        "material #3: diffuse transmission is not supported yet, ignored",
-        "material #3: subsurface is not supported yet, ignored",
-        "material #3: dispersion is not supported yet, ignored",
-        "material #3: diffuse roughness is not supported yet, ignored",
-        "material #3: thin walled is not supported yet, ignored",
+        "materials 'coated', #1: clearcoat is not supported yet, ignored",
+        "material 'coated': sheen is not supported yet, ignored",
+        "material #1: volume scatter is not supported yet, ignored",
+        "material #1: specular is not supported yet, ignored",
+        "material #1: iridescence is not supported yet, ignored",
+        "material #1: anisotropy is not supported yet, ignored",
+        "material #1: diffuse transmission is not supported yet, ignored",
+        "material #1: subsurface is not supported yet, ignored",
+        "material #1: dispersion is not supported yet, ignored",
+        "material #1: diffuse roughness is not supported yet, ignored",
+        "material #1: thin walled is not supported yet, ignored",
     };
     expect_notes(result, expected);
 }
@@ -809,14 +1048,15 @@ TEST(prep_materials, clamps_and_replaces_non_finite_values)
     // The shading clamps roughness to 0.03, not preparation.
     ASSERT_NEAR(result.materials[2].roughness, 0.01, 1e-7);
     ASSERT_NEAR(result.materials[2].metallic, 1.0, 0.0);
-    ASSERT_NEAR(result.materials[2].ior, 3.0, 0.0);
+    // No upper limit: F0 approaches 1.
+    ASSERT_NEAR(result.materials[2].ior, 4.0, 0.0);
 
     const std::vector<std::string> expected = {
         "material 'wild': base color outside [0, 1], clamped",
         "material 'wild': base color is not finite, default used",
         "materials 'wild', 'low': metallic is not finite, default used",
         "material 'wild': roughness outside [0, 1], clamped",
-        "materials 'wild', 'low': ior outside [1, 3], clamped",
+        "material 'wild': ior below 1, clamped",
         "material 'wild': emissive below 0, clamped",
         "material 'wild': alpha cutoff outside [0, 1], clamped",
     };

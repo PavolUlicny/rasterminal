@@ -799,10 +799,9 @@ namespace render::cpu
             m.packed_metallic_roughness = false;
             m.packed_occlusion = false;
             m.packed_specular_glossiness = false;
-            // The lightmap, the only layer, is its texture alone, and its hook samples it
-            // unconditionally: without the texture the material has no layer.
-            static_assert(prep::LAYERS.size() == 1 && prep::LAYERS[0].layer == prep::Layer::Lightmap);
-            m.layer_mask = 0;
+            // The lightmap is its texture alone, and its hook samples it unconditionally: without
+            // the texture the material has no lightmap. The other layers keep their factors.
+            m.layer_mask &= ~(1u << static_cast<uint32_t>(prep::Layer::Lightmap));
         }
     }
 
