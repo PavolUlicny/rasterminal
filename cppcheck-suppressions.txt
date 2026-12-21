@@ -15,6 +15,7 @@ unusedFunction:src/prep/spherical_harmonics.cpp
 missingInclude:src/render/cpu/cpu_backend.cpp
 missingInclude:src/render/gpu/ao.cpp
 missingInclude:src/render/gpu/post.cpp
+missingInclude:src/render/gpu/refraction.cpp
 missingInclude:src/render/gpu/shading.cpp
 missingInclude:src/render/gpu/shadows.cpp
 missingInclude:src/render/gpu/transparency.cpp
