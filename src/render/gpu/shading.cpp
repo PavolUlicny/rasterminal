@@ -306,8 +306,7 @@ namespace render::gpu
         if (look.inspect != frame::Inspect::None)
         {
             const bool normals = look.inspect == frame::Inspect::Normals;
-            // Blend materials join the visibility raster in these views.
-            m_variant.features = { .normal_maps = normals && (opaque.normal_maps || blend.normal_maps) };
+            m_variant.features = { .normal_maps = normals && opaque.normal_maps };
             m_fragment_features = {};
             m_variant.style = frame::Style::Pbr;
             m_variant.solid_lighting = frame::SolidLighting::Studio;

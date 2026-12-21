@@ -611,6 +611,25 @@ TEST(gpu_points_lines, line_coverage_and_flat_ends)
     }
 }
 
+// Lines draw in the opaque pass whatever their material, so the pass's features cover blend
+// materials too: here the scene's only unlit material is a blend one, and without its feature the
+// line would shade lit, black with no lights.
+TEST(gpu_points_lines, lines_shade_blend_materials)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene;
+    scene.meshes = { lines({ { -17.0, 3.5, -3.0 }, { 13.0, 3.5, -3.0 } }) };
+    prep::Material material = unlit(WHITE);
+    material.alpha_class = prep::AlphaClass::Blend;
+    scene.materials = { material };
+    upload(gpu, scene);
+    frame::FrameDesc f = ortho_frame();
+    add_lines(f, 0, 0, 3.0f);
+    const Pixel p = pixels_of(gpu.render(f)).at(30, 20);
+    ASSERT_TRUE(p[0] == 255 && p[1] == 255 && p[2] == 255);
+}
+
 // A segment from in front of the eye to behind it is clipped at the near plane: it runs from its
 // front end down off the screen and nothing wraps to the top half.
 TEST(gpu_points_lines, line_near_clip)

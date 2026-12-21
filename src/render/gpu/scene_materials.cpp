@@ -582,15 +582,23 @@ namespace render::gpu
             [&](const prep::Material &m) { return material_record(scene, m, m_image_slots); }
         );
         m_count = static_cast<uint32_t>(packed.size());
+        // Points and lines draw in the opaque pass whatever their material, so it shades every
+        // material, but transmission and volume only in transparent fragments.
+        constexpr uint32_t fragment_layers = (1U << static_cast<uint32_t>(prep::Layer::Transmission)) |
+                                             (1U << static_cast<uint32_t>(prep::Layer::Volume));
         const auto by_class = [&](std::span<const MaterialRecord> records, size_t first)
         {
-            std::array<std::vector<MaterialRecord>, 2> classes;
+            std::vector<MaterialRecord> blend;
             for (size_t i = 0; i < records.size(); ++i)
             {
-                classes.at(scene.materials[i].alpha_class == prep::AlphaClass::Blend ? 1 : 0).push_back(records[i]);
+                if (scene.materials[i].alpha_class == prep::AlphaClass::Blend)
+                {
+                    blend.push_back(records[i]);
+                }
             }
-            m_features.at(first) = shade_features(classes[0]);
-            m_features.at(first + 1) = shade_features(classes[1]);
+            m_features.at(first) = shade_features(records);
+            m_features.at(first).layers &= ~fragment_layers;
+            m_features.at(first + 1) = shade_features(blend);
         };
         by_class(packed, 0);
         m_texture_count = static_cast<uint32_t>(textures.size());
