@@ -19,13 +19,13 @@
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/transmission_materials.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -888,28 +888,7 @@ TEST(gpu_transparency, no_blend_draws)
 
 namespace
 {
-    // A material's layer block as the layer table stores it.
-    template <class Params> void append_block(std::vector<uint32_t> &table, const Params &params)
-    {
-        const size_t at = table.size();
-        table.resize(at + prep::block_words<Params>());
-        std::memcpy(table.data() + at, &params, sizeof(Params));
-    }
-
-    // `m` letting `transmission` of the light through, covered as `coverage` says, with its block
-    // appended to `scene`'s layer table.
-    prep::Material
-    transmissive(prep::Material m, double transmission, prep::AlphaClass coverage, prep::PreparedScene &scene)
-    {
-        m.alpha_class = prep::AlphaClass::Blend;
-        m.blend_mode = BlendMode::Transmission;
-        m.coverage = coverage;
-        m.layer_mask |= 1U << static_cast<uint32_t>(prep::Layer::Transmission);
-        m.layer_offset = static_cast<uint32_t>(scene.layer_table.size());
-        append_block(scene.layer_table, prep::TransmissionParams{ .factor = static_cast<float>(transmission) });
-        scene.transmission.present = true;
-        return m;
-    }
+    using render_test::transmissive;
 
     // The node's coverage, stored as a unorm8 code.
     double coverage_code(double a)
@@ -1108,25 +1087,22 @@ namespace
     constexpr D3 WHITE = { 1.0, 1.0, 1.0 };
     constexpr D3 NEAR_COLOR = { 0.75, 0.5, 0.25 };
 
-    // `m`, made transmissive, with a volume of `thickness` behind its surface. Its volume block
-    // follows the transmission block in the layer table, as prep::Layer orders them.
+    // `m`, made transmissive, with a volume of `thickness` behind its surface.
     prep::Material with_volume(
-        prep::Material m,
+        const prep::Material &m,
         double thickness,
         prep::PreparedScene &scene,
         const std::array<float, 3> &attenuation_color = { 1.0f, 1.0f, 1.0f },
         double attenuation_distance = 0.0
     )
     {
-        m = transmissive(m, 1.0, prep::AlphaClass::Opaque, scene);
-        m.layer_mask |= 1U << static_cast<uint32_t>(prep::Layer::Volume);
-        append_block(
-            scene.layer_table, prep::VolumeParams{ .thickness = static_cast<float>(thickness),
-                                                   .attenuation_distance = static_cast<float>(attenuation_distance),
-                                                   .attenuation_color = attenuation_color }
+        return render_test::with_volume(
+            transmissive(m, 1.0, prep::AlphaClass::Opaque, scene),
+            prep::VolumeParams{ .thickness = static_cast<float>(thickness),
+                                .attenuation_distance = static_cast<float>(attenuation_distance),
+                                .attenuation_color = attenuation_color },
+            scene
         );
-        scene.transmission.volume = true;
-        return m;
     }
 
     // An eye at the origin looking down -Z over a `width` x `height` render: a pinhole whose half
