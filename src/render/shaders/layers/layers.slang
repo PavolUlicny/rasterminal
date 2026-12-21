@@ -58,7 +58,7 @@ uint layer_block(LayerInputs in, uint layer)
     uint at = in.offset;
     for (uint k = 0; k < layer; ++k)
     {
-        at += has_layer(in.mask, k) ? LAYER_WORDS[k] : 0;
+        at += has_layer(in.blocks, k) ? LAYER_WORDS[k] : 0;
     }
     return at;
 }

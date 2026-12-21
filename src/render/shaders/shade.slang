@@ -179,7 +179,8 @@ struct LayerInputs
 {
     Primitive primitive;
     Corners c;
-    uint mask;
+    uint mask;   // the material's layers the pipeline shades
+    uint blocks; // all of the material's layers, whose blocks follow each other from `offset`
     uint offset;
     uint texture_count;
 };
@@ -629,6 +630,7 @@ LayerInputs layer_inputs(Frame f, Triangle t, Material m)
     layers.primitive = t.primitive;
     layers.c = t.c;
     layers.mask = m.flags.y & SCENE_LAYERS;
+    layers.blocks = m.flags.y;
     layers.offset = m.flags.z;
     layers.texture_count = f.slots.z;
     return layers;
