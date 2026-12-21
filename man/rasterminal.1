@@ -331,8 +331,9 @@ Machine-readable bench report on stdout. Default: off.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%gpu\-validation\fR
 The graphics API's validation: the Khronos layer with synchronization validation
-on Vulkan, API and shader validation on Metal. Messages go to stderr. Default:
-off.
+on Vulkan, API and shader validation on Metal. Messages go to stderr. On Vulkan,
+the HUD notes them, and those that come while the viewer has the terminal print
+when it exits. Default: off.
 .TP
 \fB\-\-\%max\-anisotropy\fR \fIN\fR
 Cap anisotropic texture filtering at N (1 turns it off). Default: 8.

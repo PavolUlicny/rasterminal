@@ -750,7 +750,8 @@ namespace viewer
                 .name = "gpu-validation",
                 .default_text = "off",
                 .help = "The graphics API's validation: the Khronos layer with synchronization validation on Vulkan, "
-                        "API and shader validation on Metal. Messages go to stderr.",
+                        "API and shader validation on Metal. Messages go to stderr. On Vulkan, the HUD notes them, and "
+                        "those that come while the viewer has the terminal print when it exits.",
                 .section = DEVELOPER,
             },
             OptionInfo{
