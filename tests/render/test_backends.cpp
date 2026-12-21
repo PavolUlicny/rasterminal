@@ -1003,7 +1003,7 @@ TEST(backends, gpu_device_hooks_rejected)
     const std::pair<const char *, const char *> bad[] = {
         { "RASTERMINAL_GPU_HIDE_METAL", "2" },
         { "RASTERMINAL_GPU_METAL_RESIDENCY", "yes" },
-        { "RASTERMINAL_GPU_VULKAN_RENDER_PASSES", "yes" },
+        { "RASTERMINAL_GPU_VULKAN_FALLBACKS", "yes" },
     };
     for (const auto &[name, value] : bad)
     {

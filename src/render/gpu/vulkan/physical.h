@@ -23,6 +23,11 @@ namespace render::gpu::vulkan
         // attachments need separate depth layouts.
         bool dynamic_rendering = false;
         bool separate_depth_layouts = false;
+        // Fragment shaders read primitive ids (the Geometry capability), and indexed draws take
+        // any 32-bit index; without both, triangle draws pull their indices.
+        bool geometry_shader = false;
+        bool full_draw_index = false;
+        bool multi_draw_indirect = false; // indirect draws take more than one record per call
         bool memory_budget = false;
         bool portability_subset = false;
         uint32_t timestamp_bits = 0; // valid bits of the queue's timestamps; 0 when passes cannot be timed

@@ -77,6 +77,10 @@ namespace render::gpu
         uint32_t texture_slots = 0; // capacity of the bindless texture table
         uint32_t sampler_slots = 0;
         bool filters_rgba16_unorm = false; // RGBA16Unorm sampled images filter linearly
+        // Triangle draws are non-indexed: their vertex shader pulls the indices and passes the
+        // triangle to the fragment shader, for devices without fragment shader primitive ids or
+        // 32-bit index values.
+        bool pulled_triangles = false;
     };
 
     // Set 0 bindings: storage buffers take 0 to 31, storage images 32 to 47.
@@ -88,6 +92,14 @@ namespace render::gpu
     // Upper bounds on the set 1 tables; DeviceInfo has the capacity a device offers.
     inline constexpr uint32_t MAX_TEXTURE_SLOTS = 1U << 16U;
     inline constexpr uint32_t MAX_SAMPLER_SLOTS = 4096;
+
+    // Paths a Vulkan device takes where it lacks a feature, forced where it has it.
+    struct VulkanFallbacks
+    {
+        bool render_passes = false;    // render passes and framebuffers instead of dynamic rendering
+        bool pulled_triangles = false; // DeviceInfo::pulled_triangles
+        bool single_draws = false;     // one indirect record per draw call, as without multiDrawIndirect
+    };
 
     struct DeviceRequest
     {
@@ -102,8 +114,7 @@ namespace render::gpu
         uint64_t memory_budget = 0;
         bool hide_metal = false;               // RASTERMINAL_GPU_HIDE_METAL=1: list no Metal device
         bool metal_residency_fallback = false; // RASTERMINAL_GPU_METAL_RESIDENCY=fallback: no residency set
-        // RASTERMINAL_GPU_VULKAN_RENDER_PASSES=1: render passes even where dynamic rendering exists
-        bool vulkan_render_passes = false;
+        VulkanFallbacks vulkan_fallbacks;      // RASTERMINAL_GPU_VULKAN_FALLBACKS=1 sets every one
     };
 
     // Why no device was created: the missing baseline feature, a selector matching nothing, or no
@@ -369,8 +380,9 @@ namespace render::gpu
         virtual void dispatch(uint32_t x, uint32_t y, uint32_t z) = 0;
         virtual void bind_index_buffer(BufferHandle buffer, uint64_t offset) = 0; // uint32 indices
         // Draws come after a bind, in a raster pass. Indirect draws read `count` packed argument
-        // records at `offset`; their firstInstance indexes the instance table and shaders read
-        // SV_VulkanInstanceID. An indexed draw needs a bind_index_buffer earlier in the same pass.
+        // records at `offset`, as many calls as the device needs; their firstInstance indexes the
+        // instance table and shaders read SV_VulkanInstanceID. An indexed draw needs a
+        // bind_index_buffer earlier in the same pass.
         virtual void draw_indexed_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) = 0;
         // The same for non-indexed draws, whose records are VkDrawIndirectCommand's four words.
         virtual void draw_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) = 0;

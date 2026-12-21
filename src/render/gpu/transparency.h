@@ -84,16 +84,6 @@ namespace render::gpu
         TextureHandle depth; // the visibility depth, tested read-only
     };
 
-    // VkDrawIndexedIndirectCommand.
-    struct IndexedCommand
-    {
-        uint32_t index_count = 0;
-        uint32_t instance_count = 0;
-        uint32_t first_index = 0;
-        int32_t vertex_offset = 0;
-        uint32_t first_instance = 0;
-    };
-
     class Transparency
     {
       public:
@@ -168,5 +158,6 @@ namespace render::gpu
         TextureHandle m_depth;
         std::array<std::vector<IndexedCommand>, 4> m_buckets;
         std::vector<IndexedCommand> m_command_list;
+        std::vector<DrawCommand> m_pulled_list; // m_command_list as a pulled device draws it
     };
 } // namespace render::gpu

@@ -53,14 +53,12 @@ namespace render::gpu
         static_assert(sizeof(frame::InstanceTransform) == 48);
         static_assert(sizeof(ClipRecord) == 64);
         static_assert(sizeof(DrawCommand) == 16);
-        constexpr uint64_t COMMAND_BYTES = 20;
+        static_assert(sizeof(IndexedCommand) == 20);
         constexpr uint64_t DRAW_RECORD_BYTES = 16;
         constexpr uint64_t PROBE_BYTES = 16;
-        // The ground catcher's two triangles over surface.slang's ground_corner numbering.
-        constexpr std::array<uint32_t, 6> GROUND_INDICES = { 0, 1, 2, 0, 2, 3 };
+        // visibility.slang's two ground triangles.
+        constexpr uint32_t GROUND_VERTICES = 6;
         constexpr uint64_t FIRST_INSTANCE_CAPACITY = 64;
-        // multiDrawIndirect guarantees at least this many draws per call.
-        constexpr uint32_t MAX_DRAWS_PER_CALL = 65535;
 
         constexpr size_t MASKED = 4;
 
@@ -71,26 +69,42 @@ namespace render::gpu
 
     } // namespace
 
-    void draw_commands(Commands &c, BufferHandle commands, CommandRange range)
+    std::span<const std::byte>
+    triangle_records(std::span<const IndexedCommand> commands, bool pulled_triangles, std::vector<DrawCommand> &pulled)
     {
-        for (uint32_t done = 0; done < range.count; done += MAX_DRAWS_PER_CALL)
+        if (!pulled_triangles)
         {
-            c.draw_indexed_indirect(
-                commands, uint64_t{ range.first + done } * COMMAND_BYTES,
-                std::min(range.count - done, MAX_DRAWS_PER_CALL)
-            );
+            return std::as_bytes(commands);
+        }
+        pulled.resize(commands.size());
+        std::ranges::transform(
+            commands, pulled.begin(),
+            [](const IndexedCommand &command)
+            {
+                return DrawCommand{ .vertex_count = command.index_count,
+                                    .instance_count = command.instance_count,
+                                    .first_vertex = 0,
+                                    .first_instance = command.first_instance };
+            }
+        );
+        return std::as_bytes(std::span<const DrawCommand>(pulled));
+    }
+
+    void draw_triangles(Commands &c, BufferHandle commands, CommandRange range, bool pulled_triangles)
+    {
+        if (pulled_triangles)
+        {
+            draw_non_indexed(c, commands, 0, range);
+        }
+        else
+        {
+            c.draw_indexed_indirect(commands, uint64_t{ range.first } * sizeof(IndexedCommand), range.count);
         }
     }
 
-    void draw_quads(Commands &c, BufferHandle commands, uint64_t offset, CommandRange range)
+    void draw_non_indexed(Commands &c, BufferHandle commands, uint64_t offset, CommandRange range)
     {
-        for (uint32_t done = 0; done < range.count; done += MAX_DRAWS_PER_CALL)
-        {
-            c.draw_indirect(
-                commands, offset + (uint64_t{ range.first + done } * sizeof(DrawCommand)),
-                std::min(range.count - done, MAX_DRAWS_PER_CALL)
-            );
-        }
+        c.draw_indirect(commands, offset + (uint64_t{ range.first } * sizeof(DrawCommand)), range.count);
     }
 
     std::array<std::array<float, 4>, 3> clip_rows(const frame::View &view)
@@ -105,9 +119,8 @@ namespace render::gpu
         return rows;
     }
 
-    Visibility::Visibility(Device &device) : m_device(&device)
+    Visibility::Visibility(Device &device) : m_device(&device), m_pulled(device.info().pulled_triangles)
     {
-        static_assert(sizeof(Command) == COMMAND_BYTES);
         static_assert(sizeof(Texel) == 12);
         for (size_t key = 0; key < MASKED; ++key)
         {
@@ -127,7 +140,7 @@ namespace render::gpu
             { .storage = true }, "instances"
         );
         reserve_buffer(
-            m_commands, m_command_capacity, FIRST_INSTANCE_CAPACITY * COMMAND_BYTES, { .indirect = true },
+            m_commands, m_command_capacity, FIRST_INSTANCE_CAPACITY * sizeof(IndexedCommand), { .indirect = true },
             "indirect commands"
         );
         reserve_buffer(
@@ -143,16 +156,12 @@ namespace render::gpu
             { .size = sizeof(std::array<float, 4>), .usage = { .storage = true }, .name = "ground" }
         );
         m_device->bind_storage_buffer(GROUND_BINDING, m_ground);
-        m_ground_indices = m_device->create_buffer(
-            { .size = sizeof(GROUND_INDICES), .usage = { .index = true }, .name = "ground indices" }
-        );
-        m_device->write_buffer(m_ground_indices, 0, std::as_bytes(std::span(GROUND_INDICES)));
     }
 
     Visibility::~Visibility()
     {
-        for (const BufferHandle buffer : { m_instances, m_commands, m_draws, m_instance_draws, m_clip, m_ground,
-                                           m_ground_indices, m_probe, m_probe_readback })
+        for (const BufferHandle buffer :
+             { m_instances, m_commands, m_draws, m_instance_draws, m_clip, m_ground, m_probe, m_probe_readback })
         {
             m_device->destroy(buffer);
         }
@@ -169,8 +178,9 @@ namespace render::gpu
         };
         const bool masked = key >= MASKED;
         const RasterPipelineDesc desc{
-            .vertex = shaders::visibility_vertex,
-            .fragment = masked ? shaders::visibility_masked : shaders::visibility_fragment,
+            .vertex = m_pulled ? shaders::visibility_vertex_pulled : shaders::visibility_vertex,
+            .fragment = masked ? (m_pulled ? shaders::visibility_masked_pulled : shaders::visibility_masked)
+                               : (m_pulled ? shaders::visibility_fragment_pulled : shaders::visibility_fragment),
             .push_constant_bytes = sizeof(RasterPush),
             .cull = (key & 2U) != 0 ? CullMode::Back : CullMode::None,
             .front_face = (key & 1U) != 0 ? FrontFace::Clockwise : FrontFace::CounterClockwise,
@@ -273,7 +283,7 @@ namespace render::gpu
         m_device->write_buffer(m_instances, 0, std::as_bytes(instances));
         m_device->bind_storage_buffer(INSTANCES_BINDING, m_instances);
 
-        for (std::vector<Command> &bucket : m_buckets)
+        for (std::vector<IndexedCommand> &bucket : m_buckets)
         {
             bucket.clear();
         }
@@ -355,7 +365,7 @@ namespace render::gpu
         bool any_masked = false;
         for (size_t key = 0; key < m_buckets.size(); ++key)
         {
-            const std::vector<Command> &bucket = m_buckets.at(key);
+            const std::vector<IndexedCommand> &bucket = m_buckets.at(key);
             if (!bucket.empty() && m_pipelines.at(key).index == 0)
             {
                 create_pipeline(key);
@@ -370,8 +380,8 @@ namespace render::gpu
             if (m_ground_pipeline.index == 0)
             {
                 m_ground_pipeline = m_device->create_pipeline(RasterPipelineDesc{
-                    .vertex = shaders::visibility_ground,
-                    .fragment = shaders::visibility_fragment,
+                    .vertex = m_pulled ? shaders::visibility_ground_pulled : shaders::visibility_ground,
+                    .fragment = m_pulled ? shaders::visibility_fragment_pulled : shaders::visibility_fragment,
                     .push_constant_bytes = sizeof(RasterPush),
                     .cull = CullMode::Back,
                     .front_face = FrontFace::CounterClockwise,
@@ -382,11 +392,6 @@ namespace render::gpu
             const frame::GroundPlane &plane = frame.ground;
             const std::array<float, 4> values = { plane.center.x, plane.center.y, plane.center.z, plane.half_extent };
             m_device->write_buffer(m_ground, 0, std::as_bytes(std::span(values)));
-            m_command_list.push_back({ .index_count = static_cast<uint32_t>(GROUND_INDICES.size()),
-                                       .instance_count = 1,
-                                       .first_index = 0,
-                                       .vertex_offset = 0,
-                                       .first_instance = 0 });
         }
         m_quad_list.clear();
         for (size_t kind = 0; kind < m_quad_buckets.size(); ++kind)
@@ -400,15 +405,22 @@ namespace render::gpu
                                        static_cast<uint32_t>(bucket.size()) };
             m_quad_list.insert(m_quad_list.end(), bucket.begin(), bucket.end());
         }
-        const std::span<const Command> commands(m_command_list);
+        const std::span<const std::byte> triangles = triangle_records(m_command_list, m_pulled, m_pulled_list);
         const std::span<const DrawCommand> quads(m_quad_list);
-        m_quad_offset = commands.size_bytes();
+        constexpr DrawCommand ground{ .vertex_count = GROUND_VERTICES, .instance_count = 1 };
+        m_quad_offset = triangles.size();
         reserve_buffer(
-            m_commands, m_command_capacity, commands.size_bytes() + quads.size_bytes(), { .indirect = true },
-            "indirect commands"
+            m_commands, m_command_capacity, triangles.size() + quads.size_bytes() + sizeof(ground),
+            { .indirect = true }, "indirect commands"
         );
-        m_device->write_buffer(m_commands, 0, std::as_bytes(commands));
+        m_device->write_buffer(m_commands, 0, triangles);
         m_device->write_buffer(m_commands, m_quad_offset, std::as_bytes(quads));
+        if (m_ground_on)
+        {
+            m_device->write_buffer(
+                m_commands, m_quad_offset + quads.size_bytes(), std::as_bytes(std::span(&ground, 1))
+            );
+        }
         const std::span<const std::array<uint32_t, 4>> draws(m_draw_records);
         reserve_buffer(m_draws, m_draw_capacity, draws.size_bytes(), { .storage = true }, "draws");
         m_device->write_buffer(m_draws, 0, std::as_bytes(draws));
@@ -428,8 +440,26 @@ namespace render::gpu
             m_device->bind_storage_buffer(POSITIONS_BINDING, m_positions);
         }
 
+        m_triangle_reads.clear();
         m_masked_reads.clear();
         m_quad_reads.clear();
+        if (!m_command_list.empty())
+        {
+            if (m_pulled)
+            {
+                // A triangle draw names an uploaded primitive with indices.
+                m_device->bind_storage_buffer(PRIMITIVES_BINDING, geometry.records());
+                m_device->bind_storage_buffer(INDICES_BINDING, m_indices);
+                m_triangle_reads = { { .buffer = m_draws, .usage = Usage::StorageRead },
+                                     { .buffer = m_instance_draws, .usage = Usage::StorageRead },
+                                     { .buffer = geometry.records(), .usage = Usage::StorageRead },
+                                     { .buffer = m_indices, .usage = Usage::StorageRead } };
+            }
+            else
+            {
+                m_triangle_reads = { { .buffer = m_indices, .usage = Usage::Index } };
+            }
+        }
         if (!any_masked && m_quad_list.empty())
         {
             return;
@@ -493,6 +523,7 @@ namespace render::gpu
                  .commands = m_commands,
                  .opaque = commands_of(0, MASKED),
                  .masked = commands_of(MASKED, m_groups.size()),
+                 .triangle_reads = m_triangle_reads,
                  .masked_reads = m_masked_reads };
     }
 
@@ -520,22 +551,21 @@ namespace render::gpu
         }
         if (scene.count > 0)
         {
-            pass.accesses.push_back({ .buffer = m_indices, .usage = Usage::Index });
+            pass.accesses.insert(pass.accesses.end(), m_triangle_reads.begin(), m_triangle_reads.end());
             pass.accesses.insert(pass.accesses.end(), m_masked_reads.begin(), m_masked_reads.end());
         }
         pass.accesses.insert(pass.accesses.end(), m_quad_reads.begin(), m_quad_reads.end());
         if (m_ground_on)
         {
             pass.accesses.push_back({ .buffer = m_ground, .usage = Usage::StorageRead });
-            pass.accesses.push_back({ .buffer = m_ground_indices, .usage = Usage::Index });
         }
         pass.record = [pipelines = m_pipelines, groups = m_groups, quad_pipelines = m_quad_pipelines,
                        quad_groups = m_quad_groups, quad_offset = m_quad_offset, push = m_raster_push,
-                       indices = m_indices, commands = m_commands, scene,
+                       indices = m_indices, commands = m_commands, scene, pulled = m_pulled,
                        ground = m_ground_on ? m_ground_pipeline : PipelineHandle{},
-                       ground_indices = m_ground_indices](Commands &c)
+                       ground_command = static_cast<uint32_t>(m_quad_list.size())](Commands &c)
         {
-            if (scene.count > 0)
+            if (scene.count > 0 && !pulled)
             {
                 c.bind_index_buffer(indices, 0);
             }
@@ -548,7 +578,7 @@ namespace render::gpu
                 }
                 c.bind(pipelines.at(key));
                 c.push_constants(std::as_bytes(std::span(push)));
-                draw_commands(c, commands, group);
+                draw_triangles(c, commands, group, pulled);
             }
             for (size_t kind = 0; kind < quad_pipelines.size(); ++kind)
             {
@@ -559,15 +589,14 @@ namespace render::gpu
                 }
                 c.bind(quad_pipelines.at(kind));
                 c.push_constants(std::as_bytes(std::span(push)));
-                draw_quads(c, commands, quad_offset, group);
+                draw_non_indexed(c, commands, quad_offset, group);
             }
             // After the scene, so the plane's hidden pixels fail the depth test early.
             if (ground.index != 0)
             {
-                c.bind_index_buffer(ground_indices, 0);
                 c.bind(ground);
                 c.push_constants(std::as_bytes(std::span(push)));
-                draw_commands(c, commands, { .first = scene.first + scene.count, .count = 1 });
+                draw_non_indexed(c, commands, quad_offset, { .first = ground_command, .count = 1 });
             }
         };
         return pass;

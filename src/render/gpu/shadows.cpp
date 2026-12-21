@@ -200,14 +200,15 @@ namespace render::gpu
         const bool rendering = std::ranges::any_of(m_slots, &Slot::render);
         if (rendering && m_opaque.index == 0)
         {
+            const bool pulled = m_device->info().pulled_triangles;
             RasterPipelineDesc desc{
-                .vertex = shaders::shadow_map_vertex,
+                .vertex = pulled ? shaders::shadow_map_vertex_pulled : shaders::shadow_map_vertex,
                 .push_constant_bytes = sizeof(MapPush),
                 .cull = CullMode::None,
                 .name = "shadow map",
             };
             m_opaque = m_device->create_pipeline(desc);
-            desc.fragment = shaders::shadow_map_masked;
+            desc.fragment = pulled ? shaders::shadow_map_masked_pulled : shaders::shadow_map_masked;
             desc.name = "shadow map masked";
             m_masked = m_device->create_pipeline(desc);
         }
@@ -221,8 +222,8 @@ namespace render::gpu
         {
             accesses = { { .buffer = draws.positions, .usage = Usage::StorageRead },
                          { .buffer = draws.instances, .usage = Usage::StorageRead },
-                         { .buffer = draws.indices, .usage = Usage::Index },
                          { .buffer = draws.commands, .usage = Usage::Indirect } };
+            accesses.insert(accesses.end(), draws.triangle_reads.begin(), draws.triangle_reads.end());
         }
         if (draws.masked.count > 0)
         {
@@ -248,13 +249,17 @@ namespace render::gpu
                     .depth_target =
                         DepthTarget{ .texture = slot.depth, .layer = face, .load = LoadOp::Clear, .clear = 0.0f },
                     .record =
-                        [opaque = m_opaque, masked = m_masked, draws = m_draws, push](Commands &c)
+                        [opaque = m_opaque, masked = m_masked, draws = m_draws,
+                         pulled = m_device->info().pulled_triangles, push](Commands &c)
                     {
                         if (draws.opaque.count + draws.masked.count == 0)
                         {
                             return;
                         }
-                        c.bind_index_buffer(draws.indices, 0);
+                        if (!pulled)
+                        {
+                            c.bind_index_buffer(draws.indices, 0);
+                        }
                         for (const auto &[pipeline, range] :
                              { std::pair{ opaque, draws.opaque }, std::pair{ masked, draws.masked } })
                         {
@@ -264,7 +269,7 @@ namespace render::gpu
                             }
                             c.bind(pipeline);
                             c.push_constants(std::as_bytes(std::span(&push, 1)));
-                            draw_commands(c, draws.commands, range);
+                            draw_triangles(c, draws.commands, range, pulled);
                         }
                     },
                 });

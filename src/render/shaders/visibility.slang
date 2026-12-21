@@ -63,6 +63,24 @@ struct Varyings
     nointerpolation uint instance : INSTANCE;
 };
 
+// Triangles on a device with gpu::DeviceInfo::pulled_triangles: the *_pulled entries draw them
+// non-indexed, three vertices per triangle from vertex 0, and pass the triangle that the other
+// entries read as SV_PrimitiveID.
+struct PulledVaryings
+{
+    float4 position : SV_Position;
+    nointerpolation uint instance : INSTANCE;
+    nointerpolation uint primitive : PRIMITIVE;
+};
+
+// A pulled vertex's camera-relative position, through its draw's primitive record and indices.
+float3 pulled_position(uint vertex, uint instance)
+{
+    const Primitive record = primitives[draws[instance_draws[instance]].primitive];
+    const uint index = indices.Load((record.first_index + vertex) * 4);
+    return transformed(instances[instance], position_of(record.first_vertex + index));
+}
+
 // The vertex and instance ids include the indirect command's vertex offset and first instance.
 [shader("vertex")]
 Varyings visibility_vertex(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID)
@@ -76,8 +94,24 @@ Varyings visibility_vertex(uint vertex: SV_VulkanVertexID, uint instance: SV_Vul
     return out;
 }
 
+[shader("vertex")]
+PulledVaryings visibility_vertex_pulled(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID)
+{
+    PulledVaryings out;
+    out.position = mul(raster_push.projection, mul(raster_push.view, float4(pulled_position(vertex, instance), 1.0)));
+    out.instance = instance;
+    out.primitive = vertex / 3;
+    return out;
+}
+
 [shader("fragment")]
 uint2 visibility_fragment(nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID) : SV_Target
+{
+    return uint2(instance, primitive);
+}
+
+[shader("fragment")]
+uint2 visibility_fragment_pulled(nointerpolation uint instance: INSTANCE, nointerpolation uint primitive: PRIMITIVE) : SV_Target
 {
     return uint2(instance, primitive);
 }
@@ -216,9 +250,7 @@ bool masked_covers(Clip clip, float3 offset, uint instance, uint primitive, uint
     return opacity_at(m, record, c, local) >= m.opacity.y;
 }
 
-[shader("fragment")]
-uint2 visibility_masked(
-    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID) : SV_Target
+uint2 visibility_masked_id(float4 position, uint instance, uint primitive)
 {
     if (!masked_covers(clips[0], float3(0.0, 0.0, 0.0), instance, primitive, uint2(position.xy)))
     {
@@ -227,14 +259,45 @@ uint2 visibility_masked(
     return uint2(instance, primitive);
 }
 
-// The ground catcher's corners, wound counterclockwise seen from +Y; its index buffer draws them
-// as two triangles.
+[shader("fragment")]
+uint2 visibility_masked(
+    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID) : SV_Target
+{
+    return visibility_masked_id(position, instance, primitive);
+}
+
+[shader("fragment")]
+uint2 visibility_masked_pulled(
+    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, nointerpolation uint primitive: PRIMITIVE) : SV_Target
+{
+    return visibility_masked_id(position, instance, primitive);
+}
+
+// The ground catcher: a non-indexed draw of two triangles over ground_corner's corners, wound
+// counterclockwise seen from +Y.
+static const uint GROUND_CORNERS[6] = { 0, 1, 2, 0, 2, 3 };
+
+float4 ground_position(uint vertex)
+{
+    return mul(raster_push.projection, mul(raster_push.view, float4(ground_corner(ground[0], GROUND_CORNERS[vertex]), 1.0)));
+}
+
 [shader("vertex")]
 Varyings visibility_ground(uint vertex: SV_VulkanVertexID)
 {
     Varyings out;
-    out.position = mul(raster_push.projection, mul(raster_push.view, float4(ground_corner(ground[0], vertex), 1.0)));
+    out.position = ground_position(vertex);
     out.instance = GROUND;
+    return out;
+}
+
+[shader("vertex")]
+PulledVaryings visibility_ground_pulled(uint vertex: SV_VulkanVertexID)
+{
+    PulledVaryings out;
+    out.position = ground_position(vertex);
+    out.instance = GROUND;
+    out.primitive = vertex / 3;
     return out;
 }
 
@@ -249,11 +312,19 @@ Varyings shadow_map_vertex(uint vertex: SV_VulkanVertexID, uint instance: SV_Vul
     return out;
 }
 
+[shader("vertex")]
+PulledVaryings shadow_map_vertex_pulled(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID)
+{
+    PulledVaryings out;
+    out.position = mul(map_push.view_projection, float4(pulled_position(vertex, instance) + map_push.offset_size.xyz, 1.0));
+    out.instance = instance;
+    out.primitive = vertex / 3;
+    return out;
+}
+
 // A masked draw's coverage in the map's own pixel grid, with derivatives from the map's matrix and
 // size in place of the view's.
-[shader("fragment")]
-void shadow_map_masked(
-    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID)
+void shadow_map_cover(float4 position, uint instance, uint primitive)
 {
     Clip clip;
     clip.rows[0] = map_push.view_projection[0];
@@ -264,6 +335,20 @@ void shadow_map_masked(
     {
         discard;
     }
+}
+
+[shader("fragment")]
+void shadow_map_masked(
+    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID)
+{
+    shadow_map_cover(position, instance, primitive);
+}
+
+[shader("fragment")]
+void shadow_map_masked_pulled(
+    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, nointerpolation uint primitive: PRIMITIVE)
+{
+    shadow_map_cover(position, instance, primitive);
 }
 
 // Writes the id and the stored depth of one texel: id x, id y, depth bits.

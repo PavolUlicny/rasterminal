@@ -1529,7 +1529,7 @@ TEST(gpu_layer, render_passes_draw_what_dynamic_rendering_draws)
 {
     const auto frame = [](bool render_passes)
     {
-        const Gpu gpu(render_passes);
+        const Gpu gpu(render::gpu::VulkanFallbacks{ .render_passes = render_passes });
         if (gpu->info().api != "Vulkan")
         {
             SKIP("render passes are Vulkan's");
@@ -1544,7 +1544,7 @@ TEST(gpu_layer, render_passes_draw_what_dynamic_rendering_draws)
         }
         else if (vulkan->uses_render_passes())
         {
-            SKIP("this device, or the render-pass hook, takes render passes for both frames");
+            SKIP("this device, or RASTERMINAL_GPU_VULKAN_FALLBACKS, takes render passes for both frames");
         }
         const PipelineHandle depth_only =
             gpu->create_pipeline(RasterPipelineDesc{ .vertex = test_shaders::layer_upper_half });

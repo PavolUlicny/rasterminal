@@ -142,7 +142,7 @@ namespace render::gpu::vulkan
         std::string failure;
         try
         {
-            failure = device->setup(devices[index], request.vulkan_render_passes);
+            failure = device->setup(devices[index], request.vulkan_fallbacks);
         }
         catch (const std::runtime_error &error)
         {
@@ -159,14 +159,22 @@ namespace render::gpu::vulkan
         return std::unique_ptr<Device>(std::move(device));
     }
 
-    std::string VulkanDevice::setup(const Physical &physical, bool force_render_passes)
+    // A forced fallback leaves the features it stands in for disabled, so validation flags a use of
+    // one.
+    std::string VulkanDevice::setup(const Physical &physical, const VulkanFallbacks &forced)
     {
         m_physical = physical.handle;
-        if (force_render_passes && !physical.separate_depth_layouts)
+        if (forced.render_passes && !physical.separate_depth_layouts)
         {
-            return "RASTERMINAL_GPU_VULKAN_RENDER_PASSES needs separateDepthStencilLayouts";
+            return "RASTERMINAL_GPU_VULKAN_FALLBACKS needs separateDepthStencilLayouts for render passes";
         }
-        m_render_passes = force_render_passes || !physical.dynamic_rendering;
+        m_render_passes = forced.render_passes || !physical.dynamic_rendering;
+        const bool primitive_ids = !forced.pulled_triangles && physical.geometry_shader && physical.full_draw_index;
+        // The spec sets maxDrawIndirectCount to at least 65535 with multiDrawIndirect; a driver
+        // reporting less than 2 draws one record per call.
+        const bool multi_draw =
+            !forced.single_draws && physical.multi_draw_indirect && physical.limits.maxDrawIndirectCount > 1;
+        m_draws_per_call = multi_draw ? physical.limits.maxDrawIndirectCount : 1;
         m_queue_family = physical.queue_family;
         m_limits = physical.limits;
         m_timestamp_period = physical.limits.timestampPeriod;
@@ -203,12 +211,12 @@ namespace render::gpu::vulkan
             .shaderDrawParameters = VK_TRUE,
         };
         VkPhysicalDeviceFeatures2 features{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &v11 };
-        features.features.geometryShader = VK_TRUE;
-        features.features.multiDrawIndirect = VK_TRUE;
+        features.features.geometryShader = primitive_ids ? VK_TRUE : VK_FALSE;
+        features.features.multiDrawIndirect = multi_draw ? VK_TRUE : VK_FALSE;
         features.features.drawIndirectFirstInstance = VK_TRUE;
         features.features.fragmentStoresAndAtomics = VK_TRUE;
         features.features.samplerAnisotropy = VK_TRUE;
-        features.features.fullDrawIndexUint32 = VK_TRUE;
+        features.features.fullDrawIndexUint32 = primitive_ids ? VK_TRUE : VK_FALSE;
         features.features.shaderStorageImageExtendedFormats = VK_TRUE;
 
         std::vector<const char *> extensions;
@@ -311,6 +319,7 @@ namespace render::gpu::vulkan
         constexpr VkFormatFeatureFlags filtered =
             VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
         m_info.filters_rgba16_unorm = (rgba16.optimalTilingFeatures & filtered) == filtered;
+        m_info.pulled_triangles = !primitive_ids;
         setup_descriptors();
 
         m_buffers.emplace_back();

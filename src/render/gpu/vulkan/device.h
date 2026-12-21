@@ -74,6 +74,8 @@ namespace render::gpu::vulkan
         // Raster passes record inside render passes and framebuffers instead of dynamic rendering.
         // cppcheck-suppress unusedFunction -- tests read it.
         [[nodiscard]] bool uses_render_passes() const { return m_render_passes; }
+        // cppcheck-suppress unusedFunction -- tests read it.
+        [[nodiscard]] uint32_t draws_per_call() const { return m_draws_per_call; }
 
       private:
         friend class Recorder;
@@ -154,7 +156,7 @@ namespace render::gpu::vulkan
         };
 
         VulkanDevice() = default;
-        [[nodiscard]] std::string setup(const Physical &physical, bool force_render_passes);
+        [[nodiscard]] std::string setup(const Physical &physical, const VulkanFallbacks &forced);
         void setup_descriptors();
 
         [[nodiscard]] Buffer &buffer(BufferHandle handle);
@@ -193,6 +195,7 @@ namespace render::gpu::vulkan
         DeviceInfo m_info;
         bool m_lost = false;
         bool m_render_passes = false;
+        uint32_t m_draws_per_call = 1; // indirect records one draw call takes
         std::vector<std::pair<RenderPassKey, VkRenderPass>> m_render_pass_cache;
         // A framebuffer names its views, so releasing a texture destroys those that use its views.
         std::vector<Framebuffer> m_framebuffers;

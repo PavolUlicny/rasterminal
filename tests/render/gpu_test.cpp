@@ -10,7 +10,7 @@
 
 namespace gpu_test
 {
-    Gpu::Gpu(bool vulkan_render_passes) : m_messages(std::make_shared<Messages>())
+    Gpu::Gpu(const render::gpu::VulkanFallbacks &forced) : m_messages(std::make_shared<Messages>())
     {
         render::gpu::DeviceRequest request;
         request.selector = device_selector();
@@ -19,7 +19,10 @@ namespace gpu_test
         {
             no_gpu("no GPU device: " + *hook_error);
         }
-        request.vulkan_render_passes = request.vulkan_render_passes || vulkan_render_passes;
+        render::gpu::VulkanFallbacks &fallbacks = request.vulkan_fallbacks;
+        fallbacks.render_passes = fallbacks.render_passes || forced.render_passes;
+        fallbacks.pulled_triangles = fallbacks.pulled_triangles || forced.pulled_triangles;
+        fallbacks.single_draws = fallbacks.single_draws || forced.single_draws;
         auto created = render::gpu::create_device(request);
         if (!created)
         {

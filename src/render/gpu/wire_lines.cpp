@@ -371,6 +371,9 @@ namespace render::gpu
             {
                 continue;
             }
+            // Index values stay below WIRE_CHUNK quads and the segment rides in the vertex offset.
+            // maxDrawIndexedIndexValue bounds the index fetched before the offset is added, so
+            // devices without fullDrawIndexUint32 draw these too.
             const auto command = [&](uint32_t from, uint32_t instance, uint32_t instances)
             {
                 m_command_list.push_back({ .index_count = std::min(WIRE_CHUNK, placed.count - from) *
@@ -476,7 +479,7 @@ namespace render::gpu
                          }
                          c.bind(pipeline);
                          c.bind_index_buffer(indices, 0);
-                         draw_commands(c, commands, { .first = 0, .count = count });
+                         c.draw_indexed_indirect(commands, 0, count);
                      } };
     }
 } // namespace render::gpu

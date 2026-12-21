@@ -117,18 +117,31 @@ namespace render::gpu::vulkan
             {
                 throw std::invalid_argument("draw_indexed_indirect: no bind_index_buffer earlier in the pass");
             }
-            m_device->m_vk.vkCmdDrawIndexedIndirect(
-                m_device->m_cmd, m_device->buffer(arguments).buffer, offset, count, INDEXED_RECORD_BYTES
-            );
+            VkBuffer buffer = m_device->buffer(arguments).buffer;
+            for (uint32_t done = 0; done < count;)
+            {
+                const uint32_t draws = std::min(count - done, m_device->m_draws_per_call);
+                m_device->m_vk.vkCmdDrawIndexedIndirect(
+                    m_device->m_cmd, buffer, offset + (uint64_t{ done } * INDEXED_RECORD_BYTES), draws,
+                    INDEXED_RECORD_BYTES
+                );
+                done += draws;
+            }
         }
 
         void draw_indirect(BufferHandle arguments, uint64_t offset, uint32_t count) override
         {
             require_raster("draw_indirect");
             require_ready("draw_indirect");
-            m_device->m_vk.vkCmdDrawIndirect(
-                m_device->m_cmd, m_device->buffer(arguments).buffer, offset, count, RECORD_BYTES
-            );
+            VkBuffer buffer = m_device->buffer(arguments).buffer;
+            for (uint32_t done = 0; done < count;)
+            {
+                const uint32_t draws = std::min(count - done, m_device->m_draws_per_call);
+                m_device->m_vk.vkCmdDrawIndirect(
+                    m_device->m_cmd, buffer, offset + (uint64_t{ done } * RECORD_BYTES), draws, RECORD_BYTES
+                );
+                done += draws;
+            }
         }
 
         void set_scissor(uint32_t x, uint32_t y, uint32_t width, uint32_t height) override

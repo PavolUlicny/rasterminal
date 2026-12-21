@@ -385,19 +385,23 @@ TEST(gpu_selection, device_hooks)
 {
     const ScopedEnv hide("RASTERMINAL_GPU_HIDE_METAL", "1");
     const ScopedEnv residency("RASTERMINAL_GPU_METAL_RESIDENCY", "fallback");
-    const ScopedEnv render_passes("RASTERMINAL_GPU_VULKAN_RENDER_PASSES", "1");
+    const ScopedEnv fallbacks("RASTERMINAL_GPU_VULKAN_FALLBACKS", "1");
     DeviceRequest request;
     ASSERT_FALSE(render::gpu::apply_device_hooks(request).has_value());
     ASSERT_TRUE(request.hide_metal);
     ASSERT_TRUE(request.metal_residency_fallback);
-    ASSERT_TRUE(request.vulkan_render_passes);
+    ASSERT_TRUE(request.vulkan_fallbacks.render_passes);
+    ASSERT_TRUE(request.vulkan_fallbacks.pulled_triangles);
+    ASSERT_TRUE(request.vulkan_fallbacks.single_draws);
     const ScopedEnv hide_off("RASTERMINAL_GPU_HIDE_METAL", "");
     const ScopedEnv residency_off("RASTERMINAL_GPU_METAL_RESIDENCY", nullptr);
-    const ScopedEnv render_passes_off("RASTERMINAL_GPU_VULKAN_RENDER_PASSES", nullptr);
+    const ScopedEnv fallbacks_off("RASTERMINAL_GPU_VULKAN_FALLBACKS", nullptr);
     ASSERT_FALSE(render::gpu::apply_device_hooks(request).has_value());
     ASSERT_FALSE(request.hide_metal);
     ASSERT_FALSE(request.metal_residency_fallback);
-    ASSERT_FALSE(request.vulkan_render_passes);
+    ASSERT_FALSE(request.vulkan_fallbacks.render_passes);
+    ASSERT_FALSE(request.vulkan_fallbacks.pulled_triangles);
+    ASSERT_FALSE(request.vulkan_fallbacks.single_draws);
 }
 
 // Every overload rejects them before making a device, so the transparency, AA, AO and deformed
@@ -407,7 +411,7 @@ TEST(gpu_selection, device_hooks_rejected_by_every_backend_overload)
     const std::pair<const char *, const char *> bad[] = {
         { "RASTERMINAL_GPU_HIDE_METAL", "2" },
         { "RASTERMINAL_GPU_METAL_RESIDENCY", "yes" },
-        { "RASTERMINAL_GPU_VULKAN_RENDER_PASSES", "yes" },
+        { "RASTERMINAL_GPU_VULKAN_FALLBACKS", "yes" },
     };
     for (const auto &[name, value] : bad)
     {

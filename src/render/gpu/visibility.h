@@ -16,6 +16,7 @@
 #include "src/render/queries.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -78,14 +79,30 @@ namespace render::gpu
         uint32_t count = 0;
     };
 
-    // Records indexed draws of `range` from the indirect commands in `commands`.
-    void draw_commands(Commands &c, BufferHandle commands, CommandRange range);
+    // VkDrawIndexedIndirectCommand: a triangle draw's indirect command.
+    struct IndexedCommand
+    {
+        uint32_t index_count = 0;
+        uint32_t instance_count = 0;
+        uint32_t first_index = 0;
+        int32_t vertex_offset = 0;
+        uint32_t first_instance = 0;
+    };
+
+    // The indirect records a device draws `commands` from: the commands themselves, or with
+    // DeviceInfo::pulled_triangles a DrawCommand of index_count vertices from vertex 0 for each,
+    // built in `pulled`.
+    [[nodiscard]] std::span<const std::byte>
+    triangle_records(std::span<const IndexedCommand> commands, bool pulled_triangles, std::vector<DrawCommand> &pulled);
+    // Records the triangle draws of `range` from triangle_records' records at byte 0 of `commands`.
+    void draw_triangles(Commands &c, BufferHandle commands, CommandRange range, bool pulled_triangles);
     // Records non-indexed draws of `range` from the DrawCommand records at byte `offset` of
     // `commands`.
-    void draw_quads(Commands &c, BufferHandle commands, uint64_t offset, CommandRange range);
+    void draw_non_indexed(Commands &c, BufferHandle commands, uint64_t offset, CommandRange range);
 
-    // The prepared frame's opaque and masked draws, as the shadow map raster draws them. The
-    // masked ones read `masked_reads` besides positions, instances and indices.
+    // The prepared frame's opaque and masked draws, as the shadow map raster draws them. Their
+    // vertices read `triangle_reads` besides positions and instances, and the masked ones'
+    // fragments `masked_reads`.
     struct CasterDraws
     {
         BufferHandle positions;
@@ -94,6 +111,7 @@ namespace render::gpu
         BufferHandle commands;
         CommandRange opaque;
         CommandRange masked;
+        std::span<const Access> triangle_reads;
         std::span<const Access> masked_reads;
     };
 
@@ -125,7 +143,7 @@ namespace render::gpu
         // The raster pass of the prepared frame.
         [[nodiscard]] Pass raster() const;
         // Whether the prepared frame's raster draws anything.
-        [[nodiscard]] bool rasters() const { return !m_command_list.empty() || !m_quad_list.empty(); }
+        [[nodiscard]] bool rasters() const { return !m_command_list.empty() || !m_quad_list.empty() || m_ground_on; }
 
         // A frame of zero pixels: id_at and depth_at answer nothing.
         void clear_frame();
@@ -156,16 +174,6 @@ namespace render::gpu
             float stored = 0.0f; // reverse-Z depth
         };
 
-        // VkDrawIndexedIndirectCommand.
-        struct Command
-        {
-            uint32_t index_count = 0;
-            uint32_t instance_count = 0;
-            uint32_t first_index = 0;
-            int32_t vertex_offset = 0;
-            uint32_t first_instance = 0;
-        };
-
         [[nodiscard]] std::optional<Texel> probe(uint32_t x, uint32_t y) const;
         void
         reserve_buffer(BufferHandle &buffer, uint64_t &capacity, uint64_t size, BufferUsage usage, const char *name);
@@ -174,6 +182,7 @@ namespace render::gpu
         [[nodiscard]] CommandRange commands_of(size_t first_key, size_t last_key) const;
 
         Device *m_device;
+        bool m_pulled; // DeviceInfo::pulled_triangles
         // Index: masked * 4 + cull back * 2 + clockwise front face; masked pipelines stay null
         // until a frame draws with them.
         std::array<PipelineHandle, 8> m_pipelines;
@@ -197,28 +206,29 @@ namespace render::gpu
         uint64_t m_instance_draw_capacity = 0; // bytes
         BufferHandle m_clip;
         BufferHandle m_ground;
-        BufferHandle m_ground_indices;
         BufferHandle m_probe;
         BufferHandle m_probe_readback;
 
         // The prepared frame.
         BufferHandle m_positions;
         BufferHandle m_indices;
-        std::vector<Access> m_masked_reads; // what masked fragments read besides the raster's own
-        // Indirect commands per pipeline, in m_pipelines order: the opaque ones first, so masked
+        std::vector<Access> m_triangle_reads; // what triangle vertices read besides positions and instances
+        std::vector<Access> m_masked_reads;   // what masked fragments read besides the raster's own
+        // Triangle commands per pipeline, in m_pipelines order: the opaque ones first, so masked
         // fragments behind opaque surfaces fail the depth test before their shader runs where the
-        // driver allows it. The ground's command follows them when it is on.
+        // driver allows it.
         std::array<CommandRange, 8> m_groups{};
-        // Point and line commands per m_quad_pipelines entry, after the indexed ones in the same
-        // buffer at byte m_quad_offset.
+        // Point and line commands per m_quad_pipelines entry, then the ground's when it is
+        // on, after the triangle ones in the same buffer at byte m_quad_offset.
         std::array<CommandRange, 3> m_quad_groups{};
         uint64_t m_quad_offset = 0;
         bool m_lines = false; // the frame draws segments, which read the index buffer as storage
         bool m_ground_on = false;
         std::array<mat4, 2> m_raster_push{}; // view, then projection
         FrameQueries m_queries;              // the render size, and what id_at and depth_at need
-        std::array<std::vector<Command>, 8> m_buckets;
-        std::vector<Command> m_command_list;
+        std::array<std::vector<IndexedCommand>, 8> m_buckets;
+        std::vector<IndexedCommand> m_command_list;
+        std::vector<DrawCommand> m_pulled_list; // m_command_list as a pulled device draws it
         std::array<std::vector<DrawCommand>, 3> m_quad_buckets;
         std::vector<DrawCommand> m_quad_list;
         std::vector<std::array<uint32_t, 4>> m_draw_records;

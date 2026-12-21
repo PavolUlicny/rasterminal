@@ -40,7 +40,6 @@ namespace render::gpu
             mat4 projection;
         };
         static_assert(sizeof(RasterPush) == MAX_PUSH_CONSTANT_BYTES);
-        static_assert(sizeof(IndexedCommand) == 20);
 
         constexpr uint32_t NO_NODE = 0xFFFFFFFFU;
         // Fills set bytes, and NO_NODE is this byte in every position.
@@ -136,9 +135,10 @@ namespace render::gpu
             "transparent cull back cw",
         };
         const std::array<SpecConstant, SHADE_CONSTANTS> constants = shade_constants(variant);
+        const bool pulled = m_device->info().pulled_triangles;
         const PipelineHandle made = m_device->create_pipeline(RasterPipelineDesc{
-            .vertex = shaders::visibility_vertex,
-            .fragment = shaders::transparent_fragment,
+            .vertex = pulled ? shaders::visibility_vertex_pulled : shaders::visibility_vertex,
+            .fragment = pulled ? shaders::transparent_fragment_pulled : shaders::transparent_fragment,
             .constants = constants,
             .push_constant_bytes = sizeof(RasterPush),
             .cull = (key & 2U) != 0 ? CullMode::Back : CullMode::None,
@@ -225,10 +225,11 @@ namespace render::gpu
             return false;
         }
 
-        const std::span<const IndexedCommand> commands(m_command_list);
-        if (commands.size_bytes() > m_command_capacity)
+        const std::span<const std::byte> commands =
+            triangle_records(m_command_list, m_device->info().pulled_triangles, m_pulled_list);
+        if (commands.size() > m_command_capacity)
         {
-            const auto grown = std::max<uint64_t>({ commands.size_bytes(), m_command_capacity * 2,
+            const auto grown = std::max<uint64_t>({ commands.size(), m_command_capacity * 2,
                                                     FIRST_COMMAND_CAPACITY * sizeof(IndexedCommand) });
             m_device->destroy(m_commands);
             m_commands = {};
@@ -238,7 +239,7 @@ namespace render::gpu
                 );
             m_command_capacity = grown;
         }
-        m_device->write_buffer(m_commands, 0, std::as_bytes(commands));
+        m_device->write_buffer(m_commands, 0, commands);
 
         const frame::View &view = frame.view;
         m_width = view.render_width;
@@ -293,7 +294,6 @@ namespace render::gpu
             .name = "transparent append",
             .accesses = { { .buffer = m_commands, .usage = Usage::Indirect },
                           { .buffer = m_positions, .usage = Usage::StorageRead },
-                          { .buffer = m_indices, .usage = Usage::Index },
                           { .buffer = m_state, .usage = Usage::StorageReadWrite },
                           { .buffer = m_heads, .usage = Usage::StorageReadWrite },
                           { .buffer = m_pool, .usage = Usage::StorageWrite } },
@@ -301,12 +301,22 @@ namespace render::gpu
             .width = m_width,
             .height = m_height,
         };
+        // Pulled vertices read the draws, instance draws, primitive records and indices, all in
+        // shading's reads.
+        const bool pulled = m_device->info().pulled_triangles;
+        if (!pulled)
+        {
+            append.accesses.push_back({ .buffer = m_indices, .usage = Usage::Index });
+        }
         append.accesses.insert(append.accesses.end(), m_append_reads.begin(), m_append_reads.end());
         append.record = [pipelines = m_group_pipelines, groups = m_groups, push = m_raster_push, indices = m_indices,
-                         commands = m_commands, width = m_width, first_row, rows](Commands &c)
+                         commands = m_commands, width = m_width, pulled, first_row, rows](Commands &c)
         {
             c.set_scissor(0, first_row, width, rows);
-            c.bind_index_buffer(indices, 0);
+            if (!pulled)
+            {
+                c.bind_index_buffer(indices, 0);
+            }
             for (size_t key = 0; key < pipelines.size(); ++key)
             {
                 if (groups.at(key).count == 0)
@@ -315,7 +325,7 @@ namespace render::gpu
                 }
                 c.bind(pipelines.at(key));
                 c.push_constants(std::as_bytes(std::span(push)));
-                draw_commands(c, commands, groups.at(key));
+                draw_triangles(c, commands, groups.at(key), pulled);
             }
         };
         passes.push_back(std::move(append));

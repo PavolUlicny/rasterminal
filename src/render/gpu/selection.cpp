@@ -315,14 +315,16 @@ namespace render::gpu
         {
             return residency_fallback.error();
         }
-        const auto render_passes = switch_hook("RASTERMINAL_GPU_VULKAN_RENDER_PASSES", "1");
-        if (!render_passes)
+        const auto fallbacks = switch_hook("RASTERMINAL_GPU_VULKAN_FALLBACKS", "1");
+        if (!fallbacks)
         {
-            return render_passes.error();
+            return fallbacks.error();
         }
         request.hide_metal = *hide_metal;
         request.metal_residency_fallback = *residency_fallback;
-        request.vulkan_render_passes = *render_passes;
+        request.vulkan_fallbacks =
+            *fallbacks ? VulkanFallbacks{ .render_passes = true, .pulled_triangles = true, .single_draws = true }
+                       : VulkanFallbacks{};
         return std::nullopt;
     }
 

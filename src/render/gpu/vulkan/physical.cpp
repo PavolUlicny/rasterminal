@@ -96,12 +96,9 @@ namespace render::gpu::vulkan
             const VkPhysicalDeviceFeatures &core = features.features;
 
             const std::pair<VkBool32, const char *> required[] = {
-                { core.geometryShader, "geometryShader" },
-                { core.multiDrawIndirect, "multiDrawIndirect" },
                 { core.drawIndirectFirstInstance, "drawIndirectFirstInstance" },
                 { core.fragmentStoresAndAtomics, "fragmentStoresAndAtomics" },
                 { core.samplerAnisotropy, "samplerAnisotropy" },
-                { core.fullDrawIndexUint32, "fullDrawIndexUint32" },
                 { core.shaderStorageImageExtendedFormats, "shaderStorageImageExtendedFormats" },
                 { v11.shaderDrawParameters, "shaderDrawParameters" },
                 { v12.runtimeDescriptorArray, "runtimeDescriptorArray" },
@@ -118,6 +115,9 @@ namespace render::gpu::vulkan
             }
             p.dynamic_rendering = (p.core13 ? v13.dynamicRendering : dynamic.dynamicRendering) == VK_TRUE;
             p.separate_depth_layouts = v12.separateDepthStencilLayouts == VK_TRUE;
+            p.geometry_shader = core.geometryShader == VK_TRUE;
+            p.full_draw_index = core.fullDrawIndexUint32 == VK_TRUE;
+            p.multi_draw_indirect = core.multiDrawIndirect == VK_TRUE;
             if (!p.dynamic_rendering && !p.separate_depth_layouts)
             {
                 return "dynamicRendering";

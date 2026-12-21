@@ -854,18 +854,25 @@ if(RASTERMINAL_GPU)
       post_transparent post.slang post_transparent compute
       fxaa fxaa.slang fxaa compute
       visibility_vertex visibility.slang visibility_vertex vertex
+      visibility_vertex_pulled visibility.slang visibility_vertex_pulled vertex
       visibility_fragment visibility.slang visibility_fragment fragment
+      visibility_fragment_pulled visibility.slang visibility_fragment_pulled fragment
       visibility_masked visibility.slang visibility_masked fragment
+      visibility_masked_pulled visibility.slang visibility_masked_pulled fragment
       visibility_points visibility.slang visibility_points vertex
       visibility_lines visibility.slang visibility_lines vertex
       visibility_impostor visibility.slang visibility_impostor fragment
       visibility_circle visibility.slang visibility_circle fragment
       visibility_sphere visibility.slang visibility_sphere fragment
       visibility_ground visibility.slang visibility_ground vertex
+      visibility_ground_pulled visibility.slang visibility_ground_pulled vertex
       visibility_probe visibility.slang visibility_probe compute
       shadow_map_vertex visibility.slang shadow_map_vertex vertex
+      shadow_map_vertex_pulled visibility.slang shadow_map_vertex_pulled vertex
       shadow_map_masked visibility.slang shadow_map_masked fragment
+      shadow_map_masked_pulled visibility.slang shadow_map_masked_pulled fragment
       transparent_fragment transparent.slang transparent_fragment fragment
+      transparent_fragment_pulled transparent.slang transparent_fragment_pulled fragment
       wire_vertex wire_lines.slang wire_vertex vertex
       wire_count wire_lines.slang wire_count compute
       wire_write wire_lines.slang wire_write compute

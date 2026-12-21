@@ -858,7 +858,7 @@ namespace render
 
     // The memory, pool and loss test hooks (CONTRIBUTING.md) apply only here, to the backends the
     // program makes. The device hooks (RASTERMINAL_GPU_HIDE_METAL, RASTERMINAL_GPU_METAL_RESIDENCY
-    // and RASTERMINAL_GPU_VULKAN_RENDER_PASSES) apply to every overload through make_backend.
+    // and RASTERMINAL_GPU_VULKAN_FALLBACKS) apply to every overload through make_backend.
     platform::Expected<std::unique_ptr<Backend>, FallbackReason> create_gpu_backend(const GpuOptions &options)
     {
         const auto budget = hook("RASTERMINAL_GPU_MEMORY_BUDGET", 1);

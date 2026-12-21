@@ -10,11 +10,7 @@
 // invocations that read it below the limit race past it by at most their own number.
 static const uint COUNT_LIMIT = 1u << 31;
 
-// Early tests reject fragments behind the opaque depth before they append a node.
-[shader("fragment")]
-[earlydepthstencil]
-void transparent_fragment(
-    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID)
+void append_node(float4 position, uint instance, uint primitive)
 {
     if (states[0].count >= COUNT_LIMIT)
     {
@@ -41,4 +37,22 @@ void transparent_fragment(
     node.instance = instance;
     node.primitive = primitive | (mode << MODE_SHIFT);
     nodes[index] = node;
+}
+
+// Early tests reject fragments behind the opaque depth before they append a node.
+[shader("fragment")]
+[earlydepthstencil]
+void transparent_fragment(
+    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, uint primitive: SV_PrimitiveID)
+{
+    append_node(position, instance, primitive);
+}
+
+// The same for visibility_vertex_pulled's triangles.
+[shader("fragment")]
+[earlydepthstencil]
+void transparent_fragment_pulled(
+    float4 position: SV_Position, nointerpolation uint instance: INSTANCE, nointerpolation uint primitive: PRIMITIVE)
+{
+    append_node(position, instance, primitive);
 }
