@@ -1645,3 +1645,169 @@ TEST(gpu_transparency, refraction_blur_threshold)
         ASSERT_EQ(has_pass(gpu, "backdrop"), code == r_min);
     }
 }
+
+// A mirrored instance of a volume refracts as the unmirrored one: its winding flips back before
+// its back faces cull, and its normal and thickness follow the mirror. The slab tilts, so a normal
+// mirrored the wrong way moves the refraction.
+TEST(gpu_transparency, refraction_mirrored_volume)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    platform::ThreadPool pool(1);
+    prep::PreparedScene scene;
+    add_wall(scene, -6.0, 0.0, { 0.25, 0.5, 0.75 }, { 0.75, 0.5, 0.25 });
+    scene.meshes.push_back(square(0.0, 4.0));
+    scene.materials.push_back(with_volume(dielectric(WHITE), 2.0, scene));
+    scene.brdf_table = prep::brdf_table(&pool);
+    upload(gpu, scene);
+    const auto c = static_cast<float>(std::cos(0.5));
+    const auto s = static_cast<float>(std::sin(0.5));
+    const auto render_slab = [&](bool slab, bool mirror)
+    {
+        frame::FrameDesc f = frame_of(BACKGROUND);
+        add_all(f, scene);
+        // Mirroring x before the tilt maps the symmetric square onto itself, wound the other way.
+        const float x = mirror ? -1.0f : 1.0f;
+        f.instances.back().rows = { vec4{ c * x, 0.0f, s, 0.0f }, vec4{ 0.0f, 1.0f, 0.0f, 0.0f },
+                                    vec4{ -s * x, 0.0f, c, -2.0f } };
+        f.draws.back().cull_back = true;
+        f.draws.back().flip_winding = mirror;
+        if (!slab)
+        {
+            f.draws.pop_back();
+        }
+        return pixels_of(gpu.render(f));
+    };
+    const Pixels plain = render_slab(true, false);
+    const Pixels mirrored = render_slab(true, true);
+    ASSERT_TRUE(plain.at(CX, CY) != render_slab(false, false).at(CX, CY));
+    for (uint32_t y = 0; y < HEIGHT; ++y)
+    {
+        for (uint32_t x = 0; x < WIDTH; ++x)
+        {
+            expect_codes(mirrored.at(x, y), decoded(plain.at(x, y)), 1, "mirrored slab");
+        }
+    }
+}
+
+// From inside a volume the eye sees only the far sides of its faces, which cull, so the glass
+// vanishes. Drawn, the same face would cover the view.
+TEST(gpu_transparency, refraction_inside_a_volume)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    platform::ThreadPool pool(1);
+    prep::PreparedScene scene;
+    add_wall(scene, -6.0, 0.0, { 0.25, 0.5, 0.75 }, { 0.75, 0.5, 0.25 });
+    prep::PreparedMesh far_side = square(-1.0);
+    far_side.primitives[0].indices = { 0, 2, 1, 0, 3, 2 };
+    far_side.primitives[0].normals.assign(4, vec3{ 0.0f, 0.0f, -1.0f });
+    scene.meshes.push_back(std::move(far_side));
+    scene.materials.push_back(with_volume(dielectric({ 1.0, 0.5, 0.25 }), 2.0, scene));
+    scene.brdf_table = prep::brdf_table(&pool);
+    upload(gpu, scene);
+    const auto render_with = [&](bool face, bool cull)
+    {
+        frame::FrameDesc f = frame_of(BACKGROUND);
+        add_all(f, scene);
+        f.draws.back().cull_back = cull;
+        if (!face)
+        {
+            f.draws.pop_back();
+        }
+        return pixels_of(gpu.render(f));
+    };
+    const Pixels without = render_with(false, true);
+    ASSERT_TRUE(render_with(true, true) == without);
+    ASSERT_TRUE(render_with(true, false).at(CX, CY) != without.at(CX, CY));
+}
+
+// Smooth thin glass has no blur and no offset, so it builds no backdrop at any width, even past
+// 1024 pixels, where rough glass refracts from a smaller roughness, and stays an exact layer.
+TEST(gpu_transparency, smooth_thin_glass_on_a_wide_render)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    constexpr uint32_t wide = 1100;
+    constexpr uint32_t rows = 4;
+    platform::ThreadPool pool(1);
+    prep::PreparedScene scene;
+    scene.meshes = { square(-2.0) };
+    scene.materials.push_back(transmissive(dielectric(WHITE), 1.0, prep::AlphaClass::Opaque, scene));
+    scene.brdf_table = prep::brdf_table(&pool);
+    upload(gpu, scene);
+    const double aspect = static_cast<double>(wide) / rows;
+    const auto render_over = [&](const D3 &background)
+    {
+        frame::FrameDesc f = frame_of(background);
+        frame::View &v = f.view;
+        v.projection = perspective_reverse_z(YFOV, static_cast<float>(aspect), ZNEAR);
+        const std::optional<mat4> inverse_projection = inverse(v.projection);
+        ASSERT_TRUE(inverse_projection.has_value());
+        v.inverse_projection = *inverse_projection;
+        v.render_width = wide;
+        v.render_height = rows;
+        v.output_width = wide;
+        v.output_height = rows;
+        add_all(f, scene);
+        Pixels image = pixels_of(gpu.render(f));
+        ASSERT_FALSE(has_pass(gpu, "backdrop"));
+        return image;
+    };
+    const Pixels white = render_over({ 1.0, 1.0, 1.0 });
+    const Pixels black = render_over({ 0.0, 0.0, 0.0 });
+    const uint32_t x = wide / 2;
+    const uint32_t y = rows / 2;
+    const double tan_half = std::tan(static_cast<double>(YFOV) / 2.0);
+    const double ray_x = (((2.0 * (x + 0.5)) / wide) - 1.0) * tan_half * aspect;
+    const double ray_y = (((2.0 * (y + 0.5)) / rows) - 1.0) * tan_half;
+    const double n_dot_v = 1.0 / std::sqrt((ray_x * ray_x) + (ray_y * ray_y) + 1.0);
+    const D3 on_white = decoded(white.at(x, y));
+    const D3 on_black = decoded(black.at(x, y));
+    for (size_t c = 0; c < 3; ++c)
+    {
+        ASSERT_NEAR(on_white.at(c) - on_black.at(c), remainder_at(*scene.brdf_table, n_dot_v), 0.01);
+    }
+}
+
+// A draw switching between an opaque and a refracting material, as a material variant switches
+// it, renders each frame as a backend that only ever drew that one.
+TEST(gpu_transparency, transmission_variant_switch)
+{
+    platform::ThreadPool pool(1);
+    prep::PreparedScene scene;
+    add_wall(scene, -6.0, 0.0, { 0.25, 0.5, 0.75 }, { 0.75, 0.5, 0.25 });
+    scene.meshes.push_back(square(-2.0, 1.0));
+    const uint32_t slab = static_cast<uint32_t>(scene.meshes.size()) - 1;
+    scene.materials.push_back(unlit({ 1.0, 0.5, 0.25 }));
+    scene.materials.push_back(with_volume(dielectric(WHITE), 2.0, scene));
+    scene.brdf_table = prep::brdf_table(&pool);
+    const auto frame_with = [&](uint32_t material)
+    {
+        frame::FrameDesc f = frame_of(BACKGROUND);
+        add_draw(f, 0, 0, frame::DrawClass::Opaque);
+        add_draw(f, 1, 1, frame::DrawClass::Opaque);
+        add_draw(f, slab, material, class_of(scene.materials[material]));
+        return f;
+    };
+    const frame::FrameDesc opaque = frame_with(2);
+    const frame::FrameDesc glass = frame_with(3);
+    const auto fresh = [&](const frame::FrameDesc &f)
+    {
+        const GpuBackend owned;
+        upload(*owned, scene);
+        return pixels_of(owned->render(f));
+    };
+    const Pixels opaque_alone = fresh(opaque);
+    const Pixels glass_alone = fresh(glass);
+    ASSERT_TRUE(opaque_alone.at(CX, CY) != glass_alone.at(CX, CY));
+
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    upload(gpu, scene);
+    ASSERT_TRUE(pixels_of(gpu.render(opaque)) == opaque_alone);
+    ASSERT_TRUE(pixels_of(gpu.render(glass)) == glass_alone);
+    ASSERT_TRUE(has_pass(gpu, "backdrop"));
+    ASSERT_TRUE(pixels_of(gpu.render(opaque)) == opaque_alone);
+    ASSERT_FALSE(has_pass(gpu, "backdrop"));
+}

@@ -6,13 +6,17 @@
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
 #include "src/platform/progress.h"
+#include "src/platform/thread_pool.h"
+#include "src/prep/environment.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
 #include "src/render/image.h"
 #include "src/scene/types.h"
+#include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/transmission_materials.h"
 
 #include <algorithm>
 #include <array>
@@ -631,6 +635,62 @@ TEST(gpu_overlay, glass_dims_the_overlay)
         const double e = coverage(EDGE_DISTANCE[0], width) * 0.5;
         expect_codes(image.at(NEAR_EDGE[0], ROW), mix(behind, EDGE, e), 1, "dimmed edge");
     }
+}
+
+// Refracting glass dims the edges and the back-face tint under it by its mean background weight,
+// as blend glass dims them by its transmittance, and leaves the overlay out of what it refracts.
+// The glass is rough so that it refracts with no offset, and tinted so that its weight is far
+// from 1.
+TEST(gpu_overlay, refracting_glass_dims_the_overlay)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    constexpr double roughness = 0.6;
+    constexpr D3 albedo = { 0.5, 0.25, 0.125 };
+    platform::ThreadPool pool(1);
+    prep::PreparedScene scene;
+    scene.meshes = { square(-3.0, HALF), back_square(-3.0, HALF, 0.0), square(-2.0, 30.0) };
+    scene.materials = { unlit(SURFACE) };
+    prep::Material rough = lit_material(albedo);
+    rough.roughness = static_cast<float>(roughness);
+    scene.materials.push_back(render_test::transmissive(rough, 1.0, prep::AlphaClass::Opaque, scene));
+    scene.transmission.max_blur = static_cast<float>(roughness);
+    scene.brdf_table = prep::brdf_table(&pool);
+    upload(gpu, scene);
+    const auto render = [&](uint32_t mesh, bool edges, frame::BackFaces back_faces)
+    {
+        frame::FrameDesc f = ortho_frame();
+        f.look.edges = edges;
+        f.look.line_width = 1.0f;
+        f.look.back_faces = back_faces;
+        add_draw(f, mesh, 0);
+        add_draw(f, 2, 1, frame::DrawClass::Blend);
+        Pixels image = pixels_of(gpu.render(f));
+        if (gpu_test::names_passes(gpu))
+        {
+            ASSERT_TRUE(ran(gpu, "backdrop"));
+        }
+        return image;
+    };
+    const std::array<double, 2> table = render_test::table_at(*scene.brdf_table, 1.0, roughness);
+    const double f0 = ref::f0_from_ior(1.5);
+    const double single = ref::fss_ess(f0, roughness, 1.0, table[0], table[1]);
+    const double remainder = 1.0 - single - ref::fms_ems(f0, single, table[0], table[1]);
+    const double dim = remainder * (albedo[0] + albedo[1] + albedo[2]) / 3.0;
+    const auto decoded = [](const Pixel &p)
+    { return D3{ ref::srgb_decode(p[0] / 255.0), ref::srgb_decode(p[1] / 255.0), ref::srgb_decode(p[2] / 255.0) }; };
+
+    const Pixels plain = render(0, false, frame::BackFaces::Shown);
+    const Pixels edged = render(0, true, frame::BackFaces::Shown);
+    ASSERT_TRUE(edged.at(DIAGONAL - 5, ROW) == plain.at(DIAGONAL - 5, ROW));
+    const double e = coverage(EDGE_DISTANCE[0], 1.0) * dim;
+    expect_codes(edged.at(NEAR_EDGE[0], ROW), mix(decoded(plain.at(NEAR_EDGE[0], ROW)), EDGE, e), 1, "dimmed edge");
+
+    const Pixels back = render(1, false, frame::BackFaces::Shown);
+    const Pixels tinted = render(1, false, frame::BackFaces::Highlighted);
+    expect_codes(
+        tinted.at(DIAGONAL - 5, ROW), mix(decoded(back.at(DIAGONAL - 5, ROW)), TINT, 0.6 * dim), 1, "dimmed tint"
+    );
 }
 
 // Over a transparent background an edge pixel of the surface is opaque with the edge composited
