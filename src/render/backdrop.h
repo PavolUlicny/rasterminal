@@ -5,6 +5,7 @@
 // per-pixel formulas are in src/render/shaders/shared/backdrop.slang.
 
 #include "src/math/linalg.h"
+#include "src/prep/material.h"
 
 #include <array>
 #include <cstdint>
@@ -52,9 +53,32 @@ namespace render
     // backdrop_lod's width_scale for a backdrop `width` texels wide: its width over 1024.
     [[nodiscard]] float backdrop_width_scale(uint32_t width) noexcept;
 
+    // The 8-bit code a node stores for a blur or a coverage `x` in [0, 1], as both backends round
+    // it: floor(x 255 + 0.5) in float, NaN to 0.
+    [[nodiscard]] uint32_t backdrop_code(float x) noexcept;
+
+    // backdrop_lod of roughness code / 255 at `width_scale` and chain top `top`, in double.
+    [[nodiscard]] double backdrop_code_lod(uint32_t code, float width_scale, uint32_t top) noexcept;
+
     // The smallest 8-bit transmission roughness code whose backdrop_lod (roughness code / 255) at
     // `width_scale` and chain top `top` reaches BACKDROP_MIN_LOD, or 256 when none does.
     [[nodiscard]] uint32_t backdrop_r_min(float width_scale, uint32_t top) noexcept;
+
+    // What a frame of a width x height render builds for refraction, the same on both backends.
+    // The caller also skips the backdrop in styles other than PBR and in frames without blend draws.
+    struct BackdropPlan
+    {
+        // Some node can refract: the scene has a volume, or its largest blur's code reaches r_min.
+        bool refract = false;
+        uint32_t chain_top = 0;
+        // The last level built: the largest blur's lod rounded up, 0 when it is below
+        // BACKDROP_MIN_LOD. A node whose code rounds above the scene's largest still finds it.
+        uint32_t built_top = 0;
+        float width_scale = 0.0f;
+        uint32_t r_min = 256;
+    };
+    [[nodiscard]] BackdropPlan
+    plan_backdrop(const prep::TransmissionFacts &facts, uint32_t width, uint32_t height) noexcept;
 
     // depth_guard's terms for a frame: the projection's device depth to view depth, (a, b, c, e)
     // with view depth (a d + b) / (c d + e), and its eps, eps_scale times the node's view depth plus

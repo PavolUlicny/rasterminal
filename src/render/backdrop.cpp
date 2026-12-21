@@ -44,23 +44,51 @@ namespace render
         return static_cast<float>(width) / 1024.0f;
     }
 
+    uint32_t backdrop_code(float x) noexcept
+    {
+        // NaN fails the comparison and stays 0, as saturate gives on the GPU.
+        const float clamped = x > 0.0f ? std::min(x, 1.0f) : 0.0f;
+        return static_cast<uint32_t>(std::floor((clamped * 255.0f) + 0.5f));
+    }
+
+    double backdrop_code_lod(uint32_t code, float width_scale, uint32_t top) noexcept
+    {
+        const double tent = std::log2(5.0 / 3.0) / 2.0;
+        const double roughness = static_cast<double>(code) / 255.0;
+        const double footprint = 1.0 + (static_cast<double>(width_scale) * (std::exp2(10.0 * roughness) - 1.0));
+        return std::clamp(std::log2(footprint) - tent, 0.0, static_cast<double>(top));
+    }
+
     uint32_t backdrop_r_min(float width_scale, uint32_t top) noexcept
     {
         // backdrop_lod in double. A backend's float lod at a code near the threshold may round to
         // the other side of it; the decision compares codes against this one value, so the
         // backends still agree on which nodes refract.
-        const double tent = std::log2(5.0 / 3.0) / 2.0;
         for (uint32_t code = 0; code < 256; ++code)
         {
-            const double roughness = static_cast<double>(code) / 255.0;
-            const double footprint = 1.0 + (static_cast<double>(width_scale) * (std::exp2(10.0 * roughness) - 1.0));
-            const double lod = std::clamp(std::log2(footprint) - tent, 0.0, static_cast<double>(top));
-            if (lod >= static_cast<double>(BACKDROP_MIN_LOD))
+            if (backdrop_code_lod(code, width_scale, top) >= static_cast<double>(BACKDROP_MIN_LOD))
             {
                 return code;
             }
         }
         return 256;
+    }
+
+    BackdropPlan plan_backdrop(const prep::TransmissionFacts &facts, uint32_t width, uint32_t height) noexcept
+    {
+        BackdropPlan plan;
+        if (!facts.can_refract() || width == 0 || height == 0)
+        {
+            return plan;
+        }
+        plan.chain_top = backdrop_chain_top(width, height);
+        plan.width_scale = backdrop_width_scale(width);
+        plan.r_min = backdrop_r_min(plan.width_scale, plan.chain_top);
+        const uint32_t max_code = backdrop_code(facts.max_blur);
+        plan.refract = facts.volume || max_code >= plan.r_min;
+        const double lod = backdrop_code_lod(max_code, plan.width_scale, plan.chain_top);
+        plan.built_top = lod >= static_cast<double>(BACKDROP_MIN_LOD) ? static_cast<uint32_t>(std::ceil(lod)) : 0;
+        return plan;
     }
 
     BackdropGuard backdrop_guard(const mat4 &projection, float scene_diameter) noexcept

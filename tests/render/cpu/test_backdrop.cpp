@@ -1,5 +1,6 @@
 #include "tests/test.h"
 
+#include "src/prep/material.h"
 #include "src/render/backdrop.h"
 #include "src/render/cpu/isa.h"
 #include "tests/render/cpu/backdrop_checks.h"
@@ -177,6 +178,51 @@ TEST(backdrop, r_min_at_160_1024_and_3840_wide)
     ASSERT_EQ(render::backdrop_r_min(render::backdrop_width_scale(3840), render::backdrop_chain_top(3840, 2160)), 3U);
     // A 1 x 1 backdrop has no level to blur into.
     ASSERT_EQ(render::backdrop_r_min(render::backdrop_width_scale(1), 0), 256U);
+}
+
+// Codes round half up in float and clamp to [0, 1], with NaN at 0 as saturate gives on the GPU.
+TEST(backdrop, code_rounding)
+{
+    ASSERT_EQ(render::backdrop_code(0.0f), 0U);
+    ASSERT_EQ(render::backdrop_code(1.0f), 255U);
+    ASSERT_EQ(render::backdrop_code(2.0f), 255U);
+    ASSERT_EQ(render::backdrop_code(-1.0f), 0U);
+    ASSERT_EQ(render::backdrop_code(std::nanf("")), 0U);
+    ASSERT_EQ(render::backdrop_code(10.4f / 255.0f), 10U);
+    ASSERT_EQ(render::backdrop_code(10.6f / 255.0f), 11U);
+}
+
+TEST(backdrop, plan)
+{
+    const auto facts = [](bool volume, float max_blur)
+    { return prep::TransmissionFacts{ .present = true, .volume = volume, .max_blur = max_blur }; };
+    // Nothing that can refract plans nothing, not even the chain.
+    const render::BackdropPlan none = render::plan_backdrop(facts(false, 0.0f), 1024, 576);
+    ASSERT_FALSE(none.refract);
+    ASSERT_EQ(none.chain_top, 0U);
+    ASSERT_EQ(none.r_min, 256U);
+
+    // At 1024 wide r_min is 10: a largest blur one code below it builds no backdrop.
+    const render::BackdropPlan below = render::plan_backdrop(facts(false, 9.0f / 255.0f), 1024, 576);
+    ASSERT_FALSE(below.refract);
+    ASSERT_EQ(below.r_min, 10U);
+    const render::BackdropPlan at = render::plan_backdrop(facts(false, 10.0f / 255.0f), 1024, 576);
+    ASSERT_TRUE(at.refract);
+    ASSERT_EQ(at.chain_top, 10U);
+    ASSERT_EQ(at.built_top, 1U);
+    ASSERT_EQ(render::plan_backdrop(facts(false, 1.0f), 1024, 576).built_top, 10U);
+
+    // A volume refracts without blur, from level 0 alone.
+    const render::BackdropPlan volume = render::plan_backdrop(facts(true, 0.0f), 1024, 576);
+    ASSERT_TRUE(volume.refract);
+    ASSERT_EQ(volume.built_top, 0U);
+
+    // A 1 x 1 frame has no level to blur into, so only a volume refracts there.
+    ASSERT_FALSE(render::plan_backdrop(facts(false, 1.0f), 1, 1).refract);
+    const render::BackdropPlan single = render::plan_backdrop(facts(true, 1.0f), 1, 1);
+    ASSERT_TRUE(single.refract);
+    ASSERT_EQ(single.chain_top, 0U);
+    ASSERT_EQ(single.built_top, 0U);
 }
 
 TEST(backdrop, tent_reaches_the_last_row_and_column_of_odd_levels)
