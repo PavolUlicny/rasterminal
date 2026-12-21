@@ -240,10 +240,10 @@ The glTF loader reads these extensions:
 
 - Geometry: `KHR_draco_mesh_compression`, `EXT_meshopt_compression`, `KHR_meshopt_compression`, `KHR_mesh_quantization`, `EXT_mesh_gpu_instancing`, `MSFT_lod` (the most detailed level draws), `KHR_node_visibility`.
 - Textures: `KHR_texture_basisu`, `EXT_texture_webp`, `MSFT_texture_dds`, `KHR_texture_transform`.
-- Materials: `KHR_materials_unlit`, `KHR_materials_pbrSpecularGlossiness`, `KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_variants`, and `KHR_materials_transmission`, which draws as a blended surface.
+- Materials: `KHR_materials_unlit`, `KHR_materials_pbrSpecularGlossiness`, `KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_variants`, `KHR_materials_transmission` and `KHR_materials_volume`.
 - Lights and animation: `KHR_lights_punctual`, `EXT_lights_image_based`, `KHR_animation_pointer` (node transforms and morph weights).
 
-Files that require `KHR_materials_anisotropy`, `_clearcoat`, `_diffuse_transmission`, `_dispersion`, `_iridescence`, `_sheen`, `_specular`, `_volume` or `_volume_scatter` load, and rasterminal notes that it ignores those layers. `KHR_gaussian_splatting` primitives draw as plain points. A file that requires any other extension does not load.
+Files that require `KHR_materials_anisotropy`, `_clearcoat`, `_diffuse_transmission`, `_dispersion`, `_iridescence`, `_sheen`, `_specular` or `_volume_scatter` load, and rasterminal notes that it ignores those layers. `KHR_gaussian_splatting` primitives draw as plain points. A file that requires any other extension does not load.
 
 Textures load by their content in every format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Softimage PIC, Radiance HDR, OpenEXR, binary PGM and PPM, KTX2 (not HDR), WebP (not animated) and DDS (no cube maps or arrays). Environment images for `--environment` can be any of them; `--formats` lists them.
 
@@ -254,6 +254,7 @@ Loaders read each file into one scene description. A preparation step turns it i
 Two backends render that frame, and both use a visibility buffer: they first draw which triangle covers each pixel, then shade every pixel once.
 
 - The GPU backend runs on Metal on Macs with Apple silicon and on Vulkan 1.2. Its shaders are written in Slang, compiled at build time to SPIR-V for Vulkan and to Metal libraries for Metal, and built into the binary. On Vulkan it needs descriptor indexing, so Raspberry Pi 4 and 5, PowerVR, Mali Bifrost GPUs such as the G52, and Intel Ivy Bridge to Broadwell GPUs on Linux use the CPU backend. Drivers without geometry shaders, such as Mesa's PanVK on the Mali-G57, G610 and G720, also run it, with more vertex work on dense meshes. Drivers without dynamic rendering, such as the last ones for NVIDIA Kepler and AMD GCN 1 to 3, run it through classic render passes. On Metal it needs macOS 13.3 or newer. When a Mac has both, the device list puts the Metal device before the Vulkan one, and `--gpu` picks a device by index, by part of its name, or by API with `metal` or `vulkan`. Transparent surfaces go into per-pixel fragment lists that are sorted before blending.
+- Glass refracts in screen space, as the Khronos glTF Sample Viewer does: a refracting surface shows the image of what lies behind it, shifted by its volume's thickness and blurred by its roughness through a mip chain. It cannot show what is off screen or hidden behind another surface, and glass behind glass is seen without refraction.
 - The CPU backend bins triangles into tiles, rasterizes and shades them on every thread, eight pixels at a time, with AVX2 or NEON where the CPU has them. Transparent surfaces are sorted exactly per pixel, as on the GPU.
 
 The shading formulas are written once, in a subset of Slang that also compiles as C++, so both backends share the same BRDF, light, shadow, tone mapping and anti-aliasing math. Parity tests render a fixed set of scenes on both backends and compare the images. The two match apart from small differences in edge coverage, texture filtering and floating-point precision.
