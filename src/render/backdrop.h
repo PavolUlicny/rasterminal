@@ -15,6 +15,10 @@ namespace render
     // Levels a chain can have: enough for a level 0 up to 65535 texels on a side.
     inline constexpr uint32_t BACKDROP_MAX_LEVELS = 16;
 
+    // A backend's backdrop per render pixel, in scenes that can refract: a level-0 texel of 8 bytes
+    // and a 4-byte depth, and the higher levels' third of a texel, rounded up.
+    inline constexpr uint32_t BACKDROP_BYTES_PER_PIXEL = 15;
+
     // The level a node's blur must reach for it to refract by roughness alone.
     inline constexpr float BACKDROP_MIN_LOD = 1.0f / 64.0f;
 

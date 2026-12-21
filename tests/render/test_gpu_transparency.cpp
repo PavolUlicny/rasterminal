@@ -1600,7 +1600,7 @@ TEST(gpu_transparency, refraction_cost)
     deep.brdf_table = scene.brdf_table;
     upload(gpu, deep);
     const render::Limits limits = gpu.limits();
-    ASSERT_EQ(limits.target_bytes_per_pixel, thin.target_bytes_per_pixel + render::gpu::BACKDROP_BYTES_PER_PIXEL);
+    ASSERT_EQ(limits.target_bytes_per_pixel, thin.target_bytes_per_pixel + render::BACKDROP_BYTES_PER_PIXEL);
     ASSERT_TRUE(limits.max_render_pixels < thin.max_render_pixels);
     gpu.release_targets();
     const uint64_t budget = gpu.limits().target_budget;

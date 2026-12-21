@@ -25,9 +25,6 @@ namespace frame
 namespace render::gpu
 {
     inline constexpr uint32_t BACKDROP_BINDING = 29;
-    // Per render pixel in scenes that can refract: a level-0 texel of 8 bytes and a 4-byte depth,
-    // and the higher levels' third of a texel, rounded up.
-    inline constexpr uint32_t BACKDROP_BYTES_PER_PIXEL = 15;
 
     // The per-frame block at the start of the buffer: backdrop_frame.slang's BackdropFrame, then
     // the levels. The texels follow it.
