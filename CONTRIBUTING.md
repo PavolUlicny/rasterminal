@@ -225,8 +225,10 @@ namespace, once with scalar types and once with 8-wide SIMD types. The subset:
   `for` over a `sint` counter with constant bounds.
 - No `inout` or `out` parameters, generics, textures, imports or namespaces, and no standard
   functions beyond `dot`, `cross`, `normalize`, `length`, `sqrt`, `rsqrt`, `exp`, `exp2`, `log2`,
-  `pow`, `min`, `max`, `clamp`, `saturate`, `lerp`, `abs`, `sign`, `floor`, `frac` and
-  `smoothstep`.
+  `pow`, `min`, `max`, `clamp`, `saturate`, `lerp`, `abs`, `sign`, `floor`, `frac`,
+  `smoothstep`, and the bit casts `asuint` and `asfloat` between `real` and `uvec`.
+- Integer work is on `uvec`, with `+`, `-`, `&`, `|`, shifts by constants, comparisons and
+  `select`, and literals with the `u` suffix. `min` and `max` take `real` only.
 
 `tools/check_shared_math.py` enforces the subset, and CI runs it. A new file goes in the include
 lists of `src/render/cpu/shared_math.h` and `src/render/shaders/shared_math_check.slang`; a

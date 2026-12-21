@@ -755,6 +755,270 @@ namespace shared_math_cases
         { 0.5f, 0.5f },
     } };
 
+    // Transmission. Roughness and ior as materials have them.
+    constexpr std::array<Domain, 2> APPLY_IOR_DOMAINS = { { { 0.0, 1.0, false }, { 0.0, 3.0, false } } };
+    constexpr std::array<Input, 5> APPLY_IOR_EDGES = { {
+        { 0.5f, 1.0f },
+        { 0.5f, 1.25f },
+        { 0.5f, 1.5f },
+        { 1.0f, 0.0f },
+        { 0.3f, 3.0f },
+    } };
+    // base color, transmission, metallic, roughness, ior, n, v, l. The random lobes are wide (alpha
+    // at least 0.16): the vectors are not unit, and near the peak of a narrow lobe the rounding of
+    // n.h moves D by more than any useful bound.
+    constexpr std::array<Domain, 16> BTDF_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.4, 1.0, false },
+        { 1.5, 3.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+    } };
+    // The light straight behind the surface, so its mirror image is the view direction, at ior 1
+    // (no lobe) and 0 (Fresnel 1); a half vector that vanishes; the light in front; and a rough lobe
+    // seen off its peak.
+    constexpr std::array<Input, 6> BTDF_EDGES = { {
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -1.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -1.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 1.5f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f },
+        { 0.5f, 0.5f, 0.5f, 1.0f, 0.0f, 0.5f, 1.5f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.0f, -0.6f, 0.8f },
+        { 0.9f, 0.5f, 0.1f, 0.7f, 0.2f, 0.6f, 1.5f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.0f, 0.0f, -1.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 1.5f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -1.0f },
+    } };
+    // color, distance, x.
+    constexpr std::array<Domain, 5> VOLUME_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.01, 100.0, true },
+        { 0.0, 10.0, false },
+    } };
+    // A black channel through some and no volume; distance 0 and infinity, which mean no
+    // attenuation; x = 0; and x / d past the float range.
+    constexpr std::array<Input, 7> VOLUME_EDGES = { {
+        { 0.0f, 0.5f, 1.0f, 1.0f, 1.0f },
+        { 0.0f, 0.5f, 1.0f, 1.0f, 0.0f },
+        { 0.0f, 0.5f, 1.0f, 0.0f, 1.0f },
+        { 0.0f, 0.5f, 1.0f, INF, 1.0f },
+        { 0.25f, 0.5f, 1.0f, 2.0f, 4.0f },
+        { 0.0f, 0.5f, 1.0f, 2e-38f, 1e4f },
+        { 0.0f, 0.5f, 1.0f, -1.0f, 1.0f },
+    } };
+    // n, v, ior.
+    constexpr std::array<Domain, 7> REFRACTION_DOMAINS = { {
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { 1.0, 3.0, false },
+    } };
+    // Normal incidence, 45 degrees at ior 1 and 1.5, ior 0, and total internal reflection.
+    constexpr std::array<Input, 5> REFRACTION_EDGES = { {
+        { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.5f },
+        { 0.0f, 0.0f, 1.0f, 0.70710677f, 0.0f, 0.70710677f, 1.0f },
+        { 0.0f, 0.0f, 1.0f, 0.70710677f, 0.0f, 0.70710677f, 1.5f },
+        { 0.0f, 0.0f, 1.0f, 0.70710677f, 0.0f, 0.70710677f, 0.0f },
+        { 0.0f, 0.0f, 1.0f, 0.70710677f, 0.0f, 0.70710677f, 0.5f },
+    } };
+    // thickness, the cofactor rows, det, d; the cofactors are not those of any one matrix, which
+    // the formula does not need.
+    constexpr std::array<Domain, 14> THICKNESS_DOMAINS = { {
+        { 0.0, 2.0, false },
+        { -2.0, 2.0, false },
+        { -2.0, 2.0, false },
+        { -2.0, 2.0, false },
+        { -2.0, 2.0, false },
+        { -2.0, 2.0, false },
+        { -2.0, 2.0, false },
+        { -2.0, 2.0, false },
+        { -2.0, 2.0, false },
+        { -2.0, 2.0, false },
+        { -4.0, 4.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+    } };
+    // The identity, uniform scale 2 (cofactor 4, det 8), a mirror, an axis flattened along and
+    // across the ray, and a zero direction.
+    constexpr std::array<Input, 6> THICKNESS_EDGES = { {
+        { 0.5f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.6f, 0.8f },
+        { 0.5f, 4.0f, 0.0f, 0.0f, 0.0f, 4.0f, 0.0f, 0.0f, 0.0f, 4.0f, 8.0f, 0.0f, 0.6f, 0.8f },
+        { 0.5f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, -1.0f, 1.0f, 0.0f, 0.0f },
+        { 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f },
+        { 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f },
+        { 0.5f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f },
+    } };
+    // n, v, ior, thickness, the cofactor rows, det.
+    constexpr std::array<Domain, 18> RAY_DOMAINS = { {
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { 1.0, 3.0, false },
+        { 0.0, 2.0, false },
+        { 0.5, 2.0, false },
+        { -0.2, 0.2, false },
+        { -0.2, 0.2, false },
+        { -0.2, 0.2, false },
+        { 0.5, 2.0, false },
+        { -0.2, 0.2, false },
+        { -0.2, 0.2, false },
+        { -0.2, 0.2, false },
+        { 0.5, 2.0, false },
+        { 0.1, 4.0, false },
+    } };
+    // Normal incidence through a unit identity, ior 0, thickness 0, and a uniform scale of 2.
+    constexpr std::array<Input, 4> RAY_EDGES = { {
+        { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.5f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f },
+        { 0.0f, 0.0f, 1.0f, 0.70710677f, 0.0f, 0.70710677f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+          1.0f, 1.0f },
+        { 0.0f, 0.0f, 1.0f, 0.70710677f, 0.0f, 0.70710677f, 1.5f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+          1.0f, 1.0f },
+        { 0.0f, 0.0f, 1.0f, 0.70710677f, 0.0f, 0.70710677f, 1.5f, 0.5f, 4.0f, 0.0f, 0.0f, 0.0f, 4.0f, 0.0f, 0.0f, 0.0f,
+          4.0f, 8.0f },
+    } };
+    // RGB9E5 radiance over the whole format, from below its smallest step past its largest value.
+    constexpr std::array<Domain, 3> RGB9E5_DOMAINS = { {
+        { 0x1.0p-30, 0x1.0p17, true },
+        { 0x1.0p-30, 0x1.0p17, true },
+        { 0x1.0p-30, 0x1.0p17, true },
+    } };
+    // Black; NaN, negative values and infinity; the largest value and past it; powers of two; the
+    // carry into the next exponent; the smallest step and half of it; a channel below the step of
+    // a much larger one.
+    constexpr std::array<Input, 13> RGB9E5_EDGES = { {
+        { 0.0f, 0.0f, 0.0f },
+        { NAN_F, -1.0f, 2.0f },
+        { -INF, INF, 0.5f },
+        { 65408.0f, 65504.0f, 1e6f },
+        { 1.0f, 0.5f, 0.25f },
+        { 0x1.0p15f, 0x1.0p-8f, 0x1.0p-16f },
+        { 0x1.0p-17f, 0x1.0p-20f, 0x1.0p-24f },
+        { 0.99999994f, 0.5f, 0.0f },
+        { 511.75f, 1.0f, 0.0f },
+        { 0x1.0p-24f, 0x1.0p-25f, 0x1.8p-25f },
+        { 1000.0f, 0.01f, 3.0f },
+        { 0.1f, 0.2f, 0.3f },
+        { -0.0f, 1e-40f, 7.0f },
+    } };
+    // A packed word as its low and high 16 bits.
+    constexpr std::array<Domain, 2> WORD_DOMAINS = { { { 0.0, 65535.0, false }, { 0.0, 65535.0, false } } };
+    // Zero, every bit set, each field's top alone.
+    constexpr std::array<Input, 5> WORD_EDGES = { {
+        { 0.0f, 0.0f },
+        { 65535.0f, 65535.0f },
+        { 511.0f, 0.0f },
+        { 0.0f, 32768.0f },
+        { 0.0f, 63.0f },
+    } };
+    constexpr std::array<Domain, 3> UNORM10_DOMAINS = { {
+        { -0.1, 1.1, false },
+        { -0.1, 1.1, false },
+        { -0.1, 1.1, false },
+    } };
+    // The ends, past them, NaN, and codes' halfway points.
+    constexpr std::array<Input, 5> UNORM10_EDGES = { {
+        { 0.0f, 1.0f, 0.5f },
+        { -1.0f, 2.0f, NAN_F },
+        { 0.5f / 1023.0f, 1.5f / 1023.0f, 1022.5f / 1023.0f },
+        { INF, -INF, 0.25f },
+        { 0.49999997f / 1023.0f, 0.75f, 0.999f },
+    } };
+    // Transmission roughness, width over 1024 and the top level.
+    constexpr std::array<Domain, 3> LOD_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.1, 16.0, true },
+        { 0.0, 15.0, false },
+    } };
+    // Smooth glass, a full blur at 1024 wide, the clamp at the top and a top of 0.
+    constexpr std::array<Input, 5> LOD_EDGES = { {
+        { 0.0f, 1.0f, 10.0f },
+        { 0.0f, 3.75f, 11.0f },
+        { 1.0f, 1.0f, 10.0f },
+        { 1.0f, 3.75f, 11.0f },
+        { 1.0f, 1.0f, 0.0f },
+    } };
+    // A level-0 position, a level and the level's size.
+    constexpr std::array<Domain, 3> POSITION_DOMAINS = { {
+        { -4.0, 4100.0, false },
+        { 0.0, 15.99, false },
+        { 1.0, 4096.0, false },
+    } };
+    // Both ends of an odd level, the last texel center of a 1-texel level, and a position the
+    // scaled size would put past the last center.
+    constexpr std::array<Input, 5> POSITION_EDGES = { {
+        { 0.0f, 1.0f, 3.0f },
+        { 6.0f, 1.0f, 3.0f },
+        { 100.0f, 7.0f, 1.0f },
+        { 6.75f, 1.0f, 3.0f },
+        { 2.5f, 2.0f, 1.0f },
+    } };
+    constexpr std::array<Domain, 14> BILINEAR_DOMAINS = { {
+        { 0.0, 10.0, false },
+        { 0.0, 10.0, false },
+        { 0.0, 10.0, false },
+        { 0.0, 10.0, false },
+        { 0.0, 10.0, false },
+        { 0.0, 10.0, false },
+        { 0.0, 10.0, false },
+        { 0.0, 10.0, false },
+        { 0.0, 10.0, false },
+        { 0.0, 10.0, false },
+        { 0.0, 10.0, false },
+        { 0.0, 10.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+    } };
+    // Each corner's own position, and equal corners.
+    constexpr std::array<Input, 3> BILINEAR_EDGES = { {
+        { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f, 11.0f, 12.0f, 0.0f, 0.0f },
+        { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f, 11.0f, 12.0f, 1.0f, 1.0f },
+        { 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 0.3f, 0.7f },
+    } };
+    constexpr std::array<Input, 2> TENT_EDGES = { {
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+        { 8.0f, 0.0f, 0.0f, 0.0f, 8.0f, 0.0f, 0.0f, 0.0f, 8.0f, 0.0f, 0.0f, 8.0f },
+    } };
+    // Node depth, sample depth, a perspective projection's terms (a = 0, c = 1: view depth
+    // b / (d + e)) and eps 1e-3 of the node's view depth.
+    constexpr std::array<Domain, 8> GUARD_DOMAINS = { {
+        { 1e-3, 1.0, true },
+        { 0.0, 1.0, false },
+        { 0.0, 0.0, false },
+        { 0.01, 1.0, false },
+        { 1.0, 1.0, false },
+        { 0.0, 1e-3, false },
+        { 1e-3, 1e-3, false },
+        { 0.0, 0.0, false },
+    } };
+    // Far content under the infinite perspective (view depth 0.1 / d) and an orthographic view
+    // (view depth 10 - 10 d, eps 1e-3); content behind, level with, just in front of and well in
+    // front of the node.
+    constexpr std::array<Input, 7> GUARD_EDGES = { {
+        { 0.01f, 0.0f, 0.0f, 0.1f, 1.0f, 0.0f, 1e-3f, 0.0f },
+        { 0.01f, 0.005f, 0.0f, 0.1f, 1.0f, 0.0f, 1e-3f, 0.0f },
+        { 0.01f, 0.01f, 0.0f, 0.1f, 1.0f, 0.0f, 1e-3f, 0.0f },
+        { 0.01f, 0.0100005f, 0.0f, 0.1f, 1.0f, 0.0f, 1e-3f, 0.0f },
+        { 0.01f, 0.02f, 0.0f, 0.1f, 1.0f, 0.0f, 1e-3f, 0.0f },
+        { 0.5f, 0.0f, -1.0f, 1.0f, 0.0f, 0.1f, 0.0f, 1e-3f },
+        { 0.5f, 0.50005f, -1.0f, 1.0f, 0.0f, 0.1f, 0.0f, 1e-3f },
+    } };
+
     // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
     // them for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a
     // factor of about 1 + ln(2) |y log2 x| e. The others are the largest error seen on x86-64,
@@ -766,9 +1030,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV, NVIDIA and KosmicKrisp showed, rounded up by
     // about half, except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2],
     // 3 ulp elsewhere).
-    inline const std::array<Case, 58> &cases()
+    inline const std::array<Case, 73> &cases()
     {
-        static const std::array<Case, 58> all = { {
+        static const std::array<Case, 73> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -1163,6 +1427,108 @@ namespace shared_math_cases
               1e-6 },
             // The rounding of a sum of operands up to 8.
             { SharedFn::LineCoverage, "line_coverage", 2, 1, {}, LINE_DOMAINS, 1e-6, 0.0, LINE_EDGES, 1e-6, 0.0 },
+            { SharedFn::ApplyIorToRoughness,
+              "apply_ior_to_roughness",
+              2,
+              1,
+              {},
+              APPLY_IOR_DOMAINS,
+              0.0,
+              1e-7,
+              APPLY_IOR_EDGES,
+              0.0,
+              1e-7 },
+            // Relative to the lobe, except where the weight cancels to near 0.
+            { SharedFn::TransmissionBtdf,
+              "transmission_btdf",
+              16,
+              3,
+              {},
+              BTDF_DOMAINS,
+              1e-6,
+              1e-4,
+              BTDF_EDGES,
+              2e-6,
+              1.5e-4 },
+            // The GPU's exp2 and log2 are coarser than the CPU's polynomials.
+            { SharedFn::VolumeAttenuation,
+              "volume_attenuation",
+              5,
+              3,
+              {},
+              VOLUME_DOMAINS,
+              1.5e-7,
+              0.0,
+              VOLUME_EDGES,
+              2e-5,
+              0.0 },
+            { SharedFn::RefractionDirection,
+              "refraction_direction",
+              7,
+              3,
+              {},
+              REFRACTION_DOMAINS,
+              1.5e-6,
+              0.0,
+              REFRACTION_EDGES,
+              1.5e-6,
+              0.0 },
+            { SharedFn::TransmissionRay, "transmission_ray", 18, 3, {}, RAY_DOMAINS, 3e-6, 0.0, RAY_EDGES, 3e-6, 0.0 },
+            { SharedFn::WorldThickness,
+              "world_thickness",
+              14,
+              1,
+              {},
+              THICKNESS_DOMAINS,
+              0.0,
+              6e-7,
+              THICKNESS_EDGES,
+              0.0,
+              6e-7 },
+            // The packing is exact: every product scales by a power of two or rounds as the
+            // reference does.
+            { SharedFn::Rgb9e5Pack, "rgb9e5_pack", 3, 2, {}, RGB9E5_DOMAINS, 0.0, 0.0, RGB9E5_EDGES, 0.0, 0.0 },
+            { SharedFn::Rgb9e5Unpack, "rgb9e5_unpack", 2, 3, {}, WORD_DOMAINS, 0.0, 0.0, WORD_EDGES, 0.0, 0.0 },
+            { SharedFn::Unorm10x3Pack, "unorm10x3_pack", 3, 2, {}, UNORM10_DOMAINS, 0.0, 0.0, UNORM10_EDGES, 0.0, 0.0 },
+            // One rounding of the product.
+            { SharedFn::Unorm10x3Unpack, "unorm10x3_unpack", 2, 3, {}, WORD_DOMAINS, 0.0, 6e-8, WORD_EDGES, 0.0, 6e-8 },
+            { SharedFn::BackdropLod, "backdrop_lod", 3, 1, {}, LOD_DOMAINS, 2e-6, 0.0, LOD_EDGES, 4e-6, 0.0 },
+            // The rounding of p + 0.5 and of the result, positions up to 4100.
+            { SharedFn::BackdropPosition,
+              "backdrop_position",
+              3,
+              1,
+              {},
+              POSITION_DOMAINS,
+              1e-4,
+              0.0,
+              POSITION_EDGES,
+              1e-4,
+              0.0 },
+            { SharedFn::BackdropBilinear,
+              "backdrop_bilinear",
+              14,
+              3,
+              {},
+              BILINEAR_DOMAINS,
+              1.5e-6,
+              0.0,
+              BILINEAR_EDGES,
+              2.5e-6,
+              0.0 },
+            { SharedFn::TentCombine,
+              "tent_combine",
+              12,
+              3,
+              { 0.0, 100.0, false },
+              {},
+              0.0,
+              2.5e-7,
+              TENT_EDGES,
+              0.0,
+              2.5e-7 },
+            // A view depth's rounding over eps, 1e-3 of it.
+            { SharedFn::DepthGuard, "depth_guard", 8, 1, {}, GUARD_DOMAINS, 2e-4, 0.0, GUARD_EDGES, 2e-4, 0.0 },
         } };
         return all;
     }
@@ -1659,6 +2025,191 @@ namespace shared_math_cases
             const double faded = sum + (saturate((10.0 - radius) / 100.0) * 0.5);
             return std::max(std::pow(std::max(faded / slices, 0.0), 2.2), 0.03);
         }
+
+        // The transmission and backdrop functions, as transmission.slang and backdrop.slang
+        // evaluate them.
+        inline DColor vec3_of(const std::array<double, SHARED_INPUTS> &x, size_t c)
+        {
+            return { x[c], x[c + 1], x[c + 2] };
+        }
+        inline DColor transmission_btdf(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const DColor n = vec3_of(x, 7);
+            const DColor v = vec3_of(x, 10);
+            const DColor l = vec3_of(x, 13);
+            const double alpha = alpha_of(x[5]) * std::clamp((2.0 * x[6]) - 2.0, 0.0, 1.0);
+            const double a = std::max(alpha, 1e-9);
+            const double n_dot_l = dot(n, l);
+            const DColor mirrored = { l[0] - (2.0 * n[0] * n_dot_l), l[1] - (2.0 * n[1] * n_dot_l),
+                                      l[2] - (2.0 * n[2] * n_dot_l) };
+            const DColor sum = { mirrored[0] + v[0], mirrored[1] + v[1], mirrored[2] + v[2] };
+            const double length2 = dot(sum, sum);
+            const double inv = 1.0 / std::sqrt(length2);
+            const DColor h = length2 > 1e-10 ? DColor{ sum[0] * inv, sum[1] * inv, sum[2] * inv } : n;
+            const double lobe =
+                ggx_distribution(std::min(std::abs(dot(n, h)), 1.0), a) *
+                smith_visibility(std::min(std::abs(dot(n, mirrored)), 1.0), std::min(std::abs(dot(n, v)), 1.0), a);
+            const double fresnel = fresnel_schlick(f0_from_ior(x[6]), clamp01(dot(n, v)));
+            const double weight = x[3] * (1.0 - fresnel) * (1.0 - x[4]);
+            const double scale = alpha > 0.0 ? lobe * weight : 0.0;
+            return { x[0] * scale, x[1] * scale, x[2] * scale };
+        }
+        inline DColor volume_attenuation(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const double distance = x[3];
+            const double exponent = distance > 0.0 ? std::min(x[4] / distance, 3.0e38) : 0.0;
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                out[c] = exponent > 0.0 ? (x[c] > 0.0 ? std::pow(x[c], exponent) : 0.0) : 1.0;
+            }
+            return out;
+        }
+        inline DColor refraction_direction(const DColor &n, const DColor &v, double ior)
+        {
+            if (!(ior > 0.0))
+            {
+                return {};
+            }
+            const double eta = 1.0 / ior;
+            const double c = dot(n, v);
+            const double k = 1.0 - (eta * eta * (1.0 - (c * c)));
+            if (k < 0.0)
+            {
+                return {};
+            }
+            const double m = (eta * c) - std::sqrt(k);
+            const DColor t = { (n[0] * m) - (v[0] * eta), (n[1] * m) - (v[1] * eta), (n[2] * m) - (v[2] * eta) };
+            const double inv = 1.0 / std::sqrt(dot(t, t));
+            return { t[0] * inv, t[1] * inv, t[2] * inv };
+        }
+        inline double world_thickness(
+            double thickness, const DColor &cof0, const DColor &cof1, const DColor &cof2, double det, const DColor &d
+        )
+        {
+            const DColor w = { (cof0[0] * d[0]) + (cof1[0] * d[1]) + (cof2[0] * d[2]),
+                               (cof0[1] * d[0]) + (cof1[1] * d[1]) + (cof2[1] * d[2]),
+                               (cof0[2] * d[0]) + (cof1[2] * d[1]) + (cof2[2] * d[2]) };
+            const double length2 = dot(w, w);
+            return length2 > 0.0 ? thickness * std::abs(det) / std::sqrt(length2) : 0.0;
+        }
+        inline DColor transmission_ray(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const DColor d = refraction_direction(vec3_of(x, 0), vec3_of(x, 3), x[6]);
+            const double length = world_thickness(x[7], vec3_of(x, 8), vec3_of(x, 11), vec3_of(x, 14), x[17], d);
+            return { d[0] * length, d[1] * length, d[2] * length };
+        }
+        // The halves of a word, as the harness passes a packed result.
+        inline DColor word_halves(uint32_t word)
+        {
+            return { static_cast<double>(word & 0xffffU), static_cast<double>(word >> 16), 0.0 };
+        }
+        inline uint32_t word_of(const Input &in)
+        {
+            return static_cast<uint32_t>(in[0]) | (static_cast<uint32_t>(in[1]) << 16);
+        }
+        // EXT_texture_shared_exponent's encoding, with every rounding half up and exact.
+        inline DColor rgb9e5_pack(const Input &in)
+        {
+            std::array<double, 3> c{};
+            for (size_t k = 0; k < 3; ++k)
+            {
+                c[k] = in[k] > 0.0f ? std::min(static_cast<double>(in[k]), 65408.0) : 0.0;
+            }
+            const double largest = std::max({ c[0], c[1], c[2] });
+            int e = 0;
+            if (largest > 0.0)
+            {
+                int binary = 0;
+                std::frexp(largest, &binary);
+                e = std::max(binary - 1, -16) + 16;
+            }
+            if (std::floor((std::ldexp(largest, 24 - e)) + 0.5) >= 512.0)
+            {
+                ++e;
+            }
+            uint32_t word = static_cast<uint32_t>(e) << 27;
+            for (size_t k = 0; k < 3; ++k)
+            {
+                word |= static_cast<uint32_t>(std::floor(std::ldexp(c[k], 24 - e) + 0.5)) << (9 * k);
+            }
+            return word_halves(word);
+        }
+        inline DColor rgb9e5_unpack(const Input &in)
+        {
+            const uint32_t word = word_of(in);
+            const int e = static_cast<int>(word >> 27);
+            DColor out{};
+            for (size_t k = 0; k < 3; ++k)
+            {
+                out[k] = std::ldexp(static_cast<double>((word >> (9 * k)) & 511U), e - 24);
+            }
+            return out;
+        }
+        // The product rounds in float as the shared code's does; the rounding to a code is exact.
+        inline DColor unorm10x3_pack(const Input &in)
+        {
+            uint32_t word = 0;
+            for (size_t k = 0; k < 3; ++k)
+            {
+                const float c = in[k] > 0.0f ? std::min(in[k], 1.0f) : 0.0f;
+                const float product = c * 1023.0f;
+                word |= static_cast<uint32_t>(std::floor(static_cast<double>(product) + 0.5)) << (10 * k);
+            }
+            return word_halves(word);
+        }
+        inline DColor unorm10x3_unpack(const Input &in)
+        {
+            const uint32_t word = word_of(in);
+            DColor out{};
+            for (size_t k = 0; k < 3; ++k)
+            {
+                out[k] = static_cast<double>((word >> (10 * k)) & 1023U) / 1023.0;
+            }
+            return out;
+        }
+        inline double backdrop_lod(double roughness, double width_scale, double top)
+        {
+            const double footprint = 1.0 + (width_scale * (std::exp2(10.0 * roughness) - 1.0));
+            return std::clamp(std::log2(footprint) - (std::log2(5.0 / 3.0) / 2.0), 0.0, top);
+        }
+        inline double backdrop_position(double p, int level, double size)
+        {
+            return std::clamp((std::ldexp(p + 0.5, -level)) - 0.5, 0.0, size - 1.0);
+        }
+        inline DColor backdrop_bilinear(const std::array<double, SHARED_INPUTS> &x)
+        {
+            const double fx = x[12];
+            const double fy = x[13];
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                const double top = x[c] + ((x[3 + c] - x[c]) * fx);
+                const double bottom = x[6 + c] + ((x[9 + c] - x[6 + c]) * fx);
+                out[c] = top + ((bottom - top) * fy);
+            }
+            return out;
+        }
+        inline DColor tent_combine(const std::array<double, SHARED_INPUTS> &x)
+        {
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                out[c] = (x[c] + (3.0 * x[3 + c]) + (3.0 * x[6 + c]) + x[9 + c]) / 8.0;
+            }
+            return out;
+        }
+        inline double depth_guard(const std::array<double, SHARED_INPUTS> &x)
+        {
+            if (x[1] == 0.0)
+            {
+                return 1.0;
+            }
+            const auto view_depth = [&x](double d) { return ((x[2] * d) + x[3]) / ((x[4] * d) + x[5]); };
+            const double z_j = view_depth(x[0]);
+            const double eps = (x[6] * z_j) + x[7];
+            return std::clamp(1.0 + ((view_depth(x[1]) - z_j) / eps), 0.0, 1.0);
+        }
     } // namespace reference
 
     inline DColor evaluate_reference(SharedFn fn, const Input &in)
@@ -1789,6 +2340,40 @@ namespace shared_math_cases
             return { std::max(x[0], 0.0) / std::sqrt(std::max((x[1] * x[1]) + (x[2] * x[2]), 1e-30)), 0.0, 0.0 };
         case SharedFn::LineCoverage:
             return { reference::clamp01(x[1] + 0.5 - x[0]), 0.0, 0.0 };
+        case SharedFn::ApplyIorToRoughness:
+            return { x[0] * std::clamp((2.0 * x[1]) - 2.0, 0.0, 1.0), 0.0, 0.0 };
+        case SharedFn::TransmissionBtdf:
+            return reference::transmission_btdf(x);
+        case SharedFn::VolumeAttenuation:
+            return reference::volume_attenuation(x);
+        case SharedFn::RefractionDirection:
+            return reference::refraction_direction(reference::vec3_of(x, 0), reference::vec3_of(x, 3), x[6]);
+        case SharedFn::TransmissionRay:
+            return reference::transmission_ray(x);
+        case SharedFn::WorldThickness:
+            return { reference::world_thickness(
+                         x[0], reference::vec3_of(x, 1), reference::vec3_of(x, 4), reference::vec3_of(x, 7), x[10],
+                         reference::vec3_of(x, 11)
+                     ),
+                     0.0, 0.0 };
+        case SharedFn::Rgb9e5Pack:
+            return reference::rgb9e5_pack(in);
+        case SharedFn::Rgb9e5Unpack:
+            return reference::rgb9e5_unpack(in);
+        case SharedFn::Unorm10x3Pack:
+            return reference::unorm10x3_pack(in);
+        case SharedFn::Unorm10x3Unpack:
+            return reference::unorm10x3_unpack(in);
+        case SharedFn::BackdropLod:
+            return { reference::backdrop_lod(x[0], x[1], x[2]), 0.0, 0.0 };
+        case SharedFn::BackdropPosition:
+            return { reference::backdrop_position(x[0], static_cast<int>(in[1]), x[2]), 0.0, 0.0 };
+        case SharedFn::BackdropBilinear:
+            return reference::backdrop_bilinear(x);
+        case SharedFn::TentCombine:
+            return reference::tent_combine(x);
+        case SharedFn::DepthGuard:
+            return { reference::depth_guard(x), 0.0, 0.0 };
         case SharedFn::EncodeUnorm8Dithered:
             return {
                 std::min(

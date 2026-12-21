@@ -20,7 +20,8 @@ SHARED_DIR = ROOT / "src/render/shaders/shared"
 
 ALIASES = {"real", "real2", "real3", "real4", "mask", "ivec", "uvec", "sint", "sreal"}
 STD = {"dot", "cross", "normalize", "length", "sqrt", "rsqrt", "exp", "exp2", "log2", "pow", "min",
-       "max", "clamp", "saturate", "lerp", "abs", "sign", "floor", "frac", "smoothstep", "select"}
+       "max", "clamp", "saturate", "lerp", "abs", "sign", "floor", "frac", "smoothstep", "select",
+       "asuint", "asfloat"}
 KEYWORDS = {"inline", "static", "const", "struct", "return", "for"}
 FORBIDDEN_WORDS = {
     "if": "branches", "else": "branches", "switch": "branches", "case": "branches",

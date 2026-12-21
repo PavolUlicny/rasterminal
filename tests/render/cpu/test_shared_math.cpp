@@ -1,10 +1,12 @@
 #include "tests/test.h"
 
 #include "src/math/linalg.h"
+#include "src/math/projection.h"
 #include "src/prep/environment.h"
 #include "src/prep/prepared_scene.h"
 #include "src/prep/spherical_harmonics.h"
 #include "src/prep/texture_mips.h"
+#include "src/render/backdrop.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
 #include "tests/render/cpu/shared_math_cases.h"
@@ -17,6 +19,7 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <string>
@@ -117,6 +120,51 @@ namespace
     std::vector<float> first_channel(const Kernels &k, bool wide, SharedFn fn, const std::vector<Input> &in)
     {
         return evaluate(wide ? k.shared_wide : k.shared_scalar, fn, in).channels[0];
+    }
+
+    // Channels 0 to 2 of fn on every input, scalar or wide.
+    std::vector<Color> colors(const Kernels &k, bool wide, SharedFn fn, const std::vector<Input> &in)
+    {
+        const Outputs out = evaluate(wide ? k.shared_wide : k.shared_scalar, fn, in);
+        std::vector<Color> all(in.size());
+        for (size_t i = 0; i < in.size(); ++i)
+        {
+            all[i] = { out.channels[0][i], out.channels[1][i], out.channels[2][i] };
+        }
+        return all;
+    }
+
+    std::string where(const Kernels &k, bool wide, const std::string &what)
+    {
+        return std::string(render::cpu::level_name(k.level)) + (wide ? " wide: " : " scalar: ") + what;
+    }
+
+    // Packed words cross the harness as their low and high 16 bits.
+    Input word_input(uint32_t word)
+    {
+        return Input{ static_cast<float>(word & 0xffffu), static_cast<float>(word >> 16) };
+    }
+
+    std::vector<uint32_t> packed(const Kernels &k, bool wide, SharedFn fn, const std::vector<Input> &in)
+    {
+        const Outputs out = evaluate(wide ? k.shared_wide : k.shared_scalar, fn, in);
+        std::vector<uint32_t> words(in.size());
+        for (size_t i = 0; i < in.size(); ++i)
+        {
+            words[i] = static_cast<uint32_t>(out.channels[0][i]) | (static_cast<uint32_t>(out.channels[1][i]) << 16);
+        }
+        return words;
+    }
+
+    std::vector<Color> unpacked(const Kernels &k, bool wide, SharedFn fn, const std::vector<uint32_t> &words)
+    {
+        std::vector<Input> in;
+        in.reserve(words.size());
+        for (const uint32_t w : words)
+        {
+            in.push_back(word_input(w));
+        }
+        return colors(k, wide, fn, in);
     }
 } // namespace
 
@@ -454,6 +502,420 @@ TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_a
                                 std::to_string(got[i]) + ", want " + std::to_string(want[i])
                             );
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(shared_math, transmission_lobe_is_finite_in_the_mirror_direction)
+{
+    // Light straight through the surface, l = -v, is where the lobe peaks. At ior 1 and at ior 0
+    // the blur is 0 and the lobe is 0 rather than 0 / 0; just above ior 1 the alpha floor keeps the
+    // peak finite, and roughness 0 at ior 1.5 is the sharpest lobe a material can ask for.
+    const auto lobe = [](float ior) {
+        return Input{ 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, ior, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.0f, -0.6f, -0.8f };
+    };
+    std::vector<Input> in = { lobe(1.0f), lobe(0.0f), lobe(std::nextafter(1.0f, 2.0f)), lobe(1.5f) };
+    // Off the mirror direction too: no lobe at ior 1 anywhere.
+    in.push_back({ 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.6f, 0.0f, -0.8f });
+    for (const Kernels *k : runnable_levels())
+    {
+        for (const bool wide : { false, true })
+        {
+            const std::vector<Color> out = colors(*k, wide, SharedFn::TransmissionBtdf, in);
+            for (const size_t i : { size_t{ 0 }, size_t{ 1 }, size_t{ 4 } })
+            {
+                if (out[i] != Color{ 0.0f, 0.0f, 0.0f })
+                {
+                    ASSERT_FAIL(where(*k, wide, "lobe " + std::to_string(i) + " is not 0"));
+                }
+            }
+            for (const size_t i : { size_t{ 2 }, size_t{ 3 } })
+            {
+                if (!(std::isfinite(out[i][0]) && out[i][0] > 0.0f && out[i][0] == out[i][2]))
+                {
+                    ASSERT_FAIL(where(*k, wide, "lobe " + std::to_string(i) + ": " + std::to_string(out[i][0])));
+                }
+            }
+        }
+    }
+}
+
+TEST(shared_math, volume_attenuation_at_its_edges)
+{
+    // Channels c = 0, 0.5 and 1. A stored distance of 0 is infinite, as is a distance of infinity;
+    // both pass everything, as a path of length 0 does. A path that overflows x / d blocks every
+    // channel below 1 without turning c = 1 into NaN.
+    const float inf = std::numeric_limits<float>::infinity();
+    const std::vector<Input> in = {
+        { 0.0f, 0.5f, 1.0f, 2.0f, 1.0f }, { 0.0f, 0.5f, 1.0f, 2.0f, 0.0f },    { 0.0f, 0.5f, 1.0f, 0.0f, 5.0f },
+        { 0.0f, 0.5f, 1.0f, inf, 5.0f },  { 0.0f, 0.5f, 1.0f, 1e-30f, 1e30f }, { 0.0f, 0.5f, 1.0f, 2.0f, inf },
+    };
+    const std::vector<Color> want = {
+        { 0.0f, 0.70710678f, 1.0f }, { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f },
+        { 1.0f, 1.0f, 1.0f },        { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f },
+    };
+    for (const Kernels *k : runnable_levels())
+    {
+        for (const bool wide : { false, true })
+        {
+            const std::vector<Color> out = colors(*k, wide, SharedFn::VolumeAttenuation, in);
+            for (size_t i = 0; i < in.size(); ++i)
+            {
+                for (size_t ch = 0; ch < 3; ++ch)
+                {
+                    if (!(std::abs(out[i][ch] - want[i][ch]) <= 2e-7f))
+                    {
+                        ASSERT_FAIL(where(
+                            *k, wide,
+                            "input " + std::to_string(i) + " channel " + std::to_string(ch) + ": got " +
+                                std::to_string(out[i][ch])
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(shared_math, backdrop_lod_at_160_1024_and_3840_wide)
+{
+    // Roughness 0, 0.1, 0.5 and 1 at each width, before the clamp to [0, top]; 3840 wide also with
+    // a chain one level taller than its own, to see the unclamped top value.
+    struct Row
+    {
+        uint32_t width;
+        float top;
+        std::array<float, 4> lods;
+    };
+    const std::array<Row, 4> rows = { {
+        { 160, 7.0f, { 0.0f, 0.0f, 2.17841f, 6.96103f } },
+        { 1024, 10.0f, { 0.0f, 0.63152f, 4.63152f, 9.63152f } },
+        { 3840, 11.0f, { 0.0f, 1.87944f, 6.50496f, 11.0f } },
+        { 3840, 12.0f, { 0.0f, 1.87944f, 6.50496f, 11.53737f } },
+    } };
+    const std::array<float, 4> roughness = { 0.0f, 0.1f, 0.5f, 1.0f };
+    for (const Kernels *k : runnable_levels())
+    {
+        for (const bool wide : { false, true })
+        {
+            for (const Row &row : rows)
+            {
+                std::vector<Input> in;
+                in.reserve(roughness.size());
+                for (const float r : roughness)
+                {
+                    in.push_back({ r, render::backdrop_width_scale(row.width), row.top });
+                }
+                const std::vector<float> lods = first_channel(*k, wide, SharedFn::BackdropLod, in);
+                for (size_t i = 0; i < lods.size(); ++i)
+                {
+                    if (!(std::abs(lods[i] - row.lods[i]) <= 2e-5f))
+                    {
+                        ASSERT_FAIL(where(
+                            *k, wide,
+                            std::to_string(row.width) + " wide, roughness " + std::to_string(roughness[i]) + ": got " +
+                                std::to_string(lods[i])
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(shared_math, r_min_is_where_backdrop_lod_reaches_the_minimum)
+{
+    // The roughness codes 40, 10 and 3 are the first whose blur reaches BACKDROP_MIN_LOD at these
+    // 16:9 sizes; the code below each stays short of it.
+    struct Row
+    {
+        uint32_t width;
+        uint32_t height;
+        uint32_t r_min;
+    };
+    const std::array<Row, 3> rows = { { { 160, 90, 40 }, { 1024, 576, 10 }, { 3840, 2160, 3 } } };
+    for (const Row &row : rows)
+    {
+        const float scale = render::backdrop_width_scale(row.width);
+        const uint32_t top = render::backdrop_chain_top(row.width, row.height);
+        ASSERT_EQ(render::backdrop_r_min(scale, top), row.r_min);
+        const std::vector<Input> in = {
+            { static_cast<float>(row.r_min) / 255.0f, scale, static_cast<float>(top) },
+            { static_cast<float>(row.r_min - 1) / 255.0f, scale, static_cast<float>(top) },
+        };
+        for (const Kernels *k : runnable_levels())
+        {
+            for (const bool wide : { false, true })
+            {
+                const std::vector<float> lods = first_channel(*k, wide, SharedFn::BackdropLod, in);
+                if (!(lods[0] >= render::BACKDROP_MIN_LOD && lods[1] < render::BACKDROP_MIN_LOD))
+                {
+                    ASSERT_FAIL(where(
+                        *k, wide,
+                        std::to_string(row.width) + " wide: " + std::to_string(lods[0]) + ", " + std::to_string(lods[1])
+                    ));
+                }
+            }
+        }
+    }
+}
+
+TEST(shared_math, rgb9e5_round_trips_and_bounds_its_error)
+{
+    shared_math_cases::Rng rng;
+    const auto next_word = [&rng] { return static_cast<uint32_t>(rng.unit() * 0x1.0p32); };
+    std::vector<uint32_t> words(4096);
+    for (uint32_t &w : words)
+    {
+        w = next_word();
+    }
+    // Every channel of every input on a log scale from 2^-30 to past the largest value, with
+    // random ratios between them.
+    std::vector<Input> colors_in;
+    for (size_t i = 0; i < 4096; ++i)
+    {
+        Input c{};
+        const double largest = std::exp2(-30.0 + (rng.unit() * 47.0));
+        for (size_t ch = 0; ch < 3; ++ch)
+        {
+            c[ch] = static_cast<float>(largest * std::exp2(-rng.unit() * 12.0));
+        }
+        colors_in.push_back(c);
+    }
+    const float inf = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const std::vector<Input> special = { { nan, -1.0f, 2.0f }, { -inf, inf, 0.0f }, { -0.0f, 0.0f, 1e-30f } };
+    const std::vector<Color> special_want = { { 0.0f, 0.0f, 2.0f }, { 0.0f, 65408.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } };
+    std::vector<Input> powers;
+    for (int e = -24; e <= 15; ++e)
+    {
+        const float p = std::ldexp(1.0f, e);
+        powers.push_back({ p, p, p });
+        powers.push_back({ p, 0.0f, 0.0f });
+    }
+    for (const Kernels *k : runnable_levels())
+    {
+        for (const bool wide : { false, true })
+        {
+            // Every decoded value encodes exactly.
+            const std::vector<Color> decoded = unpacked(*k, wide, SharedFn::Rgb9e5Unpack, words);
+            std::vector<Input> decoded_in;
+            decoded_in.reserve(decoded.size());
+            for (const Color &c : decoded)
+            {
+                decoded_in.push_back({ c[0], c[1], c[2] });
+            }
+            const std::vector<Color> again =
+                unpacked(*k, wide, SharedFn::Rgb9e5Unpack, packed(*k, wide, SharedFn::Rgb9e5Pack, decoded_in));
+            ASSERT_TRUE(again == decoded);
+            // Half a step of the shared exponent, which the round-up step at most doubles.
+            const std::vector<Color> out =
+                unpacked(*k, wide, SharedFn::Rgb9e5Unpack, packed(*k, wide, SharedFn::Rgb9e5Pack, colors_in));
+            for (size_t i = 0; i < out.size(); ++i)
+            {
+                const auto largest =
+                    static_cast<double>(std::max({ colors_in[i][0], colors_in[i][1], colors_in[i][2] }));
+                const double bound = std::max(std::min(largest, 65408.0) / 511.5, 0x1.0p-25);
+                for (size_t ch = 0; ch < 3; ++ch)
+                {
+                    const double in = std::min(static_cast<double>(colors_in[i][ch]), 65408.0);
+                    if (!(std::abs(static_cast<double>(out[i][ch]) - in) <= bound))
+                    {
+                        ASSERT_FAIL(where(
+                            *k, wide,
+                            "input " + std::to_string(i) + " channel " + std::to_string(ch) + ": got " +
+                                std::to_string(out[i][ch]) + " for " + std::to_string(in)
+                        ));
+                    }
+                }
+            }
+            ASSERT_TRUE(
+                unpacked(*k, wide, SharedFn::Rgb9e5Unpack, packed(*k, wide, SharedFn::Rgb9e5Pack, special)) ==
+                special_want
+            );
+            const std::vector<Color> exact =
+                unpacked(*k, wide, SharedFn::Rgb9e5Unpack, packed(*k, wide, SharedFn::Rgb9e5Pack, powers));
+            for (size_t i = 0; i < powers.size(); ++i)
+            {
+                ASSERT_TRUE(exact[i] == (Color{ powers[i][0], powers[i][1], powers[i][2] }));
+            }
+        }
+    }
+}
+
+TEST(shared_math, unorm10x3_round_trips_every_code)
+{
+    std::vector<uint32_t> words;
+    words.reserve(1024);
+    for (uint32_t code = 0; code < 1024; ++code)
+    {
+        words.push_back(code | ((1023 - code) << 10) | ((code / 2) << 20));
+    }
+    std::vector<Input> values;
+    for (int i = 0; i <= 4096; ++i)
+    {
+        const float x = static_cast<float>(i) / 4096.0f;
+        values.push_back({ x, 1.0f - x, x * x });
+    }
+    for (const Kernels *k : runnable_levels())
+    {
+        for (const bool wide : { false, true })
+        {
+            const std::vector<Color> decoded = unpacked(*k, wide, SharedFn::Unorm10x3Unpack, words);
+            ASSERT_TRUE(decoded[0][0] == 0.0f && decoded[0][1] == 1.0f);
+            ASSERT_TRUE(decoded[1023][0] == 1.0f && decoded[1023][1] == 0.0f);
+            std::vector<Input> decoded_in;
+            decoded_in.reserve(decoded.size());
+            for (const Color &c : decoded)
+            {
+                decoded_in.push_back({ c[0], c[1], c[2] });
+            }
+            ASSERT_TRUE(packed(*k, wide, SharedFn::Unorm10x3Pack, decoded_in) == words);
+            const std::vector<Color> out =
+                unpacked(*k, wide, SharedFn::Unorm10x3Unpack, packed(*k, wide, SharedFn::Unorm10x3Pack, values));
+            for (size_t i = 0; i < out.size(); ++i)
+            {
+                for (size_t ch = 0; ch < 3; ++ch)
+                {
+                    ASSERT_TRUE(std::abs(out[i][ch] - values[i][ch]) <= (0.5f / 1023.0f) + 1e-7f);
+                }
+            }
+        }
+    }
+}
+
+TEST(shared_math, world_thickness_under_rotated_scale_mirroring_and_a_flattened_axis)
+{
+    // M = R diag(s): thickness t along unit d in world space is t / |M^-1 d|. A mirror changes only
+    // the determinant's sign; a flattened axis has no volume, so a ray leaving its plane crosses 0.
+    const std::array<double, 3> axis = { 1.0 / std::sqrt(14.0), 2.0 / std::sqrt(14.0), 3.0 / std::sqrt(14.0) };
+    const double angle = 0.7;
+    std::array<std::array<double, 3>, 3> r{}; // r[column][row]
+    for (size_t c = 0; c < 3; ++c)
+    {
+        for (size_t row = 0; row < 3; ++row)
+        {
+            const double cross = c == row ? 0.0 : (((c + 1) % 3 == row) ? 1.0 : -1.0) * axis[3 - c - row];
+            r[c][row] =
+                ((c == row ? std::cos(angle) : 0.0) + ((1.0 - std::cos(angle)) * axis[c] * axis[row]) +
+                 (std::sin(angle) * cross));
+        }
+    }
+    const std::array<double, 3> d = { 0.3 / std::sqrt(0.98), -0.5 / std::sqrt(0.98), 0.8 / std::sqrt(0.98) };
+    const double thickness = 0.25;
+    const std::array<std::array<double, 3>, 3> scales = {
+        { { 2.0, 0.5, 3.0 }, { -2.0, 0.5, 3.0 }, { 2.0, 0.0, 3.0 } }
+    };
+    const auto cross = [](const std::array<double, 3> &a, const std::array<double, 3> &b)
+    {
+        return std::array<double, 3>{ (a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]),
+                                      (a[0] * b[1]) - (a[1] * b[0]) };
+    };
+    std::vector<Input> in;
+    std::vector<double> want;
+    for (const std::array<double, 3> &s : scales)
+    {
+        std::array<std::array<double, 3>, 3> m{};
+        for (size_t c = 0; c < 3; ++c)
+        {
+            for (size_t row = 0; row < 3; ++row)
+            {
+                m[c][row] = r[c][row] * s[c];
+            }
+        }
+        // The cofactor matrix's columns are the crosses of M's columns.
+        const std::array<std::array<double, 3>, 3> cof = { cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]) };
+        const double det = (m[0][0] * cof[0][0]) + (m[0][1] * cof[0][1]) + (m[0][2] * cof[0][2]);
+        Input x{ static_cast<float>(thickness) };
+        for (size_t row = 0; row < 3; ++row)
+        {
+            for (size_t c = 0; c < 3; ++c)
+            {
+                x[1 + (3 * row) + c] = static_cast<float>(cof[c][row]);
+            }
+        }
+        x[10] = static_cast<float>(det);
+        for (size_t i = 0; i < 3; ++i)
+        {
+            x[11 + i] = static_cast<float>(d[i]);
+        }
+        in.push_back(x);
+        // M^-1 d = diag(1 / s) R^T d.
+        double length2 = 0.0;
+        for (size_t c = 0; c < 3; ++c)
+        {
+            const double rd = (r[c][0] * d[0]) + (r[c][1] * d[1]) + (r[c][2] * d[2]);
+            length2 += s[c] == 0.0 ? std::numeric_limits<double>::infinity() : (rd / s[c]) * (rd / s[c]);
+        }
+        want.push_back(thickness / std::sqrt(length2));
+    }
+    ASSERT_TRUE(want[0] == want[1] && want[2] == 0.0);
+    for (const Kernels *k : runnable_levels())
+    {
+        for (const bool wide : { false, true })
+        {
+            const std::vector<float> out = first_channel(*k, wide, SharedFn::WorldThickness, in);
+            for (size_t i = 0; i < out.size(); ++i)
+            {
+                if (!(std::abs(static_cast<double>(out[i]) - want[i]) <= 1e-5 * want[0]))
+                {
+                    ASSERT_FAIL(where(*k, wide, "scale " + std::to_string(i) + ": got " + std::to_string(out[i])));
+                }
+            }
+        }
+    }
+}
+
+TEST(shared_math, depth_guard_under_each_projection)
+{
+    // A node 10 units away and samples of content behind it, eps/2 and 2 eps in front of it, and
+    // of the cleared far depth 0, under each projection the viewer uses. The orthographic eps is
+    // 1e-6 of a 1024-unit scene.
+    struct View
+    {
+        mat4 projection;
+        float view_depth = 0.0f;
+    };
+    const std::array<View, 3> views = { {
+        { perspective_reverse_z(1.0f, 16.0f / 9.0f, 0.1f), 10.0f },
+        { perspective_reverse_z(1.0f, 16.0f / 9.0f, 0.1f, 100.0f), 10.0f },
+        { orthographic_reverse_z(5.0f, 16.0f / 9.0f, -16.0f, 48.0f), 10.0f },
+    } };
+    const auto device_depth = [](const mat4 &m, float view_depth)
+    { return ((m.m[2][2] * -view_depth) + m.m[3][2]) / ((m.m[2][3] * -view_depth) + m.m[3][3]); };
+    for (const View &v : views)
+    {
+        const render::BackdropGuard g = render::backdrop_guard(v.projection, 1024.0f);
+        const float eps = (g.eps_scale * v.view_depth) + g.eps_offset;
+        const float node = device_depth(v.projection, v.view_depth);
+        const std::array<float, 4> samples = { device_depth(v.projection, v.view_depth * 2.0f),
+                                               device_depth(v.projection, v.view_depth - (eps * 0.5f)),
+                                               device_depth(v.projection, v.view_depth - (eps * 2.0f)), 0.0f };
+        const std::array<float, 4> want = { 1.0f, 0.5f, 0.0f, 1.0f };
+        std::vector<Input> in;
+        in.reserve(samples.size());
+        for (const float b : samples)
+        {
+            in.push_back({ node, b, g.terms[0], g.terms[1], g.terms[2], g.terms[3], g.eps_scale, g.eps_offset });
+        }
+        for (const Kernels *k : runnable_levels())
+        {
+            for (const bool wide : { false, true })
+            {
+                const std::vector<float> out = first_channel(*k, wide, SharedFn::DepthGuard, in);
+                for (size_t i = 0; i < out.size(); ++i)
+                {
+                    // Only the half-way weight depends on how the device depths round.
+                    if (!(std::abs(out[i] - want[i]) <= (i == 1 ? 0.01f : 0.0f)))
+                    {
+                        ASSERT_FAIL(where(
+                            *k, wide,
+                            "projection " + std::to_string(&v - views.data()) + " sample " + std::to_string(i) +
+                                ": got " + std::to_string(out[i])
+                        ));
                     }
                 }
             }

@@ -27,6 +27,10 @@ namespace scalar
     {
         return m ? a : b;
     }
+    inline uvec select(mask m, uvec a, uvec b) noexcept
+    {
+        return m ? a : b;
+    }
     inline real min(real a, real b) noexcept
     {
         return a < b ? a : b;
@@ -48,6 +52,15 @@ namespace scalar
         return std::bit_cast<ivec>(a);
     }
     inline real as_real(ivec a) noexcept
+    {
+        return std::bit_cast<real>(a);
+    }
+    // The bit casts of the subset, named as Slang names them.
+    inline uvec asuint(real a) noexcept
+    {
+        return std::bit_cast<uvec>(a);
+    }
+    inline real asfloat(uvec a) noexcept
     {
         return std::bit_cast<real>(a);
     }
@@ -75,19 +88,21 @@ namespace scalar
 
 #include "src/render/cpu/shared_math_body.h" // IWYU pragma: export
 
-#include "src/render/shaders/shared/srgb.slang"       // IWYU pragma: export
-#include "src/render/shaders/shared/tonemap.slang"    // IWYU pragma: export
-#include "src/render/shaders/shared/background.slang" // IWYU pragma: export
-#include "src/render/shaders/shared/brdf.slang"       // IWYU pragma: export
-#include "src/render/shaders/shared/ibl.slang"        // IWYU pragma: export
-#include "src/render/shaders/shared/sh.slang"         // IWYU pragma: export
-#include "src/render/shaders/shared/lights.slang"     // IWYU pragma: export
-#include "src/render/shaders/shared/material.slang"   // IWYU pragma: export
-#include "src/render/shaders/shared/lightmap.slang"   // IWYU pragma: export
-#include "src/render/shaders/shared/shadow.slang"     // IWYU pragma: export
-#include "src/render/shaders/shared/ao.slang"         // IWYU pragma: export
-#include "src/render/shaders/shared/fxaa.slang"       // IWYU pragma: export
-#include "src/render/shaders/shared/styles.slang"     // IWYU pragma: export
+#include "src/render/shaders/shared/srgb.slang"         // IWYU pragma: export
+#include "src/render/shaders/shared/tonemap.slang"      // IWYU pragma: export
+#include "src/render/shaders/shared/background.slang"   // IWYU pragma: export
+#include "src/render/shaders/shared/brdf.slang"         // IWYU pragma: export
+#include "src/render/shaders/shared/ibl.slang"          // IWYU pragma: export
+#include "src/render/shaders/shared/sh.slang"           // IWYU pragma: export
+#include "src/render/shaders/shared/lights.slang"       // IWYU pragma: export
+#include "src/render/shaders/shared/material.slang"     // IWYU pragma: export
+#include "src/render/shaders/shared/lightmap.slang"     // IWYU pragma: export
+#include "src/render/shaders/shared/shadow.slang"       // IWYU pragma: export
+#include "src/render/shaders/shared/ao.slang"           // IWYU pragma: export
+#include "src/render/shaders/shared/fxaa.slang"         // IWYU pragma: export
+#include "src/render/shaders/shared/styles.slang"       // IWYU pragma: export
+#include "src/render/shaders/shared/transmission.slang" // IWYU pragma: export
+#include "src/render/shaders/shared/backdrop.slang"     // IWYU pragma: export
 } // namespace scalar
 
 namespace wide
@@ -113,6 +128,14 @@ namespace wide
     {
         return simd::as_f32(a);
     }
+    inline uvec asuint(const real &a) noexcept
+    {
+        return simd::as_u32(a);
+    }
+    inline real asfloat(const uvec &a) noexcept
+    {
+        return simd::as_f32(a);
+    }
     inline real to_real(const ivec &a) noexcept
     {
         return simd::to_f32(a);
@@ -126,18 +149,20 @@ namespace wide
     // NOLINTBEGIN(readability-duplicate-include)
 #include "src/render/cpu/shared_math_body.h" // IWYU pragma: export
 
-#include "src/render/shaders/shared/srgb.slang"       // IWYU pragma: export
-#include "src/render/shaders/shared/tonemap.slang"    // IWYU pragma: export
-#include "src/render/shaders/shared/background.slang" // IWYU pragma: export
-#include "src/render/shaders/shared/brdf.slang"       // IWYU pragma: export
-#include "src/render/shaders/shared/ibl.slang"        // IWYU pragma: export
-#include "src/render/shaders/shared/sh.slang"         // IWYU pragma: export
-#include "src/render/shaders/shared/lights.slang"     // IWYU pragma: export
-#include "src/render/shaders/shared/material.slang"   // IWYU pragma: export
-#include "src/render/shaders/shared/lightmap.slang"   // IWYU pragma: export
-#include "src/render/shaders/shared/shadow.slang"     // IWYU pragma: export
-#include "src/render/shaders/shared/ao.slang"         // IWYU pragma: export
-#include "src/render/shaders/shared/fxaa.slang"       // IWYU pragma: export
-#include "src/render/shaders/shared/styles.slang"     // IWYU pragma: export
+#include "src/render/shaders/shared/srgb.slang"         // IWYU pragma: export
+#include "src/render/shaders/shared/tonemap.slang"      // IWYU pragma: export
+#include "src/render/shaders/shared/background.slang"   // IWYU pragma: export
+#include "src/render/shaders/shared/brdf.slang"         // IWYU pragma: export
+#include "src/render/shaders/shared/ibl.slang"          // IWYU pragma: export
+#include "src/render/shaders/shared/sh.slang"           // IWYU pragma: export
+#include "src/render/shaders/shared/lights.slang"       // IWYU pragma: export
+#include "src/render/shaders/shared/material.slang"     // IWYU pragma: export
+#include "src/render/shaders/shared/lightmap.slang"     // IWYU pragma: export
+#include "src/render/shaders/shared/shadow.slang"       // IWYU pragma: export
+#include "src/render/shaders/shared/ao.slang"           // IWYU pragma: export
+#include "src/render/shaders/shared/fxaa.slang"         // IWYU pragma: export
+#include "src/render/shaders/shared/styles.slang"       // IWYU pragma: export
+#include "src/render/shaders/shared/transmission.slang" // IWYU pragma: export
+#include "src/render/shaders/shared/backdrop.slang"     // IWYU pragma: export
     // NOLINTEND(readability-duplicate-include)
 } // namespace wide

@@ -86,6 +86,21 @@ namespace render::cpu
         NormalViewColor,
         EdgeDistance,
         LineCoverage,
+        ApplyIorToRoughness,
+        TransmissionBtdf,
+        VolumeAttenuation,
+        RefractionDirection,
+        TransmissionRay,
+        WorldThickness,
+        Rgb9e5Pack,
+        Rgb9e5Unpack,
+        Unorm10x3Pack,
+        Unorm10x3Unpack,
+        BackdropLod,
+        BackdropPosition,
+        BackdropBilinear,
+        TentCombine,
+        DepthGuard,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.
@@ -94,7 +109,8 @@ namespace render::cpu
     // Structure of arrays, `count` elements per channel. A function reads its parameters in
     // order from channel 0 on, a vector as one channel per component and an Sh9 as its nine
     // vectors, and writes its result to channel 0, or channels 0 to 2 for a vector. An unsigned
-    // parameter arrives as a float holding the integer.
+    // parameter arrives as a float holding the integer, and a packed word as two such floats, its
+    // low and high 16 bits, as a packed result leaves in channels 0 and 1.
     struct SharedArrays
     {
         std::array<const float *, SHARED_INPUTS> in{};

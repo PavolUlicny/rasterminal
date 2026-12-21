@@ -28,6 +28,8 @@ typealias sreal = float;
 #include "shared/ao.slang"
 #include "shared/fxaa.slang"
 #include "shared/styles.slang"
+#include "shared/transmission.slang"
+#include "shared/backdrop.slang"
 
 struct Push
 {
@@ -50,6 +52,18 @@ float arg(uint i, uint k)
 float3 arg3(uint i, uint k)
 {
     return float3(arg(i, k), arg(i, k + 1), arg(i, k + 2));
+}
+
+// A packed word from its low and high 16 bits, each an integer in a float.
+uint word_arg(uint i, uint k)
+{
+    return uint(arg(i, k)) | (uint(arg(i, k + 1)) << 16);
+}
+
+// A packed word as its low and high 16 bits, exact in floats.
+float3 word_result(uint word)
+{
+    return float3(float(word & 0xffffu), float(word >> 16), 0.0);
 }
 
 [shader("compute")]
@@ -253,6 +267,51 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         break;
     case 57:
         r.x = line_coverage(arg(i, 0), arg(i, 1));
+        break;
+    case 58:
+        r.x = apply_ior_to_roughness(arg(i, 0), arg(i, 1));
+        break;
+    case 59:
+        r = transmission_btdf(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg3(i, 7), arg3(i, 10), arg3(i, 13));
+        break;
+    case 60:
+        r = volume_attenuation(arg3(i, 0), arg(i, 3), arg(i, 4));
+        break;
+    case 61:
+        r = refraction_direction(arg3(i, 0), arg3(i, 3), arg(i, 6));
+        break;
+    case 62:
+        r = transmission_ray(arg3(i, 0), arg3(i, 3), arg(i, 6), arg(i, 7), arg3(i, 8), arg3(i, 11), arg3(i, 14), arg(i, 17));
+        break;
+    case 63:
+        r.x = world_thickness(arg(i, 0), arg3(i, 1), arg3(i, 4), arg3(i, 7), arg(i, 10), arg3(i, 11));
+        break;
+    case 64:
+        r = word_result(rgb9e5_pack(arg3(i, 0)));
+        break;
+    case 65:
+        r = rgb9e5_unpack(word_arg(i, 0));
+        break;
+    case 66:
+        r = word_result(unorm10x3_pack(arg3(i, 0)));
+        break;
+    case 67:
+        r = unorm10x3_unpack(word_arg(i, 0));
+        break;
+    case 68:
+        r.x = backdrop_lod(arg(i, 0), arg(i, 1), arg(i, 2));
+        break;
+    case 69:
+        r.x = backdrop_position(arg(i, 0), backdrop_level_scale(uint(arg(i, 1))), arg(i, 2));
+        break;
+    case 70:
+        r = backdrop_bilinear(arg3(i, 0), arg3(i, 3), arg3(i, 6), arg3(i, 9), arg(i, 12), arg(i, 13));
+        break;
+    case 71:
+        r = tent_combine(arg3(i, 0), arg3(i, 3), arg3(i, 6), arg3(i, 9));
+        break;
+    case 72:
+        r.x = depth_guard(arg(i, 0), arg(i, 1), float4(arg(i, 2), arg(i, 3), arg(i, 4), arg(i, 5)), arg(i, 6), arg(i, 7));
         break;
     default:
         break;

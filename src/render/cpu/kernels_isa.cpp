@@ -123,6 +123,24 @@ namespace render::cpu::RASTERMINAL_ISA
                      vec3_at<V>(x, 15), vec3_at<V>(x, 18), vec3_at<V>(x, 21), vec3_at<V>(x, 24) };
         }
 
+        // A packed word from channels k and k + 1 (SharedArrays), and a packed result as channels.
+        uint32_t word_at(const float *x, size_t k) noexcept
+        {
+            return static_cast<uint32_t>(x[k]) | (static_cast<uint32_t>(x[k + 1]) << 16U);
+        }
+        simd::u32x8 word_at(const simd::f32x8 *x, size_t k) noexcept
+        {
+            return simd::as_u32(simd::trunc_to_i32(x[k])) | (simd::as_u32(simd::trunc_to_i32(x[k + 1])) << 16);
+        }
+        scalar::real3 word_result(uint32_t word) noexcept
+        {
+            return { static_cast<float>(word & 0xffffu), static_cast<float>(word >> 16U), 0.0f };
+        }
+        wide::real3 word_result(const simd::u32x8 &word) noexcept
+        {
+            return { simd::to_f32(simd::as_i32(word & 0xffffu)), simd::to_f32(simd::as_i32(word >> 16)), 0.0f };
+        }
+
         void RASTERMINAL_KERNEL_CALL shared_scalar(SharedFn fn, const SharedArrays &a) noexcept
         {
             using scalar::real3;
@@ -371,6 +389,107 @@ namespace render::cpu::RASTERMINAL_ISA
                 break;
             case SharedFn::LineCoverage:
                 scalar_n<2>(a, [](X x) { return scalar::line_coverage(x[0], x[1]); });
+                break;
+            case SharedFn::ApplyIorToRoughness:
+                scalar_n<2>(a, [](X x) { return scalar::apply_ior_to_roughness(x[0], x[1]); });
+                break;
+            case SharedFn::TransmissionBtdf:
+                scalar_n<16>(
+                    a,
+                    [](X x)
+                    {
+                        return scalar::transmission_btdf(
+                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], vec3_at<real3>(x, 7), vec3_at<real3>(x, 10),
+                            vec3_at<real3>(x, 13)
+                        );
+                    }
+                );
+                break;
+            case SharedFn::VolumeAttenuation:
+                scalar_n<5>(a, [](X x) { return scalar::volume_attenuation(vec3_at<real3>(x, 0), x[3], x[4]); });
+                break;
+            case SharedFn::RefractionDirection:
+                scalar_n<7>(
+                    a,
+                    [](X x) { return scalar::refraction_direction(vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6]); }
+                );
+                break;
+            case SharedFn::TransmissionRay:
+                scalar_n<18>(
+                    a,
+                    [](X x)
+                    {
+                        return scalar::transmission_ray(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], x[7], vec3_at<real3>(x, 8),
+                            vec3_at<real3>(x, 11), vec3_at<real3>(x, 14), x[17]
+                        );
+                    }
+                );
+                break;
+            case SharedFn::WorldThickness:
+                scalar_n<14>(
+                    a,
+                    [](X x)
+                    {
+                        return scalar::world_thickness(
+                            x[0], vec3_at<real3>(x, 1), vec3_at<real3>(x, 4), vec3_at<real3>(x, 7), x[10],
+                            vec3_at<real3>(x, 11)
+                        );
+                    }
+                );
+                break;
+            case SharedFn::Rgb9e5Pack:
+                scalar_n<3>(a, [](X x) { return word_result(scalar::rgb9e5_pack(vec3_at<real3>(x, 0))); });
+                break;
+            case SharedFn::Rgb9e5Unpack:
+                scalar_n<2>(a, [](X x) { return scalar::rgb9e5_unpack(word_at(x, 0)); });
+                break;
+            case SharedFn::Unorm10x3Pack:
+                scalar_n<3>(a, [](X x) { return word_result(scalar::unorm10x3_pack(vec3_at<real3>(x, 0))); });
+                break;
+            case SharedFn::Unorm10x3Unpack:
+                scalar_n<2>(a, [](X x) { return scalar::unorm10x3_unpack(word_at(x, 0)); });
+                break;
+            case SharedFn::BackdropLod:
+                scalar_n<3>(a, [](X x) { return scalar::backdrop_lod(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::BackdropPosition:
+                scalar_n<3>(
+                    a,
+                    [](X x) {
+                        return scalar::backdrop_position(
+                            x[0], scalar::backdrop_level_scale(static_cast<scalar::uvec>(x[1])), x[2]
+                        );
+                    }
+                );
+                break;
+            case SharedFn::BackdropBilinear:
+                scalar_n<14>(
+                    a,
+                    [](X x)
+                    {
+                        return scalar::backdrop_bilinear(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), vec3_at<real3>(x, 6), vec3_at<real3>(x, 9),
+                            x[12], x[13]
+                        );
+                    }
+                );
+                break;
+            case SharedFn::TentCombine:
+                scalar_n<12>(
+                    a,
+                    [](X x) {
+                        return scalar::tent_combine(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), vec3_at<real3>(x, 6), vec3_at<real3>(x, 9)
+                        );
+                    }
+                );
+                break;
+            case SharedFn::DepthGuard:
+                scalar_n<8>(
+                    a, [](X x)
+                    { return scalar::depth_guard(x[0], x[1], scalar::real4(x[2], x[3], x[4], x[5]), x[6], x[7]); }
+                );
                 break;
             }
         }
@@ -622,6 +741,106 @@ namespace render::cpu::RASTERMINAL_ISA
                 break;
             case SharedFn::LineCoverage:
                 wide_n<2>(a, [](X x) { return wide::line_coverage(x[0], x[1]); });
+                break;
+            case SharedFn::ApplyIorToRoughness:
+                wide_n<2>(a, [](X x) { return wide::apply_ior_to_roughness(x[0], x[1]); });
+                break;
+            case SharedFn::TransmissionBtdf:
+                wide_n<16>(
+                    a,
+                    [](X x)
+                    {
+                        return wide::transmission_btdf(
+                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], vec3_at<real3>(x, 7), vec3_at<real3>(x, 10),
+                            vec3_at<real3>(x, 13)
+                        );
+                    }
+                );
+                break;
+            case SharedFn::VolumeAttenuation:
+                wide_n<5>(a, [](X x) { return wide::volume_attenuation(vec3_at<real3>(x, 0), x[3], x[4]); });
+                break;
+            case SharedFn::RefractionDirection:
+                wide_n<7>(
+                    a, [](X x) { return wide::refraction_direction(vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6]); }
+                );
+                break;
+            case SharedFn::TransmissionRay:
+                wide_n<18>(
+                    a,
+                    [](X x)
+                    {
+                        return wide::transmission_ray(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], x[7], vec3_at<real3>(x, 8),
+                            vec3_at<real3>(x, 11), vec3_at<real3>(x, 14), x[17]
+                        );
+                    }
+                );
+                break;
+            case SharedFn::WorldThickness:
+                wide_n<14>(
+                    a,
+                    [](X x)
+                    {
+                        return wide::world_thickness(
+                            x[0], vec3_at<real3>(x, 1), vec3_at<real3>(x, 4), vec3_at<real3>(x, 7), x[10],
+                            vec3_at<real3>(x, 11)
+                        );
+                    }
+                );
+                break;
+            case SharedFn::Rgb9e5Pack:
+                wide_n<3>(a, [](X x) { return word_result(wide::rgb9e5_pack(vec3_at<real3>(x, 0))); });
+                break;
+            case SharedFn::Rgb9e5Unpack:
+                wide_n<2>(a, [](X x) { return wide::rgb9e5_unpack(word_at(x, 0)); });
+                break;
+            case SharedFn::Unorm10x3Pack:
+                wide_n<3>(a, [](X x) { return word_result(wide::unorm10x3_pack(vec3_at<real3>(x, 0))); });
+                break;
+            case SharedFn::Unorm10x3Unpack:
+                wide_n<2>(a, [](X x) { return wide::unorm10x3_unpack(word_at(x, 0)); });
+                break;
+            case SharedFn::BackdropLod:
+                wide_n<3>(a, [](X x) { return wide::backdrop_lod(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::BackdropPosition:
+                wide_n<3>(
+                    a,
+                    [](X x) {
+                        return wide::backdrop_position(
+                            x[0], wide::backdrop_level_scale(simd::as_u32(simd::trunc_to_i32(x[1]))), x[2]
+                        );
+                    }
+                );
+                break;
+            case SharedFn::BackdropBilinear:
+                wide_n<14>(
+                    a,
+                    [](X x)
+                    {
+                        return wide::backdrop_bilinear(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), vec3_at<real3>(x, 6), vec3_at<real3>(x, 9),
+                            x[12], x[13]
+                        );
+                    }
+                );
+                break;
+            case SharedFn::TentCombine:
+                wide_n<12>(
+                    a,
+                    [](X x) {
+                        return wide::tent_combine(
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), vec3_at<real3>(x, 6), vec3_at<real3>(x, 9)
+                        );
+                    }
+                );
+                break;
+            case SharedFn::DepthGuard:
+                wide_n<8>(
+                    a,
+                    [](X x) { return wide::depth_guard(x[0], x[1], wide::real4(x[2], x[3], x[4], x[5]), x[6], x[7]); }
+                );
                 break;
             }
         }

@@ -768,6 +768,7 @@ rasterminal_module(frame
   USES prep scene platform math)
 set(RASTERMINAL_RENDER_SOURCES
   src/render/ao.cpp
+  src/render/backdrop.cpp
   src/render/background.cpp
   src/render/queries.cpp
   src/render/styles.cpp
@@ -1095,6 +1096,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/test_styles.cpp
     tests/render/test_texture_sampling.cpp
     tests/render/cpu/reference_front_end.cpp
+    tests/render/cpu/test_backdrop.cpp
     tests/render/cpu/test_isa.cpp
     tests/render/cpu/test_shared_math.cpp
     tests/render/cpu/test_simd.cpp
@@ -1139,10 +1141,10 @@ if(RASTERMINAL_BUILD_TESTS)
   target_link_options(rasterminal_tests PRIVATE ${RASTERMINAL_EXE_LINK_OPTS}
     "$<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object;-Wno-stringop-overflow>")
   rasterminal_enable_ipo(rasterminal_tests)
-  rasterminal_cpu_isa(rasterminal_tests SOURCES tests/render/cpu/simd_checks_isa.cpp)
+  rasterminal_cpu_isa(rasterminal_tests SOURCES tests/render/cpu/simd_checks_isa.cpp tests/render/cpu/backdrop_checks_isa.cpp)
   # Their references and comparisons need IEEE results, NaN and signed zeros included. MSVC gets
   # the same through a pragma in each file.
-  set_property(SOURCE tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp
+  set_property(SOURCE tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp tests/render/cpu/test_backdrop.cpp
     tests/render/test_backends.cpp tests/render/test_cpu_aa.cpp tests/render/test_cpu_ao.cpp
     tests/render/test_cpu_overlay.cpp tests/render/test_cpu_points_lines.cpp tests/render/test_cpu_shading.cpp
     tests/render/test_cpu_shadows.cpp tests/render/test_cpu_styles.cpp tests/render/test_cpu_transparency.cpp
@@ -1189,7 +1191,9 @@ if(RASTERMINAL_BUILD_TESTS)
         layer_solid layer_test.slang solid fragment
         layer_cell layer_test.slang cell vertex
         layer_cell_id layer_test.slang cell_id fragment
-        shadow_probe shadow_probe.slang probe compute)
+        shadow_probe shadow_probe.slang probe compute
+        backdrop_downsample backdrop_test.slang downsample_level compute
+        backdrop_sample backdrop_test.slang sample_chain compute)
   endif()
 
   # The parity image comparison, run by tools/parity.py. It builds with the tests so the parity
