@@ -59,15 +59,17 @@ inline real3 fresnel_schlick(real3 f0, real v_dot_h)
 // out: the dielectric Fresnel fd weakens the diffuse, and the two specular Fresnel terms add up to
 // one Schlick term of the mixed F0. Callers clamp n_dot_l, n_dot_h and v_dot_h to [0, 1] and
 // n_dot_v to [1e-4, 1].
+// `diffuse_weight` scales the diffuse lobe alone: 1 - transmission on transmissive surfaces, else 1.
 inline real3 brdf_direct(
     real3 base_color, real metallic, real roughness, real ior, real n_dot_l, real n_dot_v, real n_dot_h,
-    real v_dot_h)
+    real v_dot_h, real diffuse_weight)
 {
     const real alpha = alpha_of(roughness);
     const real s = ggx_distribution(n_dot_h, alpha) * smith_visibility(n_dot_l, n_dot_v, alpha);
     const real f0d = f0_from_ior(ior);
     const real fd = f0d + ((1.0f - f0d) * schlick_weight(v_dot_h));
     const real3 f = fresnel_schlick(lerp(real3(f0d, f0d, f0d), base_color, metallic), v_dot_h);
-    const real diffuse = (1.0f - metallic) * (1.0f - fd) * (1.0f / PI); // NOLINT(modernize-use-std-numbers)
+    const real diffuse =
+        diffuse_weight * (1.0f - metallic) * (1.0f - fd) * (1.0f / PI); // NOLINT(modernize-use-std-numbers)
     return ((base_color * diffuse) + (f * s)) * n_dot_l;
 }

@@ -121,10 +121,10 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         r.x = alpha_of(arg(i, 0));
         break;
     case 14:
-        r = brdf_direct(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8), arg(i, 9));
+        r = brdf_direct(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8), arg(i, 9), arg(i, 10));
         break;
     case 15:
-        r = ibl_radiance(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8), arg3(i, 9), arg3(i, 12));
+        r = ibl_radiance(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8), arg3(i, 9), arg3(i, 12), arg(i, 15));
         break;
     case 16:
     {
@@ -312,6 +312,9 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         break;
     case 72:
         r.x = depth_guard(arg(i, 0), arg(i, 1), float4(arg(i, 2), arg(i, 3), arg(i, 4), arg(i, 5)), arg(i, 6), arg(i, 7));
+        break;
+    case 73:
+        r.x = dielectric_remainder(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4));
         break;
     default:
         break;

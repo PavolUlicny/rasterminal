@@ -28,16 +28,18 @@ inline real fms_ems(real f0, real single, real lut_scale, real lut_bias)
 // cosine-weighted radiance E / pi. As appendix B mixes the BRDF, the dielectric (specular over
 // diffuse, with what its specular lobes leave) and the metal (Fresnel from the base color) are
 // evaluated apart and mixed by metallic, as the Sample Viewer does.
+// `diffuse_weight` scales the dielectric's diffuse lobe alone: 1 - transmission on transmissive
+// surfaces, else 1.
 inline real3 ibl_radiance(
     real3 base_color, real metallic, real roughness, real ior, real n_dot_v, real lut_scale, real lut_bias,
-    real3 prefiltered, real3 irradiance)
+    real3 prefiltered, real3 irradiance, real diffuse_weight)
 {
     const real3 cosine_weighted = irradiance * (1.0f / PI); // NOLINT(modernize-use-std-numbers)
     const real f0d = f0_from_ior(ior);
     const real single_d = fss_ess(f0d, roughness, n_dot_v, lut_scale, lut_bias);
     const real multiple_d = fms_ems(f0d, single_d, lut_scale, lut_bias);
     const real3 dielectric = (prefiltered * single_d) + (cosine_weighted * multiple_d) +
-                             (base_color * cosine_weighted * (1.0f - single_d - multiple_d));
+                             (base_color * cosine_weighted * (diffuse_weight * (1.0f - single_d - multiple_d)));
     const real3 single_m = real3(
         fss_ess(base_color.x, roughness, n_dot_v, lut_scale, lut_bias),
         fss_ess(base_color.y, roughness, n_dot_v, lut_scale, lut_bias),
@@ -47,4 +49,13 @@ inline real3 ibl_radiance(
         fms_ems(base_color.z, single_m.z, lut_scale, lut_bias));
     const real3 metal = (single_m * prefiltered) + (multiple_m * cosine_weighted);
     return lerp(dielectric, metal, metallic);
+}
+
+// What the dielectric's specular lobes leave of the environment's light, 1 - Fss Ess - Fms Ems,
+// the share its diffuse lobe takes in ibl_radiance and transmission lets through.
+inline real dielectric_remainder(real roughness, real ior, real n_dot_v, real lut_scale, real lut_bias)
+{
+    const real f0d = f0_from_ior(ior);
+    const real single_d = fss_ess(f0d, roughness, n_dot_v, lut_scale, lut_bias);
+    return 1.0f - single_d - fms_ems(f0d, single_d, lut_scale, lut_bias);
 }

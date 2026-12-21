@@ -335,9 +335,17 @@ namespace
     {
         const DVec h = unit3(l + v);
         std::array<double, render::cpu::SHARED_INPUTS> x{};
-        x = { dbl(m.base_color.x), dbl(m.base_color.y), dbl(m.base_color.z), dbl(m.metallic),
-              dbl(m.roughness),    dbl(m.ior),          clamp01(dot3(n, l)), std::clamp(dot3(n, v), 1e-4, 1.0),
-              clamp01(dot3(n, h)), clamp01(dot3(v, h)) };
+        x = { dbl(m.base_color.x),
+              dbl(m.base_color.y),
+              dbl(m.base_color.z),
+              dbl(m.metallic),
+              dbl(m.roughness),
+              dbl(m.ior),
+              clamp01(dot3(n, l)),
+              std::clamp(dot3(n, v), 1e-4, 1.0),
+              clamp01(dot3(n, h)),
+              clamp01(dot3(v, h)),
+              1.0 };
         return ref::brdf_direct(x) * radiance;
     }
 
@@ -843,7 +851,8 @@ TEST(cpu_shading, uniform_environment)
                            1.0,
                            PI,
                            PI,
-                           PI };
+                           PI,
+                           1.0 };
                     want = ref::ibl_radiance(in)[0];
                     tolerance = 0.02;
                 }

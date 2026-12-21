@@ -190,19 +190,23 @@ namespace render::cpu::RASTERMINAL_ISA
                 scalar_n<1>(a, [](X x) { return scalar::alpha_of(x[0]); });
                 break;
             case SharedFn::BrdfDirect:
-                scalar_n<10>(
-                    a, [](X x)
-                    { return scalar::brdf_direct(vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], x[9]); }
+                scalar_n<11>(
+                    a,
+                    [](X x) {
+                        return scalar::brdf_direct(
+                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10]
+                        );
+                    }
                 );
                 break;
             case SharedFn::IblRadiance:
-                scalar_n<15>(
+                scalar_n<16>(
                     a,
                     [](X x)
                     {
                         return scalar::ibl_radiance(
                             vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], vec3_at<real3>(x, 9),
-                            vec3_at<real3>(x, 12)
+                            vec3_at<real3>(x, 12), x[15]
                         );
                     }
                 );
@@ -491,6 +495,9 @@ namespace render::cpu::RASTERMINAL_ISA
                     { return scalar::depth_guard(x[0], x[1], scalar::real4(x[2], x[3], x[4], x[5]), x[6], x[7]); }
                 );
                 break;
+            case SharedFn::DielectricRemainder:
+                scalar_n<5>(a, [](X x) { return scalar::dielectric_remainder(x[0], x[1], x[2], x[3], x[4]); });
+                break;
             }
         }
 
@@ -543,19 +550,19 @@ namespace render::cpu::RASTERMINAL_ISA
                 wide_n<1>(a, [](X x) { return wide::alpha_of(x[0]); });
                 break;
             case SharedFn::BrdfDirect:
-                wide_n<10>(
+                wide_n<11>(
                     a, [](X x)
-                    { return wide::brdf_direct(vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], x[9]); }
+                    { return wide::brdf_direct(vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10]); }
                 );
                 break;
             case SharedFn::IblRadiance:
-                wide_n<15>(
+                wide_n<16>(
                     a,
                     [](X x)
                     {
                         return wide::ibl_radiance(
                             vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], vec3_at<real3>(x, 9),
-                            vec3_at<real3>(x, 12)
+                            vec3_at<real3>(x, 12), x[15]
                         );
                     }
                 );
@@ -841,6 +848,9 @@ namespace render::cpu::RASTERMINAL_ISA
                     a,
                     [](X x) { return wide::depth_guard(x[0], x[1], wide::real4(x[2], x[3], x[4], x[5]), x[6], x[7]); }
                 );
+                break;
+            case SharedFn::DielectricRemainder:
+                wide_n<5>(a, [](X x) { return wide::dielectric_remainder(x[0], x[1], x[2], x[3], x[4]); });
                 break;
             }
         }

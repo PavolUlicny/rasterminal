@@ -101,6 +101,7 @@ namespace render::cpu
         BackdropBilinear,
         TentCombine,
         DepthGuard,
+        DielectricRemainder,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

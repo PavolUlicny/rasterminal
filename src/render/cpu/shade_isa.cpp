@@ -689,7 +689,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 if (models.model != Model::SpecularGlossiness)
                 {
                     reflected = wide::brdf_direct(
-                        s.base_color, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h
+                        s.base_color, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h, f32x8(1.0f)
                     );
                 }
                 if (models.model != Model::MetallicRoughness)
@@ -780,7 +780,7 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 light = wide::ibl_radiance(
                     s.base_color, s.metallic, roughness, s.ior, n_dot_v, scale, bias, prefiltered * intensity,
-                    irradiance * intensity
+                    irradiance * intensity, f32x8(1.0f)
                 );
             }
             if (models.model != Model::MetallicRoughness)

@@ -188,7 +188,7 @@ float3 reflected(Surface s, float3 l, float3 incoming)
     {
         return brdf_direct_specular(s.albedo, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h) * incoming;
     }
-    return brdf_direct(s.albedo, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h) * incoming;
+    return brdf_direct(s.albedo, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h, 1.0) * incoming;
 }
 
 float3 to_environment(Frame f, float3 d)
@@ -762,7 +762,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         }
         else
         {
-            image = ibl_radiance(s.albedo, s.metallic, clamped, s.ior, n_dot_v, table.x, table.y, prefiltered, irradiance);
+            image = ibl_radiance(s.albedo, s.metallic, clamped, s.ior, n_dot_v, table.x, table.y, prefiltered, irradiance, 1.0);
         }
         indirect = image * f.scales.x * occlusion;
     }

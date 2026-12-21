@@ -307,7 +307,7 @@ TEST(shared_math, ibl_radiance_of_a_white_surface_in_a_uniform_environment_is_on
         for (const float metallic : { 0.0f, 1.0f })
         {
             in.push_back({ 1.0f, 1.0f, 1.0f, metallic, roughness, 1.5f, n_dot_v, scale, bias, 1.0f, 1.0f, 1.0f, pi, pi,
-                           pi });
+                           pi, 1.0f });
         }
     }
     for (const Kernels *k : runnable_levels())
@@ -323,7 +323,7 @@ TEST(shared_math, ibl_radiance_of_a_white_surface_in_a_uniform_environment_is_on
                     {
                         ASSERT_FAIL(
                             std::string(render::cpu::level_name(k->level)) + ": " +
-                            shared_math_cases::describe(in[i], 15, 0, channel[i], 1.0)
+                            shared_math_cases::describe(in[i], 16, 0, channel[i], 1.0)
                         );
                     }
                 }
@@ -461,7 +461,7 @@ TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_a
         const float f0 = ior_3 ? 0.25f : 0.0f;
         const Input &d = direct_in[i];
         direct.push_back({ d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0), 0.0f, d[4], ior, d[6], d[7],
-                           d[8], d[9] });
+                           d[8], d[9], 1.0f });
         direct_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[4], d[6], d[7], d[8], d[9] });
     }
     for (size_t i = 0; i < ibl_in.size(); ++i)
@@ -471,7 +471,7 @@ TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_a
         const float f0 = ior_3 ? 0.25f : 0.0f;
         const Input &d = ibl_in[i];
         ibl.push_back({ d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0), 0.0f, d[4], ior, d[6], d[7], d[8],
-                        d[9], d[10], d[11], d[12], d[13], d[14] });
+                        d[9], d[10], d[11], d[12], d[13], d[14], 1.0f });
         ibl_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[4], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13],
                                  d[14] });
     }
