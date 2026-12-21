@@ -59,9 +59,11 @@ its synchronization checks. Under ASan, pass `LSAN_OPTIONS=suppressions=tests/ls
 still allocated then.
 
 Vulkan devices without dynamic rendering, such as NVIDIA Kepler and AMD GCN 1 to 3 on their last
-drivers, record raster passes in classic render passes and framebuffers. Run the GPU tests a
-second time with `RASTERMINAL_GPU_VULKAN_RENDER_PASSES=1` to take that path on any device; CI does
-on lavapipe.
+drivers, record raster passes in classic render passes and framebuffers. Devices without geometry
+shaders or 32-bit draw indices, such as Mali on PanVK, draw triangles non-indexed and read their
+indices in the vertex shader, and devices without multi-draw indirect make one draw call per
+indirect record. Run the GPU tests a second time with `RASTERMINAL_GPU_VULKAN_FALLBACKS=1` to take
+all of these paths on any Vulkan device; CI does on lavapipe.
 
 On a Mac with Apple silicon the GPU tests run on the Metal device, first in the device list.
 Metal has no message callback: its validation layers read the environment when the first device
@@ -103,7 +105,7 @@ The tests and the scripts under `tests/` and `tools/` set or read these. The
 hooks reach paths a real GPU does not take on demand. Only `render::create_gpu_backend` reads
 them, and a value it cannot parse makes the GPU backend unavailable, naming the variable and the
 value. The device hooks, `RASTERMINAL_GPU_HIDE_METAL`, `RASTERMINAL_GPU_METAL_RESIDENCY` and
-`RASTERMINAL_GPU_VULKAN_RENDER_PASSES`, apply wherever a GPU device is chosen: every
+`RASTERMINAL_GPU_VULKAN_FALLBACKS`, apply wherever a GPU device is chosen: every
 `create_gpu_backend` overload and the tests' own devices read them and reject a value they cannot
 take in the same way.
 
@@ -118,7 +120,7 @@ take in the same way.
 | `RASTERMINAL_GPU_POOL_LIMIT=BYTES` | Caps the GPU transparency pool, so frames with many transparent layers render in strips. |
 | `RASTERMINAL_GPU_HIDE_METAL=1` | No Metal device is listed, so on a Mac too `VK_DRIVER_FILES` decides which devices the tests see. |
 | `RASTERMINAL_GPU_METAL_RESIDENCY=fallback` | The Metal device uses no residency set and makes each encoder's textures resident itself, as on systems without residency sets. |
-| `RASTERMINAL_GPU_VULKAN_RENDER_PASSES=1` | The Vulkan device records raster passes in render passes and framebuffers, as on devices without dynamic rendering. |
+| `RASTERMINAL_GPU_VULKAN_FALLBACKS=1` | The Vulkan device takes the paths of devices without dynamic rendering, geometry shaders, 32-bit draw indices or multi-draw indirect. It leaves those features disabled, so validation reports any use of them. |
 | `RASTERMINAL_LOCAL_MODELS=DIR` | Where `tools/fetch_scenes.py` and `tools/parity.py` find the manifest's `local` scenes. Without it those scenes are left out. |
 
 ### Code organization
