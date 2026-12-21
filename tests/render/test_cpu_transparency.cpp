@@ -24,6 +24,7 @@
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
 #include "tests/render/refraction_cases.h"
+#include "tests/render/transmission_materials.h"
 
 #include <algorithm>
 #include <array>
@@ -1117,37 +1118,8 @@ TEST(cpu_transparency, gpu_agreement)
 
 namespace
 {
-    // A material's layer block as the layer table stores it.
-    template <class Params> void append_block(std::vector<uint32_t> &table, const Params &params)
-    {
-        const size_t at = table.size();
-        table.resize(at + prep::block_words<Params>());
-        std::memcpy(table.data() + at, &params, sizeof(Params));
-    }
-
-    // `m` letting `transmission` of the light through, covered as `coverage` says, with its block
-    // appended to `scene`'s layer table.
-    prep::Material
-    transmissive(prep::Material m, float transmission, prep::AlphaClass coverage, prep::PreparedScene &scene)
-    {
-        m.alpha_class = prep::AlphaClass::Blend;
-        m.blend_mode = BlendMode::Transmission;
-        m.coverage = coverage;
-        m.layer_mask |= 1U << static_cast<uint32_t>(prep::Layer::Transmission);
-        m.layer_offset = static_cast<uint32_t>(scene.layer_table.size());
-        append_block(scene.layer_table, prep::TransmissionParams{ .factor = transmission });
-        scene.transmission.present = true;
-        return m;
-    }
-
-    // `m`, made transmissive, with `volume` behind it, whose block follows the transmission block.
-    prep::Material with_volume(prep::Material m, const prep::VolumeParams &volume, prep::PreparedScene &scene)
-    {
-        m.layer_mask |= 1U << static_cast<uint32_t>(prep::Layer::Volume);
-        append_block(scene.layer_table, volume);
-        scene.transmission.volume = true;
-        return m;
-    }
+    using render_test::transmissive;
+    using render_test::with_volume;
 
     // A transmission layer under the Unlit style: the base color c lets t through tinted by c and
     // shows (1 - t) c. The fragment keeps its coverage as an 8-bit code.
