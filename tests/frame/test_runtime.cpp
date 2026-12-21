@@ -902,6 +902,33 @@ TEST(frame, inspection_views_draw_blend_materials_as_opaque)
     ASSERT_TRUE(out.dirty.materials);
 }
 
+// Prep makes masked glass blend class, but in an inspection view it is the cutout it was.
+TEST(frame, inspection_views_keep_masked_glass_cut_out)
+{
+    prep::PreparedScene s = scene_with_meshes(0);
+    prep::Material glass = material(prep::AlphaClass::Blend, false);
+    glass.blend_mode = prep::BlendMode::Transmission;
+    glass.coverage = prep::AlphaClass::Mask;
+    glass.layer_mask = 1u << static_cast<uint32_t>(prep::Layer::Transmission);
+    s.materials.push_back(glass);
+    glass.coverage = prep::AlphaClass::Blend;
+    s.materials.push_back(glass);
+    prep::PreparedMesh mesh;
+    mesh.primitives = { triangle(1), triangle(2) };
+    s.meshes.push_back(mesh);
+    add_node(s, mesh_node(0));
+
+    frame::FrameInput input = input_at({ 0.0, 0.0, 10.0 });
+    input.look.inspect = frame::Inspect::Normals;
+    const frame::FrameDesc desc = frame_of(s, input);
+    ASSERT_EQ(desc.draws.size(), size_t{ 2 });
+    for (const frame::Draw &draw : desc.draws)
+    {
+        const frame::DrawClass expected = draw.material == 1 ? frame::DrawClass::Mask : frame::DrawClass::Opaque;
+        ASSERT_TRUE(draw.draw_class == expected);
+    }
+}
+
 // The camera node sits at (5, 0, 0) turned to look down -X, with a scale that must not change
 // the view. The viewport is 3:1 against the camera's 2:1.
 TEST(frame, a_scene_camera_follows_its_node)

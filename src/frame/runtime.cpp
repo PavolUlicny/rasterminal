@@ -736,10 +736,13 @@ namespace frame
             // for, so no look shows them (KHR_materials_volume ignores doubleSided).
             const bool volume = material != nullptr && prep::has_layer(*material, prep::Layer::Volume);
             draw.cull_back = surface && single_sided && (look.back_faces == BackFaces::Culled || volume);
-            // Inspection views never mix in lit glass: blend draws join the visibility raster.
+            // Inspection views never mix in lit glass: blend draws join the visibility raster, and
+            // masked glass keeps its cutout there.
             if (draw.draw_class == DrawClass::Blend && look.inspect != Inspect::None)
             {
-                draw.draw_class = DrawClass::Opaque;
+                const bool masked = material != nullptr && material->blend_mode == prep::BlendMode::Transmission &&
+                                    material->coverage == prep::AlphaClass::Mask;
+                draw.draw_class = masked ? DrawClass::Mask : DrawClass::Opaque;
             }
             draw.point_shape = look.point_shape;
             draw.size = draw.draw_class == DrawClass::Points  ? look.point_size
