@@ -10,6 +10,7 @@
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
+#include "src/render/backdrop.h"
 #include "src/render/backend.h"
 #include "src/render/cpu/cpu_backend.h"
 #include "src/render/cpu/front_end.h"
@@ -22,6 +23,7 @@
 #include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/refraction_cases.h"
 
 #include <algorithm>
 #include <array>
@@ -1490,6 +1492,83 @@ TEST(cpu_transparency, transmission_side_array)
     );
     ASSERT_EQ(with_extras.frames[1], plain_only.frames[1]);
     ASSERT_EQ(with_extras.kept, plain_only.kept);
+#else
+    SKIP("a sanitizer runtime defines the global operator new");
+#endif
+}
+
+// Refraction that cannot happen costs nothing: thin smooth glass builds no backdrop. A volume adds
+// the backdrop's bytes per render pixel to the limits and allocates its level 0 and depths in the
+// first frame and nothing in the next, release_targets frees them, and styles other than PBR
+// build none.
+TEST(cpu_transparency, refraction_cost)
+{
+#if RASTERMINAL_COUNTS_ALLOCATIONS
+    using refraction_cases::dielectric;
+    using refraction_cases::WHITE;
+    platform::ThreadPool pool(1);
+    prep::PreparedScene thin;
+    thin.meshes = { refraction_cases::square(-2.0) };
+    thin.materials.push_back(refraction_cases::transmissive(dielectric(WHITE), 1.0, prep::AlphaClass::Opaque, thin));
+    thin.brdf_table = prep::brdf_table(&pool);
+    prep::PreparedScene deep;
+    deep.meshes = thin.meshes;
+    deep.materials.push_back(refraction_cases::with_volume(dielectric(WHITE), 1.0, deep));
+    deep.brdf_table = thin.brdf_table;
+    frame::FrameDesc f = refraction_cases::frame_of(refraction_cases::BACKGROUND);
+    refraction_cases::add_all(f, thin);
+
+    // The bytes each of two frames leaves allocated, and those release_targets leaves of what the
+    // frames allocated, on a new backend with `scene` uploaded.
+    struct Measured
+    {
+        render::Limits limits;
+        std::array<size_t, 2> frames{};
+        size_t kept = 0;
+        bool backdrop = false;
+        bool mips = false;
+    };
+    const auto measure = [&pool, &f](const prep::PreparedScene &scene)
+    {
+        Measured m;
+        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+        refraction_cases::upload(*cpu, scene);
+        m.limits = cpu->limits();
+        const size_t uploaded = live_bytes().load();
+        for (size_t &bytes : m.frames)
+        {
+            const size_t start = live_bytes().load();
+            static_cast<void>(cpu->render(f));
+            bytes = live_bytes().load() - start;
+        }
+        m.backdrop = refraction_cases::has_pass(*cpu, "backdrop");
+        m.mips = refraction_cases::has_pass(*cpu, "backdrop mips");
+        cpu->release_targets();
+        m.kept = live_bytes().load() - uploaded;
+        for (const frame::Style style : { frame::Style::Solid, frame::Style::Unlit })
+        {
+            frame::FrameDesc styled = f;
+            styled.look.style = style;
+            static_cast<void>(cpu->render(styled));
+            ASSERT_FALSE(refraction_cases::has_pass(*cpu, "backdrop"));
+        }
+        return m;
+    };
+    const Measured without = measure(thin);
+    const Measured with = measure(deep);
+    ASSERT_FALSE(without.backdrop);
+    ASSERT_TRUE(with.backdrop);
+    ASSERT_FALSE(with.mips);
+    ASSERT_EQ(
+        with.limits.target_bytes_per_pixel, without.limits.target_bytes_per_pixel + render::BACKDROP_BYTES_PER_PIXEL
+    );
+    // Level 0 and the depths, the slots' backdrop depth plane and a flag per tile.
+    constexpr size_t pixels = size_t{ refraction_cases::WIDTH } * refraction_cases::HEIGHT;
+    const size_t backdrop = with.frames[0] - without.frames[0];
+    ASSERT_TRUE(backdrop >= pixels * 12);
+    ASSERT_TRUE(backdrop <= (pixels * 12) + (render::cpu::TILE_PIXELS * sizeof(float)) + 64);
+    ASSERT_EQ(with.frames[1], without.frames[1]);
+    ASSERT_EQ(with.kept, without.kept);
 #else
     SKIP("a sanitizer runtime defines the global operator new");
 #endif
