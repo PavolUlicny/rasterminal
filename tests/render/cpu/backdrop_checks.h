@@ -14,7 +14,7 @@ namespace render::cpu::checks
     {
         // The two words of a texel of radiance `rgb` and transmittance `t`.
         void(RASTERMINAL_KERNEL_CALL *pack)(const float *rgb, const float *t, uint32_t *words) noexcept = nullptr;
-        // Every texel of levels[level] from levels[level - 1] through tent_downsample.
+        // Every texel of levels[level] from levels[level - 1] through tent_downsample_row.
         void(RASTERMINAL_KERNEL_CALL *downsample)(
             uint32_t *texels, const BackdropLevel *levels, uint32_t level
         ) noexcept = nullptr;

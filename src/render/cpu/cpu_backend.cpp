@@ -9,6 +9,7 @@
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/ao.h"
+#include "src/render/backdrop.h"
 #include "src/render/backend.h"
 #include "src/render/background.h"
 #include "src/render/cpu/front_end.h"
@@ -63,6 +64,8 @@ namespace render
         // A transparent fragment and its index in the composite's order, and in scenes with
         // transmission its extras.
         constexpr uint64_t FRAGMENT_BYTES = sizeof(cpu::Fragment) + sizeof(uint32_t);
+        // Rows of a backdrop level one mip range fills.
+        constexpr size_t MIP_ROWS = 8;
 
         // The fragments one slot's arena may hold: the slots' arenas together take at most a
         // quarter of the memory budget, as the GPU's transparency pool does, and each at most
@@ -88,12 +91,25 @@ namespace render
         constexpr size_t AO_DENOISE = 4;
         constexpr size_t SHADING = 5;
         constexpr size_t TRANSPARENCY = 6;
-        constexpr size_t COMPOSITE = 7;
-        constexpr size_t AVERAGE = 8;
-        constexpr size_t FXAA = 9;
-        constexpr std::array<const char *, 10> PASS_NAMES = { "raster",     "ao prepass", "ao",           "ao raster",
-                                                              "ao denoise", "shading",    "transparency", "composite",
-                                                              "average",    "fxaa" };
+        constexpr size_t BACKDROP = 7;
+        constexpr size_t BACKDROP_MIPS = 8;
+        constexpr size_t COMPOSITE = 9;
+        constexpr size_t AVERAGE = 10;
+        constexpr size_t FXAA = 11;
+        constexpr std::array<const char *, 12> PASS_NAMES = { "raster",       "ao prepass", "ao",
+                                                              "ao raster",    "ao denoise", "shading",
+                                                              "transparency", "backdrop",   "backdrop mips",
+                                                              "composite",    "average",    "fxaa" };
+
+        // Which run over the tiles a tile's passes belong to. A frame without refraction runs every
+        // tile once. A refracting frame's first run stores every tile's backdrop and finishes the
+        // tiles where no fragment refracts; after the mips, the second run draws the others again.
+        enum class TileRun : uint8_t
+        {
+            Only,
+            First,
+            Second,
+        };
 
         // One tile's visibility targets, row-major with a stride of TILE_SIZE.
         struct TileTargets
@@ -193,7 +209,8 @@ namespace render
 #endif
         struct alignas(64) SlotScratch
         {
-            // Planes of TILE_PIXELS: r, g, b and tr, then tg and tb in frames with blend draws.
+            // Planes of TILE_PIXELS: r, g, b and tr, then tg and tb in frames with blend draws, then
+            // the backdrop's depth in refracting frames.
             std::vector<float> radiance;
             TileTargets targets;
             // The transparent fragments of one tile and their order, and in scenes with
@@ -285,6 +302,8 @@ namespace render
                     [](const prep::Material &m) { return m.blend_mode == prep::BlendMode::Transmission; }
                 );
                 m_arena_limit = arena_limit(m_pool.concurrency(), m_arena_bytes, m_transmission);
+                m_can_refract = scene.transmission.can_refract();
+                release_backdrop();
                 m_scene = &scene;
             }
 
@@ -308,6 +327,7 @@ namespace render
                 release(m_encoded);
                 release(m_alpha);
                 release(m_seams);
+                release_backdrop();
                 m_image = Image{};
                 m_queries.clear();
                 m_query_tile = NO_TILE;
@@ -410,10 +430,15 @@ namespace render
                 shade.output = fit_output(frame, background, tiles_x, m_front_end.tiles_y());
                 m_direct = factor == 1 && shade.output.alpha == nullptr;
                 m_blended = !m_front_end.blend_chunks().empty();
+                // A frame refracts only where PBR shades its glass; other styles composite every
+                // transmission fragment as a layer.
+                m_refract = m_blended && shade.style == cpu::ShadeStyle::Pbr && shade.inspect == frame::Inspect::None &&
+                            prepare_backdrop(frame, shade, background, tiles);
+                shade.backdrop = m_refract ? &m_backdrop : nullptr;
                 m_slots.resize(m_pool.concurrency());
                 for (SlotScratch &slot : m_slots)
                 {
-                    slot.radiance.resize(size_t{ m_blended ? 6U : 4U } * cpu::TILE_PIXELS);
+                    slot.radiance.resize(size_t{ m_refract ? 7U : m_blended ? 6U : 4U } * cpu::TILE_PIXELS);
                     fit(slot.overlay, shade.overlay ? size_t{ 4 } * cpu::TILE_PIXELS : 0);
                     slot.ms = {};
                     slot.truncated = false;
@@ -429,30 +454,25 @@ namespace render
                         std::vector<float>().swap(slot.ao_halo);
                     }
                 }
+                std::optional<cpu::AoFrame> occlusion;
                 if (occluded)
                 {
-                    render_occluded(frame, shade, tiles_x, tiles);
+                    occlusion = occlude(frame, shade, tiles_x, tiles);
                 }
-                else
+                const cpu::AoFrame *ao_frame = occlusion ? &*occlusion : nullptr;
+                run_tiles(shade, ao_frame, tiles, m_refract ? TileRun::First : TileRun::Only);
+                if (m_refract)
                 {
-                    // Each tile runs its passes back to back on one thread, so its radiance stays in
-                    // that thread's cache between them.
-                    m_pool.parallel_for(
-                        tiles, 1,
-                        [this, &shade](size_t first, size_t end, size_t slot)
+                    build_mips();
+                    m_refracting.clear();
+                    for (size_t t = 0; t < tiles; ++t)
+                    {
+                        if (m_tile_refracts[t] != 0)
                         {
-                            SlotScratch &scratch = m_slots[slot];
-                            for (size_t t = first; t < end; ++t)
-                            {
-                                const cpu::TileJob tile = tile_job(m_front_end, t, scratch.targets, shade);
-                                const Clock::time_point begin = Clock::now();
-                                m_kernels.raster_tile(tile);
-                                const Clock::time_point rastered = Clock::now();
-                                scratch.ms[RASTER] += ms_between(begin, rastered);
-                                finish_tile(shade, tile, scratch, rastered);
-                            }
+                            m_refracting.push_back(static_cast<uint32_t>(t));
                         }
-                    );
+                    }
+                    run_tiles(shade, ao_frame, m_refracting.size(), TileRun::Second);
                 }
                 post(shade.output, tiles_x, m_front_end.tiles_y());
                 if (m_blended)
@@ -512,8 +532,9 @@ namespace render
                 const uint64_t used = std::min(budget, m_shade.bytes());
                 return { .max_dimension = MAX_DIMENSION,
                          .target_budget = budget - used,
-                         .target_bytes_per_pixel =
-                             TARGET_BYTES_PER_PIXEL + (m_ao.capacity_bytes() > 0 ? AO_BYTES_PER_PIXEL : 0),
+                         .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL +
+                                                   (m_ao.capacity_bytes() > 0 ? AO_BYTES_PER_PIXEL : 0) +
+                                                   (m_can_refract ? BACKDROP_BYTES_PER_PIXEL : 0),
                          .max_supersample = cpu::MAX_SUPERSAMPLE };
             }
 
@@ -530,12 +551,12 @@ namespace render
             [[nodiscard]] std::span<const std::string> upload_notes() const override { return {}; }
 
           private:
-            // A frame with ambient occlusion in three passes over the tiles, since a pixel's AO
-            // reads its neighbors' depth and normal and its denoise their AO: the raster and the
-            // normal prepass of every tile, the main pass of every tile, then per tile the raster
-            // again (a pool slot keeps one tile's targets), the denoise and the rest.
-            void
-            render_occluded(const frame::FrameDesc &frame, const cpu::ShadeFrame &shade, uint32_t tiles_x, size_t tiles)
+            // The first two of a frame's three passes over the tiles with ambient occlusion, since a
+            // pixel's AO reads its neighbors' depth and normal and its denoise their AO: the raster
+            // and the normal prepass of every tile, then the main pass of every tile. The tile runs
+            // then draw each tile again (a pool slot keeps one tile's targets) and denoise it.
+            cpu::AoFrame
+            occlude(const frame::FrameDesc &frame, const cpu::ShadeFrame &shade, uint32_t tiles_x, size_t tiles)
             {
                 const cpu::AoFrame ao = m_ao.fit(frame, tiles_x, m_slots.size(), AO_SLICES, AO_STEPS);
                 for (SlotScratch &slot : m_slots)
@@ -574,34 +595,60 @@ namespace render
                         }
                     }
                 );
+                return ao;
+            }
+
+            // Runs `count` tiles through `run`: every tile of the frame, or in the second run those
+            // in m_refracting. Each tile runs its passes back to back on one thread, so its radiance
+            // stays in that thread's cache between them. With `ao`, the main pass has run over
+            // every tile.
+            void run_tiles(const cpu::ShadeFrame &shade, const cpu::AoFrame *ao, size_t count, TileRun run)
+            {
                 m_pool.parallel_for(
-                    tiles, 1,
-                    [this, &shade, &ao](size_t first, size_t end, size_t slot)
+                    count, 1,
+                    [this, &shade, ao, run](size_t first, size_t end, size_t slot)
                     {
-                        SlotScratch &scratch = m_slots[slot];
-                        uint8_t *codes = m_ao.codes(slot);
-                        for (size_t t = first; t < end; ++t)
+                        for (size_t i = first; i < end; ++i)
                         {
-                            cpu::TileJob tile = tile_job(m_front_end, t, scratch.targets, shade);
-                            tile.ao = codes;
-                            const Clock::time_point begin = Clock::now();
-                            m_kernels.raster_tile(tile);
-                            const Clock::time_point rastered = Clock::now();
-                            m_kernels.ao_denoise_tile(ao, tile, scratch.ao_halo.data(), codes);
-                            const Clock::time_point denoised = Clock::now();
-                            scratch.ms[AO_RASTER] += ms_between(begin, rastered);
-                            scratch.ms[AO_DENOISE] += ms_between(rastered, denoised);
-                            finish_tile(shade, tile, scratch, denoised);
+                            run_tile(shade, ao, run == TileRun::Second ? m_refracting[i] : i, slot, run);
                         }
                     }
                 );
             }
 
+            void run_tile(const cpu::ShadeFrame &shade, const cpu::AoFrame *ao, size_t t, size_t slot, TileRun run)
+            {
+                SlotScratch &scratch = m_slots[slot];
+                cpu::TileJob tile = tile_job(m_front_end, t, scratch.targets, shade);
+                uint8_t *codes = ao != nullptr ? m_ao.codes(slot) : nullptr;
+                tile.ao = codes;
+                const Clock::time_point begin = Clock::now();
+                m_kernels.raster_tile(tile);
+                const Clock::time_point rastered = Clock::now();
+                if (ao == nullptr)
+                {
+                    scratch.ms[RASTER] += ms_between(begin, rastered);
+                    finish_tile(shade, tile, scratch, rastered, run);
+                    return;
+                }
+                m_kernels.ao_denoise_tile(*ao, tile, scratch.ao_halo.data(), codes);
+                const Clock::time_point denoised = Clock::now();
+                scratch.ms[AO_RASTER] += ms_between(begin, rastered);
+                scratch.ms[AO_DENOISE] += ms_between(rastered, denoised);
+                finish_tile(shade, tile, scratch, denoised, run);
+            }
+
             // The passes after the tile's visibility targets are drawn, timed from `ready`:
-            // shading, transparency and the composite.
+            // shading, transparency and the composite. The first run of a refracting frame stores
+            // the tile's backdrop between transparency and the composite, and leaves a tile with a
+            // refracting fragment for the second run.
             void finish_tile(
-                const cpu::ShadeFrame &shade, const cpu::TileJob &tile, SlotScratch &scratch, Clock::time_point ready
-            ) const
+                const cpu::ShadeFrame &shade,
+                const cpu::TileJob &tile,
+                SlotScratch &scratch,
+                Clock::time_point ready,
+                TileRun run
+            )
             {
                 float *planes = scratch.radiance.data();
                 const bool overlaid = shade.overlay && (!shade.wire || reaches_wire(tile));
@@ -612,23 +659,119 @@ namespace render
                                               .overlay = overlaid ? scratch.overlay.data() : nullptr };
                 m_kernels.shade_tile(shade, tile, gray);
                 const Clock::time_point shaded = Clock::now();
-                const bool tinted = m_blended && transparency(shade, tile, scratch);
-                const Clock::time_point resolved = Clock::now();
+                cpu::Resolve resolve = cpu::Resolve::Layers;
+                if (run != TileRun::Only)
+                {
+                    resolve = run == TileRun::First ? cpu::Resolve::Backdrop : cpu::Resolve::Refract;
+                }
+                bool refracting = false;
+                const bool tinted = m_blended && transparency(shade, tile, scratch, resolve, refracting);
+                Clock::time_point resolved = Clock::now();
                 cpu::TileRadiance radiance = gray;
                 if (tinted)
                 {
                     radiance.tg = planes + (size_t{ 4 } * cpu::TILE_PIXELS);
                     radiance.tb = planes + (size_t{ 5 } * cpu::TILE_PIXELS);
+                    radiance.backdrop_depth =
+                        run == TileRun::First ? planes + (size_t{ 6 } * cpu::TILE_PIXELS) : nullptr;
+                }
+                scratch.ms[SHADING] += ms_between(ready, shaded);
+                scratch.ms[TRANSPARENCY] += ms_between(shaded, resolved);
+                if (run == TileRun::First)
+                {
+                    m_kernels.store_backdrop(shade, tile, radiance);
+                    const Clock::time_point stored = Clock::now();
+                    scratch.ms[BACKDROP] += ms_between(resolved, stored);
+                    resolved = stored;
+                    if (refracting)
+                    {
+                        m_tile_refracts[tile.tile] = 1;
+                        return;
+                    }
                 }
                 m_kernels.composite_tile(shade, tile, radiance);
                 const Clock::time_point composited = Clock::now();
-                scratch.ms[SHADING] += ms_between(ready, shaded);
-                scratch.ms[TRANSPARENCY] += ms_between(shaded, resolved);
                 scratch.ms[COMPOSITE] += ms_between(resolved, composited);
                 if (!m_direct)
                 {
                     m_kernels.average_tile(shade, tile, radiance);
                     scratch.ms[AVERAGE] += ms_between(composited, Clock::now());
+                }
+            }
+
+            // Fits the backdrop to a frame whose transmission fragments can refract and fills
+            // m_backdrop, or returns false when none can at its render size.
+            bool prepare_backdrop(
+                const frame::FrameDesc &frame, const cpu::ShadeFrame &shade, const Background &background, size_t tiles
+            )
+            {
+                const frame::View &view = frame.view;
+                const BackdropPlan plan = plan_backdrop(m_scene->transmission, view.render_width, view.render_height);
+                if (!plan.refract)
+                {
+                    return false;
+                }
+                // The capacity chain is at least as tall as the frame's, so the frame's levels fit it.
+                const uint32_t levels = plan.built_top + 1;
+                const uint32_t width = std::max(view.render_width, m_backdrop_width);
+                const uint32_t height = std::max(view.render_height, m_backdrop_height);
+                const uint32_t room = std::max(levels, m_backdrop_levels);
+                if (width != m_backdrop_width || height != m_backdrop_height || room != m_backdrop_levels)
+                {
+                    // Freed first: the old contents need not survive, and holding both would add the
+                    // old buffer to the peak.
+                    release_backdrop();
+                    const BackdropLayout capacity = backdrop_layout(width, height, width, height, room);
+                    fit(m_backdrop_texels, static_cast<size_t>(capacity.texels) * 2);
+                    fit(m_backdrop_depth, size_t{ width } * height);
+                    m_backdrop_width = width;
+                    m_backdrop_height = height;
+                    m_backdrop_levels = room;
+                }
+                const BackdropLayout layout =
+                    backdrop_layout(view.render_width, view.render_height, width, height, levels);
+                m_backdrop = cpu::Backdrop{ .texels = m_backdrop_texels.data(),
+                                            .depth = m_backdrop_depth.data(),
+                                            .depth_stride = width,
+                                            .levels = layout.levels,
+                                            .guard = backdrop_guard(view.projection, frame.scene_diameter),
+                                            .width_scale = plan.width_scale,
+                                            .r_min = plan.r_min,
+                                            .chain_top = plan.chain_top,
+                                            .built_top = plan.built_top,
+                                            .environment_scale = background.scale / shade.exposure };
+                m_tile_refracts.assign(tiles, 0);
+                return true;
+            }
+
+            void release_backdrop()
+            {
+                release(m_backdrop_texels);
+                release(m_backdrop_depth);
+                release(m_tile_refracts);
+                release(m_refracting);
+                m_backdrop_width = 0;
+                m_backdrop_height = 0;
+                m_backdrop_levels = 0;
+                m_backdrop = {};
+            }
+
+            // The backdrop's levels above 0, each from the one below once every row of it is done.
+            void build_mips()
+            {
+                for (uint32_t k = 1; k <= m_backdrop.built_top; ++k)
+                {
+                    m_pool.parallel_for(
+                        m_backdrop.levels.at(k).height, MIP_ROWS,
+                        [this, k](size_t first, size_t end, size_t slot)
+                        {
+                            const Clock::time_point begin = Clock::now();
+                            m_kernels.backdrop_mip_rows(
+                                m_backdrop, k, static_cast<uint32_t>(first), static_cast<uint32_t>(end)
+                            );
+                            m_slots[slot].ms[BACKDROP_MIPS] += ms_between(begin, Clock::now());
+                        }
+                    );
                 }
             }
 
@@ -725,10 +868,17 @@ namespace render
             }
 
             // The tile's transparent fragments, rastered against the depth raster_tile left,
-            // shaded and composited over the radiance shade_tile wrote, which then holds per-channel
-            // transmittance in its last three planes. False when the tile has none, which leaves
-            // the radiance as it was.
-            bool transparency(const cpu::ShadeFrame &shade, const cpu::TileJob &tile, SlotScratch &scratch) const
+            // shaded and resolved as `resolve` says over the radiance shade_tile wrote, which then
+            // holds per-channel transmittance in planes 3 to 5, and in the backdrop resolve the
+            // backdrop's depth in plane 6. False when the tile has none, which leaves the radiance
+            // as it was. Sets `refracting` when a pixel has a refracting fragment.
+            bool transparency(
+                const cpu::ShadeFrame &shade,
+                const cpu::TileJob &tile,
+                SlotScratch &scratch,
+                cpu::Resolve resolve,
+                bool &refracting
+            ) const
             {
                 cpu::FragmentArena arena = scratch.arena(0, cpu::TILE_SIZE);
                 m_kernels.raster_blend_tile(tile, arena);
@@ -743,7 +893,10 @@ namespace render
                                                   .tr = planes + (size_t{ 3 } * cpu::TILE_PIXELS),
                                                   .tg = planes + (size_t{ 4 } * cpu::TILE_PIXELS),
                                                   .tb = planes + (size_t{ 5 } * cpu::TILE_PIXELS),
-                                                  .overlay = shade.overlay ? scratch.overlay.data() : nullptr };
+                                                  .overlay = shade.overlay ? scratch.overlay.data() : nullptr,
+                                                  .backdrop_depth = resolve == cpu::Resolve::Backdrop
+                                                                        ? planes + (size_t{ 6 } * cpu::TILE_PIXELS)
+                                                                        : nullptr };
                 // Bands of rows still to composite, depth first. A band with more fragments than
                 // the cap splits in two; a single row keeps the fragments that fit.
                 struct Band
@@ -791,7 +944,7 @@ namespace render
                         m_kernels.shade_fragments(shade, tile, arena);
                     }
                     // A band without fragments still sets its rows' transmittance planes.
-                    m_kernels.resolve_fragments(shade, tile, arena, radiance);
+                    refracting = m_kernels.resolve_fragments(shade, tile, arena, radiance, resolve) || refracting;
                 }
                 return true;
             }
@@ -827,8 +980,9 @@ namespace render
             // The front end's wall time, the shadow maps' from `binned` to `shadowed` when the frame
             // rendered one, then the back end's split between its passes in proportion to the
             // thread time each took, so the passes add up to the frame. Transparency is listed in
-            // frames with blend draws, the AO passes in frames that ran them, the average in frames
-            // that supersample or run FXAA, and FXAA in frames with it.
+            // frames with blend draws, the AO passes in frames that ran them, the backdrop in
+            // refracting frames and its mips in those that built any, the average in frames that
+            // supersample or run FXAA, and FXAA in frames with it.
             void record_stats(
                 Clock::time_point start,
                 Clock::time_point binned,
@@ -861,7 +1015,9 @@ namespace render
                 for (size_t p = 0; p < sums.size(); ++p)
                 {
                     const bool ao = p >= AO_PREPASS && p <= AO_DENOISE;
-                    if ((ao && !occluded) || (p == TRANSPARENCY && !m_blended) || (p == AVERAGE && m_direct) ||
+                    const bool backdrop = p == BACKDROP || p == BACKDROP_MIPS;
+                    if ((ao && !occluded) || (p == TRANSPARENCY && !m_blended) || (backdrop && !m_refract) ||
+                        (p == BACKDROP_MIPS && m_backdrop.built_top == 0) || (p == AVERAGE && m_direct) ||
                         (p == FXAA && !fxaa))
                     {
                         continue;
@@ -876,6 +1032,8 @@ namespace render
             size_t m_arena_limit;   // fragments per slot
             // A material of the uploaded scene is transmissive, whose fragments keep extras.
             bool m_transmission = false;
+            // Some fragment of the uploaded scene can refract (prep::TransmissionFacts::can_refract).
+            bool m_can_refract = false;
             const prep::PreparedScene *m_scene = nullptr;
             cpu::ShadeScene m_shade;
             cpu::ShadeFrameTables m_tables;
@@ -901,6 +1059,21 @@ namespace render
             std::array<int32_t, size_t{ cpu::NOISE_SIZE } * cpu::NOISE_SIZE> m_noise{};
             std::vector<SlotScratch> m_slots; // per pool slot
             bool m_blended = false;           // the last frame had blend draws
+            // The refraction backdrop (cpu::Backdrop) of refracting frames: every level's texels,
+            // then one depth per render pixel, sized to the largest render since release_targets
+            // and the most levels a frame built, as a capacity chain (backdrop_layout); empty in
+            // other scenes.
+            std::vector<uint32_t> m_backdrop_texels;
+            std::vector<float> m_backdrop_depth;
+            uint32_t m_backdrop_width = 0;
+            uint32_t m_backdrop_height = 0;
+            uint32_t m_backdrop_levels = 0;
+            cpu::Backdrop m_backdrop; // the last refracting frame's
+            bool m_refract = false;   // the last frame built the backdrop
+            // Per tile of a refracting frame, whether a pixel has a refracting fragment, and those
+            // tiles, which the second run draws again.
+            std::vector<uint8_t> m_tile_refracts;
+            std::vector<uint32_t> m_refracting;
             Image m_image;
             FrameStats m_stats;
 

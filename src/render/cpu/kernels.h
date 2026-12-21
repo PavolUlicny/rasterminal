@@ -130,6 +130,22 @@ namespace render::cpu
         float guard_y = 1.0f;
     };
 
+    // How resolve_fragments composites a pixel's fragments. Behind the first refracting fragment
+    // of a pixel (src/render/backdrop.h) stands the backdrop, which the first run over a
+    // refracting frame's tiles stores and the second run samples.
+    enum class Resolve : uint8_t
+    {
+        // Every fragment as a layer over the opaque result.
+        Layers,
+        // The first run: the fragments behind the pixel's first refracting one, or all of them
+        // without one, over the opaque result, with the depth of the nearest one composited, or
+        // else the opaque depth, in TileRadiance::backdrop_depth.
+        Backdrop,
+        // The second run: the fragments in front of the first refracting one as layers, then that
+        // one over ShadeFrame::backdrop; pixels without one as Layers.
+        Refract,
+    };
+
     // Vertices transform_triangles keeps for the blocks of one job, a power of two.
     inline constexpr size_t RING_VERTICES = 16384;
 
@@ -272,11 +288,30 @@ namespace render::cpu
             const ShadeFrame &frame, const TileJob &job, FragmentArena &arena
         ) noexcept = nullptr;
         // The transparent resolve: composites each pixel's shaded fragments front to back over what
-        // shade_tile wrote, in the order of depth, then instance, then primitive, and writes L and
-        // the per-channel T of every pixel of the tile to `radiance`, whose tg and tb are set.
-        // Pixels without geometry start at L = 0, T = 1.
-        void(RASTERMINAL_KERNEL_CALL *resolve_fragments)(
-            const ShadeFrame &frame, const TileJob &job, const FragmentArena &arena, const TileRadiance &radiance
+        // shade_tile wrote, in the order of depth, then instance, then primitive, as `mode` says,
+        // and writes L and the per-channel T of every pixel of the arena's rows to `radiance`, whose
+        // tg and tb are set, and in the Backdrop mode its backdrop_depth. Pixels without geometry
+        // start at L = 0, T = 1. Returns whether a pixel has a refracting fragment, which only the
+        // Backdrop and Refract modes look for.
+        bool(RASTERMINAL_KERNEL_CALL *resolve_fragments)(
+            const ShadeFrame &frame,
+            const TileJob &job,
+            const FragmentArena &arena,
+            const TileRadiance &radiance,
+            Resolve mode
+        ) noexcept = nullptr;
+        // Stores the tile's pixels in level 0 of frame.backdrop and their depths: L and T as
+        // shade_tile left them, gray with pixels without geometry at L = 0, T = 1 and the depth
+        // raster_tile left, or with radiance.tg set as resolve_fragments left them in the Backdrop
+        // mode. In the environment background the environment joins L through T, scaled by
+        // Backdrop::environment_scale, and T becomes 0.
+        void(RASTERMINAL_KERNEL_CALL *store_backdrop)(
+            const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
+        ) noexcept = nullptr;
+        // Fills rows [first, end) of the backdrop's level `level` from the level below, which must
+        // be complete, with the tent kernel (tent_downsample_row).
+        void(RASTERMINAL_KERNEL_CALL *backdrop_mip_rows)(
+            const Backdrop &backdrop, uint32_t level, uint32_t first, uint32_t end
         ) noexcept = nullptr;
         // Composites the tile's samples from `radiance`: the exposure, the tone mapper and the
         // background (the environment's radiance through what T lets through). With radiance.tg

@@ -22,6 +22,7 @@ namespace render::cpu::RASTERMINAL_ISA
 #include "src/render/cpu/front_end_isa.h"
 #include "src/render/cpu/post_isa.h"
 #include "src/render/cpu/raster_isa.h"
+#include "src/render/cpu/refraction_isa.h"
 #include "src/render/cpu/shade_isa.h"
 
     namespace
@@ -891,13 +892,13 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    constinit const Kernels kernels{ this_level,         &shared_scalar, &shared_wide,       &transform_triangles,
-                                     &setup_triangles,   &bin_elements,  &raster_tile,       &raster_depth_tile,
-                                     &raster_blend_tile, &shade_tile,    &shade_fragments,   &resolve_fragments,
-                                     &composite_tile,    &average_tile,  &average_seam,      &fxaa_tile,
-                                     &ao_prepass_tile,   &ao_tile,       &ao_denoise_tile,   &fill_encode_table,
-                                     &fill_word_tables,  &fill_matcap,   &environment_probe, &texture_probe,
-                                     &shadow_probe };
+    constinit const Kernels kernels{ this_level,         &shared_scalar,     &shared_wide,      &transform_triangles,
+                                     &setup_triangles,   &bin_elements,      &raster_tile,      &raster_depth_tile,
+                                     &raster_blend_tile, &shade_tile,        &shade_fragments,  &resolve_fragments,
+                                     &store_backdrop,    &backdrop_mip_rows, &composite_tile,   &average_tile,
+                                     &average_seam,      &fxaa_tile,         &ao_prepass_tile,  &ao_tile,
+                                     &ao_denoise_tile,   &fill_encode_table, &fill_word_tables, &fill_matcap,
+                                     &environment_probe, &texture_probe,     &shadow_probe };
 } // namespace render::cpu::RASTERMINAL_ISA
 
 #include "src/render/cpu/isa_end.h"

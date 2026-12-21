@@ -64,6 +64,10 @@ HOT = [
      "ambient occlusion marches the slices of eight pixels at a time"),
     (r"^render::cpu::(avx2|neon|native)::ao_denoise_tile\(",
      "the ambient occlusion denoise weighs eight pixels' neighbors at a time"),
+    (r"^render::cpu::(avx2|neon|native)::store_backdrop\(",
+     "the backdrop resolve packs eight pixels' radiance and transmittance at a time"),
+    (r"^render::cpu::(avx2|neon|native)::tent_downsample_row\(",
+     "the backdrop's mips filter eight texels at a time"),
 ]
 
 # (demangled name regex, why it must vectorize), for code outside the per-ISA objects.

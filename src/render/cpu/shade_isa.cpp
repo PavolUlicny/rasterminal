@@ -9,6 +9,7 @@
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
+#include "src/render/backdrop.h"
 #include "src/render/background.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
@@ -45,6 +46,8 @@ namespace render::cpu::RASTERMINAL_ISA
 #include "src/render/cpu/reconstruct.h"
 
 #include "src/render/cpu/environment_sample.h"
+
+#include "src/render/cpu/backdrop_isa.h"
 #include "src/render/cpu/post_isa.h"
 #include "src/render/cpu/shade_isa.h"
 
@@ -2812,6 +2815,76 @@ namespace render::cpu::RASTERMINAL_ISA
         // Pixels with more fragments than this sort with std::sort; fewer with insertion, which
         // most pixels need.
         constexpr uint32_t INSERTION_SORT = 16;
+
+        // The magnitude bits of the half float 1/16.
+        constexpr uint32_t SIXTEENTH_HALF = 0x2C00U;
+
+        // Whether a transmission fragment refracts, as transparent_lists.slang's refracts: it
+        // covers something and shifts the backdrop by a sixteenth of a render pixel or more, or
+        // blurs it at least as much as code r_min does. The stored codes and halves compare as
+        // integers, so both runs over the tiles and both backends find the same fragments.
+        bool refracts(const Fragment &f, const FragmentExtras &e, uint32_t r_min) noexcept
+        {
+            const uint32_t shift = std::max<uint32_t>(e.offset[0] & 0x7FFFU, e.offset[1] & 0x7FFFU);
+            return f.color[3] > 0.0f && (shift >= SIXTEENTH_HALF || e.blur >= r_min);
+        }
+
+        // A finite half float's value.
+        float float_of_half(uint16_t half) noexcept
+        {
+            // The magnitude's bits in a float's place give it times 2^-112, subnormals included.
+            const float magnitude = std::bit_cast<float>(uint32_t{ half & 0x7FFFU } << 13U) * 0x1p112f;
+            return std::bit_cast<float>(std::bit_cast<uint32_t>(magnitude) | (uint32_t{ half & 0x8000U } << 16U));
+        }
+
+        // What a pixel's refracting fragment `j` and the backdrop behind it leave under the
+        // fragments in front, which add lf and let tf through, as post.slang's refracted: j's own
+        // light, the backdrop at the pixel (x, y) through what j does not cover and, through what it
+        // covers, the backdrop at j's offset blurred by its roughness. The offset sample gives way
+        // to the pixel's own where the backdrop's content there lies in front of j. Returns the
+        // mean of tf times what j lets through, which dims the overlay.
+        float refracted(
+            const Backdrop &b,
+            const Fragment &j,
+            const FragmentExtras &e,
+            uint32_t x,
+            uint32_t y,
+            const std::array<float, 3> &lf,
+            const std::array<float, 3> &tf,
+            std::array<float, 3> &l,
+            std::array<float, 3> &t
+        ) noexcept
+        {
+            const BackdropLevel &base = b.levels[0];
+            const float roughness = static_cast<float>(e.blur) * (1.0f / 255.0f);
+            const float lod = scalar::backdrop_lod(roughness, b.width_scale, static_cast<float>(b.chain_top));
+            const float qx = static_cast<float>(x) + float_of_half(e.offset[0]);
+            const float qy = static_cast<float>(y) + float_of_half(e.offset[1]);
+            const BackdropTexel here = backdrop_texel(b.texels, base, x, y);
+            const BackdropTexel there = backdrop_sample(b.texels, b.levels.data(), b.built_top, qx, qy, lod);
+            const auto nearest = [](float q, uint32_t size)
+            { return static_cast<uint32_t>(std::clamp(std::floor(q + 0.5f), 0.0f, static_cast<float>(size - 1))); };
+            const float depth_b =
+                b.depth[(size_t{ nearest(qy, base.height) } * b.depth_stride) + nearest(qx, base.width)];
+            const scalar::real4 terms(b.guard.terms[0], b.guard.terms[1], b.guard.terms[2], b.guard.terms[3]);
+            const float g = scalar::depth_guard(j.depth, depth_b, terms, b.guard.eps_scale, b.guard.eps_offset);
+            const scalar::real3 shifted_l = scalar::lerp(here.radiance, there.radiance, g);
+            const scalar::real3 shifted_t = scalar::lerp(here.transmittance, there.transmittance, g);
+            const std::array<float, 3> here_l = { here.radiance.x, here.radiance.y, here.radiance.z };
+            const std::array<float, 3> here_t = { here.transmittance.x, here.transmittance.y, here.transmittance.z };
+            const std::array<float, 3> through_l = { shifted_l.x, shifted_l.y, shifted_l.z };
+            const std::array<float, 3> through_t = { shifted_t.x, shifted_t.y, shifted_t.z };
+            const float a = j.color[3];
+            float dim = 0.0f;
+            for (size_t c = 0; c < 3; ++c)
+            {
+                const float w = e.weight[c];
+                l[c] = lf[c] + (tf[c] * ((a * j.color[c]) + ((1.0f - a) * here_l[c]) + (a * w * through_l[c])));
+                t[c] = tf[c] * (((1.0f - a) * here_t[c]) + (a * w * through_t[c]));
+                dim += tf[c] * ((1.0f - a) + (a * w));
+            }
+            return dim * (1.0f / 3.0f);
+        }
     } // namespace
 
     // The front-to-back recurrences over the opaque result: from Lf = 0 and Tf = 1, a blend
@@ -2819,15 +2892,19 @@ namespace render::cpu::RASTERMINAL_ISA
     // one scales Tf by lerp(1, c, a), and a transmission one with radiance S and background weight
     // W adds Tf a S and scales Tf by (1 - a) + a W; then L = Lf + Tf L and T = Tf T. There is no
     // early exit on opacity, so every fragment counts whatever the depth of the pixel's list.
-    void RASTERMINAL_KERNEL_CALL resolve_fragments(
-        const ShadeFrame &frame, const TileJob &tile, const FragmentArena &arena, const TileRadiance &radiance
+    bool RASTERMINAL_KERNEL_CALL resolve_fragments(
+        const ShadeFrame &frame,
+        const TileJob &tile,
+        const FragmentArena &arena,
+        const TileRadiance &radiance,
+        Resolve mode
     ) noexcept
     {
         const uint32_t end_y =
             std::min(arena.row_end, tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y);
         // Pixels without geometry hold no radiance from shade_tile (it skips their runs); they
         // start at L = 0, T = 1 here, and every pixel of the arena's rows gets the per-channel
-        // planes.
+        // planes. The backdrop's depth starts at the opaque depth.
         for (uint32_t row = arena.row_begin; row < end_y; ++row)
         {
             for (uint32_t column = 0; column < TILE_SIZE; column += 8)
@@ -2841,6 +2918,10 @@ namespace render::cpu::RASTERMINAL_ISA
                 simd::storeu(radiance.tr + offset, t);
                 simd::storeu(radiance.tg + offset, t);
                 simd::storeu(radiance.tb + offset, t);
+                if (mode == Resolve::Backdrop)
+                {
+                    simd::storeu(radiance.backdrop_depth + offset, simd::loadu(tile.depth + offset));
+                }
             }
         }
 
@@ -2865,6 +2946,9 @@ namespace render::cpu::RASTERMINAL_ISA
         const Fragment *fragments = arena.fragments;
         const auto before = [fragments](uint32_t a, uint32_t b)
         { return composites_before(fragments[a], fragments[b]); };
+        const bool walk = mode != Resolve::Layers;
+        const uint32_t r_min = walk ? frame.backdrop->r_min : 0;
+        bool any_refracting = false;
         for (size_t p = 0; p < TILE_PIXELS; ++p)
         {
             uint32_t *list = arena.order + start[p];
@@ -2892,11 +2976,35 @@ namespace render::cpu::RASTERMINAL_ISA
             }
             std::array<float, 3> lf{};
             std::array<float, 3> tf = { 1.0f, 1.0f, 1.0f };
+            // The first refracting fragment, and the first one lf and tf hold.
+            const Fragment *refracting = nullptr;
+            const FragmentExtras *refracting_extras = nullptr;
+            const Fragment *first = nullptr;
             for (uint32_t i = 0; i < n; ++i)
             {
                 const Fragment &f = fragments[list[i]];
                 const float a = f.color[3];
-                switch (static_cast<prep::BlendMode>(f.primitive >> BLEND_MODE_SHIFT))
+                const auto blend_mode = static_cast<prep::BlendMode>(f.primitive >> BLEND_MODE_SHIFT);
+                if (walk && blend_mode == prep::BlendMode::Transmission && refracting == nullptr &&
+                    refracts(f, arena.extras[list[i]], r_min))
+                {
+                    refracting = &f;
+                    refracting_extras = &arena.extras[list[i]];
+                    if (mode == Resolve::Refract)
+                    {
+                        break;
+                    }
+                    // What lies behind starts over.
+                    lf = {};
+                    tf = { 1.0f, 1.0f, 1.0f };
+                    first = nullptr;
+                    continue;
+                }
+                if (first == nullptr)
+                {
+                    first = &f;
+                }
+                switch (blend_mode)
                 {
                 case prep::BlendMode::Blend:
                     for (size_t c = 0; c < 3; ++c)
@@ -2930,8 +3038,39 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 }
             }
-            // Glass in front dims the overlay opaque shading wrote.
-            if (radiance.overlay != nullptr)
+            any_refracting = any_refracting || refracting != nullptr;
+            float *const l[3] = { radiance.r + p, radiance.g + p, radiance.b + p };
+            float *const t[3] = { radiance.tr + p, radiance.tg + p, radiance.tb + p };
+            if (mode == Resolve::Refract && refracting != nullptr)
+            {
+                std::array<float, 3> lr{};
+                std::array<float, 3> tr{};
+                const float dim = refracted(
+                    *frame.backdrop, *refracting, *refracting_extras, tile.x + static_cast<uint32_t>(p % TILE_SIZE),
+                    tile.y + static_cast<uint32_t>(p / TILE_SIZE), lf, tf, lr, tr
+                );
+                if (radiance.overlay != nullptr)
+                {
+                    for (size_t plane = 0; plane < 4; ++plane)
+                    {
+                        radiance.overlay[(plane * TILE_PIXELS) + p] *= dim;
+                    }
+                }
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    // Additive layers can sum past the half range the stored radiance keeps to.
+                    *l[c] = std::min(lr[c], MAX_HALF);
+                    *t[c] = tr[c];
+                }
+                continue;
+            }
+            if (mode == Resolve::Backdrop && first != nullptr)
+            {
+                radiance.backdrop_depth[p] = first->depth;
+            }
+            // Glass in front dims the overlay opaque shading wrote. A tile with a refracting
+            // fragment in the backdrop resolve composites again in the second run.
+            if (radiance.overlay != nullptr && refracting == nullptr)
             {
                 const float mean_tf = (tf[0] + tf[1] + tf[2]) * (1.0f / 3.0f);
                 for (size_t plane = 0; plane < 4; ++plane)
@@ -2939,8 +3078,6 @@ namespace render::cpu::RASTERMINAL_ISA
                     radiance.overlay[(plane * TILE_PIXELS) + p] *= mean_tf;
                 }
             }
-            float *const l[3] = { radiance.r + p, radiance.g + p, radiance.b + p };
-            float *const t[3] = { radiance.tr + p, radiance.tg + p, radiance.tb + p };
             for (size_t c = 0; c < 3; ++c)
             {
                 // Additive layers can sum past the half range the stored radiance keeps to.
@@ -2948,6 +3085,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 *t[c] = tf[c] * *t[c];
             }
         }
+        return any_refracting;
     }
 
     namespace

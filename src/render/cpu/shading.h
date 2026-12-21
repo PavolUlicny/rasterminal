@@ -9,10 +9,12 @@
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/prep/prepared_scene.h"
+#include "src/render/backdrop.h"
 #include "src/render/background.h"
 #include "src/render/cpu/raster.h"
 #include "src/scene/types.h"
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -330,6 +332,27 @@ namespace render::cpu
         Unlit,
     };
 
+    // The refraction backdrop of a frame whose transmission fragments refract
+    // (src/render/backdrop.h): what lies behind each render pixel's first refracting fragment, as
+    // a mip chain, with the device depth of its nearest content.
+    struct Backdrop
+    {
+        // Every level's texels, two words each, as `levels` places them.
+        uint32_t *texels = nullptr;
+        // One depth per render pixel in rows of depth_stride, 0 for far.
+        float *depth = nullptr;
+        uint32_t depth_stride = 0;
+        std::array<BackdropLevel, BACKDROP_MAX_LEVELS> levels{};
+        BackdropGuard guard;
+        float width_scale = 0.0f; // backdrop_lod's
+        uint32_t r_min = 256;     // the smallest blur code that refracts by blur alone
+        uint32_t chain_top = 0;   // the full chain's last level, to which backdrop_lod clamps
+        uint32_t built_top = 0;   // the last level built, to which sampling clamps
+        // Background::scale without the exposure: the backdrop holds unexposed radiance, which the
+        // composite exposes.
+        float environment_scale = 0.0f;
+    };
+
     // One frame's shading and composite inputs.
     struct ShadeFrame
     {
@@ -402,6 +425,10 @@ namespace render::cpu
         // identity transform and no material; null when the ground is off.
         const ShadeInstance *ground = nullptr;
 
+        // The backdrop of a frame whose transmission fragments refract; null in other frames, which
+        // composite every fragment as a layer.
+        const Backdrop *backdrop = nullptr;
+
         // Composite.
         Background background;
         float exposure = 1.0f; // 2^EV
@@ -426,6 +453,9 @@ namespace render::cpu
         // In frames with an overlay, four more planes: its premultiplied r, g and b, then its
         // coverage, linear display values. Null otherwise.
         float *overlay = nullptr;
+        // In the backdrop resolve (Resolve::Backdrop), the device depth of the backdrop's nearest
+        // content at each pixel. Null otherwise.
+        float *backdrop_depth = nullptr;
     };
 
     // The AO planes hold full rows of tiles, with AO_MARGIN columns on both sides that never hold a

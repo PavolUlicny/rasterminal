@@ -28,16 +28,10 @@ namespace render::cpu::RASTERMINAL_ISA
 
         void RASTERMINAL_KERNEL_CALL downsample(uint32_t *texels, const BackdropLevel *levels, uint32_t level) noexcept
         {
-            const BackdropLevel &target = levels[level];
-            for (uint32_t y = 0; y < target.height; ++y)
+            alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+            for (uint32_t y = 0; y < levels[level].height; ++y)
             {
-                for (uint32_t x = 0; x < target.width; ++x)
-                {
-                    tent_downsample(
-                        texels, levels[level - 1], x, y,
-                        texels + (2 * (size_t{ target.offset } + (size_t{ y } * target.stride) + x))
-                    );
-                }
+                tent_downsample_row(texels, levels[level - 1], levels[level], y, simd::load(lane_index));
             }
         }
 
