@@ -121,6 +121,12 @@ TEST(cpu_refraction, depth_guard)
     refraction_cases::depth_guard(*cpu_backend(pool));
 }
 
+TEST(cpu_refraction, masked_out_glass)
+{
+    platform::ThreadPool pool(4);
+    refraction_cases::masked_out_glass(*cpu_backend(pool));
+}
+
 TEST(cpu_refraction, backgrounds)
 {
     platform::ThreadPool pool(4);

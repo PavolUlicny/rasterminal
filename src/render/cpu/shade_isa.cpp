@@ -2986,6 +2986,13 @@ namespace render::cpu::RASTERMINAL_ISA
                 const Fragment &f = fragments[list[i]];
                 const float a = f.color[3];
                 const auto blend_mode = static_cast<prep::BlendMode>(f.primitive >> BLEND_MODE_SHIFT);
+                // Masked glass below its cutoff is no fragment, as the GPU appends no node for it:
+                // its depth is not the backdrop's.
+                if (blend_mode == prep::BlendMode::Transmission && a == 0.0f &&
+                    frame.instances[f.instance].material->coverage == prep::AlphaClass::Mask)
+                {
+                    continue;
+                }
                 if (walk && blend_mode == prep::BlendMode::Transmission && refracting == nullptr &&
                     refracts(f, arena.extras[list[i]], r_min))
                 {

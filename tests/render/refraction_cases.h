@@ -565,6 +565,47 @@ namespace refraction_cases
         ASSERT_TRUE(guarded >= 2);
     }
 
+    // Masked glass below its cutoff leaves nothing behind, not even a depth for the guard to test:
+    // a slab's refracted rays that land behind it show the wall as they do without it.
+    inline void masked_out_glass(render::Backend &backend)
+    {
+        constexpr double thickness = 3.0;
+        const Eye eye = perspective_eye(1);
+        // The slab covers the screen right of `edge_x`, the masked glass the rest, nearer.
+        constexpr double edge_x = 52.0;
+        uint32_t under = 0;
+        for (uint32_t x = static_cast<uint32_t>(edge_x) + 1; x < WIDTH; ++x)
+        {
+            under += refracted_at(eye, -2.0, { 0.0, 0.0, 1.0 }, thickness, x, CY).sample_x < edge_x - 1.0 ? 1U : 0U;
+        }
+        ASSERT_TRUE(under >= 2);
+        platform::ThreadPool pool(1);
+        const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(&pool);
+        const auto render_with = [&](bool masked)
+        {
+            prep::PreparedScene scene;
+            add_wall(scene, -8.0, eye.x_at(50.0, HEIGHT / 2.0, -8.0), { 0.25, 0.5, 0.75 }, { 0.75, 0.5, 0.25 });
+            const double slab = eye.x_at(edge_x, HEIGHT / 2.0, -2.0);
+            scene.meshes.push_back(square(-2.0, (40.0 - slab) / 2.0, (slab + 40.0) / 2.0));
+            scene.materials.push_back(with_volume(dielectric(WHITE), thickness, scene));
+            if (masked)
+            {
+                const double cut_edge = eye.x_at(edge_x, HEIGHT / 2.0, -1.0);
+                scene.meshes.push_back(square(-1.0, (cut_edge + 40.0) / 2.0, (cut_edge - 40.0) / 2.0));
+                prep::Material cut = dielectric(WHITE);
+                cut.base_color.w = 0.25f;
+                cut.alpha_cutoff = 0.5f;
+                scene.materials.push_back(transmissive(cut, 1.0f, prep::AlphaClass::Mask, scene));
+            }
+            scene.brdf_table = table;
+            upload(backend, scene);
+            frame::FrameDesc f = frame_of(BACKGROUND);
+            add_all(f, scene);
+            return pixels_of(backend.render(f));
+        };
+        ASSERT_TRUE(render_with(true) == render_with(false));
+    }
+
     // With nothing behind the glass, the backdrop is the background alone, so a refracting slab shows
     // what the same glass without a volume does at the mirrored pixel. Environment backgrounds enter
     // the backdrop exposed and scaled, the others join through the transmittance.

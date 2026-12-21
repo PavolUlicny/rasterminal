@@ -1000,6 +1000,14 @@ TEST(gpu_transparency, refraction_depth_guard)
     refraction_cases::depth_guard(*owned);
 }
 
+// Masked glass below its cutoff appends no node, so the slab's rays that land behind it show the
+// wall.
+TEST(gpu_transparency, refraction_masked_out_glass)
+{
+    const GpuBackend owned;
+    refraction_cases::masked_out_glass(*owned);
+}
+
 // A refracting frame over the starting pool grows it and renders again; capped below its nodes, it
 // renders in strips, resolving every strip's backdrop before any post samples it across strips.
 // Each image equals the grown pool's.
