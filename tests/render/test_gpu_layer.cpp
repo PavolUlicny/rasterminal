@@ -88,7 +88,8 @@ TEST(gpu_layer, device_reports_its_limits)
 {
     const Gpu gpu;
     ASSERT_FALSE(gpu->info().name.empty());
-    ASSERT_TRUE(gpu->info().texture_slots >= 1024);
+    // MoltenVK reports 256 sampled images per stage, the fewest of the drivers tested.
+    ASSERT_TRUE(gpu->info().texture_slots >= 256);
     ASSERT_TRUE(gpu->info().sampler_slots >= 16);
     ASSERT_TRUE(gpu->info().max_texture_size >= 4096);
     // The spec's minimum storage buffer range; lavapipe reports exactly this.
