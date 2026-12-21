@@ -341,6 +341,9 @@ namespace render::cpu
         uint32_t *texels = nullptr;
         // One depth per render pixel in rows of depth_stride, 0 for far.
         float *depth = nullptr;
+        // The depth of each render pixel's refracting fragment in rows of depth_stride, 0 where none
+        // refracts. The second run rasters only the blend fragments from there forward.
+        float *refracting_depth = nullptr;
         uint32_t depth_stride = 0;
         std::array<BackdropLevel, BACKDROP_MAX_LEVELS> levels{};
         BackdropGuard guard;
@@ -454,8 +457,9 @@ namespace render::cpu
         // coverage, linear display values. Null otherwise.
         float *overlay = nullptr;
         // In the backdrop resolve (Resolve::Backdrop), the device depth of the backdrop's nearest
-        // content at each pixel. Null otherwise.
+        // content at each pixel, and of its refracting fragment (0 for none). Null otherwise.
         float *backdrop_depth = nullptr;
+        float *refracting_depth = nullptr;
     };
 
     // The AO planes hold full rows of tiles, with AO_MARGIN columns on both sides that never hold a

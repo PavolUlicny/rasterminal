@@ -2921,6 +2921,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 if (mode == Resolve::Backdrop)
                 {
                     simd::storeu(radiance.backdrop_depth + offset, simd::loadu(tile.depth + offset));
+                    simd::storeu(radiance.refracting_depth + offset, f32x8(0.0f));
                 }
             }
         }
@@ -3064,9 +3065,16 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 continue;
             }
-            if (mode == Resolve::Backdrop && first != nullptr)
+            if (mode == Resolve::Backdrop)
             {
-                radiance.backdrop_depth[p] = first->depth;
+                if (first != nullptr)
+                {
+                    radiance.backdrop_depth[p] = first->depth;
+                }
+                if (refracting != nullptr)
+                {
+                    radiance.refracting_depth[p] = refracting->depth;
+                }
             }
             // Glass in front dims the overlay opaque shading wrote. A tile with a refracting
             // fragment in the backdrop resolve composites again in the second run.

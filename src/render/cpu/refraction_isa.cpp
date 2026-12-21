@@ -67,6 +67,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 );
                 real3 t;
                 f32x8 depth;
+                f32x8 refracting(0.0f);
                 if (tinted)
                 {
                     t = real3(
@@ -74,6 +75,7 @@ namespace render::cpu::RASTERMINAL_ISA
                         simd::loadu(radiance.tb + offset)
                     );
                     depth = simd::loadu(radiance.backdrop_depth + offset);
+                    refracting = simd::loadu(radiance.refracting_depth + offset);
                 }
                 else
                 {
@@ -124,8 +126,11 @@ namespace render::cpu::RASTERMINAL_ISA
                     texels[(2 * i) + 1] = transmittance_words[i];
                 }
                 alignas(32) std::array<float, 8> depths{};
+                const size_t row = (size_t{ y } * b.depth_stride) + x0;
                 simd::store(depths.data(), depth);
-                std::memcpy(b.depth + (size_t{ y } * b.depth_stride) + x0, depths.data(), lanes * sizeof(float));
+                std::memcpy(b.depth + row, depths.data(), lanes * sizeof(float));
+                simd::store(depths.data(), refracting);
+                std::memcpy(b.refracting_depth + row, depths.data(), lanes * sizeof(float));
             }
         }
     }

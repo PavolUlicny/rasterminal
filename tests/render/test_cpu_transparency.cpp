@@ -1531,14 +1531,17 @@ TEST(cpu_transparency, refraction_cost)
     ASSERT_FALSE(without.backdrop);
     ASSERT_TRUE(with.backdrop);
     ASSERT_FALSE(with.mips);
+    // The backdrop, and the CPU's depth of each pixel's refracting fragment.
     ASSERT_EQ(
-        with.limits.target_bytes_per_pixel, without.limits.target_bytes_per_pixel + render::BACKDROP_BYTES_PER_PIXEL
+        with.limits.target_bytes_per_pixel,
+        without.limits.target_bytes_per_pixel + render::BACKDROP_BYTES_PER_PIXEL + sizeof(float)
     );
-    // Level 0 and the depths, the slots' backdrop depth plane and a flag per tile.
+    // Level 0, the backdrop's depths and the refracting fragments', the slots' two depth planes and
+    // a flag per tile.
     constexpr size_t pixels = size_t{ refraction_cases::WIDTH } * refraction_cases::HEIGHT;
     const size_t backdrop = with.frames[0] - without.frames[0];
-    ASSERT_TRUE(backdrop >= pixels * 12);
-    ASSERT_TRUE(backdrop <= (pixels * 12) + (render::cpu::TILE_PIXELS * sizeof(float)) + 64);
+    ASSERT_TRUE(backdrop >= pixels * 16);
+    ASSERT_TRUE(backdrop <= (pixels * 16) + (size_t{ 2 } * render::cpu::TILE_PIXELS * sizeof(float)) + 64);
     ASSERT_EQ(with.frames[1], without.frames[1]);
     ASSERT_EQ(with.kept, without.kept);
 #else

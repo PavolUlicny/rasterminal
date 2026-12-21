@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -66,6 +67,8 @@ namespace render
         constexpr uint64_t FRAGMENT_BYTES = sizeof(cpu::Fragment) + sizeof(uint32_t);
         // Rows of a backdrop level one mip range fills.
         constexpr size_t MIP_ROWS = 8;
+        // The refracting fragment's depth per render pixel beside the backdrop (cpu::Backdrop).
+        constexpr uint32_t REFRACTING_DEPTH_BYTES = sizeof(float);
 
         // The fragments one slot's arena may hold: the slots' arenas together take at most a
         // quarter of the memory budget, as the GPU's transparency pool does, and each at most
@@ -210,7 +213,8 @@ namespace render
         struct alignas(64) SlotScratch
         {
             // Planes of TILE_PIXELS: r, g, b and tr, then tg and tb in frames with blend draws, then
-            // the backdrop's depth in refracting frames.
+            // in refracting frames two depths: the backdrop's and the refracting fragment's in the
+            // first run, the floor of the blend raster in the second.
             std::vector<float> radiance;
             TileTargets targets;
             // The transparent fragments of one tile and their order, and in scenes with
@@ -438,7 +442,7 @@ namespace render
                 m_slots.resize(m_pool.concurrency());
                 for (SlotScratch &slot : m_slots)
                 {
-                    slot.radiance.resize(size_t{ m_refract ? 7U : m_blended ? 6U : 4U } * cpu::TILE_PIXELS);
+                    slot.radiance.resize(size_t{ m_refract ? 8U : m_blended ? 6U : 4U } * cpu::TILE_PIXELS);
                     fit(slot.overlay, shade.overlay ? size_t{ 4 } * cpu::TILE_PIXELS : 0);
                     slot.ms = {};
                     slot.truncated = false;
@@ -532,9 +536,9 @@ namespace render
                 const uint64_t used = std::min(budget, m_shade.bytes());
                 return { .max_dimension = MAX_DIMENSION,
                          .target_budget = budget - used,
-                         .target_bytes_per_pixel = TARGET_BYTES_PER_PIXEL +
-                                                   (m_ao.capacity_bytes() > 0 ? AO_BYTES_PER_PIXEL : 0) +
-                                                   (m_can_refract ? BACKDROP_BYTES_PER_PIXEL : 0),
+                         .target_bytes_per_pixel =
+                             TARGET_BYTES_PER_PIXEL + (m_ao.capacity_bytes() > 0 ? AO_BYTES_PER_PIXEL : 0) +
+                             (m_can_refract ? BACKDROP_BYTES_PER_PIXEL + REFRACTING_DEPTH_BYTES : 0),
                          .max_supersample = cpu::MAX_SUPERSAMPLE };
             }
 
@@ -665,15 +669,22 @@ namespace render
                     resolve = run == TileRun::First ? cpu::Resolve::Backdrop : cpu::Resolve::Refract;
                 }
                 bool refracting = false;
-                const bool tinted = m_blended && transparency(shade, tile, scratch, resolve, refracting);
+                const bool tinted =
+                    m_blended && transparency(
+                                     shade, run == TileRun::Second ? refracting_floor(shade, tile, scratch) : tile,
+                                     scratch, resolve, refracting
+                                 );
                 Clock::time_point resolved = Clock::now();
                 cpu::TileRadiance radiance = gray;
                 if (tinted)
                 {
                     radiance.tg = planes + (size_t{ 4 } * cpu::TILE_PIXELS);
                     radiance.tb = planes + (size_t{ 5 } * cpu::TILE_PIXELS);
-                    radiance.backdrop_depth =
-                        run == TileRun::First ? planes + (size_t{ 6 } * cpu::TILE_PIXELS) : nullptr;
+                    if (run == TileRun::First)
+                    {
+                        radiance.backdrop_depth = planes + (size_t{ 6 } * cpu::TILE_PIXELS);
+                        radiance.refracting_depth = planes + (size_t{ 7 } * cpu::TILE_PIXELS);
+                    }
                 }
                 scratch.ms[SHADING] += ms_between(ready, shaded);
                 scratch.ms[TRANSPARENCY] += ms_between(shaded, resolved);
@@ -697,6 +708,36 @@ namespace render
                     m_kernels.average_tile(shade, tile, radiance);
                     scratch.ms[AVERAGE] += ms_between(composited, Clock::now());
                 }
+            }
+
+            // The tile's job for the second run's transparency: its depth raised at each refracting
+            // pixel to just behind the refracting fragment, in the slot's seventh plane. The
+            // fragments behind it are in the backdrop, so the blend raster leaves them out, and the
+            // fragments in front and the refracting one stay as the first run found them.
+            cpu::TileJob
+            refracting_floor(const cpu::ShadeFrame &shade, const cpu::TileJob &tile, SlotScratch &scratch) const
+            {
+                float *floor = scratch.radiance.data() + (size_t{ 6 } * cpu::TILE_PIXELS);
+                std::copy_n(tile.depth, cpu::TILE_PIXELS, floor);
+                const uint32_t columns = std::min(cpu::TILE_SIZE, shade.width - tile.x);
+                const uint32_t rows = std::min(cpu::TILE_SIZE, shade.height - tile.y);
+                for (uint32_t y = 0; y < rows; ++y)
+                {
+                    const float *refracting =
+                        m_backdrop.refracting_depth + (size_t{ tile.y + y } * m_backdrop.depth_stride) + tile.x;
+                    for (uint32_t x = 0; x < columns; ++x)
+                    {
+                        const float j = refracting[x];
+                        float &d = floor[(size_t{ y } * cpu::TILE_SIZE) + x];
+                        if (j > 0.0f)
+                        {
+                            d = std::max(d, std::nextafter(j, 0.0f));
+                        }
+                    }
+                }
+                cpu::TileJob blend = tile;
+                blend.depth = floor;
+                return blend;
             }
 
             // Fits the backdrop to a frame whose transmission fragments can refract and fills
@@ -724,6 +765,7 @@ namespace render
                     const BackdropLayout capacity = backdrop_layout(width, height, width, height, room);
                     fit(m_backdrop_texels, static_cast<size_t>(capacity.texels) * 2);
                     fit(m_backdrop_depth, size_t{ width } * height);
+                    fit(m_refracting_depth, size_t{ width } * height);
                     m_backdrop_width = width;
                     m_backdrop_height = height;
                     m_backdrop_levels = room;
@@ -732,6 +774,7 @@ namespace render
                     backdrop_layout(view.render_width, view.render_height, width, height, levels);
                 m_backdrop = cpu::Backdrop{ .texels = m_backdrop_texels.data(),
                                             .depth = m_backdrop_depth.data(),
+                                            .refracting_depth = m_refracting_depth.data(),
                                             .depth_stride = width,
                                             .levels = layout.levels,
                                             .guard = backdrop_guard(view.projection, frame.scene_diameter),
@@ -748,6 +791,7 @@ namespace render
             {
                 release(m_backdrop_texels);
                 release(m_backdrop_depth);
+                release(m_refracting_depth);
                 release(m_tile_refracts);
                 release(m_refracting);
                 m_backdrop_width = 0;
@@ -896,7 +940,10 @@ namespace render
                                                   .overlay = shade.overlay ? scratch.overlay.data() : nullptr,
                                                   .backdrop_depth = resolve == cpu::Resolve::Backdrop
                                                                         ? planes + (size_t{ 6 } * cpu::TILE_PIXELS)
-                                                                        : nullptr };
+                                                                        : nullptr,
+                                                  .refracting_depth = resolve == cpu::Resolve::Backdrop
+                                                                          ? planes + (size_t{ 7 } * cpu::TILE_PIXELS)
+                                                                          : nullptr };
                 // Bands of rows still to composite, depth first. A band with more fragments than
                 // the cap splits in two; a single row keeps the fragments that fit.
                 struct Band
@@ -1065,6 +1112,7 @@ namespace render
             // other scenes.
             std::vector<uint32_t> m_backdrop_texels;
             std::vector<float> m_backdrop_depth;
+            std::vector<float> m_refracting_depth;
             uint32_t m_backdrop_width = 0;
             uint32_t m_backdrop_height = 0;
             uint32_t m_backdrop_levels = 0;
