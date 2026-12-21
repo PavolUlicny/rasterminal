@@ -1,6 +1,7 @@
 #include "src/render/backdrop.h"
 
 #include "src/math/linalg.h"
+#include "src/prep/material.h"
 
 #include <algorithm>
 #include <bit>

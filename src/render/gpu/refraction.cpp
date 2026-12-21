@@ -2,6 +2,7 @@
 
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
+#include "src/prep/material.h"
 #include "src/render/backdrop.h"
 #include "src/render/background.h"
 #include "src/render/gpu/environments.h"
@@ -12,7 +13,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <span>
