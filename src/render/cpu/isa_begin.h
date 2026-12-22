@@ -40,8 +40,9 @@
 
 // The implementation simd.h selects. AVX2 here means AVX2 and FMA, which the SIMD code uses; the
 // avx2 level also enables F16C. A native build on an AVX2 machine takes them from the compiler's
-// target; the avx2 level raises them below.
-#if defined(RASTERMINAL_ISA_AVX2) || (defined(__AVX2__) && defined(__FMA__))
+// target; the avx2 level raises them below. MSVC defines no macro for FMA: its /arch:AVX2 includes it.
+#if defined(RASTERMINAL_ISA_AVX2) ||                                                                                   \
+    (defined(__AVX2__) && (defined(__FMA__) || (defined(_MSC_VER) && !defined(__clang__))))
 #define RASTERMINAL_SIMD_AVX2
 #elif defined(__x86_64__) || defined(_M_X64) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #define RASTERMINAL_SIMD_SSE2
