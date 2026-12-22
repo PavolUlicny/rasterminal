@@ -206,6 +206,11 @@ function(rasterminal_add_assimp)
   add_subdirectory(vendor/assimp EXCLUDE_FROM_ALL)
   rasterminal_disable_ipo(assimp)
   rasterminal_disable_ipo(zlibstatic)
+  # zlib undefines _FILE_OFFSET_BITS, and glibc rejects the _TIME_BITS=64 that Ubuntu's 32-bit
+  # Arm compiler defines by default without it. No time_t crosses into zlib.
+  if(NOT RASTERMINAL_MSVC_STYLE)
+    target_compile_options(zlibstatic PRIVATE -U_TIME_BITS)
+  endif()
   # zlib 1.2.13 mistakes Clang's TARGET_OS_MAC builtin for legacy Mac OS and breaks fdopen.
   if(APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
     include(CheckCCompilerFlag)

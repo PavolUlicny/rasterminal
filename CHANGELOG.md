@@ -155,6 +155,7 @@ Removed options are unknown-option errors. Where a replacement exists:
 - On Windows, quitting with Ctrl+C or Ctrl+Break exits with status `0xC000013A` (`STATUS_CONTROL_C_EXIT`) instead of 0, so `rasterminal model.obj && next` no longer runs `next` after an interrupt. cmd and PowerShell report it as `-1073741510`.
 - On Windows 10 version 1903 and later, models and their textures open from paths with non-ASCII characters, such as a user folder named `José`. Formats loaded through Assimp failed on any non-ASCII path, and the other formats failed on characters outside the system's ANSI code page.
 - On Windows builds made with MSVC, the frame cap no longer stops working after a few days of system uptime. The loop then stopped sleeping between frames and kept a CPU core busy, even with nothing to redraw.
+- Building on 32-bit Arm with GCC no longer fails in the bundled zlib and meshoptimizer.
 
 ## [v0.1.0-alpha.2] - 2026-09-08
 

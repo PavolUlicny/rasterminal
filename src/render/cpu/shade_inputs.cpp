@@ -613,8 +613,8 @@ namespace render::cpu
             const prep::MipLevel &level = background.levels[0];
             // The kernels gather 4-byte words from the bytes check_background accepted. Prep writes
             // them only through uint8_t stores and memcpy, which may alias those reads.
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-            view.equirect = reinterpret_cast<const int32_t *>(background.texels.data() + level.offset);
+            const void *texels = background.texels.data() + level.offset;
+            view.equirect = static_cast<const int32_t *>(texels);
             view.equirect_width = static_cast<int32_t>(level.width);
             view.equirect_height = static_cast<int32_t>(level.height);
         }
@@ -730,8 +730,8 @@ namespace render::cpu
             ShadeTexture &out = m_textures[i];
             // The kernels gather 4-byte words from the bytes check_in_place accepted. Prep writes
             // them only through uint8_t stores and memcpy, which may alias those reads.
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-            out.words = reinterpret_cast<const int32_t *>(image.texels.data());
+            const void *texels = image.texels.data();
+            out.words = static_cast<const int32_t *>(texels);
             out.format = image.format;
             out.mag = sampler.mag;
             out.min = sampler.min;
