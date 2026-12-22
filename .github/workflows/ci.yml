@@ -262,8 +262,10 @@ jobs:
         if: runner.os == 'Windows'
         run: reg add HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v LongPathsEnabled /t REG_DWORD /d 1 /f
 
+      # ctest has no limit of its own. Without one a hung test holds its job until GitHub cancels it
+      # after six hours, and the output that names the test is lost.
       - name: Test
-        run: ctest --test-dir build -C ${{ matrix.build_type }} --output-on-failure
+        run: ctest --timeout 3600 --test-dir build -C ${{ matrix.build_type }} --output-on-failure
 
       # A runner with AVX2 dispatches to the avx2 level, so the baseline level runs only when
       # forced.
@@ -273,7 +275,7 @@ jobs:
           && matrix.build_type == 'Release' && matrix.portable == 'ON'
         env:
           RASTERMINAL_CPU_ISA: baseline
-        run: ctest --test-dir build -C Release -R '^rasterminal_tests$' --output-on-failure
+        run: ctest --timeout 3600 --test-dir build -C Release -R '^rasterminal_tests$' --output-on-failure
 
       # lavapipe has every feature the Vulkan fallbacks stand in for, so their paths run only when
       # forced. The arm64 job checks them under that runner's older validation layer.
@@ -283,7 +285,7 @@ jobs:
           && matrix.portable == 'ON'
         env:
           RASTERMINAL_GPU_VULKAN_FALLBACKS: '1'
-        run: ctest --test-dir build -C Release -R '^(rasterminal_tests|headless)$' --output-on-failure
+        run: ctest --timeout 3600 --test-dir build -C Release -R '^(rasterminal_tests|headless)$' --output-on-failure
 
       # The references are this build's kind: portable Release at the avx2 level.
       - name: Read the sample-assets commit
@@ -434,7 +436,7 @@ jobs:
 
       - name: Test
         shell: bash
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --timeout 3600 --test-dir build --output-on-failure
 
   # The Linux release build of release.yml, on every push, so a tag is never the first to run it.
   release-linux:
@@ -537,7 +539,7 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON \
             -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
           cmake --build build -j"$(nproc)" --target rasterminal rasterminal_tests
-          ctest --test-dir build --output-on-failure
+          ctest --timeout 3600 --test-dir build --output-on-failure
 
       # The long_paths tests skip without this machine policy, so set it here instead of
       # depending on the runner image.
@@ -551,7 +553,7 @@ jobs:
         run: |
           cmake -B build -A Win32
           cmake --build build --config Release -j --target rasterminal rasterminal_tests
-          ctest --test-dir build -C Release --output-on-failure
+          ctest --timeout 3600 --test-dir build -C Release --output-on-failure
 
   # musl gives threads a 128 KiB stack by default, where glibc gives 8 MiB. The glibc slangc runs
   # through gcompat.
@@ -594,7 +596,7 @@ jobs:
           cmake --build build -j4 --target rasterminal rasterminal_tests
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --timeout 3600 --test-dir build --output-on-failure
 
   # The only other POSIX terminal and libc++ on a BSD besides macOS. slang ships no FreeBSD build,
   # so the GPU backend is left out.
@@ -626,7 +628,7 @@ jobs:
 
       - name: Test
         shell: freebsd {0}
-        run: ctest --test-dir /tmp/build --output-on-failure
+        run: ctest --timeout 3600 --test-dir /tmp/build --output-on-failure
 
   # Exercise commands documented for users and packagers.
   workflows:
@@ -665,7 +667,7 @@ jobs:
         run: |
           cmake --preset release
           cmake --build --preset release -j"$(nproc)"
-          ctest --preset release
+          ctest --preset release --timeout 3600
 
       - name: check target
         run: cmake --build build --target check -j"$(nproc)"
@@ -914,7 +916,7 @@ jobs:
           ASAN_OPTIONS: ${{ matrix.asan_options }}
           UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
           TSAN_OPTIONS: ${{ matrix.tsan_options }}
-        run: ctest --test-dir build -C Debug --output-on-failure
+        run: ctest --timeout 3600 --test-dir build -C Debug --output-on-failure
 
       - name: Bench (full-pipeline sanitizer coverage)
         env:
