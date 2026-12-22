@@ -87,6 +87,19 @@ namespace
         return bytes;
     }
 
+    // What std::allocator asks operator new for beyond the bytes of a block of 4096 or more. On x86
+    // and x64, MSVC's STL aligns such blocks to 32 bytes by hand: it adds the alignment less one and
+    // a pointer back to the allocation, plus a second pointer in debug builds.
+#if defined(_MSVC_STL_VERSION) && (defined(_M_IX86) || defined(_M_X64)) && !defined(_M_ARM64EC)
+#ifdef _DEBUG
+    constexpr size_t BIG_BLOCK_EXTRA = (2 * sizeof(void *)) + 31;
+#else
+    constexpr size_t BIG_BLOCK_EXTRA = sizeof(void *) + 31;
+#endif
+#else
+    constexpr size_t BIG_BLOCK_EXTRA = 0;
+#endif
+
     // Each block starts with its size, in a header as large as malloc's alignment so the caller's
     // part keeps it.
     constexpr size_t HEADER = alignof(std::max_align_t);
@@ -1460,7 +1473,7 @@ TEST(cpu_transparency, transmission_side_array)
     const Measured with_extras = measure(through, plain);
     ASSERT_EQ(
         with_extras.frames[0] - plain_only.frames[0],
-        size_t{ render::cpu::TILE_PIXELS } * sizeof(render::cpu::FragmentExtras)
+        (size_t{ render::cpu::TILE_PIXELS } * sizeof(render::cpu::FragmentExtras)) + BIG_BLOCK_EXTRA
     );
     ASSERT_EQ(with_extras.frames[1], plain_only.frames[1]);
     ASSERT_EQ(with_extras.kept, plain_only.kept);
@@ -1536,12 +1549,15 @@ TEST(cpu_transparency, refraction_cost)
         with.limits.target_bytes_per_pixel,
         without.limits.target_bytes_per_pixel + render::BACKDROP_BYTES_PER_PIXEL + sizeof(float)
     );
-    // Level 0, the backdrop's depths and the refracting fragments', the slots' two depth planes and
-    // a flag per tile.
+    // Level 0, the backdrop's depths and the refracting fragments', three new blocks of more than
+    // 4096 bytes; the slots' two depth planes, in a block both frames grow; and a flag per tile.
     constexpr size_t pixels = size_t{ refraction_cases::WIDTH } * refraction_cases::HEIGHT;
     const size_t backdrop = with.frames[0] - without.frames[0];
     ASSERT_TRUE(backdrop >= pixels * 16);
-    ASSERT_TRUE(backdrop <= (pixels * 16) + (size_t{ 2 } * render::cpu::TILE_PIXELS * sizeof(float)) + 64);
+    ASSERT_TRUE(
+        backdrop <=
+        (pixels * 16) + (3 * BIG_BLOCK_EXTRA) + (size_t{ 2 } * render::cpu::TILE_PIXELS * sizeof(float)) + 64
+    );
     ASSERT_EQ(with.frames[1], without.frames[1]);
     ASSERT_EQ(with.kept, without.kept);
 #else
