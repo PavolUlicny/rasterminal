@@ -309,6 +309,14 @@ namespace refraction_cases
         return std::ranges::any_of(passes, [&](const render::PassTime &p) { return p.pass == name; });
     }
 
+    // Whether `backend` ran pass `name`, as far as its last frame says. GPU frames name their passes
+    // only through timestamps, which Apple's paravirtual GPU on CI's macOS runners lacks, so a frame
+    // that names none passes this check (gpu_test::names_passes).
+    inline bool ran(const render::Backend &backend, std::string_view name)
+    {
+        return backend.stats().passes.empty() || has_pass(backend, name);
+    }
+
     // Opaque, unlit wall halves at z = `z` meeting at x = `split`: `left` and `right` colored.
     inline void add_wall(prep::PreparedScene &scene, double z, double split, const D3 &left, const D3 &right)
     {
@@ -442,7 +450,7 @@ namespace refraction_cases
             };
             const Pixels own = render_wall({ 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0 });
             const Pixels image = render_wall(left, right);
-            ASSERT_TRUE(has_pass(backend, "backdrop"));
+            ASSERT_TRUE(ran(backend, "backdrop"));
             const auto weight = [&](double n_dot_v)
             {
                 const double r = remainder_at(*table, n_dot_v);
@@ -631,7 +639,7 @@ namespace refraction_cases
             f.look.exposure = 1.0f;
             add_all(f, scene);
             const Pixels image = pixels_of(backend.render(f));
-            ASSERT_TRUE(has_pass(backend, "backdrop"));
+            ASSERT_TRUE(ran(backend, "backdrop"));
             for (const uint32_t y : { 2U, CY, HEIGHT - 3 })
             {
                 for (const uint32_t x : { 4U, CX / 2 })
@@ -718,7 +726,14 @@ namespace refraction_cases
             frame::FrameDesc f = frame_of(BACKGROUND);
             add_all(f, scene);
             static_cast<void>(backend.render(f));
-            ASSERT_EQ(has_pass(backend, "backdrop"), code == r_min);
+            if (code == r_min)
+            {
+                ASSERT_TRUE(ran(backend, "backdrop"));
+            }
+            else
+            {
+                ASSERT_FALSE(has_pass(backend, "backdrop"));
+            }
         }
     }
 } // namespace refraction_cases

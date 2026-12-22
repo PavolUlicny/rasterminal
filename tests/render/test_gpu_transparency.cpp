@@ -65,6 +65,7 @@ namespace
     using refraction_cases::Pixel;
     using refraction_cases::Pixels;
     using refraction_cases::pixels_of;
+    using refraction_cases::ran;
     using refraction_cases::refracting_frame;
     using refraction_cases::refracting_stack;
     using refraction_cases::remainder_at;
@@ -1022,7 +1023,7 @@ TEST(gpu_transparency, refraction_growth_and_strips)
         upload(*owned, scene);
         whole = pixels_of(owned->render(f));
         ASSERT_EQ(report.growths, 1U);
-        ASSERT_TRUE(has_pass(*owned, "backdrop mips"));
+        ASSERT_TRUE(ran(*owned, "backdrop mips"));
         ASSERT_TRUE(pixels_of(owned->render(f)) == whole);
         ASSERT_EQ(report.growths, 1U);
     }
@@ -1090,7 +1091,7 @@ TEST(gpu_transparency, refraction_cost)
     gpu.release_targets();
     const uint64_t budget = gpu.limits().target_budget;
     static_cast<void>(gpu.render(f));
-    ASSERT_TRUE(has_pass(gpu, "backdrop"));
+    ASSERT_TRUE(ran(gpu, "backdrop"));
     ASSERT_FALSE(has_pass(gpu, "backdrop mips"));
     ASSERT_TRUE(gpu.limits().target_budget < budget);
     gpu.release_targets();
@@ -1274,7 +1275,7 @@ TEST(gpu_transparency, transmission_variant_switch)
     upload(gpu, scene);
     ASSERT_TRUE(pixels_of(gpu.render(opaque)) == opaque_alone);
     ASSERT_TRUE(pixels_of(gpu.render(glass)) == glass_alone);
-    ASSERT_TRUE(has_pass(gpu, "backdrop"));
+    ASSERT_TRUE(ran(gpu, "backdrop"));
     ASSERT_TRUE(pixels_of(gpu.render(opaque)) == opaque_alone);
     ASSERT_FALSE(has_pass(gpu, "backdrop"));
 }
