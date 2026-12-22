@@ -101,8 +101,8 @@ namespace
 #endif
 
     // Each block starts with its size, in a header as large as the alignment operator new promises,
-    // so the caller's part keeps it. Not alignof(std::max_align_t): that is 8 on MSVC, where
-    // clang-cl still emits 16-byte aligned stores to new blocks.
+    // so the caller's part keeps malloc's alignment up to that. Not alignof(std::max_align_t): that
+    // is 8 on MSVC, where clang-cl still emits 16-byte aligned stores to new blocks.
     constexpr size_t HEADER = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
     static_assert(HEADER >= sizeof(size_t));
 
