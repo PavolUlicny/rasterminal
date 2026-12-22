@@ -100,9 +100,11 @@ namespace
     constexpr size_t BIG_BLOCK_EXTRA = 0;
 #endif
 
-    // Each block starts with its size, in a header as large as malloc's alignment so the caller's
-    // part keeps it.
-    constexpr size_t HEADER = alignof(std::max_align_t);
+    // Each block starts with its size, in a header as large as the alignment operator new promises,
+    // so the caller's part keeps it. Not alignof(std::max_align_t): that is 8 on MSVC, where
+    // clang-cl still emits 16-byte aligned stores to new blocks.
+    constexpr size_t HEADER = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
+    static_assert(HEADER >= sizeof(size_t));
 
     void *counted(std::size_t size) noexcept
     {
