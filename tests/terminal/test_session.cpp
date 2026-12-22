@@ -28,6 +28,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+using platform_test::continue_stopped;
 using platform_test::ScopedFd;
 using platform_test::termios_equal;
 
@@ -862,7 +863,7 @@ TEST(session, suspend_restores_the_terminal_while_stopped_and_enters_again)
     ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
 
     const size_t resumed = out.find("\033[?1049l", entered) + 1;
-    ASSERT_EQ(kill(pid, SIGCONT), 0);
+    ASSERT_EQ(continue_stopped(pid), 0);
     ASSERT_EQ(read_signal(ready_read.fd), 'c');
     const int status = wait_status(child, 0);
     ASSERT_TRUE(WIFEXITED(status));

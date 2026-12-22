@@ -6,6 +6,15 @@
 #include <filesystem>
 #include <string>
 
+#ifndef _WIN32
+#include <csignal>
+#include <sys/types.h>
+#endif
+#ifdef __APPLE__
+#include <chrono>
+#include <thread>
+#endif
+
 namespace platform_test
 {
     struct ScopedFd
@@ -111,4 +120,15 @@ namespace platform_test
         ScopedTmpFile &operator=(ScopedTmpFile &&) = delete;
     };
 
+#ifndef _WIN32
+    // Continues a child that waitpid reported as stopped. macOS wakes the parent just before it
+    // suspends the child, and a SIGCONT sent in between leaves the child suspended for good.
+    inline int continue_stopped(pid_t child)
+    {
+#ifdef __APPLE__
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+#endif
+        return kill(child, SIGCONT);
+    }
+#endif
 } // namespace platform_test

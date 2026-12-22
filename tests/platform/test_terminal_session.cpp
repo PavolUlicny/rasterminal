@@ -25,6 +25,7 @@
 
 using platform_test::ScopedFd;
 #ifndef _WIN32
+using platform_test::continue_stopped;
 using platform_test::reset_termios_calls;
 using platform_test::scripted_tcgetattr;
 using platform_test::scripted_tcsetattr;
@@ -747,7 +748,7 @@ TEST(platform, job_control_handoff_preserves_continuation_at_each_stop_boundary)
             if (stopped)
             {
                 // Terminate instead of masking a lost continuation.
-                kill(child, expect_stop ? SIGCONT : SIGKILL);
+                static_cast<void>(expect_stop ? continue_stopped(child) : kill(child, SIGKILL));
                 while ((waited = waitpid(child, &status, 0)) < 0 && errno == EINTR)
                 {
                 }
@@ -817,7 +818,7 @@ TEST(platform, job_control_handoff_preserves_termination_at_default_handler)
             const bool stopped = waited == child && WIFSTOPPED(status);
             if (stopped)
             {
-                kill(child, initially_blocked ? SIGCONT : SIGKILL);
+                static_cast<void>(initially_blocked ? continue_stopped(child) : kill(child, SIGKILL));
                 while ((waited = waitpid(child, &status, 0)) < 0 && errno == EINTR)
                 {
                 }
