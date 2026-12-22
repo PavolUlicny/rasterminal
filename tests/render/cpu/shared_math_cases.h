@@ -1493,9 +1493,10 @@ namespace shared_math_cases
               REFRACTION_EDGES,
               1.5e-6,
               0.0 },
-            // On the GPU the direction's error (refraction_direction's bound) and the length's scale
-            // with the path, which reaches about 14 in these domains.
-            { SharedFn::TransmissionRay, "transmission_ray", 18, 3, {}, RAY_DOMAINS, 3e-6, 0.0, RAY_EDGES, 3e-5, 0.0 },
+            // On the GPU the direction's error (refraction_direction's bound) scales with the path
+            // and also moves the length, which world_thickness takes from that direction. With the
+            // length's own error that reaches 5.2e-5 over the sampled inputs, whose paths reach 13.7.
+            { SharedFn::TransmissionRay, "transmission_ray", 18, 3, {}, RAY_DOMAINS, 3e-6, 0.0, RAY_EDGES, 6e-5, 0.0 },
             { SharedFn::WorldThickness,
               "world_thickness",
               14,
