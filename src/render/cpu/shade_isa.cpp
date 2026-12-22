@@ -799,18 +799,20 @@ namespace render::cpu::RASTERMINAL_ISA
                     }
                     sum = sum + (reflected * radiance * falloff * simd::select(facing > 0.0f, visibility, f32x8(0.0f)));
                     sum = sum + transmitted(light, in.l, s, v, *t, radiance * falloff * visibility);
-                    continue;
                 }
-                const m32x8 reached = (facing > 0.0f) & (falloff > 0.0f);
-                f32x8 visibility(0.0f);
-                if (simd::any(reached))
+                else
                 {
-                    visibility = simd::select(
-                        reached, shadow_visibility(f, f.shadow_maps[light.shadow_map], p, surface_normal, facing),
-                        f32x8(0.0f)
-                    );
+                    const m32x8 reached = (facing > 0.0f) & (falloff > 0.0f);
+                    f32x8 visibility(0.0f);
+                    if (simd::any(reached))
+                    {
+                        visibility = simd::select(
+                            reached, shadow_visibility(f, f.shadow_maps[light.shadow_map], p, surface_normal, facing),
+                            f32x8(0.0f)
+                        );
+                    }
+                    sum = sum + (reflected * radiance * falloff * visibility);
                 }
-                sum = sum + (reflected * radiance * falloff * visibility);
             }
             if (ambient_lit)
             {
