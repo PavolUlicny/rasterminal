@@ -32,6 +32,14 @@ namespace allocations
     inline constexpr size_t BIG_BLOCK_EXTRA = 0;
 #endif
 
+    // Microsoft's debug STL allocates a proxy for every container, an empty one too, so code that
+    // reuses its buffers still allocates.
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+    inline constexpr bool EMPTY_CONTAINERS_ALLOCATE = true;
+#else
+    inline constexpr bool EMPTY_CONTAINERS_ALLOCATE = false;
+#endif
+
 #if RASTERMINAL_COUNTS_ALLOCATIONS
     // The allocations of every thread between start and stop, which returns their number.
     void start() noexcept;

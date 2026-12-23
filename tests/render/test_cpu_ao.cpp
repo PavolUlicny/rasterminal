@@ -22,6 +22,7 @@
 #include "src/render/cpu/scene/shade_inputs.h"
 #include "src/render/image.h"
 #include "src/scene/image.h"
+#include "tests/allocations.h"
 #include "tests/render/environments.h"
 
 #include <algorithm>
@@ -38,21 +39,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define RASTERMINAL_TEST_SANITIZED_HEAP 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define RASTERMINAL_TEST_SANITIZED_HEAP 1
-#endif
-#endif
-
-#ifdef RASTERMINAL_TEST_SANITIZED_HEAP
-// The ASan and TSan runtimes of GCC and Clang all export it; GCC ships no header declaring it.
-extern "C" std::size_t __sanitizer_get_current_allocated_bytes();
-#elif defined(__GLIBC__)
-#include <malloc.h>
-#endif
 
 namespace
 {
@@ -498,19 +484,6 @@ namespace
         return std::memcmp(a.data() + (i * 4), b.data() + (i * 4), 4) == 0;
     }
 
-    // Bytes the heap holds allocated, where the C library or the sanitizer reports them.
-    std::optional<size_t> heap_bytes()
-    {
-#ifdef RASTERMINAL_TEST_SANITIZED_HEAP
-        return __sanitizer_get_current_allocated_bytes();
-#elif defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
-        const struct mallinfo2 info = mallinfo2();
-        return info.uordblks + info.hblkhd;
-#else
-        return std::nullopt;
-#endif
-    }
-
     // A unit box standing on the ground at y = -1.5, four units ahead.
     frame::FrameDesc ground_frame(uint32_t width, uint32_t height)
     {
@@ -799,16 +772,16 @@ TEST(cpu_ao, empty)
     frame::FrameDesc nothing = frame_of(size, size, 0.0f);
     const std::unique_ptr<render::Backend> fresh = cpu_backend(pool);
     upload(*fresh, scene);
-    const std::optional<size_t> before = heap_bytes();
+#if RASTERMINAL_COUNTS_ALLOCATIONS
+    const size_t before = allocations::live_bytes();
+#endif
     static_cast<void>(fresh->render(nothing));
-    const std::optional<size_t> after = heap_bytes();
+#if RASTERMINAL_COUNTS_ALLOCATIONS
+    // A first frame allocates its image, 4 bytes per pixel; the planes would add 9 more.
+    ASSERT_TRUE(allocations::live_bytes() < before + (size_t{ size } * size * 6));
+#endif
     ASSERT_FALSE(has_pass(fresh->stats(), "ao"));
     ASSERT_FALSE(has_pass(fresh->stats(), "ao prepass"));
-    // A first frame allocates its image, 4 bytes per pixel; the planes would add 9 more.
-    if (before && after && *after > *before)
-    {
-        ASSERT_TRUE(*after - *before < size_t{ size } * size * 6);
-    }
 }
 
 // AO off renders as on a backend that never ran AO, whatever an earlier frame of the backend did
@@ -942,15 +915,15 @@ TEST(cpu_ao, memory)
     static_cast<void>(cpu->render(on));
     ASSERT_TRUE(cpu->id_at(size / 2, size / 2).has_value());
     ASSERT_TRUE(std::isfinite(cpu->depth_at(size / 2, size / 2)));
-    const std::optional<size_t> held = heap_bytes();
+#if RASTERMINAL_COUNTS_ALLOCATIONS
+    const size_t held = allocations::live_bytes();
+#endif
     static_cast<void>(cpu->render(off));
-    const std::optional<size_t> freed = heap_bytes();
+#if RASTERMINAL_COUNTS_ALLOCATIONS
+    // Depth, normal and raw planes: 9 bytes per pixel.
+    ASSERT_TRUE(held >= allocations::live_bytes() + (size_t{ size } * size * 8));
+#endif
     ASSERT_TRUE(cpu->id_at(size / 2, size / 2).has_value());
-    if (held && freed)
-    {
-        // Depth, normal and raw planes: 9 bytes per pixel.
-        ASSERT_TRUE(*held >= *freed + (size_t{ size } * size * 8));
-    }
 }
 
 // Tiles go to threads in any split, and every split and level draws the same bytes.

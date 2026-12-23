@@ -904,6 +904,10 @@ TEST(cpu_transparency, no_blend_draws)
 TEST(cpu_transparency, arena_reuse)
 {
 #if RASTERMINAL_COUNTS_ALLOCATIONS
+    if constexpr (allocations::EMPTY_CONTAINERS_ALLOCATE)
+    {
+        SKIP("the debug standard library allocates for every container");
+    }
     const prep::PreparedScene scene = layered_scene(layered_glasses());
     frame::FrameDesc opaque = frame_of(WIDTH, HEIGHT);
     add_draw(opaque, 0, 0, frame::DrawClass::Opaque);

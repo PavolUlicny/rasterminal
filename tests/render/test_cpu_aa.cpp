@@ -19,6 +19,7 @@
 #include "src/render/cpu/levels.h"
 #include "src/render/image.h"
 #include "src/scene/scene.h"
+#include "tests/allocations.h"
 #include "tests/render/cpu/probes.h"
 #include "tests/render/cpu/tile_planes.h"
 
@@ -41,21 +42,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define RASTERMINAL_TEST_SANITIZED_HEAP 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define RASTERMINAL_TEST_SANITIZED_HEAP 1
-#endif
-#endif
-
-#ifdef RASTERMINAL_TEST_SANITIZED_HEAP
-// The ASan and TSan runtimes of GCC and Clang all export it; GCC ships no header declaring it.
-extern "C" std::size_t __sanitizer_get_current_allocated_bytes();
-#elif defined(__GLIBC__)
-#include <malloc.h>
-#endif
 
 namespace
 {
@@ -139,18 +125,6 @@ namespace
     bool has_pass(const render::FrameStats &stats, const std::string &name)
     {
         return std::ranges::any_of(stats.passes, [&name](const render::PassTime &p) { return p.pass == name; });
-    }
-
-    std::optional<size_t> heap_bytes()
-    {
-#ifdef RASTERMINAL_TEST_SANITIZED_HEAP
-        return __sanitizer_get_current_allocated_bytes();
-#elif defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
-        const struct mallinfo2 info = mallinfo2();
-        return info.uordblks + info.hblkhd;
-#else
-        return std::nullopt;
-#endif
     }
 
     // The eye at the origin looking down -Z, a solid sRGB `background`, no tone mapping, no lights
@@ -1347,6 +1321,7 @@ TEST(cpu_aa, picks)
 // The FXAA planes exist only while frames run FXAA, and the seam planes only at factor 3.
 TEST(cpu_aa, plane_freed)
 {
+#if RASTERMINAL_COUNTS_ALLOCATIONS
     constexpr uint32_t size = 600;
     const prep::PreparedScene scene = square_scene();
     platform::ThreadPool pool(4);
@@ -1356,28 +1331,25 @@ TEST(cpu_aa, plane_freed)
     f.look.transparent_background = true;
     f.look.fxaa = true;
     static_cast<void>(cpu->render(f));
-    const std::optional<size_t> held = heap_bytes();
+    const size_t held = allocations::live_bytes();
     f.look.fxaa = false;
     static_cast<void>(cpu->render(f));
-    const std::optional<size_t> freed = heap_bytes();
-    if (held && freed)
-    {
-        // The encoded and alpha planes: 5 bytes per output pixel.
-        ASSERT_TRUE(*held >= *freed + (size_t{ size } * size * 5));
-    }
+    const size_t freed = allocations::live_bytes();
+    // The encoded and alpha planes: 5 bytes per output pixel.
+    ASSERT_TRUE(held >= freed + (size_t{ size } * size * 5));
 
     set_factor(f, 3);
     static_cast<void>(cpu->render(f));
-    const std::optional<size_t> seamed = heap_bytes();
+    const size_t seamed = allocations::live_bytes();
     set_factor(f, 2);
     static_cast<void>(cpu->render(f));
-    const std::optional<size_t> unseamed = heap_bytes();
-    if (seamed && unseamed)
-    {
-        // 38 seam columns and 38 seam rows of 600 blocks of 9 samples of 4 floats; the check
-        // counts 36 of them.
-        ASSERT_TRUE(*seamed >= *unseamed + (size_t{ 36 } * 9 * 4 * 4 * size));
-    }
+    const size_t unseamed = allocations::live_bytes();
+    // 38 seam columns and 38 seam rows of 600 blocks of 9 samples of 4 floats; the check
+    // counts 36 of them.
+    ASSERT_TRUE(seamed >= unseamed + (size_t{ 36 } * 9 * 4 * 4 * size));
+#else
+    SKIP("a sanitizer runtime defines the global operator new");
+#endif
 }
 
 // The busy scene at factor 3 with FXAA at 1, 3 and 16 threads, and at the baseline level.

@@ -11,6 +11,7 @@
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
 #include "src/render/image.h"
+#include "tests/allocations.h"
 #include "tests/render/cpu/shared_math_cases.h"
 
 #include <algorithm>
@@ -26,21 +27,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define RASTERMINAL_TEST_SANITIZED_HEAP 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define RASTERMINAL_TEST_SANITIZED_HEAP 1
-#endif
-#endif
-
-#ifdef RASTERMINAL_TEST_SANITIZED_HEAP
-// The ASan and TSan runtimes of GCC and Clang all export it; GCC ships no header declaring it.
-extern "C" std::size_t __sanitizer_get_current_allocated_bytes();
-#elif defined(__GLIBC__)
-#include <malloc.h>
-#endif
 
 namespace
 {
@@ -280,18 +266,6 @@ namespace
         return std::ranges::any_of(
             backend.stats().passes, [&](const render::PassTime &p) { return std::string(p.pass) == name; }
         );
-    }
-
-    std::optional<size_t> heap_bytes()
-    {
-#ifdef RASTERMINAL_TEST_SANITIZED_HEAP
-        return __sanitizer_get_current_allocated_bytes();
-#elif defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
-        const struct mallinfo2 info = mallinfo2();
-        return info.uordblks + info.hblkhd;
-#else
-        return std::nullopt;
-#endif
     }
 
     // A 64 x 64 orthographic frame of a black unlit square whose left edge lies at render x 8.25
@@ -779,6 +753,7 @@ TEST(cpu_overlay, transparent_background)
 // The overlay planes exist only while frames have an overlay.
 TEST(cpu_overlay, overlay_lifetime)
 {
+#if RASTERMINAL_COUNTS_ALLOCATIONS
     const prep::PreparedScene scene = edged_scene();
     constexpr size_t threads = 16;
     platform::ThreadPool pool(threads);
@@ -788,18 +763,18 @@ TEST(cpu_overlay, overlay_lifetime)
     frame::FrameDesc off = on;
     off.look.edges = false;
     static_cast<void>(cpu->render(off));
-    const std::optional<size_t> before = heap_bytes();
+    const size_t before = allocations::live_bytes();
     static_cast<void>(cpu->render(on));
-    const std::optional<size_t> held = heap_bytes();
+    const size_t held = allocations::live_bytes();
     static_cast<void>(cpu->render(off));
-    const std::optional<size_t> freed = heap_bytes();
-    if (before && held && freed)
-    {
-        // Four float planes of a 32 x 32 tile per pool slot.
-        const size_t planes = threads * 4 * 32 * 32 * sizeof(float);
-        ASSERT_TRUE(*held >= *before + planes);
-        ASSERT_TRUE(*held >= *freed + planes);
-    }
+    const size_t freed = allocations::live_bytes();
+    // Four float planes of a 32 x 32 tile per pool slot.
+    const size_t planes = threads * 4 * 32 * 32 * sizeof(float);
+    ASSERT_TRUE(held >= before + planes);
+    ASSERT_TRUE(held >= freed + planes);
+#else
+    SKIP("a sanitizer runtime defines the global operator new");
+#endif
 }
 
 namespace

@@ -213,6 +213,10 @@ TEST(cpu_frame, switching_looks)
 TEST(cpu_frame, repeat_allocates_nothing)
 {
 #if RASTERMINAL_COUNTS_ALLOCATIONS
+    if constexpr (allocations::EMPTY_CONTAINERS_ALLOCATE)
+    {
+        SKIP("the debug standard library allocates for every container");
+    }
     for (const size_t threads : { size_t{ 1 }, size_t{ 4 } })
     {
         platform::ThreadPool pool(threads);
