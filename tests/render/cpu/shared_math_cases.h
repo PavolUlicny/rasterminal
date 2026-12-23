@@ -601,8 +601,9 @@ namespace shared_math_cases
         { 0.02f, 1.0f },
     } };
     // Unit normals: the octants' corners and axes, a fold edge (z = 0) with both signs of zero,
-    // the pole below and a normal in the lower octants.
-    constexpr std::array<Input, 7> OCT_ENCODE_EDGES = { {
+    // the pole below and a normal in the lower octants. Then what normalizing leaves of vectors too
+    // short or too long for it.
+    constexpr std::array<Input, 11> OCT_ENCODE_EDGES = { {
         { 0.0f, 0.0f, 1.0f },
         { 0.0f, 0.0f, -1.0f },
         { 1.0f, 0.0f, 0.0f },
@@ -610,6 +611,10 @@ namespace shared_math_cases
         { 0.70710677f, -0.70710677f, 0.0f },
         { -0.0f, 0.70710677f, -0.70710677f },
         { 0.6f, -0.48f, -0.64f },
+        { 0.0f, 0.0f, 0.0f },
+        { -0.0f, 0.0f, -0.0f },
+        { 0.0f, 0.0f, -3.0f },
+        { -1e30f, 1e30f, -1e30f },
     } };
     // Octahedral coordinates: the center, the corners of the square (the pole below) and points
     // in the outer triangles.
@@ -1957,7 +1962,13 @@ namespace shared_math_cases
         // Octahedral coordinates without the integer grid; ao_oct_encode's bound covers its half step.
         inline DColor ao_oct_encode(const std::array<double, SHARED_INPUTS> &x)
         {
-            const double inv = 1.0 / (std::abs(x[0]) + std::abs(x[1]) + std::abs(x[2]));
+            const double sum = std::abs(x[0]) + std::abs(x[1]) + std::abs(x[2]);
+            // Compared in float, as the function does.
+            if (!(static_cast<float>(sum) > 0.5f && static_cast<float>(sum) < 2.0f))
+            {
+                return {};
+            }
+            const double inv = 1.0 / sum;
             const double px = x[0] * inv;
             const double py = x[1] * inv;
             if (!(x[2] < 0.0))

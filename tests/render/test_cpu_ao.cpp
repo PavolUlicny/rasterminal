@@ -950,7 +950,7 @@ TEST(cpu_ao, values_outside_the_integers)
                 ASSERT_TRUE(best.final == baseline.final);
                 for (size_t i = 0; i < best.final.size(); ++i)
                 {
-                    if (length != 2e19f && best.depth[i] != 0.0f)
+                    if (best.depth[i] != 0.0f)
                     {
                         ASSERT_TRUE(best.final[i] >= 250);
                     }

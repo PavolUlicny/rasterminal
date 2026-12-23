@@ -103,18 +103,24 @@ inline real ao_edge_weight(real plane_distance, real center_depth)
 // The normal prepass stores a unit normal as two 16-bit signed integers: its octahedral
 // coordinates, which the backends multiply by 32767 and convert to integers exactly, since this
 // rounds them to that grid. Values are in [-1, 1]; a normal with z below 0 folds into the outer
-// triangles, and 0 counts as positive there.
+// triangles, and 0 counts as positive there. A vector that could not be normalized, whose
+// components may be NaN, encodes as the normal toward the eye.
 inline real2 ao_oct_encode(real3 n)
 {
     const real one = 1.0f;
-    const real inv = one / ((abs(n.x) + abs(n.y)) + abs(n.z));
+    const real sum = (abs(n.x) + abs(n.y)) + abs(n.z);
+    const real inv = one / sum;
     const real px = n.x * inv;
     const real py = n.y * inv;
     const real fx = (one - abs(py)) * select(px >= 0.0f, one, -one);
     const real fy = (one - abs(px)) * select(py >= 0.0f, one, -one);
     const real ox = select(n.z < 0.0f, fx, px);
     const real oy = select(n.z < 0.0f, fy, py);
-    const real2 grid = real2(floor((ox * 32767.0f) + 0.5f) / 32767.0f, floor((oy * 32767.0f) + 0.5f) / 32767.0f);
+    const real gx = floor((ox * 32767.0f) + 0.5f) / 32767.0f;
+    const real gy = floor((oy * 32767.0f) + 0.5f) / 32767.0f;
+    // A unit vector's sum is 1 to sqrt(3).
+    const mask is_unit = select(sum < 2.0f, sum, 0.0f) > 0.5f;
+    const real2 grid = real2(select(is_unit, gx, 0.0f), select(is_unit, gy, 0.0f));
     return grid;
 }
 

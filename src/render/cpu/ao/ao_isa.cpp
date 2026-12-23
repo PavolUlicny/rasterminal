@@ -314,9 +314,8 @@ namespace render::cpu::HWY_NAMESPACE
                 const m32v smooth = reconstruct::smooth_lanes(frame.style, wide::dot(interpolated, interpolated));
                 const real3 n = wide::normalize(wide::select(smooth, interpolated, geometric));
                 const real2 grid = wide::ao_oct_encode(n);
-                // A normal too long or too short to normalize encodes as NaN, which the clamp removes.
                 const auto code = [](const f32v &v) SIMD_LAMBDA
-                { return simd::trunc_to_i32(simd::floor((wide::clamp(v, -1.0f, 1.0f) * OCT_SCALE) + 0.5f)); };
+                { return simd::trunc_to_i32(simd::floor((v * OCT_SCALE) + 0.5f)); };
                 const i32v x = code(grid.x);
                 const i32v yy = code(grid.y);
                 simd::storeu(ao.normal + plane + column, simd::as_u32((x & 0xFFFF) | (yy << 16)));
