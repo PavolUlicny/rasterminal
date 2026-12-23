@@ -6,7 +6,8 @@ the hot loops of code built for the baseline ISA.
 
 Release builds link with LTO, so object files hold compiler IR rather than machine code; the check
 disassembles the linked binary instead. Each entry in HOT names a demangled function by regular
-expression. Every function matching it must contain at least MIN_PACKED packed instructions: on
+expression. Every function matching it, with the functions of its level that it calls, which one compiler
+inlines and another does not, must contain at least MIN_PACKED packed instructions: on
 x86-64, single-precision or integer AVX instructions on ymm registers in the AVX2 level; on arm64,
 NEON instructions on full 128-bit registers in the NEON level. Every entry must match at least
 one function, so a renamed or fully inlined kernel fails the check instead of passing it silently.
@@ -102,6 +103,8 @@ ARM_FORMAT = re.compile(r"file format (elf64-littleaarch64|mach-o arm64)\b")
 # Instruction lines start with the address and a colon.
 INSTRUCTION = re.compile(r"^\s*[0-9a-f]+:\s*(.*)$")
 FUNC = re.compile(r"^[0-9a-f]+ <(.+)>:$")
+CALL = re.compile(r"^(?:callq?|jmpq?|bl|b)\s+(?:0x)?[0-9a-f]+ <(.+)>$")
+OF_LEVEL = re.compile(rf"\brender::cpu::({LEVEL})::")
 # GCC moves a function's unlikely paths into a separate .cold part, which runs scalar by design.
 COLD = re.compile(r"\[clone \.cold(\.\d+)?\]$")
 
@@ -113,24 +116,34 @@ def functions(binary):
     current = None
     packed = {}
     arithmetic = {}
+    calls = {}
     for line in out.splitlines():
         m = FUNC.match(line)
         if m:
             current = m.group(1)
             packed[current] = 0
             arithmetic[current] = 0
+            calls[current] = set()
             continue
         m = INSTRUCTION.match(line)
         if current is None or not m:
             continue
         insn = m.group(1)
+        call = CALL.match(insn)
+        if call and call.group(1) != current:
+            calls[current].add(call.group(1))
         if arm:
             packed[current] += bool(ARM_PACKED.search(insn) and not ARM_ZEROING.search(insn))
             arithmetic[current] += bool(ARM_ARITHMETIC.search(insn))
         else:
             packed[current] += bool(X86_PACKED.search(insn) and not X86_ZEROING.search(insn))
             arithmetic[current] += bool(X86_ARITHMETIC.search(insn))
-    return packed, arithmetic
+    with_callees = {}
+    for name, n in packed.items():
+        level = OF_LEVEL.search(name)
+        same = {c for c in calls[name] if level and f"render::cpu::{level.group(1)}::" in c}
+        with_callees[name] = n + sum(packed.get(c, 0) for c in same)
+    return with_callees, arithmetic
 
 
 def check(bodies, entries, unit, errors):
