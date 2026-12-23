@@ -290,6 +290,15 @@ namespace render::cpu::HWY_NAMESPACE
             simd::storeu(out + 16, t.third);
         }
 
+        void load_rows3(const float *const *rows, float *out) noexcept
+        {
+            f32v columns[3];
+            simd::load_rows3([rows](int l) SIMD_LAMBDA { return rows[l]; }, columns);
+            for (size_t c = 0; c < 3; ++c)
+            {
+                simd::storeu(out + (8 * c), columns[c]);
+            }
+        }
         void load_rows4(const float *const *rows, float *out) noexcept
         {
             f32v columns[4];
@@ -302,6 +311,12 @@ namespace render::cpu::HWY_NAMESPACE
         void load_pairs(const int32_t *const *rows, int32_t *out) noexcept
         {
             const simd::Pair<i32v> pair = simd::load_pairs([rows](int l) SIMD_LAMBDA { return rows[l]; });
+            simd::storeu(out, pair.first);
+            simd::storeu(out + 8, pair.second);
+        }
+        void load_pairs_f32(const float *const *rows, float *out) noexcept
+        {
+            const simd::Pair<f32v> pair = simd::load_pairs([rows](int l) SIMD_LAMBDA { return rows[l]; });
             simd::storeu(out, pair.first);
             simd::storeu(out + 8, pair.second);
         }
@@ -457,8 +472,10 @@ namespace render::cpu::HWY_NAMESPACE
             .store_masked_f32 = &store_masked_f32,
             .store_masked_i32 = &store_masked_i32,
             .load_deinterleaved3 = &load_deinterleaved3,
+            .load_rows3 = &load_rows3,
             .load_rows4 = &load_rows4,
             .load_pairs = &load_pairs,
+            .load_pairs_f32 = &load_pairs_f32,
             .store_rows8 = &store_rows8,
             .load_interleaved2_f32 = &load_interleaved2_f32,
             .load_interleaved2_i32 = &load_interleaved2_i32,

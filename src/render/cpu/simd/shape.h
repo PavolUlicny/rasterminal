@@ -23,6 +23,25 @@ namespace simd
                 return hn::Combine(df, hn::LoadU(d128, at(first + 4)), hn::LoadU(d128, at(first)));
             }
         }
+        // p[0], p[1], p[2] and 0.
+        SIMD_INLINE hn::Vec<D128> three(const float *p) noexcept
+        {
+            const hn::Half<D128> pair;
+            const hn::Half<decltype(pair)> one;
+            return hn::Combine(d128, hn::ZeroExtendVector(pair, hn::LoadU(one, p + 2)), hn::LoadU(pair, p));
+        }
+        // `blocks` with a block's fourth float 0 instead of read.
+        template <class At> SIMD_INLINE VF blocks3(const At &at, int first) noexcept
+        {
+            if constexpr (PART_LANES == 4)
+            {
+                return three(at(first));
+            }
+            else
+            {
+                return hn::Combine(df, three(at(first + 4)), three(at(first)));
+            }
+        }
         // The first or the second pair of a's and then of b's block, in every block of 4 lanes.
         template <class V> SIMD_INLINE V low_pairs(const V &a, const V &b) noexcept
         {
@@ -47,6 +66,9 @@ namespace simd
             c = low_pairs(t1, t3);
             d = high_pairs(t1, t3);
         }
+        // The type that holds LANES elements of T, float or int32_t.
+        template <class T> using LanesOf = std::conditional_t<std::same_as<T, float>, f32v, i32v>;
+
         // The elements of `low` and then those of `high`.
         template <class T> SIMD_INLINE auto two_pairs(const T *low, const T *high) noexcept
         {
@@ -71,28 +93,45 @@ namespace simd
         }
     }
 
-    template <class At> SIMD_INLINE Pair<i32v> load_pairs(const At &at) noexcept
+    template <class At> SIMD_INLINE void load_rows3(const At &at, f32v (&out)[3]) noexcept
     {
-        using detail::di;
+        for (int k = 0; k < detail::PARTS; ++k)
+        {
+            const int l = k * detail::PART_LANES;
+            detail::VF row[4] = { detail::blocks3(at, l), detail::blocks3(at, l + 1), detail::blocks3(at, l + 2),
+                                  detail::blocks3(at, l + 3) };
+            detail::transpose4(row[0], row[1], row[2], row[3]);
+            for (int c = 0; c < 3; ++c)
+            {
+                out[c].v[k] = row[c];
+            }
+        }
+    }
+
+    template <class At> SIMD_INLINE auto load_pairs(const At &at) noexcept
+    {
         using detail::two_pairs;
-        Pair<i32v> r;
+        using T = std::remove_cvref_t<decltype(*at(0))>;
+        const hn::Rebind<T, detail::DF> d;
+        using P = hn::Vec<decltype(d)>;
+        Pair<detail::LanesOf<T>> r;
         for (int k = 0; k < detail::PARTS; ++k)
         {
             const int l = k * detail::PART_LANES;
             if constexpr (detail::PART_LANES == 4)
             {
-                const detail::VI a = two_pairs(at(l), at(l + 1));
-                const detail::VI b = two_pairs(at(l + 2), at(l + 3));
-                r.first.v[k] = hn::ConcatEven(di, b, a);
-                r.second.v[k] = hn::ConcatOdd(di, b, a);
+                const P a = two_pairs(at(l), at(l + 1));
+                const P b = two_pairs(at(l + 2), at(l + 3));
+                r.first.v[k] = hn::ConcatEven(d, b, a);
+                r.second.v[k] = hn::ConcatOdd(d, b, a);
             }
             else
             {
                 // Shuffles within blocks: ConcatEven crosses them, which costs more.
-                const detail::VI a = hn::Combine(di, two_pairs(at(l + 4), at(l + 5)), two_pairs(at(l), at(l + 1)));
-                const detail::VI b = hn::Combine(di, two_pairs(at(l + 6), at(l + 7)), two_pairs(at(l + 2), at(l + 3)));
-                const detail::VI even_odd_a = hn::Per4LaneBlockShuffle<3, 1, 2, 0>(a);
-                const detail::VI even_odd_b = hn::Per4LaneBlockShuffle<3, 1, 2, 0>(b);
+                const P a = hn::Combine(d, two_pairs(at(l + 4), at(l + 5)), two_pairs(at(l), at(l + 1)));
+                const P b = hn::Combine(d, two_pairs(at(l + 6), at(l + 7)), two_pairs(at(l + 2), at(l + 3)));
+                const P even_odd_a = hn::Per4LaneBlockShuffle<3, 1, 2, 0>(a);
+                const P even_odd_b = hn::Per4LaneBlockShuffle<3, 1, 2, 0>(b);
                 r.first.v[k] = detail::low_pairs(even_odd_a, even_odd_b);
                 r.second.v[k] = detail::high_pairs(even_odd_a, even_odd_b);
             }

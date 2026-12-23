@@ -36,6 +36,7 @@
 #include <cstring>
 #include <limits>
 #include <numbers>
+#include <type_traits>
 
 // cppcheck cannot read Highway's headers in reasonable time. Without them it sees one level, whose
 // namespace is named HWY_NAMESPACE.

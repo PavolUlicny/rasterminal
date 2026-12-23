@@ -22,7 +22,8 @@
 // - f64v holds LANES doubles, for sums that must not round to f32's precision. Its max is f32v's.
 // - A function argument `at` or `to` gives the address of each lane's row:
 //   load_rows4(at, out) puts at(i)[c] in lane i of out[c], for floats.
-//   load_pairs(at) puts at(i)[0] in `first` and at(i)[1] in `second`, for int32_t.
+//   load_rows3(at, out) does so for three floats and reads no fourth.
+//   load_pairs(at) puts at(i)[0] in `first` and at(i)[1] in `second`, for floats or int32_t.
 //   store_rows8(to, column) writes lane i of the 8 columns to the 32 bytes from to(i) on, a void *.
 //   Where two rows overlap, the order of their writes is unspecified.
 // - store_interleaved2(p, a, b) writes a's lane i to p[2 i] and b's to p[2 i + 1], and

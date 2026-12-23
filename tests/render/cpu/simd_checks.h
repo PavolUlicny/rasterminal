@@ -144,9 +144,11 @@ namespace render::cpu::checks
         // Lane i of out, out + 8 and out + 16 is p[3 i], p[3 i + 1] and p[3 i + 2].
         void (*load_deinterleaved3)(const float *p, float *out) noexcept = nullptr;
         // Lane i of out + 8 c is rows[i][c].
+        void (*load_rows3)(const float *const *rows, float *out) noexcept = nullptr;
         void (*load_rows4)(const float *const *rows, float *out) noexcept = nullptr;
         // Lane i of out and out + 8 is rows[i][0] and rows[i][1].
         void (*load_pairs)(const int32_t *const *rows, int32_t *out) noexcept = nullptr;
+        void (*load_pairs_f32)(const float *const *rows, float *out) noexcept = nullptr;
         // rows[i][c] = columns[8 c + i] for c below 8.
         void (*store_rows8)(uint32_t *const *rows, const uint32_t *columns) noexcept = nullptr;
         // Lane i of out and out + 8 is p[2 i] and p[2 i + 1].

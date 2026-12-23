@@ -431,12 +431,24 @@ namespace simd
             }
         }
     }
-    template <class At> SIMD_INLINE Pair<i32v> load_pairs(const At &at) noexcept
+    template <class At> SIMD_INLINE void load_rows3(const At &at, f32v (&out)[3]) noexcept
     {
-        Pair<i32v> r;
         for (int i = 0; i < LANES; ++i)
         {
-            const int32_t *pair = at(i);
+            const float *row = at(i);
+            for (int c = 0; c < 3; ++c)
+            {
+                out[c].v[i] = row[c];
+            }
+        }
+    }
+    template <class At> SIMD_INLINE auto load_pairs(const At &at) noexcept
+    {
+        using T = std::remove_cvref_t<decltype(*at(0))>;
+        Pair<std::conditional_t<std::same_as<T, float>, f32v, i32v>> r;
+        for (int i = 0; i < LANES; ++i)
+        {
+            const T *pair = at(i);
             r.first.v[i] = pair[0];
             r.second.v[i] = pair[1];
         }

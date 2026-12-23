@@ -737,6 +737,10 @@ TEST(simd, rows_move_between_memory_and_lanes)
     }
     floats[5] = -0.0f;
     floats[18] = std::bit_cast<float>(0x7fc12345u);
+    std::array<float, 24> threes{};
+    std::ranges::copy_n(floats.begin(), 24, threes.begin());
+    std::array<float, 16> pairs{};
+    std::ranges::copy_n(floats.begin() + 4, 16, pairs.begin());
     std::iota(ints.begin(), ints.end(), -7);
     std::iota(columns.begin(), columns.end(), 0x89abcdefu);
     // Lanes take their rows in any order.
@@ -744,23 +748,33 @@ TEST(simd, rows_move_between_memory_and_lanes)
     for (const Edge edge : { Edge::Start, Edge::End })
     {
         const GuardedArray<float> guarded_f(floats, edge);
+        const GuardedArray<float> guarded_3(threes, edge);
+        const GuardedArray<float> guarded_2(pairs, edge);
         const GuardedArray<int32_t> guarded_i(ints, edge);
         for (const Kernels *level : render::cpu::available_kernels())
         {
             const SimdOps &ops = simd_ops_at(*level);
             const GuardedArray<uint32_t> stored(std::array<uint32_t, 64>{}, edge);
             std::array<const float *, 8> rows_f{};
+            std::array<const float *, 8> rows_3{};
+            std::array<const float *, 8> rows_2{};
             std::array<const int32_t *, 8> rows_i{};
             std::array<uint32_t *, 8> rows_u{};
             for (size_t lane = 0; lane < 8; ++lane)
             {
                 rows_f.at(lane) = guarded_f.data() + (4 * order.at(lane));
+                rows_3.at(lane) = guarded_3.data() + (3 * order.at(lane));
+                rows_2.at(lane) = guarded_2.data() + (2 * order.at(lane));
                 rows_i.at(lane) = guarded_i.data() + (2 * order.at(lane));
                 rows_u.at(lane) = stored.data() + (8 * order.at(lane));
             }
             std::array<float, 32> got_f{};
+            std::array<float, 24> got_3{};
+            std::array<float, 16> got_2{};
             std::array<int32_t, 16> got_i{};
             ops.load_rows4(rows_f.data(), got_f.data());
+            ops.load_rows3(rows_3.data(), got_3.data());
+            ops.load_pairs_f32(rows_2.data(), got_2.data());
             ops.load_pairs(rows_i.data(), got_i.data());
             ops.store_rows8(rows_u.data(), columns.data());
             for (size_t lane = 0; lane < 8; ++lane)
@@ -769,9 +783,14 @@ TEST(simd, rows_move_between_memory_and_lanes)
                 {
                     ASSERT_EQ(bits(got_f.at((8 * c) + lane)), bits(floats.at((4 * order.at(lane)) + c)));
                 }
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    ASSERT_EQ(bits(got_3.at((8 * c) + lane)), bits(threes.at((3 * order.at(lane)) + c)));
+                }
                 for (size_t c = 0; c < 2; ++c)
                 {
                     ASSERT_EQ(got_i.at((8 * c) + lane), ints.at((2 * order.at(lane)) + c));
+                    ASSERT_EQ(bits(got_2.at((8 * c) + lane)), bits(pairs.at((2 * order.at(lane)) + c)));
                 }
                 for (size_t c = 0; c < 8; ++c)
                 {
