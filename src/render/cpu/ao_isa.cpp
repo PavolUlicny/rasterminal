@@ -221,8 +221,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    void
-    ao_prepass_tile(const ShadeFrame &frame, const AoFrame &ao, const TileJob &job) noexcept
+    void ao_prepass_tile(const ShadeFrame &frame, const AoFrame &ao, const TileJob &job) noexcept
     {
         NormalLanes lanes{};
         std::array<uint64_t, 8> lane_keys{};
@@ -427,8 +426,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void
-    ao_denoise_tile(const AoFrame &ao, const TileJob &job, float *halo, uint8_t *codes) noexcept
+    void ao_denoise_tile(const AoFrame &ao, const TileJob &job, float *halo, uint8_t *codes) noexcept
     {
         constexpr size_t plane_floats = size_t{ AO_HALO_STRIDE } * AO_HALO_ROWS;
         float *halo_x = halo;

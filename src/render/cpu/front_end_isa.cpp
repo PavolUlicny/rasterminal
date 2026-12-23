@@ -678,8 +678,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    size_t
-    setup_triangles(const FrontFrame &frame, const SetupJob &job, SetupBins &bins) noexcept
+    size_t setup_triangles(const FrontFrame &frame, const SetupJob &job, SetupBins &bins) noexcept
     {
         const Emitter emit(frame, job, bins);
         const simd::i32x8 lanes = simd::load(lane_index);

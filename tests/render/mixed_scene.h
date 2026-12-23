@@ -153,7 +153,9 @@ namespace mixed_scene
                                  static_cast<float>(-std::sin(theta) * std::sin(phi)) };
                 p.positions.push_back(n);
                 p.normals.push_back(n);
-                p.tangents.emplace_back(static_cast<float>(-std::sin(phi)), 0.0f, static_cast<float>(-std::cos(phi)), 1.0f);
+                p.tangents.emplace_back(
+                    static_cast<float>(-std::sin(phi)), 0.0f, static_cast<float>(-std::cos(phi)), 1.0f
+                );
                 p.uvs[0].emplace_back(
                     2.0f * static_cast<float>(s) / static_cast<float>(segments),
                     1.0f - (static_cast<float>(r) / static_cast<float>(rings))
@@ -329,7 +331,9 @@ namespace mixed_scene
         for (int i = 0; i < 40; ++i)
         {
             const float a = static_cast<float>(i) * 0.7f;
-            cloud.positions.emplace_back(std::cos(a) * 0.9f, (static_cast<float>(i) / 20.0f) - 1.0f, std::sin(a) * 0.9f);
+            cloud.positions.emplace_back(
+                std::cos(a) * 0.9f, (static_cast<float>(i) / 20.0f) - 1.0f, std::sin(a) * 0.9f
+            );
         }
         const uint32_t points = add_mesh(scene, std::move(cloud));
         prep::PreparedPrimitive web;

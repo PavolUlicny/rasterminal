@@ -708,8 +708,7 @@ namespace render::cpu::RASTERMINAL_ISA
 
     // The blocks inside the tile, finished as average_seam finishes the rest, and the tile's part
     // of the blocks across its edges into the seam planes.
-    void
-    average_tile(const ShadeFrame &f, const TileJob &tile, const TileRadiance &samples) noexcept
+    void average_tile(const ShadeFrame &f, const TileJob &tile, const TileRadiance &samples) noexcept
     {
         const Output &o = f.output;
         const uint32_t n = o.supersample;

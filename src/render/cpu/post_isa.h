@@ -4,8 +4,7 @@
 // them. Include it inside a per-ISA source's level namespace after shared_math.h, raster.h,
 // shading.h and isa.h; kernels_isa.cpp exports the kernels through that level's table.
 
-void
-average_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &samples) noexcept;
+void average_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &samples) noexcept;
 void average_seam(const Output &output, uint32_t seam, bool row) noexcept;
 void fxaa_tile(const Output &output, uint32_t x, uint32_t y) noexcept;
 void fill_word_tables(int32_t *rg, int32_t *b) noexcept;

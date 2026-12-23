@@ -2654,8 +2654,7 @@ namespace render::cpu::RASTERMINAL_ISA
     // An inspection view, or else the style and flat shading, pick the variant per tile, and edges
     // and the back-face highlight add the overlay pass, or the Wireframe style its lines. Unlit and
     // the base color and UV checker views have no flat variant, as they read no shading normal.
-    void
-    shade_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
+    void shade_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
         switch (frame.inspect)
         {
@@ -2729,8 +2728,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void
-    shade_fragments(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept
+    void shade_fragments(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept
     {
         const bool flat = frame.flat_shading;
         switch (frame.style)
@@ -3361,8 +3359,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    void
-    composite_tile(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
+    void composite_tile(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
         if (f.output.supersample == 1 && f.output.alpha == nullptr)
         {
@@ -3403,8 +3400,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void
-    environment_probe(const ShadeEnvironment &env, EnvironmentProbe probe, const SharedArrays &arrays) noexcept
+    void environment_probe(const ShadeEnvironment &env, EnvironmentProbe probe, const SharedArrays &arrays) noexcept
     {
         for (size_t first = 0; first < arrays.count; first += 8)
         {
@@ -3460,8 +3456,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void
-    texture_probe(const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays) noexcept
+    void texture_probe(const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays) noexcept
     {
         ShadeSlot slot;
         slot.texture = &texture;
@@ -3493,8 +3488,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void
-    shadow_probe(const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays) noexcept
+    void shadow_probe(const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays) noexcept
     {
         for (size_t first = 0; first < arrays.count; first += 8)
         {

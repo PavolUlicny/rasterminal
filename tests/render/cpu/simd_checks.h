@@ -116,28 +116,19 @@ namespace render::cpu::checks
             SimdOp op, const uint32_t *m, const uint32_t *a, const uint32_t *b, uint32_t *out, size_t count, int shift
         ) noexcept = nullptr;
         // Eight lanes: out[i] = base[index[i]].
-        void (*gather_f32)(const float *base, const int32_t *index, float *out) noexcept =
-            nullptr;
-        void (*gather_i32)(const int32_t *base, const int32_t *index, int32_t *out) noexcept =
-            nullptr;
+        void (*gather_f32)(const float *base, const int32_t *index, float *out) noexcept = nullptr;
+        void (*gather_i32)(const int32_t *base, const int32_t *index, int32_t *out) noexcept = nullptr;
         // Eight lanes: out[i] = base[index[i]] and out[i + 8] = base[index[i] + 1].
-        void (*gather_pair_f32)(const float *base, const int32_t *index, float *out) noexcept =
-            nullptr;
-        void (*gather_pair_i32)(
-            const int32_t *base, const int32_t *index, int32_t *out
-        ) noexcept = nullptr;
+        void (*gather_pair_f32)(const float *base, const int32_t *index, float *out) noexcept = nullptr;
+        void (*gather_pair_i32)(const int32_t *base, const int32_t *index, int32_t *out) noexcept = nullptr;
         // Eight lanes: dst[i] = src[i] where mask[i] < 0.
-        void (*store_masked_f32)(float *dst, const int32_t *mask, const float *src) noexcept =
-            nullptr;
-        void (*store_masked_i32)(
-            int32_t *dst, const int32_t *mask, const int32_t *src
-        ) noexcept = nullptr;
+        void (*store_masked_f32)(float *dst, const int32_t *mask, const float *src) noexcept = nullptr;
+        void (*store_masked_i32)(int32_t *dst, const int32_t *mask, const int32_t *src) noexcept = nullptr;
         // Lane i of out, out + 8 and out + 16 is p[3 i], p[3 i + 1] and p[3 i + 2].
         void (*load_deinterleaved3)(const float *p, float *out) noexcept = nullptr;
         // The length of (3, 4, 12) through the global double ::length of src/math/dlinalg.h and
         // through the shared math's scalar and wide length, called from the same namespace.
-        void (*lengths)(double *global, float *shared_scalar, float *shared_wide) noexcept =
-            nullptr;
+        void (*lengths)(double *global, float *shared_scalar, float *shared_wide) noexcept = nullptr;
     };
 } // namespace render::cpu::checks
 

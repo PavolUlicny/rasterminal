@@ -15,9 +15,7 @@ namespace render::cpu::checks
         // The two words of a texel of radiance `rgb` and transmittance `t`.
         void (*pack)(const float *rgb, const float *t, uint32_t *words) noexcept = nullptr;
         // Every texel of levels[level] from levels[level - 1] through tent_downsample_row.
-        void (*downsample)(
-            uint32_t *texels, const BackdropLevel *levels, uint32_t level
-        ) noexcept = nullptr;
+        void (*downsample)(uint32_t *texels, const BackdropLevel *levels, uint32_t level) noexcept = nullptr;
         // backdrop_sample at level-0 position (x, y) and `lod`: radiance in out[0] to out[2] and
         // transmittance in out[3] to out[5].
         void (*sample)(

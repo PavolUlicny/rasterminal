@@ -4,7 +4,5 @@
 // level namespace after raster.h, shading.h, kernels.h and isa.h; kernels_isa.cpp exports them
 // through that level's table.
 
-void
-store_backdrop(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept;
-void
-backdrop_mip_rows(const Backdrop &backdrop, uint32_t level, uint32_t first, uint32_t end) noexcept;
+void store_backdrop(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept;
+void backdrop_mip_rows(const Backdrop &backdrop, uint32_t level, uint32_t first, uint32_t end) noexcept;
