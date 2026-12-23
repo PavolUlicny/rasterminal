@@ -43,8 +43,9 @@ COFF_COMDAT = re.compile(r"^AUX scnlen .* comdat (\d+)$")
 COFF_EXTERNAL = 2
 COFF_NO_DUPLICATES = 1
 # Floating-point and vector constants, string literals and MinGW's pointers to imported data. The
-# name states the contents, so the copies are the same whichever object they come from.
-COFF_CONSTANT = re.compile(r"^(__(real|xmm|ymm|zmm)@|\?\?_C@_|\.refptr\.)")
+# name states the contents, so the copies are the same whichever object they come from. So are those
+# of the flag Microsoft's <wchar.h> defines in every object that includes it.
+COFF_CONSTANT = re.compile(r"^(__(real|xmm|ymm|zmm)@|\?\?_C@_|\.refptr\.|_Avx2WmemEnabledWeakValue$)")
 CALLING_CONVENTIONS = ("__cdecl ", "__vectorcall ", "__thiscall ", "__stdcall ", "__fastcall ")
 MACHO_MAGIC = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe")
 
