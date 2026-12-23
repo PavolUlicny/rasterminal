@@ -12,7 +12,7 @@
 // raster covers and the other passes rebuild in the same arithmetic.
 // Needs: data/frame.h, data/materials.h, data/scene.h, data/tile.h, data/triangles.h,
 // Needs: src/math/linalg.h, src/prep/material.h, src/prep/prepared_scene.h,
-// Needs: <algorithm>, <iterator>, <limits>, <utility>
+// Needs: <algorithm>, <iterator>, <utility>
 
 #include "src/render/cpu/geometry/subpixel.h" // IWYU pragma: export
 #include "src/render/cpu/math/shared_math.h"  // IWYU pragma: export
@@ -127,8 +127,7 @@ namespace reconstruct
     // others take the triangle's geometric normal.
     inline simd::m32v smooth_lanes(const StylePart &style, const f32v &squared) noexcept
     {
-        const float above = style.flat_shading ? std::numeric_limits<float>::infinity() : wide::MIN_NORMAL_SQUARED;
-        return squared > f32v(above);
+        return wide::normal_usable(style.flat_shading ? f32v(0.0f) : squared);
     }
 
     // NDC x of the centers of pixel columns `x`, and NDC y of the center of row `y`, from

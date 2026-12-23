@@ -413,6 +413,17 @@ namespace render::cpu
             return true;
         }
 
+        // The power of two that takes the largest element of a 3x3 of these columns to [1, 2), as in
+        // cofactors_of (surface.slang).
+        float normal_scale(const vec3 &a, const vec3 &b, const vec3 &c) noexcept
+        {
+            const auto largest_of = [](const vec3 &v)
+            { return std::max({ std::abs(v.x), std::abs(v.y), std::abs(v.z) }); };
+            const float largest = std::max({ largest_of(a), largest_of(b), largest_of(c) });
+            const uint32_t exponent = std::bit_cast<uint32_t>(largest) & 0x7F800000U;
+            return std::bit_cast<float>(0x7F000000U - std::min(exponent, 0x7E800000U));
+        }
+
         // Throws as vertex_streams does.
         ShadeInstance shade_instance(
             const frame::FrameDesc &frame,
@@ -463,9 +474,13 @@ namespace render::cpu
                 s.rows[r][3] = local.m[3][r] = row.w;
             }
             // The cofactor rows are the cross products of the matrix's columns.
-            const vec3 a = { s.rows[0][0], s.rows[1][0], s.rows[2][0] };
-            const vec3 b = { s.rows[0][1], s.rows[1][1], s.rows[2][1] };
-            const vec3 c = { s.rows[0][2], s.rows[1][2], s.rows[2][2] };
+            vec3 a = { s.rows[0][0], s.rows[1][0], s.rows[2][0] };
+            vec3 b = { s.rows[0][1], s.rows[1][1], s.rows[2][1] };
+            vec3 c = { s.rows[0][2], s.rows[1][2], s.rows[2][2] };
+            const float scale = normal_scale(a, b, c);
+            a = a * scale;
+            b = b * scale;
+            c = c * scale;
             const std::array<vec3, 3> cofactor = { cross(b, c), cross(c, a), cross(a, b) };
             s.determinant_sign = dot(a, cofactor[0]) < 0.0f ? -1.0f : 1.0f;
             for (size_t r = 0; r < 3; ++r)

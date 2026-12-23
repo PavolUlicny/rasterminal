@@ -426,17 +426,13 @@ struct VertexNormal
 // `normal` indexes the corners' normals: the primitive-local corners plus Primitive::first_normal.
 VertexNormal vertex_normal(Instance instance, uint3 normal, Corners c, float3 p0, float3 p1, float3 p2)
 {
-    const float3 r0 = instance.rows[0].xyz;
-    const float3 r1 = instance.rows[1].xyz;
-    const float3 r2 = instance.rows[2].xyz;
     VertexNormal out;
     out.interpolated = (asfloat(normals.Load3(normal.x * 12)) * c.b.x) +
                        (asfloat(normals.Load3(normal.y * 12)) * c.b.y) +
                        (asfloat(normals.Load3(normal.z * 12)) * c.b.z);
-    out.carried = float3(dot(cross(r1, r2), out.interpolated), dot(cross(r2, r0), out.interpolated),
-                         dot(cross(r0, r1), out.interpolated));
+    out.carried = carried_normal(cofactors_of(instance), out.interpolated);
     out.geometric = cross(p1 - p0, p2 - p0);
-    out.smooth = !FLAT_SHADING && dot(out.carried, out.carried) > MIN_NORMAL_SQUARED;
+    out.smooth = !FLAT_SHADING && normal_usable(dot(out.carried, out.carried));
     return out;
 }
 
@@ -610,7 +606,7 @@ float3 mapped_normal(Triangle t, Material m, VertexNormal normal, float3 n)
         const float3 r0 = t.instance.rows[0].xyz;
         const float3 r1 = t.instance.rows[1].xyz;
         const float3 r2 = t.instance.rows[2].xyz;
-        const float handed = dot(r0, cross(r1, r2)) < 0.0 ? -1.0 : 1.0;
+        const float handed = dot(r0, cofactors_of(t.instance).rows[0]) < 0.0 ? -1.0 : 1.0;
         const float3 turned = float3(dot(r0, tangent.xyz), dot(r1, tangent.xyz), dot(r2, tangent.xyz)) * handed;
         // MikkTSpace's per-pixel form reads the interpolated normal and tangent at their lengths in
         // the mesh, so the instance's matrices may turn them but not scale them. Flat shading's
@@ -779,11 +775,12 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     float3 ray = float3(0.0, 0.0, 0.0);
     if (transmissive && has_layer(fetched.mask, LAYER_VOLUME))
     {
-        const float3 r0 = instance.rows[0].xyz;
-        const float3 r1 = instance.rows[1].xyz;
-        const float3 r2 = instance.rows[2].xyz;
+        const Cofactors cofactors = cofactors_of(instance);
         const float3 d = refraction_direction(s.n, s.v, s.ior);
-        s.path = world_thickness(s.thickness, cross(r1, r2), cross(r2, r0), cross(r0, r1), dot(r0, cross(r1, r2)), d);
+        // The power of two in the cofactors divides out.
+        const float determinant = dot(instance.rows[0].xyz, cofactors.rows[0]);
+        s.path = world_thickness(
+            s.thickness, cofactors.rows[0], cofactors.rows[1], cofactors.rows[2], determinant, d);
         ray = d * s.path;
     }
 

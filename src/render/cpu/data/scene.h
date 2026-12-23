@@ -29,7 +29,9 @@ namespace render::cpu
         const ShadeMaterial *material = nullptr;
         // Local to camera-relative world: a row-major 3x4 (frame::InstanceTransform).
         float rows[3][4] = {};
-        // The cofactor matrix of the upper 3x3, row-major: normals transform by it.
+        // The cofactor matrix of the upper 3x3, row-major: normals transform by it. The 3x3 is
+        // first scaled by a power of two to elements near 1, which keeps the normals' lengths in a
+        // float's range at any scale.
         float normal_rows[3][3] = {};
         float determinant_sign = 1.0f; // of the upper 3x3, -1 for a mirroring transform
         // Local to clip space, row-major 4x4 (rows x, y, z, w; only points and lines read z).

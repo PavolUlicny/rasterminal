@@ -139,7 +139,8 @@ namespace shading
             cofactor[r] = real3(row[0], row[1], row[2]);
         }
         simd::load_rows3([&](int l) SIMD_LAMBDA -> const float * { return t.in[l]->rows[0]; }, row);
-        // The first row against the cofactor matrix's first, cross(row 1, row 2).
+        // The first row against the cofactor matrix's first, cross(row 1, row 2). The power of two
+        // that the cofactors hold divides out.
         const f32v determinant = ((row[0] * cofactor[0].x) + (row[1] * cofactor[0].y)) + (row[2] * cofactor[0].z);
         return wide::world_thickness(thickness, cofactor[0], cofactor[1], cofactor[2], determinant, d);
     }

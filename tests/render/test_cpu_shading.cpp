@@ -2306,6 +2306,51 @@ TEST(cpu_shading, short_vertex_normals)
     }
 }
 
+// An instance's scale does not reach the shading normal, on either backend.
+TEST(cpu_shading, normals_at_any_scale)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    const vec3 tilted = normalize(vec3{ 0.6f, 0.3f, 1.0f });
+    const auto images = [&](float scale)
+    {
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of(quad(-2.0f, 1.0f)));
+        scene.materials.emplace_back();
+        prep::PreparedPrimitive &primitive = scene.meshes[0].primitives[0];
+        primitive.normals.assign(4, tilted);
+        for (vec3 &p : primitive.positions)
+        {
+            p = p * (1.0f / scale);
+        }
+        frame::FrameDesc f = frame_of(48, 48);
+        const frame::InstanceTransform placed = {
+            { { { scale, 0.0f, 0.0f, 0.0f }, { 0.0f, scale, 0.0f, 0.0f }, { 0.0f, 0.0f, scale, 0.0f } } }
+        };
+        add_draw(f, 0, 0, placed);
+        f.lights.push_back(directional({ -0.7f, -0.3f, -0.5f }, 2.0f));
+        frame::FrameDesc occluded = f;
+        occluded.look.ao = true;
+        occluded.ao_radius = 0.5f;
+        upload(*cpu, scene);
+        upload(*gpu, scene);
+        return std::array{ bytes_of(cpu->render(f)), bytes_of(gpu->render(f)), bytes_of(cpu->render(occluded)),
+                           bytes_of(gpu->render(occluded)) };
+    };
+    const auto unscaled = images(1.0f);
+    for (const float scale : { 1e-12f, 1e-8f, 1e10f, 1e15f })
+    {
+        const auto scaled = images(scale);
+        for (size_t i = 0; i < scaled.size(); ++i)
+        {
+            ASSERT_TRUE(std::ranges::equal(
+                scaled.at(i), unscaled.at(i), [](uint8_t p, uint8_t q) { return std::abs(int{ p } - int{ q }) <= 1; }
+            ));
+        }
+    }
+}
+
 namespace
 {
     // A one-level RGBA8 image of `size` texels square, every one `texel`.

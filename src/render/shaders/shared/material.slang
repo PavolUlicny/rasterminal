@@ -1,9 +1,16 @@
 // Material evaluation: the specular-glossiness BRDF and image lighting, tangent-space normal
 // mapping, occlusion strength and resolved opacity. Needs brdf.slang and ibl.slang before it.
 
-// An interpolated vertex normal of a squared length up to this has canceled out or is too short to
-// normalize, and the surface takes its triangle's geometric normal.
+// The squared lengths a float can normalize lie between these.
 static const sreal MIN_NORMAL_SQUARED = 1e-30f;
+static const sreal MAX_NORMAL_SQUARED = 1e38f;
+
+// Whether an interpolated vertex normal of squared length `squared` can be normalized. One that
+// has canceled out cannot, and the surface takes its triangle's geometric normal.
+inline mask normal_usable(real squared)
+{
+    return select(squared < MAX_NORMAL_SQUARED, squared, 0.0f) > MIN_NORMAL_SQUARED;
+}
 
 // KHR_materials_pbrSpecularGlossiness: F0 is the specular color and the diffuse color loses
 // what the strongest specular channel reflects, c_diff = diffuse (1 - max(F0)). The glTF Sample

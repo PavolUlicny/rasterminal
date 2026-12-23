@@ -146,15 +146,11 @@ void ao_prepass(uint3 id: SV_DispatchThreadID)
         const float3 p1 = transformed(instance, position_of(vertices.y));
         const float3 p2 = transformed(instance, position_of(vertices.z));
         const Corners c = corners_of(clip, p0, p1, p2, id.xy);
-        const float3 r0 = instance.rows[0].xyz;
-        const float3 r1 = instance.rows[1].xyz;
-        const float3 r2 = instance.rows[2].xyz;
         const float3 interpolated = (asfloat(normals.Load3(normal.x * 12)) * c.b.x) +
                                     (asfloat(normals.Load3(normal.y * 12)) * c.b.y) +
                                     (asfloat(normals.Load3(normal.z * 12)) * c.b.z);
-        const float3 carried = float3(dot(cross(r1, r2), interpolated), dot(cross(r2, r0), interpolated),
-                                      dot(cross(r0, r1), interpolated));
-        const float3 surface = !FLAT_SHADING && dot(carried, carried) > MIN_NORMAL_SQUARED ? carried : cross(p1 - p0, p2 - p0);
+        const float3 carried = carried_normal(cofactors_of(instance), interpolated);
+        const float3 surface = !FLAT_SHADING && normal_usable(dot(carried, carried)) ? carried : cross(p1 - p0, p2 - p0);
         const float3 turned = float3(dot(f.view[0].xyz, surface), dot(f.view[1].xyz, surface), dot(f.view[2].xyz, surface));
         n = normalize(turned) * c.facing;
     }
