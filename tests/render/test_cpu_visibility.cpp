@@ -1702,6 +1702,42 @@ TEST(cpu_front_end, rejects)
     }
 }
 
+// One vertex near the eye and others about 2^30 times farther: rounding bends the clipped polygon
+// until a plane crosses more than two of its edges, and it would take nine vertices.
+TEST(cpu_front_end, drops_triangles_that_clip_to_too_many_vertices)
+{
+    const std::vector<Triangle> bent = {
+        { vec3{ 149495.953f, 30433.9219f, -715.774109f }, vec3{ -26.5115032f, 19.1438618f, 0.0713034645f },
+          vec3{ -835872448.0f, -2.2868608e+09f, -4171085.0f } },
+        { vec3{ -6.7162921e+09f, 1.30297815e+10f, -7977379.5f }, vec3{ -11.3937178f, 15.4616365f, -0.0023346555f },
+          vec3{ 161632.656f, -10584.8193f, -703.344116f } },
+        { vec3{ 16.5998211f, 16.2122459f, 0.030693613f }, vec3{ -1654617.88f, 315181.562f, -8501.5625f },
+          vec3{ 5.0456704e+09f, -9.71570381e+09f, -24630110.0f } },
+        { vec3{ 10.2915573f, -5.32797718f, -0.00577542093f }, vec3{ -4.7392664f, -2.09777355f, -0.0207199398f },
+          vec3{ 2.18452966e+09f, -2.27048294e+09f, -1001929.0f } },
+    };
+    std::vector<vec3> positions;
+    for (const Triangle &t : bent)
+    {
+        positions.insert(positions.end(), t.begin(), t.end());
+    }
+    std::vector<uint32_t> indices(positions.size());
+    std::iota(indices.begin(), indices.end(), 0U);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ primitive_of(positions, indices) }));
+    frame::FrameDesc f = frame_of(64, 48);
+    add_draw(f, { .instances = { place({}) }, .nodes = { 0 } });
+    platform::ThreadPool pool(1);
+    for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
+    {
+        render::cpu::FrontEnd front;
+        front.run(f, &scene, 64, 48, *kernels, pool);
+        const size_t tiles = size_t{ front.tiles_x() } * front.tiles_y();
+        ASSERT_EQ(front.chunks().size(), size_t{ 1 });
+        ASSERT_EQ(front.chunks()[0].tile_start[tiles], 0U);
+    }
+}
+
 // A vertex halfway between two 1/256 pixel steps takes the even one, on both sides of 0, in the
 // wide transform and in the scalar one of clipped triangles.
 TEST(cpu_front_end, ties_round_to_even)

@@ -362,13 +362,19 @@ namespace render::cpu::reference
                 const vec4 &q = polygon.at((i + 1) % count);
                 const float dp = distance(plane, p, m_guard_x, m_guard_y);
                 const float dq = distance(plane, q, m_guard_x, m_guard_y);
-                if (dp >= 0.0f)
+                const bool inside = dp >= 0.0f;
+                const bool crosses = inside != (dq >= 0.0f);
+                if (out + (inside ? 1U : 0U) + (crosses ? 1U : 0U) > MAX_CLIPPED)
+                {
+                    return;
+                }
+                if (inside)
                 {
                     clipped.at(out++) = p;
                 }
-                if ((dp >= 0.0f) != (dq >= 0.0f))
+                if (crosses)
                 {
-                    clipped.at(out++) = dp >= 0.0f ? crossing(p, dp, q, dq) : crossing(q, dq, p, dp);
+                    clipped.at(out++) = inside ? crossing(p, dp, q, dq) : crossing(q, dq, p, dp);
                 }
             }
             std::swap(polygon, clipped);

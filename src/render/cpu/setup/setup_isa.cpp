@@ -57,7 +57,9 @@ namespace render::cpu::HWY_NAMESPACE
         constexpr uint32_t CLIP_BOTTOM = 1U << 4U;
         constexpr uint32_t CLIP_ALL = (1U << 5U) - 1U;
         constexpr std::array<uint32_t, 5> PLANES = { CLIP_NEAR, CLIP_RIGHT, CLIP_LEFT, CLIP_TOP, CLIP_BOTTOM };
-        // Sutherland-Hodgman against five planes adds at most one vertex per plane.
+        // Sutherland-Hodgman adds at most one vertex per plane to a convex polygon. Rounding can bend
+        // one whose vertices' distances differ by 2^30, and clip() drops the triangle if it then
+        // needs more.
         constexpr size_t MAX_CLIPPED = 3 + 5;
         static_assert(MAX_CLIPPED - 2 == MAX_FAN);
 
@@ -190,13 +192,19 @@ namespace render::cpu::HWY_NAMESPACE
                     const Clip &q = polygon[(i + 1) % count];
                     const float dp = distance(plane, p, frame);
                     const float dq = distance(plane, q, frame);
-                    if (dp >= 0.0f)
+                    const bool inside = dp >= 0.0f;
+                    const bool crosses = inside != (dq >= 0.0f);
+                    if (out + (inside ? 1U : 0U) + (crosses ? 1U : 0U) > MAX_CLIPPED)
+                    {
+                        return 0;
+                    }
+                    if (inside)
                     {
                         clipped[out++] = p;
                     }
-                    if ((dp >= 0.0f) != (dq >= 0.0f))
+                    if (crosses)
                     {
-                        clipped[out++] = dp >= 0.0f ? crossing(p, dp, q, dq) : crossing(q, dq, p, dp);
+                        clipped[out++] = inside ? crossing(p, dp, q, dq) : crossing(q, dq, p, dp);
                     }
                 }
                 std::swap(polygon, clipped);
