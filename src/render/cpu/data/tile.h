@@ -15,6 +15,12 @@ namespace render::cpu
     inline constexpr uint32_t TILE_SIZE = 32;
     inline constexpr uint32_t TILE_PIXELS = TILE_SIZE * TILE_SIZE;
     inline constexpr uint32_t BLOCK_SIZE = 8;
+    // Pixels of a tile's row that one mask covers, whatever a level's vector width.
+    inline constexpr uint32_t RUN_PIXELS = 8;
+    static_assert(BLOCK_SIZE == RUN_PIXELS);
+    // The most lanes any level may use, for strides, margins and alignment that all levels share.
+    inline constexpr size_t MAX_LANES = 16;
+    static_assert(TILE_SIZE % MAX_LANES == 0);
     inline constexpr uint32_t TILE_BLOCKS = (TILE_SIZE / BLOCK_SIZE) * (TILE_SIZE / BLOCK_SIZE);
     // Id x of a pixel no geometry covers.
     inline constexpr uint32_t NO_GEOMETRY = 0xFFFFFFFFU;

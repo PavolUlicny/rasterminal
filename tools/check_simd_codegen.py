@@ -7,7 +7,7 @@ NEON levels.
 
 MANIFEST is the cpu_isa_objects_<config>.txt that CMake writes (tools/check_isa_objects.py). The
 check disassembles its baseline and neon objects and reads the probe functions in namespace
-codegen of tests/render/cpu/simd_checks_isa.cpp, which apply the 8-wide operations of
+codegen of tests/render/cpu/simd_checks_isa.cpp, which apply the operations of
 src/render/cpu/simd/ to memory. Both levels hold a vector in two 128-bit registers, and a compiler
 that finds no 256-bit operation may expand it lane by lane instead of in halves. The check fails
 when a probe holds

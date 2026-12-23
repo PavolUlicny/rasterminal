@@ -15,8 +15,10 @@
 
 namespace reconstruct
 {
-    using simd::f32x8;
-    using simd::i32x8;
+    using simd::f32v;
+    using simd::i32v;
+    using simd::LANE_ALIGN;
+    using simd::LANES;
 
     inline void cross3(const float a[3], const float b[3], float out[3]) noexcept
     {
@@ -117,7 +119,7 @@ namespace reconstruct
 
     // NDC x of the centers of pixel columns `x`, and NDC y of the center of row `y`, from
     // ShadeFrame::ndc_x and ndc_y.
-    inline f32x8 center_x(const i32x8 &x, float ndc_x) noexcept
+    inline f32v center_x(const i32v &x, float ndc_x) noexcept
     {
         return ((simd::to_f32(x) + 0.5f) * ndc_x) - 1.0f;
     }
@@ -130,11 +132,11 @@ namespace reconstruct
     // Perspective-correct barycentrics at the pixel centers and their derivatives per pixel step.
     struct Barycentrics
     {
-        f32x8 b[3];
-        f32x8 dx[3];
-        f32x8 dy[3];
+        f32v b[3];
+        f32v dx[3];
+        f32v dy[3];
 
-        [[nodiscard]] f32x8 at(const f32x8 (&v)[3]) const noexcept
+        [[nodiscard]] f32v at(const f32v (&v)[3]) const noexcept
         {
             return (b[0] * v[0]) + (b[1] * v[1]) + (b[2] * v[2]);
         }
@@ -142,31 +144,31 @@ namespace reconstruct
 
     // From the edge functions' coefficients of x, of y and the constants, per vertex.
     inline Barycentrics barycentrics(
-        const f32x8 (&cx)[3],
-        const f32x8 (&cy)[3],
-        const f32x8 (&c)[3],
-        const f32x8 &px,
-        const f32x8 &py,
+        const f32v (&cx)[3],
+        const f32v (&cy)[3],
+        const f32v (&c)[3],
+        const f32v &px,
+        const f32v &py,
         float ndc_x,
         float ndc_y
     ) noexcept
     {
         Barycentrics out;
-        f32x8 e[3];
+        f32v e[3];
         for (size_t k = 0; k < 3; ++k)
         {
             e[k] = (cx[k] * px) + (cy[k] * py) + c[k];
         }
-        const f32x8 sum = e[0] + e[1] + e[2];
-        const f32x8 sum_x = cx[0] + cx[1] + cx[2];
-        const f32x8 sum_y = cy[0] + cy[1] + cy[2];
+        const f32v sum = e[0] + e[1] + e[2];
+        const f32v sum_x = cx[0] + cx[1] + cx[2];
+        const f32v sum_y = cy[0] + cy[1] + cy[2];
         // A pixel center on the triangle's horizon line (a sum of 0) cannot be covered; the
         // centroid keeps it finite should the snapped raster cover it anyway.
-        const simd::m32x8 finite = sum != 0.0f;
-        const f32x8 reciprocal = 1.0f / simd::select(finite, sum, f32x8(1.0f));
+        const simd::m32v finite = sum != 0.0f;
+        const f32v reciprocal = 1.0f / simd::select(finite, sum, f32v(1.0f));
         for (size_t k = 0; k < 3; ++k)
         {
-            out.b[k] = simd::select(finite, e[k] * reciprocal, f32x8(1.0f / 3.0f));
+            out.b[k] = simd::select(finite, e[k] * reciprocal, f32v(1.0f / 3.0f));
             // d(E_k / S) = (dE_k - b_k dS) / S, and NDC y runs against pixel rows.
             out.dx[k] = (cx[k] - (out.b[k] * sum_x)) * reciprocal * ndc_x;
             out.dy[k] = (cy[k] - (out.b[k] * sum_y)) * reciprocal * -ndc_y;
@@ -177,14 +179,14 @@ namespace reconstruct
     // The slot's coordinates through its transform, v-up to the image's t-down, from the vertices'
     // coordinates `u` and `v` in the slot's set.
     inline texture::Coords
-    slot_coords(const ShadeSlot &slot, const Barycentrics &bc, const f32x8 (&u)[3], const f32x8 (&v)[3]) noexcept
+    slot_coords(const ShadeSlot &slot, const Barycentrics &bc, const f32v (&u)[3], const f32v (&v)[3]) noexcept
     {
-        f32x8 u_at(0.0f);
-        f32x8 v_at(0.0f);
-        f32x8 du_dx(0.0f);
-        f32x8 dv_dx(0.0f);
-        f32x8 du_dy(0.0f);
-        f32x8 dv_dy(0.0f);
+        f32v u_at(0.0f);
+        f32v v_at(0.0f);
+        f32v du_dx(0.0f);
+        f32v dv_dx(0.0f);
+        f32v du_dy(0.0f);
+        f32v dv_dy(0.0f);
         for (size_t k = 0; k < 3; ++k)
         {
             u_at = u_at + (bc.b[k] * u[k]);
@@ -226,7 +228,7 @@ namespace reconstruct
         return texture::sample<prep::TexelFormat::RGBA32F, false>(tex, c, table);
     }
 
-    inline f32x8 channel_of(const wide::real4 &v, prep::Channel channel) noexcept
+    inline f32v channel_of(const wide::real4 &v, prep::Channel channel) noexcept
     {
         switch (channel)
         {
@@ -249,21 +251,17 @@ namespace reconstruct
     // vertices' coordinates `u` and `v` in that slot's set when it has a texture, times the
     // vertices' color alpha `alpha`. Alpha is not color, so the slot samples without the sRGB
     // decode, which leaves alpha as it is.
-    inline f32x8 opacity(
-        const ShadeMaterial &m,
-        const Barycentrics &bc,
-        const f32x8 (&u)[3],
-        const f32x8 (&v)[3],
-        const f32x8 (&alpha)[3]
+    inline f32v opacity(
+        const ShadeMaterial &m, const Barycentrics &bc, const f32v (&u)[3], const f32v (&v)[3], const f32v (&alpha)[3]
     ) noexcept
     {
-        f32x8 source(1.0f);
+        f32v source(1.0f);
         if (m.opacity_slot.texture != nullptr)
         {
             const ShadeSlot &slot = m.opacity_slot;
             source = channel_of(sample_slot(slot, slot_coords(slot, bc, u, v), false, nullptr), slot.channel);
         }
-        return wide::resolved_opacity(f32x8(m.opacity), source, bc.at(alpha));
+        return wide::resolved_opacity(f32v(m.opacity), source, bc.at(alpha));
     }
 
     // Points and segments, which the raster, shading, the AO prepass and the Wireframe pass rebuild
@@ -271,13 +269,13 @@ namespace reconstruct
 
     // Pixels to 1/256 pixel as the front end snaps triangle vertices (setup_isa.cpp): half away
     // from zero, within +-32767 pixels.
-    inline i32x8 snap(const f32x8 &pixels) noexcept
+    inline i32v snap(const f32v &pixels) noexcept
     {
         constexpr float limit = 32767.0f;
-        const f32x8 v = simd::max(simd::min(pixels, limit), -limit) * static_cast<float>(SUBPIXEL_ONE);
-        const i32x8 whole = simd::trunc_to_i32(v);
-        const f32x8 rest = v - simd::to_f32(whole);
-        return whole + simd::select(rest >= 0.5f, i32x8(1), i32x8(0)) - simd::select(rest <= -0.5f, i32x8(1), i32x8(0));
+        const f32v v = simd::max(simd::min(pixels, limit), -limit) * static_cast<float>(SUBPIXEL_ONE);
+        const i32v whole = simd::trunc_to_i32(v);
+        const f32v rest = v - simd::to_f32(whole);
+        return whole + simd::select(rest >= 0.5f, i32v(1), i32v(0)) - simd::select(rest <= -0.5f, i32v(1), i32v(0));
     }
 
     // Division by SUBPIXEL_ONE rounding toward negative infinity: C++20 shifts signed values
@@ -308,8 +306,9 @@ namespace reconstruct
     // the frame.
     inline bool quad_of(const float (&x)[4], const float (&y)[4], int32_t width, int32_t height, Quad &q) noexcept
     {
-        alignas(32) const float corners[8] = { x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3] };
-        alignas(32) int32_t snapped[8];
+        static_assert(LANES >= 8);
+        alignas(LANE_ALIGN) const float corners[LANES] = { x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3] };
+        alignas(LANE_ALIGN) int32_t snapped[LANES];
         simd::store(snapped, snap(simd::load(corners)));
         const int32_t sx[4] = { snapped[0], snapped[1], snapped[2], snapped[3] };
         const int32_t sy[4] = { snapped[4], snapped[5], snapped[6], snapped[7] };
@@ -343,8 +342,10 @@ namespace reconstruct
     // exactly those, and the edge functions stay 0, which covers every pixel within them.
     inline bool square_of(float x, float y, float half, int32_t width, int32_t height, Quad &q) noexcept
     {
-        alignas(32) const float corners[8] = { x - half, x + half, y - half, y + half, 0.0f, 0.0f, 0.0f, 0.0f };
-        alignas(32) int32_t snapped[8];
+        static_assert(LANES >= 8);
+        alignas(LANE_ALIGN)
+            const float corners[LANES] = { x - half, x + half, y - half, y + half, 0.0f, 0.0f, 0.0f, 0.0f };
+        alignas(LANE_ALIGN) int32_t snapped[LANES];
         simd::store(snapped, snap(simd::load(corners)));
         if (snapped[0] == snapped[1] || snapped[2] == snapped[3])
         {
@@ -358,7 +359,7 @@ namespace reconstruct
         return q.min_x <= q.max_x && q.min_y <= q.max_y;
     }
 
-    // A quad's edge functions over successive rows of eight-pixel groups from pixel (x, y) on. Each
+    // A quad's edge functions over successive rows of LANES-pixel groups from pixel (x, y) on. Each
     // row's values start from int64 ones clamped to +-2^30, which keeps every sign while the steps
     // to the other lanes and groups of a tile, below 32 |a[k]| < 2^29, stay within int32.
     class QuadRows
@@ -375,23 +376,23 @@ namespace reconstruct
         }
 
         // Loads the current row's values at pixels x + lane and moves to the next row.
-        void next(const i32x8 &lanes) noexcept
+        void next(const i32v &lanes) noexcept
         {
             constexpr int64_t bound = 1'073'741'824;
             for (size_t k = 0; k < 4; ++k)
             {
-                m_row[k] = i32x8(static_cast<int32_t>(std::clamp(m_edge[k], -bound, bound))) + (lanes * m_a[k]);
+                m_row[k] = i32v(static_cast<int32_t>(std::clamp(m_edge[k], -bound, bound))) + (lanes * m_a[k]);
                 m_edge[k] += m_b[k];
             }
         }
 
         // The lanes of the loaded row's pixels x + offset + lane that the quad covers.
-        [[nodiscard]] simd::m32x8 covers(int32_t offset) const noexcept
+        [[nodiscard]] simd::m32v covers(int32_t offset) const noexcept
         {
-            i32x8 sign_bits(0);
+            i32v sign_bits(0);
             for (size_t k = 0; k < 4; ++k)
             {
-                sign_bits = sign_bits | (m_row[k] + i32x8(offset * m_a[k]));
+                sign_bits = sign_bits | (m_row[k] + i32v(offset * m_a[k]));
             }
             return sign_bits >= 0;
         }
@@ -400,7 +401,7 @@ namespace reconstruct
         int64_t m_edge[4] = {};
         int32_t m_a[4] = {};
         int32_t m_b[4] = {};
-        i32x8 m_row[4] = { i32x8(0), i32x8(0), i32x8(0), i32x8(0) };
+        i32v m_row[4] = { i32v(0), i32v(0), i32v(0), i32v(0) };
     };
 
     // One point or segment. Segment ends are clipped to the near plane and the guard band, as
@@ -579,7 +580,7 @@ namespace reconstruct
     }
 
     // Where pixel centers (px, py), in render pixels, project onto a segment: 0 at its clipped
-    // first end, 1 at its second, linear on screen. T is float or f32x8.
+    // first end, 1 at its second, linear on screen. T is float or f32v.
     template <class T> T screen_along(const Element &e, const T &px, const T &py) noexcept
     {
         using std::max;
@@ -657,7 +658,7 @@ namespace reconstruct
     }
 
     // The depth an element writes at pixel centers (px, py) it covers.
-    inline f32x8 element_depth(const ShadeFrame &f, const Element &e, const f32x8 &px, const f32x8 &py) noexcept
+    inline f32v element_depth(const ShadeFrame &f, const Element &e, const f32v &px, const f32v &py) noexcept
     {
         switch (e.kind)
         {
@@ -666,13 +667,13 @@ namespace reconstruct
             // The front of the sphere, `r` world units toward the eye from the center at the
             // center's depth, r * sqrt(1 - |rho|^2) at the pixel; nearer than the near plane
             // writes the near plane's depth.
-            f32x8 rx;
-            f32x8 ry;
+            f32v rx;
+            f32v ry;
             sphere_offset(e, px, py, rx, ry);
-            const f32x8 rest = simd::max(1.0f - ((rx * rx) + (ry * ry)), f32x8(0.0f));
-            const f32x8 toward = simd::sqrt(rest) * (e.half * f.pixel_world * e.clip_w);
-            const f32x8 depth = (e.clip_z + (toward * f.toward_eye_z)) / (e.clip_w + (toward * f.toward_eye_w));
-            return simd::min(depth, f32x8(1.0f));
+            const f32v rest = simd::max(1.0f - ((rx * rx) + (ry * ry)), f32v(0.0f));
+            const f32v toward = simd::sqrt(rest) * (e.half * f.pixel_world * e.clip_w);
+            const f32v depth = (e.clip_z + (toward * f.toward_eye_z)) / (e.clip_w + (toward * f.toward_eye_w));
+            return simd::min(depth, f32v(1.0f));
         }
         case ElementKind::Lines:
         case ElementKind::Wire:
@@ -686,15 +687,14 @@ namespace reconstruct
 
     // The lanes of `quad`, which QuadRows::covers gave for pixel centers (px, py), that an element
     // covers: all of them, or for points those within its half side of the center.
-    inline simd::m32x8
-    element_covers(const Element &e, const simd::m32x8 &quad, const f32x8 &px, const f32x8 &py) noexcept
+    inline simd::m32v element_covers(const Element &e, const simd::m32v &quad, const f32v &px, const f32v &py) noexcept
     {
         if (e.kind != ElementKind::CirclePoints && e.kind != ElementKind::SpherePoints)
         {
             return quad;
         }
-        const f32x8 dx = px - e.x[0];
-        const f32x8 dy = py - e.y[0];
-        return quad & (((dx * dx) + (dy * dy)) <= f32x8(e.half * e.half));
+        const f32v dx = px - e.x[0];
+        const f32v dy = py - e.y[0];
+        return quad & (((dx * dx) + (dy * dy)) <= f32v(e.half * e.half));
     }
 } // namespace reconstruct

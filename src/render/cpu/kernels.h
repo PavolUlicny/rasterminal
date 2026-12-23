@@ -127,7 +127,7 @@ namespace render::cpu
     {
         Level level = Level::Baseline;
         // Evaluate a shared function on every element: one at a time through the scalar
-        // compilation of the shared math, or eight at a time through the 8-wide one.
+        // compilation of the shared math, or LANES at a time through the wide one.
         void (*shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
         void (*shared_wide)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
         // Transforms the vertices the job's triangles use to clip space, then projects and snaps
@@ -136,14 +136,14 @@ namespace render::cpu
         // ring, every corner on its own. Updates the job's ring, corner_base and per_corner.
         // The job holds at most RING_VERTICES / 3 triangles.
         void (*transform_triangles)(const FrontFrame &frame, SetupJob &job) noexcept = nullptr;
-        // Sets up the job's triangles 8 at a time in submission order and appends what reaches a
+        // Sets up the job's triangles LANES at a time in submission order and appends what reaches a
         // pixel center to `bins`: a CompactRecord for a triangle whose bounds hold one center, a
         // TriangleSetup for every other one or for each piece of a clipped one. Back faces where
         // cull_back, triangles outside the frustum, of zero area after snapping or with no pixel
         // center in their bounds add nothing. Returns the first triangle it did not set up, which
         // is before `end` only when `bins` ran out of room (MAX_FAN).
         size_t (*setup_triangles)(const FrontFrame &frame, const SetupJob &job, SetupBins &bins) noexcept = nullptr;
-        // Projects the job's elements 8 at a time and writes each one's REACH code to
+        // Projects the job's elements LANES at a time and writes each one's REACH code to
         // reached[e - first], counting those that reach a square of tiles into tile_counts. An
         // undrawn Wireframe edge and an element outside every tile reach none; a point near or
         // past the depth range's ends or behind the eye, a segment that crosses the near plane or
@@ -173,7 +173,7 @@ namespace render::cpu
         void (*shade_tile)(const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance) noexcept =
             nullptr;
         // Fills in the color of the arena's first arena.count fragments, which raster_blend_tile
-        // left, eight at a time through the code that shades covered pixels, each from its own
+        // left, LANES at a time through the code that shades covered pixels, each from its own
         // pixel center and triangle.
         void (*shade_fragments)(const ShadeFrame &frame, const TileJob &job, FragmentArena &arena) noexcept = nullptr;
         // The transparent resolve: composites each pixel's shaded fragments front to back over what

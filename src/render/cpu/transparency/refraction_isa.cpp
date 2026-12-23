@@ -34,11 +34,13 @@ namespace render::cpu::RASTERMINAL_ISA
 
     namespace
     {
-        using simd::f32x8;
-        using simd::m32x8;
+        using simd::f32v;
+        using simd::LANE_ALIGN;
+        using simd::LANES;
+        using simd::m32v;
         using wide::real3;
 
-        alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
     } // namespace
 
     void store_backdrop(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
@@ -54,15 +56,15 @@ namespace render::cpu::RASTERMINAL_ISA
         const uint32_t end_y = tile.y + TILE_SIZE < f.height ? tile.y + TILE_SIZE : f.height;
         for (uint32_t y = tile.y; y < end_y; ++y)
         {
-            for (uint32_t x0 = tile.x; x0 < end_x; x0 += 8)
+            for (uint32_t x0 = tile.x; x0 < end_x; x0 += LANES)
             {
                 const size_t offset = (size_t{ y - tile.y } * TILE_SIZE) + (x0 - tile.x);
                 real3 l(
                     simd::loadu(radiance.r + offset), simd::loadu(radiance.g + offset), simd::loadu(radiance.b + offset)
                 );
                 real3 t;
-                f32x8 depth;
-                f32x8 refracting(0.0f);
+                f32v depth;
+                f32v refracting(0.0f);
                 if (tinted)
                 {
                     t = real3(
@@ -75,19 +77,19 @@ namespace render::cpu::RASTERMINAL_ISA
                 else
                 {
                     // shade_tile writes no radiance to a pixel without geometry.
-                    const m32x8 hit = simd::loadu(tile.instance + offset) != simd::u32x8(NO_GEOMETRY);
+                    const m32v hit = simd::loadu(tile.instance + offset) != simd::u32v(NO_GEOMETRY);
                     l = wide::select(hit, l, real3(0.0f));
-                    t = real3(simd::select(hit, simd::loadu(radiance.tr + offset), f32x8(1.0f)));
+                    t = real3(simd::select(hit, simd::loadu(radiance.tr + offset), f32v(1.0f)));
                     depth = simd::loadu(tile.depth + offset);
                 }
                 if (environment)
                 {
                     // The environment joins the radiance through T, as the composite adds it.
-                    const m32x8 through = (t.x > 0.0f) | (t.y > 0.0f) | (t.z > 0.0f);
+                    const m32v through = (t.x > 0.0f) | (t.y > 0.0f) | (t.z > 0.0f);
                     if (sampled && simd::any(through))
                     {
-                        const f32x8 column = simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(x0)) + 0.5f;
-                        const f32x8 row_center(static_cast<float>(y) + 0.5f);
+                        const f32v column = simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(x0)) + 0.5f;
+                        const f32v row_center(static_cast<float>(y) + 0.5f);
                         const real3 d(
                             (column * bg.ray_x.x) + (row_center * bg.ray_y.x) + bg.ray_origin.x,
                             (column * bg.ray_x.y) + (row_center * bg.ray_y.y) + bg.ray_origin.y,
@@ -96,31 +98,31 @@ namespace render::cpu::RASTERMINAL_ISA
                         real3 sky;
                         if (bg.source == EnvironmentSource::Equirect)
                         {
-                            f32x8 u;
-                            f32x8 v;
+                            f32v u;
+                            f32v v;
                             environment::equirect_uv(d, u, v);
                             sky = environment::sample_equirect(*f.environment, u, v);
                         }
                         else
                         {
-                            sky = environment::sample_cube(*f.environment, d, f32x8(0.0f));
+                            sky = environment::sample_cube(*f.environment, d, f32v(0.0f));
                         }
                         l = wide::select(through, l + (sky * b.environment_scale * t), l);
                     }
                     t = real3(0.0f);
                 }
-                alignas(32) std::array<uint32_t, 8> radiance_words{};
-                alignas(32) std::array<uint32_t, 8> transmittance_words{};
+                alignas(LANE_ALIGN) std::array<uint32_t, LANES> radiance_words{};
+                alignas(LANE_ALIGN) std::array<uint32_t, LANES> transmittance_words{};
                 simd::store(radiance_words.data(), wide::rgb9e5_pack(l));
                 simd::store(transmittance_words.data(), wide::unorm10x3_pack(t));
-                const uint32_t lanes = end_x - x0 < 8 ? end_x - x0 : 8;
+                const uint32_t lanes = end_x - x0 < LANES ? end_x - x0 : LANES;
                 uint32_t *texels = b.texels + (2 * (size_t{ base.offset } + (size_t{ y } * base.stride) + x0));
                 for (size_t i = 0; i < lanes; ++i)
                 {
                     texels[2 * i] = radiance_words[i];
                     texels[(2 * i) + 1] = transmittance_words[i];
                 }
-                alignas(32) std::array<float, 8> depths{};
+                alignas(LANE_ALIGN) std::array<float, LANES> depths{};
                 const size_t row = (size_t{ y } * b.depth_stride) + x0;
                 simd::store(depths.data(), depth);
                 std::memcpy(b.depth + row, depths.data(), lanes * sizeof(float));
@@ -132,7 +134,7 @@ namespace render::cpu::RASTERMINAL_ISA
 
     void backdrop_mip_rows(const Backdrop &b, uint32_t level, uint32_t first, uint32_t end) noexcept
     {
-        const simd::i32x8 lanes = simd::load(lane_index);
+        const simd::i32v lanes = simd::load(lane_index);
         for (uint32_t y = first; y < end; ++y)
         {
             tent_downsample_row(b.texels, b.levels[level - 1], b.levels[level], y, lanes);

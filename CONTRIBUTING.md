@@ -223,7 +223,7 @@ them.
 Every formula both backends use lives once, in `src/render/shaders/shared/*.slang`, written in a
 subset that compiles both as Slang and as C++. The GPU shaders include these files directly, and
 the CPU backend includes them through `src/render/cpu/math/shared_math.h` inside each ISA
-level's namespace, once with scalar types and once with 8-wide SIMD types. The subset:
+level's namespace, once with scalar types and once with SIMD types. The subset:
 
 - Types are the aliases `real`, `real2`, `real3`, `real4`, `mask`, `ivec`, `uvec`, `sint` and
   `sreal`, which each including side defines. `float`, `int`, `uint`, `bool` and the other
@@ -243,7 +243,7 @@ level's namespace, once with scalar types and once with 8-wide SIMD types. The s
 `tools/check_shared_math.py` enforces the subset, and CI runs it. A new file goes in the include
 lists of `src/render/cpu/math/shared_math.h` and `src/render/shaders/shared_math_check.slang`; a
 new function gets a `render::cpu::SharedFn` value and cases in
-`tests/render/cpu/shared_math_cases.h`, which check the scalar, 8-wide and GPU results against
+`tests/render/cpu/shared_math_cases.h`, which check the scalar, wide and GPU results against
 each other within a stated absolute and relative bound.
 
 A constant both backends use lives in one header, never in two places.

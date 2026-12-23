@@ -33,7 +33,10 @@ namespace render::cpu::RASTERMINAL_ISA
 
     namespace
     {
-        alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        using simd::LANE_ALIGN;
+        using simd::LANES;
+
+        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 
         // The pixel center's offset from the triangle's depth origin along one axis, in pixels.
         // Pixel indices stay below 2^14 and snapped coordinates within 2^23, so the difference in
@@ -44,7 +47,7 @@ namespace render::cpu::RASTERMINAL_ISA
                    (1.0f / static_cast<float>(SUBPIXEL_ONE));
         }
 
-        // The same three float operations as the 8-wide evaluation in raster_triangle.
+        // The same three float operations as the wide evaluation in raster_triangle.
         float plane_depth(const TriangleSetup &t, int32_t px, int32_t py) noexcept
         {
             return (t.depth + (t.depth_dx * from_origin(px, t.origin_x))) + (t.depth_dy * from_origin(py, t.origin_y));
@@ -56,12 +59,12 @@ namespace render::cpu::RASTERMINAL_ISA
         float block_floor(const float *depth, uint32_t bx, uint32_t by) noexcept
         {
             const float *first = depth + (size_t{ by } * BLOCK_SIZE * TILE_SIZE) + (size_t{ bx } * BLOCK_SIZE);
-            simd::f32x8 lowest = simd::loadu(first);
+            simd::f32v lowest = simd::loadu(first);
             for (uint32_t r = 1; r < BLOCK_SIZE; ++r)
             {
                 lowest = simd::min(lowest, simd::loadu(first + (size_t{ r } * TILE_SIZE)));
             }
-            alignas(32) std::array<float, 8> lanes{};
+            alignas(LANE_ALIGN) std::array<float, LANES> lanes{};
             simd::store(lanes.data(), lowest);
             float result = lanes[0];
             for (size_t i = 1; i < lanes.size(); ++i)
@@ -77,12 +80,12 @@ namespace render::cpu::RASTERMINAL_ISA
             const ShadeMaterial *material = nullptr;
             // The edge functions' coefficients (reconstruct::clip_edges), and per vertex the
             // coordinates of the material's opacity slot and the color's alpha, in every lane.
-            simd::f32x8 cx[3];
-            simd::f32x8 cy[3];
-            simd::f32x8 c[3];
-            simd::f32x8 u[3];
-            simd::f32x8 v[3];
-            simd::f32x8 alpha[3];
+            simd::f32v cx[3];
+            simd::f32v cy[3];
+            simd::f32v c[3];
+            simd::f32v u[3];
+            simd::f32v v[3];
+            simd::f32v alpha[3];
         };
 
         // Triangle `primitive` of draw-instance `instance`. A primitive without the opacity
@@ -96,39 +99,39 @@ namespace render::cpu::RASTERMINAL_ISA
             constexpr float unorm16 = 1.0f / 65535.0f;
             for (size_t k = 0; k < 3; ++k)
             {
-                m.cx[k] = simd::f32x8(edge[k][0]);
-                m.cy[k] = simd::f32x8(edge[k][1]);
-                m.c[k] = simd::f32x8(edge[k][2]);
+                m.cx[k] = simd::f32v(edge[k][0]);
+                m.cy[k] = simd::f32v(edge[k][1]);
+                m.c[k] = simd::f32v(edge[k][2]);
                 const vec2 uv = in.opacity_uvs != nullptr ? in.opacity_uvs[index[k]] : vec2{};
-                m.u[k] = simd::f32x8(uv.x);
-                m.v[k] = simd::f32x8(uv.y);
+                m.u[k] = simd::f32v(uv.x);
+                m.v[k] = simd::f32v(uv.y);
                 m.alpha[k] =
-                    simd::f32x8(in.colors != nullptr ? static_cast<float>(in.colors[index[k]].a) * unorm16 : 1.0f);
+                    simd::f32v(in.colors != nullptr ? static_cast<float>(in.colors[index[k]].a) * unorm16 : 1.0f);
             }
             m.material = in.material;
         }
 
         // The lanes of render pixels (x, y) whose resolved opacity reaches the cutoff. NaN opacity
         // does not.
-        simd::m32x8 mask_keeps(const ShadeFrame &f, const Mask &m, const simd::i32x8 &x, uint32_t y) noexcept
+        simd::m32v mask_keeps(const ShadeFrame &f, const Mask &m, const simd::i32v &x, uint32_t y) noexcept
         {
             const reconstruct::Barycentrics bc = reconstruct::barycentrics(
-                m.cx, m.cy, m.c, reconstruct::center_x(x, f.ndc_x), simd::f32x8(reconstruct::center_y(y, f.ndc_y)),
+                m.cx, m.cy, m.c, reconstruct::center_x(x, f.ndc_x), simd::f32v(reconstruct::center_y(y, f.ndc_y)),
                 f.ndc_x, f.ndc_y
             );
-            return reconstruct::opacity(*m.material, bc, m.u, m.v, m.alpha) >= simd::f32x8(m.material->alpha_cutoff);
+            return reconstruct::opacity(*m.material, bc, m.u, m.v, m.alpha) >= simd::f32v(m.material->alpha_cutoff);
         }
 
         struct NoMask
         {
         };
 
-        simd::m32x8 keep(
+        simd::m32v keep(
             NoMask & /*mask*/,
             const TileJob & /*job*/,
             const TriangleSetup & /*t*/,
-            const simd::m32x8 &pass,
-            const simd::i32x8 & /*x*/,
+            const simd::m32v &pass,
+            const simd::i32v & /*x*/,
             uint32_t /*y*/
         ) noexcept
         {
@@ -137,12 +140,12 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // The lanes of `pass` whose opacity reaches the cutoff. `mask` is set up at the first call,
         // while its material is still null.
-        simd::m32x8 keep(
+        simd::m32v keep(
             Mask &mask,
             const TileJob &job,
             const TriangleSetup &t,
-            const simd::m32x8 &pass,
-            const simd::i32x8 &x,
+            const simd::m32v &pass,
+            const simd::i32v &x,
             uint32_t y
         ) noexcept
         {
@@ -154,12 +157,12 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // Appends the fragments of record (instance, primitive) at the lanes `lanes` of a row of
-        // 8 pixels, from tile pixel `first` on, at depths `z`, when the row is one of the arena's.
+        // LANES pixels, from tile pixel `first` on, at depths `z`, when the row is one of the arena's.
         void append(
             FragmentArena &arena,
             uint32_t instance,
             uint32_t primitive,
-            const simd::f32x8 &z,
+            const simd::f32v &z,
             uint32_t lanes,
             size_t first
         ) noexcept
@@ -169,7 +172,7 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 return;
             }
-            alignas(32) std::array<float, 8> depth{};
+            alignas(LANE_ALIGN) std::array<float, LANES> depth{};
             simd::store(depth.data(), z);
             for (; lanes != 0; lanes &= lanes - 1)
             {
@@ -216,7 +219,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 const int64_t at = t.edge_c[k] + (int64_t{ t.edge_a[k] } * tile_x) + (int64_t{ t.edge_b[k] } * tile_y);
                 start[k] = static_cast<int32_t>(std::clamp(at, -bound, bound));
             }
-            const simd::i32x8 lanes = simd::load(lane_index);
+            const simd::i32v lanes = simd::load(lane_index);
             constexpr auto block = static_cast<int32_t>(BLOCK_SIZE);
             for (int32_t by = y0 / block; by <= y1 / block; ++by)
             {
@@ -248,32 +251,32 @@ namespace render::cpu::RASTERMINAL_ISA
                         continue;
                     }
 
-                    const simd::i32x8 column = lanes + left;
-                    const simd::m32x8 in_x = (column >= x0) & (column <= x1);
-                    const simd::f32x8 dx =
+                    const simd::i32v column = lanes + left;
+                    const simd::m32v in_x = (column >= x0) & (column <= x1);
+                    const simd::f32v dx =
                         simd::to_f32(
-                            (column + tile_x) * SUBPIXEL_ONE + simd::i32x8(SUBPIXEL_HALF) - simd::i32x8(t.origin_x)
+                            (column + tile_x) * SUBPIXEL_ONE + simd::i32v(SUBPIXEL_HALF) - simd::i32v(t.origin_x)
                         ) *
-                        simd::f32x8(1.0f / static_cast<float>(SUBPIXEL_ONE));
-                    const simd::f32x8 along_x = simd::f32x8(t.depth) + (simd::f32x8(t.depth_dx) * dx);
-                    std::array<simd::i32x8, 3> edge_x{};
+                        simd::f32v(1.0f / static_cast<float>(SUBPIXEL_ONE));
+                    const simd::f32v along_x = simd::f32v(t.depth) + (simd::f32v(t.depth_dx) * dx);
+                    std::array<simd::i32v, 3> edge_x{};
                     for (size_t k = 0; k < 3; ++k)
                     {
-                        edge_x[k] = simd::i32x8(start[k]) + (column * t.edge_a[k]);
+                        edge_x[k] = simd::i32v(start[k]) + (column * t.edge_a[k]);
                     }
                     bool wrote = false; // NOLINT(misc-const-correctness): see `mask`
                     for (int32_t r = std::max(top, y0); r <= std::min(bottom, y1); ++r)
                     {
-                        const simd::i32x8 e0 = edge_x[0] + simd::i32x8(t.edge_b[0] * r);
-                        const simd::i32x8 e1 = edge_x[1] + simd::i32x8(t.edge_b[1] * r);
-                        const simd::i32x8 e2 = edge_x[2] + simd::i32x8(t.edge_b[2] * r);
+                        const simd::i32v e0 = edge_x[0] + simd::i32v(t.edge_b[0] * r);
+                        const simd::i32v e1 = edge_x[1] + simd::i32v(t.edge_b[1] * r);
+                        const simd::i32v e2 = edge_x[2] + simd::i32v(t.edge_b[2] * r);
                         // All three edges are at least 0 when none has its sign bit set.
-                        const simd::m32x8 covered = ((e0 | e1 | e2) >= 0) & in_x;
+                        const simd::m32v covered = ((e0 | e1 | e2) >= 0) & in_x;
                         const float dy = from_origin(tile_y + r, t.origin_y);
-                        const simd::f32x8 z = along_x + (simd::f32x8(t.depth_dy) * simd::f32x8(dy));
+                        const simd::f32v z = along_x + (simd::f32v(t.depth_dy) * simd::f32v(dy));
                         const size_t offset = (static_cast<size_t>(r) * TILE_SIZE) + static_cast<size_t>(left);
-                        const simd::f32x8 stored = simd::loadu(job.depth + offset);
-                        const simd::m32x8 nearer = covered & (z > stored);
+                        const simd::f32v stored = simd::loadu(job.depth + offset);
+                        const simd::m32v nearer = covered & (z > stored);
                         if (!simd::any(nearer))
                         {
                             continue;
@@ -284,7 +287,7 @@ namespace render::cpu::RASTERMINAL_ISA
                         }
                         else
                         {
-                            const simd::m32x8 pass =
+                            const simd::m32v pass =
                                 keep(mask, job, t, nearer, column + tile_x, job.y + static_cast<uint32_t>(r));
                             if constexpr (Masked)
                             {
@@ -298,11 +301,11 @@ namespace render::cpu::RASTERMINAL_ISA
                             {
                                 simd::storeu(
                                     job.instance + offset,
-                                    simd::select(pass, simd::u32x8(t.instance), simd::loadu(job.instance + offset))
+                                    simd::select(pass, simd::u32v(t.instance), simd::loadu(job.instance + offset))
                                 );
                                 simd::storeu(
                                     job.primitive + offset,
-                                    simd::select(pass, simd::u32x8(t.primitive), simd::loadu(job.primitive + offset))
+                                    simd::select(pass, simd::u32v(t.primitive), simd::loadu(job.primitive + offset))
                                 );
                             }
                             wrote = true;
@@ -327,7 +330,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     Mask mask;
                     set_up_mask(*job.shade, c.instance, c.primitive, mask);
-                    if ((simd::bitmask(mask_keeps(*job.shade, mask, simd::i32x8(c.x), c.y)) & 1U) == 0)
+                    if ((simd::bitmask(mask_keeps(*job.shade, mask, simd::i32v(c.x), c.y)) & 1U) == 0)
                     {
                         return;
                     }
@@ -370,39 +373,39 @@ namespace render::cpu::RASTERMINAL_ISA
             const int32_t x1 = std::min(e.quad.max_x - tile_x, last);
             const int32_t y0 = std::max(e.quad.min_y - tile_y, 0);
             const int32_t y1 = std::min(e.quad.max_y - tile_y, last);
-            const simd::i32x8 lanes = simd::load(lane_index);
+            const simd::i32v lanes = simd::load(lane_index);
             const uint32_t id = index | ELEMENT_PRIMITIVE;
-            const int32_t start = (x0 / 8) * 8;
+            const int32_t start = (x0 / LANES) * LANES;
             reconstruct::QuadRows rows(e.quad, tile_x + start, tile_y + y0);
             for (int32_t r = y0; r <= y1; ++r)
             {
                 rows.next(lanes);
-                const simd::f32x8 py(static_cast<float>(tile_y + r) + 0.5f);
-                for (int32_t left = start; left <= x1; left += 8)
+                const simd::f32v py(static_cast<float>(tile_y + r) + 0.5f);
+                for (int32_t left = start; left <= x1; left += LANES)
                 {
-                    const simd::i32x8 column = lanes + left;
-                    const simd::f32x8 px = simd::to_f32(column + tile_x) + 0.5f;
-                    const simd::m32x8 covered = reconstruct::element_covers(
+                    const simd::i32v column = lanes + left;
+                    const simd::f32v px = simd::to_f32(column + tile_x) + 0.5f;
+                    const simd::m32v covered = reconstruct::element_covers(
                         e, rows.covers(left - start) & (column >= x0) & (column <= x1), px, py
                     );
                     if (!simd::any(covered))
                     {
                         continue;
                     }
-                    const simd::f32x8 z = reconstruct::element_depth(f, e, px, py);
+                    const simd::f32v z = reconstruct::element_depth(f, e, px, py);
                     const size_t offset = (static_cast<size_t>(r) * TILE_SIZE) + static_cast<size_t>(left);
-                    const simd::f32x8 stored = simd::loadu(job.depth + offset);
-                    const simd::m32x8 nearer = covered & (z > stored);
+                    const simd::f32v stored = simd::loadu(job.depth + offset);
+                    const simd::m32v nearer = covered & (z > stored);
                     simd::storeu(job.depth + offset, simd::select(nearer, z, stored));
                     if constexpr (Ids)
                     {
                         simd::storeu(
                             job.instance + offset,
-                            simd::select(nearer, simd::u32x8(instance), simd::loadu(job.instance + offset))
+                            simd::select(nearer, simd::u32v(instance), simd::loadu(job.instance + offset))
                         );
                         simd::storeu(
                             job.primitive + offset,
-                            simd::select(nearer, simd::u32x8(id), simd::loadu(job.primitive + offset))
+                            simd::select(nearer, simd::u32v(id), simd::loadu(job.primitive + offset))
                         );
                     }
                 }
@@ -440,16 +443,16 @@ namespace render::cpu::RASTERMINAL_ISA
             // pixel's primitive is read only where it has an instance, so that target keeps stale
             // values.
             float *depth = job.depth;
-            const simd::f32x8 cleared(0.0f);
-            for (size_t i = 0; i < TILE_PIXELS; i += 8)
+            const simd::f32v cleared(0.0f);
+            for (size_t i = 0; i < TILE_PIXELS; i += LANES)
             {
                 simd::storeu(depth + i, cleared);
             }
             if constexpr (Ids)
             {
                 uint32_t *instance = job.instance;
-                const simd::u32x8 none(NO_GEOMETRY);
-                for (size_t i = 0; i < TILE_PIXELS; i += 8)
+                const simd::u32v none(NO_GEOMETRY);
+                for (size_t i = 0; i < TILE_PIXELS; i += LANES)
                 {
                     simd::storeu(instance + i, none);
                 }
@@ -522,7 +525,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     const size_t offset = (size_t{ r.y - job.y } * TILE_SIZE) + (r.x - job.x);
                     if (r.depth > job.depth[offset])
                     {
-                        append(arena, r.instance, r.primitive, simd::f32x8(r.depth), 1U, offset);
+                        append(arena, r.instance, r.primitive, simd::f32v(r.depth), 1U, offset);
                     }
                     continue;
                 }

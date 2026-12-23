@@ -5,8 +5,8 @@
 // frame's view or for a face of a shadow map. Blended triangles have bins of their own, and so do
 // the Wireframe style's segments. Chunks of triangles in submission order run in parallel; each
 // transforms the vertices of a block of its triangles into per-thread scratch and sets the block up
-// 8 triangles at a time while the scratch is in cache, through the level's kernels
-// (setup_isa.cpp). Points and segments bin 8 at a time through bin_elements without a record
+// LANES triangles at a time while the scratch is in cache, through the level's kernels
+// (setup_isa.cpp). Points and segments bin LANES at a time through bin_elements without a record
 // (ElementDraw): the tile passes rebuild them.
 
 #include "src/frame/frame_desc.h"

@@ -596,7 +596,7 @@ check_cxx_source_compiles(
 cmake_pop_check_state()
 
 # Per-ISA objects take the release options without fast math and with contraction off. Within a
-# level, the 8-wide and the scalar evaluation of a shared formula must give identical bits, and
+# level, the wide and the scalar evaluation of a shared formula must give identical bits, and
 # reassociation, reciprocal rewrites or fused multiply-adds would be applied to the scalar code and
 # the vector code differently. -fno-math-errno changes no result and keeps sqrt inline. They throw
 # nothing, and without exceptions they carry no personality or terminate helpers, so every weak

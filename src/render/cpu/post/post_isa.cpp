@@ -1,7 +1,7 @@
 // The output passes: each tile's block average after its composite, then after every tile the
 // blocks across tile edges and FXAA with the dither and quantize. Compiled once per CPU level like
 // shade_isa.cpp, and apart from it so these kernels do not shift GCC's inlining in shade_tile;
-// kernels_isa.cpp's table exports them. Each pass runs 8 output pixels per vector, FXAA along a
+// kernels_isa.cpp's table exports them. Each pass runs LANES output pixels per vector, FXAA along a
 // row.
 
 #include "src/platform/compiler.h"
@@ -32,13 +32,15 @@ namespace render::cpu::RASTERMINAL_ISA
 
     namespace
     {
-        using simd::f32x8;
-        using simd::i32x8;
-        using simd::m32x8;
+        using simd::f32v;
+        using simd::i32v;
+        using simd::LANE_ALIGN;
+        using simd::LANES;
+        using simd::m32v;
         using wide::real3;
 
         // The noise texels under output pixels (x, y).
-        simd::i32x8 noise_at(const int32_t *noise, const simd::i32x8 &x, const simd::i32x8 &y) noexcept
+        simd::i32v noise_at(const int32_t *noise, const simd::i32v &x, const simd::i32v &y) noexcept
         {
             static_assert(NOISE_SIZE == 64);
             return simd::gather(noise, ((y & 63) << 6) | (x & 63));
@@ -48,33 +50,33 @@ namespace render::cpu::RASTERMINAL_ISA
         // its alpha code beside it.
         struct Finished
         {
-            simd::i32x8 word;
-            simd::i32x8 alpha;
+            simd::i32v word;
+            simd::i32v alpha;
         };
 
         // Finishes the blocks of output pixels (x, y) from the sums of their samples, added row by
         // row and left to right within a row: display color, or premultiplied color and coverage
-        // when transparent. Inlined by force: the call per run of 8 pixels, with its vector
+        // when transparent. Inlined by force: the call per run of LANES pixels, with its vector
         // arguments through memory, costs a third of the N = 1 average.
         RASTERMINAL_ALWAYS_INLINE Finished finish_blocks(
             const Output &o,
             const wide::real3 &sum,
-            const simd::f32x8 &sum_alpha,
-            const simd::i32x8 &x,
-            const simd::i32x8 &y
+            const simd::f32v &sum_alpha,
+            const simd::i32v &x,
+            const simd::i32v &y
         ) noexcept
         {
-            const simd::f32x8 scale(1.0f / static_cast<float>(o.supersample * o.supersample));
+            const simd::f32v scale(1.0f / static_cast<float>(o.supersample * o.supersample));
             wide::real3 color = sum * scale;
-            simd::i32x8 alpha(255);
+            simd::i32v alpha(255);
             if (o.transparent)
             {
-                const simd::f32x8 mean = sum_alpha * scale;
-                const simd::m32x8 visible = mean >= (1.0f / 255.0f);
-                const simd::f32x8 divisor = simd::select(visible, sum_alpha, simd::f32x8(1.0f));
+                const simd::f32v mean = sum_alpha * scale;
+                const simd::m32v visible = mean >= (1.0f / 255.0f);
+                const simd::f32v divisor = simd::select(visible, sum_alpha, simd::f32v(1.0f));
                 color = wide::select(visible, sum / divisor, wide::real3(0.0f));
                 alpha = simd::trunc_to_i32(
-                    simd::select(visible, wide::floor((wide::saturate(mean) * 255.0f) + 0.5f), simd::f32x8(0.0f))
+                    simd::select(visible, wide::floor((wide::saturate(mean) * 255.0f) + 0.5f), simd::f32v(0.0f))
                 );
             }
             if (o.encoded != nullptr)
@@ -89,19 +91,19 @@ namespace render::cpu::RASTERMINAL_ISA
                          ),
                          alpha };
             }
-            const simd::i32x8 texels = noise_at(o.noise, x, y);
-            const auto channel = [&](const simd::f32x8 &value, int shift)
+            const simd::i32v texels = noise_at(o.noise, x, y);
+            const auto channel = [&](const simd::f32v &value, int shift)
             { return simd::trunc_to_i32(wide::encode_unorm8_dithered(value, post::noise_channel(texels, shift))); };
             return { post::pack(channel(color.x, 0), channel(color.y, 8), channel(color.z, 16), alpha), alpha };
         }
 
-        // The first `count` of 8 words to `out`. A constant size for full runs keeps the copy a vector
+        // The first `count` of LANES words to `out`. A constant size for full runs keeps the copy a vector
         // move.
         void copy_run(void *out, const int32_t *words, uint32_t count) noexcept
         {
-            if (count == 8)
+            if (count == LANES)
             {
-                std::memcpy(out, words, 8 * sizeof(int32_t));
+                std::memcpy(out, words, LANES * sizeof(int32_t));
             }
             else
             {
@@ -113,7 +115,7 @@ namespace render::cpu::RASTERMINAL_ISA
         // pixels without FXAA, the encoded and alpha planes with it.
         void store_row(const Output &o, uint32_t x0, uint32_t y, uint32_t count, const Finished &finished) noexcept
         {
-            alignas(32) int32_t words[8];
+            alignas(LANE_ALIGN) int32_t words[LANES];
             simd::store(words, finished.word);
             if (o.encoded == nullptr)
             {
@@ -123,7 +125,7 @@ namespace render::cpu::RASTERMINAL_ISA
             copy_run(o.encoded + (size_t{ y } * o.width) + x0, words, count);
             if (o.alpha != nullptr)
             {
-                alignas(32) int32_t alpha[8];
+                alignas(LANE_ALIGN) int32_t alpha[LANES];
                 simd::store(alpha, finished.alpha);
                 uint8_t *out = o.alpha + (size_t{ y } * o.width) + x0;
                 for (uint32_t l = 0; l < count; ++l)
@@ -133,7 +135,7 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 
         // A field's code over its top, x / 2047 or x / 1023, without a division: x / 2048 (x / 1024)
         // is exact, and the rounded remainder x (1 / 2047 - 1 / 2048) is small enough that the sum
@@ -161,29 +163,29 @@ namespace render::cpu::RASTERMINAL_ISA
         }
         static_assert(scales_exactly(RG_SCALE) && scales_exactly(B_SCALE));
 
-        f32x8 field_value(const i32x8 &code, const FieldScale &s) noexcept
+        f32v field_value(const i32v &code, const FieldScale &s) noexcept
         {
-            const f32x8 x = simd::to_f32(code);
+            const f32v x = simd::to_f32(code);
             return (x * s.high) + (x * s.low);
         }
 
         // Encoded color from an encoded word.
-        real3 decode(const i32x8 &word) noexcept
+        real3 decode(const i32v &word) noexcept
         {
             return { field_value(word & 0x7ff, RG_SCALE), field_value((word >> 11) & 0x7ff, RG_SCALE),
                      field_value((word >> 22) & 0x3ff, B_SCALE) };
         }
 
-        i32x8 clamp(const i32x8 &v, int32_t last) noexcept
+        i32v clamp(const i32v &v, int32_t last) noexcept
         {
-            return simd::min(simd::max(v, i32x8(0)), i32x8(last));
+            return simd::min(simd::max(v, i32v(0)), i32v(last));
         }
 
-        // The words of a row of the encoded plane at columns x0 to x0 + 7, which clamp to the image
+        // The words of a row of the encoded plane at columns x0 to x0 + LANES - 1, which clamp to the image
         // as FXAA's sampler does. A run inside the image loads them.
-        i32x8 row_words(const Output &o, const int32_t *row, int32_t x0) noexcept
+        i32v row_words(const Output &o, const int32_t *row, int32_t x0) noexcept
         {
-            if (x0 >= 0 && static_cast<uint32_t>(x0) + 8 <= o.width)
+            if (x0 >= 0 && static_cast<uint32_t>(x0) + LANES <= o.width)
             {
                 return simd::loadu(row + x0);
             }
@@ -197,35 +199,35 @@ namespace render::cpu::RASTERMINAL_ISA
         constexpr uint32_t LUMA_HALO = 9;
         constexpr uint32_t LUMA_ROWS = TILE_SIZE + (2 * LUMA_HALO);
         constexpr uint32_t LUMA_STRIDE = 56;
-        // Rows and columns [LUMA_CORE, LUMA_CORE_END) are the core, filled in runs of 8 columns.
+        // Rows and columns [LUMA_CORE, LUMA_CORE_END) are the core, filled in runs of LANES columns.
         constexpr uint32_t LUMA_CORE = LUMA_HALO - 1;
         constexpr uint32_t LUMA_CORE_END = LUMA_HALO + TILE_SIZE + 1;
         constexpr uint32_t LUMA_CORE_RUNS = 5;
-        static_assert(LUMA_CORE % 8 == 0 && LUMA_CORE + (8 * LUMA_CORE_RUNS) >= LUMA_CORE_END);
-        // One run of 8 columns right of the core, reaching the farthest texel a run of 8 lanes
+        static_assert(LUMA_CORE % LANES == 0 && LUMA_CORE + (LANES * LUMA_CORE_RUNS) >= LUMA_CORE_END);
+        // One run of LANES columns right of the core, reaching the farthest texel a run of LANES
         // fetches.
         static_assert(
-            LUMA_STRIDE == LUMA_CORE + (8 * LUMA_CORE_RUNS) + 8 && LUMA_STRIDE >= TILE_SIZE + (2 * LUMA_HALO)
+            LUMA_STRIDE == LUMA_CORE + (LANES * LUMA_CORE_RUNS) + LANES && LUMA_STRIDE >= TILE_SIZE + (2 * LUMA_HALO)
         );
         // The core's last column and row relative to the tile; its first are -1.
-        constexpr auto LUMA_CORE_LAST_X = static_cast<int32_t>(LUMA_CORE + (8 * LUMA_CORE_RUNS) - 1 - LUMA_HALO);
+        constexpr auto LUMA_CORE_LAST_X = static_cast<int32_t>(LUMA_CORE + (LANES * LUMA_CORE_RUNS) - 1 - LUMA_HALO);
         constexpr auto LUMA_CORE_LAST_Y = static_cast<int32_t>(LUMA_CORE_END - 1 - LUMA_HALO);
 
         constexpr uint32_t ARM_LEFT = 1;   // columns [0, LUMA_CORE) of the core's rows
-        constexpr uint32_t ARM_RIGHT = 2;  // columns [LUMA_CORE + 8 LUMA_CORE_RUNS, LUMA_STRIDE) of the core's rows
+        constexpr uint32_t ARM_RIGHT = 2;  // columns [LUMA_CORE + LANES LUMA_CORE_RUNS, LUMA_STRIDE) of the core's rows
         constexpr uint32_t ARM_TOP = 4;    // rows [0, LUMA_CORE) of the core's columns
         constexpr uint32_t ARM_BOTTOM = 8; // rows [LUMA_CORE_END, LUMA_ROWS) of the core's columns
 
         // The core's decoded colors, row r and column q of the core at (r * LUMA_CORE_STRIDE + q).
         constexpr uint32_t LUMA_CORE_ROWS = LUMA_CORE_END - LUMA_CORE;
-        constexpr uint32_t LUMA_CORE_STRIDE = 8 * LUMA_CORE_RUNS;
+        constexpr uint32_t LUMA_CORE_STRIDE = LANES * LUMA_CORE_RUNS;
 
         // The planes stay uninitialized: fill_lumas writes every part FXAA reads before it reads it.
         // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         struct LumaTile
         {
-            alignas(32) float luma[LUMA_ROWS * LUMA_STRIDE];
-            alignas(32) float color[3][LUMA_CORE_ROWS * LUMA_CORE_STRIDE];
+            alignas(LANE_ALIGN) float luma[LUMA_ROWS * LUMA_STRIDE];
+            alignas(LANE_ALIGN) float color[3][LUMA_CORE_ROWS * LUMA_CORE_STRIDE];
             int32_t left = 0; // the image texel of column 0 and row 0
             int32_t top = 0;
             uint32_t arms = 0; // the arms filled
@@ -239,7 +241,7 @@ namespace render::cpu::RASTERMINAL_ISA
             return o.encoded + (size_t{ static_cast<uint32_t>(y < 0 ? 0 : (y < last ? y : last)) } * o.width);
         }
 
-        // Runs [run0, run1) of 8 columns of `tile`'s rows [row0, row1), and their decoded colors
+        // Runs [run0, run1) of LANES columns of `tile`'s rows [row0, row1), and their decoded colors
         // with `core`. cppcheck misses the writes simd::store makes through the tile's arrays.
         void fill_lumas(
             const Output &o,
@@ -257,13 +259,15 @@ namespace render::cpu::RASTERMINAL_ISA
                 const int32_t *row = clamped_row(o, tile.top + static_cast<int32_t>(r));
                 for (uint32_t run = run0; run < run1; ++run)
                 {
-                    const real3 c = decode(row_words(o, row, tile.left + static_cast<int32_t>(8 * run)));
+                    const real3 c = decode(row_words(o, row, tile.left + static_cast<int32_t>(LANES * run)));
                     simd::store(
-                        tile.luma + (size_t{ r } * LUMA_STRIDE) + (size_t{ 8 } * run), wide::fxaa_luma(c.x, c.y, c.z)
+                        tile.luma + (size_t{ r } * LUMA_STRIDE) + (size_t{ LANES } * run),
+                        wide::fxaa_luma(c.x, c.y, c.z)
                     );
                     if (core)
                     {
-                        const size_t i = (size_t{ r - LUMA_CORE } * LUMA_CORE_STRIDE) + (size_t{ 8 } * run) - LUMA_CORE;
+                        const size_t i =
+                            (size_t{ r - LUMA_CORE } * LUMA_CORE_STRIDE) + (size_t{ LANES } * run) - LUMA_CORE;
                         simd::store(tile.color[0] + i, c.x);
                         simd::store(tile.color[1] + i, c.y);
                         simd::store(tile.color[2] + i, c.z);
@@ -278,7 +282,8 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             const auto last = static_cast<int32_t>(o.width) - 1;
             const int32_t first = std::max(tile.left + static_cast<int32_t>(LUMA_CORE), 0);
-            const int32_t end = std::min(tile.left + static_cast<int32_t>(LUMA_CORE + (8 * LUMA_CORE_RUNS)) - 1, last);
+            const int32_t end =
+                std::min(tile.left + static_cast<int32_t>(LUMA_CORE + (LANES * LUMA_CORE_RUNS)) - 1, last);
             for (uint32_t r = LUMA_CORE; r < LUMA_CORE_END; ++r)
             {
                 const int32_t *row = clamped_row(o, tile.top + static_cast<int32_t>(r));
@@ -307,14 +312,14 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 return;
             }
-            constexpr uint32_t core_run = LUMA_CORE / 8;
+            constexpr uint32_t core_run = LUMA_CORE / LANES;
             if ((missing & ARM_LEFT) != 0)
             {
                 fill_lumas(o, tile, LUMA_CORE, LUMA_CORE_END, 0, core_run, false);
             }
             if ((missing & ARM_RIGHT) != 0)
             {
-                fill_lumas(o, tile, LUMA_CORE, LUMA_CORE_END, core_run + LUMA_CORE_RUNS, LUMA_STRIDE / 8, false);
+                fill_lumas(o, tile, LUMA_CORE, LUMA_CORE_END, core_run + LUMA_CORE_RUNS, LUMA_STRIDE / LANES, false);
             }
             if ((missing & ARM_TOP) != 0)
             {
@@ -328,8 +333,8 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // RGBA8 pixels from encoded color and alpha codes, dithered with the noise under the run
-        // at (x0, y) when Output::noise is set; x0 is a multiple of 8.
-        i32x8 quantize(const Output &o, uint32_t x0, uint32_t y, const real3 &e, const i32x8 &alpha) noexcept
+        // at (x0, y) when Output::noise is set; x0 is a multiple of LANES.
+        i32v quantize(const Output &o, uint32_t x0, uint32_t y, const real3 &e, const i32v &alpha) noexcept
         {
             if (o.noise == nullptr)
             {
@@ -338,25 +343,25 @@ namespace render::cpu::RASTERMINAL_ISA
                     simd::trunc_to_i32(wide::unorm8_code(e.z)), alpha
                 );
             }
-            const i32x8 texels = simd::loadu(o.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
-            const auto channel = [&](const f32x8 &value, int shift)
+            const i32v texels = simd::loadu(o.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
+            const auto channel = [&](const f32v &value, int shift)
             { return simd::trunc_to_i32(wide::dither_code(value, post::noise_channel(texels, shift))); };
             return post::pack(channel(e.x, 0), channel(e.y, 8), channel(e.z, 16), alpha);
         }
 
         // quantize for colors decode gave, which lie in [0, 1]: there saturate and the clamp to 255
         // change nothing, and the floor of the non-negative sum is its truncation.
-        i32x8 quantize_decoded(const Output &o, uint32_t x0, uint32_t y, const real3 &e, const i32x8 &alpha) noexcept
+        i32v quantize_decoded(const Output &o, uint32_t x0, uint32_t y, const real3 &e, const i32v &alpha) noexcept
         {
             if (o.noise == nullptr)
             {
-                const auto channel = [](const f32x8 &value) { return simd::trunc_to_i32((value * 255.0f) + 0.5f); };
+                const auto channel = [](const f32v &value) { return simd::trunc_to_i32((value * 255.0f) + 0.5f); };
                 return post::pack(channel(e.x), channel(e.y), channel(e.z), alpha);
             }
-            const i32x8 texels = simd::loadu(o.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
-            const auto channel = [&](const f32x8 &value, int shift)
+            const i32v texels = simd::loadu(o.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
+            const auto channel = [&](const f32v &value, int shift)
             {
-                const f32x8 n = (post::noise_channel(texels, shift) + 0.5f) * 0.00390625f;
+                const f32v n = (post::noise_channel(texels, shift) + 0.5f) * 0.00390625f;
                 return simd::trunc_to_i32((value * 255.0f) + n);
             };
             return post::pack(channel(e.x, 0), channel(e.y, 8), channel(e.z, 16), alpha);
@@ -369,34 +374,34 @@ namespace render::cpu::RASTERMINAL_ISA
             LumaTile &lumas,
             uint32_t q,
             uint32_t r,
-            const m32x8 &edge,
+            const m32v &edge,
             const real3 &center,
-            const std::array<f32x8, 9> &l,
-            const f32x8 &range
+            const std::array<f32v, 9> &l,
+            const f32v &range
         ) noexcept
         {
-            const f32x8 &nw = l[0];
-            const f32x8 &n = l[1];
-            const f32x8 &ne = l[2];
-            const f32x8 &w = l[3];
-            const f32x8 &m = l[4];
-            const f32x8 &e = l[5];
-            const f32x8 &sw = l[6];
-            const f32x8 &s = l[7];
-            const f32x8 &se = l[8];
-            const m32x8 horizontal = wide::fxaa_orientation(m, n, s, e, w, nw, ne, sw, se) >= 0.0f;
-            const f32x8 subpixel = wide::fxaa_subpixel(m, n, s, e, w, nw, ne, sw, se, range);
-            const f32x8 pn = simd::select(horizontal, n, w);
-            const f32x8 ps = simd::select(horizontal, s, e);
-            const f32x8 gradient_n = pn - m;
-            const f32x8 gradient_s = ps - m;
-            const m32x8 pair_n = simd::abs(gradient_n) >= simd::abs(gradient_s);
-            const f32x8 gradient = simd::max(simd::abs(gradient_n), simd::abs(gradient_s));
-            const f32x8 pair = simd::select(pair_n, pn, ps);
-            const i32x8 side = simd::select(pair_n, i32x8(-1), i32x8(1));
-            const f32x8 half = (m + pair) * 0.5f;
-            const f32x8 threshold = gradient * 0.25f;
-            const f32x8 center_luma = m - half;
+            const f32v &nw = l[0];
+            const f32v &n = l[1];
+            const f32v &ne = l[2];
+            const f32v &w = l[3];
+            const f32v &m = l[4];
+            const f32v &e = l[5];
+            const f32v &sw = l[6];
+            const f32v &s = l[7];
+            const f32v &se = l[8];
+            const m32v horizontal = wide::fxaa_orientation(m, n, s, e, w, nw, ne, sw, se) >= 0.0f;
+            const f32v subpixel = wide::fxaa_subpixel(m, n, s, e, w, nw, ne, sw, se, range);
+            const f32v pn = simd::select(horizontal, n, w);
+            const f32v ps = simd::select(horizontal, s, e);
+            const f32v gradient_n = pn - m;
+            const f32v gradient_s = ps - m;
+            const m32v pair_n = simd::abs(gradient_n) >= simd::abs(gradient_s);
+            const f32v gradient = simd::max(simd::abs(gradient_n), simd::abs(gradient_s));
+            const f32v pair = simd::select(pair_n, pn, ps);
+            const i32v side = simd::select(pair_n, i32v(-1), i32v(1));
+            const f32v half = (m + pair) * 0.5f;
+            const f32v threshold = gradient * 0.25f;
+            const f32v center_luma = m - half;
 
             // The luma FXAA fetches for each lane at `reach` texels along the edge from the center,
             // toward positive x or y with `positive`, and half a texel across it toward `side`. A
@@ -405,8 +410,8 @@ namespace render::cpu::RASTERMINAL_ISA
             // texels, the row with the smaller y first and each row in increasing x, two columns of
             // the same rows for a lane on a horizontal edge and two rows of the same columns on a
             // vertical one, loaded for the whole run.
-            const m32x8 north = side < i32x8(0);
-            const auto end_at = [&](float reach, bool positive, const m32x8 &searching)
+            const m32v north = side < i32v(0);
+            const auto end_at = [&](float reach, bool positive, const m32v &searching)
             {
                 const auto twice = static_cast<int32_t>(reach + reach);
                 const int32_t near = positive ? twice / 2 : -((twice + 1) / 2);
@@ -417,58 +422,60 @@ namespace render::cpu::RASTERMINAL_ISA
                         origin + (static_cast<ptrdiff_t>(dy) * static_cast<ptrdiff_t>(LUMA_STRIDE)) + dx
                     );
                 };
-                f32x8 h(0.0f);
-                f32x8 v(0.0f);
+                f32v h(0.0f);
+                f32v v(0.0f);
                 const uint32_t lanes = simd::bitmask(searching);
                 if ((lanes & simd::bitmask(horizontal)) != 0)
                 {
                     const auto first = static_cast<int32_t>(q) + near;
-                    fill_arms(o, lumas, (first < -1 ? ARM_LEFT : 0U) | (first + 8 > LUMA_CORE_LAST_X ? ARM_RIGHT : 0U));
-                    const f32x8 above_near = at(-1, near);
-                    const f32x8 above_far = at(-1, far);
-                    const f32x8 mid_near = at(0, near);
-                    const f32x8 mid_far = at(0, far);
-                    const f32x8 below_near = at(1, near);
-                    const f32x8 below_far = at(1, far);
-                    const f32x8 a = simd::select(north, above_near, mid_near);
-                    const f32x8 b = simd::select(north, above_far, mid_far);
-                    const f32x8 c = simd::select(north, mid_near, below_near);
-                    const f32x8 d = simd::select(north, mid_far, below_far);
+                    fill_arms(
+                        o, lumas, (first < -1 ? ARM_LEFT : 0U) | (first + LANES > LUMA_CORE_LAST_X ? ARM_RIGHT : 0U)
+                    );
+                    const f32v above_near = at(-1, near);
+                    const f32v above_far = at(-1, far);
+                    const f32v mid_near = at(0, near);
+                    const f32v mid_far = at(0, far);
+                    const f32v below_near = at(1, near);
+                    const f32v below_far = at(1, far);
+                    const f32v a = simd::select(north, above_near, mid_near);
+                    const f32v b = simd::select(north, above_far, mid_far);
+                    const f32v c = simd::select(north, mid_near, below_near);
+                    const f32v d = simd::select(north, mid_far, below_far);
                     h = ((a + b) + (c + d)) * 0.25f;
                 }
                 if ((lanes & ~simd::bitmask(horizontal)) != 0)
                 {
                     const auto first = static_cast<int32_t>(r) + near;
                     fill_arms(o, lumas, (first < -1 ? ARM_TOP : 0U) | (first + 1 > LUMA_CORE_LAST_Y ? ARM_BOTTOM : 0U));
-                    const f32x8 near_west = at(near, -1);
-                    const f32x8 near_mid = at(near, 0);
-                    const f32x8 near_east = at(near, 1);
-                    const f32x8 far_west = at(far, -1);
-                    const f32x8 far_mid = at(far, 0);
-                    const f32x8 far_east = at(far, 1);
-                    const f32x8 a = simd::select(north, near_west, near_mid);
-                    const f32x8 b = simd::select(north, near_mid, near_east);
-                    const f32x8 c = simd::select(north, far_west, far_mid);
-                    const f32x8 d = simd::select(north, far_mid, far_east);
+                    const f32v near_west = at(near, -1);
+                    const f32v near_mid = at(near, 0);
+                    const f32v near_east = at(near, 1);
+                    const f32v far_west = at(far, -1);
+                    const f32v far_mid = at(far, 0);
+                    const f32v far_east = at(far, 1);
+                    const f32v a = simd::select(north, near_west, near_mid);
+                    const f32v b = simd::select(north, near_mid, near_east);
+                    const f32v c = simd::select(north, far_west, far_mid);
+                    const f32v d = simd::select(north, far_mid, far_east);
                     v = ((a + b) + (c + d)) * 0.25f;
                 }
                 return simd::select(horizontal, h, v) - half;
             };
             // The first fetches, FXAA_STEP_0 = 1 texel along and half a texel across, are the
             // means of two of the 3 x 3 lumas, (a + b) * 0.5 as fetch gives them.
-            f32x8 u_n(-wide::FXAA_STEP_0);
-            f32x8 u_p(wide::FXAA_STEP_0);
-            f32x8 end_n =
+            f32v u_n(-wide::FXAA_STEP_0);
+            f32v u_p(wide::FXAA_STEP_0);
+            f32v end_n =
                 (simd::select(horizontal, simd::select(pair_n, nw + w, w + sw), simd::select(pair_n, nw + n, n + ne)) *
                  0.5f) -
                 half;
-            f32x8 end_p =
+            f32v end_p =
                 (simd::select(horizontal, simd::select(pair_n, ne + e, e + se), simd::select(pair_n, sw + s, s + se)) *
                  0.5f) -
                 half;
             // Lanes outside `edge` count as done from the start.
-            m32x8 done_n = (simd::abs(end_n) >= threshold) | ~edge;
-            m32x8 done_p = (simd::abs(end_p) >= threshold) | ~edge;
+            m32v done_n = (simd::abs(end_n) >= threshold) | ~edge;
+            m32v done_p = (simd::abs(end_p) >= threshold) | ~edge;
             const std::array<float, 4> steps = { wide::FXAA_STEP_1, wide::FXAA_STEP_2, wide::FXAA_STEP_3,
                                                  wide::FXAA_STEP_4 };
             float reach = wide::FXAA_STEP_0;
@@ -492,7 +499,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     done_p = done_p | (simd::abs(end_p) >= threshold);
                 }
             }
-            const f32x8 offset = wide::fxaa_offset(-u_n, u_p, end_n, end_p, center_luma, subpixel);
+            const f32v offset = wide::fxaa_offset(-u_n, u_p, end_n, end_p, center_luma, subpixel);
 
             // The neighbor across the edge on `side`, clamped to the image as the core is.
             const real3 across = wide::select(
@@ -599,18 +606,18 @@ namespace render::cpu::RASTERMINAL_ISA
         // Lane l is p[S l], from one unaligned load per lane and selects, which cost less than a
         // gather. It reads no further than the last lane's float, where load_deinterleaved3 reads
         // two more.
-        template <int32_t S> f32x8 strided(const float *p) noexcept
+        template <int32_t S> f32v strided(const float *p) noexcept
         {
-            const i32x8 lane = simd::load(lane_index);
-            f32x8 r = simd::loadu(p);
-            for (int32_t l = 1; l < 8; ++l)
+            const i32v lane = simd::load(lane_index);
+            f32v r = simd::loadu(p);
+            for (int32_t l = 1; l < LANES; ++l)
             {
-                r = simd::select(lane == i32x8(l), simd::loadu(p + (static_cast<ptrdiff_t>(S - 1) * l)), r);
+                r = simd::select(lane == i32v(l), simd::loadu(p + (static_cast<ptrdiff_t>(S - 1) * l)), r);
             }
             return r;
         }
 
-        // The blocks of output rows [by0, by1) and columns [bx0, bx1), which lie inside the tile, 8
+        // The blocks of output rows [by0, by1) and columns [bx0, bx1), which lie inside the tile, LANES
         // output pixels of a row at a time, each block's samples summed row by row and left to
         // right within a row. Inlined by force so average_tile holds the vector work on every
         // compiler: GCC on arm64 keeps every factor's copy out of line.
@@ -631,53 +638,53 @@ namespace render::cpu::RASTERMINAL_ISA
             for (uint32_t by = by0; by < by1; ++by)
             {
                 const int32_t row = ((static_cast<int32_t>(by) * n) - tile_y) * static_cast<int32_t>(TILE_SIZE);
-                for (uint32_t x0 = bx0; x0 < bx1; x0 += 8)
+                for (uint32_t x0 = bx0; x0 < bx1; x0 += LANES)
                 {
                     if constexpr (N == 3)
                     {
-                        // Runs of 8 whole blocks, each row of their samples read deinterleaved. The
+                        // Runs of LANES whole blocks, each row of their samples read deinterleaved. The
                         // last run moves back to end at bx1, finishing again blocks the run before
                         // finished, to the same pixels.
-                        if (bx1 - bx0 >= 8)
+                        if (bx1 - bx0 >= LANES)
                         {
-                            const uint32_t start = x0 + 8 <= bx1 ? x0 : bx1 - 8;
-                            std::array<f32x8, 4> sums{};
-                            sums.fill(f32x8(0.0f));
+                            const uint32_t start = x0 + LANES <= bx1 ? x0 : bx1 - LANES;
+                            std::array<f32v, 4> sums{};
+                            sums.fill(f32v(0.0f));
                             for (uint32_t c = 0; c < planes.channels; ++c)
                             {
                                 const float *p = planes.plane[c] + (row - tile_x) + static_cast<int32_t>(start * N);
-                                f32x8 &sum = sums[c];
+                                f32v &sum = sums[c];
                                 for (int32_t j = 0; j < n; ++j)
                                 {
                                     const float *q =
                                         p + (static_cast<ptrdiff_t>(j) * static_cast<ptrdiff_t>(TILE_SIZE));
-                                    const simd::Triple<f32x8> block = simd::load_deinterleaved3(q);
+                                    const simd::Triple<f32v> block = simd::load_deinterleaved3(q);
                                     sum = ((sum + block.first) + block.second) + block.third;
                                 }
                             }
-                            const i32x8 xs = simd::load(lane_index) + static_cast<int32_t>(start);
+                            const i32v xs = simd::load(lane_index) + static_cast<int32_t>(start);
                             const Finished done = finish_blocks(
-                                f.output, real3(sums[0], sums[1], sums[2]), sums[3], xs, i32x8(static_cast<int32_t>(by))
+                                f.output, real3(sums[0], sums[1], sums[2]), sums[3], xs, i32v(static_cast<int32_t>(by))
                             );
-                            store_row(f.output, start, by, 8, done);
+                            store_row(f.output, start, by, LANES, done);
                             continue;
                         }
                     }
-                    const uint32_t count = bx1 - x0 < 8 ? bx1 - x0 : 8;
+                    const uint32_t count = bx1 - x0 < LANES ? bx1 - x0 : LANES;
                     // Lanes past the last block repeat it, so every read stays in the tile.
-                    const i32x8 x = simd::min(
-                        simd::load(lane_index) + static_cast<int32_t>(x0), i32x8(static_cast<int32_t>(bx1 - 1))
+                    const i32v x = simd::min(
+                        simd::load(lane_index) + static_cast<int32_t>(x0), i32v(static_cast<int32_t>(bx1 - 1))
                     );
-                    const i32x8 first = (x * n) + (row - tile_x);
-                    std::array<f32x8, 4> sums{};
-                    sums.fill(f32x8(0.0f));
+                    const i32v first = (x * n) + (row - tile_x);
+                    std::array<f32v, 4> sums{};
+                    sums.fill(f32v(0.0f));
                     for (int32_t j = 0; j < n; ++j)
                     {
-                        const i32x8 at = first + (j * static_cast<int32_t>(TILE_SIZE));
+                        const i32v at = first + (j * static_cast<int32_t>(TILE_SIZE));
                         for (uint32_t c = 0; c < planes.channels; ++c)
                         {
                             const float *plane = planes.plane[c];
-                            f32x8 &sum = sums[c];
+                            f32v &sum = sums[c];
                             if constexpr (N == 1)
                             {
                                 sum = sum + simd::loadu(plane + (row - tile_x) + static_cast<int32_t>(x0));
@@ -686,7 +693,7 @@ namespace render::cpu::RASTERMINAL_ISA
                             {
                                 for (int32_t i = 0; i + 1 < n; i += 2)
                                 {
-                                    const simd::Pair<f32x8> pair = simd::gather_pair(plane, at + i);
+                                    const simd::Pair<f32v> pair = simd::gather_pair(plane, at + i);
                                     sum = (sum + pair.first) + pair.second;
                                 }
                                 if constexpr (N % 2 != 0)
@@ -697,7 +704,7 @@ namespace render::cpu::RASTERMINAL_ISA
                         }
                     }
                     const Finished done = finish_blocks(
-                        f.output, real3(sums[0], sums[1], sums[2]), sums[3], x, i32x8(static_cast<int32_t>(by))
+                        f.output, real3(sums[0], sums[1], sums[2]), sums[3], x, i32v(static_cast<int32_t>(by))
                     );
                     store_row(f.output, x0, by, count, done);
                 }
@@ -762,7 +769,7 @@ namespace render::cpu::RASTERMINAL_ISA
     }
 
     // Sums each block's samples from the seam planes in the order average_tile sums whole blocks,
-    // 8 blocks along the seam at a time.
+    // LANES blocks along the seam at a time.
     void average_seam(const Output &o, uint32_t seam, bool row) noexcept
     {
         const uint32_t channels = o.transparent ? 4 : 3;
@@ -772,16 +779,16 @@ namespace render::cpu::RASTERMINAL_ISA
         // Render pixels along the seam: a part's plane holds `near` or `far` of them per block.
         const size_t along = size_t{ blocks } * SEAM_FACTOR;
         const uint32_t across = (edge_of_seam(seam) * TILE_SIZE) / SEAM_FACTOR;
-        for (uint32_t b0 = 0; b0 < blocks; b0 += 8)
+        for (uint32_t b0 = 0; b0 < blocks; b0 += LANES)
         {
-            const i32x8 b = simd::load(lane_index) + static_cast<int32_t>(b0);
-            m32x8 lanes = b < i32x8(static_cast<int32_t>(blocks));
+            const i32v b = simd::load(lane_index) + static_cast<int32_t>(b0);
+            m32v lanes = b < i32v(static_cast<int32_t>(blocks));
             if (row)
             {
                 // The blocks on a seam column are the columns' (Output).
-                const i32x8 first = b * static_cast<int32_t>(SEAM_FACTOR);
-                const i32x8 tile_mask(static_cast<int32_t>(TILE_SIZE - 1));
-                lanes = lanes & (((first + 1) & tile_mask) != i32x8(0)) & (((first + 2) & tile_mask) != i32x8(0));
+                const i32v first = b * static_cast<int32_t>(SEAM_FACTOR);
+                const i32v tile_mask(static_cast<int32_t>(TILE_SIZE - 1));
+                lanes = lanes & (((first + 1) & tile_mask) != i32v(0)) & (((first + 2) & tile_mask) != i32v(0));
             }
             const uint32_t active = simd::bitmask(lanes);
             if (active == 0)
@@ -789,18 +796,17 @@ namespace render::cpu::RASTERMINAL_ISA
                 continue;
             }
             // Lanes past the last block repeat it, so every read stays in the planes.
-            const i32x8 first =
-                simd::min(b, i32x8(static_cast<int32_t>(blocks - 1))) * static_cast<int32_t>(SEAM_FACTOR);
-            // A whole group of 8 blocks reads deinterleaved or strided, inside its blocks; the last
+            const i32v first = simd::min(b, i32v(static_cast<int32_t>(blocks - 1))) * static_cast<int32_t>(SEAM_FACTOR);
+            // A whole group of LANES blocks reads deinterleaved or strided, inside its blocks; the last
             // group, when partial, gathers.
-            const bool whole = b0 + 8 <= blocks;
-            std::array<f32x8, 4> sums{};
-            sums.fill(f32x8(0.0f));
+            const bool whole = b0 + LANES <= blocks;
+            std::array<f32v, 4> sums{};
+            sums.fill(f32v(0.0f));
             for (uint32_t c = 0; c < channels; ++c)
             {
                 const float *near = part.planes + (c * along * part.near);
                 const float *beyond = part.planes + (channels * along * part.near) + (c * along * far);
-                f32x8 &sum = sums[c];
+                f32v &sum = sums[c];
                 for (uint32_t j = 0; j < SEAM_FACTOR; ++j)
                 {
                     if (row)
@@ -809,7 +815,7 @@ namespace render::cpu::RASTERMINAL_ISA
                         if (whole)
                         {
                             const float *q = line + (size_t{ b0 } * SEAM_FACTOR);
-                            const simd::Triple<f32x8> block = simd::load_deinterleaved3(q);
+                            const simd::Triple<f32v> block = simd::load_deinterleaved3(q);
                             sum = ((sum + block.first) + block.second) + block.third;
                             continue;
                         }
@@ -834,7 +840,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     }
                     else
                     {
-                        const i32x8 y = first + static_cast<int32_t>(j);
+                        const i32v y = first + static_cast<int32_t>(j);
                         for (int32_t i = 0; i < static_cast<int32_t>(part.near); ++i)
                         {
                             sum = sum + simd::gather(near, (y * static_cast<int32_t>(part.near)) + i);
@@ -846,15 +852,15 @@ namespace render::cpu::RASTERMINAL_ISA
                     }
                 }
             }
-            const i32x8 fixed(static_cast<int32_t>(across));
-            const i32x8 x = row ? b : fixed;
-            const i32x8 y = row ? fixed : b;
+            const i32v fixed(static_cast<int32_t>(across));
+            const i32v x = row ? b : fixed;
+            const i32v y = row ? fixed : b;
             const Finished done = finish_blocks(o, real3(sums[0], sums[1], sums[2]), sums[3], x, y);
-            alignas(32) int32_t words[8];
-            alignas(32) int32_t alpha[8];
+            alignas(LANE_ALIGN) int32_t words[LANES];
+            alignas(LANE_ALIGN) int32_t alpha[LANES];
             simd::store(words, done.word);
             simd::store(alpha, done.alpha);
-            for (uint32_t l = 0; l < 8; ++l)
+            for (uint32_t l = 0; l < LANES; ++l)
             {
                 if ((active & (1U << l)) == 0)
                 {
@@ -881,7 +887,7 @@ namespace render::cpu::RASTERMINAL_ISA
     {
         // A field of FXAA's encoded word from the formula, floor(srgb_encode(saturate(x)) * top +
         // 0.5).
-        i32x8 field_code(const f32x8 &value, float top) noexcept
+        i32v field_code(const f32v &value, float top) noexcept
         {
             return simd::trunc_to_i32(wide::floor((wide::srgb_encode(wide::saturate(value)) * top) + 0.5f));
         }
@@ -904,8 +910,8 @@ namespace render::cpu::RASTERMINAL_ISA
             constexpr int32_t last_bits = floor_bits + ((buckets - 1) * bucket);
             const auto code_of = [top](int32_t bits)
             {
-                alignas(32) int32_t codes[8];
-                simd::store(codes, field_code(f32x8(std::bit_cast<float>(bits)), top));
+                alignas(LANE_ALIGN) int32_t codes[LANES];
+                simd::store(codes, field_code(f32v(std::bit_cast<float>(bits)), top));
                 return codes[0];
             };
             for (int32_t b = 0; b < buckets; ++b)
@@ -953,13 +959,13 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 const int32_t low = boundary - BOUNDARY_WINDOW > floor_bits ? boundary - BOUNDARY_WINDOW : floor_bits;
                 const int32_t high = boundary + BOUNDARY_WINDOW < last_bits ? boundary + BOUNDARY_WINDOW : last_bits;
-                for (int32_t bits = low; bits <= high; bits += 8)
+                for (int32_t bits = low; bits <= high; bits += LANES)
                 {
-                    alignas(32) int32_t codes[8];
+                    alignas(LANE_ALIGN) int32_t codes[LANES];
                     simd::store(
-                        codes, field_code(simd::as_f32(simd::min(simd::load(lane_index) + bits, i32x8(high))), top)
+                        codes, field_code(simd::as_f32(simd::min(simd::load(lane_index) + bits, i32v(high))), top)
                     );
-                    for (int32_t l = 0; l < 8 && bits + l <= high; ++l)
+                    for (int32_t l = 0; l < LANES && bits + l <= high; ++l)
                     {
                         if (codes[l] != step_code(bits + l))
                         {
@@ -973,7 +979,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    simd::i32x8 post::exact_word(const wide::real3 &color) noexcept
+    simd::i32v post::exact_word(const wide::real3 &color) noexcept
     {
         return field_code(color.x, 2047.0f) | (field_code(color.y, 2047.0f) << 11) |
                (field_code(color.z, 1023.0f) << 22);
@@ -993,43 +999,43 @@ namespace render::cpu::RASTERMINAL_ISA
         lumas.left = static_cast<int32_t>(tile_x) - static_cast<int32_t>(LUMA_HALO);
         lumas.top = static_cast<int32_t>(tile_y) - static_cast<int32_t>(LUMA_HALO);
         prefetch_core(o, lumas);
-        fill_lumas(o, lumas, LUMA_CORE, LUMA_CORE_END, LUMA_CORE / 8, (LUMA_CORE / 8) + LUMA_CORE_RUNS, true);
+        fill_lumas(o, lumas, LUMA_CORE, LUMA_CORE_END, LUMA_CORE / LANES, (LUMA_CORE / LANES) + LUMA_CORE_RUNS, true);
         const uint32_t end_x = tile_x + TILE_SIZE < o.width ? tile_x + TILE_SIZE : o.width;
         const uint32_t end_y = tile_y + TILE_SIZE < o.height ? tile_y + TILE_SIZE : o.height;
         for (uint32_t y = tile_y; y < end_y; ++y)
         {
             const uint32_t r = y - tile_y;
             uint8_t *out_row = o.pixels + (size_t{ y } * o.stride);
-            for (uint32_t x0 = tile_x; x0 < end_x; x0 += 8)
+            for (uint32_t x0 = tile_x; x0 < end_x; x0 += LANES)
             {
                 const uint32_t q = x0 - tile_x;
-                const uint32_t count = end_x - x0 < 8 ? end_x - x0 : 8;
+                const uint32_t count = end_x - x0 < LANES ? end_x - x0 : LANES;
                 const float *center = lumas.luma + (size_t{ r + LUMA_HALO } * LUMA_STRIDE) + q + LUMA_HALO;
-                const f32x8 n = simd::loadu(center - LUMA_STRIDE);
-                const f32x8 w = simd::loadu(center - 1);
-                const f32x8 m = simd::loadu(center);
-                const f32x8 e = simd::loadu(center + 1);
-                const f32x8 s = simd::loadu(center + LUMA_STRIDE);
-                const f32x8 range = wide::fxaa_range(m, n, s, e, w);
-                m32x8 edge = range != 0.0f;
-                if (count < 8)
+                const f32v n = simd::loadu(center - LUMA_STRIDE);
+                const f32v w = simd::loadu(center - 1);
+                const f32v m = simd::loadu(center);
+                const f32v e = simd::loadu(center + 1);
+                const f32v s = simd::loadu(center + LUMA_STRIDE);
+                const f32v range = wide::fxaa_range(m, n, s, e, w);
+                m32v edge = range != 0.0f;
+                if (count < LANES)
                 {
-                    edge = edge & (simd::load(lane_index) < i32x8(static_cast<int32_t>(count)));
+                    edge = edge & (simd::load(lane_index) < i32v(static_cast<int32_t>(count)));
                 }
                 real3 color = core_color(lumas, q, r, 0, 0);
                 const bool filtered = simd::any(edge);
                 if (filtered)
                 {
-                    const std::array<f32x8, 9> l = {
+                    const std::array<f32v, 9> l = {
                         simd::loadu(center - LUMA_STRIDE - 1), n, simd::loadu(center - LUMA_STRIDE + 1), w, m, e,
                         simd::loadu(center + LUMA_STRIDE - 1), s, simd::loadu(center + LUMA_STRIDE + 1)
                     };
                     color = fxaa_run(o, lumas, q, r, edge, color, l, range);
                 }
-                i32x8 alpha(255);
+                i32v alpha(255);
                 if (o.alpha != nullptr)
                 {
-                    alignas(32) int32_t codes[8] = {};
+                    alignas(LANE_ALIGN) int32_t codes[LANES] = {};
                     const uint8_t *in = o.alpha + (size_t{ y } * o.width) + x0;
                     for (uint32_t i = 0; i < count; ++i)
                     {
@@ -1037,7 +1043,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     }
                     alpha = simd::load(codes);
                 }
-                alignas(32) int32_t pixels[8];
+                alignas(LANE_ALIGN) int32_t pixels[LANES];
                 simd::store(
                     pixels, filtered ? quantize(o, x0, y, color, alpha) : quantize_decoded(o, x0, y, color, alpha)
                 );

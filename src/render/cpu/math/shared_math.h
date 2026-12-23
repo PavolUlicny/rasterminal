@@ -109,10 +109,10 @@ namespace scalar
 
 namespace wide
 {
-    using real = simd::f32x8;
-    using mask = simd::m32x8;
-    using ivec = simd::i32x8;
-    using uvec = simd::u32x8;
+    using real = simd::f32v;
+    using mask = simd::m32v;
+    using ivec = simd::i32v;
+    using uvec = simd::u32v;
     using sint = int;
     using sreal = float;
 

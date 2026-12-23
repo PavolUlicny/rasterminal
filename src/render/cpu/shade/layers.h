@@ -38,7 +38,7 @@ struct LightmapHooks
 };
 
 // A layer's texture slot sampled for the lanes, as a scalar through the slot's channel.
-inline f32x8 sample_layer_slot(const ShadeSlot &slot, const LayerInputs &in, LayerSlot k) noexcept
+inline f32v sample_layer_slot(const ShadeSlot &slot, const LayerInputs &in, LayerSlot k) noexcept
 {
     const wide::real4 texel = sample_slot(slot, slot_coords(slot, *in.bc, in.lanes->uv[slot_index(k)]), false, in.srgb);
     return channel_of(texel, slot.channel);
@@ -52,10 +52,10 @@ struct TransmissionHooks
     static constexpr prep::Hooks HOOKS{ .surface = true, .lobe = true };
 
     // The transmission factor at the lanes, which the Solid and Unlit styles read too.
-    static f32x8 factor(const ShadeMaterial &m, const LayerInputs &in) noexcept
+    static f32v factor(const ShadeMaterial &m, const LayerInputs &in) noexcept
     {
         const ShadeSlot &slot = m.slots[slot_index(LayerSlot::Transmission)];
-        const f32x8 t(m.transmission);
+        const f32v t(m.transmission);
         return slot.texture == nullptr ? t : t * sample_layer_slot(slot, in, LayerSlot::Transmission);
     }
 
@@ -86,10 +86,10 @@ struct VolumeHooks
     static void surface(const ShadeMaterial &m, const LayerInputs &in, SurfaceLayers &s) noexcept
     {
         const ShadeSlot &slot = m.slots[slot_index(LayerSlot::Thickness)];
-        const f32x8 thickness(m.thickness);
+        const f32v thickness(m.thickness);
         s.thickness =
             slot.texture == nullptr ? thickness : thickness * sample_layer_slot(slot, in, LayerSlot::Thickness);
-        s.attenuation_distance = f32x8(m.attenuation_distance);
+        s.attenuation_distance = f32v(m.attenuation_distance);
         s.attenuation_color = broadcast(m.attenuation_color);
     }
 };

@@ -94,64 +94,64 @@ namespace simd
 
     // The alignment is spelled out because Microsoft's library headers set #pragma pack(8), which
     // caps a vector member's natural alignment inside std::array but not an explicit one.
-    struct alignas(vi) m32x8
+    struct alignas(vi) m32v
     {
         vi v{};
     };
 
     // The broadcasting constructors are implicit so scalars mix with vectors in expressions, as
     // the shared math needs. The integer ones take integers only, so a float literal converts to
-    // f32x8 alone and calls such as select(m, 0.5f, x) are not ambiguous.
+    // f32v alone and calls such as select(m, 0.5f, x) are not ambiguous.
     // NOLINTBEGIN(google-explicit-constructor, hicpp-explicit-conversions)
-    struct alignas(vf) f32x8
+    struct alignas(vf) f32v
     {
         vf v{};
-        f32x8() = default;
+        f32v() = default;
         // cppcheck-suppress noExplicitConstructor
-        f32x8(float s) noexcept : v{ s, s, s, s, s, s, s, s } {}
-        explicit f32x8(vf x) noexcept : v(x) {}
+        f32v(float s) noexcept : v{ s, s, s, s, s, s, s, s } {}
+        explicit f32v(vf x) noexcept : v(x) {}
     };
 
-    struct alignas(vi) i32x8
+    struct alignas(vi) i32v
     {
         vi v{};
-        i32x8() = default;
+        i32v() = default;
         // cppcheck-suppress noExplicitConstructor
-        template <std::integral T> i32x8(T s) noexcept : v(vi{} + static_cast<int32_t>(s)) {}
-        explicit i32x8(vi x) noexcept : v(x) {}
+        template <std::integral T> i32v(T s) noexcept : v(vi{} + static_cast<int32_t>(s)) {}
+        explicit i32v(vi x) noexcept : v(x) {}
     };
 
-    struct alignas(vu) u32x8
+    struct alignas(vu) u32v
     {
         vu v{};
-        u32x8() = default;
+        u32v() = default;
         // cppcheck-suppress noExplicitConstructor
-        template <std::integral T> u32x8(T s) noexcept : v(vu{} + static_cast<uint32_t>(s)) {}
-        explicit u32x8(vu x) noexcept : v(x) {}
+        template <std::integral T> u32v(T s) noexcept : v(vu{} + static_cast<uint32_t>(s)) {}
+        explicit u32v(vu x) noexcept : v(x) {}
     };
     // NOLINTEND(google-explicit-constructor, hicpp-explicit-conversions)
 
     // Masks.
 
-    inline m32x8 operator&(const m32x8 &a, const m32x8 &b) noexcept
+    inline m32v operator&(const m32v &a, const m32v &b) noexcept
     {
-        return m32x8{ a.v & detail::opaque(b.v) };
+        return m32v{ a.v & detail::opaque(b.v) };
     }
-    inline m32x8 operator|(const m32x8 &a, const m32x8 &b) noexcept
+    inline m32v operator|(const m32v &a, const m32v &b) noexcept
     {
-        return m32x8{ a.v | detail::opaque(b.v) };
+        return m32v{ a.v | detail::opaque(b.v) };
     }
-    inline m32x8 operator^(const m32x8 &a, const m32x8 &b) noexcept
+    inline m32v operator^(const m32v &a, const m32v &b) noexcept
     {
-        return m32x8{ a.v ^ detail::opaque(b.v) };
+        return m32v{ a.v ^ detail::opaque(b.v) };
     }
-    inline m32x8 operator~(const m32x8 &a) noexcept
+    inline m32v operator~(const m32v &a) noexcept
     {
-        return m32x8{ ~a.v };
+        return m32v{ ~a.v };
     }
 
     // Bit i is lane i's sign bit.
-    inline uint32_t bitmask(const m32x8 &m) noexcept
+    inline uint32_t bitmask(const m32v &m) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
         return static_cast<uint32_t>(_mm256_movemask_ps(__builtin_bit_cast(__m256, m.v)));
@@ -178,7 +178,7 @@ namespace simd
     }
     // A lane's sign bit is set when the lane is negative, so NEON reduces to the smallest or the
     // largest lane.
-    inline bool any(const m32x8 &m) noexcept
+    inline bool any(const m32v &m) noexcept
     {
 #ifdef RASTERMINAL_SIMD_NEON
         const auto h = __builtin_bit_cast(detail::i128x2, m.v);
@@ -187,7 +187,7 @@ namespace simd
         return bitmask(m) != 0;
 #endif
     }
-    inline bool all(const m32x8 &m) noexcept
+    inline bool all(const m32v &m) noexcept
     {
 #ifdef RASTERMINAL_SIMD_NEON
         const auto h = __builtin_bit_cast(detail::i128x2, m.v);
@@ -199,53 +199,53 @@ namespace simd
 
     // Bit casts and conversions.
 
-    inline f32x8 as_f32(const i32x8 &a) noexcept
+    inline f32v as_f32(const i32v &a) noexcept
     {
-        return f32x8(__builtin_bit_cast(vf, a.v));
+        return f32v(__builtin_bit_cast(vf, a.v));
     }
-    inline f32x8 as_f32(const u32x8 &a) noexcept
+    inline f32v as_f32(const u32v &a) noexcept
     {
-        return f32x8(__builtin_bit_cast(vf, a.v));
+        return f32v(__builtin_bit_cast(vf, a.v));
     }
-    inline i32x8 as_i32(const f32x8 &a) noexcept
+    inline i32v as_i32(const f32v &a) noexcept
     {
-        return i32x8(__builtin_bit_cast(vi, a.v));
+        return i32v(__builtin_bit_cast(vi, a.v));
     }
-    inline i32x8 as_i32(const u32x8 &a) noexcept
+    inline i32v as_i32(const u32v &a) noexcept
     {
-        return i32x8(detail::to_vi(a.v));
+        return i32v(detail::to_vi(a.v));
     }
-    inline u32x8 as_u32(const f32x8 &a) noexcept
+    inline u32v as_u32(const f32v &a) noexcept
     {
-        return u32x8(__builtin_bit_cast(vu, a.v));
+        return u32v(__builtin_bit_cast(vu, a.v));
     }
-    inline u32x8 as_u32(const i32x8 &a) noexcept
+    inline u32v as_u32(const i32v &a) noexcept
     {
-        return u32x8(detail::to_vu(a.v));
+        return u32v(detail::to_vu(a.v));
     }
 
     // GCC converts a 256-bit vector lane by lane in scalar code on NEON.
-    inline f32x8 to_f32(const i32x8 &a) noexcept
+    inline f32v to_f32(const i32v &a) noexcept
     {
 #ifdef RASTERMINAL_SIMD_NEON
         const auto h = __builtin_bit_cast(detail::i128x2, a.v);
-        return f32x8(__builtin_bit_cast(vf, detail::f128x2{ vcvtq_f32_s32(h.lo), vcvtq_f32_s32(h.hi) }));
+        return f32v(__builtin_bit_cast(vf, detail::f128x2{ vcvtq_f32_s32(h.lo), vcvtq_f32_s32(h.hi) }));
 #else
-        return f32x8(__builtin_convertvector(a.v, vf));
+        return f32v(__builtin_convertvector(a.v, vf));
 #endif
     }
 
     // Rounds toward zero.
-    inline i32x8 trunc_to_i32(const f32x8 &a) noexcept
+    inline i32v trunc_to_i32(const f32v &a) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return i32x8(__builtin_bit_cast(vi, _mm256_cvttps_epi32(__builtin_bit_cast(__m256, a.v))));
+        return i32v(__builtin_bit_cast(vi, _mm256_cvttps_epi32(__builtin_bit_cast(__m256, a.v))));
 #elif defined(RASTERMINAL_SIMD_SSE2)
         const auto h = __builtin_bit_cast(detail::f128x2, a.v);
-        return i32x8(__builtin_bit_cast(vi, detail::i128x2{ _mm_cvttps_epi32(h.lo), _mm_cvttps_epi32(h.hi) }));
+        return i32v(__builtin_bit_cast(vi, detail::i128x2{ _mm_cvttps_epi32(h.lo), _mm_cvttps_epi32(h.hi) }));
 #elif defined(RASTERMINAL_SIMD_NEON)
         const auto h = __builtin_bit_cast(detail::f128x2, a.v);
-        return i32x8(__builtin_bit_cast(vi, detail::i128x2{ vcvtq_s32_f32(h.lo), vcvtq_s32_f32(h.hi) }));
+        return i32v(__builtin_bit_cast(vi, detail::i128x2{ vcvtq_s32_f32(h.lo), vcvtq_s32_f32(h.hi) }));
 #else
         vi r{};
         for (int i = 0; i < 8; ++i)
@@ -254,22 +254,22 @@ namespace simd
             r[i] = x >= -2147483648.0f && x < 2147483648.0f ? static_cast<int32_t>(x)
                                                             : std::numeric_limits<int32_t>::min();
         }
-        return i32x8(r);
+        return i32v(r);
 #endif
     }
 
     // Rounds to nearest, ties to even (the default rounding mode, which the program never changes).
     // cppcheck-suppress unusedFunction -- only tests call it.
-    inline i32x8 round_to_i32(const f32x8 &a) noexcept
+    inline i32v round_to_i32(const f32v &a) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return i32x8(__builtin_bit_cast(vi, _mm256_cvtps_epi32(__builtin_bit_cast(__m256, a.v))));
+        return i32v(__builtin_bit_cast(vi, _mm256_cvtps_epi32(__builtin_bit_cast(__m256, a.v))));
 #elif defined(RASTERMINAL_SIMD_SSE2)
         const auto h = __builtin_bit_cast(detail::f128x2, a.v);
-        return i32x8(__builtin_bit_cast(vi, detail::i128x2{ _mm_cvtps_epi32(h.lo), _mm_cvtps_epi32(h.hi) }));
+        return i32v(__builtin_bit_cast(vi, detail::i128x2{ _mm_cvtps_epi32(h.lo), _mm_cvtps_epi32(h.hi) }));
 #elif defined(RASTERMINAL_SIMD_NEON)
         const auto h = __builtin_bit_cast(detail::f128x2, a.v);
-        return i32x8(__builtin_bit_cast(vi, detail::i128x2{ vcvtnq_s32_f32(h.lo), vcvtnq_s32_f32(h.hi) }));
+        return i32v(__builtin_bit_cast(vi, detail::i128x2{ vcvtnq_s32_f32(h.lo), vcvtnq_s32_f32(h.hi) }));
 #else
         vi r{};
         for (int i = 0; i < 8; ++i)
@@ -278,248 +278,248 @@ namespace simd
             r[i] = x >= -2147483648.0f && x < 2147483648.0f ? static_cast<int32_t>(x)
                                                             : std::numeric_limits<int32_t>::min();
         }
-        return i32x8(r);
+        return i32v(r);
 #endif
     }
 
     // Floats.
 
-    inline f32x8 operator+(const f32x8 &a, const f32x8 &b) noexcept
+    inline f32v operator+(const f32v &a, const f32v &b) noexcept
     {
-        return f32x8(a.v + b.v);
+        return f32v(a.v + b.v);
     }
-    inline f32x8 operator-(const f32x8 &a, const f32x8 &b) noexcept
+    inline f32v operator-(const f32v &a, const f32v &b) noexcept
     {
-        return f32x8(a.v - b.v);
+        return f32v(a.v - b.v);
     }
-    inline f32x8 operator*(const f32x8 &a, const f32x8 &b) noexcept
+    inline f32v operator*(const f32v &a, const f32v &b) noexcept
     {
-        return f32x8(a.v * b.v);
+        return f32v(a.v * b.v);
     }
-    inline f32x8 operator/(const f32x8 &a, const f32x8 &b) noexcept
+    inline f32v operator/(const f32v &a, const f32v &b) noexcept
     {
-        return f32x8(a.v / b.v);
+        return f32v(a.v / b.v);
     }
-    inline f32x8 operator-(const f32x8 &a) noexcept
+    inline f32v operator-(const f32v &a) noexcept
     {
-        return f32x8(-a.v);
+        return f32v(-a.v);
     }
 
-    inline m32x8 operator==(const f32x8 &a, const f32x8 &b) noexcept
+    inline m32v operator==(const f32v &a, const f32v &b) noexcept
     {
-        return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x == y; }) };
+        return m32v{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x == y; }) };
     }
-    inline m32x8 operator!=(const f32x8 &a, const f32x8 &b) noexcept
+    inline m32v operator!=(const f32v &a, const f32v &b) noexcept
     {
-        return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x != y; }) };
+        return m32v{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x != y; }) };
     }
-    inline m32x8 operator<(const f32x8 &a, const f32x8 &b) noexcept
+    inline m32v operator<(const f32v &a, const f32v &b) noexcept
     {
-        return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x < y; }) };
+        return m32v{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x < y; }) };
     }
-    inline m32x8 operator<=(const f32x8 &a, const f32x8 &b) noexcept
+    inline m32v operator<=(const f32v &a, const f32v &b) noexcept
     {
-        return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x <= y; }) };
+        return m32v{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x <= y; }) };
     }
-    inline m32x8 operator>(const f32x8 &a, const f32x8 &b) noexcept
+    inline m32v operator>(const f32v &a, const f32v &b) noexcept
     {
-        return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x > y; }) };
+        return m32v{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x > y; }) };
     }
-    inline m32x8 operator>=(const f32x8 &a, const f32x8 &b) noexcept
+    inline m32v operator>=(const f32v &a, const f32v &b) noexcept
     {
-        return m32x8{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x >= y; }) };
+        return m32v{ detail::compare<float>(a.v, b.v, [](auto x, auto y) { return x >= y; }) };
     }
 
     // AVX2's blend reads each lane's sign bit alone, which a mask's lanes agree with. minps and
     // maxps return their second operand unless the first compares less (greater), as simd.h's
     // min and max do. NEON's vminq_f32 and vmaxq_f32 return NaN for a NaN in either input, so it
     // compares and selects.
-    inline f32x8 select(const m32x8 &m, const f32x8 &a, const f32x8 &b) noexcept
+    inline f32v select(const m32v &m, const f32v &a, const f32v &b) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return f32x8(__builtin_bit_cast(
+        return f32v(__builtin_bit_cast(
             vf, _mm256_blendv_ps(
                     __builtin_bit_cast(__m256, b.v), __builtin_bit_cast(__m256, a.v), __builtin_bit_cast(__m256, m.v)
                 )
         ));
 #else
         const vi bits = (__builtin_bit_cast(vi, a.v) & m.v) | (__builtin_bit_cast(vi, b.v) & ~m.v);
-        return f32x8(__builtin_bit_cast(vf, bits));
+        return f32v(__builtin_bit_cast(vf, bits));
 #endif
     }
     // NOLINTBEGIN(portability-simd-intrinsics): this header is the portable layer the check asks for.
-    inline f32x8 min(const f32x8 &a, const f32x8 &b) noexcept
+    inline f32v min(const f32v &a, const f32v &b) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return f32x8(
+        return f32v(
             __builtin_bit_cast(vf, _mm256_min_ps(__builtin_bit_cast(__m256, a.v), __builtin_bit_cast(__m256, b.v)))
         );
 #elif defined(RASTERMINAL_SIMD_SSE2)
         const auto x = __builtin_bit_cast(detail::f128x2, a.v);
         const auto y = __builtin_bit_cast(detail::f128x2, b.v);
-        return f32x8(__builtin_bit_cast(vf, detail::f128x2{ _mm_min_ps(x.lo, y.lo), _mm_min_ps(x.hi, y.hi) }));
+        return f32v(__builtin_bit_cast(vf, detail::f128x2{ _mm_min_ps(x.lo, y.lo), _mm_min_ps(x.hi, y.hi) }));
 #else
         return select(a < b, a, b);
 #endif
     }
-    inline f32x8 max(const f32x8 &a, const f32x8 &b) noexcept
+    inline f32v max(const f32v &a, const f32v &b) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return f32x8(
+        return f32v(
             __builtin_bit_cast(vf, _mm256_max_ps(__builtin_bit_cast(__m256, a.v), __builtin_bit_cast(__m256, b.v)))
         );
 #elif defined(RASTERMINAL_SIMD_SSE2)
         const auto x = __builtin_bit_cast(detail::f128x2, a.v);
         const auto y = __builtin_bit_cast(detail::f128x2, b.v);
-        return f32x8(__builtin_bit_cast(vf, detail::f128x2{ _mm_max_ps(x.lo, y.lo), _mm_max_ps(x.hi, y.hi) }));
+        return f32v(__builtin_bit_cast(vf, detail::f128x2{ _mm_max_ps(x.lo, y.lo), _mm_max_ps(x.hi, y.hi) }));
 #else
         return select(a > b, a, b);
 #endif
     }
     // NOLINTEND(portability-simd-intrinsics)
-    inline f32x8 abs(const f32x8 &a) noexcept
+    inline f32v abs(const f32v &a) noexcept
     {
-        return f32x8(__builtin_bit_cast(vf, __builtin_bit_cast(vi, a.v) & 0x7fffffff));
+        return f32v(__builtin_bit_cast(vf, __builtin_bit_cast(vi, a.v) & 0x7fffffff));
     }
 
-    inline f32x8 floor(const f32x8 &a) noexcept
+    inline f32v floor(const f32v &a) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return f32x8(__builtin_bit_cast(
+        return f32v(__builtin_bit_cast(
             vf, _mm256_round_ps(__builtin_bit_cast(__m256, a.v), _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC)
         ));
 #elif defined(RASTERMINAL_SIMD_NEON)
         const auto h = __builtin_bit_cast(detail::f128x2, a.v);
-        return f32x8(__builtin_bit_cast(vf, detail::f128x2{ vrndmq_f32(h.lo), vrndmq_f32(h.hi) }));
+        return f32v(__builtin_bit_cast(vf, detail::f128x2{ vrndmq_f32(h.lo), vrndmq_f32(h.hi) }));
 #else
         // Values at or above 2^23 in magnitude are integers already; so are infinities, and NaN
         // stays itself. Converting only the small ones keeps the conversion in range. ORing in
         // the input's sign keeps -0 and makes no other change: a negative input's floor is
         // negative already.
-        const m32x8 small = abs(a) < f32x8(8388608.0f);
-        const f32x8 t(__builtin_convertvector(__builtin_convertvector(select(small, a, 0.0f).v, vi), vf));
-        const f32x8 r = select(t > a, t - 1.0f, t);
+        const m32v small = abs(a) < f32v(8388608.0f);
+        const f32v t(__builtin_convertvector(__builtin_convertvector(select(small, a, 0.0f).v, vi), vf));
+        const f32v r = select(t > a, t - 1.0f, t);
         const vi sign = __builtin_bit_cast(vi, a.v) & std::numeric_limits<int32_t>::min();
-        return select(small, f32x8(__builtin_bit_cast(vf, __builtin_bit_cast(vi, r.v) | sign)), a);
+        return select(small, f32v(__builtin_bit_cast(vf, __builtin_bit_cast(vi, r.v) | sign)), a);
 #endif
     }
 
-    inline f32x8 sqrt(const f32x8 &a) noexcept
+    inline f32v sqrt(const f32v &a) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return f32x8(__builtin_bit_cast(vf, _mm256_sqrt_ps(__builtin_bit_cast(__m256, a.v))));
+        return f32v(__builtin_bit_cast(vf, _mm256_sqrt_ps(__builtin_bit_cast(__m256, a.v))));
 #elif defined(RASTERMINAL_SIMD_SSE2)
         const auto h = __builtin_bit_cast(detail::f128x2, a.v);
-        return f32x8(__builtin_bit_cast(vf, detail::f128x2{ _mm_sqrt_ps(h.lo), _mm_sqrt_ps(h.hi) }));
+        return f32v(__builtin_bit_cast(vf, detail::f128x2{ _mm_sqrt_ps(h.lo), _mm_sqrt_ps(h.hi) }));
 #elif defined(RASTERMINAL_SIMD_NEON)
         const auto h = __builtin_bit_cast(detail::f128x2, a.v);
-        return f32x8(__builtin_bit_cast(vf, detail::f128x2{ vsqrtq_f32(h.lo), vsqrtq_f32(h.hi) }));
+        return f32v(__builtin_bit_cast(vf, detail::f128x2{ vsqrtq_f32(h.lo), vsqrtq_f32(h.hi) }));
 #else
         vf r{};
         for (int i = 0; i < 8; ++i)
         {
             r[i] = __builtin_sqrtf(a.v[i]);
         }
-        return f32x8(r);
+        return f32v(r);
 #endif
     }
 
     // Signed integers.
 
-    inline i32x8 operator+(const i32x8 &a, const i32x8 &b) noexcept
+    inline i32v operator+(const i32v &a, const i32v &b) noexcept
     {
-        return i32x8(detail::to_vi(detail::to_vu(a.v) + detail::to_vu(b.v)));
+        return i32v(detail::to_vi(detail::to_vu(a.v) + detail::to_vu(b.v)));
     }
-    inline i32x8 operator-(const i32x8 &a, const i32x8 &b) noexcept
+    inline i32v operator-(const i32v &a, const i32v &b) noexcept
     {
-        return i32x8(detail::to_vi(detail::to_vu(a.v) - detail::to_vu(b.v)));
+        return i32v(detail::to_vi(detail::to_vu(a.v) - detail::to_vu(b.v)));
     }
-    inline i32x8 operator*(const i32x8 &a, const i32x8 &b) noexcept
+    inline i32v operator*(const i32v &a, const i32v &b) noexcept
     {
-        return i32x8(detail::to_vi(detail::to_vu(a.v) * detail::to_vu(b.v)));
+        return i32v(detail::to_vi(detail::to_vu(a.v) * detail::to_vu(b.v)));
     }
-    inline i32x8 operator-(const i32x8 &a) noexcept
+    inline i32v operator-(const i32v &a) noexcept
     {
-        return i32x8(detail::to_vi(-detail::to_vu(a.v)));
+        return i32v(detail::to_vi(-detail::to_vu(a.v)));
     }
-    inline i32x8 operator&(const i32x8 &a, const i32x8 &b) noexcept
+    inline i32v operator&(const i32v &a, const i32v &b) noexcept
     {
-        return i32x8(a.v & b.v);
+        return i32v(a.v & b.v);
     }
-    inline i32x8 operator|(const i32x8 &a, const i32x8 &b) noexcept
+    inline i32v operator|(const i32v &a, const i32v &b) noexcept
     {
-        return i32x8(a.v | b.v);
+        return i32v(a.v | b.v);
     }
-    inline i32x8 operator^(const i32x8 &a, const i32x8 &b) noexcept
+    inline i32v operator^(const i32v &a, const i32v &b) noexcept
     {
-        return i32x8(a.v ^ b.v);
+        return i32v(a.v ^ b.v);
     }
-    inline i32x8 operator~(const i32x8 &a) noexcept
+    inline i32v operator~(const i32v &a) noexcept
     {
-        return i32x8(~a.v);
+        return i32v(~a.v);
     }
-    inline i32x8 operator<<(const i32x8 &a, int count) noexcept
+    inline i32v operator<<(const i32v &a, int count) noexcept
     {
-        return i32x8(detail::to_vi(detail::to_vu(a.v) << count));
+        return i32v(detail::to_vi(detail::to_vu(a.v) << count));
     }
     // Arithmetic: copies the sign bit in.
-    inline i32x8 operator>>(const i32x8 &a, int count) noexcept
+    inline i32v operator>>(const i32v &a, int count) noexcept
     {
-        return i32x8(a.v >> count);
+        return i32v(a.v >> count);
     }
 
-    inline m32x8 operator==(const i32x8 &a, const i32x8 &b) noexcept
+    inline m32v operator==(const i32v &a, const i32v &b) noexcept
     {
-        return m32x8{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x == y; }) };
+        return m32v{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x == y; }) };
     }
-    inline m32x8 operator!=(const i32x8 &a, const i32x8 &b) noexcept
+    inline m32v operator!=(const i32v &a, const i32v &b) noexcept
     {
-        return m32x8{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x != y; }) };
+        return m32v{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x != y; }) };
     }
-    inline m32x8 operator<(const i32x8 &a, const i32x8 &b) noexcept
+    inline m32v operator<(const i32v &a, const i32v &b) noexcept
     {
-        return m32x8{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x < y; }) };
+        return m32v{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x < y; }) };
     }
-    inline m32x8 operator<=(const i32x8 &a, const i32x8 &b) noexcept
+    inline m32v operator<=(const i32v &a, const i32v &b) noexcept
     {
-        return m32x8{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x <= y; }) };
+        return m32v{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x <= y; }) };
     }
-    inline m32x8 operator>(const i32x8 &a, const i32x8 &b) noexcept
+    inline m32v operator>(const i32v &a, const i32v &b) noexcept
     {
-        return m32x8{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x > y; }) };
+        return m32v{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x > y; }) };
     }
-    inline m32x8 operator>=(const i32x8 &a, const i32x8 &b) noexcept
+    inline m32v operator>=(const i32v &a, const i32v &b) noexcept
     {
-        return m32x8{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x >= y; }) };
+        return m32v{ detail::compare<int32_t>(a.v, b.v, [](auto x, auto y) { return x >= y; }) };
     }
 
-    inline i32x8 select(const m32x8 &m, const i32x8 &a, const i32x8 &b) noexcept
+    inline i32v select(const m32v &m, const i32v &a, const i32v &b) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return i32x8(__builtin_bit_cast(
+        return i32v(__builtin_bit_cast(
             vi, _mm256_blendv_epi8(
                     __builtin_bit_cast(__m256i, b.v), __builtin_bit_cast(__m256i, a.v), __builtin_bit_cast(__m256i, m.v)
                 )
         ));
 #else
-        return i32x8((a.v & m.v) | (b.v & ~m.v));
+        return i32v((a.v & m.v) | (b.v & ~m.v));
 #endif
     }
     // NOLINTBEGIN(portability-simd-intrinsics)
-    inline i32x8 min(const i32x8 &a, const i32x8 &b) noexcept
+    inline i32v min(const i32v &a, const i32v &b) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return i32x8(
+        return i32v(
             __builtin_bit_cast(vi, _mm256_min_epi32(__builtin_bit_cast(__m256i, a.v), __builtin_bit_cast(__m256i, b.v)))
         );
 #else
         return select(a < b, a, b);
 #endif
     }
-    inline i32x8 max(const i32x8 &a, const i32x8 &b) noexcept
+    inline i32v max(const i32v &a, const i32v &b) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return i32x8(
+        return i32v(
             __builtin_bit_cast(vi, _mm256_max_epi32(__builtin_bit_cast(__m256i, a.v), __builtin_bit_cast(__m256i, b.v)))
         );
 #else
@@ -528,103 +528,103 @@ namespace simd
     }
     // NOLINTEND(portability-simd-intrinsics)
     // INT32_MIN stays INT32_MIN.
-    inline i32x8 abs(const i32x8 &a) noexcept
+    inline i32v abs(const i32v &a) noexcept
     {
         return select(a < 0, -a, a);
     }
 
     // Unsigned integers.
 
-    inline u32x8 operator+(const u32x8 &a, const u32x8 &b) noexcept
+    inline u32v operator+(const u32v &a, const u32v &b) noexcept
     {
-        return u32x8(a.v + b.v);
+        return u32v(a.v + b.v);
     }
-    inline u32x8 operator-(const u32x8 &a, const u32x8 &b) noexcept
+    inline u32v operator-(const u32v &a, const u32v &b) noexcept
     {
-        return u32x8(a.v - b.v);
+        return u32v(a.v - b.v);
     }
-    inline u32x8 operator*(const u32x8 &a, const u32x8 &b) noexcept
+    inline u32v operator*(const u32v &a, const u32v &b) noexcept
     {
-        return u32x8(a.v * b.v);
+        return u32v(a.v * b.v);
     }
-    inline u32x8 operator&(const u32x8 &a, const u32x8 &b) noexcept
+    inline u32v operator&(const u32v &a, const u32v &b) noexcept
     {
-        return u32x8(a.v & b.v);
+        return u32v(a.v & b.v);
     }
-    inline u32x8 operator|(const u32x8 &a, const u32x8 &b) noexcept
+    inline u32v operator|(const u32v &a, const u32v &b) noexcept
     {
-        return u32x8(a.v | b.v);
+        return u32v(a.v | b.v);
     }
-    inline u32x8 operator^(const u32x8 &a, const u32x8 &b) noexcept
+    inline u32v operator^(const u32v &a, const u32v &b) noexcept
     {
-        return u32x8(a.v ^ b.v);
+        return u32v(a.v ^ b.v);
     }
-    inline u32x8 operator~(const u32x8 &a) noexcept
+    inline u32v operator~(const u32v &a) noexcept
     {
-        return u32x8(~a.v);
+        return u32v(~a.v);
     }
-    inline u32x8 operator<<(const u32x8 &a, int count) noexcept
+    inline u32v operator<<(const u32v &a, int count) noexcept
     {
-        return u32x8(a.v << count);
+        return u32v(a.v << count);
     }
     // Logical: shifts zeros in.
-    inline u32x8 operator>>(const u32x8 &a, int count) noexcept
+    inline u32v operator>>(const u32v &a, int count) noexcept
     {
-        return u32x8(a.v >> count);
+        return u32v(a.v >> count);
     }
 
-    inline m32x8 operator==(const u32x8 &a, const u32x8 &b) noexcept
+    inline m32v operator==(const u32v &a, const u32v &b) noexcept
     {
-        return m32x8{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x == y; }) };
+        return m32v{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x == y; }) };
     }
-    inline m32x8 operator!=(const u32x8 &a, const u32x8 &b) noexcept
+    inline m32v operator!=(const u32v &a, const u32v &b) noexcept
     {
-        return m32x8{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x != y; }) };
+        return m32v{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x != y; }) };
     }
-    inline m32x8 operator<(const u32x8 &a, const u32x8 &b) noexcept
+    inline m32v operator<(const u32v &a, const u32v &b) noexcept
     {
-        return m32x8{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x < y; }) };
+        return m32v{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x < y; }) };
     }
-    inline m32x8 operator<=(const u32x8 &a, const u32x8 &b) noexcept
+    inline m32v operator<=(const u32v &a, const u32v &b) noexcept
     {
-        return m32x8{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x <= y; }) };
+        return m32v{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x <= y; }) };
     }
-    inline m32x8 operator>(const u32x8 &a, const u32x8 &b) noexcept
+    inline m32v operator>(const u32v &a, const u32v &b) noexcept
     {
-        return m32x8{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x > y; }) };
+        return m32v{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x > y; }) };
     }
-    inline m32x8 operator>=(const u32x8 &a, const u32x8 &b) noexcept
+    inline m32v operator>=(const u32v &a, const u32v &b) noexcept
     {
-        return m32x8{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x >= y; }) };
+        return m32v{ detail::compare<uint32_t>(a.v, b.v, [](auto x, auto y) { return x >= y; }) };
     }
 
-    inline u32x8 select(const m32x8 &m, const u32x8 &a, const u32x8 &b) noexcept
+    inline u32v select(const m32v &m, const u32v &a, const u32v &b) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return u32x8(__builtin_bit_cast(
+        return u32v(__builtin_bit_cast(
             vu, _mm256_blendv_epi8(
                     __builtin_bit_cast(__m256i, b.v), __builtin_bit_cast(__m256i, a.v), __builtin_bit_cast(__m256i, m.v)
                 )
         ));
 #else
-        return u32x8(detail::to_vu((detail::to_vi(a.v) & m.v) | (detail::to_vi(b.v) & ~m.v)));
+        return u32v(detail::to_vu((detail::to_vi(a.v) & m.v) | (detail::to_vi(b.v) & ~m.v)));
 #endif
     }
     // NOLINTBEGIN(portability-simd-intrinsics)
-    inline u32x8 min(const u32x8 &a, const u32x8 &b) noexcept
+    inline u32v min(const u32v &a, const u32v &b) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return u32x8(
+        return u32v(
             __builtin_bit_cast(vu, _mm256_min_epu32(__builtin_bit_cast(__m256i, a.v), __builtin_bit_cast(__m256i, b.v)))
         );
 #else
         return select(a < b, a, b);
 #endif
     }
-    inline u32x8 max(const u32x8 &a, const u32x8 &b) noexcept
+    inline u32v max(const u32v &a, const u32v &b) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return u32x8(
+        return u32v(
             __builtin_bit_cast(vu, _mm256_max_epu32(__builtin_bit_cast(__m256i, a.v), __builtin_bit_cast(__m256i, b.v)))
         );
 #else
@@ -635,64 +635,64 @@ namespace simd
 
     // Memory.
 
-    inline f32x8 load(const float *p) noexcept
+    inline f32v load(const float *p) noexcept
     {
         vf v{};
         std::memcpy(&v, __builtin_assume_aligned(p, 32), sizeof v);
-        return f32x8(v);
+        return f32v(v);
     }
-    inline i32x8 load(const int32_t *p) noexcept
+    inline i32v load(const int32_t *p) noexcept
     {
         vi v{};
         std::memcpy(&v, __builtin_assume_aligned(p, 32), sizeof v);
-        return i32x8(v);
+        return i32v(v);
     }
-    inline u32x8 load(const uint32_t *p) noexcept
+    inline u32v load(const uint32_t *p) noexcept
     {
         vu v{};
         std::memcpy(&v, __builtin_assume_aligned(p, 32), sizeof v);
-        return u32x8(v);
+        return u32v(v);
     }
-    inline f32x8 loadu(const float *p) noexcept
+    inline f32v loadu(const float *p) noexcept
     {
         vf v{};
         std::memcpy(&v, p, sizeof v);
-        return f32x8(v);
+        return f32v(v);
     }
-    inline i32x8 loadu(const int32_t *p) noexcept
+    inline i32v loadu(const int32_t *p) noexcept
     {
         vi v{};
         std::memcpy(&v, p, sizeof v);
-        return i32x8(v);
+        return i32v(v);
     }
-    inline u32x8 loadu(const uint32_t *p) noexcept
+    inline u32v loadu(const uint32_t *p) noexcept
     {
         vu v{};
         std::memcpy(&v, p, sizeof v);
-        return u32x8(v);
+        return u32v(v);
     }
 
-    inline void store(float *p, const f32x8 &a) noexcept
+    inline void store(float *p, const f32v &a) noexcept
     {
         std::memcpy(__builtin_assume_aligned(p, 32), &a.v, sizeof a.v);
     }
-    inline void store(int32_t *p, const i32x8 &a) noexcept
+    inline void store(int32_t *p, const i32v &a) noexcept
     {
         std::memcpy(__builtin_assume_aligned(p, 32), &a.v, sizeof a.v);
     }
-    inline void store(uint32_t *p, const u32x8 &a) noexcept
+    inline void store(uint32_t *p, const u32v &a) noexcept
     {
         std::memcpy(__builtin_assume_aligned(p, 32), &a.v, sizeof a.v);
     }
-    inline void storeu(float *p, const f32x8 &a) noexcept
+    inline void storeu(float *p, const f32v &a) noexcept
     {
         std::memcpy(p, &a.v, sizeof a.v);
     }
-    inline void storeu(int32_t *p, const i32x8 &a) noexcept
+    inline void storeu(int32_t *p, const i32v &a) noexcept
     {
         std::memcpy(p, &a.v, sizeof a.v);
     }
-    inline void storeu(uint32_t *p, const u32x8 &a) noexcept
+    inline void storeu(uint32_t *p, const u32v &a) noexcept
     {
         std::memcpy(p, &a.v, sizeof a.v);
     }
@@ -704,7 +704,7 @@ namespace simd
 
     // Lane i of `first`, `second` and `third` is p[3 i], p[3 i + 1] and p[3 i + 2]: the 24 floats
     // from p, which needs no alignment.
-    inline Triple<f32x8> load_deinterleaved3(const float *p) noexcept
+    inline Triple<f32v> load_deinterleaved3(const float *p) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
         // Each result's elements lie in distinct lanes of the three loads, so two blends gather
@@ -716,9 +716,9 @@ namespace simd
         const __m256 second = _mm256_blend_ps(_mm256_blend_ps(a, b, 0x24), c, 0x49);
         const __m256 third = _mm256_blend_ps(_mm256_blend_ps(a, b, 0x49), c, 0x92);
         return {
-            f32x8(__builtin_bit_cast(vf, _mm256_permutevar8x32_ps(first, _mm256_setr_epi32(0, 3, 6, 1, 4, 7, 2, 5)))),
-            f32x8(__builtin_bit_cast(vf, _mm256_permutevar8x32_ps(second, _mm256_setr_epi32(1, 4, 7, 2, 5, 0, 3, 6)))),
-            f32x8(__builtin_bit_cast(vf, _mm256_permutevar8x32_ps(third, _mm256_setr_epi32(2, 5, 0, 3, 6, 1, 4, 7))))
+            f32v(__builtin_bit_cast(vf, _mm256_permutevar8x32_ps(first, _mm256_setr_epi32(0, 3, 6, 1, 4, 7, 2, 5)))),
+            f32v(__builtin_bit_cast(vf, _mm256_permutevar8x32_ps(second, _mm256_setr_epi32(1, 4, 7, 2, 5, 0, 3, 6)))),
+            f32v(__builtin_bit_cast(vf, _mm256_permutevar8x32_ps(third, _mm256_setr_epi32(2, 5, 0, 3, 6, 1, 4, 7))))
         };
 #elif defined(RASTERMINAL_SIMD_SSE2)
         // Per half, from x = p[0..3], y = p[4..7] and z = p[8..11].
@@ -739,14 +739,14 @@ namespace simd
         detail::f128x2 third{};
         half(p, first.lo, second.lo, third.lo);
         half(p + 12, first.hi, second.hi, third.hi);
-        return { f32x8(__builtin_bit_cast(vf, first)), f32x8(__builtin_bit_cast(vf, second)),
-                 f32x8(__builtin_bit_cast(vf, third)) };
+        return { f32v(__builtin_bit_cast(vf, first)), f32v(__builtin_bit_cast(vf, second)),
+                 f32v(__builtin_bit_cast(vf, third)) };
 #elif defined(RASTERMINAL_SIMD_NEON)
         const float32x4x3_t lo = vld3q_f32(p);
         const float32x4x3_t hi = vld3q_f32(p + 12);
-        return { f32x8(__builtin_bit_cast(vf, detail::f128x2{ lo.val[0], hi.val[0] })),
-                 f32x8(__builtin_bit_cast(vf, detail::f128x2{ lo.val[1], hi.val[1] })),
-                 f32x8(__builtin_bit_cast(vf, detail::f128x2{ lo.val[2], hi.val[2] })) };
+        return { f32v(__builtin_bit_cast(vf, detail::f128x2{ lo.val[0], hi.val[0] })),
+                 f32v(__builtin_bit_cast(vf, detail::f128x2{ lo.val[1], hi.val[1] })),
+                 f32v(__builtin_bit_cast(vf, detail::f128x2{ lo.val[2], hi.val[2] })) };
 #else
         vf first{};
         vf second{};
@@ -757,12 +757,12 @@ namespace simd
             second[i] = p[(3 * i) + 1];
             third[i] = p[(3 * i) + 2];
         }
-        return { f32x8(first), f32x8(second), f32x8(third) };
+        return { f32v(first), f32v(second), f32v(third) };
 #endif
     }
 
     // Lane i goes to p[i] where the mask selects it. No alignment needed.
-    inline void store_masked(float *p, const m32x8 &m, const f32x8 &a) noexcept
+    inline void store_masked(float *p, const m32v &m, const f32v &a) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
         _mm256_maskstore_ps(p, __builtin_bit_cast(__m256i, m.v), __builtin_bit_cast(__m256, a.v));
@@ -776,7 +776,7 @@ namespace simd
         }
 #endif
     }
-    inline void store_masked(int32_t *p, const m32x8 &m, const i32x8 &a) noexcept
+    inline void store_masked(int32_t *p, const m32v &m, const i32v &a) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
         _mm256_maskstore_epi32(p, __builtin_bit_cast(__m256i, m.v), __builtin_bit_cast(__m256i, a.v));
@@ -792,24 +792,24 @@ namespace simd
     }
 
     // Lane i is base[index lane i].
-    inline f32x8 gather(const float *base, const i32x8 &index) noexcept
+    inline f32v gather(const float *base, const i32v &index) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return f32x8(__builtin_bit_cast(vf, _mm256_i32gather_ps(base, __builtin_bit_cast(__m256i, index.v), 4)));
+        return f32v(__builtin_bit_cast(vf, _mm256_i32gather_ps(base, __builtin_bit_cast(__m256i, index.v), 4)));
 #else
         const vi &i = index.v;
-        return f32x8(vf{ base[i[0]], base[i[1]], base[i[2]], base[i[3]], base[i[4]], base[i[5]], base[i[6]],
-                         base[i[7]] });
+        return f32v(vf{ base[i[0]], base[i[1]], base[i[2]], base[i[3]], base[i[4]], base[i[5]], base[i[6]], base[i[7]] }
+        );
 #endif
     }
-    inline i32x8 gather(const int32_t *base, const i32x8 &index) noexcept
+    inline i32v gather(const int32_t *base, const i32v &index) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
-        return i32x8(__builtin_bit_cast(vi, _mm256_i32gather_epi32(base, __builtin_bit_cast(__m256i, index.v), 4)));
+        return i32v(__builtin_bit_cast(vi, _mm256_i32gather_epi32(base, __builtin_bit_cast(__m256i, index.v), 4)));
 #else
         const vi &i = index.v;
-        return i32x8(vi{ base[i[0]], base[i[1]], base[i[2]], base[i[3]], base[i[4]], base[i[5]], base[i[6]],
-                         base[i[7]] });
+        return i32v(vi{ base[i[0]], base[i[1]], base[i[2]], base[i[3]], base[i[4]], base[i[5]], base[i[6]], base[i[7]] }
+        );
 #endif
     }
 
@@ -820,7 +820,7 @@ namespace simd
 
     // Lane i of `first` is base[index lane i] and of `second` base[index lane i + 1]. AVX2 reads
     // each lane's two elements as one 64-bit element: two 4-lane gathers instead of two 8-lane ones.
-    inline Pair<i32x8> gather_pair(const int32_t *base, const i32x8 &index) noexcept
+    inline Pair<i32v> gather_pair(const int32_t *base, const i32v &index) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
         // Lanes 0, 1, 4 and 5 go to the first gather, so each 128-bit half of the two results
@@ -830,17 +830,17 @@ namespace simd
         const auto *pairs = reinterpret_cast<const long long *>(base);
         const __m256 low = _mm256_castsi256_ps(_mm256_i32gather_epi64(pairs, _mm256_castsi256_si128(order), 4));
         const __m256 high = _mm256_castsi256_ps(_mm256_i32gather_epi64(pairs, _mm256_extracti128_si256(order, 1), 4));
-        return { i32x8(__builtin_bit_cast(vi, _mm256_shuffle_ps(low, high, 0x88))),
-                 i32x8(__builtin_bit_cast(vi, _mm256_shuffle_ps(low, high, 0xdd))) };
+        return { i32v(__builtin_bit_cast(vi, _mm256_shuffle_ps(low, high, 0x88))),
+                 i32v(__builtin_bit_cast(vi, _mm256_shuffle_ps(low, high, 0xdd))) };
 #else
         const vi &i = index.v;
-        return { i32x8(vi{ base[i[0]], base[i[1]], base[i[2]], base[i[3]], base[i[4]], base[i[5]], base[i[6]],
-                           base[i[7]] }),
-                 i32x8(vi{ base[i[0] + 1], base[i[1] + 1], base[i[2] + 1], base[i[3] + 1], base[i[4] + 1],
-                           base[i[5] + 1], base[i[6] + 1], base[i[7] + 1] }) };
+        return { i32v(vi{ base[i[0]], base[i[1]], base[i[2]], base[i[3]], base[i[4]], base[i[5]], base[i[6]],
+                          base[i[7]] }),
+                 i32v(vi{ base[i[0] + 1], base[i[1] + 1], base[i[2] + 1], base[i[3] + 1], base[i[4] + 1],
+                          base[i[5] + 1], base[i[6] + 1], base[i[7] + 1] }) };
 #endif
     }
-    inline Pair<f32x8> gather_pair(const float *base, const i32x8 &index) noexcept
+    inline Pair<f32v> gather_pair(const float *base, const i32v &index) noexcept
     {
 #ifdef RASTERMINAL_SIMD_AVX2
         const __m256i order = _mm256_permute4x64_epi64(__builtin_bit_cast(__m256i, index.v), 0xd8);
@@ -849,14 +849,14 @@ namespace simd
         const auto *pairs = reinterpret_cast<const double *>(base); // cppcheck-suppress invalidPointerCast
         const __m256 low = _mm256_castpd_ps(_mm256_i32gather_pd(pairs, _mm256_castsi256_si128(order), 4));
         const __m256 high = _mm256_castpd_ps(_mm256_i32gather_pd(pairs, _mm256_extracti128_si256(order, 1), 4));
-        return { f32x8(__builtin_bit_cast(vf, _mm256_shuffle_ps(low, high, 0x88))),
-                 f32x8(__builtin_bit_cast(vf, _mm256_shuffle_ps(low, high, 0xdd))) };
+        return { f32v(__builtin_bit_cast(vf, _mm256_shuffle_ps(low, high, 0x88))),
+                 f32v(__builtin_bit_cast(vf, _mm256_shuffle_ps(low, high, 0xdd))) };
 #else
         const vi &i = index.v;
-        return { f32x8(vf{ base[i[0]], base[i[1]], base[i[2]], base[i[3]], base[i[4]], base[i[5]], base[i[6]],
-                           base[i[7]] }),
-                 f32x8(vf{ base[i[0] + 1], base[i[1] + 1], base[i[2] + 1], base[i[3] + 1], base[i[4] + 1],
-                           base[i[5] + 1], base[i[6] + 1], base[i[7] + 1] }) };
+        return { f32v(vf{ base[i[0]], base[i[1]], base[i[2]], base[i[3]], base[i[4]], base[i[5]], base[i[6]],
+                          base[i[7]] }),
+                 f32v(vf{ base[i[0] + 1], base[i[1] + 1], base[i[2] + 1], base[i[3] + 1], base[i[4] + 1],
+                          base[i[5] + 1], base[i[6] + 1], base[i[7] + 1] }) };
 #endif
     }
 } // namespace simd

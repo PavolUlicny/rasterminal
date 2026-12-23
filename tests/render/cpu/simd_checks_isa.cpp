@@ -18,36 +18,36 @@ namespace render::cpu::RASTERMINAL_ISA
     namespace
     {
         using checks::SimdOp;
-        using simd::f32x8;
-        using simd::i32x8;
-        using simd::m32x8;
-        using simd::u32x8;
+        using simd::f32v;
+        using simd::i32v;
+        using simd::m32v;
+        using simd::u32v;
 
-        static_assert(alignof(std::array<f32x8, 3>) == alignof(f32x8));
+        static_assert(alignof(std::array<f32v, 3>) == alignof(f32v));
 
-        f32x8 lf(const uint32_t *p) noexcept
+        f32v lf(const uint32_t *p) noexcept
         {
             return simd::as_f32(simd::loadu(p));
         }
-        i32x8 li(const uint32_t *p) noexcept
+        i32v li(const uint32_t *p) noexcept
         {
             return simd::as_i32(simd::loadu(p));
         }
-        u32x8 lu(const uint32_t *p) noexcept
+        u32v lu(const uint32_t *p) noexcept
         {
             return simd::loadu(p);
         }
-        m32x8 lm(const uint32_t *p) noexcept
+        m32v lm(const uint32_t *p) noexcept
         {
             return li(p) < 0;
         }
-        u32x8 from_mask(const m32x8 &m) noexcept
+        u32v from_mask(const m32v &m) noexcept
         {
-            return simd::select(m, u32x8(~0u), u32x8(0u));
+            return simd::select(m, u32v(~0u), u32v(0u));
         }
 
         // One group of eight lanes.
-        u32x8 apply8(SimdOp op, const uint32_t *m, const uint32_t *a, const uint32_t *b, int shift) noexcept
+        u32v apply8(SimdOp op, const uint32_t *m, const uint32_t *a, const uint32_t *b, int shift) noexcept
         {
             using simd::as_u32;
             switch (op)
@@ -225,13 +225,13 @@ namespace render::cpu::RASTERMINAL_ISA
                 switch (op)
                 {
                 case SimdOp::BroadcastF:
-                    simd::storeu(out + i, simd::as_u32(f32x8(std::bit_cast<float>(a[i]))));
+                    simd::storeu(out + i, simd::as_u32(f32v(std::bit_cast<float>(a[i]))));
                     break;
                 case SimdOp::BroadcastI:
-                    simd::storeu(out + i, simd::as_u32(i32x8(std::bit_cast<int32_t>(a[i]))));
+                    simd::storeu(out + i, simd::as_u32(i32v(std::bit_cast<int32_t>(a[i]))));
                     break;
                 case SimdOp::BroadcastU:
-                    simd::storeu(out + i, u32x8(a[i]));
+                    simd::storeu(out + i, u32v(a[i]));
                     break;
                 case SimdOp::LoadStoreF:
                     load_store<float>(a + i, out + i);
@@ -259,13 +259,13 @@ namespace render::cpu::RASTERMINAL_ISA
         }
         void gather_pair_f32(const float *base, const int32_t *index, float *out) noexcept
         {
-            const simd::Pair<simd::f32x8> pair = simd::gather_pair(base, simd::loadu(index));
+            const simd::Pair<simd::f32v> pair = simd::gather_pair(base, simd::loadu(index));
             simd::storeu(out, pair.first);
             simd::storeu(out + 8, pair.second);
         }
         void gather_pair_i32(const int32_t *base, const int32_t *index, int32_t *out) noexcept
         {
-            const simd::Pair<simd::i32x8> pair = simd::gather_pair(base, simd::loadu(index));
+            const simd::Pair<simd::i32v> pair = simd::gather_pair(base, simd::loadu(index));
             simd::storeu(out, pair.first);
             simd::storeu(out + 8, pair.second);
         }
@@ -280,7 +280,7 @@ namespace render::cpu::RASTERMINAL_ISA
 
         void load_deinterleaved3(const float *p, float *out) noexcept
         {
-            const simd::Triple<simd::f32x8> t = simd::load_deinterleaved3(p);
+            const simd::Triple<simd::f32v> t = simd::load_deinterleaved3(p);
             simd::storeu(out, t.first);
             simd::storeu(out + 8, t.second);
             simd::storeu(out + 16, t.third);
@@ -351,14 +351,14 @@ namespace render::cpu::RASTERMINAL_ISA
             // material merge do.
             [[gnu::used, gnu::noinline]] void masks(const uint32_t *a, const uint32_t *b, uint32_t *out) noexcept
             {
-                const m32x8 covered = ((li(a) | li(b)) >= 0) & (li(b) <= 7);
-                const m32x8 pass = covered & (lf(b) > lf(a));
+                const m32v covered = ((li(a) | li(b)) >= 0) & (li(b) <= 7);
+                const m32v pass = covered & (lf(b) > lf(a));
                 if (simd::any(pass))
                 {
                     simd::storeu(out, simd::as_u32(simd::select(pass, lf(b), lf(a))));
-                    simd::storeu(out + 8, simd::select(pass, u32x8(5u), lu(b)));
+                    simd::storeu(out + 8, simd::select(pass, u32v(5u), lu(b)));
                 }
-                const m32x8 chosen = ((lf(a) < 0.5f) ^ (lu(b) != u32x8(9u))) | ~(li(a) == li(b));
+                const m32v chosen = ((lf(a) < 0.5f) ^ (lu(b) != u32v(9u))) | ~(li(a) == li(b));
                 simd::storeu(out + 16, simd::as_u32(simd::select(chosen, lf(a) * 2.0f, lf(b))));
             }
 

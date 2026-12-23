@@ -25,6 +25,9 @@ namespace render::cpu::RASTERMINAL_ISA
 
     namespace
     {
+        using simd::LANE_ALIGN;
+        using simd::LANES;
+
 #ifdef RASTERMINAL_ISA_AVX2
         constexpr Level this_level = Level::Avx2;
 #elif defined(RASTERMINAL_ISA_NEON)
@@ -35,7 +38,7 @@ namespace render::cpu::RASTERMINAL_ISA
         constexpr Level this_level = Level::Baseline;
 #endif
 
-        alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 
         void put(const SharedArrays &a, size_t i, float r) noexcept
         {
@@ -47,7 +50,7 @@ namespace render::cpu::RASTERMINAL_ISA
             a.out[1][i] = r.y;
             a.out[2][i] = r.z;
         }
-        void put(const SharedArrays &a, size_t i, const simd::f32x8 &r) noexcept
+        void put(const SharedArrays &a, size_t i, const simd::f32v &r) noexcept
         {
             simd::storeu(a.out[0] + i, r);
         }
@@ -57,18 +60,18 @@ namespace render::cpu::RASTERMINAL_ISA
             simd::storeu(a.out[1] + i, r.y);
             simd::storeu(a.out[2] + i, r.z);
         }
-        void put_masked(const SharedArrays &a, size_t i, const simd::m32x8 &live, const simd::f32x8 &r) noexcept
+        void put_masked(const SharedArrays &a, size_t i, const simd::m32v &live, const simd::f32v &r) noexcept
         {
             simd::store_masked(a.out[0] + i, live, r);
         }
-        void put_masked(const SharedArrays &a, size_t i, const simd::m32x8 &live, const wide::real3 &r) noexcept
+        void put_masked(const SharedArrays &a, size_t i, const simd::m32v &live, const wide::real3 &r) noexcept
         {
             simd::store_masked(a.out[0] + i, live, r.x);
             simd::store_masked(a.out[1] + i, live, r.y);
             simd::store_masked(a.out[2] + i, live, r.z);
         }
 
-        // `f` takes the first N channels of one element (scalar) or of eight (wide).
+        // `f` takes the first N channels of one element (scalar) or of LANES (wide).
         template <size_t N, class F> void scalar_n(const SharedArrays &a, F f) noexcept
         {
             for (size_t i = 0; i < a.count; ++i)
@@ -82,13 +85,13 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        // Full groups of eight, then the rest from zero-padded copies through a masked store, so
+        // Full groups of LANES, then the rest from zero-padded copies through a masked store, so
         // nothing past `count` is read or written.
         template <size_t N, class F> void wide_n(const SharedArrays &a, F f) noexcept
         {
-            simd::f32x8 x[N];
-            const size_t full = a.count / 8 * 8;
-            for (size_t i = 0; i < full; i += 8)
+            simd::f32v x[N];
+            const size_t full = a.count / LANES * LANES;
+            for (size_t i = 0; i < full; i += LANES)
             {
                 for (size_t c = 0; c < N; ++c)
                 {
@@ -103,11 +106,11 @@ namespace render::cpu::RASTERMINAL_ISA
             const size_t rest = a.count - full;
             for (size_t c = 0; c < N; ++c)
             {
-                float padded[8]{};
+                float padded[LANES]{};
                 std::memcpy(padded, a.in[c] + full, rest * sizeof(float));
                 x[c] = simd::loadu(padded);
             }
-            const simd::m32x8 live = simd::load(lane_index) < simd::i32x8(rest);
+            const simd::m32v live = simd::load(lane_index) < simd::i32v(rest);
             put_masked(a, full, live, f(x));
         }
 
@@ -127,7 +130,7 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             return static_cast<uint32_t>(x[k]) | (static_cast<uint32_t>(x[k + 1]) << 16U);
         }
-        simd::u32x8 word_at(const simd::f32x8 *x, size_t k) noexcept
+        simd::u32v word_at(const simd::f32v *x, size_t k) noexcept
         {
             return simd::as_u32(simd::trunc_to_i32(x[k])) | (simd::as_u32(simd::trunc_to_i32(x[k + 1])) << 16);
         }
@@ -135,7 +138,7 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             return { static_cast<float>(word & 0xffffu), static_cast<float>(word >> 16U), 0.0f };
         }
-        wide::real3 word_result(const simd::u32x8 &word) noexcept
+        wide::real3 word_result(const simd::u32v &word) noexcept
         {
             return { simd::to_f32(simd::as_i32(word & 0xffffu)), simd::to_f32(simd::as_i32(word >> 16)), 0.0f };
         }
@@ -503,7 +506,7 @@ namespace render::cpu::RASTERMINAL_ISA
         void shared_wide(SharedFn fn, const SharedArrays &a) noexcept
         {
             using wide::real3;
-            using X = const simd::f32x8 *;
+            using X = const simd::f32v *;
             switch (fn)
             {
             case SharedFn::SrgbEncode:
@@ -864,23 +867,22 @@ namespace render::cpu::RASTERMINAL_ISA
             const real3 toward_eye(0.0f, 0.0f, 1.0f);
             const real3 up(0.0f, 1.0f, 0.0f);
             constexpr float texel = 1.0f / static_cast<float>(MATCAP_SIZE);
-            static_assert(MATCAP_SIZE % 8 == 0);
+            static_assert(MATCAP_SIZE % LANES == 0);
             for (uint32_t j = 0; j < MATCAP_SIZE; ++j)
             {
-                const simd::f32x8 v((static_cast<float>(j) + 0.5f) * texel);
-                for (uint32_t i = 0; i < MATCAP_SIZE; i += 8)
+                const simd::f32v v((static_cast<float>(j) + 0.5f) * texel);
+                for (uint32_t i = 0; i < MATCAP_SIZE; i += LANES)
                 {
-                    const simd::f32x8 u =
+                    const simd::f32v u =
                         (simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(i)) + 0.5f) * texel;
-                    const wide::real2 t = wide::studio_terms(
-                        wide::matcap_normal(u, v), toward_eye, key, fill, rim, up, simd::f32x8(1.0f)
-                    );
-                    alignas(32) float x[8];
-                    alignas(32) float y[8];
+                    const wide::real2 t =
+                        wide::studio_terms(wide::matcap_normal(u, v), toward_eye, key, fill, rim, up, simd::f32v(1.0f));
+                    alignas(LANE_ALIGN) float x[LANES];
+                    alignas(LANE_ALIGN) float y[LANES];
                     simd::store(x, t.x);
                     simd::store(y, t.y);
                     float *row = texels + (((size_t{ j } * MATCAP_SIZE) + i) * 2);
-                    for (size_t l = 0; l < 8; ++l)
+                    for (size_t l = 0; l < LANES; ++l)
                     {
                         row[2 * l] = x[l];
                         row[(2 * l) + 1] = y[l];

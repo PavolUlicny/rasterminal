@@ -1,5 +1,5 @@
 // Opaque shading and the composite of one tile, compiled once per CPU level like raster_isa.cpp;
-// kernels_isa.cpp's table exports them. Every per-pixel value is computed 8 lanes at a time from
+// kernels_isa.cpp's table exports them. Every per-pixel value is computed LANES at a time from
 // that lane's own triangle, so a pixel never depends on its neighbors.
 
 #include "src/frame/frame_desc.h"
@@ -53,13 +53,15 @@ namespace render::cpu::RASTERMINAL_ISA
         using reconstruct::channel_of;
         using reconstruct::dot3;
         using reconstruct::sample_slot;
-        using simd::f32x8;
-        using simd::i32x8;
-        using simd::m32x8;
+        using simd::f32v;
+        using simd::i32v;
+        using simd::LANE_ALIGN;
+        using simd::LANES;
+        using simd::m32v;
         using wide::real3;
 
-        alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
-        alignas(32) constexpr int32_t lane_bit[8] = { 1, 2, 4, 8, 16, 32, 64, 128 };
+        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        alignas(LANE_ALIGN) constexpr int32_t lane_bit[LANES] = { 1, 2, 4, 8, 16, 32, 64, 128 };
 
 #if defined(__GNUC__) && !defined(__clang__)
 #define RASTERMINAL_NOCLONE __attribute__((noclone))
@@ -184,18 +186,18 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        // The triangles of a run's eight pixels, one per lane. Interpolated attributes are
+        // The triangles of a run's pixels, one per lane. Interpolated attributes are
         // indexed [component][vertex][lane], as at() reads them.
         struct Lanes
         {
-            alignas(32) float edge[3][3][8];
-            alignas(32) float position[3][3][8];
-            alignas(32) float normal[3][3][8];
-            alignas(32) float geometric[3][8];
-            alignas(32) float color[3][3][8];
-            alignas(32) float tangent[3][3][8];
-            alignas(32) float handedness[3][8];
-            alignas(32) float uv[TEXTURE_SLOTS][3][2][8];
+            alignas(LANE_ALIGN) float edge[3][3][LANES];
+            alignas(LANE_ALIGN) float position[3][3][LANES];
+            alignas(LANE_ALIGN) float normal[3][3][LANES];
+            alignas(LANE_ALIGN) float geometric[3][LANES];
+            alignas(LANE_ALIGN) float color[3][3][LANES];
+            alignas(LANE_ALIGN) float tangent[3][3][LANES];
+            alignas(LANE_ALIGN) float handedness[3][LANES];
+            alignas(LANE_ALIGN) float uv[TEXTURE_SLOTS][3][2][LANES];
         };
 
         // A triangle setup set up, its vertex colors with `Colors`.
@@ -240,22 +242,22 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        real3 lanes3(const float (&v)[3][8]) noexcept
+        real3 lanes3(const float (&v)[3][LANES]) noexcept
         {
             return { simd::load(v[0]), simd::load(v[1]), simd::load(v[2]) };
         }
 
-        f32x8 at(const Barycentrics &bc, const float (&v)[3][8]) noexcept
+        f32v at(const Barycentrics &bc, const float (&v)[3][LANES]) noexcept
         {
-            const f32x8 vertices[3] = { simd::load(v[0]), simd::load(v[1]), simd::load(v[2]) };
+            const f32v vertices[3] = { simd::load(v[0]), simd::load(v[1]), simd::load(v[2]) };
             return bc.at(vertices);
         }
 
-        Barycentrics barycentrics(const Lanes &l, const f32x8 &px, const f32x8 &py, float ndc_x, float ndc_y) noexcept
+        Barycentrics barycentrics(const Lanes &l, const f32v &px, const f32v &py, float ndc_x, float ndc_y) noexcept
         {
-            f32x8 cx[3];
-            f32x8 cy[3];
-            f32x8 c[3];
+            f32v cx[3];
+            f32v cy[3];
+            f32v c[3];
             for (size_t k = 0; k < 3; ++k)
             {
                 cx[k] = simd::load(l.edge[k][0]);
@@ -265,10 +267,11 @@ namespace render::cpu::RASTERMINAL_ISA
             return reconstruct::barycentrics(cx, cy, c, px, py, ndc_x, ndc_y);
         }
 
-        texture::Coords slot_coords(const ShadeSlot &slot, const Barycentrics &bc, const float (&uv)[3][2][8]) noexcept
+        texture::Coords
+        slot_coords(const ShadeSlot &slot, const Barycentrics &bc, const float (&uv)[3][2][LANES]) noexcept
         {
-            const f32x8 u[3] = { simd::load(uv[0][0]), simd::load(uv[1][0]), simd::load(uv[2][0]) };
-            const f32x8 v[3] = { simd::load(uv[0][1]), simd::load(uv[1][1]), simd::load(uv[2][1]) };
+            const f32v u[3] = { simd::load(uv[0][0]), simd::load(uv[1][0]), simd::load(uv[2][0]) };
+            const f32v v[3] = { simd::load(uv[0][1]), simd::load(uv[1][1]), simd::load(uv[2][1]) };
             return reconstruct::slot_coords(slot, bc, u, v);
         }
 
@@ -291,13 +294,13 @@ namespace render::cpu::RASTERMINAL_ISA
         struct Surface
         {
             real3 base_color; // the diffuse color of specular-glossiness
-            f32x8 metallic;
-            f32x8 roughness;
-            f32x8 ior;
+            f32v metallic;
+            f32v roughness;
+            f32v ior;
             real3 emissive;
-            real3 f0;        // specular-glossiness only
-            real3 normal;    // unit, toward the viewer's side
-            f32x8 occlusion; // the weight of indirect light
+            real3 f0;       // specular-glossiness only
+            real3 normal;   // unit, toward the viewer's side
+            f32v occlusion; // the weight of indirect light
         };
 
         // `n` is the shading normal without a normal map and `frame_normal` the unnormalized one a
@@ -313,15 +316,15 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             Surface s;
             s.base_color = real3(m.base_color[0], m.base_color[1], m.base_color[2]);
-            s.metallic = f32x8(m.metallic);
-            s.roughness = f32x8(m.roughness);
-            s.ior = f32x8(m.ior);
+            s.metallic = f32v(m.metallic);
+            s.roughness = f32v(m.roughness);
+            s.ior = f32v(m.ior);
             s.emissive = real3(m.emissive[0], m.emissive[1], m.emissive[2]);
             s.f0 = real3(m.specular[0], m.specular[1], m.specular[2]);
             s.normal = n;
-            s.occlusion = f32x8(1.0f);
+            s.occlusion = f32v(1.0f);
             const auto slot = [&m](CoreSlot k) -> const ShadeSlot & { return m.slots[slot_index(k)]; };
-            const auto uv = [&l](CoreSlot k) -> const float(&)[3][2][8] { return l.uv[slot_index(k)]; };
+            const auto uv = [&l](CoreSlot k) -> const float(&)[3][2][LANES] { return l.uv[slot_index(k)]; };
             const auto sampled = [&](CoreSlot k, bool srgb_color)
             { return sample_slot(slot(k), slot_coords(slot(k), bc, uv(k)), srgb_color, srgb); };
             if (slot(CoreSlot::BaseColor).texture != nullptr)
@@ -344,7 +347,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 if (m.packed_occlusion)
                 {
                     const ShadeSlot &occlusion = slot(CoreSlot::Occlusion);
-                    s.occlusion = wide::occlusion_weight(channel_of(texel, occlusion.channel), f32x8(occlusion.scale));
+                    s.occlusion = wide::occlusion_weight(channel_of(texel, occlusion.channel), f32v(occlusion.scale));
                 }
             }
             else
@@ -361,7 +364,7 @@ namespace render::cpu::RASTERMINAL_ISA
             if (m.specular_glossiness)
             {
                 const ShadeSlot &gloss = slot(CoreSlot::Glossiness);
-                f32x8 glossiness(1.0f);
+                f32v glossiness(1.0f);
                 if (slot(CoreSlot::Specular).texture != nullptr)
                 {
                     const wide::real4 texel = sampled(CoreSlot::Specular, true);
@@ -384,14 +387,14 @@ namespace render::cpu::RASTERMINAL_ISA
                 const real3 tangent(at(bc, l.tangent[0]), at(bc, l.tangent[1]), at(bc, l.tangent[2]));
                 s.normal = wide::normal_mapped(
                     frame_normal, tangent, at(bc, l.handedness), real3(texel.x, texel.y, texel.z),
-                    f32x8(slot(CoreSlot::Normal).scale)
+                    f32v(slot(CoreSlot::Normal).scale)
                 );
             }
             if (slot(CoreSlot::Occlusion).texture != nullptr && !m.packed_occlusion)
             {
                 const ShadeSlot &occlusion = slot(CoreSlot::Occlusion);
                 s.occlusion = wide::occlusion_weight(
-                    channel_of(sampled(CoreSlot::Occlusion, false), occlusion.channel), f32x8(occlusion.scale)
+                    channel_of(sampled(CoreSlot::Occlusion, false), occlusion.channel), f32v(occlusion.scale)
                 );
             }
             if (slot(CoreSlot::Emissive).texture != nullptr)
@@ -404,7 +407,7 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // Inlined by force, as put_opacity is: the shading variants bring this file to GCC's
         // inline-unit-growth limit, past which it leaves both out of line in PBR shading.
-        RASTERMINAL_ALWAYS_INLINE Surface merge(const m32x8 &m, const Surface &a, const Surface &b) noexcept
+        RASTERMINAL_ALWAYS_INLINE Surface merge(const m32v &m, const Surface &a, const Surface &b) noexcept
         {
             return { wide::select(m, a.base_color, b.base_color), simd::select(m, a.metallic, b.metallic),
                      simd::select(m, a.roughness, b.roughness),   simd::select(m, a.ior, b.ior),
@@ -414,24 +417,24 @@ namespace render::cpu::RASTERMINAL_ISA
 
         real3 broadcast(const float v[3]) noexcept
         {
-            return { f32x8(v[0]), f32x8(v[1]), f32x8(v[2]) };
+            return { f32v(v[0]), f32v(v[1]), f32v(v[2]) };
         }
 
         // What the layers' surface hooks give the lanes beside Surface, which only the shade run
         // with transmission reads. The defaults leave the surface as it is.
         struct SurfaceLayers
         {
-            f32x8 diffuse_weight = f32x8(1.0f); // the share of the diffuse lobe the layers left
-            f32x8 transmission = f32x8(0.0f);
+            f32v diffuse_weight = f32v(1.0f); // the share of the diffuse lobe the layers left
+            f32v transmission = f32v(0.0f);
             // The volume behind the surface: its thickness in mesh units, its attenuation distance
             // (0 for infinity) and color, and the world length of the refracted ray through it.
-            f32x8 thickness = f32x8(0.0f);
-            f32x8 attenuation_distance = f32x8(0.0f);
+            f32v thickness = f32v(0.0f);
+            f32v attenuation_distance = f32v(0.0f);
             real3 attenuation_color = real3(1.0f);
-            f32x8 path = f32x8(0.0f);
+            f32v path = f32v(0.0f);
         };
 
-        SurfaceLayers merge(const m32x8 &m, const SurfaceLayers &a, const SurfaceLayers &b) noexcept
+        SurfaceLayers merge(const m32v &m, const SurfaceLayers &a, const SurfaceLayers &b) noexcept
         {
             return { simd::select(m, a.diffuse_weight, b.diffuse_weight),
                      simd::select(m, a.transmission, b.transmission),
@@ -455,7 +458,7 @@ namespace render::cpu::RASTERMINAL_ISA
         struct Models
         {
             Model model = Model::MetallicRoughness;
-            m32x8 glossy;
+            m32v glossy;
         };
 
         real3 diffuse_albedo(const Models &models, const Surface &s) noexcept
@@ -475,8 +478,8 @@ namespace render::cpu::RASTERMINAL_ISA
         // A shadow map face's matrix rows and texel scale (ShadeShadowMap) in the lanes.
         struct FaceRows
         {
-            f32x8 m[4][4];
-            f32x8 texel_scale;
+            f32v m[4][4];
+            f32v texel_scale;
         };
 
         // The map's first face in every lane.
@@ -487,18 +490,18 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 for (size_t c = 0; c < 4; ++c)
                 {
-                    out.m[r][c] = f32x8(map.matrix[(4 * r) + c]);
+                    out.m[r][c] = f32v(map.matrix[(4 * r) + c]);
                 }
             }
-            out.texel_scale = f32x8(map.texel_scale[0]);
+            out.texel_scale = f32v(map.texel_scale[0]);
             return out;
         }
 
         // Each lane's own face of a cube map.
-        FaceRows face_rows(const ShadeShadowMap &map, const i32x8 &face) noexcept
+        FaceRows face_rows(const ShadeShadowMap &map, const i32v &face) noexcept
         {
             FaceRows out;
-            const i32x8 first = face * 16;
+            const i32v first = face * 16;
             for (size_t r = 0; r < 4; ++r)
             {
                 for (size_t c = 0; c < 4; ++c)
@@ -510,29 +513,29 @@ namespace render::cpu::RASTERMINAL_ISA
             return out;
         }
 
-        f32x8 clip_row(const FaceRows &rows, size_t r, const real3 &q) noexcept
+        f32v clip_row(const FaceRows &rows, size_t r, const real3 &q) noexcept
         {
             return (rows.m[r][0] * q.x) + (rows.m[r][1] * q.y) + (rows.m[r][2] * q.z) + rows.m[r][3];
         }
 
         // The cube face, in +X -X +Y -Y +Z -Z order, of the direction `d` from the light: the
         // axis of the largest magnitude, x before y before z on ties, and its sign, + for 0.
-        i32x8 cube_face(const real3 &d) noexcept
+        i32v cube_face(const real3 &d) noexcept
         {
-            const f32x8 ax = simd::abs(d.x);
-            const f32x8 ay = simd::abs(d.y);
-            const f32x8 az = simd::abs(d.z);
-            const m32x8 x_major = (ax >= ay) & (ax >= az);
-            const m32x8 y_major = ~x_major & (ay >= az);
-            const f32x8 major = simd::select(x_major, d.x, simd::select(y_major, d.y, d.z));
-            const i32x8 axis = simd::select(x_major, i32x8(0), simd::select(y_major, i32x8(2), i32x8(4)));
-            return axis + simd::select(major >= 0.0f, i32x8(0), i32x8(1));
+            const f32v ax = simd::abs(d.x);
+            const f32v ay = simd::abs(d.y);
+            const f32v az = simd::abs(d.z);
+            const m32v x_major = (ax >= ay) & (ax >= az);
+            const m32v y_major = ~x_major & (ay >= az);
+            const f32v major = simd::select(x_major, d.x, simd::select(y_major, d.y, d.z));
+            const i32v axis = simd::select(x_major, i32v(0), simd::select(y_major, i32v(2), i32v(4)));
+            return axis + simd::select(major >= 0.0f, i32v(0), i32v(1));
         }
 
         // Reverse-Z depth of anchor-relative `q` under `rows`, clamped to [0, 1].
-        f32x8 map_depth(const FaceRows &rows, const real3 &q, bool orthographic) noexcept
+        f32v map_depth(const FaceRows &rows, const real3 &q, bool orthographic) noexcept
         {
-            const f32x8 z = clip_row(rows, 2, q);
+            const f32v z = clip_row(rows, 2, q);
             return wide::saturate(orthographic ? z : z / clip_row(rows, 3, q));
         }
 
@@ -540,8 +543,8 @@ namespace render::cpu::RASTERMINAL_ISA
         // unit normal before normal mapping, `n_dot_l` its dot product with the unit direction
         // toward the light. Every lane reads its 4x4 footprint by gathers; texels outside the map
         // read the cleared depth 0, which compares lit.
-        f32x8 shadow_visibility(
-            const ShadeFrame &f, const ShadeShadowMap &map, const real3 &p, const real3 &n, const f32x8 &n_dot_l
+        f32v shadow_visibility(
+            const ShadeFrame &f, const ShadeShadowMap &map, const real3 &p, const real3 &n, const f32v &n_dot_l
         ) noexcept
         {
             const bool orthographic = map.kind == frame::ShadowMapKind::Orthographic;
@@ -549,72 +552,72 @@ namespace render::cpu::RASTERMINAL_ISA
             const real3 q = p + broadcast(f.eye_from_anchor);
             const real3 light = broadcast(map.light_anchor);
             FaceRows rows = cube ? face_rows(map, cube_face(q - light)) : face_rows(map);
-            const f32x8 texel_world = orthographic ? rows.texel_scale : clip_row(rows, 3, q) * rows.texel_scale;
+            const f32v texel_world = orthographic ? rows.texel_scale : clip_row(rows, 3, q) * rows.texel_scale;
             const real3 shifted = q + (n * wide::shadow_normal_offset(texel_world));
-            i32x8 face(0);
+            i32v face(0);
             if (cube)
             {
                 face = cube_face(shifted - light);
                 rows = face_rows(map, face);
             }
             const real3 away = orthographic ? broadcast(map.travel) : wide::normalize(shifted - light);
-            const f32x8 w = orthographic ? f32x8(1.0f) : clip_row(rows, 3, shifted);
-            const f32x8 size(static_cast<float>(map.size));
-            const f32x8 u = (((clip_row(rows, 0, shifted) / w) * 0.5f) + 0.5f) * size;
-            const f32x8 v = (0.5f - ((clip_row(rows, 1, shifted) / w) * 0.5f)) * size;
-            const f32x8 z = wide::saturate(clip_row(rows, 2, shifted) / w);
-            const f32x8 texel_depth = simd::abs(z - map_depth(rows, shifted + (away * texel_world), orthographic));
-            const f32x8 receiver = z + wide::shadow_depth_bias(n_dot_l, texel_depth);
+            const f32v w = orthographic ? f32v(1.0f) : clip_row(rows, 3, shifted);
+            const f32v size(static_cast<float>(map.size));
+            const f32v u = (((clip_row(rows, 0, shifted) / w) * 0.5f) + 0.5f) * size;
+            const f32v v = (0.5f - ((clip_row(rows, 1, shifted) / w) * 0.5f)) * size;
+            const f32v z = wide::saturate(clip_row(rows, 2, shifted) / w);
+            const f32v texel_depth = simd::abs(z - map_depth(rows, shifted + (away * texel_world), orthographic));
+            const f32v receiver = z + wide::shadow_depth_bias(n_dot_l, texel_depth);
 
             // The footprint's first texel and the fractions, from coordinates held a few texels
             // outside the map, where every texel is outside and the fractions do not matter, so
             // that they convert to int32.
-            const f32x8 limit = size + 4.0f;
-            const f32x8 cu = simd::min(simd::max(u - 0.5f, f32x8(-4.0f)), limit);
-            const f32x8 cv = simd::min(simd::max(v - 0.5f, f32x8(-4.0f)), limit);
-            const f32x8 floor_u = simd::floor(cu);
-            const f32x8 floor_v = simd::floor(cv);
-            const f32x8 fx = cu - floor_u;
-            const f32x8 fy = cv - floor_v;
-            const i32x8 bx = simd::trunc_to_i32(floor_u) - 1;
-            const i32x8 by = simd::trunc_to_i32(floor_v) - 1;
+            const f32v limit = size + 4.0f;
+            const f32v cu = simd::min(simd::max(u - 0.5f, f32v(-4.0f)), limit);
+            const f32v cv = simd::min(simd::max(v - 0.5f, f32v(-4.0f)), limit);
+            const f32v floor_u = simd::floor(cu);
+            const f32v floor_v = simd::floor(cv);
+            const f32v fx = cu - floor_u;
+            const f32v fy = cv - floor_v;
+            const i32v bx = simd::trunc_to_i32(floor_u) - 1;
+            const i32v by = simd::trunc_to_i32(floor_v) - 1;
             const int32_t texels = map.size;
             const int32_t tile_row = (map.size / static_cast<int32_t>(TILE_SIZE)) * static_cast<int32_t>(TILE_PIXELS);
-            const i32x8 face_first = face * (texels * texels);
-            std::array<i32x8, 4> column{};
-            std::array<m32x8, 4> inside_x{};
+            const i32v face_first = face * (texels * texels);
+            std::array<i32v, 4> column{};
+            std::array<m32v, 4> inside_x{};
             for (size_t i = 0; i < 4; ++i)
             {
-                const i32x8 x = bx + static_cast<int32_t>(i);
+                const i32v x = bx + static_cast<int32_t>(i);
                 inside_x.at(i) = (x >= 0) & (x < texels);
-                const i32x8 held = simd::min(simd::max(x, i32x8(0)), i32x8(texels - 1));
+                const i32v held = simd::min(simd::max(x, i32v(0)), i32v(texels - 1));
                 column.at(i) = ((held >> 5) * static_cast<int32_t>(TILE_PIXELS)) + (held & 31);
             }
             static_assert(TILE_SIZE == 32);
-            std::array<f32x8, 4> rows_lit{};
-            m32x8 all_lit = i32x8(0) == i32x8(0);
+            std::array<f32v, 4> rows_lit{};
+            m32v all_lit = i32v(0) == i32v(0);
             for (size_t j = 0; j < 4; ++j)
             {
-                const i32x8 y = by + static_cast<int32_t>(j);
-                const m32x8 inside_y = (y >= 0) & (y < texels);
-                const i32x8 held = simd::min(simd::max(y, i32x8(0)), i32x8(texels - 1));
-                const i32x8 row = face_first + ((held >> 5) * tile_row) + ((held & 31) * 32);
-                std::array<f32x8, 4> lit{};
+                const i32v y = by + static_cast<int32_t>(j);
+                const m32v inside_y = (y >= 0) & (y < texels);
+                const i32v held = simd::min(simd::max(y, i32v(0)), i32v(texels - 1));
+                const i32v row = face_first + ((held >> 5) * tile_row) + ((held & 31) * 32);
+                std::array<f32v, 4> lit{};
                 for (size_t i = 0; i < 4; ++i)
                 {
-                    const f32x8 texel = simd::select(
-                        inside_x.at(i) & inside_y, simd::gather(map.depth, row + column.at(i)), f32x8(0.0f)
+                    const f32v texel = simd::select(
+                        inside_x.at(i) & inside_y, simd::gather(map.depth, row + column.at(i)), f32v(0.0f)
                     );
-                    const m32x8 passes = receiver >= texel;
+                    const m32v passes = receiver >= texel;
                     all_lit = all_lit & passes;
-                    lit.at(i) = simd::select(passes, f32x8(1.0f), f32x8(0.0f));
+                    lit.at(i) = simd::select(passes, f32v(1.0f), f32v(0.0f));
                 }
                 rows_lit.at(j) = wide::shadow_row(lit[0], lit[1], lit[2], lit[3], fx);
             }
             // A footprint that passes everywhere is exactly lit, as without the map; the filter's
             // sum of fractions can round a last bit away from 1.
             return simd::select(
-                all_lit, f32x8(1.0f), wide::shadow_filter(rows_lit[0], rows_lit[1], rows_lit[2], rows_lit[3], fy)
+                all_lit, f32v(1.0f), wide::shadow_filter(rows_lit[0], rows_lit[1], rows_lit[2], rows_lit[3], fy)
             );
         }
 
@@ -622,34 +625,33 @@ namespace render::cpu::RASTERMINAL_ISA
         struct Incident
         {
             real3 l;
-            f32x8 falloff;
+            f32v falloff;
         };
 
         Incident incident(const ShadeLight &light, const real3 &p) noexcept
         {
             const real3 travel = broadcast(light.direction);
-            Incident out{ -travel, f32x8(1.0f) };
+            Incident out{ -travel, f32v(1.0f) };
             if (light.type == frame::LightType::Directional)
             {
                 return out;
             }
             const real3 to_light = broadcast(light.position) - p;
-            const f32x8 distance = wide::length(to_light);
-            out.l = to_light / simd::max(distance, f32x8(1e-20f));
+            const f32v distance = wide::length(to_light);
+            out.l = to_light / simd::max(distance, f32v(1e-20f));
             if (light.has_attenuation)
             {
                 out.falloff = wide::attenuation_falloff(distance, broadcast(light.attenuation));
             }
             else
             {
-                out.falloff = wide::decay_falloff(distance, simd::u32x8(light.decay));
+                out.falloff = wide::decay_falloff(distance, simd::u32v(light.decay));
             }
-            out.falloff = out.falloff * wide::range_window(distance, f32x8(light.range));
+            out.falloff = out.falloff * wide::range_window(distance, f32v(light.range));
             if (light.type == frame::LightType::Spot)
             {
-                out.falloff =
-                    out.falloff *
-                    wide::spot_cone(wide::dot(travel, -out.l), f32x8(light.cos_outer), f32x8(light.cos_inner));
+                out.falloff = out.falloff *
+                              wide::spot_cone(wide::dot(travel, -out.l), f32v(light.cos_outer), f32v(light.cos_inner));
             }
             return out;
         }
@@ -661,7 +663,7 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             SurfaceLayers layers;
             uint32_t layer_mask = 0;
-            m32x8 lanes;
+            m32v lanes;
             real3 exit;
         };
 
@@ -682,7 +684,7 @@ namespace render::cpu::RASTERMINAL_ISA
             if (light.type != frame::LightType::Directional)
             {
                 const real3 to_light = broadcast(light.position) - t.exit;
-                const f32x8 length2 = wide::dot(to_light, to_light);
+                const f32v length2 = wide::dot(to_light, to_light);
                 shifted = wide::select(length2 > 0.0f, to_light * wide::rsqrt(length2), l);
             }
             const real3 through = LayerRows::lobe<ALL_LAYERS>(t.layer_mask, s, t.layers, v, shifted, incoming);
@@ -702,7 +704,7 @@ namespace render::cpu::RASTERMINAL_ISA
             const real3 &v,
             const real3 &p,
             const real3 &surface_normal,
-            const f32x8 &n_dot_v,
+            const f32v &n_dot_v,
             [[maybe_unused]] const Transmitted *t
         ) noexcept
         {
@@ -722,15 +724,15 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 const Incident in = incident(light, p);
                 const real3 &l = in.l;
-                const f32x8 &falloff = in.falloff;
+                const f32v &falloff = in.falloff;
                 const real3 h = wide::normalize(l + v);
-                const f32x8 n_dot_l = wide::saturate(wide::dot(n, l));
-                const f32x8 n_dot_h = wide::saturate(wide::dot(n, h));
-                const f32x8 v_dot_h = wide::saturate(wide::dot(v, h));
+                const f32v n_dot_l = wide::saturate(wide::dot(n, l));
+                const f32v n_dot_h = wide::saturate(wide::dot(n, h));
+                const f32v v_dot_h = wide::saturate(wide::dot(v, h));
                 real3 reflected;
                 if (models.model != Model::SpecularGlossiness)
                 {
-                    f32x8 diffuse_weight(1.0f);
+                    f32v diffuse_weight(1.0f);
                     if constexpr (Transmission)
                     {
                         diffuse_weight = t->layers.diffuse_weight;
@@ -756,34 +758,34 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 // Lanes facing away from the light are in their own shadow, and lanes it does not
                 // reach take no light from it either way.
-                const f32x8 facing = wide::dot(surface_normal, l);
+                const f32v facing = wide::dot(surface_normal, l);
                 if constexpr (Transmission)
                 {
                     // Transmission's receiver faces the light, from whichever side it is on.
-                    const m32x8 &through = t->lanes;
+                    const m32v &through = t->lanes;
                     const real3 toward = wide::select(through & (facing < 0.0f), -surface_normal, surface_normal);
-                    const m32x8 reached = (falloff > 0.0f) & (through | (facing > 0.0f));
-                    f32x8 visibility(0.0f);
+                    const m32v reached = (falloff > 0.0f) & (through | (facing > 0.0f));
+                    f32v visibility(0.0f);
                     if (simd::any(reached))
                     {
-                        const f32x8 toward_facing = simd::select(through, simd::abs(facing), facing);
+                        const f32v toward_facing = simd::select(through, simd::abs(facing), facing);
                         visibility = simd::select(
                             reached, shadow_visibility(f, f.shadow_maps[light.shadow_map], p, toward, toward_facing),
-                            f32x8(0.0f)
+                            f32v(0.0f)
                         );
                     }
-                    sum = sum + (reflected * radiance * falloff * simd::select(facing > 0.0f, visibility, f32x8(0.0f)));
+                    sum = sum + (reflected * radiance * falloff * simd::select(facing > 0.0f, visibility, f32v(0.0f)));
                     sum = sum + transmitted(light, in.l, s, v, *t, radiance * falloff * visibility);
                 }
                 else
                 {
-                    const m32x8 reached = (facing > 0.0f) & (falloff > 0.0f);
-                    f32x8 visibility(0.0f);
+                    const m32v reached = (facing > 0.0f) & (falloff > 0.0f);
+                    f32v visibility(0.0f);
                     if (simd::any(reached))
                     {
                         visibility = simd::select(
                             reached, shadow_visibility(f, f.shadow_maps[light.shadow_map], p, surface_normal, facing),
-                            f32x8(0.0f)
+                            f32v(0.0f)
                         );
                     }
                     sum = sum + (reflected * radiance * falloff * visibility);
@@ -829,37 +831,37 @@ namespace render::cpu::RASTERMINAL_ISA
             const real3 &v,
             const real3 &p,
             const real3 &surface_normal,
-            const f32x8 &n_dot_v,
+            const f32v &n_dot_v,
             [[maybe_unused]] const Transmitted *t
         ) noexcept
         {
             const ShadeEnvironment &env = *f.environment;
             const real3 &n = s.normal;
             // The roughness alpha_of clamps to, which the table and the cube are read at.
-            const f32x8 roughness = simd::max(s.roughness, f32x8(0.03f));
+            const f32v roughness = simd::max(s.roughness, f32v(0.03f));
             const real3 reflected = (n * (2.0f * wide::dot(n, v))) - v;
             constexpr auto last_level = static_cast<float>(prep::SPECULAR_LEVELS - 1);
             const real3 prefiltered =
                 environment::sample_cube(env, rotate(f.environment_rows, reflected), roughness * last_level);
-            f32x8 scale;
-            f32x8 bias;
+            f32v scale;
+            f32v bias;
             environment::brdf_lookup(f.brdf_table, f.brdf_size, n_dot_v, roughness, scale, bias);
             const real3 turned = rotate(f.environment_rows, n);
             real3 irradiance = wide::sh_irradiance(sh9(env.sh), turned);
             if (f.derived_map != scene::NONE)
             {
                 const ShadeShadowMap &map = f.shadow_maps[f.derived_map];
-                const f32x8 facing = wide::dot(surface_normal, -broadcast(map.travel));
+                const f32v facing = wide::dot(surface_normal, -broadcast(map.travel));
                 irradiance = wide::split_irradiance(
                     irradiance, wide::sh_irradiance(sh9(env.ambient), turned),
                     shadow_visibility(f, map, p, surface_normal, facing)
                 );
             }
-            const f32x8 intensity(f.environment_intensity);
+            const f32v intensity(f.environment_intensity);
             real3 light;
             if (models.model != Model::SpecularGlossiness)
             {
-                f32x8 diffuse_weight(1.0f);
+                f32v diffuse_weight(1.0f);
                 if constexpr (Transmission)
                 {
                     diffuse_weight = t->layers.diffuse_weight;
@@ -879,18 +881,18 @@ namespace render::cpu::RASTERMINAL_ISA
             return light * s.occlusion;
         }
 
-        m32x8 lanes_of(uint32_t bits) noexcept
+        m32v lanes_of(uint32_t bits) noexcept
         {
-            return (i32x8(static_cast<int32_t>(bits)) & simd::load(lane_bit)) != 0;
+            return (i32v(static_cast<int32_t>(bits)) & simd::load(lane_bit)) != 0;
         }
 
-        // Eight lanes to shade: each lane's ids, eight entries from `instance` and `primitive`, its
-        // pixel center in NDC, and its ambient occlusion as eight final codes, or null where AO is
+        // The lanes to shade: each lane's ids, LANES entries from `instance` and `primitive`, its
+        // pixel center in NDC, and its ambient occlusion as LANES final codes, or null where AO is
         // off or for transparent fragments, which take visibility 1.
         struct Run
         {
-            f32x8 px;
-            f32x8 py;
+            f32v px;
+            f32v py;
             const uint32_t *instance = nullptr;
             const uint32_t *primitive = nullptr;
             const uint8_t *ao = nullptr;
@@ -900,16 +902,16 @@ namespace render::cpu::RASTERMINAL_ISA
         Run row_run(const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y) noexcept
         {
             return { .px = reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(x0), f.ndc_x),
-                     .py = f32x8(reconstruct::center_y(y, f.ndc_y)),
+                     .py = f32v(reconstruct::center_y(y, f.ndc_y)),
                      .instance = tile.instance + offset,
                      .primitive = tile.primitive + offset,
                      .ao = tile.ao != nullptr ? tile.ao + offset : nullptr };
         }
 
-        // The visibility of eight final AO codes.
-        f32x8 ao_of(const uint8_t *codes) noexcept
+        // The visibility of LANES final AO codes.
+        f32v ao_of(const uint8_t *codes) noexcept
         {
-            alignas(32) std::array<int32_t, 8> wide{};
+            alignas(LANE_ALIGN) std::array<int32_t, LANES> wide{};
             for (size_t l = 0; l < wide.size(); ++l)
             {
                 wide[l] = codes[l];
@@ -921,9 +923,9 @@ namespace render::cpu::RASTERMINAL_ISA
         // opacity coordinates and color alpha at the vertices, as reconstruct::opacity reads them.
         struct OpacityLanes
         {
-            alignas(32) float u[3][8];
-            alignas(32) float v[3][8];
-            alignas(32) float alpha[3][8];
+            alignas(LANE_ALIGN) float u[3][LANES];
+            alignas(LANE_ALIGN) float v[3][LANES];
+            alignas(LANE_ALIGN) float alpha[3][LANES];
         };
 
         // Triangle `primitive` of `in` into lane `lane`, with the defaults of set_up_mask in
@@ -942,11 +944,11 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        f32x8 opacity_of(const ShadeMaterial &m, const Barycentrics &bc, const OpacityLanes &o) noexcept
+        f32v opacity_of(const ShadeMaterial &m, const Barycentrics &bc, const OpacityLanes &o) noexcept
         {
-            const f32x8 u[3] = { simd::load(o.u[0]), simd::load(o.u[1]), simd::load(o.u[2]) };
-            const f32x8 v[3] = { simd::load(o.v[0]), simd::load(o.v[1]), simd::load(o.v[2]) };
-            const f32x8 alpha[3] = { simd::load(o.alpha[0]), simd::load(o.alpha[1]), simd::load(o.alpha[2]) };
+            const f32v u[3] = { simd::load(o.u[0]), simd::load(o.u[1]), simd::load(o.u[2]) };
+            const f32v v[3] = { simd::load(o.v[0]), simd::load(o.v[1]), simd::load(o.v[2]) };
+            const f32v alpha[3] = { simd::load(o.alpha[0]), simd::load(o.alpha[1]), simd::load(o.alpha[2]) };
             return reconstruct::opacity(m, bc, u, v, alpha);
         }
 
@@ -959,11 +961,11 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             uint32_t base_only = 0;
             OpacityLanes *lanes = nullptr;
-            f32x8 *opacity = nullptr;
+            f32v *opacity = nullptr;
             uint32_t transmissive = 0;
             real3 *weight = nullptr;
             wide::real2 *offset = nullptr;
-            f32x8 *blur = nullptr;
+            f32v *blur = nullptr;
         };
 
         // The render-pixel position of homogeneous 2D clip point (x, y, w), y down.
@@ -986,12 +988,12 @@ namespace render::cpu::RASTERMINAL_ISA
             const real3 exit = clip(p + ray);
             const auto width = static_cast<float>(f.width);
             const auto height = static_cast<float>(f.height);
-            const f32x8 limit(2.0f * std::max(width, height));
+            const f32v limit(2.0f * std::max(width, height));
             const wide::real2 a = pixel_of(entry, width, height);
             const wide::real2 b = pixel_of(exit, width, height);
-            const m32x8 ahead = exit.z > (entry.z * 1e-3f);
-            return { simd::select(ahead, wide::clamp(b.x - a.x, -limit, limit), f32x8(0.0f)),
-                     simd::select(ahead, wide::clamp(b.y - a.y, -limit, limit), f32x8(0.0f)) };
+            const m32v ahead = exit.z > (entry.z * 1e-3f);
+            return { simd::select(ahead, wide::clamp(b.x - a.x, -limit, limit), f32v(0.0f)),
+                     simd::select(ahead, wide::clamp(b.y - a.y, -limit, limit), f32v(0.0f)) };
         }
 
         // Per lane, the rows of its draw-instance's cofactor matrix and its determinant, which
@@ -999,14 +1001,14 @@ namespace render::cpu::RASTERMINAL_ISA
         struct InstanceFrames
         {
             real3 cofactor[3];
-            f32x8 determinant;
+            f32v determinant;
         };
 
-        InstanceFrames instance_frames(const ShadeFrame &f, const std::array<uint64_t, 8> &lane_keys) noexcept
+        InstanceFrames instance_frames(const ShadeFrame &f, const std::array<uint64_t, LANES> &lane_keys) noexcept
         {
-            alignas(32) float rows[3][3][8];
-            alignas(32) float determinant[8];
-            for (size_t i = 0; i < 8; ++i)
+            alignas(LANE_ALIGN) float rows[3][3][LANES];
+            alignas(LANE_ALIGN) float determinant[LANES];
+            for (size_t i = 0; i < LANES; ++i)
             {
                 const ShadeInstance &in = f.instances[lane_keys[i] >> 32U];
                 for (size_t r = 0; r < 3; ++r)
@@ -1034,16 +1036,16 @@ namespace render::cpu::RASTERMINAL_ISA
             const ShadeFrame &f,
             const Run &run,
             uint32_t elements,
-            const std::array<uint64_t, 8> &keys,
+            const std::array<uint64_t, LANES> &keys,
             Lanes &lanes,
-            std::array<uint64_t, 8> &lane_keys,
+            std::array<uint64_t, LANES> &lane_keys,
             ElementCache &cache,
             uint32_t slots,
             bool attributes
         ) noexcept
         {
-            alignas(32) std::array<float, 8> ndc_x{};
-            alignas(32) std::array<float, 8> ndc_y{};
+            alignas(LANE_ALIGN) std::array<float, LANES> ndc_x{};
+            alignas(LANE_ALIGN) std::array<float, LANES> ndc_y{};
             simd::store(ndc_x.data(), run.px);
             simd::store(ndc_y.data(), run.py);
             constexpr float unorm16 = 1.0f / 65535.0f;
@@ -1134,17 +1136,17 @@ namespace render::cpu::RASTERMINAL_ISA
             const Run &run,
             uint32_t covered,
             Lanes &lanes,
-            std::array<uint64_t, 8> &lane_keys,
+            std::array<uint64_t, LANES> &lane_keys,
             Triangle &cached,
             uint64_t &cached_key,
             OpacityLanes *opacity,
-            std::array<const ShadeMaterial *, 8> &materials
+            std::array<const ShadeMaterial *, LANES> &materials
         ) noexcept
         {
-            std::array<uint64_t, 8> keys{};
+            std::array<uint64_t, LANES> keys{};
             uint32_t changed = 0;
             uint32_t elements = 0;
-            for (size_t i = 0; i < 8; ++i)
+            for (size_t i = 0; i < LANES; ++i)
             {
                 const size_t from = (covered & (1u << i)) != 0 ? i : static_cast<size_t>(std::countr_zero(covered));
                 const uint32_t instance = run.instance[from];
@@ -1233,8 +1235,8 @@ namespace render::cpu::RASTERMINAL_ISA
             else
             {
                 const real3 interpolated(at(bc, lanes.normal[0]), at(bc, lanes.normal[1]), at(bc, lanes.normal[2]));
-                const f32x8 squared = wide::dot(interpolated, interpolated);
-                const m32x8 smooth = squared > 0.0f;
+                const f32v squared = wide::dot(interpolated, interpolated);
+                const m32v smooth = squared > 0.0f;
                 return { wide::select(smooth, interpolated * wide::rsqrt(squared), geometric),
                          wide::select(smooth, interpolated, geometric) };
             }
@@ -1251,14 +1253,14 @@ namespace render::cpu::RASTERMINAL_ISA
             const Run &run,
             uint32_t covered,
             Lanes &lanes,
-            std::array<uint64_t, 8> &lane_keys,
+            std::array<uint64_t, LANES> &lane_keys,
             Triangle &cached,
             uint64_t &cached_key,
             const FragmentOutputs &out
         ) noexcept
         {
             constexpr bool transmission = (Compiled & TRANSMISSION_LAYERS) != 0;
-            std::array<const ShadeMaterial *, 8> materials{};
+            std::array<const ShadeMaterial *, LANES> materials{};
             load_lanes<ALL_SLOTS, true>(f, run, covered, lanes, lane_keys, cached, cached_key, out.lanes, materials);
 
             const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
@@ -1273,8 +1275,8 @@ namespace render::cpu::RASTERMINAL_ISA
             Surface surface{};
             uint32_t glossy = 0;
             uint32_t unlit = 0;
-            std::array<const ShadeMaterial *, 8> group_material{};
-            std::array<uint32_t, 8> group_lanes{};
+            std::array<const ShadeMaterial *, LANES> group_material{};
+            std::array<uint32_t, LANES> group_lanes{};
             size_t groups = 0;
             // The transmission instantiation's surface hooks: the lanes whose materials have
             // transmission, and those with volume too.
@@ -1286,7 +1288,7 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 const ShadeMaterial *m = materials[static_cast<size_t>(std::countr_zero(pending))];
                 uint32_t group = 0;
-                for (uint32_t i = 0; i < 8; ++i)
+                for (uint32_t i = 0; i < LANES; ++i)
                 {
                     group |= materials[i] == m ? (pending & (1u << i)) : 0u;
                 }
@@ -1305,7 +1307,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 if (out.lanes != nullptr)
                 {
-                    const f32x8 opacity = opacity_of(*m, bc, *out.lanes);
+                    const f32v opacity = opacity_of(*m, bc, *out.lanes);
                     *out.opacity = group == covered ? opacity : simd::select(lanes_of(group), opacity, *out.opacity);
                 }
                 group_material[groups] = m;
@@ -1326,7 +1328,7 @@ namespace render::cpu::RASTERMINAL_ISA
             }
 
             const real3 v = f.orthographic ? broadcast(f.toward_eye) : wide::normalize(-p);
-            const f32x8 n_dot_v = wide::clamp(wide::dot(surface.normal, v), 1e-4f, 1.0f);
+            const f32v n_dot_v = wide::clamp(wide::dot(surface.normal, v), 1e-4f, 1.0f);
             Models models;
             const uint32_t lit = covered & ~unlit;
             if ((glossy & lit) != 0)
@@ -1350,7 +1352,7 @@ namespace render::cpu::RASTERMINAL_ISA
                             through.layers.thickness, frames.cofactor[0], frames.cofactor[1], frames.cofactor[2],
                             frames.determinant, d
                         ),
-                        f32x8(0.0f)
+                        f32v(0.0f)
                     );
                     ray = d * through.layers.path;
                 }
@@ -1364,24 +1366,24 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     // The background's weight through the surface, read from the BRDF table
                     // with or without image light.
-                    const f32x8 clamped = simd::max(surface.roughness, f32x8(0.03f));
-                    f32x8 scale;
-                    f32x8 bias;
+                    const f32v clamped = simd::max(surface.roughness, f32v(0.03f));
+                    f32v scale;
+                    f32v bias;
                     environment::brdf_lookup(f.brdf_table, f.brdf_size, n_dot_v, clamped, scale, bias);
                     const real3 tint = surface.base_color * wide::volume_attenuation(
                                                                 through.layers.attenuation_color,
                                                                 through.layers.attenuation_distance, through.layers.path
                                                             );
-                    const f32x8 remainder = wide::dielectric_remainder(clamped, surface.ior, n_dot_v, scale, bias);
+                    const f32v remainder = wide::dielectric_remainder(clamped, surface.ior, n_dot_v, scale, bias);
                     const real3 weight = wide::saturate(
                         tint * ((1.0f - surface.metallic) * through.layers.transmission * remainder * surface.occlusion)
                     );
                     const wide::real2 offset = refraction_offset(f, p, ray);
                     *out.weight = wide::select(through.lanes, weight, real3(0.0f));
-                    out.offset->x = simd::select(through.lanes, offset.x, f32x8(0.0f));
-                    out.offset->y = simd::select(through.lanes, offset.y, f32x8(0.0f));
+                    out.offset->x = simd::select(through.lanes, offset.x, f32v(0.0f));
+                    out.offset->y = simd::select(through.lanes, offset.y, f32v(0.0f));
                     *out.blur = simd::select(
-                        through.lanes, wide::apply_ior_to_roughness(surface.roughness, surface.ior), f32x8(0.0f)
+                        through.lanes, wide::apply_ior_to_roughness(surface.roughness, surface.ior), f32v(0.0f)
                     );
                 }
             }
@@ -1418,24 +1420,24 @@ namespace render::cpu::RASTERMINAL_ISA
             constexpr auto last = static_cast<int32_t>(MATCAP_SIZE - 1);
             // Clamped to one texel beyond the image so the integer conversion cannot overflow; unit
             // normals read inside it.
-            const f32x8 x = simd::min(simd::max((uv.x * size) - 0.5f, f32x8(-1.0f)), f32x8(size));
-            const f32x8 y = simd::min(simd::max((uv.y * size) - 0.5f, f32x8(-1.0f)), f32x8(size));
-            const f32x8 floor_x = simd::floor(x);
-            const f32x8 floor_y = simd::floor(y);
-            const f32x8 fx = x - floor_x;
-            const f32x8 fy = y - floor_y;
-            const i32x8 i = simd::trunc_to_i32(floor_x);
-            const i32x8 j = simd::trunc_to_i32(floor_y);
-            const auto held = [](const i32x8 &v) { return simd::min(simd::max(v, i32x8(0)), i32x8(last)); };
-            const i32x8 x0 = held(i) * 2;
-            const i32x8 x1 = held(i + 1) * 2;
-            const i32x8 row0 = held(j) * static_cast<int32_t>(MATCAP_SIZE * 2);
-            const i32x8 row1 = held(j + 1) * static_cast<int32_t>(MATCAP_SIZE * 2);
+            const f32v x = simd::min(simd::max((uv.x * size) - 0.5f, f32v(-1.0f)), f32v(size));
+            const f32v y = simd::min(simd::max((uv.y * size) - 0.5f, f32v(-1.0f)), f32v(size));
+            const f32v floor_x = simd::floor(x);
+            const f32v floor_y = simd::floor(y);
+            const f32v fx = x - floor_x;
+            const f32v fy = y - floor_y;
+            const i32v i = simd::trunc_to_i32(floor_x);
+            const i32v j = simd::trunc_to_i32(floor_y);
+            const auto held = [](const i32v &v) { return simd::min(simd::max(v, i32v(0)), i32v(last)); };
+            const i32v x0 = held(i) * 2;
+            const i32v x1 = held(i + 1) * 2;
+            const i32v row0 = held(j) * static_cast<int32_t>(MATCAP_SIZE * 2);
+            const i32v row1 = held(j + 1) * static_cast<int32_t>(MATCAP_SIZE * 2);
             const auto channel = [&](int32_t c)
             {
-                const f32x8 top =
+                const f32v top =
                     (simd::gather(matcap, row0 + x0 + c) * (1.0f - fx)) + (simd::gather(matcap, row0 + x1 + c) * fx);
-                const f32x8 bottom =
+                const f32v bottom =
                     (simd::gather(matcap, row1 + x0 + c) * (1.0f - fx)) + (simd::gather(matcap, row1 + x1 + c) * fx);
                 return (top * (1.0f - fy)) + (bottom * fy);
             };
@@ -1443,14 +1445,14 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // The Solid albedo of the lanes whose keys are `lane_keys` (ShadeFrame::solid_colors).
-        real3 solid_albedo(const ShadeFrame &f, const std::array<uint64_t, 8> &lane_keys) noexcept
+        real3 solid_albedo(const ShadeFrame &f, const std::array<uint64_t, LANES> &lane_keys) noexcept
         {
-            alignas(32) std::array<int32_t, 8> first{};
+            alignas(LANE_ALIGN) std::array<int32_t, LANES> first{};
             for (size_t i = 0; i < first.size(); ++i)
             {
                 first[i] = static_cast<int32_t>(lane_keys[i] >> 32U) * 3;
             }
-            const i32x8 color = simd::load(first.data());
+            const i32v color = simd::load(first.data());
             return { simd::gather(f.solid_colors, color), simd::gather(f.solid_colors, color + 1),
                      simd::gather(f.solid_colors, color + 2) };
         }
@@ -1463,7 +1465,7 @@ namespace render::cpu::RASTERMINAL_ISA
             const Run &run,
             const Lanes &lanes,
             const Barycentrics &bc,
-            const std::array<uint64_t, 8> &lane_keys
+            const std::array<uint64_t, LANES> &lane_keys
         ) noexcept
         {
             const real3 n = normals_of<Flat>(lanes, bc).unit;
@@ -1473,7 +1475,7 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 const real3 p(at(bc, lanes.position[0]), at(bc, lanes.position[1]), at(bc, lanes.position[2]));
                 const real3 v = f.orthographic ? broadcast(f.toward_eye) : wide::normalize(-p);
-                const f32x8 ao = run.ao != nullptr ? ao_of(run.ao) : f32x8(1.0f);
+                const f32v ao = run.ao != nullptr ? ao_of(run.ao) : f32v(1.0f);
                 t = wide::studio_terms(
                     n, v, broadcast(f.rig[0]), broadcast(f.rig[1]), broadcast(f.rig[2]), broadcast(f.rig[3]), ao
                 );
@@ -1498,7 +1500,7 @@ namespace render::cpu::RASTERMINAL_ISA
             const Run &run,
             uint32_t covered,
             Lanes &lanes,
-            std::array<uint64_t, 8> &lane_keys,
+            std::array<uint64_t, LANES> &lane_keys,
             Triangle &cached,
             uint64_t &cached_key,
             const FragmentOutputs &out
@@ -1507,7 +1509,7 @@ namespace render::cpu::RASTERMINAL_ISA
             constexpr bool unlit = Style == ShadeStyle::Unlit;
             constexpr bool base = unlit || Fragments;
             constexpr uint32_t transmission_bit = 1u << slot_index(LayerSlot::Transmission);
-            std::array<const ShadeMaterial *, 8> materials{};
+            std::array<const ShadeMaterial *, LANES> materials{};
             load_lanes<base ? BASE_COLOR_BIT | (Fragments ? transmission_bit : 0u) : 0u, base>(
                 f, run, covered, lanes, lane_keys, cached, cached_key, Fragments ? out.lanes : nullptr, materials
             );
@@ -1524,13 +1526,13 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     const ShadeMaterial *m = materials[static_cast<size_t>(std::countr_zero(pending))];
                     uint32_t group = 0;
-                    for (uint32_t i = 0; i < 8; ++i)
+                    for (uint32_t i = 0; i < LANES; ++i)
                     {
                         group |= materials[i] == m ? (pending & (1u << i)) : 0u;
                     }
                     if constexpr (Fragments)
                     {
-                        const f32x8 opacity = opacity_of(*m, bc, *out.lanes);
+                        const f32v opacity = opacity_of(*m, bc, *out.lanes);
                         *out.opacity =
                             group == covered ? opacity : simd::select(lanes_of(group), opacity, *out.opacity);
                     }
@@ -1546,7 +1548,7 @@ namespace render::cpu::RASTERMINAL_ISA
                         const uint32_t through = group & out.transmissive;
                         if (out.weight != nullptr && through != 0 && (m->layer_mask & TRANSMISSION_LAYER) != 0)
                         {
-                            const f32x8 t = TransmissionHooks::factor(*m, { &bc, &lanes, f.srgb_table });
+                            const f32v t = TransmissionHooks::factor(*m, { &bc, &lanes, f.srgb_table });
                             real3 albedo(1.0f);
                             if constexpr (unlit)
                             {
@@ -1556,7 +1558,7 @@ namespace render::cpu::RASTERMINAL_ISA
                             {
                                 albedo = solid_albedo(f, lane_keys);
                             }
-                            const m32x8 on = lanes_of(through);
+                            const m32v on = lanes_of(through);
                             *out.weight = wide::select(on, albedo * t, *out.weight);
                             color = wide::select(on, color * (1.0f - t), color);
                         }
@@ -1570,14 +1572,15 @@ namespace render::cpu::RASTERMINAL_ISA
         // The material groups among the `covered` lanes of `materials`: calls `each(m, group)` once
         // per distinct material with the lanes that show it.
         template <class Each>
-        RASTERMINAL_ALWAYS_INLINE void
-        for_material_groups(const std::array<const ShadeMaterial *, 8> &materials, uint32_t covered, Each each) noexcept
+        RASTERMINAL_ALWAYS_INLINE void for_material_groups(
+            const std::array<const ShadeMaterial *, LANES> &materials, uint32_t covered, Each each
+        ) noexcept
         {
             for (uint32_t pending = covered; pending != 0;)
             {
                 const ShadeMaterial *m = materials[static_cast<size_t>(std::countr_zero(pending))];
                 uint32_t group = 0;
-                for (uint32_t i = 0; i < 8; ++i)
+                for (uint32_t i = 0; i < LANES; ++i)
                 {
                     group |= materials[i] == m ? (pending & (1u << i)) : 0u;
                 }
@@ -1594,13 +1597,13 @@ namespace render::cpu::RASTERMINAL_ISA
             const Run &run,
             uint32_t covered,
             Lanes &lanes,
-            std::array<uint64_t, 8> &lane_keys,
+            std::array<uint64_t, LANES> &lane_keys,
             ElementCache &elements_seen
         ) noexcept
         {
-            std::array<uint64_t, 8> keys{};
+            std::array<uint64_t, LANES> keys{};
             uint32_t elements = 0;
-            for (size_t i = 0; i < 8; ++i)
+            for (size_t i = 0; i < LANES; ++i)
             {
                 const size_t from = (covered & (1u << i)) != 0 ? i : static_cast<size_t>(std::countr_zero(covered));
                 const uint32_t instance = run.instance[from];
@@ -1645,7 +1648,7 @@ namespace render::cpu::RASTERMINAL_ISA
             const Run &run,
             uint32_t covered,
             Lanes &lanes,
-            std::array<uint64_t, 8> &lane_keys,
+            std::array<uint64_t, LANES> &lane_keys,
             Triangle &cached,
             uint64_t &cached_key
         ) noexcept
@@ -1655,10 +1658,10 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 load_edges(f, run, covered, lanes, lane_keys, cached.element);
                 const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
-                alignas(32) float u[3][8] = {};
-                alignas(32) float v[3][8] = {};
+                alignas(LANE_ALIGN) float u[3][LANES] = {};
+                alignas(LANE_ALIGN) float v[3][LANES] = {};
                 uint32_t mapped = 0;
-                for (size_t i = 0; i < 8; ++i)
+                for (size_t i = 0; i < LANES; ++i)
                 {
                     const ShadeInstance &in = f.instances[lane_keys[i] >> 32U];
                     if (in.uv0 == nullptr)
@@ -1685,16 +1688,16 @@ namespace render::cpu::RASTERMINAL_ISA
                         v[k][i] = in.uv0[corner[k]].y;
                     }
                 }
-                f32x8 u_at(0.0f);
-                f32x8 v_at(0.0f);
-                f32x8 du_dx(0.0f);
-                f32x8 du_dy(0.0f);
-                f32x8 dv_dx(0.0f);
-                f32x8 dv_dy(0.0f);
+                f32v u_at(0.0f);
+                f32v v_at(0.0f);
+                f32v du_dx(0.0f);
+                f32v du_dy(0.0f);
+                f32v dv_dx(0.0f);
+                f32v dv_dy(0.0f);
                 for (size_t k = 0; k < 3; ++k)
                 {
-                    const f32x8 uk = simd::load(u[k]);
-                    const f32x8 vk = simd::load(v[k]);
+                    const f32v uk = simd::load(u[k]);
+                    const f32v vk = simd::load(v[k]);
                     u_at = u_at + (bc.b[k] * uk);
                     v_at = v_at + (bc.b[k] * vk);
                     du_dx = du_dx + (bc.dx[k] * uk);
@@ -1713,7 +1716,7 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 constexpr bool base = View == frame::Inspect::BaseColor;
                 static_assert(base || View == frame::Inspect::Normals);
-                std::array<const ShadeMaterial *, 8> materials{};
+                std::array<const ShadeMaterial *, LANES> materials{};
                 load_lanes<ALL_SLOTS, true>(f, run, covered, lanes, lane_keys, cached, cached_key, nullptr, materials);
                 const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
                 // The base color reads no normal.
@@ -1746,24 +1749,24 @@ namespace render::cpu::RASTERMINAL_ISA
             const Run &run,
             uint32_t drawn,
             const Lanes &lanes,
-            const std::array<uint64_t, 8> &lane_keys,
+            const std::array<uint64_t, LANES> &lane_keys,
             const real3 *view,
             float *overlay,
             size_t offset
         ) noexcept
         {
             real3 c(0.0f);
-            f32x8 a(0.0f);
+            f32v a(0.0f);
             if (view != nullptr)
             {
                 c = *view;
-                a = f32x8(1.0f);
+                a = f32v(1.0f);
             }
             if (f.highlight || f.edges)
             {
-                alignas(32) std::array<float, 8> winding{};
-                alignas(32) std::array<int32_t, 8> masks{};
-                for (size_t i = 0; i < 8; ++i)
+                alignas(LANE_ALIGN) std::array<float, LANES> winding{};
+                alignas(LANE_ALIGN) std::array<int32_t, LANES> masks{};
+                for (size_t i = 0; i < LANES; ++i)
                 {
                     const ShadeInstance &in = f.instances[lane_keys[i] >> 32U];
                     winding[i] = in.winding;
@@ -1774,15 +1777,15 @@ namespace render::cpu::RASTERMINAL_ISA
                     // The edge functions' sum at the pixel center has the sign of the clip-space
                     // determinant (reconstruct::clip_edges) wherever the triangle is visible, so
                     // it tells the screen winding.
-                    const f32x8 sum = std::accumulate(
-                        std::begin(lanes.edge), std::end(lanes.edge), f32x8(0.0f),
-                        [&run](const f32x8 &total, const auto &edge) {
+                    const f32v sum = std::accumulate(
+                        std::begin(lanes.edge), std::end(lanes.edge), f32v(0.0f),
+                        [&run](const f32v &total, const auto &edge) {
                             return total + (simd::load(edge[0]) * run.px) + (simd::load(edge[1]) * run.py) +
                                    simd::load(edge[2]);
                         }
                     );
-                    const m32x8 back = (sum * simd::load(winding.data())) < 0.0f;
-                    const f32x8 coverage(wide::BACK_FACE_COVERAGE);
+                    const m32v back = (sum * simd::load(winding.data())) < 0.0f;
+                    const f32v coverage(wide::BACK_FACE_COVERAGE);
                     const real3 tint =
                         real3(wide::BACK_FACE_TINT_R, wide::BACK_FACE_TINT_G, wide::BACK_FACE_TINT_B) * coverage;
                     c = wide::select(back, tint + (c * (1.0f - coverage)), c);
@@ -1791,15 +1794,15 @@ namespace render::cpu::RASTERMINAL_ISA
                 if (f.edges)
                 {
                     const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
-                    const i32x8 mask = simd::load(masks.data());
-                    const f32x8 half(f.edge_half_width);
-                    f32x8 e(0.0f);
+                    const i32v mask = simd::load(masks.data());
+                    const f32v half(f.edge_half_width);
+                    f32v e(0.0f);
                     for (size_t i = 0; i < 3; ++i)
                     {
                         // Edge i runs from corner i to corner i + 1, where corner i + 2's
                         // barycentric is 0.
                         const size_t k = (i + 2) % 3;
-                        const f32x8 coverage =
+                        const f32v coverage =
                             wide::line_coverage(wide::edge_distance(bc.b[k], bc.dx[k], bc.dy[k]), half);
                         e = simd::select((mask & static_cast<int32_t>(1u << i)) != 0, simd::max(e, coverage), e);
                     }
@@ -1807,11 +1810,11 @@ namespace render::cpu::RASTERMINAL_ISA
                     a = e + (a * (1.0f - e));
                 }
             }
-            const m32x8 on = lanes_of(drawn);
-            simd::storeu(overlay + offset, simd::select(on, c.x, f32x8(0.0f)));
-            simd::storeu(overlay + TILE_PIXELS + offset, simd::select(on, c.y, f32x8(0.0f)));
-            simd::storeu(overlay + (size_t{ 2 } * TILE_PIXELS) + offset, simd::select(on, c.z, f32x8(0.0f)));
-            simd::storeu(overlay + (size_t{ 3 } * TILE_PIXELS) + offset, simd::select(on, a, f32x8(0.0f)));
+            const m32v on = lanes_of(drawn);
+            simd::storeu(overlay + offset, simd::select(on, c.x, f32v(0.0f)));
+            simd::storeu(overlay + TILE_PIXELS + offset, simd::select(on, c.y, f32v(0.0f)));
+            simd::storeu(overlay + (size_t{ 2 } * TILE_PIXELS) + offset, simd::select(on, c.z, f32v(0.0f)));
+            simd::storeu(overlay + (size_t{ 3 } * TILE_PIXELS) + offset, simd::select(on, a, f32v(0.0f)));
         }
 
         // An overlay of (0, 0) for the run at `offset`.
@@ -1819,56 +1822,56 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             for (size_t plane = 0; plane < 4; ++plane)
             {
-                simd::storeu(overlay + (plane * TILE_PIXELS) + offset, f32x8(0.0f));
+                simd::storeu(overlay + (plane * TILE_PIXELS) + offset, f32v(0.0f));
             }
         }
 
         // The ground catcher's transmittance 1 - s at the run at render pixel (x0, y), whose ids
         // start at `offset`: every light and the environment weigh in with the luminance of their
         // irradiance on the plane, and ambient occlusion `ao` darkens the indirect share.
-        f32x8 ground_transmittance(
-            const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y, const f32x8 &ao
+        f32v ground_transmittance(
+            const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y, const f32v &ao
         ) noexcept
         {
             const ShadeInstance &ground = *f.ground;
             float edge[2][3][3];
             reconstruct::clip_edges(ground, ground.indices, edge[0]);
             reconstruct::clip_edges(ground, ground.indices + 3, edge[1]);
-            const m32x8 second = simd::loadu(tile.primitive + offset) == simd::u32x8(1);
-            f32x8 cx[3];
-            f32x8 cy[3];
-            f32x8 c[3];
+            const m32v second = simd::loadu(tile.primitive + offset) == simd::u32v(1);
+            f32v cx[3];
+            f32v cy[3];
+            f32v c[3];
             real3 corner[3];
             for (size_t k = 0; k < 3; ++k)
             {
-                cx[k] = simd::select(second, f32x8(edge[1][k][0]), f32x8(edge[0][k][0]));
-                cy[k] = simd::select(second, f32x8(edge[1][k][1]), f32x8(edge[0][k][1]));
-                c[k] = simd::select(second, f32x8(edge[1][k][2]), f32x8(edge[0][k][2]));
+                cx[k] = simd::select(second, f32v(edge[1][k][0]), f32v(edge[0][k][0]));
+                cy[k] = simd::select(second, f32v(edge[1][k][1]), f32v(edge[0][k][1]));
+                c[k] = simd::select(second, f32v(edge[1][k][2]), f32v(edge[0][k][2]));
                 const vec3 &a = ground.positions[ground.indices[k]];
                 const vec3 &b = ground.positions[ground.indices[3 + k]];
                 corner[k] = wide::select(second, real3(b.x, b.y, b.z), real3(a.x, a.y, a.z));
             }
-            const f32x8 px = reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(x0), f.ndc_x);
-            const f32x8 py(reconstruct::center_y(y, f.ndc_y));
+            const f32v px = reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(x0), f.ndc_x);
+            const f32v py(reconstruct::center_y(y, f.ndc_y));
             const Barycentrics bc = reconstruct::barycentrics(cx, cy, c, px, py, f.ndc_x, f.ndc_y);
             const real3 p = (corner[0] * bc.b[0]) + (corner[1] * bc.b[1]) + (corner[2] * bc.b[2]);
             const real3 up(0.0f, 1.0f, 0.0f);
-            f32x8 indirect(0.0f);
-            f32x8 direct(0.0f);
-            f32x8 total(0.0f);
+            f32v indirect(0.0f);
+            f32v direct(0.0f);
+            f32v total(0.0f);
             if (f.environment != nullptr)
             {
                 const real3 turned = rotate(f.environment_rows, up);
-                const f32x8 intensity(f.environment_intensity);
-                const f32x8 full = wide::ground_weight(wide::sh_irradiance(sh9(f.environment->sh), turned)) * intensity;
+                const f32v intensity(f.environment_intensity);
+                const f32v full = wide::ground_weight(wide::sh_irradiance(sh9(f.environment->sh), turned)) * intensity;
                 indirect = full;
                 total = full;
                 if (f.derived_map != scene::NONE)
                 {
                     const ShadeShadowMap &map = f.shadow_maps[f.derived_map];
-                    const f32x8 ambient =
+                    const f32v ambient =
                         wide::ground_weight(wide::sh_irradiance(sh9(f.environment->ambient), turned)) * intensity;
-                    const f32x8 facing(-map.travel[1]);
+                    const f32v facing(-map.travel[1]);
                     indirect = ambient + ((full - ambient) * shadow_visibility(f, map, p, up, facing));
                 }
             }
@@ -1879,20 +1882,20 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     // Shading lights the diffuse albedo by an ambient light's radiance itself, as a
                     // Lambertian surface is lit by PI times that irradiance.
-                    const f32x8 weight = wide::ground_weight(broadcast(light.radiance) * wide::PI);
+                    const f32v weight = wide::ground_weight(broadcast(light.radiance) * wide::PI);
                     indirect = indirect + weight;
                     total = total + weight;
                     continue;
                 }
                 const Incident in = incident(light, p);
-                const f32x8 facing = in.l.y;
-                const f32x8 weight =
-                    wide::ground_weight(broadcast(light.radiance) * (in.falloff * simd::max(facing, f32x8(0.0f))));
+                const f32v facing = in.l.y;
+                const f32v weight =
+                    wide::ground_weight(broadcast(light.radiance) * (in.falloff * simd::max(facing, f32v(0.0f))));
                 if (!simd::any(weight != 0.0f))
                 {
                     continue;
                 }
-                f32x8 visibility(1.0f);
+                f32v visibility(1.0f);
                 if (light.shadow_map != scene::NONE)
                 {
                     visibility = shadow_visibility(f, f.shadow_maps[light.shadow_map], p, up, facing);
@@ -1930,8 +1933,8 @@ namespace render::cpu::RASTERMINAL_ISA
         // A display color and alpha codes to RGBA8 pixels, for a render at the output size, or to
         // FXAA's encoded words with Output::encoded, which only opaque frames composite directly.
         // With Output::noise, the color channels of the run at x0 in row y take the texels under
-        // them; x0 is a multiple of 8, so the run's texels are adjacent.
-        i32x8 encode(const Output &o, uint32_t x0, uint32_t y, const real3 &display, const i32x8 &alpha) noexcept
+        // them; x0 is a multiple of LANES, so the run's texels are adjacent.
+        i32v encode(const Output &o, uint32_t x0, uint32_t y, const real3 &display, const i32v &alpha) noexcept
         {
             if (o.encoded != nullptr)
             {
@@ -1944,8 +1947,8 @@ namespace render::cpu::RASTERMINAL_ISA
                     post::encode_unorm8(o.encode_table, display.z), alpha
                 );
             }
-            const i32x8 texels = simd::loadu(o.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
-            const auto channel = [&](const f32x8 &value, int shift)
+            const i32v texels = simd::loadu(o.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
+            const auto channel = [&](const f32v &value, int shift)
             { return simd::trunc_to_i32(wide::encode_unorm8_dithered(value, post::noise_channel(texels, shift))); };
             return post::pack(channel(display.x, 0), channel(display.y, 8), channel(display.z, 16), alpha);
         }
@@ -1959,10 +1962,10 @@ namespace render::cpu::RASTERMINAL_ISA
                 // The first steps of wide::tonemap_khronos_neutral, operation for operation: lanes
                 // whose peak stays below the compression start take the offset color, so a run
                 // where every lane does skips the compressed branch and its divisions.
-                const f32x8 x = simd::min(c.x, simd::min(c.y, c.z));
-                const f32x8 offset = simd::select(x < 0.08f, x - (6.25f * x * x), f32x8(0.04f));
+                const f32v x = simd::min(c.x, simd::min(c.y, c.z));
+                const f32v offset = simd::select(x < 0.08f, x - (6.25f * x * x), f32v(0.04f));
                 const real3 shifted = c - offset;
-                const f32x8 peak = simd::max(shifted.x, simd::max(shifted.y, shifted.z));
+                const f32v peak = simd::max(shifted.x, simd::max(shifted.y, shifted.z));
                 if (simd::all(peak < wide::NEUTRAL_START_COMPRESSION))
                 {
                     return shifted;
@@ -1989,7 +1992,7 @@ namespace render::cpu::RASTERMINAL_ISA
             // The triangle each lane of `lanes` holds and the last one set up, by (instance,
             // primitive) key; no pixel has the all-ones key.
             Lanes lanes{};
-            std::array<uint64_t, 8> lane_keys{};
+            std::array<uint64_t, LANES> lane_keys{};
             lane_keys.fill(~uint64_t{ 0 });
             Triangle cached{};
             uint64_t cached_key = ~uint64_t{ 0 };
@@ -1997,18 +2000,18 @@ namespace render::cpu::RASTERMINAL_ISA
             [[maybe_unused]] const bool layered = Style == ShadeStyle::Pbr && tile_layered(frame, tile, end_y);
             for (uint32_t row = 0; row < end_y; ++row)
             {
-                for (uint32_t column = 0; column < TILE_SIZE; column += 8)
+                for (uint32_t column = 0; column < TILE_SIZE; column += LANES)
                 {
                     const size_t offset = (size_t{ row } * TILE_SIZE) + column;
-                    const simd::u32x8 ids = simd::loadu(tile.instance + offset);
-                    const m32x8 hit = ids != simd::u32x8(NO_GEOMETRY);
+                    const simd::u32v ids = simd::loadu(tile.instance + offset);
+                    const m32v hit = ids != simd::u32v(NO_GEOMETRY);
                     const uint32_t covered = simd::bitmask(hit);
                     // composite_tile reads no radiance for a run without geometry.
                     if (covered == 0)
                     {
                         continue;
                     }
-                    const m32x8 on_ground = ids == simd::u32x8(GROUND_INSTANCE);
+                    const m32v on_ground = ids == simd::u32v(GROUND_INSTANCE);
                     const uint32_t ground = frame.ground != nullptr ? simd::bitmask(on_ground) : 0u;
                     const uint32_t drawn = covered & ~ground;
                     real3 l(0.0f);
@@ -2032,12 +2035,12 @@ namespace render::cpu::RASTERMINAL_ISA
                         // NaN becomes 0 before the clamp to the half range.
                         l = wide::select(hit, wide::min(wide::max(l, 0.0f), MAX_HALF), real3(0.0f));
                     }
-                    f32x8 t = simd::select(hit, f32x8(0.0f), f32x8(1.0f));
+                    f32v t = simd::select(hit, f32v(0.0f), f32v(1.0f));
                     if (ground != 0)
                     {
                         // The catcher writes no radiance.
                         l = wide::select(on_ground, real3(0.0f), l);
-                        const f32x8 ao = tile.ao != nullptr ? ao_of(tile.ao + offset) : f32x8(1.0f);
+                        const f32v ao = tile.ao != nullptr ? ao_of(tile.ao + offset) : f32v(1.0f);
                         t = simd::select(
                             on_ground, ground_transmittance(frame, tile, offset, tile.x + column, tile.y + row, ao), t
                         );
@@ -2088,20 +2091,20 @@ namespace render::cpu::RASTERMINAL_ISA
         shade_fragment_runs(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept
         {
             Lanes lanes{};
-            std::array<uint64_t, 8> lane_keys{};
+            std::array<uint64_t, LANES> lane_keys{};
             lane_keys.fill(~uint64_t{ 0 });
             Triangle cached{};
             uint64_t cached_key = ~uint64_t{ 0 };
             OpacityLanes opacity_lanes{};
             const bool transmission = arena.extras != nullptr;
             const size_t count = arena.count;
-            for (size_t first = 0; first < count; first += 8)
+            for (size_t first = 0; first < count; first += LANES)
             {
-                const size_t lanes_used = count - first < 8 ? count - first : 8;
-                alignas(32) std::array<uint32_t, 8> instance{};
-                alignas(32) std::array<uint32_t, 8> primitive{};
-                alignas(32) std::array<int32_t, 8> x{};
-                alignas(32) std::array<int32_t, 8> y{};
+                const size_t lanes_used = count - first < LANES ? count - first : LANES;
+                alignas(LANE_ALIGN) std::array<uint32_t, LANES> instance{};
+                alignas(LANE_ALIGN) std::array<uint32_t, LANES> primitive{};
+                alignas(LANE_ALIGN) std::array<int32_t, LANES> x{};
+                alignas(LANE_ALIGN) std::array<int32_t, LANES> y{};
                 FragmentOutputs out{ .lanes = &opacity_lanes };
                 for (size_t l = 0; l < lanes_used; ++l)
                 {
@@ -2120,11 +2123,11 @@ namespace render::cpu::RASTERMINAL_ISA
                                .instance = instance.data(),
                                .primitive = primitive.data() };
                 const uint32_t covered = (1u << lanes_used) - 1;
-                f32x8 opacity(0.0f);
+                f32v opacity(0.0f);
                 out.opacity = &opacity;
                 real3 weight(0.0f);
-                wide::real2 offset{ f32x8(0.0f), f32x8(0.0f) };
-                f32x8 blur(0.0f);
+                wide::real2 offset{ f32v(0.0f), f32v(0.0f) };
+                f32v blur(0.0f);
                 if (transmission)
                 {
                     out.weight = &weight;
@@ -2150,7 +2153,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
                 // NaN becomes 0 before the clamp to the half range, as for opaque pixels.
                 color = wide::min(wide::max(color, 0.0f), MAX_HALF);
-                alignas(32) std::array<std::array<float, 8>, 4> channels{};
+                alignas(LANE_ALIGN) std::array<std::array<float, LANES>, 4> channels{};
                 simd::store(channels[0].data(), color.x);
                 simd::store(channels[1].data(), color.y);
                 simd::store(channels[2].data(), color.z);
@@ -2167,7 +2170,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 {
                     continue;
                 }
-                alignas(32) std::array<std::array<float, 8>, 6> extras{};
+                alignas(LANE_ALIGN) std::array<std::array<float, LANES>, 6> extras{};
                 simd::store(extras[0].data(), weight.x);
                 simd::store(extras[1].data(), weight.y);
                 simd::store(extras[2].data(), weight.z);
@@ -2230,7 +2233,7 @@ namespace render::cpu::RASTERMINAL_ISA
             constexpr bool view = View != frame::Inspect::None;
             const uint32_t end_y = tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y;
             Lanes lanes{};
-            std::array<uint64_t, 8> lane_keys{};
+            std::array<uint64_t, LANES> lane_keys{};
             lane_keys.fill(~uint64_t{ 0 });
             // Set up by the views that read more than the edge functions; the other instantiations
             // leave them unused.
@@ -2240,11 +2243,11 @@ namespace render::cpu::RASTERMINAL_ISA
             // NOLINTEND(misc-const-correctness)
             for (uint32_t row = 0; row < end_y; ++row)
             {
-                for (uint32_t column = 0; column < TILE_SIZE; column += 8)
+                for (uint32_t column = 0; column < TILE_SIZE; column += LANES)
                 {
                     const size_t offset = (size_t{ row } * TILE_SIZE) + column;
-                    const simd::u32x8 ids = simd::loadu(tile.instance + offset);
-                    const m32x8 hit = ids != simd::u32x8(NO_GEOMETRY);
+                    const simd::u32v ids = simd::loadu(tile.instance + offset);
+                    const m32v hit = ids != simd::u32v(NO_GEOMETRY);
                     const uint32_t covered = simd::bitmask(hit);
                     // composite_tile reads no radiance for a run without geometry, but in tiles
                     // with transparent fragments it reads the overlay of every run.
@@ -2253,7 +2256,7 @@ namespace render::cpu::RASTERMINAL_ISA
                         clear_overlay(radiance.overlay, offset);
                         continue;
                     }
-                    const m32x8 on_ground = ids == simd::u32x8(GROUND_INSTANCE);
+                    const m32v on_ground = ids == simd::u32v(GROUND_INSTANCE);
                     const uint32_t ground = frame.ground != nullptr ? simd::bitmask(on_ground) : 0u;
                     const uint32_t drawn = covered & ~ground;
                     if (drawn != 0)
@@ -2277,18 +2280,18 @@ namespace render::cpu::RASTERMINAL_ISA
                     }
                     if constexpr (view)
                     {
-                        f32x8 t = simd::select(hit, f32x8(0.0f), f32x8(1.0f));
+                        f32v t = simd::select(hit, f32v(0.0f), f32v(1.0f));
                         if (ground != 0)
                         {
-                            const f32x8 ao = tile.ao != nullptr ? ao_of(tile.ao + offset) : f32x8(1.0f);
+                            const f32v ao = tile.ao != nullptr ? ao_of(tile.ao + offset) : f32v(1.0f);
                             t = simd::select(
                                 on_ground, ground_transmittance(frame, tile, offset, tile.x + column, tile.y + row, ao),
                                 t
                             );
                         }
-                        simd::storeu(radiance.r + offset, f32x8(0.0f));
-                        simd::storeu(radiance.g + offset, f32x8(0.0f));
-                        simd::storeu(radiance.b + offset, f32x8(0.0f));
+                        simd::storeu(radiance.r + offset, f32v(0.0f));
+                        simd::storeu(radiance.g + offset, f32v(0.0f));
+                        simd::storeu(radiance.b + offset, f32v(0.0f));
                         simd::storeu(radiance.tr + offset, t);
                     }
                 }
@@ -2301,21 +2304,21 @@ namespace render::cpu::RASTERMINAL_ISA
         struct WireLanes
         {
             // Local ends: x, y and z of the first, then of the second.
-            alignas(32) float ends[6][8];
-            alignas(32) float x[8]; // the clipped first end, render pixels
-            alignas(32) float y[8];
-            alignas(32) float nx[8];
-            alignas(32) float ny[8];
+            alignas(LANE_ALIGN) float ends[6][LANES];
+            alignas(LANE_ALIGN) float x[LANES]; // the clipped first end, render pixels
+            alignas(LANE_ALIGN) float y[LANES];
+            alignas(LANE_ALIGN) float nx[LANES];
+            alignas(LANE_ALIGN) float ny[LANES];
             // Quad's edge k at the tile's pixel (dx, dy): c[k] + a[k] dx + b[k] dy. Within
             // +-2^30, which keeps every sign over the tile and its sums within int32.
-            alignas(32) int32_t a[4][8];
-            alignas(32) int32_t b[4][8];
-            alignas(32) int32_t c[4][8];
+            alignas(LANE_ALIGN) int32_t a[4][LANES];
+            alignas(LANE_ALIGN) int32_t b[4][LANES];
+            alignas(LANE_ALIGN) int32_t c[4][LANES];
             // The pixels of the tile within the quad's bounds, inclusive.
-            alignas(32) int32_t x0[8];
-            alignas(32) int32_t x1[8];
-            alignas(32) int32_t y0[8];
-            alignas(32) int32_t y1[8];
+            alignas(LANE_ALIGN) int32_t x0[LANES];
+            alignas(LANE_ALIGN) int32_t x1[LANES];
+            alignas(LANE_ALIGN) int32_t y0[LANES];
+            alignas(LANE_ALIGN) int32_t y1[LANES];
         };
 
         // Snapped corners within this many 1/256 pixels of the tile's corner keep the edge
@@ -2337,15 +2340,15 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             const auto width = static_cast<float>(f.width);
             const auto height = static_cast<float>(f.height);
-            f32x8 a[4];
-            f32x8 b[4];
+            f32v a[4];
+            f32v b[4];
             {
-                const f32x8 ax = simd::load(l.ends[0]);
-                const f32x8 ay = simd::load(l.ends[1]);
-                const f32x8 az = simd::load(l.ends[2]);
-                const f32x8 bx = simd::load(l.ends[3]);
-                const f32x8 by = simd::load(l.ends[4]);
-                const f32x8 bz = simd::load(l.ends[5]);
+                const f32v ax = simd::load(l.ends[0]);
+                const f32v ay = simd::load(l.ends[1]);
+                const f32v az = simd::load(l.ends[2]);
+                const f32v bx = simd::load(l.ends[3]);
+                const f32v by = simd::load(l.ends[4]);
+                const f32v bz = simd::load(l.ends[5]);
                 for (size_t r = 0; r < 4; ++r)
                 {
                     const float *row = rows[r];
@@ -2355,7 +2358,7 @@ namespace render::cpu::RASTERMINAL_ISA
             }
             const float guard_x = 1.0f + ((2.0f * GUARD_PIXELS) / width);
             const float guard_y = 1.0f + ((2.0f * GUARD_PIXELS) / height);
-            const auto distances = [guard_x, guard_y](const f32x8(&v)[4], f32x8(&d)[5])
+            const auto distances = [guard_x, guard_y](const f32v(&v)[4], f32v(&d)[5])
             {
                 d[0] = v[3] - v[2];
                 d[1] = (guard_x * v[3]) - v[0];
@@ -2363,62 +2366,62 @@ namespace render::cpu::RASTERMINAL_ISA
                 d[3] = (guard_y * v[3]) - v[1];
                 d[4] = (guard_y * v[3]) + v[1];
             };
-            f32x8 da[5];
-            f32x8 db[5];
+            f32v da[5];
+            f32v db[5];
             distances(a, da);
             distances(b, db);
             // std::max and std::min's choices, which keep the first argument on a tie or a NaN.
-            f32x8 first(0.0f);
-            f32x8 last(1.0f);
-            m32x8 kept = simd::load(lane_index) < i32x8(count);
+            f32v first(0.0f);
+            f32v last(1.0f);
+            m32v kept = simd::load(lane_index) < i32v(count);
             for (size_t k = 0; k < 5; ++k)
             {
-                const m32x8 in_a = da[k] >= 0.0f;
-                const m32x8 in_b = db[k] >= 0.0f;
+                const m32v in_a = da[k] >= 0.0f;
+                const m32v in_b = db[k] >= 0.0f;
                 kept = kept & (in_a | in_b);
-                const f32x8 cut = da[k] / (da[k] - db[k]);
+                const f32v cut = da[k] / (da[k] - db[k]);
                 first = simd::select(~in_a & (first < cut), cut, first);
                 last = simd::select(in_a & ~in_b & (cut < last), cut, last);
             }
             kept = kept & (first <= last);
-            f32x8 x[2];
-            f32x8 y[2];
+            f32v x[2];
+            f32v y[2];
             for (size_t end = 0; end < 2; ++end)
             {
-                const f32x8 t = end == 0 ? first : last;
-                f32x8 v[4];
+                const f32v t = end == 0 ? first : last;
+                f32v v[4];
                 for (size_t r = 0; r < 4; ++r)
                 {
                     v[r] = a[r] + ((b[r] - a[r]) * t);
                 }
-                const f32x8 inverse_w = 1.0f / v[3];
+                const f32v inverse_w = 1.0f / v[3];
                 x[end] = ((v[0] * inverse_w * 0.5f) + 0.5f) * width;
                 y[end] = (0.5f - (v[1] * inverse_w * 0.5f)) * height;
             }
-            const f32x8 dx = x[1] - x[0];
-            const f32x8 dy = y[1] - y[0];
-            const f32x8 squared = (dx * dx) + (dy * dy);
+            const f32v dx = x[1] - x[0];
+            const f32v dy = y[1] - y[0];
+            const f32v squared = (dx * dx) + (dy * dy);
             kept = kept & (squared > 0.0f) & (squared < std::numeric_limits<float>::infinity());
-            const f32x8 inverse_length = simd::sqrt(1.0f / squared);
-            const f32x8 nx = -dy * inverse_length;
-            const f32x8 ny = dx * inverse_length;
+            const f32v inverse_length = simd::sqrt(1.0f / squared);
+            const f32v nx = -dy * inverse_length;
+            const f32v ny = dx * inverse_length;
             simd::store(l.x, x[0]);
             simd::store(l.y, y[0]);
             simd::store(l.nx, nx);
             simd::store(l.ny, ny);
 
             const float reach = half + 0.5f;
-            const f32x8 ox = nx * reach;
-            const f32x8 oy = ny * reach;
-            const i32x8 sx[4] = { reconstruct::snap(x[0] + ox), reconstruct::snap(x[0] - ox),
-                                  reconstruct::snap(x[1] - ox), reconstruct::snap(x[1] + ox) };
-            const i32x8 sy[4] = { reconstruct::snap(y[0] + oy), reconstruct::snap(y[0] - oy),
-                                  reconstruct::snap(y[1] - oy), reconstruct::snap(y[1] + oy) };
-            const i32x8 origin_x(tile_x * SUBPIXEL_ONE);
-            const i32x8 origin_y(tile_y * SUBPIXEL_ONE);
-            m32x8 near = kept;
-            i32x8 rx[4];
-            i32x8 ry[4];
+            const f32v ox = nx * reach;
+            const f32v oy = ny * reach;
+            const i32v sx[4] = { reconstruct::snap(x[0] + ox), reconstruct::snap(x[0] - ox),
+                                 reconstruct::snap(x[1] - ox), reconstruct::snap(x[1] + ox) };
+            const i32v sy[4] = { reconstruct::snap(y[0] + oy), reconstruct::snap(y[0] - oy),
+                                 reconstruct::snap(y[1] - oy), reconstruct::snap(y[1] + oy) };
+            const i32v origin_x(tile_x * SUBPIXEL_ONE);
+            const i32v origin_y(tile_y * SUBPIXEL_ONE);
+            m32v near = kept;
+            i32v rx[4];
+            i32v ry[4];
             for (size_t k = 0; k < 4; ++k)
             {
                 rx[k] = sx[k] - origin_x;
@@ -2428,29 +2431,29 @@ namespace render::cpu::RASTERMINAL_ISA
             for (size_t k = 0; k < 4; ++k)
             {
                 const size_t to = (k + 1) % 4;
-                const i32x8 ex = sx[to] - sx[k];
-                const i32x8 ey = sy[to] - sy[k];
+                const i32v ex = sx[to] - sx[k];
+                const i32v ey = sy[to] - sy[k];
                 // quad_of's top-left rule.
-                const i32x8 exclusive = simd::select((ey > 0) | ((ey == 0) & (ex <= 0)), i32x8(1), i32x8(0));
+                const i32v exclusive = simd::select((ey > 0) | ((ey == 0) & (ex <= 0)), i32v(1), i32v(0));
                 simd::store(l.a[k], -ey);
                 simd::store(l.b[k], ex);
                 // Wrapping arithmetic: exact for near lanes, and far lanes are redone below.
-                const simd::u32x8 sum = (simd::as_u32(ey) * simd::as_u32(rx[k])) -
-                                        (simd::as_u32(ex) * simd::as_u32(ry[k])) +
-                                        (simd::as_u32(ex - ey) * simd::u32x8(SUBPIXEL_HALF)) - simd::as_u32(exclusive);
+                const simd::u32v sum = (simd::as_u32(ey) * simd::as_u32(rx[k])) -
+                                       (simd::as_u32(ex) * simd::as_u32(ry[k])) +
+                                       (simd::as_u32(ex - ey) * simd::u32v(SUBPIXEL_HALF)) - simd::as_u32(exclusive);
                 simd::store(l.c[k], simd::as_i32(sum) >> 8);
             }
-            const i32x8 left = simd::min(simd::min(sx[0], sx[1]), simd::min(sx[2], sx[3]));
-            const i32x8 right = simd::max(simd::max(sx[0], sx[1]), simd::max(sx[2], sx[3]));
-            const i32x8 top = simd::min(simd::min(sy[0], sy[1]), simd::min(sy[2], sy[3]));
-            const i32x8 bottom = simd::max(simd::max(sy[0], sy[1]), simd::max(sy[2], sy[3]));
+            const i32v left = simd::min(simd::min(sx[0], sx[1]), simd::min(sx[2], sx[3]));
+            const i32v right = simd::max(simd::max(sx[0], sx[1]), simd::max(sx[2], sx[3]));
+            const i32v top = simd::min(simd::min(sy[0], sy[1]), simd::min(sy[2], sy[3]));
+            const i32v bottom = simd::max(simd::max(sy[0], sy[1]), simd::max(sy[2], sy[3]));
             constexpr auto last_pixel = static_cast<int32_t>(TILE_SIZE - 1);
             const auto frame_x = static_cast<int32_t>(f.width) - 1 - tile_x;
             const auto frame_y = static_cast<int32_t>(f.height) - 1 - tile_y;
-            const i32x8 x0 = simd::max(((left - SUBPIXEL_HALF + SUBPIXEL_ONE - 1) >> 8) - tile_x, i32x8(0));
-            const i32x8 x1 = simd::min(((right - SUBPIXEL_HALF) >> 8) - tile_x, i32x8(std::min(frame_x, last_pixel)));
-            const i32x8 y0 = simd::max(((top - SUBPIXEL_HALF + SUBPIXEL_ONE - 1) >> 8) - tile_y, i32x8(0));
-            const i32x8 y1 = simd::min(((bottom - SUBPIXEL_HALF) >> 8) - tile_y, i32x8(std::min(frame_y, last_pixel)));
+            const i32v x0 = simd::max(((left - SUBPIXEL_HALF + SUBPIXEL_ONE - 1) >> 8) - tile_x, i32v(0));
+            const i32v x1 = simd::min(((right - SUBPIXEL_HALF) >> 8) - tile_x, i32v(std::min(frame_x, last_pixel)));
+            const i32v y0 = simd::max(((top - SUBPIXEL_HALF + SUBPIXEL_ONE - 1) >> 8) - tile_y, i32v(0));
+            const i32v y1 = simd::min(((bottom - SUBPIXEL_HALF) >> 8) - tile_y, i32v(std::min(frame_y, last_pixel)));
             simd::store(l.x0, x0);
             simd::store(l.x1, x1);
             simd::store(l.y0, y0);
@@ -2462,8 +2465,8 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 return drawn;
             }
-            alignas(32) int32_t corner_x[4][8];
-            alignas(32) int32_t corner_y[4][8];
+            alignas(LANE_ALIGN) int32_t corner_x[4][LANES];
+            alignas(LANE_ALIGN) int32_t corner_y[4][LANES];
             for (size_t k = 0; k < 4; ++k)
             {
                 simd::store(corner_x[k], rx[k]);
@@ -2492,13 +2495,13 @@ namespace render::cpu::RASTERMINAL_ISA
             return drawn;
         }
 
-        // Composites the coverage of lane `lane` of `l` into the tile's coverage plane, eight
+        // Composites the coverage of lane `lane` of `l` into the tile's coverage plane, LANES
         // columns of a row at a time.
         void wire_lane(
-            const WireLanes &l, size_t lane, const f32x8 &half, int32_t tile_x, int32_t tile_y, float *coverage
+            const WireLanes &l, size_t lane, const f32v &half, int32_t tile_x, int32_t tile_y, float *coverage
         ) noexcept
         {
-            const i32x8 lanes = simd::load(lane_index);
+            const i32v lanes = simd::load(lane_index);
             const int32_t x0 = l.x0[lane];
             const int32_t x1 = l.x1[lane];
             const int32_t y0 = l.y0[lane];
@@ -2507,38 +2510,38 @@ namespace render::cpu::RASTERMINAL_ISA
             const float ey = l.y[lane];
             const float nx = l.nx[lane];
             const float ny = l.ny[lane];
-            // A quad narrower than eight columns takes one group, which stays within the row; a
+            // A quad narrower than LANES columns takes one group, which stays within the row; a
             // wider one takes aligned groups.
-            constexpr auto last_group = static_cast<int32_t>(TILE_SIZE - 8);
-            const bool narrow = x1 - x0 < 8;
-            const int32_t start = narrow ? std::min(x0, last_group) : (x0 / 8) * 8;
+            constexpr auto last_group = static_cast<int32_t>(TILE_SIZE - LANES);
+            const bool narrow = x1 - x0 < LANES;
+            const int32_t start = narrow ? std::min(x0, last_group) : (x0 / LANES) * LANES;
             int32_t step_x[4];
             int32_t step_y[4];
-            i32x8 row[4];
+            i32v row[4];
             for (size_t k = 0; k < 4; ++k)
             {
                 step_x[k] = l.a[k][lane];
                 step_y[k] = l.b[k][lane];
-                row[k] = i32x8(l.c[k][lane] + (step_x[k] * start) + (step_y[k] * y0)) + (lanes * step_x[k]);
+                row[k] = i32v(l.c[k][lane] + (step_x[k] * start) + (step_y[k] * y0)) + (lanes * step_x[k]);
             }
             // The distance to the line is |across + down| with the two products of the scalar
             // setup's dot product.
-            const auto put = [&](const m32x8 &covered, const f32x8 &across, int32_t r, int32_t left)
+            const auto put = [&](const m32v &covered, const f32v &across, int32_t r, int32_t left)
             {
-                const f32x8 down((static_cast<float>(tile_y + r) + 0.5f - ey) * ny);
-                const f32x8 distance = simd::abs(across + down);
-                const f32x8 a = simd::select(covered, wide::line_coverage(distance, half), f32x8(0.0f));
+                const f32v down((static_cast<float>(tile_y + r) + 0.5f - ey) * ny);
+                const f32v distance = simd::abs(across + down);
+                const f32v a = simd::select(covered, wide::line_coverage(distance, half), f32v(0.0f));
                 float *pixels = coverage + (static_cast<size_t>(r) * TILE_SIZE) + static_cast<size_t>(left);
                 simd::storeu(pixels, a + (simd::loadu(pixels) * (1.0f - a)));
             };
             if (narrow)
             {
-                const i32x8 column = lanes + start;
-                const m32x8 inside = (column >= x0) & (column <= x1);
-                const f32x8 across = (simd::to_f32(column + tile_x) + 0.5f - ex) * nx;
+                const i32v column = lanes + start;
+                const m32v inside = (column >= x0) & (column <= x1);
+                const f32v across = (simd::to_f32(column + tile_x) + 0.5f - ex) * nx;
                 for (int32_t r = y0; r <= y1; ++r)
                 {
-                    const m32x8 covered = ((row[0] | row[1] | row[2] | row[3]) >= 0) & inside;
+                    const m32v covered = ((row[0] | row[1] | row[2] | row[3]) >= 0) & inside;
                     if (simd::any(covered))
                     {
                         put(covered, across, r, start);
@@ -2552,16 +2555,16 @@ namespace render::cpu::RASTERMINAL_ISA
             }
             for (int32_t r = y0; r <= y1; ++r)
             {
-                for (int32_t left = start; left <= x1; left += 8)
+                for (int32_t left = start; left <= x1; left += LANES)
                 {
-                    const i32x8 column = lanes + left;
+                    const i32v column = lanes + left;
                     const int32_t offset = left - start;
-                    i32x8 sign_bits(0);
+                    i32v sign_bits(0);
                     for (size_t k = 0; k < 4; ++k)
                     {
-                        sign_bits = sign_bits | (row[k] + i32x8(offset * step_x[k]));
+                        sign_bits = sign_bits | (row[k] + i32v(offset * step_x[k]));
                     }
-                    const m32x8 covered = (sign_bits >= 0) & (column >= x0) & (column <= x1);
+                    const m32v covered = (sign_bits >= 0) & (column >= x0) & (column <= x1);
                     if (simd::any(covered))
                     {
                         put(covered, (simd::to_f32(column + tile_x) + 0.5f - ex) * nx, r, left);
@@ -2579,15 +2582,15 @@ namespace render::cpu::RASTERMINAL_ISA
         // covered pixel center's distance to the segment's line. With one color for every segment,
         // `over` keeps the color at wire_color times the coverage, so the segments composite
         // coverage alone and the color planes follow from it, which changes only rounding. Runs of
-        // up to eight entries of one draw-instance are set up together.
+        // up to LANES entries of one draw-instance are set up together.
         RASTERMINAL_NOINLINE void
         wire_rows(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
         {
             float *overlay = radiance.overlay;
             float *coverage = overlay + (size_t{ 3 } * TILE_PIXELS);
-            for (size_t i = 0; i < TILE_PIXELS; i += 8)
+            for (size_t i = 0; i < TILE_PIXELS; i += LANES)
             {
-                simd::storeu(coverage + i, f32x8(0.0f));
+                simd::storeu(coverage + i, f32v(0.0f));
             }
             const auto tile_x = static_cast<int32_t>(tile.x);
             const auto tile_y = static_cast<int32_t>(tile.y);
@@ -2620,7 +2623,7 @@ namespace render::cpu::RASTERMINAL_ISA
                         lanes.ends[5][count] = p1.z;
                         ++count;
                         ++entry;
-                        if (count == 8 || entry == end)
+                        if (count == LANES || entry == end)
                         {
                             break;
                         }
@@ -2633,7 +2636,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     }
                     const uint32_t drawn =
                         wire_lanes(frame, frame.instances[instance].clip_rows, draw.half, count, tile_x, tile_y, lanes);
-                    const f32x8 half(draw.half);
+                    const f32v half(draw.half);
                     for (uint32_t bits = drawn; bits != 0; bits &= bits - 1)
                     {
                         wire_lane(lanes, static_cast<size_t>(std::countr_zero(bits)), half, tile_x, tile_y, coverage);
@@ -2641,9 +2644,9 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
             }
             const real3 color = broadcast(frame.wire_color);
-            for (size_t i = 0; i < TILE_PIXELS; i += 8)
+            for (size_t i = 0; i < TILE_PIXELS; i += LANES)
             {
-                const f32x8 a = simd::loadu(coverage + i);
+                const f32v a = simd::loadu(coverage + i);
                 simd::storeu(overlay + i, color.x * a);
                 simd::storeu(overlay + TILE_PIXELS + i, color.y * a);
                 simd::storeu(overlay + (size_t{ 2 } * TILE_PIXELS) + i, color.z * a);
@@ -2882,21 +2885,21 @@ namespace render::cpu::RASTERMINAL_ISA
         // planes. The backdrop's depth starts at the opaque depth.
         for (uint32_t row = arena.row_begin; row < end_y; ++row)
         {
-            for (uint32_t column = 0; column < TILE_SIZE; column += 8)
+            for (uint32_t column = 0; column < TILE_SIZE; column += LANES)
             {
                 const size_t offset = (size_t{ row } * TILE_SIZE) + column;
-                const m32x8 hit = simd::loadu(tile.instance + offset) != simd::u32x8(NO_GEOMETRY);
-                const f32x8 t = simd::select(hit, simd::loadu(radiance.tr + offset), f32x8(1.0f));
-                simd::storeu(radiance.r + offset, simd::select(hit, simd::loadu(radiance.r + offset), f32x8(0.0f)));
-                simd::storeu(radiance.g + offset, simd::select(hit, simd::loadu(radiance.g + offset), f32x8(0.0f)));
-                simd::storeu(radiance.b + offset, simd::select(hit, simd::loadu(radiance.b + offset), f32x8(0.0f)));
+                const m32v hit = simd::loadu(tile.instance + offset) != simd::u32v(NO_GEOMETRY);
+                const f32v t = simd::select(hit, simd::loadu(radiance.tr + offset), f32v(1.0f));
+                simd::storeu(radiance.r + offset, simd::select(hit, simd::loadu(radiance.r + offset), f32v(0.0f)));
+                simd::storeu(radiance.g + offset, simd::select(hit, simd::loadu(radiance.g + offset), f32v(0.0f)));
+                simd::storeu(radiance.b + offset, simd::select(hit, simd::loadu(radiance.b + offset), f32v(0.0f)));
                 simd::storeu(radiance.tr + offset, t);
                 simd::storeu(radiance.tg + offset, t);
                 simd::storeu(radiance.tb + offset, t);
                 if (mode == Resolve::Backdrop)
                 {
                     simd::storeu(radiance.backdrop_depth + offset, simd::loadu(tile.depth + offset));
-                    simd::storeu(radiance.refracting_depth + offset, f32x8(0.0f));
+                    simd::storeu(radiance.refracting_depth + offset, f32v(0.0f));
                 }
             }
         }
@@ -3085,11 +3088,11 @@ namespace render::cpu::RASTERMINAL_ISA
         struct Composited
         {
             real3 color;
-            f32x8 alpha;
+            f32v alpha;
         };
 
         // Tone mapping, the background blend and the overlay at `overlay` (the run's
-        // part of TileRadiance::overlay, null for none) of one run of eight samples. A run that is
+        // part of TileRadiance::overlay, null for none) of one run of LANES samples. A run that is
         // not tinted has gray transmittance, all of it in t.x. Inlined by force: GCC keeps it out
         // of line, and passing each run's vectors through memory cost the composite 8%. Inlining
         // encode as well slowed shade_tile by 3%. The overlay is a test per run, not an
@@ -3110,12 +3113,12 @@ namespace render::cpu::RASTERMINAL_ISA
             if (bg.mode == BackgroundMode::Transparent)
             {
                 // alpha = max(1 - mean(T), max(P)).
-                const f32x8 mean_t = tinted ? (t.x + t.y + t.z) * (1.0f / 3.0f) : t.x;
+                const f32v mean_t = tinted ? (t.x + t.y + t.z) * (1.0f / 3.0f) : t.x;
                 out = { mapped, simd::max(1.0f - mean_t, simd::max(mapped.x, simd::max(mapped.y, mapped.z))) };
             }
             else
             {
-                out = { wide::display_color(mapped, t, back), f32x8(1.0f) };
+                out = { wide::display_color(mapped, t, back), f32v(1.0f) };
             }
             if (overlay != nullptr)
             {
@@ -3124,7 +3127,7 @@ namespace render::cpu::RASTERMINAL_ISA
                     simd::loadu(overlay), simd::loadu(overlay + TILE_PIXELS),
                     simd::loadu(overlay + (size_t{ 2 } * TILE_PIXELS))
                 );
-                const f32x8 a = simd::loadu(overlay + (size_t{ 3 } * TILE_PIXELS));
+                const f32v a = simd::loadu(overlay + (size_t{ 3 } * TILE_PIXELS));
                 out.color = (out.color * (1.0f - a)) + c;
                 if (bg.mode == BackgroundMode::Transparent)
                 {
@@ -3135,18 +3138,18 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // The RGBA8 pixels of composited samples at the output size, stored straight.
-        i32x8 encode_composited(const ShadeFrame &f, uint32_t x0, uint32_t y, const Composited &c) noexcept
+        i32v encode_composited(const ShadeFrame &f, uint32_t x0, uint32_t y, const Composited &c) noexcept
         {
             if (f.background.mode == BackgroundMode::Transparent)
             {
-                const m32x8 visible = c.alpha >= (1.0f / 255.0f);
-                const f32x8 divisor = simd::select(visible, c.alpha, f32x8(1.0f));
-                const i32x8 alpha_codes = simd::trunc_to_i32(
-                    simd::select(visible, wide::floor((wide::saturate(c.alpha) * 255.0f) + 0.5f), f32x8(0.0f))
+                const m32v visible = c.alpha >= (1.0f / 255.0f);
+                const f32v divisor = simd::select(visible, c.alpha, f32v(1.0f));
+                const i32v alpha_codes = simd::trunc_to_i32(
+                    simd::select(visible, wide::floor((wide::saturate(c.alpha) * 255.0f) + 0.5f), f32v(0.0f))
                 );
                 return encode(f.output, x0, y, wide::select(visible, c.color / divisor, real3(0.0f)), alpha_codes);
             }
-            return encode(f.output, x0, y, c.color, i32x8(255));
+            return encode(f.output, x0, y, c.color, i32v(255));
         }
 
         // One run that holds geometry or shows the environment. `covered` holds the lanes of
@@ -3160,8 +3163,8 @@ namespace render::cpu::RASTERMINAL_ISA
             size_t offset,
             uint32_t x0,
             uint32_t y,
-            const m32x8 &covered,
-            const m32x8 &hit,
+            const m32v &covered,
+            const m32v &hit,
             bool empty,
             bool sampled,
             bool tinted,
@@ -3188,8 +3191,8 @@ namespace render::cpu::RASTERMINAL_ISA
             if (sampled && !simd::all(covered))
             {
                 // The environment shows through empty pixels as radiance, with T = 0.
-                const f32x8 column = simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(x0)) + 0.5f;
-                const f32x8 row_center(static_cast<float>(y) + 0.5f);
+                const f32v column = simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(x0)) + 0.5f;
+                const f32v row_center(static_cast<float>(y) + 0.5f);
                 const real3 d(
                     (column * bg.ray_x.x) + (row_center * bg.ray_y.x) + bg.ray_origin.x,
                     (column * bg.ray_x.y) + (row_center * bg.ray_y.y) + bg.ray_origin.y,
@@ -3198,14 +3201,14 @@ namespace render::cpu::RASTERMINAL_ISA
                 real3 sky;
                 if (bg.source == EnvironmentSource::Equirect)
                 {
-                    f32x8 u;
-                    f32x8 v;
+                    f32v u;
+                    f32v v;
                     environment::equirect_uv(d, u, v);
                     sky = environment::sample_equirect(*f.environment, u, v);
                 }
                 else
                 {
-                    sky = environment::sample_cube(*f.environment, d, f32x8(0.0f));
+                    sky = environment::sample_cube(*f.environment, d, f32v(0.0f));
                 }
                 // The ground catcher's L = 0 and T = 1 - s let the environment through as L = sky
                 // (1 - s) and T = 0, and so does glass with its L and T.
@@ -3250,18 +3253,18 @@ namespace render::cpu::RASTERMINAL_ISA
             }
             const uint32_t end_x = tile.x + TILE_SIZE < f.width ? tile.x + TILE_SIZE : f.width;
             const uint32_t end_y = tile.y + TILE_SIZE < f.height ? tile.y + TILE_SIZE : f.height;
-            [[maybe_unused]] alignas(32) int32_t pixels[8];
-            // The gradient of the tile's rows, eight at a time: a lane gives the scalar result. Zeroed
+            [[maybe_unused]] alignas(LANE_ALIGN) int32_t pixels[LANES];
+            // The gradient of the tile's rows, LANES at a time: a lane gives the scalar result. Zeroed
             // because GCC cannot tell that only gradient tiles read it.
-            alignas(32) float gradient[3][TILE_SIZE] = {};
+            alignas(LANE_ALIGN) float gradient[3][TILE_SIZE] = {};
             if (bg.mode == BackgroundMode::Gradient)
             {
-                for (uint32_t r = 0; r < TILE_SIZE; r += 8)
+                for (uint32_t r = 0; r < TILE_SIZE; r += LANES)
                 {
                     const real3 color = wide::background_gradient(
                         real3(bg.top.x, bg.top.y, bg.top.z), real3(bg.bottom.x, bg.bottom.y, bg.bottom.z),
                         simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(tile.y + r)),
-                        f32x8(static_cast<float>(f.height))
+                        f32v(static_cast<float>(f.height))
                     );
                     simd::store(gradient[0] + r, color.x);
                     simd::store(gradient[1] + r, color.y);
@@ -3274,7 +3277,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 if (bg.mode == BackgroundMode::Gradient)
                 {
                     const uint32_t r = y - tile.y;
-                    back = real3(f32x8(gradient[0][r]), f32x8(gradient[1][r]), f32x8(gradient[2][r]));
+                    back = real3(f32v(gradient[0][r]), f32v(gradient[1][r]), f32v(gradient[2][r]));
                 }
                 // Only the Direct instantiation writes through it.
                 // NOLINTNEXTLINE(misc-const-correctness)
@@ -3284,17 +3287,17 @@ namespace render::cpu::RASTERMINAL_ISA
                         : static_cast<void *>(f.output.pixels + (size_t{ y } * f.output.stride));
                 bool have_empty = false;
                 // The row's empty run once computed: its pixels when Direct, else its samples.
-                std::conditional_t<Direct, i32x8, Composited> cached_empty{};
-                for (uint32_t x0 = tile.x; x0 < end_x; x0 += 8)
+                std::conditional_t<Direct, i32v, Composited> cached_empty{};
+                for (uint32_t x0 = tile.x; x0 < end_x; x0 += LANES)
                 {
                     const size_t offset = (size_t{ y - tile.y } * TILE_SIZE) + (x0 - tile.x);
-                    const simd::u32x8 ids = simd::loadu(tile.instance + offset);
-                    const m32x8 hit = ids != simd::u32x8(NO_GEOMETRY);
-                    const m32x8 covered = hit & (ids != simd::u32x8(GROUND_INSTANCE));
+                    const simd::u32v ids = simd::loadu(tile.instance + offset);
+                    const m32v hit = ids != simd::u32v(NO_GEOMETRY);
+                    const m32v covered = hit & (ids != simd::u32v(GROUND_INSTANCE));
                     const bool empty = !tinted && simd::bitmask(hit) == 0;
                     if constexpr (Direct)
                     {
-                        i32x8 run;
+                        i32v run;
                         if (empty && !sampled && !wired && f.output.noise == nullptr)
                         {
                             if (!have_empty)
@@ -3319,7 +3322,7 @@ namespace render::cpu::RASTERMINAL_ISA
                         simd::store(pixels, run);
                         // A constant size for full runs keeps the copy a vector move.
                         uint8_t *out = static_cast<uint8_t *>(row) + (size_t{ x0 } * 4);
-                        if (end_x - x0 >= 8)
+                        if (end_x - x0 >= LANES)
                         {
                             std::memcpy(out, pixels, sizeof pixels);
                         }
@@ -3402,10 +3405,10 @@ namespace render::cpu::RASTERMINAL_ISA
 
     void environment_probe(const ShadeEnvironment &env, EnvironmentProbe probe, const SharedArrays &arrays) noexcept
     {
-        for (size_t first = 0; first < arrays.count; first += 8)
+        for (size_t first = 0; first < arrays.count; first += LANES)
         {
-            const size_t count = arrays.count - first < 8 ? arrays.count - first : 8;
-            alignas(32) float in[4][8] = {};
+            const size_t count = arrays.count - first < LANES ? arrays.count - first : LANES;
+            alignas(LANE_ALIGN) float in[4][LANES] = {};
             for (size_t c = 0; c < 4; ++c)
             {
                 if (arrays.in[c] != nullptr)
@@ -3414,13 +3417,13 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
             }
             const real3 d(simd::load(in[0]), simd::load(in[1]), simd::load(in[2]));
-            alignas(32) float out[3][8] = {};
+            alignas(LANE_ALIGN) float out[3][LANES] = {};
             switch (probe)
             {
             case EnvironmentProbe::EquirectUv:
             {
-                f32x8 u;
-                f32x8 v;
+                f32v u;
+                f32v v;
                 environment::equirect_uv(d, u, v);
                 simd::store(out[0], u);
                 simd::store(out[1], v);
@@ -3428,8 +3431,8 @@ namespace render::cpu::RASTERMINAL_ISA
             }
             case EnvironmentProbe::EquirectRadiance:
             {
-                f32x8 u;
-                f32x8 v;
+                f32v u;
+                f32v v;
                 environment::equirect_uv(d, u, v);
                 const real3 r = environment::sample_equirect(env, u, v);
                 simd::store(out[0], r.x);
@@ -3460,10 +3463,10 @@ namespace render::cpu::RASTERMINAL_ISA
     {
         ShadeSlot slot;
         slot.texture = &texture;
-        for (size_t first = 0; first < arrays.count; first += 8)
+        for (size_t first = 0; first < arrays.count; first += LANES)
         {
-            const size_t count = arrays.count - first < 8 ? arrays.count - first : 8;
-            alignas(32) float in[6][8] = {};
+            const size_t count = arrays.count - first < LANES ? arrays.count - first : LANES;
+            alignas(LANE_ALIGN) float in[6][LANES] = {};
             for (size_t c = 0; c < 6; ++c)
             {
                 if (arrays.in[c] != nullptr)
@@ -3474,7 +3477,7 @@ namespace render::cpu::RASTERMINAL_ISA
             const texture::Coords coords{ simd::load(in[0]), simd::load(in[1]), simd::load(in[2]),
                                           simd::load(in[3]), simd::load(in[4]), simd::load(in[5]) };
             const wide::real4 v = sample_slot(slot, coords, srgb != nullptr, srgb);
-            alignas(32) float out[3][8] = {};
+            alignas(LANE_ALIGN) float out[3][LANES] = {};
             simd::store(out[0], v.x);
             simd::store(out[1], v.y);
             simd::store(out[2], v.z);
@@ -3490,10 +3493,10 @@ namespace render::cpu::RASTERMINAL_ISA
 
     void shadow_probe(const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays) noexcept
     {
-        for (size_t first = 0; first < arrays.count; first += 8)
+        for (size_t first = 0; first < arrays.count; first += LANES)
         {
-            const size_t count = arrays.count - first < 8 ? arrays.count - first : 8;
-            alignas(32) float in[9][8] = {};
+            const size_t count = arrays.count - first < LANES ? arrays.count - first : LANES;
+            alignas(LANE_ALIGN) float in[9][LANES] = {};
             for (size_t c = 0; c < 9; ++c)
             {
                 if (arrays.in[c] != nullptr)
@@ -3504,7 +3507,7 @@ namespace render::cpu::RASTERMINAL_ISA
             const real3 p(simd::load(in[0]), simd::load(in[1]), simd::load(in[2]));
             const real3 n(simd::load(in[3]), simd::load(in[4]), simd::load(in[5]));
             const real3 l(simd::load(in[6]), simd::load(in[7]), simd::load(in[8]));
-            alignas(32) float out[8] = {};
+            alignas(LANE_ALIGN) float out[LANES] = {};
             simd::store(out, shadow_visibility(frame, frame.shadow_maps[map], p, n, wide::dot(n, l)));
             if (arrays.out[0] != nullptr)
             {

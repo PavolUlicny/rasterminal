@@ -27,27 +27,26 @@ inline uint32_t backdrop_tap(uint32_t c, uint32_t i, uint32_t size) noexcept
     return std::min(std::max((2 * c) + i, 1U) - 1, size - 1);
 }
 
-// Row y of `target`, the level above `source`, eight texels at a time: tent_combine along each of
-// the four source rows, then down the four results. `lanes` holds 0 to 7.
+// Row y of `target`, the level above `source`, LANES texels at a time: tent_combine along each of
+// the four source rows, then down the four results. `lanes` holds 0 to LANES - 1.
 inline void tent_downsample_row(
-    uint32_t *texels, const BackdropLevel &source, const BackdropLevel &target, uint32_t y, const simd::i32x8 &lanes
+    uint32_t *texels, const BackdropLevel &source, const BackdropLevel &target, uint32_t y, const simd::i32v &lanes
 ) noexcept
 {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) the gathers read the words as int32
     const auto *words = reinterpret_cast<const int32_t *>(texels);
-    std::array<simd::i32x8, 4> rows;
+    std::array<simd::i32v, 4> rows;
     for (uint32_t r = 0; r < 4; ++r)
     {
-        rows[r] =
-            simd::i32x8(static_cast<int32_t>(source.offset + (backdrop_tap(y, r, source.height) * source.stride)));
+        rows[r] = simd::i32v(static_cast<int32_t>(source.offset + (backdrop_tap(y, r, source.height) * source.stride)));
     }
-    const simd::i32x8 last_column(static_cast<int32_t>(target.width - 1));
-    const simd::i32x8 last_tap(static_cast<int32_t>(source.width - 1));
+    const simd::i32v last_column(static_cast<int32_t>(target.width - 1));
+    const simd::i32v last_tap(static_cast<int32_t>(source.width - 1));
     uint32_t *out = texels + (2 * (size_t{ target.offset } + (size_t{ y } * target.stride)));
-    for (uint32_t x = 0; x < target.width; x += 8)
+    for (uint32_t x = 0; x < target.width; x += simd::LANES)
     {
         // Lanes past the row's end repeat its last texel and are not stored.
-        const simd::i32x8 column = simd::min(lanes + static_cast<int32_t>(x), last_column);
+        const simd::i32v column = simd::min(lanes + static_cast<int32_t>(x), last_column);
         std::array<wide::real3, 4> radiance;
         std::array<wide::real3, 4> transmittance;
         for (uint32_t r = 0; r < 4; ++r)
@@ -56,9 +55,9 @@ inline void tent_downsample_row(
             std::array<wide::real3, 4> row_transmittance;
             for (uint32_t c = 0; c < 4; ++c)
             {
-                const simd::i32x8 tap =
-                    simd::min(simd::max((column * 2) + static_cast<int32_t>(c), simd::i32x8(1)) - 1, last_tap);
-                const simd::Pair<simd::i32x8> texel = simd::gather_pair(words, (rows[r] + tap) * 2);
+                const simd::i32v tap =
+                    simd::min(simd::max((column * 2) + static_cast<int32_t>(c), simd::i32v(1)) - 1, last_tap);
+                const simd::Pair<simd::i32v> texel = simd::gather_pair(words, (rows[r] + tap) * 2);
                 row_radiance[c] = wide::rgb9e5_unpack(simd::as_u32(texel.first));
                 row_transmittance[c] = wide::unorm10x3_unpack(simd::as_u32(texel.second));
             }
@@ -67,8 +66,8 @@ inline void tent_downsample_row(
                 row_transmittance[0], row_transmittance[1], row_transmittance[2], row_transmittance[3]
             );
         }
-        alignas(32) std::array<uint32_t, 8> radiance_words{};
-        alignas(32) std::array<uint32_t, 8> transmittance_words{};
+        alignas(simd::LANE_ALIGN) std::array<uint32_t, simd::LANES> radiance_words{};
+        alignas(simd::LANE_ALIGN) std::array<uint32_t, simd::LANES> transmittance_words{};
         simd::store(
             radiance_words.data(),
             wide::rgb9e5_pack(wide::tent_combine(radiance[0], radiance[1], radiance[2], radiance[3]))
@@ -78,7 +77,7 @@ inline void tent_downsample_row(
                                             transmittance[0], transmittance[1], transmittance[2], transmittance[3]
                                         ))
         );
-        const uint32_t count = std::min(target.width - x, 8U);
+        const uint32_t count = std::min(target.width - x, uint32_t{ simd::LANES });
         for (size_t i = 0; i < count; ++i)
         {
             out[2 * (x + i)] = radiance_words[i];

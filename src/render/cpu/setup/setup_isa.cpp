@@ -30,6 +30,9 @@ namespace render::cpu::RASTERMINAL_ISA
 
     namespace
     {
+        using simd::LANE_ALIGN;
+        using simd::LANES;
+
         // A clamp that holds snapped coordinates below 2^23 whatever the clip arithmetic rounds
         // to. Inside the guard band (front_end.cpp) they stay within (16384 + 8192) * 256 anyway.
         constexpr float SNAP_LIMIT_PIXELS = 32767.0f;
@@ -53,8 +56,8 @@ namespace render::cpu::RASTERMINAL_ISA
         constexpr size_t MAX_CLIPPED = 3 + 5;
         static_assert(MAX_CLIPPED - 2 == MAX_FAN);
 
-        alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
-        // Triangles per 8-wide reject pass of setup_triangles.
+        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        // Triangles per wide reject pass of setup_triangles.
         constexpr size_t SETUP_BLOCK = 512;
         // How setup_triangles emits a kept triangle: bit 0 a compact record, bit 1 clipping.
         constexpr uint8_t KIND_COMPACT = 1;
@@ -105,7 +108,7 @@ namespace render::cpu::RASTERMINAL_ISA
             float w = 0.0f;
         };
 
-        // The scalar twin of the 8-wide transform in transform_vertices.
+        // The scalar twin of the wide transform in transform_vertices.
         Clip to_clip(const std::array<float, 16> &m, const vec3 &p) noexcept
         {
             return { ((m[0] * p.x) + (m[4] * p.y)) + (m[8] * p.z) + m[12],
@@ -150,7 +153,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
 
         // Pixels to 1/256 pixel, rounding half away from zero. A NaN clamps to the upper limit, as
-        // in the 8-wide snap.
+        // in the wide snap.
         int32_t snap(float pixels) noexcept
         {
             float v = pixels < SNAP_LIMIT_PIXELS ? pixels : SNAP_LIMIT_PIXELS;
@@ -162,14 +165,14 @@ namespace render::cpu::RASTERMINAL_ISA
             return whole + (rest >= 0.5f ? 1 : 0) - (rest <= -0.5f ? 1 : 0);
         }
 
-        simd::i32x8 snap(const simd::f32x8 &pixels) noexcept
+        simd::i32v snap(const simd::f32v &pixels) noexcept
         {
-            const simd::f32x8 v =
+            const simd::f32v v =
                 simd::max(simd::min(pixels, SNAP_LIMIT_PIXELS), -SNAP_LIMIT_PIXELS) * static_cast<float>(SUBPIXEL_ONE);
-            const simd::i32x8 whole = simd::trunc_to_i32(v);
-            const simd::f32x8 rest = v - simd::to_f32(whole);
-            return whole + simd::select(rest >= 0.5f, simd::i32x8(1), simd::i32x8(0)) -
-                   simd::select(rest <= -0.5f, simd::i32x8(1), simd::i32x8(0));
+            const simd::i32v whole = simd::trunc_to_i32(v);
+            const simd::f32v rest = v - simd::to_f32(whole);
+            return whole + simd::select(rest >= 0.5f, simd::i32v(1), simd::i32v(0)) -
+                   simd::select(rest <= -0.5f, simd::i32v(1), simd::i32v(0));
         }
 
         // One vertex in render pixels (+y down) snapped to 1/256 pixel, and its reverse-Z depth.
@@ -205,14 +208,14 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             return floor_div(snapped - SUBPIXEL_HALF);
         }
-        // The same on 8 lanes: arithmetic shifts are floor divisions by 256.
-        simd::i32x8 first_center(const simd::i32x8 &snapped) noexcept
+        // The same on vectors: arithmetic shifts are floor divisions by 256.
+        simd::i32v first_center(const simd::i32v &snapped) noexcept
         {
-            return (snapped + simd::i32x8(SUBPIXEL_ONE - 1 - SUBPIXEL_HALF)) >> 8;
+            return (snapped + simd::i32v(SUBPIXEL_ONE - 1 - SUBPIXEL_HALF)) >> 8;
         }
-        simd::i32x8 last_center(const simd::i32x8 &snapped) noexcept
+        simd::i32v last_center(const simd::i32v &snapped) noexcept
         {
-            return (snapped - simd::i32x8(SUBPIXEL_HALF)) >> 8;
+            return (snapped - simd::i32v(SUBPIXEL_HALF)) >> 8;
         }
 
         // One triangle in render pixels, oriented so that its edge functions are positive inside.
@@ -421,7 +424,7 @@ namespace render::cpu::RASTERMINAL_ISA
                 CompactRecord c;
                 c.x = static_cast<uint16_t>(px);
                 c.y = static_cast<uint16_t>(py);
-                // The three float operations of raster_isa.cpp's 8-wide depth, in its order.
+                // The three float operations of raster_isa.cpp's wide depth, in its order.
                 c.depth = (p.depth + (p.dx * from_origin(px, v[0].x))) + (p.dy * from_origin(py, v[0].y));
                 c.instance = m_job->instance;
                 c.primitive = primitive | m_job->primitive_bits;
@@ -500,17 +503,17 @@ namespace render::cpu::RASTERMINAL_ISA
         ) noexcept
         {
             const std::array<float, 16> &m = job.clip_from_local;
-            const simd::f32x8 width(static_cast<float>(frame.width));
-            const simd::f32x8 height(static_cast<float>(frame.height));
-            const simd::f32x8 guard_x(frame.guard_x);
-            const simd::f32x8 guard_y(frame.guard_y);
-            for (size_t first = 0; first < count; first += 8)
+            const simd::f32v width(static_cast<float>(frame.width));
+            const simd::f32v height(static_cast<float>(frame.height));
+            const simd::f32v guard_x(frame.guard_x);
+            const simd::f32v guard_y(frame.guard_y);
+            for (size_t first = 0; first < count; first += LANES)
             {
-                const size_t lanes = std::min<size_t>(8, count - first);
-                alignas(32) std::array<float, 8> px{};
-                alignas(32) std::array<float, 8> py{};
-                alignas(32) std::array<float, 8> pz{};
-                for (size_t l = 0; l < 8; ++l)
+                const size_t lanes = std::min<size_t>(LANES, count - first);
+                alignas(LANE_ALIGN) std::array<float, LANES> px{};
+                alignas(LANE_ALIGN) std::array<float, LANES> py{};
+                alignas(LANE_ALIGN) std::array<float, LANES> pz{};
+                for (size_t l = 0; l < LANES; ++l)
                 {
                     // Lanes past the end repeat the last vertex.
                     const size_t i = from + first + std::min(l, lanes - 1);
@@ -519,44 +522,44 @@ namespace render::cpu::RASTERMINAL_ISA
                     py[l] = p.y;
                     pz[l] = p.z;
                 }
-                const simd::f32x8 x = simd::load(px.data());
-                const simd::f32x8 y = simd::load(py.data());
-                const simd::f32x8 z = simd::load(pz.data());
+                const simd::f32v x = simd::load(px.data());
+                const simd::f32v y = simd::load(py.data());
+                const simd::f32v z = simd::load(pz.data());
                 // The order of to_clip, which the clipping path uses.
-                const simd::f32x8 cx =
-                    ((simd::f32x8(m[0]) * x) + (simd::f32x8(m[4]) * y)) + (simd::f32x8(m[8]) * z) + m[12];
-                const simd::f32x8 cy =
-                    ((simd::f32x8(m[1]) * x) + (simd::f32x8(m[5]) * y)) + (simd::f32x8(m[9]) * z) + m[13];
-                const simd::f32x8 cz =
-                    ((simd::f32x8(m[2]) * x) + (simd::f32x8(m[6]) * y)) + (simd::f32x8(m[10]) * z) + m[14];
-                const simd::f32x8 cw =
-                    ((simd::f32x8(m[3]) * x) + (simd::f32x8(m[7]) * y)) + (simd::f32x8(m[11]) * z) + m[15];
+                const simd::f32v cx =
+                    ((simd::f32v(m[0]) * x) + (simd::f32v(m[4]) * y)) + (simd::f32v(m[8]) * z) + m[12];
+                const simd::f32v cy =
+                    ((simd::f32v(m[1]) * x) + (simd::f32v(m[5]) * y)) + (simd::f32v(m[9]) * z) + m[13];
+                const simd::f32v cz =
+                    ((simd::f32v(m[2]) * x) + (simd::f32v(m[6]) * y)) + (simd::f32v(m[10]) * z) + m[14];
+                const simd::f32v cw =
+                    ((simd::f32v(m[3]) * x) + (simd::f32v(m[7]) * y)) + (simd::f32v(m[11]) * z) + m[15];
 
                 // The outcode of outcode() above.
-                const simd::i32x8 code =
-                    simd::select(cw - cz < 0.0f, simd::i32x8(CLIP_NEAR), simd::i32x8(0)) |
-                    simd::select((guard_x * cw) - cx < 0.0f, simd::i32x8(CLIP_RIGHT), simd::i32x8(0)) |
-                    simd::select((guard_x * cw) + cx < 0.0f, simd::i32x8(CLIP_LEFT), simd::i32x8(0)) |
-                    simd::select((guard_y * cw) - cy < 0.0f, simd::i32x8(CLIP_TOP), simd::i32x8(0)) |
-                    simd::select((guard_y * cw) + cy < 0.0f, simd::i32x8(CLIP_BOTTOM), simd::i32x8(0));
+                const simd::i32v code =
+                    simd::select(cw - cz < 0.0f, simd::i32v(CLIP_NEAR), simd::i32v(0)) |
+                    simd::select((guard_x * cw) - cx < 0.0f, simd::i32v(CLIP_RIGHT), simd::i32v(0)) |
+                    simd::select((guard_x * cw) + cx < 0.0f, simd::i32v(CLIP_LEFT), simd::i32v(0)) |
+                    simd::select((guard_y * cw) - cy < 0.0f, simd::i32v(CLIP_TOP), simd::i32v(0)) |
+                    simd::select((guard_y * cw) + cy < 0.0f, simd::i32v(CLIP_BOTTOM), simd::i32v(0));
                 // The projection of project() above.
-                const simd::f32x8 inv_w = simd::f32x8(1.0f) / cw;
-                const simd::i32x8 sx = snap(((cx * inv_w * 0.5f) + 0.5f) * width);
-                const simd::i32x8 sy = snap((0.5f - (cy * inv_w * 0.5f)) * height);
-                const simd::f32x8 depth = cz * inv_w;
-                const simd::i32x8 marked = simd::select(code != 0, code | OUTSIDE, sx);
+                const simd::f32v inv_w = simd::f32v(1.0f) / cw;
+                const simd::i32v sx = snap(((cx * inv_w * 0.5f) + 0.5f) * width);
+                const simd::i32v sy = snap((0.5f - (cy * inv_w * 0.5f)) * height);
+                const simd::f32v depth = cz * inv_w;
+                const simd::i32v marked = simd::select(code != 0, code | OUTSIDE, sx);
 
                 const size_t at = to + first;
-                if (lanes == 8)
+                if (lanes == LANES)
                 {
                     simd::storeu(job.x + at, marked);
                     simd::storeu(job.y + at, sy);
                     simd::storeu(job.depth + at, depth);
                     continue;
                 }
-                alignas(32) std::array<int32_t, 8> ox{};
-                alignas(32) std::array<int32_t, 8> oy{};
-                alignas(32) std::array<float, 8> od{};
+                alignas(LANE_ALIGN) std::array<int32_t, LANES> ox{};
+                alignas(LANE_ALIGN) std::array<int32_t, LANES> oy{};
+                alignas(LANE_ALIGN) std::array<float, LANES> od{};
                 simd::store(ox.data(), marked);
                 simd::store(oy.data(), sy);
                 simd::store(od.data(), depth);
@@ -571,7 +574,7 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // Folds the bounds of `count` indices into `lowest` and `highest`, 64 at a time. No 8-lane
         // value lives from one iteration to the next, since the SSE2 level keeps those in memory.
-        // `load` reads 8 indices as lanes of `Element`.
+        // `load` reads LANES indices as lanes of `Element`.
         template <class Element, class Load>
         void
         fold_bounds(const uint32_t *corners, size_t count, size_t &lowest, size_t &highest, const Load &load) noexcept
@@ -581,14 +584,14 @@ namespace render::cpu::RASTERMINAL_ISA
             {
                 auto low = load(corners + c);
                 auto high = low;
-                for (size_t k = 8; k < 64; k += 8)
+                for (size_t k = LANES; k < 64; k += LANES)
                 {
                     const auto index = load(corners + c + k);
                     low = simd::min(low, index);
                     high = simd::max(high, index);
                 }
-                alignas(32) std::array<Element, 8> lows{};
-                alignas(32) std::array<Element, 8> highs{};
+                alignas(LANE_ALIGN) std::array<Element, LANES> lows{};
+                alignas(LANE_ALIGN) std::array<Element, LANES> highs{};
                 simd::store(lows.data(), low);
                 simd::store(highs.data(), high);
                 lowest = std::min(lowest, static_cast<size_t>(*std::ranges::min_element(lows)));
@@ -680,12 +683,12 @@ namespace render::cpu::RASTERMINAL_ISA
     size_t setup_triangles(const FrontFrame &frame, const SetupJob &job, SetupBins &bins) noexcept
     {
         const Emitter emit(frame, job, bins);
-        const simd::i32x8 lanes = simd::load(lane_index);
-        const simd::i32x8 last_x(static_cast<int32_t>(frame.width) - 1);
-        const simd::i32x8 last_y(static_cast<int32_t>(frame.height) - 1);
-        const simd::m32x8 flip = simd::i32x8(job.flip_winding ? 1 : 0) != 0;
-        const simd::m32x8 cull = simd::i32x8(job.cull_back ? 1 : 0) != 0;
-        // The 8-wide pass rejects a block's triangles and queues the rest in order, which the
+        const simd::i32v lanes = simd::load(lane_index);
+        const simd::i32v last_x(static_cast<int32_t>(frame.width) - 1);
+        const simd::i32v last_y(static_cast<int32_t>(frame.height) - 1);
+        const simd::m32v flip = simd::i32v(job.flip_winding ? 1 : 0) != 0;
+        const simd::m32v cull = simd::i32v(job.cull_back ? 1 : 0) != 0;
+        // The wide pass rejects a block's triangles and queues the rest in order, which the
         // scalar pass then emits. Scenes of many small instances call this once per instance, and
         // clearing the queue there took a tenth of the time; every entry is written before it is
         // read.
@@ -697,13 +700,13 @@ namespace render::cpu::RASTERMINAL_ISA
         {
             const size_t block_end = std::min(job.end, block + SETUP_BLOCK);
             size_t queued = 0;
-            for (size_t first = block; first < block_end; first += 8)
+            for (size_t first = block; first < block_end; first += LANES)
             {
-                const size_t count = std::min<size_t>(8, block_end - first);
+                const size_t count = std::min<size_t>(LANES, block_end - first);
                 // Lanes past the end repeat the last triangle and are dropped below.
-                alignas(32) std::array<std::array<int32_t, 8>, 3> gx{};
-                alignas(32) std::array<std::array<int32_t, 8>, 3> gy{};
-                for (size_t l = 0; l < 8; ++l)
+                alignas(LANE_ALIGN) std::array<std::array<int32_t, LANES>, 3> gx{};
+                alignas(LANE_ALIGN) std::array<std::array<int32_t, LANES>, 3> gy{};
+                for (size_t l = 0; l < LANES; ++l)
                 {
                     const size_t t = first + std::min(l, count - 1);
                     for (size_t k = 0; k < 3; ++k)
@@ -713,61 +716,61 @@ namespace render::cpu::RASTERMINAL_ISA
                         gy[k][l] = job.y[v];
                     }
                 }
-                std::array<simd::i32x8, 3> vx;
-                std::array<simd::i32x8, 3> vy;
+                std::array<simd::i32v, 3> vx;
+                std::array<simd::i32v, 3> vy;
                 for (size_t k = 0; k < 3; ++k)
                 {
                     vx[k] = simd::load(gx[k].data());
                     vy[k] = simd::load(gy[k].data());
                 }
 
-                const simd::m32x8 valid = lanes < simd::i32x8(static_cast<int32_t>(count));
-                const simd::m32x8 out0 = vx[0] < OUTSIDE_BELOW;
-                const simd::m32x8 out1 = vx[1] < OUTSIDE_BELOW;
-                const simd::m32x8 out2 = vx[2] < OUTSIDE_BELOW;
-                const simd::m32x8 any_out = out0 | out1 | out2;
+                const simd::m32v valid = lanes < simd::i32v(static_cast<int32_t>(count));
+                const simd::m32v out0 = vx[0] < OUTSIDE_BELOW;
+                const simd::m32v out1 = vx[1] < OUTSIDE_BELOW;
+                const simd::m32v out2 = vx[2] < OUTSIDE_BELOW;
+                const simd::m32v any_out = out0 | out1 | out2;
                 // All three outside one plane.
-                const simd::m32x8 beyond = out0 & out1 & out2 & ((vx[0] & vx[1] & vx[2] & CLIP_ALL) != 0);
+                const simd::m32v beyond = out0 & out1 & out2 & ((vx[0] & vx[1] & vx[2] & CLIP_ALL) != 0);
 
-                const simd::i32x8 first_x = first_center(simd::min(simd::min(vx[0], vx[1]), vx[2]));
-                const simd::i32x8 last_x_center = last_center(simd::max(simd::max(vx[0], vx[1]), vx[2]));
-                const simd::i32x8 first_y = first_center(simd::min(simd::min(vy[0], vy[1]), vy[2]));
-                const simd::i32x8 last_y_center = last_center(simd::max(simd::max(vy[0], vy[1]), vy[2]));
-                const simd::m32x8 empty = (simd::max(first_x, 0) > simd::min(last_x_center, last_x)) |
-                                          (simd::max(first_y, 0) > simd::min(last_y_center, last_y));
+                const simd::i32v first_x = first_center(simd::min(simd::min(vx[0], vx[1]), vx[2]));
+                const simd::i32v last_x_center = last_center(simd::max(simd::max(vx[0], vx[1]), vx[2]));
+                const simd::i32v first_y = first_center(simd::min(simd::min(vy[0], vy[1]), vy[2]));
+                const simd::i32v last_y_center = last_center(simd::max(simd::max(vy[0], vy[1]), vy[2]));
+                const simd::m32v empty = (simd::max(first_x, 0) > simd::min(last_x_center, last_x)) |
+                                         (simd::max(first_y, 0) > simd::min(last_y_center, last_y));
 
-                const simd::i32x8 x1 = vx[1] - vx[0];
-                const simd::i32x8 y1 = vy[1] - vy[0];
-                const simd::i32x8 x2 = vx[2] - vx[0];
-                const simd::i32x8 y2 = vy[2] - vy[0];
-                const simd::i32x8 extent =
+                const simd::i32v x1 = vx[1] - vx[0];
+                const simd::i32v y1 = vy[1] - vy[0];
+                const simd::i32v x2 = vx[2] - vx[0];
+                const simd::i32v y2 = vy[2] - vy[0];
+                const simd::i32v extent =
                     simd::max(simd::max(simd::abs(x1), simd::abs(y1)), simd::max(simd::abs(x2), simd::abs(y2)));
-                const simd::m32x8 small = extent < SMALL_EXTENT;
+                const simd::m32v small = extent < SMALL_EXTENT;
                 // Exact in small lanes only; place() decides the others in 64 bits.
-                const simd::i32x8 area = (x1 * y2) - (y1 * x2);
-                const simd::m32x8 negative = area < 0;
-                const simd::m32x8 culled = cull & ~(negative ^ flip);
-                const simd::m32x8 rejected = beyond | (~any_out & (empty | (small & ((area == 0) | culled))));
+                const simd::i32v area = (x1 * y2) - (y1 * x2);
+                const simd::m32v negative = area < 0;
+                const simd::m32v culled = cull & ~(negative ^ flip);
+                const simd::m32v rejected = beyond | (~any_out & (empty | (small & ((area == 0) | culled))));
 
                 // One pixel center in the unclamped bounds, then whether the triangle covers it:
                 // the edge functions of place() at that center, oriented as place() orients them.
-                const simd::m32x8 single = ~any_out & small & (first_x == last_x_center) & (first_y == last_y_center);
-                const simd::i32x8 cx = (first_x << 8) + SUBPIXEL_HALF;
-                const simd::i32x8 cy = (first_y << 8) + SUBPIXEL_HALF;
-                const std::array<simd::i32x8, 3> ox = { vx[0], simd::select(negative, vx[2], vx[1]),
-                                                        simd::select(negative, vx[1], vx[2]) };
-                const std::array<simd::i32x8, 3> oy = { vy[0], simd::select(negative, vy[2], vy[1]),
-                                                        simd::select(negative, vy[1], vy[2]) };
-                simd::m32x8 covered = single;
+                const simd::m32v single = ~any_out & small & (first_x == last_x_center) & (first_y == last_y_center);
+                const simd::i32v cx = (first_x << 8) + SUBPIXEL_HALF;
+                const simd::i32v cy = (first_y << 8) + SUBPIXEL_HALF;
+                const std::array<simd::i32v, 3> ox = { vx[0], simd::select(negative, vx[2], vx[1]),
+                                                       simd::select(negative, vx[1], vx[2]) };
+                const std::array<simd::i32v, 3> oy = { vy[0], simd::select(negative, vy[2], vy[1]),
+                                                       simd::select(negative, vy[1], vy[2]) };
+                simd::m32v covered = single;
                 for (size_t k = 0; k < 3; ++k)
                 {
                     const size_t to = (k + 1) % 3;
-                    const simd::i32x8 dx = ox[to] - ox[k];
-                    const simd::i32x8 dy = oy[to] - oy[k];
-                    const simd::m32x8 top_left = (dy < 0) | ((dy == 0) & (dx > 0));
+                    const simd::i32v dx = ox[to] - ox[k];
+                    const simd::i32v dy = oy[to] - oy[k];
+                    const simd::m32v top_left = (dy < 0) | ((dy == 0) & (dx > 0));
                     // Within int32 in single lanes: every difference is below 2 pixels.
-                    const simd::i32x8 edge = (dx * (cy - oy[k])) - (dy * (cx - ox[k])) -
-                                             simd::select(top_left, simd::i32x8(0), simd::i32x8(1));
+                    const simd::i32v edge = (dx * (cy - oy[k])) - (dy * (cx - ox[k])) -
+                                            simd::select(top_left, simd::i32v(0), simd::i32v(1));
                     covered = covered & (edge >= 0);
                 }
 
@@ -855,27 +858,27 @@ namespace render::cpu::RASTERMINAL_ISA
         template <ElementKind Kind>
         RASTERMINAL_NOINLINE void bin_kind(const FrontFrame &frame, const ElementJob &job) noexcept
         {
-            using simd::f32x8;
-            using simd::i32x8;
-            using simd::m32x8;
+            using simd::f32v;
+            using simd::i32v;
+            using simd::m32v;
             const std::array<float, 16> &m = job.clip_from_local;
-            const f32x8 width(static_cast<float>(frame.width));
-            const f32x8 height(static_cast<float>(frame.height));
-            const f32x8 guard_x(frame.guard_x);
-            const f32x8 guard_y(frame.guard_y);
+            const f32v width(static_cast<float>(frame.width));
+            const f32v height(static_cast<float>(frame.height));
+            const f32v guard_x(frame.guard_x);
+            const f32v guard_y(frame.guard_y);
             const uint32_t tiles_y = (frame.height + TILE_SIZE - 1) / TILE_SIZE;
             const auto columns = static_cast<float>(frame.tiles_x);
             const auto rows = static_cast<float>(tiles_y);
-            const f32x8 infinity(std::numeric_limits<float>::infinity());
-            const f32x8 tile(static_cast<float>(TILE_SIZE));
+            const f32v infinity(std::numeric_limits<float>::infinity());
+            const f32v tile(static_cast<float>(TILE_SIZE));
             uint32_t *counts = job.tile_counts + 1;
             for (size_t e = job.first; e < job.end;)
             {
                 // Drawn elements only take lanes; every Wireframe corner first reaches nothing.
-                alignas(32) std::array<std::array<float, 8>, 6> ends{};
-                std::array<size_t, 8> at{};
+                alignas(LANE_ALIGN) std::array<std::array<float, LANES>, 6> ends{};
+                std::array<size_t, LANES> at{};
                 size_t lanes = 0;
-                for (; lanes < 8 && e < job.end; ++e)
+                for (; lanes < LANES && e < job.end; ++e)
                 {
                     const auto [from, to, drawn] = lane_vertices<Kind>(job, e);
                     if constexpr (Kind == ElementKind::Wire)
@@ -897,47 +900,47 @@ namespace render::cpu::RASTERMINAL_ISA
                     lanes += drawn;
                 }
                 // to_clip's order.
-                const auto clip = [&m](const f32x8 &x, const f32x8 &y, const f32x8 &z, size_t row)
-                { return ((f32x8(m[row]) * x) + (f32x8(m[4 + row]) * y)) + (f32x8(m[8 + row]) * z) + m[12 + row]; };
-                const auto inside = [&guard_x, &guard_y](const f32x8 &x, const f32x8 &y, const f32x8 &z, const f32x8 &w)
+                const auto clip = [&m](const f32v &x, const f32v &y, const f32v &z, size_t row)
+                { return ((f32v(m[row]) * x) + (f32v(m[4 + row]) * y)) + (f32v(m[8 + row]) * z) + m[12 + row]; };
+                const auto inside = [&guard_x, &guard_y](const f32v &x, const f32v &y, const f32v &z, const f32v &w)
                 {
                     return (w - z >= 0.0f) & ((guard_x * w) - x >= 0.0f) & ((guard_x * w) + x >= 0.0f) &
                            ((guard_y * w) - y >= 0.0f) & ((guard_y * w) + y >= 0.0f);
                 };
-                const f32x8 ax = simd::load(ends[0].data());
-                const f32x8 ay = simd::load(ends[1].data());
-                const f32x8 az = simd::load(ends[2].data());
-                const f32x8 cx = clip(ax, ay, az, 0);
-                const f32x8 cy = clip(ax, ay, az, 1);
-                const f32x8 cz = clip(ax, ay, az, 2);
-                const f32x8 cw = clip(ax, ay, az, 3);
-                const f32x8 inv_w = f32x8(1.0f) / cw;
-                const f32x8 x = ((cx * inv_w * 0.5f) + 0.5f) * width;
-                const f32x8 y = (0.5f - (cy * inv_w * 0.5f)) * height;
-                m32x8 sure = (simd::abs(x) < infinity) & (simd::abs(y) < infinity);
-                f32x8 low_x = x;
-                f32x8 high_x = x;
-                f32x8 low_y = y;
-                f32x8 high_y = y;
+                const f32v ax = simd::load(ends[0].data());
+                const f32v ay = simd::load(ends[1].data());
+                const f32v az = simd::load(ends[2].data());
+                const f32v cx = clip(ax, ay, az, 0);
+                const f32v cy = clip(ax, ay, az, 1);
+                const f32v cz = clip(ax, ay, az, 2);
+                const f32v cw = clip(ax, ay, az, 3);
+                const f32v inv_w = f32v(1.0f) / cw;
+                const f32v x = ((cx * inv_w * 0.5f) + 0.5f) * width;
+                const f32v y = (0.5f - (cy * inv_w * 0.5f)) * height;
+                m32v sure = (simd::abs(x) < infinity) & (simd::abs(y) < infinity);
+                f32v low_x = x;
+                f32v high_x = x;
+                f32v low_y = y;
+                f32v high_y = y;
                 if constexpr (Kind == ElementKind::CirclePoints)
                 {
                     // Points at the depth range's ends are left to the caller, which allows for the
                     // tile passes' rounding.
-                    const f32x8 depth = cz / cw;
+                    const f32v depth = cz / cw;
                     sure = sure & (cw > 0.0f) & (depth >= 0.0f) & (depth <= 1.0f);
                 }
                 else
                 {
-                    const f32x8 bx = simd::load(ends[3].data());
-                    const f32x8 by = simd::load(ends[4].data());
-                    const f32x8 bz = simd::load(ends[5].data());
-                    const f32x8 dx = clip(bx, by, bz, 0);
-                    const f32x8 dy = clip(bx, by, bz, 1);
-                    const f32x8 dz = clip(bx, by, bz, 2);
-                    const f32x8 dw = clip(bx, by, bz, 3);
-                    const f32x8 inv_dw = f32x8(1.0f) / dw;
-                    const f32x8 x2 = ((dx * inv_dw * 0.5f) + 0.5f) * width;
-                    const f32x8 y2 = (0.5f - (dy * inv_dw * 0.5f)) * height;
+                    const f32v bx = simd::load(ends[3].data());
+                    const f32v by = simd::load(ends[4].data());
+                    const f32v bz = simd::load(ends[5].data());
+                    const f32v dx = clip(bx, by, bz, 0);
+                    const f32v dy = clip(bx, by, bz, 1);
+                    const f32v dz = clip(bx, by, bz, 2);
+                    const f32v dw = clip(bx, by, bz, 3);
+                    const f32v inv_dw = f32v(1.0f) / dw;
+                    const f32v x2 = ((dx * inv_dw * 0.5f) + 0.5f) * width;
+                    const f32v y2 = (0.5f - (dy * inv_dw * 0.5f)) * height;
                     // Ends inside every plane the caller clips to project unclipped.
                     sure = sure & inside(cx, cy, cz, cw) & inside(dx, dy, dz, dw) & (simd::abs(x2) < infinity) &
                            (simd::abs(y2) < infinity);
@@ -947,27 +950,26 @@ namespace render::cpu::RASTERMINAL_ISA
                     high_y = simd::max(y, y2);
                 }
                 // tile_range in front_end.cpp: the tiles holding a pixel center in [low, high].
-                const f32x8 from_x = simd::floor((low_x - job.reach - 0.5f) / tile);
-                const f32x8 to_x = simd::floor((high_x + job.reach - 0.5f) / tile);
-                const f32x8 from_y = simd::floor((low_y - job.reach - 0.5f) / tile);
-                const f32x8 to_y = simd::floor((high_y + job.reach - 0.5f) / tile);
-                const m32x8 hits = (to_x >= 0.0f) & (from_x < columns) & (from_x <= to_x) & (to_y >= 0.0f) &
-                                   (from_y < rows) & (from_y <= to_y);
-                const f32x8 first_x = simd::max(from_x, f32x8(0.0f));
-                const f32x8 first_y = simd::max(from_y, f32x8(0.0f));
-                const f32x8 wide = simd::min(to_x, f32x8(columns - 1.0f)) - first_x;
-                const f32x8 tall = simd::min(to_y, f32x8(rows - 1.0f)) - first_y;
+                const f32v from_x = simd::floor((low_x - job.reach - 0.5f) / tile);
+                const f32v to_x = simd::floor((high_x + job.reach - 0.5f) / tile);
+                const f32v from_y = simd::floor((low_y - job.reach - 0.5f) / tile);
+                const f32v to_y = simd::floor((high_y + job.reach - 0.5f) / tile);
+                const m32v hits = (to_x >= 0.0f) & (from_x < columns) & (from_x <= to_x) & (to_y >= 0.0f) &
+                                  (from_y < rows) & (from_y <= to_y);
+                const f32v first_x = simd::max(from_x, f32v(0.0f));
+                const f32v first_y = simd::max(from_y, f32v(0.0f));
+                const f32v wide = simd::min(to_x, f32v(columns - 1.0f)) - first_x;
+                const f32v tall = simd::min(to_y, f32v(rows - 1.0f)) - first_y;
                 // Without `hits` the clamped span can be negative, and first_x or first_y off the grid.
-                const m32x8 square = hits & (wide <= 1.0f) & (tall <= 1.0f);
-                const i32x8 code =
-                    ((simd::trunc_to_i32(first_y) * i32x8(frame.tiles_x)) + simd::trunc_to_i32(first_x)) |
-                    simd::select(wide == 1.0f, i32x8(REACH_WIDE), i32x8(0)) |
-                    simd::select(tall == 1.0f, i32x8(REACH_TALL), i32x8(0));
-                alignas(32) std::array<uint32_t, 8> reached{};
+                const m32v square = hits & (wide <= 1.0f) & (tall <= 1.0f);
+                const i32v code = ((simd::trunc_to_i32(first_y) * i32v(frame.tiles_x)) + simd::trunc_to_i32(first_x)) |
+                                  simd::select(wide == 1.0f, i32v(REACH_WIDE), i32v(0)) |
+                                  simd::select(tall == 1.0f, i32v(REACH_TALL), i32v(0));
+                alignas(LANE_ALIGN) std::array<uint32_t, LANES> reached{};
                 simd::store(
                     reached.data(),
                     simd::as_u32(simd::select(
-                        sure & square, code, simd::select(sure & ~hits, i32x8(REACH_NONE), i32x8(REACH_OTHER))
+                        sure & square, code, simd::select(sure & ~hits, i32v(REACH_NONE), i32v(REACH_OTHER))
                     ))
                 );
                 for (size_t l = 0; l < lanes; ++l)
