@@ -671,13 +671,16 @@ cmake_pop_check_state()
 # nothing, and without exceptions they carry no personality or terminate helpers, so every weak
 # symbol in them is their own code (tools/check_isa_objects.py). -Wno-psabi: 256-bit vector
 # arguments change the calling convention without AVX, but those functions are called only from
-# the same object.
+# the same object. Debug builds optimize them too: Highway's wrappers and ours are several calls
+# deep, and without inlining the tests take three times as long.
 set(RASTERMINAL_ISA_OPTS ${RASTERMINAL_RELEASE_OPTS})
 list(REMOVE_ITEM RASTERMINAL_ISA_OPTS -ffast-math /fp:fast)
 list(APPEND RASTERMINAL_ISA_OPTS
   ${RASTERMINAL_STRICT_FP}
   $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-math-errno;-fno-exceptions;-Wno-psabi>
-  $<$<BOOL:${RASTERMINAL_FORTIFY_HEADERS}>:-U_FORTIFY_SOURCE>)
+  $<$<BOOL:${RASTERMINAL_FORTIFY_HEADERS}>:-U_FORTIFY_SOURCE>
+  $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O1>
+  $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/Ob2;/clang:-O1>)
 
 # GCC 15 fuses the multiply-adds it vectorizes for RISC-V in spite of -ffp-contract=off, and negates a
 # masked float as an integer.
