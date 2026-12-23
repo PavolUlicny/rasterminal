@@ -294,7 +294,7 @@ jobs:
             echo "== $1, expecting $2"
             qemu-x86_64 -cpu "$1" build/rasterminal_tests cpu_levels.expected cpu_levels.names 2>&1 | tee levels.txt
             grep -q '^2 passed, 0 failed' levels.txt
-            qemu-x86_64 -cpu "$1" build/rasterminal $bench | grep "cpu, $2,"
+            qemu-x86_64 -cpu "$1" build/rasterminal $bench 2>&1 | grep "cpu, $2,"
           }
           set -euo pipefail
           check Nehalem SSE4
@@ -514,7 +514,7 @@ jobs:
             cpu=${cpu_level%=*} level=${cpu_level##*=}
             echo "== $cpu, expecting $level"
             QEMU_CPU=$cpu ./build/rasterminal --no-config --backend cpu --bench 1 --bench-size 64x64 \
-              tests/fixtures/spot_wide.gltf | grep "cpu, $level,"
+              tests/fixtures/spot_wide.gltf 2>&1 | grep "cpu, $level,"
             QEMU_CPU=$cpu ./build/rasterminal_tests cpu_levels cpu_points. simd. backdrop. shared_math.
           done
 
