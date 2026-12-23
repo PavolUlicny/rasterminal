@@ -882,6 +882,7 @@ set(RASTERMINAL_RENDER_SOURCES
   src/render/cpu/frame/tile_runner.cpp
   src/render/cpu/front/front_end.cpp
   src/render/cpu/front/shadows.cpp
+  src/render/cpu/scene/programs.cpp
   src/render/cpu/scene/shade_inputs.cpp
   src/render/cpu/scene/streams.cpp
   src/render/gpu/gpu_backend.cpp)
@@ -1216,6 +1217,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/test_texture_sampling.cpp
     tests/render/cpu/reference_front_end.cpp
     tests/render/cpu/test_backdrop.cpp
+    tests/render/cpu/test_programs.cpp
     tests/render/cpu/test_runs.cpp
     tests/render/cpu/test_levels.cpp
     tests/render/cpu/test_shared_math.cpp

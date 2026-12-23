@@ -19,6 +19,7 @@ namespace render::cpu
         Unlit,
         Solid,
     };
+    inline constexpr size_t PURPOSES = 3;
 
     // A 16384 texel image has 15 levels.
     inline constexpr uint32_t MAX_TEXTURE_LEVELS = 16;
@@ -92,9 +93,114 @@ namespace render::cpu
         float scale = 1.0f;                                          // the normal scale or the occlusion strength
     };
 
+    // A material's values in rows of four, so that lanes showing different materials load a row at
+    // a time.
+    enum class ValueRow : uint8_t
+    {
+        BaseColorMetallic, // linear; the diffuse color of specular-glossiness, whose metallic is 0
+        EmissiveRoughness, // linear, strength applied; 1 - glossiness for specular-glossiness
+        IorScales,         // ior, normal scale, occlusion strength, opacity
+        Specular,          // F0 of specular-glossiness, transmission factor
+        Attenuation,       // the volume's color and distance in world units, 0 for infinity
+        Volume,            // thickness in mesh units
+    };
+    inline constexpr size_t VALUE_ROWS = 6;
+
+    struct MaterialValues
+    {
+        float rows[VALUE_ROWS][4] = {};
+    };
+
+    // Textures read with one footprint: the same coordinates, sampler state, texel format and mip
+    // sizes, so one set of texel positions and weights serves them all.
+    struct TexelGroup
+    {
+        uint8_t lead = 0;  // the slot whose UV stream (ShadeInstance::uvs) the group reads
+        uint8_t first = 0; // its texels, numbered as ShadeProgram::texel_of does
+        uint8_t count = 0;
+        prep::TexelFormat format = prep::TexelFormat::RGBA8;
+        prep::Filter mag = prep::Filter::Linear;
+        prep::Filter min = prep::Filter::Linear;
+        prep::Filter mip = prep::Filter::Linear;
+        prep::Wrap wrap_u = prep::Wrap::Repeat;
+        prep::Wrap wrap_v = prep::Wrap::Repeat;
+        float anisotropy = 1.0f;
+        uint32_t slots = 0; // a bit per slot its texels serve
+        uint32_t uv_set = 0;
+        float transform[6] = {}; // prep::TextureSlot::transform
+
+        bool operator==(const TexelGroup &) const = default;
+    };
+
+    inline constexpr uint8_t NO_TEXEL = 0xFF;
+
+    // What a program reads of the triangle besides its edge functions and texture coordinates.
+    inline constexpr uint32_t NEEDS_NORMALS = 1; // and positions
+    inline constexpr uint32_t NEEDS_TANGENTS = 2;
+    inline constexpr uint32_t NEEDS_COLORS = 4;
+
+    // How a material evaluates for a purpose, without its values. Materials that share a program can
+    // shade in one vector.
+    struct ShadeProgram
+    {
+        bool unlit = false;
+        bool multiply = false; // its fragments show the unlit base color (prep::BlendMode::Multiply)
+        bool specular_glossiness = false;
+        bool transmits = false; // its fragments blend as prep::BlendMode::Transmission
+        // How a program that transmits covers; Opaque in the others.
+        prep::AlphaClass coverage = prep::AlphaClass::Opaque;
+        uint32_t layer_mask = 0; // prep::Material::layer_mask
+        uint32_t needs = 0;
+        // Each group's texels follow the last group's. A slot that shares another's texture takes
+        // the same texel, and one without a texture NO_TEXEL.
+        uint8_t groups = 0;
+        uint8_t texels = 0;
+        uint8_t texel_of[SHADE_SLOTS] = {};
+        prep::Channel channel[SHADE_SLOTS] = {}; // R in the slots that read a color
+        uint32_t decode = 0;                     // a bit per texel decoded from sRGB
+        TexelGroup group[SHADE_SLOTS];
+        // The material's number plus 1 when it shares no vector with other materials, else 0.
+        uint32_t only = 0;
+
+        bool operator==(const ShadeProgram &) const = default;
+    };
+
+    // The size of a group's textures in one material.
+    struct GroupSize
+    {
+        float width = 0.0f; // of level 0
+        float height = 0.0f;
+        int32_t last_level = 0;
+        const ShadeTexture *levels = nullptr; // any of its textures, for the other levels
+    };
+
+    // The program a material evaluates with for one purpose, and where its entries start in
+    // ScenePart::group_sizes, one per group, and ScenePart::texels, one per texel.
+    struct MaterialBinding
+    {
+        uint32_t program = 0;
+        uint32_t sizes = 0;
+        uint32_t texels = 0;
+    };
+
+    // What the mask test reads: the factor times the source's channel, which keeps a pixel at or
+    // above the cutoff.
+    struct OpacityRead
+    {
+        const ShadeTexture *texture = nullptr; // null for the factor alone
+        float transform[6] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+        uint32_t uv_set = 0;
+        prep::Channel channel = prep::Channel::A;
+        float factor = 1.0f;
+        float cutoff = 0.5f;
+    };
+
     // prep::Material as the kernels read it.
     struct ShadeMaterial
     {
+        MaterialValues values;
+        MaterialBinding binding[PURPOSES]; // by Purpose
+        OpacityRead opacity_read;
         float base_color[3] = { 1.0f, 1.0f, 1.0f }; // linear; the diffuse color of specular-glossiness
         float metallic = 0.0f;
         float roughness = 1.0f; // 1 - glossiness for specular-glossiness

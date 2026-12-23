@@ -1,0 +1,278 @@
+#include "src/render/cpu/scene/programs.h"
+
+#include "src/prep/material.h"
+#include "src/render/cpu/data/materials.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <iterator>
+#include <span>
+#include <utility>
+
+namespace render::cpu
+{
+    namespace
+    {
+        constexpr uint32_t bit(size_t slot)
+        {
+            return 1U << slot;
+        }
+        static_assert(SHADE_SLOTS <= 32);
+
+        constexpr uint32_t BASE_COLOR = bit(slot_index(CoreSlot::BaseColor));
+        constexpr uint32_t OPACITY = bit(OPACITY_SLOT);
+        // The slots that read a color, decoded from sRGB.
+        constexpr uint32_t COLOR_SLOTS = BASE_COLOR | bit(slot_index(CoreSlot::Emissive)) |
+                                         bit(slot_index(CoreSlot::Specular)) | bit(slot_index(LayerSlot::Lightmap));
+        // The slots that read three components as they are.
+        constexpr uint32_t VECTOR_SLOTS = bit(slot_index(CoreSlot::Normal));
+        // What a surface shown without light reads.
+        constexpr uint32_t UNLIT_SLOTS = BASE_COLOR | bit(slot_index(LayerSlot::Transmission)) | OPACITY;
+
+        uint32_t slots_read(const prep::Material &material, Purpose purpose)
+        {
+            uint32_t slots = UNLIT_SLOTS;
+            if (purpose == Purpose::Lit && !material.unlit)
+            {
+                slots = ~0U;
+            }
+            else if (purpose == Purpose::Solid && material.blend_mode != prep::BlendMode::Multiply)
+            {
+                slots &= ~BASE_COLOR;
+            }
+            // Opaque pixels show no opacity, and the raster has tested the masked ones.
+            return material.alpha_class == prep::AlphaClass::Blend ? slots : slots & ~OPACITY;
+        }
+
+        bool same_footprint(
+            const prep::TextureSlot &a, const ShadeTexture &p, const prep::TextureSlot &b, const ShadeTexture &q
+        )
+        {
+            const auto levels = [&p](const int32_t *x, const int32_t *y)
+            { return std::equal(x, x + p.level_count, y); };
+            return a.uv_set == b.uv_set && a.transform == b.transform && p.format == q.format && p.mag == q.mag &&
+                   p.min == q.min && p.mip == q.mip && p.wrap_u == q.wrap_u && p.wrap_v == q.wrap_v &&
+                   p.anisotropy == q.anisotropy && p.level_count == q.level_count && levels(p.width, q.width) &&
+                   levels(p.height, q.height) && levels(p.first_texel, q.first_texel);
+        }
+
+        // The texels of one group while a program is built: per texel, the first slot that reads it
+        // and whether it decodes from sRGB.
+        struct Member
+        {
+            size_t slot = 0;
+            bool decode = false;
+        };
+        struct Members
+        {
+            std::array<Member, SHADE_SLOTS> texel{};
+            size_t count = 0;
+        };
+
+        // The texture each of a program's texels reads.
+        using Sources = std::array<const ShadeTexture *, SHADE_SLOTS>;
+
+        // Groups the textures of the slots in `read` by footprint and numbers their texels, a
+        // group's next to each other, in the order of their first slots.
+        void group_texels(
+            ShadeProgram &p,
+            uint32_t read,
+            const MaterialSlots &slots,
+            std::span<const ShadeTexture> textures,
+            Sources &sources
+        )
+        {
+            std::array<Members, SHADE_SLOTS> members{};
+            // Per slot, the group and the index in it of its texel.
+            std::array<std::pair<size_t, size_t>, SHADE_SLOTS> place{};
+            for (size_t k = 0; k < SHADE_SLOTS; ++k)
+            {
+                const prep::TextureSlot &slot = slots.at(k);
+                p.texel_of[k] = NO_TEXEL;
+                if (!slot.present() || (read & bit(k)) == 0)
+                {
+                    continue;
+                }
+                const ShadeTexture &texture = textures[slot.texture];
+                size_t g = 0;
+                while (g < p.groups)
+                {
+                    const prep::TextureSlot &lead = slots.at(p.group[g].lead);
+                    if (same_footprint(lead, textures[lead.texture], slot, texture))
+                    {
+                        break;
+                    }
+                    ++g;
+                }
+                TexelGroup &group = p.group[g];
+                if (g == p.groups)
+                {
+                    group = { .lead = static_cast<uint8_t>(k),
+                              .format = texture.format,
+                              .mag = texture.mag,
+                              .min = texture.min,
+                              .mip = texture.mip,
+                              .wrap_u = texture.wrap_u,
+                              .wrap_v = texture.wrap_v,
+                              .anisotropy = texture.anisotropy,
+                              .uv_set = slot.uv_set };
+                    std::ranges::copy(slot.transform, group.transform);
+                    ++p.groups;
+                }
+                group.slots |= bit(k);
+                const bool decode = (bit(k) & COLOR_SLOTS) != 0;
+                if ((bit(k) & (COLOR_SLOTS | VECTOR_SLOTS)) == 0)
+                {
+                    p.channel[k] = static_cast<prep::Channel>(slot.channel);
+                }
+                // Alpha is the same in both decodings of a texel.
+                const bool alpha = !decode && p.channel[k] == prep::Channel::A;
+                Members &m = members.at(g);
+                const std::span<const Member> found(m.texel.data(), m.count);
+                const auto shared = std::ranges::find_if(
+                    found,
+                    [&](const Member &other) {
+                        return textures[slots.at(other.slot).texture].words == texture.words &&
+                               (other.decode == decode || alpha);
+                    }
+                );
+                place.at(k) = { g, static_cast<size_t>(shared - found.begin()) };
+                if (shared == found.end())
+                {
+                    m.texel.at(m.count++) = { k, decode };
+                }
+            }
+            for (size_t g = 0; g < p.groups; ++g)
+            {
+                p.group[g].first = p.texels;
+                p.group[g].count = static_cast<uint8_t>(members.at(g).count);
+                for (size_t i = 0; i < members.at(g).count; ++i)
+                {
+                    const Member &m = members.at(g).texel.at(i);
+                    sources.at(p.texels) = &textures[slots.at(m.slot).texture];
+                    p.decode |= m.decode ? bit(p.texels) : 0U;
+                    ++p.texels;
+                }
+            }
+            for (size_t k = 0; k < SHADE_SLOTS; ++k)
+            {
+                if (slots.at(k).present() && (read & bit(k)) != 0)
+                {
+                    p.texel_of[k] = static_cast<uint8_t>(p.group[place.at(k).first].first + place.at(k).second);
+                }
+            }
+        }
+
+        uint32_t needs_of(const ShadeProgram &p, Purpose purpose)
+        {
+            uint32_t needs = 0;
+            if (purpose == Purpose::Solid)
+            {
+                needs = NEEDS_NORMALS | (p.multiply ? NEEDS_COLORS : 0U);
+            }
+            else
+            {
+                needs = NEEDS_COLORS | (purpose == Purpose::Lit && !p.unlit ? NEEDS_NORMALS : 0U);
+            }
+            const bool mapped = p.texel_of[slot_index(CoreSlot::Normal)] != NO_TEXEL;
+            return needs | (mapped ? NEEDS_TANGENTS : 0U);
+        }
+
+        // Any function of the fields that equal programs share would do; these are the ones that
+        // tell a scene's programs apart.
+        size_t hash_of(const ShadeProgram &p)
+        {
+            size_t h = 0;
+            const auto mix = [&h](size_t v) { h = (h ^ v) * size_t{ 0x01000193 }; };
+            mix(p.layer_mask);
+            mix(p.decode);
+            mix(p.only);
+            for (const uint8_t texel : p.texel_of)
+            {
+                mix(texel);
+            }
+            for (size_t g = 0; g < p.groups; ++g)
+            {
+                mix(p.group[g].uv_set);
+                for (const float v : p.group[g].transform)
+                {
+                    mix(std::hash<float>{}(v));
+                }
+            }
+            return h;
+        }
+    } // namespace
+
+    MaterialBinding ProgramTable::bind(
+        const prep::Material &material,
+        uint32_t number,
+        const MaterialSlots &slots,
+        std::span<const ShadeTexture> textures,
+        Purpose purpose
+    )
+    {
+        ShadeProgram p;
+        p.unlit = material.unlit;
+        p.multiply = material.blend_mode == prep::BlendMode::Multiply;
+        p.specular_glossiness = material.specular_glossiness;
+        p.transmits = material.blend_mode == prep::BlendMode::Transmission;
+        p.coverage = p.transmits ? material.coverage : prep::AlphaClass::Opaque;
+        p.layer_mask = material.layer_mask;
+        Sources sources{};
+        group_texels(p, slots_read(material, purpose), slots, textures, sources);
+        p.needs = needs_of(p, purpose);
+        // The filter reads one texture for a whole vector.
+        p.only = p.groups != 0 ? number + 1 : 0;
+
+        const MaterialBinding out{ .program = intern(p),
+                                   .sizes = static_cast<uint32_t>(m_sizes.size()),
+                                   .texels = static_cast<uint32_t>(m_texels.size()) };
+        for (size_t g = 0; g < p.groups; ++g)
+        {
+            const ShadeTexture &t = *sources.at(p.group[g].first);
+            m_sizes.push_back({ .width = static_cast<float>(t.width[0]),
+                                .height = static_cast<float>(t.height[0]),
+                                .last_level = t.level_count - 1,
+                                .levels = &t });
+        }
+        std::transform(
+            sources.begin(), sources.begin() + p.texels, std::back_inserter(m_texels),
+            [](const ShadeTexture *t) { return t->words; }
+        );
+        return out;
+    }
+
+    MaterialBinding ProgramTable::without_textures(const MaterialBinding &binding)
+    {
+        const ShadeProgram &textured = m_programs[binding.program];
+        ShadeProgram p;
+        p.unlit = textured.unlit;
+        p.multiply = textured.multiply;
+        p.specular_glossiness = textured.specular_glossiness;
+        p.transmits = textured.transmits;
+        p.coverage = textured.coverage;
+        p.layer_mask = textured.layer_mask & ~(1U << static_cast<uint32_t>(prep::Layer::Lightmap));
+        p.needs = textured.needs & ~NEEDS_TANGENTS;
+        std::ranges::fill(p.texel_of, NO_TEXEL);
+        return { .program = intern(p) };
+    }
+
+    uint32_t ProgramTable::intern(const ShadeProgram &program)
+    {
+        const size_t hash = hash_of(program);
+        const auto [first, last] = m_by_hash.equal_range(hash);
+        const auto found =
+            std::find_if(first, last, [&](const auto &entry) { return m_programs[entry.second] == program; });
+        if (found != last)
+        {
+            return found->second;
+        }
+        const auto index = static_cast<uint32_t>(m_programs.size());
+        m_programs.push_back(program);
+        m_by_hash.emplace(hash, index);
+        return index;
+    }
+} // namespace render::cpu

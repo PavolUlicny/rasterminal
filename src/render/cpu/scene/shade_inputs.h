@@ -11,6 +11,7 @@
 #include "src/render/cpu/data/frame.h"
 #include "src/render/cpu/data/materials.h"
 #include "src/render/cpu/data/scene.h"
+#include "src/render/cpu/scene/programs.h"
 
 #include <array>
 #include <cstddef>
@@ -77,6 +78,9 @@ namespace render::cpu
         // once build_untextured has run; upload frees them.
         [[nodiscard]] const std::vector<ShadeMaterial> &untextured_materials() const { return m_untextured; }
         void build_untextured();
+        // What MaterialBinding's members index, for both sets of materials. The vectors grow in
+        // build_untextured.
+        [[nodiscard]] const ProgramTable &programs() const { return m_programs; }
         // Null for an index past the scene's environments.
         [[nodiscard]] const ShadeEnvironment *environment(uint32_t index) const;
         [[nodiscard]] const float *brdf_table() const { return m_brdf.data(); }
@@ -86,6 +90,7 @@ namespace render::cpu
 
       private:
         std::vector<ShadeTexture> m_textures; // per scene texture
+        ProgramTable m_programs;
         std::vector<ShadeMaterial> m_materials;
         std::vector<ShadeMaterial> m_untextured;
         std::vector<ConvertedEnvironment> m_environments;

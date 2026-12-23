@@ -15,6 +15,7 @@
 #include "src/render/cpu/data/materials.h"
 #include "src/render/cpu/data/scene.h"
 #include "src/render/cpu/data/triangles.h"
+#include "src/render/cpu/scene/programs.h"
 #include "src/render/cpu/scene/streams.h"
 #include "src/render/styles.h"
 #include "src/scene/scene.h"
@@ -628,11 +629,11 @@ namespace render::cpu
         // Check every index and size the work before allocating any of it.
         std::vector<bool> used(scene.images.size(), false);
         // Per material, its texture slots and then its opacity slot.
-        std::vector<std::array<prep::TextureSlot, SHADE_SLOTS>> material_slots;
+        std::vector<MaterialSlots> material_slots;
         material_slots.reserve(scene.materials.size());
         for (const prep::Material &material : scene.materials)
         {
-            std::array<prep::TextureSlot, SHADE_SLOTS> all{};
+            MaterialSlots all{};
             std::ranges::copy(texture_slots(material, scene.layer_table), all.begin());
             all.back() = opacity_source(material);
             for (const prep::TextureSlot &s : all)
@@ -745,6 +746,7 @@ namespace render::cpu
         }
 
         std::vector<ShadeMaterial>().swap(m_untextured);
+        m_programs = {};
         m_materials.assign(scene.materials.size(), {});
         for (size_t i = 0; i < scene.materials.size(); ++i)
         {
@@ -801,6 +803,32 @@ namespace render::cpu
             out.packed_specular_glossiness =
                 same_texels(material.specular_texture, material.glossiness_texture) &&
                 material.glossiness_texture.channel == static_cast<uint32_t>(prep::Channel::A);
+
+            const MaterialSlots &slots = material_slots[i];
+            const float rows[VALUE_ROWS][4] = {
+                { out.base_color[0], out.base_color[1], out.base_color[2], out.metallic },
+                { out.emissive[0], out.emissive[1], out.emissive[2], out.roughness },
+                { out.ior, material.normal_texture.scale, material.occlusion_texture.scale, out.opacity },
+                { out.specular[0], out.specular[1], out.specular[2], out.transmission },
+                { out.attenuation_color[0], out.attenuation_color[1], out.attenuation_color[2],
+                  out.attenuation_distance },
+                { out.thickness, 0.0f, 0.0f, 0.0f },
+            };
+            static_assert(sizeof(rows) == sizeof(out.values.rows));
+            std::memcpy(out.values.rows, rows, sizeof(rows));
+            for (size_t purpose = 0; purpose < PURPOSES; ++purpose)
+            {
+                out.binding[purpose] = m_programs.bind(
+                    material, static_cast<uint32_t>(i), slots, m_textures, static_cast<Purpose>(purpose)
+                );
+            }
+            const prep::TextureSlot &opacity = slots.at(OPACITY_SLOT);
+            out.opacity_read.texture = opacity.present() ? &m_textures[opacity.texture] : nullptr;
+            std::ranges::copy(opacity.transform, out.opacity_read.transform);
+            out.opacity_read.uv_set = opacity.uv_set;
+            out.opacity_read.channel = static_cast<prep::Channel>(opacity.channel);
+            out.opacity_read.factor = material.base_color.w;
+            out.opacity_read.cutoff = material.alpha_cutoff;
         }
         m_bytes = total;
         progress.advance();
@@ -820,6 +848,11 @@ namespace render::cpu
                 slot.texture = nullptr;
             }
             m.opacity_slot.texture = nullptr;
+            m.opacity_read.texture = nullptr;
+            for (MaterialBinding &binding : m.binding)
+            {
+                binding = m_programs.without_textures(binding);
+            }
             m.textured_slots = 0;
             // The packed reads sample their slot without testing it for a texture.
             m.packed_metallic_roughness = false;
@@ -1017,6 +1050,10 @@ namespace render::cpu
         out.lights.brdf_table = shade.brdf_table();
         out.lights.brdf_size = shade.brdf_size();
         out.scene.srgb_table = shade.srgb_table();
+        const ProgramTable &programs = shade.programs();
+        out.scene.programs = programs.programs().data();
+        out.scene.group_sizes = programs.sizes().data();
+        out.scene.texels = programs.texels().data();
         out.view.orthographic = view.projection_kind == scene::Projection::Orthographic;
         copy3(
             out.view.toward_eye,

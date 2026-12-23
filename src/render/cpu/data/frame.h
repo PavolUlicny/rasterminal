@@ -6,6 +6,7 @@
 #include "src/frame/look.h"
 #include "src/render/backdrop.h"
 #include "src/render/background.h"
+#include "src/render/cpu/data/materials.h"
 #include "src/render/cpu/data/output.h"
 #include "src/render/cpu/data/scene.h"
 #include "src/scene/types.h"
@@ -77,6 +78,11 @@ namespace render::cpu
     struct ScenePart
     {
         const ShadeInstance *instances = nullptr; // by draw-instance index
+        // What ShadeMaterial::binding indexes: the programs, the sizes of the texel groups and the
+        // words of the texels' images.
+        const ShadeProgram *programs = nullptr;
+        const GroupSize *group_sizes = nullptr;
+        const int32_t *const *texels = nullptr;
         // The layers of the materials the frame shades, a prep::Material::layer_mask.
         uint32_t layer_mask = 0;
         const float *srgb_table = nullptr; // linear values of the 256 8-bit sRGB codes
