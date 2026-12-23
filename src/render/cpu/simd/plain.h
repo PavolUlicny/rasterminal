@@ -319,9 +319,7 @@ namespace simd
     SIMD_BINARY(f32v, operator-, f32v, x - y)
     SIMD_BINARY(f32v, operator*, f32v, (x * y))
     SIMD_BINARY(f32v, operator/, f32v, x / y)
-    // A flipped sign bit, because GCC 15 on RISC-V turns select(m, -x, 0) into an integer negation of
-    // the bits of x.
-    SIMD_UNARY(f32v, operator-, f32v, std::bit_cast<float>(std::bit_cast<uint32_t>(x) ^ 0x80000000U))
+    SIMD_UNARY(f32v, operator-, f32v, -x)
     SIMD_UNARY(f32v, abs, f32v, std::fabs(x))
     SIMD_UNARY(f32v, floor, f32v, detail::floor(x))
     SIMD_UNARY(f32v, sqrt, f32v, std::sqrt(x))

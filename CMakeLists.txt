@@ -667,6 +667,12 @@ list(APPEND RASTERMINAL_ISA_OPTS
   $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-math-errno;-fno-exceptions;-Wno-psabi>
   $<$<BOOL:${RASTERMINAL_FORTIFY_HEADERS}>:-U_FORTIFY_SOURCE>)
 
+# GCC 15 fuses the multiply-adds it vectorizes for RISC-V in spite of -ffp-contract=off, and negates a
+# masked float as an integer.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv")
+  list(APPEND RASTERMINAL_ISA_OPTS -fno-tree-vectorize -fno-tree-slp-vectorize)
+endif()
+
 # rasterminal_cpu_isa(<target> SOURCES <file>...)
 #
 # Compiles per-ISA sources (src/render/cpu/simd/begin.h) into an object library <target>_isa and adds
