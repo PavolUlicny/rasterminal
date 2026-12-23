@@ -29,10 +29,10 @@ namespace render::cpu
         void (*transform_triangles)(const FrontFrame &frame, SetupJob &job) noexcept = nullptr;
         // Sets up the job's triangles LANES at a time in submission order and appends what reaches a
         // pixel center to `bins`: a CompactRecord for a triangle whose bounds hold one center, a
-        // TriangleSetup for every other one or for each piece of a clipped one. Back faces where
+        // PackedTriangle for every other one or for each piece of a clipped one. Back faces where
         // cull_back, triangles outside the frustum, of zero area after snapping or with no pixel
         // center in their bounds add nothing. Returns the first triangle it did not set up, which
-        // is before `end` only when `bins` ran out of room (MAX_FAN).
+        // is before `end` only when `bins` ran out of room (SETUP_ROOM).
         size_t (*setup_triangles)(const FrontFrame &frame, const SetupJob &job, SetupBins &bins) noexcept = nullptr;
         // Projects the job's elements LANES at a time and writes each one's REACH code to
         // reached[e - first], counting those that reach a square of tiles into tile_counts. An

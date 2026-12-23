@@ -274,7 +274,7 @@ namespace reconstruct
     // from their vertices in every tile they reach.
 
     // A convex quad as the raster covers two triangles that split it: pixel (x, y) is covered when
-    // c[k] + a[k] x + b[k] y >= 0 for all four edges, with TriangleSetup's units and top-left rule.
+    // c[k] + a[k] x + b[k] y >= 0 for all four edges, with TriangleEdges' units and top-left rule.
     // The bounds are the pixels whose centers its snapped corners' bounds hold, within the frame.
     struct Quad
     {

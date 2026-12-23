@@ -39,27 +39,6 @@ namespace render::cpu
         // Room a chunk starts with; it doubles when the setup kernel runs out.
         constexpr size_t FIRST_ROOM = 1024;
 
-        // Whether a pixel of tile (tx, ty) within the triangle's bounds can pass all three edges.
-        // The setup kernel's count (setup_isa.cpp) has the same test, since the count and the
-        // scatter must agree on every tile.
-        bool reaches_tile(const TriangleSetup &s, uint32_t tx, uint32_t ty) noexcept
-        {
-            const int64_t left = std::max(tx * TILE_SIZE, s.min_x);
-            const int64_t right = std::min((tx * TILE_SIZE) + TILE_SIZE - 1, s.max_x);
-            const int64_t top = std::max(ty * TILE_SIZE, s.min_y);
-            const int64_t bottom = std::min((ty * TILE_SIZE) + TILE_SIZE - 1, s.max_y);
-            for (size_t k = 0; k < 3; ++k)
-            {
-                const int64_t a = s.edge_a[k];
-                const int64_t b = s.edge_b[k];
-                if (s.edge_c[k] + std::max(a * left, a * right) + std::max(b * top, b * bottom) < 0)
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-
         using Matrix = std::array<float, 16>;
 
         // mat4's product in its summation order. Spelled out here so that it compiles with this
@@ -145,11 +124,11 @@ namespace render::cpu
         // `bins` at the storage.
         template <class Chunk> void make_room(Chunk &chunk, SetupBins &bins)
         {
-            if (chunk.triangles.size() - bins.triangle_count < MAX_FAN)
+            if (chunk.triangles.size() - bins.triangle_count < SETUP_ROOM)
             {
                 chunk.triangles.resize(std::max(FIRST_ROOM, chunk.triangles.size() * 2));
             }
-            if (chunk.compact.size() == bins.compact_count)
+            if (chunk.compact.size() - bins.compact_count < SETUP_ROOM)
             {
                 chunk.compact.resize(std::max(FIRST_ROOM, chunk.compact.size() * 2));
             }
@@ -397,8 +376,7 @@ namespace render::cpu
         m_scratch.resize(pool.concurrency());
         for (Scratch &scratch : m_scratch)
         {
-            scratch.x.resize(RING_VERTICES);
-            scratch.y.resize(RING_VERTICES);
+            scratch.xy.resize(RING_VERTICES * 2);
             scratch.depth.resize(RING_VERTICES);
             scratch.reached.resize(std::max(scratch.reached.size(), most_elements));
         }
@@ -742,8 +720,7 @@ namespace render::cpu
                                 .flip_winding = job->flip_winding,
                                 .masked = job->masked,
                                 .primitive_bits = job->primitive_bits,
-                                .x = scratch.x.data(),
-                                .y = scratch.y.data(),
+                                .xy = scratch.xy.data(),
                                 .depth = scratch.depth.data() };
                 for (size_t block = g - copy_first; block < local_end; block += BLOCK_TRIANGLES)
                 {
@@ -848,7 +825,7 @@ namespace render::cpu
             chunk.entries[chunk.cursor[tile]++] = entry;
             return;
         }
-        const TriangleSetup &s = chunk.triangles[entry & ENTRY_INDEX];
+        const PackedTriangle &s = chunk.triangles[entry & ENTRY_INDEX];
         const uint32_t first_tx = s.min_x / TILE_SIZE;
         const uint32_t first_ty = s.min_y / TILE_SIZE;
         const uint32_t last_tx = s.max_x / TILE_SIZE;
@@ -873,11 +850,12 @@ namespace render::cpu
             add(bottom_row + last_tx, wide & tall);
             return;
         }
+        const TriangleEdges edges = edges_of(s);
         for (uint32_t ty = first_ty; ty <= last_ty; ++ty)
         {
             for (uint32_t tx = first_tx; tx <= last_tx; ++tx)
             {
-                if (reaches_tile(s, tx, ty))
+                if (reaches_tile(s, edges, tx, ty))
                 {
                     chunk.entries[chunk.cursor[(size_t{ ty } * m_frame.tiles_x) + tx]++] = entry;
                 }

@@ -293,7 +293,7 @@ namespace render::cpu::reference
         const size_t tiles = size_t{ m_tiles_x } * m_tiles_y;
         chunk.tile_start.assign(tiles + 1, 0);
         size_t total = 0;
-        for (const TriangleSetup &s : chunk.triangles)
+        for (const PackedTriangle &s : chunk.triangles)
         {
             for (uint32_t ty = s.min_y / TILE_SIZE; ty <= s.max_y / TILE_SIZE; ++ty)
             {
@@ -317,7 +317,7 @@ namespace render::cpu::reference
         chunk.entries.resize(total);
         for (size_t i = 0; i < chunk.triangles.size(); ++i)
         {
-            const TriangleSetup &s = chunk.triangles[i];
+            const PackedTriangle &s = chunk.triangles[i];
             for (uint32_t ty = s.min_y / TILE_SIZE; ty <= s.max_y / TILE_SIZE; ++ty)
             {
                 for (uint32_t tx = s.min_x / TILE_SIZE; tx <= s.max_x / TILE_SIZE; ++tx)
@@ -434,26 +434,11 @@ namespace render::cpu::reference
             return;
         }
 
-        TriangleSetup s;
+        PackedTriangle s;
         for (size_t k = 0; k < 3; ++k)
         {
-            const size_t from = k;
-            const size_t to = (k + 1) % 3;
-            const int32_t dx = x.at(to) - x.at(from);
-            const int32_t dy = y.at(to) - y.at(from);
-            // E(p) = dx * (p.y - from.y) - dy * (p.x - from.x), positive inside. Top edges run
-            // right along a row and left edges run up; pixel centers exactly on any other edge
-            // are outside, which the -1 makes so.
-            const bool top_left = dy < 0 || (dy == 0 && dx > 0);
-            const int64_t edge_a = -int64_t{ dy };
-            const int64_t edge_b = dx;
-            const int64_t at_origin = -(edge_a * x.at(from)) - (edge_b * y.at(from));
-            const int64_t at_first_center = at_origin + ((edge_a + edge_b) * SUBPIXEL_HALF) - (top_left ? 0 : 1);
-            s.edge_a.at(k) = static_cast<int32_t>(edge_a);
-            s.edge_b.at(k) = static_cast<int32_t>(edge_b);
-            // Pixel steps are multiples of 256 in the edge function, so floor division keeps its
-            // sign at every pixel center.
-            s.edge_c.at(k) = floor_div(at_first_center);
+            s.x[k] = x.at(k);
+            s.y[k] = y.at(k);
         }
 
         // The depth plane through the snapped vertices, solved in double.
@@ -485,14 +470,12 @@ namespace render::cpu::reference
         const double error = std::ldexp(largest, -20);
         s.depth_error = static_cast<float>(error);
         s.depth_max = static_cast<float>(highest + error);
-        s.origin_x = x[0];
-        s.origin_y = y[0];
         s.instance = job.instance;
         s.primitive = primitive;
-        s.min_x = static_cast<uint32_t>(left);
-        s.max_x = static_cast<uint32_t>(right);
-        s.min_y = static_cast<uint32_t>(top);
-        s.max_y = static_cast<uint32_t>(bottom);
+        s.min_x = static_cast<uint16_t>(left);
+        s.max_x = static_cast<uint16_t>(right);
+        s.min_y = static_cast<uint16_t>(top);
+        s.max_y = static_cast<uint16_t>(bottom);
         chunk.triangles.push_back(s);
     }
 } // namespace render::cpu::reference

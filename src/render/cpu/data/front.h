@@ -4,6 +4,7 @@
 // to set up, a run of elements to bin and the records they leave.
 
 #include "src/math/linalg.h"
+#include "src/render/cpu/data/tile.h"
 #include "src/render/cpu/data/triangles.h"
 
 #include <array>
@@ -43,13 +44,13 @@ namespace render::cpu
         bool masked = false; // the records' bin entries carry MASKED_ENTRY
         // ORed into every record's primitive: a blend draw's mode at BLEND_MODE_SHIFT, else 0.
         uint32_t primitive_bits = 0;
-        // RING_VERTICES entries each, which transform_triangles fills in a form only
-        // setup_triangles reads. Vertex v is at v % RING_VERTICES while ring_first <= v <=
-        // ring_last, which carries over from one block to the next of the same job. A block whose
-        // indices span RING_VERTICES or more has its corners transformed one by one instead,
-        // corner k of triangle t at 3 (t - corner_base) + k, which empties the ring.
-        int32_t *x = nullptr;
-        int32_t *y = nullptr;
+        // RING_VERTICES entries, x and y of entry v at xy[2 v] and xy[2 v + 1], which
+        // transform_triangles fills in a form only setup_triangles reads. Vertex v is at
+        // v % RING_VERTICES while ring_first <= v <= ring_last, which carries over from one block
+        // to the next of the same job. A block whose indices span RING_VERTICES or more has its
+        // corners transformed one by one instead, corner k of triangle t at
+        // 3 (t - corner_base) + k, which empties the ring.
+        int32_t *xy = nullptr;
         float *depth = nullptr;
         size_t ring_first = 1; // empty while above ring_last
         size_t ring_last = 0;
@@ -62,7 +63,7 @@ namespace render::cpu
     // both capacities together.
     struct SetupBins
     {
-        TriangleSetup *triangles = nullptr;
+        PackedTriangle *triangles = nullptr;
         CompactRecord *compact = nullptr;
         uint32_t *order = nullptr;
         uint32_t *tile_counts = nullptr; // the entries of tile t at t + 1
@@ -73,9 +74,12 @@ namespace render::cpu
     };
 
     // A triangle clipped against the near plane and the guard band becomes a fan of at most this
-    // many triangles, so setup_triangles goes on only while `triangles` has room for MAX_FAN and
-    // `compact` for one.
+    // many triangles.
     inline constexpr size_t MAX_FAN = 6;
+    // setup_triangles goes on only while `triangles` and `compact` each have room for this many
+    // records: a vector of triangles or a fan.
+    inline constexpr size_t SETUP_ROOM = MAX_LANES;
+    static_assert(SETUP_ROOM >= MAX_FAN);
 
     // What bin_elements writes for an element whose tiles fit a square of two by two: the tile
     // index of the top-left one, with REACH_WIDE for the tile right of it as well, REACH_TALL for

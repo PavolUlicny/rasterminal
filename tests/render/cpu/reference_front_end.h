@@ -58,7 +58,7 @@ namespace render::cpu::reference
 
         struct Chunk
         {
-            std::vector<TriangleSetup> triangles;
+            std::vector<PackedTriangle> triangles;
             std::vector<uint32_t> tile_start; // tile count + 1 entries
             std::vector<uint32_t> cursor;     // per tile, while scattering
             std::vector<uint32_t> entries;

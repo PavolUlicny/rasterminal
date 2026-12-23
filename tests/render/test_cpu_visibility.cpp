@@ -38,6 +38,7 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <span>
@@ -1737,13 +1738,58 @@ TEST(cpu_front_end, ties_round_to_even)
                 for (size_t e = 0; e < chunk.tile_start[tiles]; ++e)
                 {
                     ASSERT_EQ(chunk.entries[e] & render::cpu::COMPACT_ENTRY, 0U);
-                    const render::cpu::TriangleSetup &t = chunk.triangles[chunk.entries[e]];
+                    const render::cpu::PackedTriangle &t = chunk.triangles[chunk.entries[e]];
                     seen.at(t.primitive) = true;
-                    ASSERT_EQ(t.origin_x, even(steps.at(t.primitive / steps.size())));
-                    ASSERT_EQ(t.origin_y, even(steps.at(t.primitive % steps.size())));
+                    ASSERT_EQ(t.x[0], even(steps.at(t.primitive / steps.size())));
+                    ASSERT_EQ(t.y[0], even(steps.at(t.primitive % steps.size())));
                 }
             }
             ASSERT_TRUE(std::ranges::all_of(seen, [](bool s) { return s; }));
+        }
+    }
+}
+
+// edges_of against the edge functions in exact arithmetic at pixel centers: inside is positive, or 0
+// on a top or left edge. Corners on pixel centers, which the small steps give, put many on the edges.
+TEST(cpu_front_end, edges_match_exact_arithmetic)
+{
+    // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): the same cases every run
+    std::mt19937 random(7);
+    for (const int32_t reach : { 4, 64, 2000, 32000 })
+    {
+        for (const int32_t step : { 128, 1 })
+        {
+            for (int n = 0; n < 200; ++n)
+            {
+                const int32_t limit = (reach * render::cpu::SUBPIXEL_ONE) / step;
+                const auto pick = [&random, limit]
+                { return static_cast<int32_t>(random() % static_cast<uint32_t>(2 * limit)) - limit; };
+                render::cpu::PackedTriangle t{};
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    t.x[k] = pick() * step;
+                    t.y[k] = pick() * step;
+                }
+                const render::cpu::TriangleEdges edges = render::cpu::edges_of(t);
+                for (int p = 0; p < 32; ++p)
+                {
+                    const int32_t x = pick() * step / render::cpu::SUBPIXEL_ONE;
+                    const int32_t y = pick() * step / render::cpu::SUBPIXEL_ONE;
+                    for (size_t k = 0; k < 3; ++k)
+                    {
+                        const size_t to = (k + 1) % 3;
+                        const int64_t dx = int64_t{ t.x[to] } - t.x[k];
+                        const int64_t dy = int64_t{ t.y[to] } - t.y[k];
+                        const int64_t cx = (int64_t{ x } * render::cpu::SUBPIXEL_ONE) + render::cpu::SUBPIXEL_HALF;
+                        const int64_t cy = (int64_t{ y } * render::cpu::SUBPIXEL_ONE) + render::cpu::SUBPIXEL_HALF;
+                        const int64_t exact = (dx * (cy - t.y[k])) - (dy * (cx - t.x[k]));
+                        const bool top_left = dy < 0 || (dy == 0 && dx > 0);
+                        const int64_t got =
+                            edges.c.at(k) + (int64_t{ edges.a.at(k) } * x) + (int64_t{ edges.b.at(k) } * y);
+                        ASSERT_EQ(got >= 0, exact > 0 || (exact == 0 && top_left));
+                    }
+                }
+            }
         }
     }
 }
@@ -1888,12 +1934,14 @@ TEST(cpu_front_end, wide_vertex_windows)
 }
 
 // The transform kernel bounds a block's indices in float lanes when the primitive has at most 2^24
-// vertices and in integer lanes otherwise. It reads only the vertices the triangles name, so a
-// small primitive that claims more vertices takes the integer path, which must leave the same
-// vertices and ring after every block.
+// vertices and in integer lanes otherwise. It reads no position past the one after the highest its
+// triangles name, so a small primitive that claims more vertices takes the integer path, which must
+// leave the same vertices and ring after every block.
 TEST(cpu_front_end, wide_primitive_index_bounds)
 {
-    const prep::PreparedPrimitive p = sphere(60, 120);
+    prep::PreparedPrimitive p = sphere(60, 120);
+    const size_t vertices = p.positions.size();
+    p.positions.emplace_back();
     mat4 local = mat4::identity();
     local.m[3][2] = -3.0f;
     const mat4 clip = perspective_reverse_z(YFOV, 1.6f, ZNEAR) * local;
@@ -1903,17 +1951,15 @@ TEST(cpu_front_end, wide_primitive_index_bounds)
     for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
     {
         std::array<render::cpu::SetupJob, 2> jobs;
-        std::array<std::vector<int32_t>, 2> xs;
-        std::array<std::vector<int32_t>, 2> ys;
+        std::array<std::vector<int32_t>, 2> xys;
         std::array<std::vector<float>, 2> depths;
         for (size_t j = 0; j < 2; ++j)
         {
-            xs.at(j).assign(render::cpu::RING_VERTICES, 0);
-            ys.at(j).assign(render::cpu::RING_VERTICES, 0);
+            xys.at(j).assign(2 * render::cpu::RING_VERTICES, 0);
             depths.at(j).assign(render::cpu::RING_VERTICES, 0.0f);
             render::cpu::SetupJob &job = jobs.at(j);
             job.positions = p.positions.data();
-            job.vertex_count = j == 0 ? p.positions.size() : (size_t{ 1 } << 24) + 1;
+            job.vertex_count = j == 0 ? vertices : (size_t{ 1 } << 24) + 1;
             job.indices = p.indices.data();
             for (size_t c = 0; c < 4; ++c)
             {
@@ -1922,8 +1968,7 @@ TEST(cpu_front_end, wide_primitive_index_bounds)
                     job.clip_from_local.at((c * 4) + r) = clip.m[c][r];
                 }
             }
-            job.x = xs.at(j).data();
-            job.y = ys.at(j).data();
+            job.xy = xys.at(j).data();
             job.depth = depths.at(j).data();
         }
         const size_t triangles = p.indices.size() / 3;
@@ -1939,11 +1984,10 @@ TEST(cpu_front_end, wide_primitive_index_bounds)
             ASSERT_EQ(jobs[0].ring_first, jobs[1].ring_first);
             ASSERT_EQ(jobs[0].ring_last, jobs[1].ring_last);
             ASSERT_EQ(jobs[0].per_corner, jobs[1].per_corner);
-            ASSERT_TRUE(xs[0] == xs[1]);
-            ASSERT_TRUE(ys[0] == ys[1]);
+            ASSERT_TRUE(xys[0] == xys[1]);
             ASSERT_TRUE(depths[0] == depths[1]);
         }
-        ASSERT_EQ(jobs[0].ring_last + 1, p.positions.size());
+        ASSERT_EQ(jobs[0].ring_last + 1, vertices);
     }
 }
 

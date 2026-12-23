@@ -15,7 +15,7 @@ namespace render::cpu
     {
         float depth = 0.0f; // reverse-Z, so the nearer of two has the larger depth
         uint32_t instance = 0;
-        uint32_t primitive = 0; // with the blend mode, as TriangleSetup::primitive
+        uint32_t primitive = 0; // with the blend mode, as PackedTriangle::primitive
         uint32_t pixel = 0;     // within the tile, row-major with a stride of TILE_SIZE
         // Written by shading: straight color and alpha. The color is the shaded radiance, or the
         // unlit base color for multiply; alpha is the resolved opacity. A transmission fragment

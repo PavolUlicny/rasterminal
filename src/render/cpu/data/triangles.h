@@ -4,7 +4,9 @@
 // TILE_SIZE tiles.
 
 #include "src/math/linalg.h"
+#include "src/render/cpu/data/tile.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -22,40 +24,91 @@ namespace render::cpu
     inline constexpr uint32_t BLEND_MODE_SHIFT = 30;
     inline constexpr uint32_t PRIMITIVE_INDEX = (1U << BLEND_MODE_SHIFT) - 1;
 
-    // One triangle after clipping, snapping and setup, oriented so that its edge functions are
-    // positive inside.
-    struct TriangleSetup
+    // One triangle after clipping, snapping and setup, one cache line: its corners, from which each
+    // tile works out the edge functions (edges_of).
+    struct alignas(64) PackedTriangle
     {
-        // Edge k covers render pixel (x, y) when edge_c[k] + edge_a[k] * x + edge_b[k] * y >= 0.
-        // That is the edge function at the pixel center in 1/256 pixel units, floor-divided by 256,
-        // with the top-left rule folded into edge_c. Snapped coordinates stay within 2^23, so
-        // |edge_a| and |edge_b| stay below 2^24.
-        std::array<int32_t, 3> edge_a{};
-        std::array<int32_t, 3> edge_b{};
-        std::array<int64_t, 3> edge_c{};
+        // Snapped to 1/256 pixel, in the order that makes the edge functions positive inside.
+        // Corner 0 is the depth's origin.
+        int32_t x[3];
+        int32_t y[3];
         // Reverse-Z depth z/w at pixel (x, y): depth + depth_dx * dx + depth_dy * dy, with dx the
-        // pixel center's distance from (origin_x, origin_y) in pixels.
-        float depth = 0.0f;
-        float depth_dx = 0.0f;
-        float depth_dy = 0.0f;
+        // pixel center's distance from corner 0 in pixels.
+        float depth;
+        float depth_dx;
+        float depth_dy;
         // Above every depth the raster computes from the coefficients over the triangle, and
         // what the raster adds to a block's corner depths to bound its pixels: both cover float
         // rounding.
-        float depth_max = 0.0f;
-        float depth_error = 0.0f;
-        int32_t origin_x = 0; // vertex 0 in 1/256 pixel
-        int32_t origin_y = 0;
-        uint32_t instance = 0;  // draw-instance index, id x
-        uint32_t primitive = 0; // triangle within the draw's primitive, id y, or a blend record's
+        float depth_max;
+        float depth_error;
+        uint32_t instance;  // draw-instance index, id x
+        uint32_t primitive; // triangle within the draw's primitive, id y, or a blend record's
         // Pixels whose centers the triangle's bounds contain, inclusive, within the frame.
-        uint32_t min_x = 0;
-        uint32_t min_y = 0;
-        uint32_t max_x = 0;
-        uint32_t max_y = 0;
+        uint16_t min_x;
+        uint16_t min_y;
+        uint16_t max_x;
+        uint16_t max_y;
+        uint32_t unused;
+    };
+    static_assert(sizeof(PackedTriangle) == 64);
+
+    // Edge k covers render pixel (x, y) when c[k] + a[k] * x + b[k] * y >= 0. That is the edge
+    // function at the pixel center in 1/256 pixel units, floor-divided by 256, with the top-left
+    // rule folded into c. Snapped coordinates stay within 2^23, so |a| and |b| stay below 2^24.
+    struct TriangleEdges
+    {
+        std::array<int32_t, 3> a{};
+        std::array<int32_t, 3> b{};
+        std::array<int64_t, 3> c{};
     };
 
+    inline TriangleEdges edges_of(const PackedTriangle &t) noexcept
+    {
+        TriangleEdges e;
+        for (size_t k = 0; k < 3; ++k)
+        {
+            // E(p) = dx * (p.y - y[k]) - dy * (p.x - x[k]), positive inside. Top edges run right
+            // along a row and left edges run up; pixel centers exactly on any other edge are
+            // outside, which the -1 makes so.
+            const size_t to = k == 2 ? 0 : k + 1;
+            const int32_t dx = t.x[to] - t.x[k];
+            const int32_t dy = t.y[to] - t.y[k];
+            const bool top_left = dy < 0 || (dy == 0 && dx > 0);
+            const int64_t at_first_center = (int64_t{ dx } * (SUBPIXEL_HALF - t.y[k])) -
+                                            (int64_t{ dy } * (SUBPIXEL_HALF - t.x[k])) - (top_left ? 0 : 1);
+            e.a[k] = -dy;
+            e.b[k] = dx;
+            // Pixel steps are multiples of 256 in the edge function, so floor division keeps its
+            // sign at every pixel center. C++20 shifts signed values arithmetically.
+            static_assert(SUBPIXEL_ONE == 256);
+            e.c[k] = at_first_center >> 8; // NOLINT(hicpp-signed-bitwise)
+        }
+        return e;
+    }
+
+    // Whether a pixel of tile (tx, ty) within the triangle's bounds can pass all three edges. The
+    // setup kernel counts bin entries with it and the front end places them, so both must agree.
+    inline bool reaches_tile(const PackedTriangle &t, const TriangleEdges &e, uint32_t tx, uint32_t ty) noexcept
+    {
+        const int64_t left = std::max<uint32_t>(tx * TILE_SIZE, t.min_x);
+        const int64_t right = std::min<uint32_t>((tx * TILE_SIZE) + TILE_SIZE - 1, t.max_x);
+        const int64_t top = std::max<uint32_t>(ty * TILE_SIZE, t.min_y);
+        const int64_t bottom = std::min<uint32_t>((ty * TILE_SIZE) + TILE_SIZE - 1, t.max_y);
+        for (size_t k = 0; k < 3; ++k)
+        {
+            const int64_t a = e.a[k];
+            const int64_t b = e.b[k];
+            if (e.c[k] + std::max(a * left, a * right) + std::max(b * top, b * bottom) < 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // A triangle whose snapped bounds hold one pixel center, which it covers. The raster writes
-    // that pixel alone, with the depth it would compute there from the triangle's TriangleSetup.
+    // that pixel alone, with the depth it would compute there from its PackedTriangle.
     struct CompactRecord
     {
         uint16_t x = 0; // render pixel
@@ -80,7 +133,7 @@ namespace render::cpu
     // from.
     struct BinChunk
     {
-        const TriangleSetup *triangles = nullptr;
+        const PackedTriangle *triangles = nullptr;
         const CompactRecord *compact = nullptr;
         const uint32_t *tile_start = nullptr;
         const uint32_t *entries = nullptr;

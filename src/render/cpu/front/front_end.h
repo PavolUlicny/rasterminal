@@ -113,7 +113,7 @@ namespace render::cpu
         // by replacing the FrontEnd.
         struct Chunk
         {
-            std::vector<TriangleSetup> triangles;
+            std::vector<PackedTriangle> triangles;
             std::vector<CompactRecord> compact;
             std::vector<uint32_t> order;      // the records as bin entries, in submission order
             std::vector<uint32_t> tile_start; // tile count + 1 entries
@@ -141,8 +141,7 @@ namespace render::cpu
         // counting and scattering.
         struct Scratch
         {
-            std::vector<int32_t> x;
-            std::vector<int32_t> y;
+            std::vector<int32_t> xy;
             std::vector<float> depth;
             std::vector<uint32_t> reached;
         };

@@ -48,9 +48,9 @@ namespace render::cpu::HWY_NAMESPACE
         }
 
         // The same three float operations as the wide evaluation in raster_triangle.
-        float plane_depth(const TriangleSetup &t, int32_t px, int32_t py) noexcept
+        float plane_depth(const PackedTriangle &t, int32_t px, int32_t py) noexcept
         {
-            return (t.depth + (t.depth_dx * from_origin(px, t.origin_x))) + (t.depth_dy * from_origin(py, t.origin_y));
+            return (t.depth + (t.depth_dx * from_origin(px, t.x[0]))) + (t.depth_dy * from_origin(py, t.y[0]));
         }
 
         // The lowest depth among the 64 pixels of block (bx, by). A block that reaches past the
@@ -129,7 +129,7 @@ namespace render::cpu::HWY_NAMESPACE
         simd::m32v keep(
             NoMask & /*mask*/,
             const TileJob & /*job*/,
-            const TriangleSetup & /*t*/,
+            const PackedTriangle & /*t*/,
             const simd::m32v &pass,
             const simd::i32v & /*x*/,
             uint32_t /*y*/
@@ -143,7 +143,7 @@ namespace render::cpu::HWY_NAMESPACE
         simd::m32v keep(
             Mask &mask,
             const TileJob &job,
-            const TriangleSetup &t,
+            const PackedTriangle &t,
             const simd::m32v &pass,
             const simd::i32v &x,
             uint32_t y
@@ -196,12 +196,13 @@ namespace render::cpu::HWY_NAMESPACE
         // appends the pixels that pass depth to `arena` instead.
         template <bool Masked, bool Ids, bool Blend>
         void raster_triangle(
-            const TileJob &job, const TriangleSetup &t, std::array<float, TILE_BLOCKS> &floors, FragmentArena *arena
+            const TileJob &job, const PackedTriangle &t, std::array<float, TILE_BLOCKS> &floors, FragmentArena *arena
         ) noexcept
         {
             // The blend instantiation writes neither `mask` nor a block's `wrote`: it writes no depth.
             // NOLINTNEXTLINE(misc-const-correctness)
             std::conditional_t<Masked, Mask, NoMask> mask;
+            const TriangleEdges edges = edges_of(t);
             const auto tile_x = static_cast<int32_t>(job.x);
             const auto tile_y = static_cast<int32_t>(job.y);
             constexpr auto last = static_cast<int32_t>(TILE_SIZE - 1);
@@ -216,7 +217,7 @@ namespace render::cpu::HWY_NAMESPACE
             std::array<int32_t, 3> start{};
             for (size_t k = 0; k < 3; ++k)
             {
-                const int64_t at = t.edge_c[k] + (int64_t{ t.edge_a[k] } * tile_x) + (int64_t{ t.edge_b[k] } * tile_y);
+                const int64_t at = edges.c[k] + (int64_t{ edges.a[k] } * tile_x) + (int64_t{ edges.b[k] } * tile_y);
                 start[k] = static_cast<int32_t>(std::clamp(at, -bound, bound));
             }
             const simd::i32v lanes = simd::lane_indices();
@@ -232,8 +233,8 @@ namespace render::cpu::HWY_NAMESPACE
                     bool outside = false;
                     for (size_t k = 0; k < 3; ++k)
                     {
-                        const int32_t a = t.edge_a[k];
-                        const int32_t b = t.edge_b[k];
+                        const int32_t a = edges.a[k];
+                        const int32_t b = edges.b[k];
                         const int32_t most = start[k] + std::max(a * left, a * right) + std::max(b * top, b * bottom);
                         outside = outside || most < 0;
                     }
@@ -255,24 +256,24 @@ namespace render::cpu::HWY_NAMESPACE
                     const simd::m32v in_x = (column >= x0) & (column <= x1);
                     const simd::f32v dx =
                         simd::to_f32(
-                            (column + tile_x) * SUBPIXEL_ONE + simd::i32v(SUBPIXEL_HALF) - simd::i32v(t.origin_x)
+                            (column + tile_x) * SUBPIXEL_ONE + simd::i32v(SUBPIXEL_HALF) - simd::i32v(t.x[0])
                         ) *
                         simd::f32v(1.0f / static_cast<float>(SUBPIXEL_ONE));
                     const simd::f32v along_x = simd::f32v(t.depth) + (simd::f32v(t.depth_dx) * dx);
                     std::array<simd::i32v, 3> edge_x{};
                     for (size_t k = 0; k < 3; ++k)
                     {
-                        edge_x[k] = simd::i32v(start[k]) + (column * t.edge_a[k]);
+                        edge_x[k] = simd::i32v(start[k]) + (column * edges.a[k]);
                     }
                     bool wrote = false; // NOLINT(misc-const-correctness): see `mask`
                     for (int32_t r = std::max(top, y0); r <= std::min(bottom, y1); ++r)
                     {
-                        const simd::i32v e0 = edge_x[0] + simd::i32v(t.edge_b[0] * r);
-                        const simd::i32v e1 = edge_x[1] + simd::i32v(t.edge_b[1] * r);
-                        const simd::i32v e2 = edge_x[2] + simd::i32v(t.edge_b[2] * r);
+                        const simd::i32v e0 = edge_x[0] + simd::i32v(edges.b[0] * r);
+                        const simd::i32v e1 = edge_x[1] + simd::i32v(edges.b[1] * r);
+                        const simd::i32v e2 = edge_x[2] + simd::i32v(edges.b[2] * r);
                         // All three edges are at least 0 when none has its sign bit set.
                         const simd::m32v covered = ((e0 | e1 | e2) >= 0) & in_x;
-                        const float dy = from_origin(tile_y + r, t.origin_y);
+                        const float dy = from_origin(tile_y + r, t.y[0]);
                         const simd::f32v z = along_x + (simd::f32v(t.depth_dy) * simd::f32v(dy));
                         const size_t offset = (static_cast<size_t>(r) * TILE_SIZE) + static_cast<size_t>(left);
                         const simd::f32v stored = simd::loadu(job.depth + offset);
