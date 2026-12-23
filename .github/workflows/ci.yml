@@ -927,14 +927,15 @@ jobs:
         run: apt-get update && apt-get install -y cppcheck && cppcheck --version
 
       # The build defines BCDEC_BC4BC5_PRECISE, which changes bcdec's declarations. -D alone
-      # would check only that configuration; --force keeps every #ifdef combination.
+      # would check only that configuration; --force keeps every #ifdef combination. basisu undefines
+      # min and max, which -U keeps from being tried as macros: they break the names in our code.
       - name: Run cppcheck
         run: >
           cppcheck --enable=all --std=c++20 --check-level=normal --error-exitcode=1
           --inline-suppr
           --suppress=missingIncludeSystem
           --suppressions-list=cppcheck-suppressions.txt
-          -D BCDEC_BC4BC5_PRECISE --force
+          -D BCDEC_BC4BC5_PRECISE -U min -U max --force
           -I .
           -I tooling/assimp-config
           -I vendor/assimp/include
