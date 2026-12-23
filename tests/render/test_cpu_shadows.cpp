@@ -1335,8 +1335,7 @@ namespace
     };
 } // namespace
 
-// The busy shadow scene at 1, 3 and 16 threads, and at the baseline level within the last bits of
-// the shared math.
+// The busy shadow scene gives the same bytes at 1, 3 and 16 threads and at the baseline level.
 TEST(cpu_shadows, threads_and_levels)
 {
     const Busy busy;
@@ -1359,10 +1358,5 @@ TEST(cpu_shadows, threads_and_levels)
     const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
     upload(*baseline, busy.scene);
     const std::vector<uint8_t> low = bytes_of(baseline->render(f));
-    int worst = 0;
-    for (size_t i = 0; i < low.size(); ++i)
-    {
-        worst = std::max(worst, std::abs(static_cast<int>(low[i]) - static_cast<int>(reference[i])));
-    }
-    ASSERT_TRUE(worst <= 1);
+    ASSERT_TRUE(low == reference);
 }

@@ -1843,8 +1843,7 @@ TEST(cpu_shading, determinism)
     ASSERT_TRUE(bytes_of(cpu->render(busy_frame(160, 96))) == first);
 }
 
-// Tiles go to threads in any split, and the baseline level differs from the best one only in
-// the last bits of the shared math.
+// Tiles go to threads in any split, and the baseline level draws the best one's bytes.
 TEST(cpu_shading, threads_and_levels)
 {
     const prep::PreparedScene scene = busy_scene();
@@ -1866,12 +1865,7 @@ TEST(cpu_shading, threads_and_levels)
     const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
     upload(*baseline, scene);
     const std::vector<uint8_t> low = bytes_of(baseline->render(f));
-    int worst = 0;
-    for (size_t i = 0; i < low.size(); ++i)
-    {
-        worst = std::max(worst, std::abs(static_cast<int>(low[i]) - static_cast<int>(reference[i])));
-    }
-    ASSERT_TRUE(worst <= 1);
+    ASSERT_TRUE(low == reference);
 }
 
 // A pixel's color depends only on its own triangle: adding a triangle with another material next
@@ -3180,8 +3174,8 @@ TEST(cpu_shading, material_runs_do_not_matter)
 
 namespace
 {
-    // `f` over the material scene at 1, 3 and 16 threads, and at the baseline level within the last
-    // bits of the shared math.
+    // `f` over the material scene gives the same bytes at 1, 3 and 16 threads and at the baseline
+    // level.
     void expect_threads_and_levels(const frame::FrameDesc &f)
     {
         const prep::PreparedScene scene = material_scene();
@@ -3203,12 +3197,7 @@ namespace
         const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
         upload(*baseline, scene);
         const std::vector<uint8_t> low = bytes_of(baseline->render(f));
-        int worst = 0;
-        for (size_t i = 0; i < low.size(); ++i)
-        {
-            worst = std::max(worst, std::abs(static_cast<int>(low[i]) - static_cast<int>(reference[i])));
-        }
-        ASSERT_TRUE(worst <= 1);
+        ASSERT_TRUE(low == reference);
     }
 } // namespace
 

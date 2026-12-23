@@ -2562,8 +2562,7 @@ TEST(cpu_masked, culling)
     }
 }
 
-// Identical ids, depth and images at any thread count and, but for depth's last bits, at every
-// level.
+// Identical ids, depth and images at any thread count and at every level.
 TEST(cpu_masked, deterministic)
 {
     platform::ThreadPool loader(4);
