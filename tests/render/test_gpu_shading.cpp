@@ -284,7 +284,7 @@ namespace
     D3 brdf(const D3 &base_color, double metallic, double roughness, double ior, const D3 &n, const D3 &v, const D3 &l)
     {
         const D3 h = unit(add(l, v));
-        std::array<double, render::cpu::SHARED_INPUTS> x{};
+        std::array<double, render::cpu::checks::SHARED_INPUTS> x{};
         x[0] = base_color[0];
         x[1] = base_color[1];
         x[2] = base_color[2];
@@ -622,7 +622,7 @@ namespace
     // normal_mapped of shared/material.slang.
     D3 mapped_normal(const D3 &n, const D3 &t, double w, const D3 &texel, double scale)
     {
-        std::array<double, render::cpu::SHARED_INPUTS> x{};
+        std::array<double, render::cpu::checks::SHARED_INPUTS> x{};
         std::ranges::copy(n, x.begin());
         std::ranges::copy(t, x.begin() + 3);
         x[6] = w;
@@ -635,7 +635,7 @@ namespace
     D3 brdf_specular(const D3 &diffuse, const D3 &f0, double roughness, const D3 &n, const D3 &v, const D3 &l)
     {
         const D3 h = unit(add(l, v));
-        std::array<double, render::cpu::SHARED_INPUTS> x{};
+        std::array<double, render::cpu::checks::SHARED_INPUTS> x{};
         std::ranges::copy(diffuse, x.begin());
         std::ranges::copy(f0, x.begin() + 3);
         x[6] = roughness;
@@ -649,7 +649,7 @@ namespace
     // The environment's irradiance at normal `n`, from its SH.
     D3 irradiance_at(const prep::Environment &environment, const D3 &n)
     {
-        std::array<double, render::cpu::SHARED_INPUTS> sh{};
+        std::array<double, render::cpu::checks::SHARED_INPUTS> sh{};
         for (size_t k = 0; k < 9; ++k)
         {
             const D3 coefficient = widen(environment.irradiance.at(k));
@@ -963,7 +963,7 @@ TEST(gpu_shading, environment)
             const D3 n = sub(scale(ray.direction, t), center);
             const double n_dot_v = std::clamp(-dot3(n, ray.direction), 1e-4, 1.0);
             const std::array<double, 2> table = render_test::table_at(*scene.brdf_table, n_dot_v, roughness);
-            std::array<double, render::cpu::SHARED_INPUTS> sh{};
+            std::array<double, render::cpu::checks::SHARED_INPUTS> sh{};
             for (size_t k = 0; k < 9; ++k)
             {
                 const D3 coefficient = widen(scene.environments[0].irradiance.at(k));
@@ -975,7 +975,7 @@ TEST(gpu_shading, environment)
             sh[28] = n[1];
             sh[29] = n[2];
             const D3 irradiance = ref::sh_irradiance(sh);
-            const std::array<double, render::cpu::SHARED_INPUTS> in = {
+            const std::array<double, render::cpu::checks::SHARED_INPUTS> in = {
                 base_color[0], base_color[1], base_color[2], 0.0,      roughness, 1.5,
                 n_dot_v,       table[0],      table[1],      radiance, radiance,  radiance,
                 irradiance[0], irradiance[1], irradiance[2], 1.0
@@ -1641,7 +1641,7 @@ TEST(gpu_shading, occlusion)
                         const std::array<double, 2> table =
                             render_test::table_at(*scene.brdf_table, n_dot_v, roughness);
                         const D3 irradiance = irradiance_at(scene.environments[0], n);
-                        const std::array<double, render::cpu::SHARED_INPUTS> in = {
+                        const std::array<double, render::cpu::checks::SHARED_INPUTS> in = {
                             base_color[0], base_color[1], base_color[2], 0.0,      roughness, 1.5,
                             n_dot_v,       table[0],      table[1],      radiance, radiance,  radiance,
                             irradiance[0], irradiance[1], irradiance[2], 1.0
@@ -1743,7 +1743,7 @@ TEST(gpu_shading, specular_glossiness)
                         const double n_dot_v = std::clamp(dot3(n, v), 1e-4, 1.0);
                         const std::array<double, 2> table = render_test::table_at(*scene.brdf_table, n_dot_v, clamped);
                         const D3 irradiance = irradiance_at(scene.environments[0], n);
-                        const std::array<double, render::cpu::SHARED_INPUTS> in = {
+                        const std::array<double, render::cpu::checks::SHARED_INPUTS> in = {
                             diffuse[0], diffuse[1],    diffuse[2],    f0[0],        f0[1],    f0[2],
                             clamped,    n_dot_v,       table[0],      table[1],     radiance, radiance,
                             radiance,   irradiance[0], irradiance[1], irradiance[2]

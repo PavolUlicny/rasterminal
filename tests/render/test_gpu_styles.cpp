@@ -368,7 +368,7 @@ namespace
     std::array<double, 2> studio_of(const frame::View &view, const D3 &n, const D3 &v)
     {
         const render::StudioRig rig = render::studio_rig(view);
-        std::array<double, render::cpu::SHARED_INPUTS> x{};
+        std::array<double, render::cpu::checks::SHARED_INPUTS> x{};
         const std::array<D3, 6> inputs = { n, v, widen(rig.key), widen(rig.fill), widen(rig.rim), widen(rig.up) };
         for (size_t k = 0; k < inputs.size(); ++k)
         {
@@ -390,7 +390,7 @@ namespace
     {
         constexpr double size = render::MATCAP_SIZE;
         const shared_math_cases::DColor n = ref::matcap_normal((i + 0.5) / size, (j + 0.5) / size);
-        std::array<double, render::cpu::SHARED_INPUTS> x{};
+        std::array<double, render::cpu::checks::SHARED_INPUTS> x{};
         const std::array<D3, 6> inputs = { D3{ n[0], n[1], n[2] },    D3{ 0.0, 0.0, 1.0 },
                                            widen(render::STUDIO_KEY), widen(render::STUDIO_FILL),
                                            widen(render::STUDIO_RIM), D3{ 0.0, 1.0, 0.0 } };
