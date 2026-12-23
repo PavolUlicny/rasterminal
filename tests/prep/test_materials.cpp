@@ -519,9 +519,9 @@ TEST(prep_materials, specular_glossiness_unlit_and_lightmap)
     {
         const prep::Material &b = result.materials[i];
         ASSERT_TRUE(prep::has_layer(b, prep::Layer::Lightmap));
-        ASSERT_EQ(b.layer_offset, static_cast<uint32_t>((i - 3) * prep::LAYERS[0].words));
+        ASSERT_EQ(b.layer_offset, static_cast<uint32_t>((i - 3) * prep::block_words<prep::LightmapParams>()));
         const auto block = prep::layer_block(b, result.layer_table, prep::Layer::Lightmap);
-        ASSERT_EQ(block.size(), size_t{ prep::LAYERS[0].words });
+        ASSERT_EQ(block.size(), size_t{ prep::block_words<prep::LightmapParams>() });
         std::array<uint32_t, prep::block_words<prep::LightmapParams>()> words{};
         std::ranges::copy(block, words.begin());
         const auto params = std::bit_cast<prep::LightmapParams>(words);
@@ -532,7 +532,7 @@ TEST(prep_materials, specular_glossiness_unlit_and_lightmap)
         ASSERT_EQ(result.uv_sets[i].size(), size_t{ 1 });
         ASSERT_EQ(result.uv_sets[i][0].index, 1u);
     }
-    ASSERT_EQ(result.layer_table.size(), size_t{ 2 } * prep::LAYERS[0].words);
+    ASSERT_EQ(result.layer_table.size(), size_t{ 2 } * prep::block_words<prep::LightmapParams>());
     ASSERT_EQ(result.materials[1].layer_mask, 0u);
 }
 

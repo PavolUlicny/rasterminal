@@ -1992,7 +1992,8 @@ TEST(gpu_shading, records)
     m.specular_texture = { .texture = 0, .uv_set = 1 };
     m.glossiness_texture = { .texture = 0, .uv_set = 1, .channel = static_cast<uint32_t>(prep::Channel::A) };
     append_block(scene.layer_table, prep::LightmapParams{});
-    m.layer_mask = 1;
+    const uint32_t lightmap_bit = 1U << static_cast<uint32_t>(prep::Layer::Lightmap);
+    m.layer_mask = lightmap_bit;
     m.layer_offset = 0;
 
     const gpu::MaterialRecord r = gpu::material_record(scene, m, images);
@@ -2002,7 +2003,7 @@ TEST(gpu_shading, records)
     ASSERT_TRUE((r.specular == std::array<float, 4>{ 0.9f, 0.8f, 0.7f, 0.0f }));
     const uint32_t flags =
         gpu::MATERIAL_UNLIT | gpu::MATERIAL_SPECULAR_GLOSSINESS | gpu::MATERIAL_GLOSSINESS_IN_SPECULAR;
-    ASSERT_TRUE((r.flags == std::array<uint32_t, 4>{ flags, 1, 0, 0 }));
+    ASSERT_TRUE((r.flags == std::array<uint32_t, 4>{ flags, lightmap_bit, 0, 0 }));
     const uint32_t sampler0 = gpu::FIRST_SCENE_SAMPLER;
     const uint32_t sampler1 = gpu::FIRST_SCENE_SAMPLER + 1;
     struct Expected

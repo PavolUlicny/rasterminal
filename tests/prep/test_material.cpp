@@ -9,7 +9,7 @@ TEST(prep_material, texture_slot_is_a_block_of_words)
     // Layer parameter blocks are copied into the layer table word by word, so a slot must have
     // no padding: ten 32-bit fields.
     ASSERT_EQ(sizeof(prep::TextureSlot), size_t{ 40 });
-    ASSERT_EQ(prep::LAYERS[0].words, uint32_t{ 10 });
+    ASSERT_EQ(prep::block_words<prep::LightmapParams>(), uint32_t{ 10 });
 }
 
 TEST(prep_material, layer_block_reads_the_material_own_block)

@@ -853,29 +853,6 @@ TEST(gpu_transparency, transmission_mask_coverage)
     expect_codes(image.at(CX + (CX / 2), CY), covered, 1, "above the cutoff");
 }
 
-// A lightmap's block comes before the transmission block, and the Unlit style, whose pipeline
-// shades transmission alone, still finds the transmission block after it.
-TEST(gpu_transparency, transmission_after_a_lightmap)
-{
-    const GpuBackend owned;
-    render::Backend &gpu = *owned;
-    prep::PreparedScene scene;
-    scene.meshes = { square(-2.0) };
-    const D3 color = { 0.25, 0.5, 0.75 };
-    render_test::append_block(scene.layer_table, prep::LightmapParams{});
-    prep::Material m = transmissive(unlit(color), 0.5f, prep::AlphaClass::Opaque, scene);
-    m.layer_mask |= 1U << static_cast<uint32_t>(prep::Layer::Lightmap);
-    m.layer_offset = 0;
-    scene.materials = { m };
-    upload(gpu, scene);
-    frame::FrameDesc f = frame_of(BACKGROUND);
-    f.look.style = frame::Style::Unlit;
-    add_draw(f, 0, 0, frame::DrawClass::Blend);
-    const D3 want =
-        display(composite({ unlit_transmission(color, 0.5, 1.0) }, { 0.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0 }), BACKGROUND);
-    expect_codes(pixels_of(gpu.render(f)).at(CX, CY), want, 1, "transmission after a lightmap");
-}
-
 // A layer slot that reads alpha takes the sRGB view of an image preparation gave no linear one.
 TEST(gpu_transparency, transmission_through_an_srgb_images_alpha)
 {

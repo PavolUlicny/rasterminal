@@ -78,9 +78,9 @@ namespace prep
     // backends. A material's layer mask has bit `1 << layer`.
     enum class Layer : uint8_t
     {
-        Lightmap,
         Transmission,
         Volume,
+        Lightmap,
     };
 
     // Which hooks a layer has. A layer may have several.
@@ -89,12 +89,8 @@ namespace prep
         bool surface = false; // modify the surface before lighting
         bool lobe = false;    // add light per punctual light, not from the environment
         bool result = false;  // modify the lit result
-    };
 
-    // Baked lighting multiplies the lit result (scene::Material::lightmap_texture).
-    struct LightmapParams
-    {
-        TextureSlot texture; // sRGB
+        friend constexpr bool operator==(const Hooks &, const Hooks &) = default;
     };
 
     // KHR_materials_transmission: the fraction of light the surface lets through.
@@ -114,6 +110,13 @@ namespace prep
         std::array<float, 3> attenuation_color = { 1.0f, 1.0f, 1.0f }; // linear, in [0, 1]
     };
 
+    // Baked lighting multiplies the lit result (scene::Material::lightmap_texture). It is the last
+    // layer, so it darkens what every other one adds.
+    struct LightmapParams
+    {
+        TextureSlot texture; // sRGB
+    };
+
     struct LayerInfo
     {
         Layer layer;
@@ -131,10 +134,10 @@ namespace prep
     // One row per layer, in Layer order. Adding a layer is a Layer value, its parameter block, a
     // row here, and its hooks in src/render/shaders/layers/ and the CPU shading table.
     inline constexpr std::array LAYERS = {
-        LayerInfo{ Layer::Lightmap, "lightmap", block_words<LightmapParams>(), Hooks{ .result = true } },
         LayerInfo{ Layer::Transmission, "transmission", block_words<TransmissionParams>(),
                    Hooks{ .surface = true, .lobe = true } },
         LayerInfo{ Layer::Volume, "volume", block_words<VolumeParams>(), Hooks{ .surface = true } },
+        LayerInfo{ Layer::Lightmap, "lightmap", block_words<LightmapParams>(), Hooks{ .result = true } },
     };
 
     constexpr bool layers_in_order()

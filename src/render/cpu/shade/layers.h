@@ -74,20 +74,6 @@ namespace shading
         return wide::volume_attenuation(layers.attenuation_color, layers.attenuation_distance, layers.path);
     }
 
-    // Baked lighting multiplies the lit result, emission included (shared/lightmap.slang).
-    struct LightmapHooks
-    {
-        static constexpr prep::Layer LAYER = prep::Layer::Lightmap;
-        static constexpr prep::Hooks HOOKS{ .result = true };
-
-        static real3 result(
-            const LayerInputs &in, const Surface & /*s*/, const SurfaceLayers & /*layers*/, const real3 &lit
-        ) noexcept
-        {
-            return wide::lightmap_result(lit, in.evaluated.color(LayerSlot::Lightmap));
-        }
-    };
-
     // The transmission factor at the lanes, which the Solid and Unlit styles read too.
     inline f32v transmission_of(const Evaluated &e) noexcept
     {
@@ -163,6 +149,20 @@ namespace shading
         }
     };
 
+    // Baked lighting multiplies the lit result, emission included (shared/lightmap.slang).
+    struct LightmapHooks
+    {
+        static constexpr prep::Layer LAYER = prep::Layer::Lightmap;
+        static constexpr prep::Hooks HOOKS{ .result = true };
+
+        static real3 result(
+            const LayerInputs &in, const Surface & /*s*/, const SurfaceLayers & /*layers*/, const real3 &lit
+        ) noexcept
+        {
+            return wide::lightmap_result(lit, in.evaluated.color(LayerSlot::Lightmap));
+        }
+    };
+
     template <class... Row> struct LayerTable
     {
         static constexpr uint32_t ALL = ((1U << static_cast<uint32_t>(Row::LAYER)) | ...);
@@ -172,9 +172,7 @@ namespace shading
             size_t i = 0;
             bool ok = sizeof...(Row) == prep::LAYERS.size();
             ((ok = ok && i < prep::LAYERS.size() && prep::LAYERS.at(i).layer == Row::LAYER &&
-                   prep::LAYERS.at(i).hooks.result == Row::HOOKS.result &&
-                   prep::LAYERS.at(i).hooks.surface == Row::HOOKS.surface &&
-                   prep::LAYERS.at(i).hooks.lobe == Row::HOOKS.lobe,
+                   prep::LAYERS.at(i).hooks == Row::HOOKS,
               ++i),
              ...);
             return ok;
@@ -248,7 +246,7 @@ namespace shading
     };
 
     // One row per prep::Layer, in its order.
-    using LayerRows = LayerTable<LightmapHooks, TransmissionHooks, VolumeHooks>;
+    using LayerRows = LayerTable<TransmissionHooks, VolumeHooks, LightmapHooks>;
     static_assert(LayerRows::matches_prep(), "the CPU layer table must list prep::LAYERS in order");
 
     inline constexpr uint32_t ALL_LAYERS = LayerRows::ALL;

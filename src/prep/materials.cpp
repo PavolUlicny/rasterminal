@@ -583,6 +583,10 @@ namespace prep
                 {
                     m_notes.add("transmission and volume need the metallic-roughness model, ignored", m_current);
                 }
+                if (!out.unlit)
+                {
+                    lightmap(material, out, sets);
+                }
                 if (out.alpha_class == AlphaClass::Mask ||
                     (out.blend_mode == BlendMode::Transmission && out.coverage == AlphaClass::Mask))
                 {
@@ -693,7 +697,7 @@ namespace prep
                 return phong.diffuse_texture;
             }
 
-            // Normal, occlusion, emission and the lightmap layer, which only lit materials read.
+            // Normal, occlusion and emission, which only lit materials read.
             void lighting_slots(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
             {
                 const scene::TextureRef &normal = material.normal_texture;
@@ -737,12 +741,6 @@ namespace prep
                 out.emissive = { std::min(emissive.x * strength, max), std::min(emissive.y * strength, max),
                                  std::min(emissive.z * strength, max) };
                 out.emissive_texture = scene_slot(material.emissive_texture, Channel::R, true, sets);
-
-                const TextureSlot lightmap = scene_slot(material.lightmap_texture, Channel::R, true, sets);
-                if (lightmap.present())
-                {
-                    add_layer(out, Layer::Lightmap, LightmapParams{ lightmap });
-                }
             }
 
             // Blocks follow each other in Layer order from layer_offset, so a material adds its
@@ -982,6 +980,15 @@ namespace prep
                 // thickness already stands for.
                 out.double_sided = false;
                 return true;
+            }
+
+            void lightmap(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            {
+                const TextureSlot texture = scene_slot(material.lightmap_texture, Channel::R, true, sets);
+                if (texture.present())
+                {
+                    add_layer(out, Layer::Lightmap, LightmapParams{ texture });
+                }
             }
 
             float max_texel_of(const TextureSlot &slot)

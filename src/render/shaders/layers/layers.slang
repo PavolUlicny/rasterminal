@@ -31,9 +31,9 @@ Slot layer_slot(LayerInputs in, uint at, bool srgb)
     return slot;
 }
 
-#include "layers/lightmap.slang"
 #include "layers/transmission.slang"
 #include "layers/volume.slang"
+#include "layers/lightmap.slang"
 
 // What the hooks read: the material's layer mask and what the layers sampled. Every texture read
 // happens in fetch_layers, before lighting, so no hook keeps the pixel's triangle live through
@@ -41,17 +41,17 @@ Slot layer_slot(LayerInputs in, uint at, bool srgb)
 struct LayerValues
 {
     uint mask;
-    float3 lightmap;
     float transmission;
     float thickness;
     uint volume; // the volume's block
+    float3 lightmap;
 };
 
 // prep::Layer values: a material has layer k when bit k of its mask is set.
-static const uint LAYER_LIGHTMAP = 0;
-static const uint LAYER_TRANSMISSION = 1;
-static const uint LAYER_VOLUME = 2;
-static const uint LAYER_WORDS[3] = { LIGHTMAP_WORDS, TRANSMISSION_WORDS, VOLUME_WORDS };
+static const uint LAYER_TRANSMISSION = 0;
+static const uint LAYER_VOLUME = 1;
+static const uint LAYER_LIGHTMAP = 2;
+static const uint LAYER_WORDS[3] = { TRANSMISSION_WORDS, VOLUME_WORDS, LIGHTMAP_WORDS };
 
 // The first word of `layer`'s block: the blocks of the material's layers follow each other from
 // its offset in prep::Layer order, as prep::layer_block finds them.
@@ -69,14 +69,10 @@ LayerValues fetch_layers(LayerInputs in)
 {
     LayerValues values;
     values.mask = in.mask;
-    values.lightmap = float3(1.0, 1.0, 1.0);
     values.transmission = 0.0;
     values.thickness = 0.0;
     values.volume = 0;
-    if (has_layer(in.mask, LAYER_LIGHTMAP))
-    {
-        values.lightmap = lightmap_fetch(in, layer_block(in, LAYER_LIGHTMAP));
-    }
+    values.lightmap = float3(1.0, 1.0, 1.0);
     if (has_layer(in.mask, LAYER_TRANSMISSION))
     {
         values.transmission = transmission_fetch(in, layer_block(in, LAYER_TRANSMISSION));
@@ -85,6 +81,10 @@ LayerValues fetch_layers(LayerInputs in)
     {
         values.volume = layer_block(in, LAYER_VOLUME);
         values.thickness = volume_fetch(in, values.volume);
+    }
+    if (has_layer(in.mask, LAYER_LIGHTMAP))
+    {
+        values.lightmap = lightmap_fetch(in, layer_block(in, LAYER_LIGHTMAP));
     }
     return values;
 }

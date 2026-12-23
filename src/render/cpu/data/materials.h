@@ -60,9 +60,9 @@ namespace render::cpu
     // core slots.
     enum class LayerSlot : uint8_t
     {
-        Lightmap,
         Transmission,
         Thickness,
+        Lightmap,
         Count
     };
     inline constexpr size_t LAYER_SLOTS = static_cast<size_t>(LayerSlot::Count);

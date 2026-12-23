@@ -280,16 +280,6 @@ namespace render::cpu
             {
                 throw std::out_of_range("a material's layer blocks lie past the layer table");
             }
-            if (prep::has_layer(material, prep::Layer::Lightmap))
-            {
-                const auto params = block_params<prep::LightmapParams>(material, table, prep::Layer::Lightmap);
-                // The hook samples the slot unconditionally; prep adds the layer only for a texture.
-                if (!params.texture.present())
-                {
-                    throw std::out_of_range("a material's lightmap block names no texture");
-                }
-                out.at(slot_index(LayerSlot::Lightmap)) = params.texture;
-            }
             if (prep::has_layer(material, prep::Layer::Transmission))
             {
                 out.at(slot_index(LayerSlot::Transmission)) =
@@ -299,6 +289,16 @@ namespace render::cpu
             {
                 out.at(slot_index(LayerSlot::Thickness)) =
                     block_params<prep::VolumeParams>(material, table, prep::Layer::Volume).thickness_texture;
+            }
+            if (prep::has_layer(material, prep::Layer::Lightmap))
+            {
+                const auto params = block_params<prep::LightmapParams>(material, table, prep::Layer::Lightmap);
+                // The hook samples the slot unconditionally; prep adds the layer only for a texture.
+                if (!params.texture.present())
+                {
+                    throw std::out_of_range("a material's lightmap block names no texture");
+                }
+                out.at(slot_index(LayerSlot::Lightmap)) = params.texture;
             }
             return out;
         }
