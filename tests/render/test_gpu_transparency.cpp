@@ -18,6 +18,7 @@
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/mixed_scene.h"
 #include "tests/render/refraction_cases.h"
 #include "tests/render/transmission_materials.h"
 
@@ -873,6 +874,34 @@ TEST(gpu_transparency, transmission_after_a_lightmap)
     const D3 want =
         display(composite({ unlit_transmission(color, 0.5, 1.0) }, { 0.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0 }), BACKGROUND);
     expect_codes(pixels_of(gpu.render(f)).at(CX, CY), want, 1, "transmission after a lightmap");
+}
+
+// A layer slot that reads alpha takes the sRGB view of an image preparation gave no linear one.
+TEST(gpu_transparency, transmission_through_an_srgb_images_alpha)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene;
+    scene.meshes = { square(-2.0) };
+    const D3 color = { 0.25, 0.5, 0.75 };
+    const uint32_t texture = mixed_scene::add_texture(
+        scene, mixed_scene::image_of(
+                   1, 1, prep::TexelFormat::RGBA8, true, [](double, double) { return std::array{ 1.0, 1.0, 1.0, 0.4 }; }
+               )
+    );
+    scene.materials = { transmissive(unlit(color), 0.0f, prep::AlphaClass::Opaque, scene) };
+    scene.layer_table.clear();
+    render_test::append_block(
+        scene.layer_table,
+        prep::TransmissionParams{ .texture = mixed_scene::slot(texture, prep::Channel::A), .factor = 0.5f }
+    );
+    upload(gpu, scene);
+    frame::FrameDesc f = frame_of(BACKGROUND);
+    f.look.style = frame::Style::Unlit;
+    add_draw(f, 0, 0, frame::DrawClass::Blend);
+    const D3 want =
+        display(composite({ unlit_transmission(color, 0.2, 1.0) }, { 0.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0 }), BACKGROUND);
+    expect_codes(pixels_of(gpu.render(f)).at(CX, CY), want, 1, "transmission from alpha");
 }
 
 // The Solid style shows transmission as its own color over the background, unrefracted and

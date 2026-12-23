@@ -21,7 +21,9 @@ Slot layer_slot(LayerInputs in, uint at, bool srgb)
     if (texture < in.texture_count)
     {
         const uint4 views = texture_table[texture];
-        slot.info.x = srgb ? views.x : views.y;
+        // Alpha reads the same through either view, so preparation asks for neither on its behalf.
+        const bool either = slot.info.w == CHANNEL_A && views.y == NONE;
+        slot.info.x = srgb || either ? views.x : views.y;
         slot.info.y = views.z;
     }
     slot.u_row = float4(asfloat(layer_table[at + 2]), asfloat(layer_table[at + 3]), asfloat(layer_table[at + 4]), 0.0);
