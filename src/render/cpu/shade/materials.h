@@ -22,6 +22,24 @@ namespace shading
         return { v.x, v.y, v.z };
     }
 
+    // Room for a batch's texels, left unset: zeroing every slot costs more than reading the few texels
+    // most programs have. A union does not run its members' initializers.
+    class Texels
+    {
+      public:
+        Texels() noexcept {}
+        // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access): the union has one member
+        [[nodiscard]] real4 &operator[](size_t texel) noexcept { return m_at[texel]; }
+        [[nodiscard]] const real4 &operator[](size_t texel) const noexcept { return m_at[texel]; }
+        // NOLINTEND(cppcoreguidelines-pro-type-union-access)
+
+      private:
+        union
+        {
+            real4 m_at[SHADE_SLOTS];
+        };
+    };
+
     // Reads each texture of a batch's program once, and hands texels out by the slots they serve.
     class Evaluated
     {
@@ -149,7 +167,7 @@ namespace shading
                 return;
             }
             texture::sample_rgba8(
-                group.sampler, images, at, group.count, m_program.decode >> group.first, words, m_texel + group.first
+                group.sampler, images, at, group.count, m_program.decode >> group.first, words, &m_texel[group.first]
             );
         }
 
@@ -157,7 +175,7 @@ namespace shading
         const ShadeProgram &m_program;
         const TriangleLanes &m_triangles;
         // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
-        real4 m_texel[SHADE_SLOTS];
+        Texels m_texel;
     };
 
     // The base color, which unlit materials show: the factor times the texture times the vertex color.
