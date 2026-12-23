@@ -113,7 +113,10 @@ namespace
     {
         std::vector<uint32_t> out = float_inputs();
         std::erase_if(out, [](uint32_t u) { return !(as_float(u) >= -0x1p31f && as_float(u) < 0x1p31f); });
-        out.resize(out.size() - (out.size() % 8));
+        while (out.size() % 8 != 0)
+        {
+            out.push_back(out.front());
+        }
         return out;
     }
 
