@@ -156,12 +156,33 @@ jobs:
               build_type: Debug,
               portable: OFF,
             }
-          # clang-cl defines _MSC_VER but compiles the vector-extension SIMD code.
           - {
               os: windows-latest,
               label: clang-cl,
               build_type: Release,
+              portable: OFF,
+              toolset: ClangCL,
+            }
+          - {
+              os: windows-latest,
+              label: clang-cl,
+              build_type: Debug,
+              portable: OFF,
+              toolset: ClangCL,
+            }
+          - {
+              os: windows-latest,
+              label: clang-cl static-crt,
+              build_type: Release,
               portable: ON,
+              toolset: ClangCL,
+              msvc_runtime: MultiThreaded,
+            }
+          - {
+              os: windows-11-arm,
+              label: clang-cl,
+              build_type: Release,
+              portable: OFF,
               toolset: ClangCL,
             }
           # No release ships for Windows on arm64, but the MSVC NEON code has no other coverage.
@@ -520,6 +541,12 @@ jobs:
           - { os: ubuntu-latest, name: linux i686 gcc, kind: linux, cc: gcc, cxx: g++ }
           - { os: ubuntu-latest, name: linux i686 clang, kind: linux, cc: clang, cxx: clang++ }
           - { os: windows-latest, name: windows Win32 msvc, kind: win32 }
+          - {
+              os: windows-latest,
+              name: windows Win32 clang-cl,
+              kind: win32,
+              args: -T ClangCL -DRASTERMINAL_PORTABLE=ON,
+            }
 
     steps:
       - uses: actions/checkout@v6
@@ -551,7 +578,7 @@ jobs:
       - name: Build + ctest (Win32)
         if: matrix.kind == 'win32'
         run: |
-          cmake -B build -A Win32
+          cmake -B build -A Win32 ${{ matrix.args }}
           cmake --build build --config Release -j --target rasterminal rasterminal_tests
           ctest --timeout 3600 --test-dir build -C Release --output-on-failure
 
