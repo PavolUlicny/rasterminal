@@ -30,14 +30,6 @@ namespace render::cpu::HWY_NAMESPACE
             words[1] = scalar::unorm10x3_pack(scalar::real3(t[0], t[1], t[2]));
         }
 
-        void downsample(uint32_t *texels, const BackdropLevel *levels, uint32_t level) noexcept
-        {
-            for (uint32_t y = 0; y < levels[level].height; ++y)
-            {
-                tent_downsample_row(texels, levels[level - 1], levels[level], y, simd::lane_indices());
-            }
-        }
-
         void sample(
             const uint32_t *texels, const BackdropLevel *levels, uint32_t top, float x, float y, float lod, float *out
         ) noexcept
@@ -56,7 +48,7 @@ namespace render::cpu::HWY_NAMESPACE
     // NOLINTNEXTLINE(misc-use-internal-linkage)
     const checks::BackdropOps *backdrop_ops()
     {
-        static constexpr checks::BackdropOps ops{ &pack, &downsample, &sample };
+        static constexpr checks::BackdropOps ops{ &pack, &sample };
         return &ops;
     }
 } // namespace render::cpu::HWY_NAMESPACE

@@ -68,7 +68,7 @@ HOT = [
      "the ambient occlusion denoise weighs eight pixels' neighbors at a time"),
     (rf"^render::cpu::{LEVEL}::store_backdrop\(",
      "the backdrop resolve packs eight pixels' radiance and transmittance at a time"),
-    (rf"^render::cpu::{LEVEL}::tent_downsample_row\(",
+    (rf"^render::cpu::{LEVEL}::backdrop_mip_rows\(",
      "the backdrop's mips filter eight texels at a time"),
 ]
 

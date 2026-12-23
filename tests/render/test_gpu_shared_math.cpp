@@ -3,6 +3,7 @@
 #include "src/render/cpu/levels.h"
 #include "src/render/gpu/layer.h"
 #include "tests/render/cpu/backdrop_checks.h"
+#include "tests/render/cpu/mip_chain.h"
 #include "tests/render/cpu/probes.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
@@ -370,7 +371,9 @@ TEST(gpu_shared_math, backdrop_chain_and_samples_match_the_cpu)
     for (uint32_t k = 1; k <= top; ++k)
     {
         std::vector<uint32_t> cpu_texels = gpu_texels;
-        ops.downsample(cpu_texels.data(), layout.levels.data(), k);
+        render::cpu::checks::build_mip(
+            *render::cpu::available_kernels().front(), cpu_texels.data(), layout, k, layout.levels.at(k).height
+        );
         const render::BackdropLevel &l = layout.levels[k];
         for (uint32_t y = 0; y < l.height; ++y)
         {

@@ -129,6 +129,26 @@ namespace simd
         }
     }
 
+    SIMD_INLINE Pair<f32v> load_interleaved2(const float *p) noexcept
+    {
+        Pair<f32v> r;
+        for (int k = 0; k < detail::PARTS; ++k)
+        {
+            hn::LoadInterleaved2(detail::df, p + (2 * detail::lane(k)), r.first.v[k], r.second.v[k]);
+        }
+        return r;
+    }
+
+    SIMD_INLINE Pair<i32v> load_interleaved2(const int32_t *p) noexcept
+    {
+        Pair<i32v> r;
+        for (int k = 0; k < detail::PARTS; ++k)
+        {
+            hn::LoadInterleaved2(detail::di, p + (2 * detail::lane(k)), r.first.v[k], r.second.v[k]);
+        }
+        return r;
+    }
+
     SIMD_INLINE void store_interleaved2(int32_t *p, const i32v &a, const i32v &b) noexcept
     {
         for (int k = 0; k < detail::PARTS; ++k)

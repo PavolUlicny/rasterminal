@@ -5,6 +5,7 @@
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
 #include "tests/render/cpu/backdrop_checks.h"
+#include "tests/render/cpu/mip_chain.h"
 
 #include <algorithm>
 #include <array>
@@ -20,6 +21,7 @@ namespace
     using render::cpu::Kernels;
     using render::cpu::checks::backdrop_ops_at;
     using render::cpu::checks::BackdropOps;
+    using render::cpu::checks::build_mip;
     using Texel = std::array<float, 6>; // radiance, then transmittance
 
     // A full chain over a width x height level 0 in a buffer of its own size.
@@ -67,11 +69,11 @@ namespace
             return sample(ops, x, y, lod, top());
         }
 
-        void build_mips(const BackdropOps &ops)
+        void build_mips(const Kernels &level, uint32_t rows = 8)
         {
             for (uint32_t k = 1; k <= top(); ++k)
             {
-                ops.downsample(texels.data(), layout.levels.data(), k);
+                build_mip(level, texels.data(), layout, k, rows);
             }
         }
     };
@@ -198,7 +200,7 @@ TEST(backdrop, tent_reaches_the_last_row_and_column_of_odd_levels)
         const BackdropOps &ops = backdrop_ops_at(*level);
         Chain c(5, 3);
         c.put(ops, 0, 4, 2, { 64.0f, 64.0f, 64.0f, 1.0f, 1.0f, 1.0f });
-        c.build_mips(ops);
+        c.build_mips(*level);
         const float code = std::floor((1023.0f / 64.0f) + 0.5f) / 1023.0f;
         const Texel first = c.at(ops, 1, 0, 0);
         const Texel last = c.at(ops, 1, 1, 0);
@@ -219,8 +221,8 @@ TEST(backdrop, tent_matches_a_double_reference_on_odd_and_one_texel_levels)
 {
     // Each level against the tent of the level below as it decodes, computed in double: within half
     // a step of the packing plus the float sums.
-    const std::array<std::array<uint32_t, 2>, 6> sizes = {
-        { { 5, 3 }, { 7, 5 }, { 1, 5 }, { 3, 1 }, { 9, 9 }, { 2, 7 } }
+    const std::array<std::array<uint32_t, 2>, 7> sizes = {
+        { { 5, 3 }, { 7, 5 }, { 1, 5 }, { 3, 1 }, { 9, 9 }, { 2, 7 }, { 35, 19 } }
     };
     for (const Kernels *level : render::cpu::available_kernels())
     {
@@ -235,7 +237,7 @@ TEST(backdrop, tent_matches_a_double_reference_on_odd_and_one_texel_levels)
                     c.put(ops, 0, x, y, pattern(x, y));
                 }
             }
-            c.build_mips(ops);
+            c.build_mips(*level);
             for (uint32_t k = 1; k <= c.top(); ++k)
             {
                 const BackdropLevel &source = c.layout.levels[k - 1];
@@ -282,6 +284,40 @@ TEST(backdrop, tent_matches_a_double_reference_on_odd_and_one_texel_levels)
     }
 }
 
+TEST(backdrop, mip_rows_do_not_depend_on_the_split)
+{
+    // Widths on both sides of whole vectors, and rows shared between calls.
+    const std::array<std::array<uint32_t, 2>, 4> sizes = { { { 35, 19 }, { 64, 6 }, { 49, 40 }, { 33, 33 } } };
+    for (const std::array<uint32_t, 2> &size : sizes)
+    {
+        std::vector<uint32_t> want;
+        for (const Kernels *level : render::cpu::available_kernels())
+        {
+            const BackdropOps &ops = backdrop_ops_at(*level);
+            Chain c(size[0], size[1]);
+            for (uint32_t y = 0; y < size[1]; ++y)
+            {
+                for (uint32_t x = 0; x < size[0]; ++x)
+                {
+                    c.put(ops, 0, x, y, pattern(x, y));
+                }
+            }
+            for (const uint32_t rows : { size[1], 1U, 3U })
+            {
+                c.build_mips(*level, rows);
+                if (want.empty())
+                {
+                    want = c.texels;
+                }
+                if (c.texels != want)
+                {
+                    ASSERT_FAIL(where(*level, std::to_string(size[0]) + " wide, rows a call: " + std::to_string(rows)));
+                }
+            }
+        }
+    }
+}
+
 TEST(backdrop, sample_at_level_boundaries)
 {
     for (const Kernels *level : render::cpu::available_kernels())
@@ -295,7 +331,7 @@ TEST(backdrop, sample_at_level_boundaries)
                 c.put(ops, 0, x, y, pattern(x, y));
             }
         }
-        c.build_mips(ops);
+        c.build_mips(*level);
         ASSERT_EQ(c.top(), 2U);
         const Texel level0 = c.sample(ops, 2.25f, 1.5f, 0.0f);
         const Texel level1 = c.sample(ops, 2.25f, 1.5f, 1.0f);

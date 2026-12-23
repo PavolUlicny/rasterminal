@@ -782,6 +782,42 @@ TEST(simd, rows_move_between_memory_and_lanes)
     }
 }
 
+// NaN payloads and signed zeros pass through unchanged.
+TEST(simd, load_interleaved2_splits_every_second_value)
+{
+    std::array<float, 16> floats{};
+    std::array<int32_t, 16> ints{};
+    for (size_t i = 0; i < floats.size(); ++i)
+    {
+        floats.at(i) = static_cast<float>(i) - 7.5f;
+        ints.at(i) = static_cast<int32_t>(i * 0x11111111u);
+    }
+    floats[3] = -0.0f;
+    floats[6] = std::bit_cast<float>(0x7fc12345u);
+    floats[15] = std::bit_cast<float>(0xffd00001u);
+    for (const Edge edge : { Edge::Start, Edge::End })
+    {
+        const GuardedArray<float> guarded_f(floats, edge);
+        const GuardedArray<int32_t> guarded_i(ints, edge);
+        for (const Kernels *level : render::cpu::available_kernels())
+        {
+            const SimdOps &ops = simd_ops_at(*level);
+            std::array<float, 16> got_f{};
+            std::array<int32_t, 16> got_i{};
+            ops.load_interleaved2_f32(guarded_f.data(), got_f.data());
+            ops.load_interleaved2_i32(guarded_i.data(), got_i.data());
+            for (size_t lane = 0; lane < 8; ++lane)
+            {
+                for (size_t k = 0; k < 2; ++k)
+                {
+                    ASSERT_EQ(bits(got_f.at((k * 8) + lane)), bits(floats.at((2 * lane) + k)));
+                    ASSERT_EQ(got_i.at((k * 8) + lane), ints.at((2 * lane) + k));
+                }
+            }
+        }
+    }
+}
+
 TEST(simd, interleaved_and_packed_pairs)
 {
     const std::array<int32_t, 8> a = { 0, 1, 65535, 0, 300, 32768, 7, 65535 };

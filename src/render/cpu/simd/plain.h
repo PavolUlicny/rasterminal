@@ -450,6 +450,16 @@ namespace simd
             std::memcpy(to(i), row, sizeof row);
         }
     }
+    SIMD_INLINE Pair<f32v> load_interleaved2(const float *p) noexcept
+    {
+        return { detail::lanes<f32v>([p](int i) { return p[2 * i]; }),
+                 detail::lanes<f32v>([p](int i) { return p[(2 * i) + 1]; }) };
+    }
+    SIMD_INLINE Pair<i32v> load_interleaved2(const int32_t *p) noexcept
+    {
+        return { detail::lanes<i32v>([p](int i) { return p[2 * i]; }),
+                 detail::lanes<i32v>([p](int i) { return p[(2 * i) + 1]; }) };
+    }
     SIMD_INLINE void store_interleaved2(int32_t *p, const i32v &a, const i32v &b) noexcept
     {
         for (int i = 0; i < LANES; ++i)

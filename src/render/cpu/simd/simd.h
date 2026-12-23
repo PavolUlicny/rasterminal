@@ -25,7 +25,8 @@
 //   load_pairs(at) puts at(i)[0] in `first` and at(i)[1] in `second`, for int32_t.
 //   store_rows8(to, column) writes lane i of the 8 columns to the 32 bytes from to(i) on, a void *.
 //   Where two rows overlap, the order of their writes is unspecified.
-// - store_interleaved2(p, a, b) writes a's lane i to p[2 i] and b's to p[2 i + 1].
+// - store_interleaved2(p, a, b) writes a's lane i to p[2 i] and b's to p[2 i + 1], and
+//   load_interleaved2(p) reads them back as `first` and `second`. p needs no alignment.
 // - store_compressed(p, a, m) writes the lanes m selects from p on, in order. It may write up to
 //   LANES elements whatever m is.
 // - Lane i of gather_pair(base, index) is base[index[i]] in `first` and base[index[i] + 1] in `second`.

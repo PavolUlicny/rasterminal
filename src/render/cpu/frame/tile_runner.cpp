@@ -5,6 +5,7 @@
 #include "src/render/cpu/data/fragments.h"
 #include "src/render/cpu/data/frame.h"
 #include "src/render/cpu/data/output.h"
+#include "src/render/cpu/data/scratch.h"
 #include "src/render/cpu/data/tile.h"
 #include "src/render/cpu/data/triangles.h"
 #include "src/render/cpu/frame/frame_plan.h"
@@ -188,6 +189,8 @@ namespace render::cpu
         for (SlotScratch &slot : m_slots)
         {
             slot.begin(*job.plan);
+            const bool mips = job.plan->refracts && job.inputs->backdrop->built_top > 0;
+            fit(slot.mip_rows, mips ? MipScratch::floats_for(job.inputs->backdrop->levels.at(1).width) : 0);
         }
         for (const Step step : job.plan->sequence())
         {
@@ -477,7 +480,10 @@ namespace render::cpu
                 [this, &backdrop, k](size_t first, size_t end, size_t slot)
                 {
                     const Clock::time_point begin = Clock::now();
-                    m_kernels.backdrop_mip_rows(backdrop, k, static_cast<uint32_t>(first), static_cast<uint32_t>(end));
+                    m_kernels.backdrop_mip_rows(
+                        backdrop, k, static_cast<uint32_t>(first), static_cast<uint32_t>(end),
+                        { .floats = m_slots[slot].mip_rows.data() }
+                    );
                     m_slots[slot].time(Pass::BackdropMips) += ms_between(begin, Clock::now());
                 }
             );

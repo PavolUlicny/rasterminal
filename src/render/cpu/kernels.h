@@ -10,6 +10,7 @@
 #include "src/render/cpu/data/materials.h"
 #include "src/render/cpu/data/output.h"
 #include "src/render/cpu/data/scene.h"
+#include "src/render/cpu/data/scratch.h"
 #include "src/render/cpu/data/tile.h"
 
 #include <cstddef>
@@ -87,9 +88,11 @@ namespace render::cpu
         void (*store_backdrop)(const FrameInputs &frame, const TileJob &job, const TilePlanes &planes) noexcept =
             nullptr;
         // Fills rows [first, end) of the backdrop's level `level` from the level below, which must
-        // be complete, with the tent kernel (tent_downsample_row).
-        void (*backdrop_mip_rows)(const Backdrop &backdrop, uint32_t level, uint32_t first, uint32_t end) noexcept =
-            nullptr;
+        // be complete, with the tent kernel (tent_combine). `scratch` has room for the level's
+        // width.
+        void (*backdrop_mip_rows)(
+            const Backdrop &backdrop, uint32_t level, uint32_t first, uint32_t end, const MipScratch &scratch
+        ) noexcept = nullptr;
         // Composites the tile's samples from `planes`: the exposure, the tone mapper and the
         // background (the environment's radiance through what T lets through). With TransmittanceG
         // null, T is gray in TransmittanceR and pixels without geometry are empty; with it set,

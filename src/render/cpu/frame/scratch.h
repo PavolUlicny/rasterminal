@@ -98,6 +98,8 @@ namespace render::cpu
         std::vector<Fragment> fragments;
         std::vector<uint32_t> order;
         std::vector<FragmentExtras> extras;
+        // MipScratch's floats for the backdrop's widest built mip, while frames refract.
+        LaneVector<float> mip_rows;
         bool truncated = false;          // this frame dropped fragments of a row past the cap
         std::array<double, PASSES> ms{}; // this frame's, by pass
 

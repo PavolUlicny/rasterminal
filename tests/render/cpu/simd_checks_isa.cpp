@@ -314,6 +314,18 @@ namespace render::cpu::HWY_NAMESPACE
             }
             simd::store_rows8([rows](int l) SIMD_LAMBDA -> void * { return rows[l]; }, column);
         }
+        void load_interleaved2_f32(const float *p, float *out) noexcept
+        {
+            const simd::Pair<f32v> pair = simd::load_interleaved2(p);
+            simd::storeu(out, pair.first);
+            simd::storeu(out + 8, pair.second);
+        }
+        void load_interleaved2_i32(const int32_t *p, int32_t *out) noexcept
+        {
+            const simd::Pair<i32v> pair = simd::load_interleaved2(p);
+            simd::storeu(out, pair.first);
+            simd::storeu(out + 8, pair.second);
+        }
         void store_interleaved2(int32_t *out, const int32_t *a, const int32_t *b) noexcept
         {
             simd::store_interleaved2(out, simd::loadu(a), simd::loadu(b));
@@ -439,6 +451,8 @@ namespace render::cpu::HWY_NAMESPACE
             .load_rows4 = &load_rows4,
             .load_pairs = &load_pairs,
             .store_rows8 = &store_rows8,
+            .load_interleaved2_f32 = &load_interleaved2_f32,
+            .load_interleaved2_i32 = &load_interleaved2_i32,
             .store_interleaved2 = &store_interleaved2,
             .store_compressed = &store_compressed,
             .pack16 = &pack16,

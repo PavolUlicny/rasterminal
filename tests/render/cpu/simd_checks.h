@@ -148,6 +148,9 @@ namespace render::cpu::checks
         void (*load_pairs)(const int32_t *const *rows, int32_t *out) noexcept = nullptr;
         // rows[i][c] = columns[8 c + i] for c below 8.
         void (*store_rows8)(uint32_t *const *rows, const uint32_t *columns) noexcept = nullptr;
+        // Lane i of out and out + 8 is p[2 i] and p[2 i + 1].
+        void (*load_interleaved2_f32)(const float *p, float *out) noexcept = nullptr;
+        void (*load_interleaved2_i32)(const int32_t *p, int32_t *out) noexcept = nullptr;
         // out[2 i] = a[i] and out[2 i + 1] = b[i].
         void (*store_interleaved2)(int32_t *out, const int32_t *a, const int32_t *b) noexcept = nullptr;
         // The lanes of `a` where mask[i] < 0, in order from out on.
