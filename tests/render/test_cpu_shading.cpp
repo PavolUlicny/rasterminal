@@ -1070,10 +1070,17 @@ namespace
         }
     };
 
+    // How far a bilinear sample of an RGBA8 image, whose four texels differ by at most `range`, may lie
+    // from the exact one: coordinates round to 1/256 texel on both axes, linear texels split their rows
+    // in 255ths, and weights and products round to 1/32767 (src/render/cpu/simd/texel.h).
+    double filter_bound(double range, bool srgb)
+    {
+        return (range / 256.0) + (srgb ? 0.015 / 255.0 : range / 514.0) + (3.0 / 32767.0);
+    }
+
     // RGB of every lane of `coords` through each runnable level's texture probe, which must agree
-    // bit for bit: the baseline level reads texels one at a time and AVX2 with gathers.
-    std::vector<DVec>
-    probe_texture(const render::cpu::ShadeTexture &texture, const float *srgb, const ProbeCoords &coords)
+    // bit for bit.
+    std::vector<DVec> probe_texture(const render::cpu::ShadeTexture &texture, bool srgb, const ProbeCoords &coords)
     {
         std::vector<std::array<std::vector<float>, 3>> results;
         for (const render::cpu::Kernels *k : render::cpu::available_kernels())
@@ -1219,8 +1226,7 @@ TEST(cpu_shading, texture_taps_follow_the_wrap)
                 const std::unique_ptr<UploadedTexture> up = upload_texture(image, sampler);
                 for (const bool srgb : { false, true })
                 {
-                    const std::vector<DVec> got =
-                        probe_texture(*up->texture, srgb ? up->shade.srgb_table() : nullptr, coords);
+                    const std::vector<DVec> got = probe_texture(*up->texture, srgb, coords);
                     const auto value = [&](int64_t i, int64_t j)
                     {
                         const Pixel p = texel(wrap_texel(i, width, wrap_u), wrap_texel(j, height, wrap_v));
@@ -1244,7 +1250,12 @@ TEST(cpu_shading, texture_taps_follow_the_wrap)
                                           (value(i + 1, j + 1) * (a * b));
                         for (size_t c = 0; c < 3; ++c)
                         {
-                            if (std::abs(got[n].at(c) - want.at(c)) > 1e-6)
+                            const double left = value(i, j).at(c);
+                            const double right = value(i + 1, j).at(c);
+                            const double below = value(i, j + 1).at(c);
+                            const double across = value(i + 1, j + 1).at(c);
+                            const auto [low, high] = std::minmax({ left, right, below, across });
+                            if (std::abs(got[n].at(c) - want.at(c)) > filter_bound(linear ? high - low : 0.0, srgb))
                             {
                                 ASSERT_FAIL(
                                     "lane " + std::to_string(n) + " channel " + std::to_string(c) + ": " +
@@ -1292,7 +1303,7 @@ TEST(cpu_shading, texture_levels_keep_their_texels)
             }
         }
     }
-    const std::vector<DVec> got = probe_texture(*up->texture, up->shade.srgb_table(), coords);
+    const std::vector<DVec> got = probe_texture(*up->texture, true, coords);
     const auto bilinear = [&](uint32_t k, double s, double t)
     {
         const uint32_t n = size >> k;
@@ -1325,7 +1336,7 @@ TEST(cpu_shading, texture_levels_keep_their_texels)
         const DVec want = (bilinear(fine, s, t) * (1.0 - delta)) + (bilinear(coarse, s, t) * delta);
         for (size_t c = 0; c < 3; ++c)
         {
-            if (std::abs(got[n].at(c) - want.at(c)) > 1e-5)
+            if (std::abs(got[n].at(c) - want.at(c)) > 2.0 * filter_bound(1.0, true))
             {
                 ASSERT_FAIL(
                     "lane " + std::to_string(n) + " channel " + std::to_string(c) + ": " +
@@ -1364,7 +1375,7 @@ TEST(cpu_shading, last_texel_read_stays_in_the_image)
             ProbeCoords coords;
             coords.add(0.99f, 0.5f, 0.0f, 0.0f);
             coords.add(0.5f, 0.5f, 1.0f, 1.0f);
-            const std::vector<DVec> got = probe_texture(*up->texture, nullptr, coords);
+            const std::vector<DVec> got = probe_texture(*up->texture, false, coords);
             const double u = (dbl(coords.s[0]) * 3.0) - (filter == prep::Filter::Linear ? 0.5 : 0.0);
             const double a = filter == prep::Filter::Linear ? u - std::floor(u) : 0.0;
             const auto i = static_cast<int64_t>(std::floor(u));
@@ -1377,7 +1388,7 @@ TEST(cpu_shading, last_texel_read_stays_in_the_image)
             {
                 for (size_t c = 0; c < 3; ++c)
                 {
-                    ASSERT_NEAR(got[n].at(c), want.at(n).at(c), 1e-5);
+                    ASSERT_NEAR(got[n].at(c), want.at(n).at(c), filter_bound(90.0 / 255.0, false));
                 }
             }
         }
@@ -3215,14 +3226,38 @@ TEST(cpu_shading, mixed_materials)
         m.ior = 1.2f + step;
         scene.materials.push_back(m);
     }
+    // Images of a size each, which share a program, and float ones, whose filter reads one image a vector.
+    const std::array<uint32_t, 5> images = {
+        add_texture(
+            scene,
+            rgba8_image(
+                8, 4, [](uint32_t k, uint32_t x, uint32_t y)
+                { return Pixel{ static_cast<uint8_t>(x << (k + 5)), static_cast<uint8_t>(y << (k + 5)), 90, 255 }; }
+            )
+        ),
+        add_texture(scene, constant_image({ 200, 40, 90, 255 }, 1)),
+        3,
+        add_texture(scene, coordinate_image(8, 0.25f)),
+        add_texture(scene, coordinate_image(32, 0.75f)),
+    };
+    for (const uint32_t image : images)
+    {
+        prep::Material m = material({ 0.9f, 0.8f, 1.0f }, 0.5f, 0.9f);
+        m.base_color_texture.texture = image;
+        m.roughness_texture.texture = image;
+        m.roughness_texture.channel = static_cast<uint32_t>(prep::Channel::G);
+        scene.materials.push_back(m);
+    }
     const auto count = static_cast<uint32_t>(scene.materials.size());
     // The material of each column of pixels.
     std::array<uint32_t, width> owner{};
     // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): the same columns every run
     std::mt19937 random(11);
-    for (uint32_t x = 0; x < width;)
+    uint32_t runs = 0;
+    for (uint32_t x = 0; x < width; ++runs)
     {
-        const uint32_t m = random_below(random, count);
+        // Every material has a run of its own first.
+        const uint32_t m = runs < count ? runs : random_below(random, count);
         for (const uint32_t end = std::min(width, x + 1 + random_below(random, 3)); x < end; ++x)
         {
             owner.at(x) = m;

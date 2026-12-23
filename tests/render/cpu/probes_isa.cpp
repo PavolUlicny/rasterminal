@@ -25,6 +25,7 @@ namespace render::cpu::HWY_NAMESPACE
 #include "src/render/cpu/shade/shadow_lookup.h"
 #include "src/render/cpu/shade/stream.h"
 #include "src/render/cpu/texture/environment.h"
+#include "src/render/cpu/texture/sample.h"
 
     namespace
     {
@@ -895,7 +896,9 @@ namespace render::cpu::HWY_NAMESPACE
             }
         }
 
-        void texture_probe(const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays) noexcept
+        // Calls sample(coords, first, count) for the coordinates in channels 0 to 5 of `arrays`, LANES at a
+        // time.
+        template <class Sample> void each_coords(const SharedArrays &arrays, const Sample &sample) noexcept
         {
             for (size_t first = 0; first < arrays.count; first += LANES)
             {
@@ -908,21 +911,52 @@ namespace render::cpu::HWY_NAMESPACE
                         std::memcpy(in[c], arrays.in[c] + first, count * sizeof(float));
                     }
                 }
-                const texture::Coords coords{ simd::load(in[0]), simd::load(in[1]), simd::load(in[2]),
-                                              simd::load(in[3]), simd::load(in[4]), simd::load(in[5]) };
-                const wide::real4 v = texture::sample_image(texture, texture.words, coords, srgb != nullptr, srgb);
-                alignas(LANE_ALIGN) float out[3][LANES] = {};
-                simd::store(out[0], v.x);
-                simd::store(out[1], v.y);
-                simd::store(out[2], v.z);
-                for (size_t c = 0; c < 3; ++c)
-                {
-                    if (arrays.out[c] != nullptr)
-                    {
-                        std::memcpy(arrays.out[c] + first, out[c], count * sizeof(float));
-                    }
-                }
+                sample(
+                    texture::Coords{ simd::load(in[0]), simd::load(in[1]), simd::load(in[2]), simd::load(in[3]),
+                                     simd::load(in[4]), simd::load(in[5]) },
+                    first, count
+                );
             }
+        }
+
+        void put_channel(const SharedArrays &arrays, size_t channel, size_t first, size_t count, const f32v &v) noexcept
+        {
+            if (arrays.out[channel] != nullptr)
+            {
+                alignas(LANE_ALIGN) float lanes[LANES];
+                simd::store(lanes, v);
+                std::memcpy(arrays.out[channel] + first, lanes, count * sizeof(float));
+            }
+        }
+
+        void texture_probe(const ShadeTexture &texture, bool srgb, const SharedArrays &arrays) noexcept
+        {
+            each_coords(
+                arrays,
+                [&](const texture::Coords &coords, size_t first, size_t count) SIMD_LAMBDA
+                {
+                    const wide::real4 v = texture::sample_image(texture, texture.words, coords, srgb);
+                    put_channel(arrays, 0, first, count, v.x);
+                    put_channel(arrays, 1, first, count, v.y);
+                    put_channel(arrays, 2, first, count, v.z);
+                }
+            );
+        }
+
+        void
+        texture_channel_probe(const ShadeTexture &texture, prep::Channel channel, const SharedArrays &arrays) noexcept
+        {
+            each_coords(
+                arrays,
+                [&](const texture::Coords &coords, size_t first, size_t count) SIMD_LAMBDA
+                {
+                    const f32v v = texture::sample_channel(
+                        texture.sampler, texture::OneImage(texture), coords, channel,
+                        [words = texture.words](int /*lane*/) { return words; }
+                    );
+                    put_channel(arrays, 0, first, count, v);
+                }
+            );
         }
 
         void shadow_probe(const FrameInputs &frame, uint32_t map, const SharedArrays &arrays) noexcept
@@ -992,8 +1026,9 @@ namespace render::cpu::HWY_NAMESPACE
     // NOLINTNEXTLINE(misc-use-internal-linkage)
     const checks::Probes *probes()
     {
-        static constexpr checks::Probes table{ &shared_scalar, &shared_wide,  &environment_probe,
-                                               &texture_probe, &shadow_probe, &stream_probe };
+        static constexpr checks::Probes table{ &shared_scalar, &shared_wide,           &environment_probe,
+                                               &texture_probe, &texture_channel_probe, &shadow_probe,
+                                               &stream_probe };
         return &table;
     }
 } // namespace render::cpu::HWY_NAMESPACE

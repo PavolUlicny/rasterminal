@@ -494,3 +494,66 @@ TEST(cpu_programs, without_textures)
         ASSERT_TRUE(bare.at(0).opacity.texture == nullptr);
     }
 }
+
+// Materials whose textures are RGBA8 share a program whatever their images are, and another format keeps
+// a material to itself.
+TEST(cpu_programs, rgba8_images_share_programs)
+{
+    // From the color's and the roughness's images.
+    const auto mapped = [](const std::array<uint32_t, 2> &images)
+    {
+        prep::Material m;
+        m.base_color_texture = slot(images[0]);
+        m.roughness_texture = slot(images[1], prep::Channel::G);
+        return m;
+    };
+    const Uploaded u(scene_of({ mapped({ COLOR, SMALLER }), mapped({ SMALLER, COLOR }), mapped({ COLOR, SIXTEEN }),
+                                mapped({ LIKE_IT, SIXTEEN }) }));
+    const auto number = [&u](size_t m, Purpose purpose) { return u.binding(m, purpose).program; };
+    ASSERT_EQ(number(0, Purpose::Lit), number(1, Purpose::Lit));
+    ASSERT_TRUE(number(2, Purpose::Lit) != number(0, Purpose::Lit));
+    ASSERT_TRUE(number(2, Purpose::Lit) != number(3, Purpose::Lit));
+    // Unlit shading reads only the colors, which are all RGBA8.
+    ASSERT_EQ(number(2, Purpose::Unlit), number(0, Purpose::Unlit));
+    ASSERT_EQ(number(3, Purpose::Unlit), number(0, Purpose::Unlit));
+}
+
+// A group filters one channel alone when its one texel is RGBA8 and every slot reads that channel.
+TEST(cpu_programs, one_channel_groups)
+{
+    struct Case
+    {
+        const char *name;
+        prep::TextureSlot metallic;
+        prep::TextureSlot roughness;
+        bool one;
+    };
+    const prep::TextureSlot none;
+    const std::vector<Case> cases = {
+        { "one slot", slot(SMALLER, prep::Channel::B), none, true },
+        { "two slots of a channel", slot(SMALLER, prep::Channel::B), slot(SMALLER, prep::Channel::B), true },
+        { "two channels", slot(SMALLER, prep::Channel::B), slot(SMALLER, prep::Channel::G), false },
+        { "two texels", slot(COLOR, prep::Channel::B), slot(LIKE_IT, prep::Channel::B), false },
+        { "no single channel", slot(SMALLER, prep::Channel::Luminance), none, false },
+        { "another format", slot(SIXTEEN, prep::Channel::B), none, false },
+    };
+    for (const Case &c : cases)
+    {
+        prep::Material m;
+        m.metallic_texture = c.metallic;
+        m.roughness_texture = c.roughness;
+        const Uploaded u(scene_of({ m }));
+        const ShadeProgram &p = u.program(0, Purpose::Lit);
+        ASSERT_EQ(uint32_t{ p.groups }, 1U);
+        if (p.group[0].one_channel != c.one || (c.one && p.group[0].channel != prep::Channel::B))
+        {
+            ASSERT_FAIL(std::string(c.name) + (c.one ? " is not" : " is") + " one channel");
+        }
+    }
+    prep::Material colored;
+    colored.base_color_texture = slot(COLOR);
+    ASSERT_TRUE(!Uploaded(scene_of({ colored })).program(0, Purpose::Lit).group[0].one_channel);
+    prep::Material mapped;
+    mapped.normal_texture = slot(COLOR);
+    ASSERT_TRUE(!Uploaded(scene_of({ mapped })).program(0, Purpose::Lit).group[0].one_channel);
+}

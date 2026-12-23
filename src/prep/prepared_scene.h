@@ -155,6 +155,8 @@ namespace prep
         Wrap wrap_u = Wrap::Repeat;
         Wrap wrap_v = Wrap::Repeat;
         float anisotropy = 8.0f; // 1 turns it off; at most 8 on both backends
+
+        bool operator==(const Sampler &) const = default;
     };
 
     // An image read through a sampler, as glTF textures are. Several textures may share an

@@ -153,10 +153,14 @@ namespace render::cpu::checks
         void (*environment)(
             const ShadeEnvironment &environment, EnvironmentProbe probe, const SharedArrays &arrays
         ) noexcept = nullptr;
-        // Samples `texture` as a material slot does, through the sRGB table `srgb` unless it is
-        // null, at the coordinates in channels 0 to 5 of `arrays` (s, t, ds/dx, dt/dx, ds/dy and
+        // Samples `texture` as a material slot does, decoded from sRGB with `srgb`,
+        // at the coordinates in channels 0 to 5 of `arrays` (s, t, ds/dx, dt/dx, ds/dy and
         // dt/dy), and writes R, G and B to its channels 0 to 2.
-        void (*texture)(const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays) noexcept = nullptr;
+        void (*texture)(const ShadeTexture &texture, bool srgb, const SharedArrays &arrays) noexcept = nullptr;
+        // `channel`, R to A, of the RGBA8 `texture` at the same coordinates, as stored, written to channel 0.
+        void (*texture_channel)(
+            const ShadeTexture &texture, prep::Channel channel, const SharedArrays &arrays
+        ) noexcept = nullptr;
         // The filtered visibility shading reads from `frame.shadow_maps[map]` at the receivers in
         // `arrays`: the camera-relative position in channels 0 to 2, the normal before normal
         // mapping in 3 to 5 and the unit direction toward the light in 6 to 8, written to channel 0.

@@ -34,12 +34,7 @@ namespace render::cpu
     {
         const int32_t *words = nullptr;
         prep::TexelFormat format = prep::TexelFormat::RGBA8;
-        prep::Filter mag = prep::Filter::Linear;
-        prep::Filter min = prep::Filter::Linear;
-        prep::Filter mip = prep::Filter::Linear;
-        prep::Wrap wrap_u = prep::Wrap::Repeat;
-        prep::Wrap wrap_v = prep::Wrap::Repeat;
-        float anisotropy = 1.0f; // the sampler's maximum ratio; 1 turns it off
+        prep::Sampler sampler; // its anisotropy is at least 1
         int32_t level_count = 0;
         int32_t width[MAX_TEXTURE_LEVELS] = {};
         int32_t height[MAX_TEXTURE_LEVELS] = {};
@@ -110,13 +105,12 @@ namespace render::cpu
     {
         uint8_t first = 0; // its texels, numbered as ShadeProgram::texel_of does
         uint8_t count = 0;
+        // Set for one RGBA8 texel of which every slot reads `channel` alone: the other channels
+        // are not filtered.
+        bool one_channel = false;
+        prep::Channel channel = prep::Channel::R;
         prep::TexelFormat format = prep::TexelFormat::RGBA8;
-        prep::Filter mag = prep::Filter::Linear;
-        prep::Filter min = prep::Filter::Linear;
-        prep::Filter mip = prep::Filter::Linear;
-        prep::Wrap wrap_u = prep::Wrap::Repeat;
-        prep::Wrap wrap_v = prep::Wrap::Repeat;
-        float anisotropy = 1.0f;
+        prep::Sampler sampler;
         uint32_t slots = 0;      // a bit per slot its texels serve
         uint32_t uv_set = 0;     // indexes ShadeInstance::uvs
         float transform[6] = {}; // prep::TextureSlot::transform
@@ -151,7 +145,8 @@ namespace render::cpu
         prep::Channel channel[SHADE_SLOTS] = {}; // R in the slots that read a color
         uint32_t decode = 0;                     // a bit per texel decoded from sRGB
         TexelGroup group[SHADE_SLOTS];
-        // The material's number plus 1 when it shares no vector with other materials, else 0.
+        // The number plus 1 of a material with a texture that is not RGBA8, which shares no vector with
+        // other materials, else 0.
         uint32_t only = 0;
 
         bool operator==(const ShadeProgram &) const = default;

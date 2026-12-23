@@ -12,7 +12,7 @@
 
 #include "src/render/cpu/math/shared_math.h" // IWYU pragma: export
 #include "src/render/cpu/simd/simd.h"        // IWYU pragma: export
-#include "src/render/cpu/texture/sample.h"   // IWYU pragma: export
+#include "src/render/cpu/texture/half.h"     // IWYU pragma: export
 
 namespace environment
 {

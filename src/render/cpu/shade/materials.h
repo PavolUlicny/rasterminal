@@ -36,24 +36,11 @@ namespace shading
         ) noexcept
             : m_program(*batch.program), m_triangles(triangles)
         {
-            // The filter reads one image for a whole vector: ShadeProgram::only.
-            const MaterialBinding &binding = triangles.in[0]->material->binding[static_cast<size_t>(batch.purpose)];
             for (size_t g = 0; g < m_program.groups; ++g)
             {
-                const TexelGroup &group = m_program.group[g];
-                if ((group.slots & slots) == 0)
+                if ((m_program.group[g].slots & slots) != 0)
                 {
-                    continue;
-                }
-                const ShadeTexture &image = *frame.scene.group_sizes[binding.sizes + g].levels;
-                const texture::Coords at =
-                    reconstruct::texture_coords(group.transform, bary, triangles.uv[g][0], triangles.uv[g][1]);
-                for (size_t t = group.first; t < size_t{ group.first } + group.count; ++t)
-                {
-                    m_texel[t] = texture::sample_image(
-                        image, frame.scene.texels[binding.texels + t], at, ((m_program.decode >> t) & 1U) != 0,
-                        frame.scene.srgb_table
-                    );
+                    sample(frame.scene, batch.purpose, g, bary);
                 }
             }
         }
@@ -106,6 +93,65 @@ namespace shading
         static constexpr size_t index_of(CoreSlot slot) { return slot_index(slot); }
         static constexpr size_t index_of(LayerSlot slot) { return slot_index(slot); }
         static constexpr size_t index_of(size_t slot) { return slot; }
+
+        // Reads the texels of group `g`.
+        SIMD_INLINE void sample(const ScenePart &scene, Purpose purpose, size_t g, const Barycentrics &bary) noexcept
+        {
+            const TexelGroup &group = m_program.group[g];
+            const texture::Coords at =
+                reconstruct::texture_coords(group.transform, bary, m_triangles.uv[g][0], m_triangles.uv[g][1]);
+            const auto binding = [&](size_t l) -> const MaterialBinding &
+            { return m_triangles.in[l]->material->binding[static_cast<size_t>(purpose)]; };
+            if (m_triangles.one_material)
+            {
+                const ShadeTexture &image = *scene.group_sizes[binding(0).sizes + g].levels;
+                const int32_t *const *words = scene.texels + binding(0).texels + group.first;
+                if (group.format != prep::TexelFormat::RGBA8)
+                {
+                    for (size_t t = 0; t < group.count; ++t)
+                    {
+                        m_texel[group.first + t] = texture::sample_image(image, words[t], at, false);
+                    }
+                    return;
+                }
+                filter(
+                    group, texture::OneImage(image), at,
+                    [words](size_t t) { return [of = words[t]](int /*lane*/) { return of; }; }
+                );
+                return;
+            }
+            // Only RGBA8 materials share a vector (ShadeProgram::only).
+            std::array<std::array<const int32_t *, LANES>, SHADE_SLOTS> words;
+            for (size_t l = 0; l < LANES; ++l)
+            {
+                for (size_t t = 0; t < group.count; ++t)
+                {
+                    words[t][l] = scene.texels[binding(l).texels + group.first + t];
+                }
+            }
+            filter(
+                group,
+                texture::LaneImages(
+                    [&](size_t l) -> const GroupSize & { return scene.group_sizes[binding(l).sizes + g]; }
+                ),
+                at, [&words](size_t t) { return [of = words[t].data()](int lane) { return of[lane]; }; }
+            );
+        }
+
+        template <class Images, class Words>
+        SIMD_INLINE void
+        filter(const TexelGroup &group, const Images &images, const texture::Coords &at, const Words &words) noexcept
+        {
+            if (group.one_channel)
+            {
+                m_texel[group.first] =
+                    real4(texture::sample_channel(group.sampler, images, at, group.channel, words(0)));
+                return;
+            }
+            texture::sample_rgba8(
+                group.sampler, images, at, group.count, m_program.decode >> group.first, words, m_texel + group.first
+            );
+        }
 
         // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members): lives for one batch
         const ShadeProgram &m_program;

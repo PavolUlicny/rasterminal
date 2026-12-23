@@ -85,8 +85,6 @@ namespace render::cpu
         [[nodiscard]] const ShadeEnvironment *environment(uint32_t index) const;
         [[nodiscard]] const float *brdf_table() const { return m_brdf.data(); }
         [[nodiscard]] int32_t brdf_size() const { return m_brdf_size; }
-        // Linear values of the 256 8-bit sRGB codes.
-        [[nodiscard]] const float *srgb_table() const { return m_srgb.data(); }
 
       private:
         std::vector<ShadeTexture> m_textures; // per scene texture
@@ -96,7 +94,6 @@ namespace render::cpu
         std::vector<ConvertedEnvironment> m_environments;
         std::vector<float> m_brdf;
         int32_t m_brdf_size = 0;
-        std::array<float, 256> m_srgb{};
         uint64_t m_bytes = 0;
     };
 

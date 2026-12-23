@@ -1,10 +1,12 @@
 #include "src/render/cpu/scene/programs.h"
 
 #include "src/prep/material.h"
+#include "src/prep/prepared_scene.h"
 #include "src/render/cpu/data/materials.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -53,9 +55,8 @@ namespace render::cpu
         {
             const auto levels = [&p](const int32_t *x, const int32_t *y)
             { return std::equal(x, x + p.level_count, y); };
-            return a.uv_set == b.uv_set && a.transform == b.transform && p.format == q.format && p.mag == q.mag &&
-                   p.min == q.min && p.mip == q.mip && p.wrap_u == q.wrap_u && p.wrap_v == q.wrap_v &&
-                   p.anisotropy == q.anisotropy && p.level_count == q.level_count && levels(p.width, q.width) &&
+            return a.uv_set == b.uv_set && a.transform == b.transform && p.format == q.format &&
+                   p.sampler == q.sampler && p.level_count == q.level_count && levels(p.width, q.width) &&
                    levels(p.height, q.height) && levels(p.first_texel, q.first_texel);
         }
 
@@ -74,6 +75,23 @@ namespace render::cpu
 
         // The texture each of a program's texels reads.
         using Sources = std::array<const ShadeTexture *, SHADE_SLOTS>;
+
+        // Sets TexelGroup::one_channel where the slots' `channel` allow it.
+        void mark_one_channel(TexelGroup &group, const prep::Channel (&channel)[SHADE_SLOTS])
+        {
+            const auto first = static_cast<size_t>(std::countr_zero(group.slots));
+            bool one = group.format == prep::TexelFormat::RGBA8 && group.count == 1 &&
+                       (group.slots & (COLOR_SLOTS | VECTOR_SLOTS)) == 0 && channel[first] <= prep::Channel::A;
+            for (size_t k = first; k < SHADE_SLOTS; ++k)
+            {
+                one = one && ((group.slots & bit(k)) == 0 || channel[k] == channel[first]);
+            }
+            if (one)
+            {
+                group.one_channel = true;
+                group.channel = channel[first];
+            }
+        }
 
         // Groups the textures of the slots in `read` by footprint and numbers their texels, a
         // group's next to each other, in the order of their first slots.
@@ -110,14 +128,7 @@ namespace render::cpu
                 TexelGroup &group = p.group[g];
                 if (g == p.groups)
                 {
-                    group = { .format = texture.format,
-                              .mag = texture.mag,
-                              .min = texture.min,
-                              .mip = texture.mip,
-                              .wrap_u = texture.wrap_u,
-                              .wrap_v = texture.wrap_v,
-                              .anisotropy = texture.anisotropy,
-                              .uv_set = slot.uv_set };
+                    group = { .format = texture.format, .sampler = texture.sampler, .uv_set = slot.uv_set };
                     std::ranges::copy(slot.transform, group.transform);
                     ++p.groups;
                 }
@@ -162,6 +173,10 @@ namespace render::cpu
                 {
                     p.texel_of[k] = static_cast<uint8_t>(p.group[place.at(k).first].first + place.at(k).second);
                 }
+            }
+            for (TexelGroup &group : std::span(p.group, p.groups))
+            {
+                mark_one_channel(group, p.channel);
             }
         }
 
@@ -225,8 +240,11 @@ namespace render::cpu
         Sources sources{};
         group_texels(p, slots_read(material, purpose), slots, textures, sources);
         p.needs = needs_of(p, material, purpose);
-        // The filter reads one texture for a whole vector.
-        p.only = p.groups != 0 ? number + 1 : 0;
+        // The filter of the other formats reads one image for a whole vector.
+        const bool shares = std::all_of(
+            p.group, p.group + p.groups, [](const TexelGroup &g) { return g.format == prep::TexelFormat::RGBA8; }
+        );
+        p.only = shares ? 0 : number + 1;
 
         const MaterialBinding out{ .program = intern(p),
                                    .sizes = static_cast<uint32_t>(m_sizes.size()),

@@ -217,17 +217,6 @@ namespace render::cpu
             }
         }
 
-        std::array<float, 256> srgb_decoding()
-        {
-            std::array<float, 256> table{};
-            for (size_t i = 0; i < table.size(); ++i)
-            {
-                const double c = static_cast<double>(i) / 255.0;
-                table.at(i) = static_cast<float>(c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4));
-            }
-            return table;
-        }
-
         const prep::TextureSlot &core_slot(const prep::Material &material, CoreSlot slot)
         {
             switch (slot)
@@ -684,7 +673,6 @@ namespace render::cpu
         m_environments.resize(scene.environments.size());
         m_brdf.assign(size_t{ table_size } * table_size * 2, 0.0f);
         m_brdf_size = static_cast<int32_t>(table_size);
-        m_srgb = srgb_decoding();
         // Conversion takes a few milliseconds even on one thread, too short for a progress bar.
         progress.begin("upload", 1);
         const size_t jobs = scene.environments.size() + (has_table ? 1 : 0);
@@ -728,12 +716,8 @@ namespace render::cpu
             const void *texels = image.texels.data();
             out.words = static_cast<const int32_t *>(texels);
             out.format = image.format;
-            out.mag = sampler.mag;
-            out.min = sampler.min;
-            out.mip = sampler.mip;
-            out.wrap_u = sampler.wrap_u;
-            out.wrap_v = sampler.wrap_v;
-            out.anisotropy = std::max(sampler.anisotropy, 1.0f);
+            out.sampler = sampler;
+            out.sampler.anisotropy = std::max(sampler.anisotropy, 1.0f);
             out.level_count = static_cast<int32_t>(image.levels.size());
             const uint32_t per_texel = texel_bytes(image.format);
             for (size_t k = 0; k < image.levels.size(); ++k)
@@ -1005,7 +989,6 @@ namespace render::cpu
         }
         out.lights.brdf_table = shade.brdf_table();
         out.lights.brdf_size = shade.brdf_size();
-        out.scene.srgb_table = shade.srgb_table();
         const ProgramTable &programs = shade.programs();
         out.scene.programs = programs.programs().data();
         out.scene.program_count = programs.programs().size();

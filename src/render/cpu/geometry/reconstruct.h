@@ -243,7 +243,12 @@ namespace reconstruct
         {
             const ShadeTexture &image = *read.texture;
             const texture::Coords c = texture_coords(read.transform, bc, u, v);
-            source = channel_of(texture::sample_image(image, image.words, c, false, nullptr), read.channel);
+            const bool one = image.format == prep::TexelFormat::RGBA8 && read.channel <= prep::Channel::A;
+            source = one ? texture::sample_channel(
+                               image.sampler, texture::OneImage(image), c, read.channel,
+                               [words = image.words](int /*lane*/) { return words; }
+                           )
+                         : channel_of(texture::sample_image(image, image.words, c, false), read.channel);
         }
         return wide::resolved_opacity(f32v(read.factor), source, bc.at(alpha));
     }
