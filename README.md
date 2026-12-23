@@ -100,7 +100,7 @@ ctest --preset release
 | Preset | Configuration |
 | --- | --- |
 | `release` | Release build tuned for the build machine |
-| `portable` | Release build without `-march=native`; on x86-64 it picks SSE2, SSE4 or AVX2 code at run time |
+| `portable` | Release build without `-march=native`; on x86 it picks SSE2, SSE4 or AVX2 code at run time |
 | `dist` | Portable release with static libstdc++ and libgcc on Linux |
 | `debug` | Debug build |
 | `reldbg` | Optimized build with debug symbols |

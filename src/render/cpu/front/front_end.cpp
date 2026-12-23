@@ -174,7 +174,7 @@ namespace render::cpu
         }
 
         // Clips the segment from `a` to `b` to the near plane and the guard band, as
-        // reconstruct::clip_segment does in the tile passes. False when nothing is left.
+        // reconstruct::element_of does in the tile passes. False when nothing is left.
         bool clip_segment(Clip &a, Clip &b, const FrontFrame &f) noexcept
         {
             const auto distances = [&f](const Clip &v)

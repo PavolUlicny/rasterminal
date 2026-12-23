@@ -1656,7 +1656,7 @@ TEST(cpu_front_end, compact_records)
     }
 }
 
-// Groups of eight of each kind, so whole 8-wide batches and mixed ones reject: back faces of a
+// Groups of eight of each kind, so whole vectors and mixed ones reject: back faces of a
 // culled draw, triangles behind the eye, off the frame inside and beyond the guard band, collinear
 // ones, ones whose vertices snap together, and ones between pixel centers.
 TEST(cpu_front_end, rejects)

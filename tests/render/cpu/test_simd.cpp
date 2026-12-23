@@ -799,7 +799,6 @@ TEST(simd, rows_move_between_memory_and_lanes)
     }
 }
 
-// NaN payloads and signed zeros pass through unchanged.
 // The lefts and the rights add up apart, in the order of the rows, and then together. The last row ends
 // two floats after its triples, where the process may not read on.
 TEST(simd, sum_triples_weighs_two_texels_of_each_row)
@@ -848,6 +847,7 @@ TEST(simd, sum_triples_weighs_two_texels_of_each_row)
     }
 }
 
+// NaN payloads and signed zeros pass through unchanged.
 TEST(simd, load_interleaved2_splits_every_second_value)
 {
     std::array<float, 16> floats{};

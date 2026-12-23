@@ -1462,9 +1462,6 @@ namespace shared_math_cases
               REFRACTION_EDGES,
               1.5e-6,
               0.0 },
-            // On the GPU the direction's error (refraction_direction's bound) scales with the path
-            // and also moves the length, which world_thickness takes from that direction. With the
-            // length's own error that reaches 5.2e-5 over the sampled inputs, whose paths reach 13.7.
             { SharedFn::WorldThickness,
               "world_thickness",
               14,

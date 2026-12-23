@@ -39,13 +39,13 @@ namespace
         std::array<std::vector<float>, 3> channels;
     };
 
-    // Evaluates fn on every input through one of the table's entry points.
     auto entry_of(const Kernels &k, bool wide)
     {
         const render::cpu::checks::Probes &probes = render::cpu::checks::probes_at(k);
         return wide ? probes.shared_wide : probes.shared_scalar;
     }
 
+    // Evaluates fn on every input through one of the probe table's entry points.
     Outputs evaluate(void (*entry)(SharedFn, const SharedArrays &) noexcept, SharedFn fn, const std::vector<Input> &in)
     {
         std::array<std::vector<float>, render::cpu::checks::SHARED_INPUTS> planar;

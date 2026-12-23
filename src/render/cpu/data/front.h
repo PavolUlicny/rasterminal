@@ -76,8 +76,8 @@ namespace render::cpu
     // A triangle clipped against the near plane and the guard band becomes a fan of at most this
     // many triangles.
     inline constexpr size_t MAX_FAN = 6;
-    // setup_triangles goes on only while `triangles` and `compact` each have room for this many
-    // records: a vector of triangles or a fan.
+    // The room `triangles` and `compact` each need when setup_triangles starts or goes on. At any
+    // level it holds a vector of triangles or a fan, so every call gets further.
     inline constexpr size_t SETUP_ROOM = MAX_LANES;
     static_assert(SETUP_ROOM >= MAX_FAN);
 
