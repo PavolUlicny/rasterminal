@@ -37,22 +37,6 @@ namespace prep
             return table;
         }
 
-        // Code k + 1 starts at the linear value of the encoded midpoint (k + 0.5) / 255, so the
-        // number of steps at or below a value is its nearest 8-bit sRGB code.
-        const std::array<float, 255> &srgb_steps()
-        {
-            static const std::array<float, 255> steps = []
-            {
-                std::array<float, 255> out{};
-                for (size_t k = 0; k < out.size(); ++k)
-                {
-                    out[k] = srgb_to_linear((static_cast<float>(k) + 0.5f) / 255.0f);
-                }
-                return out;
-            }();
-            return steps;
-        }
-
         // Positive floats below 2 in buckets of their top 16 bits (the exponent and 7 mantissa
         // bits), each holding the code of its smallest value. A bucket spans 2^-7 of its values,
         // closer than any two steps lie, so it holds at most one step.
@@ -62,7 +46,7 @@ namespace prep
         {
             static const std::array<uint8_t, SRGB8_BUCKETS> buckets = []
             {
-                const std::array<float, 255> &steps = srgb_steps();
+                const std::array<float, 255> &steps = srgb8_steps();
                 std::array<uint8_t, SRGB8_BUCKETS> out{};
                 for (size_t b = 0; b < out.size(); ++b)
                 {
@@ -476,6 +460,20 @@ namespace prep
         return 4;
     }
 
+    const std::array<float, 255> &srgb8_steps()
+    {
+        static const std::array<float, 255> steps = []
+        {
+            std::array<float, 255> out{};
+            for (size_t k = 0; k < out.size(); ++k)
+            {
+                out[k] = srgb_to_linear((static_cast<float>(k) + 0.5f) / 255.0f);
+            }
+            return out;
+        }();
+        return steps;
+    }
+
     uint8_t srgb8(float linear)
     {
         const auto bits = std::bit_cast<uint32_t>(linear);
@@ -489,7 +487,7 @@ namespace prep
             return UINT8_MAX;
         }
         const uint8_t code = srgb8_buckets()[bucket];
-        return code < UINT8_MAX && srgb_steps()[code] <= linear ? code + 1 : code;
+        return code < UINT8_MAX && srgb8_steps()[code] <= linear ? code + 1 : code;
     }
 
     float srgb_to_linear(float encoded)

@@ -6,6 +6,7 @@
 #include "src/prep/prepared_scene.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -17,8 +18,12 @@ namespace prep
     // The exact piecewise sRGB decode, not a gamma approximation.
     [[nodiscard]] float srgb_to_linear(float encoded);
 
-    // The nearest 8-bit sRGB code of a linear value: the number of codes k whose midpoint
-    // (k + 0.5) / 255 decodes to at most `linear`. Non-finite values become 0.
+    // Where each 8-bit sRGB code from 1 up starts in linear light: the decoded midpoint between it
+    // and the code below.
+    [[nodiscard]] const std::array<float, 255> &srgb8_steps();
+
+    // The nearest 8-bit sRGB code of a linear value: the number of srgb8_steps() at most `linear`.
+    // Non-finite values become 0.
     [[nodiscard]] uint8_t srgb8(float linear);
 
     // Round to nearest even; overflow becomes infinity.

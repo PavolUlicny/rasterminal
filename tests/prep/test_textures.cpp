@@ -263,14 +263,17 @@ TEST(prep_textures, box_filter_at_odd_sizes)
     ASSERT_EQ(static_cast<int>(at(mean.images[0], 1, 0, 0)[0]), 40);
 }
 
-// srgb8 is defined as the number of code midpoints at or below the value; its bucketed lookup
-// must agree at every midpoint, a few ulps around it, every bucket edge and the special values.
-TEST(prep_textures, srgb8_counts_the_midpoints_at_or_below)
+// srgb8 is defined as the number of steps at or below the value; its bucketed lookup must agree at
+// every step, a few ulps around it, every bucket edge and the special values. The steps come from
+// the library because recomputing them here can round differently under fast math.
+TEST(prep_textures, srgb8_counts_the_steps_at_or_below)
 {
-    std::array<float, 255> steps{};
+    const std::array<float, 255> &steps = prep::srgb8_steps();
     for (size_t k = 0; k < steps.size(); ++k)
     {
-        steps.at(k) = prep::srgb_to_linear((static_cast<float>(k) + 0.5f) / 255.0f);
+        const double encoded = (static_cast<double>(k) + 0.5) / 255.0;
+        const double linear = encoded <= 0.04045 ? encoded / 12.92 : std::pow((encoded + 0.055) / 1.055, 2.4);
+        ASSERT_NEAR(static_cast<double>(steps.at(k)), linear, linear * 1e-6);
     }
     const auto check = [&](uint32_t bits)
     {
