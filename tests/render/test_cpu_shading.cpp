@@ -2111,6 +2111,47 @@ TEST(cpu_shading, cube_seams)
     }
 }
 
+// Texels that hold their level's number read as the level asked for, within the cube's levels.
+TEST(cpu_shading, cube_levels)
+{
+    prep::Environment source;
+    source.specular.format = prep::TexelFormat::RGBA16F;
+    source.specular.layers = 6;
+    for (uint32_t k = 0; k < 6; ++k)
+    {
+        const uint32_t s = 32U >> k;
+        source.specular.levels.push_back({ s, s, source.specular.texels.size() });
+        const std::vector<uint16_t> half(size_t{ 4 } * 6 * s * s, prep::float_to_half(static_cast<float>(k)));
+        const size_t at = source.specular.texels.size();
+        source.specular.texels.resize(at + (half.size() * sizeof(uint16_t)));
+        std::memcpy(source.specular.texels.data() + at, half.data(), half.size() * sizeof(uint16_t));
+    }
+    const render::cpu::ConvertedEnvironment env = render::cpu::convert_environment(source, nullptr);
+    std::vector<float> levels;
+    for (int i = -8; i <= 48; ++i)
+    {
+        levels.push_back(static_cast<float>(i) / 8.0f);
+    }
+    std::vector<float> x(levels.size(), 0.3f);
+    std::vector<float> y(levels.size(), -0.5f);
+    std::vector<float> z(levels.size(), 0.8f);
+    std::array<std::vector<float>, 3> out;
+    out.fill(std::vector<float>(levels.size()));
+    render::cpu::checks::SharedArrays arrays;
+    arrays.in = { x.data(), y.data(), z.data(), levels.data() };
+    arrays.out = { out[0].data(), out[1].data(), out[2].data() };
+    arrays.count = levels.size();
+    render::cpu::checks::probes_at(**render::cpu::select_kernels(render::CpuIsa::Best))
+        .environment(env.view, render::cpu::checks::EnvironmentProbe::Cube, arrays);
+    for (const std::vector<float> &channel : out)
+    {
+        for (size_t i = 0; i < levels.size(); ++i)
+        {
+            ASSERT_NEAR(channel[i], std::clamp(levels[i], 0.0f, 5.0f), 1e-5f);
+        }
+    }
+}
+
 // Each converted level is prep::add_borders of the decoded level with its face corners averaged,
 // and the pool changes no bit of it.
 TEST(cpu_shading, converted_cube_is_the_bordered_cube_for_any_pool)
@@ -2764,6 +2805,39 @@ TEST(cpu_shading, occlusion)
             }
         }
     }
+}
+
+// Textures that share a footprint are read together, and each group decodes the texels of its own
+// slots. Constant images look the same through any transform, which splits them into groups.
+TEST(cpu_shading, texture_groups_decode_their_own_texels)
+{
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(quad(-3.0f, 10.0f)));
+    prep::Material together = material({ 1.0f, 1.0f, 1.0f }, 1.0f, 1.0f);
+    together.emissive = { 1.0f, 1.0f, 1.0f };
+    together.base_color_texture.texture = add_texture(scene, constant_image({ 140, 90, 60, 255 }));
+    together.roughness_texture.texture = add_texture(scene, constant_image({ 0, 100, 150, 255 }));
+    together.roughness_texture.channel = static_cast<uint32_t>(prep::Channel::G);
+    // A second channel, since a group of one is read without decoding.
+    together.metallic_texture = together.roughness_texture;
+    together.metallic_texture.channel = static_cast<uint32_t>(prep::Channel::B);
+    together.emissive_texture.texture = add_texture(scene, constant_image({ 30, 60, 90, 255 }));
+    prep::Material apart = together;
+    apart.roughness_texture.transform[2] = 0.25f;
+    apart.metallic_texture.transform[2] = 0.25f;
+    apart.emissive_texture.transform[2] = 0.5f;
+    scene.materials = { together, apart };
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    const auto image_of = [&](uint32_t m)
+    {
+        frame::FrameDesc f = frame_of(48, 32);
+        add_draw(f, 0, m, identity());
+        f.lights.push_back(directional({ 0.3f, -0.4f, -1.0f }, 1.5f));
+        return bytes_of(cpu->render(f));
+    };
+    ASSERT_TRUE(image_of(0) == image_of(1));
 }
 
 // Specular-glossiness under a directional light against brdf_direct_specular: from the factors,
