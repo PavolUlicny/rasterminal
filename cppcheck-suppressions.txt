@@ -39,6 +39,10 @@ unmatchedSuppression:src/output/kitty/kitty_presenter.cpp
 // Plain arrays of lanes: an unset vector is part of the interface, and compilers vectorize the loops.
 uninitMemberVar:src/render/cpu/simd/plain.h
 useStlAlgorithm:src/render/cpu/simd/plain.h
+// cppcheck reads plain.h alone; the operations match hwy.h's, which every level uses.
+unusedFunction:src/render/cpu/simd/plain.h
+// HWY_EXPORT names it, in the headers cppcheck leaves out.
+unusedFunction:src/render/cpu/kernels_isa.cpp
 
 // Two words, passed like the std::string_view it wraps.
 passedByValue:src/render/cpu/levels.cpp
