@@ -19,11 +19,10 @@
 #include <algorithm> // IWYU pragma: keep
 #include <array>     // IWYU pragma: keep
 #include <bit>       // IWYU pragma: keep
-#include <cmath>
-#include <cstdint> // IWYU pragma: keep
-#include <cstring>
-#include <iterator> // IWYU pragma: keep
-#include <utility>  // IWYU pragma: keep
+#include <cstdint>   // IWYU pragma: keep
+#include <cstring>   // IWYU pragma: keep
+#include <iterator>  // IWYU pragma: keep
+#include <utility>   // IWYU pragma: keep
 
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "src/render/cpu/shade/pbr_isa.cpp"

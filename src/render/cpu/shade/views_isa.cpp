@@ -19,7 +19,6 @@
 #include <algorithm> // IWYU pragma: keep
 #include <array>
 #include <bit>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>

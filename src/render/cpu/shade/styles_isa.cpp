@@ -18,9 +18,7 @@
 #include <algorithm> // IWYU pragma: keep
 #include <array>     // IWYU pragma: keep
 #include <bit>       // IWYU pragma: keep
-#include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <iterator> // IWYU pragma: keep
 #include <utility>  // IWYU pragma: keep
 
