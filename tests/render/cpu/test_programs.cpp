@@ -185,6 +185,8 @@ TEST(cpu_programs, shared_unless_evaluation_differs)
     prep::Material glass = factors(0.5f, 0.0f);
     glass.alpha_class = prep::AlphaClass::Blend;
     glass.blend_mode = prep::BlendMode::Transmission;
+    prep::Material textured = factors(0.5f, 0.0f);
+    textured.roughness_texture = slot(COLOR, prep::Channel::G);
     struct Case
     {
         const char *name;
@@ -213,6 +215,16 @@ TEST(cpu_programs, shared_unless_evaluation_differs)
         { "transmission", factors(0.5f, 0.0f), [](prep::Material &m) { m.blend_mode = prep::BlendMode::Transmission; },
           false },
         { "coverage", glass, [](prep::Material &m) { m.coverage = prep::AlphaClass::Mask; }, false },
+        { "image", textured, [](prep::Material &m) { m.roughness_texture.texture = LIKE_IT; }, true },
+        { "image size", textured, [](prep::Material &m) { m.roughness_texture.texture = SMALLER; }, true },
+        { "texel format", textured, [](prep::Material &m) { m.roughness_texture.texture = SIXTEEN; }, false },
+        { "wrap", textured, [](prep::Material &m) { m.roughness_texture.texture = CLAMPED; }, false },
+        { "filter", textured, [](prep::Material &m) { m.roughness_texture.texture = NEAREST; }, false },
+        { "anisotropy", textured, [](prep::Material &m) { m.roughness_texture.texture = ISOTROPIC; }, false },
+        { "channel", textured,
+          [](prep::Material &m) { m.roughness_texture.channel = static_cast<uint32_t>(prep::Channel::B); }, false },
+        { "UV set", textured, [](prep::Material &m) { m.roughness_texture.uv_set = 1; }, false },
+        { "transform", textured, [](prep::Material &m) { m.roughness_texture.transform[2] = 0.5f; }, false },
     };
     for (const Case &c : cases)
     {
