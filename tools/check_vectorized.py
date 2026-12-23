@@ -6,14 +6,15 @@ the hot loops of code built for the baseline ISA.
 
 Release builds link with LTO, so object files hold compiler IR rather than machine code; the check
 disassembles the linked binary instead. Each entry in HOT names a demangled function by regular
-expression. Every function matching it, with the functions of its level that it calls, which one compiler
-inlines and another does not, must contain at least MIN_PACKED packed instructions: on
+expression. Every function matching it must contain at least MIN_PACKED packed instructions: on
 x86-64, single-precision or integer AVX instructions on ymm registers in the AVX2 level; on arm64,
 NEON instructions on full 128-bit registers in the NEON level. Every entry must match at least
 one function, so a renamed or fully inlined kernel fails the check instead of passing it silently.
 Mark listed kernels noinline so they keep a symbol. Kernels a level's table exports keep one
-anyway. Developer builds (-march=native) have the best level alone, and are checked the same way. BASELINE functions build for the target's baseline (SSE2 in portable x86-64 builds,
-AVX2 or wider with -march=native, NEON on arm64), so they count packed single-precision
+anyway. The functions in SPLIT keep their loops in functions of their own, which one compiler inlines and
+another does not, so theirs count along. Developer builds (-march=native) have the best level alone, and
+are checked the same way. BASELINE functions build for the target's baseline (SSE2 in portable x86-64
+builds, AVX2 or wider with -march=native, NEON on arm64), so they count packed single-precision
 arithmetic on any register width.
 """
 
@@ -39,8 +40,6 @@ HOT = [
      "points and segments cover and depth-test eight pixels at a time"),
     (rf"^render::cpu::{LEVEL}::pbr_tile\(",
      "shading reconstructs, samples and lights eight pixels at a time"),
-    (rf"^render::cpu::{LEVEL}::shading::load_corners\(",
-     "shading sets up the triangles of eight pixels at a time"),
     (rf"^void render::cpu::{LEVEL}::\(anonymous namespace\)::solid_rows<",
      "the Solid style shades eight pixels at a time"),
     (rf"^render::cpu::{LEVEL}::unlit_tile\(",
@@ -51,8 +50,6 @@ HOT = [
      "the inspection views shade eight pixels at a time"),
     (rf"^render::cpu::{LEVEL}::overlay_tile\(",
      "edges and the back-face highlight cover eight pixels at a time"),
-    (rf"^render::cpu::{LEVEL}::wire_tile\(",
-     "the Wireframe style's lines cover and composite eight pixels at a time"),
     (rf"^void render::cpu::{LEVEL}::\(anonymous namespace\)::composite<true>\(",
      "the composite tone-maps and encodes eight pixels at a time"),
     (rf"^void render::cpu::{LEVEL}::\(anonymous namespace\)::composite<false>\(",
@@ -77,6 +74,14 @@ HOT = [
      "the backdrop resolve packs eight pixels' radiance and transmittance at a time"),
     (rf"^render::cpu::{LEVEL}::backdrop_mip_rows\(",
      "the backdrop's mips filter eight texels at a time"),
+]
+
+# The same, for functions that count with those of their level they call.
+SPLIT = [
+    (rf"^render::cpu::{LEVEL}::shading::load_corners\(",
+     "shading sets up the triangles of eight pixels at a time"),
+    (rf"^render::cpu::{LEVEL}::wire_tile\(",
+     "the Wireframe style's lines cover and composite eight pixels at a time"),
 ]
 
 # (demangled name regex, why it must vectorize), for code outside the per-ISA objects.
@@ -143,7 +148,7 @@ def functions(binary):
         level = OF_LEVEL.search(name)
         same = {c for c in calls[name] if level and f"render::cpu::{level.group(1)}::" in c}
         with_callees[name] = n + sum(packed.get(c, 0) for c in same)
-    return with_callees, arithmetic
+    return packed, with_callees, arithmetic
 
 
 def check(bodies, entries, unit, errors):
@@ -164,13 +169,14 @@ def main(argv):
     if shutil.which("objdump") is None:
         print("objdump not found")
         return 2
-    packed, arithmetic = functions(argv[1])
+    packed, with_callees, arithmetic = functions(argv[1])
     errors = []
     check(packed, HOT, "packed vector instructions", errors)
+    check(with_callees, SPLIT, "packed vector instructions", errors)
     check(arithmetic, BASELINE, "packed single-precision arithmetic instructions", errors)
     for e in errors:
         print(e)
-    print(f"checked {len(HOT) + len(BASELINE)} entries")
+    print(f"checked {len(HOT) + len(SPLIT) + len(BASELINE)} entries")
     return 1 if errors else 0
 
 
