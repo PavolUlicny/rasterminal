@@ -86,7 +86,6 @@ namespace render::cpu::checks
         TransmissionBtdf,
         VolumeAttenuation,
         RefractionDirection,
-        TransmissionRay,
         WorldThickness,
         Rgb9e5Pack,
         Rgb9e5Unpack,

@@ -409,18 +409,6 @@ namespace render::cpu::HWY_NAMESPACE
                     [](X x) { return scalar::refraction_direction(vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6]); }
                 );
                 break;
-            case SharedFn::TransmissionRay:
-                scalar_n<18>(
-                    a,
-                    [](X x)
-                    {
-                        return scalar::transmission_ray(
-                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], x[7], vec3_at<real3>(x, 8),
-                            vec3_at<real3>(x, 11), vec3_at<real3>(x, 14), x[17]
-                        );
-                    }
-                );
-                break;
             case SharedFn::WorldThickness:
                 scalar_n<14>(
                     a,
@@ -771,18 +759,6 @@ namespace render::cpu::HWY_NAMESPACE
                 wide_n<7>(
                     a, [](X x) SIMD_LAMBDA
                     { return wide::refraction_direction(vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6]); }
-                );
-                break;
-            case SharedFn::TransmissionRay:
-                wide_n<18>(
-                    a,
-                    [](X x) SIMD_LAMBDA
-                    {
-                        return wide::transmission_ray(
-                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], x[7], vec3_at<real3>(x, 8),
-                            vec3_at<real3>(x, 11), vec3_at<real3>(x, 14), x[17]
-                        );
-                    }
                 );
                 break;
             case SharedFn::WorldThickness:

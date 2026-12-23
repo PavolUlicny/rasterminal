@@ -281,39 +281,36 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         r = refraction_direction(arg3(i, 0), arg3(i, 3), arg(i, 6));
         break;
     case 62:
-        r = transmission_ray(arg3(i, 0), arg3(i, 3), arg(i, 6), arg(i, 7), arg3(i, 8), arg3(i, 11), arg3(i, 14), arg(i, 17));
-        break;
-    case 63:
         r.x = world_thickness(arg(i, 0), arg3(i, 1), arg3(i, 4), arg3(i, 7), arg(i, 10), arg3(i, 11));
         break;
-    case 64:
+    case 63:
         r = word_result(rgb9e5_pack(arg3(i, 0)));
         break;
-    case 65:
+    case 64:
         r = rgb9e5_unpack(word_arg(i, 0));
         break;
-    case 66:
+    case 65:
         r = word_result(unorm10x3_pack(arg3(i, 0)));
         break;
-    case 67:
+    case 66:
         r = unorm10x3_unpack(word_arg(i, 0));
         break;
-    case 68:
+    case 67:
         r.x = backdrop_lod(arg(i, 0), arg(i, 1), arg(i, 2));
         break;
-    case 69:
+    case 68:
         r.x = backdrop_position(arg(i, 0), backdrop_level_scale(uint(arg(i, 1))), arg(i, 2));
         break;
-    case 70:
+    case 69:
         r = backdrop_bilinear(arg3(i, 0), arg3(i, 3), arg3(i, 6), arg3(i, 9), arg(i, 12), arg(i, 13));
         break;
-    case 71:
+    case 70:
         r = tent_combine(arg3(i, 0), arg3(i, 3), arg3(i, 6), arg3(i, 9));
         break;
-    case 72:
+    case 71:
         r.x = depth_guard(arg(i, 0), arg(i, 1), float4(arg(i, 2), arg(i, 3), arg(i, 4), arg(i, 5)), arg(i, 6), arg(i, 7));
         break;
-    case 73:
+    case 72:
         r.x = dielectric_remainder(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4));
         break;
     default:

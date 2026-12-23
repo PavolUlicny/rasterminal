@@ -867,37 +867,6 @@ namespace shared_math_cases
         { 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f },
         { 0.5f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f },
     } };
-    // n, v, ior, thickness, the cofactor rows, det.
-    constexpr std::array<Domain, 18> RAY_DOMAINS = { {
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
-        { 1.0, 3.0, false },
-        { 0.0, 2.0, false },
-        { 0.5, 2.0, false },
-        { -0.2, 0.2, false },
-        { -0.2, 0.2, false },
-        { -0.2, 0.2, false },
-        { 0.5, 2.0, false },
-        { -0.2, 0.2, false },
-        { -0.2, 0.2, false },
-        { -0.2, 0.2, false },
-        { 0.5, 2.0, false },
-        { 0.1, 4.0, false },
-    } };
-    // Normal incidence through a unit identity, ior 0, thickness 0, and a uniform scale of 2.
-    constexpr std::array<Input, 4> RAY_EDGES = { {
-        { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.5f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f },
-        { 0.0f, 0.0f, 1.0f, 0.70710677f, 0.0f, 0.70710677f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-          1.0f, 1.0f },
-        { 0.0f, 0.0f, 1.0f, 0.70710677f, 0.0f, 0.70710677f, 1.5f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-          1.0f, 1.0f },
-        { 0.0f, 0.0f, 1.0f, 0.70710677f, 0.0f, 0.70710677f, 1.5f, 0.5f, 4.0f, 0.0f, 0.0f, 0.0f, 4.0f, 0.0f, 0.0f, 0.0f,
-          4.0f, 8.0f },
-    } };
     // RGB9E5 radiance over the whole format, from below its smallest step past its largest value.
     constexpr std::array<Domain, 3> RGB9E5_DOMAINS = { {
         { 0x1.0p-30, 0x1.0p17, true },
@@ -1496,7 +1465,6 @@ namespace shared_math_cases
             // On the GPU the direction's error (refraction_direction's bound) scales with the path
             // and also moves the length, which world_thickness takes from that direction. With the
             // length's own error that reaches 5.2e-5 over the sampled inputs, whose paths reach 13.7.
-            { SharedFn::TransmissionRay, "transmission_ray", 18, 3, {}, RAY_DOMAINS, 3e-6, 0.0, RAY_EDGES, 6e-5, 0.0 },
             { SharedFn::WorldThickness,
               "world_thickness",
               14,
@@ -2128,12 +2096,6 @@ namespace shared_math_cases
             const double length2 = dot(w, w);
             return length2 > 0.0 ? thickness * std::abs(det) / std::sqrt(length2) : 0.0;
         }
-        inline DColor transmission_ray(const std::array<double, SHARED_INPUTS> &x)
-        {
-            const DColor d = refraction_direction(vec3_of(x, 0), vec3_of(x, 3), x[6]);
-            const double length = world_thickness(x[7], vec3_of(x, 8), vec3_of(x, 11), vec3_of(x, 14), x[17], d);
-            return { d[0] * length, d[1] * length, d[2] * length };
-        }
         // The halves of a word, as the harness passes a packed result.
         inline DColor word_halves(uint32_t word)
         {
@@ -2383,8 +2345,6 @@ namespace shared_math_cases
             return reference::volume_attenuation(x);
         case SharedFn::RefractionDirection:
             return reference::refraction_direction(reference::vec3_of(x, 0), reference::vec3_of(x, 3), x[6]);
-        case SharedFn::TransmissionRay:
-            return reference::transmission_ray(x);
         case SharedFn::WorldThickness:
             return { reference::world_thickness(
                          x[0], reference::vec3_of(x, 1), reference::vec3_of(x, 4), reference::vec3_of(x, 7), x[10],

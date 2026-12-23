@@ -87,12 +87,3 @@ inline real world_thickness(real thickness, real3 cof0, real3 cof1, real3 cof2, 
     const mask crosses = length2 > 0.0f;
     return select(crosses, thickness * abs(det) * rsqrt(select(crosses, length2, 1.0f)), 0.0f);
 }
-
-// The refracted ray from the surface point to the volume's far side: refraction_direction times
-// world_thickness along it. 0 at ior 0 or thickness 0.
-inline real3 transmission_ray(
-    real3 n, real3 v, real ior, real thickness, real3 cof0, real3 cof1, real3 cof2, real det)
-{
-    const real3 d = refraction_direction(n, v, ior);
-    return d * world_thickness(thickness, cof0, cof1, cof2, det, d);
-}
