@@ -43,6 +43,26 @@ foreach(lang IN ITEMS C CXX)
       "`cmake -B build -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl`.")
   endif()
 endforeach()
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles(
+  "#if !(defined(__x86_64__) || defined(_M_X64)) || defined(_M_ARM64EC)\n#error\n#endif\nint main() { return 0; }"
+  RASTERMINAL_TARGET_X86_64)
+check_cxx_source_compiles(
+  "#if !(defined(__aarch64__) || defined(_M_ARM64))\n#error\n#endif\nint main() { return 0; }"
+  RASTERMINAL_TARGET_ARM64)
+check_cxx_source_compiles(
+  "#if !defined(__s390x__)\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_S390X)
+check_cxx_source_compiles(
+  "#if !defined(__powerpc__)\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_POWER)
+# A portable build runs on every x86-64 CPU, but some GCC packages need newer ones by default: AVX2 in
+# Ubuntu's amd64v3, SSE3 in MSYS2. Flags the user passes win.
+if(RASTERMINAL_PORTABLE AND RASTERMINAL_GNU_STYLE AND RASTERMINAL_TARGET_X86_64 AND NOT APPLE)
+  foreach(lang IN ITEMS C CXX)
+    if(NOT CMAKE_${lang}_FLAGS MATCHES "-march=")
+      add_compile_options($<$<COMPILE_LANGUAGE:${lang}>:-march=x86-64>)
+    endif()
+  endforeach()
+endif()
 # IEEE arithmetic, for the files whose results must not depend on the math flags or on inlining.
 # They override clang-cl's /fp: options on purpose: its /fp:precise still contracts a*b+c within an
 # expression.
@@ -381,13 +401,6 @@ rasterminal_strict_fp(src/import/triangulate.cpp src/import/numbers.cpp)
 # LTO decides.
 rasterminal_strict_fp(src/prep/environment.cpp src/prep/cube_map.cpp src/prep/brdf_table.cpp
   src/prep/spherical_harmonics.cpp)
-include(CheckCXXSourceCompiles)
-check_cxx_source_compiles(
-  "#if !(defined(__x86_64__) || defined(_M_X64)) || defined(_M_ARM64EC)\n#error\n#endif\nint main() { return 0; }"
-  RASTERMINAL_TARGET_X86_64)
-check_cxx_source_compiles(
-  "#if !(defined(__aarch64__) || defined(_M_ARM64))\n#error\n#endif\nint main() { return 0; }"
-  RASTERMINAL_TARGET_ARM64)
 
 # The GPU backend has a Metal implementation in macOS arm64 builds. The checks above see neither
 # architecture in a universal build, which would leave its arm64 half without Metal.
@@ -581,10 +594,6 @@ option(RASTERMINAL_CPU_ALL_LEVELS
 set(RASTERMINAL_HWY_DEFS
   "HWY_DISABLED_TARGETS=(HWY_SSSE3|HWY_AVX3|HWY_AVX3_DL|HWY_AVX3_ZEN4|HWY_AVX3_SPR|HWY_AVX10_2|HWY_NEON|HWY_NEON_BF16|HWY_ALL_SVE|HWY_RVV)"
   HWY_DISABLE_PCLMUL_AES HWY_DISABLE_BMI2_FMA HWY_BROKEN_32BIT=0)
-check_cxx_source_compiles(
-  "#if !defined(__s390x__)\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_S390X)
-check_cxx_source_compiles(
-  "#if !defined(__powerpc__)\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_POWER)
 # IBM Z compiles vector code from z14 on, and only with this flag, which changes how vectors pass
 # between functions, so every file that sees Highway's types needs it.
 set(RASTERMINAL_HWY_OPTS "")
