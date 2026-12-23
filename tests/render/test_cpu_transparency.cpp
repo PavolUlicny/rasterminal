@@ -1431,6 +1431,9 @@ TEST(cpu_transparency, transmission_planes)
 #else
     SKIP("a sanitizer runtime defines the global operator new");
 #endif
+    // The first backend of the process also allocates the list of levels when RASTERMINAL_CPU_ISA is
+    // set, which would count below.
+    static_cast<void>(cpu_backend(pool));
 }
 
 // Refraction that cannot happen costs nothing: thin smooth glass builds no backdrop. A volume adds

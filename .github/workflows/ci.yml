@@ -280,6 +280,14 @@ jobs:
           RASTERMINAL_CPU_ISA: baseline
         run: ctest --timeout 3600 --test-dir build -C Release -R '^rasterminal_tests$' --output-on-failure
 
+      # The checked level stops the program at a conversion out of range or a gather below its array,
+      # which the other levels let pass. No build picks it by itself.
+      - name: Test at the checked CPU level
+        if: endsWith(matrix.label, 'all-levels')
+        env:
+          RASTERMINAL_CPU_ISA: plain
+        run: ./build/rasterminal_tests cpu_
+
       # lavapipe has every feature the Vulkan fallbacks stand in for, so their paths run only when
       # forced. The arm64 job checks them under that runner's older validation layer.
       - name: Test with the Vulkan fallbacks
