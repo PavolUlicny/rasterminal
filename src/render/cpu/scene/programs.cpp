@@ -166,16 +166,18 @@ namespace render::cpu
             }
         }
 
-        uint32_t needs_of(const ShadeProgram &p, Purpose purpose)
+        uint32_t needs_of(const ShadeProgram &p, const prep::Material &material, Purpose purpose)
         {
+            const bool solid = purpose == Purpose::Solid;
             uint32_t needs = 0;
-            if (purpose == Purpose::Solid)
+            if (solid || (purpose == Purpose::Lit && !p.unlit))
             {
-                needs = NEEDS_NORMALS | (p.multiply ? NEEDS_COLORS : 0U);
+                needs |= NEEDS_NORMALS;
             }
-            else
+            // Opacity reads the colors' alpha.
+            if (!solid || material.alpha_class == prep::AlphaClass::Blend)
             {
-                needs = NEEDS_COLORS | (purpose == Purpose::Lit && !p.unlit ? NEEDS_NORMALS : 0U);
+                needs |= NEEDS_COLORS;
             }
             const bool mapped = p.texel_of[slot_index(CoreSlot::Normal)] != NO_TEXEL;
             return needs | (mapped ? NEEDS_TANGENTS : 0U);
@@ -223,7 +225,7 @@ namespace render::cpu
         p.layer_mask = material.layer_mask;
         Sources sources{};
         group_texels(p, slots_read(material, purpose), slots, textures, sources);
-        p.needs = needs_of(p, purpose);
+        p.needs = needs_of(p, material, purpose);
         // The filter reads one texture for a whole vector.
         p.only = p.groups != 0 ? number + 1 : 0;
 

@@ -360,13 +360,17 @@ TEST(cpu_programs, needs)
     prep::Material multiply;
     multiply.alpha_class = prep::AlphaClass::Blend;
     multiply.blend_mode = prep::BlendMode::Multiply;
-    const Uploaded u(scene_of({ plain, mapped, flat, multiply }));
+    prep::Material blend;
+    blend.alpha_class = prep::AlphaClass::Blend;
+    const Uploaded u(scene_of({ plain, mapped, flat, multiply, blend }));
     constexpr uint32_t normals = render::cpu::NEEDS_NORMALS;
     constexpr uint32_t tangents = render::cpu::NEEDS_TANGENTS;
     constexpr uint32_t colors = render::cpu::NEEDS_COLORS;
-    const std::array<std::array<uint32_t, 3>, 4> expected = { { { normals | colors, colors, normals },
+    // Fragments read the colors' alpha for their opacity.
+    const std::array<std::array<uint32_t, 3>, 5> expected = { { { normals | colors, colors, normals },
                                                                 { normals | colors | tangents, colors, normals },
                                                                 { colors, colors, normals },
+                                                                { normals | colors, colors, normals | colors },
                                                                 { normals | colors, colors, normals | colors } } };
     for (size_t m = 0; m < expected.size(); ++m)
     {
