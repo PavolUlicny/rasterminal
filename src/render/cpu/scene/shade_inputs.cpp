@@ -109,10 +109,13 @@ namespace render::cpu
             return std::min<size_t>(environment.specular.levels.size(), MAX_TEXTURE_LEVELS);
         }
 
+        // The floats after a cube, which a lane's read of the last texels takes in and drops.
+        constexpr size_t CUBE_PADDING = 2;
+
         // The floats of the bordered specular cube.
         size_t cube_floats(const prep::Environment &environment)
         {
-            size_t floats = 0;
+            size_t floats = CUBE_PADDING;
             for (size_t k = 0; k < cube_levels(environment); ++k)
             {
                 const size_t stride = size_t{ environment.specular.levels[k].width } + 2;
@@ -584,6 +587,7 @@ namespace render::cpu
                 view.cube_first[k] = static_cast<int32_t>(first / RGB);
                 first += stride * stride * 6 * RGB;
             }
+            std::fill_n(&out.cube[first], CUBE_PADDING, 0.0f);
             view.cube_levels = static_cast<int32_t>(cube_levels(environment));
         }
         const prep::PreparedImage &background = environment.background;
@@ -662,6 +666,11 @@ namespace render::cpu
         const std::shared_ptr<const prep::PreparedImage> &brdf = scene.brdf_table;
         const bool has_table = brdf != nullptr && !brdf->levels.empty();
         const uint32_t table_size = has_table ? brdf->levels[0].width : 0;
+        // environment::brdf_lookup reads two entries a row.
+        if (table_size == 1)
+        {
+            throw std::invalid_argument("the BRDF table has a single entry");
+        }
         total += uint64_t{ table_size } * table_size * 2 * sizeof(float);
         if (total > budget)
         {

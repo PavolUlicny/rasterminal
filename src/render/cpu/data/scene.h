@@ -87,7 +87,7 @@ namespace render::cpu
         // (face size + 2 square, the cube's texel (x, y) at (x + 1, y + 1)) that holds the
         // neighbor faces' texels and, at corners, the mean of the three texels meeting there, so
         // bilinear reads cross edges as Vulkan's seamless cube sampling does.
-        const float *cube = nullptr;
+        const float *cube = nullptr; // two more floats follow it
         int32_t cube_levels = 0;
         int32_t cube_size[MAX_TEXTURE_LEVELS] = {}; // without the border
         int32_t cube_first[MAX_TEXTURE_LEVELS] = {};

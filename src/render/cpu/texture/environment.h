@@ -78,23 +78,13 @@ namespace environment
         v = atan2(horizontal, d.y) * inverse_pi;
     }
 
-    // Texel `index` of RGBA16F texels read as 4-byte words: R and G in the first word, B in the
-    // low half of the second.
+    // Texel `index` of RGBA16F texels read as 4-byte words, of two channels each.
     inline wide::real3 half_rgb_at(const int32_t *words, const i32v &index) noexcept
     {
         const simd::Pair<i32v> texel = simd::gather_pair(words, index * 2);
-        return { texture::half_to_float(texel.first), texture::half_to_float(texel.first >> 16),
-                 texture::half_to_float(texel.second) };
-    }
-
-    // Texels `index` and `index + 1` of a float RGB array: their six floats in three paired reads.
-    inline simd::Pair<wide::real3> rgb_pair_at(const float *texels, const i32v &index) noexcept
-    {
-        const i32v first = index * 3;
-        const simd::Pair<f32v> rg = simd::gather_pair(texels, first);
-        const simd::Pair<f32v> br = simd::gather_pair(texels, first + 2);
-        const simd::Pair<f32v> gb = simd::gather_pair(texels, first + 4);
-        return { { rg.first, rg.second, br.first }, { br.second, gb.first, gb.second } };
+        const simd::Pair<i32v> rg = simd::unpack16(texel.first);
+        return { texture::half_to_float(rg.first), texture::half_to_float(rg.second),
+                 texture::half_to_float(simd::unpack16(texel.second).first) };
     }
 
     // prep::sample_equirect: bilinear, wrapping in u and clamping in v.
@@ -157,29 +147,43 @@ namespace environment
         return c;
     }
 
-    // Bilinear within one bordered level per lane, prep::sample_bordered's read.
-    inline wide::real3 cube_level(const ShadeEnvironment &env, const CubeCoord &c, const i32v &level) noexcept
+    // The rows of texel pairs a trilinear read of the cube sums, `count` per lane: two of the finer level
+    // and then two of the coarser one.
+    struct CubeRows
+    {
+        alignas(simd::LANE_ALIGN) int32_t at[4][simd::LANES]; // in the cube's floats
+        simd::TripleWeights weights[4];
+        int count;
+    };
+
+    // Appends the rows of prep::sample_bordered's bilinear read within one bordered level per lane.
+    inline void add_level(
+        const ShadeEnvironment &env, const CubeCoord &c, const i32v &level, const f32v &weight, CubeRows &rows
+    ) noexcept
     {
         const i32v size_i = simd::gather(env.cube_size, level);
         const f32v size = simd::to_f32(size_i);
-        const i32v first = simd::gather(env.cube_first, level);
         const f32v x = (c.s * size) - 0.5f;
         const f32v y = (c.t * size) - 0.5f;
         const f32v x_floor = simd::floor(x);
         const f32v y_floor = simd::floor(y);
-        const f32v fx = x - x_floor;
-        const f32v fy = y - y_floor;
         // s and t in [0, 1] keep the floors in [-1, size - 1]; the clamp keeps reads in the face.
         const f32v last = size - 1.0f;
         const i32v x0 = simd::trunc_to_i32(simd::min(simd::max(x_floor, -1.0f), last)) + 1;
         const i32v y0 = simd::trunc_to_i32(simd::min(simd::max(y_floor, -1.0f), last)) + 1;
         const i32v stride = size_i + 2;
-        const i32v at = first + (((c.face * stride) + y0) * stride) + x0;
-        const simd::Pair<wide::real3> upper = rgb_pair_at(env.cube, at);
-        const simd::Pair<wide::real3> lower = rgb_pair_at(env.cube, at + stride);
-        const wide::real3 top = wide::lerp(upper.first, upper.second, fx);
-        const wide::real3 bottom = wide::lerp(lower.first, lower.second, fx);
-        return wide::lerp(top, bottom, fy);
+        const i32v at = simd::gather(env.cube_first, level) + (((c.face * stride) + y0) * stride) + x0;
+        const f32v lower = weight * (y - y_floor);
+        const auto add = [&](const i32v &texel, const f32v &share) SIMD_LAMBDA
+        {
+            const f32v right = share * (x - x_floor);
+            simd::store(rows.at[rows.count], texel * 3);
+            simd::store(rows.weights[rows.count].left, share - right);
+            simd::store(rows.weights[rows.count].right, right);
+            ++rows.count;
+        };
+        add(at, weight - lower);
+        add(at + stride, lower);
     }
 
     // Trilinear between the two levels around `lod`, clamped to the cube's levels.
@@ -191,41 +195,42 @@ namespace environment
         const f32v hi = simd::floor(clamped);
         const i32v fine = simd::trunc_to_i32(hi);
         const f32v fraction = clamped - hi;
-        const wide::real3 value = cube_level(env, c, fine);
-        const m32v blend = fraction > 0.0f;
-        if (!simd::any(blend))
+        CubeRows rows; // NOLINT(cppcoreguidelines-pro-type-member-init): add_level fills what is read
+        rows.count = 0;
+        add_level(env, c, fine, 1.0f - fraction, rows);
+        if (simd::any(fraction > 0.0f))
         {
-            return value;
+            add_level(env, c, simd::min(fine + 1, i32v(env.cube_levels - 1)), fraction, rows);
         }
-        const i32v coarse = simd::min(fine + 1, i32v(env.cube_levels - 1));
-        return wide::select(blend, wide::lerp(value, cube_level(env, c, coarse), fraction), value);
+        f32v rgb[3];
+        simd::sum_triples(
+            [&](int n, int l) SIMD_LAMBDA { return env.cube + rows.at[n][l]; }, rows.weights, rows.count, rgb
+        );
+        return { rgb[0], rgb[1], rgb[2] };
     }
 
     // The split-sum table's (scale, bias) at (n_dot_v, roughness), bilinear with texel centers at
-    // (i + 0.5) / size and clamped at the edges.
+    // (i + 0.5) / size and clamped at the edges. `size` is at least 2.
     inline void brdf_lookup(
         const float *table, int32_t size, const f32v &n_dot_v, const f32v &roughness, f32v &scale, f32v &bias
     ) noexcept
     {
         const f32v n(static_cast<float>(size));
-        const f32v last = n - 1.0f;
-        const f32v x = (n_dot_v * n) - 0.5f;
-        const f32v y = (roughness * n) - 0.5f;
-        const f32v x_floor = simd::floor(x);
-        const f32v y_floor = simd::floor(y);
-        const f32v fx = x - x_floor;
-        const f32v fy = y - y_floor;
-        const i32v x0 = simd::trunc_to_i32(simd::min(simd::max(x_floor, 0.0f), last));
-        const i32v x1 = simd::trunc_to_i32(simd::min(simd::max(x_floor + 1.0f, 0.0f), last));
-        const i32v row = i32v(size);
-        const i32v y0 = simd::trunc_to_i32(simd::min(simd::max(y_floor, 0.0f), last)) * row;
-        const i32v y1 = simd::trunc_to_i32(simd::min(simd::max(y_floor + 1.0f, 0.0f), last)) * row;
-        const simd::Pair<f32v> t00 = simd::gather_pair(table, (y0 + x0) * 2);
-        const simd::Pair<f32v> t10 = simd::gather_pair(table, (y0 + x1) * 2);
-        const simd::Pair<f32v> t01 = simd::gather_pair(table, (y1 + x0) * 2);
-        const simd::Pair<f32v> t11 = simd::gather_pair(table, (y1 + x1) * 2);
-        scale = wide::lerp(wide::lerp(t00.first, t10.first, fx), wide::lerp(t01.first, t11.first, fx), fy);
-        bias = wide::lerp(wide::lerp(t00.second, t10.second, fx), wide::lerp(t01.second, t11.second, fx), fy);
+        const f32v x = simd::min(simd::max((n_dot_v * n) - 0.5f, 0.0f), n - 1.0f);
+        const f32v y = simd::min(simd::max((roughness * n) - 0.5f, 0.0f), n - 1.0f);
+        // Both texels of a row and both rows stay in the table.
+        const f32v x0 = simd::min(simd::floor(x), n - 2.0f);
+        const f32v y0 = simd::min(simd::floor(y), n - 2.0f);
+        const f32v fx = x - x0;
+        const f32v fy = y - y0;
+        alignas(simd::LANE_ALIGN) int32_t at[simd::LANES];
+        simd::store(at, ((simd::trunc_to_i32(y0) * size) + simd::trunc_to_i32(x0)) * 2);
+        f32v upper[4];
+        f32v lower[4];
+        simd::load_rows4([&](int l) SIMD_LAMBDA { return table + at[l]; }, upper);
+        simd::load_rows4([&](int l) SIMD_LAMBDA { return table + at[l] + (ptrdiff_t{ size } * 2); }, lower);
+        scale = wide::lerp(wide::lerp(upper[0], upper[2], fx), wide::lerp(lower[0], lower[2], fx), fy);
+        bias = wide::lerp(wide::lerp(upper[1], upper[3], fx), wide::lerp(lower[1], lower[3], fx), fy);
     }
 } // namespace environment
 
