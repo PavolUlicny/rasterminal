@@ -431,3 +431,57 @@ TEST(cpu_runs, resolve_matches_a_double_reference)
     }
     ASSERT_TRUE(refracting_pixels > 100);
 }
+
+// Additive layers in front of each other sum past the largest half, which the stored radiance keeps
+// to. The run's other pixels keep their sums.
+TEST(cpu_runs, resolve_keeps_to_the_half_range)
+{
+    TestArena arena(TILE_PIXELS, render::cpu::TILE_GROUPS, render::cpu::FRAGMENT_PLANES, 0.0f);
+    render::cpu::FragmentArena &out = arena.arena;
+    out.row_begin = 0;
+    out.row_end = TILE_SIZE;
+    constexpr uint32_t layers = 4;
+    constexpr uint32_t bright = 3; // the pixel
+    for (uint32_t layer = 0; layer < layers; ++layer)
+    {
+        out.runs[layer] = { .instance = 1,
+                            .primitive =
+                                layer | (static_cast<uint32_t>(BlendMode::Additive) << render::cpu::BLEND_MODE_SHIFT),
+                            .first = layer * render::cpu::RUN_PIXELS,
+                            .group = 0,
+                            .mask = 0xFF };
+        for (uint32_t lane = 0; lane < render::cpu::RUN_PIXELS; ++lane)
+        {
+            const size_t at = (size_t{ layer } * render::cpu::RUN_PIXELS) + lane;
+            out[FragmentPlane::Depth][at] = 0.1f * static_cast<float>(layer + 1);
+            out[FragmentPlane::Alpha][at] = 1.0f;
+            for (const FragmentPlane plane : { FragmentPlane::Red, FragmentPlane::Green, FragmentPlane::Blue })
+            {
+                out[plane][at] = lane == bright ? 30000.0f : 100.0f;
+            }
+        }
+    }
+    out.kept_runs = out.run_count = layers;
+    out.kept = out.fragments = layers * render::cpu::RUN_PIXELS;
+    render::cpu::FrameInputs frame;
+    frame.view.width = TILE_SIZE;
+    frame.view.height = TILE_SIZE;
+    std::vector<uint32_t> instance(TILE_PIXELS, render::cpu::NO_GEOMETRY);
+    std::vector<float> opaque(TILE_PIXELS, 0.0f);
+    const render::cpu::TileJob job{ .x = 0, .y = 0, .depth = opaque.data(), .instance = instance.data() };
+    for (const Kernels *level : render::cpu::available_kernels())
+    {
+        std::vector<float> buffer(PLANES * TILE_PIXELS, 0.0f);
+        render::cpu::TilePlanes planes;
+        for (size_t p = 0; p < PLANES; ++p)
+        {
+            planes.at[p] = buffer.data() + (p * TILE_PIXELS);
+        }
+        level->resolve_fragments(frame, job, out, arena.lists(), planes, Resolve::Layers);
+        for (const Plane plane : { Plane::Red, Plane::Green, Plane::Blue })
+        {
+            ASSERT_EQ(planes[plane][bright], render::cpu::MAX_HALF);
+            ASSERT_EQ(planes[plane][bright + 1], 400.0f);
+        }
+    }
+}

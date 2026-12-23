@@ -3196,6 +3196,110 @@ TEST(cpu_shading, material_runs_do_not_matter)
     }
 }
 
+// Columns of one to three pixels, whose runs of eight pixels hold up to eight materials: with values of
+// their own under a program they share, with programs of their own, and on primitives with and
+// without vertex colors. Every pixel is the one its material gives alone, in every style.
+TEST(cpu_shading, mixed_materials)
+{
+    constexpr uint32_t width = 131;
+    constexpr uint32_t height = 40;
+    constexpr double depth = 3.0;
+    prep::PreparedScene scene;
+    add_material_textures(scene);
+    add_feature_materials(scene);
+    for (uint32_t i = 0; i < 6; ++i)
+    {
+        const float step = 0.15f * static_cast<float>(i);
+        prep::Material m = material({ 0.1f + step, 0.9f - step, 0.5f }, i % 2 == 0 ? step : 0.0f, 1.0f - step);
+        m.emissive = { 0.0f, 0.1f * step, 0.2f * step };
+        m.ior = 1.2f + step;
+        scene.materials.push_back(m);
+    }
+    const auto count = static_cast<uint32_t>(scene.materials.size());
+    // The material of each column of pixels.
+    std::array<uint32_t, width> owner{};
+    // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): the same columns every run
+    std::mt19937 random(11);
+    for (uint32_t x = 0; x < width;)
+    {
+        const uint32_t m = random_below(random, count);
+        for (const uint32_t end = std::min(width, x + 1 + random_below(random, 3)); x < end; ++x)
+        {
+            owner.at(x) = m;
+        }
+    }
+    std::vector<prep::PreparedPrimitive> columns(count);
+    const auto left_of = [&](uint32_t x) { return static_cast<float>(depth * ray_of(width, height, x - 0.5, 0)[0]); };
+    for (uint32_t x = 0; x < width; ++x)
+    {
+        prep::PreparedPrimitive &p = columns[owner.at(x)];
+        const auto first = static_cast<uint32_t>(p.positions.size());
+        const float x0 = left_of(x);
+        const float x1 = left_of(x + 1);
+        p.uvs.resize(2);
+        for (const vec3 &at :
+             { vec3{ x0, -3.0f, -3.0f }, vec3{ x1, -3.0f, -3.0f }, vec3{ x1, 3.0f, -3.0f }, vec3{ x0, 3.0f, -3.0f } })
+        {
+            p.positions.push_back(at);
+            p.normals.push_back(normalize(vec3{ 0.3f * at.x, 0.2f * at.y, 1.0f }));
+            p.tangents.emplace_back(1.0f, 0.0f, 0.0f, 1.0f);
+            p.uvs[0].emplace_back(at.x * 0.7f, at.y * 0.7f);
+            p.uvs[1].emplace_back(0.5f + (at.x * 0.1f), 0.5f + (at.y * 0.1f));
+            if (owner.at(x) % 3 == 0)
+            {
+                p.colors.push_back({ 60000, static_cast<uint16_t>(20000 + (x * 300)), 30000, 65535 });
+            }
+        }
+        for (const uint32_t corner : { 0U, 1U, 2U, 0U, 2U, 3U })
+        {
+            p.indices.push_back(first + corner);
+        }
+    }
+    for (prep::PreparedPrimitive &p : columns)
+    {
+        ASSERT_TRUE(!p.positions.empty());
+        scene.meshes.push_back(mesh_of(std::move(p)));
+    }
+    scene.environments.push_back(sky_environment());
+    scene.brdf_table = prepared_brdf();
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    for (const frame::Style style : { frame::Style::Pbr, frame::Style::Unlit, frame::Style::Solid })
+    {
+        // Renders materials [first, end).
+        const auto image_of = [&](uint32_t first, uint32_t end)
+        {
+            frame::FrameDesc f = frame_of(width, height);
+            f.look.style = style;
+            f.look.environment = 0;
+            for (uint32_t m = first; m < end; ++m)
+            {
+                add_draw(f, m, m, identity());
+            }
+            f.lights.push_back(directional({ 0.2f, -0.3f, -1.0f }, 2.0f));
+            f.lights.push_back(ambient(0.4f));
+            return bytes_of(cpu->render(f));
+        };
+        const std::vector<uint8_t> mixed = image_of(0, count);
+        for (uint32_t m = 0; m < count; ++m)
+        {
+            const std::vector<uint8_t> alone = image_of(m, m + 1);
+            for (size_t i = 0; i < mixed.size(); ++i)
+            {
+                const size_t x = (i / 4) % width;
+                if (owner.at(x) == m && mixed[i] != alone[i])
+                {
+                    ASSERT_FAIL(
+                        "style " + std::to_string(static_cast<int>(style)) + " material " + std::to_string(m) + " at " +
+                        std::to_string(x) + "," + std::to_string(i / 4 / width)
+                    );
+                }
+            }
+        }
+    }
+}
+
 namespace
 {
     // `f` over the material scene gives the same bytes at 1, 3 and 16 threads and at the baseline
