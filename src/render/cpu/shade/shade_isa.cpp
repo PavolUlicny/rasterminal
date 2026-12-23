@@ -784,10 +784,11 @@ namespace render::cpu::HWY_NAMESPACE
         put_opacity(OpacityLanes &o, size_t lane, const ShadeInstance &in, uint32_t primitive) noexcept
         {
             const uint32_t *index = in.indices + (size_t{ primitive } * 3);
+            const vec2 *uvs = in.uvs[OPACITY_SLOT];
             constexpr float unorm16 = 1.0f / 65535.0f;
             for (size_t k = 0; k < 3; ++k)
             {
-                const vec2 uv = in.opacity_uvs != nullptr ? in.opacity_uvs[index[k]] : vec2{};
+                const vec2 uv = uvs != nullptr ? uvs[index[k]] : vec2{};
                 o.u[k][lane] = uv.x;
                 o.v[k][lane] = uv.y;
                 o.alpha[k][lane] = in.colors != nullptr ? static_cast<float>(in.colors[index[k]].a) * unorm16 : 1.0f;

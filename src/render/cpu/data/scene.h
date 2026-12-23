@@ -24,10 +24,9 @@ namespace render::cpu
         // Null unless the material has a normal map and the primitive tangents.
         const vec4 *tangents = nullptr;
         const uint32_t *indices = nullptr;
-        // Per texture slot, its UV set's stream; null when the slot has no texture or the
+        // Per slot of the material, its UV set's stream; null when the slot has no texture or the
         // primitive lacks the set.
-        const vec2 *uvs[TEXTURE_SLOTS] = {};
-        const vec2 *opacity_uvs = nullptr; // the same for the material's opacity slot
+        const vec2 *uvs[SHADE_SLOTS] = {};
         const ShadeMaterial *material = nullptr;
         // Local to camera-relative world: a row-major 3x4 (frame::InstanceTransform).
         float rows[3][4] = {};

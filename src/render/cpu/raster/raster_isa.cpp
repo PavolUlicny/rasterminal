@@ -125,13 +125,14 @@ namespace render::cpu::HWY_NAMESPACE
             const uint32_t *index = in.indices + (size_t{ primitive } * 3);
             float edge[3][3];
             reconstruct::clip_edges(in, index, edge);
+            const vec2 *uvs = in.uvs[OPACITY_SLOT];
             constexpr float unorm16 = 1.0f / 65535.0f;
             for (size_t k = 0; k < 3; ++k)
             {
                 m.cx[k] = simd::f32v(edge[k][0]);
                 m.cy[k] = simd::f32v(edge[k][1]);
                 m.c[k] = simd::f32v(edge[k][2]);
-                const vec2 uv = in.opacity_uvs != nullptr ? in.opacity_uvs[index[k]] : vec2{};
+                const vec2 uv = uvs != nullptr ? uvs[index[k]] : vec2{};
                 m.u[k] = simd::f32v(uv.x);
                 m.v[k] = simd::f32v(uv.y);
                 m.alpha[k] =

@@ -456,18 +456,12 @@ namespace render::cpu
                 s.winding = draw.flip_winding ? -1.0f : 1.0f;
             }
             s.uv0 = !primitive.uvs.empty() && primitive.uvs[0].size() == vertices ? primitive.uvs[0].data() : nullptr;
-            for (size_t k = 0; k < TEXTURE_SLOTS; ++k)
+            for (size_t k = 0; k < SHADE_SLOTS; ++k)
             {
-                const ShadeSlot &t = material.slots[k];
+                const ShadeSlot &t = k == OPACITY_SLOT ? material.opacity_slot : material.slots[k];
                 const bool streamed = t.texture != nullptr && t.uv_set < primitive.uvs.size() &&
                                       primitive.uvs[t.uv_set].size() == vertices;
                 s.uvs[k] = streamed ? primitive.uvs[t.uv_set].data() : nullptr;
-            }
-            const ShadeSlot &opacity = material.opacity_slot;
-            if (opacity.texture != nullptr && opacity.uv_set < primitive.uvs.size() &&
-                primitive.uvs[opacity.uv_set].size() == vertices)
-            {
-                s.opacity_uvs = primitive.uvs[opacity.uv_set].data();
             }
             mat4 local = mat4::identity();
             for (size_t r = 0; r < 3; ++r)
@@ -634,11 +628,11 @@ namespace render::cpu
         // Check every index and size the work before allocating any of it.
         std::vector<bool> used(scene.images.size(), false);
         // Per material, its texture slots and then its opacity slot.
-        std::vector<std::array<prep::TextureSlot, TEXTURE_SLOTS + 1>> material_slots;
+        std::vector<std::array<prep::TextureSlot, SHADE_SLOTS>> material_slots;
         material_slots.reserve(scene.materials.size());
         for (const prep::Material &material : scene.materials)
         {
-            std::array<prep::TextureSlot, TEXTURE_SLOTS + 1> all{};
+            std::array<prep::TextureSlot, SHADE_SLOTS> all{};
             std::ranges::copy(texture_slots(material, scene.layer_table), all.begin());
             all.back() = opacity_source(material);
             for (const prep::TextureSlot &s : all)

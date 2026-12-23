@@ -69,6 +69,9 @@ namespace render::cpu
     };
     inline constexpr size_t LAYER_SLOTS = 3;
     inline constexpr size_t TEXTURE_SLOTS = CORE_SLOTS + LAYER_SLOTS;
+    // The texture opacity reads (prep::OpacitySource) comes after them.
+    inline constexpr size_t OPACITY_SLOT = TEXTURE_SLOTS;
+    inline constexpr size_t SHADE_SLOTS = TEXTURE_SLOTS + 1;
 
     constexpr size_t slot_index(CoreSlot slot)
     {
