@@ -25,11 +25,10 @@ namespace render::cpu
     inline constexpr uint32_t MAX_TEXTURE_LEVELS = 16;
 
     // An image read through a sampler. `words` holds every level's texels as 32-bit words, level
-    // 0 first: one word per texel for RGBA8 (R in the low byte), two for RGBA16 and RGBA16F (R in
-    // the low half of the first, B in the low half of the second), four for RGBA32F. Only RGBA8
-    // has one more word after the last texel, for the sampler's paired read of a texel and its
-    // right neighbor, which may touch that word but never samples it. Word indices stay below
-    // 2^31.
+    // 0 first: one word per texel for RGBA8, two for RGBA16 and RGBA16F, four for RGBA32F, with the
+    // channels in the order R, G, B, A in memory. Only RGBA8 has one more word after the last
+    // texel, for the sampler's paired read of a texel and its right neighbor, which may touch that
+    // word but never samples it. Word indices stay below 2^31.
     struct ShadeTexture
     {
         const int32_t *words = nullptr;
