@@ -264,7 +264,7 @@ namespace render
                 const BackdropPlan backdrop =
                     m_scene != nullptr ? plan_backdrop(m_scene->transmission, width, height) : BackdropPlan{};
                 const cpu::FramePlan plan = cpu::plan_frame(
-                    inputs, frame.look,
+                    inputs, frame.look, frame.ao_radius,
                     { .any = binned_any(m_front_end.chunks(), tiles), .blended = !m_front_end.blend_chunks().empty() },
                     { .refracts = backdrop.refract }
                 );
@@ -273,7 +273,7 @@ namespace render
                     fit_backdrop(frame, backdrop, background.scale / inputs.display.exposure);
                 }
                 inputs.backdrop = plan.refracts ? &m_backdrop : nullptr;
-                if (!cpu::reads_ao(inputs, frame.look))
+                if (!cpu::reads_ao(inputs, frame.look, frame.ao_radius))
                 {
                     m_ao.release();
                 }

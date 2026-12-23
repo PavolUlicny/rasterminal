@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace
@@ -60,7 +61,7 @@ namespace
 
     FramePlan plan_of(const FrameInputs &inputs, const BinSummary &bins, bool ao = false)
     {
-        return render::cpu::plan_frame(inputs, with_ao(ao), bins, GLASS);
+        return render::cpu::plan_frame(inputs, with_ao(ao), 1.0f, bins, GLASS);
     }
 } // namespace
 
@@ -83,7 +84,7 @@ TEST(cpu_frame_plan, refraction)
                                             : std::vector{ Step::Tiles })
             );
             ASSERT_FALSE(plan_of(inputs, OPAQUE).refracts);
-            const FramePlan thin = render::cpu::plan_frame(inputs, with_ao(false), BLENDED, SceneFacts{});
+            const FramePlan thin = render::cpu::plan_frame(inputs, with_ao(false), 1.0f, BLENDED, SceneFacts{});
             ASSERT_FALSE(thin.refracts);
             ASSERT_EQ(thin.planes, BASE | TINT | overlay);
         }
@@ -102,13 +103,18 @@ TEST(cpu_frame_plan, occlusion)
         {
             FrameInputs inputs = styled(style, view);
             const bool reads = lit && view == frame::Inspect::None;
-            ASSERT_EQ(render::cpu::reads_ao(inputs, with_ao(true)), reads);
+            ASSERT_EQ(render::cpu::reads_ao(inputs, with_ao(true), 1.0f), reads);
             ASSERT_TRUE(steps_of(plan_of(inputs, OPAQUE, true)) == (reads ? occluded : std::vector{ Step::Tiles }));
             ASSERT_EQ(plan_of(inputs, OPAQUE, true).occluded, reads);
             ASSERT_FALSE(plan_of(inputs, OPAQUE, false).occluded);
 
             inputs.lights.ground = &ground;
-            ASSERT_TRUE(render::cpu::reads_ao(inputs, with_ao(true)));
+            ASSERT_TRUE(render::cpu::reads_ao(inputs, with_ao(true), 1.0f));
+            for (const float radius : { 0.0f, std::numeric_limits<float>::infinity() })
+            {
+                ASSERT_FALSE(render::cpu::reads_ao(inputs, with_ao(true), radius));
+                ASSERT_FALSE(render::cpu::plan_frame(inputs, with_ao(true), radius, OPAQUE, GLASS).occluded);
+            }
             ASSERT_TRUE(plan_of(inputs, OPAQUE, true).occluded);
             ASSERT_FALSE(plan_of(inputs, BinSummary{}, true).occluded);
             ASSERT_FALSE(plan_of(inputs, OPAQUE, false).occluded);

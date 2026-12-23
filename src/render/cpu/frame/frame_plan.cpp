@@ -5,6 +5,8 @@
 #include "src/render/cpu/data/output.h"
 #include "src/render/cpu/data/tile.h"
 
+#include <cmath>
+
 namespace render::cpu
 {
     namespace
@@ -46,13 +48,18 @@ namespace render::cpu
     }
 
     // Transparent fragments read no AO.
-    bool reads_ao(const FrameInputs &inputs, const frame::Look &look) noexcept
+    bool reads_ao(const FrameInputs &inputs, const frame::Look &look, float radius) noexcept
     {
-        return look.ao && (inputs.lights.ground != nullptr || (facts_of(inputs.style.shading).ao && !viewed(inputs)));
+        return look.ao && std::isfinite(radius) && radius > 0.0f &&
+               (inputs.lights.ground != nullptr || (facts_of(inputs.style.shading).ao && !viewed(inputs)));
     }
 
     FramePlan plan_frame(
-        const FrameInputs &inputs, const frame::Look &look, const BinSummary &bins, const SceneFacts &scene
+        const FrameInputs &inputs,
+        const frame::Look &look,
+        float ao_radius,
+        const BinSummary &bins,
+        const SceneFacts &scene
     ) noexcept
     {
         const StyleFacts style = facts_of(inputs.style.shading);
@@ -61,7 +68,7 @@ namespace render::cpu
         plan.blended = bins.blended;
         // Where the style does not shade glass, every transmission fragment composites as a layer.
         plan.refracts = bins.blended && scene.refracts && style.refracts && !viewed(inputs);
-        plan.occluded = bins.any && reads_ao(inputs, look);
+        plan.occluded = bins.any && reads_ao(inputs, look, ao_radius);
         plan.direct = output.supersample == 1 && output.alpha == nullptr;
 
         plan.planes = plane_set(Plane::Red, Plane::Green, Plane::Blue, Plane::TransmittanceR);
