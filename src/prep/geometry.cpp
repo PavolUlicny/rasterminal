@@ -73,7 +73,7 @@ namespace prep
         constexpr std::array<const char *, 5> NOTE_TEXT = {
             "materials read UV sets in different orders, the base material's order used",
             "a material reads a UV set the mesh does not have",
-            "normal maps read different UV sets, tangents follow the base material's",
+            "normal maps read different UV sets, tangents follow the first",
             "a normal map reads a UV set the mesh does not have, no tangents",
             "morph targets move UVs or colors, which are not animated",
         };
@@ -207,24 +207,20 @@ namespace prep
 
             const bool builds_tangents =
                 primitive.topology == scene::Topology::Triangles && primitive.vertices.tangents.empty();
-            bool found = false;
             for (const uint32_t material : reachable)
             {
-                if (materials.normal_mapped[material] == 0)
+                for (const uint32_t entry : materials.normal_uvs[material])
                 {
-                    continue;
-                }
-                const uint32_t entry = materials.materials[material].normal_texture.uv_set;
-                const uint32_t source = resolve_uv_set(primitive, materials.uv_sets[material][entry]);
-                if (!found)
-                {
-                    found = true;
-                    plan.normal_mapped = true;
-                    plan.tangent_set = source;
-                }
-                else if (source != plan.tangent_set && builds_tangents)
-                {
-                    plan.notes |= NOTE_TANGENT_UV;
+                    const uint32_t source = resolve_uv_set(primitive, materials.uv_sets[material][entry]);
+                    if (!plan.normal_mapped)
+                    {
+                        plan.normal_mapped = true;
+                        plan.tangent_set = source;
+                    }
+                    else if (source != plan.tangent_set && builds_tangents)
+                    {
+                        plan.notes |= NOTE_TANGENT_UV;
+                    }
                 }
             }
             if (plan.normal_mapped && plan.tangent_set == NONE && builds_tangents)

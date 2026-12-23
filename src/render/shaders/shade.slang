@@ -176,6 +176,40 @@ struct Surface
     float path;
 };
 
+// What tangent-space normal maps perturb at a pixel, whose material may have several.
+struct TangentFrame
+{
+    bool usable;  // without tangents or a map there is no frame, only `plain`
+    float3 plain; // unit, on the eye's side: the normal without a map
+    float3 n;     // the interpolated normal and tangent, turned by the instance at their lengths in the mesh
+    float3 t;
+    float w;
+    float facing;
+};
+
+TangentFrame unmapped(float3 plain)
+{
+    TangentFrame frame;
+    frame.usable = false;
+    frame.plain = plain;
+    frame.n = float3(0.0, 0.0, 0.0);
+    frame.t = float3(0.0, 0.0, 0.0);
+    frame.w = 1.0;
+    frame.facing = 1.0;
+    return frame;
+}
+
+// The unit shading normal on the eye's side under the normal map in `slot`, whose texels' x and y take
+// `scale`.
+float3 mapped_normal(TangentFrame frame, Primitive primitive, Corners c, Slot slot, float scale)
+{
+    if (!frame.usable || slot.info.x == NONE)
+    {
+        return frame.plain;
+    }
+    return normal_mapped(frame.n, frame.t, frame.w, sample_slot(primitive, c, slot).xyz, scale) * frame.facing;
+}
+
 // What a layer hook reads besides the surface: the pixel's triangle for its texture slots, the
 // material's layer mask and first block, and the texture table's size.
 struct LayerInputs
@@ -593,10 +627,10 @@ float4 base_color_at(Triangle t, Material m)
     return base_color;
 }
 
-// The unit shading normal on the eye's side: `n`, the facing normal before normal mapping, perturbed
-// by the material's normal map when it has one.
-float3 mapped_normal(Triangle t, Material m, VertexNormal normal, float3 n)
+// The frame of the material's normal maps at a triangle's pixel. `plain` is the facing normal.
+TangentFrame tangent_frame(Triangle t, Material m, VertexNormal normal, float3 plain)
 {
+    TangentFrame frame = unmapped(plain);
     if (SCENE_NORMAL_MAPS && m.normal_texture.info.x != NONE && t.primitive.first_tangent != NONE)
     {
         const uint3 at = (t.c.vertex - t.primitive.first_vertex + t.primitive.first_tangent) * 16;
@@ -618,12 +652,13 @@ float3 mapped_normal(Triangle t, Material m, VertexNormal normal, float3 n)
         // the mesh, so the instance's matrices may turn them but not scale them. Flat shading's
         // tangent frame takes the geometric normal.
         const float length_ratio = dot(normal.interpolated, normal.interpolated) / dot(normal.carried, normal.carried);
-        const float3 n_mesh = normal.smooth ? normal.carried * sqrt(length_ratio) : normalize(normal.geometric);
-        const float3 t_mesh = turned * sqrt(dot(tangent.xyz, tangent.xyz) / max(dot(turned, turned), 1e-30));
-        const float3 texel = sample_slot(t.primitive, t.c, m.normal_texture).xyz;
-        return normal_mapped(n_mesh, t_mesh, tangent.w < 0.0 ? -1.0 : 1.0, texel, m.metallic_roughness.z) * t.c.facing;
+        frame.n = normal.smooth ? normal.carried * sqrt(length_ratio) : normalize(normal.geometric);
+        frame.t = turned * sqrt(dot(tangent.xyz, tangent.xyz) / max(dot(turned, turned), 1e-30));
+        frame.w = tangent.w < 0.0 ? -1.0 : 1.0;
+        frame.facing = t.c.facing;
+        frame.usable = true;
     }
-    return n;
+    return frame;
 }
 
 LayerInputs layer_inputs(Frame f, Triangle t, Material m)
@@ -712,15 +747,15 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     }
 
     Surface s;
-    // Shadow lookups offset the receiver along the normal before normal mapping.
-    float3 surface_normal = t.n;
-    s.n = t.n;
+    TangentFrame frame = unmapped(t.n);
     if (!t.impostor)
     {
         const VertexNormal normal = vertex_normal(instance, local + primitive.first_normal, c, p0, p1, p2);
-        surface_normal = facing_normal(normal, c);
-        s.n = mapped_normal(t, m, normal, surface_normal);
+        frame = tangent_frame(t, m, normal, facing_normal(normal, c));
     }
+    s.n = mapped_normal(frame, primitive, c, m.normal_texture, m.metallic_roughness.z);
+    // Shadow lookups offset the receiver along the normal before normal mapping.
+    const float3 surface_normal = frame.plain;
     const float3 q = p + f.eye_from_anchor.xyz;
     s.v = f.eye_direction.w > 0.5 ? f.eye_direction.xyz : normalize(-p);
 
@@ -935,7 +970,9 @@ float3 inspect_color(Triangle t)
     {
         const VertexNormal normal =
             vertex_normal(t.instance, t.local + t.primitive.first_normal, t.c, t.p0, t.p1, t.p2);
-        return normal_view_color(mapped_normal(t, m, normal, facing_normal(normal, t.c)));
+        const TangentFrame frame = tangent_frame(t, m, normal, facing_normal(normal, t.c));
+        return normal_view_color(
+            mapped_normal(frame, t.primitive, t.c, m.normal_texture, m.metallic_roughness.z));
     }
     // The UV checker reads UV set 0 without the slots' transforms.
     const Primitive primitive = t.primitive;

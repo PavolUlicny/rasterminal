@@ -91,7 +91,10 @@ namespace render::cpu::HWY_NAMESPACE
                             else
                             {
                                 const Normals normals = normals_at(frame, bary, triangles);
-                                shown = wide::normal_view_color(mapped_normal(evaluated, bary, triangles, normals));
+                                shown = wide::normal_view_color(mapped_normal(
+                                    evaluated, bary, triangles, normals, CoreSlot::Normal,
+                                    evaluated.row(ValueRow::IorScales).y
+                                ));
                             }
                             color = wide::select(simd::lanes_of(lanes), shown, color);
                         }

@@ -229,7 +229,7 @@ TEST(prep_materials, default_material_and_index_shift)
 
     ASSERT_EQ(result.materials.size(), size_t{ 3 });
     ASSERT_EQ(result.uv_sets.size(), size_t{ 3 });
-    ASSERT_EQ(result.normal_mapped.size(), size_t{ 3 });
+    ASSERT_EQ(result.normal_uvs.size(), size_t{ 3 });
     // sRGB 0.8 stored linear.
     const prep::Material &fallback = result.materials[0];
     ASSERT_NEAR(fallback.base_color.x, 0.603827, 1e-5);
@@ -512,7 +512,7 @@ TEST(prep_materials, specular_glossiness_unlit_and_lightmap)
     ASSERT_TRUE(u.unlit);
     ASSERT_NEAR(u.base_color.z, 0.3, 1e-7);
     ASSERT_FALSE(u.normal_texture.present());
-    ASSERT_EQ(result.normal_mapped[2], uint8_t{ 0 });
+    ASSERT_TRUE(result.normal_uvs[2].empty());
 
     // Both baked materials have their own block; layer_block finds each.
     for (size_t i = 3; i < 5; ++i)
@@ -931,14 +931,14 @@ TEST(prep_materials, bump_becomes_a_derived_normal_map)
     ASSERT_EQ(derived.image, 0u);
     ASSERT_NEAR(derived.bump_scale, 2.0, 0.0);
     ASSERT_TRUE(derived.linear);
-    ASSERT_EQ(result.normal_mapped[1], uint8_t{ 1 });
+    ASSERT_TRUE(result.normal_uvs[1] == std::vector<uint32_t>{ 0 });
 
     const prep::Material &n = result.materials[2];
     ASSERT_TRUE(result.textures[n.normal_texture.texture].source == prep::TextureUse::Source::Scene);
     ASSERT_EQ(result.textures[n.normal_texture.texture].image, 1u);
     ASSERT_NEAR(n.normal_texture.scale, 0.5, 0.0);
-    ASSERT_EQ(result.normal_mapped[2], uint8_t{ 1 });
-    ASSERT_EQ(result.normal_mapped[3], uint8_t{ 0 });
+    ASSERT_TRUE(result.normal_uvs[2] == std::vector<uint32_t>{ 0 });
+    ASSERT_TRUE(result.normal_uvs[3].empty());
     expect_notes(result, { "material 'both': has both a normal map and a bump map, bump map ignored" });
 }
 
@@ -980,7 +980,7 @@ TEST(prep_materials, fallbacks_and_texture_dedup)
     ASSERT_TRUE(shared.srgb);
     ASSERT_TRUE(shared.linear);
     ASSERT_FALSE(d.normal_texture.present());
-    ASSERT_EQ(result.normal_mapped[2], uint8_t{ 0 });
+    ASSERT_TRUE(result.normal_uvs[2].empty());
     ASSERT_TRUE(d.metallic_texture.texture != c.base_color_texture.texture);
     ASSERT_EQ(result.textures[d.metallic_texture.texture].sampler, 0u);
     ASSERT_EQ(result.textures.size(), size_t{ 2 });

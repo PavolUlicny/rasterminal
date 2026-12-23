@@ -190,17 +190,24 @@ namespace shading
         return wide::resolved_opacity(e.row(ValueRow::IorScales).w, source, vertex_alpha(bary, t));
     }
 
-    // The shading normal: `normals` through the normal map, where the program has one.
-    inline real3
-    mapped_normal(const Evaluated &e, const Barycentrics &bary, const TriangleLanes &t, const Normals &normals) noexcept
+    // `normals` under the normal map in `slot`, whose texels' x and y take `scale`, where the program has
+    // it.
+    template <class Slot>
+    real3 mapped_normal(
+        const Evaluated &e,
+        const Barycentrics &bary,
+        const TriangleLanes &t,
+        const Normals &normals,
+        Slot slot,
+        const f32v &scale
+    ) noexcept
     {
-        if (!e.has(CoreSlot::Normal))
+        if (!e.has(slot))
         {
             return normals.unit;
         }
         return wide::normal_mapped(
-            normals.mesh, interpolate(bary, t.tangent), bary.at(t.handedness), e.color(CoreSlot::Normal),
-            e.row(ValueRow::IorScales).y
+            normals.mesh, interpolate(bary, t.tangent), bary.at(t.handedness), e.color(slot), scale
         );
     }
 
@@ -230,7 +237,7 @@ namespace shading
         s.ior = scales.x;
         s.emissive = e.tinted(rgb(emissive), CoreSlot::Emissive);
         s.f0 = real3(0.0f);
-        s.normal = mapped_normal(e, bary, t, normals);
+        s.normal = mapped_normal(e, bary, t, normals, CoreSlot::Normal, scales.y);
         s.occlusion = f32v(1.0f);
         if (e.program().specular_glossiness)
         {

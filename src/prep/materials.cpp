@@ -370,7 +370,7 @@ namespace prep
                 const size_t count = m_scene->materials.size() + 1;
                 m_out.materials.reserve(count);
                 m_out.uv_sets.reserve(count);
-                m_out.normal_mapped.reserve(count);
+                m_out.normal_uvs.reserve(count);
 
                 Material fallback;
                 const float grey = srgb_to_linear(0.8f);
@@ -380,7 +380,7 @@ namespace prep
                 fallback.double_sided = true;
                 m_out.materials.push_back(fallback);
                 m_out.uv_sets.emplace_back();
-                m_out.normal_mapped.push_back(0);
+                m_out.normal_uvs.emplace_back();
 
                 for (uint32_t i = 0; i < m_scene->materials.size(); ++i)
                 {
@@ -604,9 +604,19 @@ namespace prep
                     add_coverage(out);
                 }
 
-                m_out.normal_mapped.push_back(out.normal_texture.present() ? 1 : 0);
+                m_out.normal_uvs.push_back(normal_uvs(out));
                 m_out.materials.push_back(out);
                 m_out.uv_sets.push_back(std::move(sets));
+            }
+
+            static std::vector<uint32_t> normal_uvs(const Material &out)
+            {
+                std::vector<uint32_t> uvs;
+                if (out.normal_texture.present())
+                {
+                    uvs.push_back(out.normal_texture.uv_set);
+                }
+                return uvs;
             }
 
             void metallic_roughness(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
