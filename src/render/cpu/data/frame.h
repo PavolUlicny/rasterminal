@@ -113,9 +113,8 @@ namespace render::cpu
     struct StylePart
     {
         ShadeStyle shading = ShadeStyle::Pbr;
-        // Surfaces take the vertex normals where the interpolated one's squared length is above this,
-        // and their triangle's geometric normal elsewhere. Flat shading sets it to infinity.
-        float smooth_above = 0.0f;
+        // Surfaces take their triangle's geometric normal, never the vertices'.
+        bool flat_shading = false;
         // The Solid style's albedo is the material's base color factor.
         bool material_colors = false;
         // The Solid style: render::studio_rig's key, fill and rim directions and up, and per

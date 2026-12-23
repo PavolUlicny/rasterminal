@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits> // IWYU pragma: keep
 
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "tests/render/cpu/probes_isa.cpp"

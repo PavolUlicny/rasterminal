@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iterator> // IWYU pragma: keep
+#include <limits>   // IWYU pragma: keep
 #include <type_traits>
 #include <utility> // IWYU pragma: keep
 

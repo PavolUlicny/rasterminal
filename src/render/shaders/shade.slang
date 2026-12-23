@@ -436,7 +436,7 @@ VertexNormal vertex_normal(Instance instance, uint3 normal, Corners c, float3 p0
     out.carried = float3(dot(cross(r1, r2), out.interpolated), dot(cross(r2, r0), out.interpolated),
                          dot(cross(r0, r1), out.interpolated));
     out.geometric = cross(p1 - p0, p2 - p0);
-    out.smooth = !FLAT_SHADING && dot(out.carried, out.carried) > 1e-30;
+    out.smooth = !FLAT_SHADING && dot(out.carried, out.carried) > MIN_NORMAL_SQUARED;
     return out;
 }
 

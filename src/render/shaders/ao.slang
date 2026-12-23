@@ -154,7 +154,7 @@ void ao_prepass(uint3 id: SV_DispatchThreadID)
                                     (asfloat(normals.Load3(normal.z * 12)) * c.b.z);
         const float3 carried = float3(dot(cross(r1, r2), interpolated), dot(cross(r2, r0), interpolated),
                                       dot(cross(r0, r1), interpolated));
-        const float3 surface = !FLAT_SHADING && dot(carried, carried) > 1e-30 ? carried : cross(p1 - p0, p2 - p0);
+        const float3 surface = !FLAT_SHADING && dot(carried, carried) > MIN_NORMAL_SQUARED ? carried : cross(p1 - p0, p2 - p0);
         const float3 turned = float3(dot(f.view[0].xyz, surface), dot(f.view[1].xyz, surface), dot(f.view[2].xyz, surface));
         n = normalize(turned) * c.facing;
     }

@@ -480,8 +480,8 @@ namespace shading
     }
 
     // The shading normal before a normal map, unit and toward the viewer's side, and the unnormalized
-    // one a normal map perturbs: the interpolated vertex normal, or the geometric one with flat
-    // shading or where the interpolated one cancels to 0.
+    // one a normal map perturbs: the interpolated vertex normal, or the geometric one
+    // (reconstruct::smooth_lanes).
     struct Normals
     {
         real3 unit;
@@ -493,7 +493,7 @@ namespace shading
         const real3 geometric = wide::normalize(real3(t.geometric[0], t.geometric[1], t.geometric[2]));
         const real3 interpolated = interpolate(bary, t.normal);
         const f32v squared = wide::dot(interpolated, interpolated);
-        const m32v smooth = squared > f32v(frame.style.smooth_above);
+        const m32v smooth = reconstruct::smooth_lanes(frame.style, squared);
         return { wide::select(smooth, interpolated * wide::rsqrt(squared), geometric),
                  wide::select(smooth, interpolated, geometric) };
     }

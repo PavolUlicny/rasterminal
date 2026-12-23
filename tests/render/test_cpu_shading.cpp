@@ -2268,6 +2268,44 @@ TEST(cpu_shading, gpu_agreement)
     }
 }
 
+// Vertex normals too short to normalize give way to the triangle's, at the same length on both
+// backends.
+TEST(cpu_shading, short_vertex_normals)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(quad(-2.0f, 1.0f)));
+    scene.materials.emplace_back();
+    const vec3 tilted = normalize(vec3{ 0.6f, 0.3f, 1.0f });
+    frame::FrameDesc f = frame_of(48, 48);
+    add_draw(f, 0, 0, identity());
+    f.lights.push_back(directional({ -0.7f, -0.3f, -0.5f }, 2.0f));
+    frame::FrameDesc flat = f;
+    flat.look.flat_shading = true;
+    const auto images = [&](float length)
+    {
+        scene.meshes[0].primitives[0].normals.assign(4, tilted * length);
+        upload(*cpu, scene);
+        upload(*gpu, scene);
+        return std::array{ bytes_of(cpu->render(f)), bytes_of(gpu->render(f)), bytes_of(cpu->render(flat)),
+                           bytes_of(gpu->render(flat)) };
+    };
+    const auto close = [](const std::vector<uint8_t> &a, const std::vector<uint8_t> &b)
+    { return std::ranges::equal(a, b, [](uint8_t p, uint8_t q) { return std::abs(int{ p } - int{ q }) <= 1; }); };
+    // Squared, 4e-30 and 2.5e-31.
+    const auto unit = images(1.0f);
+    const auto smooth = images(2e-15f);
+    const auto vanished = images(5e-16f);
+    ASSERT_FALSE(close(unit[0], unit[2]));
+    for (const size_t backend : { size_t{ 0 }, size_t{ 1 } })
+    {
+        ASSERT_TRUE(close(smooth.at(backend), unit.at(backend)));
+        ASSERT_TRUE(close(vanished.at(backend), unit.at(backend + 2)));
+    }
+}
+
 namespace
 {
     // A one-level RGBA8 image of `size` texels square, every one `texel`.

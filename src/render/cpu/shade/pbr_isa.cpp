@@ -22,6 +22,7 @@
 #include <cstdint>   // IWYU pragma: keep
 #include <cstring>   // IWYU pragma: keep
 #include <iterator>  // IWYU pragma: keep
+#include <limits>    // IWYU pragma: keep
 #include <utility>   // IWYU pragma: keep
 
 #undef HWY_TARGET_INCLUDE

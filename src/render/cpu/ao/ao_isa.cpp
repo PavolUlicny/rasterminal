@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator> // IWYU pragma: keep
+#include <limits>   // IWYU pragma: keep
 #include <utility>  // IWYU pragma: keep
 
 #undef HWY_TARGET_INCLUDE
@@ -310,9 +311,7 @@ namespace render::cpu::HWY_NAMESPACE
                         simd::load(lanes.geometric[0]), simd::load(lanes.geometric[1]), simd::load(lanes.geometric[2])
                     )
                 );
-                // Flat shading, or an interpolated normal that cancels to 0, takes the geometric one, as
-                // in shading.
-                const m32v smooth = wide::dot(interpolated, interpolated) > f32v(frame.style.smooth_above);
+                const m32v smooth = reconstruct::smooth_lanes(frame.style, wide::dot(interpolated, interpolated));
                 const real3 n = wide::normalize(wide::select(smooth, interpolated, geometric));
                 const real2 grid = wide::ao_oct_encode(n);
                 // A normal too long or too short to normalize encodes as NaN, which the clamp removes.

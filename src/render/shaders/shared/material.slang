@@ -1,6 +1,10 @@
 // Material evaluation: the specular-glossiness BRDF and image lighting, tangent-space normal
 // mapping, occlusion strength and resolved opacity. Needs brdf.slang and ibl.slang before it.
 
+// An interpolated vertex normal of a squared length up to this has canceled out or is too short to
+// normalize, and the surface takes its triangle's geometric normal.
+static const sreal MIN_NORMAL_SQUARED = 1e-30f;
+
 // KHR_materials_pbrSpecularGlossiness: F0 is the specular color and the diffuse color loses
 // what the strongest specular channel reflects, c_diff = diffuse (1 - max(F0)). The glTF Sample
 // Viewer applied the same c_diff to direct and image lighting.

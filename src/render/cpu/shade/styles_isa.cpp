@@ -20,6 +20,7 @@
 #include <bit>       // IWYU pragma: keep
 #include <cstdint>
 #include <iterator> // IWYU pragma: keep
+#include <limits>   // IWYU pragma: keep
 #include <utility>  // IWYU pragma: keep
 
 #undef HWY_TARGET_INCLUDE
