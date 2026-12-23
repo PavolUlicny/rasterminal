@@ -173,11 +173,11 @@ namespace
         return frame_with(PIXEL_FRAME, PIXEL_FRAME, orthographic_reverse_z(half, 1.0f, ZNEAR, 100.0f), true);
     }
 
-    // Camera space for pixel coordinates (x right, y down) in pixel_frame(), at distance 1.
-    vec3 pixel_point(float x, float y)
+    // Camera space for pixel coordinates (x right, y down) in pixel_frame().
+    vec3 pixel_point(float x, float y, float distance = 1.0f)
     {
         constexpr float half = PIXEL_FRAME / 2.0f;
-        return { x - half, half - y, -1.0f };
+        return { x - half, half - y, -distance };
     }
 
     struct DrawSpec
@@ -1175,11 +1175,12 @@ namespace
         }
     };
 
+    template <class RasterTile>
     Visibility draw_bins(
         const std::vector<render::cpu::BinChunk> &chunks,
         uint32_t tiles_x,
         uint32_t tiles_y,
-        const render::cpu::Kernels &kernels,
+        const RasterTile &raster_tile,
         const render::cpu::FrameInputs *inputs = nullptr
     )
     {
@@ -1191,15 +1192,15 @@ namespace
         for (size_t t = 0; t < tiles; ++t)
         {
             const size_t offset = t * render::cpu::TILE_PIXELS;
-            kernels.raster_tile({ .chunks = chunks.data(),
-                                  .chunk_count = chunks.size(),
-                                  .tile = static_cast<uint32_t>(t),
-                                  .x = static_cast<uint32_t>(t % tiles_x) * render::cpu::TILE_SIZE,
-                                  .y = static_cast<uint32_t>(t / tiles_x) * render::cpu::TILE_SIZE,
-                                  .depth = v.depth.data() + offset,
-                                  .instance = v.instance.data() + offset,
-                                  .primitive = v.primitive.data() + offset,
-                                  .inputs = inputs });
+            raster_tile({ .chunks = chunks.data(),
+                          .chunk_count = chunks.size(),
+                          .tile = static_cast<uint32_t>(t),
+                          .x = static_cast<uint32_t>(t % tiles_x) * render::cpu::TILE_SIZE,
+                          .y = static_cast<uint32_t>(t / tiles_x) * render::cpu::TILE_SIZE,
+                          .depth = v.depth.data() + offset,
+                          .instance = v.instance.data() + offset,
+                          .primitive = v.primitive.data() + offset,
+                          .inputs = inputs });
         }
         for (const render::cpu::BinChunk &chunk : chunks)
         {
@@ -1217,7 +1218,7 @@ namespace
         render::cpu::FrontEnd front;
         const frame::View &view = c.frame.view;
         front.run(c.frame, c.scene.get(), view.output_width, view.output_height, kernels, pool);
-        return draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels);
+        return draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels.raster_tile);
     }
 
     Visibility reference(const FrontCase &c, const render::cpu::Kernels &kernels, platform::ThreadPool &pool)
@@ -1225,7 +1226,7 @@ namespace
         render::cpu::reference::FrontEnd front;
         const frame::View &view = c.frame.view;
         front.run(c.frame, c.scene.get(), view.output_width, view.output_height, pool);
-        return draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels);
+        return draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels.raster_tile);
     }
 
     std::shared_ptr<const prep::PreparedScene> shared(prep::PreparedScene scene)
@@ -1749,6 +1750,75 @@ TEST(cpu_front_end, ties_round_to_even)
     }
 }
 
+// Triangles around the size that rasters a row at a time, as wide as a vector and 16 pixels tall,
+// against a scalar raster, over and under larger ones.
+TEST(cpu_raster, small_triangles)
+{
+    // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): the same cases every run
+    std::mt19937 random(11);
+    const auto between = [&random](float low, float high)
+    { return low + ((high - low) * (static_cast<float>(random() % 4097U) / 4096.0f)); };
+    std::vector<vec3> positions;
+    const auto add = [&positions](const Triangle &t) { positions.insert(positions.end(), t.begin(), t.end()); };
+
+    // Large triangles bring rows 0 to 7 and 16 to 23 near, and the pixels between them stay far. The
+    // small one spans all three rows of blocks and shows in the middle one only.
+    for (const float top : { 0.0f, 16.0f })
+    {
+        add({ pixel_point(0.0f, top, 1.5f), pixel_point(0.0f, top + 8.0f, 1.5f), pixel_point(64.0f, top, 1.5f) });
+        add({ pixel_point(64.0f, top, 1.5f), pixel_point(0.0f, top + 8.0f, 1.5f), pixel_point(64.0f, top + 8.0f, 1.5f) }
+        );
+    }
+    const size_t between_rows = positions.size() / 3;
+    add({ pixel_point(9.0f, 7.0f, 2.0f), pixel_point(9.0f, 22.0f, 2.0f), pixel_point(15.0f, 14.0f, 2.0f) });
+
+    for (int i = 0; i < 4000; ++i)
+    {
+        const float x = between(-4.0f, 68.0f);
+        const float y = between(-4.0f, 68.0f);
+        const float distance = between(1.2f, 60.0f);
+        // Every eighth is large, and some reach far past the frame, which cuts their bounds to a few
+        // pixels.
+        const float width = i % 8 == 0 ? 60.0f : 9.5f;
+        const float height = i % 8 == 0 ? 60.0f : 18.0f;
+        const float past = i % 16 == 1 ? 3000.0f : 0.0f;
+        const auto corner = [&]
+        {
+            return pixel_point(
+                x + between(-0.5f * width, 0.5f * width), y + between(-0.5f * height, 0.5f * height),
+                distance + between(-1.0f, 1.0f)
+            );
+        };
+        Triangle t = { corner(), corner(), corner() };
+        t[2].x += x < 32.0f ? -past : past;
+        add(t);
+    }
+    std::vector<uint32_t> indices(positions.size());
+    std::iota(indices.begin(), indices.end(), 0U);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ primitive_of(positions, indices) }));
+    platform::ThreadPool pool(4);
+    for (const size_t triangles : { between_rows + 1, positions.size() / 3 })
+    {
+        scene.meshes[0].primitives[0].indices.assign(
+            indices.begin(), indices.begin() + static_cast<ptrdiff_t>(triangles * 3)
+        );
+        frame::FrameDesc f = pixel_frame();
+        add_draw(f, { .instances = { place({}) }, .nodes = { 0 } });
+        render::cpu::reference::FrontEnd front;
+        front.run(f, &scene, PIXEL_FRAME, PIXEL_FRAME, pool);
+        const Visibility expected =
+            draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), render::cpu::reference::raster_tile);
+        ASSERT_TRUE(triangles > between_rows + 1 || std::ranges::count(expected.primitive, between_rows) > 10);
+        for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
+        {
+            ASSERT_TRUE(
+                draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels->raster_tile).same_as(expected)
+            );
+        }
+    }
+}
+
 // edges_of against the edge functions in exact arithmetic at pixel centers: inside is positive, or 0
 // on a top or left edge. Corners on pixel centers, which the small steps give, put many on the edges.
 TEST(cpu_front_end, edges_match_exact_arithmetic)
@@ -2132,7 +2202,7 @@ TEST(cpu_visibility, queries_match_a_full_frame_raster)
         const frame::View &view = f.view;
         render::cpu::FrontEnd front;
         front.run(f, &scene, view.output_width, view.output_height, kernels, pool);
-        const Visibility full = draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels);
+        const Visibility full = draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels.raster_tile);
         static_cast<void>(cpu->render(f));
         size_t covered = 0;
         for (uint32_t x = 0; x < view.output_width; ++x)
@@ -2721,7 +2791,7 @@ TEST(cpu_masked, compact_records)
             render::cpu::FrontEnd front;
             front.run(f, &scene, view.output_width, view.output_height, *kernels, pool);
             const Visibility actual =
-                draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), *kernels, &frame_shade);
+                draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels->raster_tile, &frame_shade);
 
             render::cpu::reference::FrontEnd ref;
             ref.run(opaque, &scene, view.output_width, view.output_height, pool);
@@ -2737,11 +2807,12 @@ TEST(cpu_masked, compact_records)
                 }
                 chunk.entries = e.data();
             }
-            const Visibility expected = draw_bins(chunks, ref.tiles_x(), ref.tiles_y(), *kernels, &frame_shade);
+            const Visibility expected =
+                draw_bins(chunks, ref.tiles_x(), ref.tiles_y(), kernels->raster_tile, &frame_shade);
             ASSERT_TRUE(actual.same_as(expected));
             ASSERT_TRUE(actual.compact * 2 > actual.entries);
 
-            const Visibility unmasked = draw_bins(ref.chunks(), ref.tiles_x(), ref.tiles_y(), *kernels);
+            const Visibility unmasked = draw_bins(ref.chunks(), ref.tiles_x(), ref.tiles_y(), kernels->raster_tile);
             const auto shown = [](const Visibility &v)
             { return std::ranges::count_if(v.instance, [](uint32_t i) { return i != render::cpu::NO_GEOMETRY; }); };
             ASSERT_TRUE(shown(actual) > 100);

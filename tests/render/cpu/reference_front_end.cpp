@@ -478,4 +478,47 @@ namespace render::cpu::reference
         s.max_y = static_cast<uint16_t>(bottom);
         chunk.triangles.push_back(s);
     }
+
+    void raster_tile(const TileJob &job)
+    {
+        std::fill_n(job.depth, TILE_PIXELS, 0.0f);
+        std::fill_n(job.instance, TILE_PIXELS, NO_GEOMETRY);
+        for (size_t c = 0; c < job.chunk_count; ++c)
+        {
+            const BinChunk &chunk = job.chunks[c];
+            for (uint32_t e = chunk.tile_start[job.tile]; e < chunk.tile_start[job.tile + 1]; ++e)
+            {
+                const PackedTriangle &t = chunk.triangles[chunk.entries[e]];
+                for (uint32_t i = 0; i < TILE_PIXELS; ++i)
+                {
+                    const uint32_t x = job.x + (i % TILE_SIZE);
+                    const uint32_t y = job.y + (i / TILE_SIZE);
+                    if (x < t.min_x || x > t.max_x || y < t.min_y || y > t.max_y)
+                    {
+                        continue;
+                    }
+                    const int64_t px = (int64_t{ x } * SUBPIXEL_ONE) + SUBPIXEL_HALF;
+                    const int64_t py = (int64_t{ y } * SUBPIXEL_ONE) + SUBPIXEL_HALF;
+                    bool inside = true;
+                    for (size_t k = 0; k < 3; ++k)
+                    {
+                        const size_t to = (k + 1) % 3;
+                        const int64_t dx = int64_t{ t.x[to] } - t.x[k];
+                        const int64_t dy = int64_t{ t.y[to] } - t.y[k];
+                        const int64_t edge = (dx * (py - t.y[k])) - (dy * (px - t.x[k]));
+                        inside = inside && (edge > 0 || (edge == 0 && (dy < 0 || (dy == 0 && dx > 0))));
+                    }
+                    const auto from = [](int64_t center, int32_t origin)
+                    { return static_cast<float>(center - origin) / static_cast<float>(SUBPIXEL_ONE); };
+                    const float z = (t.depth + (t.depth_dx * from(px, t.x[0]))) + (t.depth_dy * from(py, t.y[0]));
+                    if (inside && z > job.depth[i])
+                    {
+                        job.depth[i] = z;
+                        job.instance[i] = t.instance;
+                        job.primitive[i] = t.primitive;
+                    }
+                }
+            }
+        }
+    }
 } // namespace render::cpu::reference

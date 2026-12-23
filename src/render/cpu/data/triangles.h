@@ -63,20 +63,25 @@ namespace render::cpu
         std::array<int64_t, 3> c{};
     };
 
+    // Whether pixel centers exactly on an edge along (dx, dy) are inside: top edges run right along a
+    // row and left edges run up.
+    inline bool is_top_left(int32_t dx, int32_t dy) noexcept
+    {
+        return dy < 0 || (dy == 0 && dx > 0);
+    }
+
     inline TriangleEdges edges_of(const PackedTriangle &t) noexcept
     {
         TriangleEdges e;
         for (size_t k = 0; k < 3; ++k)
         {
-            // E(p) = dx * (p.y - y[k]) - dy * (p.x - x[k]), positive inside. Top edges run right
-            // along a row and left edges run up; pixel centers exactly on any other edge are
-            // outside, which the -1 makes so.
+            // E(p) = dx * (p.y - y[k]) - dy * (p.x - x[k]), positive inside. The -1 puts centers on
+            // the other edges outside.
             const size_t to = k == 2 ? 0 : k + 1;
             const int32_t dx = t.x[to] - t.x[k];
             const int32_t dy = t.y[to] - t.y[k];
-            const bool top_left = dy < 0 || (dy == 0 && dx > 0);
             const int64_t at_first_center = (int64_t{ dx } * (SUBPIXEL_HALF - t.y[k])) -
-                                            (int64_t{ dy } * (SUBPIXEL_HALF - t.x[k])) - (top_left ? 0 : 1);
+                                            (int64_t{ dy } * (SUBPIXEL_HALF - t.x[k])) - (is_top_left(dx, dy) ? 0 : 1);
             e.a[k] = -dy;
             e.b[k] = dx;
             // Pixel steps are multiples of 256 in the edge function, so floor division keeps its

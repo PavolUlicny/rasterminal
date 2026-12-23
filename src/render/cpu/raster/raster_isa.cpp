@@ -17,6 +17,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <iterator> // IWYU pragma: keep
 #include <type_traits>
 #include <utility> // IWYU pragma: keep
@@ -72,6 +73,48 @@ namespace render::cpu::HWY_NAMESPACE
                 result = std::min(result, lanes[i]);
             }
             return result;
+        }
+
+        // Per block, a depth at or below all of its stored ones. Writes only raise depths, so a floor
+        // no one updates stays right and only rejects less.
+        struct Floors
+        {
+            std::array<float, TILE_BLOCKS> at{};
+            uint32_t stale = 0; // the blocks written to since their floor was taken, a bit each
+        };
+        static_assert(TILE_BLOCKS <= 32);
+
+        // The lanes' x distances from the triangle's depth origin, in pixels, at pixels `x`.
+        simd::f32v from_origin(const simd::i32v &x, int32_t origin) noexcept
+        {
+            return simd::to_f32((x * SUBPIXEL_ONE) + SUBPIXEL_HALF - simd::i32v(origin)) *
+                   (1.0f / static_cast<float>(SUBPIXEL_ONE));
+        }
+
+        // Writes the triangle at depths `z` to the lanes of `pass`, whose row starts at `offset` and
+        // holds depths `stored`.
+        template <bool Ids>
+        void write(
+            const TileJob &job,
+            const PackedTriangle &t,
+            size_t offset,
+            const simd::m32v &pass,
+            const simd::f32v &z,
+            const simd::f32v &stored
+        ) noexcept
+        {
+            simd::storeu(job.depth + offset, simd::select(pass, z, stored));
+            if constexpr (Ids)
+            {
+                simd::storeu(
+                    job.instance + offset,
+                    simd::select(pass, simd::u32v(t.instance), simd::loadu(job.instance + offset))
+                );
+                simd::storeu(
+                    job.primitive + offset,
+                    simd::select(pass, simd::u32v(t.primitive), simd::loadu(job.primitive + offset))
+                );
+            }
         }
 
         // A masked record's triangle as its opacity test reads it, set up from its id.
@@ -190,14 +233,12 @@ namespace render::cpu::HWY_NAMESPACE
         }
 
         // Every pixel of a triangle in one tile: 8x8 blocks rejected by the edges and by depth,
-        // then rows of 8 pixels. `floors` holds each block's lowest stored depth. A masked
+        // then rows of 8 pixels. A masked
         // triangle tests opacity only in rows where some pixel passes depth, and sets its Mask up
         // at the first. Without `Ids` only depth is written. A `Blend` triangle writes nothing and
         // appends the pixels that pass depth to `arena` instead.
         template <bool Masked, bool Ids, bool Blend>
-        void raster_triangle(
-            const TileJob &job, const PackedTriangle &t, std::array<float, TILE_BLOCKS> &floors, FragmentArena *arena
-        ) noexcept
+        void raster_triangle(const TileJob &job, const PackedTriangle &t, Floors &floors, FragmentArena *arena) noexcept
         {
             // The blend instantiation writes neither `mask` nor a block's `wrote`: it writes no depth.
             // NOLINTNEXTLINE(misc-const-correctness)
@@ -247,19 +288,21 @@ namespace render::cpu::HWY_NAMESPACE
                                                      plane_depth(t, tile_x + right, tile_y + top),
                                                      plane_depth(t, tile_x + left, tile_y + bottom),
                                                      plane_depth(t, tile_x + right, tile_y + bottom) });
-                    if (std::min(corners + t.depth_error, t.depth_max) <= floors[index])
+                    const uint32_t bit = 1U << index;
+                    if ((floors.stale & bit) != 0)
+                    {
+                        floors.stale &= ~bit;
+                        floors.at[index] = block_floor(job.depth, static_cast<uint32_t>(bx), static_cast<uint32_t>(by));
+                    }
+                    if (std::min(corners + t.depth_error, t.depth_max) <= floors.at[index])
                     {
                         continue;
                     }
 
                     const simd::i32v column = lanes + left;
                     const simd::m32v in_x = (column >= x0) & (column <= x1);
-                    const simd::f32v dx =
-                        simd::to_f32(
-                            (column + tile_x) * SUBPIXEL_ONE + simd::i32v(SUBPIXEL_HALF) - simd::i32v(t.x[0])
-                        ) *
-                        simd::f32v(1.0f / static_cast<float>(SUBPIXEL_ONE));
-                    const simd::f32v along_x = simd::f32v(t.depth) + (simd::f32v(t.depth_dx) * dx);
+                    const simd::f32v along_x =
+                        simd::f32v(t.depth) + (t.depth_dx * from_origin(column + tile_x, t.x[0]));
                     std::array<simd::i32v, 3> edge_x{};
                     for (size_t k = 0; k < 3; ++k)
                     {
@@ -297,27 +340,102 @@ namespace render::cpu::HWY_NAMESPACE
                                     continue;
                                 }
                             }
-                            simd::storeu(job.depth + offset, simd::select(pass, z, stored));
-                            if constexpr (Ids)
-                            {
-                                simd::storeu(
-                                    job.instance + offset,
-                                    simd::select(pass, simd::u32v(t.instance), simd::loadu(job.instance + offset))
-                                );
-                                simd::storeu(
-                                    job.primitive + offset,
-                                    simd::select(pass, simd::u32v(t.primitive), simd::loadu(job.primitive + offset))
-                                );
-                            }
+                            write<Ids>(job, t, offset, pass, z, stored);
                             wrote = true;
                         }
                     }
                     if (wrote)
                     {
-                        floors[index] = block_floor(job.depth, static_cast<uint32_t>(bx), static_cast<uint32_t>(by));
+                        floors.at[index] = block_floor(job.depth, static_cast<uint32_t>(bx), static_cast<uint32_t>(by));
                     }
                 }
             }
+        }
+
+        // Triangles whose bounds are at most this many pixels wide and tall take raster_small.
+        constexpr int32_t SMALL_WIDTH = LANES;
+        constexpr int32_t SMALL_HEIGHT = 16;
+
+        // Judged by the corners too: the bounds end at the target's edges, where a far larger
+        // triangle can show as little. Corners this close keep raster_small's edge functions
+        // within int32.
+        bool is_small(const PackedTriangle &t) noexcept
+        {
+            const auto near = [](int32_t a, int32_t b, int32_t pixels)
+            { return std::abs(a - b) <= (pixels + 1) * SUBPIXEL_ONE; };
+            return t.max_x - t.min_x < SMALL_WIDTH && t.max_y - t.min_y < SMALL_HEIGHT &&
+                   near(t.x[1], t.x[0], SMALL_WIDTH) && near(t.x[2], t.x[0], SMALL_WIDTH) &&
+                   near(t.y[1], t.y[0], SMALL_HEIGHT) && near(t.y[2], t.y[0], SMALL_HEIGHT);
+        }
+
+        // raster_triangle for an opaque triangle that is_small: a vector of pixels per row, without
+        // rejecting blocks one by one.
+        template <bool Ids> void raster_small(const TileJob &job, const PackedTriangle &t, Floors &floors) noexcept
+        {
+            const auto tile_x = static_cast<int32_t>(job.x);
+            const auto tile_y = static_cast<int32_t>(job.y);
+            constexpr auto last = static_cast<int32_t>(TILE_SIZE - 1);
+            const int32_t x0 = std::max(t.min_x - tile_x, 0);
+            const int32_t x1 = std::min(t.max_x - tile_x, last);
+            const int32_t y0 = std::max(t.min_y - tile_y, 0);
+            const int32_t y1 = std::min(t.max_y - tile_y, last);
+            constexpr auto block = static_cast<int32_t>(BLOCK_SIZE);
+            constexpr auto across = static_cast<int32_t>(TILE_SIZE / BLOCK_SIZE);
+            // The width reaches two columns of blocks at most, the height three rows.
+            static_assert(SMALL_WIDTH <= block + 1);
+            float lowest = t.depth_max;
+            uint32_t blocks = 0;
+            for (int32_t by = y0 / block; by <= y1 / block; ++by)
+            {
+                for (const int32_t bx : { x0 / block, x1 / block })
+                {
+                    const auto index = static_cast<uint32_t>((by * across) + bx);
+                    lowest = std::min(lowest, floors.at[index]);
+                    blocks |= 1U << index;
+                }
+            }
+            if (t.depth_max <= lowest)
+            {
+                return;
+            }
+            const int32_t left = std::min(x0, static_cast<int32_t>(TILE_SIZE) - LANES);
+            const int32_t center_x = ((tile_x + left) * SUBPIXEL_ONE) + SUBPIXEL_HALF;
+            const int32_t center_y = ((tile_y + y0) * SUBPIXEL_ONE) + SUBPIXEL_HALF;
+            const simd::i32v lanes = simd::lane_indices();
+            // edges_of's functions at the row's pixels. The factors are below 2^13 and 2^14.
+            simd::i32v edge[3];
+            simd::i32v down[3];
+            for (size_t k = 0; k < 3; ++k)
+            {
+                const size_t to = k == 2 ? 0 : k + 1;
+                const int32_t dx = t.x[to] - t.x[k];
+                const int32_t dy = t.y[to] - t.y[k];
+                const int32_t at =
+                    (dx * (center_y - t.y[k])) - (dy * (center_x - t.x[k])) - (is_top_left(dx, dy) ? 0 : 1);
+                static_assert(SUBPIXEL_ONE == 256);
+                edge[k] = simd::i32v(at >> 8) - (lanes * dy); // NOLINT(hicpp-signed-bitwise)
+                down[k] = simd::i32v(dx);
+            }
+            const simd::i32v column = lanes + left;
+            const simd::m32v in_x = (column >= x0) & (column <= x1);
+            const simd::f32v along_x = simd::f32v(t.depth) + (t.depth_dx * from_origin(column + tile_x, t.x[0]));
+            for (int32_t r = y0; r <= y1; ++r)
+            {
+                const simd::m32v covered = ((edge[0] | edge[1] | edge[2]) >= 0) & in_x;
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    edge[k] = edge[k] + down[k];
+                }
+                const simd::f32v z = along_x + simd::f32v(t.depth_dy * from_origin(tile_y + r, t.y[0]));
+                const size_t offset = (static_cast<size_t>(r) * TILE_SIZE) + static_cast<size_t>(left);
+                const simd::f32v stored = simd::loadu(job.depth + offset);
+                const simd::m32v pass = covered & (z > stored);
+                if (simd::any(pass))
+                {
+                    write<Ids>(job, t, offset, pass, z, stored);
+                }
+            }
+            floors.stale |= blocks;
         }
 
         // A compact write only raises a pixel's depth, so the block floors stay at or below every
@@ -458,7 +576,7 @@ namespace render::cpu::HWY_NAMESPACE
                     simd::storeu(instance + i, none);
                 }
             }
-            std::array<float, TILE_BLOCKS> floors{};
+            Floors floors;
             size_t cursor = 0;
             size_t ahead = 0;
             for (size_t c = 0; c < job.chunk_count; ++c)
@@ -476,7 +594,14 @@ namespace render::cpu::HWY_NAMESPACE
                     switch (entry & ~ENTRY_INDEX)
                     {
                     case 0:
-                        raster_triangle<false, Ids, false>(job, chunk.triangles[index], floors, nullptr);
+                        if (const PackedTriangle &t = chunk.triangles[index]; is_small(t))
+                        {
+                            raster_small<Ids>(job, t, floors);
+                        }
+                        else
+                        {
+                            raster_triangle<false, Ids, false>(job, t, floors, nullptr);
+                        }
                         break;
                     case MASKED_ENTRY:
                         raster_triangle<true, Ids, false>(job, chunk.triangles[index], floors, nullptr);
@@ -511,7 +636,7 @@ namespace render::cpu::HWY_NAMESPACE
     void raster_blend_tile(const TileJob &job, FragmentArena &arena) noexcept
     {
         arena.count = 0;
-        std::array<float, TILE_BLOCKS> floors{};
+        Floors floors;
         bool floored = false;
         for (size_t c = 0; c < job.blend_chunk_count; ++c)
         {
@@ -534,7 +659,8 @@ namespace render::cpu::HWY_NAMESPACE
                 {
                     for (uint32_t b = 0; b < TILE_BLOCKS; ++b)
                     {
-                        floors[b] = block_floor(job.depth, b % (TILE_SIZE / BLOCK_SIZE), b / (TILE_SIZE / BLOCK_SIZE));
+                        floors.at[b] =
+                            block_floor(job.depth, b % (TILE_SIZE / BLOCK_SIZE), b / (TILE_SIZE / BLOCK_SIZE));
                     }
                     floored = true;
                 }

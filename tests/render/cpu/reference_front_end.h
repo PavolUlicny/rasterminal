@@ -9,6 +9,7 @@
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
 #include "src/prep/prepared_scene.h"
+#include "src/render/cpu/data/tile.h"
 #include "src/render/cpu/data/triangles.h"
 
 #include <cstddef>
@@ -84,4 +85,8 @@ namespace render::cpu::reference
         float m_guard_x = 1.0f;
         float m_guard_y = 1.0f;
     };
+
+    // The kernels' raster_tile, pixel by pixel in every triangle's bounds, for a tile of unmasked
+    // triangles.
+    void raster_tile(const TileJob &job);
 } // namespace render::cpu::reference
