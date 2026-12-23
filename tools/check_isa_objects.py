@@ -52,7 +52,10 @@ COFF_NO_DUPLICATES = 1
 # Floating-point and vector constants, string literals and MinGW's pointers to imported data. The
 # name states the contents, so the copies are the same whichever object they come from. So are those
 # of the flag Microsoft's <wchar.h> defines in every object that includes it.
-COFF_CONSTANT = re.compile(r"^(__(real|xmm|ymm|zmm)@|\?\?_C@_|\.refptr\.|_Avx2WmemEnabledWeakValue$)")
+COFF_CONSTANT = re.compile(r"^(__(real|xmm|ymm|zmm)@|\?\?_C@_|\.refptr\.|_{1,2}Avx2WmemEnabledWeakValue$)")
+# Microsoft's <ostream>, which Highway includes, defines the ids of two locale facets and their
+# initializers in every object when the C++ runtime is static. They are baseline code.
+COFF_LOCALE_ID = "static class std::locale::id std::"
 CALLING_CONVENTIONS = ("__cdecl ", "__vectorcall ", "__thiscall ", "__stdcall ", "__fastcall ")
 # The x86 levels a mangled name mentions, and the namespace of any level, demangled or in either mangling.
 X86_LEVEL = re.compile(r"N_(SSE2|SSE4|AVX2)")
@@ -62,9 +65,11 @@ ALLOCATION = re.compile(r"^_*(malloc|calloc|realloc|free|aligned_alloc|posix_mem
                         r"|^\?\?(2|3|_U|_V)@")
 THREAD_REFERENCE = re.compile(r"^_*(tls_get_addr|emutls_get_address|tlv_bootstrap|tls_index|ZTW\w+)$")
 X86_FORMAT = re.compile(r"file format \S*(x86-64|i386|x86_64)")
-FUNCTION = re.compile(r"^[0-9a-f]+ <(.+)>:$")
+# Not the local labels that GCC leaves in 32-bit objects inside functions.
+FUNCTION = re.compile(r"^[0-9a-f]+ <(?!\.L\d)(.+)>:$")
 INSTRUCTION = re.compile(r"^\s*[0-9a-f]+:\s+([a-z]\w*)")
-AVX = re.compile(r"^v(?!err|erw|m)")
+# Not the system instructions that start with v, such as verr and vmcall.
+AVX = re.compile(r"^v(?!err|erw|mcall|mlaunch|mresume|mread|mwrite|mxo|mptr|mclear|mfunc|mrun|mload|msave|mmcall|mgexit)")
 SSE4 = re.compile(r"^(p?blend\w*|round[ps][sd]|pmulld|pmuldq|p(min|max)(sb|sd|uw|ud)|pextr[bdq]|pinsr[bdq]|insertps|extractps|"
                   r"ptest|dpp[sd]|pmov[sz]x\w+|pcmpeqq|pcmpgtq|packusdw|mpsadbw|phminposuw|movntdqa|pshufb|palignr|"
                   r"pabs[bwd]|psign[bwd]|ph(add|sub)s?[wd]|pmaddubsw|pmulhrsw|h(add|sub)p[sd]|addsubp[sd]|"
@@ -137,7 +142,8 @@ def undefined_symbols(nm, obj):
     out = []
     for line, pretty in zip(raw, demangled):
         name = line.split()[-1]
-        out.append((mangled_name(macho, name), pretty.split(None, 1)[-1].strip()))
+        # LLVM's nm prints the bare name, GNU's a U before it.
+        out.append((mangled_name(macho, name), re.sub(r"^\s*U\s+", "", pretty).strip()))
     return out
 
 
@@ -212,9 +218,15 @@ def raised_instructions(text):
 def check_object(nm, objdump, obj):
     errors = []
     headers = run([objdump, "-h", obj])
+    weak = weak_symbols(nm, objdump, obj)
+    # Each of the initializers has a section entry of its own.
+    allowed_initializers = sum(mangled.startswith("??__E") and COFF_LOCALE_ID in demangled for mangled, demangled in weak)
     for line in headers.splitlines():
         m = SECTION.match(line)
         if m and INIT_SECTIONS.match(m.group(1)):
+            if allowed_initializers > 0:
+                allowed_initializers -= 1
+                continue
             errors.append(f"{obj}: static initializer section {m.group(1)}")
         if m and THREAD_SECTIONS.match(m.group(1)):
             errors.append(f"{obj}: thread-local section {m.group(1)}")
@@ -225,8 +237,11 @@ def check_object(nm, objdump, obj):
             errors.append(f"{obj}: reference to {demangled}: per-ISA code must not use thread-local storage")
         elif outside_reference(mangled, demangled):
             errors.append(f"{obj}: reference to {demangled}, defined outside the levels")
-    for mangled, demangled in weak_symbols(nm, objdump, obj):
-        if not in_level(mangled, demangled) and not HIGHWAY.search(demangled) and not HIGHWAY.search(mangled):
+    for mangled, demangled in weak:
+        # Highway's own functions outside a level compile at the baseline; raised_instructions
+        # checks that they do.
+        if not in_level(mangled, demangled) and not HIGHWAY.search(demangled) and not HIGHWAY.search(mangled) \
+                and COFF_LOCALE_ID not in demangled:
             errors.append(f"{obj}: weak symbol outside the levels' namespaces: {demangled}")
     if X86_FORMAT.search(headers):
         errors += [f"{obj}: {e}" for e in raised_instructions(run([objdump, "-d", "--no-show-raw-insn", obj]))]
@@ -292,6 +307,7 @@ namespace render::cpu::N_AVX2
 }
 """
 CLEAN = """
+#include <ostream>
 namespace hwy
 {
     template <int N> int dispatch(int x) { return x + N; }
@@ -317,8 +333,14 @@ RAISED = """
 0000000000000020 <_ZN6render3cpu6N_AVX25entryEv>:
   20:	vaddps %ymm1,%ymm0,%ymm0
   24:	vroundps $0x1,%xmm0,%xmm0
+00000028 <.L142>:
+  28:	vaddps %ymm1,%ymm0,%ymm0
 0000000000000030 <_Z6helperv>:
   30:	vaddps %ymm1,%ymm0,%ymm0
+0000000000000038 <_ZN3hwy5ScaleILi1EEEff>:
+  38:	vmulss %xmm0,%xmm0,%xmm0
+000000000000003c <_Z4systv>:
+  3c:	vmcall
 0000000000000040 <?entry@N_AVX2@cpu@render@@YAXXZ>:
   40:	vaddps %ymm1,%ymm0,%ymm0
 """
@@ -350,7 +372,8 @@ def self_test(cxx, nm, objdump):
     if found["clean"]:
         failures.append("rejected a clean object: " + "; ".join(found["clean"]))
     raised = raised_instructions(RAISED)
-    if len(raised) != 2 or not any("vaddps" in e and "helper" in e for e in raised) or \
+    if len(raised) != 3 or not any("vaddps" in e and "helper" in e for e in raised) or \
+            not any("vmulss" in e and "Scale" in e for e in raised) or \
             not any("roundps" in e and "N_SSE2" in e for e in raised):
         failures.append("misjudged raised instructions: " + "; ".join(raised))
     if raised_instructions(RAISED.replace("N_SSE2", "N_AVX2").replace("N_SSE4", "N_AVX2")):

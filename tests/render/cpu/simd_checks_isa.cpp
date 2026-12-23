@@ -300,10 +300,9 @@ namespace render::cpu::HWY_NAMESPACE
         }
 
 #ifdef __GNUC__
-        // Probes for tools/check_simd_codegen.py, which reads them from the baseline object of an
-        // x86-64 build and the neon object of an arm64 build. They apply the operations of the
-        // vector-extension types alone and in the mask shapes of the kernels. Nothing calls them;
-        // `used` keeps them in the object.
+        // Probes for tools/check_simd_codegen.py, which reads one level of each from the object of an
+        // x86-64 or arm64 build. They apply the vectors' operations alone and in the mask shapes of
+        // the kernels. Nothing calls them; `used` keeps them in the object.
         namespace codegen
         {
             [[gnu::used, gnu::noinline]] void compares_f32(const uint32_t *a, const uint32_t *b, uint32_t *out) noexcept
@@ -357,11 +356,8 @@ namespace render::cpu::HWY_NAMESPACE
             {
                 const m32v covered = ((li(a) | li(b)) >= 0) & (li(b) <= 7);
                 const m32v pass = covered & (lf(b) > lf(a));
-                if (simd::any(pass))
-                {
-                    simd::storeu(out, simd::as_u32(simd::select(pass, lf(b), lf(a))));
-                    simd::storeu(out + 8, simd::select(pass, u32v(5u), lu(b)));
-                }
+                simd::storeu(out, simd::as_u32(simd::select(pass, lf(b), lf(a))));
+                simd::storeu(out + 8, simd::select(pass, u32v(5u), lu(b)));
                 const m32v chosen = ((lf(a) < 0.5f) ^ (lu(b) != u32v(9u))) | ~(li(a) == li(b));
                 simd::storeu(out + 16, simd::as_u32(simd::select(chosen, lf(a) * 2.0f, lf(b))));
             }

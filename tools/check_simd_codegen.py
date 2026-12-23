@@ -20,7 +20,8 @@ when a probe holds
   reduction,
 - an 8-lane mask held in 16-bit lanes, as Clang makes when it merges two 4-lane compares
   (packssdw or packsswb, or pslld by 31 and then psrad by 31 on one register; xtn or any 4h, 8h
-  or 8b arrangement), except packs in the mask reductions, which feed one pmovmskb,
+  or 8b arrangement), except in the mask reductions, which move the packed mask to one general
+  register,
 - a call, which could hide any of these in another function.
 It also fails when a probe is missing, so a renamed probe cannot pass silently. The objects are
 compiled without LTO, so they hold machine code, and the output of GNU or LLVM objdump parses.
@@ -36,7 +37,8 @@ PROBES = ("compares_f32", "compares_i32", "compares_u32", "arithmetic", "masks",
 # any() and all() return a bool, which takes a setcc in the probe that stores it.
 SETCC_ALLOWED = ("reductions",)
 # bitmask(), any() and all() may pack the two halves into one register for a single pmovmskb, as
-# AppleClang 21 does; the narrowed mask ends there instead of driving a select.
+# AppleClang 21 does; the narrowed mask ends there instead of driving a select. arm64 has no
+# pmovmskb, so Highway narrows the mask to 64 bits and moves those to one general register.
 PACK_ALLOWED = ("reductions",)
 PACK = re.compile(r"^packss(dw|wb)$")
 
@@ -83,6 +85,7 @@ ARM64_GPR_FIRST = re.compile(r"^[wx]\d+,")
 ARM64_NARROW_LANES = re.compile(r"\.(4h|8h|8b)\b")
 ARM64_LANE_ACCESS = re.compile(r"^(ld|st)[1-4]$")
 ARM64_REDUCTION = re.compile(r"^([su]?(add|min|max)v|[su]addlv)$")
+ARM64_MASK_MOVE = re.compile(r"^x\d+,d\d+$")
 ARM64_GPR = re.compile(r"\b[wx]\d+\b")
 ARM64_FP_REG = re.compile(r"\b[sdvq](\d+)\b")
 ARM64_FIRST_REG = re.compile(r"^[sdvqbh](\d+)\b")
@@ -149,7 +152,8 @@ def check_arm64(name, body):
         mnemonic, _, arrangement = mnemonic.partition(".")
         from_reduction = any(r in reduced for r in ARM64_FP_REG.findall(operands))
         for pattern, why in ARM64_FORBIDDEN:
-            if pattern.search(mnemonic) and not (why.startswith("lane") and from_reduction):
+            if pattern.search(mnemonic) and not (why.startswith("lane") and from_reduction) \
+                    and not (why.startswith("mask") and name in PACK_ALLOWED):
                 fail(mnemonic, operands, why)
         if ARM64_CSET.match(mnemonic) and name not in SETCC_ALLOWED:
             fail(mnemonic, operands, "scalar select")
@@ -158,11 +162,12 @@ def check_arm64(name, body):
         if ARM64_MULTIPLY.match(mnemonic) and ARM64_GPR_FIRST.match(operands):
             fail(mnemonic, operands, "scalar multiply")
         if mnemonic in ("fmov", "mov") and ARM64_GPR.search(operands) and ARM64_FP_REG.search(operands) \
-                and not from_reduction:
+                and not from_reduction and not (name in PACK_ALLOWED and ARM64_MASK_MOVE.match(operands)):
             fail(mnemonic, operands, "lane moved through a general register")
         if ARM64_LANE_ACCESS.match(mnemonic) and "}[" in operands:
             fail(mnemonic, operands, "lane moved through a general register")
-        if ARM64_NARROW_LANES.search(operands) or ARM64_NARROW_LANES.search("." + arrangement):
+        if name not in PACK_ALLOWED and (ARM64_NARROW_LANES.search(operands)
+                                         or ARM64_NARROW_LANES.search("." + arrangement)):
             fail(mnemonic, operands, "mask narrowed to 16-bit lanes")
         # arm64 writes the first operand; a multi-register load writes every register before
         # its address.
@@ -315,7 +320,9 @@ ARM64_VECTOR = """
   3c:	smaxv	s1, v0.4s
   40:	umov	w8, v1.s[0]
   44:	cset	w9, lt
-  48:	ret
+  48:	shrn	v2.8b, v3.8h, #4
+  4c:	fmov	x1, d2
+  50:	ret
 """
 # Apple's objdump on a Mach-O object: the arrangement rides on the mnemonic, and the first function
 # hides behind the section's temporary label.
@@ -323,6 +330,7 @@ APPLE_SYMBOLS = """
 0000000000000000 l     F __TEXT,__text ltmp0
 0000000000000000 l     F __TEXT,__text render::cpu::N_NEON_WITHOUT_AES::(anonymous namespace)::codegen::reductions(unsigned int const*, unsigned int const*, unsigned int*)
 """
+APPLE_MASK_SYMBOLS = APPLE_SYMBOLS.replace("reductions", "masks")
 APPLE_VECTOR = """
 Disassembly of section __TEXT,__text:
 
@@ -394,7 +402,7 @@ def self_test():
     if verdicts(APPLE_VECTOR, "arm64", apple_names):
         failures.append("rejected Apple-layout vector code: " +
                         "; ".join(verdicts(APPLE_VECTOR, "arm64", apple_names)))
-    if not any(": uzp1 " in e and "16-bit" in e for e in verdicts(APPLE_NARROWED, "arm64", apple_names)):
+    if not any(": uzp1 " in e and "16-bit" in e for e in verdicts(APPLE_NARROWED, "arm64", symbols(APPLE_MASK_SYMBOLS))):
         failures.append("missed an 8h arrangement written on the mnemonic")
     expect_caught(ARM64_LANES, "arm64",
                   ("fcmp", "cset", "csel", "umov", "ins", "fmov", "mul", "fcvtzs", "xtn", "ld1", "bl"),
