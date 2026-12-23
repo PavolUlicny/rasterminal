@@ -28,6 +28,7 @@
 
 namespace render::cpu::HWY_NAMESPACE
 {
+#include "src/render/cpu/geometry/subpixel.h"
 #include "src/render/cpu/setup/setup_isa.h"
 #include "src/render/cpu/simd/simd.h"
 
@@ -35,10 +36,11 @@ namespace render::cpu::HWY_NAMESPACE
     {
         using simd::LANE_ALIGN;
         using simd::LANES;
+        using subpixel::first_center;
+        using subpixel::floor_div;
+        using subpixel::last_center;
+        using subpixel::snap;
 
-        // A clamp that holds snapped coordinates below 2^23 whatever the clip arithmetic rounds
-        // to. Inside the guard band (front_end.cpp) they stay within (16384 + 8192) * 256 anyway.
-        constexpr float SNAP_LIMIT_PIXELS = 32767.0f;
         // The x plane holds OUTSIDE | outcode for a vertex outside the near plane or the guard
         // band. Snapped coordinates are above -2^23, so any x below OUTSIDE_BELOW is the marker.
         constexpr int32_t OUTSIDE = std::numeric_limits<int32_t>::min();
@@ -154,29 +156,6 @@ namespace render::cpu::HWY_NAMESPACE
                      inside.z + ((outside.z - inside.z) * t), inside.w + ((outside.w - inside.w) * t) };
         }
 
-        // Pixels to 1/256 pixel, rounding half away from zero. A NaN clamps to the upper limit, as
-        // in the wide snap.
-        int32_t snap(float pixels) noexcept
-        {
-            float v = pixels < SNAP_LIMIT_PIXELS ? pixels : SNAP_LIMIT_PIXELS;
-            v = v > -SNAP_LIMIT_PIXELS ? v : -SNAP_LIMIT_PIXELS;
-            v *= static_cast<float>(SUBPIXEL_ONE);
-            const auto whole = static_cast<int32_t>(v);
-            // Exact: |v| < 2^23, so v and its integer part share an exponent range.
-            const float rest = v - static_cast<float>(whole);
-            return whole + (rest >= 0.5f ? 1 : 0) - (rest <= -0.5f ? 1 : 0);
-        }
-
-        simd::i32v snap(const simd::f32v &pixels) noexcept
-        {
-            const simd::f32v v =
-                simd::max(simd::min(pixels, SNAP_LIMIT_PIXELS), -SNAP_LIMIT_PIXELS) * static_cast<float>(SUBPIXEL_ONE);
-            const simd::i32v whole = simd::trunc_to_i32(v);
-            const simd::f32v rest = v - simd::to_f32(whole);
-            return whole + simd::select(rest >= 0.5f, simd::i32v(1), simd::i32v(0)) -
-                   simd::select(rest <= -0.5f, simd::i32v(1), simd::i32v(0));
-        }
-
         // One vertex in render pixels (+y down) snapped to 1/256 pixel, and its reverse-Z depth.
         struct Snapped
         {
@@ -191,33 +170,6 @@ namespace render::cpu::HWY_NAMESPACE
             // NDC has +y up and row 0 at the top.
             return { snap(((v.x * inv_w * 0.5f) + 0.5f) * static_cast<float>(f.width)),
                      snap((0.5f - (v.y * inv_w * 0.5f)) * static_cast<float>(f.height)), v.z * inv_w };
-        }
-
-        // Division by SUBPIXEL_ONE rounding toward negative infinity: C++20 shifts signed values
-        // arithmetically.
-        static_assert(SUBPIXEL_ONE == 256);
-        template <class T> T floor_div(T value) noexcept
-        {
-            return value >> 8; // NOLINT(hicpp-signed-bitwise)
-        }
-
-        // The first pixel whose center is at or right of `snapped`, and the last at or left of it.
-        int32_t first_center(int32_t snapped) noexcept
-        {
-            return floor_div(snapped - SUBPIXEL_HALF + SUBPIXEL_ONE - 1);
-        }
-        int32_t last_center(int32_t snapped) noexcept
-        {
-            return floor_div(snapped - SUBPIXEL_HALF);
-        }
-        // The same on vectors: arithmetic shifts are floor divisions by 256.
-        simd::i32v first_center(const simd::i32v &snapped) noexcept
-        {
-            return (snapped + simd::i32v(SUBPIXEL_ONE - 1 - SUBPIXEL_HALF)) >> 8;
-        }
-        simd::i32v last_center(const simd::i32v &snapped) noexcept
-        {
-            return (snapped - simd::i32v(SUBPIXEL_HALF)) >> 8;
         }
 
         // One triangle in render pixels, oriented so that its edge functions are positive inside.

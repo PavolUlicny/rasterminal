@@ -14,9 +14,10 @@
 // Needs: src/math/linalg.h, src/prep/material.h, src/prep/prepared_scene.h,
 // Needs: <algorithm>, <iterator>, <utility>
 
-#include "src/render/cpu/math/shared_math.h" // IWYU pragma: export
-#include "src/render/cpu/simd/simd.h"        // IWYU pragma: export
-#include "src/render/cpu/texture/sample.h"   // IWYU pragma: export
+#include "src/render/cpu/geometry/subpixel.h" // IWYU pragma: export
+#include "src/render/cpu/math/shared_math.h"  // IWYU pragma: export
+#include "src/render/cpu/simd/simd.h"         // IWYU pragma: export
+#include "src/render/cpu/texture/sample.h"    // IWYU pragma: export
 
 namespace reconstruct
 {
@@ -272,25 +273,6 @@ namespace reconstruct
     // Points and segments, which the raster, shading, the AO prepass and the Wireframe pass rebuild
     // from their vertices in every tile they reach.
 
-    // Pixels to 1/256 pixel as the front end snaps triangle vertices (setup_isa.cpp): half away
-    // from zero, within +-32767 pixels.
-    inline i32v snap(const f32v &pixels) noexcept
-    {
-        constexpr float limit = 32767.0f;
-        const f32v v = simd::max(simd::min(pixels, limit), -limit) * static_cast<float>(SUBPIXEL_ONE);
-        const i32v whole = simd::trunc_to_i32(v);
-        const f32v rest = v - simd::to_f32(whole);
-        return whole + simd::select(rest >= 0.5f, i32v(1), i32v(0)) - simd::select(rest <= -0.5f, i32v(1), i32v(0));
-    }
-
-    // Division by SUBPIXEL_ONE rounding toward negative infinity: C++20 shifts signed values
-    // arithmetically.
-    template <class T> T floor_div_subpixel(T value) noexcept
-    {
-        static_assert(SUBPIXEL_ONE == 256);
-        return value >> 8; // NOLINT(hicpp-signed-bitwise)
-    }
-
     // A convex quad as the raster covers two triangles that split it: pixel (x, y) is covered when
     // c[k] + a[k] x + b[k] y >= 0 for all four edges, with TriangleSetup's units and top-left rule.
     // The bounds are the pixels whose centers its snapped corners' bounds hold, within the frame.
@@ -314,7 +296,7 @@ namespace reconstruct
         static_assert(LANES >= 8);
         alignas(LANE_ALIGN) const float corners[LANES] = { x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3] };
         alignas(LANE_ALIGN) int32_t snapped[LANES];
-        simd::store(snapped, snap(simd::load(corners)));
+        simd::store(snapped, subpixel::snap(simd::load(corners)));
         const int32_t sx[4] = { snapped[0], snapped[1], snapped[2], snapped[3] };
         const int32_t sy[4] = { snapped[4], snapped[5], snapped[6], snapped[7] };
         for (size_t k = 0; k < 4; ++k)
@@ -330,14 +312,14 @@ namespace reconstruct
             const int64_t at_origin = (dy * sx[k]) - (dx * sy[k]);
             q.a[k] = static_cast<int32_t>(-dy);
             q.b[k] = static_cast<int32_t>(dx);
-            q.c[k] = floor_div_subpixel(at_origin + ((dx - dy) * SUBPIXEL_HALF) - exclusive);
+            q.c[k] = subpixel::floor_div(at_origin + ((dx - dy) * SUBPIXEL_HALF) - exclusive);
         }
         const auto [left, right] = std::minmax({ sx[0], sx[1], sx[2], sx[3] });
         const auto [top, bottom] = std::minmax({ sy[0], sy[1], sy[2], sy[3] });
-        q.min_x = std::max(floor_div_subpixel(left - SUBPIXEL_HALF + SUBPIXEL_ONE - 1), 0);
-        q.max_x = std::min(floor_div_subpixel(right - SUBPIXEL_HALF), width - 1);
-        q.min_y = std::max(floor_div_subpixel(top - SUBPIXEL_HALF + SUBPIXEL_ONE - 1), 0);
-        q.max_y = std::min(floor_div_subpixel(bottom - SUBPIXEL_HALF), height - 1);
+        q.min_x = std::max(subpixel::first_center(left), 0);
+        q.max_x = std::min(subpixel::last_center(right), width - 1);
+        q.min_y = std::max(subpixel::first_center(top), 0);
+        q.max_y = std::min(subpixel::last_center(bottom), height - 1);
         return q.min_x <= q.max_x && q.min_y <= q.max_y;
     }
 
@@ -351,16 +333,16 @@ namespace reconstruct
         alignas(LANE_ALIGN)
             const float corners[LANES] = { x - half, x + half, y - half, y + half, 0.0f, 0.0f, 0.0f, 0.0f };
         alignas(LANE_ALIGN) int32_t snapped[LANES];
-        simd::store(snapped, snap(simd::load(corners)));
+        simd::store(snapped, subpixel::snap(simd::load(corners)));
         if (snapped[0] == snapped[1] || snapped[2] == snapped[3])
         {
             return false;
         }
         q = Quad{};
-        q.min_x = std::max(floor_div_subpixel(snapped[0] - SUBPIXEL_HALF + SUBPIXEL_ONE - 1), 0);
-        q.max_x = std::min(floor_div_subpixel(snapped[1] - SUBPIXEL_HALF - 1), width - 1);
-        q.min_y = std::max(floor_div_subpixel(snapped[2] - SUBPIXEL_HALF + SUBPIXEL_ONE - 1), 0);
-        q.max_y = std::min(floor_div_subpixel(snapped[3] - SUBPIXEL_HALF - 1), height - 1);
+        q.min_x = std::max(subpixel::first_center(snapped[0]), 0);
+        q.max_x = std::min(subpixel::last_center(snapped[1] - 1), width - 1);
+        q.min_y = std::max(subpixel::first_center(snapped[2]), 0);
+        q.max_y = std::min(subpixel::last_center(snapped[3] - 1), height - 1);
         return q.min_x <= q.max_x && q.min_y <= q.max_y;
     }
 

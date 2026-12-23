@@ -2229,10 +2229,10 @@ namespace render::cpu::HWY_NAMESPACE
             const float reach = half + 0.5f;
             const f32v ox = nx * reach;
             const f32v oy = ny * reach;
-            const i32v sx[4] = { reconstruct::snap(x[0] + ox), reconstruct::snap(x[0] - ox),
-                                 reconstruct::snap(x[1] - ox), reconstruct::snap(x[1] + ox) };
-            const i32v sy[4] = { reconstruct::snap(y[0] + oy), reconstruct::snap(y[0] - oy),
-                                 reconstruct::snap(y[1] - oy), reconstruct::snap(y[1] + oy) };
+            const i32v sx[4] = { subpixel::snap(x[0] + ox), subpixel::snap(x[0] - ox), subpixel::snap(x[1] - ox),
+                                 subpixel::snap(x[1] + ox) };
+            const i32v sy[4] = { subpixel::snap(y[0] + oy), subpixel::snap(y[0] - oy), subpixel::snap(y[1] - oy),
+                                 subpixel::snap(y[1] + oy) };
             const i32v origin_x(tile_x * SUBPIXEL_ONE);
             const i32v origin_y(tile_y * SUBPIXEL_ONE);
             m32v near = kept;
@@ -2266,10 +2266,10 @@ namespace render::cpu::HWY_NAMESPACE
             constexpr auto last_pixel = static_cast<int32_t>(TILE_SIZE - 1);
             const auto frame_x = static_cast<int32_t>(f.view.width) - 1 - tile_x;
             const auto frame_y = static_cast<int32_t>(f.view.height) - 1 - tile_y;
-            const i32v x0 = simd::max(((left - SUBPIXEL_HALF + SUBPIXEL_ONE - 1) >> 8) - tile_x, i32v(0));
-            const i32v x1 = simd::min(((right - SUBPIXEL_HALF) >> 8) - tile_x, i32v(std::min(frame_x, last_pixel)));
-            const i32v y0 = simd::max(((top - SUBPIXEL_HALF + SUBPIXEL_ONE - 1) >> 8) - tile_y, i32v(0));
-            const i32v y1 = simd::min(((bottom - SUBPIXEL_HALF) >> 8) - tile_y, i32v(std::min(frame_y, last_pixel)));
+            const i32v x0 = simd::max(subpixel::first_center(left) - tile_x, i32v(0));
+            const i32v x1 = simd::min(subpixel::last_center(right) - tile_x, i32v(std::min(frame_x, last_pixel)));
+            const i32v y0 = simd::max(subpixel::first_center(top) - tile_y, i32v(0));
+            const i32v y1 = simd::min(subpixel::last_center(bottom) - tile_y, i32v(std::min(frame_y, last_pixel)));
             simd::store(l.x0, x0);
             simd::store(l.x1, x1);
             simd::store(l.y0, y0);
@@ -2303,8 +2303,7 @@ namespace render::cpu::HWY_NAMESPACE
                     const int64_t at_origin = (ey * corner_x[k][lane]) - (ex * corner_y[k][lane]);
                     constexpr int64_t bound = 1'073'741'824;
                     l.c[k][lane] = static_cast<int32_t>(std::clamp(
-                        reconstruct::floor_div_subpixel(at_origin + ((ex - ey) * SUBPIXEL_HALF) - exclusive), -bound,
-                        bound
+                        subpixel::floor_div(at_origin + ((ex - ey) * SUBPIXEL_HALF) - exclusive), -bound, bound
                     ));
                 }
             }
