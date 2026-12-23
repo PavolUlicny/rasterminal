@@ -157,7 +157,7 @@ namespace environment
     };
 
     // Appends the rows of prep::sample_bordered's bilinear read within one bordered level per lane.
-    inline void add_level(
+    SIMD_INLINE void add_level(
         const ShadeEnvironment &env, const CubeCoord &c, const i32v &level, const f32v &weight, CubeRows &rows
     ) noexcept
     {
@@ -186,8 +186,9 @@ namespace environment
         add(at + stride, lower);
     }
 
-    // Trilinear between the two levels around `lod`, clamped to the cube's levels.
-    inline wide::real3 sample_cube(const ShadeEnvironment &env, const wide::real3 &d, const f32v &lod) noexcept
+    // Trilinear between the two levels around `lod`, clamped to the cube's levels. Inlined wherever it is
+    // read, or a second caller would turn it into a call that slows every surface.
+    SIMD_INLINE wide::real3 sample_cube(const ShadeEnvironment &env, const wide::real3 &d, const f32v &lod) noexcept
     {
         const CubeCoord c = cube_coord(d);
         const auto last = static_cast<float>(env.cube_levels - 1);
@@ -211,7 +212,7 @@ namespace environment
 
     // The split-sum table's (scale, bias) at (n_dot_v, roughness), bilinear with texel centers at
     // (i + 0.5) / size and clamped at the edges. `size` is at least 2.
-    inline void brdf_lookup(
+    SIMD_INLINE void brdf_lookup(
         const float *table, int32_t size, const f32v &n_dot_v, const f32v &roughness, f32v &scale, f32v &bias
     ) noexcept
     {
