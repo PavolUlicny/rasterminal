@@ -334,6 +334,14 @@ namespace render::cpu::HWY_NAMESPACE
         {
             simd::store_compressed(out, simd::loadu(a), simd::loadu(mask) < 0);
         }
+        void store_compressed_f32(float *out, uint32_t bits, const float *a) noexcept
+        {
+            simd::store_compressed(out, simd::loadu(a), simd::lanes_of(bits));
+        }
+        void load_expanded(const float *p, uint32_t bits, float *out) noexcept
+        {
+            simd::storeu(out, simd::load_expanded(p, simd::lanes_of(bits)));
+        }
         void pack16(const int32_t *a, const int32_t *b, int32_t *out) noexcept
         {
             simd::storeu(out, simd::pack16(simd::loadu(a), simd::loadu(b)));
@@ -455,6 +463,8 @@ namespace render::cpu::HWY_NAMESPACE
             .load_interleaved2_i32 = &load_interleaved2_i32,
             .store_interleaved2 = &store_interleaved2,
             .store_compressed = &store_compressed,
+            .store_compressed_f32 = &store_compressed_f32,
+            .load_expanded = &load_expanded,
             .pack16 = &pack16,
             .doubles = &doubles,
             .lengths = &lengths,

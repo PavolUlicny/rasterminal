@@ -164,4 +164,26 @@ namespace simd
             p += hn::CompressStore(a.v[k], hn::RebindMask(detail::du, m.v[k]), detail::du, p);
         }
     }
+    SIMD_INLINE void store_compressed(float *p, const f32v &a, const m32v &m) noexcept
+    {
+        for (int k = 0; k < detail::PARTS; ++k)
+        {
+            p += hn::CompressStore(a.v[k], hn::RebindMask(detail::df, m.v[k]), detail::df, p);
+        }
+    }
+
+    SIMD_INLINE f32v load_expanded(const float *p, const m32v &m) noexcept
+    {
+        f32v r;
+        for (int k = 0; k < detail::PARTS; ++k)
+        {
+            const auto selected = hn::RebindMask(detail::df, m.v[k]);
+            r.v[k] = hn::LoadExpand(selected, detail::df, p);
+            if (k + 1 < detail::PARTS)
+            {
+                p += hn::CountTrue(detail::df, selected);
+            }
+        }
+        return r;
+    }
 } // namespace simd

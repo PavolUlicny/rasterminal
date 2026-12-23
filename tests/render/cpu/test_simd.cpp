@@ -866,6 +866,33 @@ TEST(simd, compressed_store_keeps_the_selected_lanes_in_order)
     }
 }
 
+TEST(simd, compressed_floats_expand_to_the_lanes_they_came_from)
+{
+    const std::array<float, 8> a = { 1.0f, -0.0f, 3.0f, std::bit_cast<float>(0x7fc12345u), 5.0f, 6.0f, 7.0f, 8.0f };
+    for (const Kernels *level : render::cpu::available_kernels())
+    {
+        const SimdOps &ops = simd_ops_at(*level);
+        for (uint32_t selected = 0; selected < 256; ++selected)
+        {
+            const GuardedArray<float> packed(std::array<float, 8>{}, Edge::End);
+            ops.store_compressed_f32(packed.data(), selected, a.data());
+            std::array<float, 8> expanded{};
+            expanded.fill(-1.0f);
+            ops.load_expanded(packed.data(), selected, expanded.data());
+            size_t at = 0;
+            for (size_t lane = 0; lane < 8; ++lane)
+            {
+                const bool on = ((selected >> lane) & 1U) != 0;
+                ASSERT_EQ(bits(expanded.at(lane)), on ? bits(a.at(lane)) : 0U);
+                if (on)
+                {
+                    ASSERT_EQ(bits(packed.values()[at++]), bits(a.at(lane)));
+                }
+            }
+        }
+    }
+}
+
 // Sums, products and quotients of these need more than a float's 24 bits before they round.
 TEST(simd, doubles_match_their_scalar_definition)
 {

@@ -476,6 +476,24 @@ namespace simd
             p += m.v[i] & 1;
         }
     }
+    SIMD_INLINE void store_compressed(float *p, const f32v &a, const m32v &m) noexcept
+    {
+        for (int i = 0; i < LANES; ++i)
+        {
+            *p = a.v[i];
+            p += m.v[i] & 1;
+        }
+    }
+    SIMD_INLINE f32v load_expanded(const float *p, const m32v &m) noexcept
+    {
+        f32v r;
+        for (int i = 0; i < LANES; ++i)
+        {
+            r.v[i] = m.v[i] != 0 ? *p : 0.0f;
+            p += m.v[i] & 1;
+        }
+        return r;
+    }
 
     struct f64v
     {

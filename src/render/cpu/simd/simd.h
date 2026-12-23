@@ -29,6 +29,9 @@
 //   load_interleaved2(p) reads them back as `first` and `second`. p needs no alignment.
 // - store_compressed(p, a, m) writes the lanes m selects from p on, in order. It may write up to
 //   LANES elements whatever m is.
+// - load_expanded(p, m) reads the elements from p on into the lanes m selects, in order, and gives 0
+//   in the others. It may read up to LANES elements whatever m is.
+// - lanes_of(bits) is the mask whose bitmask is `bits`, below 2^LANES.
 // - Lane i of gather_pair(base, index) is base[index[i]] in `first` and base[index[i] + 1] in `second`.
 //   Lane i of load_deinterleaved3(p) is p[3 i], p[3 i + 1] and p[3 i + 2]; p needs no alignment.
 
@@ -79,6 +82,13 @@ namespace simd
 
 namespace simd
 {
+    SIMD_INLINE m32v lanes_of(uint32_t bits) noexcept
+    {
+        alignas(LANE_ALIGN) constexpr int32_t lane_bit[] = { 1, 2, 4, 8, 16, 32, 64, 128 };
+        static_assert(std::size(lane_bit) == LANES);
+        return (i32v(static_cast<int32_t>(bits)) & load(lane_bit)) != 0;
+    }
+
     // A lane as the 16-bit pair {first, second} in memory order. Both lie in [0, 65535].
     SIMD_INLINE i32v pack16(const i32v &first, const i32v &second) noexcept
     {

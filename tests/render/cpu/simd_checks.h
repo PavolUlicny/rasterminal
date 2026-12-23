@@ -155,6 +155,10 @@ namespace render::cpu::checks
         void (*store_interleaved2)(int32_t *out, const int32_t *a, const int32_t *b) noexcept = nullptr;
         // The lanes of `a` where mask[i] < 0, in order from out on.
         void (*store_compressed)(uint32_t *out, const int32_t *mask, const uint32_t *a) noexcept = nullptr;
+        // The lanes of `a` that `bits` selects, in order from out on, and back from p on, through
+        // lanes_of.
+        void (*store_compressed_f32)(float *out, uint32_t bits, const float *a) noexcept = nullptr;
+        void (*load_expanded)(const float *p, uint32_t bits, float *out) noexcept = nullptr;
         // out[i] = a[i] and b[i] as the 16-bit pair {a, b} in memory.
         void (*pack16)(const int32_t *a, const int32_t *b, int32_t *out) noexcept = nullptr;
         // f64v on eight lanes made from the int32_t a and the float b.
