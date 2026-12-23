@@ -162,19 +162,19 @@ namespace render::cpu::HWY_NAMESPACE
         // The highlight's tint over (`color`, `coverage`) in the lanes that show a back face.
         void highlight(const Batch &batch, const TriangleLanes &triangles, real3 &color, f32v &coverage) noexcept
         {
+            // The edge functions' sum at the pixel center has the sign of the clip-space determinant
+            // (reconstruct::clip_edges) wherever the triangle is visible, so it tells the screen
+            // winding.
+            const auto edge_at = [&batch, &triangles](size_t k) SIMD_LAMBDA
+            {
+                const f32v(&edge)[3] = triangles.edge[k];
+                return (edge[0] * batch.px) + (edge[1] * batch.py) + edge[2];
+            };
+            const f32v sum = edge_at(0) + edge_at(1) + edge_at(2);
             alignas(LANE_ALIGN) std::array<float, LANES> winding;
             for (size_t l = 0; l < LANES; ++l)
             {
                 winding[l] = triangles.in[l]->winding;
-            }
-            // The edge functions' sum at the pixel center has the sign of the clip-space determinant
-            // (reconstruct::clip_edges) wherever the triangle is visible, so it tells the screen
-            // winding.
-            f32v sum(0.0f);
-            for (size_t k = 0; k < 3; ++k)
-            {
-                const f32v(&edge)[3] = triangles.edge[k];
-                sum = sum + (edge[0] * batch.px) + (edge[1] * batch.py) + edge[2];
             }
             const m32v back = (sum * simd::load(winding.data())) < 0.0f;
             const f32v share(wide::BACK_FACE_COVERAGE);

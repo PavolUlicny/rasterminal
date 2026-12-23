@@ -25,7 +25,6 @@ namespace shading
         u32v primitive;
         const ShadeInstance *in[LANES] = {};
         uint32_t index[3][LANES] = {}; // the corners' vertices
-        bool one_material = false;     // every lane shows in[0]'s
 
         f32v edge[3][3]; // reconstruct::clip_edges, [corner][coefficient]
         // With NEEDS_NORMALS. Positions are camera-relative. Normals point toward the viewer's side
@@ -33,10 +32,9 @@ namespace shading
         f32v position[3][3];
         f32v normal[3][3];
         f32v geometric[3];
-        // With NEEDS_COLORS: the lanes whose primitives have colors, and where any does, all of them.
+        // With NEEDS_COLORS: the lanes whose primitives have colors, and with any_colored all of them.
         // The others show white, which times_vertex_color and vertex_alpha know.
         m32v colored;
-        bool any_colored = false;
         f32v color[3][3];
         f32v alpha[3];
         // With NEEDS_TANGENTS: 0 where the primitive has none, whose normal map does nothing.
@@ -48,6 +46,8 @@ namespace shading
         // The last point or segment set up, which neighboring pixels mostly share.
         const ShadeInstance *element_of = nullptr;
         uint32_t element_index = 0;
+        bool one_material = false; // every lane shows in[0]'s
+        bool any_colored = false;
         reconstruct::Element element;
 
         TriangleLanes() noexcept : instance(NO_GEOMETRY), primitive(0) {}
