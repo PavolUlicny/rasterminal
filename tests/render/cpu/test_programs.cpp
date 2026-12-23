@@ -281,9 +281,9 @@ TEST(cpu_programs, values_by_row)
             ASSERT_EQ(out.values.rows[r][c], expected[r][c]);
         }
     }
-    ASSERT_EQ(out.opacity_read.factor, 0.4f);
-    ASSERT_EQ(out.opacity_read.cutoff, 0.375f);
-    ASSERT_TRUE(out.opacity_read.texture == nullptr);
+    ASSERT_EQ(out.opacity.factor, 0.4f);
+    ASSERT_EQ(out.opacity.cutoff, 0.375f);
+    ASSERT_TRUE(out.opacity.texture == nullptr);
 }
 
 TEST(cpu_programs, purposes_list_only_their_slots)
@@ -484,13 +484,13 @@ TEST(cpu_programs, without_textures)
     prep::PreparedScene scene = scene_of({ m, prep::Material{} });
     add_layer(scene, 0, prep::Layer::Lightmap, prep::LightmapParams{ slot(COLOR) });
     Uploaded u(std::move(scene));
-    ASSERT_TRUE(u.shade.materials().at(0).opacity_read.texture != nullptr);
+    ASSERT_TRUE(u.shade.materials().at(0).opacity.texture != nullptr);
     u.shade.build_untextured();
     for (size_t p = 0; p < PURPOSES.size(); ++p)
     {
         const std::vector<render::cpu::ShadeMaterial> &bare = u.shade.untextured_materials();
         // Without its textures and lightmap the material evaluates as the one that never had any.
         ASSERT_EQ(bare.at(0).binding[p].program, u.shade.materials().at(1).binding[p].program);
-        ASSERT_TRUE(bare.at(0).opacity_read.texture == nullptr);
+        ASSERT_TRUE(bare.at(0).opacity.texture == nullptr);
     }
 }

@@ -366,7 +366,8 @@ namespace render::cpu
             case frame::SolidColor::Material:
                 if (material != nullptr)
                 {
-                    return { material->base_color[0], material->base_color[1], material->base_color[2] };
+                    const float *color = material->values.rows[static_cast<size_t>(ValueRow::BaseColorMetallic)];
+                    return { color[0], color[1], color[2] };
                 }
                 break;
             case frame::SolidColor::Neutral:
@@ -430,17 +431,15 @@ namespace render::cpu
         )
         {
             const prep::PreparedPrimitive &primitive = scene.meshes[draw.mesh].primitives[draw.primitive];
-            const ShadeMaterial &material = materials[draw.material];
             const size_t vertices = primitive.positions.size();
             const VertexStreams streams = vertex_streams(frame, draw, primitive);
             ShadeInstance s;
             s.positions = streams.positions;
             s.normals = streams.normals;
             s.colors = primitive.colors.size() == vertices ? primitive.colors.data() : nullptr;
-            const bool normal_mapped = material.slots[slot_index(CoreSlot::Normal)].texture != nullptr;
-            s.tangents = normal_mapped ? streams.tangents : nullptr;
+            s.tangents = streams.tangents;
             s.indices = primitive.indices.data();
-            s.material = &material;
+            s.material = &materials[draw.material];
             if (draw.draw_class == frame::DrawClass::Points || draw.draw_class == frame::DrawClass::Lines)
             {
                 // Edges and the back-face highlight do not apply.
@@ -456,13 +455,10 @@ namespace render::cpu
                     primitive.edge_masks.size() == primitive.indices.size() / 3 ? primitive.edge_masks.data() : nullptr;
                 s.winding = draw.flip_winding ? -1.0f : 1.0f;
             }
-            s.uv0 = !primitive.uvs.empty() && primitive.uvs[0].size() == vertices ? primitive.uvs[0].data() : nullptr;
-            for (size_t k = 0; k < SHADE_SLOTS; ++k)
+            for (size_t set = 0; set < std::min(primitive.uvs.size(), MAX_UV_SETS); ++set)
             {
-                const ShadeSlot &t = k == OPACITY_SLOT ? material.opacity_slot : material.slots[k];
-                const bool streamed = t.texture != nullptr && t.uv_set < primitive.uvs.size() &&
-                                      primitive.uvs[t.uv_set].size() == vertices;
-                s.uvs[k] = streamed ? primitive.uvs[t.uv_set].data() : nullptr;
+                const std::vector<vec2> &uvs = primitive.uvs[set];
+                s.uvs[set] = uvs.size() == vertices ? uvs.data() : nullptr;
             }
             mat4 local = mat4::identity();
             for (size_t r = 0; r < 3; ++r)
@@ -650,6 +646,10 @@ namespace render::cpu
                 {
                     throw std::out_of_range("a material slot names a channel that does not exist");
                 }
+                if (s.uv_set >= MAX_UV_SETS)
+                {
+                    throw std::out_of_range("a material slot names a UV set past those a material can read");
+                }
                 const prep::Texture &texture = scene.textures[s.texture];
                 if (texture.image >= scene.images.size() || texture.sampler >= scene.samplers.size())
                 {
@@ -752,70 +752,34 @@ namespace render::cpu
         {
             const prep::Material &material = scene.materials[i];
             ShadeMaterial &out = m_materials[i];
-            copy3(out.base_color, { material.base_color.x, material.base_color.y, material.base_color.z });
-            out.metallic = material.metallic;
-            out.roughness = material.roughness;
-            out.ior = material.ior;
-            copy3(out.emissive, material.emissive);
-            copy3(out.specular, material.specular);
-            const auto convert = [this](const prep::TextureSlot &s, ShadeSlot &shade)
-            {
-                if (s.present())
-                {
-                    shade.texture = &m_textures[s.texture];
-                }
-                std::ranges::copy(s.transform, shade.transform);
-                shade.channel = static_cast<prep::Channel>(s.channel);
-                shade.uv_set = s.uv_set;
-                shade.scale = s.scale;
-            };
-            for (size_t k = 0; k < TEXTURE_SLOTS; ++k)
-            {
-                convert(material_slots[i].at(k), out.slots[k]);
-                out.textured_slots |= out.slots[k].texture != nullptr ? 1u << k : 0u;
-            }
-            convert(material_slots[i].back(), out.opacity_slot);
-            out.opacity = material.base_color.w;
-            out.alpha_cutoff = material.alpha_cutoff;
-            out.layer_mask = material.layer_mask;
+            prep::TransmissionParams transmission;
             if (prep::has_layer(material, prep::Layer::Transmission))
             {
-                out.transmission =
-                    block_params<prep::TransmissionParams>(material, scene.layer_table, prep::Layer::Transmission)
-                        .factor;
+                transmission =
+                    block_params<prep::TransmissionParams>(material, scene.layer_table, prep::Layer::Transmission);
             }
+            prep::VolumeParams volume;
             if (prep::has_layer(material, prep::Layer::Volume))
             {
-                const auto volume = block_params<prep::VolumeParams>(material, scene.layer_table, prep::Layer::Volume);
-                out.thickness = volume.thickness;
-                out.attenuation_distance = volume.attenuation_distance;
-                std::ranges::copy(volume.attenuation_color, out.attenuation_color);
+                volume = block_params<prep::VolumeParams>(material, scene.layer_table, prep::Layer::Volume);
             }
-            out.coverage =
-                material.blend_mode == prep::BlendMode::Transmission ? material.coverage : prep::AlphaClass::Opaque;
-            out.unlit = material.unlit;
-            out.specular_glossiness = material.specular_glossiness;
-            const auto same_texels = [](const prep::TextureSlot &a, const prep::TextureSlot &b)
-            { return a.present() && a.texture == b.texture && a.uv_set == b.uv_set && a.transform == b.transform; };
-            out.packed_metallic_roughness = same_texels(material.metallic_texture, material.roughness_texture);
-            out.packed_occlusion =
-                out.packed_metallic_roughness && same_texels(material.metallic_texture, material.occlusion_texture);
-            out.packed_specular_glossiness =
-                same_texels(material.specular_texture, material.glossiness_texture) &&
-                material.glossiness_texture.channel == static_cast<uint32_t>(prep::Channel::A);
+            const auto set = [&out](ValueRow row, const vec3 &xyz, float w)
+            {
+                float(&values)[4] = out.values.rows[static_cast<size_t>(row)];
+                copy3(values, xyz);
+                values[3] = w;
+            };
+            const vec4 &color = material.base_color;
+            const std::array<float, 3> &attenuation = volume.attenuation_color;
+            set(ValueRow::BaseColorMetallic, { color.x, color.y, color.z }, material.metallic);
+            set(ValueRow::EmissiveRoughness, material.emissive, material.roughness);
+            set(ValueRow::IorScales, { material.ior, material.normal_texture.scale, material.occlusion_texture.scale },
+                color.w);
+            set(ValueRow::Specular, material.specular, transmission.factor);
+            set(ValueRow::Attenuation, { attenuation[0], attenuation[1], attenuation[2] }, volume.attenuation_distance);
+            set(ValueRow::Volume, { volume.thickness, 0.0f, 0.0f }, 0.0f);
 
             const MaterialSlots &slots = material_slots[i];
-            const float rows[VALUE_ROWS][4] = {
-                { out.base_color[0], out.base_color[1], out.base_color[2], out.metallic },
-                { out.emissive[0], out.emissive[1], out.emissive[2], out.roughness },
-                { out.ior, material.normal_texture.scale, material.occlusion_texture.scale, out.opacity },
-                { out.specular[0], out.specular[1], out.specular[2], out.transmission },
-                { out.attenuation_color[0], out.attenuation_color[1], out.attenuation_color[2],
-                  out.attenuation_distance },
-                { out.thickness, 0.0f, 0.0f, 0.0f },
-            };
-            static_assert(sizeof(rows) == sizeof(out.values.rows));
-            std::memcpy(out.values.rows, rows, sizeof(rows));
             for (size_t purpose = 0; purpose < PURPOSES; ++purpose)
             {
                 out.binding[purpose] = m_programs.bind(
@@ -823,12 +787,15 @@ namespace render::cpu
                 );
             }
             const prep::TextureSlot &opacity = slots.at(OPACITY_SLOT);
-            out.opacity_read.texture = opacity.present() ? &m_textures[opacity.texture] : nullptr;
-            std::ranges::copy(opacity.transform, out.opacity_read.transform);
-            out.opacity_read.uv_set = opacity.uv_set;
-            out.opacity_read.channel = static_cast<prep::Channel>(opacity.channel);
-            out.opacity_read.factor = material.base_color.w;
-            out.opacity_read.cutoff = material.alpha_cutoff;
+            if (opacity.present())
+            {
+                out.opacity.texture = &m_textures[opacity.texture];
+                std::ranges::copy(opacity.transform, out.opacity.transform);
+                out.opacity.uv_set = opacity.uv_set;
+                out.opacity.channel = static_cast<prep::Channel>(opacity.channel);
+            }
+            out.opacity.factor = color.w;
+            out.opacity.cutoff = material.alpha_cutoff;
         }
         m_bytes = total;
         progress.advance();
@@ -843,24 +810,11 @@ namespace render::cpu
         m_untextured = m_materials;
         for (ShadeMaterial &m : m_untextured)
         {
-            for (ShadeSlot &slot : m.slots)
-            {
-                slot.texture = nullptr;
-            }
-            m.opacity_slot.texture = nullptr;
-            m.opacity_read.texture = nullptr;
-            for (MaterialBinding &binding : m.binding)
-            {
-                binding = m_programs.without_textures(binding);
-            }
-            m.textured_slots = 0;
-            // The packed reads sample their slot without testing it for a texture.
-            m.packed_metallic_roughness = false;
-            m.packed_occlusion = false;
-            m.packed_specular_glossiness = false;
-            // The lightmap is its texture alone, and its hook samples it unconditionally: without
-            // the texture the material has no lightmap. The other layers keep their factors.
-            m.layer_mask &= ~(1u << static_cast<uint32_t>(prep::Layer::Lightmap));
+            m.opacity.texture = nullptr;
+            std::ranges::transform(
+                m.binding, m.binding,
+                [this](const MaterialBinding &binding) { return m_programs.without_textures(binding); }
+            );
         }
     }
 
@@ -915,6 +869,7 @@ namespace render::cpu
             }
         );
         bool shades = false;
+        uint32_t layer_mask = 0; // of the materials the frame shades
         // The draw each instance shades with; a later draw of the same instance wins.
         m_draw_of.assign(frame.instances.size(), NO_DRAW);
         for (size_t d = 0; d < frame.draws.size(); ++d)
@@ -923,7 +878,8 @@ namespace render::cpu
             {
                 shades = true;
                 const frame::Draw &draw = frame.draws[d];
-                out.scene.layer_mask |= materials[draw.material].layer_mask;
+                const MaterialBinding &lit = materials[draw.material].binding[static_cast<size_t>(Purpose::Lit)];
+                layer_mask |= shade.programs().programs()[lit.program].layer_mask;
                 const auto first = m_draw_of.begin() + static_cast<ptrdiff_t>(draw.first_instance);
                 std::fill(first, first + static_cast<ptrdiff_t>(draw.instance_count), static_cast<uint32_t>(d));
             }
@@ -1036,7 +992,7 @@ namespace render::cpu
         // Transmission's background weight reads the table with or without image light.
         constexpr uint32_t transmission_layer = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
         if (shades && out.style.shading == ShadeStyle::Pbr && out.overlay.inspect == frame::Inspect::None &&
-            (out.scene.layer_mask & transmission_layer) != 0 && shade.brdf_size() == 0)
+            (layer_mask & transmission_layer) != 0 && shade.brdf_size() == 0)
         {
             throw std::invalid_argument("the scene has transmission but no BRDF table");
         }

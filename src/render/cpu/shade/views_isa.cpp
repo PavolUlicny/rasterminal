@@ -1,23 +1,21 @@
 // What a tile shows over its surfaces, or instead of them: the inspection views, the back-face
 // highlight, edges and the Wireframe style's lines, in the overlay planes.
 
-#include "src/frame/frame_desc.h"
+#include "src/frame/frame_desc.h" // IWYU pragma: keep
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/platform/compiler.h"
-#include "src/prep/environment.h"
-#include "src/prep/material.h"
-#include "src/prep/prepared_scene.h"
-#include "src/render/cpu/data/fragments.h"
+#include "src/prep/material.h"             // IWYU pragma: keep
+#include "src/prep/prepared_scene.h"       // IWYU pragma: keep
+#include "src/render/cpu/data/fragments.h" // IWYU pragma: keep
 #include "src/render/cpu/data/frame.h"
 #include "src/render/cpu/data/materials.h"
 #include "src/render/cpu/data/scene.h"
 #include "src/render/cpu/data/tile.h"
 #include "src/render/cpu/data/triangles.h"
-#include "src/render/styles.h"
-#include "src/scene/types.h"
+#include "src/scene/types.h" // IWYU pragma: keep
 
-#include <algorithm>
+#include <algorithm> // IWYU pragma: keep
 #include <array>
 #include <bit>
 #include <cmath>
@@ -41,7 +39,7 @@ namespace render::cpu::HWY_NAMESPACE
 
     namespace
     {
-        using namespace shading;
+        using namespace shading; // NOLINT(google-build-using-namespace): the pass is written in its terms
 
         // Stores the overlay of LANES pixels whose planes start at `offset`: `color`, premultiplied,
         // and `coverage` in the lanes `lanes`, and nothing in the others.
@@ -109,7 +107,7 @@ namespace render::cpu::HWY_NAMESPACE
             uint32_t mapped = 0;
             for (size_t l = 0; l < LANES; ++l)
             {
-                mapped |= triangles.in[l]->uv0 != nullptr ? 1U << l : 0U;
+                mapped |= triangles.in[l]->uvs[0] != nullptr ? 1U << l : 0U;
             }
             f32v u(0.0f);
             f32v v(0.0f);
@@ -122,7 +120,7 @@ namespace render::cpu::HWY_NAMESPACE
                 const simd::Pair<f32v> uv = simd::load_pairs(
                     [&](int l) SIMD_LAMBDA
                     {
-                        const vec2 *uv0 = triangles.in[l]->uv0;
+                        const vec2 *uv0 = triangles.in[l]->uvs[0];
                         return &(uv0 != nullptr ? uv0 + triangles.index[k][l] : &none)->x;
                     }
                 );

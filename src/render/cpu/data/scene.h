@@ -21,12 +21,11 @@ namespace render::cpu
         const vec3 *positions = nullptr; // null: the instance draws nothing
         const vec3 *normals = nullptr;   // null: the geometric normal
         const prep::Color16 *colors = nullptr;
-        // Null unless the material has a normal map and the primitive tangents.
-        const vec4 *tangents = nullptr;
+        const vec4 *tangents = nullptr; // null when the primitive has none
         const uint32_t *indices = nullptr;
-        // Per slot of the material, its UV set's stream; null when the slot has no texture or the
-        // primitive lacks the set.
-        const vec2 *uvs[SHADE_SLOTS] = {};
+        // Per UV set of the material (prep::TextureSlot::uv_set), null when the primitive lacks it.
+        // The UV checker shows set 0.
+        const vec2 *uvs[MAX_UV_SETS] = {};
         const ShadeMaterial *material = nullptr;
         // Local to camera-relative world: a row-major 3x4 (frame::InstanceTransform).
         float rows[3][4] = {};
@@ -41,8 +40,6 @@ namespace render::cpu
         // -1 when the draw's frame::Draw::flip_winding is set: the authored front then winds
         // clockwise on screen.
         float winding = 1.0f;
-        // UV set 0, the UV checker's coordinates; null when the primitive lacks it.
-        const vec2 *uv0 = nullptr;
         // Points and lines: `indices` holds segment pairs, or nothing for points, and `half` is half
         // a point's side or a line's width in render pixels.
         ElementKind element = ElementKind::Triangles;

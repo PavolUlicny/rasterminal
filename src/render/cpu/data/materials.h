@@ -46,7 +46,7 @@ namespace render::cpu
         int32_t first_texel[MAX_TEXTURE_LEVELS] = {}; // where each level starts, in texels
     };
 
-    // The core material slots in the order ShadeMaterial::slots and ShadeInstance::uvs list them.
+    // The core material slots, in the order a program numbers them.
     enum class CoreSlot : uint8_t
     {
         BaseColor,
@@ -61,7 +61,7 @@ namespace render::cpu
     inline constexpr size_t CORE_SLOTS = 8;
 
     // The texture slots of the shading layers' parameter blocks (prep::LAYERS), which follow the
-    // core slots in ShadeMaterial::slots and ShadeInstance::uvs.
+    // core slots.
     enum class LayerSlot : uint8_t
     {
         Lightmap,
@@ -73,6 +73,8 @@ namespace render::cpu
     // The texture opacity reads (prep::OpacitySource) comes after them.
     inline constexpr size_t OPACITY_SLOT = TEXTURE_SLOTS;
     inline constexpr size_t SHADE_SLOTS = TEXTURE_SLOTS + 1;
+    // Prep numbers the UV sets a material reads from 0, and each slot reads one.
+    inline constexpr size_t MAX_UV_SETS = SHADE_SLOTS;
 
     constexpr size_t slot_index(CoreSlot slot)
     {
@@ -83,15 +85,6 @@ namespace render::cpu
     {
         return CORE_SLOTS + static_cast<size_t>(slot);
     }
-
-    struct ShadeSlot
-    {
-        const ShadeTexture *texture = nullptr;                       // null when the slot has no texture
-        float transform[6] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f }; // prep::TextureSlot::transform
-        prep::Channel channel = prep::Channel::R;                    // scalar slots
-        uint32_t uv_set = 0;                                         // prep::TextureSlot::uv_set
-        float scale = 1.0f;                                          // the normal scale or the occlusion strength
-    };
 
     // A material's values in rows of four, so that lanes showing different materials load a row at
     // a time.
@@ -115,7 +108,6 @@ namespace render::cpu
     // sizes, so one set of texel positions and weights serves them all.
     struct TexelGroup
     {
-        uint8_t lead = 0;  // the slot whose UV stream (ShadeInstance::uvs) the group reads
         uint8_t first = 0; // its texels, numbered as ShadeProgram::texel_of does
         uint8_t count = 0;
         prep::TexelFormat format = prep::TexelFormat::RGBA8;
@@ -125,8 +117,8 @@ namespace render::cpu
         prep::Wrap wrap_u = prep::Wrap::Repeat;
         prep::Wrap wrap_v = prep::Wrap::Repeat;
         float anisotropy = 1.0f;
-        uint32_t slots = 0; // a bit per slot its texels serve
-        uint32_t uv_set = 0;
+        uint32_t slots = 0;      // a bit per slot its texels serve
+        uint32_t uv_set = 0;     // indexes ShadeInstance::uvs
         float transform[6] = {}; // prep::TextureSlot::transform
 
         bool operator==(const TexelGroup &) const = default;
@@ -189,7 +181,7 @@ namespace render::cpu
     {
         const ShadeTexture *texture = nullptr; // null for the factor alone
         float transform[6] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
-        uint32_t uv_set = 0;
+        uint32_t uv_set = 0; // indexes ShadeInstance::uvs
         prep::Channel channel = prep::Channel::A;
         float factor = 1.0f;
         float cutoff = 0.5f;
@@ -200,41 +192,6 @@ namespace render::cpu
     {
         MaterialValues values;
         MaterialBinding binding[PURPOSES]; // by Purpose
-        OpacityRead opacity_read;
-        float base_color[3] = { 1.0f, 1.0f, 1.0f }; // linear; the diffuse color of specular-glossiness
-        float metallic = 0.0f;
-        float roughness = 1.0f; // 1 - glossiness for specular-glossiness
-        float ior = 1.5f;
-        float emissive[3] = {};                   // linear, strength applied
-        float specular[3] = { 1.0f, 1.0f, 1.0f }; // F0 of specular-glossiness
-        ShadeSlot slots[TEXTURE_SLOTS];
-        uint32_t textured_slots = 0; // a bit at slot_index for each slot with a texture
-        // Opacity (prep::Material): the factor times the source's channel, and the cutoff masked
-        // draws keep pixels at or above. The opacity slot holds the source prep chose, the base
-        // color texture with channel A or the opacity texture, and no texture for the factor alone.
-        float opacity = 1.0f;
-        float alpha_cutoff = 0.5f;
-        ShadeSlot opacity_slot;
-        uint32_t layer_mask = 0; // prep::Material::layer_mask
-        // The transmission and volume layers' values, which their slots' channels scale: the
-        // transmission factor, the thickness in mesh units, the attenuation distance in world units
-        // (0 for infinity) and the attenuation color.
-        float transmission = 0.0f;
-        float thickness = 0.0f;
-        float attenuation_distance = 0.0f;
-        float attenuation_color[3] = { 1.0f, 1.0f, 1.0f };
-        // Under prep::BlendMode::Transmission, how the material covers (prep::Material::coverage);
-        // Opaque under the other modes.
-        prep::AlphaClass coverage = prep::AlphaClass::Opaque;
-        bool unlit = false;
-        bool specular_glossiness = false;
-        // The metallic and roughness slots read the same texels (a packed map): one sample
-        // serves both.
-        bool packed_metallic_roughness = false;
-        // The occlusion slot reads those packed texels too (an occlusion-roughness-metallic map).
-        bool packed_occlusion = false;
-        // The specular slot's sRGB sample holds the glossiness in its alpha, which sRGB views
-        // leave linear: one sample serves both.
-        bool packed_specular_glossiness = false;
+        OpacityRead opacity;
     };
 } // namespace render::cpu

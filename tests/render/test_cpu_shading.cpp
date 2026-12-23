@@ -1,3 +1,4 @@
+#include "tests/random.h"
 #include "tests/test.h"
 
 #include "src/frame/frame_desc.h"
@@ -46,6 +47,7 @@
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1147,7 +1149,7 @@ namespace
         platform::ThreadPool pool(2);
         platform::Progress progress;
         out->shade.upload(scene, std::numeric_limits<uint64_t>::max(), pool, progress);
-        out->texture = out->shade.materials()[0].slots[0].texture;
+        out->texture = out->shade.programs().sizes().front().levels;
         return out;
     }
 } // namespace
@@ -2958,8 +2960,8 @@ TEST(cpu_shading, lightmap)
     }
 }
 
-// Malformed layer data fails the upload rather than reading past the layer table.
-TEST(cpu_shading, upload_checks_layer_blocks)
+// Malformed layer data and slots fail the upload rather than reading past the tables they index.
+TEST(cpu_shading, upload_checks_materials)
 {
     prep::PreparedScene scene = busy_scene();
     prep::TextureSlot slot;
@@ -2990,6 +2992,10 @@ TEST(cpu_shading, upload_checks_layer_blocks)
     prep::PreparedScene empty = scene;
     empty.layer_table.assign(empty.layer_table.size(), 0xFFFFFFFFU);
     ASSERT_TRUE(rejects(empty));
+    prep::PreparedScene set = scene;
+    set.materials[1].base_color_texture = slot;
+    set.materials[1].base_color_texture.uv_set = scene::NONE;
+    ASSERT_TRUE(rejects(set));
 }
 
 namespace

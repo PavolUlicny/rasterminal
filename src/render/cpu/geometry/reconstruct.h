@@ -231,23 +231,21 @@ namespace reconstruct
         return (v.x * 0.2126f) + (v.y * 0.7152f) + (v.z * 0.0722f);
     }
 
-    // The material's resolved opacity: its factor, times the opacity slot's channel at the
-    // vertices' coordinates `u` and `v` in that slot's set when it has a texture, times the
-    // vertices' color alpha `alpha`. Alpha is not color, so the slot samples without the sRGB
-    // decode, which leaves alpha as it is.
+    // A material's resolved opacity: its factor, times its texture's channel at the vertices'
+    // coordinates `u` and `v` when it has one, times the vertices' color alpha `alpha`. Alpha is not
+    // color, so the texture samples without the sRGB decode, which leaves alpha as it is.
     inline f32v opacity(
-        const ShadeMaterial &m, const Barycentrics &bc, const f32v (&u)[3], const f32v (&v)[3], const f32v (&alpha)[3]
+        const OpacityRead &read, const Barycentrics &bc, const f32v (&u)[3], const f32v (&v)[3], const f32v (&alpha)[3]
     ) noexcept
     {
         f32v source(1.0f);
-        if (m.opacity_slot.texture != nullptr)
+        if (read.texture != nullptr)
         {
-            const ShadeSlot &slot = m.opacity_slot;
-            const ShadeTexture &image = *slot.texture;
-            const texture::Coords c = texture_coords(slot.transform, bc, u, v);
-            source = channel_of(texture::sample_image(image, image.words, c, false, nullptr), slot.channel);
+            const ShadeTexture &image = *read.texture;
+            const texture::Coords c = texture_coords(read.transform, bc, u, v);
+            source = channel_of(texture::sample_image(image, image.words, c, false, nullptr), read.channel);
         }
-        return wide::resolved_opacity(f32v(m.opacity), source, bc.at(alpha));
+        return wide::resolved_opacity(f32v(read.factor), source, bc.at(alpha));
     }
 
     // Points and segments, which the raster, shading, the AO prepass and the Wireframe pass rebuild

@@ -64,8 +64,8 @@ namespace render::cpu
         // std::runtime_error when the conversion needs more than `budget` bytes, before
         // allocating it, and std::out_of_range for a material naming a texture, a layer or layer
         // blocks, a texture naming an image or sampler, a slot naming a channel the scene does not
-        // have, a layer block without its texture, or an image whose levels or RGBA8 tail lie past
-        // its texels.
+        // have, a slot naming a UV set from MAX_UV_SETS on, a layer block without its texture, or an
+        // image whose levels or RGBA8 tail lie past its texels.
         void upload(
             const prep::PreparedScene &scene, uint64_t budget, platform::ThreadPool &pool, platform::Progress &progress
         );

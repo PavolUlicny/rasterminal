@@ -83,8 +83,6 @@ namespace render::cpu
         const ShadeProgram *programs = nullptr;
         const GroupSize *group_sizes = nullptr;
         const int32_t *const *texels = nullptr;
-        // The layers of the materials the frame shades, a prep::Material::layer_mask.
-        uint32_t layer_mask = 0;
         const float *srgb_table = nullptr; // linear values of the 256 8-bit sRGB codes
     };
 

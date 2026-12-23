@@ -107,8 +107,10 @@ namespace shading
         static constexpr size_t index_of(LayerSlot slot) { return slot_index(slot); }
         static constexpr size_t index_of(size_t slot) { return slot; }
 
+        // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members): lives for one batch
         const ShadeProgram &m_program;
         const TriangleLanes &m_triangles;
+        // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
         real4 m_texel[SHADE_SLOTS];
     };
 

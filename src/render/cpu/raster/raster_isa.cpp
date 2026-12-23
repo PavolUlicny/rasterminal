@@ -106,9 +106,9 @@ namespace render::cpu::HWY_NAMESPACE
         // A masked record's triangle as its opacity test reads it, set up from its id.
         struct Mask
         {
-            const ShadeMaterial *material = nullptr;
+            const OpacityRead *read = nullptr;
             // The edge functions' coefficients (reconstruct::clip_edges), and per vertex the
-            // coordinates of the material's opacity slot and the color's alpha, in every lane.
+            // coordinates the material's opacity reads and the color's alpha, in every lane.
             simd::f32v cx[3];
             simd::f32v cy[3];
             simd::f32v c[3];
@@ -117,15 +117,15 @@ namespace render::cpu::HWY_NAMESPACE
             simd::f32v alpha[3];
         };
 
-        // Triangle `primitive` of draw-instance `instance`. A primitive without the opacity
-        // slot's coordinates or without colors reads coordinates 0 and alpha 1, as shading does.
+        // Triangle `primitive` of draw-instance `instance`. A primitive without the
+        // opacity's coordinates or without colors reads coordinates 0 and alpha 1, as shading does.
         void set_up_mask(const FrameInputs &f, uint32_t instance, uint32_t primitive, Mask &m) noexcept
         {
             const ShadeInstance &in = f.scene.instances[instance];
             const uint32_t *index = in.indices + (size_t{ primitive } * 3);
             float edge[3][3];
             reconstruct::clip_edges(in, index, edge);
-            const vec2 *uvs = in.uvs[OPACITY_SLOT];
+            const vec2 *uvs = in.uvs[in.material->opacity.uv_set];
             constexpr float unorm16 = 1.0f / 65535.0f;
             for (size_t k = 0; k < 3; ++k)
             {
@@ -138,7 +138,7 @@ namespace render::cpu::HWY_NAMESPACE
                 m.alpha[k] =
                     simd::f32v(in.colors != nullptr ? static_cast<float>(in.colors[index[k]].a) * unorm16 : 1.0f);
             }
-            m.material = in.material;
+            m.read = &in.material->opacity;
         }
 
         // The lanes of render pixels (x, y) whose resolved opacity reaches the cutoff. NaN opacity
@@ -149,7 +149,7 @@ namespace render::cpu::HWY_NAMESPACE
                 m.cx, m.cy, m.c, reconstruct::center_x(x, f.view.ndc_x),
                 simd::f32v(reconstruct::center_y(y, f.view.ndc_y)), f.view.ndc_x, f.view.ndc_y
             );
-            return reconstruct::opacity(*m.material, bc, m.u, m.v, m.alpha) >= simd::f32v(m.material->alpha_cutoff);
+            return reconstruct::opacity(*m.read, bc, m.u, m.v, m.alpha) >= simd::f32v(m.read->cutoff);
         }
 
         struct NoMask
@@ -169,7 +169,7 @@ namespace render::cpu::HWY_NAMESPACE
         }
 
         // The lanes of `pass` whose opacity reaches the cutoff. `mask` is set up at the first call,
-        // while its material is still null.
+        // while `read` is still null.
         simd::m32v keep(
             Mask &mask,
             const TileJob &job,
@@ -179,7 +179,7 @@ namespace render::cpu::HWY_NAMESPACE
             uint32_t y
         ) noexcept
         {
-            if (mask.material == nullptr)
+            if (mask.read == nullptr)
             {
                 set_up_mask(*job.inputs, t.instance, t.primitive, mask);
             }

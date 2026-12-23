@@ -23,6 +23,7 @@
 
 namespace shading
 {
+    // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members): both live for one batch
     // What a hook reads besides the surface. `normal` is the one before normal mapping.
     struct LayerInputs
     {
@@ -44,6 +45,7 @@ namespace shading
         real3 toward;
         real3 radiance;
     };
+    // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 
     // What the surface hooks add to Surface, for the lights and the other hooks.
     struct SurfaceLayers

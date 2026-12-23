@@ -60,7 +60,7 @@ namespace render::cpu
         }
 
         // The texels of one group while a program is built: per texel, the first slot that reads it
-        // and whether it decodes from sRGB.
+        // and whether it decodes from sRGB. The first texel's slot stands for the group's footprint.
         struct Member
         {
             size_t slot = 0;
@@ -100,7 +100,7 @@ namespace render::cpu
                 size_t g = 0;
                 while (g < p.groups)
                 {
-                    const prep::TextureSlot &lead = slots.at(p.group[g].lead);
+                    const prep::TextureSlot &lead = slots.at(members.at(g).texel[0].slot);
                     if (same_footprint(lead, textures[lead.texture], slot, texture))
                     {
                         break;
@@ -110,8 +110,7 @@ namespace render::cpu
                 TexelGroup &group = p.group[g];
                 if (g == p.groups)
                 {
-                    group = { .lead = static_cast<uint8_t>(k),
-                              .format = texture.format,
+                    group = { .format = texture.format,
                               .mag = texture.mag,
                               .min = texture.min,
                               .mip = texture.mip,

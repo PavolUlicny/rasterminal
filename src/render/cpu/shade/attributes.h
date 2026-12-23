@@ -278,7 +278,7 @@ namespace shading
                 const simd::Pair<f32v> uv = simd::load_pairs(
                     [&](int l) SIMD_LAMBDA
                     {
-                        const vec2 *uvs = t.in[l]->uvs[group.lead];
+                        const vec2 *uvs = t.in[l]->uvs[group.uv_set];
                         return &(uvs != nullptr ? uvs + t.index[k][l] : &none)->x;
                     }
                 );

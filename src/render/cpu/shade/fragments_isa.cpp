@@ -86,7 +86,7 @@ namespace render::cpu::HWY_NAMESPACE
                 alignas(LANE_ALIGN) std::array<float, LANES> cutoff;
                 for (size_t l = 0; l < LANES; ++l)
                 {
-                    cutoff[l] = triangles.in[l]->material->opacity_read.cutoff;
+                    cutoff[l] = triangles.in[l]->material->opacity.cutoff;
                 }
                 return simd::select(opacity >= simd::load(cutoff.data()), f32v(1.0f), f32v(NO_FRAGMENT));
             }
