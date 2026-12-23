@@ -476,15 +476,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # cpus lists each CPU to emulate with the level it must choose.
           # Levels PPC8, PPC9 and PPC10 in one binary, which the tests compare on Power10. Ubuntu's own
           # libraries need Power9.
-          - { label: ppc64le, arch: powerpc64le, processor: ppc64le, flags: -mcpu=power8, cpus: power10 power9 }
+          - { label: ppc64le, arch: powerpc64le, processor: ppc64le, flags: -mcpu=power8, cpus: power10=PPC10 power9=PPC9 }
           # GCC compiles LASX only where the flags allow it everywhere.
-          - { label: loongarch64 lsx, arch: loongarch64, processor: loongarch64, flags: '', cpus: la464 }
-          - { label: loongarch64 lasx, arch: loongarch64, processor: loongarch64, flags: -mlasx, cpus: la464 }
+          - { label: loongarch64 lsx, arch: loongarch64, processor: loongarch64, flags: '', cpus: la464=LSX }
+          - { label: loongarch64 lasx, arch: loongarch64, processor: loongarch64, flags: -mlasx, cpus: la464=LASX }
           # The compiler turns the plain arrays into vector code of a length it does not know.
-          - { label: riscv64 gcc, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpus: 'max,vlen=128 max,vlen=256' }
-          - { label: riscv64 clang, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpus: 'max,vlen=128 max,vlen=256', clang: true }
+          - { label: riscv64 gcc, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpus: 'max,vlen=128=plain max,vlen=256=plain' }
+          - { label: riscv64 clang, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpus: 'max,vlen=128=plain max,vlen=256=plain', clang: true }
     env:
       QEMU_LD_PREFIX: /usr/${{ matrix.arch }}-linux-gnu
     steps:
@@ -509,17 +510,19 @@ jobs:
 
       - name: Test the CPU levels
         run: |
-          for cpu in ${{ matrix.cpus }}; do
-            echo "== $cpu"
+          for cpu_level in ${{ matrix.cpus }}; do
+            cpu=${cpu_level%=*} level=${cpu_level##*=}
+            echo "== $cpu, expecting $level"
             QEMU_CPU=$cpu ./build/rasterminal --no-config --backend cpu --bench 1 --bench-size 64x64 \
-              tests/fixtures/spot_wide.gltf
+              tests/fixtures/spot_wide.gltf | grep "cpu, $level,"
             QEMU_CPU=$cpu ./build/rasterminal_tests cpu_levels cpu_points. simd. backdrop. shared_math.
           done
 
       - name: Parity with the references
         run: |
           python3 tools/fetch_scenes.py --set ci > /dev/null
-          for cpu in ${{ matrix.cpus }}; do
+          for cpu_level in ${{ matrix.cpus }}; do
+            cpu=${cpu_level%=*}
             QEMU_CPU=$cpu python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
               --set ci --backends cpu --out "parity-$cpu" -j 4
           done
