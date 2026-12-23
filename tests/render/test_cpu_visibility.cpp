@@ -1908,6 +1908,21 @@ TEST(cpu_raster, slivers_from_far_outside)
     ASSERT_TRUE(shown > 100);
 }
 
+// Corners on pixel centers put pixels exactly on every edge, which belong to a top or left edge only.
+TEST(cpu_raster, small_triangle_edges_through_pixel_centers)
+{
+    const std::vector<vec3> corners = {
+        { 4.5f, 4.5f, 2.0f },   { 4.5f, 10.5f, 2.0f },  { 10.5f, 4.5f, 2.0f },  // left, bottom right and top edges
+        { 30.5f, 4.5f, 2.0f },  { 24.5f, 10.5f, 2.0f }, { 30.5f, 10.5f, 2.0f }, // top left, bottom and right edges
+        { 44.5f, 4.5f, 2.0f },  { 41.5f, 7.5f, 2.0f },  { 47.5f, 7.5f, 2.0f },
+        { 44.5f, 27.5f, 2.0f }, { 47.5f, 24.5f, 2.0f }, { 41.5f, 24.5f, 2.0f },
+    };
+    // The 15 centers inside a triangle with legs of 6 pixels, and 6 on each of two edges, or 5 on one.
+    const Visibility v = expect_as_reference("corners on centers", 64, 64, corners);
+    ASSERT_EQ(std::ranges::count(v.primitive, 1U), 15);
+    ASSERT_TRUE(shown_pixels(v) > 40);
+}
+
 // A vector of pixels at a tile's last row and right edge, with nothing after the tile's planes.
 TEST(cpu_raster, small_triangle_in_the_last_corner)
 {
