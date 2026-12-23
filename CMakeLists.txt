@@ -1243,14 +1243,23 @@ if(RASTERMINAL_BUILD_TESTS)
 
   # The per-ISA objects of both binaries must hold no raised code that baseline code could reach
   # and no static initializers (tools/check_isa_objects.py). Optimized builds only: unoptimized ones
-  # keep std:: helpers out of line in every object. The check reads ELF and Mach-O objects with
-  # binutils or LLVM tools; MSVC raises no code outside intrinsics.
+  # keep std:: helpers out of line in every object. The check reads the objects with binutils or
+  # LLVM tools; MSVC raises no code outside intrinsics.
   find_package(Python3 3.10 COMPONENTS Interpreter)
   if(NOT Python3_FOUND)
     message(WARNING "No Python 3.10 or newer: ctest leaves out the CPU ISA object checks and the "
                     "parity, headless, launch flag and interactive suites.")
   endif()
-  if(Python3_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT WIN32)
+  # CMake looks for these two itself except beside MSVC-style compilers. Visual Studio's own copy of
+  # LLVM may lack them where a separate LLVM install has them.
+  if(RASTERMINAL_MSVC_STYLE)
+    get_filename_component(compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    foreach(tool IN ITEMS nm objdump)
+      string(TOUPPER "${tool}" tool_var)
+      find_program(CMAKE_${tool_var} llvm-${tool} HINTS "${compiler_dir}" PATHS "$ENV{ProgramFiles}/LLVM/bin")
+    endforeach()
+  endif()
+  if(Python3_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND CMAKE_NM AND CMAKE_OBJDUMP)
     set(isa_manifest "")
     foreach(level IN LISTS RASTERMINAL_CPU_LEVELS)
       set(kind baseline)
@@ -1277,9 +1286,10 @@ if(RASTERMINAL_BUILD_TESTS)
       add_test(NAME cpu_isa_objects ${isa_check})
     endif()
     # The SIMD operations at the x86-64 baseline and arm64 NEON levels must stay in vector
-    # registers (tools/check_simd_codegen.py).
-    if((RASTERMINAL_TARGET_X86_64 AND "baseline" IN_LIST RASTERMINAL_CPU_LEVELS) OR
-       (RASTERMINAL_TARGET_ARM64 AND "neon" IN_LIST RASTERMINAL_CPU_LEVELS))
+    # registers (tools/check_simd_codegen.py, which reads ELF and Mach-O).
+    if(NOT WIN32 AND
+       ((RASTERMINAL_TARGET_X86_64 AND "baseline" IN_LIST RASTERMINAL_CPU_LEVELS) OR
+        (RASTERMINAL_TARGET_ARM64 AND "neon" IN_LIST RASTERMINAL_CPU_LEVELS)))
       add_test(NAME cpu_simd_codegen_self_test
                COMMAND Python3::Interpreter tools/check_simd_codegen.py --self-test
                WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
