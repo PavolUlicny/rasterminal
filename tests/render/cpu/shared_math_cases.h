@@ -6,7 +6,7 @@
 // compare it with the same double reference, each within its own bounds. Include it in a source
 // compiled without fast math (CMakeLists.txt).
 
-#include "src/render/cpu/kernels.h"
+#include "tests/render/cpu/probes.h"
 
 #include <algorithm>
 #include <array>
@@ -22,9 +22,9 @@
 
 namespace shared_math_cases
 {
-    using render::cpu::SHARED_INPUTS;
-    using render::cpu::SharedFn;
-    // One element's arguments in render::cpu::SharedArrays' channel order.
+    using render::cpu::checks::SHARED_INPUTS;
+    using render::cpu::checks::SharedFn;
+    // One element's arguments in render::cpu::checks::SharedArrays' channel order.
     using Input = std::array<float, SHARED_INPUTS>;
     using Color = std::array<float, 3>;
     using DColor = std::array<double, 3>;
@@ -43,7 +43,7 @@ namespace shared_math_cases
     {
         SharedFn fn = SharedFn::TonemapNone;
         std::string_view name;
-        // Channels read and written (render::cpu::SharedArrays).
+        // Channels read and written (render::cpu::checks::SharedArrays).
         int inputs = 1;
         int outputs = 1;
         // Channel k draws from domains[k], or every channel from `domain` when domains is empty.

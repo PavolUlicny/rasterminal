@@ -21,6 +21,7 @@
 #include "src/render/image.h"
 #include "src/scene/image.h"
 #include "src/scene/types.h"
+#include "tests/render/cpu/probes.h"
 
 #include <algorithm>
 #include <array>
@@ -863,7 +864,7 @@ TEST(cpu_shadows, gather_order)
     std::array<float, 2> one{};
     one.fill(1.0f);
     std::array<float, 2> out{};
-    render::cpu::SharedArrays arrays;
+    render::cpu::checks::SharedArrays arrays;
     arrays.in = { xs.data(),  ys.data(),   zero.data(), zero.data(), zero.data(),
                   one.data(), zero.data(), zero.data(), one.data() };
     arrays.out[0] = out.data();
@@ -871,7 +872,7 @@ TEST(cpu_shadows, gather_order)
     const double receiver = (0.01 * 1.5) + 0.5 + 0.01;
     for (const render::cpu::Kernels *k : { &kernels, &low })
     {
-        k->shadow_probe(frame, 0, arrays);
+        render::cpu::checks::probes_at(*k).shadow(frame, 0, arrays);
         for (size_t r = 0; r < xs.size(); ++r)
         {
             const auto bx = static_cast<int32_t>(starts.at(r));

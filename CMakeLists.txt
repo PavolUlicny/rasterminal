@@ -1207,7 +1207,8 @@ if(RASTERMINAL_BUILD_TESTS)
   target_link_options(rasterminal_tests PRIVATE ${RASTERMINAL_EXE_LINK_OPTS}
     "$<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object;-Wno-stringop-overflow>")
   rasterminal_enable_ipo(rasterminal_tests)
-  rasterminal_cpu_isa(rasterminal_tests SOURCES tests/render/cpu/simd_checks_isa.cpp tests/render/cpu/backdrop_checks_isa.cpp)
+  rasterminal_cpu_isa(rasterminal_tests SOURCES
+    tests/render/cpu/backdrop_checks_isa.cpp tests/render/cpu/probes_isa.cpp tests/render/cpu/simd_checks_isa.cpp)
   # What cpu_levels.expected cannot see: a build that takes one level of several.
   if(NOT RASTERMINAL_PORTABLE)
     set_property(SOURCE tests/render/cpu/test_levels.cpp APPEND PROPERTY COMPILE_DEFINITIONS

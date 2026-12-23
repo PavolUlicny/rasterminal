@@ -16,7 +16,6 @@
 #include "src/render/cpu/data/scene.h"
 #include "src/render/cpu/data/tile.h"
 #include "src/render/cpu/data/triangles.h"
-#include "src/render/cpu/kernels.h"
 #include "src/render/styles.h"
 #include "src/scene/types.h"
 
@@ -2889,119 +2888,6 @@ namespace render::cpu::HWY_NAMESPACE
             }
         }
         return any_refracting;
-    }
-
-    void environment_probe(const ShadeEnvironment &env, EnvironmentProbe probe, const SharedArrays &arrays) noexcept
-    {
-        for (size_t first = 0; first < arrays.count; first += LANES)
-        {
-            const size_t count = arrays.count - first < LANES ? arrays.count - first : LANES;
-            alignas(LANE_ALIGN) float in[4][LANES] = {};
-            for (size_t c = 0; c < 4; ++c)
-            {
-                if (arrays.in[c] != nullptr)
-                {
-                    std::memcpy(in[c], arrays.in[c] + first, count * sizeof(float));
-                }
-            }
-            const real3 d(simd::load(in[0]), simd::load(in[1]), simd::load(in[2]));
-            alignas(LANE_ALIGN) float out[3][LANES] = {};
-            switch (probe)
-            {
-            case EnvironmentProbe::EquirectUv:
-            {
-                f32v u;
-                f32v v;
-                environment::equirect_uv(d, u, v);
-                simd::store(out[0], u);
-                simd::store(out[1], v);
-                break;
-            }
-            case EnvironmentProbe::EquirectRadiance:
-            {
-                f32v u;
-                f32v v;
-                environment::equirect_uv(d, u, v);
-                const real3 r = environment::sample_equirect(env, u, v);
-                simd::store(out[0], r.x);
-                simd::store(out[1], r.y);
-                simd::store(out[2], r.z);
-                break;
-            }
-            case EnvironmentProbe::Cube:
-            {
-                const real3 r = environment::sample_cube(env, d, simd::load(in[3]));
-                simd::store(out[0], r.x);
-                simd::store(out[1], r.y);
-                simd::store(out[2], r.z);
-                break;
-            }
-            }
-            for (size_t c = 0; c < 3; ++c)
-            {
-                if (arrays.out[c] != nullptr)
-                {
-                    std::memcpy(arrays.out[c] + first, out[c], count * sizeof(float));
-                }
-            }
-        }
-    }
-
-    void texture_probe(const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays) noexcept
-    {
-        ShadeSlot slot;
-        slot.texture = &texture;
-        for (size_t first = 0; first < arrays.count; first += LANES)
-        {
-            const size_t count = arrays.count - first < LANES ? arrays.count - first : LANES;
-            alignas(LANE_ALIGN) float in[6][LANES] = {};
-            for (size_t c = 0; c < 6; ++c)
-            {
-                if (arrays.in[c] != nullptr)
-                {
-                    std::memcpy(in[c], arrays.in[c] + first, count * sizeof(float));
-                }
-            }
-            const texture::Coords coords{ simd::load(in[0]), simd::load(in[1]), simd::load(in[2]),
-                                          simd::load(in[3]), simd::load(in[4]), simd::load(in[5]) };
-            const wide::real4 v = sample_slot(slot, coords, srgb != nullptr, srgb);
-            alignas(LANE_ALIGN) float out[3][LANES] = {};
-            simd::store(out[0], v.x);
-            simd::store(out[1], v.y);
-            simd::store(out[2], v.z);
-            for (size_t c = 0; c < 3; ++c)
-            {
-                if (arrays.out[c] != nullptr)
-                {
-                    std::memcpy(arrays.out[c] + first, out[c], count * sizeof(float));
-                }
-            }
-        }
-    }
-
-    void shadow_probe(const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays) noexcept
-    {
-        for (size_t first = 0; first < arrays.count; first += LANES)
-        {
-            const size_t count = arrays.count - first < LANES ? arrays.count - first : LANES;
-            alignas(LANE_ALIGN) float in[9][LANES] = {};
-            for (size_t c = 0; c < 9; ++c)
-            {
-                if (arrays.in[c] != nullptr)
-                {
-                    std::memcpy(in[c], arrays.in[c] + first, count * sizeof(float));
-                }
-            }
-            const real3 p(simd::load(in[0]), simd::load(in[1]), simd::load(in[2]));
-            const real3 n(simd::load(in[3]), simd::load(in[4]), simd::load(in[5]));
-            const real3 l(simd::load(in[6]), simd::load(in[7]), simd::load(in[8]));
-            alignas(LANE_ALIGN) float out[LANES] = {};
-            simd::store(out, shadow_visibility(frame, frame.shadow_maps[map], p, n, wide::dot(n, l)));
-            if (arrays.out[0] != nullptr)
-            {
-                std::memcpy(arrays.out[0] + first, out, count * sizeof(float));
-            }
-        }
     }
 } // namespace render::cpu::HWY_NAMESPACE
 

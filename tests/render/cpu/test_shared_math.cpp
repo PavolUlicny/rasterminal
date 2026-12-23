@@ -9,6 +9,7 @@
 #include "src/render/backdrop.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
+#include "tests/render/cpu/probes.h"
 #include "tests/render/cpu/shared_math_cases.h"
 
 #include <algorithm>
@@ -28,8 +29,8 @@
 namespace
 {
     using render::cpu::Kernels;
-    using render::cpu::SharedArrays;
-    using render::cpu::SharedFn;
+    using render::cpu::checks::SharedArrays;
+    using render::cpu::checks::SharedFn;
     using shared_math_cases::Color;
     using shared_math_cases::Input;
 
@@ -39,9 +40,15 @@ namespace
     };
 
     // Evaluates fn on every input through one of the table's entry points.
+    auto entry_of(const Kernels &k, bool wide)
+    {
+        const render::cpu::checks::Probes &probes = render::cpu::checks::probes_at(k);
+        return wide ? probes.shared_wide : probes.shared_scalar;
+    }
+
     Outputs evaluate(void (*entry)(SharedFn, const SharedArrays &) noexcept, SharedFn fn, const std::vector<Input> &in)
     {
-        std::array<std::vector<float>, render::cpu::SHARED_INPUTS> planar;
+        std::array<std::vector<float>, render::cpu::checks::SHARED_INPUTS> planar;
         Outputs out;
         SharedArrays arrays;
         arrays.count = in.size();
@@ -75,7 +82,7 @@ namespace
         arrays.in[0] = &x;
         arrays.out[0] = &out;
         arrays.count = 1;
-        (wide ? k.shared_wide : k.shared_scalar)(SharedFn::SrgbEncode, arrays);
+        entry_of(k, wide)(SharedFn::SrgbEncode, arrays);
         return out;
     }
 
@@ -86,27 +93,27 @@ namespace
         arrays.in[0] = &x;
         arrays.out[0] = &out;
         arrays.count = 1;
-        (wide ? k.shared_wide : k.shared_scalar)(SharedFn::SrgbDecode, arrays);
+        entry_of(k, wide)(SharedFn::SrgbDecode, arrays);
         return out;
     }
 
     Color tonemap(const Kernels &k, SharedFn fn, const Color &c)
     {
         const std::vector<Input> in = { Input{ c[0], c[1], c[2] } };
-        const Outputs out = evaluate(k.shared_scalar, fn, in);
+        const Outputs out = evaluate(entry_of(k, false), fn, in);
         return { out.channels[0][0], out.channels[1][0], out.channels[2][0] };
     }
 
     // Channel 0 of fn on every input, scalar or wide.
     std::vector<float> first_channel(const Kernels &k, bool wide, SharedFn fn, const std::vector<Input> &in)
     {
-        return evaluate(wide ? k.shared_wide : k.shared_scalar, fn, in).channels[0];
+        return evaluate(entry_of(k, wide), fn, in).channels[0];
     }
 
     // Channels 0 to 2 of fn on every input, scalar or wide.
     std::vector<Color> colors(const Kernels &k, bool wide, SharedFn fn, const std::vector<Input> &in)
     {
-        const Outputs out = evaluate(wide ? k.shared_wide : k.shared_scalar, fn, in);
+        const Outputs out = evaluate(entry_of(k, wide), fn, in);
         std::vector<Color> all(in.size());
         for (size_t i = 0; i < in.size(); ++i)
         {
@@ -128,7 +135,7 @@ namespace
 
     std::vector<uint32_t> packed(const Kernels &k, bool wide, SharedFn fn, const std::vector<Input> &in)
     {
-        const Outputs out = evaluate(wide ? k.shared_wide : k.shared_scalar, fn, in);
+        const Outputs out = evaluate(entry_of(k, wide), fn, in);
         std::vector<uint32_t> words(in.size());
         for (size_t i = 0; i < in.size(); ++i)
         {
@@ -158,7 +165,7 @@ TEST(shared_math, every_function_is_within_its_bound_of_the_double_reference)
             const std::vector<Input> in = shared_math_cases::inputs(c);
             for (const bool wide : { false, true })
             {
-                const Outputs out = evaluate(wide ? k->shared_wide : k->shared_scalar, c.fn, in);
+                const Outputs out = evaluate(entry_of(*k, wide), c.fn, in);
                 for (size_t i = 0; i < in.size(); ++i)
                 {
                     const shared_math_cases::DColor want = shared_math_cases::evaluate_reference(c.fn, in[i]);
@@ -190,8 +197,8 @@ TEST(shared_math, wide_lanes_equal_the_scalar_evaluation_bit_for_bit)
         {
             std::vector<Input> in = shared_math_cases::inputs(c);
             in.pop_back();
-            const Outputs scalar = evaluate(k->shared_scalar, c.fn, in);
-            const Outputs wide = evaluate(k->shared_wide, c.fn, in);
+            const Outputs scalar = evaluate(entry_of(*k, false), c.fn, in);
+            const Outputs wide = evaluate(entry_of(*k, true), c.fn, in);
             for (size_t ch = 0; ch < static_cast<size_t>(c.outputs); ++ch)
             {
                 for (size_t i = 0; i < in.size(); ++i)
@@ -295,7 +302,7 @@ TEST(shared_math, ibl_radiance_of_a_white_surface_in_a_uniform_environment_is_on
     {
         for (const bool wide : { false, true })
         {
-            const Outputs out = evaluate(wide ? k->shared_wide : k->shared_scalar, SharedFn::IblRadiance, in);
+            const Outputs out = evaluate(entry_of(*k, wide), SharedFn::IblRadiance, in);
             for (const std::vector<float> &channel : out.channels)
             {
                 for (size_t i = 0; i < in.size(); ++i)
@@ -365,7 +372,7 @@ TEST(shared_math, sh_irradiance_equals_prep_irradiance_at)
     {
         for (const bool wide : { false, true })
         {
-            const Outputs out = evaluate(wide ? k->shared_wide : k->shared_scalar, SharedFn::ShIrradiance, in);
+            const Outputs out = evaluate(entry_of(*k, wide), SharedFn::ShIrradiance, in);
             for (size_t i = 0; i < in.size(); ++i)
             {
                 const vec3 want = prep::irradiance_at(environments[i], normals[i]);
@@ -460,7 +467,7 @@ TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_a
     {
         for (const bool wide : { false, true })
         {
-            const auto entry = wide ? k->shared_wide : k->shared_scalar;
+            const auto entry = entry_of(*k, wide);
             const std::array<std::array<Outputs, 2>, 2> pairs = { {
                 { evaluate(entry, SharedFn::BrdfDirect, direct),
                   evaluate(entry, SharedFn::BrdfDirectSpecular, direct_specular) },

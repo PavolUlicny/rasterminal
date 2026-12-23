@@ -76,9 +76,6 @@ CPU_FOLDERS = {
 CPU_EXCEPTIONS = {
     # shade_isa.cpp still holds the resolve.
     ("shade/shade_isa.cpp", "transparency/backdrop.h"),
-    # It evaluates the test probes, whose types are in the kernel table.
-    ("shade/shade_isa.cpp", "kernels.h"),
-    ("shade/shade_isa.h", "kernels.h"),
 }
 # Region files that are not included at the scope of the level's namespace, and what they are:
 # begin.h and end.h open and close the region, the body is compiled into two namespaces of
@@ -354,12 +351,11 @@ CPU_GOOD = {path: _framed(path, text) for path, text in {
     "post/encode.h": "",
     "transparency/backdrop.h": "",
     "shade/layers.h": "",
-    "shade/shade_isa.h": "// Needs: kernels.h\n",
+    "shade/shade_isa.h": "",
     "shade/shade_isa.cpp": _SHADE,
     "scene/inputs.cpp": '#include "src/render/cpu/data/frame.h"\n#include "src/render/background.h"\n',
     "front/front_end.cpp": '#include "src/render/cpu/kernels.h"\n#include "src/render/cpu/scene/inputs.h"\n',
 }.items()}
-CPU_GOOD["shade/shade_isa.cpp"] = '#include "src/render/cpu/kernels.h"\n' + CPU_GOOD["shade/shade_isa.cpp"]
 CPU_BAD = [(path, _framed(path, text), message) for path, text, message in (
     ("misc/x.h", "", "not in a folder"),
     ("data/frame.h", '#include "src/render/cpu/kernels.h"\n', "data/ may not include kernels.h"),

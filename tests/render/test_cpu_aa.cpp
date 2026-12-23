@@ -19,6 +19,7 @@
 #include "src/render/cpu/levels.h"
 #include "src/render/image.h"
 #include "src/scene/scene.h"
+#include "tests/render/cpu/probes.h"
 
 #include <algorithm>
 #include <array>
@@ -57,7 +58,7 @@ extern "C" std::size_t __sanitizer_get_current_allocated_bytes();
 
 namespace
 {
-    using render::cpu::SharedFn;
+    using render::cpu::checks::SharedFn;
     using Pixel = std::array<uint8_t, 4>;
 
     constexpr float YFOV = 1.0f;
@@ -79,14 +80,14 @@ namespace
     {
         std::vector<float> in(args);
         float out = 0.0f;
-        render::cpu::SharedArrays arrays;
+        render::cpu::checks::SharedArrays arrays;
         for (size_t i = 0; i < in.size(); ++i)
         {
             arrays.in.at(i) = &in[i];
         }
         arrays.out[0] = &out;
         arrays.count = 1;
-        kernels().shared_scalar(fn, arrays);
+        render::cpu::checks::probes_at(kernels()).shared_scalar(fn, arrays);
         return out;
     }
 
@@ -801,7 +802,7 @@ TEST(cpu_aa, encode_tables_match_shared_encode)
                                                   .g = planes.data() + pixels,
                                                   .b = planes.data() + (pixels * 2),
                                                   .tr = planes.data() + (pixels * 3) };
-        render::cpu::SharedArrays arrays;
+        render::cpu::checks::SharedArrays arrays;
         arrays.in[0] = clamped.data();
         arrays.out[0] = encoded.data();
         arrays.count = pixels;
@@ -829,7 +830,7 @@ TEST(cpu_aa, encode_tables_match_shared_encode)
                 const float low = x > 0.0f ? x : 0.0f;
                 clamped[i] = low < 1.0f ? low : 1.0f;
             }
-            k->shared_wide(SharedFn::SrgbEncode, arrays);
+            render::cpu::checks::probes_at(*k).shared_wide(SharedFn::SrgbEncode, arrays);
             o.encoded = composited.data();
             k->composite_tile(f, tile, radiance);
             o.encoded = averaged.data();
@@ -1156,13 +1157,13 @@ TEST(cpu_aa, fxaa_unfiltered_codes)
                     k->fxaa_tile(o, x, y);
                 }
             }
-            render::cpu::SharedArrays arrays;
+            render::cpu::checks::SharedArrays arrays;
             arrays.count = count * 3;
             arrays.in[0] = decoded.data();
             arrays.out[0] = want.data();
             if (pass < 0)
             {
-                k->shared_scalar(SharedFn::Unorm8Code, arrays);
+                render::cpu::checks::probes_at(*k).shared_scalar(SharedFn::Unorm8Code, arrays);
             }
             else
             {
@@ -1176,7 +1177,7 @@ TEST(cpu_aa, fxaa_unfiltered_codes)
                     }
                 }
                 arrays.in[1] = noise_values.data();
-                k->shared_scalar(SharedFn::DitherCode, arrays);
+                render::cpu::checks::probes_at(*k).shared_scalar(SharedFn::DitherCode, arrays);
             }
             for (size_t i = 0; i < count; ++i)
             {

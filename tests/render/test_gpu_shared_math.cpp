@@ -3,6 +3,7 @@
 #include "src/render/cpu/levels.h"
 #include "src/render/gpu/layer.h"
 #include "tests/render/cpu/backdrop_checks.h"
+#include "tests/render/cpu/probes.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
 #include "tests/test.h"
@@ -21,7 +22,7 @@
 #include <vector>
 
 using gpu_test::Gpu;
-using render::cpu::SharedFn;
+using render::cpu::checks::SharedFn;
 using render::gpu::BufferHandle;
 using render::gpu::Commands;
 using render::gpu::ComputePipelineDesc;
@@ -63,10 +64,10 @@ namespace
     evaluate_on_gpu(render::gpu::Device &device, PipelineHandle pipeline, SharedFn fn, const std::vector<Input> &in)
     {
         const auto count = static_cast<uint32_t>(in.size());
-        std::vector<float> packed(size_t{ count } * render::cpu::SHARED_INPUTS);
+        std::vector<float> packed(size_t{ count } * render::cpu::checks::SHARED_INPUTS);
         for (size_t i = 0; i < in.size(); ++i)
         {
-            std::memcpy(packed.data() + (i * render::cpu::SHARED_INPUTS), in[i].data(), sizeof(Input));
+            std::memcpy(packed.data() + (i * render::cpu::checks::SHARED_INPUTS), in[i].data(), sizeof(Input));
         }
         const uint64_t input_bytes = packed.size() * sizeof(float);
         const uint64_t bytes = uint64_t{ count } * 4 * sizeof(float);

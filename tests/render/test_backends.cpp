@@ -19,6 +19,7 @@
 #include "src/render/cpu/levels.h"
 #include "src/render/image.h"
 #include "tests/parity/image_diff.h"
+#include "tests/render/cpu/probes.h"
 #include "tests/render/gpu_test.h"
 
 #include "rasterminal_render_assets.h"
@@ -42,7 +43,7 @@
 
 namespace
 {
-    using render::cpu::SharedFn;
+    using render::cpu::checks::SharedFn;
 
     constexpr float YFOV = 1.0f;
     constexpr const char *ISA_VAR = "RASTERMINAL_CPU_ISA";
@@ -280,22 +281,22 @@ namespace
         [[nodiscard]] float one(SharedFn fn, float x) const
         {
             float out = 0.0f;
-            render::cpu::SharedArrays a;
+            render::cpu::checks::SharedArrays a;
             a.in[0] = &x;
             a.out[0] = &out;
             a.count = 1;
-            m_kernels->shared_scalar(fn, a);
+            render::cpu::checks::probes_at(*m_kernels).shared_scalar(fn, a);
             return out;
         }
 
         [[nodiscard]] vec3 three(SharedFn fn, const vec3 &c) const
         {
             vec3 out;
-            render::cpu::SharedArrays a;
+            render::cpu::checks::SharedArrays a;
             a.in = { &c.x, &c.y, &c.z };
             a.out = { &out.x, &out.y, &out.z };
             a.count = 1;
-            m_kernels->shared_scalar(fn, a);
+            render::cpu::checks::probes_at(*m_kernels).shared_scalar(fn, a);
             return out;
         }
 
@@ -311,12 +312,12 @@ namespace
         {
             const float noise = texel;
             float out = 0.0f;
-            render::cpu::SharedArrays a;
+            render::cpu::checks::SharedArrays a;
             a.in[0] = &display;
             a.in[1] = &noise;
             a.out[0] = &out;
             a.count = 1;
-            m_kernels->shared_scalar(SharedFn::EncodeUnorm8Dithered, a);
+            render::cpu::checks::probes_at(*m_kernels).shared_scalar(SharedFn::EncodeUnorm8Dithered, a);
             return static_cast<uint8_t>(out);
         }
 

@@ -26,6 +26,7 @@
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
 #include "tests/parity/image_diff.h"
+#include "tests/render/cpu/probes.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
 
@@ -332,7 +333,7 @@ namespace
     DVec direct(const prep::Material &m, const DVec &n, const DVec &v, const DVec &l, double radiance)
     {
         const DVec h = unit3(l + v);
-        std::array<double, render::cpu::SHARED_INPUTS> x{};
+        std::array<double, render::cpu::checks::SHARED_INPUTS> x{};
         x = { dbl(m.base_color.x),
               dbl(m.base_color.y),
               dbl(m.base_color.z),
@@ -833,7 +834,7 @@ TEST(cpu_shading, uniform_environment)
                 double tolerance = 0.03;
                 if (mat.base_color.x < 1.0f)
                 {
-                    std::array<double, render::cpu::SHARED_INPUTS> in{};
+                    std::array<double, render::cpu::checks::SHARED_INPUTS> in{};
                     const double rough = std::max(static_cast<double>(mat.roughness), 0.03);
                     in = { 0.5,
                            0.5,
@@ -1049,7 +1050,7 @@ TEST(cpu_shading, textures)
 
 namespace
 {
-    // Coordinates for Kernels::texture_probe, one lane per entry.
+    // Coordinates for Probes::texture, one lane per entry.
     struct ProbeCoords
     {
         std::vector<float> s, t, ds_dx, dt_dx, ds_dy, dt_dy;
@@ -1065,7 +1066,7 @@ namespace
         }
     };
 
-    // RGB of every lane of `coords` through each runnable level's texture_probe, which must agree
+    // RGB of every lane of `coords` through each runnable level's texture probe, which must agree
     // bit for bit: the baseline level reads texels one at a time and AVX2 with gathers.
     std::vector<DVec>
     probe_texture(const render::cpu::ShadeTexture &texture, const float *srgb, const ProbeCoords &coords)
@@ -1078,12 +1079,12 @@ namespace
             {
                 o.resize(coords.s.size());
             }
-            render::cpu::SharedArrays arrays;
+            render::cpu::checks::SharedArrays arrays;
             arrays.in = { coords.s.data(),     coords.t.data(),     coords.ds_dx.data(),
                           coords.dt_dx.data(), coords.ds_dy.data(), coords.dt_dy.data() };
             arrays.out = { out[0].data(), out[1].data(), out[2].data() };
             arrays.count = coords.s.size();
-            k->texture_probe(texture, srgb, arrays);
+            render::cpu::checks::probes_at(*k).texture(texture, srgb, arrays);
             if (!results.empty())
             {
                 for (size_t c = 0; c < 3; ++c)
@@ -1632,11 +1633,11 @@ namespace
         std::vector<float> clamped(display.size());
         std::ranges::transform(display, clamped.begin(), shared_saturate);
         std::vector<float> encoded(display.size());
-        render::cpu::SharedArrays arrays;
+        render::cpu::checks::SharedArrays arrays;
         arrays.in[0] = clamped.data();
         arrays.out[0] = encoded.data();
         arrays.count = display.size();
-        k.shared_scalar(render::cpu::SharedFn::SrgbEncode, arrays);
+        render::cpu::checks::probes_at(k).shared_scalar(render::cpu::checks::SharedFn::SrgbEncode, arrays);
         std::vector<int> codes(display.size());
         std::ranges::transform(
             encoded, codes.begin(), [](float e) { return static_cast<int>(std::floor((e * 255.0f) + 0.5f)); }
@@ -1808,7 +1809,7 @@ TEST(cpu_shading, composite_tone_maps_as_the_shared_formula)
     for (const Kernels *k : render::cpu::available_kernels())
     {
         std::array<std::vector<float>, 3> mapped;
-        render::cpu::SharedArrays arrays;
+        render::cpu::checks::SharedArrays arrays;
         for (size_t c = 0; c < 3; ++c)
         {
             mapped.at(c).resize(pixels);
@@ -1816,7 +1817,7 @@ TEST(cpu_shading, composite_tone_maps_as_the_shared_formula)
             arrays.out.at(c) = mapped.at(c).data();
         }
         arrays.count = pixels;
-        k->shared_scalar(render::cpu::SharedFn::TonemapKhronosNeutral, arrays);
+        render::cpu::checks::probes_at(*k).shared_scalar(render::cpu::checks::SharedFn::TonemapKhronosNeutral, arrays);
         const std::vector<uint8_t> image = composite_of(*k, frame::ToneMapper::KhronosNeutral, rgb);
         for (size_t c = 0; c < 3; ++c)
         {
@@ -1949,14 +1950,16 @@ TEST(cpu_shading, equirect_mapping_accuracy)
     }
     std::vector<float> u(xs.size());
     std::vector<float> v(xs.size());
-    render::cpu::SharedArrays arrays;
+    render::cpu::checks::SharedArrays arrays;
     arrays.in[0] = xs.data();
     arrays.in[1] = ys.data();
     arrays.in[2] = zs.data();
     arrays.out[0] = u.data();
     arrays.out[1] = v.data();
     arrays.count = xs.size();
-    kernels.environment_probe(render::cpu::ShadeEnvironment{}, render::cpu::EnvironmentProbe::EquirectUv, arrays);
+    render::cpu::checks::probes_at(kernels).environment(
+        render::cpu::ShadeEnvironment{}, render::cpu::checks::EnvironmentProbe::EquirectUv, arrays
+    );
     double worst = 0.0;
     for (size_t i = 0; i < xs.size(); ++i)
     {
@@ -2024,11 +2027,13 @@ TEST(cpu_shading, cube_seams)
         {
             o.resize(directions.size());
         }
-        render::cpu::SharedArrays arrays;
+        render::cpu::checks::SharedArrays arrays;
         arrays.in = { x.data(), y.data(), z.data(), levels.data() };
         arrays.out = { out[0].data(), out[1].data(), out[2].data() };
         arrays.count = directions.size();
-        kernels.environment_probe(env.view, render::cpu::EnvironmentProbe::Cube, arrays);
+        render::cpu::checks::probes_at(kernels).environment(
+            env.view, render::cpu::checks::EnvironmentProbe::Cube, arrays
+        );
         std::vector<DVec> colors;
         colors.reserve(directions.size());
         for (size_t i = 0; i < directions.size(); ++i)
@@ -2332,7 +2337,7 @@ namespace
     // ref::normal_mapped on the frame (n, t, w) and an 8-bit texel.
     DVec mapped(const DVec &n, const DVec &t, double w, const Pixel &texel, double scale)
     {
-        std::array<double, render::cpu::SHARED_INPUTS> x{};
+        std::array<double, render::cpu::checks::SHARED_INPUTS> x{};
         x = { n[0], n[1], n[2], t[0], t[1], t[2], w, unorm(texel[0]), unorm(texel[1]), unorm(texel[2]), scale };
         return ref::normal_mapped(x);
     }
@@ -2349,7 +2354,7 @@ namespace
     )
     {
         const DVec h = unit3(l + v);
-        std::array<double, render::cpu::SHARED_INPUTS> x{};
+        std::array<double, render::cpu::checks::SHARED_INPUTS> x{};
         x = { diffuse[0],
               diffuse[1],
               diffuse[2],
@@ -2779,7 +2784,7 @@ TEST(cpu_shading, specular_glossiness_environment)
             const DVec p = dir * (along - std::sqrt(1.0 - miss));
             const double n_dot_v = std::clamp(dot3(unit3(p - center), dir * -1.0), 1e-4, 1.0);
             const double rough = dbl(sg.roughness);
-            std::array<double, render::cpu::SHARED_INPUTS> in{};
+            std::array<double, render::cpu::checks::SHARED_INPUTS> in{};
             in = { dbl(sg.base_color.x),
                    dbl(sg.base_color.y),
                    dbl(sg.base_color.z),

@@ -12,124 +12,15 @@
 #include "src/render/cpu/data/scene.h"
 #include "src/render/cpu/data/tile.h"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 
 namespace render::cpu
 {
-    // The shared shading functions, and the polynomial standard functions under them, that the
-    // table evaluates for the shared-math test, numbered as
-    // src/render/shaders/shared_math_check.slang numbers them.
-    enum class SharedFn : uint8_t
-    {
-        SrgbEncode,
-        SrgbDecode,
-        TonemapKhronosNeutral,
-        TonemapAgx,
-        TonemapAces,
-        TonemapNone,
-        Exp2,
-        Log2,
-        Pow,
-        F0FromIor,
-        GgxDistribution,
-        SmithVisibility,
-        FresnelSchlick,
-        AlphaOf,
-        BrdfDirect,
-        IblRadiance,
-        ShIrradiance,
-        RangeWindow,
-        DecayFalloff,
-        AttenuationFalloff,
-        SpotCone,
-        BrdfDirectSpecular,
-        IblRadianceSpecular,
-        NormalMapped,
-        OcclusionWeight,
-        ResolvedOpacity,
-        LightmapResult,
-        SplitIrradiance,
-        ShadowRow,
-        ShadowFilter,
-        ShadowDepthBias,
-        ShadowNormalOffset,
-        GroundWeight,
-        GroundShadow,
-        AoAcos,
-        AoFalloff,
-        AoHorizon,
-        AoStepShare,
-        AoSlice,
-        AoVisibility,
-        AoEdgeWeight,
-        AoOctEncode,
-        AoOctDecode,
-        FxaaLuma,
-        FxaaRange,
-        FxaaOrientation,
-        FxaaSubpixel,
-        FxaaOffset,
-        EncodeUnorm8Dithered,
-        Unorm8Code,
-        DitherCode,
-        StudioTerms,
-        MatcapNormal,
-        MatcapUv,
-        UvCheckerColor,
-        NormalViewColor,
-        EdgeDistance,
-        LineCoverage,
-        ApplyIorToRoughness,
-        TransmissionBtdf,
-        VolumeAttenuation,
-        RefractionDirection,
-        TransmissionRay,
-        WorldThickness,
-        Rgb9e5Pack,
-        Rgb9e5Unpack,
-        Unorm10x3Pack,
-        Unorm10x3Unpack,
-        BackdropLod,
-        BackdropPosition,
-        BackdropBilinear,
-        TentCombine,
-        DepthGuard,
-        DielectricRemainder,
-    };
-
-    // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.
-    inline constexpr size_t SHARED_INPUTS = 30;
-
-    // Structure of arrays, `count` elements per channel. A function reads its parameters in
-    // order from channel 0 on, a vector as one channel per component and an Sh9 as its nine
-    // vectors, and writes its result to channel 0, or channels 0 to 2 for a vector. An unsigned
-    // parameter arrives as a float holding the integer, and a packed word as two such floats, its
-    // low and high 16 bits, as a packed result leaves in channels 0 and 1.
-    struct SharedArrays
-    {
-        std::array<const float *, SHARED_INPUTS> in{};
-        std::array<float *, 3> out{};
-        size_t count = 0;
-    };
-
-    // What Kernels::environment_probe evaluates, for tests.
-    enum class EnvironmentProbe : uint8_t
-    {
-        EquirectUv,       // in x, y, z: a direction; out u, v
-        EquirectRadiance, // in x, y, z; out r, g, b
-        Cube,             // in x, y, z and a fractional level; out r, g, b
-    };
-
     struct Kernels
     {
         int64_t target = 0; // Highway's bit for the level
         bool plain = false; // the level computes with simd/plain.h
-        // Evaluate a shared function on every element: one at a time through the scalar
-        // compilation of the shared math, or LANES at a time through the wide one.
-        void (*shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
-        void (*shared_wide)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
         // Transforms the vertices the job's triangles use to clip space, then projects and snaps
         // those inside the near plane and the guard band: the indices from the lowest to the
         // highest the triangles name that the ring does not hold yet, or, when they span the
@@ -243,21 +134,6 @@ namespace render::cpu
         // center seen along -z with the rig in view space (render::STUDIO_KEY, STUDIO_FILL,
         // STUDIO_RIM and up +y) and no occlusion, its x then its y, MATCAP_SIZE squared pairs.
         void (*fill_matcap)(float *texels) noexcept = nullptr;
-        // Evaluates the environment lookups the kernels use on `arrays` (EnvironmentProbe), for
-        // the tests.
-        void (*environment_probe)(
-            const ShadeEnvironment &environment, EnvironmentProbe probe, const SharedArrays &arrays
-        ) noexcept = nullptr;
-        // Samples `texture` as a material slot does, through the sRGB table `srgb` unless it is
-        // null, at the coordinates in channels 0 to 5 of `arrays` (s, t, ds/dx, dt/dx, ds/dy and
-        // dt/dy), and writes R, G and B to its channels 0 to 2, for the tests.
-        void (*texture_probe)(const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays) noexcept =
-            nullptr;
-        // The filtered visibility shading reads from `frame.shadow_maps[map]` at the receivers in
-        // `arrays`: the camera-relative position in channels 0 to 2, the normal before normal
-        // mapping in 3 to 5 and the unit direction toward the light in 6 to 8, written to channel
-        // 0, for the tests.
-        void (*shadow_probe)(const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays) noexcept = nullptr;
     };
 
     // The table of the level Highway picks, which is the best one this CPU runs unless levels.cpp has
