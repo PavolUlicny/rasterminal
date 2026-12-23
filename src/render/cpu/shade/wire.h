@@ -238,7 +238,8 @@ namespace shading
             row[k] = i32v(l.c[k][lane] + (step_x[k] * start) + (step_y[k] * y0)) + (lanes * step_x[k]);
         }
         // The distance to the line is |across + down| with the two products of the scalar
-        // setup's dot product.
+        // setup's dot product. Groups without a covered lane come here too: a coverage of 0 changes
+        // no pixel, and costs less than asking.
         const auto put = [&](const m32v &covered, const f32v &across, int32_t r, int32_t left) SIMD_LAMBDA
         {
             const f32v down((static_cast<float>(tile_y + r) + 0.5f - ey) * ny);
@@ -255,10 +256,7 @@ namespace shading
             for (int32_t r = y0; r <= y1; ++r)
             {
                 const m32v covered = ((row[0] | row[1] | row[2] | row[3]) >= 0) & inside;
-                if (simd::any(covered))
-                {
-                    put(covered, across, r, start);
-                }
+                put(covered, across, r, start);
                 for (size_t k = 0; k < 4; ++k)
                 {
                     row[k] = row[k] + step_y[k];
@@ -278,10 +276,7 @@ namespace shading
                     sign_bits = sign_bits | (row[k] + i32v(offset * step_x[k]));
                 }
                 const m32v covered = (sign_bits >= 0) & (column >= x0) & (column <= x1);
-                if (simd::any(covered))
-                {
-                    put(covered, (simd::to_f32(column + tile_x) + 0.5f - ex) * nx, r, left);
-                }
+                put(covered, (simd::to_f32(column + tile_x) + 0.5f - ex) * nx, r, left);
             }
             for (size_t k = 0; k < 4; ++k)
             {
