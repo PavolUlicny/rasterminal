@@ -172,6 +172,12 @@ namespace wide
 #include "src/render/shaders/shared/transmission.slang" // IWYU pragma: export
 #include "src/render/shaders/shared/backdrop.slang"     // IWYU pragma: export
     // NOLINTEND(readability-duplicate-include)
+
+    // The vector `v` in every lane.
+    inline real3 broadcast(const float v[3]) noexcept
+    {
+        return { real(v[0]), real(v[1]), real(v[2]) };
+    }
 } // namespace wide
 
 #endif
