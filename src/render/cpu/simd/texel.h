@@ -19,7 +19,7 @@
 //   where f is `across` in 255ths, across - (across >= 128). They fit a byte, for up to 1/514 texel
 //   of error.
 // - SrgbSum decodes R, G and B from sRGB, with a polynomial whose error is below 0.015 / 255. Alpha is
-//   linear, within 0.01 / 255. A texel adds mul15(the linear value, its weight).
+//   linear, within 0.01 / 255. A texel adds the exact product of its linear value and its weight.
 // - ChannelSum takes one byte and adds its exact product with each texel's weight.
 
 #include "src/render/cpu/simd/simd.h" // IWYU pragma: export
@@ -85,12 +85,12 @@ namespace simd
         }
         SIMD_INLINE void from_srgb_sum(const i32v (&sum)[4], f32v (&out)[4]) noexcept
         {
-            constexpr float one = TEXEL_ONE;
+            constexpr auto white = static_cast<float>(TEXEL_ONE * TEXEL_ONE);
+            constexpr float scale = 1.0f / white;
+            static_assert(white * scale == 1.0f);
             for (int c = 0; c < 4; ++c)
             {
-                // A weight above half loses a unit to the 2^15 of its product, so white sums to
-                // TEXEL_ONE or a unit less.
-                out[c] = min(to_f32(sum[c]) * (32768.0f / (one * one)), 1.0f);
+                out[c] = to_f32(sum[c]) * scale;
             }
         }
     } // namespace detail

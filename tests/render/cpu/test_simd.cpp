@@ -1012,11 +1012,13 @@ TEST(simd, texel_sums)
             }
         }
         const GuardedArray<int32_t> words(std::bit_cast<std::array<int32_t, texels>>(image), Edge::End);
-        const auto count = size_t{ 1 } + random_below(random, 5);
-        std::array<std::array<std::array<int32_t, 8>, 2>, 5> left{};
-        std::array<std::array<std::array<int32_t, 8>, 2>, 5> right{};
-        std::array<std::array<std::array<int32_t, 8>, 2>, 5> weight{};
-        std::array<std::array<int32_t, 8>, 5> across{};
+        // Two levels of up to 8 probes.
+        constexpr size_t most = 16;
+        const auto count = size_t{ 1 } + random_below(random, most);
+        std::array<std::array<std::array<int32_t, 8>, 2>, most> left{};
+        std::array<std::array<std::array<int32_t, 8>, 2>, most> right{};
+        std::array<std::array<std::array<int32_t, 8>, 2>, most> weight{};
+        std::array<std::array<int32_t, 8>, most> across{};
         for (size_t lane = 0; lane < 8; ++lane)
         {
             int32_t rest = 32767;
@@ -1031,7 +1033,11 @@ TEST(simd, texel_sums)
                     right.at(k).at(row).at(lane) = split ? below(texels - 1) : left.at(k).at(row).at(lane) + 1;
                 }
                 across.at(k).at(lane) = below(8) == 0 ? 0 : below(256);
-                const int32_t all = k + 1 == count ? rest : below(static_cast<uint32_t>(rest) + 1);
+                // Half of them with weights alike, as the probes of a filter are.
+                const auto left_over = static_cast<uint32_t>(rest);
+                const int32_t all = k + 1 == count  ? rest
+                                    : lane % 2 == 0 ? rest / static_cast<int32_t>(count - k)
+                                                    : below(left_over + 1);
                 rest -= all;
                 const int32_t low = below(8) == 0 ? all : below(static_cast<uint32_t>(all) + 1);
                 weight.at(k).at(0).at(lane) = all - low;
@@ -1072,16 +1078,16 @@ TEST(simd, texel_sums)
                         1e-6
                     );
                     ASSERT_NEAR(channel, static_cast<double>(want.channel) / (255.0 * 32767.0), 2e-7);
-                    // The polynomial's error and half a unit for each of the texels' products.
-                    ASSERT_NEAR(srgb, want.srgb, (0.015 / 255.0) + (2.0 * static_cast<double>(count) / 32767.0));
+                    // The polynomial's error alone, and that of a float.
+                    ASSERT_NEAR(srgb, want.srgb, (0.015 / 255.0) + 1.2e-7);
                     ASSERT_EQ(bits(got.linear.at(c).at(lane)), bits(first.linear.at(c).at(lane)));
                     ASSERT_EQ(bits(got.srgb.at(c).at(lane)), bits(first.srgb.at(c).at(lane)));
                     ASSERT_EQ(bits(got.channel.at(c).at(lane)), bits(first.channel.at(c).at(lane)));
+                    ASSERT_TRUE(linear >= 0.0 && linear <= 1.0 && srgb >= 0.0 && srgb <= 1.0);
                     if (round % 4 < 2)
                     {
                         // A black or white image stays exactly so, but for LinearSum's rounded rows.
                         const auto flat = static_cast<double>(round % 4);
-                        ASSERT_TRUE(linear >= 0.0 && linear <= 1.0);
                         ASSERT_EQ(srgb, flat);
                         ASSERT_EQ(channel, flat);
                     }

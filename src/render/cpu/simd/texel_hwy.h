@@ -88,6 +88,19 @@ namespace simd
             return texels;
         }
 
+        // Each lane's texel pair by channel: the left R, the right R, the left G and so on, in bytes.
+        SIMD_INLINE hn::Vec<D8> by_channel(const hn::Vec<D8> &texels) noexcept
+        {
+#if HWY_TARGET == HWY_SSE2
+            // SSE2 has no byte shuffle, and Highway's substitute moves one byte at a time.
+            const auto right = hn::ShiftRightBytes<4>(d8, texels);
+            return low_pairs(hn::InterleaveLower(d8, texels, right), hn::InterleaveUpper(d8, texels, right));
+#else
+            const auto order = hn::Dup128VecFromValues(d8, 0, 4, 1, 5, 2, 6, 3, 7, 8, 12, 9, 13, 10, 14, 11, 15);
+            return hn::TableLookupBytes(texels, order);
+#endif
+        }
+
         // The four channels of every lane.
         SIMD_INLINE void channels(const Parts<LanePairs> &sum, i32v (&out)[4]) noexcept
         {
@@ -175,24 +188,18 @@ namespace simd
             using detail::d8;
             const hn::RebindToSigned<detail::D8> signed8;
             const auto centered = hn::Xor(hn::BitCast(d8, texels), hn::Set(d8, uint8_t{ 0x80 }));
-#if HWY_TARGET == HWY_SSE2
-            // SSE2 has no byte shuffle, and Highway's substitute moves one byte at a time.
-            const auto right = hn::ShiftRightBytes<4>(d8, centered);
-            const auto by_channel =
-                detail::low_pairs(hn::InterleaveLower(d8, centered, right), hn::InterleaveUpper(d8, centered, right));
-#else
-            const auto order = hn::Dup128VecFromValues(d8, 0, 4, 1, 5, 2, 6, 3, 7, 8, 12, 9, 13, 10, 14, 11, 15);
-            const auto by_channel = hn::TableLookupBytes(centered, order);
-#endif
             return detail::mul15(
-                hn::SatWidenMulPairwiseAdd(detail::d16, hn::BitCast(d8, across), hn::BitCast(signed8, by_channel)), down
+                hn::SatWidenMulPairwiseAdd(
+                    detail::d16, hn::BitCast(d8, across), hn::BitCast(signed8, detail::by_channel(centered))
+                ),
+                down
             );
         }
 
         Pairs m_sum;
     };
 
-    class alignas(detail::V16) SrgbSum
+    class alignas(detail::VI) SrgbSum
     {
       public:
         // Shared by the sums over one quad.
@@ -208,22 +215,18 @@ namespace simd
 
           private:
             friend SrgbSum;
-            // Vector l holds the weights of lane l of each block, the left texel's four times and then the
-            // right one's.
-            using Rows = detail::V16[detail::PARTS][4];
+            // Vector l holds the left and the right weight of lane l of each block, once per channel.
+            using Rows = detail::VI[detail::PARTS][4];
 
             static SIMD_INLINE void spread(const Pair<i32v> &weight, Rows &out) noexcept
             {
-                const i32v left = detail::halves(weight.first);
-                const i32v right = detail::halves(weight.second);
+                const i32v pair = pack16(weight.first, weight.second);
                 for (int k = 0; k < detail::PARTS; ++k)
                 {
-                    const detail::LanePairs l = detail::doubled(left, k);
-                    const detail::LanePairs r = detail::doubled(right, k);
-                    out[k][0] = detail::low_pairs(l.even, r.even);
-                    out[k][1] = detail::low_pairs(l.odd, r.odd);
-                    out[k][2] = detail::high_pairs(l.even, r.even);
-                    out[k][3] = detail::high_pairs(l.odd, r.odd);
+                    out[k][0] = hn::Per4LaneBlockShuffle<0, 0, 0, 0>(pair.v[k]);
+                    out[k][1] = hn::Per4LaneBlockShuffle<1, 1, 1, 1>(pair.v[k]);
+                    out[k][2] = hn::Per4LaneBlockShuffle<2, 2, 2, 2>(pair.v[k]);
+                    out[k][3] = hn::Per4LaneBlockShuffle<3, 3, 3, 3>(pair.v[k]);
                 }
             }
 
@@ -235,7 +238,7 @@ namespace simd
         {
             for (auto &part : m_sum)
             {
-                part[0] = part[1] = part[2] = part[3] = hn::Zero(detail::d16);
+                part[0] = part[1] = part[2] = part[3] = hn::Zero(detail::di);
             }
         }
 
@@ -248,16 +251,16 @@ namespace simd
 
         SIMD_INLINE void result(f32v (&out)[4]) const noexcept
         {
-            const auto sides = [](const detail::V16 &a, const detail::V16 &b) SIMD_LAMBDA
-            { return hn::Add(detail::low_pairs(a, b), detail::high_pairs(a, b)); };
             i32v sum[4];
-            detail::channels(
-                detail::each(
-                    [&](int k) SIMD_LAMBDA
-                    { return detail::LanePairs{ sides(m_sum[k][0], m_sum[k][2]), sides(m_sum[k][1], m_sum[k][3]) }; }
-                ),
-                sum
-            );
+            for (int k = 0; k < detail::PARTS; ++k)
+            {
+                detail::VI lane[4] = { m_sum[k][0], m_sum[k][1], m_sum[k][2], m_sum[k][3] };
+                detail::transpose4(lane[0], lane[1], lane[2], lane[3]);
+                for (int c = 0; c < 4; ++c)
+                {
+                    sum[c].v[k] = lane[c];
+                }
+            }
             detail::from_srgb_sum(sum, out);
         }
 
@@ -267,8 +270,8 @@ namespace simd
             using detail::d8;
             for (int k = 0; k < detail::PARTS; ++k)
             {
-                const auto even = hn::BitCast(d8, texels[k].even);
-                const auto odd = hn::BitCast(d8, texels[k].odd);
+                const auto even = detail::by_channel(hn::BitCast(d8, texels[k].even));
+                const auto odd = detail::by_channel(hn::BitCast(d8, texels[k].odd));
                 add(hn::InterleaveLower(d8, even, even), weight[k][0], m_sum[k][0]);
                 add(hn::InterleaveLower(d8, odd, odd), weight[k][1], m_sum[k][1]);
                 add(hn::InterleaveUpper(d8, even, even), weight[k][2], m_sum[k][2]);
@@ -277,11 +280,11 @@ namespace simd
         }
         // `twice` holds each byte twice, x 257.
         static SIMD_INLINE void
-        add(const hn::Vec<detail::D8> &twice, const detail::V16 &weight, detail::V16 &sum) noexcept
+        add(const hn::Vec<detail::D8> &twice, const detail::VI &weight, detail::VI &sum) noexcept
         {
             const hn::RebindToUnsigned<detail::D16> unsigned16;
             const detail::V16 code = hn::BitCast(detail::d16, hn::ShiftRight<1>(hn::BitCast(unsigned16, twice)));
-            sum = hn::Add(sum, detail::mul15(linear(code), weight));
+            sum = hn::Add(sum, hn::WidenMulPairwiseAdd(detail::di, linear(code), hn::BitCast(detail::d16, weight)));
         }
         static SIMD_INLINE detail::V16 linear(const detail::V16 &x) noexcept
         {
@@ -292,16 +295,16 @@ namespace simd
                 { return hn::Add(mul15(p, x), hn::Set(d16, constant)); }
             );
             const auto slope = hn::Dup128VecFromValues(
-                d16, detail::SRGB_SLOPE, detail::SRGB_SLOPE, detail::SRGB_SLOPE, detail::ALPHA_SLOPE,
-                detail::SRGB_SLOPE, detail::SRGB_SLOPE, detail::SRGB_SLOPE, detail::ALPHA_SLOPE
+                d16, detail::SRGB_SLOPE, detail::SRGB_SLOPE, detail::SRGB_SLOPE, detail::SRGB_SLOPE, detail::SRGB_SLOPE,
+                detail::SRGB_SLOPE, detail::ALPHA_SLOPE, detail::ALPHA_SLOPE
             );
             const auto toe = hn::Dup128VecFromValues(
-                d16, detail::SRGB_TOE, detail::SRGB_TOE, detail::SRGB_TOE, detail::ALPHA_TOE, detail::SRGB_TOE,
-                detail::SRGB_TOE, detail::SRGB_TOE, detail::ALPHA_TOE
+                d16, detail::SRGB_TOE, detail::SRGB_TOE, detail::SRGB_TOE, detail::SRGB_TOE, detail::SRGB_TOE,
+                detail::SRGB_TOE, detail::ALPHA_TOE, detail::ALPHA_TOE
             );
             return hn::IfThenElse(hn::Lt(x, toe), mul15(x, slope), curve);
         }
 
-        detail::V16 m_sum[detail::PARTS][4];
+        detail::VI m_sum[detail::PARTS][4];
     };
 } // namespace simd

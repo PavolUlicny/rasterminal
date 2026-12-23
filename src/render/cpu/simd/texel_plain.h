@@ -140,8 +140,8 @@ namespace simd
         template <class Words> SIMD_INLINE void texel(const Words &words, const i32v &at, const i32v &weight) noexcept
         {
             detail::each_byte(
-                words, at, [&](int c, int i, int32_t code)
-                { m_sum[c].v[i] += detail::mul15(linear((code * 257) >> 1, c == 3), weight.v[i]); }
+                words, at,
+                [&](int c, int i, int32_t code) { m_sum[c].v[i] += linear((code * 257) >> 1, c == 3) * weight.v[i]; }
             );
         }
 
