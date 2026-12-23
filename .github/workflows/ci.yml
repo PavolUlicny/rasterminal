@@ -51,13 +51,16 @@ jobs:
               build_type: Release,
               portable: OFF,
             }
+          # Every CPU level, plain arrays included, compared in one process. The plain level stops the
+          # program at a conversion or a gather whose result would depend on the CPU.
           - {
               os: ubuntu-latest,
-              label: clang,
+              label: clang all-levels,
               cc: clang,
               cxx: clang++,
               build_type: Release,
               portable: ON,
+              all_levels: ON,
             }
           - {
               os: ubuntu-latest,
@@ -95,14 +98,24 @@ jobs:
               build_type: Release,
               portable: ON,
             }
-          # Portable, so the neon level and its object checks run as a distribution would build them.
+          # NEON next to plain arrays, which GCC turns into NEON code of its own.
+          - {
+              os: ubuntu-24.04-arm,
+              label: gcc all-levels,
+              cc: gcc,
+              cxx: g++,
+              build_type: Release,
+              portable: ON,
+              all_levels: ON,
+            }
+          # A default build on a CPU with SVE, which must still use NEON.
           - {
               os: ubuntu-24.04-arm,
               label: gcc,
               cc: gcc,
               cxx: g++,
               build_type: Release,
-              portable: ON,
+              portable: OFF,
             }
           - {
               os: ubuntu-24.04-arm,
@@ -131,7 +144,7 @@ jobs:
               build_type: Debug,
               portable: OFF,
             }
-          # The SSE2 and AVX2 levels under AppleClang and libc++.
+          # The x86 levels under AppleClang and libc++.
           - {
               os: macos-15-intel,
               label: appleclang,
@@ -233,6 +246,7 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           -DRASTERMINAL_PORTABLE=${{ matrix.portable }}
           -DRASTERMINAL_STATIC_LIBSTDCXX=${{ matrix.static_libstdcxx || 'OFF' }}
+          -DRASTERMINAL_CPU_ALL_LEVELS=${{ matrix.all_levels || 'OFF' }}
           ${{ runner.os == 'macOS' && runner.arch == 'ARM64' && '-DRASTERMINAL_REQUIRE_METALLIB=ON' || '' }}
           ${{ matrix.cc  && format('-DCMAKE_C_COMPILER={0}',   matrix.cc)  || '' }} ${{ matrix.cxx
           && format('-DCMAKE_CXX_COMPILER={0}', matrix.cxx) || '' }} ${{ matrix.msvc_runtime
@@ -256,7 +270,7 @@ jobs:
       - name: Test
         run: ctest --timeout 3600 --test-dir build -C ${{ matrix.build_type }} --output-on-failure
 
-      # A runner with AVX2 dispatches to the avx2 level, so the baseline level runs only when
+      # A runner with AVX2 picks that level, so the whole suite runs at the lowest one only when
       # forced.
       - name: Test at the baseline CPU level
         if: >-
@@ -266,17 +280,41 @@ jobs:
           RASTERMINAL_CPU_ISA: baseline
         run: ctest --timeout 3600 --test-dir build -C Release -R '^rasterminal_tests$' --output-on-failure
 
+      # Which level older and virtual CPUs get. Nehalem has SSE4 and no AES. The others report AVX2
+      # and lack one instruction set that Highway asks for or that compilers use at that level:
+      # without POPCNT the program must drop to SSE2 or it crashes.
+      - name: Test the choice of the CPU level on emulated CPUs
+        if: >-
+          runner.os == 'Linux' && runner.arch == 'X64' && matrix.label == 'gcc'
+          && matrix.build_type == 'Release' && matrix.portable == 'ON'
+        run: |
+          sudo apt-get install -y qemu-user
+          bench='--no-config --backend cpu --bench 1 --bench-warmup 0 --bench-size 64x64 tests/fixtures/spot_wide.gltf'
+          check() {
+            echo "== $1, expecting $2"
+            qemu-x86_64 -cpu "$1" build/rasterminal_tests cpu_levels.expected cpu_levels.names 2>&1 | tee levels.txt
+            grep -q '^2 passed, 0 failed' levels.txt
+            qemu-x86_64 -cpu "$1" build/rasterminal $bench | grep "cpu, $2,"
+          }
+          set -euo pipefail
+          check Nehalem SSE4
+          check Haswell AVX2
+          check Haswell,-aes AVX2
+          check Haswell,-bmi2 AVX2
+          check Haswell,-popcnt SSE2
+          check core2duo SSE2
+
       # lavapipe has every feature the Vulkan fallbacks stand in for, so their paths run only when
       # forced. The arm64 job checks them under that runner's older validation layer.
       - name: Test with the Vulkan fallbacks
         if: >-
-          runner.os == 'Linux' && matrix.label == 'gcc' && matrix.build_type == 'Release'
-          && matrix.portable == 'ON'
+          runner.os == 'Linux' && startsWith(matrix.label, 'gcc') && matrix.build_type == 'Release'
+          && matrix.portable == 'ON' && !matrix.static_libstdcxx
         env:
           RASTERMINAL_GPU_VULKAN_FALLBACKS: '1'
         run: ctest --timeout 3600 --test-dir build -C Release -R '^(rasterminal_tests|headless)$' --output-on-failure
 
-      # The references are this build's kind: portable Release at the avx2 level.
+      # The references are this build's kind: portable Release at the AVX2 level.
       - name: Read the sample-assets commit
         id: scenes
         if: >-
@@ -427,6 +465,72 @@ jobs:
       - name: Test
         shell: bash
         run: ctest --timeout 3600 --test-dir build --output-on-failure
+
+  # The processor families no runner has. QEMU runs their binaries wherever the shell or a test starts
+  # one. The suite would take hours, so it runs the tests that compare CPU levels and operations, and
+  # parity against the references, which are AVX2 images.
+  emulated:
+    name: emulated ${{ matrix.label }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Levels PPC8, PPC9 and PPC10 in one binary, which the tests compare on Power10. Ubuntu's own
+          # libraries need Power9.
+          - { label: ppc64le, arch: powerpc64le, processor: ppc64le, flags: -mcpu=power8, cpus: power10 power9 }
+          # GCC compiles LASX only where the flags allow it everywhere.
+          - { label: loongarch64 lsx, arch: loongarch64, processor: loongarch64, flags: '', cpus: la464 }
+          - { label: loongarch64 lasx, arch: loongarch64, processor: loongarch64, flags: -mlasx, cpus: la464 }
+          # The compiler turns the plain arrays into vector code of a length it does not know.
+          - { label: riscv64 gcc, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpus: 'max,vlen=128 max,vlen=256' }
+          - { label: riscv64 clang, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpus: 'max,vlen=128 max,vlen=256', clang: true }
+    env:
+      QEMU_LD_PREFIX: /usr/${{ matrix.arch }}-linux-gnu
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install the cross compiler and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build g++-${{ matrix.arch }}-linux-gnu qemu-user-binfmt
+
+      - name: Configure
+        run: >
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DRASTERMINAL_GPU=OFF
+          -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=${{ matrix.processor }}
+          ${{ matrix.clang && format('-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_C_COMPILER_TARGET={0}-linux-gnu -DCMAKE_CXX_COMPILER_TARGET={0}-linux-gnu', matrix.arch)
+          || format('-DCMAKE_C_COMPILER={0}-linux-gnu-gcc -DCMAKE_CXX_COMPILER={0}-linux-gnu-g++', matrix.arch) }}
+          "-DCMAKE_C_FLAGS=${{ matrix.flags }}" "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}"
+
+      - name: Build
+        run: cmake --build build -j4 --target rasterminal rasterminal_tests rasterminal_compare
+
+      - name: Test the CPU levels
+        run: |
+          for cpu in ${{ matrix.cpus }}; do
+            echo "== $cpu"
+            QEMU_CPU=$cpu ./build/rasterminal --no-config --backend cpu --bench 1 --bench-size 64x64 \
+              tests/fixtures/spot_wide.gltf
+            QEMU_CPU=$cpu ./build/rasterminal_tests cpu_levels cpu_points. simd. backdrop. shared_math.
+          done
+
+      - name: Parity with the references
+        run: |
+          python3 tools/fetch_scenes.py --set ci > /dev/null
+          for cpu in ${{ matrix.cpus }}; do
+            QEMU_CPU=$cpu python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
+              --set ci --backends cpu --out "parity-$cpu" -j 4
+          done
+
+      - name: Upload the parity report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: parity-report-${{ matrix.label }}
+          path: parity-*/
+          if-no-files-found: ignore
 
   # The Linux release build of release.yml, on every push, so a tag is never the first to run it.
   release-linux:
@@ -786,6 +890,7 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_CXX_COMPILER=clang++
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DRASTERMINAL_CPU_ALL_LEVELS=ON
 
       # Tests include headers the build generates (embedded SPIR-V); clang-tidy needs them.
       - name: Generate sources
@@ -900,10 +1005,10 @@ jobs:
           CFLAGS: ${{ matrix.san_flags }}
           CXXFLAGS: ${{ matrix.san_flags }}
           LDFLAGS: ${{ matrix.san_flags }}
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Debug
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Debug -DRASTERMINAL_PORTABLE=ON
 
       - name: Build
-        run: cmake --build build --config Debug -j"$(nproc)" --target rasterminal rasterminal_tests
+        run: cmake --build build --config Debug -j"$(nproc)" --target rasterminal rasterminal_tests rasterminal_compare
 
       # Pinned to commits and checked, so an upstream change cannot turn the job red.
       - name: Download models
@@ -941,3 +1046,25 @@ jobs:
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 1920x1080 --bench-graphics kitty bench/Duck.glb
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 1920x1080 --bench-graphics sixel bench/Duck.glb
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 240x124 --bench-graphics blocks bench/Duck.glb
+
+      # The steps above ran at the best level only. A vector kernel's loads and masked stores differ
+      # by level, so the others need their own pass. Threads do not, so TSan skips this.
+      - name: Test and render at the other CPU levels
+        if: matrix.label == 'asan-ubsan'
+        env:
+          ASAN_OPTIONS: ${{ matrix.asan_options }}
+          UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
+        run: |
+          set -euo pipefail
+          python3 tools/fetch_scenes.py --set ci > /dev/null
+          for level in SSE4 SSE2; do
+            RASTERMINAL_CPU_ISA=$level ./build/rasterminal_tests cpu_
+          done
+          for level in AVX2 SSE4 SSE2; do
+            export RASTERMINAL_CPU_ISA=$level
+            python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
+              --set ci --backends cpu --out "parity-$level" -j "$(nproc)"
+            # Several frames with the camera between the glass and the wall, and all the overlays.
+            ./build/rasterminal --no-config --backend cpu --bench 5 --bench-warmup 1 --bench-size 320x180 \
+              --camera-position 0.2,0.1,-0.5 --camera-target 3,1,-2 --ao --edges --ground tests/fixtures/transmission.gltf
+          done
