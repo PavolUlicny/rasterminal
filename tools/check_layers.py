@@ -74,8 +74,7 @@ CPU_FOLDERS = {
 }
 # (file, what it names) pairs allowed despite the table. One that nothing uses is an error.
 CPU_EXCEPTIONS = {
-    # shade_isa.cpp still holds the composite and the resolve.
-    ("shade/shade_isa.cpp", "post/encode.h"),
+    # shade_isa.cpp still holds the resolve.
     ("shade/shade_isa.cpp", "transparency/backdrop.h"),
     # It evaluates the test probes, whose types are in the kernel table.
     ("shade/shade_isa.cpp", "kernels.h"),
@@ -338,7 +337,7 @@ def _framed(path, text):
 
 
 _SHADE = "".join(f'#include "src/render/cpu/{h}"\n' for h in
-                 ("shade/shade_isa.h", "post/encode.h", "transparency/backdrop.h", "shade/layers.h"))
+                 ("shade/shade_isa.h", "transparency/backdrop.h", "shade/layers.h"))
 CPU_GOOD = {path: _framed(path, text) for path, text in {
     "data/frame.h": "#include <cstdint>\n#include \"src/scene/types.h\"\n",
     "kernels.h": '#include "src/render/cpu/data/frame.h"\n',

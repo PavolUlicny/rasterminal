@@ -59,7 +59,7 @@ namespace post
     }
 
     // FXAA's encoded words from the formula, floor(srgb_encode(saturate(x)) * top + 0.5) per field.
-    // Defined in post_isa.cpp alone: inline here, it changed GCC's inlining in shade_isa.cpp.
+    // Out of line in post_isa.cpp, since few runs need it.
     simd::i32v exact_word(const wide::real3 &color) noexcept;
 
     // FXAA's encoded words (Output::encoded) of encoded colors `color`, from the tables but for

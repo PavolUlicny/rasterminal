@@ -881,6 +881,7 @@ rasterminal_embed(rasterminal_render NAME assets NAMESPACE assets
 rasterminal_cpu_isa(rasterminal_render SOURCES
   src/render/cpu/kernels_isa.cpp
   src/render/cpu/ao/ao_isa.cpp
+  src/render/cpu/post/composite_isa.cpp
   src/render/cpu/post/post_isa.cpp
   src/render/cpu/raster/raster_isa.cpp
   src/render/cpu/setup/setup_isa.cpp

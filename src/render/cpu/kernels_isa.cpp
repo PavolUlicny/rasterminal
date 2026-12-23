@@ -18,6 +18,7 @@ namespace render::cpu::HWY_NAMESPACE
 {
 #include "src/render/cpu/ao/ao_isa.h"
 #include "src/render/cpu/math/shared_math.h"
+#include "src/render/cpu/post/composite_isa.h"
 #include "src/render/cpu/post/post_isa.h"
 #include "src/render/cpu/raster/raster_isa.h"
 #include "src/render/cpu/setup/setup_isa.h"
