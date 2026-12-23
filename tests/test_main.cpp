@@ -17,10 +17,10 @@ int main(int argc, char *argv[])
     {
         return platform_test::run_windows_console_control_helper(argc, argv);
     }
-    return testing::run_all_tests();
+    return testing::run_tests(argc, argv);
 }
 #else
-int main()
+int main(int argc, char *argv[])
 {
     // The session treats tmux and screen differently, and the suite may run inside either.
     unsetenv("TMUX");                           // NOLINT(concurrency-mt-unsafe): no threads yet
@@ -30,6 +30,6 @@ int main()
     {
         setenv("TERM", "xterm-256color", 1); // NOLINT(concurrency-mt-unsafe)
     }
-    return testing::run_all_tests();
+    return testing::run_tests(argc, argv);
 }
 #endif

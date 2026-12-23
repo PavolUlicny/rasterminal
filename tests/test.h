@@ -1,7 +1,7 @@
 #pragma once
 
 // Header-only test registry. TEST cases self-register; assertion macros throw so
-// run_all_tests() can abort one case, report it, and continue.
+// run_tests() can abort one case, report it, and continue.
 
 #include <cmath>
 #include <cstdio>
@@ -132,11 +132,41 @@ namespace testing
 #pragma float_control(pop)
 #endif
 
-    inline int run_all_tests()
+    // Runs the cases whose suite.name starts with one of the arguments, or every case without
+    // arguments. --list prints the names instead. An argument that selects nothing is an error.
+    inline int run_tests(int argc, char *argv[])
     {
+        const std::vector<std::string> prefixes(argv + 1, argv + argc);
+        if (prefixes.size() == 1 && prefixes[0] == "--list")
+        {
+            for (const auto &t : registry())
+            {
+                std::printf("%s.%s\n", t.suite, t.name);
+            }
+            return 0;
+        }
+        std::vector<bool> used(prefixes.size(), false);
+        const auto selected = [&](const TestCase &t)
+        {
+            const std::string name = std::string(t.suite) + "." + t.name;
+            bool any = prefixes.empty();
+            for (size_t i = 0; i < prefixes.size(); ++i)
+            {
+                if (name.starts_with(prefixes[i]))
+                {
+                    used[i] = true;
+                    any = true;
+                }
+            }
+            return any;
+        };
         int passed = 0, failed = 0, skipped = 0;
         for (const auto &t : registry())
         {
+            if (!selected(t))
+            {
+                continue;
+            }
             try
             {
                 t.fn();
@@ -164,6 +194,14 @@ namespace testing
             std::fflush(stdout);
         }
         std::printf("\n%d passed, %d failed, %d skipped (%zu total)\n", passed, failed, skipped, registry().size());
+        for (size_t i = 0; i < prefixes.size(); ++i)
+        {
+            if (!used[i])
+            {
+                std::printf("no test starts with %s\n", prefixes[i].c_str());
+                failed++;
+            }
+        }
         return failed == 0 ? 0 : 1;
     }
 } // namespace testing
