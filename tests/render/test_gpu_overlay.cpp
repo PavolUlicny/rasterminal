@@ -559,7 +559,7 @@ TEST(gpu_overlay, uv_checker_view)
     {
         for (uint32_t x = 17; x < 47; x += 3)
         {
-            std::array<double, render::cpu::SHARED_INPUTS> in{};
+            std::array<double, render::cpu::checks::SHARED_INPUTS> in{};
             in[0] = (x + 0.5 - 16.0) / 32.0;
             in[1] = (39.5 - y) / 32.0;
             in[2] = 1.0 / 32.0;
