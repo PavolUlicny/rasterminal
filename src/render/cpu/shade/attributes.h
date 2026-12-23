@@ -23,9 +23,9 @@ namespace shading
         // The ids of the lanes; no pixel shows NO_GEOMETRY.
         u32v instance;
         u32v primitive;
-        const ShadeInstance *in[LANES];
-        uint32_t index[3][LANES]; // the corners' vertices
-        bool one_material;        // every lane shows in[0]'s
+        const ShadeInstance *in[LANES] = {};
+        uint32_t index[3][LANES] = {}; // the corners' vertices
+        bool one_material = false;     // every lane shows in[0]'s
 
         f32v edge[3][3]; // reconstruct::clip_edges, [corner][coefficient]
         // With NEEDS_NORMALS. Positions are camera-relative. Normals point toward the viewer's side

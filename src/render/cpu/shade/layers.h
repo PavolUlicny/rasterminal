@@ -242,7 +242,7 @@ namespace shading
         // The layers of `Compiled` with a lobe.
         template <uint32_t Compiled> static constexpr uint32_t lobes() noexcept
         {
-            return (0U | ... | (Row::HOOKS.lobe ? Compiled & (1U << static_cast<uint32_t>(Row::LAYER)) : 0U));
+            return (... | (Row::HOOKS.lobe ? Compiled & (1U << static_cast<uint32_t>(Row::LAYER)) : 0U));
         }
     };
 

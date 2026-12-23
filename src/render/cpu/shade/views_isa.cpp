@@ -171,10 +171,9 @@ namespace render::cpu::HWY_NAMESPACE
             // (reconstruct::clip_edges) wherever the triangle is visible, so it tells the screen
             // winding.
             f32v sum(0.0f);
-            for (const auto &edge : triangles.edge)
+            for (size_t k = 0; k < 3; ++k)
             {
-                // GCC compiles std::accumulate at the baseline, where it cannot take vectors.
-                // cppcheck-suppress useStlAlgorithm
+                const f32v(&edge)[3] = triangles.edge[k];
                 sum = sum + (edge[0] * batch.px) + (edge[1] * batch.py) + edge[2];
             }
             const m32v back = (sum * simd::load(winding.data())) < 0.0f;

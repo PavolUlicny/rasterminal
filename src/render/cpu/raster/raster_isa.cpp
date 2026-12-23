@@ -198,11 +198,11 @@ namespace render::cpu::HWY_NAMESPACE
                 return nullptr;
             }
             const auto count = static_cast<uint32_t>(std::popcount(mask));
-            const bool keep = arena.kept_runs == arena.run_count && arena.kept_runs < arena.run_room &&
+            const bool fits = arena.kept_runs == arena.run_count && arena.kept_runs < arena.run_room &&
                               arena.kept + count <= arena.fragment_room;
             arena.fragments += count;
             ++arena.run_count;
-            if (!keep)
+            if (!fits)
             {
                 return nullptr;
             }
