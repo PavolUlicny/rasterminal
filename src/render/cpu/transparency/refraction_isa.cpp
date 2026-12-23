@@ -44,17 +44,17 @@ namespace render::cpu::HWY_NAMESPACE
 
     } // namespace
 
-    void store_backdrop(const ShadeFrame &f, const TileJob &tile, const TilePlanes &planes) noexcept
+    void store_backdrop(const FrameInputs &f, const TileJob &tile, const TilePlanes &planes) noexcept
     {
         const Backdrop &b = *f.backdrop;
         const BackdropLevel &base = b.levels[0];
-        const Background &bg = f.background;
+        const Background &bg = f.display.background;
         const bool environment = bg.mode == BackgroundMode::Environment;
         // As composite_tile samples the environment background.
-        const bool sampled = environment && bg.source != EnvironmentSource::None && f.environment != nullptr;
+        const bool sampled = environment && bg.source != EnvironmentSource::None && f.lights.environment != nullptr;
         const bool tinted = planes[Plane::TransmittanceG] != nullptr;
-        const uint32_t end_x = tile.x + TILE_SIZE < f.width ? tile.x + TILE_SIZE : f.width;
-        const uint32_t end_y = tile.y + TILE_SIZE < f.height ? tile.y + TILE_SIZE : f.height;
+        const uint32_t end_x = tile.x + TILE_SIZE < f.view.width ? tile.x + TILE_SIZE : f.view.width;
+        const uint32_t end_y = tile.y + TILE_SIZE < f.view.height ? tile.y + TILE_SIZE : f.view.height;
         for (uint32_t y = tile.y; y < end_y; ++y)
         {
             for (uint32_t x0 = tile.x; x0 < end_x; x0 += LANES)
@@ -104,11 +104,11 @@ namespace render::cpu::HWY_NAMESPACE
                             f32v u;
                             f32v v;
                             environment::equirect_uv(d, u, v);
-                            sky = environment::sample_equirect(*f.environment, u, v);
+                            sky = environment::sample_equirect(*f.lights.environment, u, v);
                         }
                         else
                         {
-                            sky = environment::sample_cube(*f.environment, d, f32v(0.0f));
+                            sky = environment::sample_cube(*f.lights.environment, d, f32v(0.0f));
                         }
                         l = wide::select(through, l + (sky * b.environment_scale * t), l);
                     }

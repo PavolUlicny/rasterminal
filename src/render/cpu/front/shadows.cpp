@@ -56,7 +56,7 @@ namespace render::cpu
     bool ShadowMaps::update(
         const frame::FrameDesc &frame,
         const prep::PreparedScene *scene,
-        const ShadeFrame &shade,
+        const FrameInputs &inputs,
         const Kernels &kernels,
         platform::ThreadPool &pool
     )
@@ -94,7 +94,7 @@ namespace render::cpu
             }
             slot.valid = false;
             slot.map = want;
-            render(frame, scene, shade, kernels, pool, slot);
+            render(frame, scene, inputs, kernels, pool, slot);
             slot.textures = frame.look.textures;
             slot.valid = true;
             rendered = true;
@@ -110,7 +110,7 @@ namespace render::cpu
     void ShadowMaps::render(
         const frame::FrameDesc &frame,
         const prep::PreparedScene *scene,
-        const ShadeFrame &shade,
+        const FrameInputs &inputs,
         const Kernels &kernels,
         platform::ThreadPool &pool,
         Slot &slot
@@ -122,13 +122,13 @@ namespace render::cpu
         );
         // Masked casters reconstruct their triangles in the face's pixel grid, so mip selection
         // follows the light's footprint.
-        ShadeFrame face_shade = shade;
-        face_shade.ndc_x = 2.0f / static_cast<float>(map.size);
-        face_shade.ndc_y = face_shade.ndc_x;
+        FrameInputs face_inputs = inputs;
+        face_inputs.view.ndc_x = 2.0f / static_cast<float>(map.size);
+        face_inputs.view.ndc_y = face_inputs.view.ndc_x;
         if (masked)
         {
-            m_instances.assign(shade.instances, shade.instances + frame.instances.size());
-            face_shade.instances = m_instances.data();
+            m_instances.assign(inputs.scene.instances, inputs.scene.instances + frame.instances.size());
+            face_inputs.scene.instances = m_instances.data();
         }
         mat4 anchor_from_camera = mat4::identity();
         anchor_from_camera.m[3][0] = frame.eye_from_anchor.x;
@@ -173,7 +173,7 @@ namespace render::cpu
                                            .x = static_cast<uint32_t>(t % tiles_x) * TILE_SIZE,
                                            .y = static_cast<uint32_t>(t / tiles_x) * TILE_SIZE,
                                            .depth = face_depth + (t * TILE_PIXELS),
-                                           .shade = masked ? &face_shade : nullptr };
+                                           .inputs = masked ? &face_inputs : nullptr };
                         kernels.raster_depth_tile(job);
                     }
                 }

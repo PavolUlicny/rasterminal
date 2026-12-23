@@ -27,7 +27,7 @@ namespace render::cpu
         size_t stride = 0;
         uint32_t width = 0; // render pixels
         uint32_t height = 0;
-        float ndc_x = 0.0f; // as ShadeFrame
+        float ndc_x = 0.0f; // as FrameInputs
         float ndc_y = 0.0f;
         float view_rows[3][3] = {};          // camera-relative world to view space, row-major
         float inverse_projection[4][4] = {}; // row-major

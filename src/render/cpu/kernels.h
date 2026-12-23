@@ -44,7 +44,7 @@ namespace render::cpu
         // Clears the job's depth and instance targets, then draws its binned records into them in
         // submission order. A masked record writes only the pixels that pass the depth test and
         // whose resolved opacity reaches the material's cutoff, reconstructed and sampled from
-        // `job.shade` as shade_tile would.
+        // `job.inputs` as shade_tile would.
         void (*raster_tile)(const TileJob &job) noexcept = nullptr;
         // raster_tile for a shadow map: clears the job's depth target and draws the depth of its
         // records alone, with the same coverage, depth and masked test. The id targets are unused.
@@ -61,11 +61,11 @@ namespace render::cpu
         // threads. The kernels call no function defined elsewhere, which would run at the baseline
         // level and under fast math: `frame` holds everything they read, prepared outside them
         // (scene/shade_inputs.h).
-        void (*shade_tile)(const ShadeFrame &frame, const TileJob &job, const TilePlanes &planes) noexcept = nullptr;
+        void (*shade_tile)(const FrameInputs &frame, const TileJob &job, const TilePlanes &planes) noexcept = nullptr;
         // Fills in the color of the arena's first arena.count fragments, which raster_blend_tile
         // left, LANES at a time through the code that shades covered pixels, each from its own
         // pixel center and triangle.
-        void (*shade_fragments)(const ShadeFrame &frame, const TileJob &job, FragmentArena &arena) noexcept = nullptr;
+        void (*shade_fragments)(const FrameInputs &frame, const TileJob &job, FragmentArena &arena) noexcept = nullptr;
         // The transparent resolve: composites each pixel's shaded fragments front to back over what
         // shade_tile wrote, in the order of depth, then instance, then primitive, as `mode` says,
         // and writes L and the per-channel T of every pixel of the arena's rows to `planes`, and in
@@ -73,7 +73,7 @@ namespace render::cpu
         // L = 0, T = 1. Returns whether a pixel has a refracting fragment, which only the
         // Backdrop and Refract modes look for.
         bool (*resolve_fragments)(
-            const ShadeFrame &frame,
+            const FrameInputs &frame,
             const TileJob &job,
             const FragmentArena &arena,
             const TilePlanes &planes,
@@ -84,7 +84,7 @@ namespace render::cpu
         // raster_tile left, or with TransmittanceG set as resolve_fragments left them in the
         // Backdrop mode. In the environment background the environment joins L through T, scaled by
         // Backdrop::environment_scale, and T becomes 0.
-        void (*store_backdrop)(const ShadeFrame &frame, const TileJob &job, const TilePlanes &planes) noexcept =
+        void (*store_backdrop)(const FrameInputs &frame, const TileJob &job, const TilePlanes &planes) noexcept =
             nullptr;
         // Fills rows [first, end) of the backdrop's level `level` from the level below, which must
         // be complete, with the tent kernel (tent_downsample_row).
@@ -97,12 +97,12 @@ namespace render::cpu
         // writes the encoded pixels, or FXAA's encoded words, to frame.output; otherwise it writes
         // each sample's display color, or premultiplied color and coverage, back to the
         // color planes and TransmittanceR for average_tile.
-        void (*composite_tile)(const ShadeFrame &frame, const TileJob &job, const TilePlanes &planes) noexcept =
+        void (*composite_tile)(const FrameInputs &frame, const TileJob &job, const TilePlanes &planes) noexcept =
             nullptr;
         // Averages the blocks of composite_tile's samples that lie inside the tile into
         // frame.output: the pixels without FXAA, the encoded planes with it. At SEAM_FACTOR it
         // copies the samples of the blocks across the tile's edges to the seam planes.
-        void (*average_tile)(const ShadeFrame &frame, const TileJob &job, const TilePlanes &planes) noexcept = nullptr;
+        void (*average_tile)(const FrameInputs &frame, const TileJob &job, const TilePlanes &planes) noexcept = nullptr;
         // Averages the blocks of seam column `seam`, or seam row with `row`, into the output as
         // average_tile does, from the seam planes every tile's average_tile filled.
         void (*average_seam)(const Output &output, uint32_t seam, bool row) noexcept = nullptr;
@@ -113,7 +113,7 @@ namespace render::cpu
         // depth raster_tile left in `job` to the depth plane and writes the view-space normal of
         // each covered pixel to the normal plane, from its triangle in `frame` as shading
         // reconstructs it, before normal mapping.
-        void (*ao_prepass_tile)(const ShadeFrame &frame, const AoFrame &ao, const TileJob &job) noexcept = nullptr;
+        void (*ao_prepass_tile)(const FrameInputs &frame, const AoFrame &ao, const TileJob &job) noexcept = nullptr;
         // The main pass of the tile's covered pixels into the raw plane, from the depth and normal
         // planes, which every tile's prepass must have filled.
         void (*ao_tile)(const AoFrame &ao, const TileJob &job) noexcept = nullptr;
@@ -127,7 +127,7 @@ namespace render::cpu
         // Fills Output::word_rg_table and word_b_table for this level, WORD_RG_TABLE.buckets() and
         // WORD_B_TABLE.buckets() entries.
         void (*fill_word_tables)(int32_t *rg, int32_t *b) noexcept = nullptr;
-        // Fills the Solid style's matcap (ShadeFrame::matcap) before its rounding to half
+        // Fills the Solid style's matcap (StylePart::matcap) before its rounding to half
         // precision: texel (i, j), j counted from the top, is studio_terms of matcap_normal at its
         // center seen along -z with the rig in view space (render::STUDIO_KEY, STUDIO_FILL,
         // STUDIO_RIM and up +y) and no occlusion, its x then its y, MATCAP_SIZE squared pairs.

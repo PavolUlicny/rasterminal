@@ -15,13 +15,13 @@
 namespace
 {
     using render::cpu::BinSummary;
+    using render::cpu::FrameInputs;
     using render::cpu::FramePlan;
     using render::cpu::Plane;
     using render::cpu::plane_set;
     using render::cpu::PlaneSet;
     using render::cpu::Purpose;
     using render::cpu::SceneFacts;
-    using render::cpu::ShadeFrame;
     using render::cpu::ShadeStyle;
     using render::cpu::Step;
 
@@ -38,13 +38,13 @@ namespace
     constexpr PlaneSet REFRACTION = plane_set(Plane::BackdropDepth, Plane::RefractingDepth, Plane::DepthFloor);
     constexpr PlaneSet OVERLAY = plane_set(Plane::OverlayR, Plane::OverlayG, Plane::OverlayB, Plane::OverlayCoverage);
 
-    ShadeFrame styled(ShadeStyle style, frame::Inspect view = frame::Inspect::None)
+    FrameInputs styled(ShadeStyle style, frame::Inspect view = frame::Inspect::None)
     {
-        ShadeFrame shade;
-        shade.style = style;
-        shade.inspect = view;
-        shade.overlay = view != frame::Inspect::None;
-        return shade;
+        FrameInputs inputs;
+        inputs.style.shading = style;
+        inputs.overlay.inspect = view;
+        inputs.overlay.on = view != frame::Inspect::None;
+        return inputs;
     }
 
     frame::Look with_ao(bool on)
@@ -60,9 +60,9 @@ namespace
         return { steps.begin(), steps.end() };
     }
 
-    FramePlan plan_of(const ShadeFrame &shade, const BinSummary &bins, bool ao = false)
+    FramePlan plan_of(const FrameInputs &inputs, const BinSummary &bins, bool ao = false)
     {
-        return render::cpu::plan_frame(shade, with_ao(ao), bins, GLASS);
+        return render::cpu::plan_frame(inputs, with_ao(ao), bins, GLASS);
     }
 } // namespace
 
@@ -101,10 +101,10 @@ TEST(cpu_frame_plan, refraction)
     {
         for (const frame::Inspect view : VIEWS)
         {
-            const ShadeFrame shade = styled(style, view);
+            const FrameInputs inputs = styled(style, view);
             const PlaneSet overlay = view != frame::Inspect::None ? OVERLAY : 0;
             const bool refracts = style == ShadeStyle::Pbr && view == frame::Inspect::None;
-            const FramePlan plan = plan_of(shade, BLENDED);
+            const FramePlan plan = plan_of(inputs, BLENDED);
             ASSERT_TRUE(plan.blended);
             ASSERT_EQ(plan.refracts, refracts);
             ASSERT_EQ(plan.planes, BASE | TINT | overlay | (refracts ? REFRACTION : 0));
@@ -112,8 +112,8 @@ TEST(cpu_frame_plan, refraction)
                 steps_of(plan) == (refracts ? std::vector{ Step::Tiles, Step::BackdropMips, Step::RefractingTiles }
                                             : std::vector{ Step::Tiles })
             );
-            ASSERT_FALSE(plan_of(shade, OPAQUE).refracts);
-            const FramePlan thin = render::cpu::plan_frame(shade, with_ao(false), BLENDED, SceneFacts{});
+            ASSERT_FALSE(plan_of(inputs, OPAQUE).refracts);
+            const FramePlan thin = render::cpu::plan_frame(inputs, with_ao(false), BLENDED, SceneFacts{});
             ASSERT_FALSE(thin.refracts);
             ASSERT_EQ(thin.planes, BASE | TINT | overlay);
         }
@@ -130,18 +130,18 @@ TEST(cpu_frame_plan, occlusion)
         const bool lit = style == ShadeStyle::Pbr || style == ShadeStyle::SolidStudio;
         for (const frame::Inspect view : VIEWS)
         {
-            ShadeFrame shade = styled(style, view);
+            FrameInputs inputs = styled(style, view);
             const bool reads = lit && view == frame::Inspect::None;
-            ASSERT_EQ(render::cpu::reads_ao(shade, with_ao(true)), reads);
-            ASSERT_TRUE(steps_of(plan_of(shade, OPAQUE, true)) == (reads ? occluded : std::vector{ Step::Tiles }));
-            ASSERT_EQ(plan_of(shade, OPAQUE, true).occluded, reads);
-            ASSERT_FALSE(plan_of(shade, OPAQUE, false).occluded);
+            ASSERT_EQ(render::cpu::reads_ao(inputs, with_ao(true)), reads);
+            ASSERT_TRUE(steps_of(plan_of(inputs, OPAQUE, true)) == (reads ? occluded : std::vector{ Step::Tiles }));
+            ASSERT_EQ(plan_of(inputs, OPAQUE, true).occluded, reads);
+            ASSERT_FALSE(plan_of(inputs, OPAQUE, false).occluded);
 
-            shade.ground = &ground;
-            ASSERT_TRUE(render::cpu::reads_ao(shade, with_ao(true)));
-            ASSERT_TRUE(plan_of(shade, OPAQUE, true).occluded);
-            ASSERT_FALSE(plan_of(shade, BinSummary{}, true).occluded);
-            ASSERT_FALSE(plan_of(shade, OPAQUE, false).occluded);
+            inputs.lights.ground = &ground;
+            ASSERT_TRUE(render::cpu::reads_ao(inputs, with_ao(true)));
+            ASSERT_TRUE(plan_of(inputs, OPAQUE, true).occluded);
+            ASSERT_FALSE(plan_of(inputs, BinSummary{}, true).occluded);
+            ASSERT_FALSE(plan_of(inputs, OPAQUE, false).occluded);
         }
     }
 }
@@ -155,12 +155,12 @@ TEST(cpu_frame_plan, shadows)
     {
         for (const frame::Inspect view : VIEWS)
         {
-            ShadeFrame shade = styled(style, view);
+            FrameInputs inputs = styled(style, view);
             const bool pbr = style == ShadeStyle::Pbr;
-            ASSERT_EQ(render::cpu::reads_shadows(shade, false), pbr && view == frame::Inspect::None);
-            ASSERT_EQ(render::cpu::reads_shadows(shade, true), pbr);
-            shade.ground = &ground;
-            ASSERT_TRUE(render::cpu::reads_shadows(shade, false));
+            ASSERT_EQ(render::cpu::reads_shadows(inputs, false), pbr && view == frame::Inspect::None);
+            ASSERT_EQ(render::cpu::reads_shadows(inputs, true), pbr);
+            inputs.lights.ground = &ground;
+            ASSERT_TRUE(render::cpu::reads_shadows(inputs, false));
         }
     }
 }
@@ -171,18 +171,18 @@ TEST(cpu_frame_plan, output)
     std::array<int32_t, 1> encoded{};
     std::array<uint8_t, 1> alpha{};
     std::array<float, 1> seams{};
-    ShadeFrame shade = styled(ShadeStyle::Unlit);
-    ASSERT_TRUE(plan_of(shade, OPAQUE).direct);
-    shade.output.encoded = encoded.data();
-    ASSERT_TRUE(plan_of(shade, OPAQUE).direct);
-    ASSERT_TRUE(steps_of(plan_of(shade, OPAQUE)) == (std::vector{ Step::Tiles, Step::Fxaa }));
-    shade.output.alpha = alpha.data();
-    ASSERT_FALSE(plan_of(shade, OPAQUE).direct);
-    shade.output.alpha = nullptr;
-    shade.output.supersample = render::cpu::SEAM_FACTOR;
-    ASSERT_FALSE(plan_of(shade, OPAQUE).direct);
-    shade.output.seam_columns = seams.data();
-    ASSERT_TRUE(steps_of(plan_of(shade, OPAQUE)) == (std::vector{ Step::Tiles, Step::Seams, Step::Fxaa }));
+    FrameInputs inputs = styled(ShadeStyle::Unlit);
+    ASSERT_TRUE(plan_of(inputs, OPAQUE).direct);
+    inputs.output.encoded = encoded.data();
+    ASSERT_TRUE(plan_of(inputs, OPAQUE).direct);
+    ASSERT_TRUE(steps_of(plan_of(inputs, OPAQUE)) == (std::vector{ Step::Tiles, Step::Fxaa }));
+    inputs.output.alpha = alpha.data();
+    ASSERT_FALSE(plan_of(inputs, OPAQUE).direct);
+    inputs.output.alpha = nullptr;
+    inputs.output.supersample = render::cpu::SEAM_FACTOR;
+    ASSERT_FALSE(plan_of(inputs, OPAQUE).direct);
+    inputs.output.seam_columns = seams.data();
+    ASSERT_TRUE(steps_of(plan_of(inputs, OPAQUE)) == (std::vector{ Step::Tiles, Step::Seams, Step::Fxaa }));
 }
 
 // Everything at once, in the order the passes need each other's results.
@@ -190,12 +190,12 @@ TEST(cpu_frame_plan, full_sequence)
 {
     std::array<int32_t, 1> encoded{};
     std::array<float, 1> seams{};
-    ShadeFrame shade = styled(ShadeStyle::Pbr);
-    shade.overlay = true;
-    shade.output.supersample = render::cpu::SEAM_FACTOR;
-    shade.output.encoded = encoded.data();
-    shade.output.seam_columns = seams.data();
-    const FramePlan plan = plan_of(shade, BLENDED, true);
+    FrameInputs inputs = styled(ShadeStyle::Pbr);
+    inputs.overlay.on = true;
+    inputs.output.supersample = render::cpu::SEAM_FACTOR;
+    inputs.output.encoded = encoded.data();
+    inputs.output.seam_columns = seams.data();
+    const FramePlan plan = plan_of(inputs, BLENDED, true);
     ASSERT_TRUE(
         steps_of(plan) == (std::vector{ Step::OcclusionDepth, Step::Occlusion, Step::Tiles, Step::BackdropMips,
                                         Step::RefractingTiles, Step::Seams, Step::Fxaa })

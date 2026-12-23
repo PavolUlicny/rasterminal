@@ -308,8 +308,8 @@ namespace
         platform::Progress progress;
         render::cpu::ShadeScene shade;
         shade.upload(scene, uint64_t{ 1 } << 32U, pool, progress);
-        render::cpu::ShadeFrameTables tables;
-        const render::cpu::ShadeFrame frame =
+        render::cpu::FrameTables tables;
+        const render::cpu::FrameInputs frame =
             tables.build(f, &scene, shade, render::background_of(f, render::EnvironmentSource::None, 1.0f), pool);
         render::cpu::FrontEnd front;
         const uint32_t width = f.view.output_width;
@@ -343,7 +343,7 @@ namespace
                                          .depth = depth.data(),
                                          .instance = instance.data(),
                                          .primitive = primitive.data(),
-                                         .shade = &frame };
+                                         .inputs = &frame };
         };
         for (size_t t = 0; t < tiles; ++t)
         {

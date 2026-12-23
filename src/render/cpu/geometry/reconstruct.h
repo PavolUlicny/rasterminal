@@ -123,7 +123,7 @@ namespace reconstruct
     }
 
     // NDC x of the centers of pixel columns `x`, and NDC y of the center of row `y`, from
-    // ShadeFrame::ndc_x and ndc_y.
+    // ViewPart::ndc_x and ndc_y.
     inline f32v center_x(const i32v &x, float ndc_x) noexcept
     {
         return ((simd::to_f32(x) + 0.5f) * ndc_x) - 1.0f;
@@ -462,7 +462,7 @@ namespace reconstruct
     // The element of `kind` from local vertices `p0` and `p1` through clip rows `rows`, with `half`
     // the half side or width. False when it is dropped. Leaves the quad to element_quad.
     inline bool element_of(
-        const ShadeFrame &f,
+        const FrameInputs &f,
         const float (&rows)[4][4],
         ElementKind kind,
         float half,
@@ -473,8 +473,8 @@ namespace reconstruct
     {
         e.kind = kind;
         e.half = half;
-        const auto width = static_cast<float>(f.width);
-        const auto height = static_cast<float>(f.height);
+        const auto width = static_cast<float>(f.view.width);
+        const auto height = static_cast<float>(f.view.height);
         const float a[4] = { affine(rows[0], p0), affine(rows[1], p0), affine(rows[2], p0), affine(rows[3], p0) };
         if (kind == ElementKind::CirclePoints || kind == ElementKind::SpherePoints)
         {
@@ -566,10 +566,10 @@ namespace reconstruct
 
     // The quad of an element that element_of built; a Wire segment's reaches half a pixel past its
     // half width. False when it covers no pixel center of the frame.
-    inline bool element_quad(const ShadeFrame &f, Element &e) noexcept
+    inline bool element_quad(const FrameInputs &f, Element &e) noexcept
     {
-        const auto width = static_cast<int32_t>(f.width);
-        const auto height = static_cast<int32_t>(f.height);
+        const auto width = static_cast<int32_t>(f.view.width);
+        const auto height = static_cast<int32_t>(f.view.height);
         if (e.kind == ElementKind::CirclePoints || e.kind == ElementKind::SpherePoints)
         {
             return square_of(e.x[0], e.y[0], e.half, width, height, e.quad);
@@ -614,13 +614,13 @@ namespace reconstruct
     // The impostor normal at pixel center (px, py), camera-relative world and unit: toward the eye
     // for circles and segments, and over a sphere point
     // rho.x * right + rho.y * up + sqrt(1 - |rho|^2) * toward the eye.
-    inline void element_normal(const ShadeFrame &f, const Element &e, float px, float py, float (&n)[3]) noexcept
+    inline void element_normal(const FrameInputs &f, const Element &e, float px, float py, float (&n)[3]) noexcept
     {
         if (e.kind != ElementKind::SpherePoints)
         {
-            n[0] = f.toward_eye[0];
-            n[1] = f.toward_eye[1];
-            n[2] = f.toward_eye[2];
+            n[0] = f.view.toward_eye[0];
+            n[1] = f.view.toward_eye[1];
+            n[2] = f.view.toward_eye[2];
             return;
         }
         float rx = 0.0f;
@@ -629,7 +629,7 @@ namespace reconstruct
         const float toward = std::sqrt(std::max(1.0f - ((rx * rx) + (ry * ry)), 0.0f));
         for (size_t c = 0; c < 3; ++c)
         {
-            n[c] = (rx * f.view_right[c]) + (ry * f.view_up[c]) + (toward * f.toward_eye[c]);
+            n[c] = (rx * f.view.right[c]) + (ry * f.view.up[c]) + (toward * f.view.toward_eye[c]);
         }
     }
 
@@ -663,7 +663,7 @@ namespace reconstruct
     }
 
     // The depth an element writes at pixel centers (px, py) it covers.
-    inline f32v element_depth(const ShadeFrame &f, const Element &e, const f32v &px, const f32v &py) noexcept
+    inline f32v element_depth(const FrameInputs &f, const Element &e, const f32v &px, const f32v &py) noexcept
     {
         switch (e.kind)
         {
@@ -676,8 +676,9 @@ namespace reconstruct
             f32v ry;
             sphere_offset(e, px, py, rx, ry);
             const f32v rest = simd::max(1.0f - ((rx * rx) + (ry * ry)), f32v(0.0f));
-            const f32v toward = simd::sqrt(rest) * (e.half * f.pixel_world * e.clip_w);
-            const f32v depth = (e.clip_z + (toward * f.toward_eye_z)) / (e.clip_w + (toward * f.toward_eye_w));
+            const f32v toward = simd::sqrt(rest) * (e.half * f.view.pixel_world * e.clip_w);
+            const f32v depth =
+                (e.clip_z + (toward * f.view.toward_eye_z)) / (e.clip_w + (toward * f.view.toward_eye_w));
             return simd::min(depth, f32v(1.0f));
         }
         case ElementKind::Lines:

@@ -1179,7 +1179,7 @@ namespace
         uint32_t tiles_x,
         uint32_t tiles_y,
         const render::cpu::Kernels &kernels,
-        const render::cpu::ShadeFrame *shade = nullptr
+        const render::cpu::FrameInputs *inputs = nullptr
     )
     {
         const size_t tiles = size_t{ tiles_x } * tiles_y;
@@ -1198,7 +1198,7 @@ namespace
                                   .depth = v.depth.data() + offset,
                                   .instance = v.instance.data() + offset,
                                   .primitive = v.primitive.data() + offset,
-                                  .shade = shade });
+                                  .inputs = inputs });
         }
         for (const render::cpu::BinChunk &chunk : chunks)
         {
@@ -2614,8 +2614,8 @@ TEST(cpu_masked, compact_records)
         frame::FrameDesc f = frame_of(48, 40, orthographic);
         add_draw(f, masked_draw(place({ 0.0f, 0.0f, -2.2f }), 0));
         add_draw(f, masked_draw(place({ 0.1f, 0.05f, -2.2f }), 1));
-        render::cpu::ShadeFrameTables tables;
-        const render::cpu::ShadeFrame frame_shade = tables.build(f, &scene, shade, render::Background{}, pool);
+        render::cpu::FrameTables tables;
+        const render::cpu::FrameInputs frame_shade = tables.build(f, &scene, shade, render::Background{}, pool);
         // The reference sets up opaque draws only; its entries get the masked flag here.
         frame::FrameDesc opaque = f;
         for (frame::Draw &draw : opaque.draws)

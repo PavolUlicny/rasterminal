@@ -88,11 +88,11 @@ namespace render::cpu
             case Pass::Backdrop:
                 return job.plan->refracts;
             case Pass::BackdropMips:
-                return job.plan->refracts && job.shade->backdrop->built_top > 0;
+                return job.plan->refracts && job.inputs->backdrop->built_top > 0;
             case Pass::Average:
                 return !job.plan->direct;
             case Pass::Fxaa:
-                return job.shade->output.encoded != nullptr;
+                return job.inputs->output.encoded != nullptr;
             case Pass::Raster:
             case Pass::Shading:
             case Pass::Composite:
@@ -116,12 +116,12 @@ namespace render::cpu
         // refracting pixel to just behind the refracting fragment. The fragments behind it are in
         // the backdrop, so the blend raster leaves them out, and the fragments in front and the
         // refracting one stay as the first run found them.
-        void refracting_floor(const ShadeFrame &shade, const TileJob &tile, float *floor)
+        void refracting_floor(const FrameInputs &inputs, const TileJob &tile, float *floor)
         {
-            const Backdrop &backdrop = *shade.backdrop;
+            const Backdrop &backdrop = *inputs.backdrop;
             std::copy_n(tile.depth, TILE_PIXELS, floor);
-            const uint32_t columns = std::min(TILE_SIZE, shade.width - tile.x);
-            const uint32_t rows = std::min(TILE_SIZE, shade.height - tile.y);
+            const uint32_t columns = std::min(TILE_SIZE, inputs.view.width - tile.x);
+            const uint32_t rows = std::min(TILE_SIZE, inputs.view.height - tile.y);
             for (uint32_t y = 0; y < rows; ++y)
             {
                 const float *refracting =
@@ -139,7 +139,7 @@ namespace render::cpu
         }
     } // namespace
 
-    TileJob tile_job(const FrontEnd &front_end, size_t tile, TileTargets &targets, const ShadeFrame &shade) noexcept
+    TileJob tile_job(const FrontEnd &front_end, size_t tile, TileTargets &targets, const FrameInputs &inputs) noexcept
     {
         const uint32_t tiles_x = front_end.tiles_x();
         return { .chunks = front_end.chunks().data(),
@@ -152,7 +152,7 @@ namespace render::cpu
                  .depth = targets.depth.data(),
                  .instance = targets.instance.data(),
                  .primitive = targets.primitive.data(),
-                 .shade = &shade,
+                 .inputs = &inputs,
                  .element_draws = front_end.element_draws().data(),
                  .element_draw_count = front_end.element_draws().size(),
                  .wire_chunks = front_end.wire_chunks().data(),
@@ -207,7 +207,7 @@ namespace render::cpu
                 tiles(job, step, tile_count);
                 break;
             case Step::BackdropMips:
-                backdrop_mips(*job.shade->backdrop);
+                backdrop_mips(*job.inputs->backdrop);
                 break;
             case Step::RefractingTiles:
                 m_refracting.clear();
@@ -221,10 +221,10 @@ namespace render::cpu
                 tiles(job, step, m_refracting.size());
                 break;
             case Step::Seams:
-                seams(job.shade->output, tiles_x, tiles_y);
+                seams(job.inputs->output, tiles_x, tiles_y);
                 break;
             case Step::Fxaa:
-                fxaa(job.shade->output);
+                fxaa(job.inputs->output);
                 break;
             }
         }
@@ -275,11 +275,11 @@ namespace render::cpu
                 SlotScratch &scratch = m_slots[slot];
                 for (size_t t = first; t < end; ++t)
                 {
-                    const TileJob tile = tile_job(*job.front_end, t, scratch.targets, *job.shade);
+                    const TileJob tile = tile_job(*job.front_end, t, scratch.targets, *job.inputs);
                     const Clock::time_point begin = Clock::now();
                     m_kernels.raster_tile(tile);
                     const Clock::time_point rastered = Clock::now();
-                    m_kernels.ao_prepass_tile(*job.shade, *job.ao, tile);
+                    m_kernels.ao_prepass_tile(*job.inputs, *job.ao, tile);
                     scratch.time(Pass::Raster) += ms_between(begin, rastered);
                     scratch.time(Pass::AoPrepass) += ms_between(rastered, Clock::now());
                 }
@@ -297,7 +297,7 @@ namespace render::cpu
                 const Clock::time_point begin = Clock::now();
                 for (size_t t = first; t < end; ++t)
                 {
-                    m_kernels.ao_tile(*job.ao, tile_job(*job.front_end, t, scratch.targets, *job.shade));
+                    m_kernels.ao_tile(*job.ao, tile_job(*job.front_end, t, scratch.targets, *job.inputs));
                 }
                 scratch.time(Pass::AoMain) += ms_between(begin, Clock::now());
             }
@@ -321,7 +321,7 @@ namespace render::cpu
     // The AO steps drew the tile too, but a slot keeps one tile's targets.
     void TileRunner::run_tile(const FrameJob &job, Step step, size_t t, SlotScratch &scratch)
     {
-        TileJob tile = tile_job(*job.front_end, t, scratch.targets, *job.shade);
+        TileJob tile = tile_job(*job.front_end, t, scratch.targets, *job.inputs);
         const Clock::time_point begin = Clock::now();
         m_kernels.raster_tile(tile);
         const Clock::time_point rastered = Clock::now();
@@ -343,10 +343,10 @@ namespace render::cpu
         const FrameJob &job, Step step, const TileJob &tile, SlotScratch &scratch, Clock::time_point ready
     )
     {
-        const ShadeFrame &shade = *job.shade;
+        const FrameInputs &inputs = *job.inputs;
         const bool again = step == Step::RefractingTiles;
         PlaneSet used = job.plan->planes;
-        if (shade.wire && !reaches_wire(tile))
+        if (inputs.overlay.wire && !reaches_wire(tile))
         {
             used &= ~OVERLAY;
         }
@@ -355,7 +355,7 @@ namespace render::cpu
             used &= ~BACKDROP_DEPTHS;
         }
         const TilePlanes gray = scratch.planes(used & ~FRAGMENT_PLANES);
-        m_kernels.shade_tile(shade, tile, gray);
+        m_kernels.shade_tile(inputs, tile, gray);
         const Clock::time_point shaded = Clock::now();
 
         Resolved resolved;
@@ -367,14 +367,14 @@ namespace render::cpu
             if (again)
             {
                 blend.depth = tinted[Plane::DepthFloor];
-                refracting_floor(shade, tile, blend.depth);
+                refracting_floor(inputs, tile, blend.depth);
                 mode = Resolve::Refract;
             }
             else if (job.plan->refracts)
             {
                 mode = Resolve::Backdrop;
             }
-            resolved = transparency(shade, blend, tinted, scratch, mode);
+            resolved = transparency(inputs, blend, tinted, scratch, mode);
         }
         const TilePlanes &planes = resolved.tinted ? tinted : gray;
         Clock::time_point drawn = Clock::now();
@@ -383,7 +383,7 @@ namespace render::cpu
 
         if (job.plan->refracts && !again)
         {
-            m_kernels.store_backdrop(shade, tile, planes);
+            m_kernels.store_backdrop(inputs, tile, planes);
             const Clock::time_point stored = Clock::now();
             scratch.time(Pass::Backdrop) += ms_between(drawn, stored);
             drawn = stored;
@@ -393,18 +393,18 @@ namespace render::cpu
                 return;
             }
         }
-        m_kernels.composite_tile(shade, tile, planes);
+        m_kernels.composite_tile(inputs, tile, planes);
         const Clock::time_point composited = Clock::now();
         scratch.time(Pass::Composite) += ms_between(drawn, composited);
         if (!job.plan->direct)
         {
-            m_kernels.average_tile(shade, tile, planes);
+            m_kernels.average_tile(inputs, tile, planes);
             scratch.time(Pass::Average) += ms_between(composited, Clock::now());
         }
     }
 
     TileRunner::Resolved TileRunner::transparency(
-        const ShadeFrame &shade, const TileJob &tile, const TilePlanes &planes, SlotScratch &scratch, Resolve mode
+        const FrameInputs &inputs, const TileJob &tile, const TilePlanes &planes, SlotScratch &scratch, Resolve mode
     ) const
     {
         Resolved resolved;
@@ -459,10 +459,10 @@ namespace render::cpu
             }
             if (arena.count > 0)
             {
-                m_kernels.shade_fragments(shade, tile, arena);
+                m_kernels.shade_fragments(inputs, tile, arena);
             }
             // A band without fragments still sets its rows' transmittance planes.
-            resolved.refracting = m_kernels.resolve_fragments(shade, tile, arena, planes, mode) || resolved.refracting;
+            resolved.refracting = m_kernels.resolve_fragments(inputs, tile, arena, planes, mode) || resolved.refracting;
         }
         return resolved;
     }

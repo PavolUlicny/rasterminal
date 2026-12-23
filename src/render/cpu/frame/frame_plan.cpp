@@ -35,38 +35,39 @@ namespace render::cpu
             return { .purpose = Purpose::Lit, .shadows = true, .ao = true, .refracts = true };
         }
 
-        bool viewed(const ShadeFrame &shade) noexcept
+        bool viewed(const FrameInputs &inputs) noexcept
         {
-            return shade.inspect != frame::Inspect::None;
+            return inputs.overlay.inspect != frame::Inspect::None;
         }
     } // namespace
 
     // Transparent fragments shade in the frame's style even under a view.
-    bool reads_shadows(const ShadeFrame &shade, bool blended) noexcept
+    bool reads_shadows(const FrameInputs &inputs, bool blended) noexcept
     {
-        return shade.ground != nullptr || (facts_of(shade.style).shadows && (!viewed(shade) || blended));
+        return inputs.lights.ground != nullptr ||
+               (facts_of(inputs.style.shading).shadows && (!viewed(inputs) || blended));
     }
 
     // Transparent fragments read no AO.
-    bool reads_ao(const ShadeFrame &shade, const frame::Look &look) noexcept
+    bool reads_ao(const FrameInputs &inputs, const frame::Look &look) noexcept
     {
-        return look.ao && (shade.ground != nullptr || (facts_of(shade.style).ao && !viewed(shade)));
+        return look.ao && (inputs.lights.ground != nullptr || (facts_of(inputs.style.shading).ao && !viewed(inputs)));
     }
 
     FramePlan plan_frame(
-        const ShadeFrame &shade, const frame::Look &look, const BinSummary &bins, const SceneFacts &scene
+        const FrameInputs &inputs, const frame::Look &look, const BinSummary &bins, const SceneFacts &scene
     ) noexcept
     {
-        const StyleFacts style = facts_of(shade.style);
-        const Output &output = shade.output;
+        const StyleFacts style = facts_of(inputs.style.shading);
+        const Output &output = inputs.output;
         FramePlan plan;
         // A view shows what PBR shading would read, in every style.
-        plan.surfaces = viewed(shade) ? Purpose::Lit : style.purpose;
+        plan.surfaces = viewed(inputs) ? Purpose::Lit : style.purpose;
         plan.fragments = style.purpose;
         plan.blended = bins.blended;
         // Where the style does not shade glass, every transmission fragment composites as a layer.
-        plan.refracts = bins.blended && scene.refracts && style.refracts && !viewed(shade);
-        plan.occluded = bins.any && reads_ao(shade, look);
+        plan.refracts = bins.blended && scene.refracts && style.refracts && !viewed(inputs);
+        plan.occluded = bins.any && reads_ao(inputs, look);
         plan.direct = output.supersample == 1 && output.alpha == nullptr;
 
         plan.planes = plane_set(Plane::Red, Plane::Green, Plane::Blue, Plane::TransmittanceR);
@@ -78,7 +79,7 @@ namespace render::cpu
         {
             plan.planes |= plane_set(Plane::BackdropDepth, Plane::RefractingDepth, Plane::DepthFloor);
         }
-        if (shade.overlay)
+        if (inputs.overlay.on)
         {
             plan.planes |= plane_set(Plane::OverlayR, Plane::OverlayG, Plane::OverlayB, Plane::OverlayCoverage);
         }

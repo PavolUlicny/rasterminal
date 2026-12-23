@@ -11,7 +11,7 @@ namespace render::cpu
 {
     struct BinChunk;
     struct ElementDraw;
-    struct ShadeFrame;
+    struct FrameInputs;
 
     inline constexpr uint32_t TILE_SIZE = 32;
     inline constexpr uint32_t TILE_PIXELS = TILE_SIZE * TILE_SIZE;
@@ -48,7 +48,7 @@ namespace render::cpu
         uint32_t *primitive = nullptr;
         // The frame's shading inputs, which masked records and element entries read; null when the
         // bins hold neither.
-        const ShadeFrame *shade = nullptr;
+        const FrameInputs *inputs = nullptr;
         // The draws of the chunks' element entries by first element, and the Wireframe style's
         // segments and their draws, which shade_tile composites into the overlay; empty outside the
         // frames that have them.

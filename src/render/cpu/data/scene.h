@@ -62,7 +62,7 @@ namespace render::cpu
         float attenuation[3] = {};
         float cos_inner = 1.0f;
         float cos_outer = 1.0f;
-        uint32_t shadow_map = scene::NONE; // ShadeFrame::shadow_maps
+        uint32_t shadow_map = scene::NONE; // LightPart::shadow_maps
     };
 
     // A shadow map as the shading lookup reads it. Each face holds size x size reverse-Z depths in
@@ -74,7 +74,7 @@ namespace render::cpu
         const float *depth = nullptr;
         frame::ShadowMapKind kind = frame::ShadowMapKind::Orthographic;
         int32_t size = 0;             // a multiple of 32
-        uint32_t light = scene::NONE; // ShadeFrame::lights, NONE for the derived environment light
+        uint32_t light = scene::NONE; // LightPart::lights, NONE for the derived environment light
         // Per face, anchor-relative position to clip space, row-major: row r, column c of face f at
         // 16 f + 4 r + c.
         float matrix[6 * 16] = {};

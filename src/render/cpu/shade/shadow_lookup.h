@@ -88,12 +88,12 @@ namespace shadow_lookup
     // toward the light. Every lane reads its 4x4 footprint by gathers; texels outside the map
     // read the cleared depth 0, which compares lit.
     inline f32v shadow_visibility(
-        const ShadeFrame &f, const ShadeShadowMap &map, const real3 &p, const real3 &n, const f32v &n_dot_l
+        const FrameInputs &f, const ShadeShadowMap &map, const real3 &p, const real3 &n, const f32v &n_dot_l
     ) noexcept
     {
         const bool orthographic = map.kind == frame::ShadowMapKind::Orthographic;
         const bool cube = map.kind == frame::ShadowMapKind::Cube;
-        const real3 q = p + broadcast(f.eye_from_anchor);
+        const real3 q = p + broadcast(f.lights.eye_from_anchor);
         const real3 light = broadcast(map.light_anchor);
         FaceRows rows = cube ? face_rows(map, cube_face(q - light)) : face_rows(map);
         const f32v texel_world = orthographic ? rows.texel_scale : clip_row(rows, 3, q) * rows.texel_scale;

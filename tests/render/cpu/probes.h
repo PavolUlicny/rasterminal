@@ -140,7 +140,7 @@ namespace render::cpu::checks
         // The filtered visibility shading reads from `frame.shadow_maps[map]` at the receivers in
         // `arrays`: the camera-relative position in channels 0 to 2, the normal before normal
         // mapping in 3 to 5 and the unit direction toward the light in 6 to 8, written to channel 0.
-        void (*shadow)(const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays) noexcept = nullptr;
+        void (*shadow)(const FrameInputs &frame, uint32_t map, const SharedArrays &arrays) noexcept = nullptr;
     };
 
     // The probes at the level `kernels` belongs to, one of available_kernels().

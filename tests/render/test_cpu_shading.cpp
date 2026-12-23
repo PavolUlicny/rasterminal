@@ -1663,11 +1663,11 @@ namespace
         }
         std::vector<uint32_t> instance(pixels, 0);
         std::vector<uint8_t> image(pixels * 4);
-        render::cpu::ShadeFrame f;
-        f.background.mode = render::BackgroundMode::Color;
-        f.background.tone_mapper = mapper;
-        f.width = size;
-        f.height = size;
+        render::cpu::FrameInputs f;
+        f.display.background.mode = render::BackgroundMode::Color;
+        f.display.background.tone_mapper = mapper;
+        f.view.width = size;
+        f.view.height = size;
         f.output.width = size;
         f.output.height = size;
         f.output.pixels = image.data();

@@ -8,7 +8,7 @@
 // The kernels of composite_isa.cpp; kernels_isa.cpp puts them in the level's table.
 // Needs: data/frame.h, data/tile.h
 
-void composite_tile(const ShadeFrame &frame, const TileJob &tile, const TilePlanes &planes) noexcept;
+void composite_tile(const FrameInputs &frame, const TileJob &tile, const TilePlanes &planes) noexcept;
 void fill_encode_table(int32_t *table) noexcept;
 
 #endif

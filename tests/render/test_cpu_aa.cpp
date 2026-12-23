@@ -385,17 +385,17 @@ namespace
     {
         std::vector<int32_t> table = std::vector<int32_t>(render::cpu::ENCODE_BUCKETS);
         std::vector<uint8_t> image;
-        render::cpu::ShadeFrame frame;
+        render::cpu::FrameInputs frame;
 
         OneTile(uint32_t factor, render::BackgroundMode mode)
         {
             kernels().fill_encode_table(table.data());
             const uint32_t size = TILE / factor;
             image.assign(size_t{ size } * size * 4, 0);
-            frame.background.mode = mode;
-            frame.background.tone_mapper = frame::ToneMapper::None;
-            frame.width = TILE;
-            frame.height = TILE;
+            frame.display.background.mode = mode;
+            frame.display.background.tone_mapper = frame::ToneMapper::None;
+            frame.view.width = TILE;
+            frame.view.height = TILE;
             frame.output.supersample = factor;
             frame.output.width = size;
             frame.output.height = size;
@@ -781,11 +781,11 @@ TEST(cpu_aa, encode_tables_match_shared_encode)
         std::vector<int32_t> averaged(pixels);
         std::vector<uint8_t> composited_pixels(pixels * 4);
         std::vector<uint8_t> averaged_pixels(pixels * 4);
-        render::cpu::ShadeFrame f;
-        f.background.mode = render::BackgroundMode::Color;
-        f.background.tone_mapper = frame::ToneMapper::None;
-        f.width = TILE;
-        f.height = TILE;
+        render::cpu::FrameInputs f;
+        f.display.background.mode = render::BackgroundMode::Color;
+        f.display.background.tone_mapper = frame::ToneMapper::None;
+        f.view.width = TILE;
+        f.view.height = TILE;
         render::cpu::Output &o = f.output;
         o.width = TILE;
         o.height = TILE;
@@ -905,10 +905,11 @@ TEST(cpu_aa, seams)
             std::vector<uint8_t> image(size_t{ out_width } * out_height * 4, 0);
             std::vector<int32_t> encoded(size_t{ out_width } * out_height, 0);
             std::vector<uint8_t> alpha(size_t{ out_width } * out_height, 0);
-            render::cpu::ShadeFrame f;
-            f.background.mode = transparent ? render::BackgroundMode::Transparent : render::BackgroundMode::Color;
-            f.width = width;
-            f.height = height;
+            render::cpu::FrameInputs f;
+            f.display.background.mode =
+                transparent ? render::BackgroundMode::Transparent : render::BackgroundMode::Color;
+            f.view.width = width;
+            f.view.height = height;
             render::cpu::Output &o = f.output;
             o.supersample = factor;
             o.width = out_width;

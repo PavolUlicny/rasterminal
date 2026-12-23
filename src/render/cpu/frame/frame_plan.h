@@ -73,13 +73,13 @@ namespace render::cpu
     };
 
     // Whether the frame reads the shadow maps, for which the caller renders them before plan_frame.
-    [[nodiscard]] bool reads_shadows(const ShadeFrame &shade, bool blended) noexcept;
+    [[nodiscard]] bool reads_shadows(const FrameInputs &inputs, bool blended) noexcept;
 
     // Whether the frame's surfaces take ambient occlusion when any of them is drawn.
-    [[nodiscard]] bool reads_ao(const ShadeFrame &shade, const frame::Look &look) noexcept;
+    [[nodiscard]] bool reads_ao(const FrameInputs &inputs, const frame::Look &look) noexcept;
 
-    // `shade` holds the frame's look and its fitted Output, but no backdrop yet.
+    // `inputs` holds the frame's look and its fitted Output, but no backdrop yet.
     [[nodiscard]] FramePlan plan_frame(
-        const ShadeFrame &shade, const frame::Look &look, const BinSummary &bins, const SceneFacts &scene
+        const FrameInputs &inputs, const frame::Look &look, const BinSummary &bins, const SceneFacts &scene
     ) noexcept;
 } // namespace render::cpu

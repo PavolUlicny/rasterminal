@@ -849,9 +849,9 @@ TEST(cpu_shadows, gather_order)
     map.matrix[15] = 1.0f;
     map.texel_scale[0] = 1.0f;
     map.travel[2] = -1.0f;
-    render::cpu::ShadeFrame frame;
-    frame.shadow_maps = &map;
-    frame.shadow_map_count = 1;
+    render::cpu::FrameInputs frame;
+    frame.lights.shadow_maps = &map;
+    frame.lights.shadow_map_count = 1;
     const render::cpu::Kernels &kernels = **render::cpu::select_kernels(render::CpuIsa::Best);
     const render::cpu::Kernels &low = **render::cpu::select_kernels(render::CpuIsa::Baseline);
 
@@ -1123,7 +1123,7 @@ TEST(cpu_shadows, memory)
     platform::ThreadPool pool(4);
     const render::cpu::Kernels &kernels = **render::cpu::select_kernels(render::CpuIsa::Best);
     render::cpu::ShadowMaps maps;
-    const render::cpu::ShadeFrame shade;
+    const render::cpu::FrameInputs inputs;
     const Shot shot{ { 0.0, 5.0, 4.0 }, { 0.0, 0.0, 0.0 } };
     frame::FrameDesc f = world.frame(shot);
     f.lights.push_back(directional({ 0.0, -1.0, 0.0 }, 1.0f));
@@ -1139,22 +1139,22 @@ TEST(cpu_shadows, memory)
     const frame::FrameDesc cube = with_map(1);
     const frame::FrameDesc perspective = with_map(2);
 
-    ASSERT_TRUE(maps.update(orthographic, &world.scene, shade, kernels, pool));
+    ASSERT_TRUE(maps.update(orthographic, &world.scene, inputs, kernels, pool));
     ASSERT_EQ(maps.bytes(), uint64_t{ 2048 } * 2048 * 4);
     const float *first = maps.depth(0);
     frame::FrameDesc changed = orthographic;
     changed.dirty.geometry = true;
-    ASSERT_TRUE(maps.update(changed, &world.scene, shade, kernels, pool));
+    ASSERT_TRUE(maps.update(changed, &world.scene, inputs, kernels, pool));
     ASSERT_TRUE(maps.depth(0) == first);
-    ASSERT_FALSE(maps.update(orthographic, &world.scene, shade, kernels, pool));
+    ASSERT_FALSE(maps.update(orthographic, &world.scene, inputs, kernels, pool));
 
-    ASSERT_FALSE(maps.update(f, &world.scene, shade, kernels, pool));
+    ASSERT_FALSE(maps.update(f, &world.scene, inputs, kernels, pool));
     ASSERT_EQ(maps.bytes(), uint64_t{ 0 });
 
-    ASSERT_TRUE(maps.update(orthographic, &world.scene, shade, kernels, pool));
-    ASSERT_TRUE(maps.update(cube, &world.scene, shade, kernels, pool));
+    ASSERT_TRUE(maps.update(orthographic, &world.scene, inputs, kernels, pool));
+    ASSERT_TRUE(maps.update(cube, &world.scene, inputs, kernels, pool));
     ASSERT_EQ(maps.bytes(), uint64_t{ 6 } * 512 * 512 * 4);
-    ASSERT_TRUE(maps.update(perspective, &world.scene, shade, kernels, pool));
+    ASSERT_TRUE(maps.update(perspective, &world.scene, inputs, kernels, pool));
     ASSERT_EQ(maps.bytes(), uint64_t{ 1024 } * 1024 * 4);
 }
 

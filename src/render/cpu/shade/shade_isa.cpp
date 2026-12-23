@@ -558,7 +558,7 @@ namespace render::cpu::HWY_NAMESPACE
         // lobe hooks.
         template <bool Transmission>
         real3 direct_light(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const Surface &s,
             const Models &models,
             const real3 &v,
@@ -572,9 +572,9 @@ namespace render::cpu::HWY_NAMESPACE
             real3 sum(0.0f);
             real3 ambient(0.0f);
             bool ambient_lit = false;
-            for (size_t i = 0; i < f.light_count; ++i)
+            for (size_t i = 0; i < f.lights.light_count; ++i)
             {
-                const ShadeLight &light = f.lights[i];
+                const ShadeLight &light = f.lights.lights[i];
                 const real3 radiance = broadcast(light.radiance);
                 if (light.type == frame::LightType::Ambient)
                 {
@@ -630,7 +630,8 @@ namespace render::cpu::HWY_NAMESPACE
                     {
                         const f32v toward_facing = simd::select(through, simd::abs(facing), facing);
                         visibility = simd::select(
-                            reached, shadow_visibility(f, f.shadow_maps[light.shadow_map], p, toward, toward_facing),
+                            reached,
+                            shadow_visibility(f, f.lights.shadow_maps[light.shadow_map], p, toward, toward_facing),
                             f32v(0.0f)
                         );
                     }
@@ -644,7 +645,8 @@ namespace render::cpu::HWY_NAMESPACE
                     if (simd::any(reached))
                     {
                         visibility = simd::select(
-                            reached, shadow_visibility(f, f.shadow_maps[light.shadow_map], p, surface_normal, facing),
+                            reached,
+                            shadow_visibility(f, f.lights.shadow_maps[light.shadow_map], p, surface_normal, facing),
                             f32v(0.0f)
                         );
                     }
@@ -685,7 +687,7 @@ namespace render::cpu::HWY_NAMESPACE
         // mapping. With `Transmission` the diffuse lobe takes `t`'s weights.
         template <bool Transmission>
         real3 image_light(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const Surface &s,
             const Models &models,
             const real3 &v,
@@ -695,29 +697,29 @@ namespace render::cpu::HWY_NAMESPACE
             [[maybe_unused]] const Transmitted *t
         ) noexcept
         {
-            const ShadeEnvironment &env = *f.environment;
+            const ShadeEnvironment &env = *f.lights.environment;
             const real3 &n = s.normal;
             // The roughness alpha_of clamps to, which the table and the cube are read at.
             const f32v roughness = simd::max(s.roughness, f32v(0.03f));
             const real3 reflected = (n * (2.0f * wide::dot(n, v))) - v;
             constexpr auto last_level = static_cast<float>(prep::SPECULAR_LEVELS - 1);
             const real3 prefiltered =
-                environment::sample_cube(env, rotate(f.environment_rows, reflected), roughness * last_level);
+                environment::sample_cube(env, rotate(f.lights.environment_rows, reflected), roughness * last_level);
             f32v scale;
             f32v bias;
-            environment::brdf_lookup(f.brdf_table, f.brdf_size, n_dot_v, roughness, scale, bias);
-            const real3 turned = rotate(f.environment_rows, n);
+            environment::brdf_lookup(f.lights.brdf_table, f.lights.brdf_size, n_dot_v, roughness, scale, bias);
+            const real3 turned = rotate(f.lights.environment_rows, n);
             real3 irradiance = wide::sh_irradiance(sh9(env.sh), turned);
-            if (f.derived_map != scene::NONE)
+            if (f.lights.derived_map != scene::NONE)
             {
-                const ShadeShadowMap &map = f.shadow_maps[f.derived_map];
+                const ShadeShadowMap &map = f.lights.shadow_maps[f.lights.derived_map];
                 const f32v facing = wide::dot(surface_normal, -broadcast(map.travel));
                 irradiance = wide::split_irradiance(
                     irradiance, wide::sh_irradiance(sh9(env.ambient), turned),
                     shadow_visibility(f, map, p, surface_normal, facing)
                 );
             }
-            const f32v intensity(f.environment_intensity);
+            const f32v intensity(f.lights.environment_intensity);
             real3 light;
             if (models.model != Model::SpecularGlossiness)
             {
@@ -759,10 +761,10 @@ namespace render::cpu::HWY_NAMESPACE
         };
 
         // A run of covered pixels in row y from render pixel x0 on, whose ids start at `offset`.
-        Run row_run(const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y) noexcept
+        Run row_run(const FrameInputs &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y) noexcept
         {
-            return { .px = reconstruct::center_x(simd::lane_indices() + static_cast<int32_t>(x0), f.ndc_x),
-                     .py = f32v(reconstruct::center_y(y, f.ndc_y)),
+            return { .px = reconstruct::center_x(simd::lane_indices() + static_cast<int32_t>(x0), f.view.ndc_x),
+                     .py = f32v(reconstruct::center_y(y, f.view.ndc_y)),
                      .instance = tile.instance + offset,
                      .primitive = tile.primitive + offset,
                      .ao = tile.ao != nullptr ? tile.ao + offset : nullptr };
@@ -837,18 +839,18 @@ namespace render::cpu::HWY_NAMESPACE
         // The render-pixel offset from camera-relative point `p` to `p + ray` on screen, kept
         // within twice the render's larger side. It is 0 where the end's clip w is not above a
         // thousandth of the start's, so the end never projects from at or behind the eye.
-        wide::real2 refraction_offset(const ShadeFrame &f, const real3 &p, const real3 &ray) noexcept
+        wide::real2 refraction_offset(const FrameInputs &f, const real3 &p, const real3 &ray) noexcept
         {
             const auto clip = [&f](const real3 &q) SIMD_LAMBDA
             {
                 const auto row = [&q](const float(&r)[4]) SIMD_LAMBDA
                 { return (q.x * r[0]) + (q.y * r[1]) + (q.z * r[2]) + r[3]; };
-                return real3(row(f.clip_rows[0]), row(f.clip_rows[1]), row(f.clip_rows[2]));
+                return real3(row(f.view.clip_rows[0]), row(f.view.clip_rows[1]), row(f.view.clip_rows[2]));
             };
             const real3 entry = clip(p);
             const real3 exit = clip(p + ray);
-            const auto width = static_cast<float>(f.width);
-            const auto height = static_cast<float>(f.height);
+            const auto width = static_cast<float>(f.view.width);
+            const auto height = static_cast<float>(f.view.height);
             const f32v limit(2.0f * std::max(width, height));
             const wide::real2 a = pixel_of(entry, width, height);
             const wide::real2 b = pixel_of(exit, width, height);
@@ -865,13 +867,13 @@ namespace render::cpu::HWY_NAMESPACE
             f32v determinant;
         };
 
-        InstanceFrames instance_frames(const ShadeFrame &f, const std::array<uint64_t, LANES> &lane_keys) noexcept
+        InstanceFrames instance_frames(const FrameInputs &f, const std::array<uint64_t, LANES> &lane_keys) noexcept
         {
             alignas(LANE_ALIGN) float rows[3][3][LANES];
             alignas(LANE_ALIGN) float determinant[LANES];
             for (size_t i = 0; i < LANES; ++i)
             {
-                const ShadeInstance &in = f.instances[lane_keys[i] >> 32U];
+                const ShadeInstance &in = f.scene.instances[lane_keys[i] >> 32U];
                 for (size_t r = 0; r < 3; ++r)
                 {
                     for (size_t c = 0; c < 3; ++c)
@@ -894,7 +896,7 @@ namespace render::cpu::HWY_NAMESPACE
         // keeps the element's index without ELEMENT_PRIMITIVE, so the next run's pixel sets the
         // lane up again. Out of line, so the triangle loops compile as they do without elements.
         RASTERMINAL_NOINLINE void put_elements(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const Run &run,
             uint32_t elements,
             const std::array<uint64_t, LANES> &keys,
@@ -914,7 +916,7 @@ namespace render::cpu::HWY_NAMESPACE
             {
                 const auto i = static_cast<size_t>(std::countr_zero(elements));
                 const uint64_t key = keys[i];
-                const ShadeInstance &in = f.instances[key >> 32U];
+                const ShadeInstance &in = f.scene.instances[key >> 32U];
                 if (cache.key != key)
                 {
                     reconstruct::element_vertices(
@@ -927,8 +929,8 @@ namespace render::cpu::HWY_NAMESPACE
                     cache.key = key;
                 }
                 const reconstruct::Element &e = cache.element;
-                const float px = (ndc_x[i] + 1.0f) / f.ndc_x;
-                const float py = (1.0f - ndc_y[i]) / f.ndc_y;
+                const float px = (ndc_x[i] + 1.0f) / f.view.ndc_x;
+                const float py = (1.0f - ndc_y[i]) / f.view.ndc_y;
                 float b[3] = { 1.0f, 0.0f, 0.0f };
                 if (e.kind == ElementKind::Lines)
                 {
@@ -993,7 +995,7 @@ namespace render::cpu::HWY_NAMESPACE
         // variant compiles it into its own loop.
         template <uint32_t Slots, bool Colors>
         RASTERMINAL_ALWAYS_INLINE void load_lanes(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const Run &run,
             uint32_t covered,
             Lanes &lanes,
@@ -1013,7 +1015,7 @@ namespace render::cpu::HWY_NAMESPACE
                 const uint32_t instance = run.instance[from];
                 const uint32_t primitive = run.primitive[from];
                 keys[i] = (uint64_t{ instance } << 32U) | primitive;
-                materials[i] = f.instances[instance].material;
+                materials[i] = f.scene.instances[instance].material;
                 if (lane_keys[i] == keys[i])
                 {
                     continue;
@@ -1026,7 +1028,7 @@ namespace render::cpu::HWY_NAMESPACE
                 changed |= 1u << i;
                 // Every vertex attribute setup() reads, so that the cache misses of the run's
                 // triangles overlap instead of each setup waiting on its own.
-                const ShadeInstance &in = f.instances[instance];
+                const ShadeInstance &in = f.scene.instances[instance];
                 const uint32_t *index = in.indices + (size_t{ primitive } * 3);
                 for (size_t k = 0; k < 3; ++k)
                 {
@@ -1059,13 +1061,13 @@ namespace render::cpu::HWY_NAMESPACE
                 const uint64_t key = keys[i];
                 if (key != cached_key)
                 {
-                    setup(f.instances[key >> 32U], static_cast<uint32_t>(key), Slots, cached);
+                    setup(f.scene.instances[key >> 32U], static_cast<uint32_t>(key), Slots, cached);
                     cached_key = key;
                 }
                 put<Colors>(lanes, i, cached);
                 if (opacity != nullptr)
                 {
-                    put_opacity(*opacity, i, f.instances[key >> 32U], static_cast<uint32_t>(key));
+                    put_opacity(*opacity, i, f.scene.instances[key >> 32U], static_cast<uint32_t>(key));
                 }
                 lane_keys[i] = key;
             }
@@ -1110,7 +1112,7 @@ namespace render::cpu::HWY_NAMESPACE
         // of the shading shade_tile calls, which slowed opaque scenes.
         template <uint32_t Compiled, bool Flat>
         real3 shade_run(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const Run &run,
             uint32_t covered,
             Lanes &lanes,
@@ -1124,8 +1126,8 @@ namespace render::cpu::HWY_NAMESPACE
             std::array<const ShadeMaterial *, LANES> materials{};
             load_lanes<ALL_SLOTS, true>(f, run, covered, lanes, lane_keys, cached, cached_key, out.lanes, materials);
 
-            const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
-            const LayerInputs in{ &bc, &lanes, f.srgb_table };
+            const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.view.ndc_x, f.view.ndc_y);
+            const LayerInputs in{ &bc, &lanes, f.scene.srgb_table };
 
             const real3 p(at(bc, lanes.position[0]), at(bc, lanes.position[1]), at(bc, lanes.position[2]));
             const Normals normals = normals_of<Flat>(lanes, bc);
@@ -1154,7 +1156,7 @@ namespace render::cpu::HWY_NAMESPACE
                 {
                     group |= materials[i] == m ? (pending & (1u << i)) : 0u;
                 }
-                const Surface s = evaluate(*m, bc, lanes, f.srgb_table, n, frame_normal);
+                const Surface s = evaluate(*m, bc, lanes, f.scene.srgb_table, n, frame_normal);
                 surface = group == covered ? s : merge(lanes_of(group), s, surface);
                 glossy |= m->specular_glossiness ? group : 0u;
                 unlit |= m->unlit ? group : 0u;
@@ -1189,7 +1191,7 @@ namespace render::cpu::HWY_NAMESPACE
                 surface.occlusion = simd::min(surface.occlusion, ao_of(run.ao));
             }
 
-            const real3 v = f.orthographic ? broadcast(f.toward_eye) : wide::normalize(-p);
+            const real3 v = f.view.orthographic ? broadcast(f.view.toward_eye) : wide::normalize(-p);
             const f32v n_dot_v = wide::clamp(wide::dot(surface.normal, v), 1e-4f, 1.0f);
             Models models;
             const uint32_t lit = covered & ~unlit;
@@ -1220,7 +1222,7 @@ namespace render::cpu::HWY_NAMESPACE
                 }
                 through.exit = p + ray;
                 radiance = surface.emissive + direct_light<true>(f, surface, models, v, p, n, n_dot_v, &through);
-                if (f.image_light)
+                if (f.lights.image_light)
                 {
                     radiance = radiance + image_light<true>(f, surface, models, v, p, n, n_dot_v, &through);
                 }
@@ -1231,7 +1233,7 @@ namespace render::cpu::HWY_NAMESPACE
                     const f32v clamped = simd::max(surface.roughness, f32v(0.03f));
                     f32v scale;
                     f32v bias;
-                    environment::brdf_lookup(f.brdf_table, f.brdf_size, n_dot_v, clamped, scale, bias);
+                    environment::brdf_lookup(f.lights.brdf_table, f.lights.brdf_size, n_dot_v, clamped, scale, bias);
                     const real3 tint = surface.base_color * wide::volume_attenuation(
                                                                 through.layers.attenuation_color,
                                                                 through.layers.attenuation_distance, through.layers.path
@@ -1252,7 +1254,7 @@ namespace render::cpu::HWY_NAMESPACE
             else
             {
                 radiance = surface.emissive + direct_light<false>(f, surface, models, v, p, n, n_dot_v, nullptr);
-                if (f.image_light)
+                if (f.lights.image_light)
                 {
                     radiance = radiance + image_light<false>(f, surface, models, v, p, n, n_dot_v, nullptr);
                 }
@@ -1274,7 +1276,7 @@ namespace render::cpu::HWY_NAMESPACE
             return unlit == 0 ? radiance : wide::select(lanes_of(unlit), surface.base_color, radiance);
         }
 
-        // The matcap texels (ShadeFrame::matcap) at `uv` with Vulkan's bilinear filter and clamped
+        // The matcap texels (StylePart::matcap) at `uv` with Vulkan's bilinear filter and clamped
         // edges: texel (i, j) has its center at ((i + 0.5) / MATCAP_SIZE, (j + 0.5) / MATCAP_SIZE).
         wide::real2 matcap_at(const float *matcap, const wide::real2 &uv) noexcept
         {
@@ -1306,8 +1308,8 @@ namespace render::cpu::HWY_NAMESPACE
             return { channel(0), channel(1) };
         }
 
-        // The Solid albedo of the lanes whose keys are `lane_keys` (ShadeFrame::solid_colors).
-        real3 solid_albedo(const ShadeFrame &f, const std::array<uint64_t, LANES> &lane_keys) noexcept
+        // The Solid albedo of the lanes whose keys are `lane_keys` (StylePart::solid_colors).
+        real3 solid_albedo(const FrameInputs &f, const std::array<uint64_t, LANES> &lane_keys) noexcept
         {
             alignas(LANE_ALIGN) std::array<int32_t, LANES> first{};
             for (size_t i = 0; i < first.size(); ++i)
@@ -1315,15 +1317,15 @@ namespace render::cpu::HWY_NAMESPACE
                 first[i] = static_cast<int32_t>(lane_keys[i] >> 32U) * 3;
             }
             const i32v color = simd::load(first.data());
-            return { simd::gather(f.solid_colors, color), simd::gather(f.solid_colors, color + 1),
-                     simd::gather(f.solid_colors, color + 2) };
+            return { simd::gather(f.style.solid_colors, color), simd::gather(f.style.solid_colors, color + 1),
+                     simd::gather(f.style.solid_colors, color + 2) };
         }
 
         // The Solid radiance of the lanes load_lanes put into `lanes`, their albedo from
-        // ShadeFrame::solid_colors. Inlined by force, as normals_of is.
+        // StylePart::solid_colors. Inlined by force, as normals_of is.
         template <ShadeStyle Style, bool Flat>
         RASTERMINAL_ALWAYS_INLINE real3 solid_radiance(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const Run &run,
             const Lanes &lanes,
             const Barycentrics &bc,
@@ -1336,16 +1338,17 @@ namespace render::cpu::HWY_NAMESPACE
             if constexpr (Style == ShadeStyle::SolidStudio)
             {
                 const real3 p(at(bc, lanes.position[0]), at(bc, lanes.position[1]), at(bc, lanes.position[2]));
-                const real3 v = f.orthographic ? broadcast(f.toward_eye) : wide::normalize(-p);
+                const real3 v = f.view.orthographic ? broadcast(f.view.toward_eye) : wide::normalize(-p);
                 const f32v ao = run.ao != nullptr ? ao_of(run.ao) : f32v(1.0f);
                 t = wide::studio_terms(
-                    n, v, broadcast(f.rig[0]), broadcast(f.rig[1]), broadcast(f.rig[2]), broadcast(f.rig[3]), ao
+                    n, v, broadcast(f.style.rig[0]), broadcast(f.style.rig[1]), broadcast(f.style.rig[2]),
+                    broadcast(f.style.rig[3]), ao
                 );
             }
             else
             {
                 static_assert(Style == ShadeStyle::SolidMatcap);
-                t = matcap_at(f.matcap, wide::matcap_uv(rotate(f.view_rows, n)));
+                t = matcap_at(f.style.matcap, wide::matcap_uv(rotate(f.view.rows, n)));
             }
             return (albedo * t.x) + real3(t.y, t.y, t.y);
         }
@@ -1358,7 +1361,7 @@ namespace render::cpu::HWY_NAMESPACE
         // white unless it is the material's.
         template <ShadeStyle Style, bool Flat, bool Fragments>
         real3 shade_styled(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const Run &run,
             uint32_t covered,
             Lanes &lanes,
@@ -1375,7 +1378,7 @@ namespace render::cpu::HWY_NAMESPACE
             load_lanes<base ? BASE_COLOR_BIT | (Fragments ? transmission_bit : 0u) : 0u, base>(
                 f, run, covered, lanes, lane_keys, cached, cached_key, Fragments ? out.lanes : nullptr, materials
             );
-            const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
+            const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.view.ndc_x, f.view.ndc_y);
             real3 color(0.0f);
             if constexpr (!unlit)
             {
@@ -1402,7 +1405,7 @@ namespace render::cpu::HWY_NAMESPACE
                     real3 b(0.0f);
                     if (taken != 0)
                     {
-                        b = base_color_of(*m, bc, lanes, f.srgb_table);
+                        b = base_color_of(*m, bc, lanes, f.scene.srgb_table);
                         color = taken == covered ? b : wide::select(lanes_of(taken), b, color);
                     }
                     if constexpr (Fragments)
@@ -1410,13 +1413,13 @@ namespace render::cpu::HWY_NAMESPACE
                         const uint32_t through = group & out.transmissive;
                         if (out.weight != nullptr && through != 0 && (m->layer_mask & TRANSMISSION_LAYER) != 0)
                         {
-                            const f32v t = TransmissionHooks::factor(*m, { &bc, &lanes, f.srgb_table });
+                            const f32v t = TransmissionHooks::factor(*m, { &bc, &lanes, f.scene.srgb_table });
                             real3 albedo(1.0f);
                             if constexpr (unlit)
                             {
                                 albedo = b;
                             }
-                            else if (f.material_colors)
+                            else if (f.style.material_colors)
                             {
                                 albedo = solid_albedo(f, lane_keys);
                             }
@@ -1455,7 +1458,7 @@ namespace render::cpu::HWY_NAMESPACE
         // the triangle: lanes without geometry repeat the first covered lane, and only
         // lanes whose triangle changed are set up, as in load_lanes.
         void load_edges(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const Run &run,
             uint32_t covered,
             Lanes &lanes,
@@ -1481,7 +1484,7 @@ namespace render::cpu::HWY_NAMESPACE
                     elements |= 1u << i;
                     continue;
                 }
-                const ShadeInstance &in = f.instances[instance];
+                const ShadeInstance &in = f.scene.instances[instance];
                 float edge[3][3];
                 reconstruct::clip_edges(in, in.indices + (size_t{ primitive } * 3), edge);
                 for (size_t k = 0; k < 3; ++k)
@@ -1506,7 +1509,7 @@ namespace render::cpu::HWY_NAMESPACE
         // shading out of line. Inlined by force, as normals_of is.
         template <frame::Inspect View, bool Flat>
         RASTERMINAL_ALWAYS_INLINE real3 view_color(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const Run &run,
             uint32_t covered,
             Lanes &lanes,
@@ -1519,13 +1522,13 @@ namespace render::cpu::HWY_NAMESPACE
             if constexpr (View == frame::Inspect::UvChecker)
             {
                 load_edges(f, run, covered, lanes, lane_keys, cached.element);
-                const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
+                const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.view.ndc_x, f.view.ndc_y);
                 alignas(LANE_ALIGN) float u[3][LANES] = {};
                 alignas(LANE_ALIGN) float v[3][LANES] = {};
                 uint32_t mapped = 0;
                 for (size_t i = 0; i < LANES; ++i)
                 {
-                    const ShadeInstance &in = f.instances[lane_keys[i] >> 32U];
+                    const ShadeInstance &in = f.scene.instances[lane_keys[i] >> 32U];
                     if (in.uv0 == nullptr)
                     {
                         continue;
@@ -1580,7 +1583,7 @@ namespace render::cpu::HWY_NAMESPACE
                 static_assert(base || View == frame::Inspect::Normals);
                 std::array<const ShadeMaterial *, LANES> materials{};
                 load_lanes<ALL_SLOTS, true>(f, run, covered, lanes, lane_keys, cached, cached_key, nullptr, materials);
-                const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
+                const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.view.ndc_x, f.view.ndc_y);
                 // The base color reads no normal.
                 Normals normals{ real3(0.0f), real3(0.0f) };
                 if constexpr (!base)
@@ -1591,7 +1594,7 @@ namespace render::cpu::HWY_NAMESPACE
                     materials, covered,
                     [&](const ShadeMaterial &m, uint32_t group) SIMD_LAMBDA
                     {
-                        const Surface s = evaluate(m, bc, lanes, f.srgb_table, normals.unit, normals.mesh);
+                        const Surface s = evaluate(m, bc, lanes, f.scene.srgb_table, normals.unit, normals.mesh);
                         const real3 c = base ? s.base_color : wide::normal_view_color(s.normal);
                         color = group == covered ? c : wide::select(lanes_of(group), c, color);
                     }
@@ -1607,7 +1610,7 @@ namespace render::cpu::HWY_NAMESPACE
         // run's triangles, whose keys are in `lane_keys`. Out of line, so every variant shares one
         // copy.
         RASTERMINAL_NOINLINE void put_overlay(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const Run &run,
             uint32_t drawn,
             const Lanes &lanes,
@@ -1624,17 +1627,17 @@ namespace render::cpu::HWY_NAMESPACE
                 c = *view;
                 a = f32v(1.0f);
             }
-            if (f.highlight || f.edges)
+            if (f.overlay.highlight || f.overlay.edges)
             {
                 alignas(LANE_ALIGN) std::array<float, LANES> winding{};
                 alignas(LANE_ALIGN) std::array<int32_t, LANES> masks{};
                 for (size_t i = 0; i < LANES; ++i)
                 {
-                    const ShadeInstance &in = f.instances[lane_keys[i] >> 32U];
+                    const ShadeInstance &in = f.scene.instances[lane_keys[i] >> 32U];
                     winding[i] = in.winding;
                     masks[i] = in.edge_masks != nullptr ? in.edge_masks[static_cast<uint32_t>(lane_keys[i])] : 0;
                 }
-                if (f.highlight)
+                if (f.overlay.highlight)
                 {
                     // The edge functions' sum at the pixel center has the sign of the clip-space
                     // determinant (reconstruct::clip_edges) wherever the triangle is visible, so
@@ -1654,11 +1657,11 @@ namespace render::cpu::HWY_NAMESPACE
                     c = wide::select(back, tint + (c * (1.0f - coverage)), c);
                     a = simd::select(back, coverage + (a * (1.0f - coverage)), a);
                 }
-                if (f.edges)
+                if (f.overlay.edges)
                 {
-                    const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.ndc_x, f.ndc_y);
+                    const Barycentrics bc = barycentrics(lanes, run.px, run.py, f.view.ndc_x, f.view.ndc_y);
                     const i32v mask = simd::load(masks.data());
-                    const f32v half(f.edge_half_width);
+                    const f32v half(f.overlay.edge_half_width);
                     f32v e(0.0f);
                     for (size_t i = 0; i < 3; ++i)
                     {
@@ -1669,7 +1672,7 @@ namespace render::cpu::HWY_NAMESPACE
                             wide::line_coverage(wide::edge_distance(bc.b[k], bc.dx[k], bc.dy[k]), half);
                         e = simd::select((mask & static_cast<int32_t>(1u << i)) != 0, simd::max(e, coverage), e);
                     }
-                    c = (broadcast(f.edge_color) * e) + (c * (1.0f - e));
+                    c = (broadcast(f.overlay.edge_color) * e) + (c * (1.0f - e));
                     a = e + (a * (1.0f - e));
                 }
             }
@@ -1693,10 +1696,10 @@ namespace render::cpu::HWY_NAMESPACE
         // start at `offset`: every light and the environment weigh in with the luminance of their
         // irradiance on the plane, and ambient occlusion `ao` darkens the indirect share.
         f32v ground_transmittance(
-            const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y, const f32v &ao
+            const FrameInputs &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y, const f32v &ao
         ) noexcept
         {
-            const ShadeInstance &ground = *f.ground;
+            const ShadeInstance &ground = *f.lights.ground;
             float edge[2][3][3];
             reconstruct::clip_edges(ground, ground.indices, edge[0]);
             reconstruct::clip_edges(ground, ground.indices + 3, edge[1]);
@@ -1714,33 +1717,35 @@ namespace render::cpu::HWY_NAMESPACE
                 const vec3 &b = ground.positions[ground.indices[3 + k]];
                 corner[k] = wide::select(second, real3(b.x, b.y, b.z), real3(a.x, a.y, a.z));
             }
-            const f32v px = reconstruct::center_x(simd::lane_indices() + static_cast<int32_t>(x0), f.ndc_x);
-            const f32v py(reconstruct::center_y(y, f.ndc_y));
-            const Barycentrics bc = reconstruct::barycentrics(cx, cy, c, px, py, f.ndc_x, f.ndc_y);
+            const f32v px = reconstruct::center_x(simd::lane_indices() + static_cast<int32_t>(x0), f.view.ndc_x);
+            const f32v py(reconstruct::center_y(y, f.view.ndc_y));
+            const Barycentrics bc = reconstruct::barycentrics(cx, cy, c, px, py, f.view.ndc_x, f.view.ndc_y);
             const real3 p = (corner[0] * bc.b[0]) + (corner[1] * bc.b[1]) + (corner[2] * bc.b[2]);
             const real3 up(0.0f, 1.0f, 0.0f);
             f32v indirect(0.0f);
             f32v direct(0.0f);
             f32v total(0.0f);
-            if (f.environment != nullptr)
+            if (f.lights.environment != nullptr)
             {
-                const real3 turned = rotate(f.environment_rows, up);
-                const f32v intensity(f.environment_intensity);
-                const f32v full = wide::ground_weight(wide::sh_irradiance(sh9(f.environment->sh), turned)) * intensity;
+                const real3 turned = rotate(f.lights.environment_rows, up);
+                const f32v intensity(f.lights.environment_intensity);
+                const f32v full =
+                    wide::ground_weight(wide::sh_irradiance(sh9(f.lights.environment->sh), turned)) * intensity;
                 indirect = full;
                 total = full;
-                if (f.derived_map != scene::NONE)
+                if (f.lights.derived_map != scene::NONE)
                 {
-                    const ShadeShadowMap &map = f.shadow_maps[f.derived_map];
+                    const ShadeShadowMap &map = f.lights.shadow_maps[f.lights.derived_map];
                     const f32v ambient =
-                        wide::ground_weight(wide::sh_irradiance(sh9(f.environment->ambient), turned)) * intensity;
+                        wide::ground_weight(wide::sh_irradiance(sh9(f.lights.environment->ambient), turned)) *
+                        intensity;
                     const f32v facing(-map.travel[1]);
                     indirect = ambient + ((full - ambient) * shadow_visibility(f, map, p, up, facing));
                 }
             }
-            for (size_t i = 0; i < f.light_count; ++i)
+            for (size_t i = 0; i < f.lights.light_count; ++i)
             {
-                const ShadeLight &light = f.lights[i];
+                const ShadeLight &light = f.lights.lights[i];
                 if (light.type == frame::LightType::Ambient)
                 {
                     // Shading lights the diffuse albedo by an ambient light's radiance itself, as a
@@ -1761,7 +1766,7 @@ namespace render::cpu::HWY_NAMESPACE
                 f32v visibility(1.0f);
                 if (light.shadow_map != scene::NONE)
                 {
-                    visibility = shadow_visibility(f, f.shadow_maps[light.shadow_map], p, up, facing);
+                    visibility = shadow_visibility(f, f.lights.shadow_maps[light.shadow_map], p, up, facing);
                 }
                 direct = direct + (weight * visibility);
                 total = total + weight;
@@ -1771,9 +1776,9 @@ namespace render::cpu::HWY_NAMESPACE
 
         // Whether the tile's pixels show a material with a layer of OPAQUE_LAYERS, without a look
         // at the pixels when the frame's materials have none.
-        bool tile_layered(const ShadeFrame &f, const TileJob &tile, uint32_t rows) noexcept
+        bool tile_layered(const FrameInputs &f, const TileJob &tile, uint32_t rows) noexcept
         {
-            if ((f.layer_mask & OPAQUE_LAYERS) == 0)
+            if ((f.scene.layer_mask & OPAQUE_LAYERS) == 0)
             {
                 return false;
             }
@@ -1784,7 +1789,7 @@ namespace render::cpu::HWY_NAMESPACE
                 if (instance != last && instance != NO_GEOMETRY && instance != GROUND_INSTANCE)
                 {
                     last = instance;
-                    if ((f.instances[instance].material->layer_mask & OPAQUE_LAYERS) != 0)
+                    if ((f.scene.instances[instance].material->layer_mask & OPAQUE_LAYERS) != 0)
                     {
                         return true;
                     }
@@ -1797,9 +1802,9 @@ namespace render::cpu::HWY_NAMESPACE
         // GCC keeps a function this large out of line even where it has one caller.
         template <ShadeStyle Style, bool Flat>
         RASTERMINAL_ALWAYS_INLINE void
-        shade_rows(const ShadeFrame &frame, const TileJob &tile, const TilePlanes &planes) noexcept
+        shade_rows(const FrameInputs &frame, const TileJob &tile, const TilePlanes &planes) noexcept
         {
-            const uint32_t end_y = tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y;
+            const uint32_t end_y = tile.y + TILE_SIZE < frame.view.height ? TILE_SIZE : frame.view.height - tile.y;
             // The triangle each lane of `lanes` holds and the last one set up, by (instance,
             // primitive) key; no pixel has the all-ones key.
             Lanes lanes{};
@@ -1823,7 +1828,7 @@ namespace render::cpu::HWY_NAMESPACE
                         continue;
                     }
                     const m32v on_ground = ids == simd::u32v(GROUND_INSTANCE);
-                    const uint32_t ground = frame.ground != nullptr ? simd::bitmask(on_ground) : 0u;
+                    const uint32_t ground = frame.lights.ground != nullptr ? simd::bitmask(on_ground) : 0u;
                     const uint32_t drawn = covered & ~ground;
                     real3 l(0.0f);
                     if (drawn != 0)
@@ -1899,7 +1904,7 @@ namespace render::cpu::HWY_NAMESPACE
         // style shades with every layer's hooks.
         template <ShadeStyle Style, bool Flat>
         RASTERMINAL_ALWAYS_INLINE void
-        shade_fragment_runs(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept
+        shade_fragment_runs(const FrameInputs &frame, const TileJob &tile, FragmentArena &arena) noexcept
         {
             Lanes lanes{};
             std::array<uint64_t, LANES> lane_keys{};
@@ -1929,8 +1934,8 @@ namespace render::cpu::HWY_NAMESPACE
                     out.transmissive |= mode == prep::BlendMode::Transmission ? 1u << l : 0u;
                 }
                 // NDC y as reconstruct::center_y computes it, per lane.
-                const Run run{ .px = reconstruct::center_x(simd::load(x.data()), frame.ndc_x),
-                               .py = 1.0f - ((simd::to_f32(simd::load(y.data())) + 0.5f) * frame.ndc_y),
+                const Run run{ .px = reconstruct::center_x(simd::load(x.data()), frame.view.ndc_x),
+                               .py = 1.0f - ((simd::to_f32(simd::load(y.data())) + 0.5f) * frame.view.ndc_y),
                                .instance = instance.data(),
                                .primitive = primitive.data() };
                 const uint32_t covered = (1u << lanes_used) - 1;
@@ -1992,7 +1997,7 @@ namespace render::cpu::HWY_NAMESPACE
                 {
                     const auto l = static_cast<size_t>(std::countr_zero(through));
                     Fragment &fragment = arena.fragments[first + l];
-                    const ShadeMaterial &m = *frame.instances[fragment.instance].material;
+                    const ShadeMaterial &m = *frame.scene.instances[fragment.instance].material;
                     // The coverage of the material's mode; a masked fragment below its cutoff, or
                     // with NaN opacity, covers nothing and composites as no fragment.
                     float a = fragment.color[3];
@@ -2021,14 +2026,14 @@ namespace render::cpu::HWY_NAMESPACE
         // each tile variant by its symbol.
         template <ShadeStyle Style, bool Flat>
         RASTERMINAL_NOINLINE void
-        shade_tile_variant(const ShadeFrame &frame, const TileJob &tile, const TilePlanes &planes) noexcept
+        shade_tile_variant(const FrameInputs &frame, const TileJob &tile, const TilePlanes &planes) noexcept
         {
             shade_rows<Style, Flat>(frame, tile, planes);
         }
 
         template <ShadeStyle Style, bool Flat>
         RASTERMINAL_NOINLINE void
-        shade_fragments_variant(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept
+        shade_fragments_variant(const FrameInputs &frame, const TileJob &tile, FragmentArena &arena) noexcept
         {
             shade_fragment_runs<Style, Flat>(frame, tile, arena);
         }
@@ -2039,10 +2044,10 @@ namespace render::cpu::HWY_NAMESPACE
         // no radiance, and the ground its transmittance.
         template <frame::Inspect View, bool Flat>
         RASTERMINAL_NOINLINE void
-        overlay_rows(const ShadeFrame &frame, const TileJob &tile, const TilePlanes &planes) noexcept
+        overlay_rows(const FrameInputs &frame, const TileJob &tile, const TilePlanes &planes) noexcept
         {
             constexpr bool view = View != frame::Inspect::None;
-            const uint32_t end_y = tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y;
+            const uint32_t end_y = tile.y + TILE_SIZE < frame.view.height ? TILE_SIZE : frame.view.height - tile.y;
             Lanes lanes{};
             std::array<uint64_t, LANES> lane_keys{};
             lane_keys.fill(~uint64_t{ 0 });
@@ -2068,7 +2073,7 @@ namespace render::cpu::HWY_NAMESPACE
                         continue;
                     }
                     const m32v on_ground = ids == simd::u32v(GROUND_INSTANCE);
-                    const uint32_t ground = frame.ground != nullptr ? simd::bitmask(on_ground) : 0u;
+                    const uint32_t ground = frame.lights.ground != nullptr ? simd::bitmask(on_ground) : 0u;
                     const uint32_t drawn = covered & ~ground;
                     if (drawn != 0)
                     {
@@ -2140,7 +2145,7 @@ namespace render::cpu::HWY_NAMESPACE
         // width, for the tile at render pixel (tile_x, tile_y). Returns a bit per lane whose segment
         // the scalar setup keeps and whose quad's bounds reach a pixel of the tile.
         uint32_t wire_lanes(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const float (&rows)[4][4],
             float half,
             uint32_t count,
@@ -2149,8 +2154,8 @@ namespace render::cpu::HWY_NAMESPACE
             WireLanes &l
         ) noexcept
         {
-            const auto width = static_cast<float>(f.width);
-            const auto height = static_cast<float>(f.height);
+            const auto width = static_cast<float>(f.view.width);
+            const auto height = static_cast<float>(f.view.height);
             f32v a[4];
             f32v b[4];
             {
@@ -2259,8 +2264,8 @@ namespace render::cpu::HWY_NAMESPACE
             const i32v top = simd::min(simd::min(sy[0], sy[1]), simd::min(sy[2], sy[3]));
             const i32v bottom = simd::max(simd::max(sy[0], sy[1]), simd::max(sy[2], sy[3]));
             constexpr auto last_pixel = static_cast<int32_t>(TILE_SIZE - 1);
-            const auto frame_x = static_cast<int32_t>(f.width) - 1 - tile_x;
-            const auto frame_y = static_cast<int32_t>(f.height) - 1 - tile_y;
+            const auto frame_x = static_cast<int32_t>(f.view.width) - 1 - tile_x;
+            const auto frame_y = static_cast<int32_t>(f.view.height) - 1 - tile_y;
             const i32v x0 = simd::max(((left - SUBPIXEL_HALF + SUBPIXEL_ONE - 1) >> 8) - tile_x, i32v(0));
             const i32v x1 = simd::min(((right - SUBPIXEL_HALF) >> 8) - tile_x, i32v(std::min(frame_x, last_pixel)));
             const i32v y0 = simd::max(((top - SUBPIXEL_HALF + SUBPIXEL_ONE - 1) >> 8) - tile_y, i32v(0));
@@ -2395,7 +2400,7 @@ namespace render::cpu::HWY_NAMESPACE
         // coverage alone and the color planes follow from it, which changes only rounding. Runs of
         // up to LANES entries of one draw-instance are set up together.
         RASTERMINAL_NOINLINE void
-        wire_rows(const ShadeFrame &frame, const TileJob &tile, const TilePlanes &planes) noexcept
+        wire_rows(const FrameInputs &frame, const TileJob &tile, const TilePlanes &planes) noexcept
         {
             float *coverage = planes[Plane::OverlayCoverage];
             for (size_t i = 0; i < TILE_PIXELS; i += LANES)
@@ -2444,8 +2449,9 @@ namespace render::cpu::HWY_NAMESPACE
                             break;
                         }
                     }
-                    const uint32_t drawn =
-                        wire_lanes(frame, frame.instances[instance].clip_rows, draw.half, count, tile_x, tile_y, lanes);
+                    const uint32_t drawn = wire_lanes(
+                        frame, frame.scene.instances[instance].clip_rows, draw.half, count, tile_x, tile_y, lanes
+                    );
                     const f32v half(draw.half);
                     for (uint32_t bits = drawn; bits != 0; bits &= bits - 1)
                     {
@@ -2453,7 +2459,7 @@ namespace render::cpu::HWY_NAMESPACE
                     }
                 }
             }
-            const real3 color = broadcast(frame.wire_color);
+            const real3 color = broadcast(frame.overlay.wire_color);
             for (size_t i = 0; i < TILE_PIXELS; i += LANES)
             {
                 const f32v a = simd::loadu(coverage + i);
@@ -2467,9 +2473,9 @@ namespace render::cpu::HWY_NAMESPACE
     // An inspection view, or else the style and flat shading, pick the variant per tile, and edges
     // and the back-face highlight add the overlay pass, or the Wireframe style its lines. Unlit and
     // the base color and UV checker views have no flat variant, as they read no shading normal.
-    void shade_tile(const ShadeFrame &frame, const TileJob &tile, const TilePlanes &planes) noexcept
+    void shade_tile(const FrameInputs &frame, const TileJob &tile, const TilePlanes &planes) noexcept
     {
-        switch (frame.inspect)
+        switch (frame.overlay.inspect)
         {
         case frame::Inspect::None:
             break;
@@ -2477,7 +2483,7 @@ namespace render::cpu::HWY_NAMESPACE
             overlay_rows<frame::Inspect::BaseColor, false>(frame, tile, planes);
             return;
         case frame::Inspect::Normals:
-            if (frame.flat_shading)
+            if (frame.style.flat_shading)
             {
                 overlay_rows<frame::Inspect::Normals, true>(frame, tile, planes);
             }
@@ -2490,8 +2496,8 @@ namespace render::cpu::HWY_NAMESPACE
             overlay_rows<frame::Inspect::UvChecker, false>(frame, tile, planes);
             return;
         }
-        const bool flat = frame.flat_shading;
-        switch (frame.style)
+        const bool flat = frame.style.flat_shading;
+        switch (frame.style.shading)
         {
         case ShadeStyle::Pbr:
             if (flat)
@@ -2527,7 +2533,7 @@ namespace render::cpu::HWY_NAMESPACE
             shade_tile_variant<ShadeStyle::Unlit, false>(frame, tile, planes);
             break;
         }
-        if (frame.wire)
+        if (frame.overlay.wire)
         {
             // Null in a tile no Wireframe segment reaches (tile_runner.cpp).
             if (planes[Plane::OverlayR] != nullptr)
@@ -2535,16 +2541,16 @@ namespace render::cpu::HWY_NAMESPACE
                 wire_rows(frame, tile, planes);
             }
         }
-        else if (frame.overlay)
+        else if (frame.overlay.on)
         {
             overlay_rows<frame::Inspect::None, false>(frame, tile, planes);
         }
     }
 
-    void shade_fragments(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept
+    void shade_fragments(const FrameInputs &frame, const TileJob &tile, FragmentArena &arena) noexcept
     {
-        const bool flat = frame.flat_shading;
-        switch (frame.style)
+        const bool flat = frame.style.flat_shading;
+        switch (frame.style.shading)
         {
         case ShadeStyle::Pbr:
             if (flat)
@@ -2681,11 +2687,15 @@ namespace render::cpu::HWY_NAMESPACE
     // W adds Tf a S and scales Tf by (1 - a) + a W; then L = Lf + Tf L and T = Tf T. There is no
     // early exit on opacity, so every fragment counts whatever the depth of the pixel's list.
     bool resolve_fragments(
-        const ShadeFrame &frame, const TileJob &tile, const FragmentArena &arena, const TilePlanes &planes, Resolve mode
+        const FrameInputs &frame,
+        const TileJob &tile,
+        const FragmentArena &arena,
+        const TilePlanes &planes,
+        Resolve mode
     ) noexcept
     {
         const uint32_t end_y =
-            std::min(arena.row_end, tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y);
+            std::min(arena.row_end, tile.y + TILE_SIZE < frame.view.height ? TILE_SIZE : frame.view.height - tile.y);
         // Pixels without geometry hold no radiance from shade_tile (it skips their runs); they
         // start at L = 0, T = 1 here, and every pixel of the arena's rows gets the per-channel
         // planes. The backdrop's depth starts at the opaque depth.
@@ -2781,7 +2791,7 @@ namespace render::cpu::HWY_NAMESPACE
                 // Masked glass below its cutoff is no fragment, as the GPU appends no node for it:
                 // its depth is not the backdrop's.
                 if (blend_mode == prep::BlendMode::Transmission && a == 0.0f &&
-                    frame.instances[f.instance].material->coverage == prep::AlphaClass::Mask)
+                    frame.scene.instances[f.instance].material->coverage == prep::AlphaClass::Mask)
                 {
                     continue;
                 }

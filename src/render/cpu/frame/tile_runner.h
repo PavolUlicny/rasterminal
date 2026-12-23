@@ -27,13 +27,13 @@ namespace render::cpu
 
     // Tile `tile` of the front end's last run, drawn into `targets`.
     [[nodiscard]] TileJob
-    tile_job(const FrontEnd &front_end, size_t tile, TileTargets &targets, const ShadeFrame &shade) noexcept;
+    tile_job(const FrontEnd &front_end, size_t tile, TileTargets &targets, const FrameInputs &inputs) noexcept;
 
     // What the steps of one frame read.
     struct FrameJob
     {
         const FramePlan *plan = nullptr;
-        const ShadeFrame *shade = nullptr; // with the backdrop when the plan refracts
+        const FrameInputs *inputs = nullptr; // with the backdrop when the plan refracts
         const FrontEnd *front_end = nullptr;
         const AoFrame *ao = nullptr; // set when the plan is occluded
     };
@@ -89,7 +89,7 @@ namespace render::cpu
         // Rasters the tile's transparent fragments against tile.depth, shades them and resolves them
         // as `mode` says over what shade_tile wrote to `planes`, unless the tile has none.
         Resolved transparency(
-            const ShadeFrame &shade, const TileJob &tile, const TilePlanes &planes, SlotScratch &scratch, Resolve mode
+            const FrameInputs &inputs, const TileJob &tile, const TilePlanes &planes, SlotScratch &scratch, Resolve mode
         ) const;
 
         platform::ThreadPool &m_pool;

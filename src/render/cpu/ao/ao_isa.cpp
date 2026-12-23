@@ -87,7 +87,7 @@ namespace render::cpu::HWY_NAMESPACE
         // interpolated normal is that one exactly; `cached` keeps the element last rebuilt by key.
         // Out of line, so the triangle loop compiles as it does without elements.
         RASTERMINAL_NOINLINE void put_element(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             uint64_t key,
             float px,
             float py,
@@ -99,7 +99,7 @@ namespace render::cpu::HWY_NAMESPACE
         {
             if (cached_key != key)
             {
-                const ShadeInstance &in = f.instances[key >> 32U];
+                const ShadeInstance &in = f.scene.instances[key >> 32U];
                 uint32_t v[2];
                 reconstruct::element_vertices(
                     in.element, in.indices, static_cast<uint32_t>(key) & ~ELEMENT_PRIMITIVE, v
@@ -225,7 +225,7 @@ namespace render::cpu::HWY_NAMESPACE
         }
     } // namespace
 
-    void ao_prepass_tile(const ShadeFrame &frame, const AoFrame &ao, const TileJob &job) noexcept
+    void ao_prepass_tile(const FrameInputs &frame, const AoFrame &ao, const TileJob &job) noexcept
     {
         NormalLanes lanes{};
         std::array<uint64_t, LANES> lane_keys{};
@@ -235,7 +235,7 @@ namespace render::cpu::HWY_NAMESPACE
         reconstruct::Element element;
         uint64_t element_key = ~uint64_t{ 0 };
         const uint32_t rows = rows_of(ao, job);
-        const m32v smooth_shading = i32v(frame.flat_shading ? 0 : -1) != 0;
+        const m32v smooth_shading = i32v(frame.style.flat_shading ? 0 : -1) != 0;
         for (uint32_t row = 0; row < rows; ++row)
         {
             const uint32_t y = job.y + row;
@@ -274,7 +274,7 @@ namespace render::cpu::HWY_NAMESPACE
                     {
                         // The ground catcher's normal is its geometric one, the up axis.
                         const ShadeInstance &in =
-                            instance == GROUND_INSTANCE ? *frame.ground : frame.instances[instance];
+                            instance == GROUND_INSTANCE ? *frame.lights.ground : frame.scene.instances[instance];
                         float position[3][3];
                         reconstruct::facing_normals(
                             in, in.indices + (size_t{ primitive } * 3), cached.edge, position, cached.normal,

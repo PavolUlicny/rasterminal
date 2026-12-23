@@ -95,8 +95,8 @@ namespace render::cpu
         uint64_t m_bytes = 0;
     };
 
-    // The per-frame tables of ShadeFrame.
-    class ShadeFrameTables
+    // The per-frame tables of FrameInputs.
+    class FrameTables
     {
       public:
         // The shading inputs of `frame` over `shade`, the conversion of `scene`, with the
@@ -105,7 +105,7 @@ namespace render::cpu
         // end rejects, so that both can run at once. The shadow maps have no depth until
         // attach_shadow_depth gives it, nor the Solid matcap a matcap. A frame with textures off
         // needs ShadeScene::build_untextured first, and throws std::logic_error without it.
-        [[nodiscard]] ShadeFrame build(
+        [[nodiscard]] FrameInputs build(
             const frame::FrameDesc &frame,
             const prep::PreparedScene *scene,
             const ShadeScene &shade,
@@ -124,7 +124,7 @@ namespace render::cpu
         std::vector<ShadeInstance> m_instances;
         std::vector<ShadeLight> m_lights;
         std::vector<ShadeShadowMap> m_shadow_maps;
-        std::vector<float> m_solid_colors; // ShadeFrame::solid_colors, freed outside Solid frames
+        std::vector<float> m_solid_colors; // StylePart::solid_colors, freed outside Solid frames
         std::array<vec3, 4> m_ground_corners{};
         ShadeInstance m_ground;
     };

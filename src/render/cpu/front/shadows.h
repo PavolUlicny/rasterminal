@@ -29,13 +29,13 @@ namespace render::cpu
         // Renders each map of `frame` whose slot is not valid for it and returns whether it
         // rendered any. A slot stays valid while the casters are unchanged
         // (frame::Dirty::shadow_casters_changed), same_shadow_map holds for the map it rendered
-        // and the textures toggle is the same. `shade` holds the frame's shading inputs, which
+        // and the textures toggle is the same. `inputs` holds the frame's shading inputs, which
         // masked casters read. A frame without maps frees them all. Throws as FrontEnd::run does,
         // and std::invalid_argument for a map whose size is not a positive multiple of TILE_SIZE.
         bool update(
             const frame::FrameDesc &frame,
             const prep::PreparedScene *scene,
-            const ShadeFrame &shade,
+            const FrameInputs &inputs,
             const Kernels &kernels,
             platform::ThreadPool &pool
         );
@@ -61,7 +61,7 @@ namespace render::cpu
         void render(
             const frame::FrameDesc &frame,
             const prep::PreparedScene *scene,
-            const ShadeFrame &shade,
+            const FrameInputs &inputs,
             const Kernels &kernels,
             platform::ThreadPool &pool,
             Slot &slot

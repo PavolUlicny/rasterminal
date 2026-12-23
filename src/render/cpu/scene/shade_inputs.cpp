@@ -842,7 +842,7 @@ namespace render::cpu
         return index < m_environments.size() ? &m_environments[index].view : nullptr;
     }
 
-    ShadeFrame ShadeFrameTables::build(
+    FrameInputs FrameTables::build(
         const frame::FrameDesc &frame,
         const prep::PreparedScene *scene,
         const ShadeScene &shade,
@@ -857,25 +857,25 @@ namespace render::cpu
             throw std::logic_error("a frame with textures off before ShadeScene::build_untextured");
         }
         const std::vector<ShadeMaterial> &materials = look.textures ? shade.materials() : shade.untextured_materials();
-        ShadeFrame out;
-        out.wire = look.style == frame::Style::Wireframe;
-        out.style = shade_style(look);
-        out.flat_shading = look.flat_shading;
-        if (out.wire)
+        FrameInputs out;
+        out.overlay.wire = look.style == frame::Style::Wireframe;
+        out.style.shading = shade_style(look);
+        out.style.flat_shading = look.flat_shading;
+        if (out.overlay.wire)
         {
-            out.overlay = true;
-            copy3(out.wire_color, look.wire_color);
+            out.overlay.on = true;
+            copy3(out.overlay.wire_color, look.wire_color);
         }
         else
         {
-            out.inspect = look.inspect;
-            out.highlight = look.back_faces == frame::BackFaces::Highlighted;
-            out.edges = look.edges;
-            out.overlay = out.inspect != frame::Inspect::None || out.highlight || out.edges;
-            copy3(out.edge_color, look.edge_color);
-            out.edge_half_width = 0.5f * look.line_width * static_cast<float>(view.supersample);
+            out.overlay.inspect = look.inspect;
+            out.overlay.highlight = look.back_faces == frame::BackFaces::Highlighted;
+            out.overlay.edges = look.edges;
+            out.overlay.on = out.overlay.inspect != frame::Inspect::None || out.overlay.highlight || out.overlay.edges;
+            copy3(out.overlay.edge_color, look.edge_color);
+            out.overlay.edge_half_width = 0.5f * look.line_width * static_cast<float>(view.supersample);
         }
-        const bool solid = out.style == ShadeStyle::SolidStudio || out.style == ShadeStyle::SolidMatcap;
+        const bool solid = out.style.shading == ShadeStyle::SolidStudio || out.style.shading == ShadeStyle::SolidMatcap;
         m_draw_shades.resize(frame.draws.size());
         pool.parallel_for(
             frame.draws.size(), DRAW_GRAIN,
@@ -896,7 +896,7 @@ namespace render::cpu
             {
                 shades = true;
                 const frame::Draw &draw = frame.draws[d];
-                out.layer_mask |= materials[draw.material].layer_mask;
+                out.scene.layer_mask |= materials[draw.material].layer_mask;
                 const auto first = m_draw_of.begin() + static_cast<ptrdiff_t>(draw.first_instance);
                 std::fill(first, first + static_cast<ptrdiff_t>(draw.instance_count), static_cast<uint32_t>(d));
             }
@@ -934,21 +934,21 @@ namespace render::cpu
                 }
             }
         );
-        out.instances = m_instances.data();
+        out.scene.instances = m_instances.data();
         if (solid)
         {
-            out.solid_colors = m_solid_colors.data();
-            out.material_colors = look.solid_color == frame::SolidColor::Material;
+            out.style.solid_colors = m_solid_colors.data();
+            out.style.material_colors = look.solid_color == frame::SolidColor::Material;
             const StudioRig rig = studio_rig(view);
-            copy3(out.rig[0], rig.key);
-            copy3(out.rig[1], rig.fill);
-            copy3(out.rig[2], rig.rim);
-            copy3(out.rig[3], rig.up);
+            copy3(out.style.rig[0], rig.key);
+            copy3(out.style.rig[1], rig.fill);
+            copy3(out.style.rig[2], rig.rim);
+            copy3(out.style.rig[3], rig.up);
             for (size_t r = 0; r < 3; ++r)
             {
                 for (size_t c = 0; c < 3; ++c)
                 {
-                    out.view_rows[r][c] = view.view.m[c][r];
+                    out.view.rows[r][c] = view.view.m[c][r];
                 }
             }
         }
@@ -973,8 +973,8 @@ namespace render::cpu
             }
             m_lights.push_back(s);
         }
-        out.lights = m_lights.data();
-        out.light_count = m_lights.size();
+        out.lights.lights = m_lights.data();
+        out.lights.light_count = m_lights.size();
 
         vec3 travel = { 0.0f, -1.0f, 0.0f };
         const bool derived = frame.derived_light && !frame.shadow_maps.empty() &&
@@ -983,32 +983,33 @@ namespace render::cpu
         if (derived)
         {
             travel = derived_travel(scene->environments[look.environment], frame.environment_rotation);
-            out.derived_map = static_cast<uint32_t>(frame.shadow_maps.size() - 1);
+            out.lights.derived_map = static_cast<uint32_t>(frame.shadow_maps.size() - 1);
         }
         m_shadow_maps.resize(frame.shadow_maps.size());
         std::ranges::transform(
             frame.shadow_maps, m_shadow_maps.begin(),
             [&](const frame::ShadowMap &map) { return shade_shadow_map(frame, map, travel); }
         );
-        out.shadow_maps = m_shadow_maps.data();
-        out.shadow_map_count = m_shadow_maps.size();
-        copy3(out.eye_from_anchor, frame.eye_from_anchor);
+        out.lights.shadow_maps = m_shadow_maps.data();
+        out.lights.shadow_map_count = m_shadow_maps.size();
+        copy3(out.lights.eye_from_anchor, frame.eye_from_anchor);
 
         if (scene != nullptr && look.environment < scene->environments.size())
         {
-            out.environment = shade.environment(look.environment);
-            out.environment_intensity = look.environment_intensity * scene->environments[look.environment].intensity;
+            out.lights.environment = shade.environment(look.environment);
+            out.lights.environment_intensity =
+                look.environment_intensity * scene->environments[look.environment].intensity;
         }
-        const bool specular = out.environment != nullptr && out.environment->cube_levels > 0;
+        const bool specular = out.lights.environment != nullptr && out.lights.environment->cube_levels > 0;
         if (shades && specular && shade.brdf_size() == 0)
         {
             throw std::invalid_argument("the scene has image-based light but no BRDF table");
         }
-        out.image_light = specular && shade.brdf_size() > 0;
+        out.lights.image_light = specular && shade.brdf_size() > 0;
         // Transmission's background weight reads the table with or without image light.
         constexpr uint32_t transmission_layer = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
-        if (shades && out.style == ShadeStyle::Pbr && out.inspect == frame::Inspect::None &&
-            (out.layer_mask & transmission_layer) != 0 && shade.brdf_size() == 0)
+        if (shades && out.style.shading == ShadeStyle::Pbr && out.overlay.inspect == frame::Inspect::None &&
+            (out.scene.layer_mask & transmission_layer) != 0 && shade.brdf_size() == 0)
         {
             throw std::invalid_argument("the scene has transmission but no BRDF table");
         }
@@ -1016,41 +1017,42 @@ namespace render::cpu
         {
             for (size_t c = 0; c < 3; ++c)
             {
-                out.environment_rows[r][c] = frame.environment_rotation.m[r][c];
+                out.lights.environment_rows[r][c] = frame.environment_rotation.m[r][c];
             }
         }
-        out.brdf_table = shade.brdf_table();
-        out.brdf_size = shade.brdf_size();
-        out.srgb_table = shade.srgb_table();
-        out.orthographic = view.projection_kind == scene::Projection::Orthographic;
+        out.lights.brdf_table = shade.brdf_table();
+        out.lights.brdf_size = shade.brdf_size();
+        out.scene.srgb_table = shade.srgb_table();
+        out.view.orthographic = view.projection_kind == scene::Projection::Orthographic;
         copy3(
-            out.toward_eye, unit({ view.inverse_view.m[2][0], view.inverse_view.m[2][1], view.inverse_view.m[2][2] })
+            out.view.toward_eye,
+            unit({ view.inverse_view.m[2][0], view.inverse_view.m[2][1], view.inverse_view.m[2][2] })
         );
         copy3(
-            out.view_right, unit({ view.inverse_view.m[0][0], view.inverse_view.m[0][1], view.inverse_view.m[0][2] })
+            out.view.right, unit({ view.inverse_view.m[0][0], view.inverse_view.m[0][1], view.inverse_view.m[0][2] })
         );
-        copy3(out.view_up, unit({ view.inverse_view.m[1][0], view.inverse_view.m[1][1], view.inverse_view.m[1][2] }));
+        copy3(out.view.up, unit({ view.inverse_view.m[1][0], view.inverse_view.m[1][1], view.inverse_view.m[1][2] }));
         // View space's +z is the backward axis, so a unit step toward the eye is projection column 2.
-        out.toward_eye_z = view.projection.m[2][2];
-        out.toward_eye_w = view.projection.m[2][3];
-        out.pixel_world = view.render_width != 0 && view.projection.m[0][0] != 0.0f
-                              ? 2.0f / (static_cast<float>(view.render_width) * view.projection.m[0][0])
-                              : 0.0f;
-        out.width = view.render_width;
-        out.height = view.render_height;
-        out.ndc_x = out.width != 0 ? 2.0f / static_cast<float>(out.width) : 0.0f;
-        out.ndc_y = out.height != 0 ? 2.0f / static_cast<float>(out.height) : 0.0f;
+        out.view.toward_eye_z = view.projection.m[2][2];
+        out.view.toward_eye_w = view.projection.m[2][3];
+        out.view.pixel_world = view.render_width != 0 && view.projection.m[0][0] != 0.0f
+                                   ? 2.0f / (static_cast<float>(view.render_width) * view.projection.m[0][0])
+                                   : 0.0f;
+        out.view.width = view.render_width;
+        out.view.height = view.render_height;
+        out.view.ndc_x = out.view.width != 0 ? 2.0f / static_cast<float>(out.view.width) : 0.0f;
+        out.view.ndc_y = out.view.height != 0 ? 2.0f / static_cast<float>(out.view.height) : 0.0f;
         for (size_t c = 0; c < 4; ++c)
         {
-            out.clip_rows[0][c] = clip_from_camera.m[c][0];
-            out.clip_rows[1][c] = clip_from_camera.m[c][1];
-            out.clip_rows[2][c] = clip_from_camera.m[c][3];
+            out.view.clip_rows[0][c] = clip_from_camera.m[c][0];
+            out.view.clip_rows[1][c] = clip_from_camera.m[c][1];
+            out.view.clip_rows[2][c] = clip_from_camera.m[c][3];
         }
-        out.background = background;
-        out.exposure = static_cast<float>(std::exp2(static_cast<double>(look.exposure)));
+        out.display.background = background;
+        out.display.exposure = static_cast<float>(std::exp2(static_cast<double>(look.exposure)));
 
         // The Wireframe style draws no ground, and the front end bins none.
-        if (frame.ground.on && !out.wire)
+        if (frame.ground.on && !out.overlay.wire)
         {
             m_ground_corners = ground_corners(frame.ground);
             m_ground = {};
@@ -1068,7 +1070,7 @@ namespace render::cpu
                     m_ground.clip_rows[r][k] = clip_from_camera.m[k][r];
                 }
             }
-            out.ground = &m_ground;
+            out.lights.ground = &m_ground;
         }
         return out;
     }

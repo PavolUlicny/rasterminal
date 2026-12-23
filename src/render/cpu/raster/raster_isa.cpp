@@ -90,9 +90,9 @@ namespace render::cpu::HWY_NAMESPACE
 
         // Triangle `primitive` of draw-instance `instance`. A primitive without the opacity
         // slot's coordinates or without colors reads coordinates 0 and alpha 1, as shading does.
-        void set_up_mask(const ShadeFrame &f, uint32_t instance, uint32_t primitive, Mask &m) noexcept
+        void set_up_mask(const FrameInputs &f, uint32_t instance, uint32_t primitive, Mask &m) noexcept
         {
-            const ShadeInstance &in = f.instances[instance];
+            const ShadeInstance &in = f.scene.instances[instance];
             const uint32_t *index = in.indices + (size_t{ primitive } * 3);
             float edge[3][3];
             reconstruct::clip_edges(in, index, edge);
@@ -113,11 +113,11 @@ namespace render::cpu::HWY_NAMESPACE
 
         // The lanes of render pixels (x, y) whose resolved opacity reaches the cutoff. NaN opacity
         // does not.
-        simd::m32v mask_keeps(const ShadeFrame &f, const Mask &m, const simd::i32v &x, uint32_t y) noexcept
+        simd::m32v mask_keeps(const FrameInputs &f, const Mask &m, const simd::i32v &x, uint32_t y) noexcept
         {
             const reconstruct::Barycentrics bc = reconstruct::barycentrics(
-                m.cx, m.cy, m.c, reconstruct::center_x(x, f.ndc_x), simd::f32v(reconstruct::center_y(y, f.ndc_y)),
-                f.ndc_x, f.ndc_y
+                m.cx, m.cy, m.c, reconstruct::center_x(x, f.view.ndc_x),
+                simd::f32v(reconstruct::center_y(y, f.view.ndc_y)), f.view.ndc_x, f.view.ndc_y
             );
             return reconstruct::opacity(*m.material, bc, m.u, m.v, m.alpha) >= simd::f32v(m.material->alpha_cutoff);
         }
@@ -151,9 +151,9 @@ namespace render::cpu::HWY_NAMESPACE
         {
             if (mask.material == nullptr)
             {
-                set_up_mask(*job.shade, t.instance, t.primitive, mask);
+                set_up_mask(*job.inputs, t.instance, t.primitive, mask);
             }
-            return pass & mask_keeps(*job.shade, mask, x, y);
+            return pass & mask_keeps(*job.inputs, mask, x, y);
         }
 
         // Appends the fragments of record (instance, primitive) at the lanes `lanes` of a row of
@@ -329,8 +329,8 @@ namespace render::cpu::HWY_NAMESPACE
                 if constexpr (Masked)
                 {
                     Mask mask;
-                    set_up_mask(*job.shade, c.instance, c.primitive, mask);
-                    if ((simd::bitmask(mask_keeps(*job.shade, mask, simd::i32v(c.x), c.y)) & 1U) == 0)
+                    set_up_mask(*job.inputs, c.instance, c.primitive, mask);
+                    if ((simd::bitmask(mask_keeps(*job.inputs, mask, simd::i32v(c.x), c.y)) & 1U) == 0)
                     {
                         return;
                     }
@@ -354,12 +354,12 @@ namespace render::cpu::HWY_NAMESPACE
                 reconstruct::element_draw(job.element_draws, job.element_draw_count, element, cursor);
             uint32_t index = 0;
             const uint32_t instance = reconstruct::element_instance(draw, element - draw.first, index);
-            const ShadeFrame &f = *job.shade;
+            const FrameInputs &f = *job.inputs;
             uint32_t v[2];
             reconstruct::element_vertices(draw.kind, draw.indices, index, v);
             reconstruct::Element e;
             if (!reconstruct::element_of(
-                    f, f.instances[instance].clip_rows, draw.kind, draw.half, draw.positions[v[0]],
+                    f, f.scene.instances[instance].clip_rows, draw.kind, draw.half, draw.positions[v[0]],
                     draw.positions[v[1]], e
                 ) ||
                 !reconstruct::element_quad(f, e))

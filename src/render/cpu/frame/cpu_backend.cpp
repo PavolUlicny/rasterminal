@@ -224,7 +224,7 @@ namespace render
 
                 // The tables do not read the bins, so they build beside the front end, which hides
                 // the waits of both for the pool's workers. Its errors still come first.
-                cpu::ShadeFrame &shade = m_shade_frame;
+                cpu::FrameInputs &inputs = m_inputs;
                 m_pool.parallel_for(
                     2, 1,
                     [&](size_t first, size_t /*end*/, size_t /*slot*/)
@@ -235,23 +235,23 @@ namespace render
                         }
                         else
                         {
-                            shade = m_tables.build(frame, m_scene, m_shade, background, m_pool);
+                            inputs = m_tables.build(frame, m_scene, m_shade, background, m_pool);
                         }
                     }
                 );
                 const Clock::time_point binned = Clock::now();
-                if (shade.style == cpu::ShadeStyle::SolidMatcap)
+                if (inputs.style.shading == cpu::ShadeStyle::SolidMatcap)
                 {
                     if (m_matcap.empty())
                     {
                         m_matcap = cpu::matcap_image(m_kernels);
                     }
-                    shade.matcap = m_matcap.data();
+                    inputs.style.matcap = m_matcap.data();
                 }
                 bool mapped = false;
-                if (cpu::reads_shadows(shade, !m_front_end.blend_chunks().empty()))
+                if (cpu::reads_shadows(inputs, !m_front_end.blend_chunks().empty()))
                 {
-                    mapped = m_shadows.update(frame, m_scene, shade, m_kernels, m_pool);
+                    mapped = m_shadows.update(frame, m_scene, inputs, m_kernels, m_pool);
                     for (size_t map = 0; map < frame.shadow_maps.size(); ++map)
                     {
                         m_tables.attach_shadow_depth(map, m_shadows.depth(map));
@@ -266,20 +266,20 @@ namespace render
                 const Clock::time_point shadowed = Clock::now();
                 const uint32_t tiles_x = m_front_end.tiles_x();
                 const size_t tiles = size_t{ tiles_x } * m_front_end.tiles_y();
-                shade.output = fit_output(frame, background, tiles_x, m_front_end.tiles_y());
+                inputs.output = fit_output(frame, background, tiles_x, m_front_end.tiles_y());
                 const BackdropPlan backdrop =
                     m_scene != nullptr ? plan_backdrop(m_scene->transmission, width, height) : BackdropPlan{};
                 const cpu::FramePlan plan = cpu::plan_frame(
-                    shade, frame.look,
+                    inputs, frame.look,
                     { .any = binned_any(m_front_end.chunks(), tiles), .blended = !m_front_end.blend_chunks().empty() },
                     { .refracts = backdrop.refract }
                 );
                 if (plan.refracts)
                 {
-                    fit_backdrop(frame, backdrop, background.scale / shade.exposure);
+                    fit_backdrop(frame, backdrop, background.scale / inputs.display.exposure);
                 }
-                shade.backdrop = plan.refracts ? &m_backdrop : nullptr;
-                if (!cpu::reads_ao(shade, frame.look))
+                inputs.backdrop = plan.refracts ? &m_backdrop : nullptr;
+                if (!cpu::reads_ao(inputs, frame.look))
                 {
                     m_ao.release();
                 }
@@ -289,7 +289,7 @@ namespace render
                     occlusion = m_ao.fit(frame, tiles_x, AO_SLICES, AO_STEPS);
                 }
                 const cpu::FrameJob job{ .plan = &plan,
-                                         .shade = &shade,
+                                         .inputs = &inputs,
                                          .front_end = &m_front_end,
                                          .ao = plan.occluded ? &occlusion : nullptr };
                 m_tiles.run(job);
@@ -476,7 +476,7 @@ namespace render
                 const size_t tile = (size_t{ y / cpu::TILE_SIZE } * m_tiles_x) + (x / cpu::TILE_SIZE);
                 if (tile != m_query_tile)
                 {
-                    m_kernels.raster_tile(cpu::tile_job(m_front_end, tile, m_query, m_shade_frame));
+                    m_kernels.raster_tile(cpu::tile_job(m_front_end, tile, m_query, m_inputs));
                     m_query_tile = tile;
                 }
                 return (size_t{ y % cpu::TILE_SIZE } * cpu::TILE_SIZE) + (x % cpu::TILE_SIZE);
@@ -489,10 +489,10 @@ namespace render
             bool m_can_refract = false;
             const prep::PreparedScene *m_scene = nullptr;
             cpu::ShadeScene m_shade;
-            cpu::ShadeFrameTables m_tables;
+            cpu::FrameTables m_tables;
             // The last frame's shading inputs, which the raster's masked records read, for the
             // frame and for the queries after it.
-            cpu::ShadeFrame m_shade_frame;
+            cpu::FrameInputs m_inputs;
             cpu::FrontEnd m_front_end;
             cpu::ShadowMaps m_shadows;
             cpu::AoTargets m_ao;

@@ -106,7 +106,7 @@ namespace render::cpu::HWY_NAMESPACE
         // all of it in t.x. This function and those that call it are inlined by force: out of line,
         // a run's vectors pass through memory, which costs the composite 8 to 10%.
         RASTERMINAL_ALWAYS_INLINE Composited composite_values(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const real3 &exposed,
             const real3 &t,
             bool tinted,
@@ -115,7 +115,7 @@ namespace render::cpu::HWY_NAMESPACE
             size_t offset
         ) noexcept
         {
-            const Background &bg = f.background;
+            const Background &bg = f.display.background;
             const real3 mapped = tone_map(bg.tone_mapper, exposed);
             Composited out;
             if (bg.mode == BackgroundMode::Transparent)
@@ -147,9 +147,9 @@ namespace render::cpu::HWY_NAMESPACE
 
         // The RGBA8 pixels of composited samples at the output size, stored straight.
         RASTERMINAL_ALWAYS_INLINE i32v
-        encode_composited(const ShadeFrame &f, uint32_t x0, uint32_t y, const Composited &c) noexcept
+        encode_composited(const FrameInputs &f, uint32_t x0, uint32_t y, const Composited &c) noexcept
         {
-            if (f.background.mode == BackgroundMode::Transparent)
+            if (f.display.background.mode == BackgroundMode::Transparent)
             {
                 const m32v visible = c.alpha >= (1.0f / 255.0f);
                 const f32v divisor = simd::select(visible, c.alpha, f32v(1.0f));
@@ -167,7 +167,7 @@ namespace render::cpu::HWY_NAMESPACE
         // composites the tile's overlay, if it has one, and so does every run of a Wireframe frame,
         // whose lines cross empty pixels.
         RASTERMINAL_ALWAYS_INLINE Composited composite_run(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const TilePlanes &planes,
             size_t offset,
             uint32_t x0,
@@ -181,7 +181,7 @@ namespace render::cpu::HWY_NAMESPACE
             const real3 &back
         ) noexcept
         {
-            const Background &bg = f.background;
+            const Background &bg = f.display.background;
             real3 exposed = empty_radiance;
             real3 t(1.0f);
             if (!empty)
@@ -190,7 +190,7 @@ namespace render::cpu::HWY_NAMESPACE
                               simd::loadu(planes[Plane::Red] + offset), simd::loadu(planes[Plane::Green] + offset),
                               simd::loadu(planes[Plane::Blue] + offset)
                           ) *
-                          f.exposure;
+                          f.display.exposure;
                 t = tinted ? real3(
                                  simd::loadu(planes[Plane::TransmittanceR] + offset),
                                  simd::loadu(planes[Plane::TransmittanceG] + offset),
@@ -214,11 +214,11 @@ namespace render::cpu::HWY_NAMESPACE
                     f32v u;
                     f32v v;
                     environment::equirect_uv(d, u, v);
-                    sky = environment::sample_equirect(*f.environment, u, v);
+                    sky = environment::sample_equirect(*f.lights.environment, u, v);
                 }
                 else
                 {
-                    sky = environment::sample_cube(*f.environment, d, f32v(0.0f));
+                    sky = environment::sample_cube(*f.lights.environment, d, f32v(0.0f));
                 }
                 // The ground catcher's L = 0 and T = 1 - s let the environment through as L = sky
                 // (1 - s) and T = 0, and so does glass with its L and T.
@@ -227,7 +227,7 @@ namespace render::cpu::HWY_NAMESPACE
                 exposed = wide::select(covered, exposed, tinted ? through : wide::select(hit, through, behind));
                 t = wide::select(covered, t, real3(0.0f));
             }
-            const bool overlaid = (!empty || f.wire) && planes[Plane::OverlayR] != nullptr;
+            const bool overlaid = (!empty || f.overlay.wire) && planes[Plane::OverlayR] != nullptr;
             return composite_values(f, exposed, t, tinted, back, overlaid ? &planes : nullptr, offset);
         }
 
@@ -241,23 +241,24 @@ namespace render::cpu::HWY_NAMESPACE
         // tools/check_vectorized.py finds each. As one loop, or with both inlined into
         // composite_tile, the direct composite ran 6 to 15% slower.
         template <bool Direct>
-        RASTERMINAL_NOINLINE void composite(const ShadeFrame &f, const TileJob &tile, const TilePlanes &planes) noexcept
+        RASTERMINAL_NOINLINE void
+        composite(const FrameInputs &f, const TileJob &tile, const TilePlanes &planes) noexcept
         {
-            const Background &bg = f.background;
+            const Background &bg = f.display.background;
             const bool sampled = bg.mode == BackgroundMode::Environment && bg.source != EnvironmentSource::None &&
-                                 f.environment != nullptr;
-            const real3 empty_radiance = real3(0.0f) * f.exposure;
+                                 f.lights.environment != nullptr;
+            const real3 empty_radiance = real3(0.0f) * f.display.exposure;
             const bool tinted = planes[Plane::TransmittanceG] != nullptr;
             // Empty runs carry the Wireframe overlay too, in a tile a segment reaches.
-            const bool wired = f.wire && planes[Plane::OverlayR] != nullptr;
+            const bool wired = f.overlay.wire && planes[Plane::OverlayR] != nullptr;
             [[maybe_unused]] const bool transparent = bg.mode == BackgroundMode::Transparent;
             real3 solid(0.0f);
             if (bg.mode == BackgroundMode::Color)
             {
                 solid = wide::background_color(real3(bg.top.x, bg.top.y, bg.top.z));
             }
-            const uint32_t end_x = tile.x + TILE_SIZE < f.width ? tile.x + TILE_SIZE : f.width;
-            const uint32_t end_y = tile.y + TILE_SIZE < f.height ? tile.y + TILE_SIZE : f.height;
+            const uint32_t end_x = tile.x + TILE_SIZE < f.view.width ? tile.x + TILE_SIZE : f.view.width;
+            const uint32_t end_y = tile.y + TILE_SIZE < f.view.height ? tile.y + TILE_SIZE : f.view.height;
             [[maybe_unused]] alignas(LANE_ALIGN) int32_t pixels[LANES];
             // The gradient of the tile's rows, LANES at a time: a lane gives the scalar result. Zeroed
             // because GCC cannot tell that only gradient tiles read it.
@@ -269,7 +270,7 @@ namespace render::cpu::HWY_NAMESPACE
                     const real3 color = wide::background_gradient(
                         real3(bg.top.x, bg.top.y, bg.top.z), real3(bg.bottom.x, bg.bottom.y, bg.bottom.z),
                         simd::to_f32(simd::lane_indices() + static_cast<int32_t>(tile.y + r)),
-                        f32v(static_cast<float>(f.height))
+                        f32v(static_cast<float>(f.view.height))
                     );
                     simd::store(gradient[0] + r, color.x);
                     simd::store(gradient[1] + r, color.y);
@@ -367,7 +368,7 @@ namespace render::cpu::HWY_NAMESPACE
         }
     } // namespace
 
-    void composite_tile(const ShadeFrame &f, const TileJob &tile, const TilePlanes &planes) noexcept
+    void composite_tile(const FrameInputs &f, const TileJob &tile, const TilePlanes &planes) noexcept
     {
         if (f.output.supersample == 1 && f.output.alpha == nullptr)
         {

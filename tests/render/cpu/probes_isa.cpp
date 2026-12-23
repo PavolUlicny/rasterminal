@@ -944,7 +944,7 @@ namespace render::cpu::HWY_NAMESPACE
             }
         }
 
-        void shadow_probe(const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays) noexcept
+        void shadow_probe(const FrameInputs &frame, uint32_t map, const SharedArrays &arrays) noexcept
         {
             for (size_t first = 0; first < arrays.count; first += LANES)
             {
@@ -962,7 +962,7 @@ namespace render::cpu::HWY_NAMESPACE
                 const real3 l(simd::load(in[6]), simd::load(in[7]), simd::load(in[8]));
                 alignas(LANE_ALIGN) float out[LANES] = {};
                 simd::store(
-                    out, shadow_lookup::shadow_visibility(frame, frame.shadow_maps[map], p, n, wide::dot(n, l))
+                    out, shadow_lookup::shadow_visibility(frame, frame.lights.shadow_maps[map], p, n, wide::dot(n, l))
                 );
                 if (arrays.out[0] != nullptr)
                 {

@@ -65,7 +65,7 @@ namespace render::cpu
         // in Plane::RefractingDepth.
         Backdrop,
         // The second run: the fragments in front of the first refracting one as layers, then that
-        // one over ShadeFrame::backdrop; pixels without one as Layers.
+        // one over FrameInputs::backdrop; pixels without one as Layers.
         Refract,
     };
 } // namespace render::cpu

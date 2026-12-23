@@ -522,9 +522,9 @@ namespace render::cpu::HWY_NAMESPACE
             uint32_t channels;
         };
 
-        SamplePlanes sample_planes(const ShadeFrame &f, const TilePlanes &planes) noexcept
+        SamplePlanes sample_planes(const FrameInputs &f, const TilePlanes &planes) noexcept
         {
-            const bool transparent = f.background.mode == BackgroundMode::Transparent;
+            const bool transparent = f.display.background.mode == BackgroundMode::Transparent;
             return { { planes[Plane::Red], planes[Plane::Green], planes[Plane::Blue], planes[Plane::TransmittanceR] },
                      transparent ? 4U : 3U };
         }
@@ -548,7 +548,7 @@ namespace render::cpu::HWY_NAMESPACE
         // The tile's samples of seam column `seam` in render columns [x_begin, x_end), which lie on
         // one side of the edge, from every row of the tile.
         void copy_seam_column(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const TileJob &tile,
             const SamplePlanes &samples,
             uint32_t seam,
@@ -559,8 +559,8 @@ namespace render::cpu::HWY_NAMESPACE
         {
             const SeamPart part = seam_part(f.output, seam, false);
             const uint32_t width = x_end - x_begin;
-            const size_t plane = size_t{ f.height } * width;
-            float *out = part.planes + (x_begin == tile.x ? samples.channels * size_t{ f.height } * part.near : 0);
+            const size_t plane = size_t{ f.view.height } * width;
+            float *out = part.planes + (x_begin == tile.x ? samples.channels * size_t{ f.view.height } * part.near : 0);
             for (uint32_t c = 0; c < samples.channels; ++c)
             {
                 const float *in = samples.plane[c] + (x_begin - tile.x);
@@ -580,7 +580,7 @@ namespace render::cpu::HWY_NAMESPACE
         // The tile's samples of seam row `seam` in render rows [y_begin, y_end), which lie on one
         // side of the edge, and columns [x_begin, x_end).
         void copy_seam_row(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const TileJob &tile,
             const SamplePlanes &samples,
             uint32_t seam,
@@ -592,15 +592,15 @@ namespace render::cpu::HWY_NAMESPACE
         {
             const SeamPart part = seam_part(f.output, seam, true);
             const uint32_t height = y_end - y_begin;
-            const size_t plane = size_t{ f.width } * height;
-            float *out = part.planes + (y_begin == tile.y ? samples.channels * size_t{ f.width } * part.near : 0);
+            const size_t plane = size_t{ f.view.width } * height;
+            float *out = part.planes + (y_begin == tile.y ? samples.channels * size_t{ f.view.width } * part.near : 0);
             for (uint32_t c = 0; c < samples.channels; ++c)
             {
                 for (uint32_t j = 0; j < height; ++j)
                 {
                     const float *in =
                         samples.plane[c] + (size_t{ y_begin + j - tile.y } * TILE_SIZE) + (x_begin - tile.x);
-                    float *to = out + (c * plane) + (size_t{ j } * f.width) + x_begin;
+                    float *to = out + (c * plane) + (size_t{ j } * f.view.width) + x_begin;
                     std::memcpy(to, in, size_t{ x_end - x_begin } * sizeof(float));
                 }
             }
@@ -626,7 +626,7 @@ namespace render::cpu::HWY_NAMESPACE
         // compiler: GCC on arm64 keeps every factor's copy out of line.
         template <uint32_t N>
         RASTERMINAL_ALWAYS_INLINE void average_blocks(
-            const ShadeFrame &f,
+            const FrameInputs &f,
             const TileJob &tile,
             const SamplePlanes &samples,
             uint32_t bx0,
@@ -716,13 +716,13 @@ namespace render::cpu::HWY_NAMESPACE
 
     // The blocks inside the tile, finished as average_seam finishes the rest, and the tile's part
     // of the blocks across its edges into the seam planes.
-    void average_tile(const ShadeFrame &f, const TileJob &tile, const TilePlanes &planes) noexcept
+    void average_tile(const FrameInputs &f, const TileJob &tile, const TilePlanes &planes) noexcept
     {
         const Output &o = f.output;
         const uint32_t n = o.supersample;
         const SamplePlanes samples = sample_planes(f, planes);
-        const uint32_t end_x = tile.x + TILE_SIZE < f.width ? tile.x + TILE_SIZE : f.width;
-        const uint32_t end_y = tile.y + TILE_SIZE < f.height ? tile.y + TILE_SIZE : f.height;
+        const uint32_t end_x = tile.x + TILE_SIZE < f.view.width ? tile.x + TILE_SIZE : f.view.width;
+        const uint32_t end_y = tile.y + TILE_SIZE < f.view.height ? tile.y + TILE_SIZE : f.view.height;
         // The render size is a multiple of n, so the last blocks end at end_x and end_y unless a
         // tile edge cuts them.
         const uint32_t bx0 = (tile.x + n - 1) / n;
