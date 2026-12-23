@@ -20,13 +20,13 @@ namespace render::cpu::RASTERMINAL_ISA
 
     namespace
     {
-        void RASTERMINAL_KERNEL_CALL pack(const float *rgb, const float *t, uint32_t *words) noexcept
+        void pack(const float *rgb, const float *t, uint32_t *words) noexcept
         {
             words[0] = scalar::rgb9e5_pack(scalar::real3(rgb[0], rgb[1], rgb[2]));
             words[1] = scalar::unorm10x3_pack(scalar::real3(t[0], t[1], t[2]));
         }
 
-        void RASTERMINAL_KERNEL_CALL downsample(uint32_t *texels, const BackdropLevel *levels, uint32_t level) noexcept
+        void downsample(uint32_t *texels, const BackdropLevel *levels, uint32_t level) noexcept
         {
             alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
             for (uint32_t y = 0; y < levels[level].height; ++y)
@@ -35,7 +35,7 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        void RASTERMINAL_KERNEL_CALL sample(
+        void sample(
             const uint32_t *texels, const BackdropLevel *levels, uint32_t top, float x, float y, float lod, float *out
         ) noexcept
         {

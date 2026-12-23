@@ -221,7 +221,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    void RASTERMINAL_KERNEL_CALL
+    void
     ao_prepass_tile(const ShadeFrame &frame, const AoFrame &ao, const TileJob &job) noexcept
     {
         NormalLanes lanes{};
@@ -320,7 +320,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void RASTERMINAL_KERNEL_CALL ao_tile(const AoFrame &ao, const TileJob &job) noexcept
+    void ao_tile(const AoFrame &ao, const TileJob &job) noexcept
     {
         const float effect = ao.radius * wide::AO_RADIUS_MULTIPLIER;
         const float pixels_across = ao.projection_x * static_cast<float>(ao.width);
@@ -427,7 +427,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void RASTERMINAL_KERNEL_CALL
+    void
     ao_denoise_tile(const AoFrame &ao, const TileJob &job, float *halo, uint8_t *codes) noexcept
     {
         constexpr size_t plane_floats = size_t{ AO_HALO_STRIDE } * AO_HALO_ROWS;

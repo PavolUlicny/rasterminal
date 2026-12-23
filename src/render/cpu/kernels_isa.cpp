@@ -142,7 +142,7 @@ namespace render::cpu::RASTERMINAL_ISA
             return { simd::to_f32(simd::as_i32(word & 0xffffu)), simd::to_f32(simd::as_i32(word >> 16)), 0.0f };
         }
 
-        void RASTERMINAL_KERNEL_CALL shared_scalar(SharedFn fn, const SharedArrays &a) noexcept
+        void shared_scalar(SharedFn fn, const SharedArrays &a) noexcept
         {
             using scalar::real3;
             using X = const float *;
@@ -502,7 +502,7 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        void RASTERMINAL_KERNEL_CALL shared_wide(SharedFn fn, const SharedArrays &a) noexcept
+        void shared_wide(SharedFn fn, const SharedArrays &a) noexcept
         {
             using wide::real3;
             using X = const simd::f32x8 *;
@@ -856,7 +856,7 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        void RASTERMINAL_KERNEL_CALL fill_matcap(float *texels) noexcept
+        void fill_matcap(float *texels) noexcept
         {
             using wide::real3;
             const auto rig = [](const vec3 &d) { return real3(d.x, d.y, d.z); };

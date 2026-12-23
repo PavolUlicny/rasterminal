@@ -492,19 +492,19 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    void RASTERMINAL_KERNEL_CALL raster_tile(const TileJob &job) noexcept
+    void raster_tile(const TileJob &job) noexcept
     {
         raster<true>(job);
     }
 
-    void RASTERMINAL_KERNEL_CALL raster_depth_tile(const TileJob &job) noexcept
+    void raster_depth_tile(const TileJob &job) noexcept
     {
         raster<false>(job);
     }
 
     // The opaque depth rejects blocks as it does in raster_tile, from floors of its final values.
     // Blend records are never masked (prep gives a material one alpha class).
-    void RASTERMINAL_KERNEL_CALL raster_blend_tile(const TileJob &job, FragmentArena &arena) noexcept
+    void raster_blend_tile(const TileJob &job, FragmentArena &arena) noexcept
     {
         arena.count = 0;
         std::array<float, TILE_BLOCKS> floors{};

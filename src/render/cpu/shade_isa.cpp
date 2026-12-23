@@ -2654,7 +2654,7 @@ namespace render::cpu::RASTERMINAL_ISA
     // An inspection view, or else the style and flat shading, pick the variant per tile, and edges
     // and the back-face highlight add the overlay pass, or the Wireframe style its lines. Unlit and
     // the base color and UV checker views have no flat variant, as they read no shading normal.
-    void RASTERMINAL_KERNEL_CALL
+    void
     shade_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
         switch (frame.inspect)
@@ -2729,7 +2729,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void RASTERMINAL_KERNEL_CALL
+    void
     shade_fragments(const ShadeFrame &frame, const TileJob &tile, FragmentArena &arena) noexcept
     {
         const bool flat = frame.flat_shading;
@@ -2869,7 +2869,7 @@ namespace render::cpu::RASTERMINAL_ISA
     // one scales Tf by lerp(1, c, a), and a transmission one with radiance S and background weight
     // W adds Tf a S and scales Tf by (1 - a) + a W; then L = Lf + Tf L and T = Tf T. There is no
     // early exit on opacity, so every fragment counts whatever the depth of the pixel's list.
-    bool RASTERMINAL_KERNEL_CALL resolve_fragments(
+    bool resolve_fragments(
         const ShadeFrame &frame,
         const TileJob &tile,
         const FragmentArena &arena,
@@ -3361,7 +3361,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    void RASTERMINAL_KERNEL_CALL
+    void
     composite_tile(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
         if (f.output.supersample == 1 && f.output.alpha == nullptr)
@@ -3377,7 +3377,7 @@ namespace render::cpu::RASTERMINAL_ISA
     // Each bucket's code at its start and, where the code at its end differs, the first offset
     // with the higher code by bisection, which needs the encode not to decrease within a bucket.
     // tests/render/test_cpu_shading.cpp checks the floats around every code boundary.
-    void RASTERMINAL_KERNEL_CALL fill_encode_table(int32_t *table) noexcept
+    void fill_encode_table(int32_t *table) noexcept
     {
         constexpr auto floor_bits = std::bit_cast<int32_t>(ENCODE_FLOOR);
         constexpr int32_t bucket = 0x10000;
@@ -3403,7 +3403,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void RASTERMINAL_KERNEL_CALL
+    void
     environment_probe(const ShadeEnvironment &env, EnvironmentProbe probe, const SharedArrays &arrays) noexcept
     {
         for (size_t first = 0; first < arrays.count; first += 8)
@@ -3460,7 +3460,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void RASTERMINAL_KERNEL_CALL
+    void
     texture_probe(const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays) noexcept
     {
         ShadeSlot slot;
@@ -3493,7 +3493,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void RASTERMINAL_KERNEL_CALL
+    void
     shadow_probe(const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays) noexcept
     {
         for (size_t first = 0; first < arrays.count; first += 8)

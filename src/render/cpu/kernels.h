@@ -235,21 +235,21 @@ namespace render::cpu
         Level level = Level::Baseline;
         // Evaluate a shared function on every element: one at a time through the scalar
         // compilation of the shared math, or eight at a time through the 8-wide one.
-        void(RASTERMINAL_KERNEL_CALL *shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
-        void(RASTERMINAL_KERNEL_CALL *shared_wide)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
+        void (*shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
+        void (*shared_wide)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
         // Transforms the vertices the job's triangles use to clip space, then projects and snaps
         // those inside the near plane and the guard band: the indices from the lowest to the
         // highest the triangles name that the ring does not hold yet, or, when they span the
         // ring, every corner on its own. Updates the job's ring, corner_base and per_corner.
         // The job holds at most RING_VERTICES / 3 triangles.
-        void(RASTERMINAL_KERNEL_CALL *transform_triangles)(const FrontFrame &frame, SetupJob &job) noexcept = nullptr;
+        void (*transform_triangles)(const FrontFrame &frame, SetupJob &job) noexcept = nullptr;
         // Sets up the job's triangles 8 at a time in submission order and appends what reaches a
         // pixel center to `bins`: a CompactRecord for a triangle whose bounds hold one center, a
         // TriangleSetup for every other one or for each piece of a clipped one. Back faces where
         // cull_back, triangles outside the frustum, of zero area after snapping or with no pixel
         // center in their bounds add nothing. Returns the first triangle it did not set up, which
         // is before `end` only when `bins` ran out of room (MAX_FAN).
-        size_t(RASTERMINAL_KERNEL_CALL *setup_triangles)(
+        size_t (*setup_triangles)(
             const FrontFrame &frame, const SetupJob &job, SetupBins &bins
         ) noexcept = nullptr;
         // Projects the job's elements 8 at a time and writes each one's REACH code to
@@ -258,34 +258,34 @@ namespace render::cpu
         // past the depth range's ends or behind the eye, a segment that crosses the near plane or
         // the guard band, an element whose tiles do not fit the square and one whose projection
         // is not finite are the caller's.
-        void(RASTERMINAL_KERNEL_CALL *bin_elements)(const FrontFrame &frame, const ElementJob &job) noexcept = nullptr;
+        void (*bin_elements)(const FrontFrame &frame, const ElementJob &job) noexcept = nullptr;
         // Clears the job's depth and instance targets, then draws its binned records into them in
         // submission order. A masked record writes only the pixels that pass the depth test and
         // whose resolved opacity reaches the material's cutoff, reconstructed and sampled from
         // `job.shade` as shade_tile would.
-        void(RASTERMINAL_KERNEL_CALL *raster_tile)(const TileJob &job) noexcept = nullptr;
+        void (*raster_tile)(const TileJob &job) noexcept = nullptr;
         // raster_tile for a shadow map: clears the job's depth target and draws the depth of its
         // records alone, with the same coverage, depth and masked test. The id targets are unused.
-        void(RASTERMINAL_KERNEL_CALL *raster_depth_tile)(const TileJob &job) noexcept = nullptr;
+        void (*raster_depth_tile)(const TileJob &job) noexcept = nullptr;
         // Draws the job's blend records against the depth raster_tile left in `job`, which it
         // only reads: each pixel a record covers in front of it becomes a Fragment in `arena` in
         // bin order, without color. Sets arena.count to the fragments found and stores those that
         // fit.
-        void(RASTERMINAL_KERNEL_CALL *raster_blend_tile)(const TileJob &job, FragmentArena &arena) noexcept = nullptr;
+        void (*raster_blend_tile)(const TileJob &job, FragmentArena &arena) noexcept = nullptr;
         // Shades the tile's covered pixels from the visibility targets raster_tile left in `job`
         // and writes the HDR radiance L, clamped to [0, 65504], and the gray transmittance T (0
         // covered, 1 empty) of every pixel of the tile to radiance.r, g, b and tr. Each pixel
         // depends only on its own id, so the image does not depend on how tiles are split between
-        // threads. 32-bit clang-cl compiles these objects with __vectorcall as the default, so the
-        // kernels call no function defined elsewhere: `frame` holds everything they read,
-        // prepared outside them (shade_inputs.h).
-        void(RASTERMINAL_KERNEL_CALL *shade_tile)(
+        // threads. The kernels call no function defined elsewhere, which would run at the baseline
+        // level and under fast math: `frame` holds everything they read, prepared outside them
+        // (shade_inputs.h).
+        void (*shade_tile)(
             const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
         ) noexcept = nullptr;
         // Fills in the color of the arena's first arena.count fragments, which raster_blend_tile
         // left, eight at a time through the code that shades covered pixels, each from its own
         // pixel center and triangle.
-        void(RASTERMINAL_KERNEL_CALL *shade_fragments)(
+        void (*shade_fragments)(
             const ShadeFrame &frame, const TileJob &job, FragmentArena &arena
         ) noexcept = nullptr;
         // The transparent resolve: composites each pixel's shaded fragments front to back over what
@@ -294,7 +294,7 @@ namespace render::cpu
         // tg and tb are set, and in the Backdrop mode its backdrop_depth and refracting_depth. Pixels without geometry
         // start at L = 0, T = 1. Returns whether a pixel has a refracting fragment, which only the
         // Backdrop and Refract modes look for.
-        bool(RASTERMINAL_KERNEL_CALL *resolve_fragments)(
+        bool (*resolve_fragments)(
             const ShadeFrame &frame,
             const TileJob &job,
             const FragmentArena &arena,
@@ -306,12 +306,12 @@ namespace render::cpu
         // raster_tile left, or with radiance.tg set as resolve_fragments left them in the Backdrop
         // mode. In the environment background the environment joins L through T, scaled by
         // Backdrop::environment_scale, and T becomes 0.
-        void(RASTERMINAL_KERNEL_CALL *store_backdrop)(
+        void (*store_backdrop)(
             const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
         ) noexcept = nullptr;
         // Fills rows [first, end) of the backdrop's level `level` from the level below, which must
         // be complete, with the tent kernel (tent_downsample_row).
-        void(RASTERMINAL_KERNEL_CALL *backdrop_mip_rows)(
+        void (*backdrop_mip_rows)(
             const Backdrop &backdrop, uint32_t level, uint32_t first, uint32_t end
         ) noexcept = nullptr;
         // Composites the tile's samples from `radiance`: the exposure, the tone mapper and the
@@ -321,64 +321,64 @@ namespace render::cpu
         // writes the encoded pixels, or FXAA's encoded words, to frame.output; otherwise it writes
         // each sample's display color, or premultiplied color and coverage, back to radiance.r, g,
         // b and tr for average_tile.
-        void(RASTERMINAL_KERNEL_CALL *composite_tile)(
+        void (*composite_tile)(
             const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance
         ) noexcept = nullptr;
         // Averages the blocks of composite_tile's samples that lie inside the tile into
         // frame.output: the pixels without FXAA, the encoded planes with it. At SEAM_FACTOR it
         // copies the samples of the blocks across the tile's edges to the seam planes.
-        void(RASTERMINAL_KERNEL_CALL *average_tile)(
+        void (*average_tile)(
             const ShadeFrame &frame, const TileJob &job, const TileRadiance &samples
         ) noexcept = nullptr;
         // Averages the blocks of seam column `seam`, or seam row with `row`, into the output as
         // average_tile does, from the seam planes every tile's average_tile filled.
-        void(RASTERMINAL_KERNEL_CALL *average_seam)(const Output &output, uint32_t seam, bool row) noexcept = nullptr;
+        void (*average_seam)(const Output &output, uint32_t seam, bool row) noexcept = nullptr;
         // FXAA of the output tile of TILE_SIZE pixels at (x, y), in output pixels, from the encoded
         // planes every block's average filled, into output.pixels.
-        void(RASTERMINAL_KERNEL_CALL *fxaa_tile)(const Output &output, uint32_t x, uint32_t y) noexcept = nullptr;
+        void (*fxaa_tile)(const Output &output, uint32_t x, uint32_t y) noexcept = nullptr;
         // Ambient occlusion, each over the tile's rows inside the frame. The prepass copies the
         // depth raster_tile left in `job` to the depth plane and writes the view-space normal of
         // each covered pixel to the normal plane, from its triangle in `frame` as shading
         // reconstructs it, before normal mapping.
-        void(RASTERMINAL_KERNEL_CALL *ao_prepass_tile)(
+        void (*ao_prepass_tile)(
             const ShadeFrame &frame, const AoFrame &ao, const TileJob &job
         ) noexcept = nullptr;
         // The main pass of the tile's covered pixels into the raw plane, from the depth and normal
         // planes, which every tile's prepass must have filled.
-        void(RASTERMINAL_KERNEL_CALL *ao_tile)(const AoFrame &ao, const TileJob &job) noexcept = nullptr;
+        void (*ao_tile)(const AoFrame &ao, const TileJob &job) noexcept = nullptr;
         // The denoise of the tile's covered pixels from the raw plane and its neighbors up to
         // AO_HALO pixels away, which every tile's main pass must have filled: the final codes,
         // laid out as the tile's targets, into `codes`. `halo` is AO_HALO_FLOATS of scratch.
         // Covered pixels get a final code; other pixels get any value.
-        void(RASTERMINAL_KERNEL_CALL *ao_denoise_tile)(
+        void (*ao_denoise_tile)(
             const AoFrame &ao, const TileJob &job, float *halo, uint8_t *codes
         ) noexcept = nullptr;
         // Fills the ENCODE_BUCKETS entries of Output::encode_table for this level.
-        void(RASTERMINAL_KERNEL_CALL *fill_encode_table)(int32_t *table) noexcept = nullptr;
+        void (*fill_encode_table)(int32_t *table) noexcept = nullptr;
         // Fills Output::word_rg_table and word_b_table for this level, WORD_RG_TABLE.buckets() and
         // WORD_B_TABLE.buckets() entries.
-        void(RASTERMINAL_KERNEL_CALL *fill_word_tables)(int32_t *rg, int32_t *b) noexcept = nullptr;
+        void (*fill_word_tables)(int32_t *rg, int32_t *b) noexcept = nullptr;
         // Fills the Solid style's matcap (ShadeFrame::matcap) before its rounding to half
         // precision: texel (i, j), j counted from the top, is studio_terms of matcap_normal at its
         // center seen along -z with the rig in view space (render::STUDIO_KEY, STUDIO_FILL,
         // STUDIO_RIM and up +y) and no occlusion, its x then its y, MATCAP_SIZE squared pairs.
-        void(RASTERMINAL_KERNEL_CALL *fill_matcap)(float *texels) noexcept = nullptr;
+        void (*fill_matcap)(float *texels) noexcept = nullptr;
         // Evaluates the environment lookups the kernels use on `arrays` (EnvironmentProbe), for
         // the tests.
-        void(RASTERMINAL_KERNEL_CALL *environment_probe)(
+        void (*environment_probe)(
             const ShadeEnvironment &environment, EnvironmentProbe probe, const SharedArrays &arrays
         ) noexcept = nullptr;
         // Samples `texture` as a material slot does, through the sRGB table `srgb` unless it is
         // null, at the coordinates in channels 0 to 5 of `arrays` (s, t, ds/dx, dt/dx, ds/dy and
         // dt/dy), and writes R, G and B to its channels 0 to 2, for the tests.
-        void(RASTERMINAL_KERNEL_CALL *texture_probe)(
+        void (*texture_probe)(
             const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays
         ) noexcept = nullptr;
         // The filtered visibility shading reads from `frame.shadow_maps[map]` at the receivers in
         // `arrays`: the camera-relative position in channels 0 to 2, the normal before normal
         // mapping in 3 to 5 and the unit direction toward the light in 6 to 8, written to channel
         // 0, for the tests.
-        void(RASTERMINAL_KERNEL_CALL *shadow_probe)(
+        void (*shadow_probe)(
             const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays
         ) noexcept = nullptr;
     };

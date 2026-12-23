@@ -708,7 +708,7 @@ namespace render::cpu::RASTERMINAL_ISA
 
     // The blocks inside the tile, finished as average_seam finishes the rest, and the tile's part
     // of the blocks across its edges into the seam planes.
-    void RASTERMINAL_KERNEL_CALL
+    void
     average_tile(const ShadeFrame &f, const TileJob &tile, const TileRadiance &samples) noexcept
     {
         const Output &o = f.output;
@@ -765,7 +765,7 @@ namespace render::cpu::RASTERMINAL_ISA
 
     // Sums each block's samples from the seam planes in the order average_tile sums whole blocks,
     // 8 blocks along the seam at a time.
-    void RASTERMINAL_KERNEL_CALL average_seam(const Output &o, uint32_t seam, bool row) noexcept
+    void average_seam(const Output &o, uint32_t seam, bool row) noexcept
     {
         const uint32_t channels = o.transparent ? 4 : 3;
         const SeamPart part = seam_part(o, seam, row);
@@ -981,7 +981,7 @@ namespace render::cpu::RASTERMINAL_ISA
                (field_code(color.z, 1023.0f) << 22);
     }
 
-    void RASTERMINAL_KERNEL_CALL fill_word_tables(int32_t *rg, int32_t *b) noexcept
+    void fill_word_tables(int32_t *rg, int32_t *b) noexcept
     {
         fill_table<WORD_RG_TABLE>(rg, 2047.0f);
         fill_table<WORD_B_TABLE>(b, 1023.0f);
@@ -989,7 +989,7 @@ namespace render::cpu::RASTERMINAL_ISA
 
     // FXAA over the output tile at (x, y) from Output::encoded, which every block's average has
     // filled, then the dither and quantize into Output::pixels.
-    void RASTERMINAL_KERNEL_CALL fxaa_tile(const Output &o, uint32_t tile_x, uint32_t tile_y) noexcept
+    void fxaa_tile(const Output &o, uint32_t tile_x, uint32_t tile_y) noexcept
     {
         LumaTile lumas;
         lumas.left = static_cast<int32_t>(tile_x) - static_cast<int32_t>(LUMA_HALO);

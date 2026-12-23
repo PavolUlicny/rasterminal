@@ -609,7 +609,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    void RASTERMINAL_KERNEL_CALL transform_triangles(const FrontFrame &frame, SetupJob &job) noexcept
+    void transform_triangles(const FrontFrame &frame, SetupJob &job) noexcept
     {
         const uint32_t *corners = job.indices + (job.first * 3);
         const size_t count = (job.end - job.first) * 3;
@@ -678,7 +678,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    size_t RASTERMINAL_KERNEL_CALL
+    size_t
     setup_triangles(const FrontFrame &frame, const SetupJob &job, SetupBins &bins) noexcept
     {
         const Emitter emit(frame, job, bins);
@@ -993,7 +993,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    void RASTERMINAL_KERNEL_CALL bin_elements(const FrontFrame &frame, const ElementJob &job) noexcept
+    void bin_elements(const FrontFrame &frame, const ElementJob &job) noexcept
     {
         switch (job.kind)
         {

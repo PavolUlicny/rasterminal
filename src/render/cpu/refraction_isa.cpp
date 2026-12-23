@@ -45,7 +45,7 @@ namespace render::cpu::RASTERMINAL_ISA
         alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
     } // namespace
 
-    void RASTERMINAL_KERNEL_CALL
+    void
     store_backdrop(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
     {
         const Backdrop &b = *f.backdrop;
@@ -135,7 +135,7 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     }
 
-    void RASTERMINAL_KERNEL_CALL
+    void
     backdrop_mip_rows(const Backdrop &b, uint32_t level, uint32_t first, uint32_t end) noexcept
     {
         const simd::i32x8 lanes = simd::load(lane_index);

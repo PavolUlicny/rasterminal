@@ -19,9 +19,9 @@ Fails on:
   entries) in any per-ISA object:
   it runs at program start, before dispatch.
 - a reference from any per-ISA object to a C++ function or object defined elsewhere, other than
-  the standard library, operator new and delete, and its own level's namespace. 32-bit Windows
-  compiles these objects with __vectorcall as the default convention, so a call into code built
-  with __cdecl fails to link there, and only there. C library functions are unmangled and pass.
+  the standard library, operator new and delete, and its own level's namespace. Such code
+  is built with the program's fast math at the baseline ISA, so levels could differ in more than speed.
+  C library functions are unmangled and pass.
 
 The objects are compiled without LTO (CMakeLists.txt, rasterminal_cpu_isa), so they hold machine
 code that nm and objdump read directly, as ELF, Mach-O or COFF.
