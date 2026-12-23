@@ -20,6 +20,23 @@ namespace environment
     using simd::i32v;
     using simd::m32v;
 
+    // `d` through a row-major rotation.
+    inline wide::real3 rotate(const float rows[3][3], const wide::real3 &d) noexcept
+    {
+        return { (d.x * rows[0][0]) + (d.y * rows[0][1]) + (d.z * rows[0][2]),
+                 (d.x * rows[1][0]) + (d.y * rows[1][1]) + (d.z * rows[1][2]),
+                 (d.x * rows[2][0]) + (d.y * rows[2][1]) + (d.z * rows[2][2]) };
+    }
+
+    // ShadeEnvironment::sh or ambient as the shared math takes it.
+    inline wide::Sh9 sh9(const float (&coefficients)[9][3]) noexcept
+    {
+        using wide::broadcast;
+        return { broadcast(coefficients[0]), broadcast(coefficients[1]), broadcast(coefficients[2]),
+                 broadcast(coefficients[3]), broadcast(coefficients[4]), broadcast(coefficients[5]),
+                 broadcast(coefficients[6]), broadcast(coefficients[7]), broadcast(coefficients[8]) };
+    }
+
     // atan2(y, x) in [-pi, pi]. The ratio of the smaller to the larger magnitude, in [0, 1], goes
     // through Cephes atanf (Stephen L. Moshier, Cephes Math Library 2.2): a reduction by
     // tan(pi / 8) and a degree-9 odd polynomial, 1.9e-7 peak relative error. atan2(0, 0) is 0.

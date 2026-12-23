@@ -1,8 +1,6 @@
 // The output passes: each tile's block average after its composite, then after every tile the
-// blocks across tile edges and FXAA with the dither and quantize. Compiled once per CPU level like
-// shade_isa.cpp, and apart from it so these kernels do not shift GCC's inlining in shade_tile;
-// kernels_isa.cpp's table exports them. Each pass runs LANES output pixels per vector, FXAA along a
-// row.
+// blocks across tile edges and FXAA with the dither and quantize. Each pass runs LANES output pixels
+// per vector, FXAA along a row.
 
 #include "src/platform/compiler.h"
 #include "src/render/background.h"
@@ -899,9 +897,7 @@ namespace render::cpu::HWY_NAMESPACE
         // one can still put a code out of order next to a boundary, so the floats within
         // BOUNDARY_WINDOW of each boundary are checked against their bucket's step, and a bucket
         // that gets one wrong takes WORD_EXACT. tests/render/test_cpu_aa.cpp checks every float of
-        // each table's range. fill_encode_table builds the 8-bit table by bisection alone in
-        // shade_isa.cpp: moved here, its absence changed GCC's inlining throughout that file,
-        // shade_tile included.
+        // each table's range.
         template <const CodeTable &Shape> void fill_table(int32_t *table, float top) noexcept
         {
             constexpr int32_t BOUNDARY_WINDOW = 64;

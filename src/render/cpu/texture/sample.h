@@ -195,7 +195,13 @@ namespace texture
     // zero weights, so both share the code).
     template <prep::TexelFormat Format, bool Srgb>
     wide::real4 level_sample(
-        const ShadeTexture &tex, const Level &level, const m32v &linear, const f32v &s, const f32v &t, const float *srgb
+        const ShadeTexture &tex,
+        const int32_t *words,
+        const Level &level,
+        const m32v &linear,
+        const f32v &s,
+        const f32v &t,
+        const float *srgb
     ) noexcept
     {
         using Fetch = TexelFetch<Format, Srgb>;
@@ -215,13 +221,13 @@ namespace texture
             // A row's two texels are neighbors unless the wrap splits them, so one paired read
             // takes both, and split lanes read the second again. The image's tail
             // (prep::RGBA8_TAIL_BYTES) keeps the paired read of its last texel in its texels.
-            simd::Pair<i32v> top = simd::gather_pair(tex.words, y0 + x.first);
-            simd::Pair<i32v> bottom = simd::gather_pair(tex.words, y1 + x.first);
+            simd::Pair<i32v> top = simd::gather_pair(words, y0 + x.first);
+            simd::Pair<i32v> bottom = simd::gather_pair(words, y1 + x.first);
             const m32v split = x.second != x.first + 1;
             if (simd::any(split))
             {
-                top.second = simd::select(split, simd::gather(tex.words, y0 + x.second), top.second);
-                bottom.second = simd::select(split, simd::gather(tex.words, y1 + x.second), bottom.second);
+                top.second = simd::select(split, simd::gather(words, y0 + x.second), top.second);
+                bottom.second = simd::select(split, simd::gather(words, y1 + x.second), bottom.second);
             }
             const wide::real4 t00 = Fetch::decode(top.first, srgb);
             const wide::real4 t10 = Fetch::decode(top.second, srgb);
@@ -231,18 +237,19 @@ namespace texture
         }
         else
         {
-            const wide::real4 t00 = Fetch::fetch(tex.words, y0 + x.first, srgb);
-            const wide::real4 t10 = Fetch::fetch(tex.words, y0 + x.second, srgb);
-            const wide::real4 t01 = Fetch::fetch(tex.words, y1 + x.first, srgb);
-            const wide::real4 t11 = Fetch::fetch(tex.words, y1 + x.second, srgb);
+            const wide::real4 t00 = Fetch::fetch(words, y0 + x.first, srgb);
+            const wide::real4 t10 = Fetch::fetch(words, y0 + x.second, srgb);
+            const wide::real4 t01 = Fetch::fetch(words, y1 + x.first, srgb);
+            const wide::real4 t11 = Fetch::fetch(words, y1 + x.second, srgb);
             return lerp4(lerp4(t00, t10, alpha), lerp4(t01, t11, alpha), beta);
         }
     }
 
-    // The sample of `tex` at `c`: the anisotropic sum of N probes, each the trilinear (or nearest
+    // The sample at `c` of the image whose words are `words` and whose sampler, format and levels are
+    // `tex`'s: the anisotropic sum of N probes, each the trilinear (or nearest
     // mip) sample at the level of detail log2(rho_max / eta).
     template <prep::TexelFormat Format, bool Srgb>
-    wide::real4 sample(const ShadeTexture &tex, const Coords &c, const float *srgb) noexcept
+    wide::real4 sample(const ShadeTexture &tex, const int32_t *words, const Coords &c, const float *srgb) noexcept
     {
         const auto base_width = static_cast<float>(tex.width[0]);
         const auto base_height = static_cast<float>(tex.height[0]);
@@ -303,10 +310,10 @@ namespace texture
             const f32v offset = (static_cast<float>(i) * spacing) - 0.5f;
             const f32v s = c.s + (step_s * offset);
             const f32v t = c.t + (step_t * offset);
-            wide::real4 v = level_sample<Format, Srgb>(tex, fine_level, filter_linear, s, t, srgb);
+            wide::real4 v = level_sample<Format, Srgb>(tex, words, fine_level, filter_linear, s, t, srgb);
             if (any_blend)
             {
-                const wide::real4 w = level_sample<Format, Srgb>(tex, coarse_level, filter_linear, s, t, srgb);
+                const wide::real4 w = level_sample<Format, Srgb>(tex, words, coarse_level, filter_linear, s, t, srgb);
                 v = select4(blend, lerp4(v, w, delta), v);
             }
             const m32v active = i32v(i) <= probes;
@@ -314,6 +321,26 @@ namespace texture
         }
         const f32v count = simd::to_f32(probes);
         return { sum.x / count, sum.y / count, sum.z / count, sum.w / count };
+    }
+
+    // `sample` in the image's format. `srgb` decodes RGBA8 color through `table` first, as the GPU's
+    // sRGB views do. 16-bit images read as sRGB were decoded to linear by prep.
+    inline wide::real4
+    sample_image(const ShadeTexture &tex, const int32_t *words, const Coords &c, bool srgb, const float *table) noexcept
+    {
+        switch (tex.format)
+        {
+        case prep::TexelFormat::RGBA8:
+            return srgb ? sample<prep::TexelFormat::RGBA8, true>(tex, words, c, table)
+                        : sample<prep::TexelFormat::RGBA8, false>(tex, words, c, table);
+        case prep::TexelFormat::RGBA16:
+            return sample<prep::TexelFormat::RGBA16, false>(tex, words, c, table);
+        case prep::TexelFormat::RGBA16F:
+            return sample<prep::TexelFormat::RGBA16F, false>(tex, words, c, table);
+        case prep::TexelFormat::RGBA32F:
+            break;
+        }
+        return sample<prep::TexelFormat::RGBA32F, false>(tex, words, c, table);
     }
 } // namespace texture
 

@@ -72,13 +72,11 @@ CPU_FOLDERS = {
     "front/": ("host", ("data/", "kernels.h", "scene/")),
     "frame/": ("host", ("data/", "kernels.h", "levels.h", "scene/", "front/")),
 }
-# (file, what it names) pairs allowed despite the table. One that nothing uses is an error.
-CPU_EXCEPTIONS = set()
 # Region files that are not included at the scope of the level's namespace, and what they are:
-# begin.h and end.h open and close the region, the body is compiled into two namespaces of
-# shared_math.h, and layers.h uses names of the anonymous namespace shade_isa.cpp includes it in.
+# begin.h and end.h open and close the region, and the body is compiled into two namespaces of
+# shared_math.h.
 CPU_FRAME = ("simd/begin.h", "simd/end.h")
-CPU_NESTED = {"math/shared_math_body.h": "math/shared_math.h", "shade/layers.h": "shade/shade_isa.cpp"}
+CPU_NESTED = {"math/shared_math_body.h": "math/shared_math.h"}
 # Compiled more than once per level, or once per level by a header that has the guard.
 CPU_UNGUARDED = ("math/shared_math_body.h", "simd/plain.h", "simd/hwy.h", "simd/shape.h")
 # What the shared math headers may include inside the region besides region headers.
@@ -186,18 +184,12 @@ def source_frame(rel, text):
 def check_cpu(files, exists):
     """Returns the violations of the CPU backend's folder rules; files maps paths to their text."""
     errors = []
-    used = set()
     cpu = {rel: text for rel, text in files.items() if rel.startswith(CPU_DIR)}
 
     def allowed(rel, target):
         """Whether the file may name the src/render/cpu path `target`, both without CPU_DIR."""
         own, to = cpu_folder(CPU_DIR + rel), cpu_folder(CPU_DIR + target)
-        if to is not None and (own == to and to.endswith("/") or to in CPU_FOLDERS[own][1]):
-            return True
-        if (rel, target) in CPU_EXCEPTIONS:
-            used.add((rel, target))
-            return True
-        return False
+        return to is not None and (own == to and to.endswith("/") or to in CPU_FOLDERS[own][1])
 
     def includes(text):
         found = ((n, ANY_INCLUDE.match(l)) for n, l in enumerate(text.splitlines(), 1))
@@ -287,8 +279,6 @@ def check_cpu(files, exists):
                 for need in cpu_needs(cpu.get(used_header, "")):
                     if need not in above | provided:
                         errors.append(f"{rel}: {used_header[len(CPU_DIR):]} needs {need} included before the region")
-    for file, target in sorted(CPU_EXCEPTIONS - used):
-        errors.append(f"{CPU_DIR}{file}: the exception for {target} is unused; remove it")
     return errors
 
 
@@ -331,7 +321,7 @@ def _framed(path, text):
 
 
 _SHADE = "".join(f'#include "src/render/cpu/{h}"\n' for h in
-                 ("shade/shade_isa.h", "transparency/backdrop.h", "shade/layers.h"))
+                 ("shade/shade_isa.h", "shade/layers.h"))
 CPU_GOOD = {path: _framed(path, text) for path, text in {
     "data/frame.h": "#include <cstdint>\n#include \"src/scene/types.h\"\n",
     "kernels.h": '#include "src/render/cpu/data/frame.h"\n',
@@ -349,7 +339,7 @@ CPU_GOOD = {path: _framed(path, text) for path, text in {
     "transparency/backdrop.h": "",
     "shade/layers.h": "",
     "shade/shade_isa.h": "",
-    "shade/shade_isa.cpp": _SHADE,
+    "shade/pbr_isa.cpp": _SHADE,
     "scene/inputs.cpp": '#include "src/render/cpu/data/frame.h"\n#include "src/render/background.h"\n',
     "front/front_end.cpp": '#include "src/render/cpu/kernels.h"\n#include "src/render/cpu/scene/inputs.h"\n',
 }.items()}
@@ -374,7 +364,8 @@ CPU_BAD = [(path, _framed(path, text), message) for path, text, message in (
     ("simd/simd.h", "// Needs: data/frame.h\n", "simd/ may not need data/frame.h"),
     ("data/frame.h", "// Needs: <bit>\n", "only region headers have Needs lines"),
     ("data/frame.h", '#include "hwy/foreach_target.h"\n', "only a per-ISA source includes"),
-    ("shade/shade_isa.cpp", "", "is unused; remove it"),
+    ("shade/pbr_isa.cpp", '#include "src/render/cpu/transparency/backdrop.h"\n',
+     "shade/ may not include transparency/backdrop.h"),
     ("simd/simd.h", "__m256 x;\n", "use an operation of simd/"),
     ("simd/simd.h", "auto x = _mm_add_ps(a, b);\n", "use an operation of simd/"),
     ("simd/begin.h", "#include <immintrin.h>\n", "use an operation of simd/"),

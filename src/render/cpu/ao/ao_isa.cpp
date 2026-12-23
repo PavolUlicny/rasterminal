@@ -235,7 +235,6 @@ namespace render::cpu::HWY_NAMESPACE
         reconstruct::Element element;
         uint64_t element_key = ~uint64_t{ 0 };
         const uint32_t rows = rows_of(ao, job);
-        const m32v smooth_shading = i32v(frame.style.flat_shading ? 0 : -1) != 0;
         for (uint32_t row = 0; row < rows; ++row)
         {
             const uint32_t y = job.y + row;
@@ -313,7 +312,7 @@ namespace render::cpu::HWY_NAMESPACE
                 );
                 // Flat shading, or an interpolated normal that cancels to 0, takes the geometric one, as
                 // in shading.
-                const m32v smooth = (wide::dot(interpolated, interpolated) > 0.0f) & smooth_shading;
+                const m32v smooth = wide::dot(interpolated, interpolated) > f32v(frame.style.smooth_above);
                 const real3 n = wide::normalize(wide::select(smooth, interpolated, geometric));
                 const real2 grid = wide::ao_oct_encode(n);
                 const i32v x = simd::trunc_to_i32(simd::floor((grid.x * OCT_SCALE) + 0.5f));

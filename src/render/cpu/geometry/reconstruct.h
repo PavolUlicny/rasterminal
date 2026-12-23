@@ -182,10 +182,10 @@ namespace reconstruct
         return out;
     }
 
-    // The slot's coordinates through its transform, v-up to the image's t-down, from the vertices'
-    // coordinates `u` and `v` in the slot's set.
+    // The vertices' coordinates `u` and `v` through prep::TextureSlot::transform `t`, v-up to the
+    // image's t-down.
     inline texture::Coords
-    slot_coords(const ShadeSlot &slot, const Barycentrics &bc, const f32v (&u)[3], const f32v (&v)[3]) noexcept
+    texture_coords(const float (&t)[6], const Barycentrics &bc, const f32v (&u)[3], const f32v (&v)[3]) noexcept
     {
         f32v u_at(0.0f);
         f32v v_at(0.0f);
@@ -202,7 +202,6 @@ namespace reconstruct
             du_dy = du_dy + (bc.dy[k] * u[k]);
             dv_dy = dv_dy + (bc.dy[k] * v[k]);
         }
-        const float *t = slot.transform;
         texture::Coords c;
         c.s = (u_at * t[0]) + (v_at * t[1]) + t[2];
         c.t = 1.0f - ((u_at * t[3]) + (v_at * t[4]) + t[5]);
@@ -211,27 +210,6 @@ namespace reconstruct
         c.ds_dy = (du_dy * t[0]) + (dv_dy * t[1]);
         c.dt_dy = -((du_dy * t[3]) + (dv_dy * t[4]));
         return c;
-    }
-
-    // The texture of `slot` at `c`; `srgb` decodes RGBA8 color through the table first, as the
-    // GPU's sRGB views do. 16-bit images read as sRGB were decoded to linear by prep.
-    inline wide::real4
-    sample_slot(const ShadeSlot &slot, const texture::Coords &c, bool srgb, const float *table) noexcept
-    {
-        const ShadeTexture &tex = *slot.texture;
-        switch (tex.format)
-        {
-        case prep::TexelFormat::RGBA8:
-            return srgb ? texture::sample<prep::TexelFormat::RGBA8, true>(tex, c, table)
-                        : texture::sample<prep::TexelFormat::RGBA8, false>(tex, c, table);
-        case prep::TexelFormat::RGBA16:
-            return texture::sample<prep::TexelFormat::RGBA16, false>(tex, c, table);
-        case prep::TexelFormat::RGBA16F:
-            return texture::sample<prep::TexelFormat::RGBA16F, false>(tex, c, table);
-        case prep::TexelFormat::RGBA32F:
-            break;
-        }
-        return texture::sample<prep::TexelFormat::RGBA32F, false>(tex, c, table);
     }
 
     inline f32v channel_of(const wide::real4 &v, prep::Channel channel) noexcept
@@ -265,7 +243,9 @@ namespace reconstruct
         if (m.opacity_slot.texture != nullptr)
         {
             const ShadeSlot &slot = m.opacity_slot;
-            source = channel_of(sample_slot(slot, slot_coords(slot, bc, u, v), false, nullptr), slot.channel);
+            const ShadeTexture &image = *slot.texture;
+            const texture::Coords c = texture_coords(slot.transform, bc, u, v);
+            source = channel_of(texture::sample_image(image, image.words, c, false, nullptr), slot.channel);
         }
         return wide::resolved_opacity(f32v(m.opacity), source, bc.at(alpha));
     }

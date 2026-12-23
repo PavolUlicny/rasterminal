@@ -1,5 +1,4 @@
-// The transparent resolve: composites a tile's fragment runs over its opaque result, compiled once
-// per CPU level like shade_isa.cpp; kernels_isa.cpp's table exports it.
+// The transparent resolve: composites a tile's fragment runs over its opaque result.
 
 #include "src/platform/compiler.h"
 #include "src/prep/material.h"

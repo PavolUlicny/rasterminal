@@ -890,8 +890,6 @@ namespace render::cpu::HWY_NAMESPACE
 
         void texture_probe(const ShadeTexture &texture, const float *srgb, const SharedArrays &arrays) noexcept
         {
-            ShadeSlot slot;
-            slot.texture = &texture;
             for (size_t first = 0; first < arrays.count; first += LANES)
             {
                 const size_t count = arrays.count - first < LANES ? arrays.count - first : LANES;
@@ -905,7 +903,7 @@ namespace render::cpu::HWY_NAMESPACE
                 }
                 const texture::Coords coords{ simd::load(in[0]), simd::load(in[1]), simd::load(in[2]),
                                               simd::load(in[3]), simd::load(in[4]), simd::load(in[5]) };
-                const wide::real4 v = reconstruct::sample_slot(slot, coords, srgb != nullptr, srgb);
+                const wide::real4 v = texture::sample_image(texture, texture.words, coords, srgb != nullptr, srgb);
                 alignas(LANE_ALIGN) float out[3][LANES] = {};
                 simd::store(out[0], v.x);
                 simd::store(out[1], v.y);

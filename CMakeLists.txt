@@ -941,7 +941,10 @@ rasterminal_cpu_isa(rasterminal_render SOURCES
   src/render/cpu/post/post_isa.cpp
   src/render/cpu/raster/raster_isa.cpp
   src/render/cpu/setup/setup_isa.cpp
-  src/render/cpu/shade/shade_isa.cpp
+  src/render/cpu/shade/fragments_isa.cpp
+  src/render/cpu/shade/pbr_isa.cpp
+  src/render/cpu/shade/styles_isa.cpp
+  src/render/cpu/shade/views_isa.cpp
   src/render/cpu/transparency/refraction_isa.cpp
   src/render/cpu/transparency/resolve_isa.cpp)
 # The front end's clip matrices and the ground's corners feed the snapped vertices, which must not

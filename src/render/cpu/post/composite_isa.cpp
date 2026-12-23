@@ -1,6 +1,5 @@
 // The composite of one tile's radiance over the background, with the tone mapping, the overlay and
-// at the output size the encode. Compiled once per CPU level like shade_isa.cpp; kernels_isa.cpp's
-// table exports it. It works on runs of LANES pixels.
+// at the output size the encode. It works on runs of LANES pixels.
 
 #include "src/frame/look.h"
 #include "src/platform/compiler.h"

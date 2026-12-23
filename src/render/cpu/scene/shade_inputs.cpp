@@ -887,7 +887,7 @@ namespace render::cpu
         FrameInputs out;
         out.overlay.wire = look.style == frame::Style::Wireframe;
         out.style.shading = shade_style(look);
-        out.style.flat_shading = look.flat_shading;
+        out.style.smooth_above = look.flat_shading ? std::numeric_limits<float>::infinity() : 0.0f;
         if (out.overlay.wire)
         {
             out.overlay.on = true;

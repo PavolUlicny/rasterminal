@@ -1,7 +1,6 @@
 // The refraction backdrop on the CPU: each tile's level-0 texels and depths after its first run,
-// then the mip levels above them. Compiled once per CPU level like shade_isa.cpp, and apart from
-// it so these kernels do not shift GCC's inlining in shade_tile; kernels_isa.cpp's table exports
-// them. src/render/shaders/refraction.slang holds the GPU's passes, which take the same steps.
+// then the mip levels above them. src/render/shaders/refraction.slang holds the GPU's passes, which
+// take the same steps.
 
 #include "src/prep/prepared_scene.h" // IWYU pragma: keep
 #include "src/render/backdrop.h"
