@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -14,13 +15,9 @@ namespace importer
         Big,
     };
 
-#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    inline constexpr ByteOrder HOST_ORDER = ByteOrder::Little;
-#elif defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    inline constexpr ByteOrder HOST_ORDER = ByteOrder::Big;
-#else
-#error "byte_reader.h: unknown host byte order"
-#endif
+    static_assert(std::endian::native == std::endian::little || std::endian::native == std::endian::big);
+    inline constexpr ByteOrder HOST_ORDER =
+        std::endian::native == std::endian::little ? ByteOrder::Little : ByteOrder::Big;
 
     static_assert(std::numeric_limits<float>::is_iec559 && sizeof(float) == 4, "float must be IEEE 754 binary32");
     static_assert(std::numeric_limits<double>::is_iec559 && sizeof(double) == 8, "double must be IEEE 754 binary64");
