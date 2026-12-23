@@ -35,6 +35,10 @@ SpecGlossVsMetalRough        sample   SpecGlossVsMetalRough/glTF-Binary/SpecGlos
 UnlitTest                    sample   UnlitTest/glTF-Binary/UnlitTest.glb                                      e07b68c6fd9fbf73d372c610a681b89d6b013bdd1a506e46a411df82210a2481  -             parity,ci
 EmissiveStrengthTest         sample   EmissiveStrengthTest/glTF-Binary/EmissiveStrengthTest.glb                074898ec4c3636230faffe0cacac7403c3f6135db61f943da28ffaa88ca2a39f  -             parity,ci
 IORTestGrid                  sample   IORTestGrid/glTF-Binary/IORTestGrid.glb                                  863cf24d0e48892ec830a7c712e4eb8bf5c0fd6cc2ae2f34d213b216f0bd6c12  -             parity,ci
+ClearCoatTest                sample   ClearCoatTest/glTF-Binary/ClearCoatTest.glb                              c3a1cbe318cd043b937130af4eb83ec2ea0b03613387b1b7d769dfab4ac15948  -             parity,ci
+ClearcoatWicker              sample   ClearcoatWicker/glTF-Binary/ClearcoatWicker.glb                          f162b0cd7f8e6b7cef211eec57762165a78039676b8592ce1f965e2ddb34e843  -             parity,ci
+SpecularTest                 sample   SpecularTest/glTF-Binary/SpecularTest.glb                                cf789c68c3ab4b74877da3c5992c612c213f9c901ed4fafbf9be362f434e48d9  -             parity,ci
+CompareSpecular              sample   CompareSpecular/glTF-Binary/CompareSpecular.glb                          57ea169e0b9b4a4ea1cb27980226974d0da25897445c9f29c3c817698dd923d8  -             parity,ci
 OrientationTest              sample   OrientationTest/glTF-Binary/OrientationTest.glb                          a91cf448f37de06ab61bc615e123692dd29ac185e6c69e1fdbf1cf53e41045b2  -             parity,ci
 NegativeScaleTest            sample   NegativeScaleTest/glTF-Binary/NegativeScaleTest.glb                      ea8c41fd0630f03adcf7a5c06bf86d7b850fa510b6f07cc51eb1fccc205a50f2  -             parity,ci
 SimpleInstancing             sample   SimpleInstancing/glTF-Binary/SimpleInstancing.glb                        1c9425627481346a8c226118f7000db7cd7f80198e9f54331f8b664d16726f3f  -             parity,ci
@@ -63,6 +67,7 @@ spot_wide                    fixture  spot_wide.gltf                            
 additive_lwo                 fixture  additive/glow.lwo                                                        d27f3870c87338a4aaaa684a0495651b1712dc11bb2fc54b025dad9865285173  -             parity,ci
 lightmap                     fixture  lightmap.dae                                                             c06fd5410daee14d2aae7b5138500fb3a02ff7451c7d56ab2c5bd1b124bcd49a  camera=scene  parity,ci
 transmission                 fixture  transmission.gltf                                                        e25834c3fc7f5bf7e105e6e719f750ccd723d47fe0806ae86a5bc07e95696837  camera=scene  parity,ci
+layers                       fixture  layers.gltf                                                              3998fc852974a4065556d2b8dfc43d91e7ef40cb846977122f6571dd4d08c11c  camera=scene  parity,ci
 sphere_10m                   bench    sphere_10m.glb                                                           26f5ddd281c24efbad5d29992d95cb525be6c2108705b88373d6df6e640ef384  -             perf
 xyzrgb_dragon                local    obj/xyzrgb_dragon.obj                                                    5d7106b58f2ac0d017758480fe607c5b6bf7d6201d930d2dd1ba7022c4d281c0  -             perf
 stanford_bunny               local    stl/Stanford_Bunny.stl                                                   e1ff1293a49eb066de3c02cde6ccd260835e9da8544d43b1411f83f2d55c2eba  -             perf

@@ -64,6 +64,23 @@ class Gltf:
             "material": material,
         }
 
+    def material(self, name, color=(1.0, 1.0, 1.0, 1.0), metallic=0.0, roughness=0.0, extensions=None, **rest):
+        m = {"name": name, "pbrMetallicRoughness": {"baseColorFactor": list(color), "metallicFactor": metallic,
+                                                    "roughnessFactor": roughness}}
+        if extensions:
+            m["extensions"] = extensions
+        m.update(rest)
+        self.doc["materials"].append(m)
+        return len(self.doc["materials"]) - 1
+
+    def mesh(self, name, prims):
+        self.doc["meshes"].append({"name": name, "primitives": prims})
+        self.node({"name": name, "mesh": len(self.doc["meshes"]) - 1})
+
+    def flat(self, q, material):
+        pos, nrm, idx, uvs = q
+        return self.primitive(pos, nrm, idx, material, uvs)
+
     def png_texture(self, png):
         """An embedded PNG image, sampled nearest so its texels stay sharp."""
         doc = self.doc
@@ -367,15 +384,6 @@ def transmission():
     holes = [[(255, 255, 255, 0 if (x // 2 + y // 2) % 2 else 255) for x in range(8)] for y in range(8)]
     mask_texture = g.png_texture(png_rgba(8, 8, holes))
 
-    def material(name, color=(1.0, 1.0, 1.0, 1.0), metallic=0.0, roughness=0.0, extensions=None, **rest):
-        m = {"name": name, "pbrMetallicRoughness": {"baseColorFactor": list(color), "metallicFactor": metallic,
-                                                    "roughnessFactor": roughness}}
-        if extensions:
-            m["extensions"] = extensions
-        m.update(rest)
-        g.doc["materials"].append(m)
-        return len(g.doc["materials"]) - 1
-
     def glass(t=1.0, thickness=None, attenuation=None):
         ext = {"KHR_materials_transmission": {"transmissionFactor": t}}
         if thickness is not None:
@@ -385,55 +393,119 @@ def transmission():
             ext["KHR_materials_volume"] = volume
         return ext
 
-    wall = material("wall", roughness=0.8, doubleSided=False)
+    wall = g.material("wall", roughness=0.8, doubleSided=False)
     g.doc["materials"][wall]["pbrMetallicRoughness"]["baseColorTexture"] = {"index": wall_texture}
     cases = [
-        ("thin_smooth", material("thin_smooth", (0.9, 0.95, 1.0, 1.0), extensions=glass(), doubleSided=True)),
-        ("thin_rough", material("thin_rough", roughness=0.5, extensions=glass(), doubleSided=True)),
-        ("volume", material("volume", roughness=0.1, extensions=glass(1.0, 0.6, ([0.9, 0.5, 0.2], 0.4)))),
-        ("mask", material("mask", extensions=glass(), alphaMode="MASK", alphaCutoff=0.5, doubleSided=True)),
-        ("blend", material("blend", (0.4, 0.8, 0.4, 0.5), extensions=glass(0.8), alphaMode="BLEND",
+        ("thin_smooth", g.material("thin_smooth", (0.9, 0.95, 1.0, 1.0), extensions=glass(), doubleSided=True)),
+        ("thin_rough", g.material("thin_rough", roughness=0.5, extensions=glass(), doubleSided=True)),
+        ("volume", g.material("volume", roughness=0.1, extensions=glass(1.0, 0.6, ([0.9, 0.5, 0.2], 0.4)))),
+        ("mask", g.material("mask", extensions=glass(), alphaMode="MASK", alphaCutoff=0.5, doubleSided=True)),
+        ("blend", g.material("blend", (0.4, 0.8, 0.4, 0.5), extensions=glass(0.8), alphaMode="BLEND",
                            doubleSided=True)),
-        ("pair", material("pair", (1.0, 0.85, 0.7, 1.0), roughness=0.2, extensions=glass(), doubleSided=True)),
-        ("behind", material("behind_rough", roughness=0.6, extensions=glass(), doubleSided=True)),
-        ("slab", material("slab", extensions=glass(1.0, 0.3))),
-        ("metal", material("metal", (0.95, 0.8, 0.5, 1.0), metallic=1.0, roughness=0.2, extensions=glass(),
+        ("pair", g.material("pair", (1.0, 0.85, 0.7, 1.0), roughness=0.2, extensions=glass(), doubleSided=True)),
+        ("behind", g.material("behind_rough", roughness=0.6, extensions=glass(), doubleSided=True)),
+        ("slab", g.material("slab", extensions=glass(1.0, 0.3))),
+        ("metal", g.material("metal", (0.95, 0.8, 0.5, 1.0), metallic=1.0, roughness=0.2, extensions=glass(),
                            doubleSided=True)),
     ]
     g.doc["materials"][cases[3][1]]["pbrMetallicRoughness"]["baseColorTexture"] = {"index": mask_texture}
-    tinted = material("tinted", (0.9, 0.2, 0.2, 0.6), roughness=0.5, alphaMode="BLEND", doubleSided=True)
-    solid = material("solid", (0.2, 0.4, 0.9, 1.0), roughness=0.4)
+    tinted = g.material("tinted", (0.9, 0.2, 0.2, 0.6), roughness=0.5, alphaMode="BLEND", doubleSided=True)
+    solid = g.material("solid", (0.2, 0.4, 0.9, 1.0), roughness=0.4)
 
-    def flat(q, m):
-        pos, nrm, idx, uvs = q
-        return g.primitive(pos, nrm, idx, m, uvs)
-
-    def mesh(name, prims):
-        g.doc["meshes"].append({"name": name, "primitives": prims})
-        g.node({"name": name, "mesh": len(g.doc["meshes"]) - 1})
-
-    mesh("wall", [flat(quad(0.0, 0.0, -2.0, 8.0, 8.0), wall)])
+    g.mesh("wall", [g.flat(quad(0.0, 0.0, -2.0, 8.0, 8.0), wall)])
     for i, (name, m) in enumerate(cases):
         cx, cy = (i % 3 - 1) * 2.0, (1 - i // 3) * 2.0
         if name == "volume":
             pos, nrm, idx = uv_sphere(0.7, 12, 24)
             pos = [c + (cx, cy, 0.0)[k % 3] for k, c in enumerate(pos)]
-            mesh(name, [g.primitive(pos, nrm, idx, m)])
+            g.mesh(name, [g.primitive(pos, nrm, idx, m)])
         elif name == "slab":
-            mesh(name, [g.primitive(*box(cx, cy, 0.0, 1.6, 1.6, 0.3), m),
+            g.mesh(name, [g.primitive(*box(cx, cy, 0.0, 1.6, 1.6, 0.3), m),
                         g.primitive(*box(cx + 0.3, cy + 0.3, 0.6, 0.4, 0.4, 0.4), solid)])
         elif name == "pair":
-            mesh(name, [flat(quad(cx - 0.2, cy, 0.4, 1.2, 1.2), m),
-                        flat(quad(cx + 0.2, cy, -0.4, 1.2, 1.2), m)])
+            g.mesh(name, [g.flat(quad(cx - 0.2, cy, 0.4, 1.2, 1.2), m),
+                        g.flat(quad(cx + 0.2, cy, -0.4, 1.2, 1.2), m)])
         elif name == "behind":
-            mesh(name, [flat(quad(cx, cy, 0.4, 1.4, 1.4), m),
-                        flat(quad(cx + 0.3, cy - 0.3, -0.4, 1.0, 1.0), tinted)])
+            g.mesh(name, [g.flat(quad(cx, cy, 0.4, 1.4, 1.4), m),
+                        g.flat(quad(cx + 0.3, cy - 0.3, -0.4, 1.0, 1.0), tinted)])
         else:
-            mesh(name, [flat(quad(cx, cy, 0.0, 1.4, 1.4), m)])
+            g.mesh(name, [g.flat(quad(cx, cy, 0.0, 1.4, 1.4), m)])
     g.doc["extensionsUsed"] = ["KHR_lights_punctual", "KHR_materials_transmission", "KHR_materials_volume"]
     g.doc["extensions"] = {"KHR_lights_punctual": {"lights": [{
         "name": "back", "type": "point", "color": [1.0, 0.95, 0.9], "intensity": 30.0}]}}
     g.node({"name": "light", "translation": [1.0, 1.5, -1.0], "extensions": {"KHR_lights_punctual": {"light": 0}}})
+    g.doc["cameras"] = [{"type": "perspective",
+                         "perspective": {"yfov": 0.9, "znear": 0.1, "aspectRatio": 1.0}}]
+    g.node({"name": "camera", "translation": [0.0, 0.0, 6.0], "camera": 0})
+    return g.encode()
+
+
+def layers():
+    """Specular and clearcoat cases in a 3 by 3 grid in front of a checkered wall, under two lights.
+
+    Rows from the top: a coat over a bumpy base, a bumpy coat over a smooth base, a coated blend quad;
+    a rough coat over glass, a colored coat over a colored reflectance, colored specular on glass; a
+    coated metal, a dielectric without specular and a coated emitter. The camera has no far plane.
+    """
+    g = Gltf()
+    checker = [[(230, 230, 230, 255) if (x // 4 + y // 4) % 2 else (40, 40, 40, 255) for x in range(32)]
+               for y in range(32)]
+    wall_texture = g.png_texture(png_rgba(32, 32, checker))
+    # Tangent space normals leaning along u and v in turn.
+    leans = [(168, 128, 121, 255), (128, 168, 121, 255), (88, 128, 121, 255), (128, 88, 121, 255)]
+    bumps = [[leans[(x // 2 + 2 * (y // 2)) % 4] for x in range(16)] for y in range(16)]
+    normal = {"index": g.png_texture(png_rgba(16, 16, bumps))}
+    # R is a coat's factor and G its roughness; alpha is a specular weight.
+    ramps = {"index": g.png_texture(png_rgba(8, 8, [[(255 - 36 * x, 36 * y, 0, 36 * x) for x in range(8)]
+                                                    for y in range(8)]))}
+
+    def coat(factor=1.0, roughness=0.0, **rest):
+        return {"KHR_materials_clearcoat": {"clearcoatFactor": factor, "clearcoatRoughnessFactor": roughness, **rest}}
+
+    def specular(weight=1.0, color=(1.0, 1.0, 1.0), **rest):
+        return {"KHR_materials_specular": {"specularFactor": weight, "specularColorFactor": list(color), **rest}}
+
+    glass = {"KHR_materials_transmission": {"transmissionFactor": 1.0}}
+    wall = g.material("wall", roughness=0.8, doubleSided=False)
+    g.doc["materials"][wall]["pbrMetallicRoughness"]["baseColorTexture"] = {"index": wall_texture}
+    quads = [
+        g.material("painted", (0.6, 0.05, 0.05, 1.0), roughness=0.5, extensions=coat(roughness=0.05),
+                   normalTexture=normal),
+        g.material("bumpy_coat", (0.05, 0.1, 0.5, 1.0), roughness=0.6,
+                   extensions=coat(roughness=0.1, clearcoatNormalTexture=normal)),
+        g.material("coated_blend", (0.2, 0.7, 0.3, 0.4), roughness=0.4, extensions=coat(0.8, 0.1),
+                   alphaMode="BLEND", doubleSided=True),
+        g.material("coated_glass", (0.8, 0.9, 1.0, 1.0), extensions={**glass, **coat(roughness=0.4)},
+                   doubleSided=True),
+        g.material("both", (0.3, 0.3, 0.3, 1.0), roughness=0.4, extensions={
+            **specular(color=(2.0, 1.0, 0.2), specularTexture=ramps),
+            **coat(roughness=1.0, clearcoatTexture=ramps, clearcoatRoughnessTexture=ramps)}),
+        g.material("tinted_glass", roughness=0.1, doubleSided=True, extensions={
+            **glass, **specular(1.0, (1.0, 0.4, 0.1)), "KHR_materials_ior": {"ior": 2.0}}),
+    ]
+    balls = [
+        g.material("coated_metal", (0.9, 0.6, 0.2, 1.0), metallic=1.0, roughness=0.5, extensions=coat()),
+        g.material("no_specular", (0.5, 0.2, 0.5, 1.0), roughness=0.2, extensions=specular(0.0)),
+        g.material("coated_emitter", (0.1, 0.1, 0.1, 1.0), roughness=0.9, extensions=coat(roughness=0.2),
+                   emissiveFactor=[0.1, 0.3, 0.4]),
+    ]
+    g.mesh("wall", [g.flat(quad(0.0, 0.0, -2.0, 8.0, 8.0), wall)])
+    for i, m in enumerate(quads + balls):
+        cx, cy = (i % 3 - 1) * 2.0, (1 - i // 3) * 2.0
+        name = g.doc["materials"][m]["name"]
+        if m in balls:
+            pos, nrm, idx = uv_sphere(0.7, 12, 24)
+            pos = [c + (cx, cy, 0.0)[k % 3] for k, c in enumerate(pos)]
+            g.mesh(name, [g.primitive(pos, nrm, idx, m)])
+        else:
+            g.mesh(name, [g.flat(quad(cx, cy, 0.0, 1.4, 1.4), m)])
+    g.doc["extensionsUsed"] = ["KHR_lights_punctual", "KHR_materials_clearcoat", "KHR_materials_ior",
+                               "KHR_materials_specular", "KHR_materials_transmission"]
+    g.doc["extensions"] = {"KHR_lights_punctual": {"lights": [
+        {"name": "front", "type": "point", "color": [1.0, 0.95, 0.9], "intensity": 40.0},
+        {"name": "back", "type": "point", "color": [0.7, 0.8, 1.0], "intensity": 20.0}]}}
+    g.node({"name": "front", "translation": [0.5, 1.0, 4.0], "extensions": {"KHR_lights_punctual": {"light": 0}}})
+    g.node({"name": "back", "translation": [-1.0, 0.5, -1.0], "extensions": {"KHR_lights_punctual": {"light": 1}}})
     g.doc["cameras"] = [{"type": "perspective",
                          "perspective": {"yfov": 0.9, "znear": 0.1, "aspectRatio": 1.0}}]
     g.node({"name": "camera", "translation": [0.0, 0.0, 6.0], "camera": 0})
@@ -793,6 +865,7 @@ FIXTURES = {
     "ibl.gltf": ibl,
     "spot_wide.gltf": spot_wide,
     "transmission.gltf": transmission,
+    "layers.gltf": layers,
     "additive/glow.lwo": additive_lwo,
     "additive/glow.mdl": additive_mdl,
     MD3_ROOT + MD3_MODEL + "glow.md3": additive_md3,
