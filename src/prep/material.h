@@ -87,7 +87,7 @@ namespace prep
     struct Hooks
     {
         bool surface = false; // modify the surface before lighting
-        bool lobe = false;    // add a lobe per light and for the environment
+        bool lobe = false;    // add light per punctual light, not from the environment
         bool result = false;  // modify the lit result
     };
 
