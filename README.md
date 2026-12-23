@@ -243,10 +243,10 @@ The glTF loader reads these extensions:
 
 - Geometry: `KHR_draco_mesh_compression`, `EXT_meshopt_compression`, `KHR_meshopt_compression`, `KHR_mesh_quantization`, `EXT_mesh_gpu_instancing`, `MSFT_lod` (the most detailed level draws), `KHR_node_visibility`.
 - Textures: `KHR_texture_basisu`, `EXT_texture_webp`, `MSFT_texture_dds`, `KHR_texture_transform`.
-- Materials: `KHR_materials_unlit`, `KHR_materials_pbrSpecularGlossiness`, `KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_variants`, `KHR_materials_transmission` and `KHR_materials_volume`.
+- Materials: `KHR_materials_unlit`, `KHR_materials_pbrSpecularGlossiness`, `KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_variants`, `KHR_materials_specular`, `KHR_materials_clearcoat`, `KHR_materials_transmission` and `KHR_materials_volume`.
 - Lights and animation: `KHR_lights_punctual`, `EXT_lights_image_based`, `KHR_animation_pointer` (node transforms and morph weights).
 
-Files that require `KHR_materials_anisotropy`, `_clearcoat`, `_diffuse_transmission`, `_dispersion`, `_iridescence`, `_sheen`, `_specular` or `_volume_scatter` load, and rasterminal notes that it ignores those layers. `KHR_gaussian_splatting` primitives draw as plain points. A file that requires any other extension does not load.
+Files that require `KHR_materials_anisotropy`, `_diffuse_transmission`, `_dispersion`, `_iridescence`, `_sheen` or `_volume_scatter` load, and rasterminal notes that it ignores those layers. `KHR_gaussian_splatting` primitives draw as plain points. A file that requires any other extension does not load.
 
 Textures load by their content in every format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Softimage PIC, Radiance HDR, OpenEXR, binary PGM and PPM, KTX2 (not HDR), WebP (not animated) and DDS (no cube maps or arrays). Environment images for `--environment` can be any of them; `--formats` lists them.
 

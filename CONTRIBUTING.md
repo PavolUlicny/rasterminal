@@ -273,9 +273,10 @@ A constant both backends use lives in one header, never in two places.
 
 Material features beyond the base PBR model, such as clearcoat or sheen, are layers. Each
 material record carries a mask of its layers and an offset into a per-scene table of their
-parameter blocks, and shading runs each present layer's hooks in a fixed order: a surface hook
-before lighting, a lobe hook per punctual light, and a result hook on the lit color. The lightmap
-is the first layer and the example to follow. A layer is:
+parameter blocks, and shading runs each present layer's hooks in the order of `prep::Layer`: a
+surface hook before lighting, a lobe hook per punctual light, an image hook for the environment's
+light, and a result hook on the lit color. Clearcoat has all four and is the example to follow. A
+layer is:
 
 - a `prep::Layer` value, its parameter block, and its row in `prep::LAYERS` in
   `src/prep/material.h`, in hook order;
@@ -287,9 +288,11 @@ is the first layer and the example to follow. A layer is:
   `src/render/cpu/scene/shade_inputs.cpp`;
 - a parity scene that uses it.
 
-Static checks on both sides compare their tables with `prep::LAYERS`. No hook adds light from the
-environment yet: the first layer that needs it, such as clearcoat, adds that kind to `prep::Hooks`
-and its call sites to `shade.slang` and `src/render/cpu/shade/lighting.h`.
+Static checks on both sides compare their tables with `prep::LAYERS`. Pick the place in the order by
+what the result hook must cover: a coat goes over everything before it, and the lightmap comes last
+to darken the coat's reflections too. A layer that adds light over the rest keeps its own sum next
+to the coat's in `Sent`, in `shade.slang` and in `src/render/cpu/shade/layers.h`, and its result hook
+puts that over the color. Preparation drops a layer whose values change nothing.
 
 ### Parity and reference images
 
