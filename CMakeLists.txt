@@ -1187,7 +1187,7 @@ if(RASTERMINAL_BUILD_TESTS)
       tests/render/test_gpu_styles.cpp
       tests/render/test_gpu_transparency.cpp
       tests/render/test_gpu_visibility.cpp)
-    set_property(SOURCE tests/render/test_gpu_aa.cpp tests/render/test_gpu_overlay.cpp
+    set_property(SOURCE tests/render/test_gpu_aa.cpp tests/render/test_gpu_ao.cpp tests/render/test_gpu_overlay.cpp
       tests/render/test_gpu_points_lines.cpp tests/render/test_gpu_shading.cpp tests/render/test_gpu_shadows.cpp
       tests/render/test_gpu_shared_math.cpp tests/render/test_gpu_styles.cpp tests/render/test_gpu_transparency.cpp
       APPEND PROPERTY
